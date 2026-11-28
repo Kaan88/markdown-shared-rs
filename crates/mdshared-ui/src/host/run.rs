@@ -115,12 +115,14 @@ pub fn run<A: App>(config: Config, app: A) -> Result<(), winit::error::EventLoop
         shown: false,
         no_resize: Vec::new(),
     };
+    // With `Config::fonts` the window's text is drawn with those files only (TK-1).
+    let gfx = super::gfx_for(&config);
     let mut host = Host {
         app,
         config,
         proxy,
         win: None,
-        gfx: Gfx::new(),
+        gfx,
         anim: Animator::new(),
         timers: NamedTimers::default(),
         st,

@@ -1042,6 +1042,28 @@ fn a_config_takes_nonsense_sizes_as_its_defaults() {
     assert_eq!(Config::new("T").app_id("purge").app_id, "purge");
 }
 
+#[test]
+fn the_host_makes_its_gfx_from_the_fixed_list_when_given_one() {
+    assert!(Config::new("T").fonts.is_none());
+    let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../mdshared-text/testdata/fonts/fixed-regular.ttf");
+    let fonts = mdshared_text::fixed_fonts(&[&file]).unwrap();
+    let c = Config::new("T").fonts(fonts).dark(true);
+    let kept = c.fonts.as_ref().expect("the list is kept");
+    assert_eq!(kept.family_names(), ["MDS Fixed Test"]);
+    assert!(format!("{c:?}").contains("MDS Fixed Test"));
+    assert!(
+        !format!("{c:?}").contains(".ttf"),
+        "no font path is printed"
+    );
+    // The window's Gfx: only the file's family with the list, the system's without it.
+    assert_eq!(gfx_for(&c).family_names(), ["MDS Fixed Test"]);
+    assert_ne!(
+        gfx_for(&Config::new("T")).family_names(),
+        ["MDS Fixed Test"]
+    );
+}
+
 #[cfg(feature = "a11y")]
 #[test]
 fn accessibility_bounds_are_device_px() {
