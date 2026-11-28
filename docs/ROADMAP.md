@@ -373,6 +373,13 @@ F7 = L5, F8 = F7 (deferred); T1 = T1, T3 = T2, T6 = row damage, part of T1, T7 =
 - Follow-up review (U2/U3/U5): take the AppImage claim only after the download, recover abandoned
   local claims, and preserve a short first clipboard line even when the remaining text is large.
 
+## mdplay's colour picker requests (2026-11-28)
+
+| Id | What | Status |
+|---|---|---|
+| MP-P1 | **Which stop of the open colour picker has the keyboard**, for an application that blinks the hex caret and maps Space: `colour_picker::PickerFocus`, `Picker::picker_focus`, `settings::Form::picker_focus` | done on `feat/mdplay-picker`; not merged |
+| MP-P2 | **An outside press on an untouched confirming picker changes nothing**, even when the row's text is not a colour (it applied the grey fallback) | fixed on `feat/mdplay-picker`; not merged |
+
 ## Edit menu damage (L21)
 
 - L21 is claimed on `feat/l21-edit-menu-bounds`.

@@ -23,6 +23,29 @@ pub enum Button {
     Cancel,
 }
 
+/// The stop of a picker's Tab order that has the keyboard: one of its three parts, or one of
+/// the confirmation buttons. [`Picker::picker_focus`] gives it for a picker, and
+/// [`Form::picker_focus`](crate::settings::Form::picker_focus) for a settings form's open one.
+///
+/// With confirmation, Tab goes Square, Hue, Hex, Apply, Cancel and back to Square (Shift+Tab
+/// the other way); without it, Square, Hue, Hex. A picker made with [`Picker::new`] starts on
+/// Square. It is the one answer an application needs to mirror nothing: while it is `Hex`
+/// the hex field shows a caret (so a blink is worth a frame), and on `Apply` or `Cancel`
+/// Space activates that button.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PickerFocus {
+    /// The saturation and brightness square.
+    Square,
+    /// The hue strip.
+    Hue,
+    /// The hex field: its caret is the one that blinks.
+    Hex,
+    /// The Apply button (with confirmation only).
+    Apply,
+    /// The Cancel button (with confirmation only).
+    Cancel,
+}
+
 /// Whether a popup event closes the picker. The caller closes on either terminal result.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Confirmation {
@@ -107,6 +130,19 @@ impl Picker {
     /// with focus.
     pub fn confirmation_focus(&self) -> Option<Button> {
         self.button_focus
+    }
+
+    /// The stop of the Tab order with the keyboard: the focused confirmation button if there
+    /// is one ([`Picker::confirmation_focus`]), otherwise the part with focus
+    /// ([`Picker::focus`]). A picker without confirmation is only ever on a part.
+    pub fn picker_focus(&self) -> PickerFocus {
+        match (self.button_focus, self.focus) {
+            (Some(Button::Apply), _) => PickerFocus::Apply,
+            (Some(Button::Cancel), _) => PickerFocus::Cancel,
+            (None, Part::Square) => PickerFocus::Square,
+            (None, Part::Hue) => PickerFocus::Hue,
+            (None, Part::Hex) => PickerFocus::Hex,
+        }
     }
 
     fn finish_confirmation(&mut self, button: Button) -> Confirmation {

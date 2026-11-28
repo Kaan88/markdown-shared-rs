@@ -57,7 +57,7 @@ use mdshared_text::Bitmap;
 
 mod confirmation;
 pub use confirmation::{
-    Button, Confirmation, ConfirmationLayout, ConfirmationLook, confirmation_flyout,
+    Button, Confirmation, ConfirmationLayout, ConfirmationLook, PickerFocus, confirmation_flyout,
     draw_picker_with_confirmation,
 };
 

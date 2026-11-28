@@ -28,7 +28,10 @@
 //!
 //! A row marked with [`Form::show_as_colour_with_confirmation`] instead stages changes in
 //! the picker. Apply, Enter or a press outside saves them; Cancel and Escape discard them.
-//! The outside press is consumed, just as it is for an open dropdown.
+//! The outside press is consumed, just as it is for an open dropdown, and saves only a colour
+//! other than the one the picker opened on, so dismissing an untouched picker leaves the row
+//! as it was even when its text is not a colour. [`Form::picker_focus`] says which stop of the
+//! picker's Tab order has the keyboard.
 //!
 //! No timer and no clock: the picker moves only on events, and an idle form with the picker
 //! open does nothing. The square and the strip are kept as bitmaps between frames (see
@@ -46,7 +49,7 @@
 use super::{Drag, Form, Outcome, Row, Value};
 use crate::colour_picker::{
     self, Cache, Confirmation, ConfirmationLayout, ConfirmationLook, Layout, Look, Part, Picker,
-    parse_hex,
+    PickerFocus, parse_hex,
 };
 use crate::cursor::Cursor;
 use crate::flyout::Flyout;
@@ -169,6 +172,26 @@ impl Form {
     /// The index of the row whose picker is open, if one is.
     pub(super) fn colour_open_row(&self) -> Option<usize> {
         self.colours.open.as_ref().map(|o| o.row)
+    }
+
+    /// Which stop of the open picker's Tab order has the keyboard (see [`PickerFocus`]), or
+    /// `None` when no picker is open. Read it after each event instead of mirroring the Tab
+    /// order: a picker closed by an outside press, Enter, Escape, a button or
+    /// [`set_rows`](Self::set_rows) gives `None`, and every picker opens on
+    /// [`PickerFocus::Square`]. A picker without confirmation is only ever on Square, Hue or
+    /// Hex.
+    ///
+    /// The hex caret: while a picker is open the row's own field shows no caret, so the only
+    /// caret in the form is the hex field's, and it shows only while this is
+    /// `Some(PickerFocus::Hex)`. Schedule its blink then and only then (an idle form with the
+    /// picker on another stop needs no frame): ask [`Animator::blink`](crate::anim::Animator::blink)
+    /// with [`platform::caret_blink_time`](crate::platform::caret_blink_time) for both halves,
+    /// pass its answer as `caret_on` to [`draw`](Self::draw), and
+    /// [`forget`](crate::anim::Animator::forget) the blink after a key so the caret is solid
+    /// while the user types. On `Apply` or `Cancel`, Space activates that button; Enter applies
+    /// from any stop.
+    pub fn picker_focus(&self) -> Option<PickerFocus> {
+        self.colours.open.as_ref().map(|o| o.picker.picker_focus())
     }
 
     /// The open picker's card as last placed, or an empty rectangle.
@@ -335,7 +358,12 @@ impl Form {
         }
     }
 
-    fn finish_colour_confirmation(&mut self, answer: Confirmation) -> Outcome {
+    /// What a confirming picker's answer means to the form. `outside` when the answer came
+    /// from a press outside the card: that applies only a colour that differs from the one the
+    /// picker opened on (the grey fallback for a row whose text is not a colour), so an
+    /// untouched picker dismissed by a click elsewhere changes nothing. An explicit Apply
+    /// (button, Enter, Space) still writes the colour into a row whose text is not it.
+    fn finish_colour_confirmation(&mut self, answer: Confirmation, outside: bool) -> Outcome {
         if answer == Confirmation::Open {
             return Outcome::Redraw;
         }
@@ -343,6 +371,7 @@ impl Form {
             return Outcome::None;
         };
         if let Confirmation::Applied(rgb) = answer
+            && !(outside && rgb == o.picker.opened())
             && let Some(Row::Text { id, value, .. }) = self.rows.get(o.row)
             && parse_hex(value) != Some(rgb)
         {
@@ -369,7 +398,7 @@ impl Form {
             o.ring = true;
             if o.confirms {
                 let answer = o.picker.key_with_confirmation(key, mods, typed);
-                return Some(self.finish_colour_confirmation(answer));
+                return Some(self.finish_colour_confirmation(answer, false));
             }
             let answer = o.picker.key(key, mods, typed);
             return Some(self.colour_outcome(answer));
@@ -408,9 +437,11 @@ impl Form {
             // A selection whose release was lost does not outlive the press.
             o.text_drag = false;
             let (answer, layout) = if let Some(confirmation) = o.confirmation() {
+                // The card is the placed flyout: the only press that closes is outside it.
+                let outside = !o.flyout.rect().contains(x, y);
                 let answer = o.picker.press_with_confirmation(&confirmation, x, y);
                 if answer != Confirmation::Open {
-                    return Some(self.finish_colour_confirmation(answer));
+                    return Some(self.finish_colour_confirmation(answer, outside));
                 }
                 (colour_picker::Outcome::Redraw, confirmation.picker)
             } else {
@@ -483,7 +514,7 @@ impl Form {
             }
             if let Some(confirmation) = o.confirmation() {
                 let answer = o.picker.release_with_confirmation(&confirmation, x, y);
-                return Some(self.finish_colour_confirmation(answer));
+                return Some(self.finish_colour_confirmation(answer, false));
             }
             if o.picker.release() {
                 return Some(self.colour_report());
