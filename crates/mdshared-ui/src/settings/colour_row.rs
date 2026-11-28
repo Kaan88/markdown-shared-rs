@@ -429,10 +429,15 @@ impl Form {
             {
                 if let Some(s) = shaped {
                     let area = colour_picker::hex_field_area(&layout, s.scale);
-                    let into = area.nearest_in_text((x, y));
                     let pointer = hex_pointer(&mut o.hex_pointer, s.scale);
-                    o.text_drag =
-                        pointer.press(o.picker.field_mut(), s.gfx, area.text(), into, mods, s.now);
+                    o.text_drag = pointer.press_in_frame(
+                        o.picker.field_mut(),
+                        s.gfx,
+                        area,
+                        (x, y),
+                        mods,
+                        s.now,
+                    );
                 } else {
                     let rel = x - (hex.x + 10.0);
                     let stops = self.colours.cache.hex_stops().to_vec();
