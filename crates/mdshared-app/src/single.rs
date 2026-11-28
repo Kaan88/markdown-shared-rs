@@ -1,11 +1,13 @@
 //! One running window per user. The first instance listens on a loopback port recorded beside the
-//! settings file; a later launch sends its file paths there and exits. Both processes prove
+//! settings file or in a private runtime directory; a later launch sends its file paths there.
+//! Both processes prove
 //! they hold the fresh key from the owner's private port file before any paths travel. The listener
 //! thread only forwards paths into a channel that the GUI thread drains on its poll tick.
 //!
 //! `app` is the application's name. It opens each hand-over message, so a launch of one application
 //! never feeds paths to another application's instance that happens to share a settings folder.
 
+#[cfg(test)]
 use std::fs::{self, File};
 use std::io::{self, BufReader, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
@@ -17,12 +19,18 @@ use std::time::{Duration, Instant};
 use crate::sister::MAX_TEXT;
 use crate::sister::{Delivery, Request};
 mod delivery;
+mod endpoint;
+mod legacy;
 mod record;
 mod registration;
+mod timing;
 mod wire;
 use delivery::{Pending, Stop};
 use record::{Directory, Record};
-use registration::{Discovery, hold_lock, retry};
+use registration::Discovery;
+#[cfg(test)]
+use registration::{hold_lock, retry};
+use timing::{Clock, SystemClock, Timed, Transport, ack_budget, retry_at};
 
 const CONNECT: Duration = Duration::from_millis(300);
 const STARTUP: Duration = Duration::from_secs(2);
@@ -36,20 +44,27 @@ fn settings_dir(settings: &Path) -> &Path {
         .unwrap_or_else(|| Path::new("."))
 }
 
+#[cfg(test)]
 fn private_dir(settings: &Path) -> PathBuf {
-    record::endpoint_path(settings_dir(settings))
+    endpoint::primary_path(settings)
 }
 
+#[cfg(test)]
 fn directory(settings: &Path, create: bool) -> Option<Directory> {
     if create {
         fs::create_dir_all(settings_dir(settings)).ok()?;
     }
-    record::open_endpoint(settings_dir(settings), create)
+    Directory::open(&private_dir(settings), create)
 }
 
-/// Where the authenticated listener records its port, in a directory separate from the
-/// legacy decimal port file. Linux and macOS scope the filename to the host.
+/// Where older builds recorded their decimal port, beside the settings file. This
+/// is not the authenticated listener's record, and new listeners do not write it.
 pub fn port_file(settings: &Path) -> PathBuf {
+    settings.with_file_name(record::PORT)
+}
+
+#[cfg(test)]
+fn authenticated_port_file(settings: &Path) -> PathBuf {
     private_dir(settings).join(record::file_name(record::PORT).as_ref())
 }
 
@@ -57,46 +72,10 @@ fn connect(port: u16, timeout: Duration) -> io::Result<TcpStream> {
     TcpStream::connect_timeout(&SocketAddr::from((Ipv4Addr::LOCALHOST, port)), timeout)
 }
 
-fn legacy_port(settings: &Path, open: impl FnOnce(&Path) -> Option<File>) -> Option<u16> {
-    let file = open(&settings_dir(settings).join("instance.port"))?;
-    let mut text = String::new();
-    if file.take(16).read_to_string(&mut text).ok()? == 16 {
-        return None;
-    }
-    text.trim().parse().ok().filter(|&port| port != 0)
-}
-
-/// A bare connection is a liveness hint, never authority to send or to postpone registration.
-fn legacy_alive(settings: &Path, timeout: Duration) -> bool {
-    #[cfg(windows)]
-    {
-        legacy_port(settings, record::legacy_file).is_some_and(|port| {
-            match record::legacy_lock_privacy(&settings_dir(settings).join("instance.lock")) {
-                Some(true) => true,
-                Some(false) => connect(port, timeout).is_ok(),
-                None => false,
-            }
-        })
-    }
-    #[cfg(not(windows))]
-    {
-        legacy_port(settings, record::legacy_probe_file)
-            .is_some_and(|port| connect(port, timeout).is_ok())
-    }
-}
-
-fn legacy_predecessor(settings: &Path) -> bool {
-    legacy_port(settings, record::legacy_file).is_some()
-        && record::legacy_locked(&settings_dir(settings).join("instance.lock"))
-}
-
-fn wait_for_legacy(settings: &Path, stop: &Stop, end: Instant) {
-    while !stop.requested() && legacy_predecessor(settings) && retry(end, &mut std::thread::sleep) {
-    }
-}
-
 /// Hands `paths` to a running instance. Large selections are sent in bounded batches,
-/// queued only once the whole selection is received. True on a final acknowledgement.
+/// queued only once the whole selection is received. Paths that cannot fit on a wire
+/// line are skipped. A nonempty selection with no frameable path returns false.
+/// A genuinely empty selection can still be acknowledged as a no-op.
 pub fn forward(app: &str, settings: &Path, paths: &[PathBuf]) -> bool {
     exchange_writing(settings, |writer| wire::write_paths(app, paths, writer))
         .is_some_and(|reply| reply == OK)
@@ -115,8 +94,9 @@ const OK: &str = "ok";
 const OK_DOC: &str = "ok doc";
 
 /// [`forward_request`], saying which of three things happened: see [`Delivery`]. A request for a
-/// document without a file is `Taken` only by a receiver that knows such documents. A live
-/// listener that predates authentication is `Older`, and receives no request at all.
+/// document without a file is `Taken` only by a receiver that knows such documents. An
+/// older listener that cannot be reached over the authenticated protocol is `Older`
+/// for any kind of request and receives no request at all.
 pub fn deliver_request(app: &str, settings: &Path, request: &Request) -> Delivery {
     let mut request = request.clone();
     if !request.path.as_os_str().is_empty() {
@@ -130,7 +110,7 @@ pub fn deliver_request(app: &str, settings: &Path, request: &Request) -> Deliver
         Some(reply) if reply == wanted => Delivery::Taken,
         Some(reply) if reply == OK => Delivery::Older,
         _ if !matches!(discovery(settings), Discovery::Ready(_))
-            && legacy_alive(settings, CONNECT) =>
+            && legacy::alive(settings, CONNECT) =>
         {
             Delivery::Older
         }
@@ -139,18 +119,19 @@ pub fn deliver_request(app: &str, settings: &Path, request: &Request) -> Deliver
 }
 
 fn discovery(settings: &Path) -> Discovery {
-    directory(settings, false).map_or(Discovery::Absent, |dir| registration::discover(&dir))
+    endpoint::discover(settings)
 }
 
 fn wait_for_record(
     settings: &Path,
     end: Instant,
+    now: impl Fn() -> Instant,
     mut pause: impl FnMut(Duration),
 ) -> Option<Record> {
     loop {
         match discovery(settings) {
             Discovery::Ready(record) => return Some(record),
-            Discovery::Starting if retry(end, &mut pause) => {}
+            Discovery::Starting if retry_at(now(), end, &mut pause) => {}
             _ => return None,
         }
     }
@@ -169,31 +150,41 @@ fn instance_record(settings: &Path) -> Option<Record> {
 /// A connection can take 300 ms, so call this off the UI thread.
 pub fn alive(settings: &Path) -> bool {
     let end = Instant::now() + CONNECT;
-    let record = wait_for_record(settings, end, std::thread::sleep);
+    let record = wait_for_record(settings, end, Instant::now, std::thread::sleep);
     let left = end
         .saturating_duration_since(Instant::now())
         .max(Duration::from_millis(1));
     match record {
         Some(record) => connect(record.port, left).is_ok(),
-        None => legacy_alive(settings, left),
+        None => legacy::alive(settings, left),
     }
 }
 
-/// Waits until no instance recorded beside `settings` is running, for at most `timeout`. True
+/// Waits until no instance for `settings` is running, for at most `timeout`. True
 /// when none is. A restarted process calls this before [`forward`]: the old process, still closing,
 /// would otherwise answer, take the hand-over, and leave no window behind. A listener that
-/// has not published yet also counts as running, as does a predecessor that holds its old lock.
+/// has not published yet also counts as running, as does a detected legacy predecessor.
 pub fn wait_gone(settings: &Path, timeout: Duration) -> bool {
-    let start = Instant::now();
+    wait_gone_on(settings, timeout, &SystemClock)
+}
+
+fn wait_gone_on(settings: &Path, timeout: Duration, clock: &dyn Clock) -> bool {
+    let start = clock.now();
+    let remaining = || timeout.saturating_sub(clock.now().saturating_duration_since(start));
     loop {
-        let left = timeout.saturating_sub(start.elapsed());
-        if matches!(discovery(settings), Discovery::Absent) && !legacy_predecessor(settings) {
+        if matches!(discovery(settings), Discovery::Absent)
+            && !legacy::predecessor(
+                settings,
+                remaining().clamp(Duration::from_millis(1), CONNECT),
+            )
+        {
             return true;
         }
-        if left.is_zero() || start.elapsed() >= timeout {
+        let left = remaining();
+        if left.is_zero() {
             return false;
         }
-        std::thread::sleep(POLL.min(timeout.saturating_sub(start.elapsed())));
+        clock.pause(left.min(POLL));
     }
 }
 
@@ -206,60 +197,44 @@ fn send(settings: &Path, message: &[u8]) -> bool {
 /// Writes `message` to the instance recorded beside `settings` and returns the line it answers,
 /// trimmed; `None` when nothing listens or no answer comes.
 fn exchange(settings: &Path, message: &[u8]) -> Option<String> {
-    exchange_writing(settings, |writer| writer.write_all(message))
+    exchange_writing(settings, |writer| writer.write_all(message).map(|()| 0))
 }
 
 fn exchange_writing(
     settings: &Path,
-    write: impl FnOnce(&mut Timed<'_>) -> io::Result<()>,
+    write: impl FnOnce(&mut Timed<'_>) -> io::Result<usize>,
 ) -> Option<String> {
-    let record = wait_for_record(settings, Instant::now() + STARTUP, std::thread::sleep)?;
+    exchange_on(settings, write, &SystemClock)
+}
+
+fn exchange_on(
+    settings: &Path,
+    write: impl FnOnce(&mut Timed<'_>) -> io::Result<usize>,
+    clock: &dyn Clock,
+) -> Option<String> {
+    let record = wait_for_record(
+        settings,
+        clock.now() + STARTUP,
+        || clock.now(),
+        |d| clock.pause(d),
+    )?;
     let stream = connect(record.port, CONNECT).ok()?;
     stream.set_nodelay(true).ok()?;
-    let end = Instant::now() + READ_DEADLINE;
-    let mut reader = BufReader::new(Timed(&stream, end));
-    let mut writer = Timed(&stream, end);
+    let end = clock.now() + READ_DEADLINE;
+    let mut reader = BufReader::new(Timed(&stream, end, clock));
+    let mut writer = Timed(&stream, end, clock);
     let proof = wire::challenge(&mut reader, &mut writer, &record.key)?;
-    writer.1 = Instant::now() + READ_DEADLINE * 2;
+    writer.1 = clock.now() + READ_DEADLINE * 2;
     writer.write_all(&proof).ok()?;
-    write(&mut writer).ok()?;
+    let paths = write(&mut writer).ok()?;
     // The challenge already arrived, so the listener's remaining header, text and reply
     // time fit inside this fresh budget, even if Windows buffered the entire upload.
-    reader.get_mut().1 = Instant::now() + READ_DEADLINE * 2 + ACK_DEADLINE + CONNECT;
+    reader.get_mut().1 = clock.now() + READ_DEADLINE * 2 + ack_budget(paths) + CONNECT;
     wire::reply(&mut reader)
 }
 
-/// Recompute the remaining time before every blocking read, even inside a single line.
-struct Timed<'a>(&'a TcpStream, Instant);
-impl Read for Timed<'_> {
-    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
-        self.0.set_read_timeout(Some(self.left()?))?;
-        (&*self.0).read(out)
-    }
-}
-
-impl Write for Timed<'_> {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        self.0.set_write_timeout(Some(self.left()?))?;
-        (&*self.0).write(bytes)
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
-
-impl Timed<'_> {
-    fn left(&self) -> io::Result<Duration> {
-        let left = self.1.saturating_duration_since(Instant::now());
-        (!left.is_zero())
-            .then_some(left)
-            .ok_or_else(|| io::ErrorKind::TimedOut.into())
-    }
-}
-
 /// Starts listening and records the port. `None` when immediate setup fails. When a legacy
-/// predecessor holds its lock, registration waits in the background until the lock clears or
+/// predecessor is detected, registration waits in the background until it is gone or
 /// until the independent endpoint can be published at the deferral deadline.
 pub fn listen(app: &str, settings: &Path) -> Option<Receiver<PathBuf>> {
     listen_waking(app, settings, || {})
@@ -355,6 +330,7 @@ fn listen_filtered<T: Send + 'static>(
         app,
         settings,
         delivery::filtered(sender, wake, filter).ok()?,
+        SystemClock,
     )?;
     Some(Listener {
         receiver,
@@ -429,18 +405,14 @@ pub fn listen_unresolved_requests_waking_guarded(
 
 /// How long a message's text may take to arrive, in all.
 const READ_DEADLINE: Duration = Duration::from_secs(2);
-const ACK_DEADLINE: Duration = Duration::from_secs(2);
 
 /// The `n` bytes of text after a message, as UTF-8, or `None` when they do not arrive within
 /// [`READ_DEADLINE`] or are not valid text. Runs on the listener thread, never the window's.
-fn read_text(reader: &mut impl std::io::Read, n: usize) -> Option<String> {
-    let end = std::time::Instant::now() + READ_DEADLINE;
+fn read_text(reader: &mut BufReader<Timed<'_, impl Transport>>, n: usize) -> Option<String> {
     let mut bytes = vec![0; n];
     let mut filled = 0;
     while filled < n {
-        if std::time::Instant::now() >= end {
-            return None;
-        }
+        reader.get_ref().left().ok()?;
         match reader.read(&mut bytes[filled..]) {
             Ok(0) | Err(_) => return None,
             Ok(got) => filled += got,
@@ -449,36 +421,54 @@ fn read_text(reader: &mut impl std::io::Read, n: usize) -> Option<String> {
     String::from_utf8(bytes).ok()
 }
 
-/// Binds the port and owns the registration until the listener exits. If a predecessor
-/// holds the legacy lock, wait in the background, then publish even if the lock remains.
+/// Binds the port and owns the registration until the listener exits. If a legacy
+/// predecessor is detected, keep only the lifetime lock while waiting for it.
 fn serve(
     app: &str,
     settings: &Path,
     dispatch: impl Fn(Pending, &Stop) -> bool + Send + 'static,
+    clock: impl Clock + 'static,
 ) -> Option<Stop> {
+    let (dir, mut registration) = endpoint::claim(settings, &clock)?;
+    #[cfg(unix)]
+    let old_port = legacy::snapshot(settings);
+    let deferred = legacy::predecessor(settings, CONNECT);
+    if deferred {
+        registration.defer(&dir)?;
+    }
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).ok()?;
     let port = listener.local_addr().ok()?.port();
-    let dir = directory(settings, true)?;
-    let registration = hold_lock(&dir, std::thread::sleep)?;
     let (stop, lifetime) = Stop::new(port, registration);
     let running = stop.clone();
     let app = app.to_string();
-    let run = move |record, _dir: Directory| {
-        let _lifetime = lifetime;
-        receive(listener, &app, record, &running, dispatch);
+    let settings = settings.to_owned();
+    let retire = move |settings: &Path| {
+        #[cfg(unix)]
+        if let Some(old_port) = old_port {
+            record::retire_legacy(&port_file(settings), &old_port);
+        }
+        #[cfg(windows)]
+        let _ = settings;
     };
-    let start = if legacy_predecessor(settings) {
-        let settings = settings.to_owned();
+    let run = move |record, _dir: Directory, clock: &dyn Clock| {
+        let _lifetime = lifetime;
+        receive(listener, &app, record, &running, dispatch, clock);
+    };
+    let start = if deferred {
         let pending = stop.clone();
         std::thread::Builder::new().spawn(move || {
-            wait_for_legacy(&settings, &pending, Instant::now() + LEGACY_DEFER);
-            if let Some(record) = pending.publish(&dir) {
-                run(record, dir);
+            legacy::wait(&settings, &pending, &clock);
+            if !pending.requested()
+                && let Some(record) = pending.publish_deferred(&dir, &clock)
+            {
+                retire(&settings);
+                run(record, dir, &clock);
             }
         })
     } else {
         let record = stop.publish(&dir)?;
-        std::thread::Builder::new().spawn(move || run(record, dir))
+        retire(&settings);
+        std::thread::Builder::new().spawn(move || run(record, dir, &clock))
     };
     start.ok().map(|_| stop)
 }
@@ -521,7 +511,10 @@ fn invalid_listener(error: &io::Error) -> bool {
     }
 }
 
-fn read_requests(reader: &mut BufReader<Timed<'_>>, app: &str) -> Option<Vec<Request>> {
+fn read_requests(
+    reader: &mut BufReader<Timed<'_, impl Transport>>,
+    app: &str,
+) -> Option<Vec<Request>> {
     let body = match wire::read_header(reader, app)? {
         wire::Header::Message(body) => body,
         wire::Header::Selection(requests) => return Some(requests),
@@ -536,7 +529,8 @@ fn read_requests(reader: &mut BufReader<Timed<'_>>, app: &str) -> Option<Vec<Req
         let [request] = requests.as_mut_slice() else {
             return None;
         };
-        reader.get_mut().1 = Instant::now() + READ_DEADLINE;
+        let timed = reader.get_mut();
+        timed.1 = timed.2.now() + READ_DEADLINE;
         request.text = Some(read_text(reader, n)?);
     }
     Some(requests)
@@ -550,27 +544,23 @@ fn receive(
     record: Record,
     stop: &Stop,
     dispatch: impl Fn(Pending, &Stop) -> bool,
+    clock: &dyn Clock,
 ) {
     while let Some(stream) = accept_next(
         || listener.accept().map(|(stream, _)| stream),
         || stop.requested(),
-        std::thread::sleep,
+        |delay| clock.pause(delay),
     ) {
-        let end = Instant::now() + READ_DEADLINE;
-        let mut reader = BufReader::new(Timed(&stream, end));
-        let mut writer = Timed(&stream, end);
+        let end = clock.now() + READ_DEADLINE;
+        let mut reader = BufReader::new(Timed(&stream, end, clock));
+        let mut writer = Timed(&stream, end, clock);
         if wire::authenticate(&mut reader, &mut writer, &record.key).is_none() {
             continue;
         }
         let Some(requests) = read_requests(&mut reader, app) else {
             continue;
         };
-        if stop.requested()
-            || !dispatch(
-                Pending::new(stream, requests, Instant::now() + ACK_DEADLINE),
-                stop,
-            )
-        {
+        if stop.requested() || !dispatch(Pending::new(stream, requests, Instant::now()), stop) {
             break;
         }
     }
@@ -580,11 +570,22 @@ fn receive(
 mod tests {
     use super::test_fixture::{
         alive, ask, deliver_request, forward, forward_request, hold_lock, listen,
-        listen_requests_waking, listen_waking, lock_file, old_serve, port_file, wait_gone,
+        listen_requests_waking, listen_waking, lock_file, old_serve, wait_gone,
     };
     use super::*;
 
     const APP: &str = "test-app";
+
+    #[test]
+    fn port_file_keeps_the_old_decimal_port_path() {
+        for settings in ["settings.ini", "profile/settings.ini"] {
+            let settings = Path::new(settings);
+            assert_eq!(
+                port_file(settings),
+                settings.with_file_name("instance.port")
+            );
+        }
+    }
 
     #[test]
     fn a_restart_waits_for_the_old_instance_to_end() {
@@ -592,7 +593,11 @@ mod tests {
         let settings = dir.join("settings.ini");
         _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        assert!(wait_gone(&settings, Duration::from_secs(1)), "none runs");
+        let clock = timing_tests::ManualClock::new();
+        assert!(
+            wait_gone(&settings, Duration::from_secs(1), &clock),
+            "none runs"
+        );
         // An instance by hand: its port, its port file and its lock, which it lets go of later.
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         std::fs::write(
@@ -602,18 +607,15 @@ mod tests {
         .unwrap();
         let lock = hold_lock(&settings);
         assert!(
-            !wait_gone(&settings, Duration::from_millis(150)),
+            !wait_gone(&settings, Duration::from_millis(150), &clock),
             "a running instance is waited for, not skipped"
         );
-        let ends = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(200));
-            drop(listener);
-            drop(lock);
+        let instance = std::sync::Mutex::new(Some((listener, lock)));
+        let clock = clock.with_pause(move |clock, delay| {
+            drop(instance.lock().unwrap().take().expect("one wait"));
+            clock.advance(delay);
         });
-        let started = std::time::Instant::now();
-        assert!(wait_gone(&settings, Duration::from_secs(10)));
-        assert!(started.elapsed() >= Duration::from_millis(100));
-        ends.join().unwrap();
+        assert!(wait_gone(&settings, Duration::from_secs(10), &clock));
         // The ordinary launch that follows finds nothing to hand its files to.
         assert!(!forward(APP, &settings, &[]));
     }
@@ -968,6 +970,9 @@ mod tests {
 #[cfg(test)]
 #[path = "single/overlap_tests.rs"]
 mod overlap_tests;
+
+#[cfg(test)]
+mod timing_tests;
 
 #[cfg(test)]
 mod test_fixture;

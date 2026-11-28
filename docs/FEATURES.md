@@ -2116,8 +2116,17 @@ Decisions:
 - **Unix: the standard library starts the child** (it forks and executes safely from a program
   with threads); the only step added between the two is a new session with the slave as its
   controlling terminal. `TERM` is `xterm-256color` unless the command sets it. After the
-  program ends the output is called ended 50 ms later even if a background child still holds
-  the terminal open.
+  program ends, the output is called ended once the master has been quiet for 50 ms, or after
+  1 s of reading at the latest (time held at `HIGH_WATER` does not count), even if a
+  background child still holds the terminal open and writes. What such a child writes after
+  that is read and thrown away: it is not shown, and it never blocks on a full terminal.
+  (Review fixes R1, I16 and I17: the reading thread waits in `poll` on the master and a wake
+  pipe, so the end never cuts off output held at `HIGH_WATER`, and a drop makes it let its
+  copy of the master go, so the terminal hangs up also on a program that ignores `SIGHUP`.
+  The terminal's ends and the pipe are close-on-exec: from the start on Linux
+  (`posix_openpt`, `pipe2`), one call after they are made elsewhere, so a child started on
+  another thread in that moment can still inherit them. The program is reaped only after
+  signals to it are stopped, so `kill` cannot reach a process that took its id.)
 - **Dependencies:** `windows-sys` 0.59 and `libc`, both in the lock already, for the calls
   themselves. `mdshared-term` is a dev-dependency only (the doc example and one test).
 
@@ -2126,8 +2135,12 @@ Run on Windows 11: `cargo test -p mdshared-pty` (17 tests and the doctest), whic
 by the program before and after a resize, kill, drop, the flood, a batch file with arguments,
 a `Screen` on the other side; and `cargo clippy -p mdshared-pty --all-targets -- -D warnings`.
 
-Not verified: **the Unix side was never run.** It was compiled and linted from Windows for
-`x86_64-unknown-linux-gnu`, `aarch64-apple-darwin` and `aarch64-linux-android` (roadmap T8).
+Not verified: **the Unix side was never run on a machine of ours.** It was compiled and linted
+from Windows for `x86_64-unknown-linux-gnu`, `aarch64-apple-darwin` and `aarch64-linux-android`
+(roadmap T8). Since R1 it has five tests of its own (`on_unix` in `tests.rs`: output and exit
+code, all output after an end at `HIGH_WATER`, a background child that keeps writing, a drop
+that ends a program ignoring `SIGHUP`, kill), written for CI's Linux and macOS runners:
+compiled, not run until the branch has been through CI.
 Windows before 11 was not tried (ConPTY needs Windows 10 1809; before 11 22H2 closing the
 console waits for the output to be read, which the reading thread does, untested). No
 full-screen program (an editor, a pager) was driven through it by the tests, and nothing has
@@ -3629,6 +3642,82 @@ Both tab fixtures authorized writes before the change and now refuse them. On Wi
 with Rust 1.99.1, formatting, the catalogue, release Clippy and tests, and the feature
 checks passed. Linux-target Clippy passed; Linux and macOS runtime tests were not run.
 
+## Single-instance hand-over review (`mdshared-app`)
+
+File selections commit once across batches of at most 256 paths and 1 MiB, with an
+8 MiB limit for the whole selection. The sender skips paths it cannot frame; an
+empty selection is acknowledged as a no-op. The authenticated endpoint keeps its
+private directory checks, with a fallback in the user's runtime area when the
+settings folder cannot hold it. `single::port_file` again names the legacy decimal
+record. `Delivery::Older` does not imply a fileless document.
+
+An owned Unix decimal port and a live bare connection can detect an unmodified
+legacy build without ever sending it a payload. A deferred listener reserves its
+lifetime lock without making senders wait on the publication gate. When it
+publishes, it attempts to remove the legacy Unix record it replaced. The startup
+and wire deadline tests advance a manual clock rather than waiting for seconds
+to pass. See [SISTER.md](SISTER.md#the-wire-format) for the limits and locations.
+
+Verified on Windows with Rust 1.99.1: 723 unit tests and the crash-hook integration
+test for `mdshared-app`, including the simulated private-directory fallback; 41
+unit tests passed with default features off. Formatting, catalogue, workspace
+release Clippy and tests, and the separate CI feature checks passed.
+Linux and macOS `mdshared-app` code and tests were type-checked from Windows.
+Unix runtime fallback, lockless legacy detection and record retirement were not
+run locally. Neither real applications nor FAT/exFAT, drvfs or SMB mounts were tested.
+
+Follow-up: an unavailable publication or lifetime lock now tries the private runtime
+fallback; contention never does. Both endpoint locations are keyed by settings folder.
+Unix checks the same `/run/user/<uid>` and `/tmp` locations across launch environments.
+Idle `/tmp` registrations can be cleaned by the system; there is no keepalive thread.
+A nonempty selection with no frameable paths now returns false. Larger selections get
+one millisecond of acknowledgement time per path above 256, up to ten seconds total.
+Windows passed 725 `mdshared-app` unit tests and the crash-hook integration test,
+including injected errors at both registration locks and the contention check.
+Formatting, catalogue, workspace release Clippy and tests, and the separate CI
+feature checks passed. Linux and macOS were type-checked; the Unix environment
+and symlink regressions are for native CI. No real network filesystem was used.
+
+Re-review: a primary record or a lock that might still be held prevents fallback
+after a claim error. macOS uses its system-provided private user temp directory.
+Linux builds with a sandbox-private `/tmp` cannot share that fallback with the
+host. Unix runtime-base tests exercise mode, link and owner checks with scratch
+directories, without changing the process's privileges. The injected primary
+failure and clear-primary fallback tests passed on Windows, as did formatting,
+catalogue, the 2,557 workspace release tests and the separate CI feature checks.
+Linux and macOS code and tests were type-checked, not run. No real network
+filesystem was used.
+
+## Independent review: updater, text fields, plan and task toggles
+
+- `mdshared-app` (U1–U2): retire and clean up an owned regular `.old` by name, even when
+  hard links elsewhere keep the inode alive. A `.new` still has to be singly linked.
+  Take the update lock only after downloads and hash checks. When `flock` is unsupported,
+  atomically publish a private owner record under the same claim name; recover a crashed
+  owner from this machine without trusting file age or a PID alone. The
+  [Linux notes](LINUX.md#appimage-self-update) explain when recovery remains manual.
+- `mdshared-ui` (U3, U5): keyboard Paste and secret menu Paste stop at CR or LF and accept
+  the first line if it fits in 64 KiB, regardless of the length of the rest. Ordinary
+  menu Paste still turns line breaks into spaces and caps the whole text. Windows and
+  macOS read a bounded prefix; on Linux the clipboard backend supplies the whole text.
+- `mdshared-md-core` (U4): editor text uses the parser's 48 MiB decoded-text limit
+  for task toggles. Disk reads and lossy file input keep the 16 MiB limit, and
+  UTF-16 task writeback remains refused.
+- `mdshared-ui` (F1–F2): plan rename hits and the hover I-beam stay within the list
+  even when a rename is partly scrolled behind the header. A press in a field's
+  padding places the caret at the nearest text hit, but actual pointer coordinates
+  determine the click count and when a drag starts. This also covers the settings
+  colour picker's hex field.
+
+On Windows with Rust 1.99.1, formatting, the catalogue check, release Clippy for
+the workspace and CI feature sets, and the release tests passed: 2,552 workspace
+on an unchanged rerun, 175 combined UI features, 58 host-only, and 22 preview server.
+The first workspace run failed three existing pixel comparisons; all three passed
+in isolation and on the full rerun. The follow-up Linux AppImage tests were
+type-checked with Clippy, as was the macOS clipboard code. Native Linux and macOS
+checks are left to CI; no real AppImage, network share, clipboard or interactive
+window was used for these regressions. The pointer fixes were not seen by a person.
+
 ## A fixed list of font files (`mdshared_text::fixed_fonts`, `Gfx::with_fonts`, `host::Config::fonts`, 2026-11-28, `feat/tk1-font-files`, roadmap TK1, Purge's TK-1)
 
 Purge's broker draws its consent dialog in an elevated process, and the user reads it as the
@@ -3818,3 +3907,37 @@ along with `cargo test -j 4` (2,593 passed), the catalogue check and the host sm
 without hovering. All seven new regressions failed with their fixes reverted; the tall-tip
 test still passed with the wider clip. The four updated specimen PNGs were inspected.
 No Linux or macOS run, and no human visual sign-off.
+
+## `Image::scaled` without a full-size buffer (`mdshared_text::image`, 2026-11-28, `fix/f3-scaled`, review finding F3)
+
+`Image::scaled` (and so `scaled_to_fit`) built two buffers the size of the source: the picture
+premultiplied in floats (16 bytes a pixel) and a horizontal pass of `source height x new width`
+pixels. Shrinking a 3000 x 2000 photo to 120 x 80 held about 100 MB. The thumbnail cache had
+copied the resampler into `thumbs.rs` (`shrink`, `taps`) only to avoid that; the tray icons
+(`tray/sni.rs`, `tray/win.rs`) still paid it.
+
+**What changed.** `scaled` now works out each new pixel on its own: for each old row it covers,
+the weighted sum across that row's covered pixels, then those sums weighted down, with the
+premultiplying done as each pixel is read. It allocates the result and two weight tables (a
+few bytes per old column and row), nothing the size of the picture. The weights, the float
+types and the order of every addition are the old ones, so the bytes are the same for every
+input. `thumbs` calls `scaled_to_fit` and its copy is gone; its decoder limits are unchanged.
+No signature changed.
+
+**Tests.** `scaling_without_a_full_size_buffer_gives_the_same_bytes_as_before` holds the new
+`scaled` to a copy of the old code over 121 source sizes (1 to 640 px a side) and 9 targets
+each: 1 x 1, the same size, fractional shrinks, 1 px wide and tall, and growth on one or both
+sides, with random colour under clear, opaque and partial alpha. The thumbs tests that compare a thumbnail with
+`scaled_to_fit` and check a 24-megapixel source's output buffer pass unchanged. No test measures the memory: a
+counting allocator needs `unsafe`, which this crate has none of. A one-off run with one (not
+kept) held under 1 MiB shrinking 3000 x 2000 to 120 x 80, where the old code held 99,985,600
+bytes.
+
+**Cost.** Shrinking is faster than before. Growing a side sums each old row again for every new
+row that covers it, about 1.3 to 3 times slower than before when enlarging. The thumbnails only
+shrink.
+
+**Run and not run.** Run on Windows: fmt, workspace clippy with `-D warnings`, the
+`mdshared-text` and `mdshared-ui` tests, the catalogue check. Not run on Linux or macOS (CI
+does). The tray callers (`tray/sni.rs`, `tray/win.rs`) were not run; they call the same
+function. Nothing here is drawn differently, so there was nothing for a person to look at.

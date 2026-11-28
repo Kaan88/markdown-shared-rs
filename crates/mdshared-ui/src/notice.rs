@@ -75,8 +75,11 @@ pub struct UpdateBarHits {
 /// from [`Animator::presence`](crate::anim::Animator::presence) with
 /// [`crate::anim::document::MENU`] (roadmap X3): the bar's own height times `t`, rounded to whole
 /// logical px, for the caller to lay the page out under it.
+///
+/// A NaN `t` is the whole bar, as [`draw_sliding`] draws it.
 pub fn bar_height(bar: Rect, t: f32) -> f32 {
-    (bar.h * t.clamp(0.0, 1.0)).round()
+    let t = if t.is_nan() { 1.0 } else { t.clamp(0.0, 1.0) };
+    (bar.h * t).round()
 }
 
 /// Draws a bar (any of this module's, through `draw`) sliding down into place from the top of
@@ -375,6 +378,8 @@ mod tests {
         assert!(shot(Some(1.0)) == shot(None));
         assert!(blank == shot(Some(-1.0)));
         assert_eq!(bar_height(bar, 0.5), 22.0);
+        // NaN is the whole bar, as `draw_sliding` draws it.
+        assert_eq!(bar_height(bar, f32::NAN), bar.h);
         let half = shot(Some(0.5));
         for y in 0..120u32 {
             for x in 0..400u32 {

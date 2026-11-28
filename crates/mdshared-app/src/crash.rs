@@ -9,6 +9,15 @@
 //! document or the name of a file. Release builds strip symbols, so no backtrace is taken; the
 //! source location of a panic survives stripping.
 //!
+//! The panic message is written as it is, and it is not always free of the user's data: the
+//! standard library's messages quote values (a slice out of range says where and in what, an
+//! `unwrap` on an error prints the error, which may name a path), so a report can hold a piece
+//! of a document or a file name. The user sees the report before sending it.
+//!
+//! On Windows the fault handler writes the report on the faulting thread, after a stack
+//! overflow or a damaged heap too: it formats and opens a file there, which can fault again.
+//! The process ends either way; such a fault may then leave no report.
+//!
 //! [`install`] costs a few microseconds at start; nothing runs until a crash.
 //!
 //! A panic that is caught (`catch_unwind`, a thread that ends while the process goes on) writes a

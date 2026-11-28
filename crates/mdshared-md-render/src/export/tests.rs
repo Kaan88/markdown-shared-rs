@@ -9,6 +9,14 @@ pub(super) fn count_inline_visit() {
 }
 
 #[test]
+fn a_font_name_cannot_close_the_style_element() {
+    assert_eq!(
+        css_families("Inter, x</style><script>alert(1)</script>, serif"),
+        "\"Inter\", \"x/stylescriptalert(1)/script\", serif"
+    );
+}
+
+#[test]
 fn export_visits_each_flat_span_once() {
     for count in [256, 512] {
         let doc = mdshared_md_core::parse(&"*é* ".repeat(count));

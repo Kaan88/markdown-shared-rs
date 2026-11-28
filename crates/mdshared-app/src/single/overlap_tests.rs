@@ -1,3 +1,4 @@
+use super::timing_tests::{ManualClock, await_publication, listen_on};
 use super::*;
 
 #[path = "overlap_tests/fixture.rs"]
@@ -15,10 +16,10 @@ fn legacy_start(path: &Path) -> (TcpListener, File) {
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(
             path.join("instance.port"),
-            fs::Permissions::from_mode(0o600),
+            fs::Permissions::from_mode(0o644),
         )
         .unwrap();
-        lock.set_permissions(fs::Permissions::from_mode(0o600))
+        lock.set_permissions(fs::Permissions::from_mode(0o644))
             .unwrap();
     }
     (listener, lock)
@@ -27,7 +28,7 @@ fn legacy_start(path: &Path) -> (TcpListener, File) {
 fn legacy_start_with_umask(path: &Path) -> (TcpListener, File) {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     fs::write(
-        path.join("instance.port"),
+        port_file(&path.join("settings.ini")),
         listener.local_addr().unwrap().port().to_string(),
     )
     .unwrap();
@@ -88,6 +89,8 @@ fn a_stale_legacy_record_beside_the_real_settings_does_not_delay_startup() {
         assert!(started.elapsed() < CONNECT / 2, "{:?}", started.elapsed());
     }
     let rx = listen(APP, &settings).unwrap();
+    #[cfg(unix)]
+    assert!(!port_file(&settings).exists());
     fs::write(&request.path, b"note").unwrap();
     assert!(forward(APP, &settings, std::slice::from_ref(&request.path)));
     assert_eq!(rx.recv_timeout(READ_DEADLINE).unwrap(), request.path);
@@ -105,6 +108,11 @@ fn a_legacy_only_endpoint_reports_older_for_an_existing_file_without_receiving_i
         deliver_request(APP, &settings, &Request::new(&file)),
         Delivery::Older
     );
+    let follow = Request {
+        follow: true,
+        ..Request::new(&file)
+    };
+    assert_eq!(deliver_request(APP, &settings, &follow), Delivery::Older);
     assert!(!forward(APP, &settings, &[file]));
     listener.set_nonblocking(true).unwrap();
     let mut probes = 0;
@@ -126,12 +134,9 @@ fn legacy_first_is_detected_without_payload_and_registration_waits_for_exit() {
     let path = scratch("legacy-first");
     let settings = path.join("settings.ini");
     let (old_listener, old_lock) = legacy_start(&path);
-    // A positively identifiable Unix predecessor must hold an advisory lock, unlike
-    // the original lockless legacy build which can only give a liveness hint.
-    #[cfg(unix)]
-    old_lock.try_lock().unwrap();
     assert!(alive(&settings));
-    assert!(!wait_gone(&settings, Duration::from_millis(60)));
+    let clock = ManualClock::new();
+    assert!(!wait_gone_on(&settings, Duration::ZERO, &clock));
     let request = Request {
         text: Some("never send this to an old listener".into()),
         ..Request::new(path.join("private.md"))
@@ -142,11 +147,10 @@ fn legacy_first_is_detected_without_payload_and_registration_waits_for_exit() {
         &settings,
         std::slice::from_ref(&request.path)
     ));
-    let rx = listen_requests_waking(APP, &settings, || {}).expect("deferred listener");
-    // Keep the predecessor past the old startup deadline. This same receiver must
-    // still become reachable after the predecessor goes away.
-    delay(STARTUP + POLL);
-    assert!(!port_file(&settings).exists());
+    let (waiting, release) = pause_legacy();
+    let rx = listen_on(APP, &settings, waiting);
+    assert!(matches!(discovery(&settings), Discovery::Deferred));
+    assert!(!authenticated_port_file(&settings).exists());
     old_listener.set_nonblocking(true).unwrap();
     let mut probes = 0;
     while let Ok((mut stream, _)) = old_listener.accept() {
@@ -162,11 +166,26 @@ fn legacy_first_is_detected_without_payload_and_registration_waits_for_exit() {
         );
     }
     drop((old_listener, old_lock));
-    assert!(!legacy_predecessor(&settings));
+    assert!(!legacy::predecessor(&settings, CONNECT));
+    release.send(()).unwrap();
+    await_publication(&rx);
     fs::write(&request.path, b"note").unwrap();
     assert_eq!(deliver_request(APP, &settings, &request), Delivery::Taken);
     assert_eq!(rx.recv_timeout(CONNECT).unwrap().text, request.text);
-    retire(path, rx);
+    drop(rx);
+    remove(path);
+}
+
+fn pause_legacy() -> (impl Clock, std::sync::mpsc::Sender<()>) {
+    let (release, gate) = channel();
+    let gate = std::sync::Mutex::new(Some(gate));
+    let waiting = ManualClock::new().with_pause(move |clock, delay| {
+        if let Some(gate) = gate.lock().unwrap().take() {
+            gate.recv_timeout(READ_DEADLINE).unwrap();
+        }
+        clock.advance(delay);
+    });
+    (waiting, release)
 }
 
 #[test]
@@ -174,21 +193,37 @@ fn the_v2_listener_publishes_at_the_deadline_even_if_the_predecessor_releases_la
     let path = scratch("legacy-past-deadline");
     let settings = path.join("settings.ini");
     let legacy = legacy_start(&path);
-    #[cfg(unix)]
-    legacy.1.try_lock().unwrap();
-    assert!(legacy_predecessor(&settings));
-    let rx = listen_requests_waking(APP, &settings, || {}).unwrap();
-    assert!(matches!(discovery(&settings), Discovery::Starting));
+    assert!(legacy::predecessor(&settings, CONNECT));
+    let dir = directory(&settings, true).unwrap();
+    Record::publish(&dir, 12345).unwrap();
+    drop(dir);
+    let (paused, at_pause) = channel();
+    let (next, step) = channel::<Duration>();
+    let step = std::sync::Mutex::new(step);
+    let clock = ManualClock::new();
+    let waiting = clock.clone().with_pause(move |clock, delay| {
+        assert_eq!(delay, POLL);
+        paused.send(()).unwrap();
+        clock.advance(step.lock().unwrap().recv_timeout(READ_DEADLINE).unwrap());
+    });
+    let rx = listen_on(APP, &settings, waiting);
+    at_pause.recv_timeout(READ_DEADLINE).unwrap();
+    assert!(matches!(discovery(&settings), Discovery::Deferred));
     assert!(
-        wait_for_record(
-            &settings,
-            Instant::now() + LEGACY_DEFER + READ_DEADLINE,
-            std::thread::sleep
-        )
-        .is_some(),
-        "v2 publishes even though the predecessor still holds its lock"
+        !authenticated_port_file(&settings).exists(),
+        "no stale record"
     );
-    assert!(legacy_predecessor(&settings));
+    let no_wait = clock
+        .clone()
+        .with_pause(|_, _| panic!("do not wait for a deferred listener"));
+    assert!(exchange_on(&settings, |_| unreachable!(), &no_wait).is_none());
+    assert!(serve(APP, &settings, |_, _| unreachable!(), no_wait).is_none());
+    assert!(!wait_gone_on(&settings, Duration::ZERO, &clock));
+    next.send(LEGACY_DEFER - POLL).unwrap();
+    at_pause.recv_timeout(READ_DEADLINE).unwrap();
+    assert!(matches!(discovery(&settings), Discovery::Deferred));
+    next.send(POLL).unwrap();
+    await_publication(&rx);
     let first = Request::document("first", "");
     assert_eq!(deliver_request(APP, &settings, &first), Delivery::Taken);
     assert_eq!(rx.recv_timeout(READ_DEADLINE).unwrap().doc, first.doc);
@@ -196,34 +231,31 @@ fn the_v2_listener_publishes_at_the_deadline_even_if_the_predecessor_releases_la
     let second = Request::document("second", "");
     assert_eq!(deliver_request(APP, &settings, &second), Delivery::Taken);
     assert_eq!(rx.recv_timeout(READ_DEADLINE).unwrap().doc, second.doc);
-    retire(path, rx);
+    drop(rx);
+    remove(path);
 }
 
 #[cfg(unix)]
 #[test]
-fn a_reused_legacy_port_does_not_delay_restart_or_registration() {
+fn a_retired_legacy_record_cannot_report_an_unrelated_listener_as_older() {
     let path = scratch("legacy-reused");
     let settings = path.join("settings.ini");
-    let (unrelated, unlocked) = legacy_start(&path);
-    drop(unlocked);
-    assert!(
-        alive(&settings),
-        "a bare legacy connection is still a liveness hint"
-    );
-    assert!(wait_gone(&settings, Duration::from_millis(60)));
-    let rx = listen_requests_waking(APP, &settings, || {}).unwrap();
-    assert!(
-        port_file(&settings).exists(),
-        "registration is not deferred"
-    );
+    let (unrelated, _) = legacy_start(&path);
+    let clock = ManualClock::new().with_pause(|clock, _| clock.advance(LEGACY_DEFER));
+    let rx = listen_on(APP, &settings, clock);
+    await_publication(&rx);
+    assert!(!port_file(&settings).exists());
     let request = Request::document("one", "One");
     assert_eq!(deliver_request(APP, &settings, &request), Delivery::Taken);
     assert_eq!(rx.recv_timeout(CONNECT).unwrap().doc, request.doc);
     let mut probe = accept_legacy_probe(&unrelated).expect("a legacy liveness probe was queued");
     probe.set_read_timeout(Some(CONNECT)).unwrap();
     assert_eq!(probe.read(&mut [0; 1]).unwrap(), 0, "no payload");
+    drop(rx);
+    assert!(!alive(&settings));
+    assert_eq!(deliver_request(APP, &settings, &request), Delivery::Nobody);
     drop(unrelated);
-    retire(path, rx);
+    remove(path);
 }
 
 #[cfg(unix)]
@@ -269,9 +301,12 @@ fn legacy_second_cannot_overwrite_the_versioned_listener_or_take_its_lock() {
     let path = scratch("legacy-second");
     let settings = path.join("settings.ini");
     let rx = listen_requests_waking(APP, &settings, || {}).unwrap();
-    let secure_record = fs::read(port_file(&settings)).unwrap();
+    let secure_record = fs::read(authenticated_port_file(&settings)).unwrap();
     let legacy = legacy_start(&path);
-    assert_same_record(&secure_record, &fs::read(port_file(&settings)).unwrap());
+    assert_same_record(
+        &secure_record,
+        &fs::read(authenticated_port_file(&settings)).unwrap(),
+    );
     assert!(alive(&settings));
     let request = Request {
         text: Some("only the new listener sees this".into()),
@@ -321,7 +356,7 @@ fn discovery_waits_for_this_generation_instead_of_returning_the_stale_port() {
     );
     let port = new.local_addr().unwrap().port();
     let mut lock = None;
-    let record = wait_for_record(&settings, Instant::now() + STARTUP, |_| {
+    let record = wait_for_record(&settings, Instant::now() + STARTUP, Instant::now, |_| {
         let (held, _) = registration
             .take()
             .expect("discovery retries")
@@ -341,7 +376,7 @@ fn record_and_lock_refuse_a_non_file() {
     let path = scratch("not-a-file");
     let settings = path.join("settings.ini");
     let dir = directory(&settings, true).unwrap();
-    fs::create_dir(port_file(&settings)).unwrap();
+    fs::create_dir(authenticated_port_file(&settings)).unwrap();
     fs::create_dir(private_dir(&settings).join(record::file_name(record::LOCK).as_ref())).unwrap();
     assert!(Record::load(&dir).is_none());
     assert!(record::lock(&dir, true).is_none());
@@ -395,7 +430,7 @@ fn private_directory_record_and_lock_do_not_follow_links_or_open_fifos() {
     let path = scratch("nofollow");
     let settings = path.join("settings.ini");
     let dir = directory(&settings, true).unwrap();
-    let port = port_file(&settings);
+    let port = authenticated_port_file(&settings);
     let lock = private_dir(&settings).join(record::file_name(record::LOCK).as_ref());
     Record::publish(&dir, 12345).unwrap();
     let alternate = port.with_extension("alternate");
@@ -424,16 +459,6 @@ fn private_directory_record_and_lock_do_not_follow_links_or_open_fifos() {
     fs::remove_file(private).unwrap();
     fs::remove_dir_all(moved).unwrap();
     remove(path);
-}
-
-fn delay(by: Duration) {
-    // No sleeps as synchronization: this is an intentional protocol delay, with the only
-    // sender kept alive so timeout, not disconnection, is what releases the gate.
-    let (_gate, waiting) = channel::<()>();
-    assert_eq!(
-        waiting.recv_timeout(by),
-        Err(std::sync::mpsc::RecvTimeoutError::Timeout)
-    );
 }
 
 fn gated_check() -> (
@@ -884,21 +909,23 @@ fn text_with_two_destinations_is_rejected_before_any_request_is_queued() {
 }
 
 #[test]
-fn a_slow_challenge_then_a_slow_acknowledgement_does_not_lose_delivery() {
+fn the_acknowledgement_gets_a_fresh_budget_after_the_challenge_and_upload() {
     let path = scratch("slow-reply");
     let settings = path.join("settings.ini");
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     let dir = directory(&settings, true).unwrap();
-    let (lock, record) = hold_lock(&dir, std::thread::sleep)
+    let (lock, record) = hold_lock(&dir, |_| unreachable!())
         .unwrap()
         .publish(&dir, listener.local_addr().unwrap().port())
         .unwrap();
+    let clock = ManualClock::new();
+    let peer_clock = clock.clone();
     let peer = std::thread::spawn(move || {
         let (stream, _) = listener.accept().unwrap();
         let mut reader = BufReader::new(&stream);
         let mut writer = &stream;
         stream.set_read_timeout(Some(READ_DEADLINE)).unwrap();
-        delay(Duration::from_millis(850));
+        peer_clock.advance(Duration::from_millis(850));
         wire::authenticate(&mut reader, &mut writer, &record.key).unwrap();
         assert_eq!(
             wire::header(&mut reader, APP).unwrap(),
@@ -907,71 +934,25 @@ fn a_slow_challenge_then_a_slow_acknowledgement_does_not_lose_delivery() {
         let mut text = [0; 4];
         reader.read_exact(&mut text).unwrap();
         assert_eq!(&text, b"note");
-        delay(Duration::from_millis(850));
         writer.write_all(b"ok doc\n").unwrap();
     });
     let request = Request {
         text: Some("note".into()),
         ..Request::document("one", "")
     };
-    assert_eq!(deliver_request(APP, &settings, &request), Delivery::Taken);
+    let reply = exchange_on(
+        &settings,
+        |writer| {
+            writer.write_all(&request.to_wire(APP))?;
+            // By the time the upload finishes the original read window is past.
+            // A fresh acknowledgement window must still let us read the reply.
+            clock.advance(READ_DEADLINE);
+            Ok(0)
+        },
+        &clock,
+    );
+    assert_eq!(reply.as_deref(), Some(OK_DOC));
     peer.join().unwrap();
     drop((lock, dir));
     remove(path);
-}
-
-#[test]
-fn the_receiver_allows_slow_progress_in_both_the_header_and_text_phases() {
-    let path = scratch("slow-upload");
-    let settings = path.join("settings.ini");
-    let rx = listen_requests_waking(APP, &settings, || {}).unwrap();
-    let record = instance_record(&settings).unwrap();
-    let stream = connect(record.port, CONNECT).unwrap();
-    let mut reader = BufReader::new(&stream);
-    stream.set_read_timeout(Some(READ_DEADLINE)).unwrap();
-    let mut writer = &stream;
-    let proof = wire::challenge(&mut reader, &mut writer, &record.key).unwrap();
-    writer.write_all(&proof).unwrap();
-    writer.write_all(b"test-app\n?doc=one\n?text=4\n").unwrap();
-    delay(Duration::from_millis(1100));
-    writer.write_all(b"\nno").unwrap();
-    delay(Duration::from_millis(1100));
-    writer.write_all(b"te").unwrap();
-    assert_eq!(wire::reply(&mut reader).as_deref(), Some(OK_DOC));
-    assert_eq!(
-        rx.recv_timeout(CONNECT).unwrap().text.as_deref(),
-        Some("note")
-    );
-    retire(path, rx);
-}
-
-#[test]
-fn header_progress_does_not_extend_the_overall_read_deadline() {
-    let path = scratch("header-overall-deadline");
-    let settings = path.join("settings.ini");
-    let rx = listen_requests_waking(APP, &settings, || {}).unwrap();
-    let record = instance_record(&settings).unwrap();
-    let stream = connect(record.port, CONNECT).unwrap();
-    stream.set_nodelay(true).unwrap();
-    stream.set_read_timeout(Some(READ_DEADLINE)).unwrap();
-    let mut reader = BufReader::new(&stream);
-    let mut writer = &stream;
-    let proof = wire::challenge(&mut reader, &mut writer, &record.key).unwrap();
-    writer.write_all(&proof).unwrap();
-    writer.write_all(b"test-app\n?doc=late\n").unwrap();
-    // Every individual gap is well within the read timeout; the terminating blank line
-    // comes after the total budget, not just after one long pause.
-    let step = Duration::from_millis(750);
-    delay(step);
-    writer.write_all(b"?title=still\n").unwrap();
-    delay(step);
-    writer.write_all(b"?from=progress\n").unwrap();
-    delay(step);
-    _ = writer.write_all(b"\n");
-    assert!(wire::reply(&mut reader).is_none());
-    assert!(rx.try_recv().is_err());
-    let valid = Request::document("next", "");
-    assert_eq!(deliver_request(APP, &settings, &valid), Delivery::Taken);
-    assert_eq!(rx.recv_timeout(READ_DEADLINE).unwrap().doc, valid.doc);
-    retire(path, rx);
 }
