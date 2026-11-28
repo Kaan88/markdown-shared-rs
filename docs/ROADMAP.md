@@ -372,3 +372,10 @@ F7 = L5, F8 = F7 (deferred); T1 = T1, T3 = T2, T6 = row damage, part of T1, T7 =
 - F1–F2: clipped plan rename hits and click counting in field padding — implemented; not seen by a person.
 - Follow-up review (U2/U3/U5): take the AppImage claim only after the download, recover abandoned
   local claims, and preserve a short first clipboard line even when the remaining text is large.
+
+## Windows file identity for filing note parts
+
+- Refuse hard-linked aliases in `mdshared-app`'s `runs::start_parts` on Windows — implemented on
+  `feat/win-file-id`, not merged; [feature notes](FEATURES.md#windows-file-identity-for-filing-note-parts-mdshared-app).
+- Follow-up: read the final path component without following a reparse point, test the Windows
+  file-ID query directly, and document the limits of the one-time identity check.
