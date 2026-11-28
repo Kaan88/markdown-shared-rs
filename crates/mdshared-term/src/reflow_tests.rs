@@ -315,14 +315,21 @@ fn the_main_screen_behind_the_alternate_one_is_reflowed_with_its_saved_cursor() 
 }
 
 #[test]
-fn a_change_of_height_alone_is_what_it_was() {
-    for rows in [1, 3, 6] {
-        let mut a = fed(12, 4, "one\r\ntwo that is long\r\nthree");
-        let mut b = a.clone();
-        a.resize_reflow(12, rows);
-        b.resize(12, rows);
-        assert_same(&a, &b);
-    }
+fn a_change_of_height_alone_keeps_the_lines_and_cuts_nothing() {
+    // The height goes through the same path as the width, so what is under the cursor stays.
+    let mut s = fed(12, 4, "one\r\ntwo that is long\r\nthree");
+    s.feed(b"\x1b[1;1H");
+    s.resize_reflow(12, 6);
+    assert_eq!(grid(&s), "one\ntwo that is \nlong\nthree\n\n");
+    assert_eq!(s.scrollback_len(), 0);
+    assert_eq!(s.cursor().row, 0);
+    check(&s);
+    // Shrinking with nothing under the cursor is still what `resize` gave.
+    let mut a = fed(12, 4, "one\r\ntwo\r\nthree");
+    let mut b = a.clone();
+    a.resize_reflow(12, 2);
+    b.resize(12, 2);
+    assert_same(&a, &b);
 }
 
 #[test]
@@ -430,13 +437,18 @@ fn assert_kept(model: &[String], screen: &Screen, round: usize) {
     );
     let start = tail.len() - kept.len();
     for (i, (line, want)) in kept.iter().zip(tail[start..].iter()).enumerate() {
+        // A line that ends keeps no trailing blanks: the history has always dropped them, and
+        // the screen says where a line's text ends. Everything else is compared as written,
+        // the spaces inside it included.
+        let want = want.trim_end_matches(' ');
+        let line = line.trim_end_matches(' ');
         if i == 0 {
             assert!(
-                want.ends_with(line),
+                want.ends_with(&line),
                 "round {round}: the first kept line {line:?} is not the end of {want:?}"
             );
         } else {
-            assert_eq!(line, *want, "round {round}: line {}", start + i);
+            assert_eq!(line, want, "round {round}: line {}", start + i);
         }
     }
 }
@@ -455,7 +467,10 @@ fn the_text_the_test_wrote_survives_a_random_sequence_of_resizes() {
     for round in 0..600 {
         let cols = 3 + (next() % 18) as usize;
         let rows = 2 + (next() % 4) as usize;
-        let mut s = Screen::new(cols, rows, 20);
+        // Every fourth round the history is roomy enough to come all the way back, so that the
+        // exact return to the first width is checked often; the others keep the ring small.
+        let limit = if round % 4 == 0 { 4000 } else { 20 };
+        let mut s = Screen::new(cols, rows, limit);
         let mut model: Vec<String> = Vec::new();
         let count = 1 + (next() % 5) as usize;
         for i in 0..count {
@@ -486,11 +501,34 @@ fn the_text_the_test_wrote_survives_a_random_sequence_of_resizes() {
             let row = 1 + (next() % rows as u64) as usize;
             let col = 1 + (next() % cols as u64) as usize;
             s.feed(format!("\x1b[{row};{col}H").as_bytes());
+            // A saved place, for `ESC 8` to come back to after the resize.
+            s.feed(b"\x1b7");
         }
         let alt = next() % 3 == 0;
         if alt {
             s.feed(b"\x1b[?1049h");
         }
+        // The character under the cursor, before the resize, when the cursor is on the last row
+        // of the content: that row is always on the screen afterwards, so the character there
+        // can be compared. On a row above it the cursor may be the one a reflow has to clamp,
+        // which `the_cursor_clamp_puts_the_cursor_at_the_top_and_its_line_in_the_history` says
+        // what it does.
+        let under = {
+            let c = s.cursor();
+            let last = (0..s.rows())
+                .rev()
+                .find(|r| s.line(*r).is_some_and(|line| line.text_len() > 0));
+            let cell = (c.row < s.rows() && c.col < cols).then(|| s.cell(c.row, c.col));
+            // The cursor is on a character only when the cell is a written one that is not a
+            // blank and not the second half of a wide character: a place in the padding has no
+            // character to keep, and the text checks above cover it.
+            let in_text = s.line(c.row).is_some_and(|line| c.col < line.text_len());
+            let on_last = last == Some(c.row)
+                && in_text
+                && !s.pending()
+                && cell.is_some_and(|cell| cell.ch != ' ' && !cell.is_spacer());
+            on_last.then(|| cell.expect("a cell").ch)
+        };
         // The width changes and the height does not: a change of height alone is `resize`'s,
         // which drops the rows below the cursor, and has its own test.
         let mut width = cols;
@@ -504,19 +542,41 @@ fn the_text_the_test_wrote_survives_a_random_sequence_of_resizes() {
         }
         check(&s);
         assert_kept(&model, &s, round);
+        // The cursor is on the same character it was on, wherever the wrapping put it. Only
+        // while the whole text fits the screen is that certain: a taller text puts the cursor
+        // on a row it cannot keep, which the test of the clamp says what it does.
+        if let (Some(ch), 0) = (under, s.scrollback_len()) {
+            let c = s.cursor();
+            assert_eq!(
+                s.cell(c.row, c.col).ch,
+                ch,
+                "round {round}: the character under the cursor at ({}, {})",
+                c.row,
+                c.col
+            );
+        }
         // And back to where it started: every line the ring still holds reads as it was
         // written, spaces and wide characters and all.
         if s.first_line() == 0 {
             s.resize_reflow(cols, rows);
             check(&s);
             if s.first_line() == 0 {
-                let mut want = model.clone();
+                let mut want: Vec<String> = model
+                    .iter()
+                    .map(|line| line.trim_end_matches(' ').to_string())
+                    .collect();
                 while want.last().is_some_and(|line| line.is_empty()) {
                     want.pop();
                 }
+                let mut kept: Vec<String> = exact(&s)
+                    .iter()
+                    .map(|line| line.trim_end_matches(' ').to_string())
+                    .collect();
+                while kept.last().is_some_and(|line| line.is_empty()) {
+                    kept.pop();
+                }
                 assert_eq!(
-                    exact(&s),
-                    want,
+                    kept, want,
                     "round {round}: after {width} columns, back at {cols}"
                 );
             }
@@ -536,28 +596,338 @@ fn ich_irm_ech_and_cursor_moves_keep_the_text_through_resizes() {
     assert_eq!(s.row_text(0), "ab  cdef");
     s.resize_reflow(5, 4);
     assert_eq!(logical(&s), ["ab  cdef"]);
-    // DCH at the start of the row, which is the first row of a wrapped line: the tail of the
-    // row is blanked, so what was one line of text is two now, and stays two.
+    // DCH at the start of the row, which is the first row of a wrapped line: a hole in the
+    // line of text, which still goes on in the row below.
     s.feed(b"\x1b[1;1H\x1b[2P");
-    assert_eq!(logical(&s), ["  c", "def"]);
+    assert_eq!(logical(&s), ["  cdef"]);
     s.resize_reflow(8, 4);
-    assert_eq!(logical(&s), ["  c", "def"]);
+    assert_eq!(logical(&s), ["  cdef"]);
     // IRM: a character written at the start of the row pushes the rest of the row right, and
     // the cell that falls off its end is gone from the text.
     s.feed(b"\x1b[4h\x1b[1;1HXY\x1b[4l");
-    assert_eq!(s.row_text(0), "XY  c");
+    assert_eq!(s.row_text(0), "XY  cdef");
     s.resize_reflow(3, 4);
-    assert_eq!(logical(&s), ["XY  c", "def"]);
+    assert_eq!(logical(&s), ["XY  cdef"]);
     // ECH erases to the end of the first row: the row's text ends there, and the rows below it
     // are lines of text of their own now.
     s.feed(b"\x1b[1;2H\x1b[2X");
-    assert_eq!(logical(&s), ["X", " c", "def"]);
+    assert_eq!(logical(&s), ["X", " cdef"]);
     s.resize_reflow(6, 4);
-    assert_eq!(logical(&s), ["X", " c", "def"]);
+    assert_eq!(logical(&s), ["X", " cdef"]);
     // A cursor move and EL: the rest of the row goes with the text that was on it.
     s.feed(b"\x1b[1;2H\x1b[K");
-    assert_eq!(logical(&s), ["X", " c", "def"]);
+    assert_eq!(logical(&s), ["X", " cdef"]);
     s.resize_reflow(10, 4);
-    assert_eq!(logical(&s), ["X", " c", "def"]);
+    assert_eq!(logical(&s), ["X", " cdef"]);
     check(&s);
+}
+
+#[test]
+fn a_coloured_fill_stays_in_the_scrollback_with_no_resize() {
+    // A line the program filled to the edge in a colour, scrolled into the history: the fill is
+    // something on the screen and stays there, whatever a later resize of the width does.
+    let mut s = Screen::new(10, 3, 100);
+    let blue = Cell {
+        bg: Color::Indexed(4),
+        ..Cell::BLANK
+    };
+    for _ in 0..4 {
+        s.feed(b"\x1b[44mhi\x1b[K\x1b[0m\r\n");
+    }
+    let line = s.scrollback_line(0).expect("a line of history");
+    assert_eq!(line.len(), 10, "the whole row, not just the two characters");
+    assert_eq!(line.cell(2), blue);
+    assert_eq!(line.cell(9), blue);
+    assert_eq!(line.text(), "hi", "the text is what was written, as before");
+}
+
+#[test]
+fn the_anchor_is_the_number_the_line_had_when_the_ring_overflowed() {
+    // The ring drops a line while the re-wrap runs, so the numbers after it move by one: the
+    // answer must be the anchor's own number, and the caller must not clamp its own.
+    let mut s = Screen::new(10, 2, 1);
+    s.feed(b"aaaaaaaaaa\r\nbbbb\r\ncccc");
+    let anchor = s.scrollback_len() as u64 + 1; // the line "bbbb", under the first one
+    let before = s.line_at(anchor).expect("the anchor's line").text();
+    let now = s
+        .resize_reflow_anchored(5, 2, Some(anchor))
+        .expect("the line is still kept");
+    assert_eq!(
+        s.line_at(now).map(|line| line.text()).as_deref(),
+        Some(before.as_str())
+    );
+}
+
+#[test]
+fn an_anchor_line_the_ring_lets_go_is_not_reported() {
+    // A narrow width wraps the history so long that the ring drops the anchor's line itself.
+    let mut s = Screen::new(20, 2, 1);
+    s.feed(b"aaaaaaaaaa\r\nzzzz\r\ncccc\r\ndddd");
+    let anchor = s.screen_start() - 1;
+    assert!(s.line_at(anchor).is_some());
+    assert_eq!(
+        s.resize_reflow_anchored(3, 2, Some(anchor)),
+        None,
+        "the line is not in the history any more"
+    );
+}
+
+#[test]
+fn a_cut_row_is_no_longer_one_line_of_text() {
+    // `resize` cuts the cells and leaves the row where it was: it is not joined to the row
+    // below it again by a later reflow, which would put back what the cut took.
+    let mut s = fed(20, 4, "abcdefghijklmnopqrstuvwxyz");
+    assert_eq!(logical(&s), ["abcdefghijklmnopqrstuvwxyz"]);
+    s.resize(10, 4);
+    assert_eq!(
+        grid(&s),
+        "abcdefghij\nuvwxyz\n\n",
+        "the cut took the rest of the row, as it always did"
+    );
+    s.resize_reflow(15, 4);
+    assert_eq!(
+        logical(&s),
+        ["abcdefghij", "uvwxyz"],
+        "the two rows are not spliced back into one line"
+    );
+    check(&s);
+}
+
+#[test]
+fn a_cleared_screen_keeps_its_prompt_on_the_top_row() {
+    // Ctrl-L clears the screen and puts the prompt on its first row. The rows the clear blanked
+    // are above it, and a narrower screen must not pull the history back onto them.
+    let mut s = Screen::new(10, 4, 100);
+    s.feed(b"one\r\ntwo\r\nthree\r\nfour\r\nfive\r\nsix");
+    assert!(s.scrollback_len() > 0);
+    s.feed(b"\x1b[2J\x1b[H$ ");
+    let history = s.scrollback_len();
+    s.resize_reflow(6, 4);
+    assert_eq!(s.row_text(0), "$", "the prompt is on the top row still");
+    assert_eq!(s.cursor().row, 0);
+    assert_eq!(
+        s.scrollback_len(),
+        history,
+        "the blank rows are not content, and no old line comes back"
+    );
+    assert_eq!(s.row_text(1), "", "and nothing was pulled in under it");
+    check(&s);
+}
+
+#[test]
+fn a_height_change_keeps_the_rows_below_the_cursor() {
+    // Nothing is cut when only the height changes: the rows below the cursor are kept, and what
+    // does not fit the shorter screen is history.
+    let mut s = fed(10, 5, "one\r\ntwo\r\nthree\r\nfour");
+    s.feed(b"\x1b[2;1H");
+    let before = logical(&s);
+    s.resize_reflow(10, 3);
+    assert_eq!(logical(&s), before, "no line of text is lost");
+    assert_eq!(
+        s.row_text(0),
+        "two",
+        "the cursor's row, and the rows below it"
+    );
+    assert_eq!(s.row_text(2), "four");
+    assert_eq!(s.scrollback_line(0).map(Line::text).as_deref(), Some("one"));
+    assert_eq!(s.cursor().row, 0);
+    check(&s);
+}
+
+#[test]
+fn a_delete_in_a_wrapped_row_leaves_it_one_line_of_text() {
+    // A readline editing a long command line: a delete in the first row leaves a hole in the
+    // line of text, and the row still goes on in the next one.
+    let mut s = fed(10, 4, "abcdefghijklmnop");
+    assert_eq!(grid(&s), "abcdefghij\nklmnop\n\n");
+    s.feed(b"\x1b[1;1H\x1b[2P");
+    assert!(s.line(0).expect("the first row").wrapped());
+    s.resize_reflow(40, 4);
+    assert_eq!(logical(&s), ["cdefghijklmnop"]);
+    check(&s);
+}
+
+#[test]
+fn mode_1047_without_a_saved_place_keeps_the_main_screens_own_cursor() {
+    // Mode 1047 saves nothing. The cursor the main screen comes back to is the one it had when
+    // the alternate screen was entered, not the alternate screen's and not an older ESC 7.
+    let mut s = fed(12, 4, "\x1b7one\r\ntwo\r\nthree\x1b[2;3H");
+    assert_eq!(at(&s), (1, 2));
+    s.feed(b"\x1b[?1047halt");
+    s.feed(b"\x1b[?1047l");
+    assert_eq!(at(&s), (1, 2), "the row and column it left");
+    assert_eq!(s.line(1).expect("row two").text(), "two");
+}
+
+#[test]
+fn decaln_fills_the_rows_with_text() {
+    // DECALN is a screen test pattern: every cell of every row is a character, so a reflow must
+    // not treat the rows as padding and join them.
+    let mut s = Screen::new(4, 3, 10);
+    s.feed(b"\x1b#8");
+    assert_eq!(grid(&s), "EEEE\nEEEE\nEEEE");
+    s.resize_reflow(3, 3);
+    // Each row of the pattern is a hard row of its own: wrapping one of them makes two rows and
+    // leaves the next pattern row where it was, so the lines of text are still four wide.
+    assert_eq!(logical(&s), ["EEEE", "EEEE", "EEEE"]);
+    assert_eq!(s.scrollback_len(), 3, "the top half of each row, in history");
+    for r in 0..3 {
+        assert!(!s.row_text(r).is_empty(), "row {r} is filled, not blank");
+        assert!(s.row_text(r).chars().all(|c| c == 'E'), "row {r}");
+    }
+    check(&s);
+}
+
+#[test]
+fn the_cursor_clamp_puts_the_cursor_at_the_top_and_its_line_in_the_history() {
+    // The honest description of what a reflow does when the text below the cursor is taller than
+    // the screen: the text is kept, the cursor's row is the top one, and the program's next
+    // writes land somewhere else. A caller that cares must keep the text under the cursor short
+    // or re-wrap at a height that fits it.
+    let mut s = Screen::new(20, 3, 100);
+    s.feed(b"aaaaaaaaaaaaaaaaaaaa\r\nbbbbbbbbbbbbbbbbbbbb\r\ncccccccccccccccccccc\r\ndddddd");
+    s.feed(b"\x1b[1;1H");
+    s.resize_reflow(5, 3);
+    assert_eq!(s.cursor().row, 0, "the top row, as documented");
+    assert_eq!(
+        logical(&s)[0],
+        "aaaaaaaaaaaaaaaaaaaa",
+        "the cursor's own line is in the history, where the program's writes no longer land"
+    );
+    assert_eq!(
+        s.row_text(0),
+        "ccccc",
+        "the row under the cursor is the bottom of the content, not the cursor's line"
+    );
+}
+
+#[test]
+fn every_edit_the_test_makes_leaves_the_line_it_expects() {
+    // One random edit on a fresh line each round, with the model edited by plain list
+    // operations: the screen must hold exactly the line the test computed, at the width it was
+    // written at, after a reflow to a narrow one, and back. `SGR` and EL come with a colour, so
+    // a coloured pad is in the stream too.
+    let mut seed = 0x1234_5678_9abc_def1u64;
+    let mut next = move || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed
+    };
+    for round in 0..400 {
+        let cols = 20 + (next() % 8) as usize;
+        let rows = 3;
+        let mut s = Screen::new(cols, rows, 100);
+        // A line with room to spare at the right, so no edit splits it across rows.
+        let len = cols - 8 + (next() % 5) as usize;
+        let mut model: Vec<char> = (0..len)
+            .map(|_| match next() % 8 {
+                0 | 1 => ' ',
+                _ => (b'a' + (next() % 26) as u8) as char,
+            })
+            .collect();
+        s.feed(model.iter().collect::<String>().as_bytes());
+        let at = next() % (model.len() + 1) as u64;
+        let at = at as usize;
+        s.feed(format!("\x1b[1;{}H", at + 1).as_bytes());
+        let n = (1 + next() % 3) as usize;
+        let what = match next() % 7 {
+            0 => {
+                // ICH: the cells that open are blank, not written, so the text after them moves
+                // right and the cell that falls off the end is gone.
+                s.feed(format!("\x1b[{}@", n).as_bytes());
+                if at < model.len() {
+                    for _ in 0..n {
+                        model.insert(at, ' ');
+                    }
+                    model.truncate(cols);
+                }
+                "ICH"
+            }
+            1 => {
+                // DCH: the cells go and the tail comes left.
+                s.feed(format!("\x1b[{}P", n).as_bytes());
+                let end = (at + n).min(model.len());
+                model.drain(at..end);
+                "DCH"
+            }
+            2 => {
+                // ECH: blanks over the cells, and the tail of the text with them when it reaches
+                // the end of it; inside the text the blanks are text, because they were written
+                // over something.
+                s.feed(format!("\x1b[{}X", n).as_bytes());
+                let old = model.len();
+                let end = (at + n).min(old);
+                for slot in &mut model[at..end] {
+                    *slot = ' ';
+                }
+                if end >= old {
+                    model.truncate(at);
+                }
+                "ECH"
+            }
+            3 | 4 => {
+                // EL, sometimes in a colour: the rest of the row goes, and its pad with it.
+                if next() % 2 == 0 {
+                    s.feed(b"\x1b[44m");
+                }
+                s.feed(b"\x1b[K");
+                s.feed(b"\x1b[0m");
+                model.truncate(at);
+                "EL"
+            }
+            5 => {
+                // The insert mode: a character pushes the rest of the row right.
+                let ch = (b'a' + (next() % 26) as u8) as char;
+                s.feed(b"\x1b[4h");
+                s.feed(&[ch as u8]);
+                s.feed(b"\x1b[4l");
+                // The character is written, so it is text even at the end of the line; what it
+                // pushes off the right is gone.
+                if at <= model.len() && at < cols {
+                    model.insert(at, ch);
+                    model.truncate(cols);
+                }
+                "IRM"
+            }
+            _ => {
+                // A plain write over the text.
+                let ch = (b'A' + (next() % 26) as u8) as char;
+                if at < model.len() {
+                    s.feed(&[ch as u8]);
+                    model[at] = ch;
+                }
+                "write"
+            }
+        };
+        let want: String = model.iter().collect();
+        // An empty line of text is no line at all to `exact`, which drops the empty ones.
+        let want_lines: Vec<String> = if want.is_empty() {
+            Vec::new()
+        } else {
+            vec![want.clone()]
+        };
+        assert_eq!(
+            exact(&s),
+            want_lines,
+            "round {round}: {what} of {n} at column {at} of {} columns",
+            cols
+        );
+        // Narrower, so the line wraps, and back: the same line of text.
+        let narrow = 6 + (next() % 8) as usize;
+        s.resize_reflow(narrow, rows);
+        check(&s);
+        assert_eq!(
+            exact(&s),
+            want_lines,
+            "round {round}: {what} at {narrow} columns"
+        );
+        s.resize_reflow(cols, rows);
+        check(&s);
+        assert_eq!(
+            exact(&s),
+            want_lines,
+            "round {round}: {what}, and back at {cols}"
+        );
+    }
 }

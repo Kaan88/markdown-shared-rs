@@ -60,7 +60,8 @@ impl Screen {
                 line.cells[col..].rotate_left(n);
                 let cols = line.cells.len();
                 line.cells[cols - n..].fill(blank);
-                line.wrapped = false;
+                // The row still goes on in the next one: what was deleted is a hole in the
+                // line of text, not its end.
                 // The text loses the cells that were deleted out of it.
                 if col < line.text_len {
                     let gone = n.min(line.text_len - col);
@@ -362,7 +363,7 @@ impl Screen {
                     ..Cell::BLANK
                 };
                 for line in &mut self.grid {
-                    *line = Line::blank(self.cols, fill);
+                    *line = Line::from_cells(vec![fill; self.cols], false, self.cols);
                 }
                 (self.top, self.bottom) = (0, self.rows - 1);
                 self.goto(0, 0);

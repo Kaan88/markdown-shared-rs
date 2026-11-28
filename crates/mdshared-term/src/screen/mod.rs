@@ -168,6 +168,9 @@ pub struct Screen {
     main: Option<Vec<Line>>,
     /// The cursor's row in the main grid when the alternate one was entered.
     main_row: usize,
+    /// Its column and pending wrap then, which mode 47 and 1047 do not save anywhere else.
+    main_col: usize,
+    main_pending: bool,
     scrollback: VecDeque<Line>,
     limit: usize,
     /// How many lines have left the scrollback's far end, ever.
@@ -239,6 +242,8 @@ impl Screen {
             grid: vec![Line::blank(cols, Cell::BLANK); rows],
             main: None,
             main_row: 0,
+            main_col: 0,
+            main_pending: false,
             scrollback: VecDeque::new(),
             limit: scrollback,
             dropped: 0,
@@ -457,10 +462,14 @@ impl Screen {
             self.scrollback.pop_front();
             self.dropped += 1;
         }
-        // Only the cells the line holds text in are worth keeping: the padding after them is
-        // not, and in a line that goes on in the next the blanks before that point are spaces
-        // of its text.
-        line.cells.truncate(line.text_len);
+        // Trailing blanks are not worth keeping, except in a line that goes on in the next:
+        // there they are spaces of the text. Every other cell is kept as the program left it,
+        // colours and all: a coloured fill is something on the screen, not padding. The length
+        // of the text comes down with the cells, since the cells it counted are gone.
+        while !line.wrapped && line.cells.last() == Some(&Cell::BLANK) {
+            line.cells.pop();
+        }
+        line.text_len = line.text_len.min(line.cells.len());
         self.scrollback.push_back(line);
     }
 
@@ -730,8 +739,15 @@ impl Screen {
             let fresh = vec![Line::blank(self.cols, Cell::BLANK); self.rows];
             self.main = Some(std::mem::replace(&mut self.grid, fresh));
             self.main_row = self.row;
+            self.main_col = self.col;
+            self.main_pending = self.pending;
         } else if let Some(main) = self.main.take() {
             self.grid = main;
+            // Modes 47 and 1047 save no cursor, so the main screen comes back where the program
+            // left it when the alternate one was entered. Mode 1049 restores a saved place
+            // after this, which is the same place it saved on the way in.
+            self.row = self.main_row.min(self.rows - 1);
+            self.col = self.main_col.min(self.cols - 1);
         }
         self.modes.alt_screen = on;
         self.pending = false;

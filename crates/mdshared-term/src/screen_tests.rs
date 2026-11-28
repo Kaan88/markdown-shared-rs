@@ -418,7 +418,9 @@ fn the_alternate_screen_comes_empty_and_gives_the_main_one_back() {
         assert_eq!(grid(&s), "    x\n\n");
         s.feed(format!("\x1b[?{n}l").as_bytes());
         assert_eq!(grid(&s), "main\n\n");
-        assert_eq!(at(&s), (2, 2));
+        // Modes 47 and 1047 save no cursor, so the main screen comes back where it was left,
+        // not where the alternate screen's cursor happened to be.
+        assert_eq!(at(&s), (0, 4));
         s.feed(format!("\x1b[?{n}l").as_bytes());
         assert_eq!(grid(&s), "main\n\n");
     }

@@ -212,8 +212,15 @@ impl Line {
     }
 
     pub(crate) fn resize(&mut self, cols: usize) {
+        // A wrapped line whose tail this cut away is no longer one line of text with the line
+        // below it: the cells that came between went with the cut, and joining the two would
+        // invent a line nobody wrote. What is left of it ends here, and so does its text.
+        let cut = self.cells.len() > cols;
         self.cells.resize(cols, Cell::BLANK);
         self.text_len = self.text_len.min(cols);
+        if cut {
+            self.wrapped = false;
+        }
         // A wide character cut in two by the new edge goes altogether, and the cell it leaves
         // is not text.
         if let Some(last) = self.cells.last_mut()

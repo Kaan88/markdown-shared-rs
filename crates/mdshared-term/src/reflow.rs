@@ -54,9 +54,9 @@ pub(crate) struct Spot {
     pub pending: bool,
 }
 
-/// How many places a reflow carries: the cursor, the saved cursor and one the caller holds (a
-/// view's top line, say).
-const PLACES: usize = 3;
+/// How many places a reflow carries: the cursor, the saved cursor, one the caller holds (a
+/// view's top line, say) and the screen's old top row.
+const PLACES: usize = 4;
 
 /// Re-wraps `lines` at `cols` columns, carrying the places in `spots` (their lines are indices
 /// into `lines`) across with the text.

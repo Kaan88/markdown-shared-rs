@@ -94,20 +94,28 @@ impl Screen {
     ///   of that text keeps its place as far as the new width has columns for it, and a cursor
     ///   that hangs past the right edge keeps its pending wrap. The saved cursor of `ESC 7`,
     ///   `CSI s` and mode 1048 follows its text the same way.
-    /// - The grid stays at the end of the buffer, so the rows the new wrapping saved come back
-    ///   out of the scrollback and the rows it added go into it, up to the scrollback's limit
-    ///   (the oldest go when the new wrapping needs more lines than it keeps). The cursor's line
-    ///   stays on the screen: it keeps its row where the text above it wraps to the same height,
-    ///   and when more than a screenful of text ends up below it, it is put on the top row and
-    ///   the lines below the screen are lost, as the lines below the cursor are when rows go.
+    /// - The grid holds the bottom of the content: the empty rows below the last line of text (or
+    ///   below the cursor, whichever is lower) are dropped, the rows the new wrapping added above
+    ///   them go into the scrollback, up to the scrollback's limit, and nothing below is thrown
+    ///   away. Where the content is shorter than the screen the grid starts at the line its top
+    ///   row showed, so a screen cleared with Ctrl-L keeps its prompt on the first row instead of
+    ///   pulling the history it left behind back onto it.
+    /// - The cursor's row is the row of its line of text whenever that line is one of the last
+    ///   `rows` rows of the content. When the text *below* the cursor is taller than the screen
+    ///   the reflow cannot have both and it keeps the text: the cursor is reported on the top row,
+    ///   the line it is really on is in the scrollback, and the program's next writes land on a row
+    ///   that is not part of its line. Nothing is lost, but that is not a screen a program can go
+    ///   on drawing into.
+    /// - A change of height alone goes through the same path, so the rows below the cursor are
+    ///   kept as they are when the width changes: nothing is cut.
     /// - The scroll region becomes the whole screen, the tab stops reach the new columns and
     ///   every row is marked changed.
     ///
     /// The alternate screen is not reflowed: it is a picture the program drew cell by cell, and
-    /// it is cut and padded exactly as [`resize`](Self::resize) does, which is also what a change
-    /// of height alone gives. The primary screen behind it is a text, though, and is joined and
-    /// wrapped again as if it were shown, its cursor and scrollback included, so that leaving the
-    /// alternate screen gives it back re-wrapped rather than cut.
+    /// it is cut and padded exactly as [`resize`](Self::resize) does. The primary screen behind it
+    /// is a text, though, and is joined and wrapped again as if it were shown, its cursor and
+    /// scrollback included, so that leaving the alternate screen gives it back re-wrapped rather
+    /// than cut.
     ///
     /// A selection cannot survive the re-wrap: its line numbers and columns point into a buffer
     /// that was joined and wrapped again, so [`Selection::follow`](crate::select::Selection::follow)
@@ -122,10 +130,13 @@ impl Screen {
     /// anchor was given): what a caller that was scrolled back to a line needs to stay on it,
     /// the numbers having moved with the text.
     ///
-    /// A caller that resizes a window while it is being dragged should call this once, when the
-    /// drag ends, and [`resize`](Self::resize) while it is going on: each reflow joins and
-    /// wraps the whole scrollback again, and a scrollback that grows past its limit at every
-    /// intermediate width loses its oldest lines for good.
+    /// A caller that resizes a window while it is being dragged should leave the screen and the
+    /// pseudo-terminal at the size they had and call this once when the drag settles. Each call
+    /// joins and wraps the whole scrollback again, and a scrollback that grows past its limit at
+    /// an intermediate width loses its oldest lines for good. Do not mix this with
+    /// [`resize`](Self::resize): that one cuts cells and a later reflow cannot tell the cut from
+    /// a line that ended, though it no longer splices the two sides. Reflowing at every step is
+    /// safe as long as the pseudo-terminal is told the same size each time.
     pub fn resize_reflow_anchored(
         &mut self,
         cols: usize,
@@ -133,14 +144,14 @@ impl Screen {
         anchor: Option<u64>,
     ) -> Option<u64> {
         let (cols, rows) = (cols.clamp(1, MAX_SIDE), rows.clamp(1, MAX_SIDE));
-        if (cols, rows) == (self.cols, self.rows) {
-            return anchor;
-        }
-        // A new height alone leaves every line of text as it was.
-        if cols == self.cols {
-            self.resize(cols, rows);
-            return anchor;
-        }
+        // The buffer's numbering before the re-wrap, which is what the anchor means.
+        let base = self.dropped;
+        // A line the buffer does not hold is not an anchor: one the ring has dropped, and one
+        // that has not been written yet.
+        let index = anchor.and_then(|line| {
+            let at = usize::try_from(line.checked_sub(base)?).ok()?;
+            (at < self.buffer_len()).then_some(at)
+        });
         let alt = self.modes.alt_screen;
         if alt {
             // The picture the program drew is cut and padded, and what falls off its top is
@@ -152,30 +163,26 @@ impl Screen {
                 line.resize(cols);
             }
         }
-        // The buffer that is the primary one: the grid when it is shown, the stored one when
-        // the alternate screen is. Its cursor's column is the saved one, which is where the
-        // program left it, unless it never saved one.
         let saved = self.saved[0].map(|s| (s.row, s.col, s.pending));
-        // An anchor is a line of the buffer on screen, which the alternate screen never is.
-        let anchor = if alt {
-            None
-        } else {
-            anchor.and_then(|line| usize::try_from(line.checked_sub(self.dropped)?).ok())
-        };
+        // The buffer that is the primary one: the grid when it is shown, the stored one when
+        // the alternate screen is. Its cursor is the one it had when that screen was entered.
         let (grid, cursor) = if alt {
-            let (col, pending) = self.saved[0].map_or((self.col, false), |s| (s.col, s.pending));
             let main = self.main.take().unwrap_or_default();
-            (main, (self.main_row, col, pending))
+            (main, (self.main_row, self.main_col, self.main_pending))
         } else {
             (
                 std::mem::take(&mut self.grid),
                 (self.row, self.col, self.pending),
             )
         };
+        // An anchor is a line of the buffer on screen, which the alternate screen never is.
+        let anchor = if alt { None } else { index };
         let out = self.reflow_buffer(grid, cursor, saved, anchor, cols, rows);
         if alt {
             self.main = Some(out.grid);
             self.main_row = out.row;
+            self.main_col = out.col;
+            self.main_pending = out.pending;
         } else {
             self.grid = out.grid;
             self.row = out.row;
@@ -198,7 +205,20 @@ impl Screen {
         self.dirty.clear();
         self.dirty.resize(rows, true);
         self.reflows = self.reflows.wrapping_add(1);
-        out.anchor.map(|line| self.dropped + line as u64)
+        // Where the anchor's line is now: the number it had before, if the ring kept it, and
+        // nothing at all if the new wrapping pushed it out of the history.
+        let now = base.checked_add(out.anchor? as u64)?;
+        (now >= self.dropped).then_some(now)
+    }
+
+    /// How many lines the buffer the screen is looking at holds, the scrollback first: the grid
+    /// when it is shown, the stored main screen while the alternate one is.
+    fn buffer_len(&self) -> usize {
+        let grid = match &self.main {
+            Some(main) => main.len(),
+            None => self.grid.len(),
+        };
+        self.scrollback.len() + grid
     }
 
     /// Re-wraps one buffer, its scrollback first, at `cols` by `rows`: the grid that is shown,
@@ -230,19 +250,32 @@ impl Screen {
             col: 0,
             pending: false,
         });
+        // The old top row of the screen, which stays the top row when it can: a screen cleared
+        // with Ctrl-L and a prompt on its first row must not pull the history it left behind
+        // back onto the screen when the width changes.
+        let top_spot = reflow::Spot {
+            line: first.min(last),
+            col: 0,
+            pending: false,
+        };
         let (mut lines, places) = reflow::reflow(
             lines,
-            [Some(spot(cursor)), saved.map(spot), anchor_spot],
+            [
+                Some(spot(cursor)),
+                saved.map(spot),
+                anchor_spot,
+                Some(top_spot),
+            ],
             cols,
         );
         let place = places[0].unwrap_or_default();
         // The content ends at its last line, or at the cursor's line when that is below it: the
-        // empty rows after that are not content and are dropped. The grid shows the bottom of
-        // the content, so the lines the new wrapping added above it go into the scrollback and
-        // none below it is lost. Only when the content below the cursor is taller than the
-        // screen does the cursor's line end up above the grid, and then its row is the top one
-        // while the text it is on is history: nothing is lost, and a caller that scrolls back
-        // can show it.
+        // empty rows after that are not content and are dropped. The grid starts at the last
+        // rows of the content (so none below it is lost) and at the line the top row showed (so
+        // the history above it stays where it was). Only when the content below the cursor is
+        // taller than the screen does the cursor's line end up above the grid: its row is then
+        // the top one, and the line it is really on is in the history, where the program's next
+        // writes no longer reach it.
         let mut end = place.line;
         for (i, line) in lines.iter().enumerate().skip(place.line) {
             if line.text_len > 0 {
@@ -250,7 +283,8 @@ impl Screen {
             }
         }
         lines.truncate(end + 1);
-        let start = end.saturating_add(1).saturating_sub(rows);
+        let top = places[3].map_or(0, |p| p.line).min(end);
+        let start = top.max(end.saturating_add(1).saturating_sub(rows));
         let mut grid = lines.split_off(start);
         for line in lines {
             self.push_scrollback(line);

@@ -47,13 +47,23 @@
 //! // Once: the font and its cells, again when the size or the scale changes.
 //! let mut font = CellFont::new();
 //! let metrics = font.metrics(14.0, scale);
-//! // On a resize: as many cells as fit, for the screen and the pseudo-terminal. While the
-//! // window is being dragged, `resize` is enough; when it settles, `resize_reflow_anchored`
-//! // joins and wraps the lines again and says where the line the view was showing went, so a
-//! // view scrolled back keeps showing it.
+//! // On a resize: as many cells as fit, for the screen and the pseudo-terminal. A live view is
+//! // pinned to the bottom of the screen, so only a view scrolled back needs an anchor, and this
+//! // is its line of text. Give the pseudo-terminal the new size too, and give both the same one.
+//! //
+//! // While a window is being dragged, leave the screen and the pseudo-terminal at the size they
+//! // had and do this once when the drag settles: the pseudo-terminal re-wraps its own output as
+//! // soon as it is told a new size, so a `Screen` told a different one in between would re-wrap
+//! // text the program has already wrapped again. (Reflowing at every step of the drag is fine
+//! // if the two are kept in step, but it costs a pass over the whole scrollback each time.)
 //! let (cols, rows) = metrics.grid_size(area);
-//! let top = view.top_line(&screen);
-//! if let Some(now) = screen.resize_reflow_anchored(cols, rows, Some(top)) {
+//! let now = if view.scroll() > 0 {
+//!     let top = view.top_line(&screen);
+//!     screen.resize_reflow_anchored(cols, rows, Some(top))
+//! } else {
+//!     screen.resize_reflow_anchored(cols, rows, None)
+//! };
+//! if let Some(now) = now {
 //!     view = view.at_line(&screen, now);
 //! }
 //! // Each frame:
