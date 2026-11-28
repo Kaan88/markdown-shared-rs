@@ -364,7 +364,7 @@ pub struct Original {
     /// The file's digest before the run.
     pub sha256: String,
     /// The digest of the run's replacement text. Undo puts the original back only while the
-    /// file holds this text.
+    /// file holds this text. A parts source has no digest here until its outcome is saved.
     pub written: String,
     /// The original's length in bytes.
     pub len: u64,
@@ -1272,9 +1272,11 @@ impl Record {
     /// Saves the actual source replacement's digest and drops the failed destinations'
     /// originals and listing rows, in one record write. Give the paths as they were passed to
     /// [`start_parts`] and `source_after` without the byte order mark, which the record keeps.
-    /// Call this after attempting the notes and before writing the source. It changes neither
-    /// the state nor any of the source or note files. If the save fails, this record in memory
-    /// is left as it was and the caller must not write the source.
+    /// Call this once, after attempting the notes and before writing the source. It refuses a
+    /// record already sealed with a source digest, a stale copy of the record, and a failed note
+    /// that cannot be checked or that holds the run's replacement rather than its original.
+    /// It changes neither the state nor any source or note file. If the save fails, the record
+    /// in memory is left as it was and the caller must not write the source.
     pub fn save_parts_outcome(
         &mut self,
         path: &Path,
@@ -1289,11 +1291,40 @@ impl Record {
                 "This is not a usable record of a parts run.",
             ));
         };
+        if self.state != State::Writing || !source.written.is_empty() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "The parts outcome can only be saved before the source digest is recorded.",
+            ));
+        }
+        if load(path, library).as_ref() != Some(self) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "The parts record on disk is missing, unreadable, or has changed.",
+            ));
+        }
         for failed in failed_notes {
-            if !notes.iter().any(|note| same_path(&note.path, failed)) {
+            let Some(note) = notes.iter().find(|note| same_path(&note.path, failed)) else {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
                     format!("This run did not plan to write {}.", failed.display()),
+                ));
+            };
+            let digest = digest_of(&note.path).ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("Could not check the bytes of {}.", note.path.display()),
+                )
+            })?;
+            if digest.eq_ignore_ascii_case(&note.written)
+                && !digest.eq_ignore_ascii_case(&note.sha256)
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!(
+                        "{} holds the text this run wrote; its original must stay.",
+                        note.path.display()
+                    ),
                 ));
             }
         }
@@ -1378,8 +1409,9 @@ pub struct PartsNote {
 
 /// Saves a single `writing` record for a run of parts, with the source and every destination
 /// original. The paths must be absolute UTF-8 paths to distinct regular files. Symbolic links
-/// are refused. If the record would not fit in 4 MiB in any state, the error gives both byte
-/// counts and no record is made.
+/// are refused. A drive that cannot return a canonical path is compared using its best
+/// available absolute name. If the record would not fit in 4 MiB in any state, including with
+/// the source's actual digest, the error gives both byte counts and no record is made.
 ///
 /// This does not read or replace the files' text. The caller checks each file's type and bytes
 /// again before replacing it, writing the notes first. It must then call [`Record::save_parts_outcome`]
@@ -1432,12 +1464,7 @@ pub fn start_parts(
                 ),
             ));
         }
-        let canonical = path.canonicalize().map_err(|error| {
-            io::Error::new(
-                error.kind(),
-                format!("Could not resolve {}: {error}", path.display()),
-            )
-        })?;
+        let canonical = crate::paths::canonical_or_absolute(path);
         // Unix exposes the file number in stable Rust. Windows canonicalization handles
         // aliases such as short names, but its file-number API is not stable.
         #[cfg(unix)]
@@ -1501,12 +1528,17 @@ pub fn start_parts(
         });
         record.originals.push(original);
     }
+    // Reserve room for the actual source digest, then leave it empty on disk until the
+    // outcome is saved. The planned digest has the same length as the eventual one.
     let size = record.to_json(library).len() as u64;
     if size > RECORD_MAX {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             format!("This run's record needs {size} bytes; a record holds {RECORD_MAX} bytes."),
         ));
+    }
+    if let Some(source) = record.originals.first_mut() {
+        source.written.clear();
     }
     record.state = State::Writing;
     let path = record.create(library)?;
@@ -2987,8 +3019,11 @@ pub struct UndoPlan {
     pub restore: Vec<PathBuf>,
     /// Originals changed since the run: kept, and listed.
     pub restore_kept: Vec<PathBuf>,
-    /// Originals that are gone, or files that already hold their originals: nothing to put back.
+    /// Files that are gone or could not be read. Rewrites also count already original files here
+    /// for compatibility; parts runs put them in [`UndoPlan::restore_already_original`].
     pub restore_gone: usize,
+    /// Files in a parts run that already hold their original bytes and need no write.
+    pub restore_already_original: usize,
     /// What a "Move them in" run took away and will be put back where it was: its originals,
     /// and the library's notes whose links it changed (D-210).
     pub put_back: Vec<PathBuf>,
@@ -3027,7 +3062,11 @@ impl UndoPlan {
         if let Some(why) = &self.refusal {
             return why.clone();
         }
-        if !self.restore.is_empty() || !self.restore_kept.is_empty() || self.restore_gone > 0 {
+        if !self.restore.is_empty()
+            || !self.restore_kept.is_empty()
+            || self.restore_gone > 0
+            || self.restore_already_original > 0
+        {
             // Each file is named where it is: a rewrite's record may name a file anywhere, so the
             // question says which (audit 4, A F8).
             let mut s = if self.restore.is_empty() {
@@ -3059,6 +3098,16 @@ impl UndoPlan {
                 s.push_str(&format!(
                     " {} gone already.",
                     count(self.restore_gone, "file is", "files are")
+                ));
+            }
+            if self.restore_already_original > 0 {
+                s.push_str(&format!(
+                    " {}.",
+                    count(
+                        self.restore_already_original,
+                        "file already holds its original",
+                        "files already hold their originals"
+                    )
                 ));
             }
             for note in &self.notes_kept {
@@ -4283,7 +4332,7 @@ fn plan_parts(record: &Record) -> UndoPlan {
     }
     match parts_source_needs_restore(source) {
         Ok(true) => plan.restore.push(source.path.clone()),
-        Ok(false) => plan.restore_gone += 1,
+        Ok(false) => plan.restore_already_original += 1,
         Err(why) => {
             plan.refusal = Some(parts_refusal(record, why));
             return plan;
@@ -4295,7 +4344,7 @@ fn plan_parts(record: &Record) -> UndoPlan {
             continue;
         }
         match digest_of(&note.path) {
-            Some(d) if d.eq_ignore_ascii_case(&note.sha256) => plan.restore_gone += 1,
+            Some(d) if d.eq_ignore_ascii_case(&note.sha256) => plan.restore_already_original += 1,
             Some(d) if d.eq_ignore_ascii_case(&note.written) => {
                 plan.restore.push(note.path.clone());
             }

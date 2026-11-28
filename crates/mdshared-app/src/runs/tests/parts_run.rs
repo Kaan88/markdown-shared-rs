@@ -84,6 +84,9 @@ impl Filing {
     fn complete(&self) -> PathBuf {
         let (path, mut record) = self.start();
         self.write_notes(3);
+        record
+            .save_parts_outcome(&path, &self.library, &self.source.after, &[])
+            .unwrap();
         Self::write_after(&self.source);
         record.state = State::Done;
         record.close(&path, &self.library).unwrap();
@@ -130,8 +133,12 @@ fn the_first_parts_record_reads_back_with_every_original_and_lists_the_parts() {
     assert_eq!(runs[0].path, path);
     assert_eq!(runs[0].record, record);
     assert_eq!(record.originals.len(), 4);
-    for (original, file) in record.originals.iter().zip(f.files()) {
-        assert_eq!(original, &original_of(file));
+    for (i, (original, file)) in record.originals.iter().zip(f.files()).enumerate() {
+        let mut expected = original_of(file);
+        if i == 0 {
+            expected.written.clear();
+        }
+        assert_eq!(original, &expected);
         assert_eq!(
             original.sha256,
             crate::update::sha256_hex(&std::fs::read(&file.path).unwrap())
@@ -183,6 +190,22 @@ fn a_parts_record_over_the_cap_is_refused_before_it_is_created() {
     for file in f.files() {
         assert!(file.path.is_file());
     }
+}
+
+#[test]
+fn a_parts_record_reserves_room_for_its_later_source_digest() {
+    let f = Filing::new();
+    let (_, mut probe) = f.start();
+    probe.instruction.clear();
+    probe.sent = None;
+    probe.state = State::longest();
+    probe.originals[0].written = original_of(&f.source).written;
+    let room = RECORD_MAX as usize - probe.to_json(&f.library).len();
+
+    let error =
+        start_parts(&f.library, &"x".repeat(room + 1), None, &f.source, &f.notes).unwrap_err();
+    assert!(error.to_string().contains("bytes; a record holds"));
+    assert_eq!(list(&f.library).len(), 1);
 }
 
 #[test]
@@ -289,6 +312,12 @@ fn undo_of_a_parts_run_that_died_after_two_notes_leaves_unwritten_files_alone() 
         [f.notes[0].file.path.clone(), f.notes[1].file.path.clone()]
     );
     assert!(report.restore_kept.is_empty());
+    let plan = report.plan.unwrap();
+    assert_eq!(plan.restore_already_original, 2);
+    assert_eq!(plan.restore_gone, 0);
+    let sentence = plan.sentence("");
+    assert!(sentence.contains("2 files already hold their originals."));
+    assert!(!sentence.contains("gone already"));
     for file in f.files() {
         assert_text(file, &file.before);
     }
@@ -466,6 +495,22 @@ fn a_parts_source_cannot_also_be_a_note_through_a_parent_component() {
     assert!(!f.library.join(RUNS_DIR).exists());
 }
 
+#[cfg(unix)]
+#[test]
+fn a_parts_source_cannot_also_be_a_note_through_a_hard_link() {
+    let mut f = Filing::new();
+    let alias = f.library.join("hard-link.md");
+    std::fs::hard_link(&f.source.path, &alias).unwrap();
+    assert_ne!(
+        alias.canonicalize().unwrap(),
+        f.source.path.canonicalize().unwrap()
+    );
+    f.notes[0].file.path = alias;
+    let error = start_parts(&f.library, "", None, &f.source, &f.notes).unwrap_err();
+    assert!(error.to_string().contains("the same file twice"));
+    assert!(!f.library.join(RUNS_DIR).exists());
+}
+
 #[test]
 fn the_parts_outcome_saves_the_actual_digest_and_forgets_the_note_that_failed() {
     let f = Filing::new();
@@ -549,6 +594,70 @@ fn a_failed_parts_outcome_save_leaves_the_record_and_source_alone() {
 }
 
 #[test]
+fn a_parts_outcome_does_not_drop_the_original_of_a_note_that_was_written() {
+    let f = Filing::new();
+    let (path, mut record) = f.start();
+    let before = record.clone();
+    f.write_notes(1);
+    let note = &f.notes[0].file;
+    let error = record
+        .save_parts_outcome(
+            &path,
+            &f.library,
+            &f.source.after,
+            std::slice::from_ref(&note.path),
+        )
+        .unwrap_err();
+    let why = error.to_string();
+    assert!(why.contains("holds the text this run wrote"), "{why}");
+    assert!(why.contains(&note.path.display().to_string()), "{why}");
+    assert_eq!(record, before);
+    assert_eq!(load(&path, &f.library).unwrap(), before);
+    assert_text(note, &note.after);
+    assert_text(&f.source, &f.source.before);
+}
+
+#[test]
+fn the_parts_outcome_can_only_be_saved_once_even_if_the_source_stayed_whole() {
+    let f = Filing::new();
+    let (path, mut record) = f.start();
+    let mut stale = record.clone();
+    record
+        .save_parts_outcome(&path, &f.library, &f.source.before, &[])
+        .unwrap();
+    let mut saved = load(&path, &f.library).unwrap();
+    assert_eq!(saved.state, State::Writing);
+    assert_eq!(saved.originals[0].written, saved.originals[0].sha256);
+    let error = saved
+        .save_parts_outcome(&path, &f.library, &f.source.after, &[])
+        .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("before the source digest is recorded")
+    );
+    assert_eq!(saved, record);
+    let error = stale
+        .save_parts_outcome(&path, &f.library, &f.source.after, &[])
+        .unwrap_err();
+    assert!(error.to_string().contains("record on disk"));
+    assert_eq!(load(&path, &f.library).unwrap(), record);
+    assert_text(&f.source, &f.source.before);
+
+    let (path, mut stopped) = f.start();
+    stopped.state = State::Stopped;
+    stopped.close(&path, &f.library).unwrap();
+    let error = stopped
+        .save_parts_outcome(&path, &f.library, &f.source.after, &[])
+        .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("before the source digest is recorded")
+    );
+}
+
+#[test]
 fn finish_refuses_a_parts_record_and_leaves_its_record_and_files_alone() {
     let f = Filing::new();
     let (path, record) = f.start();
@@ -598,8 +707,11 @@ fn a_renamed_later_parts_record_does_not_claim_its_existing_destinations() {
 #[test]
 fn a_source_changed_to_the_written_bytes_after_planning_blocks_parts_undo() {
     let f = Filing::new();
-    let (path, record) = f.start();
+    let (path, mut record) = f.start();
     f.write_notes(3);
+    record
+        .save_parts_outcome(&path, &f.library, &f.source.after, &[])
+        .unwrap();
     let plan = prepare(&record, &f.library);
     assert_eq!(plan.restore.len(), 3);
     Filing::write_after(&f.source);
@@ -676,14 +788,46 @@ fn a_parts_retry_when_all_files_are_back_has_nothing_left_to_put_back() {
     let record = load(&path, &f.library).unwrap();
     let plan = prepare(&record, &f.library);
     assert!(plan.refusal.is_none() && !plan.acts());
-    assert_eq!(plan.restore_gone, 4);
-    assert!(
-        plan.sentence("")
-            .starts_with("Nothing of this run is left to put back.")
+    assert_eq!(plan.restore_gone, 0);
+    assert_eq!(plan.restore_already_original, 4);
+    assert_eq!(
+        plan.sentence(""),
+        "Nothing of this run is left to put back. 4 files already hold their originals."
     );
     let report = f.undo(&path);
     assert!(report.restored.is_empty());
     assert_eq!(load(&path, &f.library).unwrap().state, State::Undone);
+}
+
+#[test]
+fn leaving_the_source_whole_counts_it_as_original_not_gone() {
+    let f = Filing::new();
+    let (path, mut record) = f.start();
+    f.write_notes(3);
+    record
+        .save_parts_outcome(&path, &f.library, &f.source.before, &[])
+        .unwrap();
+    record.state = State::Done;
+    record.close(&path, &f.library).unwrap();
+    let saved = load(&path, &f.library).unwrap();
+    let plan = prepare(&saved, &f.library);
+    assert_eq!(plan.restore_already_original, 1);
+    assert_eq!(plan.restore_gone, 0);
+    assert_eq!(plan.restore.len(), 3);
+    let sentence = plan.sentence("");
+    assert!(sentence.contains("1 file already holds its original."));
+    assert!(!sentence.contains("gone already"));
+
+    std::fs::remove_file(&f.notes[2].file.path).unwrap();
+    let report = f.undo(&path);
+    let plan = report.plan.unwrap();
+    assert_eq!(plan.restore_gone, 1);
+    assert_eq!(plan.restore_already_original, 1);
+    let sentence = plan.sentence("");
+    assert!(sentence.contains("1 file is gone already."));
+    assert!(sentence.contains("1 file already holds its original."));
+    assert_eq!(report.restored.len(), 2);
+    assert_text(&f.source, &f.source.before);
 }
 
 #[test]
