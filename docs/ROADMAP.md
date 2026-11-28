@@ -349,3 +349,12 @@ A20 = W5, A21 = W6 + W7, A22 = W8, A23 = W9; M1 = M3 (seek bar), M2 = M4 (knob, 
 M3 = M2, M4 = M5 (cover art), M5 = M1 (media session); F3 = L6, F4 = F3, F5 = F5, F6 = F4,
 F7 = L5, F8 = F7 (deferred); T1 = T1, T3 = T2, T6 = row damage, part of T1, T7 = T7; the
 `mdshared-term` gaps = T3 + T4 + T6.
+
+## Single-instance review (2026-11-28)
+
+| Ids | What | Status |
+|---|---|---|
+| S1, S9 | Keep large path selections within matching wire budgets and skip paths that cannot be framed. | Fixed on `fix/ultra-single`; not merged |
+| S2, S4–S8, S10 | Clarify older-peer reporting, restore the legacy path API, add the private runtime fallback, and fix and test predecessor detection and deferral. | Fixed on `fix/ultra-single`; not merged |
+| S4 follow-up, M1–M4, M6–M8, M10 | Distinguish lock failure from contention, make Unix runtime candidates independent of the launch environment, and finish selection result and timing rules. | Fixed on `fix/ultra-single`; not merged |
+| R2-M1–M3 | Do not fall back past a possibly live primary, use the macOS user temp directory, and test the Unix runtime base checks. | Fixed on `fix/ultra-single`; not merged |
