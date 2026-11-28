@@ -96,8 +96,8 @@ pub struct Request {
 pub enum Delivery {
     /// A window answered and knew what was asked.
     Taken,
-    /// A window answered, but it is an older build that does not know a document without a file
-    /// (`doc`): it did nothing.
+    /// The running instance is an older build that cannot be reached over the authenticated
+    /// protocol, or an authenticated receiver answered without recognizing the document request.
     Older,
     /// No window answered.
     Nobody,
@@ -574,8 +574,8 @@ pub fn send(name: &str, request: &Request) -> bool {
     deliver(name, request) == Delivery::Taken
 }
 
-/// [`send`], telling a window that is not there from one that answered without knowing what a
-/// document without a file is (an older build, which did nothing).
+/// [`send`], distinguishing a missing window from an older running build that cannot be reached.
+/// An authenticated reply that does not recognize a document request also counts as `Older`.
 pub fn deliver(name: &str, request: &Request) -> Delivery {
     settings_of(name).map_or(Delivery::Nobody, |settings| {
         crate::single::deliver_request(name, &settings, request)

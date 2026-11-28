@@ -3642,6 +3642,52 @@ Both tab fixtures authorized writes before the change and now refuse them. On Wi
 with Rust 1.99.1, formatting, the catalogue, release Clippy and tests, and the feature
 checks passed. Linux-target Clippy passed; Linux and macOS runtime tests were not run.
 
+## Single-instance hand-over review (`mdshared-app`)
+
+File selections commit once across batches of at most 256 paths and 1 MiB, with an
+8 MiB limit for the whole selection. The sender skips paths it cannot frame; an
+empty selection is acknowledged as a no-op. The authenticated endpoint keeps its
+private directory checks, with a fallback in the user's runtime area when the
+settings folder cannot hold it. `single::port_file` again names the legacy decimal
+record. `Delivery::Older` does not imply a fileless document.
+
+An owned Unix decimal port and a live bare connection can detect an unmodified
+legacy build without ever sending it a payload. A deferred listener reserves its
+lifetime lock without making senders wait on the publication gate. When it
+publishes, it attempts to remove the legacy Unix record it replaced. The startup
+and wire deadline tests advance a manual clock rather than waiting for seconds
+to pass. See [SISTER.md](SISTER.md#the-wire-format) for the limits and locations.
+
+Verified on Windows with Rust 1.99.1: 723 unit tests and the crash-hook integration
+test for `mdshared-app`, including the simulated private-directory fallback; 41
+unit tests passed with default features off. Formatting, catalogue, workspace
+release Clippy and tests, and the separate CI feature checks passed.
+Linux and macOS `mdshared-app` code and tests were type-checked from Windows.
+Unix runtime fallback, lockless legacy detection and record retirement were not
+run locally. Neither real applications nor FAT/exFAT, drvfs or SMB mounts were tested.
+
+Follow-up: an unavailable publication or lifetime lock now tries the private runtime
+fallback; contention never does. Both endpoint locations are keyed by settings folder.
+Unix checks the same `/run/user/<uid>` and `/tmp` locations across launch environments.
+Idle `/tmp` registrations can be cleaned by the system; there is no keepalive thread.
+A nonempty selection with no frameable paths now returns false. Larger selections get
+one millisecond of acknowledgement time per path above 256, up to ten seconds total.
+Windows passed 725 `mdshared-app` unit tests and the crash-hook integration test,
+including injected errors at both registration locks and the contention check.
+Formatting, catalogue, workspace release Clippy and tests, and the separate CI
+feature checks passed. Linux and macOS were type-checked; the Unix environment
+and symlink regressions are for native CI. No real network filesystem was used.
+
+Re-review: a primary record or a lock that might still be held prevents fallback
+after a claim error. macOS uses its system-provided private user temp directory.
+Linux builds with a sandbox-private `/tmp` cannot share that fallback with the
+host. Unix runtime-base tests exercise mode, link and owner checks with scratch
+directories, without changing the process's privileges. The injected primary
+failure and clear-primary fallback tests passed on Windows, as did formatting,
+catalogue, the 2,557 workspace release tests and the separate CI feature checks.
+Linux and macOS code and tests were type-checked, not run. No real network
+filesystem was used.
+
 ## Independent review: updater, text fields, plan and task toggles
 
 - `mdshared-app` (U1–U2): retire and clean up an owned regular `.old` by name, even when
@@ -3904,3 +3950,37 @@ passes, 46 ignored and one failure, the known `gfx::covered` framed-shadow compa
 Not run: a live move across two monitors at different scales, interactive focus hand-back,
 or a WebView2/parent-crop capture. Linux and macOS builds and the unsupported-registration
 test branch are left to CI. Not seen by a person.
+
+## `Image::scaled` without a full-size buffer (`mdshared_text::image`, 2026-11-28, `fix/f3-scaled`, review finding F3)
+
+`Image::scaled` (and so `scaled_to_fit`) built two buffers the size of the source: the picture
+premultiplied in floats (16 bytes a pixel) and a horizontal pass of `source height x new width`
+pixels. Shrinking a 3000 x 2000 photo to 120 x 80 held about 100 MB. The thumbnail cache had
+copied the resampler into `thumbs.rs` (`shrink`, `taps`) only to avoid that; the tray icons
+(`tray/sni.rs`, `tray/win.rs`) still paid it.
+
+**What changed.** `scaled` now works out each new pixel on its own: for each old row it covers,
+the weighted sum across that row's covered pixels, then those sums weighted down, with the
+premultiplying done as each pixel is read. It allocates the result and two weight tables (a
+few bytes per old column and row), nothing the size of the picture. The weights, the float
+types and the order of every addition are the old ones, so the bytes are the same for every
+input. `thumbs` calls `scaled_to_fit` and its copy is gone; its decoder limits are unchanged.
+No signature changed.
+
+**Tests.** `scaling_without_a_full_size_buffer_gives_the_same_bytes_as_before` holds the new
+`scaled` to a copy of the old code over 121 source sizes (1 to 640 px a side) and 9 targets
+each: 1 x 1, the same size, fractional shrinks, 1 px wide and tall, and growth on one or both
+sides, with random colour under clear, opaque and partial alpha. The thumbs tests that compare a thumbnail with
+`scaled_to_fit` and check a 24-megapixel source's output buffer pass unchanged. No test measures the memory: a
+counting allocator needs `unsafe`, which this crate has none of. A one-off run with one (not
+kept) held under 1 MiB shrinking 3000 x 2000 to 120 x 80, where the old code held 99,985,600
+bytes.
+
+**Cost.** Shrinking is faster than before. Growing a side sums each old row again for every new
+row that covers it, about 1.3 to 3 times slower than before when enlarging. The thumbnails only
+shrink.
+
+**Run and not run.** Run on Windows: fmt, workspace clippy with `-D warnings`, the
+`mdshared-text` and `mdshared-ui` tests, the catalogue check. Not run on Linux or macOS (CI
+does). The tray callers (`tray/sni.rs`, `tray/win.rs`) were not run; they call the same
+function. Nothing here is drawn differently, so there was nothing for a person to look at.

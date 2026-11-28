@@ -77,6 +77,13 @@ pub(super) fn host_id() -> Option<&'static str> {
     ID.as_deref()
 }
 
+pub(in crate::single) fn runtime_bases() -> [Option<(PathBuf, bool)>; 1] {
+    [std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .filter(|base| base.is_absolute())
+        .map(|base| (base.join("mdshared-instance-v2"), true))]
+}
+
 struct Descriptor {
     storage: Vec<u32>,
     len: usize,
@@ -259,8 +266,8 @@ impl Directory {
         fs::rename(self.path.join(from), self.path.join(to)).is_ok()
     }
 
-    pub(super) fn remove(&self, name: &OsStr) {
-        _ = fs::remove_file(self.path.join(name));
+    pub(super) fn remove(&self, name: &OsStr) -> io::Result<()> {
+        fs::remove_file(self.path.join(name))
     }
 }
 
