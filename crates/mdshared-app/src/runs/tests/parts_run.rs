@@ -414,3 +414,301 @@ fn a_parts_kind_the_reader_does_not_know_is_listed_but_cannot_be_used_or_pruned(
         assert_text(file, &file.after);
     }
 }
+
+#[test]
+fn parts_refuses_symbolic_links_as_either_the_source_or_a_note() {
+    #[cfg(unix)]
+    use std::os::unix::fs::symlink as link;
+    #[cfg(windows)]
+    use std::os::windows::fs::symlink_file as link;
+
+    let f = Filing::new();
+    let source_link = f.dir.join("source-link.md");
+    let note_link = f.dir.join("note-link.md");
+    if link(&f.source.path, &source_link).is_err() {
+        eprintln!("Skipping: this test cannot make a symbolic link.");
+        return;
+    }
+    link(&f.notes[0].file.path, &note_link).unwrap();
+    let mut source = f.source.clone();
+    source.path = source_link.clone();
+    let mut notes = f.notes.clone();
+    notes[0].file.path = note_link.clone();
+    for (source, notes, link) in [
+        (&source, &f.notes, &source_link),
+        (&f.source, &notes, &note_link),
+    ] {
+        let result = start_parts(&f.library, "", None, source, notes);
+        assert!(result.is_err(), "accepted {}", link.display());
+        let message = result.unwrap_err().to_string();
+        assert!(message.contains("not a regular file"), "{message}");
+        assert!(message.contains(&link.display().to_string()), "{message}");
+    }
+    assert!(!f.library.join(RUNS_DIR).exists());
+}
+
+#[test]
+fn parts_refuses_a_directory_in_place_of_a_note() {
+    let mut f = Filing::new();
+    f.notes[0].file.path = f.library.join("directory.md");
+    std::fs::create_dir(&f.notes[0].file.path).unwrap();
+    let error = start_parts(&f.library, "", None, &f.source, &f.notes).unwrap_err();
+    assert!(error.to_string().contains("not a regular file"));
+    assert!(!f.library.join(RUNS_DIR).exists());
+}
+
+#[test]
+fn a_parts_source_cannot_also_be_a_note_through_a_parent_component() {
+    let mut f = Filing::new();
+    f.notes[0].file.path = f.library.join("..").join("source.md");
+    let error = start_parts(&f.library, "", None, &f.source, &f.notes).unwrap_err();
+    assert!(error.to_string().contains("the same file twice"));
+    assert!(!f.library.join(RUNS_DIR).exists());
+}
+
+#[test]
+fn the_parts_outcome_saves_the_actual_digest_and_forgets_the_note_that_failed() {
+    let f = Filing::new();
+    let (path, mut record) = f.start();
+    let failed = &f.notes[2].file;
+    f.write_notes(2);
+    let old = failed.path.metadata().unwrap().permissions();
+    let mut read_only = old.clone();
+    read_only.set_readonly(true);
+    std::fs::set_permissions(&failed.path, read_only).unwrap();
+    let write = crate::files::replace(&failed.path, &encoded(&failed.after, failed.bom));
+    std::fs::set_permissions(&failed.path, old).unwrap();
+    assert!(write.is_err());
+
+    let source_after = "Tea\r\nKeep me";
+    record
+        .save_parts_outcome(
+            &path,
+            &f.library,
+            source_after,
+            std::slice::from_ref(&failed.path),
+        )
+        .unwrap();
+    let saved = load(&path, &f.library).unwrap();
+    assert_eq!(saved, record);
+    assert_eq!(saved.state, State::Writing);
+    assert_eq!(saved.originals.len(), 3);
+    assert_eq!(saved.notes.len(), 2);
+    assert!(!saved.to_json(&f.library).contains("c.md"));
+    assert_eq!(
+        saved.originals[0].written,
+        crate::update::sha256_hex(&encoded(source_after, f.source.bom))
+    );
+    assert_text(&f.source, &f.source.before);
+    std::fs::write(&f.source.path, encoded(source_after, f.source.bom)).unwrap();
+
+    // Even if an edit later puts the *planned* bytes there, the run didn't write them.
+    Filing::write_after(failed);
+    let report = f.undo(&path);
+    assert!(report.refusal.is_none() && report.failures.is_empty());
+    assert_eq!(
+        report.restored,
+        [
+            f.source.path.clone(),
+            f.notes[0].file.path.clone(),
+            f.notes[1].file.path.clone()
+        ]
+    );
+    assert!(report.kept.is_empty());
+    let plan = report.plan.unwrap();
+    assert_eq!(plan.restore_gone, 0);
+    assert!(
+        !plan
+            .sentence("")
+            .contains(&failed.path.display().to_string())
+    );
+    assert_text(failed, &failed.after);
+}
+
+#[test]
+fn a_failed_parts_outcome_save_leaves_the_record_and_source_alone() {
+    let f = Filing::new();
+    let (path, mut record) = f.start();
+    let before = record.clone();
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".tmp");
+    std::fs::create_dir(PathBuf::from(tmp)).unwrap();
+    assert!(
+        record
+            .save_parts_outcome(
+                &path,
+                &f.library,
+                "Different source",
+                std::slice::from_ref(&f.notes[2].file.path)
+            )
+            .is_err()
+    );
+    assert_eq!(record, before);
+    assert_eq!(load(&path, &f.library).unwrap(), before);
+    assert_text(&f.source, &f.source.before);
+}
+
+#[test]
+fn finish_refuses_a_parts_record_and_leaves_its_record_and_files_alone() {
+    let f = Filing::new();
+    let (path, record) = f.start();
+    f.write_notes(1);
+    let mut gate = TestGate::new();
+    let report = finish(&path, &record, &f.library, &mut gate);
+    assert_eq!(
+        report.error.as_deref(),
+        Some("A run of parts cannot be finished from its record.")
+    );
+    assert!(gate.added.is_empty());
+    assert_eq!(load(&path, &f.library).unwrap(), record);
+    assert_text(&f.notes[0].file, &f.notes[0].file.after);
+    assert_text(&f.source, &f.source.before);
+}
+
+#[test]
+fn parts_filenames_are_excluded_before_reading_later_claims() {
+    let f = Filing::new();
+    let (path, record) = f.start();
+    let older = record.started_secs - 1;
+    assert!(!can_claim_by_name(&path, older));
+    let stem = stamp(record.started_secs, Kind::Parts);
+    assert!(!can_claim_by_name(
+        &path.with_file_name(format!("{stem}-2.json")),
+        older
+    ));
+    assert!(can_claim_by_name(
+        &path.with_file_name(format!("{stem}-imported.json")),
+        older
+    ));
+}
+
+#[test]
+fn a_renamed_later_parts_record_does_not_claim_its_existing_destinations() {
+    let f = Filing::new();
+    let (path, mut older) = f.start();
+    let date = stamp(older.started_secs, Kind::Split);
+    let new_name = path.with_file_name(format!("{date}.json"));
+    std::fs::rename(path, &new_name).unwrap();
+    older.started_secs -= 1;
+    assert!(can_claim_by_name(&new_name, older.started_secs));
+    assert_eq!(load(&new_name, &f.library).unwrap().kind, Kind::Parts);
+    assert!(claimed_later(&older, &f.library).is_empty());
+}
+
+#[test]
+fn a_source_changed_to_the_written_bytes_after_planning_blocks_parts_undo() {
+    let f = Filing::new();
+    let (path, record) = f.start();
+    f.write_notes(3);
+    let plan = prepare(&record, &f.library);
+    assert_eq!(plan.restore.len(), 3);
+    Filing::write_after(&f.source);
+
+    let report = undo_parts(&path, &record, &f.library, plan, UndoReport::default());
+    assert!(
+        report
+            .refusal
+            .unwrap()
+            .contains("changed while undo was being prepared")
+    );
+    assert!(report.restored.is_empty());
+    assert_eq!(load(&path, &f.library).unwrap(), record);
+    for file in f.files() {
+        assert_text(file, &file.after);
+    }
+}
+
+#[test]
+fn a_note_undo_cannot_write_waits_in_undo_pending_and_can_be_retried() {
+    let f = Filing::new();
+    let path = f.complete();
+    let failed = &f.notes[1].file;
+    let old = failed.path.metadata().unwrap().permissions();
+    let mut read_only = old.clone();
+    read_only.set_readonly(true);
+    std::fs::set_permissions(&failed.path, read_only).unwrap();
+    let report = f.undo(&path);
+    std::fs::set_permissions(&failed.path, old).unwrap();
+    assert!(report.refusal.is_none());
+    assert_eq!(report.failures.len(), 1);
+    assert_eq!(report.failures[0].path, failed.path);
+    assert_eq!(load(&path, &f.library).unwrap().state, State::UndoPending);
+    assert_text(&f.source, &f.source.before);
+    assert_text(failed, &failed.after);
+    for note in [&f.notes[0].file, &f.notes[2].file] {
+        assert_text(note, &note.before);
+    }
+    let retry = f.undo(&path);
+    assert_eq!(retry.restored, std::slice::from_ref(&failed.path));
+    assert_text(failed, &failed.before);
+    assert_eq!(load(&path, &f.library).unwrap().state, State::Undone);
+}
+
+#[test]
+fn parts_undo_retries_after_stopping_between_the_source_and_notes() {
+    let f = Filing::new();
+    let path = f.complete();
+    std::fs::write(&f.source.path, encoded(&f.source.before, f.source.bom)).unwrap();
+    // A crash did not close the record or put notes back.
+    assert_eq!(load(&path, &f.library).unwrap().state, State::Done);
+    let retry = f.undo(&path);
+    assert!(retry.refusal.is_none() && retry.failures.is_empty());
+    assert_eq!(
+        retry.restored,
+        f.notes
+            .iter()
+            .map(|note| note.file.path.clone())
+            .collect::<Vec<_>>()
+    );
+    for file in f.files() {
+        assert_text(file, &file.before);
+    }
+}
+
+#[test]
+fn a_parts_retry_when_all_files_are_back_has_nothing_left_to_put_back() {
+    let f = Filing::new();
+    let path = f.complete();
+    // Simulate a crash after every replacement, but before closing the record.
+    for file in f.files() {
+        std::fs::write(&file.path, encoded(&file.before, file.bom)).unwrap();
+    }
+    let record = load(&path, &f.library).unwrap();
+    let plan = prepare(&record, &f.library);
+    assert!(plan.refusal.is_none() && !plan.acts());
+    assert_eq!(plan.restore_gone, 4);
+    assert!(
+        plan.sentence("")
+            .starts_with("Nothing of this run is left to put back.")
+    );
+    let report = f.undo(&path);
+    assert!(report.restored.is_empty());
+    assert_eq!(load(&path, &f.library).unwrap().state, State::Undone);
+}
+
+#[test]
+fn a_corrupt_saved_note_original_is_reported_as_unreadable_not_edited() {
+    let f = Filing::new();
+    let path = f.complete();
+    let mut record = load(&path, &f.library).unwrap();
+    let note = &f.notes[0].file;
+    record.originals[1].text.replace_range(..1, "!");
+    record.close(&path, &f.library).unwrap();
+    let plan = prepare(&record, &f.library);
+    assert!(plan.restore_kept.is_empty());
+    let sentence = plan.sentence("");
+    assert!(sentence.contains("could not be read; that note is kept"));
+    assert!(sentence.contains(&note.path.display().to_string()));
+    assert!(!sentence.contains("changed since"));
+    let report = f.undo(&path);
+    assert!(report.restore_kept.is_empty());
+    assert_eq!(report.failures.len(), 1);
+    assert_eq!(report.failures[0].path, note.path);
+    assert!(
+        report.failures[0]
+            .why
+            .contains("saved original could not be read")
+    );
+    assert_text(note, &note.after);
+    assert_text(&f.source, &f.source.before);
+}
