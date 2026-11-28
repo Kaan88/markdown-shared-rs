@@ -350,18 +350,21 @@ pub fn relative_destination(dest: &str) -> Option<(String, Option<&str>)> {
         None => (dest, None),
     };
     let path = rest.split('?').next().unwrap_or(rest);
-    if path.is_empty() || path.starts_with(['/', '\\']) {
-        return None;
-    }
-    if let Some(colon) = path.find(':')
-        && path[..colon]
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'+' | b'-' | b'.'))
-    {
+    if path.is_empty() || path.starts_with(['/', '\\']) || has_scheme(path) {
         return None;
     }
     let decoded = percent_decode(path);
-    (!decoded.starts_with(['/', '\\'])).then_some((decoded, fragment))
+    // Again after decoding: `C%3A/a.md` is a drive once decoded.
+    (!decoded.starts_with(['/', '\\']) && !has_scheme(&decoded)).then_some((decoded, fragment))
+}
+
+/// Whether the text before the first `:` is a scheme or a drive letter (`https:`, `C:`).
+fn has_scheme(path: &str) -> bool {
+    path.find(':').is_some_and(|colon| {
+        path[..colon]
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'+' | b'-' | b'.'))
+    })
 }
 
 fn percent_decode(s: &str) -> String {
@@ -573,6 +576,8 @@ mod tests {
             "/abs.md",
             "\\\\host\\a.md",
             "%2F%2Fhost/a.md",
+            "C%3A/a.md",
+            "c%3a%5Ca.md",
             "#only",
             "",
         ] {

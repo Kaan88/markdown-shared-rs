@@ -619,8 +619,14 @@ pub fn record_version(app: &App, version: &Version) {
     let Some(key) = app.uninstall_key else {
         return;
     };
+    // By its full path: a bare name is looked for in the application's own folder first.
+    let system = std::env::var_os("SystemRoot")
+        .map(std::path::PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .unwrap_or_else(|| std::path::PathBuf::from(r"C:\Windows"));
+    let program = system.join("System32").join("reg.exe");
     let reg = |args: &[&str]| {
-        Command::new("reg.exe")
+        Command::new(&program)
             .args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::null())

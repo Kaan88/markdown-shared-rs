@@ -361,6 +361,35 @@ mod net {
     }
 
     #[test]
+    fn validators_go_to_the_same_origin_only_and_not_on_after_a_redirect_to_another() {
+        let target = Server::start(|_, _, s| respond(s, "200 OK", &[], b"img"));
+        let to = target.url("/img");
+        let origin = Server::start(move |path, _, s| match path {
+            "/here" => respond(s, "302 Found", &["Location: /there"], b""),
+            "/there" => respond(s, "200 OK", &[], b"own"),
+            _ => respond(s, "302 Found", &[&format!("Location: {to}")], b""),
+        });
+        let session = Session::new("mdshared").unwrap();
+        let cfg = Config::default();
+        let validators = Some(("\"v1\"", "Wed, 21 Oct 2015 07:28:00 GMT"));
+        let url = Url::parse(&origin.url("/away")).unwrap();
+        assert!(matches!(
+            download(&session, &url, validators, &cfg),
+            Ok(Downloaded::Body(_))
+        ));
+        assert!(origin.last_head().contains("If-None-Match: \"v1\""));
+        let head = target.last_head().to_ascii_lowercase();
+        assert!(!head.contains("if-none-match"), "{head}");
+        assert!(!head.contains("if-modified-since"), "{head}");
+        let url = Url::parse(&origin.url("/here")).unwrap();
+        assert!(matches!(
+            download(&session, &url, validators, &cfg),
+            Ok(Downloaded::Body(_))
+        ));
+        assert!(origin.last_head().contains("If-Modified-Since: Wed"));
+    }
+
+    #[test]
     fn redirects_to_other_schemes_fail() {
         let server = redirect_server();
         let cfg = Config::default();

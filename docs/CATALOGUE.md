@@ -240,7 +240,7 @@ No window system. All of it is usable from a test with a temporary folder.
 | `update`, `updater`, `selfupdate`, `relaunch`, `appimage` | Updating the application in place: manifest and SHA-256, download and check, the file swap, restarting; Linux verifies the running AppImage before swapping or cleaning up, swaps the files it holds (not whatever has their names) and cleans up under the installation's lock | `updater::App`, `check`, `install`, `Stage`; `update::Version`, `verify_sha256_file`; `relaunch::spawn` |
 | `crash` | Crash reports written at a panic or a fatal fault, offered at the next start | `install`, `pending`, `report_text` |
 | `backdrop` | The "Window backdrop" setting's type and words | `Backdrop` |
-| `mdshared_fetch` | Downloading untrusted `http(s)` URLs with strict limits and a disk cache; one file for an update | `Fetcher`, `State`, `fetch_file`, `Url`, `ImageRequests` |
+| `mdshared_fetch` | Downloading untrusted `http(s)` URLs with strict limits and a disk cache; one file for an update | `Fetcher`, `State`, `fetch_file`, `ImageRequests` |
 
 ## Terminal (`mdshared-term`)
 

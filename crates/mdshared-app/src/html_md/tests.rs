@@ -1,5 +1,16 @@
 use super::*;
 
+#[test]
+fn a_numeric_reference_is_digits_only_and_a_sign_is_not_one() {
+    assert_eq!(reference("#65"), Some('A'));
+    assert_eq!(reference("#x41"), Some('A'));
+    assert_eq!(reference("#+65"), None);
+    assert_eq!(reference("#-65"), None);
+    assert_eq!(reference("#x+41"), None);
+    assert_eq!(reference("#"), None);
+    assert_eq!(reference("#x"), None);
+}
+
 fn md(html: &str) -> String {
     to_markdown(html).unwrap_or_else(|| panic!("no Markdown for {html:?}"))
 }

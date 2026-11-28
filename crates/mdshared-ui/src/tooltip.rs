@@ -130,7 +130,7 @@ impl<K: PartialEq> Tooltip<K> {
                 let warm = tip.is_some_and(|t| t.shown);
                 self.tip = Some(Pending {
                     over: o,
-                    due: if warm { now } else { now + self.delay },
+                    due: if warm { now } else { later(now, self.delay) },
                     shown: warm,
                 });
             }
@@ -157,7 +157,7 @@ impl<K: PartialEq> Tooltip<K> {
             && moved
             && let Some(t) = self.tip.as_mut()
         {
-            t.due = now + self.delay;
+            t.due = later(now, self.delay);
         }
         changed
     }
@@ -170,9 +170,27 @@ impl<K: PartialEq> Tooltip<K> {
     }
 }
 
+/// `now` plus `delay`, or a moment a lifetime away when the sum is past what an `Instant` holds
+/// (a delay of `Duration::MAX`: a tip that never shows).
+fn later(now: Instant, delay: Duration) -> Instant {
+    now.checked_add(delay)
+        .or_else(|| now.checked_add(Duration::from_secs(100 * 365 * 24 * 3600)))
+        .unwrap_or(now)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_delay_too_long_for_the_clock_is_a_tip_that_waits_and_no_panic() {
+        let t0 = Instant::now();
+        let mut tip = Tooltip::new().with_delay(Duration::MAX);
+        tip.hover(t0, over(1));
+        tip.hover_at(t0, over(1), (1.0, 1.0));
+        tip.hover_at(t0, over(1), (2.0, 1.0));
+        assert!(tip.shown().is_none());
+    }
 
     fn over(key: u8) -> Option<Over<u8>> {
         Some(Over {
