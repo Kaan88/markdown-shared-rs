@@ -1535,9 +1535,9 @@ fn indent_of(s: &str) -> (usize, &str) {
 
 /// The fenced code block of a Markdown document, read as the function list reads one.
 #[derive(Clone, Copy, Debug, Default)]
-struct Fence {
+pub(crate) struct Fence {
     /// The open fence: its character and the length of the opening run.
-    open: Option<(u8, usize)>,
+    pub(crate) open: Option<(u8, usize)>,
 }
 
 /// A run of at least three backticks or tildes: the character and the run's length.
@@ -1553,7 +1553,7 @@ fn fence_run(s: &str) -> Option<(u8, usize)> {
 impl Fence {
     /// One line: true when it is part of a fenced code block (its opening or closing line
     /// included), so nothing in it is a heading.
-    fn line(&mut self, line: &str) -> bool {
+    pub(crate) fn line(&mut self, line: &str) -> bool {
         let (cols, rest) = indent_of(line);
         let t = rest.trim_end();
         if let Some((ch, n)) = self.open {
