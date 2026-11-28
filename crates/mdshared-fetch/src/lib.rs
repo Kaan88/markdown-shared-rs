@@ -38,6 +38,15 @@
 //! [`Fetcher::retry_failed`] (the Reload command) clears every failure at once. A URL that is not
 //! an acceptable `http(s)` URL is [`State::Failed`] for good and costs no thread.
 //!
+//! # Addresses
+//!
+//! There is no rule against private addresses: a document can make the viewer GET
+//! `http://127.0.0.1:port/` or a host on the local network, directly or by a redirect, as a
+//! browser showing the same page would. Only a `200` with a body under the cap is kept, and
+//! nothing but the fixed headers is sent, so such a request reads nothing back into the document
+//! that it could not show from any other image server. An application that must not reach the
+//! local network has to filter the URL before [`Fetcher::request`].
+//!
 //! # Platforms
 //!
 //! Windows uses WinHTTP (see `winhttp.rs`). Other platforms use the system libcurl, loaded with
@@ -465,7 +474,9 @@ enum Downloaded {
 
 /// GETs `url`, following up to [`MAX_REDIRECTS`] redirects, all within one deadline. With
 /// `validators` (ETag, Last-Modified; empty when absent) the request is conditional and a 304 is
-/// accepted.
+/// accepted, until a redirect leads to another origin (scheme, host or port), which is asked
+/// without them: after such a redirect a `304` is not possible and the whole body comes again.
+/// The validators kept are the final response's, stored under the URL asked for.
 fn download(
     session: &Session,
     url: &Url,
@@ -500,7 +511,15 @@ fn download(
                 if hop == MAX_REDIRECTS {
                     return Err(Error::TooManyRedirects);
                 }
-                current = redirect_target(&current, response.location.as_deref())?;
+                let next = redirect_target(&current, response.location.as_deref())?;
+                // The validators belong to the cached copy of this origin: another origin is
+                // asked unconditionally, so it learns nothing of what is in the cache.
+                if (next.https, &next.host, next.port)
+                    != (current.https, &current.host, current.port)
+                {
+                    headers.clear();
+                }
+                current = next;
             }
             status => return Err(Error::Status(status)),
         }
