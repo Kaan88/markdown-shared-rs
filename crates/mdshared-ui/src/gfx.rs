@@ -12,6 +12,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 mod covered;
+mod fixed;
 #[cfg(test)]
 pub(crate) use covered::WHOLE_SHADOW;
 mod painted;
@@ -91,6 +92,15 @@ pub enum Face {
     Mono,
 }
 
+impl Face {
+    /// The weight a layout of this face asks for: 600 for [`Semibold`](Face::Semibold), 400
+    /// for the others. It is what [`mdshared_text::FixedFonts::has_glyph`] is asked with to know
+    /// whether a [`Gfx::with_fonts`] draws a character in this face.
+    pub fn weight(self) -> f32 {
+        if self == Face::Semibold { 600.0 } else { 400.0 }
+    }
+}
+
 /// Where a wrapped paragraph may break a line: what [`Painter::paragraph_wrapped`] and
 /// [`Painter::paragraph_lines_wrapped`] are told.
 ///
@@ -144,6 +154,9 @@ struct IconMask {
 /// Font contexts, the glyph cache and a cache of laid-out labels. One per window.
 pub struct Gfx {
     fonts: FontContext,
+    /// The family list of a [`Gfx::with_fonts`]: every face asks for it and for nothing else.
+    /// `None` is [`Gfx::new`]'s system families.
+    fixed: Option<FontFamily<'static>>,
     layouts: LayoutContext<Brush>,
     engine: TextEngine,
     cache: HashMap<u64, Rc<Layout<Brush>>>,
@@ -185,6 +198,7 @@ impl Gfx {
         engine.set_subpixel(crate::platform::subpixel_order());
         Gfx {
             fonts: shared_fonts(),
+            fixed: None,
             layouts: LayoutContext::new(),
             engine,
             cache: HashMap::new(),
@@ -231,10 +245,12 @@ impl Gfx {
         } else {
             UI_FAMILY
         };
-        b.push_default(StyleProperty::FontFamily(FontFamily::from(family)));
+        match &self.fixed {
+            Some(list) => b.push_default(StyleProperty::FontFamily(list.clone())),
+            None => b.push_default(StyleProperty::FontFamily(FontFamily::from(family))),
+        }
         b.push_default(StyleProperty::FontSize(size));
-        let weight = if face == Face::Semibold { 600.0 } else { 400.0 };
-        b.push_default(StyleProperty::FontWeight(FontWeight::new(weight)));
+        b.push_default(StyleProperty::FontWeight(FontWeight::new(face.weight())));
         if wrap > 0.0 {
             b.push_default(StyleProperty::LineHeight(LineHeight::FontSizeRelative(
                 1.45,
@@ -244,7 +260,9 @@ impl Gfx {
         if mode == Wrap::Anywhere {
             b.push_default(StyleProperty::OverflowWrap(OverflowWrap::Anywhere));
         }
-        mdshared_text::push_emoji_runs(&mut b, text, family);
+        if self.fixed.is_none() {
+            mdshared_text::push_emoji_runs(&mut b, text, family);
+        }
         let mut layout = b.build(text);
         layout.break_all_lines(if wrap > 0.0 { Some(wrap) } else { None });
         layout.align(Alignment::Start, AlignmentOptions::default());
