@@ -353,6 +353,67 @@ fn unclosed_html_in_a_list_blocks_that_section_but_not_the_next() {
 }
 
 #[test]
+fn unclosed_list_fences_block_the_placement_but_not_the_next_section() {
+    for (dest, second) in [
+        ("## A\n- ```\n  code\n\n## B\nmore", 5),
+        ("## A\n- ```\n  code\n## B\nmore", 4),
+    ] {
+        let heads = [head(1, 2), head(second, 2)];
+        let mut p = plan(
+            note("  indented text\n\nnext text"),
+            &[headed(dest, &heads)],
+            &[
+                entry(1, 1, 0, r#","under":1"#),
+                entry(3, 3, 0, &format!(r#","under":{second}"#)),
+            ],
+        );
+        assert_eq!(p.parts()[0].checks, [Check::OpenFence], "{dest}");
+        assert!(!p.parts()[0].ticked);
+        assert!(!p.set_part_ticked(0, true));
+        let edit = p.compose_note(0).unwrap().unwrap();
+        assert_eq!(edit.text, format!("{dest}\n\nnext text"));
+        assert_eq!(edit.placed.parts(), [1]);
+        assert_eq!(
+            p.compose_source(true, &[edit.placed]).unwrap().as_deref(),
+            Some("  indented text")
+        );
+    }
+
+    let dest = "## A\n- ```\n  code\n  ```\n\n## B\nmore";
+    let p = plan(
+        note("  indented text"),
+        &[headed(dest, &[head(1, 2), head(6, 2)])],
+        &[entry(1, 1, 0, r#","under":1"#)],
+    );
+    assert!(p.parts()[0].checks.is_empty());
+    assert_eq!(
+        text(&p, 0),
+        "## A\n- ```\n  code\n  ```\n\n  indented text\n\n## B\nmore"
+    );
+}
+
+#[test]
+fn thematic_breaks_do_not_turn_indented_code_into_raw_blocks_in_lists() {
+    for (rule, code) in [
+        ("* * *", "    <!-- code"),
+        ("- - -", "    <!-- code"),
+        ("- * * *", "      <!-- code"),
+    ] {
+        let dest = format!("## A\n{rule}\n{code}\n\n## B");
+        let p = plan(
+            note("file me"),
+            &[headed(&dest, &[head(1, 2), head(5, 2)])],
+            &[entry(1, 1, 0, r#","under":1"#)],
+        );
+        assert!(p.parts()[0].checks.is_empty(), "{dest}");
+        assert_eq!(
+            text(&p, 0),
+            format!("## A\n{rule}\n{code}\n\nfile me\n\n## B")
+        );
+    }
+}
+
+#[test]
 fn an_unclosed_raw_block_in_a_quote_blocks_the_boundary_until_it_has_a_closer() {
     for (dest, blocked) in [
         ("## A\n> <?todo\n\n## B", true),

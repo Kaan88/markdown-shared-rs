@@ -1,11 +1,11 @@
 //! Filing-specific boundaries. This line scan follows explicit quote markers and list
-//! indentation, without building a Markdown tree. Raw blocks end at their closing marker
-//! or the end of their container, not a blank line. Neither opaque blocks nor front matter
-//! supply headings.
+//! indentation, without building a Markdown tree. Fences and raw blocks end at their
+//! closing marker or the end of their container, not a blank line. Neither opaque blocks
+//! nor front matter supply headings.
 
 use super::Snapshot;
 use crate::split::{Fence, Heading};
-use std::ops::Range;
+use std::ops::{Range, RangeInclusive};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Open {
@@ -25,10 +25,17 @@ pub(super) struct Scan {
     pub(super) front_end: usize,
     pub(super) html: Vec<Range<usize>>,
     pub(super) fences: Vec<Range<usize>>,
-    /// Raw blocks stopped only by leaving their list or quote, without a closing marker.
-    pub(super) nested_open_html: Vec<Range<usize>>,
+    /// Blocks stopped only by leaving their list or quote, without a closing marker.
+    pub(super) nested_open: Vec<NestedOpen>,
     pub(super) headings: Vec<Heading>,
     pub(super) open: Option<Open>,
+}
+
+#[derive(Debug)]
+pub(super) struct NestedOpen {
+    pub(super) opening: Open,
+    /// The first line outside the container. An insertion before it is still at risk.
+    pub(super) end: usize,
 }
 
 enum Block {
@@ -37,6 +44,13 @@ enum Block {
 }
 
 impl Block {
+    fn opening(&self, line: usize) -> Open {
+        match self {
+            Self::Html(_) => Open::Html(line),
+            Self::Fence(_) => Open::Fence(line),
+        }
+    }
+
     fn closes(&mut self, body: &str) -> bool {
         match self {
             Self::Html(end) => body.contains(*end),
@@ -67,7 +81,7 @@ pub(super) fn scan(doc: &Snapshot, headings: &[Heading]) -> Scan {
         front_end,
         html: Vec::new(),
         fences: Vec::new(),
-        nested_open_html: Vec::new(),
+        nested_open: Vec::new(),
         headings: Vec::new(),
         open: None,
     };
@@ -93,15 +107,17 @@ pub(super) fn scan(doc: &Snapshot, headings: &[Heading]) -> Scan {
                 continue;
             }
             block.record(&mut result, start..i);
-            if matches!(block, Block::Html(_)) {
-                // A line inserted immediately before the first line outside the
-                // container could still extend it (e.g. an indented list continuation).
-                result.nested_open_html.push(start..i);
-            }
+            // A line inserted before the first line outside the container could
+            // still extend it (e.g. an indented list continuation).
+            result.nested_open.push(NestedOpen {
+                opening: block.opening(start),
+                end: i,
+            });
         }
         scope.truncate(depth);
         quotes.truncate(quotes.partition_point(|&quote| quote < depth));
-        while let Some((prefix, rest)) = enter(body) {
+        let rule = thematic_suffixes(body);
+        while let Some((prefix, rest)) = enter(body, rule.as_ref()) {
             if matches!(prefix, Prefix::Quote) {
                 quotes.push(scope.len());
             }
@@ -126,10 +142,7 @@ pub(super) fn scan(doc: &Snapshot, headings: &[Heading]) -> Scan {
     }
     if let Some((start, block)) = active {
         block.record(&mut result, start..total);
-        result.open = Some(match block {
-            Block::Html(_) => Open::Html(start),
-            Block::Fence(_) => Open::Fence(start),
-        });
+        result.open = Some(block.opening(start));
     }
     result
 }
@@ -183,11 +196,37 @@ fn follow<'a>(mut line: &'a str, scope: &[Prefix], quotes: &[usize]) -> (&'a str
     (line, scope.len())
 }
 
-fn enter(line: &str) -> Option<(Prefix, &str)> {
+// The lengths of suffixes that start on the marks of a thematic break. Compute once
+// per line: rescanning each suffix of a deeply nested list could be quadratic.
+fn thematic_suffixes(line: &str) -> Option<RangeInclusive<usize>> {
+    let mut marks = line
+        .bytes()
+        .enumerate()
+        .rev()
+        .filter(|&(_, b)| !matches!(b, b' ' | b'\t'));
+    let (_, mark) = marks.next()?;
+    if !matches!(mark, b'-' | b'*' | b'_') || marks.next()?.1 != mark {
+        return None;
+    }
+    let (third, c) = marks.next()?;
+    if c != mark {
+        return None;
+    }
+    let first = marks
+        .take_while(|&(_, b)| b == mark)
+        .last()
+        .map_or(third, |(i, _)| i);
+    Some(line.len() - third..=line.len() - first)
+}
+
+fn enter<'a>(line: &'a str, rule: Option<&RangeInclusive<usize>>) -> Option<(Prefix, &'a str)> {
     if let Some(rest) = quote(line) {
         return Some((Prefix::Quote, rest));
     }
     let (indent, body) = margin(line)?;
+    if rule.is_some_and(|lengths| lengths.contains(&body.len())) {
+        return None; // A thematic break wins over a competing bullet marker.
+    }
     let marker = if body.starts_with(['-', '+', '*']) {
         1
     } else {
