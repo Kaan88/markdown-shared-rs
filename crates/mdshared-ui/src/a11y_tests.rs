@@ -629,6 +629,18 @@ fn the_widget_nodes_have_their_roles_and_states() {
     assert_eq!((d.value(), d.is_expanded()), (Some("Dark"), Some(true)));
     let e = expander("Details", "DebugExpander", r, false);
     assert_eq!(e.is_expanded(), Some(false));
+    let mb = menu_button("Sort by", "SortMenu", r, true, false);
+    assert_eq!(
+        (mb.role(), mb.is_expanded(), mb.has_popup()),
+        (Role::Button, Some(true), Some(HasPopup::Menu))
+    );
+    assert!(mb.supports_action(Action::Expand));
+    assert!(!mb.is_disabled());
+    // A disabled menu button keeps its state and offers no action.
+    let quiet = menu_button("Sort by", "SortMenu", r, true, true);
+    assert!(quiet.is_disabled());
+    assert!(!quiet.supports_action(Action::Click));
+    assert!(!quiet.supports_action(Action::Expand));
     let p = progress("Scan", "ScanProgress", r, Some(0.25));
     assert_eq!(p.numeric_value(), Some(25.0));
     assert_eq!(progress("Scan", "x", r, None).numeric_value(), None);
@@ -645,6 +657,75 @@ fn the_widget_nodes_have_their_roles_and_states() {
     assert!(dl.is_modal());
     assert_eq!(dl.children(), &[id("Yes")]);
     assert_eq!(group("", "G", r, vec![]).label(), None);
+}
+
+#[test]
+fn a_radio_group_reports_measured_bounds_roles_choice_state_and_actions() {
+    use crate::controls::radio::{Layout, OptionItem, Orientation, RadioGroup};
+    use crate::gfx::{Gfx, Painter};
+    use mdshared_text::Bitmap;
+
+    let items = [
+        OptionItem {
+            label: "Inbox",
+            disabled: false,
+        },
+        OptionItem {
+            label: "Shared",
+            disabled: true,
+        },
+        OptionItem {
+            label: "All",
+            disabled: false,
+        },
+    ];
+    let area = Rect::new(8.0, 8.0, 240.0, 32.0);
+    let mut bmp = Bitmap::new(260, 48);
+    let mut gfx = Gfx::new();
+    let layout = Layout::new(
+        &mut Painter::new(&mut bmp, &mut gfx, 1.0),
+        area,
+        &items,
+        Orientation::Horizontal,
+    );
+    let root = id("Root");
+    let mut tree = Tree::new(root);
+    tree.begin();
+    let group = radio_group(
+        &mut tree,
+        "Folders",
+        "Folders",
+        &layout,
+        &items,
+        &RadioGroup::new(Some(0)),
+    );
+    let ids = [0, 1, 2].map(|i| item_id(group, i));
+    tree.add(root, window("Test", 1.0, vec![group]));
+    let u = tree.end(ids[0]);
+    let g = node(&u, group);
+    assert_eq!(g.role(), Role::RadioGroup);
+    assert_eq!(g.children(), &ids);
+    assert_eq!(g.orientation(), Some(accesskit::Orientation::Horizontal));
+    assert_eq!(g.size_of_set(), Some(3));
+    for (i, id) in ids.into_iter().enumerate() {
+        let n = node(&u, id);
+        assert_eq!(n.role(), Role::RadioButton);
+        assert_eq!(n.label(), Some(items[i].label));
+        assert_eq!(n.position_in_set(), Some(i));
+        assert_eq!(n.bounds(), Some(bounds(layout.rect(i).unwrap())));
+        assert_eq!(n.supports_action(Action::Click), !items[i].disabled);
+        assert_eq!(n.supports_action(Action::Focus), !items[i].disabled);
+        assert_eq!(n.is_disabled(), items[i].disabled);
+        assert_eq!(
+            n.toggled(),
+            Some(if i == 0 {
+                Toggled::True
+            } else {
+                Toggled::False
+            })
+        );
+    }
+    assert_eq!(u.focus, ids[0]);
 }
 
 #[test]
