@@ -14,7 +14,7 @@ use std::rc::Rc;
 mod covered;
 mod fixed;
 #[cfg(test)]
-pub(crate) use covered::WHOLE_SHADOW;
+pub(crate) use covered::{BANDS_LEFT_OUT, WHOLE_SHADOW};
 mod painted;
 mod rich;
 mod rounding;
