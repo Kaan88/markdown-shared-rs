@@ -1,7 +1,7 @@
 //! A run that writes notes: its record, the order of the write, and undo
 //! (`docs/ai-library-plan.md` 4.3, 4.4, 4.5).
 //!
-//! Nothing here can overwrite, move, rename or delete a file it did not write. A note and a
+//! A split cannot overwrite, move, rename or delete a file it did not write. A note and a
 //! picture are created with [`crate::files::create_new`]: a name that is taken is refused
 //! before a byte is written, and the bytes reach the name by a rename that never replaces a file.
 //! A folder is only ever created, inside the library folder or the group's folder. The one
@@ -15,7 +15,9 @@
 //! The order is the one of 4.3, and every prefix of it is a state that can be lived with: the
 //! record first, then folders, pictures, notes, the read-back, the links, the closed record, and
 //! the Recycle Bin last (not built: phase T). Nothing is linked before it exists, and the source
-//! document is never touched.
+//! document is never touched by a split. Rewrites and runs that file a note's parts instead
+//! replace existing files and keep their original text for undo. The caller owns the order of
+//! the writes for a run of parts; its record must be saved before any of them.
 
 use crate::files::create_new;
 use crate::library::{self, Parsed};
@@ -132,7 +134,7 @@ fn stamp(secs: u64, kind: Kind) -> String {
 
 // ---- the record -----------------------------------------------------------------------------------
 
-/// What a run was: a split into notes, or a move of notes that exist (5.12).
+/// What a run did to the owner's files.
 ///
 /// A kind is part of the file format (D-072): a version that has no word for one lists the record
 /// and never touches it, so adding one is a change older copies see only as "written by a newer
@@ -147,7 +149,9 @@ pub enum Kind {
     /// A text file rewritten in place (`docs/ai-library-plan.md` 5.6, D-074): the record holds
     /// the original text of every file the run overwrote (D-076).
     Rewrite,
-
+    /// Parts of one note filed into existing notes (D-297). One record holds every original,
+    /// and undo puts the notes back only after the source is back.
+    Parts,
     Markdown,
     /// Files linked into a library file and nothing else (the task window's "File them", a
     /// folder added to the library): no note is written, no file is read or changed but the
@@ -178,7 +182,7 @@ impl Kind {
             Kind::Split => "split",
             Kind::Move => "move",
             Kind::Rewrite => "rewrite",
-
+            Kind::Parts => "parts",
             Kind::Markdown => "markdown",
             Kind::Links => "links",
             Kind::Copies => "copies",
@@ -191,7 +195,7 @@ impl Kind {
             "split" => Some(Kind::Split),
             "move" => Some(Kind::Move),
             "rewrite" => Some(Kind::Rewrite),
-
+            "parts" => Some(Kind::Parts),
             "markdown" => Some(Kind::Markdown),
             "links" => Some(Kind::Links),
             "copies" => Some(Kind::Copies),
@@ -352,15 +356,15 @@ pub struct Added {
     pub written: String,
 }
 
-/// One file a [`Kind::Rewrite`] run overwrote: the original text (D-076), and the digests
-/// before and after, so undo can tell the rewritten file from one changed since.
+/// One file a run overwrote or planned to overwrite: the original text (D-076), and the
+/// digests before and after, so undo can tell the rewritten file from one changed since.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Original {
     pub path: PathBuf,
     /// The file's digest before the run.
     pub sha256: String,
-    /// The digest this run left in the file. Undo puts the original back only while the file
-    /// still holds this text.
+    /// The digest of the run's replacement text. Undo puts the original back only while the
+    /// file holds this text.
     pub written: String,
     /// The original's length in bytes.
     pub len: u64,
@@ -394,8 +398,8 @@ pub struct Record {
     /// What a [`Kind::Move`] did: the files it moved, the lines it rewrote and the folders it
     /// removed. `None` for a split, whose record has no such part.
     pub moved: Option<crate::moves::Moved>,
-    /// What a [`Kind::Rewrite`] overwrote: each file's original text (D-076). Empty for every
-    /// other kind, and for a record written before this field existed.
+    /// The original text of each file rewritten or planned for replacement (D-076, D-297).
+    /// For [`Kind::Parts`], the source is first, followed by the destination notes.
     pub originals: Vec<Original>,
     /// What the run's links did to each library file ([`Added`]). Empty for a run that wrote
     /// no link, and for a record written before this field existed: undo then takes the lines
@@ -1242,6 +1246,26 @@ impl Record {
     pub fn is_rewrite(&self) -> bool {
         self.kind == Kind::Rewrite
     }
+
+    /// The row in "AI runs…" for a run of parts, or `None` for another kind. The counts come
+    /// from the record's destination notes and source line ranges, not from today's files.
+    /// In a writing record they describe what was planned, not necessarily what was written.
+    pub fn parts_sentence(&self) -> Option<String> {
+        (self.kind == Kind::Parts).then(|| {
+            let parts = self.notes.iter().map(|note| note.ranges.len()).sum();
+            let label = if self.state == State::Writing {
+                "Parts planned"
+            } else {
+                "Parts filed"
+            };
+            format!(
+                "{label} · {} → {} · {}",
+                self.source_name(),
+                count(self.notes.len(), "note", "notes"),
+                count(parts, "part", "parts")
+            )
+        })
+    }
 }
 
 /// A text file's before and after text, and whether its original began with a UTF-8 byte order
@@ -1297,6 +1321,115 @@ pub fn start_rewrite(
         copied: Vec::new(),
         removed: Vec::new(),
     };
+    let path = record.create(library)?;
+    Ok((path, record))
+}
+
+/// One destination of a run that files a note's parts. The line ranges are from the source,
+/// 1-based and inclusive, one per part. They are for the run's listing, not for undo.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PartsNote {
+    pub file: RewriteFile,
+    pub ranges: Vec<(usize, usize)>,
+}
+
+/// Saves a single `writing` record for a run of parts, with the source and every destination
+/// original. The paths must be distinct, absolute and representable as UTF-8. If the record
+/// would not fit in 4 MiB in any state, the error gives both byte counts and no record is made.
+///
+/// This does not read or replace the source or notes. The caller checks their bytes and writes
+/// the notes first. If only some notes were written, the caller saves the digest of the actual
+/// source replacement in `originals[0].written` before replacing the source, and retains only
+/// the notes it wrote in `notes` for the listing. Originals remain available even if the run
+/// never gets to close as `done`.
+pub fn start_parts(
+    library: &Path,
+    instruction: &str,
+    sent: Option<Sent>,
+    source: &RewriteFile,
+    notes: &[PartsNote],
+) -> io::Result<(PathBuf, Record)> {
+    if notes
+        .iter()
+        .flat_map(|note| &note.ranges)
+        .any(|&(first, last)| first == 0 || first > last)
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "A part needs a nonempty range of source lines, numbered from one.",
+        ));
+    }
+    let mut paths: Vec<&Path> = Vec::new();
+    for file in std::iter::once(source).chain(notes.iter().map(|note| &note.file)) {
+        let path = &file.path;
+        if !path.is_absolute()
+            || path.to_str().is_none_or(|text| text.contains('\0'))
+            || paths.iter().any(|other| same_path(path, other))
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!(
+                    "The run needs distinct, absolute file paths: {}",
+                    path.display()
+                ),
+            ));
+        }
+        paths.push(path);
+    }
+    let original = original_of(source);
+    let (secs, started) = now_utc();
+    let mut record = Record {
+        version: RECORD_VERSION,
+        kind: Kind::Parts,
+        started,
+        started_secs: secs,
+        state: State::longest(),
+        instruction: instruction.to_string(),
+        sent,
+        source: Source {
+            path: original.path.clone(),
+            len: original.len,
+            sha256: original.sha256.clone(),
+            recycled: false,
+        },
+        group: Group {
+            name: String::new(),
+            file: library.to_path_buf(),
+            created: false,
+            home: library.to_path_buf(),
+        },
+        folders: Vec::new(),
+        notes: Vec::new(),
+        pictures: Vec::new(),
+        sections_added: Vec::new(),
+        moved: None,
+        originals: vec![original],
+        added: Vec::new(),
+        copied: Vec::new(),
+        removed: Vec::new(),
+    };
+    for note in notes {
+        let original = original_of(&note.file);
+        record.notes.push(NoteRec {
+            path: original.path.clone(),
+            created: false,
+            sha256: original.written.clone(),
+            ranges: note.ranges.clone(),
+            heading_shift: 0,
+            title_added: false,
+            sections: Vec::new(),
+            line: String::new(),
+        });
+        record.originals.push(original);
+    }
+    let size = record.to_json(library).len() as u64;
+    if size > RECORD_MAX {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("This run's record needs {size} bytes; a record holds {RECORD_MAX} bytes."),
+        ));
+    }
+    record.state = State::Writing;
     let path = record.create(library)?;
     Ok((path, record))
 }
@@ -2769,11 +2902,11 @@ pub struct UndoPlan {
     pub group_file: Option<PathBuf>,
     /// The folders the run made, deepest first.
     pub folders: Vec<PathBuf>,
-    /// A rewrite's originals that would be put back: the file still holds what the run wrote.
+    /// The originals that would be put back: the file still holds what the run wrote.
     pub restore: Vec<PathBuf>,
-    /// A rewrite's originals changed since the run: kept, and listed.
+    /// Originals changed since the run: kept, and listed.
     pub restore_kept: Vec<PathBuf>,
-    /// A rewrite's originals that are gone already: nothing to put back.
+    /// Originals that are gone, or files that already hold their originals: nothing to put back.
     pub restore_gone: usize,
     /// What a "Move them in" run took away and will be put back where it was: its originals,
     /// and the library's notes whose links it changed (D-210).
@@ -3452,6 +3585,9 @@ fn plan_of(record: &Record, library: &Path) -> (UndoPlan, Option<Reach>) {
         plan.refusal = Some("A move is undone by its own command.".to_string());
         return (plan, None);
     }
+    if record.kind == Kind::Parts {
+        return (plan_parts(record), None);
+    }
     // A rewrite touches only the files it names, and puts back what each held: there is no
     // library in it, and nothing is created or removed. Each file goes back only while it still
     // holds the text this run wrote.
@@ -3629,8 +3765,8 @@ fn plan_of(record: &Record, library: &Path) -> (UndoPlan, Option<Reach>) {
 /// run's; or it found them there with its bytes and listed them, and counts on them (review of
 /// the audit 4 fixes, S2). Undo of the earlier run leaves them. Only the records named as
 /// started later are read, and not a rewrite's or a move's, which make no note: undo's question
-/// does not read megabytes of originals for this. Two runs started in the same second are not
-/// told apart.
+/// does not read megabytes of originals for this. A parts run names existing destinations for its
+/// listing, not notes it made or linked. Two runs started in the same second are not told apart.
 fn claimed_later(record: &Record, library: &Path) -> Vec<PathBuf> {
     let Ok(entries) = std::fs::read_dir(library.join(RUNS_DIR)) else {
         return Vec::new();
@@ -3657,7 +3793,10 @@ fn claimed_later(record: &Record, library: &Path) -> Vec<PathBuf> {
         let Ok(other) = inspect(&path, library) else {
             continue;
         };
-        if !other.state.live() || other.started_secs <= record.started_secs {
+        if other.kind == Kind::Parts
+            || !other.state.live()
+            || other.started_secs <= record.started_secs
+        {
             continue;
         }
         out.extend(other.notes.iter().map(|n| n.path.clone()));
@@ -3692,9 +3831,9 @@ pub struct UndoReport {
     pub failures: Vec<Failure>,
     /// Notes and pictures the bin would not take ([`undo_with`]), and why: they are kept.
     pub bin_failures: Vec<Failure>,
-    /// A rewrite's originals put back.
+    /// Originals put back.
     pub restored: Vec<PathBuf>,
-    /// A rewrite's originals changed since the run: kept.
+    /// Originals changed since the run: kept.
     pub restore_kept: Vec<PathBuf>,
     /// Copies a move made that stay because a note undo kept as the move left it still leads to
     /// them. Also in `kept`.
@@ -3819,6 +3958,9 @@ pub fn undo_with(
     }
     if record.kind == Kind::Rewrite {
         return undo_rewrite(path, record, library, plan, report);
+    }
+    if record.kind == Kind::Parts {
+        return undo_parts(path, record, library, plan, report);
     }
     let Some(reach) = reach else {
         report.refusal = plan.refusal.clone();
@@ -3994,6 +4136,144 @@ pub fn undo_with(
     report
 }
 
+/// The source's original and the note originals. A hand-edited record without the source,
+/// or with two entries for it, cannot say that the source will get its original lines back.
+fn parts_originals(record: &Record) -> Option<(&Original, &[Original])> {
+    let (source, notes) = record.originals.split_first()?;
+    (same_path(&source.path, &record.source.path)
+        && source.len == record.source.len
+        && source.sha256.eq_ignore_ascii_case(&record.source.sha256)
+        && !notes.iter().any(|note| same_path(&note.path, &source.path)))
+    .then_some((source, notes))
+}
+
+/// The recorded bytes are usable only when they really are the original the record names.
+fn checked_original(original: &Original) -> Option<Vec<u8>> {
+    let bytes = encoded(&original.text, original.bom);
+    (bytes.len() as u64 == original.len
+        && crate::update::sha256_hex(&bytes).eq_ignore_ascii_case(&original.sha256))
+    .then_some(bytes)
+}
+
+/// Whether undo must put the source back (`true`), or it is already back (`false`). No note
+/// can be put back if the source cannot be verified in one of those two states.
+fn parts_source_needs_restore(source: &Original) -> Result<bool, &'static str> {
+    match digest_of(&source.path) {
+        Some(d) if d.eq_ignore_ascii_case(&source.sha256) => Ok(false),
+        Some(d) if d.eq_ignore_ascii_case(&source.written) => Ok(true),
+        Some(_) => Err("was changed since this run"),
+        None => Err("is gone or could not be read"),
+    }
+}
+
+fn parts_refusal(record: &Record, reason: &str) -> String {
+    format!(
+        "{} {reason}, so nothing is put back: the notes would lose the lines it gave them.",
+        record.source_name()
+    )
+}
+
+fn plan_parts(record: &Record) -> UndoPlan {
+    let mut plan = UndoPlan::default();
+    let Some((source, notes)) = parts_originals(record) else {
+        plan.refusal = Some(parts_refusal(
+            record,
+            "has no usable original in the record",
+        ));
+        return plan;
+    };
+    if checked_original(source).is_none() {
+        plan.refusal = Some(parts_refusal(
+            record,
+            "has no usable original in the record",
+        ));
+        return plan;
+    }
+    match parts_source_needs_restore(source) {
+        Ok(true) => plan.restore.push(source.path.clone()),
+        Ok(false) => {}
+        Err(why) => {
+            plan.refusal = Some(parts_refusal(record, why));
+            return plan;
+        }
+    }
+    for note in notes {
+        match digest_of(&note.path) {
+            Some(d) if d.eq_ignore_ascii_case(&note.sha256) => {}
+            Some(d)
+                if d.eq_ignore_ascii_case(&note.written) && checked_original(note).is_some() =>
+            {
+                plan.restore.push(note.path.clone());
+            }
+            Some(_) => plan.restore_kept.push(note.path.clone()),
+            None => plan.restore_gone += 1,
+        }
+    }
+    plan
+}
+
+/// The source goes back first. Even if undo is interrupted, no destination loses its lines
+/// before the source has them. A failed source write blocks all the notes and can be retried.
+fn undo_parts(
+    path: &Path,
+    record: &Record,
+    library: &Path,
+    plan: UndoPlan,
+    mut report: UndoReport,
+) -> UndoReport {
+    let Some((source, notes)) = parts_originals(record) else {
+        report.refusal = Some(parts_refusal(
+            record,
+            "has no usable original in the record",
+        ));
+        report.plan = Some(plan);
+        return report;
+    };
+    match parts_source_needs_restore(source) {
+        Ok(false) => {}
+        Ok(true)
+            if plan
+                .restore
+                .first()
+                .is_some_and(|p| same_path(p, &source.path)) =>
+        {
+            let result = checked_original(source)
+                .ok_or_else(|| io::Error::other("The record does not hold the original text."))
+                .and_then(|bytes| crate::files::replace(&source.path, &bytes));
+            if let Err(error) = result {
+                report
+                    .failures
+                    .push(Failure::new(&source.path, error.to_string()));
+                report.refusal = Some(parts_refusal(record, "could not be put back"));
+                return close_restore(path, record, library, plan, report);
+            }
+            report.restored.push(source.path.clone());
+        }
+        // An original that now holds the replacement was not offered in the question.
+        Ok(true) => {
+            report.refusal = Some(parts_refusal(
+                record,
+                "changed while undo was being prepared",
+            ));
+            report.plan = Some(plan);
+            return report;
+        }
+        Err(why) => {
+            report.refusal = Some(parts_refusal(record, why));
+            report.plan = Some(plan);
+            return report;
+        }
+    }
+    report.kept.extend(plan.restore_kept.iter().cloned());
+    report.restore_kept = plan.restore_kept.clone();
+    for note in notes {
+        if plan.restore.iter().any(|p| same_path(p, &note.path)) {
+            restore_original(note, note, &mut report);
+        }
+    }
+    close_restore(path, record, library, plan, report)
+}
+
 /// Undo of a rewrite (5.6, D-074): puts each original back while the file still holds what the
 /// run wrote, and keeps any file changed since. Nothing is removed, and nothing is written to a
 /// path the record does not name.
@@ -4007,24 +4287,36 @@ fn undo_rewrite(
     report.kept.extend(plan.restore_kept.iter().cloned());
     report.restore_kept = plan.restore_kept.clone();
     for (first, last) in rewrite_chains(record) {
-        if !plan.restore.iter().any(|p| same_path(p, &first.path)) {
-            continue;
-        }
-        // Read again just before writing: the file may have changed since the plan was made.
-        let same = digest_of(&first.path).is_some_and(|d| d.eq_ignore_ascii_case(&last.written));
-        if !same {
-            report.restore_kept.push(first.path.clone());
-            report.kept.push(first.path.clone());
-            continue;
-        }
-        let bytes = encoded(&first.text, first.bom);
-        match crate::files::replace(&first.path, &bytes) {
-            Ok(()) => report.restored.push(first.path.clone()),
-            Err(e) => report
-                .failures
-                .push(Failure::new(&first.path, e.to_string())),
+        if plan.restore.iter().any(|p| same_path(p, &first.path)) {
+            restore_original(first, last, &mut report);
         }
     }
+    close_restore(path, record, library, plan, report)
+}
+
+fn restore_original(first: &Original, last: &Original, report: &mut UndoReport) {
+    // Read again just before writing: the file may have changed since the plan was made.
+    if !digest_of(&first.path).is_some_and(|d| d.eq_ignore_ascii_case(&last.written)) {
+        report.restore_kept.push(first.path.clone());
+        report.kept.push(first.path.clone());
+        return;
+    }
+    let bytes = encoded(&first.text, first.bom);
+    match crate::files::replace(&first.path, &bytes) {
+        Ok(()) => report.restored.push(first.path.clone()),
+        Err(e) => report
+            .failures
+            .push(Failure::new(&first.path, e.to_string())),
+    }
+}
+
+fn close_restore(
+    path: &Path,
+    record: &Record,
+    library: &Path,
+    plan: UndoPlan,
+    mut report: UndoReport,
+) -> UndoReport {
     let mut marked = record.clone();
     marked.state = if report.failures.is_empty() {
         State::Undone
@@ -4363,6 +4655,10 @@ pub fn finish(path: &Path, record: &Record, library: &Path, gate: &mut dyn Gate)
         );
         return report;
     }
+    if record.kind == Kind::Parts {
+        report.error = Some("A run of parts cannot be finished from its record.".to_string());
+        return report;
+    }
     // Finish writes into the group's library file, so it reaches no further than undo does.
     if let Err(why) = Reach::of(record, library) {
         report.error = Some(why);
@@ -4464,6 +4760,7 @@ mod tests {
     // climbs out of that directory with `..` resolves on Windows only, where it need not exist.
     mod copies;
     mod notes;
+    mod parts_run;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     static NEXT: AtomicUsize = AtomicUsize::new(0);
