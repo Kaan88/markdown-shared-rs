@@ -309,6 +309,8 @@ struct Destination {
     doc: Snapshot,
     headings: Vec<Existing>,
     open: Option<scan::Open>,
+    nested_open_html: Vec<Range<usize>>,
+    opaque: Vec<Range<usize>>,
     root_level: u8,
     end_at: usize,
 }
@@ -364,10 +366,15 @@ impl Destination {
             (_, Some(level)) => level,
             _ => 2,
         };
+        let mut opaque = scan.html;
+        opaque.extend(scan.fences);
+        opaque.sort_unstable_by_key(|block| block.start);
         Self {
             doc,
             headings,
             open: scan.open,
+            nested_open_html: scan.nested_open_html,
+            opaque,
             root_level,
             end_at,
         }
@@ -410,7 +417,25 @@ impl Destination {
     }
 
     fn blocked(&self, under: Option<usize>) -> Option<scan::Open> {
-        self.open.filter(|opening| opening.line() < self.at(under))
+        let at = self.at(under);
+        let i = self
+            .nested_open_html
+            .partition_point(|block| block.end < at);
+        if let Some(block) = self
+            .nested_open_html
+            .get(i)
+            .filter(|block| block.start < at)
+        {
+            return Some(scan::Open::Html(block.start));
+        }
+        self.open.filter(|opening| opening.line() < at)
+    }
+
+    fn inside_block(&self, line: usize) -> bool {
+        let i = self.opaque.partition_point(|block| block.end <= line);
+        // A part starting on the opener carries the block markup itself. A part
+        // starting inside the block would only be matched by hidden/verbatim text.
+        self.opaque.get(i).is_some_and(|block| block.start < line)
     }
 }
 
@@ -597,7 +622,7 @@ pub fn parse(answer: &[u8], source: Note<'_>, notes: &[Note<'_>]) -> Result<Plan
                     Err(fault) => part.checks.push(Check::NoHeading(fault)),
                 }
             }
-            if compose::contains_part(&dest.doc, &plan.source, part.range.clone()) {
+            if compose::contains_part(dest, &plan.source, part.range.clone()) {
                 part.checks.push(Check::AlreadyThere);
             }
             update_open_blocks(&mut part, dest, plan.source_open);

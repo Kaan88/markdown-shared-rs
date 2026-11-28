@@ -1,6 +1,7 @@
-//! Filing-specific boundaries. Like the split's fence scan, this works on document lines,
-//! not a Markdown tree. Raw block delimiters at the document margin end at their closing
-//! marker, not at a blank line. Neither their contents nor front matter supply headings.
+//! Filing-specific boundaries. This line scan follows explicit quote markers and list
+//! indentation, without building a Markdown tree. Raw blocks end at their closing marker
+//! or the end of their container, not a blank line. Neither opaque blocks nor front matter
+//! supply headings.
 
 use super::Snapshot;
 use crate::split::{Fence, Heading};
@@ -23,8 +24,41 @@ impl Open {
 pub(super) struct Scan {
     pub(super) front_end: usize,
     pub(super) html: Vec<Range<usize>>,
+    pub(super) fences: Vec<Range<usize>>,
+    /// Raw blocks stopped only by leaving their list or quote, without a closing marker.
+    pub(super) nested_open_html: Vec<Range<usize>>,
     pub(super) headings: Vec<Heading>,
     pub(super) open: Option<Open>,
+}
+
+enum Block {
+    Html(&'static str),
+    Fence(Fence),
+}
+
+impl Block {
+    fn closes(&mut self, body: &str) -> bool {
+        match self {
+            Self::Html(end) => body.contains(*end),
+            Self::Fence(fence) => {
+                fence.line(body);
+                fence.open.is_none()
+            }
+        }
+    }
+
+    fn record(&self, scan: &mut Scan, lines: Range<usize>) {
+        match self {
+            Self::Html(_) => scan.html.push(lines),
+            Self::Fence(_) => scan.fences.push(lines),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Prefix {
+    Quote,
+    List(usize),
 }
 
 pub(super) fn scan(doc: &Snapshot, headings: &[Heading]) -> Scan {
@@ -32,11 +66,14 @@ pub(super) fn scan(doc: &Snapshot, headings: &[Heading]) -> Scan {
     let mut result = Scan {
         front_end,
         html: Vec::new(),
+        fences: Vec::new(),
+        nested_open_html: Vec::new(),
         headings: Vec::new(),
         open: None,
     };
-    let mut fence = Fence::default();
-    let mut raw: Option<(usize, &str)> = None;
+    let mut scope = Vec::new();
+    let mut quotes = Vec::new();
+    let mut active: Option<(usize, Block)> = None;
     let mut heads = headings.to_vec();
     heads.sort_by_key(|h| h.line);
     heads.dedup_by_key(|h| h.line);
@@ -45,41 +82,152 @@ pub(super) fn scan(doc: &Snapshot, headings: &[Heading]) -> Scan {
     for i in front_end..total {
         let line = doc.line(i).unwrap_or_default();
         let head = heads.next_if(|h| h.line == i);
-        if fence.open.is_none() {
-            if raw.is_none() {
-                raw = html_start(line).map(|end| (i, end));
-            }
-            if let Some((start, end)) = raw {
-                if line.contains(end) {
-                    result.html.push(start..i + 1);
-                    raw = None;
+        let (mut body, depth) = follow(line, &scope, &quotes);
+        if let Some((start, mut block)) = active.take() {
+            if depth == scope.len() {
+                if block.closes(body) {
+                    block.record(&mut result, start..i + 1);
+                } else {
+                    active = Some((start, block));
                 }
                 continue;
             }
-        }
-        let was_open = fence.open.is_some();
-        if fence.line(line) {
-            if !was_open {
-                result.open = Some(Open::Fence(i));
-            } else if fence.open.is_none() {
-                result.open = None;
+            block.record(&mut result, start..i);
+            if matches!(block, Block::Html(_)) {
+                // A line inserted immediately before the first line outside the
+                // container could still extend it (e.g. an indented list continuation).
+                result.nested_open_html.push(start..i);
             }
-        } else if let Some(head) = head.filter(|h| (1..=6).contains(&h.level)) {
-            result.headings.push(head);
+        }
+        scope.truncate(depth);
+        quotes.truncate(quotes.partition_point(|&quote| quote < depth));
+        while let Some((prefix, rest)) = enter(body) {
+            if matches!(prefix, Prefix::Quote) {
+                quotes.push(scope.len());
+            }
+            scope.push(prefix);
+            body = rest;
+        }
+        if let Some(end) = html_start(body) {
+            let mut block = Block::Html(end);
+            if block.closes(body) {
+                block.record(&mut result, i..i + 1);
+            } else {
+                active = Some((i, block));
+            }
+        } else {
+            let mut fence = Fence::default();
+            if fence.line(body) {
+                active = Some((i, Block::Fence(fence)));
+            } else if let Some(head) = head.filter(|h| (1..=6).contains(&h.level)) {
+                result.headings.push(head);
+            }
         }
     }
-    if let Some((start, _)) = raw {
-        result.html.push(start..total);
-        result.open = Some(Open::Html(start));
+    if let Some((start, block)) = active {
+        block.record(&mut result, start..total);
+        result.open = Some(match block {
+            Block::Html(_) => Open::Html(start),
+            Block::Fence(_) => Open::Fence(start),
+        });
     }
     result
 }
 
-fn html_start(line: &str) -> Option<&'static str> {
-    let text = line.trim_start_matches(' ');
-    if line.len() - text.len() > 3 {
-        return None;
+fn margin(line: &str) -> Option<(usize, &str)> {
+    let rest = line.trim_start_matches(' ');
+    let columns = line.len() - rest.len();
+    (columns < 4).then_some((columns, rest))
+}
+
+fn quote(line: &str) -> Option<&str> {
+    let (_, body) = margin(line)?;
+    let rest = body.strip_prefix('>')?;
+    Some(rest.strip_prefix([' ', '\t']).unwrap_or(rest))
+}
+
+fn tab_or_space(column: usize, byte: u8) -> Option<usize> {
+    match byte {
+        b' ' => Some(column.saturating_add(1)),
+        b'\t' => Some(column.saturating_add(4 - column % 4)),
+        _ => None,
     }
+}
+
+fn list_body(line: &str, need: usize) -> Option<&str> {
+    let mut column = 0;
+    for (i, byte) in line.bytes().enumerate() {
+        column = tab_or_space(column, byte)?;
+        if column >= need {
+            return line.get(i + 1..);
+        }
+    }
+    Some("") // A blank line may stay in its list without the usual indent.
+}
+
+fn follow<'a>(mut line: &'a str, scope: &[Prefix], quotes: &[usize]) -> (&'a str, usize) {
+    for (i, prefix) in scope.iter().enumerate() {
+        if line.is_empty() {
+            // A blank can stay in every enclosing list at once, but cannot supply
+            // a quote marker. Don't revisit a deep list stack for every empty line.
+            let next = quotes.partition_point(|&quote| quote < i);
+            return (line, quotes.get(next).copied().unwrap_or(scope.len()));
+        }
+        let rest = match *prefix {
+            Prefix::Quote => quote(line),
+            Prefix::List(need) => list_body(line, need),
+        };
+        let Some(rest) = rest else { return (line, i) };
+        line = rest;
+    }
+    (line, scope.len())
+}
+
+fn enter(line: &str) -> Option<(Prefix, &str)> {
+    if let Some(rest) = quote(line) {
+        return Some((Prefix::Quote, rest));
+    }
+    let (indent, body) = margin(line)?;
+    let marker = if body.starts_with(['-', '+', '*']) {
+        1
+    } else {
+        let digits = body.bytes().take_while(u8::is_ascii_digit).count();
+        if !(1..=9).contains(&digits) || !matches!(body.as_bytes().get(digits), Some(b'.' | b')')) {
+            return None;
+        }
+        digits + 1
+    };
+    let rest = body.get(marker..)?;
+    let after_marker = indent + marker;
+    if rest.bytes().all(|b| matches!(b, b' ' | b'\t')) {
+        return Some((Prefix::List(after_marker + 1), ""));
+    }
+    let mut column = after_marker;
+    let mut padding = 0;
+    let mut first = None;
+    for byte in rest.bytes() {
+        let Some(next) = tab_or_space(column, byte) else {
+            break;
+        };
+        first.get_or_insert(next);
+        if next - after_marker > 4 {
+            // Five or more spaces leave indented code inside the list rather than
+            // becoming all part of the list marker.
+            return Some((Prefix::List(first?), rest.get(1..)?));
+        }
+        column = next;
+        padding += 1;
+    }
+    (padding > 0).then(|| {
+        (
+            Prefix::List(column),
+            rest.get(padding..).unwrap_or_default(),
+        )
+    })
+}
+
+fn html_start(line: &str) -> Option<&'static str> {
+    let (_, text) = margin(line)?;
     for (prefix, end) in [("<!--", "-->"), ("<?", "?>"), ("<![CDATA[", "]]>")] {
         if text.starts_with(prefix) {
             return Some(end);

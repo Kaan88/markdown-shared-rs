@@ -283,13 +283,31 @@ fn null_under_is_identical_to_an_omitted_under_even_with_a_heading_proposal() {
 }
 
 #[test]
-fn insertion_at_the_note_end_drops_only_its_old_trailing_blank_lines() {
-    let p = plan(note("part"), &[note("Plain\n\n\n")], &[entry(1, 1, 0, "")]);
-    assert_eq!(text(&p, 0), "Plain\n\npart\n");
-    assert_eq!(
-        p.prove_note(0, "Plain\n\npart\n\n"),
-        Err(ProofError::DifferentText)
-    );
+fn inserting_at_the_trimmed_end_keeps_the_original_suffix_byte_for_byte() {
+    for (prefix, inserted, suffix) in [
+        ("Plain\n", "\npart\n", "\n\n"),
+        ("\u{feff}Plain\r\n", "\r\npart\r\n", " \t\r\n\t"),
+    ] {
+        let old = format!("{prefix}{suffix}");
+        let p = plan(note("part"), &[note(&old)], &[entry(1, 1, 0, "")]);
+        assert_eq!(
+            p.prove_note(0, &format!("{prefix}{inserted}")),
+            Err(ProofError::DifferentText)
+        );
+        let out = text(&p, 0);
+        assert_eq!(out, format!("{prefix}{inserted}{suffix}"));
+        assert_eq!(out.replacen(inserted, "", 1), old);
+        assert_eq!(p.prove_note(0, &out), Ok(()));
+        assert_eq!(
+            p.prove_note(
+                0,
+                out.strip_suffix('\n')
+                    .or_else(|| out.strip_suffix('\t'))
+                    .unwrap()
+            ),
+            Err(ProofError::DifferentText)
+        );
+    }
 }
 
 #[test]
@@ -299,13 +317,88 @@ fn removing_the_last_part_keeps_one_final_break_and_no_trailing_blank_line() {
         ("rest\r\n \r\npart\r\n\r\n", "rest\r\n"),
     ] {
         let p = plan(note(source), &[note("old")], &[entry(3, 3, 0, "")]);
+        let written = [receipt(&p, 0)];
         assert_eq!(
-            p.compose_source(true, &[receipt(&p, 0)])
-                .unwrap()
-                .as_deref(),
+            p.compose_source(true, &written).unwrap().as_deref(),
             Some(expected)
         );
+        assert_eq!(p.prove_source(&written, expected), Ok(()));
+        assert_eq!(
+            p.prove_source(&written, "changed"),
+            Err(ProofError::DifferentText)
+        );
     }
+}
+
+#[test]
+fn unclosed_html_in_a_list_blocks_that_section_but_not_the_next() {
+    for (dest, second) in [
+        ("## A\n- <!-- todo\n\n## B", 4),
+        ("## A\n1. Item\n   <textarea>\n\n## B", 5),
+    ] {
+        let heads = [head(1, 2), head(second, 2)];
+        let mut p = plan(
+            note("  indented text\n\nnext text"),
+            &[headed(dest, &heads)],
+            &[
+                entry(1, 1, 0, r#","under":1"#),
+                entry(3, 3, 0, &format!(r#","under":{second}"#)),
+            ],
+        );
+        assert_eq!(p.parts()[0].checks, [Check::OpenHtml], "{dest}");
+        assert!(!p.parts()[0].ticked);
+        assert!(!p.set_part_ticked(0, true));
+        assert_eq!(text(&p, 0), format!("{dest}\n\nnext text"));
+    }
+}
+
+#[test]
+fn an_unclosed_raw_block_in_a_quote_blocks_the_boundary_until_it_has_a_closer() {
+    for (dest, blocked) in [
+        ("## A\n> <?todo\n\n## B", true),
+        ("## A\n> <?todo ?>\n\n## B", false),
+    ] {
+        let p = plan(
+            note("> more text"),
+            &[headed(dest, &[head(1, 2), head(4, 2)])],
+            &[entry(1, 1, 0, r#","under":1"#)],
+        );
+        assert_eq!(p.parts()[0].checks.contains(&Check::OpenHtml), blocked);
+        assert_eq!(p.parts()[0].ticked, !blocked);
+        assert_eq!(p.compose_note(0).unwrap().is_none(), blocked);
+    }
+}
+
+#[test]
+fn a_closed_comment_or_raw_html_block_does_not_prove_a_copy_of_its_contents() {
+    for old in ["<!-- old\nmy line\n-->", "<pre>\nmy line\n</pre>"] {
+        let p = plan(note("my line"), &[note(old)], &[entry(1, 1, 0, "")]);
+        assert!(!p.parts()[0].checks.contains(&Check::AlreadyThere), "{old}");
+        assert_eq!(text(&p, 0), format!("{old}\n\nmy line"));
+    }
+}
+
+#[test]
+fn a_fenced_copy_does_not_prove_that_the_part_is_already_there() {
+    for old in ["```text\nmy line\n```", "- ```text\n  my line\n  ```"] {
+        // The part in the second fixture includes the same literal leading spaces.
+        let source = if old.starts_with('-') {
+            "  my line"
+        } else {
+            "my line"
+        };
+        let p = plan(note(source), &[note(old)], &[entry(1, 1, 0, "")]);
+        assert!(!p.parts()[0].checks.contains(&Check::AlreadyThere), "{old}");
+        assert_eq!(text(&p, 0), format!("{old}\n\n{source}"));
+    }
+}
+
+#[test]
+fn searching_past_a_hidden_match_still_finds_a_visible_copy() {
+    let old = "<!-- old\nfirst\nsecond\n-->\n\nfirst\nsecond";
+    let p = plan(note("first\nsecond"), &[note(old)], &[entry(1, 2, 0, "")]);
+    assert_eq!(p.parts()[0].checks, [Check::AlreadyThere]);
+    assert_eq!(text(&p, 0), old);
 }
 
 #[test]

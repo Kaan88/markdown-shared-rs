@@ -66,8 +66,8 @@ fn comparable(line: &str) -> &str {
 }
 
 // A contiguous run, not just a subsequence. Search in linear time even for repeated lines.
-pub(super) fn contains_part(dest: &Snapshot, source: &Snapshot, range: Range<usize>) -> bool {
-    if range.is_empty() || range.len() > dest.total() {
+pub(super) fn contains_part(dest: &Destination, source: &Snapshot, range: Range<usize>) -> bool {
+    if range.is_empty() || range.len() > dest.doc.total() {
         return false;
     }
     let lines: Vec<_> = range
@@ -86,15 +86,21 @@ pub(super) fn contains_part(dest: &Snapshot, source: &Snapshot, range: Range<usi
         prefixes.push(matched);
     }
     matched = 0;
-    for i in 0..dest.total() {
-        let line = dest.line(i).map(comparable);
+    for i in 0..dest.doc.total() {
+        let line = dest.doc.line(i).map(comparable);
         while matched > 0 && lines.get(matched).copied() != line {
             matched = prefixes.get(matched - 1).copied().unwrap_or(0);
         }
         if lines.get(matched).copied() == line {
             matched += 1;
             if matched == lines.len() {
-                return true;
+                let start = (i + 1).saturating_sub(matched);
+                if !dest.inside_block(start) {
+                    return true;
+                }
+                // A hidden match is not proof of a copy. Continue the search: a
+                // later (possibly overlapping) match may start outside the block.
+                matched = prefixes.get(matched - 1).copied().unwrap_or(0);
             }
         }
     }
@@ -209,8 +215,7 @@ impl Plan {
     }
 
     /// Checks a proposed destination text against the current ticks and snapshots.
-    /// Removing the witnessed insertions must recover the old bytes, except for the old
-    /// trailing blank lines trimmed when inserting at the end of the note. At each
+    /// Removing the witnessed insertions must recover the old bytes exactly. At each
     /// insertion, each non-structural line must match its source line or a ticked heading
     /// regenerated from still-clean words and its level. Also refuses extra trailing bytes.
     pub fn prove_note(&self, note: usize, mut text: &str) -> Result<(), ProofError> {
@@ -279,9 +284,6 @@ impl Plan {
             return visit(Piece::Old(body));
         }
         let eol = eol(&dest.doc);
-        let trim_at_end = blocks
-            .last()
-            .is_some_and(|b| b.at == dest.end_at && b.at < dest.doc.total());
         let mut last = 0;
         for (i, block) in blocks.iter().enumerate() {
             let at = dest.doc.text.line_start(block.at);
@@ -322,7 +324,7 @@ impl Plan {
                     ))?;
                 }
             }
-            let text_follows = at < body.len() && !(trim_at_end && block.at == dest.end_at);
+            let text_follows = at < body.len();
             if same_after || (text_follows && !dest.doc.is_blank(block.at)) {
                 visit(Piece::Break(eol))?;
                 visit(Piece::Break(eol))?;
@@ -330,15 +332,6 @@ impl Plan {
                 visit(Piece::Break(eol))?;
             }
             last = at;
-        }
-        if trim_at_end {
-            // The proof permits this one subtraction from an old destination, and only
-            // after checking that every omitted line is blank.
-            return if (dest.end_at..dest.doc.total()).all(|i| dest.doc.is_blank(i)) {
-                Ok(())
-            } else {
-                Err(ProofError::InvalidPlan)
-            };
         }
         visit(Piece::Old(body.get(last..).ok_or(ProofError::InvalidPlan)?))
     }
