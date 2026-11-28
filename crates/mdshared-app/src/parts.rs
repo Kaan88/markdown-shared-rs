@@ -7,15 +7,16 @@
 mod compose;
 mod heading;
 mod request;
+mod scan;
 
-pub use compose::{NoteEdit, ProofError};
+pub use compose::{NoteEdit, PlacedParts, ProofError};
 pub use request::{Request, TooLong, request};
 
 use crate::{
     runs::{Json, parse_json},
     split::{Fix, Heading, Lines, Text, answer, line_count},
 };
-use std::ops::Range;
+use std::{ops::Range, sync::Arc};
 
 /// The fixed system message, sent separately from [`Request::prompt`].
 pub const SYSTEM: &str = "File parts of the source into the numbered destination notes. Follow \
@@ -26,7 +27,7 @@ line numbers. Note is the destination number, not its name. Omit under to put th
 end; otherwise use the line number of an existing heading. Only if no heading fits, you may \
 include \"heading\":\"a few plain words\" (no Markdown, level or place). With under it becomes \
 a subsection, otherwise a section at the end. Do not return any note text. Do not overlap parts. \
-Leave out lines that belong nowhere.";
+Leave out lines that belong nowhere and do not select any opening YAML front matter.";
 
 /// At most this many destination notes are sent and can be named by an answer.
 pub const MAX_NOTES: usize = 200;
@@ -107,6 +108,10 @@ pub struct Counts {
     pub invalid_range: usize,
     /// Entries left without a line after snapping, trimming or overlap.
     pub empty_range: usize,
+    /// Entries that selected any line of the source's opening YAML front matter.
+    pub front_matter_range: usize,
+    /// Entries that would have split a raw HTML block, rather than moving it whole.
+    pub split_html_range: usize,
     /// Distinct proposed headings past [`MAX_HEADINGS`], not the number of affected parts.
     pub over_headings: usize,
 }
@@ -152,6 +157,11 @@ pub enum Check {
     /// Moving this part would bring an unclosed fence to the destination. It cannot be ticked,
     /// unless the destination already contains the part and no insertion is needed.
     OpenSourceFence,
+    /// The insertion point is in a destination's raw HTML block that never closes.
+    OpenHtml,
+    /// The part would bring an unclosed raw HTML block to a destination, and is not
+    /// already there.
+    OpenSourceHtml,
     /// The proposed heading was not used; the part falls back to its original place.
     NoHeading(HeadingFault),
     /// The proposal matched a heading already in the destination, at this one-based line.
@@ -195,10 +205,15 @@ impl Part {
     /// reference can be accepted manually, unlike a part with nowhere safe to put it.
     pub fn can_tick(&self) -> bool {
         self.note.is_some()
-            && !self
-                .checks
-                .iter()
-                .any(|c| matches!(c, Check::OpenFence | Check::OpenSourceFence))
+            && !self.checks.iter().any(|c| {
+                matches!(
+                    c,
+                    Check::OpenFence
+                        | Check::OpenSourceFence
+                        | Check::OpenHtml
+                        | Check::OpenSourceHtml
+                )
+            })
     }
 
     fn duplicate(&self) -> bool {
@@ -219,7 +234,7 @@ pub struct NewHeading {
     pub words: String,
     /// Whether these words may be written if there is a ticked insertion under them.
     pub ticked: bool,
-    key: String,
+    key: heading::Key,
 }
 
 impl NewHeading {
@@ -231,11 +246,12 @@ impl NewHeading {
 }
 
 /// A reviewed answer tied to the original text snapshots. The application supplies the
-/// set of destinations that succeeded when it later composes the source.
+/// placements from the destination edits that succeeded when it later composes the source.
 #[derive(Debug)]
 pub struct Plan {
     source: Snapshot,
-    source_open: Option<usize>,
+    source_open: Option<scan::Open>,
+    receipt_id: Arc<()>,
     notes: Vec<Destination>,
     parts: Vec<Part>,
     headings: Vec<Option<NewHeading>>,
@@ -284,7 +300,7 @@ struct Existing {
     at: usize,
     level: u8,
     words: String,
-    key: String,
+    key: heading::Key,
     sublevel: Option<u8>,
 }
 
@@ -292,18 +308,23 @@ struct Existing {
 struct Destination {
     doc: Snapshot,
     headings: Vec<Existing>,
-    open: Option<usize>,
+    open: Option<scan::Open>,
     root_level: u8,
+    end_at: usize,
 }
 
 impl Destination {
     fn new(note: &Note<'_>) -> Self {
         let doc = Snapshot::new(note.text);
-        let (open, heads) = answer::outside_fences(&doc.text, note.headings);
+        let scan = scan::scan(&doc, note.headings);
         let total = doc.total();
-        let mut headings: Vec<Existing> = Vec::with_capacity(heads.len());
+        let mut end_at = total;
+        while end_at > scan.front_end && doc.is_blank(end_at - 1) {
+            end_at -= 1;
+        }
+        let mut headings: Vec<Existing> = Vec::with_capacity(scan.headings.len());
         let mut pending: Vec<(usize, u8)> = Vec::new();
-        for h in heads.into_iter().rev() {
+        for h in scan.headings.into_iter().rev() {
             let mut sublevel = None;
             while pending.last().is_some_and(|&(_, level)| level > h.level) {
                 if let Some((_, level)) = pending.pop() {
@@ -335,7 +356,7 @@ impl Destination {
         let root_level = match (headings.first(), shallowest) {
             (Some(first), Some(level))
                 if first.level == level
-                    && (0..first.line).all(|i| doc.is_blank(i))
+                    && (scan.front_end..first.line).all(|i| doc.is_blank(i))
                     && !headings.iter().skip(1).any(|h| h.level == level) =>
             {
                 first.sublevel.unwrap_or(level + 1)
@@ -346,8 +367,9 @@ impl Destination {
         Self {
             doc,
             headings,
-            open,
+            open: scan.open,
             root_level,
+            end_at,
         }
     }
 
@@ -359,15 +381,20 @@ impl Destination {
         self.headings.get(i)
     }
 
-    fn matching(&self, key: &str, under: Option<usize>) -> Option<&Existing> {
+    fn matching(&self, key: &heading::Key, under: Option<usize>) -> Option<&Existing> {
         if let Some(parent) = under.and_then(|line| self.existing(line)) {
             let start = self.headings.partition_point(|h| h.line < parent.line);
             let end = self.headings.partition_point(|h| h.line < parent.end);
-            if let Some(found) = self.headings.get(start..end)?.iter().find(|h| h.key == key) {
+            if let Some(found) = self
+                .headings
+                .get(start..end)?
+                .iter()
+                .find(|h| h.key.matches(key))
+            {
                 return Some(found);
             }
         }
-        self.headings.iter().find(|h| h.key == key)
+        self.headings.iter().find(|h| h.key.matches(key))
     }
 
     fn level(&self, under: Option<usize>) -> u8 {
@@ -379,11 +406,11 @@ impl Destination {
     fn at(&self, under: Option<usize>) -> usize {
         under
             .and_then(|line| self.existing(line))
-            .map_or(self.doc.total(), |h| h.at)
+            .map_or(self.end_at, |h| h.at)
     }
 
-    fn blocked(&self, under: Option<usize>) -> bool {
-        self.open.is_some_and(|opening| opening < self.at(under))
+    fn blocked(&self, under: Option<usize>) -> Option<scan::Open> {
+        self.open.filter(|opening| opening.line() < self.at(under))
     }
 }
 
@@ -404,7 +431,7 @@ pub fn parse(answer: &[u8], source: Note<'_>, notes: &[Note<'_>]) -> Result<Plan
         .get("parts")
         .and_then(Json::arr)
         .ok_or(Fault::NoParts)?;
-    let counts = Counts {
+    let mut counts = Counts {
         asked: asked.len(),
         over: asked.len().saturating_sub(MAX_PARTS),
         ..Counts::default()
@@ -412,23 +439,59 @@ pub fn parse(answer: &[u8], source: Note<'_>, notes: &[Note<'_>]) -> Result<Plan
     let asked = asked
         .get(..asked.len().min(MAX_PARTS))
         .ok_or(Fault::NoParts)?;
+    let source_doc = Snapshot::new(source.text);
+    let scan = scan::scan(&source_doc, source.headings);
+    let total = source_doc.total();
+    let mut protected = vec![false; asked.len()];
     let ranges: Vec<_> = asked
         .iter()
-        .map(|entry| (number(entry, "from"), number(entry, "to")))
+        .zip(&mut protected)
+        .map(|(entry, protected)| {
+            let ends = (number(entry, "from"), number(entry, "to"));
+            if let Some(range) = answer::strict_range(ends, total) {
+                if range.start < scan.front_end {
+                    counts.front_matter_range += 1;
+                } else if scan
+                    .html
+                    .iter()
+                    .skip_while(|html| html.end <= range.start)
+                    .take_while(|html| html.start < range.end)
+                    .any(|html| range.start > html.start || range.end < html.end)
+                {
+                    counts.split_html_range += 1;
+                } else {
+                    return ends;
+                }
+                *protected = true;
+                (None, None)
+            } else {
+                ends
+            }
+        })
         .collect();
-    let source_doc = Snapshot::new(source.text);
-    let (source_open, heads) = answer::outside_fences(&source_doc.text, source.headings);
-    let ranges = answer::check_ranges(&source_doc.text, &heads, &ranges);
+    let opaque: Vec<_> = (scan.front_end > 0)
+        .then_some(0..scan.front_end)
+        .into_iter()
+        .chain(scan.html)
+        .collect();
+    let ranges =
+        answer::check_ranges_with_opaque(&source_doc.text, &scan.headings, &ranges, &opaque);
     let mut plan = Plan {
         source: source_doc,
-        source_open,
+        source_open: scan.open,
+        receipt_id: Arc::new(()),
         notes: notes.iter().take(MAX_NOTES).map(Destination::new).collect(),
         parts: Vec::new(),
         headings: Vec::new(),
         counts,
     };
     let mut kept = Vec::new();
-    for (index, (check, entry)) in ranges.into_iter().zip(asked).enumerate() {
+    for (index, ((check, entry), protected)) in
+        ranges.into_iter().zip(asked).zip(protected).enumerate()
+    {
+        if protected {
+            continue;
+        }
         match check {
             answer::RangeCheck::Invalid => plan.counts.invalid_range += 1,
             answer::RangeCheck::Empty => plan.counts.empty_range += 1,
@@ -477,7 +540,10 @@ pub fn parse(answer: &[u8], source: Note<'_>, notes: &[Note<'_>]) -> Result<Plan
         };
         if let Some((id, dest)) = note.and_then(|id| Some((id, plan.notes.get(id)?))) {
             let mut invalid_under = false;
-            if let Some(under) = entry.get("under") {
+            if let Some(under) = entry
+                .get("under")
+                .filter(|value| !matches!(value, Json::Null))
+            {
                 part.under = index(under.num(), dest.doc.total().saturating_add(1))
                     .filter(|&line| dest.existing(line).is_some());
                 invalid_under = part.under.is_none();
@@ -534,7 +600,7 @@ pub fn parse(answer: &[u8], source: Note<'_>, notes: &[Note<'_>]) -> Result<Plan
             if compose::contains_part(&dest.doc, &plan.source, part.range.clone()) {
                 part.checks.push(Check::AlreadyThere);
             }
-            update_fences(&mut part, dest, plan.source_open);
+            update_open_blocks(&mut part, dest, plan.source_open);
             let sure = confidence.is_some_and(|n| n >= SURE);
             if !sure {
                 part.checks.push(Check::NotSure);
@@ -559,7 +625,7 @@ fn index(number: Option<f64>, limit: usize) -> Option<usize> {
 }
 
 fn same_group(row: Option<&NewHeading>, new: &NewHeading) -> bool {
-    row.is_some_and(|h| h.note == new.note && h.under == new.under && h.key == new.key)
+    row.is_some_and(|h| h.note == new.note && h.under == new.under && h.key.matches(&new.key))
 }
 
 fn use_existing(part: &mut Part, found: &Existing, proposed: &str) {
@@ -573,14 +639,26 @@ fn use_existing(part: &mut Part, found: &Existing, proposed: &str) {
     });
 }
 
-fn update_fences(part: &mut Part, dest: &Destination, source_open: Option<usize>) {
-    part.checks
-        .retain(|c| !matches!(c, Check::OpenFence | Check::OpenSourceFence));
-    if dest.blocked(part.under) {
-        part.checks.push(Check::OpenFence);
+fn update_open_blocks(part: &mut Part, dest: &Destination, source_open: Option<scan::Open>) {
+    part.checks.retain(|c| {
+        !matches!(
+            c,
+            Check::OpenFence | Check::OpenSourceFence | Check::OpenHtml | Check::OpenSourceHtml
+        )
+    });
+    if let Some(open) = dest.blocked(part.under) {
+        part.checks.push(match open {
+            scan::Open::Fence(_) => Check::OpenFence,
+            scan::Open::Html(_) => Check::OpenHtml,
+        });
     }
-    if !part.duplicate() && source_open.is_some_and(|line| part.range.contains(&line)) {
-        part.checks.push(Check::OpenSourceFence);
+    if !part.duplicate()
+        && let Some(open) = source_open.filter(|open| part.range.contains(&open.line()))
+    {
+        part.checks.push(match open {
+            scan::Open::Fence(_) => Check::OpenSourceFence,
+            scan::Open::Html(_) => Check::OpenSourceHtml,
+        });
     }
     if !part.can_tick() {
         part.ticked = false;
@@ -650,7 +728,7 @@ impl Plan {
         if let Some(found) = dest.matching(&key, old.under) {
             for part in self.parts.iter_mut().filter(|p| p.heading == Some(index)) {
                 use_existing(part, found, &words);
-                update_fences(part, dest, self.source_open);
+                update_open_blocks(part, dest, self.source_open);
             }
             if let Some(row) = self.headings.get_mut(index) {
                 *row = None;

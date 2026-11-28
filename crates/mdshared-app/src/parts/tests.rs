@@ -2,6 +2,9 @@ use super::*;
 use crate::runs::esc;
 use std::{fmt::Write as _, hint::black_box, time::Instant};
 
+#[path = "review_tests.rs"]
+mod review;
+
 fn note(text: &str) -> Note<'_> {
     Note {
         name: "note.md",
@@ -42,6 +45,10 @@ fn plan(source: Note<'_>, notes: &[Note<'_>], entries: &[String]) -> Plan {
 
 fn text(plan: &Plan, i: usize) -> String {
     plan.compose_note(i).unwrap().unwrap().text
+}
+
+fn receipt(plan: &Plan, i: usize) -> PlacedParts {
+    plan.compose_note(i).unwrap().unwrap().placed
 }
 
 #[test]
@@ -391,7 +398,9 @@ fn check_outcomes_keep_their_answer_entry_even_when_ranges_are_reordered_or_drop
     assert_eq!(p.parts()[1].range, 4..5);
     assert_eq!(p.parts()[1].checks, [Check::Overlap, Check::Trimmed]);
     assert_eq!(
-        p.compose_source(true, &[0]).unwrap().as_deref(),
+        p.compose_source(true, &[receipt(&p, 0)])
+            .unwrap()
+            .as_deref(),
         Some("a\n\nb")
     );
 }
@@ -443,7 +452,12 @@ fn an_exact_duplicate_is_not_written_again_but_a_changed_word_is() {
     );
     let p = plan(note("same line"), &[note(dest)], &[entry(1, 1, 0, "")]);
     assert_eq!(text(&p, 0), dest);
-    assert_eq!(p.compose_source(true, &[0]).unwrap().as_deref(), Some(""));
+    assert_eq!(
+        p.compose_source(true, &[receipt(&p, 0)])
+            .unwrap()
+            .as_deref(),
+        Some("")
+    );
 
     let p = plan(
         note("a\nb"),
@@ -469,19 +483,26 @@ fn only_successful_ticked_parts_leave_and_crlf_bom_and_a_missing_last_break_surv
     );
     assert_eq!(text(&p, 0), "\u{feff}Before\r\nlast\r\n\r\npart one \t");
     assert_eq!(text(&p, 1), "Other\n\npart two\n");
-    assert_eq!(p.compose_source(false, &[0, 1]).unwrap(), None);
+    let first = receipt(&p, 0);
+    let both = [first.clone(), receipt(&p, 1)];
+    assert_eq!(p.compose_source(false, &both).unwrap(), None);
     assert_eq!(p.compose_source(true, &[]).unwrap(), None);
     assert_eq!(
-        p.compose_source(true, &[0, 0, 401]).unwrap().as_deref(),
+        p.compose_source(true, &[first.clone(), first.clone()])
+            .unwrap()
+            .as_deref(),
         Some("\u{feff}A\r\n \r\nmiddle\r\n\r\npart two")
     );
     assert_eq!(
-        p.compose_source(true, &[0, 1]).unwrap().as_deref(),
+        p.compose_source(true, &both).unwrap().as_deref(),
         Some("\u{feff}A\r\n \r\nmiddle")
     );
     assert!(p.set_part_ticked(0, false));
     assert_eq!(p.compose_note(0).unwrap(), None);
-    assert_eq!(p.compose_source(true, &[0]).unwrap(), None);
+    assert_eq!(
+        p.compose_source(true, &[first]).unwrap().as_deref(),
+        Some("\u{feff}A\r\n \r\nmiddle\r\n\r\npart two")
+    );
     assert_eq!(p.compose_note(2), Err(ProofError::UnknownNote));
     assert_eq!(p.prove_note(2, ""), Err(ProofError::UnknownNote));
 }
@@ -526,8 +547,9 @@ fn changed_original_source_heading_and_structural_bytes_each_fail_the_proof() {
         p.prove_note(0, &format!("{orig}x")),
         Err(ProofError::DifferentText)
     );
-    assert_eq!(p.prove_source(&[0], ""), Ok(()));
-    assert_eq!(p.prove_source(&[0], "x"), Err(ProofError::DifferentText));
+    let placed = [receipt(&p, 0)];
+    assert_eq!(p.prove_source(&placed, ""), Ok(()));
+    assert_eq!(p.prove_source(&placed, "x"), Err(ProofError::DifferentText));
     assert_eq!(
         p.prove_source(&[], "your unmodified wordS"),
         Err(ProofError::DifferentText)
@@ -825,14 +847,12 @@ fn step(seed: &mut u64) -> u32 {
 #[test]
 fn four_hundred_random_answers_and_byte_strings_do_not_panic_or_make_multiline_headings() {
     let mut seed = 0x89ab_cdef;
-    let source_heads = [head(1, 1)];
-    let dest_heads = [head(1, 1), head(4, 3)];
-    let source = headed("# A\r\ncontent\n\n~~~\nraw\n~~~\n\nextra", &source_heads);
-    let notes = [headed("Top\n===\n\n### Old\ntext\n", &dest_heads), note("")];
     let atoms = [
         "null", "1e300", "0", "1", "2", "-3", "3.5", "{}", "[]", "\"1\"", "true",
     ];
     let mut composed = 0;
+    let mut renamed = 0;
+    let mut ticked_heading = 0;
     for i in 0..400 {
         let mut sample = String::from("word ");
         let len = step(&mut seed) % 700;
@@ -846,7 +866,35 @@ fn four_hundred_random_answers_and_byte_strings_do_not_panic_or_make_multiline_h
             };
             sample.push(c);
         }
-        let mut rows = vec![entry(8, 8, 1, &new_heading(&sample))];
+        let source = format!(
+            "first {i}\n\nsecond {i}\n\nthird {i}\n\n{}",
+            random_file_tail(&mut seed, &sample)
+        );
+        let a = format!(
+            "## Event handler {i}\n\n### Expenses {i}\n\n{}",
+            random_file_tail(&mut seed, &sample)
+        );
+        let b = format!("## Budget {i}\n\n{}", random_file_tail(&mut seed, &sample));
+        let a_heads = [head(1, 2), head(3, 3)];
+        let b_heads = [head(1, 2)];
+        let source = note(&source);
+        let notes = [headed(&a, &a_heads), headed(&b, &b_heads)];
+        let target = format!("Event handlers {i}");
+        let mut rows = vec![
+            entry(1, 1, 0, &new_heading(&target)),
+            entry(
+                3,
+                3,
+                0,
+                &(new_heading(&format!("Expense {i}")) + r#","under":1"#),
+            ),
+            entry(
+                5,
+                5,
+                1,
+                &new_heading(&format!("subject {}", heading::one_line(&sample, 65))),
+            ),
+        ];
         for _ in 0..step(&mut seed) % 40 {
             let mut atom = || atoms[step(&mut seed) as usize % atoms.len()];
             rows.push(format!(
@@ -864,6 +912,20 @@ fn four_hundred_random_answers_and_byte_strings_do_not_panic_or_make_multiline_h
             json.truncate(step(&mut seed) as usize % json.len());
         }
         if let Ok(mut p) = parse(&json, source, &notes) {
+            assert!(p.parts().iter().any(|part| {
+                part.answer_index == 0
+                    && part
+                        .checks
+                        .iter()
+                        .any(|c| matches!(c, Check::ExistingHeading { line: 1, .. }))
+            }));
+            assert!(p.parts().iter().any(|part| {
+                part.answer_index == 1
+                    && part
+                        .checks
+                        .iter()
+                        .any(|c| matches!(c, Check::ExistingHeading { line: 3, .. }))
+            }));
             for (_, heading) in p.headings() {
                 assert_eq!(heading::clean(&heading.words), Ok(heading.words.clone()));
                 assert!(
@@ -872,16 +934,47 @@ fn four_hundred_random_answers_and_byte_strings_do_not_panic_or_make_multiline_h
                         .contains(['\n', '\r', '\u{2028}', '\u{2029}'])
                 );
             }
-            if p.headings().next().is_some() {
-                let _ = p.rename_heading(0, &sample);
+            for _ in 0..10 {
+                let id = step(&mut seed) as usize % (p.parts().len() + 1);
+                let ticked = step(&mut seed).is_multiple_of(2);
+                let expected = p.parts().get(id).is_some_and(|p| !ticked || p.can_tick());
+                assert_eq!(p.set_part_ticked(id, ticked), expected);
+                let rows: Vec<_> = p.headings().map(|(id, _)| id).collect();
+                let row = rows
+                    .get(step(&mut seed) as usize % (rows.len() + 1))
+                    .copied()
+                    .unwrap_or(usize::MAX);
+                if step(&mut seed).is_multiple_of(2) {
+                    if p.set_heading_ticked(row, ticked) {
+                        ticked_heading += 1;
+                    }
+                } else {
+                    let name = if step(&mut seed).is_multiple_of(2) {
+                        &target
+                    } else {
+                        &sample
+                    };
+                    if p.rename_heading(row, name).is_ok() {
+                        renamed += 1;
+                    }
+                }
             }
+            let mut written = Vec::new();
             for n in 0..2 {
                 if let Some(edit) = p.compose_note(n).unwrap() {
                     p.prove_note(n, &edit.text).unwrap();
                     composed += 1;
+                    if step(&mut seed).is_multiple_of(2) {
+                        written.push(edit.placed);
+                    }
                 }
             }
-            let _ = p.compose_source(true, &[0, 1]).unwrap();
+            let before = p.compose_source(true, &written).unwrap();
+            let _ = p.set_part_ticked(0, step(&mut seed).is_multiple_of(2));
+            assert_eq!(p.compose_source(true, &written).unwrap(), before);
+            if let Some(text) = before {
+                p.prove_source(&written, &text).unwrap();
+            }
         }
         let bytes: Vec<_> = (0..len).map(|_| step(&mut seed) as u8).collect();
         let _ = parse(&bytes, source, &notes);
@@ -889,7 +982,39 @@ fn four_hundred_random_answers_and_byte_strings_do_not_panic_or_make_multiline_h
         let junk = format!("{{{}}}", String::from_utf8_lossy(&bytes));
         let _ = parse(junk.as_bytes(), source, &notes);
     }
-    assert!(composed >= 300);
+    assert!(
+        composed >= 100 && renamed >= 50 && ticked_heading >= 50,
+        "{composed} {renamed} {ticked_heading}"
+    );
+}
+
+fn random_file_tail(seed: &mut u64, sample: &str) -> String {
+    let lines = [
+        "",
+        " ",
+        "```rust",
+        "```",
+        "~~~",
+        "<!-- hidden",
+        "-->",
+        "<PRE>",
+        "</pre>",
+        "normal words",
+        "---",
+        "a|b",
+        "--|--",
+    ];
+    let mut text = String::new();
+    for _ in 0..(step(seed) % 12) {
+        let n = step(seed) as usize % (lines.len() + 1);
+        text.push_str(lines.get(n).copied().unwrap_or(sample));
+        text.push_str(match step(seed) % 3 {
+            1 => "\r\n",
+            2 => "\r",
+            _ => "\n",
+        });
+    }
+    text
 }
 
 #[test]
@@ -921,10 +1046,10 @@ fn measure_two_hundred_parts_and_fifty_headings_on_a_two_hundred_kilobyte_source
         let start = Instant::now();
         let p = parse(black_box(response.as_bytes()), note(&source), &notes).unwrap();
         let checked = Instant::now();
-        for i in 0..notes.len() {
-            black_box(p.compose_note(i).unwrap().unwrap());
-        }
-        black_box(p.compose_source(true, &[0, 1, 2, 3, 4]).unwrap().unwrap());
+        let placed: Vec<_> = (0..notes.len())
+            .map(|i| black_box(p.compose_note(i).unwrap().unwrap()).placed)
+            .collect();
+        black_box(p.compose_source(true, &placed).unwrap().unwrap());
         let done = Instant::now();
         assert_eq!(p.parts().len(), 200);
         assert_eq!(p.headings().count(), 50);

@@ -3,7 +3,7 @@
 
 use super::{Destination, NewHeading, Part, Plan, Snapshot, heading};
 use crate::split::Lines;
-use std::{cmp::Reverse, ops::Range};
+use std::{cmp::Reverse, ops::Range, sync::Arc};
 
 /// A checked destination preview. Heading line numbers are for marking just the new words
 /// in the review, not for saving as part of the note.
@@ -13,6 +13,38 @@ pub struct NoteEdit {
     pub text: String,
     /// The one-based lines of new headings actually written, in order.
     pub heading_lines: Vec<usize>,
+    /// The receipt for these exact contents. Keep it only if this edit was successfully
+    /// written, or the unchanged text was verified. A later tick does not change it.
+    pub placed: PlacedParts,
+}
+
+/// The source parts accounted for by one proved destination edit. This includes verified
+/// duplicates as well as new insertions. Only composing an edit makes a receipt.
+#[derive(Clone, Debug)]
+pub struct PlacedParts {
+    plan: Arc<()>,
+    note: usize,
+    parts: Vec<usize>,
+}
+
+impl PartialEq for PlacedParts {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.plan, &other.plan) && self.note == other.note && self.parts == other.parts
+    }
+}
+
+impl Eq for PlacedParts {}
+
+impl PlacedParts {
+    /// The destination number of the proved edit.
+    pub fn note(&self) -> usize {
+        self.note
+    }
+
+    /// The indices in [`Plan::parts`] actually accounted for by the edit, in source order.
+    pub fn parts(&self) -> &[usize] {
+        &self.parts
+    }
 }
 
 /// The proposed text did not pass the proof; do not write it.
@@ -24,6 +56,9 @@ pub enum ProofError {
     DifferentText,
     /// The plan could not supply the original bytes, a whole source line, or a safe heading.
     InvalidPlan,
+    /// A receipt belongs to another plan, or two receipts for one note disagree about
+    /// the parts it received. Supply only the receipt for the edit that was kept.
+    InvalidReceipt,
 }
 
 fn comparable(line: &str) -> &str {
@@ -140,7 +175,13 @@ impl Plan {
     /// An unsent number or a failed proof is an error, never an edit.
     pub fn compose_note(&self, note: usize) -> Result<Option<NoteEdit>, ProofError> {
         let dest = self.notes.get(note).ok_or(ProofError::UnknownNote)?;
-        if !self.parts.iter().any(|p| p.ticked && p.note == Some(note)) {
+        let parts: Vec<_> = self
+            .parts
+            .iter()
+            .enumerate()
+            .filter_map(|(i, p)| (p.ticked && p.note == Some(note)).then_some(i))
+            .collect();
+        if parts.is_empty() {
             return Ok(None);
         }
         let mut text = String::with_capacity(dest.doc.text.len_bytes());
@@ -159,11 +200,17 @@ impl Plan {
         Ok(Some(NoteEdit {
             text,
             heading_lines,
+            placed: PlacedParts {
+                plan: Arc::clone(&self.receipt_id),
+                note,
+                parts,
+            },
         }))
     }
 
     /// Checks a proposed destination text against the current ticks and snapshots.
-    /// Removing the witnessed insertions must recover the old bytes exactly. At each
+    /// Removing the witnessed insertions must recover the old bytes, except for the old
+    /// trailing blank lines trimmed when inserting at the end of the note. At each
     /// insertion, each non-structural line must match its source line or a ticked heading
     /// regenerated from still-clean words and its level. Also refuses extra trailing bytes.
     pub fn prove_note(&self, note: usize, mut text: &str) -> Result<(), ProofError> {
@@ -179,7 +226,7 @@ impl Plan {
             .iter()
             .filter(|p| p.ticked && p.note == Some(note) && !p.duplicate())
         {
-            if !p.can_tick() || dest.blocked(p.under) {
+            if !p.can_tick() || dest.blocked(p.under).is_some() {
                 return Err(ProofError::InvalidPlan);
             }
             let heading = if let Some(i) = p.heading {
@@ -232,6 +279,9 @@ impl Plan {
             return visit(Piece::Old(body));
         }
         let eol = eol(&dest.doc);
+        let trim_at_end = blocks
+            .last()
+            .is_some_and(|b| b.at == dest.end_at && b.at < dest.doc.total());
         let mut last = 0;
         for (i, block) in blocks.iter().enumerate() {
             let at = dest.doc.text.line_start(block.at);
@@ -272,25 +322,34 @@ impl Plan {
                     ))?;
                 }
             }
-            if same_after || (at < body.len() && !dest.doc.is_blank(block.at)) {
+            let text_follows = at < body.len() && !(trim_at_end && block.at == dest.end_at);
+            if same_after || (text_follows && !dest.doc.is_blank(block.at)) {
                 visit(Piece::Break(eol))?;
                 visit(Piece::Break(eol))?;
-            } else if at < body.len() || body.ends_with(['\r', '\n']) {
+            } else if text_follows || body.ends_with(['\r', '\n']) {
                 visit(Piece::Break(eol))?;
             }
             last = at;
         }
+        if trim_at_end {
+            // The proof permits this one subtraction from an old destination, and only
+            // after checking that every omitted line is blank.
+            return if (dest.end_at..dest.doc.total()).all(|i| dest.doc.is_blank(i)) {
+                Ok(())
+            } else {
+                Err(ProofError::InvalidPlan)
+            };
+        }
         visit(Piece::Old(body.get(last..).ok_or(ProofError::InvalidPlan)?))
     }
 
-    /// Composes and proves source removals for the ticked parts whose note numbers appear
-    /// in `written`. Pass successful writes only (including verified unchanged destinations).
-    /// `remove == false`, or no successful ticked part, gives `None`: do not write the source.
-    /// Extra, unsent or repeated numbers in `written` have no effect.
+    /// Composes and proves source removals for the parts in the supplied receipts, ignoring
+    /// current ticks. Pass receipts for successful writes only (including verified unchanged
+    /// destinations). `remove == false` or no placed part gives `None`: do not write the source.
     pub fn compose_source(
         &self,
         remove: bool,
-        written: &[usize],
+        written: &[PlacedParts],
     ) -> Result<Option<String>, ProofError> {
         if !remove {
             return Ok(None);
@@ -307,9 +366,10 @@ impl Plan {
     }
 
     /// Checks that the source has only its original lines, in order, minus approved removals
-    /// and excess blank lines at their joins. If the old last line lacked a break, the new
-    /// last line also lacks one: the separator at the new end is not part of a kept line's text.
-    pub fn prove_source(&self, written: &[usize], mut text: &str) -> Result<(), ProofError> {
+    /// in the receipts and excess blank lines at their joins or at a newly exposed end.
+    /// If the old last line lacked a break, the new last line also lacks one: the separator
+    /// at the new end is not part of a kept line's text.
+    pub fn prove_source(&self, written: &[PlacedParts], mut text: &str) -> Result<(), ProofError> {
         consume(&mut text, self.source.bom)?;
         if let Some(keep) = self.source_slices(written)? {
             for s in keep {
@@ -321,16 +381,39 @@ impl Plan {
         finish(text)
     }
 
-    fn source_slices(&self, written: &[usize]) -> Result<Option<Vec<&str>>, ProofError> {
-        let cuts: Vec<_> = self
-            .parts
-            .iter()
-            .filter(|p| p.ticked && p.note.is_some_and(|i| written.contains(&i)))
-            .map(|p| &p.range)
-            .collect();
-        if cuts.is_empty() {
+    fn source_slices(&self, written: &[PlacedParts]) -> Result<Option<Vec<&str>>, ProofError> {
+        if written.is_empty() {
             return Ok(None);
         }
+        let mut placed = vec![None; self.notes.len()];
+        let mut filed = vec![false; self.parts.len()];
+        for receipt in written {
+            if !Arc::ptr_eq(&receipt.plan, &self.receipt_id) {
+                return Err(ProofError::InvalidReceipt);
+            }
+            let note = placed
+                .get_mut(receipt.note)
+                .ok_or(ProofError::InvalidReceipt)?;
+            if let Some(previous) = *note {
+                if previous != receipt.parts.as_slice() {
+                    return Err(ProofError::InvalidReceipt);
+                }
+                continue;
+            }
+            *note = Some(receipt.parts.as_slice());
+            for &i in &receipt.parts {
+                let part = self.parts.get(i).ok_or(ProofError::InvalidReceipt)?;
+                if part.note != Some(receipt.note) {
+                    return Err(ProofError::InvalidReceipt);
+                }
+                *filed.get_mut(i).ok_or(ProofError::InvalidReceipt)? = true;
+            }
+        }
+        let cuts = self
+            .parts
+            .iter()
+            .zip(filed)
+            .filter_map(|(p, filed)| filed.then_some(&p.range));
         let mut keep = Vec::<Range<usize>>::new();
         let mut previous = 0;
         let total = self.source.total();
@@ -366,7 +449,12 @@ impl Plan {
                 retain_line(&mut kept, line);
             }
         }
-        flush(&mut blanks, &mut kept);
+        // A cut of the last non-blank paragraph exposes the old separator at the end.
+        // It is no longer between paragraphs, so keep the original final-break style
+        // but none of these trailing blank lines.
+        if !(previous..total).all(|i| self.source.is_blank(i)) {
+            flush(&mut blanks, &mut kept);
+        }
         let body = self.source.text.as_str();
         let mut slices = Vec::with_capacity(kept.len());
         for r in kept {

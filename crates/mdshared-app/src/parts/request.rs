@@ -2,7 +2,7 @@
 
 use std::fmt::Write as _;
 
-use super::{MAX_NOTES, Note, Snapshot, is_blank};
+use super::{MAX_NOTES, Note, Snapshot, is_blank, scan};
 use crate::split::answer;
 
 /// A single prompt to send with [`super::SYSTEM`]. The size limit applies to `prompt`, as it does
@@ -45,7 +45,7 @@ pub fn request(
         .take(MAX_NOTES)
         .map(|note| {
             let doc = Snapshot::new(note.text);
-            let (_, headings) = answer::outside_fences(&doc.text, note.headings);
+            let headings = scan::scan(&doc, note.headings).headings;
             (note.name, doc, headings)
         })
         .collect();
