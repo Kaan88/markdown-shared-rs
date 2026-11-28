@@ -916,3 +916,97 @@ fn picker_focus_follows_the_tab_order_and_is_none_once_an_outside_press_closes_i
     f.key(&KeyName::Escape, NONE, None);
     assert_eq!(f.picker_focus(), None);
 }
+
+#[test]
+fn an_explicit_apply_of_the_same_colour_is_reported_and_a_dismissal_is_not() {
+    let open = || {
+        let mut f = told();
+        assert!(f.show_as_colour_with_confirmation(UPPER));
+        shot(&mut f, &LIGHT);
+        assert!(f.focus_row(UPPER));
+        assert_eq!(f.key(&KeyName::Enter, NONE, None), Outcome::Redraw);
+        assert_eq!(f.take_colour_applied(), None, "opening applies nothing");
+        let l = f.picker_confirmation_layout().unwrap();
+        (f, l)
+    };
+
+    // Apply, Enter and Space on Apply, all with the colour untouched: no change to report,
+    // but an apply.
+    let (mut f, l) = open();
+    assert_eq!(
+        click(&mut f, l.apply.cx(), l.apply.cy()),
+        (Outcome::Redraw, Outcome::Redraw)
+    );
+    assert_eq!(f.colour_open(), None);
+    assert_eq!(f.take_colour_applied(), Some(UPPER));
+    assert_eq!(f.take_colour_applied(), None, "taken once");
+    assert_eq!(f.value(UPPER), Some(Value::Text("CC8800".into())));
+    let (mut f, _) = open();
+    assert_eq!(f.key(&KeyName::Enter, NONE, None), Outcome::Redraw);
+    assert_eq!(f.take_colour_applied(), Some(UPPER));
+    let (mut f, _) = open();
+    for _ in 0..3 {
+        f.key(&KeyName::Tab, NONE, None);
+    }
+    assert_eq!(f.key(&KeyName::Space, NONE, None), Outcome::Redraw);
+    assert_eq!(f.colour_open(), None);
+    assert_eq!(f.take_colour_applied(), Some(UPPER));
+
+    // A changed colour applied is both the change, as before, and an apply.
+    let (mut f, l) = open();
+    let sq = l.picker.square;
+    f.press(sq.x, sq.y, NONE, 1);
+    f.pointer(sq.x, sq.bottom());
+    f.release(sq.x, sq.bottom());
+    assert_eq!(
+        click(&mut f, l.apply.cx(), l.apply.cy()),
+        (Outcome::Redraw, text(UPPER, "000000"))
+    );
+    assert_eq!(f.take_colour_applied(), Some(UPPER));
+
+    // The dismissals: Escape, Cancel, a press outside (untouched, and with a colour picked,
+    // which it still saves).
+    let (mut f, _) = open();
+    assert_eq!(f.key(&KeyName::Escape, NONE, None), Outcome::Redraw);
+    assert_eq!(f.take_colour_applied(), None);
+    let (mut f, l) = open();
+    assert_eq!(
+        click(&mut f, l.cancel.cx(), l.cancel.cy()),
+        (Outcome::Redraw, Outcome::Redraw)
+    );
+    assert_eq!(f.colour_open(), None);
+    assert_eq!(f.take_colour_applied(), None);
+    let (mut f, _) = open();
+    assert_eq!(click(&mut f, 4.0, 4.0), (Outcome::Redraw, Outcome::None));
+    assert_eq!(f.colour_open(), None);
+    assert_eq!(f.take_colour_applied(), None);
+    let (mut f, l) = open();
+    let sq = l.picker.square;
+    f.press(sq.x, sq.y, NONE, 1);
+    f.pointer(sq.x, sq.bottom());
+    f.release(sq.x, sq.bottom());
+    assert_eq!(
+        click(&mut f, 4.0, 4.0),
+        (text(UPPER, "000000"), Outcome::None)
+    );
+    assert_eq!(f.take_colour_applied(), None);
+
+    // An answer not taken is forgotten when a picker opens again.
+    let (mut f, _) = open();
+    f.key(&KeyName::Enter, NONE, None);
+    f.key(&KeyName::Enter, NONE, None);
+    assert!(f.colour_open().is_some());
+    assert_eq!(f.take_colour_applied(), None);
+
+    // Without confirmation, Enter is the apply and Escape and an outside press are not.
+    let (mut f, _) = opened(ACCENT);
+    assert_eq!(f.key(&KeyName::Enter, NONE, None), Outcome::Redraw);
+    assert_eq!(f.take_colour_applied(), Some(ACCENT));
+    let (mut f, _) = opened(ACCENT);
+    f.key(&KeyName::Escape, NONE, None);
+    assert_eq!(f.take_colour_applied(), None);
+    let (mut f, _) = opened(ACCENT);
+    click(&mut f, 4.0, 4.0);
+    assert_eq!(f.colour_open(), None);
+    assert_eq!(f.take_colour_applied(), None);
+}

@@ -145,11 +145,23 @@ impl Picker {
         }
     }
 
+    /// Whether the last [`Confirmation::Applied`] this picker answered was an explicit apply:
+    /// the Apply button (pressed and released on it), Enter, or Space with Apply focused. False
+    /// when it came from a press outside the card, which applies too but is the user leaving
+    /// the popup rather than choosing; false after [`Confirmation::Cancelled`] and before any
+    /// answer. `Applied` carries the colour whether or not it differs from the one the picker
+    /// opened on, so an explicit apply of the same colour is still told apart from a
+    /// dismissal by this. Read it right after the answer: the next answer replaces it.
+    pub fn applied_explicitly(&self) -> bool {
+        self.explicit
+    }
+
     fn finish_confirmation(&mut self, button: Button) -> Confirmation {
         self.release();
         self.button_held = None;
         self.button_hover = None;
         self.button_focus = None;
+        self.explicit = button == Button::Apply;
         match button {
             Button::Apply => {
                 self.show_hex();
@@ -177,7 +189,9 @@ impl Picker {
             return Confirmation::Open;
         }
         if !layout.card.contains(x, y) {
-            return self.finish_confirmation(Button::Apply);
+            let answer = self.finish_confirmation(Button::Apply);
+            self.explicit = false;
+            return answer;
         }
         self.button_hover = layout.button_at(x, y);
         if let Some(button) = self.button_hover {

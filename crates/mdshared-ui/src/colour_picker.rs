@@ -361,6 +361,8 @@ pub struct Picker {
     button_focus: Option<Button>,
     button_held: Option<Button>,
     button_hover: Option<Button>,
+    /// The last [`Confirmation::Applied`] came from Apply, Enter or Space, not a press outside.
+    explicit: bool,
 }
 
 impl Picker {
@@ -380,6 +382,7 @@ impl Picker {
             button_focus: None,
             button_held: None,
             button_hover: None,
+            explicit: false,
         }
     }
 
