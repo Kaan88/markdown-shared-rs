@@ -4,6 +4,18 @@ use crate::theme::{DARK, LIGHT};
 use mdshared_text::Bitmap;
 
 /// A pseudo-random signal between -1 and 1, the same on every run.
+#[test]
+fn a_cache_file_with_a_giant_bucket_is_refused() {
+    for (bucket, samples, count) in [(1u64 << 63, 1u64 << 63, 1u32), (1 << 62, 1 << 63, 2)] {
+        let mut bytes = MAGIC.to_vec();
+        bytes.extend_from_slice(&bucket.to_le_bytes());
+        bytes.extend_from_slice(&samples.to_le_bytes());
+        bytes.extend_from_slice(&count.to_le_bytes());
+        bytes.extend(std::iter::repeat_n(0u8, count as usize * 4));
+        assert!(Peaks::from_bytes(&bytes).is_none(), "bucket {bucket}");
+    }
+}
+
 fn noise(n: usize, seed: u32) -> Vec<f32> {
     let mut x = seed.max(1);
     (0..n)

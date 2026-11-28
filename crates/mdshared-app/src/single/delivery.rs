@@ -3,8 +3,9 @@
 //! receiver releases registration before the client sees the failure.
 
 use super::record::{Directory, Record};
-use super::registration::Registration;
-use super::{CONNECT, Timed, connect};
+use super::registration::{Registration, publishing_gate};
+use super::timing::{Clock, SystemClock, Timed, ack_budget};
+use super::{CONNECT, connect};
 use crate::sister::Request;
 use std::io::{self, Write};
 use std::net::TcpStream;
@@ -22,6 +23,11 @@ pub(super) struct Stop {
 }
 
 impl Stop {
+    #[cfg(test)]
+    pub(super) fn port(&self) -> u16 {
+        self.port
+    }
+
     pub(super) fn new(port: u16, registration: Registration) -> (Self, Arc<Lifetime>) {
         let lifetime = Arc::new(Mutex::new(Some(registration)));
         (
@@ -48,6 +54,17 @@ impl Stop {
             .publish_held(dir, self.port)
     }
 
+    pub(super) fn publish_deferred(&self, dir: &Directory, clock: &dyn Clock) -> Option<Record> {
+        // Do not hold the stop mutex while waiting for discovery to release its
+        // shared gate. Dropping a guarded receiver can still release its claim.
+        let gate = publishing_gate(dir, clock)?;
+        let lifetime = self.lifetime.upgrade()?;
+        let mut lifetime = lifetime.lock().unwrap();
+        let registration = lifetime.as_mut()?;
+        registration.resume(gate);
+        registration.publish_held(dir, self.port)
+    }
+
     pub(super) fn request(&self) {
         let Some(lifetime) = self.lifetime.upgrade() else {
             return;
@@ -72,7 +89,8 @@ pub(super) struct Pending {
 }
 
 impl Pending {
-    pub(super) fn new(stream: TcpStream, requests: Vec<Request>, deadline: Instant) -> Self {
+    pub(super) fn new(stream: TcpStream, requests: Vec<Request>, now: Instant) -> Self {
+        let deadline = now + ack_budget(requests.len());
         Self {
             stream,
             requests,
@@ -88,7 +106,7 @@ impl Pending {
         wake: impl Fn(),
         filter: impl Fn(Request) -> Option<T>,
     ) -> bool {
-        let mut writer = Timed(&self.stream, self.deadline);
+        let mut writer = Timed(&self.stream, self.deadline, &SystemClock);
         let answer = if self.requests.iter().any(|request| request.doc.is_some()) {
             b"ok doc\n".as_slice()
         } else {
@@ -179,11 +197,11 @@ fn a_full_path_queue_refuses_one_message_without_stopping_the_listener() {
     let submit = |name| {
         let client = connect(port, CONNECT).unwrap();
         let (stream, _) = listener.accept().unwrap();
-        let pending = Pending::new(
+        let pending = Pending {
             stream,
-            vec![Request::new(name)],
-            Instant::now() + test_deadline,
-        );
+            requests: vec![Request::new(name)],
+            deadline: Instant::now() + test_deadline,
+        };
         assert!(dispatch(pending, &stop));
         client
     };

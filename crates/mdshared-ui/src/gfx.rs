@@ -14,7 +14,7 @@ use std::rc::Rc;
 mod covered;
 mod fixed;
 #[cfg(test)]
-pub(crate) use covered::WHOLE_SHADOW;
+pub(crate) use covered::{BANDS_LEFT_OUT, WHOLE_SHADOW};
 mod painted;
 mod rich;
 mod rounding;
@@ -662,9 +662,10 @@ impl<'a> Painter<'a> {
         self.gfx.measure_at(face, size, text, self.scale)
     }
 
-    /// `text` shortened with an ellipsis so it fits `max` logical px.
+    /// `text` shortened with an ellipsis so it fits `max` logical px. Empty text stays empty,
+    /// however narrow `max` is.
     pub fn elide(&mut self, face: Face, size: f32, text: &str, max: f32) -> String {
-        if self.measure(face, size, text) <= max {
+        if text.is_empty() || self.measure(face, size, text) <= max {
             return text.to_string();
         }
         // Trailing spaces and dots are dropped before the ellipsis, so "notes.md" never reads
@@ -768,7 +769,12 @@ impl<'a> Painter<'a> {
         range: std::ops::Range<usize>,
         c: Rgb,
     ) {
-        if range.start >= range.end || range.end > text.len() {
+        // An end inside a character is no range either (slicing there would panic).
+        if range.start >= range.end
+            || range.end > text.len()
+            || !text.is_char_boundary(range.start)
+            || !text.is_char_boundary(range.end)
+        {
             return;
         }
         let before = self.measure(face, size, &text[..range.start]);
@@ -802,7 +808,12 @@ impl<'a> Painter<'a> {
         range: std::ops::Range<usize>,
         c: Rgb,
     ) {
-        if range.start >= range.end || range.end > text.len() {
+        // An end inside a character is no range either (slicing there would panic).
+        if range.start >= range.end
+            || range.end > text.len()
+            || !text.is_char_boundary(range.start)
+            || !text.is_char_boundary(range.end)
+        {
             return;
         }
         let before = self.measure(face, size, &text[..range.start]);
@@ -894,15 +905,7 @@ impl<'a> Painter<'a> {
         text: &str,
         wrap: Wrap,
     ) -> f32 {
-        if text.is_empty() {
-            return 0.0;
-        }
-        // The same expression as in `paragraph`, so the two always agree (NaN.max(1.0) is 1.0).
-        let width = (w * self.scale).max(1.0);
-        self.gfx
-            .layout_wrapped(face, size * self.scale, [0, 0, 0], width, text, wrap)
-            .height()
-            / self.scale
+        self.paragraph_metrics_wrapped(face, size, w, text, wrap).0
     }
 
     /// The wrapped lines of [`paragraph`](Self::paragraph), without drawing them, for a caller
@@ -1074,6 +1077,29 @@ mod metrics;
 mod tests {
     use super::*;
     use crate::glyph;
+
+    #[test]
+    fn a_line_under_or_through_a_range_that_ends_inside_a_character_draws_nothing() {
+        let mut gfx = Gfx::new();
+        let mut bmp = Bitmap::new(60, 30);
+        {
+            let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
+            let c: Rgb = [255, 255, 255];
+            p.underline_range(Face::Ui, 13.0, 2.0, 15.0, "aé b", 2..3, c);
+            p.strikethrough_range(Face::Ui, 13.0, 2.0, 15.0, "aé b", 1..2, c);
+        }
+        assert!(bmp.pixels.iter().all(|&b| b == 0), "nothing was drawn");
+    }
+
+    #[test]
+    fn eliding_empty_text_to_a_negative_width_is_empty_text() {
+        let mut gfx = Gfx::new();
+        let mut bmp = Bitmap::new(8, 8);
+        let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
+        assert_eq!(p.elide(Face::Ui, 13.0, "", -5.0), "");
+        assert_eq!(p.elide(Face::Ui, 13.0, "", f32::NAN), "");
+        assert_eq!(p.elide(Face::Ui, 13.0, "abc", -5.0), "…");
+    }
 
     /// Every icon parses to the end, stays on its grid and puts ink on it.
     #[test]

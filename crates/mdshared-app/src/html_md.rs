@@ -333,9 +333,13 @@ fn decode(s: &str) -> String {
 
 fn reference(name: &str) -> Option<char> {
     if let Some(num) = name.strip_prefix('#') {
+        // Digits only: the number parsers would also take a sign (`&#+65;`), which HTML does not.
         let n = match num.strip_prefix(['x', 'X']) {
-            Some(hex) => u32::from_str_radix(hex, 16).ok()?,
-            None => num.parse().ok()?,
+            Some(hex) if hex.bytes().all(|b| b.is_ascii_hexdigit()) => {
+                u32::from_str_radix(hex, 16).ok()?
+            }
+            None if num.bytes().all(|b| b.is_ascii_digit()) => num.parse().ok()?,
+            _ => return None,
         };
         return Some(match char::from_u32(n) {
             Some('\0') | None => '\u{FFFD}',

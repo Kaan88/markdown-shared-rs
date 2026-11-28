@@ -2,7 +2,7 @@
 //! authenticated endpoints. The fixture adapts their setup and raw socket probes, not
 //! their assertions or the transport used by the public APIs.
 
-use super::{Delivery, File, SocketAddr, wire};
+use super::{Clock, Delivery, File, SocketAddr, port_file, wire};
 use super::{Duration, Ipv4Addr, Path, PathBuf, Receiver, Request, TcpListener, TcpStream};
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -69,12 +69,8 @@ pub(super) fn alive(settings: &Path) -> bool {
     super::alive(&endpoint(settings))
 }
 
-pub(super) fn wait_gone(settings: &Path, timeout: Duration) -> bool {
-    super::wait_gone(&endpoint(settings), timeout)
-}
-
-pub(super) fn port_file(settings: &Path) -> PathBuf {
-    settings.with_file_name("instance.port")
+pub(super) fn wait_gone(settings: &Path, timeout: Duration, clock: &dyn Clock) -> bool {
+    super::wait_gone_on(&endpoint(settings), timeout, clock)
 }
 
 pub(super) fn lock_file(settings: &Path) -> PathBuf {

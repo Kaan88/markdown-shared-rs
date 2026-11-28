@@ -151,6 +151,11 @@ impl<T: Send + 'static> Job<T> {
     /// True while the work runs; false once it has returned (or panicked) and its last wake has
     /// been sent, so a job that says false here will call the wake no more. The result is in
     /// place before that, if the work produced one.
+    ///
+    /// So during the last wake, and for a moment after it, this can still say true. A caller
+    /// that handles a wake must look for the result with [`Job::take`] rather than decide by
+    /// this flag, or a wake handled at once (on another thread, or by a loop that was already
+    /// awake) can find the job still running and never be told again.
     pub fn running(&self) -> bool {
         self.core.running.load(Ordering::Relaxed)
     }

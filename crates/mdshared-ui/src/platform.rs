@@ -203,16 +203,34 @@ mod imp {
     }
 
     pub(super) fn clipboard_text_with_limit(limit: Option<usize>) -> Option<String> {
+        read_clipboard(limit, |units| {
+            super::clipboard_owner::decode_text(units, limit)
+        })
+    }
+
+    pub(super) fn clipboard_first_line(limit: usize) -> Option<String> {
+        read_clipboard(Some(limit), |units| {
+            super::first_clipboard_line_utf16(units, limit, true)
+        })
+    }
+
+    fn read_clipboard(
+        limit: Option<usize>,
+        decode: impl FnOnce(&[u16]) -> Option<String>,
+    ) -> Option<String> {
         if !open_clipboard(std::ptr::null_mut()) {
             return None;
         }
-        let result = read_clipboard_open(limit);
+        let result = read_clipboard_open(limit, decode);
         // SAFETY: the clipboard was opened by this thread above.
         unsafe { CloseClipboard() };
         result
     }
 
-    fn read_clipboard_open(limit: Option<usize>) -> Option<String> {
+    fn read_clipboard_open(
+        limit: Option<usize>,
+        decode: impl FnOnce(&[u16]) -> Option<String>,
+    ) -> Option<String> {
         // SAFETY: the clipboard is open; the returned handle is owned by the system.
         let h: HANDLE = unsafe { GetClipboardData(CF_UNICODETEXT) };
         if h.is_null() {
@@ -228,7 +246,7 @@ mod imp {
         // SAFETY: ptr points to `max` readable u16 units while the lock is held.
         let scan = max.min(limit.map_or(max, |n| n.saturating_add(1)));
         let units = unsafe { std::slice::from_raw_parts(ptr, scan) };
-        let text = super::clipboard_owner::decode_text(units, limit);
+        let text = decode(units);
         // SAFETY: matches the GlobalLock above.
         unsafe { GlobalUnlock(h) };
         text
@@ -992,6 +1010,27 @@ mod imp {
             (value.length() <= limit && value.len() <= limit).then(|| value.to_string())
         }
     }
+
+    pub(super) fn clipboard_first_line(limit: usize) -> Option<String> {
+        #[cfg(not(target_os = "macos"))]
+        return clipboard_text()
+            .and_then(|s| super::first_clipboard_line(&s, limit).map(str::to_owned));
+        #[cfg(target_os = "macos")]
+        {
+            use objc2_app_kit::{NSPasteboard, NSPasteboardTypeString};
+            use objc2_foundation::NSRange;
+            // SAFETY: AppKit exports a live, immutable NSString for this type.
+            let string = unsafe { NSPasteboardTypeString };
+            let value = NSPasteboard::generalPasteboard().stringForType(string)?;
+            let len = value.length().min(limit.saturating_add(1));
+            let mut units = vec![0; len];
+            let ptr = std::ptr::NonNull::from(units.as_mut_slice()).cast();
+            // SAFETY: the range is inside the string, and `units` has room for every unit.
+            unsafe { value.getCharacters_range(ptr, NSRange::new(0, len)) };
+            super::first_clipboard_line_utf16(&units, limit, false)
+        }
+    }
+
     pub fn set_clipboard_text(text: &str) -> bool {
         with_clipboard(|c| c.set_text(text).ok()).is_some()
     }
@@ -1452,6 +1491,66 @@ pub(crate) fn clipboard_text_bounded(limit: usize) -> Option<String> {
     #[cfg(not(windows))]
     imp::clipboard_text_with_limit(limit)
 }
+
+/// Takes one line, with one unit of look-ahead to distinguish a line at the limit
+/// from a longer one. Windows and macOS read a prefix; arboard supplies all the text.
+pub(crate) fn clipboard_first_line(limit: usize) -> Option<String> {
+    imp::clipboard_first_line(limit)
+}
+
+#[cfg(any(test, not(any(windows, target_os = "macos"))))]
+pub(crate) fn first_clipboard_line(text: &str, limit: usize) -> Option<&str> {
+    let prefix = &text.as_bytes()[..text.len().min(limit.saturating_add(1))];
+    let end = prefix
+        .iter()
+        .position(|&b| matches!(b, b'\r' | b'\n'))
+        .unwrap_or(prefix.len());
+    // An ASCII line break is a UTF-8 boundary; a prefix cut within a character
+    // has no break and exceeds the byte limit, so is never sliced as a string.
+    (end <= limit).then(|| &text[..end])
+}
+
+#[cfg(any(windows, target_os = "macos", test))]
+fn first_clipboard_line_utf16(units: &[u16], limit: usize, nul_ends: bool) -> Option<String> {
+    let end = units
+        .iter()
+        .position(|&u| matches!(u, 10 | 13) || nul_ends && u == 0)
+        .unwrap_or(units.len());
+    if end > limit {
+        return None;
+    }
+    let text = String::from_utf16_lossy(&units[..end]);
+    (text.len() <= limit).then_some(text)
+}
+
+#[cfg(test)]
+mod clipboard_prefix_tests {
+    use super::{first_clipboard_line, first_clipboard_line_utf16};
+
+    #[test]
+    fn a_clipboard_prefix_stops_at_cr_or_lf_and_respects_the_utf8_limit() {
+        for (text, limit, expected) in [
+            ("é\rlarge tail", 2, Some("é")),
+            ("a\nlarge tail", 1, Some("a")),
+            ("é\nlarge tail", 1, None),
+            ("abc", 2, None),
+            ("abc", 3, Some("abc")),
+            ("\rlarge tail", 0, Some("")),
+        ] {
+            assert_eq!(first_clipboard_line(text, limit), expected);
+            let units: Vec<_> = text.encode_utf16().take(limit + 1).collect();
+            assert_eq!(
+                first_clipboard_line_utf16(&units, limit, false).as_deref(),
+                expected
+            );
+        }
+        assert_eq!(
+            first_clipboard_line_utf16(&[65, 0, 66], 1, true).as_deref(),
+            Some("A")
+        );
+    }
+}
+
 /// Puts text on the clipboard. Returns false on failure.
 pub fn set_clipboard_text(text: &str) -> bool {
     imp::set_clipboard_text(text)

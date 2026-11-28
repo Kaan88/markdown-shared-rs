@@ -4,7 +4,7 @@
 //! rewrites and the loader's replacement characters are not file bytes. Only after both
 //! mappings agree may the caller flip one byte between the brackets.
 
-use crate::limits::MAX_FILE_BYTES;
+use crate::limits::{MAX_DECODED_BYTES, MAX_FILE_BYTES};
 use crate::model::{Document, SpanKind};
 use mdshared_app::files;
 use pulldown_cmark::{Event, Parser};
@@ -60,16 +60,24 @@ pub(crate) fn task_spans(doc: &Document) -> impl Iterator<Item = (u32, usize, bo
 /// file is replaced as it is for the page. Returns no markers if a checkbox on the page cannot
 /// be matched to a unique task event at its exact source byte, if the file is UTF-16, or
 /// when the page parser emits literal `$$` in prose. Complete equations, code and text
-/// the parser discards do not trigger that conservative refusal.
+/// the parser discards do not trigger that conservative refusal. Decoded UTF-8 editor text
+/// can be as large as the parser's decoded-text limit; lossy file input uses the file limit.
 pub fn markers(bytes: &[u8]) -> Vec<Marker> {
     matched_markers(bytes).unwrap_or_default()
 }
 
 fn matched_markers(bytes: &[u8]) -> Option<Vec<Marker>> {
-    if bytes.len() > MAX_FILE_BYTES || files::utf16_marked(bytes) {
+    let data = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
+    if data.len() > MAX_DECODED_BYTES || files::utf16_marked(bytes) {
         return None;
     }
-    let (decoded, invalid) = files::decode(bytes);
+    let (decoded, invalid) = if bytes.len() <= MAX_FILE_BYTES {
+        files::decode(bytes)
+    } else {
+        // Anything larger than the on-disk limit has to be decoded text already.
+        // Do not expand an oversized malformed file in the lossy decoder.
+        (std::str::from_utf8(data).ok()?.into(), false)
+    };
     let (body_at, mut markers) = crate::parse::source_tasks(&decoded)?;
     if markers.is_empty() {
         return Some(markers);
@@ -77,7 +85,6 @@ fn matched_markers(bytes: &[u8]) -> Option<Vec<Marker>> {
     let body = &decoded[body_at..];
     let events = Parser::new_ext(body, crate::parse::options()).into_offset_iter();
     match_raw(body_at, &markers, events)?;
-    let data = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
     let bom = bytes.len() - data.len();
     if invalid {
         map_lossy_offsets(data, &mut markers)?;
@@ -262,6 +269,26 @@ mod tests {
         assert_eq!(
             toggle(&[0xFF, 0xFE, b'-', 0], 0, &[]),
             Err(ToggleError::Encoding)
+        );
+    }
+
+    #[test]
+    fn editor_text_can_toggle_at_the_decoded_limit_but_larger_text_is_refused() {
+        let head = "<!--";
+        let tail = "-->\n\n- [ ] visible\n";
+        let mut text = String::with_capacity(MAX_DECODED_BYTES + 1);
+        text.push_str(head);
+        text.extend(std::iter::repeat_n(
+            'a',
+            MAX_DECODED_BYTES - head.len() - tail.len(),
+        ));
+        text.push_str(tail);
+        let at = text.find("[ ]").unwrap() + 1;
+        assert_eq!(toggle(text.as_bytes(), 0, &[false]), Ok((at, b'x')));
+        text.push('\n');
+        assert_eq!(
+            toggle(text.as_bytes(), 0, &[false]),
+            Err(ToggleError::Mismatch)
         );
     }
 

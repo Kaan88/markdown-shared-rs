@@ -8,7 +8,8 @@ use crate::theme::Palette;
 /// The track and thumb of an overlay scrollbar for `area`, or `None` when everything fits.
 /// `content`, `view` and `offset` may be in any one unit.
 pub fn scrollbar(area: Rect, content: f32, view: f32, offset: f32) -> Option<(Rect, Rect)> {
-    if content <= view + 0.5 || area.h < 24.0 {
+    // Written so that a NaN anywhere is no bar.
+    if !(content > view + 0.5 && area.h >= 24.0 && area.right().is_finite()) {
         return None;
     }
     let track = Rect::new(area.right() - 12.0, area.y + 2.0, 12.0, area.h - 4.0);
@@ -71,7 +72,8 @@ pub fn draw_scrollbar_animated(
 /// or `None` when everything fits or the area is too narrow for a bar. For a table wider than
 /// its view, a terminal's long lines.
 pub fn hscrollbar(area: Rect, content: f32, view: f32, offset: f32) -> Option<(Rect, Rect)> {
-    if content <= view + 0.5 || area.w < 24.0 {
+    // Written so that a NaN anywhere is no bar.
+    if !(content > view + 0.5 && area.w >= 24.0 && area.bottom().is_finite()) {
         return None;
     }
     let track = Rect::new(area.x + 2.0, area.bottom() - 12.0, area.w - 4.0, 12.0);
@@ -329,6 +331,28 @@ impl SmoothScroll {
     pub fn at_rest(&self, anim: &Animator, id: impl AsId) -> bool {
         let id = id.as_id();
         !self.jump && anim.settled(id) && anim.get::<f64>(id) == Some(self.target)
+    }
+}
+
+#[cfg(test)]
+mod nonsense_tests {
+    use super::*;
+
+    #[test]
+    fn a_nan_area_or_length_is_no_bar_and_no_panic() {
+        let area = Rect::new(0.0, 0.0, 300.0, 400.0);
+        assert!(scrollbar(area, 2000.0, 400.0, 0.0).is_some());
+        let nan_h = Rect::new(0.0, 0.0, 300.0, f32::NAN);
+        let nan_w = Rect::new(0.0, 0.0, f32::NAN, 400.0);
+        for (a, c, v) in [
+            (nan_h, 2000.0, 400.0),
+            (nan_w, 2000.0, 400.0),
+            (area, f32::NAN, 400.0),
+            (area, 2000.0, f32::NAN),
+        ] {
+            assert_eq!(scrollbar(a, c, v, 0.0), None);
+            assert_eq!(hscrollbar(a, c, v, 0.0), None);
+        }
     }
 }
 

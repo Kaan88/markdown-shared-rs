@@ -238,7 +238,13 @@ impl<K: Copy + Eq> Focus<K> {
                 .iter()
                 .position(|&id| id == current)
                 .unwrap_or(self.last_order.len());
-            self.current = stops.get(at).copied().or_else(|| stops.last().copied());
+            // `at` counts every widget of the order, Tab stop or not, so the place is looked up
+            // in the whole order and the first Tab stop from there takes it.
+            self.current = order
+                .get(at..)
+                .and_then(|rest| rest.iter().find(|&&(_, tab_stop)| tab_stop))
+                .map(|&(id, _)| id)
+                .or_else(|| stops.last().copied());
         }
 
         self.last_order = order.iter().map(|&(id, _)| id).collect();

@@ -6,8 +6,12 @@
 //! (`pool`), a folder's entries as a file manager's list (`dirlist`) and the watcher that says
 //! what changed in one (`dirwatch`), the small texts of sizes,
 //! counts, times and dates (`fmt`), updating the application
-//! in place, crash reports, cutting a document into notes (`split`), and filing its lines
-//! into existing notes (`parts`). No window system and no Markdown parser.
+//! in place, crash reports, the cut of a document into notes at its headings (`split`), and filing its lines into
+//! existing notes (`parts`); and
+//! for the notes library: the note index and wiki-links (`notes`, `wikilink`), the library files
+//! (`library`), moving notes in with their undo records (`moves`, `runs`), and pasted HTML as
+//! Markdown (`html_md`). The crate's rows in `docs/CATALOGUE.md` list every module. No window
+//! system and no Markdown parser.
 //!
 //! The default `full` feature keeps all application plumbing available. Without default features,
 //! only `notes`, `wikilink` and their `files` and `paths` helpers are built.
