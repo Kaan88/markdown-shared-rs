@@ -755,7 +755,9 @@ impl DirWatcher {
     /// `None` on a reported startup error; use [`Self::builder`] for the reason. Windows
     /// enables periodic reconciliation for silent native failures by default.
     /// `wake` runs on the metadata worker: it must be cheap,
-    /// must not block on anything the application holds, and must not panic.
+    /// must not block on anything the application holds, and must not panic. It is called with
+    /// the watcher's inbox locked (so no report is published after a drop has begun), so it
+    /// must not wait for a thread that is dropping this watcher: that drop waits for the lock.
     ///
     /// Every path in the report is this folder joined with the entry's own name, so the list's
     /// exact matching works wherever the platform spells paths another way. An entry's name is

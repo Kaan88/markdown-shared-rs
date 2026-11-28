@@ -192,6 +192,10 @@ struct State {
     exit: Option<Exit>,
     /// The handle was dropped: output is thrown away from here on.
     closed: bool,
+    /// Unix: the program has ended and is about to be reaped, after which its id may be given
+    /// to another process. Set before the reap, under the lock that signals are sent under.
+    #[cfg(unix)]
+    reaping: bool,
 }
 
 impl Shared {
@@ -247,6 +251,33 @@ impl Shared {
     /// Whether the program's end has been recorded.
     pub(crate) fn has_exited(&self) -> bool {
         self.lock().exit.is_some()
+    }
+
+    /// Whether the handle was dropped.
+    #[cfg(unix)]
+    pub(crate) fn is_closed(&self) -> bool {
+        self.lock().closed
+    }
+
+    /// Unix: the program has ended and is not yet reaped. From here on [`Self::while_alive`]
+    /// runs nothing, so no signal can reach a process that later gets the same id.
+    #[cfg(unix)]
+    pub(crate) fn begin_reap(&self) {
+        self.lock().reaping = true;
+    }
+
+    /// Unix: runs `f` (a signal to the program) under the lock, unless the program is being
+    /// reaped or was; `None` then. Holding the lock makes the check and the signal one step
+    /// with respect to the reap.
+    #[cfg(unix)]
+    pub(crate) fn while_alive<R>(&self, f: impl FnOnce() -> R) -> Option<R> {
+        let s = self.lock();
+        if s.reaping || s.exit.is_some() {
+            return None;
+        }
+        let r = f();
+        drop(s);
+        Some(r)
     }
 }
 

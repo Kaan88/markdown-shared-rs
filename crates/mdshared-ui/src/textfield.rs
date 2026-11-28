@@ -392,7 +392,7 @@ impl TextField {
     /// selection (Shift), deletion, Ctrl+A/C/X/V when `clipboard` is on, and typed text. `typed`
     /// is the text the key event produced. `None` when the key is not an editing key (the caller
     /// treats it as its own: Enter, Escape, Up, Down, Tab, a shortcut); otherwise whether the
-    /// TEXT changed. Paste takes the clipboard's first line without the menu's size limit,
+    /// TEXT changed. Paste takes the first line if it fits [`MAX_PASTE_BYTES`],
     /// and a line that cleans to nothing can replace a selection. The clipboard is never read
     /// when `clipboard` is false. Secret fields refuse Copy and Cut.
     pub fn handle_key(

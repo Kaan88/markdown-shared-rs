@@ -177,13 +177,18 @@ pub fn encode_paste(text: &str, bracketed: bool) -> Vec<u8> {
     if !bracketed {
         return text.into_bytes();
     }
-    let mut body = text;
-    // Removing one marker can put the two halves of another together.
-    while body.contains("\x1b[201~") {
-        body = body.replace("\x1b[201~", "");
-    }
+    // One pass: each byte goes on the end of the body, and a marker that ends there (also one
+    // whose halves an earlier removal put together) is taken off again. Linear, where removing
+    // markers again and again until none is left is quadratic in a crafted paste.
+    const END: &[u8] = b"\x1b[201~";
     let mut out = b"\x1b[200~".to_vec();
-    out.extend_from_slice(body.as_bytes());
+    let start = out.len();
+    for &byte in text.as_bytes() {
+        out.push(byte);
+        if out.len() - start >= END.len() && out.ends_with(END) {
+            out.truncate(out.len() - END.len());
+        }
+    }
     out.extend_from_slice(b"\x1b[201~");
     out
 }
@@ -441,6 +446,50 @@ mod tests {
         );
         assert_eq!(encode_paste("", true), b"\x1b[200~\x1b[201~");
         assert_eq!(encode_paste("", false), b"");
+    }
+
+    /// The removal as it was: again and again until no marker is left.
+    fn paste_body_by_repeated_removal(text: &str) -> String {
+        let mut body = text.replace("\r\n", "\r").replace('\n', "\r");
+        while body.contains("\x1b[201~") {
+            body = body.replace("\x1b[201~", "");
+        }
+        body
+    }
+
+    #[test]
+    fn the_one_pass_marker_removal_gives_what_removing_again_and_again_gave() {
+        let pieces = [
+            "\x1b",
+            "[",
+            "2",
+            "0",
+            "1",
+            "~",
+            "a",
+            "\x1b[201~",
+            "\x1b[20",
+            "1~",
+            "\n",
+            "\r",
+        ];
+        let mut seed: u32 = 0x5eed;
+        for _ in 0..4000 {
+            let mut text = String::new();
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            for _ in 0..((seed >> 16) % 24) {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                text.push_str(pieces[(seed >> 16) as usize % pieces.len()]);
+            }
+            let mut want = b"\x1b[200~".to_vec();
+            want.extend_from_slice(paste_body_by_repeated_removal(&text).as_bytes());
+            want.extend_from_slice(b"\x1b[201~");
+            assert_eq!(encode_paste(&text, true), want, "{text:?}");
+        }
+        // A crafted paste of markers nested in one another, each split by the next: all go.
+        let k = 100_000;
+        let nested = "\x1b[20".repeat(k) + "\x1b[201~" + &"1~".repeat(k);
+        assert_eq!(encode_paste(&nested, true), b"\x1b[200~\x1b[201~");
     }
 
     fn mouse(kind: MouseKind, button: Option<MouseButton>, col: usize, row: usize) -> MouseEvent {

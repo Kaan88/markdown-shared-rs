@@ -39,8 +39,9 @@ fn usable(syntax: Option<&'static SyntaxReference>) -> Option<Language> {
 }
 
 impl Language {
-    /// By file name and extension (`Cargo.toml`, `main.rs`, `Makefile`, `.ts` read as JavaScript
-    /// as the viewer does), then by the first line (`#!/bin/sh`, `<?xml`). `None` is plain text.
+    /// By file name and extension (`Cargo.toml`, `main.rs`, `Makefile`, `.ts` by the TypeScript
+    /// scanner as the viewer does), then by the first line (`#!/bin/sh`, `<?xml`). `None` is
+    /// plain text.
     pub fn for_path(path: &Path, first_line: &str) -> Option<Language> {
         let set = syntaxes();
         let name = path.file_name().and_then(|n| n.to_str());
@@ -671,8 +672,11 @@ impl LineHighlighter {
                 .expect("a highlighter that is not plain has a state");
             (start, run, true)
         } else {
-            let at = start / self.spacing;
-            (at * self.spacing, self.checkpoints[at].clone(), false)
+            // The nearest checkpoint at or before `start`. One is always there (line 0's); a
+            // missing later one costs running more lines, never a wrong state.
+            let at = (start / self.spacing).min(self.checkpoints.len().saturating_sub(1));
+            let from = self.checkpoints.get(at).cloned()?;
+            (at * self.spacing, from, false)
         };
         let mut result = Vec::with_capacity(end - start);
         let mut finished = true;
@@ -711,7 +715,10 @@ impl LineHighlighter {
         if self.plain {
             return;
         }
-        if self.frontier > line {
+        // Also when the frontier is at `line`: a parse that reached the old end stored no
+        // checkpoint there (none is stored at the end of the text), and lines added after it
+        // need one, or every later checkpoint would be missing and `spans` would index past them.
+        if self.frontier >= line {
             // The state at the start of `line` is still right, so a checkpoint at `line` stays.
             let keep = (line / self.spacing + 1).min(self.checkpoints.len());
             self.checkpoints.truncate(keep);
@@ -1059,6 +1066,24 @@ mod tests {
         h.spans(&old, 0..50, far()).unwrap();
         h.invalidate_from(200, old.len_lines(), 0);
         assert_eq!(h.frontier(), 50);
+    }
+
+    #[test]
+    fn lines_added_after_a_text_that_ends_on_a_checkpoint_line_get_their_checkpoints() {
+        // 32 lines with K = 16: the parse reaches the end, where no checkpoint is stored.
+        let line = |i: usize| format!("let x{i} = \"{i}\"; // {i}");
+        let old = Text((0..32).map(line).collect());
+        let mut h = highlighter(rust(), false, &old);
+        while h.advance(&old, far()) {}
+        assert_eq!(h.spacing(), 16);
+        assert_eq!(h.checkpoint_count(), 2);
+        let new = Text((0..64).map(line).collect());
+        h.invalidate_from(32, 64, 32);
+        while h.advance(&new, far()) {}
+        assert_eq!(h.checkpoint_count(), 4, "checkpoints at 0, 16, 32 and 48");
+        let fresh = all_spans(rust(), false, &new);
+        assert_eq!(h.spans(&new, 33..34, far()).unwrap(), fresh[33..34]);
+        assert_eq!(h.spans(&new, 50..64, far()).unwrap(), fresh[50..64]);
     }
 
     #[test]

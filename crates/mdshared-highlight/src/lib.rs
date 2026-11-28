@@ -2,12 +2,13 @@
 //! dumps. The renderer turns the returned byte ranges into text runs; the document offsets stay
 //! the source's, so selection and find keep working.
 //!
-//! The bundled set has no TypeScript and no TOML. TypeScript and JSX are read as JavaScript,
-//! which colours their keywords, strings, numbers and comments; TOML has a small scanner here.
-//! Both cost nothing in the binary, which a second syntax dump would. Kotlin, Swift, PowerShell
-//! and Dockerfile are missing from the set too, and have line scanners of the same kind in
-//! [`scan`]; their colours are looked up when one of them is first highlighted, so documents that
-//! use none of them pay nothing.
+//! The bundled set has no TypeScript and no TOML. TypeScript (`ts`, `tsx`, `mts`, `cts`) has a
+//! hand-written line scanner in [`scan`], JSX is read as JavaScript, which colours its keywords,
+//! strings, numbers and comments, and TOML has a small scanner here. They cost nothing in the
+//! binary, which a second syntax dump would. Kotlin, Swift, PowerShell, Dockerfile and the
+//! others [`scan`] lists are missing from the set too and have line scanners of the same kind;
+//! their colours are looked up when one of them is first highlighted, so documents that use
+//! none of them pay nothing.
 //!
 //! [`incremental`] is the editor's line-by-line interface over the same set and themes.
 
@@ -60,7 +61,8 @@ fn syntax<'a>(set: &'a SyntaxSet, language: &str) -> Option<&'a SyntaxReference>
     let lower = language.to_ascii_lowercase();
     // Names GitHub accepts that the bundled set knows under another one.
     let lower = match lower.as_str() {
-        "typescript" | "ts" | "tsx" | "jsx" | "mjs" | "cjs" | "javascript" => "js",
+        // TypeScript never comes here: `scan` takes it first on every way in.
+        "jsx" | "mjs" | "cjs" | "javascript" => "js",
         "jsonc" | "json5" => "json",
         "shell" | "zsh" | "console" => "bash",
         "c++" => "cpp",

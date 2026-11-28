@@ -233,8 +233,10 @@ fn hex(c: Color) -> String {
     format!("#{:02x}{:02x}{:02x}", c[0], c[1], c[2])
 }
 
-/// A font list as CSS: each family quoted, the generic ones left as keywords.
-fn css_families(list: &str) -> String {
+/// A font list as CSS: each family quoted, the generic ones left as keywords. A quote, a
+/// backslash and an angle bracket are taken out of a name: the first two would end the CSS
+/// string, the last could end the page's `<style>` element (`</style>`).
+pub(super) fn css_families(list: &str) -> String {
     const GENERIC: &[&str] = &[
         "serif",
         "sans-serif",
@@ -250,7 +252,7 @@ fn css_families(list: &str) -> String {
             if GENERIC.contains(&f) {
                 f.to_string()
             } else {
-                format!("\"{}\"", f.replace(['"', '\\'], ""))
+                format!("\"{}\"", f.replace(['"', '\\', '<', '>'], ""))
             }
         })
         .collect::<Vec<_>>()
