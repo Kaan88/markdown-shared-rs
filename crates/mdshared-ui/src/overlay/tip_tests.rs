@@ -1,7 +1,8 @@
 use super::*;
 use crate::gfx::Gfx;
+use crate::overlay::draw_dialog_button;
 use crate::theme::{DARK, LIGHT};
-use mdshared_text::Bitmap;
+use mdshared_text::{Bitmap, fixed_fonts};
 
 const W: f32 = 520.0;
 const H: f32 = 400.0;
@@ -172,6 +173,127 @@ fn hard_line_breaks_are_kept_even_when_all_the_words_would_fit_on_one_line() {
     });
 }
 
+fn assert_draws_like_a_newline(control: char) {
+    let text = format!("Save{control}Close");
+    let draw = |text| image(&LIGHT, 1.0, |p| tip(p, text, ANCHOR).draw(p, &LIGHT));
+    let rect = measure(|p| tip(p, &text, ANCHOR).rect());
+    assert!(
+        rect.h > 26.0,
+        "{control:?} must make room for a second line"
+    );
+    assert!(
+        draw(&text).pixels == draw("Save\nClose").pixels,
+        "{control:?}"
+    );
+}
+
+#[test]
+fn a_vertical_tab_is_drawn_as_a_hard_line_break() {
+    assert_draws_like_a_newline('\u{b}');
+}
+
+#[test]
+fn a_form_feed_is_drawn_as_a_hard_line_break() {
+    assert_draws_like_a_newline('\u{c}');
+}
+
+#[test]
+fn a_next_line_control_is_drawn_as_a_hard_line_break() {
+    assert_draws_like_a_newline('\u{85}');
+}
+
+#[test]
+fn the_first_ink_column_of_a_j_at_the_start_of_a_line_is_drawn() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/tip-overhang.ttf");
+    let fonts = fixed_fonts(&[&path]).unwrap();
+    let mut gfx = Gfx::with_fonts(&fonts);
+    let text = "Copy\njust this";
+    let mut actual = Bitmap::new(W as u32, H as u32);
+    actual.clear(LIGHT.page);
+    let rect = {
+        let mut p = Painter::new(&mut actual, &mut gfx, 1.0);
+        let bubble = tip(&mut p, text, ANCHOR);
+        bubble.draw(&mut p, &LIGHT);
+        bubble.rect()
+    };
+    let mut render = |paint: &dyn Fn(&mut Painter<'_>)| {
+        let mut bmp = Bitmap::new(W as u32, H as u32);
+        bmp.clear(LIGHT.page);
+        paint(&mut Painter::new(&mut bmp, &mut gfx, 1.0));
+        bmp
+    };
+    let frame = render(&|p| draw_tip_frame(p, &LIGHT, rect));
+    let expected = render(&|p| explicit_lines(p, rect, text));
+    let bg = frame.pixels.as_chunks::<4>().0;
+    let full = expected.pixels.as_chunks::<4>().0;
+    let rendered = actual.pixels.as_chunks::<4>().0;
+    let rows = rect.cy() as usize..(rect.bottom() - 1.0) as usize;
+    let pixel = |x, y| y * expected.width as usize + x;
+    let first_x = (rect.x as usize + 1..(rect.x + 9.0) as usize)
+        .find(|&x| rows.clone().any(|y| full[pixel(x, y)] != bg[pixel(x, y)]))
+        .expect("the test font's j has ink left of the text column");
+    for y in rows {
+        let i = pixel(first_x, y);
+        assert_eq!(rendered[i], full[i], "first column of ink at {first_x},{y}");
+    }
+}
+
+fn assert_empty_tip(p: &mut Painter<'_>, bubble: &WrappedTip) {
+    assert_eq!(bubble.rect(), Rect::default());
+    assert_eq!(bubble.bounds(), Rect::default());
+    assert_eq!(bubble.presence_bounds(), Rect::default());
+    bubble.draw(p, &LIGHT);
+    bubble.draw_presence(p, &LIGHT, 0.5);
+}
+
+#[test]
+fn a_non_finite_or_negative_width_limit_draws_nothing_and_has_empty_bounds() {
+    let bare = image(&LIGHT, 1.0, |_| {});
+    for limit in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -340.0] {
+        let actual = image(&LIGHT, 1.0, |p| {
+            let bubble = Bubble::tip_wrapped(p, TEXT, ANCHOR, W, H, limit);
+            assert_empty_tip(p, &bubble);
+        });
+        assert!(actual.pixels == bare.pixels, "limit {limit}");
+    }
+}
+
+#[test]
+fn a_non_finite_anchor_draws_nothing_and_has_empty_bounds() {
+    let bare = image(&LIGHT, 1.0, |_| {});
+    for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        for anchor in [
+            Rect { x: bad, ..ANCHOR },
+            Rect { y: bad, ..ANCHOR },
+            Rect { w: bad, ..ANCHOR },
+            Rect { h: bad, ..ANCHOR },
+        ] {
+            let actual = image(&LIGHT, 1.0, |p| {
+                let bubble = tip(p, TEXT, anchor);
+                assert_empty_tip(p, &bubble);
+            });
+            assert!(actual.pixels == bare.pixels, "anchor {anchor:?}");
+        }
+    }
+}
+
+#[test]
+fn huge_windows_in_logical_or_device_pixels_draw_no_tip_and_have_empty_bounds() {
+    for (w, h, scale) in [
+        (f32::MAX, H, 1.0),
+        (W, f32::MAX, 1.0),
+        (500_000_000.0, H, 4.0),
+        (W, 500_000_000.0, 4.0),
+    ] {
+        let bare = image(&LIGHT, scale, |_| {});
+        let actual = image(&LIGHT, scale, |p| {
+            let bubble = Bubble::tip_wrapped(p, TEXT, ANCHOR, w, h, 340.0);
+            assert_empty_tip(p, &bubble);
+        });
+        assert!(actual.pixels == bare.pixels, "window {w} x {h} at {scale}");
+    }
+}
+
 #[test]
 fn a_tall_tooltip_stays_inside_the_top_and_bottom_margins() {
     let area_h = 60.0;
@@ -249,14 +371,18 @@ fn unusable_geometry_draws_nothing_and_unusual_text_can_be_laid_out() {
 #[ignore = "writes a picture to look at"]
 fn wrapped_tip_specimen() {
     let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/specimen");
+    let hard_break = "A line can end before the column is full.\u{c}just like this.";
     for (pal, theme) in [(&LIGHT, "light"), (&DARK, "dark")] {
         for (scale, suffix) in [(1.0, ""), (1.5, "-150")] {
             let picture = image(pal, scale, |p| {
                 let upper = Rect::new(24.0, 36.0, 110.0, 32.0);
                 let lower = Rect::new(386.0, 354.0, 110.0, 32.0);
-                for (anchor, label) in [(upper, "Copies (below)"), (lower, "Copies (above)")] {
+                for (anchor, label, text) in [
+                    (upper, "Copies (below)", TEXT),
+                    (lower, "Hard break (above)", hard_break),
+                ] {
                     draw_dialog_button(p, pal, anchor, label, false, true, false);
-                    tip(p, TEXT, anchor).draw(p, pal);
+                    tip(p, text, anchor).draw(p, pal);
                 }
             });
             picture

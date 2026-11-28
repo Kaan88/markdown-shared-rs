@@ -3,8 +3,12 @@
 //! keycaps). The application chooses the texts, the card size and the hit ids.
 
 use crate::anim::pop;
-use crate::gfx::{Face, LIGHT_SHADOW, Painter, Rect, Shade, Wrap, mix};
+use crate::gfx::{Face, LIGHT_SHADOW, Painter, Rect, Shade, mix};
 use crate::theme::Palette;
+
+mod tip;
+pub use tip::WrappedTip;
+use tip::draw_tip_frame;
 
 // ---- toast, link hint, tooltip ---------------------------------------------------------------
 
@@ -82,79 +86,6 @@ impl Bubble {
         }
     }
 
-    /// A tooltip whose frame is at most `max_width` logical px wide, including padding, and
-    /// fits inside the window with an 8 px margin. It starts 6 px below `anchor`, flips above
-    /// it if it cannot fit below, and slides inside the window if neither side has enough room.
-    /// Text wraps at word boundaries; a word too wide for a line of its own can break between
-    /// shaped clusters (a letter and its combining marks, for example, stay together).
-    ///
-    /// A single line uses the same drawing and placement as [`Self::tip`] wherever that tip
-    /// already respects the margin. In a short window the text is clipped to the frame; if
-    /// there is no room for padding and text, the tip is empty. For a very long string only the
-    /// first 16 KiB, rounded down to a UTF-8 character boundary, are laid out.
-    pub fn tip_wrapped(
-        p: &mut Painter,
-        text: &str,
-        anchor: Rect,
-        win_w: f32,
-        win_h: f32,
-        max_width: f32,
-    ) -> WrappedTip {
-        const MARGIN: f32 = 8.0;
-        const GAP: f32 = 6.0;
-        let room_w = (win_w - 2.0 * MARGIN).min(max_width).floor();
-        let room_h = (win_h - 2.0 * MARGIN).floor();
-        let mut tip = WrappedTip {
-            bubble: Bubble {
-                kind: Kind::Tip,
-                rect: Rect::default(),
-                text: String::new(),
-            },
-            wrapped: false,
-        };
-        if !win_w.is_finite()
-            || !win_h.is_finite()
-            || room_w <= 2.0 * TIP_PAD_X
-            || room_h <= 2.0 * TIP_PAD_Y
-        {
-            return tip;
-        }
-
-        // Keep even a string of alternating emoji and plain text well below the shaper's
-        // 16-bit style index limit.
-        let text = &text[..text.floor_char_boundary(16 * 1024)];
-        let natural_w = p.measure(Face::Ui, 12.0, text) + 2.0 * TIP_PAD_X;
-        let w = natural_w.min(room_w);
-        tip.wrapped = natural_w > room_w || text.contains(['\r', '\n', '\u{2028}', '\u{2029}']);
-        let h = if tip.wrapped {
-            let column = w.ceil() - 2.0 * TIP_PAD_X;
-            let text_h = p.paragraph_height_wrapped(Face::Ui, 12.0, column, text, Wrap::Anywhere);
-            (text_h + 2.0 * TIP_PAD_Y).ceil()
-        } else {
-            26.0
-        }
-        .min(room_h);
-
-        // Use the unrounded width to centre a single line exactly as `tip` does. Clamp the
-        // rounded position against the actual frame width so rounding cannot lose the margin.
-        let x = (anchor.cx() - w / 2.0)
-            .round()
-            .max(MARGIN)
-            .min((win_w - MARGIN - w.ceil()).floor());
-        let below = (anchor.bottom() + GAP).round();
-        let last_y = (win_h - MARGIN - h).floor();
-        let y = if below <= last_y {
-            below
-        } else {
-            (anchor.y - h - GAP).round()
-        }
-        .max(MARGIN)
-        .min(last_y);
-        tip.bubble.rect = Rect::new(x, y, w.ceil(), h);
-        tip.bubble.text = text.to_owned();
-        tip
-    }
-
     /// Draws the bubble as it enters or leaves: `t` is how present it is, 0 gone and 1 there,
     /// from [`Animator::presence`](crate::anim::Animator::presence) or a
     /// [`Transient`](crate::anim::Transient) that holds the bubble while it leaves. The bubble
@@ -214,85 +145,6 @@ impl Bubble {
                     r.w - 18.0,
                 );
             }
-        }
-    }
-}
-
-const TIP_PAD_X: f32 = 9.0;
-const TIP_PAD_Y: f32 = 7.0;
-
-fn draw_tip_frame(p: &mut Painter, pal: &Palette, rect: Rect) {
-    p.shadow_under_frame(rect, 5.0, pal.dark, 1.0);
-    p.frame(rect, 5.0, pal.popup, pal.popup_line);
-}
-
-/// A laid-out tooltip from [`Bubble::tip_wrapped`]. Its frame and fade are those of a
-/// [`Bubble`]; it keeps its own line layout choice so existing bubbles still draw as before.
-pub struct WrappedTip {
-    bubble: Bubble,
-    wrapped: bool,
-}
-
-impl WrappedTip {
-    /// The tooltip's frame in logical pixels, not including its shadow.
-    pub fn rect(&self) -> Rect {
-        self.bubble.rect
-    }
-
-    /// Everything the tooltip draws, including its shadow; empty when there is no room to draw.
-    pub fn bounds(&self) -> Rect {
-        if self.rect().w == 0.0 {
-            self.rect()
-        } else {
-            self.bubble.bounds()
-        }
-    }
-
-    /// Everything [`Self::draw_presence`] can touch, including the extra room for device pixels.
-    pub fn presence_bounds(&self) -> Rect {
-        if self.rect().w == 0.0 {
-            self.rect()
-        } else {
-            self.bubble.presence_bounds()
-        }
-    }
-
-    /// Draws the tooltip with the usual frame and shadow. A wrapped paragraph is clipped to
-    /// the text area, so even a cluster wider than the column cannot draw outside the frame.
-    pub fn draw(&self, p: &mut Painter, pal: &Palette) {
-        let r = self.rect();
-        if r.w == 0.0 {
-            return;
-        }
-        if !self.wrapped && r.h == 26.0 {
-            return self.bubble.draw(p, pal);
-        }
-        draw_tip_frame(p, pal, r);
-        let text = Rect::new(
-            r.x + TIP_PAD_X,
-            r.y + TIP_PAD_Y,
-            r.w - 2.0 * TIP_PAD_X,
-            r.h - 2.0 * TIP_PAD_Y,
-        );
-        let old = p.clip(text);
-        p.paragraph_wrapped(
-            Face::Ui,
-            12.0,
-            text.x,
-            text.y,
-            text.w,
-            &self.bubble.text,
-            pal.text,
-            Wrap::Anywhere,
-        );
-        p.restore(old);
-    }
-
-    /// Fades the tooltip and shadow together in place, like [`Bubble::draw_presence`]: at
-    /// 0 draws nothing, and at 1 draws exactly the same pixels as [`Self::draw`].
-    pub fn draw_presence(&self, p: &mut Painter, pal: &Palette, t: f32) {
-        if self.rect().w > 0.0 {
-            pop(p, self.bounds(), t, (0.0, 0.0), |p| self.draw(p, pal));
         }
     }
 }
@@ -554,10 +406,6 @@ pub fn draw_keycaps(p: &mut Painter, pal: &Palette, row: Rect, keys: &str) {
         }
     }
 }
-
-#[cfg(test)]
-#[path = "overlay_tip_tests.rs"]
-mod tip_tests;
 
 #[cfg(test)]
 mod tests {

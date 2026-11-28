@@ -1,6 +1,6 @@
-//! Single-line measurements shared by painting and input. No bitmap needed.
+//! Text measurements shared by painting and input. No pixels are drawn.
 
-use super::{Brush, Face, Gfx, Painter, Rgb};
+use super::{Brush, Face, Gfx, Painter, Rgb, Wrap};
 use parley::Layout;
 use std::rc::Rc;
 
@@ -69,6 +69,26 @@ impl Gfx {
 }
 
 impl Painter<'_> {
+    /// The height and line count of a paragraph, without building the per-line caret stops.
+    pub(crate) fn paragraph_metrics_wrapped(
+        &mut self,
+        face: Face,
+        size: f32,
+        w: f32,
+        text: &str,
+        wrap: Wrap,
+    ) -> (f32, usize) {
+        if text.is_empty() {
+            return (0.0, 0);
+        }
+        // The same width as `paragraph_wrapped`, so measurement agrees with drawing.
+        let width = (w * self.scale).max(1.0);
+        let layout = self
+            .gfx
+            .layout_wrapped(face, size * self.scale, [0, 0, 0], width, text, wrap);
+        (layout.height() / self.scale, layout.len())
+    }
+
     pub(crate) fn field_layout(
         &mut self,
         face: Face,
