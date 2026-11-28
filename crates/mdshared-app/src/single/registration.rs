@@ -1,11 +1,14 @@
 //! Coordinate publishing and discovery without reading another generation's record.
-//! A listener holds its lifetime lock only after taking the exclusive publication gate.
-//! Readers hold the shared gate while they check the lifetime lock and read the record.
-//! If startup fails, the lifetime lock drops before the gate reopens.
+//! A listener takes the exclusive publication gate before claiming its lifetime lock.
+//! A deferred listener clears the previous generation's record under the gate, then
+//! releases the gate until it can publish. Readers take the shared gate while checking
+//! the lifetime lock and record, so an old record cannot be read as a new listener's.
 
-use super::{POLL, STARTUP, record};
+use super::timing::{Clock, retry_at};
+use super::{STARTUP, record};
 use record::{Directory, Record};
 use std::fs::{File, TryLockError};
+#[cfg(test)]
 use std::time::{Duration, Instant};
 
 pub(super) struct Registration {
@@ -14,6 +17,17 @@ pub(super) struct Registration {
 }
 
 impl Registration {
+    pub(super) fn defer(&mut self, dir: &Directory) -> Option<()> {
+        self.gate.as_ref()?;
+        Record::clear(dir)?;
+        drop(self.gate.take());
+        Some(())
+    }
+
+    pub(super) fn resume(&mut self, gate: File) {
+        self.gate = Some(gate);
+    }
+
     pub(super) fn publish_held(&mut self, dir: &Directory, port: u16) -> Option<Record> {
         self.gate.as_ref()?;
         let record = Record::publish(dir, port)?;
@@ -36,40 +50,84 @@ pub(super) fn instance_alive(dir: &Directory) -> bool {
     record::lock(dir, false).is_some_and(|file| listener_holds(&file))
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum ClaimError {
+    Busy,
+    Unavailable,
+}
+
+pub(super) fn claim(dir: &Directory, clock: &dyn Clock) -> Result<Registration, ClaimError> {
+    let end = clock.now() + STARTUP;
+    claim_locks(
+        dir,
+        || retry_at(clock.now(), end, |delay| clock.pause(delay)),
+        File::try_lock,
+    )
+}
+
+#[cfg(test)]
 pub(super) fn hold_lock(dir: &Directory, mut pause: impl FnMut(Duration)) -> Option<Registration> {
-    let gate = record::gate(dir, true)?;
     let end = Instant::now() + STARTUP;
+    claim_locks(dir, || retry(end, &mut pause), File::try_lock).ok()
+}
+
+pub(super) fn claim_locks(
+    dir: &Directory,
+    mut again: impl FnMut() -> bool,
+    mut try_lock: impl FnMut(&File) -> Result<(), TryLockError>,
+) -> Result<Registration, ClaimError> {
+    let gate = hold_gate(dir, &mut again, &mut try_lock)?;
+    let lifetime = record::lock(dir, true).ok_or(ClaimError::Unavailable)?;
     loop {
-        match gate.try_lock() {
-            Ok(()) => break,
-            Err(TryLockError::WouldBlock) if retry(end, &mut pause) => {}
-            _ => return None,
-        }
-    }
-    let lifetime = record::lock(dir, true)?;
-    loop {
-        match lifetime.try_lock() {
+        match try_lock(&lifetime) {
             Ok(()) => {
-                return Some(Registration {
+                return Ok(Registration {
                     _lifetime: lifetime,
                     gate: Some(gate),
                 });
             }
             Err(TryLockError::WouldBlock) => {
-                // We hold the gate, so another exclusive lifetime lock belongs to a
-                // published listener, not a startup with an old record still on disk.
-                if instance_alive(dir) || !retry(end, &mut pause) {
-                    return None;
+                // An exclusive lifetime lock means another listener is published
+                // or deferred; a passing shared reader is the only one to retry.
+                if instance_alive(dir) || !again() {
+                    return Err(ClaimError::Busy);
                 }
             }
-            Err(TryLockError::Error(_)) => return None,
+            Err(TryLockError::Error(_)) => return Err(ClaimError::Unavailable),
         }
     }
+}
+
+fn hold_gate(
+    dir: &Directory,
+    mut again: impl FnMut() -> bool,
+    mut try_lock: impl FnMut(&File) -> Result<(), TryLockError>,
+) -> Result<File, ClaimError> {
+    let gate = record::gate(dir, true).ok_or(ClaimError::Unavailable)?;
+    loop {
+        match try_lock(&gate) {
+            Ok(()) => return Ok(gate),
+            Err(TryLockError::WouldBlock) if again() => {}
+            Err(TryLockError::WouldBlock) => return Err(ClaimError::Busy),
+            Err(TryLockError::Error(_)) => return Err(ClaimError::Unavailable),
+        }
+    }
+}
+
+pub(super) fn publishing_gate(dir: &Directory, clock: &dyn Clock) -> Option<File> {
+    let end = clock.now() + STARTUP;
+    hold_gate(
+        dir,
+        || retry_at(clock.now(), end, |delay| clock.pause(delay)),
+        File::try_lock,
+    )
+    .ok()
 }
 
 pub(super) enum Discovery {
     Absent,
     Starting,
+    Deferred,
     Ready(Record),
 }
 
@@ -81,17 +139,13 @@ pub(super) fn discover(dir: &Directory) -> Discovery {
         Err(TryLockError::WouldBlock) => Discovery::Starting,
         Err(TryLockError::Error(_)) => Discovery::Absent,
         Ok(()) if instance_alive(dir) => {
-            Record::load(dir).map_or(Discovery::Absent, Discovery::Ready)
+            Record::load(dir).map_or(Discovery::Deferred, Discovery::Ready)
         }
         Ok(()) => Discovery::Absent,
     }
 }
 
+#[cfg(test)]
 pub(super) fn retry(end: Instant, pause: &mut impl FnMut(Duration)) -> bool {
-    let left = end.saturating_duration_since(Instant::now());
-    if left.is_zero() {
-        return false;
-    }
-    pause(left.min(POLL));
-    true
+    retry_at(Instant::now(), end, pause)
 }
