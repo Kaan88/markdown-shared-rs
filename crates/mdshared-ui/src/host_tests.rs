@@ -1072,3 +1072,57 @@ fn accessibility_bounds_are_device_px() {
     let r = access_rect(Rect::new(10.0, 20.0, 30.0, 40.0), f32::NAN);
     assert_eq!((r.x0, r.y0, r.x1, r.y1), (10.0, 20.0, 40.0, 60.0));
 }
+#[test]
+fn all_damage_pieces_submit_before_native_placement_and_present() {
+    use crate::anim::{Animator, Clock, ManualClock};
+    use crate::child_window::{DeviceBounds, Frame, Placement, Visibility};
+    use crate::gfx::{Gfx, Rect};
+    use mdshared_text::Bitmap;
+    use std::cell::RefCell;
+
+    let trace = RefCell::new(Vec::new());
+    let mut frame = Frame::default();
+    let mut bmp = Bitmap::new(100, 100);
+    let pieces = [(0, 0, 10, 10), (20, 10, 30, 20)];
+    super::run::draw_place_present(
+        &mut frame,
+        &mut bmp,
+        |frame, bmp| {
+            let mut anim = Animator::new();
+            anim.begin_frame(ManualClock::new().now());
+            super::run::paint_regions(
+                bmp,
+                &mut Gfx::new(),
+                &mut anim,
+                &mut super::timers::NamedTimers::default(),
+                None,
+                1.0,
+                &pieces,
+                |_, _, _, region: Rect, _| {
+                    assert!(frame.applied.is_none());
+                    trace.borrow_mut().push(region.x as i32);
+                    frame.queue(region, Visibility::Shown);
+                },
+            );
+        },
+        |frame| {
+            assert_eq!(*trace.borrow(), [0, 20]);
+            frame.applied = frame.take_change(1.0, (100, 100));
+            assert_eq!(
+                frame.applied,
+                Some(Placement::Shown(DeviceBounds {
+                    x: 20,
+                    y: 10,
+                    width: 10,
+                    height: 10
+                }))
+            );
+            trace.borrow_mut().push(-1);
+        },
+        |_| {
+            assert_eq!(*trace.borrow(), [0, 20, -1]);
+            trace.borrow_mut().push(-2);
+        },
+    );
+    assert_eq!(trace.into_inner(), [0, 20, -1, -2]);
+}

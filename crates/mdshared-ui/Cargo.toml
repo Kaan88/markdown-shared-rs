@@ -129,7 +129,7 @@ a11y = ["dep:accesskit", "dep:accesskit_winit"]
 # hands the application the toolkit's own events (roadmap W1, at Purge's scope). Off: the module
 # is not built, and softbuffer is not a dependency. With `a11y` too, the host serves the
 # application's AccessKit tree to UI Automation.
-host = ["dep:softbuffer"]
+host = ["dep:softbuffer", "windows-sys/Win32_Storage_Xps"]
 # A terminal's screen drawn into a rectangle: `termview` (roadmap T1), over `mdshared-term`'s
 # `Screen`. Off: the module is not built, and mdshared-term is not a dependency.
 term = ["dep:mdshared-term"]
@@ -152,6 +152,10 @@ required-features = ["host"]
 
 [[example]]
 name = "host_regions"
+required-features = ["host"]
+
+[[example]]
+name = "child_windows"
 required-features = ["host"]
 
 [[example]]

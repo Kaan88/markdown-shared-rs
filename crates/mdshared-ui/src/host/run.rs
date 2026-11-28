@@ -12,6 +12,8 @@ use winit::event::{ElementState, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::window::{ResizeDirection, Window, WindowId};
 
+use super::child_focus::ChildFocus;
+use super::children::Children;
 use super::cx::{Cx, Shared};
 use super::frame::{Damage, Deadlines, Visibility, minimized, next_wake, present, wants_frame};
 use super::input::{Clicks, Held, button, clean_scale, click_slop, logical, wheel};
@@ -46,6 +48,7 @@ struct Host<A: App> {
     /// The application's named timers ([`Cx::timer_at`]).
     timers: NamedTimers,
     st: Shared,
+    child_focus: ChildFocus,
     cursor: CursorState,
     frost: Frost,
     /// The pointer, logical px.
@@ -114,6 +117,7 @@ pub fn run<A: App>(config: Config, app: A) -> Result<(), winit::error::EventLoop
         show: false,
         shown: false,
         no_resize: Vec::new(),
+        children: Children::new(config.native_children),
     };
     // With `Config::fonts` the window's text is drawn with those files only (TK-1).
     let gfx = super::gfx_for(&config);
@@ -126,6 +130,7 @@ pub fn run<A: App>(config: Config, app: A) -> Result<(), winit::error::EventLoop
         anim: Animator::new(),
         timers: NamedTimers::default(),
         st,
+        child_focus: ChildFocus::default(),
         cursor: CursorState::new(),
         frost: Frost::default(),
         pointer: (0.0, 0.0),
@@ -231,6 +236,19 @@ pub(super) fn paint_regions(
         p.clip(region);
         draw(&mut p, anim, timers, region, clip);
     }
+}
+
+/// Keeps the native commits outside all damage callbacks and before the software present.
+pub(super) fn draw_place_present<S>(
+    state: &mut S,
+    bmp: &mut Bitmap,
+    draw: impl FnOnce(&mut S, &mut Bitmap),
+    place: impl FnOnce(&mut S),
+    present: impl FnOnce(&Bitmap),
+) {
+    draw(state, bmp);
+    place(state);
+    present(bmp);
 }
 
 /// Fires the named timers of one turn: the names due when the turn began (earliest first, set
@@ -386,6 +404,50 @@ impl<A: App> Host<A> {
     fn tell_lost(&mut self, now: Instant) {
         for button in self.held.take() {
             self.call(now, |app, cx| app.event(cx, Event::PressLost { button }));
+        }
+    }
+
+    fn has_child_focus_tracking(&self) -> bool {
+        self.st.children.any() || self.child_focus.pending()
+    }
+
+    fn update_focus(&mut self, now: Instant, focused: bool) {
+        let changed = self.st.focused != focused;
+        self.st.focused = focused;
+        if focused {
+            self.anim.set_system_reduced(platform::motion_reduced());
+            self.read_contrast(now, false);
+        }
+        if changed && self.st.backdrop != Backdrop::Off {
+            self.st.damage.all();
+        }
+        if !focused {
+            self.cursor.forget();
+        }
+    }
+
+    fn settle_child_focus(&mut self, now: Instant) {
+        if !self.has_child_focus_tracking() {
+            return;
+        }
+        let child = self.st.children.focused();
+        let parent = self.win.as_ref().is_some_and(|w| w.window.has_focus());
+        let changes = self
+            .child_focus
+            .settle(child, parent, self.st.focused, self.st.mods);
+        if let Some(mods) = changes.mods {
+            self.st.mods = mods;
+            self.call(now, |app, cx| app.event(cx, Event::Modifiers(mods)));
+        }
+        if let Some(focused) = changes.focus {
+            self.update_focus(now, focused);
+            self.call(now, |app, cx| app.event(cx, Event::Focus(focused)));
+            if !focused {
+                self.tell_lost(now);
+            }
+        }
+        if let Some(child) = changes.child {
+            self.call(now, |app, cx| app.event(cx, Event::ChildFocus(child)));
         }
     }
 
@@ -596,61 +658,75 @@ impl<A: App> Host<A> {
         let Some(win) = self.win.as_mut() else {
             return;
         };
-        self.anim.begin_frame(now);
-        if regioned {
-            let key = self.frost.key().copied();
-            let frosted = key.is_some();
-            let Win { window, bmp, .. } = win;
-            let st = &mut self.st;
-            let proxy = &self.proxy;
-            let app = &mut self.app;
-            paint_regions(
-                bmp,
-                &mut self.gfx,
-                &mut self.anim,
-                &mut self.timers,
-                key,
-                scale,
-                &pieces,
-                |p, anim, timers, region, clip| {
+        let Win {
+            window,
+            bmp,
+            surface,
+            ..
+        } = win;
+        let (app, gfx, anim, timers, proxy) = (
+            &mut self.app,
+            &mut self.gfx,
+            &mut self.anim,
+            &mut self.timers,
+            &self.proxy,
+        );
+        let key = self.frost.key().copied();
+        let presented: &[(u32, u32, u32, u32)] = if regioned { &pieces } else { &[union] };
+        draw_place_present(
+            &mut self.st,
+            bmp,
+            |st, bmp| {
+                anim.begin_frame(now);
+                if regioned {
+                    paint_regions(
+                        bmp,
+                        gfx,
+                        anim,
+                        timers,
+                        key,
+                        scale,
+                        presented,
+                        |p, anim, timers, region, clip| {
+                            let mut cx = Cx {
+                                window,
+                                anim,
+                                timers,
+                                proxy,
+                                st,
+                                now,
+                                drawing: Some((clip, key.is_some())),
+                            };
+                            app.draw(&mut cx, p, region);
+                        },
+                    );
+                } else {
+                    let clip = (
+                        union.0 as i32,
+                        union.1 as i32,
+                        union.2 as i32,
+                        union.3 as i32,
+                    );
+                    let damage = region_rect(union, scale);
+                    let mut p = Painter::new(bmp, gfx, scale);
+                    p.set_frost_key(key);
+                    p.clip(damage);
                     let mut cx = Cx {
                         window,
-                        anim: &mut *anim,
-                        timers: &mut *timers,
+                        anim,
+                        timers,
                         proxy,
-                        st: &mut *st,
+                        st,
                         now,
-                        drawing: Some((clip, frosted)),
+                        drawing: Some((clip, key.is_some())),
                     };
-                    app.draw(&mut cx, p, region);
-                },
-            );
-        } else {
-            let clip = (
-                union.0 as i32,
-                union.1 as i32,
-                union.2 as i32,
-                union.3 as i32,
-            );
-            let damage = region_rect(union, scale);
-            let Win { window, bmp, .. } = win;
-            let mut p = Painter::new(bmp, &mut self.gfx, scale);
-            p.set_frost_key(self.frost.key().copied());
-            p.clip(damage);
-            let mut cx = Cx {
-                window,
-                anim: &mut self.anim,
-                timers: &mut self.timers,
-                proxy: &self.proxy,
-                st: &mut self.st,
-                now,
-                drawing: Some((clip, self.frost.key().is_some())),
-            };
-            self.app.draw(&mut cx, &mut p, damage);
-        }
-        self.st.deadlines.anim = self.anim.end_frame();
-        let presented: &[(u32, u32, u32, u32)] = if regioned { &pieces } else { &[union] };
-        present(&mut win.surface, &win.bmp, presented, self.frost.key());
+                    app.draw(&mut cx, &mut p, damage);
+                }
+                st.deadlines.anim = anim.end_frame();
+            },
+            |st| st.children.apply(scale, (w, h)),
+            |bmp| present(surface, bmp, presented, key.as_ref()),
+        );
         self.sync_window();
         // Asked for before the frame (and kept for it by `after`), or said during it: the tree
         // reads the layout just drawn. A redraw asked for while drawing does not count.
@@ -677,6 +753,16 @@ impl<A: App> Host<A> {
     fn reduce(&mut self, now: Instant, event: WindowEvent) -> Option<Event> {
         let window = self.win.as_ref()?.window.clone();
         let scale = self.st.scale;
+        if self.child_focus.flush_before_input()
+            && matches!(
+                event,
+                WindowEvent::MouseInput { .. }
+                    | WindowEvent::MouseWheel { .. }
+                    | WindowEvent::KeyboardInput { .. }
+            )
+        {
+            self.settle_child_focus(now);
+        }
         Some(match event {
             WindowEvent::CloseRequested => Event::CloseRequested,
             WindowEvent::RedrawRequested => {
@@ -721,6 +807,7 @@ impl<A: App> Host<A> {
             WindowEvent::ScaleFactorChanged { .. } => {
                 self.read_window();
                 self.st.damage.all();
+                self.st.children.rescale();
                 // The snap rectangle is sent in device px: again at the new scale; and the
                 // accessibility tree's bounds are device px too.
                 self.snap_sent = None;
@@ -742,25 +829,27 @@ impl<A: App> Host<A> {
                 return None;
             }
             WindowEvent::Focused(focused) => {
-                let changed = self.st.focused != focused;
-                self.st.focused = focused;
-                if focused {
-                    // The places the system's wish for less motion, and the contrast, are read
-                    // again.
-                    self.anim.set_system_reduced(platform::motion_reduced());
-                    self.read_contrast(now, false);
+                if self.has_child_focus_tracking() {
+                    if !focused {
+                        // winit can call us inside WM_KILLFOCUS, before its new owner has focus.
+                        self.child_focus.losing();
+                        return None;
+                    }
+                    if self.child_focus.gained(self.st.focused) {
+                        self.settle_child_focus(now);
+                        return None;
+                    }
                 }
-                if changed && self.st.backdrop != Backdrop::Off {
-                    self.st.damage.all();
-                }
-                if !focused {
-                    self.cursor.forget();
-                }
+                self.update_focus(now, focused);
                 Event::Focus(focused)
             }
             WindowEvent::ModifiersChanged(m) => {
-                self.st.mods = Mods::from_winit(m.state());
-                Event::Modifiers(self.st.mods)
+                let mods = Mods::from_winit(m.state());
+                if self.has_child_focus_tracking() && self.child_focus.modifiers(mods) {
+                    return None;
+                }
+                self.st.mods = mods;
+                Event::Modifiers(mods)
             }
             WindowEvent::CursorMoved { position, .. } => {
                 self.pointer = logical(position.x, position.y, scale);
@@ -958,14 +1047,24 @@ impl<A: App> ApplicationHandler<Wake<A::Message>> for Host<A> {
         }
     }
 
-    fn window_event(&mut self, el: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+    fn window_event(&mut self, el: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
         let Some(win) = self.win.as_mut() else {
             return;
         };
         #[cfg(all(feature = "a11y", windows))]
         win.adapter.process_event(&win.window, &event);
-        #[cfg(not(all(feature = "a11y", windows)))]
-        let _ = win;
+        if self.config.native_children
+            && matches!(
+                event,
+                WindowEvent::MouseInput {
+                    state: ElementState::Pressed,
+                    ..
+                }
+            )
+            && id == win.window.id()
+        {
+            self.st.children.focus_parent();
+        }
         let now = Instant::now();
         self.call(now, |app, cx| app.raw(cx, &event));
         if let Some(ev) = self.reduce(now, event) {
@@ -984,6 +1083,9 @@ impl<A: App> ApplicationHandler<Wake<A::Message>> for Host<A> {
 
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
         let now = Instant::now();
+        // Winit does not send another Focused(false) when the main window deactivates
+        // while a child owns the keyboard. Reconcile on loop turns, with no polling timer.
+        self.settle_child_focus(now);
         // A show asked for from a draw (where `after` does not run) is done here.
         if std::mem::take(&mut self.st.show) {
             self.show(now);
