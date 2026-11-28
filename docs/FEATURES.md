@@ -4342,3 +4342,62 @@ wrote both sheets. A separate run of the default UI suite passed 1,228 tests and
 reported `gfx::covered` pixel failure outside these modules. The new tests are not
 platform-specific; Linux and macOS are CI only. No application or host smoke window was
 opened, and the result was not seen by a person.
+
+## An explicit Apply told apart from a dismissal (`colour_picker::Picker::applied_explicitly`, `settings::Form::take_colour_applied`, 2026-11-29, `feat/mdplay-apply-labels`)
+
+An mdplay request. A settings form's confirming colour row answered `Outcome::Redraw` both when
+the user applied the colour the row already had and when the picker was dismissed, so mdplay
+could not tell a choice from a dismissal: it mirrored a press held on Apply and Enter and Space
+itself. Now the toolkit says it. Both additions are new methods; no enum gained a variant
+(`settings::Outcome` and `colour_picker::Confirmation` are matched exhaustively by
+applications and are not `non_exhaustive`), and nothing that was answered before is answered
+differently.
+
+- `Picker::applied_explicitly(&self) -> bool`: whether the last `Confirmation::Applied` came
+  from the Apply button, Enter or Space on Apply. A press outside the card answers `Applied`
+  as before but gives false here; so do `Cancelled` and a picker that has not answered.
+- `settings::Form::take_colour_applied(&mut self) -> Option<u32>`: the id of the colour row
+  whose picker an explicit apply closed, once (reading clears it). On a confirming row that is
+  Apply, Enter, or Space on Apply; on a live-preview row (`show_as_colour`), Enter. It comes
+  with the colour unchanged (the event's answer `Redraw`) as with a changed one (`Changed`, as
+  before). Escape, Cancel and a press outside give `None`; an outside press still saves a
+  colour picked on a confirming row. Opening a picker forgets an answer not taken; `set_rows`
+  does not, so an application may rebuild its rows on the change before it asks.
+
+Tests: `colour_picker::confirmation::tests::an_explicit_apply_of_the_unchanged_colour_is_told_apart_from_every_dismissal`
+and `settings::colour_tests::an_explicit_apply_of_the_same_colour_is_reported_and_a_dismissal_is_not`
+(Apply, Enter and Space on the unchanged colour; a changed colour; Escape, Cancel and an outside
+press with and without a colour picked; an answer not taken forgotten at the next opening; the
+picker without confirmation).
+
+**Run and not run.** Windows 11, Rust 1.99.1, `-j 8`: `cargo fmt --all --check`, the
+workspace Clippy, the `mdshared-ui` Clippy with `recycle,media-session,notify,a11y,host,term`
+and with `host` alone, all with `-D warnings`, the catalogue check, and the release
+`mdshared-ui` library tests filtered to `colour_picker` and `settings` (176 passed) passed. Not
+run: the whole workspace suite, the feature test runs, the preview server and no-defaults
+`mdshared-app` checks, Linux and macOS (CI only), mdplay. Nothing drawn changed; not seen by a
+person.
+
+## Edit menu words for a settings form (`settings::Form::set_edit_labels`, 2026-11-29, `feat/mdplay-apply-labels`)
+
+An mdplay request: `Palette` and `PlanScreen` take `set_edit_labels(EditLabels)`, the
+single-page settings form did not, and mdplay reworded the items of every menu
+`Form::context_menu` gave it. `Form::set_edit_labels(&mut self, labels: EditLabels)` now words
+every edit menu the form builds from the next `context_menu` on: each text row's field, an open
+colour picker's hex field, and the fields of rows that come later with `set_rows` (the words are
+kept by the form, not by a field, so a field made later has them too). The items, their order
+and which are enabled are those of the field's own menu; only the words differ. A form never
+told is English, as before. The paged form (`settings::pages::Form`) shares the routing code and
+keeps the field's own (English) words; it has no such setter yet.
+
+Test: `settings::text_edit::tests::set_edit_labels_words_every_text_field_menu_the_form_owns_including_later_ones`
+(English before the call; both rows, by point and by focus; the open picker's hex field; a row
+added after the call).
+
+**Run and not run.** Windows 11, Rust 1.99.1, `-j 8`: `cargo fmt --all --check`, the
+workspace Clippy, the `mdshared-ui` Clippy with `recycle,media-session,notify,a11y,host,term`
+and with `host` alone, all with `-D warnings`, the catalogue check, and the release
+`mdshared-ui` library tests filtered to `colour_picker` and `settings` (176 passed) passed. Not
+run: the whole workspace suite, the feature test runs, the preview server and no-defaults
+`mdshared-app` checks, Linux and macOS (CI only), mdplay. Nothing drawn changed; not seen by a
+person.
