@@ -75,8 +75,8 @@ use std::ops::Range;
 
 pub use accesskit;
 use accesskit::{
-    Action, ActionData, ActionRequest, Affine, Node, NodeId, Rect as AkRect, Role, Toggled, TreeId,
-    TreeInfo, TreeUpdate,
+    Action, ActionData, ActionRequest, Affine, HasPopup, Node, NodeId, Rect as AkRect, Role,
+    Toggled, TreeId, TreeInfo, TreeUpdate,
 };
 
 use crate::gfx::Rect;
@@ -395,6 +395,47 @@ pub fn check_box(label: &str, author: &str, r: Rect, on: Option<bool>, disabled:
     n
 }
 
+/// Adds a radio group and its visible choices to `tree`, and returns the group's stable ID.
+/// A choice's ID is [`item_id`] of the group ID and the option index. Group focus belongs
+/// to its focused choice, not the group node. Each enabled choice supports Click and Focus;
+/// the caller dispatches these actions to its model.
+pub fn radio_group(
+    tree: &mut Tree,
+    label: &str,
+    author: &str,
+    layout: &crate::controls::radio::Layout,
+    items: &[crate::controls::radio::OptionItem<'_>],
+    group: &crate::controls::radio::RadioGroup,
+) -> NodeId {
+    use crate::controls::radio::Orientation;
+
+    let id = id(author);
+    let mut ids = Vec::new();
+    for (i, item) in items.iter().enumerate() {
+        let Some(r) = layout.rect(i) else { break };
+        let node_id = item_id(id, i);
+        let mut node = button(item.label, "", r, item.disabled);
+        node.set_role(Role::RadioButton);
+        node.set_toggled(if group.selected() == Some(i) {
+            Toggled::True
+        } else {
+            Toggled::False
+        });
+        node.set_position_in_set(i);
+        tree.add(node_id, node);
+        ids.push(node_id);
+    }
+    let mut n = named(Role::RadioGroup, label, author, layout.area());
+    n.set_orientation(match layout.orientation() {
+        Orientation::Vertical => accesskit::Orientation::Vertical,
+        Orientation::Horizontal => accesskit::Orientation::Horizontal,
+    });
+    n.set_size_of_set(ids.len());
+    n.set_children(ids);
+    tree.add(id, n);
+    id
+}
+
 /// What a reader calls a [`switch`] (UIA LocalizedControlType).
 pub const SWITCH_ROLE: &str = "toggle switch";
 
@@ -427,6 +468,20 @@ pub fn expander(label: &str, author: &str, header: Rect, expanded: bool) -> Node
     n.add_action(Action::Collapse);
     n.add_action(Action::Click);
     n.add_action(Action::Focus);
+    n
+}
+
+/// A button that opens a menu (`controls::menu_button`): UIA ExpandCollapse, the state `open`,
+/// and the popup kind — a menu button and a split button's chevron are both this. `disabled`
+/// leaves out every action but keeps the state, as [`button`] does.
+pub fn menu_button(label: &str, author: &str, r: Rect, open: bool, disabled: bool) -> Node {
+    let mut n = button(label, author, r, disabled);
+    n.set_expanded(open);
+    n.set_has_popup(HasPopup::Menu);
+    if !disabled {
+        n.add_action(Action::Expand);
+        n.add_action(Action::Collapse);
+    }
     n
 }
 
