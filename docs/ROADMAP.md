@@ -272,7 +272,7 @@ terminal's. The K ids are Barbican's and clash with nothing here.
 | K3 | **Native child windows in the layout** (WebView2 through wry): rectangles laid out each frame given to child windows, bounds set before the present; shown and hidden by rule; keyboard focus handed back on a press elsewhere; scale changes; a capture of a child (PrintWindow) for frames when something covers it (a scrim, a page transition). More than one child, or one moved between places | M | medium-high | `host`; Barbican's `src/mailview.rs` and `src/capture.rs` as the source | open |
 | K8 | **Drag and drop** (= L7): a threshold, a drag image, drop targets that light up, the insert position between rows, auto-scroll; files hovered and dropped from the system reduced to host events | M | medium | `rows`, `sections`, `select`, `anim`, `host` | open |
 | K9 | **A multi-line plain text area**: wrapping, scrolling, selection, undo, IME, find. Owner or Barbican decides its form first: this, a smaller M without find, or Barbican's own rich text editor in a plain mode and no K9 | M-L | medium | `textfield`, `viewport`, `seltext`; mdedit's editor as a source | open (form undecided) |
-| K10 | **IME on Windows**: allowed while a text surface has focus, the candidate window at the caret (`set_ime_cursor_area`), preedit drawn in fields and in a caller's rich text; the emoji panel (Win+.) and dead keys must type | S | medium | `textfield::Preedit`, `host` | open |
+| K10 | **IME on Windows**: allowed while a text surface has focus, the candidate window at the caret (`set_ime_cursor_area`), preedit drawn in fields and in a caller's rich text; the emoji panel (Win+.) and dead keys must type | S | medium | `textfield::Preedit`, `host` | implemented and reviewed on `feat/k10-ime`; awaiting merge and manual Windows checks |
 | K13 | **A time-grid model** (optional; Barbican may keep it): day and week columns, 15-minute snapping, overlapping events packed into lanes, move and resize by drag, an all-day strip, month cells | M | low | `grid`, K8 | open (optional) |
 | K2 | **Popups in owned surfaces** (after Barbican's switch-over): one kind of extra window, borderless, owned, never activated, no taskbar entry, its own bitmap and present; menus, cascades, flyouts, drop-down lists, tooltips and toasts drawn into it in screen coordinates, kept on the work area, with the DWM corners and shadow; closed when the owner moves, deactivates or minimises. Puts a menu above a WebView2 child | L | high | `host`, `menu`, `submenu`, `flyout`, `dropdown`, `overlay`, `anim::presence` | open (after the switch) |
 | K12 | **Accessibility past Purge's scope** (after the switch): text ranges for editors and fields, tree items, a grid, menus in their own surfaces (with K2), live regions for toasts; tried with Narrator | L | high | `a11y`, K2 | open (after the switch) |
@@ -281,6 +281,11 @@ terminal's. The K ids are Barbican's and clash with nothing here.
 Also wanted by Barbican, already rows here: L5 (rename in place), P8b (the hand-over reaching a
 winit window); L9 (images on the clipboard) after its switch. No longer wanted by Barbican: W9,
 X6, L4, and W1 beyond its damage regions.
+
+K10 on `feat/k10-ime`: [host-managed IME focus and preedit](FEATURES.md#k10-input-method-focus-and-preedit-mdshared-ui).
+Japanese/Chinese/Korean composition, Win+., dead keys, blur and editor switches during
+composition, and candidate placement across monitors are still to be checked in a real
+Windows session. The framed field is not on this branch.
 
 ## Claude Switch (2026-11-26)
 
