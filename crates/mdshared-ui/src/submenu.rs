@@ -61,6 +61,10 @@ use crate::keys::KeyName;
 use crate::menu::{Around, Item, Look, MENU_DROP, Menu};
 use crate::theme::Palette;
 
+#[path = "submenu_marks.rs"]
+mod marks;
+pub use marks::MarkedNode;
+
 /// How long the pointer rests on a row before its submenu opens, or on another row before the
 /// open submenu closes or gives way: Windows' own default (`SPI_GETMENUSHOWDELAY`).
 pub const DELAY: Duration = Duration::from_millis(400);
@@ -357,7 +361,7 @@ struct Pending {
 /// Levels count from the root, 0. The menu at level `k + 1` is the submenu of the row
 /// `path()[k]` of the menu at level `k`, and that row stays lit while it is open.
 pub struct Cascade<T> {
-    nodes: Vec<Node<T>>,
+    nodes: Vec<MarkedNode<T>>,
     anchor: Rect,
     /// The open menus, the root first; never empty.
     menus: Vec<Menu<T>>,
@@ -382,23 +386,7 @@ impl<T: Clone> Cascade<T> {
     /// corner ([`around`]): a context menu on a selection, a drop-down under a button. Only the
     /// root is open.
     pub fn new(nodes: Vec<Node<T>>, anchor: Rect) -> Cascade<T> {
-        let mut cascade = Cascade {
-            nodes,
-            anchor,
-            menus: Vec::new(),
-            path: Vec::new(),
-            focus: 0,
-            pending: None,
-            apex: None,
-            last: None,
-            delay: DELAY,
-            access: false,
-            access_visible: true,
-            keys_cancel_wait: false,
-            look: Look::ROUNDED,
-        };
-        cascade.menus.push(cascade.root());
-        cascade
+        Self::new_marked(nodes.into_iter().map(MarkedNode::from).collect(), anchor)
     }
 
     /// A cascade of `nodes` opened at the point `x`, `y` (where a right-click was).
@@ -463,10 +451,13 @@ impl<T: Clone> Cascade<T> {
         self.menu_of(&self.nodes).around(self.anchor)
     }
 
-    fn menu_of(&self, nodes: &[Node<T>]) -> Menu<T> {
-        let items = nodes.iter().map(|n| n.item.clone()).collect();
-        let rows = nodes.iter().enumerate().filter(|(_, n)| n.opens());
-        let mut menu = Menu::new(items, 0.0, 0.0, false)
+    fn menu_of(&self, nodes: &[MarkedNode<T>]) -> Menu<T> {
+        let items = nodes.iter().map(|n| n.item.clone());
+        let rows = nodes
+            .iter()
+            .enumerate()
+            .filter(|(_, n)| !n.children.is_empty());
+        let mut menu = Menu::new_marked(items, 0.0, 0.0, false)
             .access_keys(self.access)
             .submenu_rows(rows.map(|(i, _)| i))
             .with_look(self.look);
@@ -475,7 +466,7 @@ impl<T: Clone> Cascade<T> {
     }
 
     /// The nodes of the menu at the end of `path`.
-    fn nodes_at(&self, path: &[usize]) -> &[Node<T>] {
+    fn nodes_at(&self, path: &[usize]) -> &[MarkedNode<T>] {
         let mut nodes = &self.nodes[..];
         for &i in path {
             nodes = nodes.get(i).map_or(&[][..], |n| &n.children[..]);
@@ -577,7 +568,7 @@ impl<T: Clone> Cascade<T> {
             && self
                 .nodes_at(&self.path[..level])
                 .get(row)
-                .is_some_and(Node::opens)
+                .is_some_and(|n| !n.children.is_empty())
     }
 
     /// Closes every submenu after `level`.
