@@ -369,11 +369,13 @@ The app pins are separate: mdmix's `g6-gui` pins `48eedb8` (since `27c7d36` on `
 mdmix#9), Purge's UI pins `48eedb8` (since `342b66a`, purge#11), and Claude Switch's UI pins
 `48eedb8` (at `deefd9d`). None of those pins is inherited by the libraries in the table, which those two moves
 did not change. [Barbican](https://github.com/Kaan88/barbican) has no separate Rust library or
-toolkit pin on the `main` surveyed. [mdplay](https://github.com/Kaan88/mdplay) pins `48eedb8`
-(since `924c1a5`, mdplay#4), in `ui-rs` and `mockup`, but `ui-rs` builds a static library for the
-foobar2000 C++ shim, not a Rust library for another toolkit app. `48eedb8` is before
-`FieldInput` (#68) and `Event::PressLost` (#69); a pin moved past them brings deprecation
-warnings for `TextField::press` and the palette's and plan screen's old `press` routes. mdedit
+toolkit pin on the `main` surveyed. [mdplay](https://github.com/Kaan88/mdplay) pins `01d2213`
+(since `7ba4db6`), in `ui-rs` and `mockup`, but `ui-rs` builds a static library for the
+foobar2000 C++ shim, not a Rust library for another toolkit app. It has moved its palette to the
+pointer routes (with the edit menu on the query box), its playlist rename field to `FieldInput`,
+and its Look dialog to the settings form's `pointer_press` route, so #71's colour hex field
+reaches it. It runs its own window loop rather than the toolkit's host, so a lost capture
+(`WM_CAPTURECHANGED`) calls each widget's `cancel` in place of `Event::PressLost`. mdedit
 and mdview pin `84c0fc8` and have moved their palettes (and mdedit its plan screen) to the
 pointer routes; they call each widget's `cancel` on `Focus(false)`, and keep Settings on its old
 `press` route, so #71's colour hex field does not reach them.
