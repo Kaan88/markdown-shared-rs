@@ -3780,3 +3780,30 @@ Run on Windows 11 with Rust 1.99.1 (CI's) and `CARGO_TARGET_DIR=E:/mds-target/tk
 Not run: with Windows' own `segoeui.ttf`, `seguisb.ttf` and `seguisym.ttf` here (the review ran
 the earlier `has_glyph` against them and found the cluster case), with a per-user font planted,
 in a host window, on Linux or macOS. Not seen by a person.
+
+## Wrapped tooltips (`mdshared-ui::overlay`)
+
+Use `Bubble::tip_wrapped(p, text, anchor, win_w, win_h, max_width)` for a tooltip that needs
+more than one line. The width limit includes padding. The frame stays 8 logical px inside the
+window, below the anchor if it fits and above it otherwise. If neither side fits, the frame
+slides inside the window; an unusually tall paragraph is clipped to the available space.
+The painter's existing `Wrap::Anywhere` keeps a word whole if it fits on its own line and
+otherwise breaks it between shaped clusters. Layout is limited to 16 KiB of UTF-8 text to
+stay below the shaper's style index limit.
+
+The returned `WrappedTip` exposes `rect`, `bounds`, `presence_bounds`, `draw` and
+`draw_presence`. Its text, frame and shadow fade together, in place. A line that fits uses
+`Bubble::tip`'s drawing and keeps its placement unless it would lose the 8 px margin. Existing
+`Bubble` literals, `Kind` matches, and `tooltip::Tooltip` timing do not change.
+
+`cargo test -p mdshared-ui wrapped_tip_specimen -- --ignored` writes both placements in light
+and dark at scales 1 and 1.5 under `target/specimen/`. The host example also has `--wrapped-tip`
+and `--dark` options.
+
+Verified on Windows with CI's Rust 1.99.1: all ten repository checks, `cargo test -j 4`, the
+catalogue check, and a two-second Windows host smoke run. All ten new regression tests failed
+with their respective fixes temporarily reverted. The four specimen PNGs were inspected; the
+host smoke run did not hover the button. No Linux or macOS run, and no human visual sign-off.
+The default Rust 1.100 toolchain still reports a pre-existing Clippy warning in
+`sections_tests.rs` and uses a test executable path that the updater's Cargo-build test
+does not recognize.
