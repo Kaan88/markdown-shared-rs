@@ -694,7 +694,7 @@ mod hosted {
             outcome
         }
 
-        fn apply_timer<M: 'static>(&mut self, cx: &mut Cx<'_, M>) {
+        pub(crate) fn apply_timer<M: 'static>(&mut self, cx: &mut Cx<'_, M>) {
             match self.next_timer() {
                 Timer::Set(at) => cx.timer_at(self.timer, at),
                 Timer::Cancel => {
@@ -707,7 +707,7 @@ mod hosted {
         /// The event's outcome, and whether a menu was closed by a focus or scale change (the
         /// outcome is `Unused` then, so the application still sees the event).
         #[allow(clippy::too_many_arguments)]
-        pub(super) fn route(
+        pub(crate) fn route(
             &mut self,
             field: &mut TextField,
             gfx: &mut Gfx,

@@ -16,6 +16,115 @@ const PAGE_W: u32 = 260;
 const PAGE_H: u32 = 80;
 const R: Rect = Rect::new(10.0, 10.0, 220.0, HEIGHT);
 
+#[test]
+fn framed_text_uses_shaped_clicks_drag_edge_scroll_and_the_edit_menu() {
+    use crate::anim::{Clock, ManualClock};
+    use crate::textfield::{FieldInput, FieldOutcome};
+
+    let clock = ManualClock::new();
+    let mut framed = FramedField::new().with_icon(glyph::SEARCH);
+    let mut gfx = Gfx::new();
+    let mut input = FieldInput::new().timing(Duration::from_millis(500), (3.0, 3.0));
+    framed.field_mut().set_text("alpha beta");
+    let area = framed.input_area(R, 1.0);
+    assert_eq!(area.text().area, framed.text_rect(R));
+    assert_eq!(area.frame(), R);
+    assert!(
+        !framed
+            .input_area(Rect::new(f32::NAN, 0.0, 30.0, 30.0), 1.0)
+            .contains((1.0, 1.0))
+    );
+    let prefix_width = {
+        let mut bmp = Bitmap::new(1, 1);
+        Painter::new(&mut bmp, &mut gfx, 1.0).measure(Face::Ui, TEXT, "alpha be")
+    };
+    assert!(prefix_width > 0.0);
+    let in_word = (area.text().area.x + prefix_width, R.cy());
+    let in_icon = (R.x + 3.0, R.cy());
+    let press = |framed: &mut FramedField, input: &mut FieldInput, gfx: &mut Gfx, at| {
+        let a = framed.primary_input_area(R, 1.0, at);
+        input.press(framed.field_mut(), gfx, a, at, Mods::default(), clock.now())
+    };
+    assert_eq!(
+        press(&mut framed, &mut input, &mut gfx, in_icon),
+        FieldOutcome::Focus
+    );
+    assert_eq!(framed.field().caret(), (0, 0));
+    assert!(
+        input
+            .pointer_move(framed.field_mut(), &mut gfx, area, in_word, clock.now())
+            .redraw()
+    );
+    assert!(framed.field().selected_text().starts_with("alpha"));
+    input.release(framed.field_mut(), &mut gfx, area, in_word, clock.now());
+    clock.advance(Duration::from_secs(1));
+    for expected in ["", "beta", "alpha beta"] {
+        assert_eq!(
+            press(&mut framed, &mut input, &mut gfx, in_word),
+            FieldOutcome::Focus
+        );
+        input.release(framed.field_mut(), &mut gfx, area, in_word, clock.now());
+        assert_eq!(framed.field().selected_text(), expected);
+        clock.advance(Duration::from_millis(50));
+    }
+    assert_eq!(
+        input.secondary_press(framed.field_mut(), &mut gfx, area, in_word, clock.now()),
+        FieldOutcome::Focus
+    );
+    assert!(input.menu_open());
+    assert_eq!(framed.field().selected_text(), "alpha beta");
+    assert!(
+        input
+            .key(
+                framed.field_mut(),
+                &mut gfx,
+                area,
+                &KeyName::Escape,
+                Mods::default(),
+                None
+            )
+            .taken()
+    );
+    assert!(!input.menu_open());
+
+    framed.field_mut().set_text(&"alpha beta gamma ".repeat(40));
+    clock.advance(Duration::from_secs(1));
+    assert_eq!(
+        press(&mut framed, &mut input, &mut gfx, in_icon),
+        FieldOutcome::Focus
+    );
+    let beyond = (R.right() + 100.0, R.cy());
+    input.pointer_move(framed.field_mut(), &mut gfx, area, beyond, clock.now());
+    let at = input
+        .deadline()
+        .expect("the held drag asks for another frame");
+    clock.advance(at.duration_since(clock.now()));
+    assert!(
+        input
+            .tick(framed.field_mut(), &mut gfx, area, clock.now())
+            .redraw()
+    );
+
+    let clear = framed.clear_rect(R).unwrap();
+    let at = (clear.cx(), clear.cy());
+    assert_eq!(
+        press(&mut framed, &mut input, &mut gfx, at),
+        FieldOutcome::Unused
+    );
+    assert!(!input.is_dragging());
+    assert!(input.deadline().is_none());
+    assert!(framed.clear_held());
+    assert!(framed.cancel_press());
+    assert!(!framed.release(R, at.0, at.1));
+    assert!(!framed.is_empty());
+    assert_eq!(
+        press(&mut framed, &mut input, &mut gfx, at),
+        FieldOutcome::Unused
+    );
+    assert!(framed.release(R, at.0, at.1));
+    assert!(framed.is_empty());
+}
+
 fn palettes() -> [(&'static str, &'static Palette); 4] {
     [
         ("light", &LIGHT),
@@ -368,7 +477,7 @@ fn the_focused_field_draws_the_accent_edge_and_a_line_along_the_bottom() {
         let edge = if high_contrast(pal, false) {
             pal.line
         } else {
-            mix(pal.line, pal.text, 0.3)
+            crate::tokens::legible(mix(pal.line, pal.text, 0.3), pal.field, 3.0)
         };
         assert_eq!(
             at(&rest, R.cx() as usize, R.y as usize),
@@ -403,7 +512,7 @@ fn a_high_contrast_palette_takes_the_lines_own_colour_for_the_resting_edge() {
         let edge = if hc {
             pal.line
         } else {
-            mix(pal.line, pal.text, 0.3)
+            crate::tokens::legible(mix(pal.line, pal.text, 0.3), pal.field, 3.0)
         };
         assert_eq!(
             at(&b, R.cx() as usize, R.y as usize),
@@ -427,6 +536,15 @@ fn a_high_contrast_palette_takes_the_lines_own_colour_for_the_resting_edge() {
         flagged.pixels, plain.pixels,
         "the high-contrast flag changed nothing"
     );
+}
+
+#[test]
+fn the_light_resting_frame_reads_against_the_field_fill() {
+    let mut field = FramedField::new();
+    let bmp = drawn(&LIGHT, &mut field, Look::default(), false);
+    let x = R.cx() as usize;
+    let y = R.y as usize;
+    assert!(contrast(at(&bmp, x, y), at(&bmp, x, y + 2)) >= 3.0);
 }
 
 #[test]
@@ -535,7 +653,7 @@ fn the_field_shows_its_placeholder_while_empty_and_not_after() {
             let edge = if high_contrast(pal, false) {
                 pal.line
             } else {
-                mix(pal.line, pal.text, 0.3)
+                crate::tokens::legible(mix(pal.line, pal.text, 0.3), pal.field, 3.0)
             };
             p.frame(R, RADIUS, pal.field, edge);
             let colors = FieldColors {

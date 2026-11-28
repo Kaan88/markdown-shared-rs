@@ -11,6 +11,11 @@
 //! button and let go anywhere else clears nothing. It keeps the focus on the field in either
 //! case: nothing here moves the focus, so clearing a field never hands the keyboard away.
 //!
+//! For shaped pointer selection and an edit menu, keep a [`crate::textfield::FieldInput`] beside
+//! the field. Give it [`FramedField::input_area`] and `field_mut()`. Give an open edit menu
+//! first refusal; otherwise a primary press that hits the clear button belongs to the frame,
+//! not to text input. With `host`, `FramedField::input_event` does this routing for you.
+//!
 //! Escape is **off** by default because it already means "close" in this toolkit's dialogs,
 //! dropdowns, colour picker and command palette; a search field that wants Windows' clear-on-
 //! Escape turns it on and an empty field's Escape still reaches the caller.
@@ -44,7 +49,7 @@ use crate::gfx::{Face, Painter, Rect, Rgb, mix};
 use crate::glyph;
 use crate::infobar::DARK_ERROR_INK;
 use crate::keys::{KeyName, Mods};
-use crate::textfield::{FieldColors, TextField};
+use crate::textfield::{FieldArea, FieldColors, FieldHit, TextField};
 use crate::theme::Palette;
 use std::time::Duration;
 
@@ -84,7 +89,7 @@ pub const ERROR_TEXT: f32 = 12.0;
 pub enum Hit {
     /// The point is off the box (the error message's band is not the box).
     Outside,
-    /// The text area: place the caret, as the field's own `press` does.
+    /// The text area: route the press to [`crate::textfield::FieldInput`].
     Text,
     /// The clear button: it is held, and the text is still there. Pass the button-up to
     /// [`FramedField::release`]; one that lands on the button empties the text, and one anywhere
@@ -234,6 +239,33 @@ impl FramedField {
         Rect::new(r.x + left, r.y, (r.w - left - right).max(0.0), r.h)
     }
 
+    /// The frame and shaped text geometry for [`crate::textfield::FieldInput`], with `scale`
+    /// from the painter. A press on the leading icon or in the padding can place the caret.
+    /// The caller gives an open edit menu first refusal and intercepts a primary press on the
+    /// clear button before sending other presses to text input.
+    pub fn input_area(&self, r: Rect, scale: f32) -> FieldArea {
+        let r = if super::sane(r) { r } else { Rect::default() };
+        FieldArea::new(
+            r,
+            FieldHit {
+                area: self.text_rect(r),
+                face: Face::Ui,
+                size: TEXT,
+                scale,
+            },
+        )
+    }
+
+    #[cfg(any(test, feature = "host"))]
+    fn primary_input_area(&mut self, r: Rect, scale: f32, at: (f32, f32)) -> FieldArea {
+        if self.press(r, at.0, at.1) == Hit::Clear {
+            // Send an outside press to text input, so it also stops any drag or click count.
+            self.input_area(Rect::default(), scale)
+        } else {
+            self.input_area(r, scale)
+        }
+    }
+
     /// The clear button's square, or `None` while the field is empty (it is not drawn then). The
     /// caller still leaves it out of its hits while the field is drawn disabled.
     pub fn clear_rect(&self, r: Rect) -> Option<Rect> {
@@ -256,8 +288,9 @@ impl FramedField {
 
     /// A press at `x`, `y` inside the box: on the clear button it is held and answers
     /// [`Hit::Clear`] (the text is still there until [`FramedField::release`]); elsewhere inside
-    /// the box it answers [`Hit::Text`], and the caller places the caret with the field's own
-    /// `press`. Off the box it answers [`Hit::Outside`] and changes nothing. The caller keeps
+    /// the box it answers [`Hit::Text`], and the caller routes the press to
+    /// [`crate::textfield::FieldInput::press`] with [`Self::input_area`]. Off the box it answers
+    /// [`Hit::Outside`] and changes nothing. The caller keeps
     /// the focus on the field for all three.
     pub fn press(&mut self, r: Rect, x: f32, y: f32) -> Hit {
         self.clear_held = false;
@@ -283,6 +316,12 @@ impl FramedField {
             self.field.clear();
         }
         over
+    }
+
+    /// Lets go of the clear button without clearing, for example after a lost window focus.
+    /// Returns whether a press had been held so the caller knows if it needs to redraw.
+    pub fn cancel_press(&mut self) -> bool {
+        std::mem::take(&mut self.clear_held)
     }
 
     /// A key press; `typed` is the text the key event produced. Editing keys go to the
@@ -317,6 +356,112 @@ impl FramedField {
             Some(changed) => Outcome::Used(changed),
             None => Outcome::Unused,
         }
+    }
+}
+
+#[cfg(feature = "host")]
+impl FramedField {
+    /// Routes a host event through the framed field and its companion text input. The edit
+    /// menu gets events before the clear button. A clear press requests focus on the text
+    /// field, and releasing over it changes the text without handing away that focus.
+    ///
+    /// Call for each event while the field is enabled, stopping when it takes the event.
+    /// Give it `Focus(false)` or `PressLost` to drop a hold. `focused` is the field's
+    /// own keyboard focus, not merely whether the window has focus. Pass the input's named
+    /// timer to [`crate::textfield::FieldInput::timer_fired`] with [`Self::input_area`],
+    /// and draw its edit menu after the other controls. After a clear, reset the window's IME
+    /// composition if it was composing text; this model only drops its own preedit.
+    pub fn input_event<M: 'static>(
+        &mut self,
+        cx: &mut crate::host::Cx<'_, M>,
+        input: &mut crate::textfield::FieldInput,
+        gfx: &mut crate::gfx::Gfx,
+        r: Rect,
+        focused: bool,
+        event: &crate::host::Event,
+    ) -> crate::textfield::FieldOutcome {
+        let (outcome, redraw) = self.route(
+            input,
+            gfx,
+            r,
+            cx.scale(),
+            focused,
+            cx.mods(),
+            cx.now(),
+            event,
+        );
+        input.apply_timer(cx);
+        if redraw || outcome.redraw() {
+            cx.request_redraw_all();
+        }
+        outcome
+    }
+
+    /// The host route without a window, with the caller's clock, scale and modifiers. The
+    /// extra redraw flag covers a dropped hold or closed menu on an otherwise unused event.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn route(
+        &mut self,
+        input: &mut crate::textfield::FieldInput,
+        gfx: &mut crate::gfx::Gfx,
+        r: Rect,
+        scale: f32,
+        focused: bool,
+        mods: Mods,
+        now: std::time::Instant,
+        event: &crate::host::Event,
+    ) -> (crate::textfield::FieldOutcome, bool) {
+        use crate::host::{Button, Event};
+        use crate::textfield::FieldOutcome;
+
+        let mut redraw = matches!(event, Event::Press { button, .. } if *button != Button::Left)
+            && self.cancel_press();
+        let area = match *event {
+            Event::Press {
+                x,
+                y,
+                button: Button::Left,
+                ..
+            } if !input.menu_open() => self.primary_input_area(r, scale, (x, y)),
+            _ => self.input_area(r, scale),
+        };
+        let (outcome, text_redraw) =
+            input.route(&mut self.field, gfx, area, focused, mods, now, event);
+        redraw |= text_redraw;
+        redraw |= input.menu_open() && self.cancel_press();
+        if outcome.taken() {
+            return (outcome, redraw);
+        }
+        let outcome = match event {
+            Event::Press {
+                button: Button::Left,
+                ..
+            } if self.clear_held => FieldOutcome::Focus,
+            Event::Release {
+                x,
+                y,
+                button: Button::Left,
+            } if self.clear_held => {
+                if self.release(r, *x, *y) {
+                    FieldOutcome::Edited
+                } else {
+                    FieldOutcome::Redraw
+                }
+            }
+            Event::Key(k) if focused && k.name == Some(KeyName::Escape) => {
+                if self.key(&KeyName::Escape, k.mods, None, false, k.repeat) == Outcome::Cleared {
+                    FieldOutcome::Edited
+                } else {
+                    FieldOutcome::Unused
+                }
+            }
+            Event::Focus(false) | Event::PressLost { .. } | Event::Scale(_) => {
+                redraw |= self.cancel_press();
+                FieldOutcome::Unused
+            }
+            _ => FieldOutcome::Unused,
+        };
+        (outcome, redraw)
     }
 }
 
@@ -360,8 +505,9 @@ pub(crate) fn error_ink(pal: &Palette, high_contrast: bool) -> Rgb {
 /// focused and `caret_on`. It changes nothing in the field's text, but the field scrolls to keep
 /// its caret in view, as [`TextField::draw`] does.
 ///
-/// The frame is the palette's `field` with an edge mixed from the line and the text (the line
-/// itself under high contrast); focused, the edge and a line along the bottom are the accent;
+/// The frame is the palette's `field` with an edge mixed from the line and the text, kept at
+/// 3:1 against the field (the line itself under high contrast). Focused, the edge and a line
+/// along the bottom are the accent;
 /// with an error, both are [`error_ink`] (an error shows whatever the focus). The text is the
 /// placeholder colour while empty. Nothing is drawn outside `r` except the error message under
 /// it.
@@ -388,7 +534,7 @@ pub fn draw(
     } else if hc {
         pal.line
     } else {
-        mix(pal.line, pal.text, 0.3)
+        crate::tokens::legible(mix(pal.line, pal.text, 0.3), pal.field, 3.0)
     };
     p.frame(r, RADIUS, pal.field, edge);
     if look.focused && !look.disabled {
@@ -494,3 +640,7 @@ fn sane(r: Rect) -> bool {
 #[cfg(test)]
 #[path = "field_tests.rs"]
 mod tests;
+
+#[cfg(all(test, feature = "host"))]
+#[path = "field_host_tests.rs"]
+mod host;
