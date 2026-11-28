@@ -25,6 +25,15 @@ pub fn shared_fonts() -> FontContext {
     })
 }
 
+/// Whether [`shared_fonts`] has been called on the current thread. It sees only that call: a
+/// `FontContext::new()` or a `Collection` with system fonts made any other way is not seen. For
+/// the tests of `fixed`, beside the checks that the fixed collection holds only the files'
+/// families.
+#[cfg(test)]
+pub(crate) fn shared_fonts_loaded() -> bool {
+    FONTS.with(|cell| cell.borrow().is_some())
+}
+
 /// Families tried after the system's fallback for a script, for characters it lacks: the
 /// system's Han fallback has no glyph for some simplified characters (U+4F24) and the common
 /// script's none for musical symbols (U+1D11E), which then drew as boxes. A line of only

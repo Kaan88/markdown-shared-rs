@@ -386,6 +386,7 @@ pub struct Config {
     icon_png: Option<&'static [u8]>,
     dark: bool,
     corners: Corners,
+    fonts: Option<mdshared_text::FixedFonts>,
 }
 
 impl Config {
@@ -400,6 +401,7 @@ impl Config {
             icon_png: None,
             dark: false,
             corners: Corners::Round,
+            fonts: None,
         }
     }
 
@@ -441,6 +443,33 @@ impl Config {
     pub fn corners(mut self, corners: Corners) -> Config {
         self.corners = corners;
         self
+    }
+
+    /// Draws the window's text with `fonts` and nothing else: the host makes its `Gfx` with
+    /// [`Gfx::with_fonts`](crate::gfx::Gfx::with_fonts) instead of
+    /// [`Gfx::new`](crate::gfx::Gfx::new), so no family installed on the machine, no script
+    /// fallback and no colour emoji font can draw a glyph of it, and the system's fonts are not
+    /// enumerated on the window's thread by the host. The host makes no other `Gfx`; one the
+    /// application makes itself for measuring should be made the same way. Without this call the
+    /// window draws with the system's fonts, as before.
+    ///
+    /// The painter's [`text`](crate::gfx::Painter::text) ends a line it shortens with U+2026,
+    /// which the caller never passed: a caller that checks which characters the fonts can draw
+    /// adds U+2026 to the characters it requires (see
+    /// [`Gfx::with_fonts`](crate::gfx::Gfx::with_fonts)).
+    pub fn fonts(mut self, fonts: mdshared_text::FixedFonts) -> Config {
+        self.fonts = Some(fonts);
+        self
+    }
+}
+
+/// The window's `Gfx` for `config`: [`Gfx::with_fonts`](crate::gfx::Gfx::with_fonts) when
+/// [`Config::fonts`] was given, [`Gfx::new`](crate::gfx::Gfx::new) otherwise. The host's only
+/// `Gfx`.
+fn gfx_for(config: &Config) -> crate::gfx::Gfx {
+    match &config.fonts {
+        Some(fonts) => crate::gfx::Gfx::with_fonts(fonts),
+        None => crate::gfx::Gfx::new(),
     }
 }
 
