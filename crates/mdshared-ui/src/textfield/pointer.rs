@@ -4,7 +4,7 @@
 
 use std::time::{Duration, Instant};
 
-use super::{TextField, draw::reveal_scroll, line::Line};
+use super::{FieldArea, TextField, draw::reveal_scroll, line::Line};
 use crate::{
     clicks::{ClickCounter, click_slop, within},
     cursor::Cursor,
@@ -60,6 +60,7 @@ const MAX_STEP: f32 = 24.0;
 #[derive(Debug)]
 struct Held {
     start: (f32, f32),
+    in_padding: bool,
     at: (f32, f32),
     moved: bool,
     base: Option<(usize, usize)>,
@@ -117,12 +118,45 @@ impl Pointer {
         mods: Mods,
         now: Instant,
     ) -> bool {
+        self.press_at(field, gfx, hit, (at, at), mods, now)
+    }
+
+    /// Places the caret at the text hit nearest a framed press while counting clicks from the
+    /// real pointer position. The caller has already checked that the press is in the field.
+    pub(crate) fn press_in_frame(
+        &mut self,
+        field: &mut TextField,
+        gfx: &mut Gfx,
+        area: FieldArea,
+        at: (f32, f32),
+        mods: Mods,
+        now: Instant,
+    ) -> bool {
+        self.press_at(
+            field,
+            gfx,
+            area.text(),
+            (at, area.nearest_in_text(at)),
+            mods,
+            now,
+        )
+    }
+
+    fn press_at(
+        &mut self,
+        field: &mut TextField,
+        gfx: &mut Gfx,
+        hit: FieldHit,
+        (start, at): ((f32, f32), (f32, f32)),
+        mods: Mods,
+        now: Instant,
+    ) -> bool {
         if hit.cursor(at).is_none() {
             self.cancel();
             return false;
         }
         self.release();
-        let count = self.clicks.press(now, at, (), self.interval, self.slop);
+        let count = self.clicks.press(now, start, (), self.interval, self.slop);
         if mods.shift {
             self.clicks.reset();
         }
@@ -155,7 +189,8 @@ impl Pointer {
         };
         reveal(field, &line, hit.area.w);
         self.held = Some(Held {
-            start: at,
+            start,
+            in_padding: start != at,
             at,
             moved: false,
             base,
@@ -181,6 +216,13 @@ impl Pointer {
             self.deadline = None;
             return false;
         }
+        let beyond_slop = !within(at, held.start, self.slop);
+        // A padding press has already placed the caret at the nearest text hit. Its raw
+        // position may be far outside the text even on release; only real movement starts
+        // the drag. Once dragging, use the raw position for selection and edge scrolling.
+        if held.in_padding && !held.moved && !beyond_slop {
+            return false;
+        }
         let side = |x: f32| {
             if x < hit.area.x {
                 -1
@@ -194,7 +236,6 @@ impl Pointer {
         let previous_side = side(previous.0);
         let new_side = side(at.0);
         held.at = at;
-        let beyond_slop = !within(at, held.start, self.slop);
         if beyond_slop || new_side != 0 {
             self.clicks.reset();
             held.moved = true;

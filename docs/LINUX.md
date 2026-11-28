@@ -99,8 +99,28 @@ runtime is the direct parent of its `AppRun`.
 The folder must be writable. The updater checks identity again after download, immediately
 before swapping, and before cleaning up. It never truncates an existing `.new`; if identity is
 lost after staging, it leaves the staged file alone instead of trying to clean up beside an
-unverified target. An install holds a lock on an owner-private, writable `.lck` beside the
-image while staging and swapping. The lock file stays in place; it is not a lock on the image.
+unverified target. Downloads and hash checks finish before the install takes the lock. It is
+held only while staging, swapping, and removing failed stages. The owner-private, writable
+`.lck` file beside the image stays in place; it is not a lock on the image.
+
+An exclusive `.lku` claim keeps clients with and without `flock` from working at the same time.
+Where `flock` works the claim is an owner-private empty directory. The next holder of the same
+advisory lock reclaims an abandoned directory, moving it aside intact if it is not empty. Hosts
+using advisory locking on a share must use the same advisory lock domain for this to be safe.
+Where `flock` reports `ENOLCK`, `EOPNOTSUPP`, or `ENOSYS`, the claim is a file instead; a busy lock
+and other errors never take this fallback. The fallback needs hard links: it writes and flushes a
+private draft, then links it to `.lku` without replacing an existing claim, so a crash cannot
+leave a partially written owner record.
+
+The record gives the machine ID, Linux boot ID, PID namespace, PID, and process start time.
+A later updater or launch clean-up recovers a claim from the same machine after a reboot, or
+within the same PID namespace when the recorded process is gone or its PID has been reused.
+Exclusively published reclaim markers serialize reclaimers, which recheck the claim's inode
+before unlinking it. A crashed reclaimer's marker can be skipped using the same owner check.
+Neither an active claim nor a claim owned by another account is removed. A different machine,
+an unreadable legacy record, or a legacy directory without working `flock` requires manual
+recovery: remove only the named claim, after confirming no host is updating or cleaning up.
+
 An interrupted install can replace its leftover `.new` beside the verified image only if it is
 a singly linked regular file owned by the current account. The updater opens the new stage
 exclusively at mode 0600, then changes it to 0755 after writing. `.new` and `.old` sit beside
@@ -114,11 +134,12 @@ wrote; otherwise the renames are taken back and the update fails. A failed insta
 removes its `.new` only while that name is still its own file. A rename or a removal still
 takes a name, so a file given the name in the instant between the check and the call is moved
 in the other's place; the check after the rename finds that out and puts it back.
-The clean-up at a later launch takes the same `.lck` lock: while an installation holds it,
-nothing is removed. It removes `.old` and `.new` only when each is a singly linked regular
-file owned by the current account, never a folder or a link, and makes no lock file when
-there is nothing to remove. It cannot know which inode an earlier process retired, so for
-`.old` the rule is the file's kind and owner, not its identity.
+The clean-up at a later launch takes the same update lock and claim: while an installation
+holds them, nothing is removed. It makes no lock file when there is nothing to remove.
+An owned, regular `.old` with multiple hard links can be unlinked at clean-up or during the
+next update: the other names for the old image are unchanged, and the account owning the
+file need not be the only one with a name for it. `.new` still has to be singly linked.
+Neither path follows a symlink or removes a folder or a file owned by another account.
 
 These tests are Linux-only: type-checked from Windows and run by CI on Linux, not on a
 desktop. One real run was made on 2026-11-27 (Debian 13 x86_64 VM; an image built with
@@ -136,7 +157,8 @@ appimagetool continuous build 370, Type 2 runtime, squashfs 4, laid out like mdv
 - The single-instance hand-over between two processes of the same image was delivered.
 
 Not covered: the real mdview and mdedit images (built in an Ubuntu 20.04 container), an update
-downloaded from a published release, NFS, and a launch from a desktop entry.
+downloaded from a published release, a real share without `flock`, and a launch from a desktop
+entry. The hard-link, simulated lock-error, recovery, and download-scope tests run only on Linux.
 
 ## Window shadow (`mdshared_ui::shadow`)
 

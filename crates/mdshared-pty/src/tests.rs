@@ -1,6 +1,6 @@
-//! The tests start real programs (`cmd.exe`) in real pseudo-terminals, so they are Windows
-//! only; the parts that are plain arithmetic (quoting, the environment block, finding a
-//! program) are tested without one. Nothing here is run on Unix.
+//! The tests start real programs in real pseudo-terminals: `cmd.exe` on Windows, `sh` on Unix
+//! (run by CI on Linux and macOS only). The parts that are plain arithmetic (quoting, the
+//! environment block, finding a program) are tested without one.
 
 use super::*;
 
@@ -375,5 +375,118 @@ mod on_windows {
             dir.join("tool.exe")
         );
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
+/// The Unix side with real programs (`sh`): run by CI on Linux and macOS, not on Windows.
+#[cfg(unix)]
+mod on_unix {
+    use super::*;
+    use std::sync::mpsc::{Receiver, channel};
+    use std::time::{Duration, Instant};
+
+    const LIMIT: Duration = Duration::from_secs(30);
+
+    fn start(script: &str) -> (Pty, Receiver<()>) {
+        let (tx, rx) = channel();
+        let tx = Mutex::new(tx);
+        let pty = Pty::spawn(
+            &Command::new("sh").args(["-c", script]),
+            80,
+            24,
+            move || {
+                let _ = tx.lock().unwrap().send(());
+            },
+        )
+        .expect("sh starts");
+        (pty, rx)
+    }
+
+    /// Takes output on every wake until `exit` says the program ended; all of it, and the end.
+    fn drain(pty: &mut Pty, wakes: &Receiver<()>) -> (Vec<u8>, Exit) {
+        let began = Instant::now();
+        let mut all = Vec::new();
+        loop {
+            all.extend(pty.take_output());
+            if let Some(exit) = pty.exit() {
+                return (all, exit);
+            }
+            assert!(began.elapsed() < LIMIT, "the program did not end");
+            let _ = wakes.recv_timeout(Duration::from_millis(200));
+        }
+    }
+
+    #[test]
+    fn what_a_program_prints_comes_back_and_its_end_is_told_after_it() {
+        let (mut pty, wakes) = start("printf hello; exit 3");
+        let (out, exit) = drain(&mut pty, &wakes);
+        assert_eq!(String::from_utf8_lossy(&out), "hello");
+        assert_eq!(exit.code, Some(3));
+    }
+
+    #[test]
+    fn output_held_at_the_high_water_mark_when_the_program_ends_still_all_arrives() {
+        // A little more than the mark, with no line breaks for the terminal to change: the
+        // reader is held at the mark, and the rest (a chunk in its hand and a few KiB in the
+        // system's buffer) is small enough that the program can end before anything is taken.
+        let n = HIGH_WATER + 8 * 1024;
+        let (mut pty, wakes) = start(&format!("head -c {n} /dev/zero | tr '\\000' a"));
+        let began = Instant::now();
+        while pty.running() && began.elapsed() < Duration::from_secs(10) {
+            let _ = wakes.recv_timeout(Duration::from_millis(100));
+        }
+        // On Linux the system holds the rest, so this is the case the test is for; elsewhere
+        // the buffer may be smaller and the test then only checks that all of it arrives.
+        if cfg!(target_os = "linux") {
+            assert!(
+                !pty.running(),
+                "the program should end while the reader is held"
+            );
+        }
+        if !pty.running() {
+            // The old code called the output ended 50 ms after the end, held reader or not.
+            let wait = Instant::now();
+            while !pty.shared.lock().eof && wait.elapsed() < Duration::from_millis(300) {
+                let _ = wakes.recv_timeout(Duration::from_millis(20));
+            }
+        }
+        let (out, exit) = drain(&mut pty, &wakes);
+        assert_eq!(out.len(), n, "output was lost after the program ended");
+        assert!(out.iter().all(|&b| b == b'a'));
+        assert!(exit.success());
+    }
+
+    #[test]
+    fn a_background_child_that_keeps_writing_does_not_keep_the_end_from_being_told() {
+        // `yes` goes on after `sh` has ended, holding the terminal and writing without pause.
+        let (mut pty, wakes) = start("yes & sleep 0.3; exit 4");
+        let (out, exit) = drain(&mut pty, &wakes);
+        assert_eq!(exit.code, Some(4));
+        assert!(out.starts_with(b"y\r\n"));
+        // Dropping the terminal hangs `yes` up.
+    }
+
+    #[test]
+    fn dropping_the_terminal_ends_a_program_that_ignores_hangup_once_it_reads() {
+        // `cat` ignoring SIGHUP ends only when its terminal goes away, which needs every copy of
+        // the master closed, the reading thread's too.
+        let (pty, _wakes) = start("trap '' HUP; exec cat");
+        let pid = pty.pid() as libc::pid_t;
+        drop(pty);
+        let began = Instant::now();
+        // SAFETY: signal 0 only asks whether the process exists; the waiting thread reaps it.
+        while unsafe { libc::kill(pid, 0) } == 0 {
+            assert!(began.elapsed() < LIMIT, "the program outlived its terminal");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    #[test]
+    fn a_killed_program_ends_by_the_signal_and_killing_twice_is_nothing() {
+        let (mut pty, wakes) = start("exec sleep 30");
+        pty.kill().unwrap();
+        let (_, exit) = drain(&mut pty, &wakes);
+        assert_eq!(exit.signal, Some(libc::SIGKILL));
+        pty.kill().unwrap();
     }
 }

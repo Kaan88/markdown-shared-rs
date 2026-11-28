@@ -20,6 +20,20 @@ fn app_2(_: &str, _: usize, _: Duration) -> Result<Vec<u8>, String> {
 }
 
 #[test]
+fn an_appimage_download_leaves_the_installation_unlocked_until_the_bytes_arrive() {
+    let files = files("unlocked-download", false);
+    let fetch = |url: &str, limit: usize, timeout: Duration| {
+        // Another updater or launch clean-up could take the lock during this download.
+        let _available = crate::appimage::lock_update(&files.app).unwrap();
+        assert!(!selfupdate::staged(&files.app).exists());
+        app_2(url, limit, timeout)
+    };
+    install(&linux_offer(), &files, &fetch).unwrap();
+    assert_eq!(read(&files.app), "app 2");
+    std::fs::remove_dir_all(files.app.parent().unwrap()).unwrap();
+}
+
+#[test]
 fn a_plain_linux_binary_neither_installs_nor_cleans_up_an_unverified_target() {
     let files = files("unverified", false);
     let manifest = manifest_for("linux-x86_64", "9.0.0", b"app 2", None);
@@ -50,11 +64,10 @@ fn a_stage_given_to_another_file_before_the_swap_is_not_installed() {
     use std::fs;
     let files = files("pinned-stage", false);
     let staged = selfupdate::staged(&files.app);
-    let checks = Cell::new(0);
-    // The third check is the one before the swap: the staged file is written by then.
+    let exchanged = Cell::new(false);
+    // Wait for the check after staging, regardless of how many checks precede it.
     let verify = |_: &Files| {
-        checks.set(checks.get() + 1);
-        if checks.get() == 3 {
+        if staged.exists() && !exchanged.replace(true) {
             assert_eq!(read(&staged), "app 2");
             fs::remove_file(&staged).unwrap();
             fs::write(&staged, b"not the download").unwrap();
@@ -78,10 +91,10 @@ fn a_target_given_to_another_file_before_the_swap_is_not_retired() {
     use std::fs;
     let files = files("pinned-target", false);
     let aside = files.app.with_extension("aside");
-    let checks = Cell::new(0);
+    let staged = selfupdate::staged(&files.app);
+    let exchanged = Cell::new(false);
     let verify = |_: &Files| {
-        checks.set(checks.get() + 1);
-        if checks.get() == 3 {
+        if staged.exists() && !exchanged.replace(true) {
             fs::rename(&files.app, &aside).unwrap();
             fs::write(&files.app, b"another application").unwrap();
         }

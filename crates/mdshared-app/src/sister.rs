@@ -96,8 +96,8 @@ pub struct Request {
 pub enum Delivery {
     /// A window answered and knew what was asked.
     Taken,
-    /// A window answered, but it is an older build that does not know a document without a file
-    /// (`doc`): it did nothing.
+    /// The running instance is an older build that cannot be reached over the authenticated
+    /// protocol, or an authenticated receiver answered without recognizing the document request.
     Older,
     /// No window answered.
     Nobody,
@@ -362,7 +362,12 @@ impl Env {
         let linux = !windows && !cfg!(target_os = "macos");
         let applications = if cfg!(target_os = "macos") {
             let mut dirs = vec![PathBuf::from("/Applications")];
-            dirs.extend(std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Applications")));
+            dirs.extend(
+                std::env::var_os("HOME")
+                    .map(PathBuf::from)
+                    .filter(|h| h.is_absolute())
+                    .map(|h| h.join("Applications")),
+            );
             dirs
         } else {
             Vec::new()
@@ -372,17 +377,24 @@ impl Env {
             exe: std::env::current_exe().ok(),
             data_home: linux
                 .then(|| {
-                    let env = |v| std::env::var_os(v).map(PathBuf::from);
-                    env("XDG_DATA_HOME")
-                        .filter(|p| p.is_absolute())
-                        .or_else(|| env("HOME").map(|h| h.join(".local/share")))
+                    // A relative variable is taken as not set (it would name the working folder).
+                    let env = |v| {
+                        std::env::var_os(v)
+                            .map(PathBuf::from)
+                            .filter(|p: &PathBuf| p.is_absolute())
+                    };
+                    env("XDG_DATA_HOME").or_else(|| env("HOME").map(|h| h.join(".local/share")))
                 })
                 .flatten(),
             appimage: linux
                 .then(|| std::env::var_os("APPIMAGE").map(PathBuf::from))
                 .flatten(),
             local_app_data: windows
-                .then(|| std::env::var_os("LOCALAPPDATA").map(PathBuf::from))
+                .then(|| {
+                    std::env::var_os("LOCALAPPDATA")
+                        .map(PathBuf::from)
+                        .filter(|p| p.is_absolute())
+                })
                 .flatten(),
             path: std::env::var_os("PATH"),
             applications,
@@ -562,8 +574,8 @@ pub fn send(name: &str, request: &Request) -> bool {
     deliver(name, request) == Delivery::Taken
 }
 
-/// [`send`], telling a window that is not there from one that answered without knowing what a
-/// document without a file is (an older build, which did nothing).
+/// [`send`], distinguishing a missing window from an older running build that cannot be reached.
+/// An authenticated reply that does not recognize a document request also counts as `Older`.
 pub fn deliver(name: &str, request: &Request) -> Delivery {
     settings_of(name).map_or(Delivery::Nobody, |settings| {
         crate::single::deliver_request(name, &settings, request)

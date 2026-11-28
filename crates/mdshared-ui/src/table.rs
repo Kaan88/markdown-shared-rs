@@ -322,6 +322,10 @@ impl Table {
         let Some(d) = self.drag else {
             return false;
         };
+        // No pointer position is no move (NaN would otherwise give the minimum).
+        if !x.is_finite() {
+            return false;
+        }
         let c = &mut self.columns[d.column];
         let w = (d.from_w + (x - d.from_x)).round().max(clean(c.min));
         if !w.is_finite() || w == c.width {
@@ -422,7 +426,8 @@ impl Table {
             }
             if let Some(c) = self.columns.iter_mut().find(|c| c.id == id) {
                 // A width no screen has is a damaged line, not a wish.
-                c.width = w.round().clamp(clean(c.min), 100_000.0);
+                // `max` last: a minimum above the cap wins over it.
+                c.width = w.round().min(100_000.0).max(clean(c.min));
             }
         }
         for part in rest.split(';') {
@@ -702,6 +707,10 @@ mod tests {
             "Name gives what Size takes"
         );
         assert!(!t.drag(509.0), "no change, no redraw");
+        // A pointer at no place moves nothing, also away from the minimum.
+        assert!(!t.drag(f32::NAN));
+        assert!(!t.drag(f32::INFINITY));
+        assert_eq!(widths(&t), vec![340.0, 120.0, 140.0]);
         // Far to the left: its minimum of 40, and Name takes the rest.
         assert!(t.drag(100.0));
         assert_eq!(widths(&t), vec![420.0, 40.0, 140.0]);

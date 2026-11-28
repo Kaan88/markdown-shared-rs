@@ -29,7 +29,7 @@ fn identity(info: &Metadata) -> Identity {
 }
 
 /// Whether `path` itself (a link is not followed) is the regular file `held` is open on.
-fn denotes(path: &Path, held: &File) -> bool {
+pub(super) fn denotes(path: &Path, held: &File) -> bool {
     match (symlink_metadata(path), held.metadata()) {
         (Ok(named), Ok(held)) => named.is_file() && identity(&named) == identity(&held),
         _ => false,
@@ -120,7 +120,7 @@ fn swap_one(target: &Path, stage: &File, displaced: Option<Identity>) -> io::Res
         return Err(replaced("the staged file"));
     }
     // A copy retired by an earlier update goes, if it is this account's plain file.
-    super::remove_stale_stage(&old)?;
+    super::remove_retired(&old)?;
     match displaced {
         Some(noted) => {
             rename(target, &old)?;
@@ -166,15 +166,15 @@ fn undo(target: &Path, stage: &File, had_target: bool) {
 }
 
 /// Removes the retired (`.old`) and staged (`.new`) copies an earlier update left beside
-/// `targets`, each only when it is a regular file with one name owned by this account (a link is
-/// not followed), while holding the update lock of `image`. When an installation holds that
-/// lock the leftovers are its working files: nothing is removed, and a later launch tries
-/// again. With nothing left behind, no lock file is made. The caller has verified `image`.
+/// `targets` while holding the update lock of `image`. Both must be regular files owned by this
+/// account, not symlinks; only the staged copy must have a single hard link. When an installation
+/// holds the lock the leftovers are its working files: nothing is removed, and a later launch
+/// tries again. With nothing left behind, no lock file is made. The caller has verified `image`.
 pub(crate) fn remove_leftovers(image: &Path, targets: &[PathBuf]) {
-    let leftovers: Vec<PathBuf> = targets
+    let leftovers: Vec<_> = targets
         .iter()
-        .flat_map(|target| [retired(target), staged(target)])
-        .filter(|path| symlink_metadata(path).is_ok())
+        .flat_map(|target| [(retired(target), false), (staged(target), true)])
+        .filter(|(path, _)| symlink_metadata(path).is_ok())
         .collect();
     if leftovers.is_empty() {
         return;
@@ -182,8 +182,12 @@ pub(crate) fn remove_leftovers(image: &Path, targets: &[PathBuf]) {
     let Ok(_lock) = super::lock_update(image) else {
         return;
     };
-    for path in leftovers {
-        _ = super::remove_stale_stage(&path);
+    for (path, is_stage) in leftovers {
+        _ = if is_stage {
+            super::remove_stale_stage(&path)
+        } else {
+            super::remove_retired(&path)
+        };
     }
 }
 
@@ -229,6 +233,26 @@ mod tests {
         // Nothing of this installation is left to discard, and the new file is not touched.
         pinned.discard();
         assert_eq!(read(&target), "app 2");
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn a_second_update_retires_its_predecessor_without_touching_a_hard_link_to_the_first_image() {
+        let d = dir("hard-linked-old");
+        let (target, first) = staged_update(&d);
+        let backup = d.join("backup");
+        fs::hard_link(&target, &backup).unwrap();
+        first.swap().unwrap();
+        assert_eq!(read(&retired(&target)), "app 1");
+
+        let mut second = Pinned::of(std::slice::from_ref(&target));
+        let new = staged(&target);
+        fs::write(&new, "app 3").unwrap();
+        second.hold(&target, File::open(&new).unwrap());
+        second.swap().unwrap();
+        assert_eq!(read(&target), "app 3");
+        assert_eq!(read(&retired(&target)), "app 2");
+        assert_eq!(read(&backup), "app 1");
         fs::remove_dir_all(d).unwrap();
     }
 
@@ -324,7 +348,7 @@ mod tests {
         remove_leftovers(&image, targets);
         assert!(!retired(&image).exists() && !staged(&image).exists());
 
-        // A folder, a link and a file with a second name are not leftovers of an update.
+        // A folder and symlinks are never leftovers the updater can remove.
         let kept = d.join("kept");
         fs::write(&kept, "keep").unwrap();
         fs::create_dir(retired(&image)).unwrap();
@@ -333,9 +357,17 @@ mod tests {
         assert!(retired(&image).is_dir());
         assert_eq!(fs::read_link(staged(&image)).unwrap(), kept);
         fs::remove_dir(retired(&image)).unwrap();
+        fs::remove_file(staged(&image)).unwrap();
+        std::os::unix::fs::symlink(&kept, retired(&image)).unwrap();
+        fs::hard_link(&kept, staged(&image)).unwrap();
+        remove_leftovers(&image, targets);
+        assert_eq!(fs::read_link(retired(&image)).unwrap(), kept);
+        assert_eq!(read(&staged(&image)), "keep");
+        fs::remove_file(retired(&image)).unwrap();
         fs::hard_link(&kept, retired(&image)).unwrap();
         remove_leftovers(&image, targets);
-        assert_eq!(read(&retired(&image)), "keep");
+        assert!(!retired(&image).exists());
+        assert_eq!(read(&staged(&image)), "keep");
         assert_eq!(read(&kept), "keep");
         assert_eq!(read(&image), "app 2");
         fs::remove_dir_all(d).unwrap();

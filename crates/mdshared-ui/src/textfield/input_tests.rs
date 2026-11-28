@@ -215,6 +215,35 @@ fn a_press_in_the_padding_places_the_caret_at_the_nearest_end_of_the_text() {
 }
 
 #[test]
+fn padding_clicks_count_without_dragging_until_the_real_pointer_moves_past_slop() {
+    let Some(mut r) = Rig::new("alpha beta") else {
+        return;
+    };
+    let y = r.area.text().area.cy();
+    let right = (268.0, y);
+    r.click((250.0, y)); // Same text edge, but too far away to count as the same click.
+    r.clock.advance(Duration::from_millis(100));
+    assert_eq!(r.press(right), FieldOutcome::Focus);
+    assert!(!r.field.has_selection());
+    assert_eq!(r.move_to((269.0, y)), FieldOutcome::Taken);
+    assert_eq!(r.input.deadline(), None);
+    assert_eq!(r.release(right), FieldOutcome::Taken);
+    assert!(!r.field.has_selection());
+    r.clock.advance(Duration::from_millis(100));
+    r.click(right);
+    assert_eq!(r.field.selected_text(), "beta");
+    r.clock.advance(Duration::from_millis(100));
+    r.click(right);
+    assert_eq!(r.field.selected_text(), "alpha beta");
+
+    r.clock.advance(Duration::from_secs(1));
+    assert_eq!(r.press(right), FieldOutcome::Focus);
+    assert_eq!(r.move_to(r.at(0)), FieldOutcome::Redraw);
+    assert_eq!(r.field.selected_text(), "alpha beta");
+    r.release(r.at(0));
+}
+
+#[test]
 fn a_press_elsewhere_ends_the_drag_and_breaks_the_run_of_clicks() {
     let Some(mut r) = Rig::new("alpha beta") else {
         return;

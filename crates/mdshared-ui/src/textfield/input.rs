@@ -309,9 +309,8 @@ impl FieldInput {
             self.end_drag();
             return FieldOutcome::Unused;
         }
-        let into = area.nearest_in_text(at);
         self.pointer_for(area.text.scale)
-            .press(field, gfx, area.text, into, mods, now);
+            .press_in_frame(field, gfx, area, at, mods, now);
         FieldOutcome::Focus
     }
 

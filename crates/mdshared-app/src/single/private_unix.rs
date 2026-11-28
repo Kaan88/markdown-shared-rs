@@ -8,7 +8,7 @@ use std::io::{self, Read};
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 const NOFOLLOW_NONBLOCK: c_int = libc::O_NOFOLLOW | libc::O_NONBLOCK;
 
@@ -168,8 +168,57 @@ pub(super) fn random() -> Option<[u8; 32]> {
 }
 
 fn owned(meta: &std::fs::Metadata) -> bool {
+    meta.uid() == user_id()
+}
+
+fn user_id() -> libc::uid_t {
     // SAFETY: geteuid takes no arguments and returns the caller's effective uid.
-    meta.uid() == unsafe { libc::geteuid() }
+    unsafe { libc::geteuid() }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub(in crate::single) fn runtime_bases() -> [Option<(PathBuf, bool)>; 2] {
+    let uid = user_id();
+    // An SSH or cron launch need not inherit the desktop's runtime variables.
+    // Prefer the standard login directory, and use the same fallback in all sessions.
+    [
+        Some((PathBuf::from(format!("/run/user/{uid}")), false)),
+        Some((PathBuf::from(format!("/tmp/mdshared-runtime-{uid}")), true)),
+    ]
+}
+
+#[cfg(target_os = "macos")]
+pub(in crate::single) fn runtime_bases() -> [Option<(PathBuf, bool)>; 1] {
+    [darwin_user_temp().map(|base| (base, false))]
+}
+
+#[cfg(target_os = "macos")]
+fn darwin_user_temp() -> Option<PathBuf> {
+    let name = libc::_CS_DARWIN_USER_TEMP_DIR;
+    // SAFETY: a null pointer and length zero query the required size.
+    let len = unsafe { libc::confstr(name, std::ptr::null_mut(), 0) };
+    if !(2..=libc::PATH_MAX as usize).contains(&len) {
+        return None;
+    }
+    let mut bytes = vec![0; len];
+    // SAFETY: the buffer is writable for the requested length.
+    let written = unsafe { libc::confstr(name, bytes.as_mut_ptr().cast(), len) };
+    if written <= 1 || written > len || bytes[written - 1] != 0 {
+        return None;
+    }
+    // Strip the trailing separator so O_NOFOLLOW checks the actual final component.
+    let path = Path::new(OsStr::from_bytes(&bytes[..written - 1]));
+    path.is_absolute().then(|| path.components().collect())
+}
+
+#[cfg(all(test, target_os = "macos"))]
+#[test]
+fn the_darwin_fallback_uses_the_systems_private_user_temp_directory() {
+    let [Some((base, false))] = runtime_bases() else {
+        panic!("the system should supply a user temp directory");
+    };
+    assert!(base.is_absolute() && base != Path::new("/tmp"));
+    assert!(Directory::open(&base, false).is_some());
 }
 
 fn open_path(path: &Path) -> io::Result<File> {
@@ -181,56 +230,68 @@ fn open_path(path: &Path) -> io::Result<File> {
 
 pub(in crate::single) fn legacy_file(path: &Path) -> Option<File> {
     let file = open_path(path).ok()?;
-    private(&file).then_some(file)
-}
-
-fn readable_legacy_file(path: &Path) -> Option<File> {
-    let file = open_path(path).ok()?;
     let meta = file.metadata().ok()?;
-    (meta.is_file() && owned(&meta) && meta.mode() & 0o022 == 0 && no_grants(&file)).then_some(file)
+    (meta.is_file() && owned(&meta)).then_some(file)
 }
 
-/// A 0664 decimal port written under umask 0002 is safe to probe inside an owner-only
-/// settings directory. It does not establish a predecessor or authorize any payload.
-pub(in crate::single) fn legacy_probe_file(path: &Path) -> Option<File> {
-    readable_legacy_file(path).or_else(|| {
-        let dir = Directory::open(path.parent()?, false)?;
-        let file = dir.read_file(path.file_name()?).ok()?;
-        let meta = file.metadata().ok()?;
-        (meta.is_file()
-            && owned(&meta)
-            && meta.nlink() == 1
-            && meta.mode() & 0o777 == 0o664
-            && no_grants(&file))
-        .then_some(file)
-    })
+/// Retire the decimal record this registration superseded. Leave a later launch's
+/// replacement or rewrite alone if visible at the check. The old writer takes no
+/// lock, so the check and removal cannot be atomic. Unlink never writes through a link.
+pub(in crate::single) fn retire_legacy(path: &Path, before: &std::fs::Metadata) {
+    if std::fs::symlink_metadata(path).is_ok_and(|now| {
+        now.is_file()
+            && owned(&now)
+            && (now.dev(), now.ino(), now.ctime(), now.ctime_nsec())
+                == (
+                    before.dev(),
+                    before.ino(),
+                    before.ctime(),
+                    before.ctime_nsec(),
+                )
+    }) {
+        _ = std::fs::remove_file(path);
+    }
 }
 
-pub(in crate::single) fn legacy_locked(path: &Path) -> bool {
-    legacy_file(path).is_some_and(|file| {
-        matches!(
-            file.try_lock_shared(),
-            Err(std::fs::TryLockError::WouldBlock)
-        )
-    })
+#[cfg(test)]
+#[test]
+fn retirement_leaves_a_new_legacy_record_alone() {
+    use std::fs;
+    let dir = std::env::temp_dir().join(format!("mdshared-retired-port-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let port = dir.join("instance.port");
+    fs::write(&port, b"12345").unwrap();
+    let before = legacy_file(&port).unwrap().metadata().unwrap();
+    let new = dir.join("new.port");
+    fs::write(&new, b"54321").unwrap();
+    fs::rename(&new, &port).unwrap();
+    retire_legacy(&port, &before);
+    assert_eq!(fs::read(&port).unwrap(), b"54321");
+    fs::remove_dir_all(dir).unwrap();
 }
 
 pub(in crate::single) struct Directory(File);
 
 impl Directory {
     pub(in crate::single) fn open(path: &Path, create: bool) -> Option<Self> {
+        Self::open_for_owner(path, create, user_id())
+    }
+
+    #[cfg(test)]
+    pub(in crate::single) fn open_as_other_owner(path: &Path, create: bool) -> Option<Self> {
+        Self::open_for_owner(path, create, user_id() ^ 1)
+    }
+
+    fn open_for_owner(path: &Path, create: bool, owner: libc::uid_t) -> Option<Self> {
         if create
             && let Err(e) = DirBuilder::new().mode(0o700).create(path)
             && e.kind() != io::ErrorKind::AlreadyExists
         {
             return None;
         }
-        Self::checked(open_path(path).ok()?)
-    }
-
-    fn checked(file: File) -> Option<Self> {
+        let file = open_path(path).ok()?;
         let meta = file.metadata().ok()?;
-        (meta.is_dir() && owned(&meta) && meta.mode() & 0o777 == 0o700 && no_grants(&file))
+        (meta.is_dir() && meta.uid() == owner && meta.mode() & 0o777 == 0o700 && no_grants(&file))
             .then_some(Self(file))
     }
 
@@ -274,10 +335,14 @@ impl Directory {
         unsafe { libc::renameat(fd, from.as_ptr(), fd, to.as_ptr()) == 0 }
     }
 
-    pub(super) fn remove(&self, name: &OsStr) {
-        let Ok(name) = name_to_c(name) else { return };
+    pub(super) fn remove(&self, name: &OsStr) -> io::Result<()> {
+        let name = name_to_c(name)?;
         // SAFETY: fd is an open directory and name is NUL-terminated. Flags 0 remove files only.
-        unsafe { libc::unlinkat(self.0.as_raw_fd(), name.as_ptr(), 0) };
+        if unsafe { libc::unlinkat(self.0.as_raw_fd(), name.as_ptr(), 0) } == 0 {
+            Ok(())
+        } else {
+            Err(io::Error::last_os_error())
+        }
     }
 }
 
