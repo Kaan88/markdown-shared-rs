@@ -380,6 +380,13 @@ F7 = L5, F8 = F7 (deferred); T1 = T1, T3 = T2, T6 = row damage, part of T1, T7 =
 - Follow-up: read the final path component without following a reparse point, test the Windows
   file-ID query directly, and document the limits of the one-time identity check.
 
+## Edit menu damage (L21)
+
+- L21 is claimed on `feat/l21-edit-menu-bounds`.
+- Implemented on that branch, not merged: `edit_menu_bounds()` on `textfield::FieldInput`,
+  `palette::Palette` and `plan::PlanScreen`. The placed menu and its shadow have their own
+  damage rectangle; the palette card's bounds are unchanged.
+
 ## mdplay menu marks (2026-11-28)
 
 - Menu radio marks in the check column (`menu` and `submenu`): implemented on `feat/menu-radio`,

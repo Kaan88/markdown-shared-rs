@@ -309,7 +309,7 @@ struct Destination {
     doc: Snapshot,
     headings: Vec<Existing>,
     open: Option<scan::Open>,
-    nested_open_html: Vec<Range<usize>>,
+    nested_open: Vec<scan::NestedOpen>,
     opaque: Vec<Range<usize>>,
     root_level: u8,
     end_at: usize,
@@ -373,7 +373,7 @@ impl Destination {
             doc,
             headings,
             open: scan.open,
-            nested_open_html: scan.nested_open_html,
+            nested_open: scan.nested_open,
             opaque,
             root_level,
             end_at,
@@ -418,15 +418,13 @@ impl Destination {
 
     fn blocked(&self, under: Option<usize>) -> Option<scan::Open> {
         let at = self.at(under);
-        let i = self
-            .nested_open_html
-            .partition_point(|block| block.end < at);
+        let i = self.nested_open.partition_point(|block| block.end < at);
         if let Some(block) = self
-            .nested_open_html
+            .nested_open
             .get(i)
-            .filter(|block| block.start < at)
+            .filter(|block| block.opening.line() < at)
         {
-            return Some(scan::Open::Html(block.start));
+            return Some(block.opening);
         }
         self.open.filter(|opening| opening.line() < at)
     }

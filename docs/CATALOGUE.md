@@ -25,6 +25,9 @@ motion ([ANIMATION.md](ANIMATION.md)).
 - **Pick a colour, with optional Apply and Cancel:** [`colour_picker`](#widgets-mdshared-ui) or a [settings colour row](#widgets-mdshared-ui).
 - **Show a settings form and edit its text rows:** [`settings::Form` or `settings::pages::Form`](#widgets-mdshared-ui), including shaped mouse selection, an edit menu and popup-aware cursors.
 - **Open a menu, submenu or context menu:** [`menu` and `submenu`](#widgets-mdshared-ui).
+- **Repaint just a field's edit menu:** [`FieldInput::edit_menu_bounds`, `Palette::edit_menu_bounds` and `PlanScreen::edit_menu_bounds`](#edit-menu-damage) cover the placed menu and its shadow, separately from the field's card.
+
+
 - **Mark one of several menu choices with a radio dot:** [`menu::Item::radio` and `submenu::MarkedNode`](#widgets-mdshared-ui); ordinary toggles can sit in the same menu.
 - **Show a tooltip, including several lines of text:** [`overlay::Bubble::tip` or `tip_wrapped`](#widgets-mdshared-ui) for drawing, [`tooltip::Tooltip`](#widgets-mdshared-ui) for timing.
 - **Show a file list or directory listing:** [`dirlist`](#application-plumbing-mdshared-app-mdshared-fetch) with [`rows`](#list-and-layout-models-mdshared-ui).
@@ -167,6 +170,14 @@ the row says the widget holds state.
 | `plan` | The plan screen of the notes library (a card with a list, a preview and options). Specific to the Markdown applications. A scrolled rename field takes presses and shows its hover I-beam only where visible | `plan` and `plan::draw`; `PlanScreen::cancel` (a lost press); the rename field's whole mouse editing and its edit menu on a new route: `pointer_press`, `secondary_press`, `pointer_motion`, `pointer_release`, `key_with_menu`, `text_deadline`, `tick_text`, `cursor_at`, `set_edit_labels`, `edit_menu_open` (`press` and `pointer`, the click-only route, are deprecated) |
 | `splitter` | An area cut in two by a draggable handle, with collapse and a saved position | `Splitter::new(Hold::Ratio \| A \| B).min().snaps()`, `rects(area, axis)`, `press`/`drag`/`release`, `toggle_collapse`, `reset`, `to_setting`/`apply_setting`; `splitter::draw` |
 | `table` | A table's columns: layout with flexible widths, header hits, edge drags, sort, saved widths | `Table::new(vec![Column::new(id, title, width).flex().align()])`, `layout(view_w)`, `cell(row, k)`, `hit`, `press`/`drag`/`release`, `toggle_sort`, `to_setting`/`apply_setting`; `draw_header`, `draw_cell_text` |
+
+### Edit menu damage
+
+In `mdshared-ui`, `textfield::FieldInput`, `palette::Palette` and `plan::PlanScreen` each
+offer `edit_menu_bounds() -> Option<Rect>`. The rectangle is in the owner's logical drawing
+coordinates after the menu has been placed. It includes the shadow and is separate from
+`Palette::presence_bounds`, which still covers only the card. Keep the old rectangle to
+repaint it after the menu closes or moves.
 
 ## List and layout models (`mdshared-ui`)
 
