@@ -26,6 +26,9 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+#[cfg(windows)]
+mod file_id_windows;
+
 /// The folder of the records, inside the library folder. The reader takes only the `.md` files
 /// directly in the library folder, so nothing in here is ever read as a group.
 pub const RUNS_DIR: &str = ".runs";
@@ -1409,15 +1412,23 @@ pub struct PartsNote {
 
 /// Saves a single `writing` record for a run of parts, with the source and every destination
 /// original. The paths must be absolute UTF-8 paths to distinct regular files. Symbolic links
-/// are refused. A drive that cannot return a canonical path is compared using its best
-/// available absolute name. If the record would not fit in 4 MiB in any state, including with
-/// the source's actual digest, the error gives both byte counts and no record is made.
+/// are refused. On Unix and Windows, file identities also catch hard links. On Windows, the
+/// older file index is used only if the filesystem does not support the 128-bit file ID.
+/// Only the path is compared when Windows cannot supply an identity: on a share without file
+/// IDs, for example, or when the file ID or volume serial number is zero. This also applies to
+/// paths that explicitly name a data stream.
+/// A drive that cannot return a canonical path is compared using its best available absolute
+/// name. If the record would not fit in 4 MiB in any state, including with the source's actual
+/// digest, the error gives both byte counts and no record is made.
 ///
 /// This does not read or replace the files' text. The caller checks each file's type and bytes
 /// again before replacing it, writing the notes first. It must then call [`Record::save_parts_outcome`]
 /// to drop failed note originals and save the actual source replacement's digest together.
-/// The caller replaces the source only after that save succeeds. The first record's originals
-/// still let undo recover writes made before a run was interrupted.
+/// The caller replaces the source only after that save succeeds. File identities are checked
+/// only when this first record is saved. The caller's byte check before replacing the source
+/// catches a later hard-link substitution if it changes the source bytes, but it does not
+/// detect new links that leave the bytes unchanged. The first record's originals still let
+/// undo recover writes made before a run was interrupted.
 pub fn start_parts(
     library: &Path,
     instruction: &str,
@@ -1436,7 +1447,7 @@ pub fn start_parts(
         ));
     }
     let mut paths: Vec<PathBuf> = Vec::new();
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     let mut ids = std::collections::HashSet::new();
     for file in std::iter::once(source).chain(notes.iter().map(|note| &note.file)) {
         let path = &file.path;
@@ -1465,14 +1476,14 @@ pub fn start_parts(
             ));
         }
         let canonical = crate::paths::canonical_or_absolute(path);
-        // Unix exposes the file number in stable Rust. Windows canonicalization handles
-        // aliases such as short names, but its file-number API is not stable.
         #[cfg(unix)]
         let duplicate_id = {
             use std::os::unix::fs::MetadataExt;
             !ids.insert((metadata.dev(), metadata.ino()))
         };
-        #[cfg(not(unix))]
+        #[cfg(windows)]
+        let duplicate_id = file_id_windows::read(path).is_some_and(|id| !ids.insert(id));
+        #[cfg(not(any(unix, windows)))]
         let duplicate_id = false;
         if duplicate_id || paths.iter().any(|other| same_path(&canonical, other)) {
             return Err(io::Error::new(
@@ -4915,7 +4926,7 @@ mod tests {
 
     static NEXT: AtomicUsize = AtomicUsize::new(0);
 
-    fn scratch(tag: &str) -> PathBuf {
+    pub(super) fn scratch(tag: &str) -> PathBuf {
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
         let dir =
             std::env::temp_dir().join(format!("mdshared-runs-{tag}-{}-{n}", std::process::id()));
