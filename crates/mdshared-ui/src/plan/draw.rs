@@ -560,7 +560,9 @@ impl PlanScreen {
             let at = draw_field(p, pal, e, r, hint, caret_on, &mut self.spots);
             // The field's spot is what shows of it: a row half out of the list takes no click
             // meant for what is above or below the list (audit 4, W10).
-            self.field_at = Some(FieldArea::new(clipped(r, g.list), at.text()));
+            let mut text = at.text();
+            text.area = clipped(text.area, g.list);
+            self.field_at = Some(FieldArea::new(clipped(r, g.list), text));
             if let Some((PHit::Field, spot)) = self.spots.last_mut() {
                 *spot = clipped(*spot, g.list);
             }

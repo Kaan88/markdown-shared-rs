@@ -1726,8 +1726,8 @@ impl PlanScreen {
     }
 
     /// The cursor to show at `at` on the [`pointer_press`](Self::pointer_press) route: the
-    /// I-beam over an open rename field and all through its drag, the arrow over an open edit
-    /// menu, and `None` (the application's choice) elsewhere.
+    /// I-beam over the visible part of an open rename field and all through its drag, the arrow
+    /// over an open edit menu, and `None` (the application's choice) elsewhere.
     pub fn cursor_at(&self, at: (f32, f32)) -> Option<Cursor> {
         let area = self.field_at?;
         self.edit.as_ref()?;
@@ -3017,10 +3017,9 @@ mod tests {
     }
 
     /// Audit 4, W10: the rename field's spot is what shows of it. With its row half under the
-    /// list's head, a click on "Tick all" ticks all and does not land in the field.
+    /// list's head, a click on "Tick all" ticks all on either input route.
     #[test]
     fn a_rename_field_half_out_of_the_list_takes_no_click_meant_for_tick_all() {
-        let mut s = screen_of(&japan(), Some(2));
         let spot = |s: &PlanScreen, h: PHit| {
             s.spots
                 .iter()
@@ -3028,33 +3027,46 @@ mod tests {
                 .map(|(_, r)| *r)
                 .expect("a control")
         };
-        render(&mut s, &LIGHT, 1280, 800);
-        let r = spot(&s, PHit::UntickAll);
-        s.press(r.cx(), r.cy());
-        s.release(r.cx(), r.cy());
-        assert_eq!(s.totals.notes, 0);
-        key(&mut s, KeyName::Down);
-        key(&mut s, KeyName::F(2));
-        assert!(matches!(
-            s.edit.as_ref().map(|e| e.kind),
-            Some(EditKind::Rename(1))
-        ));
-        s.scroll = ROW_H * 1.5;
-        render(&mut s, &LIGHT, 1280, 800);
-        let g = s.geo();
-        let field = spot(&s, PHit::Field);
-        assert!(
-            field.y >= g.list.y && field.bottom() <= g.list.bottom(),
-            "{field:?}"
-        );
-        // A point of "Tick all" the whole field would have covered.
-        let all = spot(&s, PHit::TickAll);
-        let row = s.rows().rect(g.list, 1);
-        let (x, y) = (all.cx(), g.list.y - 2.0);
-        assert!(all.contains(x, y) && row.contains(x, y), "{all:?} {row:?}");
-        s.press(x, y);
-        s.release(x, y);
-        assert_eq!(s.totals.notes, 23, "Tick all took the click");
+        for shaped in [false, true] {
+            let mut s = screen_of(&japan(), Some(2));
+            render(&mut s, &LIGHT, 1280, 800);
+            let r = spot(&s, PHit::UntickAll);
+            s.press(r.cx(), r.cy());
+            s.release(r.cx(), r.cy());
+            assert_eq!(s.totals.notes, 0);
+            key(&mut s, KeyName::Down);
+            key(&mut s, KeyName::F(2));
+            assert!(matches!(
+                s.edit.as_ref().map(|e| e.kind),
+                Some(EditKind::Rename(1))
+            ));
+            s.scroll = ROW_H * 1.5;
+            render(&mut s, &LIGHT, 1280, 800);
+            let g = s.geo();
+            let field = spot(&s, PHit::Field);
+            assert!(
+                field.y >= g.list.y && field.bottom() <= g.list.bottom(),
+                "{field:?}"
+            );
+            // A point of "Tick all" the whole field would have covered.
+            let all = spot(&s, PHit::TickAll);
+            let row = s.rows().rect(g.list, 1);
+            let (x, y) = (all.cx(), g.list.y - 2.0);
+            assert!(all.contains(x, y) && row.contains(x, y), "{all:?} {row:?}");
+            if shaped {
+                let mut gfx = Gfx::new();
+                let now = Instant::now();
+                assert_eq!(s.cursor_at((x, y)), None);
+                assert_eq!(s.cursor_at((field.cx(), field.cy())), Some(Cursor::Text));
+                assert!(!s.secondary_press((x, y), now, &mut gfx));
+                s.pointer_press((x, y), Mods::default(), now, &mut gfx);
+                s.pointer_release((x, y), now, &mut gfx);
+            } else {
+                s.press(x, y);
+                s.release(x, y);
+            }
+            assert_eq!(s.totals.notes, 23, "Tick all took the click");
+        }
     }
 
     /// Audit 4, N5: the wheel does not scroll a name being typed out of view.
