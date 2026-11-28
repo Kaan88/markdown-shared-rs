@@ -495,7 +495,7 @@ fn a_parts_source_cannot_also_be_a_note_through_a_parent_component() {
     assert!(!f.library.join(RUNS_DIR).exists());
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 #[test]
 fn a_parts_source_cannot_also_be_a_note_through_a_hard_link() {
     let mut f = Filing::new();
@@ -509,6 +509,37 @@ fn a_parts_source_cannot_also_be_a_note_through_a_hard_link() {
     let error = start_parts(&f.library, "", None, &f.source, &f.notes).unwrap_err();
     assert!(error.to_string().contains("the same file twice"));
     assert!(!f.library.join(RUNS_DIR).exists());
+}
+
+#[test]
+fn distinct_parts_files_with_identical_bytes_are_accepted() {
+    let mut f = Filing::new();
+    let note = &mut f.notes[0].file;
+    note.before.clone_from(&f.source.before);
+    note.bom = f.source.bom;
+    std::fs::copy(&f.source.path, &note.path).unwrap();
+
+    let (path, record) = f.start();
+    assert!(path.is_file());
+    assert_eq!(record.originals.len(), 4);
+    assert_ne!(record.originals[0].path, record.originals[1].path);
+    assert_eq!(record.originals[0].sha256, record.originals[1].sha256);
+}
+
+#[cfg(windows)]
+#[test]
+fn a_parts_source_cannot_also_be_a_note_with_different_case_or_a_verbatim_prefix() {
+    let mut f = Filing::new();
+    let verbatim = f.source.path.canonicalize().unwrap();
+    assert!(verbatim.to_str().unwrap().starts_with(r"\\?\"));
+    for alias in [f.source.path.with_file_name("SOURCE.MD"), verbatim] {
+        assert_ne!(alias.as_os_str(), f.source.path.as_os_str());
+        f.notes[0].file.path = alias;
+        let error = start_parts(&f.library, "", None, &f.source, &f.notes).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+        assert!(error.to_string().contains("the same file twice"));
+        assert!(!f.library.join(RUNS_DIR).exists());
+    }
 }
 
 #[test]
