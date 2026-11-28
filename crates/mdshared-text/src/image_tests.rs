@@ -495,3 +495,117 @@ fn a_picture_encoded_as_png_decodes_to_the_same_pixels() {
     assert_eq!(sniff(&bytes), Format::Png);
     assert_eq!(decode(&bytes, Limits::DEFAULT).unwrap(), im);
 }
+
+/// `Image::scaled` as it was before it stopped building a full-size intermediate buffer: a
+/// horizontal pass into `sh * w` premultiplied pixels, then a vertical pass. Kept here so the
+/// new form can be held to the old bytes.
+fn scaled_with_buffer(im: &Image, w: u32, h: u32) -> Option<Image> {
+    if w == 0 || h == 0 {
+        return None;
+    }
+    let (sw, sh) = (im.width as usize, im.height as usize);
+    let (w, h) = (w as usize, h as usize);
+    let pre: Vec<[f32; 4]> = im
+        .rgba
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|c| {
+            let a = f32::from(c[3]) / 255.0;
+            [
+                f32::from(c[0]) * a,
+                f32::from(c[1]) * a,
+                f32::from(c[2]) * a,
+                a,
+            ]
+        })
+        .collect();
+    let across = coverage(sw, w);
+    let down = coverage(sh, h);
+    let mut mid = vec![[0.0f32; 4]; sh * w];
+    for y in 0..sh {
+        let row = &pre[y * sw..(y + 1) * sw];
+        for (x, taps) in across.iter().enumerate() {
+            let mut acc = [0.0f32; 4];
+            for &(i, wt) in taps {
+                for (a, v) in acc.iter_mut().zip(row[i]) {
+                    *a += v * wt;
+                }
+            }
+            mid[y * w + x] = acc;
+        }
+    }
+    let mut out = Vec::with_capacity(w * h * 4);
+    for taps in &down {
+        for x in 0..w {
+            let mut acc = [0.0f32; 4];
+            for &(i, wt) in taps {
+                for (a, v) in acc.iter_mut().zip(mid[i * w + x]) {
+                    *a += v * wt;
+                }
+            }
+            let a = acc[3];
+            let un = |v: f32| {
+                if a > 0.0 {
+                    (v / a).round().clamp(0.0, 255.0) as u8
+                } else {
+                    0
+                }
+            };
+            out.extend_from_slice(&[
+                un(acc[0]),
+                un(acc[1]),
+                un(acc[2]),
+                (a * 255.0).round().clamp(0.0, 255.0) as u8,
+            ]);
+        }
+    }
+    Image::new(w as u32, h as u32, out)
+}
+
+#[test]
+fn scaling_without_a_full_size_buffer_gives_the_same_bytes_as_before() {
+    let mut lcg = Lcg(29);
+    let sizes = [1u32, 2, 3, 5, 7, 16, 31, 64, 97, 255, 640];
+    let mut checked = 0;
+    for &sw in &sizes {
+        for &sh in &sizes {
+            // Random colour; alpha fully clear, fully opaque or anything between, so
+            // transparent colour that must not bleed and partial coverage both appear.
+            let rgba: Vec<u8> = (0..sw * sh * 4)
+                .map(|k| {
+                    let r = lcg.next();
+                    if k % 4 == 3 {
+                        match r % 4 {
+                            0 => 0,
+                            1 => 255,
+                            _ => (r >> 3) as u8,
+                        }
+                    } else {
+                        r as u8
+                    }
+                })
+                .collect();
+            let im = Image::new(sw, sh, rgba).unwrap();
+            // Down by fractional ratios, to 1 px, the same size, and up (blocky stretch).
+            let targets = [
+                (1, 1),
+                (sw, sh),
+                (sw.div_ceil(2), sh.div_ceil(3)),
+                ((sw * 2).div_ceil(3), (sh * 5).div_ceil(7)),
+                (sw * 2, sh),
+                (sw.div_ceil(4), sh * 3),
+                (sw + 1, sh + 2),
+                (1, sh.div_ceil(5)),
+                (sw.div_ceil(9), 1),
+            ];
+            for (w, h) in targets {
+                let new = im.scaled(w, h).unwrap();
+                let old = scaled_with_buffer(&im, w, h).unwrap();
+                assert!(new == old, "{sw} x {sh} -> {w} x {h}: different bytes");
+                checked += 1;
+            }
+        }
+    }
+    assert_eq!(checked, sizes.len() * sizes.len() * 9);
+}
