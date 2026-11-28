@@ -1,0 +1,646 @@
+//! A framed single-line text field, built on [`crate::textfield::TextField`]: the box, an
+//! optional leading icon, a clear button while there is text, and an error state with a message
+//! under the box. It owns the text, the caret and the selection through the field; the caller
+//! owns the keyboard and the focus, as it does for the field itself.
+//!
+//! The caller passes every key to [`FramedField::key`] while the field has the focus: the editing
+//! keys go to the [`TextField`], and Escape may clear the whole text when the caller has turned
+//! that on ([`FramedField::set_escape_clears`]). It passes presses inside the box to
+//! [`FramedField::press`] and the matching button-up to [`FramedField::release`], which is what
+//! empties the field when the pointer is still on the clear button; a press dragged off the
+//! button and let go anywhere else clears nothing. It keeps the focus on the field in either
+//! case: nothing here moves the focus, so clearing a field never hands the keyboard away.
+//!
+//! For shaped pointer selection and an edit menu, keep a [`crate::textfield::FieldInput`] beside
+//! the field. Give it [`FramedField::input_area`] and `field_mut()`. Give an open edit menu
+//! first refusal; otherwise a primary press that hits the clear button belongs to the frame,
+//! not to text input. With `host`, `FramedField::input_event` does this routing for you.
+//!
+//! Escape is **off** by default because it already means "close" in this toolkit's dialogs,
+//! dropdowns, colour picker and command palette; a search field that wants Windows' clear-on-
+//! Escape turns it on and an empty field's Escape still reaches the caller.
+//!
+//! # The error band
+//!
+//! [`FramedField::height`] is [`HEIGHT`] while there is no message and [`HEIGHT`] + [`ERROR_H`]
+//! while there is one, and the message is drawn **outside** the box, in that band under it. A
+//! caller that lays out the rows below the field should therefore either use `field.height()`
+//! every frame (the rows below move when the message comes and goes, as WinUI's do) or always
+//! reserve `HEIGHT + ERROR_H` whether or not there is a message (nothing moves; the band is
+//! empty until an error fills it). Drawing with a rectangle shorter than `HEIGHT` still works;
+//! the message is not cut to `r`.
+//!
+//! # Input methods
+//!
+//! Clearing drops a preedit the input method was composing over the text (the field keeps none,
+//! and its caret and selection move to the start). This model never talks to the window system,
+//! so it cannot tell the input method; the application that sees [`Outcome::Cleared`] or a clear
+//! on release should reset its own composition (winit's IME state) the way it does when it
+//! cancels a composition.
+//!
+//! Deliberately not here: the caret's blink ([`FramedField::draw_blinking`] takes it from an
+//! [`Animator`](crate::anim::Animator), as [`TextField::draw`] does), the clipboard's contents
+//! (the field reads it when `clipboard` is true, as it always has), an input method's preedit
+//! (the field has it), the label or name above the box (the caller's), and the accessible nodes,
+//! which the caller builds with [`crate::a11y::text_input`] and [`crate::a11y::button`].
+
+use crate::anim::{Animator, AsId};
+use crate::gfx::{Face, Painter, Rect, Rgb, mix};
+use crate::glyph;
+use crate::infobar::DARK_ERROR_INK;
+use crate::keys::{KeyName, Mods};
+use crate::textfield::{FieldArea, FieldColors, FieldHit, TextField};
+use crate::theme::Palette;
+use std::time::Duration;
+
+/// The height of the box, in logical px. The error message adds [`ERROR_H`] under it.
+pub const HEIGHT: f32 = 32.0;
+
+/// The band an error message takes under the box, in logical px. [`FramedField::height`] adds it
+/// only when there is a message, so a caller can lay out the rows below either way.
+pub const ERROR_H: f32 = 18.0;
+
+/// The room a leading icon takes at the left of the box, in logical px.
+pub const ICON_W: f32 = 30.0;
+
+/// The side of the clear button's square, in logical px. It is [`CLEAR_PAD`] from the right
+/// edge, vertically centred.
+pub const CLEAR: f32 = 22.0;
+
+/// The room between the clear button and the box's right edge, in logical px.
+pub const CLEAR_PAD: f32 = 4.0;
+
+/// The room left of the text, and right of it when the field has no icon, in logical px. The
+/// clear button's room is reserved whether or not it shows, so the text does not shift when the
+/// first character is typed.
+pub const PAD: f32 = 10.0;
+
+/// The corner radius of the frame, in logical px.
+pub const RADIUS: f32 = 5.0;
+
+/// The size of the text, in logical px. The same as a button's label.
+pub const TEXT: f32 = 13.0;
+
+/// The size of the error message, in logical px.
+pub const ERROR_TEXT: f32 = 12.0;
+
+/// What a press inside the box hit.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Hit {
+    /// The point is off the box (the error message's band is not the box).
+    Outside,
+    /// The text area: route the press to [`crate::textfield::FieldInput`].
+    Text,
+    /// The clear button: it is held, and the text is still there. Pass the button-up to
+    /// [`FramedField::release`]; one that lands on the button empties the text, and one anywhere
+    /// else does nothing. Draw the button pressed while it is held.
+    Clear,
+}
+
+/// What a key did.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Outcome {
+    /// Not this field's key (Enter, Tab, Up, Down, a shortcut, or Escape with nothing to clear):
+    /// the caller's.
+    Unused,
+    /// An editing key; `true` when the text changed, `false` when only the caret or the selection
+    /// moved.
+    Used(bool),
+    /// Escape cleared the text ([`FramedField::set_escape_clears`]).
+    Cleared,
+}
+
+/// A framed text field: the [`TextField`] that holds the text, an optional leading icon, a
+/// placeholder and an error message. The icon is a path from [`crate::glyph`].
+#[derive(Clone, Default)]
+pub struct FramedField {
+    field: TextField,
+    icon: Option<&'static str>,
+    placeholder: String,
+    error: Option<String>,
+    escape_clears: bool,
+    /// A press that began on the clear button is held; its release decides.
+    clear_held: bool,
+}
+
+impl FramedField {
+    /// An empty field with no icon, no placeholder, no error, and Escape left to the caller.
+    pub fn new() -> FramedField {
+        FramedField::default()
+    }
+
+    /// The same field with `icon` (a path from [`crate::glyph`]) before the text.
+    pub fn with_icon(mut self, icon: &'static str) -> FramedField {
+        self.icon = Some(icon);
+        self
+    }
+
+    /// The same field with `text` drawn, in the placeholder colour, while the text is empty.
+    pub fn with_placeholder(mut self, text: impl Into<String>) -> FramedField {
+        self.placeholder = text.into();
+        self
+    }
+
+    /// The text the field holds.
+    pub fn text(&self) -> &str {
+        self.field.text()
+    }
+
+    /// The field the text is kept in, for its caret, selection, preedit and secret flag.
+    pub fn field(&self) -> &TextField {
+        &self.field
+    }
+
+    /// The field, to change the text, the caret or the secret flag directly.
+    pub fn field_mut(&mut self) -> &mut TextField {
+        &mut self.field
+    }
+
+    /// Whether there is no text (so there is no clear button and the placeholder shows).
+    pub fn is_empty(&self) -> bool {
+        self.field.is_empty()
+    }
+
+    /// Empties the text, as the clear button does, and drops a preedit with it (see the module's
+    /// note on input methods). `true` when there was text. A held clear button is let go.
+    pub fn clear(&mut self) -> bool {
+        let had = !self.field.is_empty();
+        self.clear_held = false;
+        self.field.clear();
+        had
+    }
+
+    /// Whether a press began on the clear button and has not been let go: draw the button
+    /// pressed, and pass the button-up to [`FramedField::release`].
+    pub fn clear_held(&self) -> bool {
+        self.clear_held
+    }
+
+    /// The icon before the text, if any.
+    pub fn icon(&self) -> Option<&'static str> {
+        self.icon
+    }
+
+    /// The placeholder drawn while the field is empty.
+    pub fn placeholder(&self) -> &str {
+        &self.placeholder
+    }
+
+    /// Sets the placeholder drawn while the field is empty.
+    pub fn set_placeholder(&mut self, text: impl Into<String>) {
+        self.placeholder = text.into();
+    }
+
+    /// The error message shown under the box, if any.
+    pub fn error(&self) -> Option<&str> {
+        self.error.as_deref()
+    }
+
+    /// Sets the error message shown under the box. An error turns the frame the danger colour and
+    /// draws the message under it, in the band [`FramedField::height`] makes room for.
+    pub fn set_error(&mut self, message: impl Into<String>) {
+        self.error = Some(message.into());
+    }
+
+    /// Removes the error message, and the band under the box with it.
+    pub fn clear_error(&mut self) {
+        self.error = None;
+    }
+
+    /// Whether Escape clears the text; off by default (see the module doc).
+    pub fn escape_clears(&self) -> bool {
+        self.escape_clears
+    }
+
+    /// Turns Escape into "clear this field" (and leaves it to the caller when the field is
+    /// already empty). Off by default because Escape closes dialogs and popups in this toolkit.
+    pub fn set_escape_clears(&mut self, on: bool) {
+        self.escape_clears = on;
+    }
+
+    /// The height the field wants: [`HEIGHT`], plus [`ERROR_H`] when there is an error message.
+    /// See the module's note on the error band for how to lay out around it.
+    pub fn height(&self) -> f32 {
+        HEIGHT + if self.error.is_some() { ERROR_H } else { 0.0 }
+    }
+
+    /// Where the leading icon is drawn: [`ICON_W`] wide at the left of `r`, or `None` when the
+    /// field has no icon.
+    pub fn icon_rect(&self, r: Rect) -> Option<Rect> {
+        self.icon.map(|_| Rect::new(r.x, r.y, ICON_W.min(r.w), r.h))
+    }
+
+    /// Where the text is drawn: beside the icon (or at [`PAD`] from the left) and short of the
+    /// clear button's reserved room at the right. The same rectangle whether or not there is
+    /// text, so the text does not shift when the clear button appears or goes.
+    pub fn text_rect(&self, r: Rect) -> Rect {
+        let left = if self.icon.is_some() { ICON_W } else { PAD };
+        let right = PAD + CLEAR + CLEAR_PAD;
+        Rect::new(r.x + left, r.y, (r.w - left - right).max(0.0), r.h)
+    }
+
+    /// The frame and shaped text geometry for [`crate::textfield::FieldInput`], with `scale`
+    /// from the painter. A press on the leading icon or in the padding can place the caret.
+    /// The caller gives an open edit menu first refusal and intercepts a primary press on the
+    /// clear button before sending other presses to text input.
+    pub fn input_area(&self, r: Rect, scale: f32) -> FieldArea {
+        let r = if super::sane(r) { r } else { Rect::default() };
+        FieldArea::new(
+            r,
+            FieldHit {
+                area: self.text_rect(r),
+                face: Face::Ui,
+                size: TEXT,
+                scale,
+            },
+        )
+    }
+
+    #[cfg(any(test, feature = "host"))]
+    fn primary_input_area(&mut self, r: Rect, scale: f32, at: (f32, f32)) -> FieldArea {
+        if self.press(r, at.0, at.1) == Hit::Clear {
+            // Send an outside press to text input, so it also stops any drag or click count.
+            self.input_area(Rect::default(), scale)
+        } else {
+            self.input_area(r, scale)
+        }
+    }
+
+    /// The clear button's square, or `None` while the field is empty (it is not drawn then). The
+    /// caller still leaves it out of its hits while the field is drawn disabled.
+    pub fn clear_rect(&self, r: Rect) -> Option<Rect> {
+        (!self.field.is_empty()).then(|| {
+            Rect::new(
+                r.right() - CLEAR_PAD - CLEAR,
+                r.cy() - CLEAR / 2.0,
+                CLEAR,
+                CLEAR,
+            )
+        })
+    }
+
+    /// The band the error message is drawn in, under `r`, or `None` when there is no message.
+    pub fn error_rect(&self, r: Rect) -> Option<Rect> {
+        self.error
+            .as_ref()
+            .map(|_| Rect::new(r.x, r.bottom(), r.w, ERROR_H))
+    }
+
+    /// A press at `x`, `y` inside the box: on the clear button it is held and answers
+    /// [`Hit::Clear`] (the text is still there until [`FramedField::release`]); elsewhere inside
+    /// the box it answers [`Hit::Text`], and the caller routes the press to
+    /// [`crate::textfield::FieldInput::press`] with [`Self::input_area`]. Off the box it answers
+    /// [`Hit::Outside`] and changes nothing. The caller keeps
+    /// the focus on the field for all three.
+    pub fn press(&mut self, r: Rect, x: f32, y: f32) -> Hit {
+        self.clear_held = false;
+        if !r.contains(x, y) {
+            return Hit::Outside;
+        }
+        if let Some(c) = self.clear_rect(r)
+            && c.contains(x, y)
+        {
+            self.clear_held = true;
+            return Hit::Clear;
+        }
+        Hit::Text
+    }
+
+    /// The button-up after [`FramedField::press`]: when the press began on the clear button and
+    /// this point is still on it, the text is emptied and `true` is answered. A release anywhere
+    /// else, including off the button after a drag, clears nothing and answers `false`.
+    pub fn release(&mut self, r: Rect, x: f32, y: f32) -> bool {
+        let over = self.clear_held && self.clear_rect(r).is_some_and(|c| c.contains(x, y));
+        self.clear_held = false;
+        if over {
+            self.field.clear();
+        }
+        over
+    }
+
+    /// Lets go of the clear button without clearing, for example after a lost window focus.
+    /// Returns whether a press had been held so the caller knows if it needs to redraw.
+    pub fn cancel_press(&mut self) -> bool {
+        std::mem::take(&mut self.clear_held)
+    }
+
+    /// A key press; `typed` is the text the key event produced. Editing keys go to the
+    /// [`TextField`] (`clipboard` lets Ctrl+C, Ctrl+X and Ctrl+V read and write the clipboard, as
+    /// the field does). Escape clears the text when [`FramedField::set_escape_clears`] is on and
+    /// there is text; with an empty field it is [`Outcome::Unused`], so the caller's own Escape
+    /// still works. `repeat` is the event's repeat flag: a held Escape clears once, and every
+    /// repeat is ignored (holding Backspace keeps deleting, since that is the field's own key).
+    /// Everything the field does not take is [`Outcome::Unused`].
+    pub fn key(
+        &mut self,
+        key: &KeyName,
+        mods: Mods,
+        typed: Option<&str>,
+        clipboard: bool,
+        repeat: bool,
+    ) -> Outcome {
+        if self.escape_clears
+            && !repeat
+            && !mods.ctrl
+            && !mods.alt
+            && !mods.control
+            && *key == KeyName::Escape
+        {
+            return if self.clear() {
+                Outcome::Cleared
+            } else {
+                Outcome::Unused
+            };
+        }
+        match self.field.handle_key(key, mods, typed, clipboard) {
+            Some(changed) => Outcome::Used(changed),
+            None => Outcome::Unused,
+        }
+    }
+}
+
+#[cfg(feature = "host")]
+impl FramedField {
+    /// Routes a host event through the framed field and its companion text input. The edit
+    /// menu gets events before the clear button. A clear press requests focus on the text
+    /// field, and releasing over it changes the text without handing away that focus.
+    ///
+    /// Call for each event while the field is enabled, stopping when it takes the event.
+    /// Give it `Focus(false)` or `PressLost` to drop a hold. `focused` is the field's
+    /// own keyboard focus, not merely whether the window has focus. Pass the input's named
+    /// timer to [`crate::textfield::FieldInput::timer_fired`] with [`Self::input_area`],
+    /// and draw its edit menu after the other controls. After a clear, reset the window's IME
+    /// composition if it was composing text; this model only drops its own preedit.
+    pub fn input_event<M: 'static>(
+        &mut self,
+        cx: &mut crate::host::Cx<'_, M>,
+        input: &mut crate::textfield::FieldInput,
+        gfx: &mut crate::gfx::Gfx,
+        r: Rect,
+        focused: bool,
+        event: &crate::host::Event,
+    ) -> crate::textfield::FieldOutcome {
+        let (outcome, redraw) = self.route(
+            input,
+            gfx,
+            r,
+            cx.scale(),
+            focused,
+            cx.mods(),
+            cx.now(),
+            event,
+        );
+        input.apply_timer(cx);
+        if redraw || outcome.redraw() {
+            cx.request_redraw_all();
+        }
+        outcome
+    }
+
+    /// The host route without a window, with the caller's clock, scale and modifiers. The
+    /// extra redraw flag covers a dropped hold or closed menu on an otherwise unused event.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn route(
+        &mut self,
+        input: &mut crate::textfield::FieldInput,
+        gfx: &mut crate::gfx::Gfx,
+        r: Rect,
+        scale: f32,
+        focused: bool,
+        mods: Mods,
+        now: std::time::Instant,
+        event: &crate::host::Event,
+    ) -> (crate::textfield::FieldOutcome, bool) {
+        use crate::host::{Button, Event};
+        use crate::textfield::FieldOutcome;
+
+        let mut redraw = matches!(event, Event::Press { button, .. } if *button != Button::Left)
+            && self.cancel_press();
+        let area = match *event {
+            Event::Press {
+                x,
+                y,
+                button: Button::Left,
+                ..
+            } if !input.menu_open() => self.primary_input_area(r, scale, (x, y)),
+            _ => self.input_area(r, scale),
+        };
+        let (outcome, text_redraw) =
+            input.route(&mut self.field, gfx, area, focused, mods, now, event);
+        redraw |= text_redraw;
+        redraw |= input.menu_open() && self.cancel_press();
+        if outcome.taken() {
+            return (outcome, redraw);
+        }
+        let outcome = match event {
+            Event::Press {
+                button: Button::Left,
+                ..
+            } if self.clear_held => FieldOutcome::Focus,
+            Event::Release {
+                x,
+                y,
+                button: Button::Left,
+            } if self.clear_held => {
+                if self.release(r, *x, *y) {
+                    FieldOutcome::Edited
+                } else {
+                    FieldOutcome::Redraw
+                }
+            }
+            Event::Key(k) if focused && k.name == Some(KeyName::Escape) => {
+                if self.key(&KeyName::Escape, k.mods, None, false, k.repeat) == Outcome::Cleared {
+                    FieldOutcome::Edited
+                } else {
+                    FieldOutcome::Unused
+                }
+            }
+            Event::Focus(false) | Event::PressLost { .. } | Event::Scale(_) => {
+                redraw |= self.cancel_press();
+                FieldOutcome::Unused
+            }
+            _ => FieldOutcome::Unused,
+        };
+        (outcome, redraw)
+    }
+}
+
+/// How a framed field is drawn just now, from the caller's own state.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct Look {
+    /// The keyboard is on it: the frame turns the accent colour and a thicker line runs along
+    /// the bottom edge. A disabled field shows nothing of it.
+    pub focused: bool,
+    /// It cannot be used: the frame is the palette's line, the text and icon are faint, and the
+    /// clear button is not drawn.
+    pub disabled: bool,
+    /// The pointer is over the clear button, or it is held: it takes the hover fill and the
+    /// text colour.
+    pub hovered_clear: bool,
+    /// A press on the clear button is held: the deeper fill. See [`FramedField::clear_held`].
+    pub pressed_clear: bool,
+    /// The palette is a high-contrast one (the host's `Cx::high_contrast`, or
+    /// [`crate::platform::system_high_contrast`]), so the resting edge is the palette's `line`
+    /// itself rather than a mix of it and the text, as [`crate::infobar`] takes the system's
+    /// colours under high contrast. The toolkit's two high-contrast palettes are recognised by
+    /// identity without it.
+    pub high_contrast: bool,
+}
+
+/// The ink an error's message, glyph and frame are drawn in: `danger`, except on a dark palette
+/// that is not high contrast, where [`DARK_ERROR_INK`] is used as [`crate::infobar`] does
+/// (the palette's `danger` is the close button's hover fill and reads at less than 3:1 on a
+/// dark surface).
+pub(crate) fn error_ink(pal: &Palette, high_contrast: bool) -> Rgb {
+    if pal.dark && !high_contrast {
+        DARK_ERROR_INK
+    } else {
+        pal.danger
+    }
+}
+
+/// Draws the field's box in `r`, its icon, its text (or placeholder), the clear button while
+/// there is text, and the error message under the box in the band [`FramedField::height`] makes
+/// room for. `caret_on` is [`TextField::draw`]'s: the caret is drawn only when the field is
+/// focused and `caret_on`. It changes nothing in the field's text, but the field scrolls to keep
+/// its caret in view, as [`TextField::draw`] does.
+///
+/// The frame is the palette's `field` with an edge mixed from the line and the text, kept at
+/// 3:1 against the field (the line itself under high contrast). Focused, the edge and a line
+/// along the bottom are the accent;
+/// with an error, both are [`error_ink`] (an error shows whatever the focus). The text is the
+/// placeholder colour while empty. Nothing is drawn outside `r` except the error message under
+/// it.
+pub fn draw(
+    p: &mut Painter,
+    pal: &Palette,
+    r: Rect,
+    field: &mut FramedField,
+    look: Look,
+    caret_on: bool,
+) {
+    if !sane(r) {
+        return;
+    }
+    let hc = crate::controls::button::high_contrast(pal, look.high_contrast);
+    let error = field.error.is_some();
+    let ink = error_ink(pal, hc);
+    let edge = if look.disabled {
+        pal.line
+    } else if error {
+        ink
+    } else if look.focused {
+        pal.accent
+    } else if hc {
+        pal.line
+    } else {
+        crate::tokens::legible(mix(pal.line, pal.text, 0.3), pal.field, 3.0)
+    };
+    p.frame(r, RADIUS, pal.field, edge);
+    if look.focused && !look.disabled {
+        // The line sits inside the frame's one device pixel.
+        let px = 2.0f32.min((r.h / 2.0).max(0.0));
+        let corner = RADIUS.min(r.w / 2.0);
+        p.fill(
+            Rect::new(
+                r.x + corner,
+                (r.bottom() - p.px() - px).max(r.y),
+                (r.w - 2.0 * corner).max(0.0),
+                px,
+            ),
+            edge,
+        );
+    }
+    if let Some(icon) = field.icon
+        && let Some(ir) = field.icon_rect(r)
+    {
+        let ink = if look.disabled { pal.faint } else { pal.muted };
+        p.icon(icon, 16.0, ir.cx(), ir.cy(), ink);
+    }
+    if let Some(c) = field.clear_rect(r)
+        && !look.disabled
+    {
+        if look.pressed_clear {
+            p.rbox(c, 4.0, pal.press);
+        } else if look.hovered_clear {
+            p.rbox(c, 4.0, pal.hover);
+        }
+        let ink = if look.hovered_clear || look.pressed_clear {
+            pal.text
+        } else {
+            pal.muted
+        };
+        p.icon(glyph::CLOSE, 10.0, c.cx(), c.cy(), ink);
+    }
+    let colors = FieldColors {
+        text: if look.disabled { pal.faint } else { pal.text },
+        placeholder: if look.disabled { pal.faint } else { pal.muted },
+        selection: pal.selection,
+        caret: if look.disabled { pal.faint } else { pal.text },
+    };
+    let area = field.text_rect(r);
+    let focused = look.focused && !look.disabled;
+    let FramedField {
+        field: tf,
+        placeholder,
+        ..
+    } = &mut *field;
+    tf.draw(
+        p,
+        area,
+        Face::Ui,
+        TEXT,
+        &colors,
+        placeholder,
+        focused,
+        caret_on,
+    );
+    if let Some(message) = field.error.as_deref() {
+        let cy = r.bottom() + ERROR_H / 2.0;
+        p.icon(glyph::WARN, 12.0, r.x + 7.0, cy, ink);
+        p.text(
+            Face::Ui,
+            ERROR_TEXT,
+            r.x + 17.0,
+            cy,
+            message,
+            ink,
+            (r.w - 17.0).max(0.0),
+        );
+    }
+}
+
+/// [`draw`] with a caret that blinks at the system's rate: `caret_on` is
+/// [`TextField::blink_caret`] of the same `anim`, `id`, `blink` and `focused`. Draws exactly what
+/// [`draw`] draws with that `caret_on`, and the loop waits for
+/// [`Animator::end_frame`](crate::anim::Animator::end_frame), which wakes it only while the field
+/// is focused and its caret blinks.
+#[allow(clippy::too_many_arguments)] // drawing call: a rectangle, the model and its style
+pub fn draw_blinking(
+    p: &mut Painter,
+    pal: &Palette,
+    anim: &mut Animator,
+    id: impl AsId,
+    blink: Option<Duration>,
+    r: Rect,
+    field: &mut FramedField,
+    look: Look,
+) {
+    let caret_on = field
+        .field
+        .blink_caret(anim, id, blink, look.focused && !look.disabled);
+    draw(p, pal, r, field, look, caret_on);
+}
+
+/// Whether a rectangle can be drawn at all: every number finite and both sides positive.
+fn sane(r: Rect) -> bool {
+    [r.x, r.y, r.w, r.h].iter().all(|v| v.is_finite()) && r.w > 0.0 && r.h > 0.0
+}
+
+#[cfg(test)]
+#[path = "field_tests.rs"]
+mod tests;
+
+#[cfg(all(test, feature = "host"))]
+#[path = "field_host_tests.rs"]
+mod host;
