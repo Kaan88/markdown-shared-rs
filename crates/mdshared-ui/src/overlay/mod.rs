@@ -6,6 +6,10 @@ use crate::anim::pop;
 use crate::gfx::{Face, LIGHT_SHADOW, Painter, Rect, Shade, mix};
 use crate::theme::Palette;
 
+mod tip;
+pub use tip::WrappedTip;
+use tip::draw_tip_frame;
+
 // ---- toast, link hint, tooltip ---------------------------------------------------------------
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
@@ -130,8 +134,7 @@ impl Bubble {
                 p.text_center(Face::Ui, 13.0, r.inset(10.0), &self.text, pal.text);
             }
             Kind::Tip => {
-                p.shadow_under_frame(r, 5.0, pal.dark, 1.0);
-                p.frame(r, 5.0, pal.popup, pal.popup_line);
+                draw_tip_frame(p, pal, r);
                 p.text(
                     Face::Ui,
                     12.0,
