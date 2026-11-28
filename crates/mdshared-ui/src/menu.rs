@@ -6,7 +6,7 @@
 //! [`beside`](Menu::beside) one another. A menu can be drawn joined to the control that opens
 //! it, the control a tab of the menu: [`join_under`], [`join_over`] and [`joins`].
 
-use crate::gfx::{Face, LIGHT_SHADOW, Painter, Rect, Shade, soft_bounds};
+use crate::gfx::{Face, LIGHT_SHADOW, Painter, Rect, Rgb, Shade, soft_bounds};
 use crate::scroll;
 use crate::theme::Palette;
 use std::borrow::Cow;
@@ -66,6 +66,32 @@ impl<T> Item<T> {
         self.checked = on;
         self.checkable = true;
         self
+    }
+
+    /// Makes this a radio item for [`Menu::new_marked`] or a
+    /// [`crate::submenu::MarkedNode`]. It shows a dot in the check column when `on` is true
+    /// and leaves the mark blank otherwise. The application chooses which item is on; picking
+    /// a radio item returns its id without changing any marks.
+    pub fn radio(self, on: bool) -> MarkedItem<T> {
+        MarkedItem {
+            item: self.checked(on),
+            radio: true,
+        }
+    }
+}
+
+/// A menu item carrying its kind of mark. Use [`Item::radio`] for a radio item or `.into()`
+/// for an ordinary item or toggle. Keeping the kind here lets existing [`Item`] literals
+/// keep their fields unchanged.
+#[derive(Clone, Debug)]
+pub struct MarkedItem<T> {
+    item: Item<T>,
+    radio: bool,
+}
+
+impl<T> From<Item<T>> for MarkedItem<T> {
+    fn from(item: Item<T>) -> Self {
+        Self { item, radio: false }
     }
 }
 
@@ -321,6 +347,8 @@ pub(crate) enum Around {
 
 pub struct Menu<T> {
     pub items: Vec<Item<T>>,
+    /// Radio marks keyed by row, like `branches`; an absent entry is an ordinary row.
+    radio_rows: Vec<bool>,
     /// Where the menu hangs from: its top-left corner, or its top-right when `align_right`.
     anchor: (f32, f32),
     align_right: bool,
@@ -361,12 +389,30 @@ pub struct Menu<T> {
 
 /// The width of the check-mark column in a menu that also has icons.
 const MARK: f32 = 20.0;
+/// The shared icon box for the check and radio marks, in logical px.
+const MARK_SIZE: f32 = 14.0;
+
+fn draw_mark(p: &mut Painter, radio: bool, x: f32, y: f32, ink: Rgb) {
+    if radio {
+        let radius = MARK_SIZE / 4.0;
+        p.rbox(
+            Rect::new(x - radius, y - radius, 2.0 * radius, 2.0 * radius),
+            radius,
+            ink,
+        );
+    } else {
+        p.icon(crate::glyph::CHECK, MARK_SIZE, x, y, ink);
+    }
+}
 
 impl<T: Clone> Menu<T> {
     /// Whether the menu has a check-mark column and an icon column.
     fn columns(&self) -> (bool, bool) {
         (
-            self.items.iter().any(|i| i.checkable),
+            self.items
+                .iter()
+                .enumerate()
+                .any(|(i, item)| item.checkable || self.is_radio(i)),
             self.items.iter().any(|i| !i.icon.is_empty()),
         )
     }
@@ -374,6 +420,7 @@ impl<T: Clone> Menu<T> {
     pub fn new(items: Vec<Item<T>>, x: f32, y: f32, align_right: bool) -> Menu<T> {
         Menu {
             items,
+            radio_rows: Vec::new(),
             anchor: (x, y),
             align_right,
             above: false,
@@ -394,6 +441,39 @@ impl<T: Clone> Menu<T> {
             high_contrast: false,
             fade: None,
         }
+    }
+
+    /// Opens at the same point as [`Menu::new`], with a mix of ordinary items, toggles and
+    /// radio items. Convert ordinary items and toggles with `.into()` and make radio items
+    /// with [`Item::radio`]. The mark kind belongs to the row index: keep the row order, or
+    /// make a new menu when reordering the items. Change `items[i].checked` to update selection.
+    pub fn new_marked(
+        items: impl IntoIterator<Item = MarkedItem<T>>,
+        x: f32,
+        y: f32,
+        align_right: bool,
+    ) -> Self {
+        let mut radio_rows = Vec::new();
+        let items = items
+            .into_iter()
+            .enumerate()
+            .map(|(i, marked)| {
+                if marked.radio {
+                    radio_rows.resize(i + 1, false);
+                    radio_rows[i] = true;
+                }
+                marked.item
+            })
+            .collect();
+        let mut menu = Self::new(items, x, y, align_right);
+        menu.radio_rows = radio_rows;
+        menu
+    }
+
+    /// Whether row `index` is a radio item, selected or not. An index past the last row is
+    /// never a radio item. Read `items[index].checked` for the selection.
+    pub fn is_radio(&self, index: usize) -> bool {
+        index < self.items.len() && self.radio_rows.get(index).copied().unwrap_or(false)
     }
 
     /// The same menu drawn in `look` (default [`Look::ROUNDED`]), its sizes made
@@ -745,7 +825,7 @@ impl<T: Clone> Menu<T> {
                 // else its icon.
                 let col = r.x + ONE_LEAD / 2.0;
                 if item.checked {
-                    p.icon(crate::glyph::CHECK, 14.0, col, r.cy(), ink(pal.accent));
+                    draw_mark(p, self.is_radio(i), col, r.cy(), ink(pal.accent));
                 } else if !item.icon.is_empty() {
                     let c = ink(if item.enabled { pal.muted } else { pal.faint });
                     p.icon(item.icon, 14.0, col, r.cy(), c);
@@ -757,7 +837,7 @@ impl<T: Clone> Menu<T> {
                 // icons would be.
                 let mut col = r.x + 18.0;
                 if item.checked {
-                    p.icon(crate::glyph::CHECK, 14.0, col, r.cy(), ink(pal.accent));
+                    draw_mark(p, self.is_radio(i), col, r.cy(), ink(pal.accent));
                 }
                 if marks && icons {
                     col += MARK;
