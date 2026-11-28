@@ -317,9 +317,9 @@ pub struct SplitLook {
 /// lit on their own ([`SplitLook`]), a divider line between them, the label centred in the main
 /// half and a down chevron in the chevron half.
 ///
-/// The box and the default mark are drawn with [`Painter::frame`], so each line is one device
-/// pixel; a half whose fill differs from the rest is painted inside that line, so neither the
-/// frame nor the default mark is painted over. A subtle button draws no divider until one half
+/// The frame is one device pixel thick; a half whose fill differs from the rest is painted
+/// inside it. The default mark is a separate one-device-pixel outline on the surrounding page.
+/// A subtle button draws no divider until one half
 /// is hovered or pressed, since at rest it has no fill for a line to sit on. Disabled when
 /// either half says so: then the whole control is the one quiet frame, with a faint label and
 /// chevron, and no ring, hover, press, open or default mark is drawn.
@@ -353,26 +353,24 @@ pub fn draw_split(
         );
         return;
     }
-    if look.main.focused || look.chevron.focused {
+    let focused = look.main.focused || look.chevron.focused;
+    if focused {
         crate::focus::draw_ring(p, pal, r, button::RADIUS);
     }
     let hc = button::high_contrast(pal, look.main.high_contrast || look.chevron.high_contrast);
     let style = button::style(pal, kind, hc);
     let (main_fill, main_ink) = button::state(&style, look.main);
     let (chev_fill, chev_ink) = button::state(&style, look.chevron);
-    let default = look.main.default || look.chevron.default;
+    if look.main.default || look.chevron.default {
+        button::draw_default_mark(p, pal, r, focused);
+    }
     let px = p.px();
     let base = style.fill.unwrap_or(pal.field);
-    let ring = if default {
-        Some(button::default_line(pal, kind, main_ink))
-    } else {
-        style.border
-    };
-    match ring {
+    match style.border {
         Some(stroke) => {
             p.frame(r, button::RADIUS, base, stroke);
             // A half that differs from the rest is painted inside the frame's one device pixel,
-            // so the frame (or the default mark) stays whole.
+            // so the frame stays whole.
             let inner = r.inset(px);
             let radius = (button::RADIUS - px).max(0.0);
             let main = Rect::new(

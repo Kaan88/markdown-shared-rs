@@ -222,9 +222,8 @@ pub struct Look {
     /// It cannot be used: drawn as the one quiet frame, with a faint label, whatever the other
     /// flags and whatever the kind.
     pub disabled: bool,
-    /// It is the default button, the one Enter presses: a line runs just inside its edge, in the
-    /// label's own ink on the two filled kinds and in the accent on the other two. Disabled, the
-    /// mark is left out: no mark promises something the button cannot do.
+    /// It is the default button, the one Enter presses: a one-device-pixel outline in the page's
+    /// text colour, separated from the button and any focus ring. Disabled, the mark is left out.
     pub default: bool,
     /// The palette is a high-contrast one (the host's `Cx::high_contrast`, or
     /// [`crate::platform::system_high_contrast`]), so the destructive button takes the system's
@@ -261,13 +260,22 @@ pub(crate) struct Style {
 /// system's contrast palettes are built so text reads on the page, the hover and the press.
 pub(crate) fn style(pal: &Palette, kind: Kind, high_contrast: bool) -> Style {
     match kind {
-        Kind::Primary => Style {
-            fill: Some(pal.accent),
-            hover: mix(pal.accent, pal.popup, 0.1),
-            press: mix(pal.accent, pal.popup, 0.2),
-            ink: pal.on_accent,
-            border: None,
-        },
+        Kind::Primary => {
+            let ink = pal.on_accent;
+            let toward = if contrast(mix(pal.accent, pal.popup, 0.2), ink) >= 4.5 {
+                pal.popup
+            } else {
+                // Lightening the light palette's accent makes its white label hard to read.
+                shade(pal, ink)
+            };
+            Style {
+                fill: Some(pal.accent),
+                hover: mix(pal.accent, toward, 0.1),
+                press: mix(pal.accent, toward, 0.2),
+                ink,
+                border: None,
+            }
+        }
         Kind::Secondary => Style {
             fill: Some(mix(pal.popup, pal.text, 0.04)),
             hover: pal.hover,
@@ -333,14 +341,12 @@ pub(crate) fn shade(pal: &Palette, ink: Rgb) -> Rgb {
     }
 }
 
-/// The colour of a default button's line: the label's `ink` on the two filled kinds, where the
-/// ink is already known to read on the fill, and the accent on the other two, whose fill is
-/// quiet.
-pub(crate) fn default_line(pal: &Palette, kind: Kind, ink: Rgb) -> Rgb {
-    if matches!(kind, Kind::Primary | Kind::Destructive) {
-        ink
-    } else {
-        pal.accent
+/// A one-device-pixel default mark on the page, not on the button's fill. The extra gap
+/// around a focused button leaves its existing three-logical-pixel focus ring untouched.
+pub(crate) fn draw_default_mark(p: &mut Painter, pal: &Palette, r: Rect, focused: bool) {
+    let outset = if focused { 5.0 } else { 2.0 };
+    if sane(r) && sane(r.inset(-outset)) {
+        p.outline(r.inset(-outset), RADIUS + outset, pal.text);
     }
 }
 
@@ -385,11 +391,7 @@ pub(crate) fn draw_box(
         }
     }
     if look.default {
-        // Crisp, one device pixel, as the frame is: the fill is drawn again under the line, so
-        // nothing else is touched. A subtle button with no fill takes the field's, which is the
-        // colour a filled box would use.
-        let line = default_line(pal, kind, ink);
-        p.frame(r, RADIUS, fill.unwrap_or(pal.field), line);
+        draw_default_mark(p, pal, r, look.focused);
     }
     (fill, ink)
 }
@@ -409,8 +411,8 @@ pub(crate) fn draw_box(
 ///
 /// A label wider than `r` is clipped at `r`'s width (and centred, so both its ends are cut); an
 /// empty label draws the box alone. A rectangle with a side that is not positive or not finite,
-/// or one whose numbers are not finite, draws nothing at all. Nothing is drawn outside `r`
-/// except the focus ring of a focused button.
+/// or one whose numbers are not finite, draws nothing at all. Only the focus and default
+/// outlines extend outside `r`.
 pub fn draw(p: &mut Painter, pal: &Palette, r: Rect, label: &str, kind: Kind, look: Look) {
     let (_, ink) = draw_box(p, pal, r, kind, look);
     if !sane(r) {

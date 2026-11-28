@@ -301,12 +301,15 @@ fn each_kind_and_state_is_filled_in_its_exact_colour() {
     // drawing: rest, hover and press fills of each kind, and the two filled kinds' inks.
     let fills = |pal: &Palette, kind: Kind| -> (Option<Rgb>, Rgb, Rgb, Rgb) {
         match kind {
-            Kind::Primary => (
-                Some(pal.accent),
-                mix(pal.accent, pal.popup, 0.1),
-                mix(pal.accent, pal.popup, 0.2),
-                pal.on_accent,
-            ),
+            Kind::Primary => {
+                let toward = if *pal == LIGHT { pal.text } else { pal.popup };
+                (
+                    Some(pal.accent),
+                    mix(pal.accent, toward, 0.1),
+                    mix(pal.accent, toward, 0.2),
+                    pal.on_accent,
+                )
+            }
             Kind::Secondary => (
                 Some(mix(pal.popup, pal.text, 0.04)),
                 pal.hover,
@@ -533,7 +536,7 @@ fn a_disabled_button_is_the_same_quiet_frame_whatever_its_kind() {
 }
 
 #[test]
-fn a_default_button_marks_its_edge_in_the_accent_or_the_label_ink() {
+fn a_default_mark_leaves_the_button_face_unchanged() {
     for (name, pal) in palettes() {
         for kind in Kind::ALL {
             let b = drawn(
@@ -546,66 +549,55 @@ fn a_default_button_marks_its_edge_in_the_accent_or_the_label_ink() {
             );
             let rest = drawn(pal, kind, Look::default());
             assert_ne!(rest.pixels, b.pixels, "{} has no default mark", kind.name());
-            let ink = style(pal, kind, high_contrast(pal, false)).ink;
-            let line = default_line(pal, kind, ink);
             assert!(
-                count_in(&b, line, R) > 0,
-                "a default {} has no {} line in {name}",
-                kind.name(),
-                if line == pal.accent { "accent" } else { "ink" }
+                same_in(&rest, &b, R.inset(2.0)),
+                "the face of {} changed in {name}",
+                kind.name()
             );
-            if matches!(kind, Kind::Primary | Kind::Destructive) {
-                // The filled kinds' mark is their label's ink, which reads on the fill.
-                assert_eq!(line, ink, "the default {} line is not its ink", kind.name());
+        }
+    }
+}
+
+#[test]
+fn a_default_outline_is_one_device_pixel_and_reads_against_the_neighbouring_page() {
+    for (name, pal) in palettes() {
+        for scale in [1.0f32, 1.25, 1.5] {
+            for kind in Kind::ALL {
+                for focused in [false, true] {
+                    let b = drawn_at(
+                        pal,
+                        kind,
+                        Look {
+                            default: true,
+                            focused,
+                            ..Look::default()
+                        },
+                        scale,
+                    );
+                    let x = (R.cx() * scale).round() as usize;
+                    let y = ((R.y - if focused { 5.0 } else { 2.0 }) * scale).round() as usize;
+                    let line = at(&b, x, y);
+                    let neighbour = at(&b, x, y - 1);
+                    assert_eq!(neighbour, pal.page);
+                    assert_eq!(
+                        at(&b, x, y + 1),
+                        pal.page,
+                        "missing gap in {name} at {scale}"
+                    );
+                    assert_eq!(line, pal.text);
+                    assert!(contrast(line, neighbour) >= 3.0);
+                }
             }
         }
     }
 }
 
 #[test]
-fn a_default_line_reads_against_its_fill_and_is_one_device_pixel_wide() {
-    for (name, pal) in palettes() {
-        for kind in Kind::ALL {
-            let ink = style(pal, kind, high_contrast(pal, false)).ink;
-            let line = default_line(pal, kind, ink);
-            if kind != Kind::Subtle {
-                let fill = style(pal, kind, high_contrast(pal, false))
-                    .fill
-                    .unwrap_or(pal.field);
-                assert!(
-                    crate::cover::contrast(line, fill) >= 3.0,
-                    "a default {} line is under 3:1 in {name}",
-                    kind.name()
-                );
-            }
-        }
-        // At a fractional scale the line is still one device pixel: scan the column through the
-        // middle of the top edge and count the line's pixels.
-        for scale in [1.0f32, 1.25, 1.5] {
-            let b = drawn_at(
-                pal,
-                Kind::Secondary,
-                Look {
-                    default: true,
-                    ..Look::default()
-                },
-                scale,
-            );
-            let line = pal.accent;
-            let column = (R.cx() * scale).floor() as usize;
-            let mut run = 0;
-            for y in 0..b.height as usize {
-                if at(&b, column, y) == line {
-                    run += 1;
-                } else if run > 0 {
-                    break;
-                }
-            }
-            assert_eq!(
-                run, 1,
-                "the default line is {run} device pixels at scale {scale} in {name}"
-            );
-        }
+fn the_primary_label_is_legible_on_its_pressed_pixels() {
+    for (_, pal) in palettes() {
+        let (x, y) = spot();
+        let fill = at(&drawn(pal, Kind::Primary, pressed()), x, y);
+        assert!(contrast(pal.on_accent, fill) >= 4.5);
     }
 }
 

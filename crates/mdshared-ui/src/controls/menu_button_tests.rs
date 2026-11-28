@@ -615,24 +615,28 @@ fn the_split_border_and_default_mark_are_one_device_pixel_wide() {
                 1,
                 "the split's border is not one device pixel at scale {scale} in {name}"
             );
-            // And the default mark, in the accent.
-            let d = drawn_split_at(
-                pal,
-                Kind::Secondary,
-                SplitLook {
-                    main: button::Look {
-                        default: true,
-                        ..button::Look::default()
+            for kind in Kind::ALL {
+                let d = drawn_split_at(
+                    pal,
+                    kind,
+                    SplitLook {
+                        chevron: button::Look {
+                            default: true,
+                            ..button::Look::default()
+                        },
+                        ..SplitLook::default()
                     },
-                    ..SplitLook::default()
-                },
-                scale,
-            );
-            assert_eq!(
-                first_run(&d, x, pal.accent),
-                1,
-                "the split's default mark is not one device pixel at scale {scale} in {name}"
-            );
+                    scale,
+                );
+                let y = ((R.y - 2.0) * scale).round() as usize;
+                let chevron_x = (halves(R).chevron.cx() * scale).round() as usize;
+                for x in [x, chevron_x] {
+                    assert_eq!(at(&d, x, y), pal.text);
+                    assert_eq!(at(&d, x, y - 1), pal.page);
+                    assert_eq!(at(&d, x, y + 1), pal.page);
+                    assert!(crate::cover::contrast(at(&d, x, y), at(&d, x, y - 1)) >= 3.0);
+                }
+            }
         }
     }
 }
