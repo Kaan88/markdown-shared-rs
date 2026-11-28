@@ -5,6 +5,8 @@ pub use mdshared_text::Subpixel;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+#[cfg(all(windows, feature = "host"))]
+pub(crate) mod ime;
 #[cfg(feature = "recycle")]
 mod recycle;
 #[cfg(feature = "recycle")]

@@ -8,6 +8,7 @@ use winit::window::Window;
 
 use super::Proxy;
 use super::frame::{Damage, Deadlines, Visibility};
+use super::ime::InputMethod;
 use super::timers::NamedTimers;
 use crate::anim::Animator;
 use crate::corners::Corners;
@@ -36,6 +37,7 @@ pub(super) struct Shared {
     pub(super) deadlines: Deadlines,
     pub(super) cursor: Cursor,
     pub(super) snap: Option<Rect>,
+    pub(super) ime: InputMethod,
     pub(super) backdrop: Backdrop,
     /// The application's veil over the backdrop ([`Cx::set_backdrop_veil`]).
     pub(super) veil: Option<u8>,
@@ -235,10 +237,53 @@ impl<M: 'static> Cx<'_, M> {
         self.proxy.clone()
     }
 
-    /// The winit window itself, for what the host does not wrap (the IME's cursor area, the
-    /// monitor). Do not make it visible or change its decorations.
+    /// The winit window itself, for what the host does not wrap (for example the monitor).
+    /// Do not make it visible or change its decorations.
     pub fn window(&self) -> &Window {
         self.window
+    }
+
+    /// Opts the window into host-managed input methods. Give `Some(caret)` while an editable
+    /// surface has the keyboard, with its caret in logical pixels from the client area's top
+    /// left, after any application scrolling or offsets. Give `None` when no editable surface
+    /// has focus. Keep `Some(caret)` when the window itself blurs but the same editor is still
+    /// selected, so a pending commit can still reach that editor. A negative size or unusable
+    /// coordinates skip placement, not permission.
+    ///
+    /// Update this in the event that moves the caret or in the following draw. The host also
+    /// remaps the last area at a new scale. Switching from one caret to another does not
+    /// detach IME. If the application wants to discard the old editor's composition before
+    /// handing focus over, call [`Self::cancel_ime_composition`] and clear its local preedit.
+    /// Do not also set IME permission or placement on [`Self::window`].
+    ///
+    /// Use reduced [`Event::Key`](super::Event::Key), [`Event::Text`](super::Event::Text) and
+    /// [`Event::Preedit`](super::Event::Preedit) for editing, not both raw and reduced events.
+    /// Clear a pending preedit on [`Event::ImeDisabled`](super::Event::ImeDisabled).
+    /// `FieldInput::event` does this for a hosted field.
+    pub fn set_ime_focus(&mut self, caret: Option<Rect>) {
+        self.st.ime.set_focus(caret);
+    }
+
+    /// Asks Windows to discard the current native composition without detaching IME from
+    /// the window. Call before switching editors if the old composition should be dropped,
+    /// and clear the corresponding editor's local preedit. The new caret can be supplied in
+    /// the same call to the application; no intermediate `set_ime_focus(None)` is needed.
+    ///
+    /// Returns true if the input method accepted the request. Returns false if host-managed
+    /// IME is not allowed, the system has no usable input context, or this is not Windows.
+    pub fn cancel_ime_composition(&mut self) -> bool {
+        #[cfg(windows)]
+        {
+            self.st.ime.allowed() && crate::platform::ime::cancel(self.window)
+        }
+        #[cfg(not(windows))]
+        {
+            false
+        }
+    }
+
+    pub(crate) fn ime_managed(&self) -> bool {
+        self.st.ime.managed()
     }
 
     /// Starts moving the window with the pointer: call it from the
