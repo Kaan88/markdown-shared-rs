@@ -6,7 +6,8 @@
 //! (`pool`), a folder's entries as a file manager's list (`dirlist`) and the watcher that says
 //! what changed in one (`dirwatch`), the small texts of sizes,
 //! counts, times and dates (`fmt`), updating the application
-//! in place, crash reports, and the cut of a document into notes at its headings (`split`); and
+//! in place, crash reports, the cut of a document into notes at its headings (`split`), and filing its lines into
+//! existing notes (`parts`); and
 //! for the notes library: the note index and wiki-links (`notes`, `wikilink`), the library files
 //! (`library`), moving notes in with their undo records (`moves`, `runs`), and pasted HTML as
 //! Markdown (`html_md`). The crate's rows in `docs/CATALOGUE.md` list every module. No window
@@ -47,6 +48,8 @@ pub mod library;
 #[cfg(feature = "full")]
 pub mod moves;
 pub mod notes;
+#[cfg(feature = "full")]
+pub mod parts;
 pub mod paths;
 #[cfg(feature = "full")]
 pub mod places;

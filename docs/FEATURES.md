@@ -4,6 +4,41 @@ One section per feature that was added to the shared crates after both applicati
 them. Each says what it is, how the applications use it, and what was not verified. The summary
 for a release is in [next/shared-more.md](next/shared-more.md).
 
+## File parts of a note into existing notes (`mdshared_app::parts`)
+
+Build one prompt from the source's non-blank lines and the destination outlines. The numbered
+source is never shortened; if the prompt is too large, try with every destination reduced to
+headings, then refuse with both byte counts. No path is needed. The app picks the eligible files,
+supplies their headings, and keeps the source and numbered destinations in the same order when
+reading the answer. `split::answer::check_ranges` uses the split's block boundaries but returns
+strict range results per answer entry. The existing split plan still takes its original route.
+
+The plan has separate ticks for source ranges and new headings, whose words may be renamed.
+The preview and proof preserve every original destination byte, including trailing blank lines
+that follow an append. Only source lines, separating breaks, and the exact regenerated lines
+of ticked headings may be added. A successful note write (or verified unchanged duplicate)
+yields a `PlacedParts` receipt from `NoteEdit`; pass those receipts to `compose_source` and
+`prove_source`. Later ticks cannot change what those receipts accounted for. If removal exposes
+a new end in the source, drop its trailing blank lines and keep the original final-break style.
+
+Ranges that touch opening YAML front matter or cut through a raw HTML block are refused and
+counted. The raw-block guard follows explicit quote markers and list indentation for CommonMark
+types 1–5, not a full Markdown container parse. An unclosed fence or raw block must not swallow
+a later insertion, and text found only inside a fence or raw block is not a duplicate.
+Titles can follow front matter; heading matching considers alternative English and Turkish
+plural stems, and new heading shortcodes stay literal in the Markdown reader and HTML output.
+
+The Windows headless tests exercise the contract, including 400 generated answers and 400 byte
+strings, random review edits, and parsing and rendering the filed headings as HTML. The review
+regressions, including all six of the follow-up cases on byte preservation and hidden blocks,
+failed when their fixes were disabled. In 100 timed release runs on a 200,000-byte source,
+200 parts, fifty new headings and five destinations, checks took 0.73 ms median (1.20 ms p95);
+composing and proving all output texts took 0.19 ms median (0.29 ms p95). All ten AGENTS.md
+checks and the catalogue check passed on Windows with Rust 1.99.1. The workspace suite's
+first run had one failure in the unchanged paged-settings pixel comparison; the full rerun
+passed. No model, editor integration, or real-file writes are exercised here; Linux and macOS
+have not been run.
+
 ## Mouse editing in settings text rows (`mdshared_ui::settings`)
 
 Both the single-page `Form` and `pages::Form` can opt into the single-line field's shaped
@@ -4228,6 +4263,29 @@ shrink.
 `mdshared-text` and `mdshared-ui` tests, the catalogue check. Not run on Linux or macOS (CI
 does). The tray callers (`tray/sni.rs`, `tray/win.rs`) were not run; they call the same
 function. Nothing here is drawn differently, so there was nothing for a person to look at.
+
+## Damage for a field's edit menu (`mdshared-ui`, roadmap L21)
+
+`FieldInput`, `Palette` and `PlanScreen` add `edit_menu_bounds(&self) -> Option<Rect>`.
+The rectangle uses the same logical coordinates as the owner's draw and follows the menu's
+last placement, including any flip or shift at the window edge. It covers the shadow and
+allows for pixel rounding. `None` means the menu is closed or has not been placed yet.
+
+Opening a menu still needs a draw to place it. Once placed, an application can use this
+rectangle to repaint just the menu and keep the old rectangle to clear it when the menu
+closes or moves. `FieldInput::menu_bounds` and the card-only `Palette::presence_bounds` are
+unchanged. No drawing or event handling changed.
+
+Tests check every changed pixel at 1× and 1.5× with both regular and soft menu shadows, and
+compare the palette and plan drawings with and without their menus. The palette test also
+shows that the menu paints outside the card's bounds.
+
+**Run and not run.** On Windows with Rust 1.99.1, formatting, all five CI Clippy checks and the
+catalogue check passed. The workspace suite had 2,601 passes and two known flaky pixel failures
+in `gfx::covered` and `settings::pages::motion_tests`. The combined UI feature suite passed 176
+tests, host alone 59, preview with `server` 22, and the focused edit-menu run 5. Linux and macOS
+were left to CI. The host's real-window example and sibling applications were not run; no
+drawing changed or was reviewed by a person.
 
 ## Radio marks for menu choices
 
