@@ -550,9 +550,23 @@ impl FieldInput {
     }
 
     /// What the open menu draws on, shadow included, for a caller that draws only what
-    /// changed. `None` while closed.
+    /// changed. `None` while closed. Use [`edit_menu_bounds`](Self::edit_menu_bounds) to
+    /// also get `None` before placement.
     pub fn menu_bounds(&self) -> Option<Rect> {
         self.menu.as_ref().map(|m| m.presence_bounds())
+    }
+
+    /// A rectangle covering the open edit menu and its shadow, in the same logical
+    /// coordinates as [`draw_menu`](Self::draw_menu). The rectangle allows for pixel rounding
+    /// and uses the menu's last placement. Returns `None` if the menu is closed or has
+    /// not been placed yet. Keep the old rectangle to repaint it when the menu closes or moves.
+    pub fn edit_menu_bounds(&self) -> Option<Rect> {
+        let menu = self.menu.as_ref()?;
+        // A new cascade has a root menu, but its rectangle is empty until placement.
+        if menu.menu(0)?.rect() == Rect::default() {
+            return None;
+        }
+        self.menu_bounds()
     }
 
     fn end_drag(&mut self) {

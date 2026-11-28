@@ -649,7 +649,8 @@ impl Palette {
         }
     }
 
-    /// Everything [`draw_presence`](Self::draw_presence) touches at any `t`, as last laid out.
+    /// Everything the card in [`draw_presence`](Self::draw_presence) touches at any `t`,
+    /// as last laid out. This excludes the separate [`edit_menu_bounds`](Self::edit_menu_bounds).
     pub fn presence_bounds(&self) -> Rect {
         crate::anim::pop_bounds(self.card.inset(-18.0), (0.0, -crate::menu::MENU_DROP))
     }
@@ -1177,6 +1178,15 @@ impl Palette {
         self.input.menu_open()
     }
 
+    /// A rectangle covering the query box's edit menu and its shadow in the logical
+    /// coordinates of `window` passed to [`draw`](Self::draw) or
+    /// [`draw_presence`](Self::draw_presence), as last placed. `None` while closed or before
+    /// the first placement. Keep this rectangle as damage when the menu closes or moves;
+    /// [`presence_bounds`](Self::presence_bounds) covers the card alone.
+    pub fn edit_menu_bounds(&self) -> Option<Rect> {
+        self.input.edit_menu_bounds()
+    }
+
     /// The wheel: `dy` logical px, positive towards the end of the list. Returns true when the
     /// list moved.
     pub fn wheel(&mut self, dy: f32) -> bool {
@@ -1554,6 +1564,53 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn the_edit_menu_has_its_own_damage_beyond_the_palette_card() {
+        use crate::anim::{Clock, ManualClock};
+
+        let _clipboard = crate::textfield::paste_fixture("test text");
+        let window = Rect::new(32.0, 40.0, 252.0, 240.0);
+        let mut pl = Palette::new();
+        let mut gfx = Gfx::new();
+        let pal = crate::theme::LIGHT;
+        let shot = |pl: &mut Palette, gfx: &mut Gfx| {
+            let mut bmp = Bitmap::new(480, 480);
+            bmp.clear(pal.page);
+            let mut p = Painter::new(&mut bmp, gfx, 1.5);
+            pl.draw_presence(&mut p, &pal, window, 24.0, true, 0.5);
+            bmp
+        };
+        shot(&mut pl, &mut gfx);
+        assert_eq!(pl.edit_menu_bounds(), None);
+        let card = pl.presence_bounds();
+        let at = (pl.field_area.right() - 1.0, pl.field_area.cy());
+        let now = ManualClock::new().now();
+        assert_eq!(pl.secondary_press(at, now, &mut gfx), Outcome::Redraw);
+        let with = shot(&mut pl, &mut gfx);
+        let bounds = pl.edit_menu_bounds().unwrap();
+        assert_eq!(pl.presence_bounds(), card);
+        assert!(pl.cancel());
+        assert_eq!(pl.edit_menu_bounds(), None);
+        let without = shot(&mut pl, &mut gfx);
+        let mut beyond_card = false;
+        for (i, (a, b)) in with
+            .pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(without.pixels.as_chunks::<4>().0)
+            .enumerate()
+        {
+            if a != b {
+                let x = (i % with.width as usize) as f32 / 1.5;
+                let y = (i / with.width as usize) as f32 / 1.5;
+                assert!(bounds.contains(x, y), "{x},{y} outside {bounds:?}");
+                beyond_card |= !card.contains(x, y);
+            }
+        }
+        assert!(beyond_card, "the edit menu paints beyond the card's bounds");
     }
 
     #[test]
