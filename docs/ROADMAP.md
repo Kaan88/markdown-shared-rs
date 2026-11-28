@@ -372,3 +372,8 @@ F7 = L5, F8 = F7 (deferred); T1 = T1, T3 = T2, T6 = row damage, part of T1, T7 =
 - F1–F2: clipped plan rename hits and click counting in field padding — implemented; not seen by a person.
 - Follow-up review (U2/U3/U5): take the AppImage claim only after the download, recover abandoned
   local claims, and preserve a short first clipboard line even when the remaining text is large.
+
+## mdplay menu marks (2026-11-28)
+
+- Menu radio marks in the check column (`menu` and `submenu`): implemented on `feat/menu-radio`,
+  not merged. See [the radio mark feature](FEATURES.md#radio-marks-for-menu-choices).
