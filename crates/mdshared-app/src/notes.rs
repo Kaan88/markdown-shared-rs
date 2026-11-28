@@ -690,19 +690,7 @@ fn cut(s: &str, max: usize) -> &str {
 /// is walked. For an application with no root folder open.
 pub fn resolve_in_folder(dir: &Path, target: &str, config: &Config) -> Option<PathBuf> {
     let wanted = Wanted::new(target, config)?;
-    let written = target.trim().replace('\\', "/");
-    let mut folder = dir.to_path_buf();
-    if let Some((dirs, _)) = written.trim_start_matches('/').rsplit_once('/') {
-        for part in dirs.split('/') {
-            match part {
-                "" | "." => {}
-                ".." => {
-                    folder.pop();
-                }
-                other => folder.push(other),
-            }
-        }
-    }
+    let folder = target_folder(dir, target)?;
     let mut best: Option<(usize, String)> = None;
     for entry in std::fs::read_dir(&folder)
         .ok()?
@@ -725,6 +713,35 @@ pub fn resolve_in_folder(dir: &Path, target: &str, config: &Config) -> Option<Pa
         }
     }
     best.map(|(_, name)| folder.join(name))
+}
+
+/// The folder a target's folder part names, from `dir`: `..` goes up, `.` and empty parts stay.
+/// `None` for a part with a drive or a root (`C:` on Windows), which would replace the folder.
+fn target_folder(dir: &Path, target: &str) -> Option<PathBuf> {
+    let written = target.trim().replace('\\', "/");
+    let mut folder = dir.to_path_buf();
+    if let Some((dirs, _)) = written.trim_start_matches('/').rsplit_once('/') {
+        for part in dirs.split('/') {
+            match part {
+                "" | "." => {}
+                ".." => {
+                    folder.pop();
+                }
+                // A part with a drive or a root (`C:` on Windows) would replace the folder.
+                other
+                    if Path::new(other).has_root()
+                        || matches!(
+                            Path::new(other).components().next(),
+                            Some(std::path::Component::Prefix(_))
+                        ) =>
+                {
+                    return None;
+                }
+                other => folder.push(other),
+            }
+        }
+    }
+    Some(folder)
 }
 
 enum Job {
@@ -1198,6 +1215,19 @@ mod tests {
         assert_eq!(to("", "Deeper"), None);
         assert_eq!(to("", "Folder"), None);
         assert_eq!(to("gone", "Note"), None);
+    }
+
+    #[test]
+    fn a_drive_inside_a_target_is_no_folder() {
+        let dir = Path::new("notes");
+        assert_eq!(target_folder(dir, "sub/../a/b"), Some(dir.join("a")));
+        assert_eq!(target_folder(dir, "b"), Some(dir.to_path_buf()));
+        // On Windows `C:` would replace the folder with a drive-relative one.
+        #[cfg(windows)]
+        {
+            assert_eq!(target_folder(dir, "sub/C:/Deep"), None);
+            assert_eq!(target_folder(dir, "C:/Note"), None);
+        }
     }
 
     fn wait_for(indexer: &Indexer, woken: &Receiver<()>) -> Arc<NoteIndex> {

@@ -457,11 +457,15 @@ fn resolve(path: &str, base: &Path) -> PathBuf {
     }
 }
 
-/// The line a note is written on: a link, with the path in `<>` when it holds a space.
+/// The line a note is written on: a link, with the path in `<>` when it holds a space. A line
+/// break in the title is a space, so the link stays on its one line.
 pub fn link_line(title: &str, path: &Path) -> String {
     format!(
         "- [{}]({})",
-        title.trim().replace(['[', ']'], ""),
+        title
+            .trim()
+            .replace(['[', ']'], "")
+            .replace(['\r', '\n'], " "),
         written_target(path)
     )
 }
@@ -502,7 +506,12 @@ const RESERVED_NAMES: [&str; 22] = [
     "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
 ];
 
-/// A name turned into the name of a folder or of a file's stem: a group, a section or a note. It is\n/// the one rule for all of them. Trimmed, the characters Windows forbids replaced by `_` (a `%`\n/// too, which the reader would take for the start of `%20`), a trailing dot or space taken off, a\n/// reserved device name made safe with a `_` after it (`COM7` is `COM7_`, `CON.txt` is\n/// `CON_.txt`), and the length capped so a note's file name fits in the path beside it. It reads\n/// and writes nothing: a name always comes out with something in it, an empty one as `Untitled`.
+/// A name turned into the name of a folder or of a file's stem: a group, a section or a note. It is
+/// the one rule for all of them. Trimmed, the characters Windows forbids replaced by `_` (a `%`
+/// too, which the reader would take for the start of `%20`), a trailing dot or space taken off, a
+/// reserved device name made safe with a `_` after it (`COM7` is `COM7_`, `CON.txt` is
+/// `CON_.txt`), and the length capped so a note's file name fits in the path beside it. It reads
+/// and writes nothing: a name always comes out with something in it, an empty one as `Untitled`.
 ///
 /// Two names may come out the same. Telling them apart needs the disk, so that is the app's job.
 pub fn folder_name(name: &str) -> String {
@@ -2277,6 +2286,14 @@ mod tests {
             folder_name(&format!("{}.", "x".repeat(100))),
             "x".repeat(64)
         );
+    }
+
+    #[test]
+    fn a_line_break_in_a_title_keeps_the_link_on_one_line() {
+        let line = link_line(" Two\r\nlines\n", Path::new("D:/notes/a.md"));
+        assert_eq!(line, "- [Two  lines](D:/notes/a.md)");
+        let line = link_line("One\nTwo", Path::new("D:/notes/a.md"));
+        assert_eq!(line, "- [One Two](D:/notes/a.md)");
     }
 
     #[test]
