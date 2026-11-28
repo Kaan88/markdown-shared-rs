@@ -24,7 +24,7 @@ macro_rules! eprintln {
 
 use crate::selfupdate;
 use crate::update::{self, Download, Platform, UpdateManifest, Version};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 const MANIFEST_TIMEOUT: Duration = Duration::from_secs(10);
@@ -440,20 +440,38 @@ fn install_checked(
     let pinned = &mut Pinned;
     require_installation(verify(files))?;
     #[cfg(target_os = "linux")]
-    let _update_lock = crate::appimage::lock_update(&files.app)
-        .map_err(|e| format!("cannot lock the installed AppImage for updating: {e}"))?;
-    let result = stage_and_swap(offer, files, fetch, &verify, pinned);
-    if result.is_err() {
-        #[cfg(target_os = "linux")]
-        if pinned.any() && verify(files) {
+    {
+        // Downloads can outlive the window and take minutes. Leave the installation
+        // unclaimed until all bytes have arrived and passed their hash checks.
+        let downloads = download_pairs(offer, files)?
+            .into_iter()
+            .map(|(download, target)| checked_download(download, target, fetch))
+            .collect::<Result<Vec<_>, _>>()?;
+        require_installation(verify(files))?;
+        let _update_lock = crate::appimage::lock_update(&files.app)
+            .map_err(|e| format!("cannot lock the installed AppImage for updating: {e}"))?;
+        let result = stage_and_swap(downloads.into_iter().map(Ok), files, &verify, pinned);
+        if result.is_err() && pinned.any() && verify(files) {
             pinned.discard();
         }
-        #[cfg(not(target_os = "linux"))]
-        for target in files.targets() {
-            _ = selfupdate::remove_any(&selfupdate::staged(&target));
-        }
+        result
     }
-    result
+    #[cfg(not(target_os = "linux"))]
+    {
+        // Keep the existing download-then-stage order for each file on other systems.
+        let result = download_pairs(offer, files).and_then(|pairs| {
+            let downloads = pairs
+                .into_iter()
+                .map(|(download, target)| checked_download(download, target, fetch));
+            stage_and_swap(downloads, files, &verify, pinned)
+        });
+        if result.is_err() {
+            for target in files.targets() {
+                _ = selfupdate::remove_any(&selfupdate::staged(&target));
+            }
+        }
+        result
+    }
 }
 
 fn require_installation(verified: bool) -> Result<(), String> {
@@ -470,14 +488,10 @@ use crate::appimage::swap::Pinned;
 #[cfg(not(target_os = "linux"))]
 struct Pinned;
 
-#[cfg_attr(not(target_os = "linux"), allow(unused_variables))]
-fn stage_and_swap(
-    offer: &Offer,
-    files: &Files,
-    fetch: Fetch,
-    verify: &impl Fn(&Files) -> bool,
-    pinned: &mut Pinned,
-) -> Result<(), String> {
+fn download_pairs<'a>(
+    offer: &'a Offer,
+    files: &'a Files,
+) -> Result<Vec<(&'a Download, &'a PathBuf)>, String> {
     let mut pairs = vec![(&offer.app, &files.app)];
     match (&offer.engine, &files.engine) {
         (Some(download), Some(target)) => pairs.push((download, target)),
@@ -488,14 +502,33 @@ fn stage_and_swap(
         return Err("the release and this copy disagree about their files".to_string());
     }
     pairs.extend(offer.extras.iter().zip(&files.extras));
-    for (download, target) in pairs {
-        let bytes = fetch(&download.url, MAX_FILE_BYTES, FILE_TIMEOUT)?;
-        if !update::verify_sha256(&bytes, &download.sha256) {
-            return Err(format!(
-                "{} does not match its SHA-256",
-                target.file_name().unwrap_or_default().to_string_lossy()
-            ));
-        }
+    Ok(pairs)
+}
+
+fn checked_download<'a>(
+    download: &Download,
+    target: &'a Path,
+    fetch: Fetch,
+) -> Result<(&'a Path, Vec<u8>), String> {
+    let bytes = fetch(&download.url, MAX_FILE_BYTES, FILE_TIMEOUT)?;
+    if !update::verify_sha256(&bytes, &download.sha256) {
+        return Err(format!(
+            "{} does not match its SHA-256",
+            target.file_name().unwrap_or_default().to_string_lossy()
+        ));
+    }
+    Ok((target, bytes))
+}
+
+#[cfg_attr(not(target_os = "linux"), allow(unused_variables))]
+fn stage_and_swap<'a>(
+    downloads: impl IntoIterator<Item = Result<(&'a Path, Vec<u8>), String>>,
+    files: &Files,
+    verify: &impl Fn(&Files) -> bool,
+    pinned: &mut Pinned,
+) -> Result<(), String> {
+    for download in downloads {
+        let (target, bytes) = download?;
         // A download may take minutes; do not stage beside a path that changed while waiting.
         require_installation(verify(files))?;
         // A macOS bundle comes as a zip of it.
