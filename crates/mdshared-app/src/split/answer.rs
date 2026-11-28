@@ -405,6 +405,7 @@ enum Kind {
     Heading,
     Code,
     Table,
+    Opaque,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -426,6 +427,15 @@ fn is_delimiter_row(line: &str) -> bool {
 /// heading (with a setext underline), each table and each paragraph. Blank lines outside a fence
 /// are in none.
 fn blocks(doc: &dyn Lines, total: usize, heads: &[usize]) -> Vec<Block> {
+    blocks_with_opaque(doc, total, heads, &[])
+}
+
+fn blocks_with_opaque(
+    doc: &dyn Lines,
+    total: usize,
+    heads: &[usize],
+    opaque: &[Range<usize>],
+) -> Vec<Block> {
     let mut out: Vec<Block> = Vec::new();
     let mut fence = Fence::default();
     let mut body = String::new();
@@ -439,7 +449,17 @@ fn blocks(doc: &dyn Lines, total: usize, heads: &[usize]) -> Vec<Block> {
         }
     };
     let mut line = 0usize;
+    let mut opaque = opaque.iter().peekable();
     while line < total {
+        if let Some(block) = opaque.next_if(|r| r.start == line) {
+            close(&mut run, line, &mut out);
+            out.push(Block {
+                range: block.clone(),
+                kind: Kind::Opaque,
+            });
+            line = block.end;
+            continue;
+        }
         doc.line_text(line, &mut body);
         let was_open = fence.open.is_some();
         let code = fence.line(&body);
@@ -458,7 +478,7 @@ fn blocks(doc: &dyn Lines, total: usize, heads: &[usize]) -> Vec<Block> {
         } else if heads.binary_search(&line).is_ok() {
             close(&mut run, line, &mut out);
             let mut end = line.saturating_add(1);
-            if end < total {
+            if end < total && opaque.peek().is_none_or(|r| r.start != end) {
                 doc.line_text(end, &mut body);
                 if is_underline(&body) {
                     end = end.saturating_add(1);
@@ -501,6 +521,7 @@ fn snap_start(blocks: &[Block], s: usize) -> (usize, Option<Fix>) {
         Some(b) if b.range.start < s => match b.kind {
             Kind::Code => (b.range.end, Some(Fix::CodeBlock)),
             Kind::Table => (b.range.end, Some(Fix::Table)),
+            Kind::Opaque => (s, None),
             Kind::Paragraph | Kind::Heading => {
                 let up = s - b.range.start;
                 let down = b.range.end.saturating_sub(s);
@@ -525,6 +546,7 @@ fn snap_end(blocks: &[Block], e: usize) -> (usize, Option<Fix>) {
         Some(b) if b.range.end > e => match b.kind {
             Kind::Code => (b.range.end, Some(Fix::CodeBlock)),
             Kind::Table => (b.range.end, Some(Fix::Table)),
+            Kind::Opaque => (e, None),
             Kind::Paragraph | Kind::Heading => {
                 let up = e.saturating_sub(b.range.start);
                 let down = b.range.end - e;
@@ -572,6 +594,113 @@ fn canonical(seen: &mut Vec<Vec<String>>, path: Vec<String>) -> Vec<String> {
 /// A line number of the answer as a whole number, or `None` (check 4).
 fn whole(n: Option<f64>) -> Option<f64> {
     n.filter(|n| n.is_finite() && n.fract() == 0.0)
+}
+
+/// What the range checks found for one answer entry, at the same index as its input.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RangeCheck {
+    /// The ends were not ordered whole line numbers inside the document.
+    Invalid,
+    /// Snapping, overlap or trimming left no non-blank lines.
+    Empty,
+    /// A zero-based, half-open cut, the changes to its boundaries, and whether the start
+    /// or end lost blank lines after snapping and overlap were resolved.
+    Kept {
+        range: Range<usize>,
+        start_fix: Option<Fix>,
+        end_fix: Option<Fix>,
+        overlapped: bool,
+        trimmed: bool,
+    },
+}
+
+/// Checks strict, one-based inclusive line ranges without making split notes. Invalid ends
+/// are refused, not clamped or swapped. Ends snap by the same block rules as [`plan`]; cuts
+/// then claim lines in source order (answer order on ties). Returns one outcome per input,
+/// in input order, so the caller keeps the other fields of each entry. `headings` are the
+/// zero-based headings the caller found in `doc`, as for [`outline`].
+pub fn check_ranges(
+    doc: &dyn Lines,
+    headings: &[Heading],
+    ranges: &[(Option<f64>, Option<f64>)],
+) -> Vec<RangeCheck> {
+    check_ranges_with_opaque(doc, headings, ranges, &[])
+}
+
+/// The filing task can reserve sorted, non-overlapping blocks before the split scans.
+/// They end adjacent paragraphs and their contents cannot be mistaken for headings or fences.
+pub(crate) fn check_ranges_with_opaque(
+    doc: &dyn Lines,
+    headings: &[Heading],
+    ranges: &[(Option<f64>, Option<f64>)],
+    opaque: &[Range<usize>],
+) -> Vec<RangeCheck> {
+    let total = line_count(doc);
+    let mut heads: Vec<_> = headings.iter().map(|h| h.line).collect();
+    heads.sort_unstable();
+    heads.dedup();
+    let blocks = blocks_with_opaque(doc, total, &heads, opaque);
+    let mut out = vec![RangeCheck::Invalid; ranges.len()];
+    let mut cuts = Vec::new();
+    for (index, &ends) in ranges.iter().enumerate() {
+        let Some(range) = strict_range(ends, total) else {
+            continue;
+        };
+        let (start, start_fix) = snap_start(&blocks, range.start);
+        let (end, end_fix) = snap_end(&blocks, range.end);
+        cuts.push((index, start, end, start_fix, end_fix));
+    }
+    cuts.sort_by_key(|cut| cut.1);
+    let mut previous_end = 0;
+    let mut body = String::new();
+    for (index, start, end, start_fix, end_fix) in cuts {
+        let first = start.max(previous_end);
+        let (mut a, mut b) = (first, end);
+        while a < b {
+            doc.line_text(a, &mut body);
+            if !is_blank(&body) {
+                break;
+            }
+            a += 1;
+        }
+        while a < b {
+            doc.line_text(b - 1, &mut body);
+            if !is_blank(&body) {
+                break;
+            }
+            b -= 1;
+        }
+        let check = if a < b {
+            previous_end = b;
+            RangeCheck::Kept {
+                range: a..b,
+                start_fix,
+                end_fix,
+                overlapped: first != start,
+                trimmed: a != first || b != end,
+            }
+        } else {
+            RangeCheck::Empty
+        };
+        if let Some(slot) = out.get_mut(index) {
+            *slot = check;
+        }
+    }
+    out
+}
+
+pub(crate) fn strict_range(
+    (from, to): (Option<f64>, Option<f64>),
+    total: usize,
+) -> Option<Range<usize>> {
+    let (from, to) = (whole(from)?, whole(to)?);
+    (1.0 <= from && from <= to && to <= total as f64)
+        .then(|| (from as usize).saturating_sub(1)..to as usize)
+}
+
+/// The words of a caller-supplied heading, not its ATX marks.
+pub(crate) fn heading_words(line: &str) -> String {
+    super::atx(line).map_or_else(|| line.trim().to_owned(), |atx| atx.text().to_owned())
 }
 
 /// The plan an answer makes of `doc`, after checks 4 to 10, and what they dropped. `headings` are
