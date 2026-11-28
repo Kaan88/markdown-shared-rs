@@ -40,6 +40,31 @@ fn tab_visits_the_widgets_in_the_order_they_were_declared_and_wraps_round() {
 }
 
 #[test]
+fn a_widget_that_is_no_tab_stop_before_the_gone_one_does_not_shift_its_place() {
+    let mut f = Focus::<u32>::new();
+    let declare = |f: &mut Focus<u32>, ids: &[u32]| {
+        f.begin_frame();
+        f.add_with(0, Options::no_tab_stop());
+        for &id in ids {
+            f.add(id);
+        }
+        f.end_frame();
+    };
+    declare(&mut f, &[1, 2, 3, 4]);
+    f.tab(false);
+    f.tab(false);
+    assert_eq!(f.focused(), Some(2));
+    declare(&mut f, &[1, 3, 4]);
+    assert_eq!(
+        f.focused(),
+        Some(3),
+        "the stop that took its place, not the one after"
+    );
+    declare(&mut f, &[1]);
+    assert_eq!(f.focused(), Some(1), "past the end: the last stop");
+}
+
+#[test]
 fn shift_tab_walks_backwards_and_wraps_from_the_first_to_the_last() {
     let mut f = Focus::<u32>::new();
     frame(&mut f, &[1, 2, 3]);

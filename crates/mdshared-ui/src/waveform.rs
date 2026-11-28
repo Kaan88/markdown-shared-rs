@@ -237,7 +237,12 @@ impl Peaks {
         let bucket = usize::try_from(u64::from_le_bytes(*bucket)).ok()?;
         let samples = u64::from_le_bytes(*samples);
         let count = u32::from_le_bytes(*count) as usize;
-        if bucket == 0 || samples.div_ceil(bucket as u64) != count as u64 || rest.len() != count * 4
+        // A bucket of more than 2^32 samples is no recording (it would also overflow the
+        // coarser levels' sizes, which double the bucket once a level).
+        if bucket == 0
+            || bucket > u32::MAX as usize
+            || samples.div_ceil(bucket as u64) != count as u64
+            || rest.len() != count * 4
         {
             return None;
         }

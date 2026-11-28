@@ -1319,6 +1319,10 @@ impl Form {
     }
 
     fn set_scroll(&mut self, to: f32) -> bool {
+        // A NaN (from a NaN wheel delta) would stay in the offset for good.
+        if to.is_nan() {
+            return false;
+        }
         let to = to.clamp(0.0, self.max_scroll()).round();
         let moved = to != self.scroll;
         self.scroll = to;
@@ -2253,6 +2257,12 @@ mod tests {
         assert!(last.bottom() <= t.f.body_rect().bottom());
         assert!(t.f.wheel(500.0, 200.0, -1e6));
         assert_eq!(t.f.scroll(), 0.0);
+        // A NaN turn moves nothing and leaves the wheel working.
+        assert!(t.f.wheel(500.0, 200.0, 50.0));
+        assert!(!t.f.wheel(500.0, 200.0, f32::NAN));
+        assert_eq!(t.f.scroll(), 50.0);
+        assert!(t.f.wheel(500.0, 200.0, 10.0));
+        assert_eq!(t.f.scroll(), 60.0);
     }
 
     #[test]
