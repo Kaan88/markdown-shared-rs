@@ -354,3 +354,11 @@ A20 = W5, A21 = W6 + W7, A22 = W8, A23 = W9; M1 = M3 (seek bar), M2 = M4 (knob, 
 M3 = M2, M4 = M5 (cover art), M5 = M1 (media session); F3 = L6, F4 = F3, F5 = F5, F6 = F4,
 F7 = L5, F8 = F7 (deferred); T1 = T1, T3 = T2, T6 = row damage, part of T1, T7 = T7; the
 `mdshared-term` gaps = T3 + T4 + T6.
+
+## Independent review: updater, text fields, plan and task toggles
+
+- U1–U2: AppImage retired copies with hard links and filesystems without `flock` — implemented; [Linux lock and recovery rules](LINUX.md#appimage-self-update).
+- U3–U5: bounded single-line paste and task toggles at the decoded-text limit — implemented.
+- F1–F2: clipped plan rename hits and click counting in field padding — implemented; not seen by a person.
+- Follow-up review (U2/U3/U5): take the AppImage claim only after the download, recover abandoned
+  local claims, and preserve a short first clipboard line even when the remaining text is large.

@@ -754,11 +754,12 @@ fn an_appimage_install_locks_a_private_writable_sibling_not_the_image() {
         .try_lock_shared()
         .unwrap();
     let mut guard = crate::appimage::lock_update(&files.app).unwrap();
+    let descriptor = guard.file_mut();
     assert_eq!(
-        guard.metadata().unwrap().permissions().mode() & 0o777,
+        descriptor.metadata().unwrap().permissions().mode() & 0o777,
         0o600
     );
-    guard.write_all(b"writable descriptor").unwrap();
+    descriptor.write_all(b"writable descriptor").unwrap();
     assert!(install(&offer, &files, &fetch).is_err());
     drop(guard);
     install(&offer, &files, &fetch).unwrap();
