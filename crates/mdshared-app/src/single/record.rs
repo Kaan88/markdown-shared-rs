@@ -3,8 +3,8 @@
 
 use std::borrow::Cow;
 use std::ffi::OsStr;
-use std::fs::File;
-use std::io::{Read, Write};
+use std::fs::{self, File};
+use std::io::{self, Read, Write};
 use std::path::Path;
 
 #[cfg(windows)]
@@ -20,21 +20,16 @@ pub(super) use os::create_legacy_fixture_dir;
 pub(super) use os::legacy_file;
 #[cfg(windows)]
 pub(super) use os::legacy_lock_privacy;
+#[cfg(windows)]
 pub(super) use os::legacy_locked;
 #[cfg(unix)]
-pub(super) use os::legacy_probe_file;
+pub(super) use os::retire_legacy;
+pub(super) use os::runtime_bases;
 
 pub(super) const LOCK: &str = "instance.lock";
 pub(super) const PORT: &str = "instance.port";
 const GATE: &str = "publishing.lock";
-
-pub(super) fn endpoint_path(settings: &Path) -> std::path::PathBuf {
-    settings.join("instance-v2")
-}
-
-pub(super) fn open_endpoint(settings: &Path, create: bool) -> Option<Directory> {
-    Directory::open(&endpoint_path(settings), create)
-}
+const LOCKS: [&str; 2] = [GATE, LOCK];
 
 // Resolve the scope once per opened directory. A transient macOS UUID failure can
 // use the hostname this time, but must not mix scoped names in one registration.
@@ -52,9 +47,78 @@ impl Directory {
         })
     }
 
+    #[cfg(all(unix, test))]
+    pub(super) fn open_as_other_owner(path: &Path, create: bool) -> Option<Self> {
+        Some(Self {
+            inner: os::Directory::open_as_other_owner(path, create)?,
+            scope: local_scope()?,
+        })
+    }
+
     fn name(&self, base: &'static str) -> Cow<'static, str> {
         scoped_name(base, &self.scope)
     }
+
+    fn probe_file(&self, base: &'static str) -> io::Result<File> {
+        self.inner.read_file(OsStr::new(self.name(base).as_ref()))
+    }
+
+    pub(super) fn existing_locks(&self) -> [bool; 2] {
+        LOCKS.map(|name| !missing(self.probe_file(name)))
+    }
+
+    /// A record, a held lock or an unreadable existing lock could belong to a
+    /// primary listener. A failed first claim may itself have created lock files.
+    pub(super) fn clear_for_fallback(&self, existing: [bool; 2]) -> bool {
+        let has_lifetime = !missing(self.probe_file(LOCK));
+        missing(self.probe_file(PORT))
+            && LOCKS.into_iter().zip(existing).all(|(name, existed)| {
+                match self.probe_file(name) {
+                    Ok(file) if os::private(&file) => match file.try_lock_shared() {
+                        Ok(()) => true,
+                        Err(fs::TryLockError::WouldBlock) => false,
+                        Err(fs::TryLockError::Error(e)) => {
+                            // A backend that cannot lock may leave only its gate
+                            // behind on every attempt. A listener must have a
+                            // lifetime file as well.
+                            (!existed || (name == GATE && !has_lifetime)) && locking_unsupported(&e)
+                        }
+                    },
+                    other => missing(other),
+                }
+            })
+    }
+}
+
+fn missing<T>(result: io::Result<T>) -> bool {
+    result.is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
+}
+
+fn locking_unsupported(error: &io::Error) -> bool {
+    #[cfg(unix)]
+    if matches!(
+        error.raw_os_error(),
+        Some(libc::ENOLCK | libc::EOPNOTSUPP | libc::ENOSYS)
+    ) {
+        return true;
+    }
+    error.kind() == io::ErrorKind::Unsupported
+}
+
+/// When the directory could not be opened, inspect names only. An error other
+/// than a missing entry cannot prove the primary is free.
+pub(super) fn unopened_primary_is_clear(path: &Path) -> bool {
+    let Some(scope) = local_scope() else {
+        return false;
+    };
+    [PORT, GATE, LOCK].into_iter().all(|name| {
+        fs::symlink_metadata(path.join(scoped_name(name, &scope).as_ref())).is_err_and(|e| {
+            matches!(
+                e.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+            )
+        })
+    })
 }
 
 fn local_scope() -> Option<Cow<'static, str>> {
@@ -66,6 +130,7 @@ fn local_scope() -> Option<Cow<'static, str>> {
     Some(Cow::Borrowed(""))
 }
 
+#[cfg(test)]
 pub(super) fn file_name(base: &'static str) -> Cow<'static, str> {
     scoped_name(base, &local_scope().unwrap_or_default())
 }
@@ -120,6 +185,14 @@ pub(super) struct Record {
 }
 
 impl Record {
+    pub(super) fn clear(dir: &Directory) -> Option<()> {
+        match dir.inner.remove(OsStr::new(dir.name(PORT).as_ref())) {
+            Ok(()) => Some(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(()),
+            Err(_) => None,
+        }
+    }
+
     pub fn publish(dir: &Directory, port: u16) -> Option<Self> {
         let key = random()?;
         // The temporary name is independent of the key, even in a listable folder.
@@ -143,7 +216,7 @@ impl Record {
             Some(Self { port, key })
         })();
         if result.is_none() {
-            dir.inner.remove(tmp);
+            _ = dir.inner.remove(tmp);
         }
         result
     }

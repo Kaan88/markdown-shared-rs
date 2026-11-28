@@ -80,50 +80,71 @@ pub(super) fn authenticate(r: &mut impl Read, w: &mut impl Write, key: &Block) -
 
 const MAX_LINE: usize = 64 * 1024;
 const MAX_HEADER: usize = 1024 * 1024;
+const MAX_SELECTION: usize = 8 * 1024 * 1024;
 const MAX_FIELDS: usize = 256;
 // An older authenticated reader rejects this first line before it can queue any paths.
 const SELECTION: &str = "\0mdshared paths 1";
 
 /// Small selections keep the ordinary header. A large one begins with a selection
 /// marker, then sends ordinary path batches and an empty line to commit the selection.
-pub(super) fn write_paths(app: &str, paths: &[PathBuf], writer: &mut impl Write) -> io::Result<()> {
+/// Skip paths the wire cannot represent. Refuse a nonempty selection if none can
+/// be sent. Check the total before sending any batch and return the sent count.
+pub(super) fn write_paths(
+    app: &str,
+    paths: &[PathBuf],
+    writer: &mut impl Write,
+) -> io::Result<usize> {
     if app.len() >= MAX_LINE || app.ends_with('\r') || app.contains('\n') || app == SELECTION {
         return Err(io::ErrorKind::InvalidInput.into());
     }
-    let mut message = format!("{app}\n");
-    let prefix = message.len();
+    let prefix = format!("{app}\n");
+    let mut message = prefix.as_bytes().to_vec();
+    let mut batch_start = 0;
     let mut fields = 0;
-    let mut transaction = false;
+    let mut count = 0;
     for path in paths {
-        let absolute = std::path::absolute(path).unwrap_or_else(|_| path.clone());
+        let Ok(absolute) = std::path::absolute(path) else {
+            continue;
+        };
         let line = absolute.to_string_lossy();
         // The reader strips one CR directly before LF. Use CRLF when the path
         // itself ends in CR so that byte is not mistaken for the terminator.
         let end = if line.ends_with('\r') { "\r\n" } else { "\n" };
         let len = line.len() + end.len();
-        if len > MAX_LINE || line.contains('\n') {
-            return Err(io::ErrorKind::InvalidInput.into());
+        if len > MAX_LINE || line.contains(['\n', '\0']) || !absolute.is_absolute() {
+            continue;
         }
-        if fields == MAX_FIELDS || message.len() + len + 1 > MAX_HEADER {
-            if !transaction {
-                writeln!(writer, "{SELECTION}")?;
-                transaction = true;
-            }
-            message.push('\n');
-            writer.write_all(message.as_bytes())?;
-            message.truncate(prefix);
+        if fields == MAX_FIELDS || message.len() - batch_start + len + 1 > MAX_HEADER {
+            message.push(b'\n');
+            batch_start = message.len();
+            message.extend_from_slice(prefix.as_bytes());
             fields = 0;
         }
-        message.push_str(&line);
-        message.push_str(end);
+        let framing = if batch_start == 0 {
+            1
+        } else {
+            SELECTION.len() + 3
+        };
+        if message.len() + len + framing > MAX_SELECTION {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        message.extend_from_slice(line.as_bytes());
+        message.extend_from_slice(end.as_bytes());
         fields += 1;
+        count += 1;
     }
-    message.push('\n');
-    writer.write_all(message.as_bytes())?;
-    if transaction {
+    if count == 0 && !paths.is_empty() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    message.push(b'\n');
+    if batch_start != 0 {
+        writeln!(writer, "{SELECTION}")?;
+    }
+    writer.write_all(&message)?;
+    if batch_start != 0 {
         writer.write_all(b"\n")?;
     }
-    Ok(())
+    Ok(count)
 }
 
 /// A complete UTF-8 line; the limit includes the LF. EOF or a limit is never a terminator.
@@ -143,15 +164,16 @@ pub(super) enum Header {
 }
 
 pub(super) fn read_header(r: &mut impl BufRead, app: &str) -> Option<Header> {
-    let mut header = r.take(MAX_HEADER as u64);
-    let first = line(&mut header, MAX_LINE)?;
+    let mut selection = r.take(MAX_SELECTION as u64);
+    let first = line(&mut selection, MAX_LINE)?;
     if first == SELECTION {
-        // Stage only path bytes until commit. The connection-wide byte and time
-        // limits already bound the selection, even when it has many short paths.
+        // Stage only path bytes until commit. A fresh cap for each batch sits
+        // inside the complete selection's byte limit and the same read deadline.
         let mut paths = String::new();
         let mut batches = 0;
         loop {
-            let next = line(&mut header, MAX_LINE)?;
+            let mut batch = (&mut selection).take(MAX_HEADER as u64);
+            let next = line(&mut batch, MAX_LINE)?;
             if next.is_empty() {
                 return (batches >= 2).then(|| {
                     Header::Selection(paths.split_terminator('\n').map(Request::new).collect())
@@ -160,7 +182,7 @@ pub(super) fn read_header(r: &mut impl BufRead, app: &str) -> Option<Header> {
             if next != app {
                 return None;
             }
-            let batch = fields(&mut header)?;
+            let batch = fields(&mut batch)?;
             if batch.is_empty() {
                 return None;
             }
@@ -174,6 +196,8 @@ pub(super) fn read_header(r: &mut impl BufRead, app: &str) -> Option<Header> {
             batches += 1;
         }
     }
+    let first_bytes = MAX_SELECTION as u64 - selection.limit();
+    let mut header = selection.take(MAX_HEADER as u64 - first_bytes);
     (first == app).then(|| fields(&mut header).map(Header::Message))?
 }
 
@@ -269,13 +293,34 @@ mod tests {
     fn a_selection_requires_a_commit_after_the_last_batch() {
         let paths: Vec<_> = (0..300).map(|i| PathBuf::from(i.to_string())).collect();
         let mut bytes = Vec::new();
-        write_paths("app", &paths, &mut bytes).unwrap();
+        assert_eq!(write_paths("app", &paths, &mut bytes).unwrap(), paths.len());
         assert!(matches!(
             read_header(&mut Cursor::new(&bytes), "app"),
             Some(Header::Selection(requests)) if requests.len() == paths.len()
         ));
         assert_eq!(bytes.pop(), Some(b'\n'));
         assert!(read_header(&mut Cursor::new(&bytes), "app").is_none());
+    }
+
+    #[test]
+    fn a_selection_enforces_the_batch_limit_and_the_overall_limit_separately() {
+        let path = std::path::absolute("note.md").unwrap();
+        let mut field = path.to_str().unwrap().to_owned();
+        field.push_str(&"x".repeat(MAX_LINE - field.len() - 1));
+        field.push('\n'); // Exactly 64 KiB on the wire.
+        let batch = format!("app\n{}\n", field.repeat(15));
+        let marker = format!("{SELECTION}\n");
+        for count in [2, 8] {
+            let input = format!("{marker}{}\n", batch.repeat(count));
+            assert!(matches!(
+                read_header(&mut input.as_bytes(), "app"),
+                Some(Header::Selection(paths)) if paths.len() == 15 * count
+            ));
+        }
+        let too_big = format!("{marker}{}\n", batch.repeat(9));
+        assert!(read_header(&mut too_big.as_bytes(), "app").is_none());
+        let too_wide = format!("{marker}{batch}app\n{}\n\n", field.repeat(16));
+        assert!(read_header(&mut too_wide.as_bytes(), "app").is_none());
     }
 
     #[test]
@@ -379,7 +424,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let settings = dir.join("settings.ini");
         let private = super::super::directory(&settings, true).unwrap();
-        let path = super::super::port_file(&settings);
+        let path = super::super::authenticated_port_file(&settings);
         std::fs::write(&path, b"12345").unwrap();
         assert!(
             Record::load(&private).is_none(),

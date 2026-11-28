@@ -72,10 +72,21 @@ from a previous launch. Unix checks the effective-user
 owner and requires a 0700 directory with no group/other access to the files. macOS also
 checks the extended ACL on the handles and refuses allow entries even with mode 0600.
 Windows rejects reparse points and requires the user SID and a protected owner-only ACL.
-The endpoint lives in `instance-v2` beside the settings, regardless of launch environment.
-A settings folder on a filesystem that keeps no owner, mode or ACL (FAT or exFAT, some network
-shares) cannot hold a private endpoint: `listen` returns `None` there and every launch opens
-its own window, where builds before authentication handed over.
+The endpoint normally lives in `instance-v2` beside the settings, regardless of launch environment.
+If that directory cannot be made private or its locks are unavailable, the listener uses a
+private runtime endpoint keyed by a hash of the canonical settings **folder**, not the settings
+file. A primary record or a lock that might still be held blocks fallback after a claim
+error, even if the primary cannot be opened. Linux prefers the standard login runtime
+directory `/run/user/<uid>` and otherwise uses an owner-only `/tmp/mdshared-runtime-<uid>`.
+Neither `XDG_RUNTIME_DIR` nor `TMPDIR` overrides those locations. Snap and Flatpak builds
+with a private `/tmp` do not share that fallback with unsandboxed builds. macOS uses the
+private user temp directory reported by `confstr(_CS_DARWIN_USER_TEMP_DIR)`, not shared `/tmp`.
+Windows uses a private directory under `LOCALAPPDATA`. Senders check the same candidates.
+A temp cleaner can remove idle temp endpoints and make their listeners undiscoverable;
+the library does not run a keepalive timer.
+If no usable private location exists, `listen` returns `None`; it never publishes a key in a
+public directory. `single::port_file(settings)` still gives the historical decimal
+`instance.port` path, not the authenticated record.
 On Linux the record and lock names carry a hash of `/etc/machine-id`, falling back to
 `/var/lib/dbus/machine-id` and then the kernel hostname. They also carry the network namespace
 inode when readable, so separate loopback namespaces do not contend. On macOS they use
@@ -95,17 +106,17 @@ publication. Windows accepts the current user's legacy files
 or files owned by Administrators when that group is the token's default owner. Other users
 may have read access but not write or control access; SYSTEM and local administrators are
 already privileged. The v2 directory and files still require a protected, user-only ACL.
-An owner-only Unix settings directory may contain
-a legacy port file made group-writable by umask `0002`; it is used only for that bare probe.
-No paths or live text go to a legacy listener;
-`deliver` returns `Older` and `forward` and `send` return false. Restart and registration only
-wait if the predecessor actually holds the legacy lock. On Unix both the record and lock
-must be owner-private to delay registration; readable records are only liveness hints.
-Registration then retries in the
-background for up to ten seconds, then publishes the independent endpoint even if the old
-lock is still held. An
-unlocked legacy port on Unix (including a reused port) is only a liveness hint and never delays
-registration. A later legacy launch cannot overwrite the authenticated record, but unchanged
+On Unix the old build did not lock its lock file. A decimal port in a regular file owned by the
+current user (including mode 0644 or 0664), plus a successful bare connection, is a liveness hint
+for restart and deferral. Until a new listener publishes, a reused port can also give that hint.
+No paths or live text go to a legacy listener; `deliver` returns `Older` and `forward` and `send`
+return false. Registration waits in the background for up to ten seconds, holding its own
+lifetime lock but not the publication gate. Senders do not wait for a deferred listener. At the
+deadline it publishes an independent endpoint even if the old listener is still detected.
+On Unix the new listener tries to remove the decimal record it superseded, checking that
+it has not changed before removing it, so a port left behind does not keep supplying the
+same liveness hint.
+A later legacy launch cannot overwrite the authenticated record, but unchanged
 legacy binaries can still open a separate window because they do not know the new transport.
 
 The older-build examples below describe **payload** compatibility, not a plaintext retry.
@@ -179,19 +190,25 @@ mdview
 - Sending: `sister::send` connects with a 300 ms limit. The sender has two seconds for the
   challenge, then up to four seconds to upload the proof, header and text. It starts a
   fresh acknowledgement timer that covers the receiver's remaining header and text
-  windows (two seconds each) and the two-second acknowledgement window, with a small
-   margin. A single worker handles every request in arrival order, even if it needs no
-   filesystem check. A stalled lookup can hold up later requests; a late result or a full
-   queue drops only that message. A send that discovers the public channel is closed releases
-   the instance lock before closing the request socket and stopping the listener.
-   If the sender disconnects after queueing, the window still receives the request.
-   The `*_guarded` listener functions return a receiver that releases its registration when
-   dropped, even if no more requests arrive. The original receiver-returning functions
-   retain their behavior.
-   `single::forward` sends large file selections as batches on one authenticated connection.
-   The complete selection must fit in 1 MiB, with at most 256 paths per batch. The receiver
-   buffers just the path bytes until the final marker, discards incomplete or invalid
-   selections, and acknowledges only after queueing the whole selection.
+  windows (two seconds each) and its acknowledgement budget, with a small margin.
+  That budget is two seconds for up to 256 paths, plus one millisecond per additional
+  path, capped at ten seconds. A single worker handles every request in arrival order,
+  even if it needs no filesystem check. A stalled lookup can hold up later requests;
+  a late result or a full queue drops only that message. A send that discovers the public
+  channel is closed releases the instance lock before closing the request socket and
+  stopping the listener. If the sender disconnects after queueing, the window still
+  receives the request.
+  The `*_guarded` listener functions return a receiver that releases its registration when
+  dropped, even if no more requests arrive. The original receiver-returning functions
+  retain their behavior.
+- File selections: `single::forward` sends large file selections as batches on one
+  authenticated connection. Each batch must fit in 1 MiB and contain at most 256 paths.
+  The complete selection, including framing, must fit in 8 MiB. The sender skips paths
+  that cannot be framed (such as paths containing a newline or exceeding the line limit).
+  A nonempty selection with no frameable paths returns false; a genuinely empty selection
+  is still a no-op. The receiver buffers just the path bytes until the final marker,
+  discards incomplete or invalid selections, and acknowledges only after queueing the
+  whole selection.
   The 200 KB loopback round trip is measured in a test.
 
 Why older receivers are safe. An old receiver reads the name line and then lines up to the first
@@ -252,13 +269,12 @@ mdview
   (`listen_requests_waking`; `listen_waking`, which gives paths, never sees one) and answers
   `ok doc` instead of `ok`.
 
-Why older builds are safe. An older receiver finds only option lines, so no file: it delivers
-nothing and answers `ok`. The sender asked about a document and wants `ok doc`, so
-`deliver` returns `Delivery::Older` (and `send` false): the editor says that this mdview cannot
-show a document that has no file, and ends the link. The saved message does carry a path, as
-`?path=` with `?follow`: to an older receiver it is an ordinary live update for a file it does
-not show, which does nothing. An older *sender* never writes `?doc=`. A test against a copy of
-the old listener shows both answers.
+`Delivery::Older` means the running instance is an older build that cannot be reached over the
+authenticated protocol. This can happen for a plain file or a follow request as well as a
+fileless document; an editor message should describe the unreachable build, not assume the
+document has no file. An authenticated receiver that answers `ok` instead of `ok doc` also
+reports `Older` for a document request. An older *sender* never writes `?doc=`. Tests against
+a copy of the old payload reader cover the two acknowledgements separately from authentication.
 
 ### A view closed
 

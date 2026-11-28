@@ -86,19 +86,21 @@ fn dropping_a_guarded_receiver_allows_immediate_relisten_without_sending() {
 }
 
 #[test]
-fn dropping_a_guarded_receiver_releases_the_gate_before_deferred_publication() {
+fn dropping_a_guarded_receiver_releases_its_lifetime_lock_before_deferred_publication() {
     let path = scratch("guarded-deferred-relisten");
     let settings = path.join("settings.ini");
     let legacy = legacy_start(&path);
-    #[cfg(unix)]
-    legacy.1.try_lock().unwrap();
-    assert!(legacy_predecessor(&settings));
-    let first = listen_requests_waking_guarded(APP, &settings, || {}).unwrap();
-    assert!(!port_file(&settings).exists());
+    assert!(legacy::predecessor(&settings, CONNECT));
+    let (waiting, release) = pause_legacy();
+    let first = listen_on(APP, &settings, waiting);
+    assert!(!authenticated_port_file(&settings).exists());
     drop(first);
-    let second = listen_unresolved_requests_waking_guarded(APP, &settings, || {})
-        .expect("drop released the gate");
+    _ = release.send(());
+    let (waiting, release) = pause_legacy();
+    let second = listen_on(APP, &settings, waiting);
     drop(legacy);
+    release.send(()).unwrap();
+    await_publication(&second);
     let request = Request::document("replacement", "");
     assert_eq!(deliver_request(APP, &settings, &request), Delivery::Taken);
     assert_eq!(second.recv_timeout(READ_DEADLINE).unwrap().doc, request.doc);
@@ -127,7 +129,7 @@ fn discovery_opens_the_gate_and_lifetime_lock_read_only() {
 }
 
 #[test]
-fn a_refused_second_batch_does_not_deliver_the_first_batch() {
+fn a_selection_past_the_overall_limit_does_not_deliver_any_batch() {
     let path = scratch("refused-selection");
     let settings = path.join("settings.ini");
     let rx = listen_unresolved_requests_waking(APP, &settings, || {}).unwrap();
@@ -135,15 +137,113 @@ fn a_refused_second_batch_does_not_deliver_the_first_batch() {
     for _ in 0..15 {
         base.push("x".repeat(200));
     }
-    // The first 256 paths fit under 1 MiB. Reading the second batch crosses the
-    // total selection cap, even though both batches would fit separately.
-    let paths: Vec<_> = (0..400).map(|i| base.join(format!("{i}.md"))).collect();
+    // Each batch is under 1 MiB, but their combined size exceeds 8 MiB.
+    let paths: Vec<_> = (0..3_000).map(|i| base.join(format!("{i}.md"))).collect();
     assert!(!forward(APP, &settings, &paths));
     let next = Request::new(path.join("next.md"));
     assert_eq!(deliver_request(APP, &settings, &next), Delivery::Taken);
     assert_eq!(rx.recv_timeout(READ_DEADLINE).unwrap(), next);
     assert!(rx.try_recv().is_err());
     retire(path, rx);
+}
+
+#[test]
+fn forwarding_a_selection_over_one_mebibyte_delivers_all_its_batches() {
+    let path = scratch("wide-selection");
+    let settings = path.join("settings.ini");
+    let mut base = path.clone();
+    for _ in 0..15 {
+        base.push("x".repeat(200));
+    }
+    let paths: Vec<_> = (0..400).map(|i| base.join(format!("{i}.md"))).collect();
+    assert!(paths.iter().map(|p| p.as_os_str().len()).sum::<usize>() > 1024 * 1024);
+    let rx = listen_unresolved_requests_waking(APP, &settings, || {}).unwrap();
+    assert!(forward(APP, &settings, &paths));
+    for expected in paths {
+        assert_eq!(rx.recv_timeout(READ_DEADLINE).unwrap().path, expected);
+    }
+    assert!(rx.try_recv().is_err());
+    retire(path, rx);
+}
+
+#[test]
+fn a_nonempty_selection_of_only_unframeable_paths_is_refused() {
+    let path = scratch("unframeable-selection");
+    let settings = path.join("settings.ini");
+    let rx = listen_unresolved_requests_waking(APP, &settings, || {}).unwrap();
+    let one = path.join("one.md");
+    let two = path.join("two.md");
+    let bad = [
+        path.join("line\nbreak.md"),
+        path.join("x".repeat(64 * 1024)),
+    ];
+    let selection = [one.clone(), bad[0].clone(), bad[1].clone(), two.clone()];
+    assert!(forward(APP, &settings, &selection));
+    assert_eq!(rx.recv_timeout(READ_DEADLINE).unwrap().path, one);
+    assert_eq!(rx.recv_timeout(READ_DEADLINE).unwrap().path, two);
+    assert!(!forward(APP, &settings, &bad));
+    assert!(forward(APP, &settings, &[]));
+    assert!(rx.try_recv().is_err());
+    retire(path, rx);
+}
+
+#[cfg(windows)]
+const RUNTIME_CHILD: &str = "MDSHARED_TEST_RUNTIME_CHILD";
+
+#[cfg(windows)]
+#[test]
+fn a_nonprivate_settings_endpoint_uses_a_private_runtime_fallback() {
+    let path = scratch("runtime-fallback");
+    let runtime = path.join("runtime");
+    drop(Directory::open(&runtime, true).unwrap());
+    let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+    command
+        .args([
+            "--ignored",
+            "--exact",
+            "single::overlap_tests::fixture::probe_the_private_runtime_fallback",
+        ])
+        .env(RUNTIME_CHILD, &path)
+        .env("LOCALAPPDATA", &runtime);
+    let output = command.output().unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && stdout.contains("1 passed"),
+        "{stdout}"
+    );
+    remove(path);
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "run with a scratch runtime environment by the fallback test"]
+fn probe_the_private_runtime_fallback() {
+    let Some(root) = std::env::var_os(RUNTIME_CHILD).map(PathBuf::from) else {
+        return;
+    };
+    let runtime = root.join("runtime");
+    let settings = root.join("one.ini");
+    let blocked = private_dir(&settings);
+    fs::create_dir(&blocked).unwrap();
+    assert!(directory(&settings, false).is_none());
+    let listener = listen_unresolved_requests_waking_guarded(APP, &settings, || {}).unwrap();
+    let second = root.join("two.ini");
+    assert!(alive(&second));
+    assert!(listen(APP, &second).is_none());
+    let request = Request::document("two", "Two");
+    assert_eq!(deliver_request(APP, &second, &request), Delivery::Taken);
+    assert_eq!(listener.recv_timeout(READ_DEADLINE).unwrap(), request);
+    drop(listener);
+    let runtime = runtime.join("mdshared-instance-v2");
+    let mut endpoints = runtime.read_dir().unwrap();
+    let endpoint = endpoints.next().unwrap().unwrap().path();
+    assert!(
+        endpoints.next().is_none(),
+        "one endpoint per settings folder"
+    );
+    let dir = Directory::open(&endpoint, false).expect("private runtime endpoint");
+    assert!(Record::load(&dir).is_some());
+    assert!(blocked.read_dir().unwrap().next().is_none());
 }
 
 #[test]
@@ -178,15 +278,15 @@ const REGISTRATION_CHILD: &str = "MDSHARED_TEST_REGISTRATION_CHILD";
 
 #[cfg(target_os = "linux")]
 #[test]
-fn discovery_and_contention_ignore_xdg_runtime_dir() {
+fn discovery_and_contention_ignore_runtime_environment() {
     let path = scratch("registration-environment");
     let settings = path.join("new-directory/settings.ini");
     let runtime = path.join("runtime");
     drop(Directory::open(&runtime, true).unwrap());
-    let recorded = port_file(&settings);
+    let recorded = authenticated_port_file(&settings);
     assert!(!recorded.exists());
     let rx = listen_requests_waking(APP, &settings, || {}).unwrap();
-    assert_eq!(port_file(&settings), recorded);
+    assert_eq!(authenticated_port_file(&settings), recorded);
     assert!(recorded.is_file());
     assert!(recorded.starts_with(settings.parent().unwrap()));
     let child = || {
@@ -211,9 +311,11 @@ fn discovery_and_contention_ignore_xdg_runtime_dir() {
             .env("MDSHARED_TEST_SETTINGS", &settings)
             .env("MDSHARED_TEST_PORT", &recorded);
         if with_runtime {
-            command.env("XDG_RUNTIME_DIR", &runtime);
+            command
+                .env("XDG_RUNTIME_DIR", &runtime)
+                .env("TMPDIR", &runtime);
         } else {
-            command.env_remove("XDG_RUNTIME_DIR");
+            command.env_remove("XDG_RUNTIME_DIR").env_remove("TMPDIR");
         }
         let output = command.output().unwrap();
         let stdout = String::from_utf8_lossy(&output.stdout);
@@ -240,7 +342,12 @@ fn probe_registration_from_another_environment() {
     }
     let settings = PathBuf::from(std::env::var_os("MDSHARED_TEST_SETTINGS").unwrap());
     let recorded = PathBuf::from(std::env::var_os("MDSHARED_TEST_PORT").unwrap());
-    assert_eq!(port_file(&settings), recorded);
+    let [Some((login, false)), Some((temp, true))] = record::runtime_bases() else {
+        panic!("both fixed Unix candidates must be checked");
+    };
+    assert_eq!(login.parent(), Some(Path::new("/run/user")));
+    assert_eq!(temp.parent(), Some(Path::new("/tmp")));
+    assert_eq!(authenticated_port_file(&settings), recorded);
     assert!(alive(&settings));
     assert!(listen(APP, &settings).is_none());
     assert_eq!(
@@ -251,33 +358,22 @@ fn probe_registration_from_another_environment() {
 
 #[cfg(unix)]
 #[test]
-fn a_readable_legacy_record_or_lock_is_not_authority_to_delay_publication() {
-    use std::os::unix::fs::PermissionsExt;
-    let path = scratch("legacy-readable-not-private");
+fn a_legacy_symlink_cannot_establish_liveness_or_delay_publication() {
+    let path = scratch("legacy-symlink");
     let settings = path.join("settings.ini");
-    let port = path.join("instance.port");
     let (listener, lock) = legacy_start(&path);
-    lock.try_lock().unwrap();
-    let mode = fs::Permissions::from_mode;
-    assert!(legacy_predecessor(&settings));
-    fs::set_permissions(&port, mode(0o644)).unwrap();
-    assert!(alive(&settings));
-    assert!(
-        !legacy_predecessor(&settings),
-        "a readable port is only a hint"
-    );
-    fs::set_permissions(&port, mode(0o600)).unwrap();
-    lock.set_permissions(mode(0o644)).unwrap();
-    assert!(alive(&settings));
-    assert!(
-        !legacy_predecessor(&settings),
-        "a readable lock is not authority"
-    );
+    let port = port_file(&settings);
+    let moved = path.join("other.port");
+    fs::rename(&port, &moved).unwrap();
+    std::os::unix::fs::symlink(&moved, &port).unwrap();
+    assert!(!alive(&settings));
+    assert!(!legacy::predecessor(&settings, CONNECT));
     let rx = listen_requests_waking(APP, &settings, || {}).unwrap();
     assert!(
-        port_file(&settings).is_file(),
+        authenticated_port_file(&settings).is_file(),
         "publication was not deferred"
     );
+    assert!(port.is_symlink());
     drop((listener, lock));
     retire(path, rx);
 }
@@ -338,7 +434,7 @@ fn a_readable_windows_legacy_lock_needs_a_live_port_and_never_defers() {
         .unwrap();
 
     let request = Request::document("legacy", "");
-    assert!(!legacy_predecessor(&settings));
+    assert!(!legacy::predecessor(&settings, CONNECT));
     assert_eq!(deliver_request(APP, &settings, &request), Delivery::Older);
     listener.set_nonblocking(true).unwrap();
     let (mut probe, _) = listener.accept().unwrap();
@@ -349,7 +445,7 @@ fn a_readable_windows_legacy_lock_needs_a_live_port_and_never_defers() {
     assert_eq!(deliver_request(APP, &settings, &request), Delivery::Nobody);
     let rx = listen_requests_waking(APP, &settings, || {}).unwrap();
     assert!(
-        port_file(&settings).is_file(),
+        authenticated_port_file(&settings).is_file(),
         "publication was not deferred"
     );
     drop(lock);
@@ -361,7 +457,7 @@ const LEGACY_UMASK_CHILD: &str = "MDSHARED_TEST_LEGACY_UMASK_CHILD";
 
 #[cfg(unix)]
 #[test]
-fn a_group_writable_legacy_record_is_probed_only_in_owner_only_settings() {
+fn the_owner_of_a_legacy_record_can_be_probed_under_umask_0002() {
     let root = scratch("legacy-umask");
     create_private(&root.join("ordinary"));
     create_private(&root.join("group-writable"));
@@ -411,7 +507,7 @@ fn probe_a_legacy_record_created_under_umask_0002() {
                 .permissions()
                 .mode()
                 & 0o777,
-            0o600
+            0o644
         );
     }
     drop(listener);
@@ -429,14 +525,8 @@ fn probe_a_legacy_record_created_under_umask_0002() {
     };
 
     fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
-    assert_eq!(deliver_request(APP, &settings, &request), Delivery::Nobody);
-    assert_eq!(
-        accept_legacy_probe(&listener).unwrap_err().kind(),
-        io::ErrorKind::WouldBlock
-    );
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
     assert_eq!(deliver_request(APP, &settings, &request), Delivery::Older);
-    assert!(!legacy_predecessor(&settings));
+    assert!(legacy::predecessor(&settings, CONNECT));
     let mut probe = accept_legacy_probe(&listener).unwrap();
     probe.set_read_timeout(Some(CONNECT)).unwrap();
     assert_eq!(probe.read(&mut [0; 1]).unwrap(), 0, "no payload");
