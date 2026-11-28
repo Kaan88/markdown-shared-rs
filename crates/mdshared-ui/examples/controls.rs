@@ -1,6 +1,7 @@
 //! Everyday controls at work: the four kinds of push button and their states, an icon button with
 //! a tooltip, a menu button, a split button and a framed text field with its icon, clear button
-//! and error state.
+//! and error state. The second section adds a tri-state check box, radio group and removable
+//! chip. `controls_specimen` renders the static sheet without starting a window.
 //! `cargo run -p mdshared-ui --features host --example controls [-- --seconds N]`, and with
 //! `--features host,a11y` its accessibility tree too.
 //!
@@ -20,15 +21,20 @@ use mdshared_ui::controls::button::{self, Button, Kind, Look as ButtonLook};
 use mdshared_ui::controls::field::{self, FramedField};
 use mdshared_ui::controls::icon_button::{self, IconButton};
 use mdshared_ui::controls::menu_button::{self, Half, MenuButton, SplitButton, SplitLook};
+use mdshared_ui::cursor::Cursor;
 use mdshared_ui::focus::Focus;
-use mdshared_ui::gfx::{Face, Painter, Rect};
+use mdshared_ui::gfx::{Face, Gfx, Painter, Rect};
 use mdshared_ui::host::{self, App, Config, Cx, Event};
 use mdshared_ui::keys::KeyName;
 use mdshared_ui::menu::{Item, Menu};
 use mdshared_ui::overlay::Bubble;
 use mdshared_ui::platform;
+use mdshared_ui::textfield::{FieldInput, FieldOutcome};
 use mdshared_ui::theme::{DARK, LIGHT, Palette};
 use mdshared_ui::tooltip::Tooltip;
+
+#[path = "controls/choices.rs"]
+mod choices;
 
 const W: f32 = 760.0;
 const H: f32 = 560.0;
@@ -48,6 +54,7 @@ enum Target {
     Field,
     Clear,
     Validate,
+    Choice(choices::Target),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -66,11 +73,13 @@ struct Demo {
     menu_button: MenuButton,
     split: SplitButton,
     field: FramedField,
+    field_input: FieldInput,
+    gfx: Gfx,
+    choices: choices::Choices,
     /// Where each control was drawn last frame, for the hit test before the next one. The clear
     /// button is in it before the field, so it takes its presses.
     hits: Vec<(Target, Rect)>,
-    /// The text field's caret stops, from the last frame (the painter measures them).
-    stops: Vec<f32>,
+    pointer: Option<(f32, f32)>,
     blink: Option<Duration>,
     hover: Option<Target>,
     pressed: Option<Target>,
@@ -113,7 +122,10 @@ impl Demo {
                 f
             },
             hits: Vec::new(),
-            stops: Vec::new(),
+            field_input: FieldInput::new(),
+            gfx: Gfx::new(),
+            choices: choices::Choices::new(),
+            pointer: None,
             blink: platform::caret_blink_time(),
             hover: None,
             pressed: None,
@@ -136,6 +148,7 @@ impl Demo {
             .iter()
             .find(|(_, r)| r.contains(x, y))
             .map(|&(t, _)| t)
+            .or_else(|| self.choices.hit(x, y).map(Target::Choice))
     }
 
     fn open_menu(&mut self, from: Target, anchor: Rect, items: Vec<Item<Cmd>>) {
@@ -210,7 +223,7 @@ impl Demo {
                     println!("validate: searching for \"{}\"", self.field.text());
                 }
             }
-            Target::Field | Target::Clear => {}
+            Target::Field | Target::Clear | Target::Choice(_) => {}
         }
     }
 
@@ -265,9 +278,45 @@ impl App for Demo {
     }
 
     fn event(&mut self, cx: &mut Cx<'_, ()>, e: Event) {
+        if self.menu.is_none() {
+            let r = self.field_rect();
+            let outcome = self.field.input_event(
+                cx,
+                &mut self.field_input,
+                &mut self.gfx,
+                r,
+                self.focus.is_focused(Target::Field),
+                &e,
+            );
+            if outcome == FieldOutcome::Focus {
+                self.focus.focus(Target::Field);
+                self.tip.hide();
+                self.pressed = None;
+            }
+            if let Event::PointerMove { x, y } = e {
+                let cursor = if !self.field_input.is_dragging()
+                    && !self.field_input.menu_open()
+                    && self.field.clear_rect(r).is_some_and(|r| r.contains(x, y))
+                {
+                    Cursor::Hand
+                } else {
+                    self.field_input
+                        .cursor_at(self.field.input_area(r, cx.scale()), (x, y))
+                        .unwrap_or(Cursor::Default)
+                };
+                cx.set_cursor(cursor);
+            }
+            if outcome.taken() {
+                return;
+            }
+        }
         match e {
             Event::PointerMove { x, y } => {
+                self.pointer = Some((x, y));
                 let t = self.target_at(x, y);
+                if matches!(t, Some(Target::Choice(choices::Target::Radio))) {
+                    cx.request_redraw_all();
+                }
                 if t != self.hover {
                     println!("pointer over {t:?}");
                     self.hover = t;
@@ -289,6 +338,7 @@ impl App for Demo {
                 self.timers(cx);
             }
             Event::PointerLeave => {
+                self.pointer = None;
                 self.hover = None;
                 self.tip.hide();
                 cx.request_redraw_all();
@@ -315,31 +365,12 @@ impl App for Demo {
                     }
                 }
                 self.tip.hide();
-                if self.field_rect().contains(x, y) {
-                    self.focus.focus(Target::Field);
-                    self.focus.pointer_used();
-                    let r = self.field_rect();
-                    match self.field.press(r, x, y) {
-                        field::Hit::Clear => {
-                            println!(
-                                "the clear button is held; letting go on it empties the field"
-                            );
-                            self.pressed = Some(Target::Clear);
-                        }
-                        field::Hit::Text => {
-                            self.pressed = Some(Target::Field);
-                            let area = self.field.text_rect(r);
-                            let stops = self.stops.clone();
-                            self.field.field_mut().press(x - area.x, &stops, false);
-                        }
-                        field::Hit::Outside => {}
-                    }
-                    cx.request_redraw_all();
-                    return;
-                }
                 let t = self.target_at(x, y);
                 self.pressed = t;
                 if let Some(t) = t {
+                    if let Target::Choice(target) = t {
+                        self.choices.press(target, x, y);
+                    }
                     // A split button is one Tab stop: its chevron takes the focus to the main
                     // half, which is declared, not to an id the focus model has never seen.
                     let focused = match t {
@@ -364,29 +395,12 @@ impl App for Demo {
                     cx.request_redraw_all();
                     return;
                 }
-                if self
-                    .pressed
-                    .is_some_and(|p| matches!(p, Target::Field | Target::Clear))
-                {
-                    let r = self.field_rect();
-                    if self.field.release(r, x, y) {
-                        // A preedit, if the input method was composing one, is the caller's to
-                        // reset: this model cannot reach the window's IME.
-                        println!("the clear button emptied the field; it keeps the keyboard");
-                    }
-                    if self.pressed == Some(Target::Clear) {
-                        self.pressed = None;
-                        cx.request_redraw_all();
-                        return;
-                    }
-                }
                 let t = self.target_at(x, y);
-                if let (Some(pressed), Some(released)) = (self.pressed, t)
-                    && pressed == released
-                {
-                    self.activate(released);
+                match self.pressed.take() {
+                    Some(Target::Choice(target)) => self.choices.release(target, x, y),
+                    Some(pressed) if t == Some(pressed) => self.activate(pressed),
+                    _ => {}
                 }
-                self.pressed = None;
                 cx.request_redraw_all();
             }
             Event::Key(k) => {
@@ -421,23 +435,11 @@ impl App for Demo {
                     return;
                 }
                 if self.focus.is_focused(Target::Field)
-                    && let Some(name) = &k.name
+                    && k.name == Some(KeyName::Escape)
+                    && !k.repeat
                 {
-                    let outcome = self
-                        .field
-                        .key(name, k.mods, k.text.as_deref(), true, k.repeat);
-                    match outcome {
-                        field::Outcome::Cleared => {
-                            println!("Escape cleared the field; it keeps the keyboard");
-                        }
-                        field::Outcome::Used(_) => {}
-                        field::Outcome::Unused => {
-                            if *name == KeyName::Escape {
-                                self.focus.blur();
-                                println!("Escape left the field");
-                            }
-                        }
-                    }
+                    self.focus.blur();
+                    println!("Escape left the field");
                     cx.request_redraw_all();
                     return;
                 }
@@ -445,11 +447,13 @@ impl App for Demo {
                     return;
                 };
                 let Some(name) = &k.name else { return };
+                self.focus.key_used();
                 // A held Enter or Space presses the control once.
                 if k.repeat && matches!(name, KeyName::Enter | KeyName::Space) {
                     return;
                 }
                 match t {
+                    Target::Choice(target) => self.choices.key(target, name, k.mods, k.repeat),
                     Target::Menu => {
                         if menu_button::key(name, k.mods) != menu_button::Press::None {
                             self.activate(t);
@@ -470,12 +474,6 @@ impl App for Demo {
                 }
                 cx.request_redraw_all();
             }
-            Event::Text(text) => {
-                if self.focus.is_focused(Target::Field) {
-                    self.field.field_mut().insert(&text);
-                    cx.request_redraw_all();
-                }
-            }
             Event::Wake(now) => {
                 if self.until.is_some_and(|u| u <= now) {
                     println!("wake: the seconds are up, closing");
@@ -495,6 +493,15 @@ impl App for Demo {
             }
             Event::Focus(f) => {
                 println!("window focus {f}");
+                if !f {
+                    self.choices.cancel();
+                    self.pressed = None;
+                }
+                cx.request_redraw_all();
+            }
+            Event::PressLost { .. } | Event::Scale(_) => {
+                self.choices.cancel();
+                self.pressed = None;
                 cx.request_redraw_all();
             }
             Event::CloseRequested => {
@@ -504,6 +511,11 @@ impl App for Demo {
             #[cfg(feature = "a11y")]
             Event::Action(req) => {
                 println!("a11y action {:?} on {:?}", req.action, req.target_node);
+                if let Some(t) = self.choices.action(req.action, req.target_node) {
+                    self.focus.focus(Target::Choice(t));
+                    cx.request_redraw_all();
+                    return;
+                }
                 if req.action == accesskit::Action::Click {
                     let t = [
                         (a11y::id("Save"), Target::Button(0)),
@@ -527,6 +539,12 @@ impl App for Demo {
             }
             _ => {}
         }
+    }
+
+    fn timer_fired(&mut self, cx: &mut Cx<'_, ()>, name: &str) {
+        let area = self.field.input_area(self.field_rect(), cx.scale());
+        self.field_input
+            .timer_fired(cx, self.field.field_mut(), &mut self.gfx, area, name);
     }
 
     fn draw(&mut self, cx: &mut Cx<'_, ()>, p: &mut Painter, damage: Rect) {
@@ -704,7 +722,6 @@ impl App for Demo {
             &mut self.field,
             field_look,
         );
-        self.stops = p.caret_stops(Face::Ui, field::TEXT, &self.field.field().display());
         if field_look.focused {
             cx.animating(fr);
         }
@@ -725,6 +742,12 @@ impl App for Demo {
             },
         );
 
+        for ctl in self.choices.targets() {
+            self.focus.add(Target::Choice(ctl));
+        }
+        self.choices
+            .draw(p, &pal, &self.focus, self.pointer, self.pressed, hc);
+
         let help = format!(
             "Tab moves, Enter/Space presses, Down opens a menu, Escape clears the field. \
              Keyboard: {:?}. Frames: {}",
@@ -737,6 +760,7 @@ impl App for Demo {
         if let Some(menu) = self.menu.as_mut() {
             menu.draw_in(p, &pal, page);
         }
+        self.field_input.draw_menu(p, &pal, page);
         // And the tooltip, while the pointer rests on the icon button.
         if let Some(over) = self.tip.shown() {
             let text = over.text.clone();
@@ -762,7 +786,9 @@ impl App for Demo {
             a11y::id("Clear"),
             a11y::id("Validate"),
         ];
-        tree.add(root, a11y::window(cx.title(), cx.scale(), ids.to_vec()));
+        let mut root_children = ids.to_vec();
+        root_children.extend(self.choices.nodes(tree));
+        tree.add(root, a11y::window(cx.title(), cx.scale(), root_children));
         for (i, b) in self.buttons.iter().enumerate() {
             let r = self
                 .hits
@@ -838,6 +864,7 @@ impl App for Demo {
             Some(Target::Split(_)) => a11y::id("Run"),
             Some(Target::Field) | Some(Target::Clear) => a11y::id("Field"),
             Some(Target::Validate) => a11y::id("Validate"),
+            Some(Target::Choice(t)) => self.choices.node_focused(t).unwrap_or(root),
             None => root,
         }
     }
