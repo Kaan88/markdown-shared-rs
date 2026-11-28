@@ -1,5 +1,6 @@
 //! The window host at work (roadmap W1):
-//! `cargo run -p mdshared-ui --features host --example host [-- --seconds N]`, and with
+//! `cargo run -p mdshared-ui --features host --example host [-- --seconds N --wrapped-tip --dark]`,
+//! and with
 //! `--features host,a11y` on Windows its accessibility tree too.
 //!
 //! One window: a title row with the caption buttons (drag it, double-click it, rest on the
@@ -9,7 +10,8 @@
 //! worker thread that sends a message every second through the host's proxy. Each frame prints
 //! the rectangle it drew, and each thing the window does is printed, so a run with nobody
 //! looking still shows the damage, the wake-ups and the messages. `--seconds N` closes it after
-//! N seconds by a timer of the host.
+//! N seconds by a timer of the host. Use `--wrapped-tip` to see a longer tooltip on the button
+//! and `--dark` to draw the demo in the dark palette.
 
 use std::time::{Duration, Instant};
 
@@ -22,12 +24,14 @@ use mdshared_ui::gfx::{Face, Painter, Rect};
 use mdshared_ui::host::{self, App, Button, Config, Cx, Event};
 use mdshared_ui::overlay::Bubble;
 use mdshared_ui::textfield::{FieldColors, TextField};
-use mdshared_ui::theme::{LIGHT, Palette};
+use mdshared_ui::theme::{DARK, LIGHT, Palette};
 use mdshared_ui::{platform, window};
 
 /// How long the pointer rests on the button before its tooltip shows.
 const TIP_DELAY: Duration = Duration::from_millis(600);
 const TIP_TEXT: &str = "Prints hello on stdout";
+const WRAPPED_TIP_TEXT: &str = "Prints hello on stdout and adds one to the hello count. The \
+                                worker keeps sending ticks whether or not you press the button.";
 
 enum Msg {
     Tick(u32),
@@ -51,6 +55,7 @@ struct Demo {
     hover: Option<Target>,
     hover_since: Option<Instant>,
     tip: bool,
+    wrapped_tip: bool,
     pressed: Option<Target>,
     hellos: u32,
     ticks: u32,
@@ -134,8 +139,16 @@ impl Demo {
     fn hide_tip(&mut self, cx: &mut Cx<'_, Msg>) {
         if self.tip {
             self.tip = false;
-            let w = cx.size().0;
-            cx.request_redraw(tip_band(w));
+            self.redraw_tip(cx);
+        }
+    }
+
+    fn redraw_tip(&self, cx: &mut Cx<'_, Msg>) {
+        if self.wrapped_tip {
+            // The tip can extend past the band once it is more than one line high.
+            cx.request_redraw_all();
+        } else {
+            cx.request_redraw(tip_band(cx.size().0));
         }
     }
 }
@@ -279,7 +292,7 @@ impl App for Demo {
                 {
                     println!("wake: tooltip");
                     self.tip = true;
-                    cx.request_redraw(tip_band(w));
+                    self.redraw_tip(cx);
                 }
                 self.timers(cx);
             }
@@ -405,7 +418,11 @@ impl App for Demo {
         );
 
         if self.tip {
-            Bubble::tip(p, TIP_TEXT, HELLO, w, h).draw(p, &pal);
+            if self.wrapped_tip {
+                Bubble::tip_wrapped(p, WRAPPED_TIP_TEXT, HELLO, w, h, 340.0).draw(p, &pal);
+            } else {
+                Bubble::tip(p, TIP_TEXT, HELLO, w, h).draw(p, &pal);
+            }
         }
     }
 
@@ -430,13 +447,18 @@ impl App for Demo {
 fn main() {
     let mut args = std::env::args().skip(1);
     let mut seconds = None;
+    let mut wrapped_tip = false;
+    let mut pal = LIGHT;
     while let Some(a) = args.next() {
-        if a == "--seconds" {
-            seconds = args.next().and_then(|s| s.parse().ok());
+        match a.as_str() {
+            "--seconds" => seconds = args.next().and_then(|s| s.parse().ok()),
+            "--wrapped-tip" => wrapped_tip = true,
+            "--dark" => pal = DARK,
+            _ => {}
         }
     }
     let demo = Demo {
-        pal: LIGHT,
+        pal,
         field: TextField::new(),
         field_focused: true,
         stops: Vec::new(),
@@ -444,6 +466,7 @@ fn main() {
         hover: None,
         hover_since: None,
         tip: false,
+        wrapped_tip,
         pressed: None,
         hellos: 0,
         ticks: 0,
