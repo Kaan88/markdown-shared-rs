@@ -4,6 +4,32 @@ One section per feature that was added to the shared crates after both applicati
 them. Each says what it is, how the applications use it, and what was not verified. The summary
 for a release is in [next/shared-more.md](next/shared-more.md).
 
+## File parts of a note into existing notes (`mdshared_app::parts`)
+
+Build one prompt from the source's non-blank lines and the destination outlines. The numbered
+source is never shortened; if the prompt is too large, try with every destination reduced to
+headings, then refuse with both byte counts. No path is needed. The app picks the eligible files,
+supplies their headings, and keeps the source and numbered destinations in the same order when
+reading the answer. `split::answer::check_ranges` uses the split's block boundaries but returns
+strict range results per answer entry. The existing split plan still takes its original route.
+
+The plan has separate ticks for source ranges and new headings, whose words may be renamed.
+The preview and proof preserve the original destination bytes and only permit source lines,
+separating breaks, and the exact regenerated lines of ticked headings. The source composer
+takes the number of each destination that succeeded (including verified unchanged duplicates):
+anything else stays. With an originally unterminated source, omit the new final separator
+and any empty lines that would leave a final break. A part that would move an unclosed source
+fence is blocked, so it cannot turn later insertions into code.
+
+The Windows headless tests exercise the whole contract, including 400 generated answers and
+400 byte strings. Four tests failed as expected when line-zero rejection, Turkish plural
+folding, blank-line collapse and exact heading comparison were temporarily disabled.
+In 100 timed release runs on a 200,000-byte source, 200 parts, fifty new headings and five
+destinations, checks took 0.88 ms median (0.93 ms p95); composing and proving all output
+texts took 0.25 ms median (0.29 ms p95). All ten AGENTS.md checks and the catalogue check
+passed on Windows with Rust 1.99.1. No model, editor integration, or real-file writes are
+exercised here; Linux and macOS have not been run.
+
 ## Mouse editing in settings text rows (`mdshared_ui::settings`)
 
 Both the single-page `Form` and `pages::Form` can opt into the single-line field's shaped

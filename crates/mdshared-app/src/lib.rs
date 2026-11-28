@@ -6,8 +6,8 @@
 //! (`pool`), a folder's entries as a file manager's list (`dirlist`) and the watcher that says
 //! what changed in one (`dirwatch`), the small texts of sizes,
 //! counts, times and dates (`fmt`), updating the application
-//! in place, crash reports, and the cut of a document into notes at its headings (`split`). No
-//! window system and no Markdown parser.
+//! in place, crash reports, cutting a document into notes (`split`), and filing its lines
+//! into existing notes (`parts`). No window system and no Markdown parser.
 //!
 //! The default `full` feature keeps all application plumbing available. Without default features,
 //! only `notes`, `wikilink` and their `files` and `paths` helpers are built.
@@ -44,6 +44,8 @@ pub mod library;
 #[cfg(feature = "full")]
 pub mod moves;
 pub mod notes;
+#[cfg(feature = "full")]
+pub mod parts;
 pub mod paths;
 #[cfg(feature = "full")]
 pub mod places;
