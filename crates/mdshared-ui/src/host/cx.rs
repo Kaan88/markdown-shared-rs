@@ -1,15 +1,21 @@
 //! What an application may ask of the host during a call: the [`Cx`], and the state it shares
 //! with the loop.
 
-use std::time::Instant;
+use std::{rc::Rc, time::Instant};
 
 use mdshared_app::backdrop::Backdrop;
+use mdshared_text::image::Image;
+use winit::raw_window_handle::RawWindowHandle;
 use winit::window::Window;
 
 use super::Proxy;
+use super::children::Children;
 use super::frame::{Damage, Deadlines, Visibility};
 use super::timers::NamedTimers;
 use crate::anim::Animator;
+use crate::child_window::{
+    CaptureSource, Error as ChildError, Id as ChildId, SetBounds, Visibility as ChildVisibility,
+};
 use crate::corners::Corners;
 use crate::cursor::Cursor;
 use crate::frost;
@@ -50,6 +56,7 @@ pub(super) struct Shared {
     pub(super) shown: bool,
     /// Where the resize band is off ([`Cx::set_no_resize`]).
     pub(super) no_resize: Vec<Rect>,
+    pub(super) children: Children,
 }
 
 /// The host's side of the loop that an [`App`](super::App) may touch during a call: what it asks
@@ -202,8 +209,9 @@ impl<M: 'static> Cx<'_, M> {
         self.st.size
     }
 
-    /// Whether the window has the keyboard. True for the first frame, which is drawn before the
-    /// window is shown and as the system will show it (see the [module](super)).
+    /// Whether the window or a registered native child has the keyboard. True for the first
+    /// frame, which is drawn before the window is shown and as the system will show it (see
+    /// the [module](super)).
     pub fn focused(&self) -> bool {
         self.st.focused
     }
@@ -239,6 +247,66 @@ impl<M: 'static> Cx<'_, M> {
     /// monitor). Do not make it visible or change its decorations.
     pub fn window(&self) -> &Window {
         self.window
+    }
+
+    /// Registers a Win32 child of [`window`](Self::window) on this thread, without taking
+    /// ownership or changing the window yet. Enable [`Config::native_children`](super::Config::native_children)
+    /// first and create the child hidden or already outside the client area. Give it a slot in
+    /// `draw`; unregister before destroying or reparenting it, so a reused native handle cannot
+    /// stand for an earlier child.
+    /// Linux and macOS return [`ChildError::Unsupported`].
+    pub fn register_child(&mut self, child: RawWindowHandle) -> Result<ChildId, ChildError> {
+        self.st.children.register(self.window, child, None)
+    }
+
+    /// Like [`register_child`](Self::register_child), with the OS bounds method of an engine
+    /// that needs to resize its own contents as well as its outer window. The host uses this
+    /// method instead of moving the HWND itself; the host still manages native visibility.
+    /// Prefer a [`Weak`](std::rc::Weak) reference from the adapter to that engine.
+    pub fn register_child_with_bounds(
+        &mut self,
+        child: RawWindowHandle,
+        bounds: Rc<dyn SetBounds>,
+    ) -> Result<ChildId, ChildError> {
+        self.st.children.register(self.window, child, Some(bounds))
+    }
+
+    /// Stops managing `child` and forgets any pending placement, without hiding or destroying it.
+    /// Returns false if it was not registered.
+    pub fn unregister_child(&mut self, child: ChildId) -> bool {
+        self.st.children.remove(child)
+    }
+
+    /// During [`App::draw`](super::App::draw), submits a logical slot for `child`. A frame applies
+    /// the last submission for each child before presenting, even with several damage pieces.
+    /// Omitting a child leaves its last placement alone. Submit `Hidden` when changing to a page
+    /// without it and include the old and new slots in the frame's damage when they need repainting.
+    /// A failed native move is not cached; the host attempts to hide the child and a later
+    /// submission can try again. The application must not move or hide a registered child itself.
+    pub fn place_child(
+        &mut self,
+        child: ChildId,
+        slot: Rect,
+        visibility: ChildVisibility,
+    ) -> Result<(), ChildError> {
+        if self.drawing.is_none() {
+            return Err(ChildError::NotDrawing);
+        }
+        self.st.children.place(child, slot, visibility)
+    }
+
+    /// Prints the still-shown child at its last applied placement, even if this frame has
+    /// queued a hide. Call once before covering it, then keep and draw the returned opaque
+    /// RGBA image under the overlay. For a composed parent capture, call before presenting
+    /// the overlay, or it may already be in the image. The native call is synchronous and may fail or return
+    /// incomplete pixels for some children; the application decides its fallback. Never
+    /// captures implicitly. An input bitmap over 64 MiB is refused, including for a parent crop.
+    pub fn capture_child(
+        &self,
+        child: ChildId,
+        source: CaptureSource,
+    ) -> Result<Image, ChildError> {
+        self.st.children.capture(child, source)
     }
 
     /// Starts moving the window with the pointer: call it from the

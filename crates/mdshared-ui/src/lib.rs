@@ -12,7 +12,8 @@
 //! ([`focus`]), animation ([`anim`]), the look as a user setting ([`appearance`]), pictures kept
 //! at their drawn size ([`picture`]), and with the
 //! feature `a11y` an accessibility tree built from the same models (`a11y`). No window loop; the
-//! application owns that, or hands it for one window to `host` (feature `host`).
+//! application owns that, or hands it for one window to `host` (feature `host`), with opt-in
+//! placement of native children (`child_window`).
 //! `docs/CATALOGUE.md` lists every module with its
 //! entry points.
 
@@ -23,6 +24,8 @@ pub mod appearance;
 pub mod blur;
 pub mod cf_html;
 pub mod check;
+#[cfg(feature = "host")]
+pub use host::child_window;
 pub mod chrome;
 pub mod clicks;
 pub mod colour_picker;
