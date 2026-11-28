@@ -59,6 +59,45 @@ fn hover(c: &Cascade<u8>, level: usize) -> Option<usize> {
     c.menu(level).unwrap().hover
 }
 
+#[test]
+fn context_menu_radio_marks_survive_reopening_and_activation_leaves_selection_to_the_caller() {
+    let mut c = Cascade::new_marked(
+        vec![
+            MarkedNode::new(Item::new(1, "Repeat").checked(false)),
+            MarkedNode::new(Item::new(2, "Preset").radio(false)),
+            MarkedNode::submenu(
+                Item::new(3, "Playback order"),
+                vec![
+                    MarkedNode::new(Item::new(4, "In order").radio(true)),
+                    MarkedNode::new(Item::new(5, "Shuffle").radio(false)),
+                    Node::new(Item::new(6, "Reset")).into(),
+                ],
+            ),
+        ],
+        Rect::new(100.0, 100.0, 0.0, 0.0),
+    );
+    place(&mut c, AREA);
+    let root = c.menu(0).unwrap();
+    assert!(!root.is_radio(0) && root.is_radio(1) && !root.items[1].checked);
+    assert_eq!(c.key(&KeyName::End), Outcome::Changed);
+    for _ in 0..2 {
+        assert_eq!(c.key(&KeyName::Right), Outcome::Changed);
+        place(&mut c, AREA);
+        let order = c.menu(1).unwrap();
+        assert!(order.is_radio(0) && order.is_radio(1) && !order.is_radio(2));
+        assert!(order.items[0].checked && !order.items[1].checked);
+        assert_eq!(c.key(&KeyName::Home), Outcome::Changed);
+        assert_eq!(c.key(&KeyName::Down), Outcome::Changed);
+        assert_eq!(c.key(&KeyName::Enter), Outcome::Chosen(5));
+        let (x, y) = on(&c, 1, 1);
+        assert_eq!(c.click(x, y), Outcome::Chosen(5));
+        let order = c.menu(1).unwrap();
+        assert!(order.items[0].checked && !order.items[1].checked);
+        assert_eq!(c.key(&KeyName::Left), Outcome::Changed);
+        assert_eq!(c.depth(), 1);
+    }
+}
+
 // ---- geometry ----------------------------------------------------------------------------------
 
 #[test]

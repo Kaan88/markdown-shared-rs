@@ -957,6 +957,206 @@ fn one_lead_puts_the_mark_and_the_icon_in_one_column_before_the_label() {
     const { assert!(!Look::ROUNDED.one_lead && !Look::FLAT.one_lead) };
 }
 
+const RADIO_AREA: Rect = Rect::new(0.0, 0.0, 280.0, 200.0);
+const RADIO_PALETTES: [(Palette, bool); 4] = [
+    (crate::theme::LIGHT, false),
+    (crate::theme::DARK, false),
+    (crate::tokens::HIGH_CONTRAST_LIGHT, true),
+    (crate::tokens::HIGH_CONTRAST_DARK, true),
+];
+
+fn mark_items() -> [Item<u8>; 4] {
+    [
+        Item::new(0, "Follow cursor").checked(true),
+        Item::new(1, "Repeat").checked(false),
+        Item::new(2, "In order").icon(crate::glyph::PLAY),
+        Item::new(3, "Shuffle").icon(crate::glyph::PLAY_END),
+    ]
+}
+
+fn radio_menu() -> Menu<u8> {
+    let [on, off, order, shuffle] = mark_items();
+    Menu::new_marked(
+        [
+            on.into(),
+            off.into(),
+            order.radio(true),
+            shuffle.radio(false),
+        ],
+        25.0,
+        22.0,
+        false,
+    )
+}
+
+fn mark_bitmap(scale: f32) -> Bitmap {
+    Bitmap::new((RADIO_AREA.w * scale) as u32, (RADIO_AREA.h * scale) as u32)
+}
+
+#[test]
+fn a_radio_dot_changes_only_its_check_column_beside_toggles_and_icons() {
+    for scale in [1.0, 1.5] {
+        for (pal, high_contrast) in RADIO_PALETTES {
+            for one_lead in [false, true] {
+                for hover in [None, Some(2)] {
+                    let [on, off, order, shuffle] = mark_items();
+                    // The same menu before radio marks, with the selected choice left blank.
+                    // In a shared lead column the selected mark takes the icon's place.
+                    let order = if one_lead { order.icon("") } else { order };
+                    let mut blank = Menu::new(
+                        vec![on, off, order.checked(false), shuffle.checked(false)],
+                        25.0,
+                        22.0,
+                        false,
+                    );
+                    let mut menu = radio_menu();
+                    let look = Look {
+                        one_lead,
+                        ..Look::ROUNDED
+                    };
+                    let mut gfx = Gfx::new();
+                    let mut render = |m: &mut Menu<u8>| {
+                        let mut b = mark_bitmap(scale);
+                        b.clear(pal.page);
+                        m.set_look(look);
+                        m.set_high_contrast(high_contrast);
+                        m.hover = hover;
+                        m.draw_in(&mut Painter::new(&mut b, &mut gfx, scale), &pal, RADIO_AREA);
+                        b
+                    };
+                    let (actual, blank) = (render(&mut menu), render(&mut blank));
+                    let r = menu.row_rect(2);
+                    let cx = (r.x + if one_lead { 15.0 } else { 18.0 }) * scale;
+                    let cy = r.cy() * scale;
+                    let ink = if high_contrast && hover.is_some() {
+                        pal.on_accent
+                    } else {
+                        pal.accent
+                    };
+                    assert_eq!(pixel(&actual, cx, cy), ink);
+                    let mut changed = 0;
+                    let width = actual.width as usize;
+                    for (i, (actual, blank)) in actual
+                        .pixels
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .zip(blank.pixels.as_chunks::<4>().0)
+                        .enumerate()
+                    {
+                        if actual != blank {
+                            let dx = (i % width) as f32 + 0.5 - cx;
+                            let dy = (i / width) as f32 + 0.5 - cy;
+                            assert!(dx.hypot(dy) <= 3.5 * scale + 1.0, "{dx}, {dy} at {scale}x");
+                            changed += 1;
+                        }
+                    }
+                    assert!(changed as f32 >= 25.0 * scale * scale);
+                    assert!(!menu.is_radio(0) && !menu.is_radio(1) && !menu.is_radio(4));
+                    assert!(menu.is_radio(2) && menu.is_radio(3));
+                    assert!(menu.items[2].checked && !menu.items[3].checked);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_menu_without_radios_keeps_the_previous_pixels() {
+    for scale in [1.0, 1.5] {
+        for (pal, high_contrast) in RADIO_PALETTES {
+            for one_lead in [false, true] {
+                let look = Look {
+                    one_lead,
+                    ..Look::ROUNDED
+                };
+                let mut menu = Menu::new(mark_items().into(), 25.0, 22.0, false).with_look(look);
+                menu.hover = Some(0);
+                menu.set_high_contrast(high_contrast);
+                let mut actual = mark_bitmap(scale);
+                let mut gfx = Gfx::new();
+                actual.clear(pal.page);
+                menu.draw_in(
+                    &mut Painter::new(&mut actual, &mut gfx, scale),
+                    &pal,
+                    RADIO_AREA,
+                );
+
+                // The former drawing, for this menu with both marks and icons, no separators,
+                // hints or scrolling. Keep its lead positions and glyph independent of the
+                // mark-kind code.
+                let mut old = mark_bitmap(scale);
+                old.clear(pal.page);
+                let mut p = Painter::new(&mut old, &mut gfx, scale);
+                let rect = Rect::new(25.0, 22.0, 180.0, 138.0);
+                assert_eq!(menu.rect(), rect);
+                p.shadow_with(rect, 8.0, pal.dark, 1.0);
+                p.frame(rect, 8.0, pal.popup, pal.popup_line);
+                let clip = p.clip(rect);
+                for (i, item) in menu.items.iter().enumerate() {
+                    let r = Rect::new(30.0, 27.0 + 32.0 * i as f32, 170.0, 32.0);
+                    let strong = i == 0 && high_contrast;
+                    let ink = |c| if strong { pal.on_accent } else { c };
+                    if i == 0 {
+                        p.rbox(r, 5.0, if strong { pal.accent } else { pal.hover });
+                    }
+                    let mark = r.x + if one_lead { 15.0 } else { 18.0 };
+                    if item.checked {
+                        p.icon(crate::glyph::CHECK, 14.0, mark, r.cy(), ink(pal.accent));
+                    }
+                    if !item.icon.is_empty() && (!one_lead || !item.checked) {
+                        let icon = if one_lead { mark } else { mark + 20.0 };
+                        p.icon(item.icon, 14.0, icon, r.cy(), ink(pal.muted));
+                    }
+                    let label = r.x + if one_lead { 30.0 } else { 56.0 };
+                    p.text(
+                        Face::Ui,
+                        13.5,
+                        label,
+                        r.cy(),
+                        &item.label,
+                        ink(pal.text),
+                        r.right() - label - 8.0,
+                    );
+                }
+                p.restore(clip);
+                assert!(
+                    actual.pixels == old.pixels,
+                    "{scale}x, {one_lead}, {high_contrast}, dark {}",
+                    pal.dark
+                );
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "writes menu radio specimens for visual review"]
+fn menu_radio_specimen() {
+    let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/specimen");
+    std::fs::create_dir_all(&out).expect("the specimen folder");
+    for (scale, file) in [(1.0, "menu-radio-1x.png"), (1.5, "menu-radio-1_5x.png")] {
+        let w = 2.0 * RADIO_AREA.w;
+        let h = 2.0 * RADIO_AREA.h;
+        let mut b = Bitmap::new((w * scale) as u32, (h * scale) as u32);
+        let mut gfx = Gfx::new();
+        let mut p = Painter::new(&mut b, &mut gfx, scale);
+        for (i, (pal, high_contrast)) in RADIO_PALETTES.into_iter().enumerate() {
+            let area = Rect::new(
+                (i % 2) as f32 * RADIO_AREA.w,
+                (i / 2) as f32 * RADIO_AREA.h,
+                RADIO_AREA.w,
+                RADIO_AREA.h,
+            );
+            let mut menu = radio_menu().around(Rect::new(area.x + 25.0, area.y + 22.0, 0.0, 0.0));
+            p.fill(area, pal.page);
+            menu.set_high_contrast(high_contrast);
+            menu.draw_in(&mut p, &pal, area);
+        }
+        b.write_png(&out.join(file)).expect("the sheet");
+    }
+}
+
 #[test]
 fn a_looks_text_size_sizes_the_labels_and_the_menu() {
     let long = "A label long enough to set the width of its menu";
