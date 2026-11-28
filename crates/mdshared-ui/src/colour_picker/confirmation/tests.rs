@@ -248,3 +248,29 @@ fn confirmation_specimen() {
         }
     }
 }
+
+#[test]
+fn picker_focus_names_the_button_or_else_the_part() {
+    let (mut p, l) = open();
+    assert_eq!(p.picker_focus(), PickerFocus::Square);
+    let order = [
+        PickerFocus::Square,
+        PickerFocus::Hue,
+        PickerFocus::Hex,
+        PickerFocus::Apply,
+        PickerFocus::Cancel,
+    ];
+    for k in 1..=order.len() * 2 {
+        p.key_with_confirmation(&KeyName::Tab, Mods::default(), None);
+        assert_eq!(p.picker_focus(), order[k % order.len()]);
+        assert_eq!(
+            p.confirmation_focus().is_some(),
+            k % order.len() >= 3,
+            "{k}"
+        );
+    }
+    p.press_with_confirmation(&l, l.apply.cx(), l.apply.cy());
+    assert_eq!(p.picker_focus(), PickerFocus::Apply);
+    p.press_with_confirmation(&l, l.picker.hue.cx(), l.picker.hue.cy());
+    assert_eq!(p.picker_focus(), PickerFocus::Hue);
+}
