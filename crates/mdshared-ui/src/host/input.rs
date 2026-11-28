@@ -1,14 +1,15 @@
 //! winit's input reduced to the toolkit's: device positions to logical px, buttons, the wheel,
 //! and the click count. Pure, so `host_tests.rs` tests it without a window.
 
-use std::time::{Duration, Instant};
-
 use winit::event::{MouseButton, MouseScrollDelta};
 
 use super::{Button, Event, WHEEL_LINE};
+use crate::clicks::ClickCounter;
 
-/// Where the click count stops: a triple click is the most anything reads.
-pub(super) const MAX_CLICKS: u32 = 3;
+#[cfg(test)]
+pub(super) use crate::clicks::MAX_CLICKS;
+pub(super) use crate::clicks::click_slop;
+pub(super) type Clicks = ClickCounter<Button>;
 
 /// A scale that is a positive number, else 1.
 pub(super) fn clean_scale(s: f64) -> f32 {
@@ -38,6 +39,50 @@ pub(super) fn button(b: MouseButton) -> Option<Button> {
     })
 }
 
+/// The buttons the application was told went down ([`Event::Press`]) and not yet up: what the
+/// host tells it was lost ([`Event::PressLost`]) when the window loses the keyboard with a
+/// button still held. winit 0.30 on Windows sends no release then (`WM_CAPTURECHANGED` only
+/// resets a count), so without it a drag would stay held until the next release, wherever and
+/// whenever that comes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct Held(u8);
+
+/// The order the buttons are told in, and their bits.
+const BUTTONS: [Button; 5] = [
+    Button::Left,
+    Button::Right,
+    Button::Middle,
+    Button::Back,
+    Button::Forward,
+];
+
+fn bit(b: Button) -> u8 {
+    1 << BUTTONS.iter().position(|&k| k == b).unwrap_or(0)
+}
+
+impl Held {
+    /// `b` went down (and the application was told).
+    pub(super) fn press(&mut self, b: Button) {
+        self.0 |= bit(b);
+    }
+
+    /// `b` went up. A release of a button not held (one that came after it was lost, or a
+    /// press the application was not told of) changes nothing.
+    pub(super) fn release(&mut self, b: Button) {
+        self.0 &= !bit(b);
+    }
+
+    /// Takes the buttons held, left, right, middle, back, forward in that order, and holds
+    /// none.
+    pub(super) fn take(&mut self) -> Vec<Button> {
+        let held = std::mem::take(&mut self.0);
+        BUTTONS
+            .into_iter()
+            .filter(|&b| held & bit(b) != 0)
+            .collect()
+    }
+}
+
 /// A wheel's movement as [`Event::Wheel`]: notches times [`WHEEL_LINE`], or a touchpad's device
 /// px as logical px; Shift turns a vertical wheel sideways. winit's sign is kept: positive moves
 /// the content right or down (a wheel turned away from the user).
@@ -59,47 +104,5 @@ pub(super) fn wheel(delta: MouseScrollDelta, scale: f32, shift: bool) -> Event {
         dx: dx as f32,
         dy: dy as f32,
         precise,
-    }
-}
-
-/// How far, in logical px each way, a press may be from the one before and still count towards
-/// a double click: half the system's double-click rectangle (`size`, device px) at `scale`.
-pub(super) fn click_slop(size: (u32, u32), scale: f32) -> (f32, f32) {
-    let s = clean_scale(f64::from(scale));
-    (size.0 as f32 / 2.0 / s, size.1 as f32 / 2.0 / s)
-}
-
-/// Counts the presses of one button that make a double or triple click.
-#[derive(Clone, Copy, Debug, Default)]
-pub(super) struct Clicks {
-    last: Option<(Instant, (f32, f32), Button)>,
-    count: u32,
-}
-
-impl Clicks {
-    /// A press of `button` at `at` (logical px) at `now`: 1 for a first press, one more for each
-    /// that follows within `interval` and `slop` px each way of the one before, up to
-    /// [`MAX_CLICKS`], where it stays while the run goes on.
-    pub(super) fn press(
-        &mut self,
-        now: Instant,
-        at: (f32, f32),
-        button: Button,
-        interval: Duration,
-        slop: (f32, f32),
-    ) -> u32 {
-        let again = self.last.is_some_and(|(t, p, b)| {
-            b == button
-                && now.saturating_duration_since(t) <= interval
-                && (at.0 - p.0).abs() <= slop.0
-                && (at.1 - p.1).abs() <= slop.1
-        });
-        self.count = if again {
-            (self.count + 1).min(MAX_CLICKS)
-        } else {
-            1
-        };
-        self.last = Some((now, at, button));
-        self.count
     }
 }

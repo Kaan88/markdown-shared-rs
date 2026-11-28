@@ -93,7 +93,7 @@ fn read_limited(path: &Path, max_bytes: usize) -> Result<Vec<u8>, LoadError> {
         return Err(LoadError::TooLarge);
     }
     let mut bytes = Vec::with_capacity(len as usize);
-    file.take(max_bytes as u64 + 1)
+    file.take((max_bytes as u64).saturating_add(1))
         .read_to_end(&mut bytes)
         .map_err(io_error)?;
     if bytes.len() > max_bytes {
@@ -180,7 +180,7 @@ pub fn create_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
         Err(e) => return Err(e),
     }
-    let (mut file, temp) = create_temporary(path)?;
+    let (mut file, temp) = create_temporary(path, None)?;
     let written = file
         .write_all(bytes)
         .and_then(|()| file.flush())
@@ -218,8 +218,8 @@ pub fn create_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
 }
 
 /// Writes `bytes` over the file at `path`, or makes it when it is not there: the write for a
-/// file of the owner's (a rewrite, its undo, a library file, a moved note), where
-/// [`crate::settings::write_atomic`] is the write for the app's own settings files.
+/// file of the owner's (a rewrite, its undo, a library file, a moved note). With the `full`
+/// feature, `settings::write_atomic` is the write for the application's own settings files.
 ///
 /// The bytes go to a temporary name of this function's own beside the file (`name.part`, or a
 /// name with the process id in it), made with `create_new`, so a file of the owner's called
@@ -256,7 +256,7 @@ pub fn replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
             format!("the file is read-only: {}", path.display()),
         ));
     }
-    let (mut file, temp) = create_temporary(&target)?;
+    let (mut file, temp) = create_temporary(&target, old.as_ref())?;
     let written = file
         .write_all(bytes)
         .and_then(|()| file.flush())
@@ -297,7 +297,13 @@ fn already_exists(path: &Path) -> io::Error {
 }
 
 /// Opens a temporary file beside `path` that did not exist, or says why none could be made.
-fn create_temporary(path: &Path) -> io::Result<(std::fs::File, PathBuf)> {
+/// On Unix, with `like`, it is made with that file's mode bits from the start (less what the
+/// process's umask takes away), so a file only its owner may read is never written out under
+/// a mode others may read, not even until its permissions are put on it.
+fn create_temporary(
+    path: &Path,
+    like: Option<&std::fs::Permissions>,
+) -> io::Result<(std::fs::File, PathBuf)> {
     let mut last = None;
     for attempt in 0..TEMP_TRIES {
         let Some(temp) = temporary_name(path, attempt) else {
@@ -306,11 +312,16 @@ fn create_temporary(path: &Path) -> io::Result<(std::fs::File, PathBuf)> {
                 "the path has no file name to write the temporary beside",
             ));
         };
-        match std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temp)
-        {
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        if let Some(like) = like {
+            use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+            options.mode(like.mode() & 0o777);
+        }
+        #[cfg(not(unix))]
+        let _ = like;
+        match options.open(&temp) {
             Ok(file) => return Ok((file, temp)),
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => last = Some(e),
             Err(e) => return Err(e),

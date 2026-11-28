@@ -1,6 +1,10 @@
 //! A single-line text field for the hand-drawn UI. It owns the text, the caret, the selection and
 //! the horizontal scroll; the app feeds it keys, pasted text and mouse positions, and draws it with
-//! a [`Painter`]. No clipboard or windowing code lives here.
+//! a [`Painter`]. [`FieldInput`] is all of one field's input for an application: the mouse
+//! (through [`Pointer`]), the right-click menu it opens and draws, the keys, and the one
+//! deadline; start there. [`Pointer`] alone adds mouse editing, and
+//! [`TextField::context_menu`] supplies the items for a popup the application owns, for a
+//! caller that wires those pieces itself. No windowing code lives here.
 //!
 //! # The caret's blink
 //!
@@ -41,6 +45,19 @@ use crate::anim::{Animator, AsId};
 use crate::gfx::{Face, Painter, Rect, Rgb};
 use crate::keys::{KeyName, Mods};
 use std::time::Duration;
+
+mod context;
+mod diagnostic;
+mod draw;
+mod input;
+mod line;
+mod pointer;
+
+#[cfg(test)]
+pub(crate) use context::paste_fixture;
+pub use context::{ContextAction, EditLabels, MAX_PASTE_BYTES};
+pub use input::{FieldArea, FieldInput, FieldOutcome, INPUT_TIMER};
+pub use pointer::{FieldHit, Pointer};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum EditKey {
@@ -85,6 +102,8 @@ pub struct TextField {
     caret: usize,
     /// Byte offset of the other end of the selection; equal to `caret` when nothing is selected.
     anchor: usize,
+    /// Which visual side of a bidi boundary the pointer chose.
+    affinity: Option<parley::Affinity>,
     /// Horizontal scroll in logical px.
     scroll: f32,
     /// What an input method is composing, drawn at the caret until it is committed or dropped.
@@ -102,7 +121,7 @@ const MASK: char = '•';
 /// The text an input method is composing (winit's `Ime::Preedit`): drawn underlined where it will
 /// go, not yet part of the text. `cursor` is the input method's caret or selected clause in it,
 /// byte offsets.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct Preedit {
     pub text: String,
     pub cursor: Option<(usize, usize)>,
@@ -127,6 +146,7 @@ impl TextField {
         TextField::default()
     }
 
+    /// The owner's raw value, including in a secret field. Do not log or export it blindly.
     pub fn text(&self) -> &str {
         &self.text
     }
@@ -143,6 +163,7 @@ impl TextField {
     /// Makes the field a secret one: its text is drawn as dots and cannot be copied or cut.
     pub fn set_secret(&mut self, on: bool) {
         self.secret = on;
+        self.affinity = None;
     }
 
     pub fn is_secret(&self) -> bool {
@@ -161,8 +182,10 @@ impl TextField {
         }
     }
 
-    /// Sets or clears what an input method is composing at the caret. Returns true if it changed.
+    /// Sets or clears what an input method is composing. Invalid cursor offsets are discarded;
+    /// an empty composition clears the preedit. Returns true if the validated state changed.
     pub fn set_preedit(&mut self, preedit: Option<Preedit>) -> bool {
+        let preedit = preedit.and_then(|pre| Preedit::new(pre.text, pre.cursor));
         let changed = self.preedit != preedit;
         self.restart |= changed;
         self.preedit = preedit;
@@ -176,6 +199,7 @@ impl TextField {
     /// Replaces the text, caret at the end, no selection.
     pub fn set_text(&mut self, text: &str) {
         self.restart = true;
+        self.affinity = None;
         self.text = clean(text);
         self.caret = self.text.len();
         self.anchor = self.caret;
@@ -185,6 +209,7 @@ impl TextField {
 
     pub fn clear(&mut self) {
         self.restart = true;
+        self.affinity = None;
         self.preedit = None;
         self.text.clear();
         self.caret = 0;
@@ -194,6 +219,7 @@ impl TextField {
 
     pub fn select_all(&mut self) {
         self.restart = true;
+        self.affinity = None;
         self.anchor = 0;
         self.caret = self.text.len();
     }
@@ -206,22 +232,34 @@ impl TextField {
         (self.caret.min(self.anchor), self.caret.max(self.anchor))
     }
 
+    /// Raw owner access to the selected bytes, including in a secret field. Use
+    /// [`Self::selection_for_export`] for clipboard, drag payloads or other exports.
     pub fn selected_text(&self) -> &str {
         let (a, b) = self.sel_range();
         &self.text[a..b]
+    }
+
+    /// The selected text for export, or `None` when there is no selection or the field is secret.
+    pub fn selection_for_export(&self) -> Option<&str> {
+        (!self.secret && self.has_selection()).then(|| self.selected_text())
     }
 
     /// Inserts typed or pasted text at the caret, replacing the selection. Control characters are
     /// dropped; newlines and tabs become spaces. Returns true if the text changed.
     pub fn insert(&mut self, text: &str) -> bool {
         let clean = clean(text);
+        self.insert_clean(&clean)
+    }
+
+    fn insert_clean(&mut self, clean: &str) -> bool {
         self.restart = true;
+        self.affinity = None;
         self.preedit = None;
         if clean.is_empty() && !self.has_selection() {
             return false;
         }
         let (a, b) = self.sel_range();
-        self.text.replace_range(a..b, &clean);
+        self.text.replace_range(a..b, clean);
         self.caret = a + clean.len();
         self.anchor = self.caret;
         true
@@ -233,6 +271,7 @@ impl TextField {
             return false;
         }
         self.restart = true;
+        self.affinity = None;
         let (a, b) = self.sel_range();
         self.text.replace_range(a..b, "");
         self.caret = a;
@@ -307,6 +346,7 @@ impl TextField {
     /// a selection to its start/end. Returns true if the TEXT changed.
     pub fn key(&mut self, key: EditKey, word: bool, extend: bool) -> bool {
         self.restart = true;
+        self.affinity = None;
         match key {
             EditKey::Left | EditKey::Right | EditKey::Home | EditKey::End => {
                 let (a, b) = self.sel_range();
@@ -352,13 +392,26 @@ impl TextField {
     /// selection (Shift), deletion, Ctrl+A/C/X/V when `clipboard` is on, and typed text. `typed`
     /// is the text the key event produced. `None` when the key is not an editing key (the caller
     /// treats it as its own: Enter, Escape, Up, Down, Tab, a shortcut); otherwise whether the
-    /// TEXT changed. Paste takes the clipboard's first line.
+    /// TEXT changed. Paste takes the first line if it fits [`MAX_PASTE_BYTES`],
+    /// and a line that cleans to nothing can replace a selection. The clipboard is never read
+    /// when `clipboard` is false. Secret fields refuse Copy and Cut.
     pub fn handle_key(
         &mut self,
         key: &KeyName,
         mods: Mods,
         typed: Option<&str>,
         clipboard: bool,
+    ) -> Option<bool> {
+        self.handle_key_with(key, mods, typed, clipboard, &mut context::SystemClipboard)
+    }
+
+    fn handle_key_with(
+        &mut self,
+        key: &KeyName,
+        mods: Mods,
+        typed: Option<&str>,
+        clipboard: bool,
+        source: &mut impl context::Clipboard,
     ) -> Option<bool> {
         let (key, mods) = crate::keys::text_key(key.clone(), mods);
         let key = &key;
@@ -375,24 +428,16 @@ impl TextField {
                 false
             }
             KeyName::Char('c') if mods.ctrl && !mods.alt => {
-                if clipboard && self.has_selection() && !self.secret {
-                    crate::platform::set_clipboard_text(self.selected_text());
+                if clipboard {
+                    self.apply_with(ContextAction::Copy, source);
                 }
                 false
             }
             KeyName::Char('x') if mods.ctrl && !mods.alt => {
-                if clipboard && self.has_selection() && !self.secret {
-                    crate::platform::set_clipboard_text(self.selected_text());
-                    self.delete_selection()
-                } else {
-                    false
-                }
+                clipboard && self.apply_with(ContextAction::Cut, source)
             }
             KeyName::Char('v') if mods.ctrl && !mods.alt => {
-                match crate::platform::clipboard_text().filter(|_| clipboard) {
-                    Some(t) => self.insert(t.lines().next().unwrap_or("")),
-                    None => false,
-                }
+                clipboard && self.paste_first_line(source)
             }
             KeyName::Enter
             | KeyName::Escape
@@ -435,8 +480,15 @@ impl TextField {
     /// Mouse press at `x` logical px from the left edge of the text area (before scroll; the field
     /// adds its own scroll). `stops` is `Painter::caret_stops` for the current text. `extend` is
     /// Shift.
+    ///
+    /// This is only the caret: no drag, no double or triple click, no edge scrolling, no menu.
+    /// An application wiring a field's mouse should use [`FieldInput`], which does all of it.
+    #[deprecated(
+        note = "only the caret: use `textfield::FieldInput` (or `textfield::Pointer`), which also gives the drag, the double and triple click, edge scrolling and the edit menu"
+    )]
     pub fn press(&mut self, x: f32, stops: &[f32], extend: bool) {
         self.restart = true;
+        self.affinity = None;
         let at = self.offset_at(x + self.scroll, stops);
         self.caret = at;
         if !extend {
@@ -444,13 +496,22 @@ impl TextField {
         }
     }
 
-    /// Mouse drag to `x`: extends the selection from the press anchor.
+    /// Mouse drag to `x`: extends the selection from the press anchor. [`FieldInput`] calls the
+    /// shaped equivalent for every move while the button is held; prefer it in an application.
+    #[deprecated(
+        note = "only the caret: use `textfield::FieldInput` (or `textfield::Pointer`), which also gives the drag, the double and triple click, edge scrolling and the edit menu"
+    )]
     pub fn drag(&mut self, x: f32, stops: &[f32]) {
         self.restart = true;
+        self.affinity = None;
         self.caret = self.offset_at(x + self.scroll, stops);
     }
 
-    /// Double click: selects the word (or the run of spaces) at `x`.
+    /// Double click: selects the word (or the run of spaces) at `x`. [`FieldInput`] counts the
+    /// clicks itself and does this, and the triple click; prefer it in an application.
+    #[deprecated(
+        note = "only the caret: use `textfield::FieldInput` (or `textfield::Pointer`), which also gives the drag, the double and triple click, edge scrolling and the edit menu"
+    )]
     pub fn select_word_at(&mut self, x: f32, stops: &[f32]) {
         if self.text.is_empty() {
             return;
@@ -487,113 +548,9 @@ impl TextField {
             b += ch.len_utf8();
         }
         self.restart = true;
+        self.affinity = None;
         self.anchor = a;
         self.caret = b;
-    }
-
-    /// Draws text, selection and caret inside `area` (the text area, already inset from the box
-    /// the caller drew), clipped to it and vertically centred, scrolling horizontally so the caret
-    /// stays visible. A selection and the caret (when `caret_on`) show only when `focused`. When
-    /// the text is empty, `placeholder` is drawn in the placeholder colour.
-    #[allow(clippy::too_many_arguments)]
-    pub fn draw(
-        &mut self,
-        p: &mut Painter,
-        area: Rect,
-        face: Face,
-        size: f32,
-        colors: &FieldColors,
-        placeholder: &str,
-        focused: bool,
-        caret_on: bool,
-    ) {
-        // While an input method composes, its text is drawn in place at the caret, underlined,
-        // with the input method's caret; the selection is not shown.
-        // A secret shows neither its text nor what is being composed for it.
-        let composing = self.preedit.as_ref().filter(|_| focused && !self.secret);
-        let shown: std::borrow::Cow<str> = match composing {
-            Some(pre) => {
-                let mut s = self.text.clone();
-                s.insert_str(self.caret, &pre.text);
-                s.into()
-            }
-            // Owned, so the scroll below can still change.
-            None if self.secret => self.display().into_owned().into(),
-            None => self.text.as_str().into(),
-        };
-        let (caret_b, anchor_b) = match composing {
-            Some(pre) => (self.caret + pre.caret(), self.caret + pre.caret()),
-            None if self.secret => (self.masked(self.caret), self.masked(self.anchor)),
-            None => (self.caret, self.anchor),
-        };
-        let stops = p.caret_stops(face, size, &shown);
-        let total = stops.last().copied().unwrap_or(0.0);
-        let caret_idx = shown[..caret_b].chars().count().min(stops.len() - 1);
-        let anchor_idx = shown[..anchor_b].chars().count().min(stops.len() - 1);
-        let cx = stops[caret_idx];
-
-        // Keep the caret in view, then keep the scroll within the text.
-        let max_scroll = (total + 1.0 - area.w).max(0.0);
-        if cx - self.scroll > area.w - 1.0 {
-            self.scroll = cx - (area.w - 1.0);
-        }
-        if cx < self.scroll {
-            self.scroll = cx;
-        }
-        self.scroll = self.scroll.clamp(0.0, max_scroll);
-
-        let cy = area.cy();
-        let h = size * 1.25;
-        let top = cy - h / 2.0;
-        let old = p.clip(area);
-        let ox = area.x - self.scroll;
-        if shown.is_empty() {
-            p.text(
-                face,
-                size,
-                area.x,
-                cy,
-                placeholder,
-                colors.placeholder,
-                area.w,
-            );
-        } else {
-            if focused && caret_idx != anchor_idx {
-                let (a, b) = (
-                    stops[caret_idx.min(anchor_idx)],
-                    stops[caret_idx.max(anchor_idx)],
-                );
-                p.fill_a(Rect::new(ox + a, top, b - a, h), colors.selection, 0.35);
-            }
-            p.text(face, size, ox, cy, &shown, colors.text, f32::INFINITY);
-            if let Some(pre) = composing {
-                let at = self.caret;
-                p.underline_range(
-                    face,
-                    size,
-                    ox,
-                    cy,
-                    &shown,
-                    at..at + pre.text.len(),
-                    colors.text,
-                );
-                // The clause the input method has selected, a second line under it.
-                if let Some((a, b)) = pre.cursor.filter(|c| c.0 < c.1) {
-                    let a_x = p.measure(face, size, &shown[..at + a]);
-                    let b_x = p.measure(face, size, &shown[..at + b]);
-                    p.fill_a(
-                        Rect::new(ox + a_x, top, b_x - a_x, h),
-                        colors.selection,
-                        0.25,
-                    );
-                }
-            }
-        }
-        if focused && caret_on {
-            let x = if shown.is_empty() { area.x } else { ox + cx };
-            p.fill(Rect::new(x, top, 1.0f32.max(p.px()), h), colors.caret);
-        }
-        p.restore(old);
     }
 
     /// Whether the caret is drawn now, for a caret that blinks at the system's rate: the
@@ -682,21 +639,36 @@ impl TextField {
 
 /// Drops control characters; newlines and tabs become spaces.
 fn clean(text: &str) -> String {
-    text.replace("\r\n", "\n")
-        .chars()
-        .filter_map(|c| match c {
-            '\n' | '\r' | '\t' => Some(' '),
-            c if c.is_control() => None,
-            c => Some(c),
-        })
-        .collect()
+    clean_with(text, true)
+}
+
+/// The legacy secret paste leaves Unicode line and paragraph separators as written.
+fn clean_with(text: &str, unicode_breaks: bool) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\r' => {
+                chars.next_if_eq(&'\n');
+                out.push(' ');
+            }
+            '\n' | '\t' => out.push(' '),
+            '\u{2028}' | '\u{2029}' if unicode_breaks => out.push(' '),
+            c if c.is_control() => {}
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 #[cfg(test)]
+// The tests of the deprecated click-only methods themselves.
+#[allow(deprecated)]
 #[path = "textfield_tests.rs"]
 mod blink_tests;
 
 #[cfg(test)]
+#[allow(deprecated)] // These test the click-only methods as well.
 mod tests {
     use super::*;
 
@@ -746,7 +718,8 @@ mod tests {
         at(&mut f, 5);
         assert_eq!(f.masked(f.caret), 4 * MASK.len_utf8());
         f.select_word_at(1.0, &stops("•••••"));
-        assert_eq!(f.selected_text(), "sk-ğü");
+        assert_eq!(f.caret(), (f.text().len(), 0));
+        assert_eq!(f.selection_for_export(), None);
     }
 
     #[test]

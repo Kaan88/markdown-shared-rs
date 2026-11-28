@@ -12,9 +12,11 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 mod covered;
+mod fixed;
 #[cfg(test)]
 pub(crate) use covered::WHOLE_SHADOW;
 mod painted;
+mod rich;
 mod rounding;
 mod shapes;
 pub(crate) use painted::prepare_image;
@@ -24,7 +26,12 @@ mod turned;
 pub use soft::{LIGHT_SHADOW, Shade, soft_bounds};
 
 pub type Rgb = [u8; 3];
-type Brush = [u8; 4];
+/// One run's brush, as [`TextEngine`] reads it and as [`crate::richtext`] wants it: red, green
+/// and blue, and a fourth byte that is 255 for text on the baseline. `mdshared_text`'s
+/// `RAISED` and `LOWERED` raise or lower the run; `MARKED` (a `<mark>`) only gives the run a
+/// glyph run of its own, so a caller can find its box and draw a highlight behind it — no call
+/// here draws that highlight. The same type as `mdshared_text::text::Brush`.
+pub type Brush = [u8; 4];
 
 pub const fn rgb(hex: u32) -> Rgb {
     [(hex >> 16) as u8, (hex >> 8) as u8, hex as u8]
@@ -85,6 +92,15 @@ pub enum Face {
     Mono,
 }
 
+impl Face {
+    /// The weight a layout of this face asks for: 600 for [`Semibold`](Face::Semibold), 400
+    /// for the others. It is what [`mdshared_text::FixedFonts::has_glyph`] is asked with to know
+    /// whether a [`Gfx::with_fonts`] draws a character in this face.
+    pub fn weight(self) -> f32 {
+        if self == Face::Semibold { 600.0 } else { 400.0 }
+    }
+}
+
 /// Where a wrapped paragraph may break a line: what [`Painter::paragraph_wrapped`] and
 /// [`Painter::paragraph_lines_wrapped`] are told.
 ///
@@ -138,6 +154,9 @@ struct IconMask {
 /// Font contexts, the glyph cache and a cache of laid-out labels. One per window.
 pub struct Gfx {
     fonts: FontContext,
+    /// The family list of a [`Gfx::with_fonts`]: every face asks for it and for nothing else.
+    /// `None` is [`Gfx::new`]'s system families.
+    fixed: Option<FontFamily<'static>>,
     layouts: LayoutContext<Brush>,
     engine: TextEngine,
     cache: HashMap<u64, Rc<Layout<Brush>>>,
@@ -179,6 +198,7 @@ impl Gfx {
         engine.set_subpixel(crate::platform::subpixel_order());
         Gfx {
             fonts: shared_fonts(),
+            fixed: None,
             layouts: LayoutContext::new(),
             engine,
             cache: HashMap::new(),
@@ -225,10 +245,12 @@ impl Gfx {
         } else {
             UI_FAMILY
         };
-        b.push_default(StyleProperty::FontFamily(FontFamily::from(family)));
+        match &self.fixed {
+            Some(list) => b.push_default(StyleProperty::FontFamily(list.clone())),
+            None => b.push_default(StyleProperty::FontFamily(FontFamily::from(family))),
+        }
         b.push_default(StyleProperty::FontSize(size));
-        let weight = if face == Face::Semibold { 600.0 } else { 400.0 };
-        b.push_default(StyleProperty::FontWeight(FontWeight::new(weight)));
+        b.push_default(StyleProperty::FontWeight(FontWeight::new(face.weight())));
         if wrap > 0.0 {
             b.push_default(StyleProperty::LineHeight(LineHeight::FontSizeRelative(
                 1.45,
@@ -238,7 +260,9 @@ impl Gfx {
         if mode == Wrap::Anywhere {
             b.push_default(StyleProperty::OverflowWrap(OverflowWrap::Anywhere));
         }
-        mdshared_text::push_emoji_runs(&mut b, text, family);
+        if self.fixed.is_none() {
+            mdshared_text::push_emoji_runs(&mut b, text, family);
+        }
         let mut layout = b.build(text);
         layout.break_all_lines(if wrap > 0.0 { Some(wrap) } else { None });
         layout.align(Alignment::Start, AlignmentOptions::default());
@@ -635,18 +659,13 @@ impl<'a> Painter<'a> {
 
     /// The width of one line of text, in logical px.
     pub fn measure(&mut self, face: Face, size: f32, text: &str) -> f32 {
-        if text.is_empty() {
-            return 0.0;
-        }
-        self.gfx
-            .layout(face, size * self.scale, [0, 0, 0], 0.0, text)
-            .width()
-            / self.scale
+        self.gfx.measure_at(face, size, text, self.scale)
     }
 
-    /// `text` shortened with an ellipsis so it fits `max` logical px.
+    /// `text` shortened with an ellipsis so it fits `max` logical px. Empty text stays empty,
+    /// however narrow `max` is.
     pub fn elide(&mut self, face: Face, size: f32, text: &str, max: f32) -> String {
-        if self.measure(face, size, text) <= max {
+        if text.is_empty() || self.measure(face, size, text) <= max {
             return text.to_string();
         }
         // Trailing spaces and dots are dropped before the ellipsis, so "notes.md" never reads
@@ -750,7 +769,12 @@ impl<'a> Painter<'a> {
         range: std::ops::Range<usize>,
         c: Rgb,
     ) {
-        if range.start >= range.end || range.end > text.len() {
+        // An end inside a character is no range either (slicing there would panic).
+        if range.start >= range.end
+            || range.end > text.len()
+            || !text.is_char_boundary(range.start)
+            || !text.is_char_boundary(range.end)
+        {
             return;
         }
         let before = self.measure(face, size, &text[..range.start]);
@@ -784,7 +808,12 @@ impl<'a> Painter<'a> {
         range: std::ops::Range<usize>,
         c: Rgb,
     ) {
-        if range.start >= range.end || range.end > text.len() {
+        // An end inside a character is no range either (slicing there would panic).
+        if range.start >= range.end
+            || range.end > text.len()
+            || !text.is_char_boundary(range.start)
+            || !text.is_char_boundary(range.end)
+        {
             return;
         }
         let before = self.measure(face, size, &text[..range.start]);
@@ -1046,19 +1075,39 @@ impl<'a> Painter<'a> {
     /// The x offset of each character boundary of `text` (one entry per `char`, plus the end), in
     /// logical px, for carets and selections in a text field.
     pub fn caret_stops(&mut self, face: Face, size: f32, text: &str) -> Vec<f32> {
-        let mut stops = Vec::with_capacity(text.len() + 1);
-        for (i, _) in text.char_indices() {
-            stops.push(self.measure(face, size, &text[..i]));
-        }
-        stops.push(self.measure(face, size, text));
-        stops
+        self.gfx.caret_stops_at(face, size, text, self.scale)
     }
 }
+
+mod metrics;
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::glyph;
+
+    #[test]
+    fn a_line_under_or_through_a_range_that_ends_inside_a_character_draws_nothing() {
+        let mut gfx = Gfx::new();
+        let mut bmp = Bitmap::new(60, 30);
+        {
+            let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
+            let c: Rgb = [255, 255, 255];
+            p.underline_range(Face::Ui, 13.0, 2.0, 15.0, "aé b", 2..3, c);
+            p.strikethrough_range(Face::Ui, 13.0, 2.0, 15.0, "aé b", 1..2, c);
+        }
+        assert!(bmp.pixels.iter().all(|&b| b == 0), "nothing was drawn");
+    }
+
+    #[test]
+    fn eliding_empty_text_to_a_negative_width_is_empty_text() {
+        let mut gfx = Gfx::new();
+        let mut bmp = Bitmap::new(8, 8);
+        let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
+        assert_eq!(p.elide(Face::Ui, 13.0, "", -5.0), "");
+        assert_eq!(p.elide(Face::Ui, 13.0, "", f32::NAN), "");
+        assert_eq!(p.elide(Face::Ui, 13.0, "abc", -5.0), "…");
+    }
 
     /// Every icon parses to the end, stays on its grid and puts ink on it.
     #[test]

@@ -38,10 +38,14 @@ mod drag_number;
 mod motion;
 pub mod pages;
 mod slider_row;
+mod text_edit;
 
 #[cfg(test)]
 #[path = "settings/colour_tests.rs"]
 mod colour_tests;
+#[cfg(test)]
+#[path = "settings/colour_text_tests.rs"]
+mod colour_text_tests;
 #[cfg(test)]
 #[path = "settings/drag_number_tests.rs"]
 mod drag_number_tests;
@@ -58,7 +62,7 @@ mod unchanged;
 
 /// The value of one control, as it comes back in [`Outcome::Changed`] and goes in
 /// [`Form::set_value`].
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum Value {
     Bool(bool),
     /// An index into the row's options.
@@ -69,7 +73,7 @@ pub enum Value {
 
 /// One row of the form. `id` is the application's own number for the setting; `help` is one line
 /// under the label, or empty.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum Row {
     /// Starts a group; the groups become the category list when there is more than one.
     Header(String),
@@ -114,6 +118,8 @@ pub enum Row {
         button: String,
     },
 }
+
+mod diagnostic;
 
 impl Row {
     pub fn header(text: impl Into<String>) -> Row {
@@ -399,6 +405,7 @@ pub struct Form {
     title: String,
     rows: Vec<Row>,
     fields: Vec<TextField>,
+    text_pointer: text_edit::TextPointer,
     /// A row index, or `rows.len()` for the Close button.
     focus: Option<usize>,
     /// The focus ring shows once the keyboard has been used.
@@ -449,6 +456,7 @@ impl Form {
             title: title.into(),
             rows: Vec::new(),
             fields: Vec::new(),
+            text_pointer: text_edit::TextPointer::default(),
             focus: None,
             focus_visible: false,
             scroll: 0.0,
@@ -517,6 +525,7 @@ impl Form {
     /// the scroll and the focus where they are. Text boxes the user is editing keep their caret
     /// when their text is unchanged.
     pub fn set_rows(&mut self, rows: Vec<Row>) {
+        self.cancel_text_pointer();
         let old_ids: Vec<Option<u32>> = self.rows.iter().map(Row::id).collect();
         let mut old_fields = std::mem::take(&mut self.fields);
         let focus_id = self.focus.and_then(|f| self.rows.get(f)).and_then(Row::id);
@@ -544,10 +553,9 @@ impl Form {
             })
             .collect();
         self.rows = rows;
-        if matches!(self.drag, Drag::Slider(..) | Drag::Number(_)) {
-            // The thumb in hand may now be another row's, or no row's.
-            self.drag = Drag::None;
-        }
+        // The row under a held pointer may now be a different row, or gone.
+        self.drag = Drag::None;
+        self.pressed = None;
         self.close_colour();
         self.stops = vec![Vec::new(); self.rows.len()];
         self.stops_text = vec![String::new(); self.rows.len()];
@@ -620,6 +628,9 @@ impl Form {
     pub fn focus_row(&mut self, id: u32) -> bool {
         match self.rows.iter().position(|r| r.id() == Some(id)) {
             Some(i) => {
+                if self.focus != Some(i) {
+                    self.cancel_text_pointer();
+                }
                 self.focus = Some(i);
                 self.reveal_focus();
                 true
@@ -1003,9 +1014,12 @@ impl Form {
             return Outcome::None;
         };
         let n = options.len() as i32;
+        if n == 0 {
+            return Outcome::None;
+        }
         let next = *value as i32 + d;
         let next = if wrap {
-            next.rem_euclid(n.max(1))
+            next.rem_euclid(n)
         } else {
             next.clamp(0, n - 1)
         };
@@ -1133,6 +1147,7 @@ impl Form {
     /// number or a slider (Ctrl takes bigger steps), Home and End go to the ends, Page Up and
     /// Page Down take big steps of a number or a slider; a text box takes the usual editing keys.
     pub fn key(&mut self, key: &KeyName, mods: Mods, typed: Option<&str>) -> Outcome {
+        self.cancel_text_pointer();
         if let Some(o) = self.colour_key(key, mods, typed) {
             return o;
         }
@@ -1259,6 +1274,9 @@ impl Form {
     /// The pointer moved. Returns true when something needs redrawing (hover, a drag). A
     /// slider row's thumb in hand follows the pointer, but its change is reported only by
     /// [`release`](Self::release); [`pointer`](Self::pointer) reports it as it happens.
+    // The old click-only field route, kept as it was until this widget moves to `FieldInput`
+    // (roadmap L15); its callers see no change.
+    #[allow(deprecated)]
     pub fn pointer_move(&mut self, x: f32, y: f32) -> bool {
         if let Some(moved) = self.colour_move(x, y) {
             return moved;
@@ -1301,6 +1319,10 @@ impl Form {
     }
 
     fn set_scroll(&mut self, to: f32) -> bool {
+        // A NaN (from a NaN wheel delta) would stay in the offset for good.
+        if to.is_nan() {
+            return false;
+        }
         let to = to.clamp(0.0, self.max_scroll()).round();
         let moved = to != self.scroll;
         self.scroll = to;
@@ -1315,12 +1337,16 @@ impl Form {
     /// caret at once; the scrollbar is grabbed; a slider row takes hold of its thumb and a press
     /// on its track moves the value there at once ([`Outcome::Changed`]); a press outside the
     /// card closes the dialog (and, with a dropdown open, only the dropdown).
+    // The old click-only field route, kept as it was until this widget moves to `FieldInput`
+    // (roadmap L15); its callers see no change.
+    #[allow(deprecated)]
     pub fn press(&mut self, x: f32, y: f32, mods: Mods, clicks: u8) -> Outcome {
+        self.cancel_text_pointer();
         self.drag = Drag::None;
         self.pressed = None;
         self.menu_pressed = None;
         self.focus_visible = false;
-        if let Some(o) = self.colour_press(x, y, mods, clicks) {
+        if let Some(o) = self.colour_press(x, y, mods, clicks, None) {
             return o;
         }
         if let Some((_, menu)) = &mut self.menu {
@@ -1445,6 +1471,45 @@ impl Form {
                 Outcome::Redraw
             }
             Target::Text(_) | Target::Row(_) | Target::Slider(_) => Outcome::None,
+        }
+    }
+
+    /// Drops a press under way, for when the window lost the pointer (`Focus(false)`, or the
+    /// host's `Event::PressLost`), where a [`release`](Self::release) would act on what is
+    /// under the pointer:
+    ///
+    /// * A pressed control (a toggle, a segment, a dropdown, a stepper's minus or plus, an
+    ///   action button, Close, a category) does not act, and an open dropdown's pressed item is
+    ///   not chosen; the dropdown stays open.
+    /// * A text box's selection drag ends (either route: [`press`](Self::press) or
+    ///   `pointer_press`), the selection kept; so does the scrollbar's, the scroll kept.
+    /// * A value in hand (a slider row's thumb, a draggable number row's value, a colour
+    ///   picker's square or strip) stays where the drag left it and is let go as a release
+    ///   lets it go: [`Outcome::Changed`] when it moved since the last report. The value on
+    ///   the screen is the value the application has. (Escape on a number drag puts the old
+    ///   value back instead; a lost pointer is not the person asking for that.)
+    ///
+    /// Returns `Changed` as above, `Redraw` when another press was dropped (a pressed control
+    /// is drawn pressed), and `None` when nothing was held.
+    pub fn cancel(&mut self) -> Outcome {
+        let text = self.text_pointer.held || self.popup_text_held();
+        self.cancel_text_pointer();
+        let colour = self.colour_cancel();
+        let value = match self.drag {
+            Drag::Slider(i, _, reported) => Some(self.slider_release(i, reported)),
+            Drag::Number(_) => Some(self.drag_number_release()),
+            Drag::Bar(_) | Drag::Text(_) => Some(Outcome::Redraw),
+            Drag::None => None,
+        };
+        self.drag = Drag::None;
+        let control = self.pressed.take().is_some();
+        let item = self.menu_pressed.take().is_some();
+        let pressed = control || item;
+        match (colour, value) {
+            (Some(o @ Outcome::Changed { .. }), _) | (_, Some(o @ Outcome::Changed { .. })) => o,
+            (Some(_), _) | (_, Some(_)) => Outcome::Redraw,
+            _ if text || pressed => Outcome::Redraw,
+            _ => Outcome::None,
         }
     }
 
@@ -2096,6 +2161,63 @@ mod tests {
     }
 
     #[test]
+    fn arrows_leave_an_empty_choice_alone() {
+        let mut t = T::new(vec![Row::choice(1, "Device", &[], 0)], 800.0, 600.0);
+        t.f.focus_row(1);
+        for key in [KeyName::Left, KeyName::Right] {
+            assert_eq!(t.key(key), Outcome::None);
+            assert_eq!(t.f.value(1), Some(Value::Choice(0)));
+        }
+    }
+
+    #[test]
+    fn replacing_rows_cancels_the_held_text_drag_and_press() {
+        let mut t = T::new(rows(), 800.0, 600.0);
+        let r = t.f.control_rect(t.row(NAME));
+        assert_eq!(t.f.press(r.cx(), r.cy(), NONE, 1), Outcome::Redraw);
+        assert!(matches!(t.f.drag, Drag::Text(_)));
+        t.f.set_rows(vec![]);
+        t.f.pointer_move(r.cx(), r.cy());
+        assert!(t.f.pressed.is_none());
+        assert_eq!(t.f.release(r.cx(), r.cy()), Outcome::None);
+    }
+
+    #[test]
+    fn a_cancelled_press_on_a_control_does_not_act() {
+        let mut t = T::new(rows(), 800.0, 600.0);
+        assert_eq!(t.f.cancel(), Outcome::None, "nothing held");
+        for id in [WRAP, RESET] {
+            let r = t.f.control_rect(t.row(id));
+            assert_eq!(t.f.press(r.cx(), r.cy(), NONE, 1), Outcome::Redraw);
+            assert_eq!(t.f.cancel(), Outcome::Redraw, "{id}");
+            assert_eq!(t.f.cancel(), Outcome::None, "{id}: once");
+            assert_eq!(t.f.release(r.cx(), r.cy()), Outcome::None, "{id}");
+        }
+        assert_eq!(t.f.value(WRAP), Some(Value::Bool(false)));
+        // An open dropdown's item: not chosen, and the menu stays open.
+        let r = t.f.control_rect(t.row(WIDTH));
+        t.click_rect(r);
+        {
+            let mut p = Painter::new(&mut t.bmp, &mut t.gfx, 1.0);
+            t.f.menu.as_mut().unwrap().1.place(&mut p, 800.0, 600.0);
+        }
+        let item = t.f.menu.as_ref().unwrap().1.row_rect(2);
+        t.f.press(item.cx(), item.cy(), NONE, 1);
+        assert_eq!(t.f.cancel(), Outcome::Redraw);
+        assert_eq!(t.f.release(item.cx(), item.cy()), Outcome::None);
+        assert!(t.f.menu.is_some());
+        assert_eq!(t.f.value(WIDTH), Some(Value::Choice(1)));
+        // A text box's selection drag ends; the text and the focus stay.
+        t.f.menu = None;
+        let r = t.f.control_rect(t.row(NAME));
+        t.f.press(r.cx(), r.cy(), NONE, 1);
+        assert!(matches!(t.f.drag, Drag::Text(_)));
+        assert_eq!(t.f.cancel(), Outcome::Redraw);
+        assert_eq!(t.f.drag, Drag::None);
+        assert_eq!(t.f.value(NAME), Some(Value::Text("abc".into())));
+    }
+
+    #[test]
     fn rows_are_34_or_40_px_and_stack() {
         let t = T::new(rows(), 1000.0, 800.0);
         let h = |id| t.f.rect_of_row(t.row(id)).h;
@@ -2135,6 +2257,12 @@ mod tests {
         assert!(last.bottom() <= t.f.body_rect().bottom());
         assert!(t.f.wheel(500.0, 200.0, -1e6));
         assert_eq!(t.f.scroll(), 0.0);
+        // A NaN turn moves nothing and leaves the wheel working.
+        assert!(t.f.wheel(500.0, 200.0, 50.0));
+        assert!(!t.f.wheel(500.0, 200.0, f32::NAN));
+        assert_eq!(t.f.scroll(), 50.0);
+        assert!(t.f.wheel(500.0, 200.0, 10.0));
+        assert_eq!(t.f.scroll(), 60.0);
     }
 
     #[test]

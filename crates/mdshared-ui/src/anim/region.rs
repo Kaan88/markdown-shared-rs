@@ -11,6 +11,7 @@
 //! Everything here is in device pixels, touches only the rectangle and does integer arithmetic:
 //! a cross-fade is three multiplies a byte, a push is a copy.
 
+use crate::frost::{Key, MARK, avoid_mark};
 use mdshared_text::Bitmap;
 
 /// The pixels of a rectangle of a bitmap, as they were when it was taken.
@@ -34,6 +35,41 @@ pub struct Snapshot {
 #[inline]
 fn mix(old: u8, new: u8, a: u32) -> u8 {
     ((old as u32 * (256 - a) + new as u32 * a + 128) >> 8) as u8
+}
+
+/// Preserve intentional chrome marks on the legacy plain path, but never create a new mark
+/// from two premultiplied inputs.
+fn mix_alpha(old: u8, new: u8, a: u32) -> u8 {
+    let alpha = mix(old, new, a);
+    if old == MARK || new == MARK {
+        alpha
+    } else {
+        avoid_mark(alpha)
+    }
+}
+
+/// Mixes only unlike kinds of pixel after decoding chrome. Two chrome pixels stay marked
+/// (and keep the legacy colour mix), and the endpoints are always copied exactly.
+fn mix_pixel(mut old: [u8; 4], mut new: [u8; 4], a: u32, key: Option<&Key>) -> [u8; 4] {
+    if a == 0 {
+        return old;
+    }
+    if a == 256 {
+        return new;
+    }
+    let (was, now) = (old[3] == MARK, new[3] == MARK);
+    let decoded = key.filter(|_| was != now);
+    let alpha = if let Some(key) = decoded {
+        let marked = if was { &mut old } else { &mut new };
+        *marked = key.apply(u32::from_le_bytes(*marked)).to_le_bytes();
+        // A decoded chrome pixel can have alpha 254; the intermediate result must not.
+        avoid_mark(mix(old[3], new[3], a))
+    } else {
+        mix_alpha(old[3], new[3], a)
+    };
+    let channel =
+        |i: usize| mix(old[i], new[i], a).min(if decoded.is_some() { alpha } else { 255 });
+    [channel(0), channel(1), channel(2), alpha]
 }
 
 /// A fraction as parts of 256.
@@ -131,9 +167,16 @@ impl Snapshot {
             if a == 0 {
                 dst.copy_from_slice(old);
             } else {
-                // Alpha is 255 on both sides and stays so through the same formula.
-                for (d, &s) in dst.iter_mut().zip(old) {
-                    *d = mix(s, *d, a);
+                for (d, s) in dst
+                    .as_chunks_mut::<4>()
+                    .0
+                    .iter_mut()
+                    .zip(old.as_chunks::<4>().0)
+                {
+                    for i in 0..3 {
+                        d[i] = mix(s[i], d[i], a);
+                    }
+                    d[3] = mix_alpha(s[3], d[3], a);
                 }
             }
         }
@@ -149,7 +192,7 @@ impl Snapshot {
     /// mix and the mark stays; where neither is, this is `crossfade`. With no key it is
     /// `crossfade`. A pixel written with its own alpha is premultiplied: draw nothing over it
     /// before the frame is presented (the next frame draws the region again from the back).
-    pub fn crossfade_keyed(&self, bmp: &mut Bitmap, t: f32, key: Option<&crate::frost::Key>) {
+    pub fn crossfade_keyed(&self, bmp: &mut Bitmap, t: f32, key: Option<&Key>) {
         let Some(key) = key else {
             return self.crossfade(bmp, t);
         };
@@ -157,17 +200,6 @@ impl Snapshot {
         if a == 256 || a == 0 || !self.fits(bmp) {
             return self.crossfade(bmp, t);
         }
-        let mark = crate::frost::MARK;
-        // A pixel as the compositor takes it: alpha, red, green, blue, premultiplied.
-        let shown = |px: &[u8]| -> [u32; 4] {
-            if px[3] == mark {
-                let v = key.apply(u32::from_le_bytes([px[0], px[1], px[2], px[3]]));
-                [v >> 24, (v >> 16) & 0xff, (v >> 8) & 0xff, v & 0xff]
-            } else {
-                [px[3] as u32, px[2] as u32, px[1] as u32, px[0] as u32]
-            }
-        };
-        let mixed = |o: u32, n: u32| (o * (256 - a) + n * a + 128) >> 8;
         let n = self.w as usize * 4;
         for row in 0..self.h {
             let o = self.at(bmp, row);
@@ -179,22 +211,7 @@ impl Snapshot {
                 .iter_mut()
                 .zip(old.as_chunks::<4>().0)
             {
-                let (was, now) = (s[3] == mark, d[3] == mark);
-                if was == now {
-                    for i in 0..3 {
-                        d[i] = mix(s[i], d[i], a);
-                    }
-                    d[3] = if was { mark } else { mix(s[3], d[3], a) };
-                    continue;
-                }
-                let (os, ns) = (shown(&s[..]), shown(&d[..]));
-                let out: [u32; 4] = std::array::from_fn(|i| mixed(os[i], ns[i]));
-                // 254 would be taken for chrome and keyed again; one step more is opaque enough.
-                let alpha = if out[0] == mark as u32 { 255 } else { out[0] };
-                d[0] = out[3].min(alpha) as u8;
-                d[1] = out[2].min(alpha) as u8;
-                d[2] = out[1].min(alpha) as u8;
-                d[3] = alpha as u8;
+                *d = mix_pixel(*s, *d, a, Some(key));
             }
         }
     }
@@ -206,10 +223,21 @@ impl Snapshot {
     /// as a padded page's is, shows no seam. With no offset this is
     /// [`crossfade`](Self::crossfade).
     pub fn slide_fade(&self, bmp: &mut Bitmap, dx: i32, dy: i32, t: f32) {
+        self.slide_fade_keyed(bmp, dx, dy, t, None);
+    }
+
+    pub(super) fn slide_fade_keyed(
+        &self,
+        bmp: &mut Bitmap,
+        dx: i32,
+        dy: i32,
+        t: f32,
+        key: Option<&Key>,
+    ) {
         if dx == 0 && dy == 0 {
-            return self.crossfade(bmp, t);
+            return self.crossfade_keyed(bmp, t, key);
         }
-        self.moved(bmp, dx, dy, parts(t), false);
+        self.moved(bmp, dx, dy, parts(t), false, key);
     }
 
     /// The present content of the rectangle moved by `dx, dy` device px, with the snapshot moved
@@ -220,13 +248,13 @@ impl Snapshot {
         if dx == 0 && dy == 0 {
             return;
         }
-        self.moved(bmp, dx, dy, 256, true);
+        self.moved(bmp, dx, dy, 256, true, None);
     }
 
     /// The shared loop of [`slide_fade`](Self::slide_fade) and [`push`](Self::push). The rows
     /// are walked away from the direction of the move, so the row a row reads from has not been
     /// written yet, and each source row is copied out before its own row is written.
-    fn moved(&self, bmp: &mut Bitmap, dx: i32, dy: i32, a: u32, push: bool) {
+    fn moved(&self, bmp: &mut Bitmap, dx: i32, dy: i32, a: u32, push: bool, key: Option<&Key>) {
         if !self.fits(bmp) {
             return;
         }
@@ -252,9 +280,14 @@ impl Snapshot {
             let ahead = self.row(if inside { row } else { from.rem_euclid(h) });
             let o = self.at(bmp, row);
             let dst = &mut bmp.pixels[o..o + n];
-            for col in 0..w {
-                let from = col - dx;
-                let d = col as usize * 4;
+            for (col, (dst, old)) in dst
+                .as_chunks_mut::<4>()
+                .0
+                .iter_mut()
+                .zip(old.as_chunks::<4>().0)
+                .enumerate()
+            {
+                let from = col as i32 - dx;
                 let px: [u8; 4] = if (0..w).contains(&from) || !push {
                     let s = from.clamp(0, w - 1) as usize * 4;
                     [source[s], source[s + 1], source[s + 2], source[s + 3]]
@@ -262,9 +295,7 @@ impl Snapshot {
                     let s = from.rem_euclid(w) as usize * 4;
                     [ahead[s], ahead[s + 1], ahead[s + 2], ahead[s + 3]]
                 };
-                for i in 0..4 {
-                    dst[d + i] = mix(old[d + i], px[i], a);
-                }
+                *dst = mix_pixel(*old, px, a, key);
             }
         }
     }
@@ -273,6 +304,36 @@ impl Snapshot {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fading_premultiplied_pixels_never_turns_them_into_chrome() {
+        let key = crate::frost::Key::new([220; 3], 0);
+        let mut bmp = Bitmap::new(2, 1);
+        bmp.pixels
+            .copy_from_slice(&[21, 21, 21, 179, 21, 21, 21, 179]);
+        let under = Snapshot::take(&bmp, 0, 0, 2, 1);
+        for method in ["keyed", "plain", "slide"] {
+            for step in 0..=256 {
+                bmp.clear([220; 3]);
+                let t = step as f32 / 256.0;
+                match method {
+                    "keyed" => under.crossfade_keyed(&mut bmp, t, Some(&key)),
+                    "plain" => under.crossfade(&mut bmp, t),
+                    _ => under.slide_fade(&mut bmp, 1, 0, t),
+                }
+                let alpha = (179.0 + 76.0 * t).round() as u8;
+                assert_eq!(
+                    bmp.pixels[3],
+                    if alpha == 254 { 255 } else { alpha },
+                    "{method}, step {step}"
+                );
+                let mut pixel = [u32::from_le_bytes(bmp.pixels[..4].try_into().unwrap())];
+                let original = pixel[0];
+                crate::frost::key_out(&key, &mut pixel, 1, (0, 0, 1, 1));
+                assert_eq!(pixel[0], original, "{method}, step {step}");
+            }
+        }
+    }
 
     /// A popup fading in over frosted chrome shows as the compositor will draw it: its alpha
     /// rises with `t`, where a plain crossfade turned it opaque at halfway. Where neither side is chrome the keyed fade is the plain one, byte for byte.

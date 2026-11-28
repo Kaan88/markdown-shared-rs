@@ -147,5 +147,29 @@ name = "controls"
 required-features = ["host"]
 
 [[example]]
+name = "colour_picker"
+required-features = ["host"]
+
+[[example]]
 name = "host"
 required-features = ["host"]
+
+[[example]]
+name = "host_regions"
+required-features = ["host"]
+
+[[example]]
+name = "textfield"
+required-features = ["host"]
+
+[[example]]
+name = "field_input"
+required-features = ["host"]
+
+[[example]]
+name = "settings_textfield"
+required-features = ["host"]
+
+[[example]]
+name = "term_backdrop"
+required-features = ["host", "term"]

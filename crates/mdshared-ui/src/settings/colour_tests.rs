@@ -119,20 +119,86 @@ fn text(id: u32, t: &str) -> Outcome {
 }
 
 #[test]
+fn a_confirming_colour_row_reports_only_on_apply_or_outside_press() {
+    for apply_with_button in [true, false] {
+        let mut f = told();
+        assert!(f.show_as_colour_with_confirmation(UPPER));
+        f.set_rows(rows());
+        shot(&mut f, &LIGHT);
+        let swatch = f.swatch_rect(index(&f, UPPER));
+        click(&mut f, swatch.cx(), swatch.cy());
+        let l = f.picker_confirmation_layout().unwrap();
+        assert_eq!(f.picker_layout(), Some(l.picker));
+        let sq = l.picker.square;
+        assert_eq!(f.press(sq.x, sq.y, NONE, 1), Outcome::Redraw);
+        assert_eq!(f.pointer(sq.x, sq.bottom()), Outcome::Redraw);
+        assert_eq!(f.release(sq.x, sq.bottom()), Outcome::Redraw);
+        assert_eq!(f.colour(UPPER), Some([0xcc, 0x88, 0x00]));
+
+        if apply_with_button {
+            assert_eq!(
+                click(&mut f, l.apply.cx(), l.apply.cy()),
+                (Outcome::Redraw, text(UPPER, "000000")),
+            );
+        } else {
+            // A press on the anchor applies instead of reopening or acting on the form.
+            assert_eq!(
+                click(&mut f, swatch.cx(), swatch.cy()),
+                (text(UPPER, "000000"), Outcome::None),
+            );
+        }
+        assert_eq!(f.colour(UPPER), Some([0; 3]));
+        assert_eq!(f.colour_open(), None);
+        assert!(f.picker_confirmation_layout().is_none());
+    }
+}
+
+#[test]
+fn a_confirming_colour_row_cancels_without_rewriting_even_an_invalid_original() {
+    for cancel_with_button in [true, false] {
+        let mut f = told();
+        assert!(f.show_as_colour_with_confirmation(BAD));
+        shot(&mut f, &LIGHT);
+        assert!(f.focus_row(BAD));
+        assert_eq!(f.key(&KeyName::Enter, NONE, None), Outcome::Redraw);
+        let l = f.picker_confirmation_layout().unwrap();
+        click(&mut f, l.picker.hex.cx(), l.picker.hex.cy());
+        f.key(&KeyName::Char('a'), Mods { ctrl: true, ..NONE }, None);
+        for ch in "00cc44".chars() {
+            assert_eq!(
+                f.key(&KeyName::Char(ch), NONE, Some(&ch.to_string())),
+                Outcome::Redraw,
+            );
+        }
+        if cancel_with_button {
+            assert_eq!(
+                click(&mut f, l.cancel.cx(), l.cancel.cy()),
+                (Outcome::Redraw, Outcome::Redraw),
+            );
+        } else {
+            assert_eq!(f.key(&KeyName::Escape, NONE, None), Outcome::Redraw);
+        }
+        assert_eq!(f.value(BAD), Some(Value::Text("not a colour".into())));
+        assert_eq!(f.colour_open(), None);
+    }
+}
+
+#[test]
 fn a_form_never_told_draws_and_answers_as_the_frozen_form_with_hex_rows() {
+    use super as live;
     use super::frozen as old;
     macro_rules! run {
-        ($Form:ty, $Row:ty) => {{
+        ($api:ident) => {{
             let mut out: Vec<(String, Vec<u8>)> = Vec::new();
             let rows = vec![
-                <$Row>::header("Look"),
-                <$Row>::text(1, "Accent", "#3366cc"),
-                <$Row>::text(2, "colour.x", "CC8800"),
-                <$Row>::toggle(3, "Wrap", true),
+                $api::Row::header("Look"),
+                $api::Row::text(1, "Accent", "#3366cc"),
+                $api::Row::text(2, "colour.x", "CC8800"),
+                $api::Row::toggle(3, "Wrap", true),
             ];
             for (dark, scale) in [(false, 1.0f32), (true, 1.0), (false, 1.5), (true, 1.5)] {
-                let mut f = <$Form>::new("Look", rows.clone()).single_page();
-                let snap = |f: &mut $Form, what: &str, out: &mut Vec<(String, Vec<u8>)>| {
+                let mut f = $api::Form::new("Look", rows.clone()).single_page();
+                let snap = |f: &mut $api::Form, what: &str, out: &mut Vec<(String, Vec<u8>)>| {
                     let mut bmp = Bitmap::new((640.0 * scale) as u32, (420.0 * scale) as u32);
                     let mut gfx = Gfx::new();
                     {
@@ -152,15 +218,23 @@ fn a_form_never_told_draws_and_answers_as_the_frozen_form_with_hex_rows() {
                 snap(&mut f, &format!("clicked {a:?} {b:?}"), &mut out);
                 let e = f.key(&KeyName::Enter, NONE, None);
                 let k = f.key(&KeyName::Char('f'), NONE, Some("f"));
+                // Compare the actual owner-visible value, not the diagnostic rendering.
+                assert_eq!(
+                    k,
+                    $api::Outcome::Changed {
+                        id: 1,
+                        value: $api::Value::Text("f#3366cc".into()),
+                    }
+                );
                 let d = f.key(&KeyName::Down, ALT, None);
                 let w = f.wheel(c.x, c.cy(), 30.0);
-                snap(&mut f, &format!("keys {e:?} {k:?} {d:?} {w}"), &mut out);
+                snap(&mut f, &format!("keys {e:?} {d:?} {w}"), &mut out);
             }
             out
         }};
     }
-    let now = run!(Form, Row);
-    let was = run!(old::Form, old::Row);
+    let now = run!(live);
+    let was = run!(old);
     assert_eq!(now.len(), was.len());
     for ((what, a), (what_was, b)) in now.iter().zip(&was) {
         assert_eq!(what, what_was);
@@ -280,6 +354,23 @@ fn picking_on_the_square_puts_the_hex_in_the_rows_form_and_reports_it() {
     assert_eq!(f.value(UPPER), Some(Value::Text("FFEABF".into())));
     assert_eq!(f.release(sq.x + sq.w / 4.0, sq.y), text(UPPER, "FFEABF"));
     assert_eq!(f.colour_open(), Some(UPPER), "still open");
+    // A cancel lets the part go where the drag left it and reports it, as the release does;
+    // the picker stays open and a move after it changes nothing.
+    f.press(sq.x, sq.bottom(), NONE, 1);
+    assert!(f.pointer_move(sq.x + sq.w / 4.0, sq.y));
+    assert_eq!(f.cancel(), text(UPPER, "FFEABF"));
+    assert_eq!(f.cancel(), Outcome::None, "once");
+    assert!(!f.pointer_move(sq.right(), sq.bottom()));
+    assert_eq!(f.value(UPPER), Some(Value::Text("FFEABF".into())));
+    assert_eq!(f.colour_open(), Some(UPPER), "still open");
+    // A press on a closed row's swatch: the release over it opens nothing.
+    let mut f = told();
+    shot(&mut f, &LIGHT);
+    let s = f.swatch_rect(index(&f, ACCENT));
+    assert_eq!(f.press(s.cx(), s.cy(), NONE, 1), Outcome::Redraw);
+    assert_eq!(f.cancel(), Outcome::Redraw);
+    assert_eq!(f.release(s.cx(), s.cy()), Outcome::None);
+    assert_eq!(f.colour_open(), None);
     // The hash form too.
     let (mut f, l) = opened(ACCENT);
     assert_eq!(

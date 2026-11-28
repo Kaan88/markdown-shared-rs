@@ -55,32 +55,28 @@ checkouts or worktrees of this repository than the one you were given.
 
 ## Build, test, lint
 
-CI (`.github/workflows/ci.yml`, described in [docs/CI.md](docs/CI.md)) runs these on Linux,
-Windows and two Macs, with Rust 1.99.1, and nothing may fail or be skipped:
+CI (`.github/workflows/ci.yml`) runs these on Linux, Windows and Apple Silicon with Rust 1.99.1.
+The Intel Mac runs only on pushes to `main`. New runs cancel superseded runs of the same PR,
+but pushes have distinct concurrency groups, so no push to `main` supersedes another.
 
 ```sh
 cargo fmt --all --check
 cargo clippy --release --workspace --all-targets -- -D warnings
 cargo test --release --workspace            # --no-fail-fast on Windows and macOS
-cargo clippy --release -p mdshared-ui --all-targets --features recycle -- -D warnings
-cargo test --release -p mdshared-ui --features recycle recycle
-cargo clippy --release -p mdshared-ui --all-targets --features media-session -- -D warnings
-cargo test --release -p mdshared-ui --features media-session media_session
-cargo clippy --release -p mdshared-ui --all-targets --features notify -- -D warnings
-cargo test --release -p mdshared-ui --features notify notify
-cargo clippy --release -p mdshared-ui --features a11y --all-targets -- -D warnings
-cargo test --release -p mdshared-ui --features a11y a11y
+cargo clippy --release -p mdshared-ui --all-targets --features recycle,media-session,notify,a11y,host,term -- -D warnings
+cargo test --release -p mdshared-ui --features recycle,media-session,notify,a11y,host,term recycle -- media_session notify a11y host:: termview
 cargo clippy --release -p mdshared-ui --all-targets --features host -- -D warnings
 cargo test --release -p mdshared-ui --features host host::
-cargo clippy --release -p mdshared-ui --all-targets --features host,a11y -- -D warnings
-cargo test --release -p mdshared-ui --features host,a11y host::
-cargo clippy --release -p mdshared-ui --all-targets --features term -- -D warnings
-cargo test --release -p mdshared-ui --features term termview
+cargo clippy --release -p mdshared-md-preview --features server --all-targets -- -D warnings
+cargo test --release -p mdshared-md-preview --features server
+cargo clippy --release -p mdshared-app --no-default-features --all-targets -- -D warnings
 ```
 
-Run all seventeen before you say a change is done. The Windows job of CI also runs the host's
-example for two seconds (`cargo run --release -p mdshared-ui --features host,a11y --example host
--- --seconds 2`): run it too after a change to `host`. While working, the debug forms are faster
+Run all ten before you say a code change is done. Keep `host` without `a11y` for the host's
+non-accessibility build, and keep the preview server and no-defaults `mdshared-app` checks
+separate so the UI build cannot turn on `mdshared-app`'s default features. The Windows job also
+runs the host's example for two seconds (`cargo run --release -p mdshared-ui --features host,a11y
+--example host -- --seconds 2`): run it too after a change to `host`. The debug forms are faster
 (`cargo test -p mdshared-ui --lib <module>::`, `cargo clippy -p mdshared-ui --all-targets -- -D
 warnings`). Two traps:
 
@@ -134,8 +130,9 @@ is linked or run that way; say so when you report it.
   and hand-edited settings lines without panicking, and the tests feed them these.
 - **`unsafe` only at the system's edge.** It lives in the modules that call the OS: `platform`
   (and `platform/recycle`), `snap`, `handover`, `corners`, `place`, `menu_bar`, `open_documents`,
-  `desktop_entry`, `blur/wl`, `shadow/wl`, `mdshared-app/crash`, `mdshared-app/single_mutex`, `mdshared-fetch/winhttp` and
-  `curl`. Every block has a `// SAFETY:` line. A model, a widget or a parser has none.
+  `desktop_entry`, `blur/wl`, `shadow/wl`, `mdshared-app/crash`, `mdshared-app/single_mutex`,
+  `mdshared-app/single/private_unix` and `private_windows`, `mdshared-app/appimage` (and
+  `appimage/runtime`), `mdshared-fetch/winhttp` and `curl`. Every block has a `// SAFETY:` line. A model, a widget or a parser has none.
 - Logical pixels in every public API; the painter multiplies by the scale and snaps to device
   pixels. Functions that take device pixels say so in their name or doc (`fill_dev`, `blit`).
 
@@ -197,6 +194,11 @@ the docs ends with what was run and what was not.
   `mdshared-fetch`, `mdshared-term`, `mdshared-pty`, `shared` (several crates), `docs`, `ci`.
 - Body: what was added and how it behaves, then what was run and what was not. A new
   dependency is justified here.
+- Before merging, update the docs the change affects and check the pull request's docs list.
+  When merging `main` into a branch, check the "I want to ..." index and the sibling revision
+  table for entries the merge made stale.
+- If you work in a sibling repository and change its toolkit pin or add or move a reusable
+  crate, send the catalogue update to this repository's session or open a PR here.
 - An agent's commit ends with a trailer naming the model that wrote it, for example
   `Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>`.
 - Do not push, and do not touch `main`, unless the owner asked. Work on the branch you were
@@ -221,9 +223,10 @@ Windows is the first platform; Linux and macOS are supported and checked by CI.
 
 | File | What |
 |---|---|
-| [docs/CATALOGUE.md](docs/CATALOGUE.md) | Every public module, its purpose and entry points. **Update it with every module you add or extend.** |
+| [docs/CATALOGUE.md](docs/CATALOGUE.md) | **Update it with every module you add or extend**, including the "I want to ..." line for each need it meets. Replace any "not yet: ROADMAP \<id>" marker with the module. Name each crate by its Cargo package name in backticks. |
+| [What exists outside these crates](docs/CATALOGUE.md#what-exists-outside-these-crates) | Update the sibling revision table when an app moves its toolkit pin or adds or moves a reusable crate. |
 | [docs/NEW-MODULE.md](docs/NEW-MODULE.md) | The checklist for adding a module |
-| [docs/ROADMAP.md](docs/ROADMAP.md) | What is not built yet, sized, with what each builds on. Claim an item there before starting it |
+| [docs/ROADMAP.md](docs/ROADMAP.md) | Claim an item before starting it. When it merges, mark the row done or remove it, and point each index line that sent readers to that item at the module instead. |
 | [docs/FEATURES.md](docs/FEATURES.md) | One section per feature added since the applications began using the crates: design notes, API added, what was verified |
 | [docs/ANIMATION.md](docs/ANIMATION.md) | The animation model and how an application wires it into its loop |
 | [docs/PLAN.md](docs/PLAN.md) | Why the repository exists and the original order of work (the shared window frame, step 4, is still open; see the roadmap) |

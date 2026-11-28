@@ -4,8 +4,18 @@
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
+// Which file is the running image, and the updater's swap beside it.
+#[cfg(target_os = "linux")]
+mod lock;
+#[cfg(target_os = "linux")]
+pub(crate) use lock::lock_update;
+#[cfg(target_os = "linux")]
+pub(crate) mod runtime;
+#[cfg(target_os = "linux")]
+pub(crate) mod swap;
+
 /// The canonical path `value` (the content of `$APPIMAGE`) names, when it is set, names an
-/// existing regular file. This is the one rule for "this is an AppImage".
+/// existing regular file. This is a location hint, not proof of the running image's identity.
 pub fn path_from(value: Option<&OsStr>) -> Option<PathBuf> {
     let value = value.filter(|v| !v.is_empty())?;
     let canonical = std::fs::canonicalize(value).ok()?;
@@ -16,6 +26,7 @@ pub fn path_from(value: Option<&OsStr>) -> Option<PathBuf> {
 }
 
 /// [`path_from`] for this process's `$APPIMAGE`.
+#[cfg(not(windows))]
 pub fn path() -> Option<PathBuf> {
     path_from(std::env::var_os("APPIMAGE").as_deref())
 }
@@ -35,9 +46,75 @@ pub fn folder_is_writable(dir: &Path) -> bool {
     ok
 }
 
+#[cfg(target_os = "linux")]
+fn owned(info: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+
+    // SAFETY: geteuid takes no arguments and returns the effective uid of this process.
+    let uid = unsafe { libc::geteuid() };
+    info.uid() == uid
+}
+
+/// Remove only an abandoned regular stage owned by this account, without following links.
+/// The caller has verified the installation and holds its update lock.
+#[cfg(target_os = "linux")]
+pub(crate) fn remove_stale_stage(path: &Path) -> std::io::Result<()> {
+    remove_update_file(path, true)
+}
+
+/// Unlink the retired name without touching any other hard link to the old image.
+#[cfg(target_os = "linux")]
+fn remove_retired(path: &Path) -> std::io::Result<()> {
+    remove_update_file(path, false)
+}
+
+#[cfg(target_os = "linux")]
+fn remove_update_file(path: &Path, single_link: bool) -> std::io::Result<()> {
+    use std::fs::{remove_file, symlink_metadata};
+    use std::io::{Error, ErrorKind};
+    use std::os::unix::fs::MetadataExt;
+
+    let info = match symlink_metadata(path) {
+        Ok(info) => info,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    if !owned(&info) || !info.is_file() || (single_link && info.nlink() != 1) {
+        return Err(Error::new(
+            ErrorKind::AlreadyExists,
+            if single_link {
+                "the existing AppImage stage is not a singly linked regular file owned by this account"
+            } else {
+                "the retired AppImage is not a regular file owned by this account"
+            },
+        ));
+    }
+    remove_file(path)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_update_lock_fits_when_the_stage_uses_a_full_filename() {
+        use std::ffi::CString;
+        use std::os::unix::ffi::OsStrExt;
+
+        let dir = lock::test_dir();
+        let path = CString::new(dir.as_os_str().as_bytes()).unwrap();
+        // SAFETY: path is a live NUL-terminated directory pathname.
+        let limit = unsafe { libc::pathconf(path.as_ptr(), libc::_PC_NAME_MAX) };
+        let max = usize::try_from(limit).expect("scratch directory has a finite name limit");
+        let stem = "a".repeat(max.checked_sub(".new".len()).unwrap());
+        let image = dir.join(&stem);
+        std::fs::File::create_new(dir.join(format!("{stem}.new"))).unwrap();
+        let lock = lock_update(&image).unwrap();
+        assert!(dir.join(format!("{stem}.lck")).is_file());
+        drop(lock);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn only_an_existing_file_is_an_appimage() {

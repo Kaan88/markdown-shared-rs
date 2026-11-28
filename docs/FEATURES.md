@@ -4,6 +4,385 @@ One section per feature that was added to the shared crates after both applicati
 them. Each says what it is, how the applications use it, and what was not verified. The summary
 for a release is in [next/shared-more.md](next/shared-more.md).
 
+## Mouse editing in settings text rows (`mdshared_ui::settings`)
+
+Both the single-page `Form` and `pages::Form` can opt into the single-line field's shaped
+pointer selection. After layout, route primary presses to `pointer_press` with the drawing
+scale, the window's `Gfx`, the modifiers and the event time. The field counts its own clicks;
+the supplied click count still goes to other controls. Route moves to `pointer_motion` and
+releases to `pointer_release`, even beyond the text area. Schedule `tick_text_scroll` only at
+`text_scroll_deadline`, and call `cancel_text_pointer` on lost capture, lost window focus or
+a scale change. Existing pointer methods are unchanged.
+
+Use `pointer_cursor_at` for the I-beam and, in the single-page form, the number drag cursor.
+`popup_open` is true as soon as a dropdown or colour picker takes input; the form does not
+offer the underlying text cursor or text menu while that popup is open. On a right press,
+call `context_menu(Some((x, y)))` to focus the field without disturbing its selection, or
+`context_menu(None)` for the already focused field. The host owns the menu and gives it input
+first. Pass its chosen item to `apply_context_action`; Cut and Paste report `Outcome::Changed`
+when they change the row's value. Secret fields allow Paste and Select all. The field's
+export guard refuses Cut and Copy, even when text is selected.
+
+Try `cargo run -p mdshared-ui --features host --example settings_textfield`. Drag out of the
+Name field, double- or triple-click it and open its edit menu. Try the Secret menu and hover
+over the Name field where the Mode dropdown covers it.
+
+On Windows with Rust 1.99.1, formatting, the catalogue check, workspace Clippy and tests
+with `host,a11y`, the release checks and the workspace example build passed.
+`explorer_tests` were skipped in workspace tests. The settings tests cover selection pixels
+that match keyboard selection, click counting, timed edge scrolling, the secret menu and
+the overlapping dropdown. The example was compiled, not launched or visually reviewed.
+Linux and macOS were not run.
+
+## Mouse editing in a single-line field (`mdshared_ui::textfield`)
+
+Keep one `Pointer::system(scale)` per `TextField`. Pass the same text rectangle, face, font
+size and scale to `FieldHit` that the field draws with. `FieldHit::cursor` requests the I-beam;
+`Pointer::press` accepts a primary press inside the field, which the caller can then focus.
+The field uses Parley's visual clusters from one shaped line for hits, carets, and selection
+bands; one logical range can draw as several bands in bidi text. The pointer won't split
+a grapheme inside a shaping run (for example, decomposed `e` plus an accent). Parley 0.12
+can split a grapheme at a font-run boundary, and the existing password display still uses
+one dot per character. `pointer_move` extends the selection from the initial click or Shift anchor; double
+click selects a word and triple click selects all. The caller routes moves and releases even
+outside the field, schedules a wake at `deadline()` for `tick()`, and cancels on loss of focus.
+At a horizontal edge the drag advances through hidden text, even with the pointer at rest,
+and stops at the end or on release. `clicks::ClickCounter`, also used by the host, can be used
+directly for a multi-line composer or the `seltext` paragraph.
+
+On a right press, cancel the drag and open a `menu::Menu` or `submenu::Cascade` with
+`TextField::context_menu()`. The right press need not change the selection. Hand the chosen
+item back to `apply_context_action`. Cut deletes only after a successful clipboard write.
+Paste fetches text once, rejects more than `MAX_PASTE_BYTES` (64 KiB of UTF-8 before
+cleaning) without changing the selection, and turns line separators and tabs into spaces.
+Opening the menu never reads the paste payload: Windows and macOS ask for its format;
+Linux's arboard backend lacks that query, so it offers Paste and checks the size after its
+single fetch. Windows limits the UTF-16 scan before decoding and writes with a private
+message-only owner window. macOS checks the native string length before converting it.
+Keyboard paste checks clipboard permission before any read and takes only the first line,
+without the menu's size cap. A first line that cleans to nothing still replaces a selection.
+Non-secret fields turn Unicode line and paragraph separators into spaces; secret fields
+keep those separators as written.
+`selection_for_export` returns nothing for a secret; `text()` and
+`selected_text()` are raw owner access. Debug hides secret field and settings row values,
+and hides IME text and settings text values whose types carry no secret flag. `set_preedit`
+discards invalid cursor offsets. The old low-level pointer signatures are unchanged;
+applications opt into shaped mouse hits by routing events to `Pointer`.
+
+Try `cargo run -p mdshared-ui --features host --example textfield` with the mixed-direction
+and secret fields. On Windows with Rust 1.99.1, formatting, workspace Clippy and tests with
+`host,a11y`, the catalogue check, and the example build passed. The review workspace run
+passed 2,387 tests; 45 were ignored and four `explorer_tests` cases were explicitly skipped.
+Tests cover selection and click thresholds, auto-scroll wake-ups, and clipboard actions with
+a fake clipboard. The drag's selection pixels match the equivalent keyboard selection; the
+test failed with the drag update bypassed. The review added RTL and accent hit tests, a
+pixel test that fails if two selection bands are merged, and a check that field drawing
+doesn't shape prefixes. The native Windows clipboard round-trip test is not ignored in
+CI; the requested local test command excludes it under `explorer_tests`. The example was
+not launched, and Linux and macOS were not run.
+
+The secret-keyboard follow-up was checked on Windows with Rust 1.99.1: release Clippy and
+tests with `host,a11y` passed (1,233 unit tests and five doctests passed). Fake clipboard
+tests reproduced both Paste regressions before the fix and cover Ctrl+C and Ctrl+X.
+The four `explorer_tests` cases were skipped; no desktop clipboard or app was opened.
+Linux and macOS were not run.
+
+The non-secret keyboard follow-up passed Windows Rust 1.99.1 formatting, the catalogue
+check, release Clippy and tests, and the additional feature checks. Both fake clipboard
+regressions failed before the fix and passed after it. The existing Unicode and menu
+tests passed unchanged. The real clipboard and other platforms were not run.
+
+## All of one field's input in one model (`mdshared_ui::textfield::FieldInput`, roadmap L14)
+
+**Why.** `TextField`, `Pointer` and `TextField::context_menu` are pieces, and the
+applications that put them together by hand each left a different piece out. A survey of the
+sibling applications on 2026-11-27 found six that route a field's mouse themselves:
+
+- sozluk: a click only; no drag, double click selected everything, no menu.
+- purge: no drag.
+- mdmix: a triple click was a word.
+- mdview: the find box had all but edge scrolling; nothing let go of a drag on a lost focus.
+- mdedit: the bar's boxes had no edge scrolling and only some had the menu; five fields in
+  its own panels (the AI instruction, the task window's three, the notes plan's two, the
+  import card's) take no mouse at all; nothing let go of a drag on a lost focus.
+- mdplay: the playlist rename field had no drag, ignored Shift, ended the rename on a press
+  in its padding and had no triple click.
+- claude-switch: a 474-line `fieldmouse.rs` around `Pointer` that got the fields right
+  (this model is made from it) but missed one field and most drags on a lost focus.
+
+Two gaps were the same everywhere a press could be held:
+
+- **A press in the frame's padding.** `Pointer::press` refuses one outside the text
+  rectangle, so the frame that looks clickable does nothing there.
+- **A lost window focus.** winit 0.30 on Windows sends no button release when the window loses
+  the mouse (`WM_CAPTURECHANGED` only resets a count), so a drag that was under way goes on
+  at the next plain move after coming back.
+
+**What it does.** One `FieldInput` beside each `TextField`, given the field's `FieldArea`
+(the frame the user sees and the text's `FieldHit`) on every call. All of it is opt-in and
+additive; nothing that existed changes.
+
+- **The mouse.** `press`, `pointer_move` and `release` are `Pointer`'s click, drag, double
+  and triple click, Shift+click and edge scrolling. The pointer is made again when the scale
+  changes. A press in the frame outside the text goes to the nearest end of the text. The
+  release extends to where the button went up.
+- **The right-click menu.** `secondary_press` ends a drag, moves a lone caret to the press
+  (a selection is kept, so Copy copies it) and opens the edit menu as a `submenu::Cascade`
+  the input owns. While the menu is open it takes every pointer event, key and committed
+  text. A press outside it closes it and goes no further, as outside a Windows menu.
+  Shift+F10 opens it under the caret. A chosen item is applied, and Cut and Paste come back
+  `FieldOutcome::Edited`, so the application handles them as typing.
+- **The menu's words.** `EditLabels` gives the menu's words: `TextField::context_menu_labelled`,
+  and `FieldInput::labels`. `context_menu()` is `context_menu_labelled(&EditLabels::ENGLISH)`
+  and is tested against a copy of its old code in every state.
+- **Keys and text.** `key`, `text` and `preedit` go to the open menu first, then to
+  `TextField::handle_key`. Enter, Escape, Tab, Up and Down come back `Unused`.
+- **Cancel and the deadline.** `cancel` is for a lost focus, a hidden field or a new scale.
+  `deadline` and `tick` cover both the edge scroll and the menu's delay.
+- **Drawing the menu.** `cursor_at` gives the cursor. `draw_menu` must come last; the menu is
+  placed when it is drawn.
+- **With `host`.** `event(cx, field, gfx, area, focused, &event)` routes every event: it
+  cancels on `Focus(false)` and `Scale`, asks for its own redraws, and sets or cancels its
+  own named timer, never one it did not set. `timer_fired(cx, ..)` takes the timer. The
+  routing and the timer decision are plain functions (`route`, `next_timer`), so they are
+  tested without a window.
+
+`FieldOutcome` is `non_exhaustive`. `Focus` means "give this field the keyboard": the focus
+between fields stays the application's. `TextField::press`, `drag` and `select_word_at`
+are deprecated (the owner's decision, roadmap L20): an application that moves its pin past
+this and builds with `-D warnings` moves its fields to `FieldInput` (or `Pointer`), or allows
+the warning where it means to keep the old behaviour. The toolkit's own callers (the palette,
+the plan screen, the settings forms' old `press` route and colour row; roadmap L15) allow it
+and behave as before. `Pointer`'s doc points at `FieldInput`.
+
+**Left for later** (roadmap rows):
+
+- L15: the palette's, plan's and colour picker's own fields.
+- L16: K4's `FramedField` routing its text hits here (now in the K4 second slice below).
+- L17: a host event for the lost press.
+- L18: `Cx` lending its `Gfx`; host applications keep a second one today, as the example does.
+- L19: the seltext and settings menus in other words.
+
+Try `cargo run -p mdshared-ui --features host --example field_input` (two fields, the second
+with a Turkish menu).
+
+**What was run.** On Windows with Rust 1.99.1 (CI's): every command of AGENTS.md, the catalogue
+check and the host example's two-second run passed, with 2,779 tests passing and 50 ignored
+across the runs; `field_input` also ran for two seconds and closed. The new tests are:
+
+- 21 tests of `FieldInput`, including nonsense rectangles and positions. One `clamp` on a
+  text rectangle that is not made of numbers panicked before its fix.
+- 3 of the host routing, under the `host::` filter.
+- 2 of the menu's words. The English rows are checked against a copy of the old code in every
+  state of selection, secret and clipboard.
+
+The clipboard was the test fixture's, so the desktop's was not touched. With Rust 1.100 (not
+CI's), three things already on `main` fail: the `needless_range_loop` lint in
+`sections_tests.rs`, and the updater test `a_cargo_build_does_not_update_itself`, since cargo
+1.100 puts test executables under `build/<crate>/<hash>/out/`.
+
+Not seen by a person: nobody has clicked, dragged or opened the menu in the example. Linux
+and macOS were not run.
+
+## A press the window lost, and the toolkit's own fields on `FieldInput` (roadmap L17, L15)
+
+On Windows winit 0.30 sends no button release when Alt+Tab, a dialog or another window takes
+the mouse in the middle of a press (`WM_CAPTURECHANGED` only resets a count). A widget that holds
+a press then follows the pointer when it comes back with no button down, or acts on the next
+release wherever it lands. The applications' fixes faked one with a release far off screen
+(purge, claude-switch, mdhub, mdplay) or could not let go at all (mdview, mdedit), because four
+widgets had only `release(x, y)`, which acts on what is under the pointer.
+
+**`cancel` on the four widgets with none.** `palette::Palette::cancel() -> bool`,
+`settings::Form::cancel() -> Outcome`, `settings::pages::Form::cancel() -> Outcome`,
+`plan::PlanScreen::cancel() -> bool`, and `colour_picker::Picker::let_go() -> bool`
+(`Picker::cancel` already means "put the opening colour back"). Each drops the press: a pressed
+control does not act, a menu's pressed item is not chosen (the menu stays open), a text or
+scrollbar drag ends where it is. A value in hand in a settings form (a slider row's thumb, a
+draggable number, a colour picker's square or strip) stays where the drag left it and is
+reported as a release reports it (`Changed` when it moved since the last report), because the
+screen already shows it and the `pointer` route has already reported it; Escape on a number drag
+still puts the old value back. `settings::frozen`, the test-only frozen copy, gets none.
+
+**`host::Event::PressLost { button }`.** The host remembers which buttons it told the
+application went down (`host::input::Held`) and, right after each `Focus(false)` it sends, sends
+`PressLost` once for each button still held, left to forward. A release that comes later anyway
+is still forwarded as winit sends it. `FieldInput`'s host route cancels on it, as on
+`Focus(false)`. `Event` is `non_exhaustive`: an application that ignores the new variant behaves
+as before, and nothing it received before is sent differently.
+
+**The palette's query box and the plan screen's rename field on `FieldInput`.** Each gets a new
+route beside its old one, on a private `FieldInput`: `pointer_press(at, mods, [clicks,] now,
+gfx)`, `secondary_press(at, now, gfx)` (the edit menu), `pointer_motion`, `pointer_release`,
+`key_with_menu` (an open menu takes the keys first; Shift+F10 opens it at the caret),
+`text_deadline` / `tick_text` (edge scrolling), `cursor_at`, `set_edit_labels`,
+`edit_menu_open`. The field gets the shaped click, Shift+click, the double and triple click, the
+drag with edge scrolling and a press anywhere in its frame; the rest of the card answers as the
+old `press`, `pointer_move` / `pointer` and `release` do. `draw` draws the edit menu last; with
+it closed, which it always is on the old route, it draws what it drew. `cancel` also ends the
+field's drag and closes its menu, and the old `release` ends a drag of the new route, so an
+application that moves `press` but not `release` does not leave a drag held. The old `press`
+and `pointer_move` (palette) and `press` and `pointer` (plan) are deprecated, by the owner's L20
+rule for click-only field routes; `release` and `key` are not, having no field route of their
+own. `plan::Edit`, whose fields are all public, is untouched: the new state is on `PlanScreen`.
+
+**The colour picker's hex field.** `colour_picker::hex_field_area(layout, scale)` is the hex
+field's `FieldArea` as `draw_picker` draws it, for a caller that keeps a `FieldInput` beside the
+picker and passes it `Picker::field_mut`. The picker holds no `FieldInput` itself: it derives
+`Clone`, and it leaves the hex field's mouse to its caller by design. The settings colour
+row's hex field moved later (see the next section).
+
+What was run: on Windows with Rust 1.99.1, the ten commands of AGENTS.md, the catalogue check
+and the host example for two seconds (see the pull request for the counts). Not run: Linux,
+macOS. Not seen by a person: nobody has Alt+Tabbed in the middle of a drag in any application,
+or right-clicked the palette's box or the plan's rename field.
+
+
+## The settings colour row's hex field on the pointer route (`mdshared_ui::settings`, roadmap L15)
+
+The last of L15's fields. An application on the settings form's opt-in text route
+(`pointer_press` and the rest) got the shaped click, the triple click, edge scrolling and the
+edit menu in every text row, but an open colour picker's hex field still took the old click,
+drag and double click, and no menu: `pointer_press` handed every press to the old `press` while
+a popup was open.
+
+**How.** The text editing both settings forms share (`text_edit_methods!`) asks the form first
+at each step: `popup_text_press`, `_motion`, `_release`, `_deadline`, `_tick`, `_cancel`,
+`_cursor`, `_menu`, `_action`. The paged form has no colour rows and answers `None` to each. The
+main form answers while a picker is open. The whole press goes to the picker as `press` gives it,
+with one difference: on the hex field a `textfield::Pointer`, kept on the open picker and made
+again when the scale changes, places the caret by the shaped text
+(`colour_picker::hex_field_area`). It counts the clicks itself, takes Shift, and puts a press in
+the field's padding at the nearest end of the text (`FieldArea::nearest_in_text`, now
+crate-visible). The drag follows in `pointer_motion` and scrolls at its deadline.
+`pointer_cursor_at` gives the I-beam over the field and during its drag, and nothing elsewhere
+in the picker, as before. `context_menu` on the field, or for `None` while the field has the
+keyboard, returns the field's own menu and gives the field the keyboard, from an Apply or Cancel
+button too. `apply_context_action` goes to the field, and a hex pasted is reported as one typed
+(`Changed` in the row's own form, or staged as `Redraw` in a confirming picker).
+
+**API added:** `colour_picker::Picker::hex_context_menu() -> Vec<Item<ContextAction>>` and
+`Picker::apply_hex_action(action) -> Outcome` (`Colour` when the text is then a new colour), for
+any caller of the picker. Nothing in the settings forms' public API changes. The methods only
+behave differently with a picker open.
+
+**Compatibility.** The old route (`press`, `pointer_move` / `pointer`, `release`) is untouched,
+so an application that never calls `pointer_press` sees no change. An application on the new
+route sees the hex field act as its text rows do. If it ends a drag with the old `release`, or
+moves it with the old `pointer_move`, the drag still ends, or follows by the cached caret stops,
+so no drag is left held. `cancel` and `cancel_text_pointer` end the field's drag too.
+
+What was run: on Windows with Rust 1.99.1, the ten commands of AGENTS.md and the catalogue
+check. Nine new tests (`settings/colour_text_tests.rs`); with the new press hook switched off,
+the triple click, padding-drag and outside-press tests fail. No test touches the system
+clipboard, so Paste and Cut are covered by the field's own tests and only Select all goes
+through the form here. Not run: Linux, macOS (CI runs them). Not seen by a person: nobody has
+right-clicked or triple-clicked a picker's hex field in claude-switch or mdplay, the two
+applications with colour rows. Both pin the toolkit before this change, and claude-switch also
+looks for a text row under the pointer before it asks the form for the menu, so it needs a small
+change of its own to reach this menu.
+
+## Vertical-only text hinting (`mdshared_text::text`)
+
+On an eligible monochrome glyph cache miss, swash scales the unhinted outline and the fitter
+draws the hinted outline through skrifa with swash's smooth LCD settings. Preserving linear
+metrics is not a guarantee of bit-identical X coordinates:
+the hinted draw can use different scaling precision. Skrifa can return a rounded TrueType
+advance from that draw; the fitter uses only the outline and discards the returned metrics. The
+rasterizer keeps the unhinted path and copies in just the hinted Y coordinates. If the path
+commands disagree or an X coordinate differs by more than 1/16 px, the glyph stays unhinted
+rather than risking a bad geometric match. A fit is also rejected if any Y moves more than
+four ems or if the combined outline leaves a box extending four ems from the origin in every
+direction. Both monochrome paths reject coordinates outside ±4096 device px, masks with a
+side over 8192 px, and masks over 4 MiB (one byte per alpha pixel or four per LCD pixel).
+The fitter keeps the unhinted outline if only the fit fails; if neither can be rasterized,
+the glyph draws no ink. The existing quarter-pixel X phases, subpixel offsets, colour glyph
+sources, and blending are unchanged. Parley still supplies all positions and advances;
+the public API is unchanged.
+
+At fractional device sizes, the fitter first checks bit 3 of the font's OpenType
+`head.flags`. If it is set (or cannot be read), the fitter skips hinting: skrifa's
+TrueType hinter can otherwise supply Y coordinates from a rounded size. Both installed
+Segoe UI (`segoeui.ttf`, `0x001B`) and Segoe UI Variable (`SegUIVar.ttf`, `0x000B`) set
+this bit. The glyph cache keys the exact size so a nearby whole and fractional size
+cannot reuse each other's masks.
+
+What that means with the default UI font: hinting happens only at whole device sizes. At 100%,
+12 to 14 px text is hinted. At 125% and 150%, 13 px (16.25 and 19.5 device px) and 14 px at
+125% (17.5) are never hinted and draw as before this change; 12 px at 125% and 150% (15 and
+18) and 14 px at 150% (21) are hinted. Rounding the device size (ROADMAP TS2) is the way to
+get hinting at those scales.
+
+On Windows, the 13 px Segoe UI `H` test verifies that the cap and crossbar sit on whole rows,
+its X coordinates match the unhinted outline bit for bit, and the actual glyph mask changes.
+That test failed with the vertical fit bypassed. The fractional-size raster tests compare
+every glyph of a word and its superscript, at four X phases, against swash's unhinted
+masks and placements. They failed before the fix at 16.25 and 19.5 device px. A cache test
+also failed before the fix when 16 and 16 + 1/128 px reused a mask. The former layout test
+was removed: drawing borrows an immutable layout and comparing it with itself or a fresh
+layout supplied no independent baseline. The UI sheet's 18 measured widths per scale
+are byte-identical across the unhinted, pre-fix and fixed renders.
+
+The review PNGs at 100%, 125%, and 150% show 12, 13 and 14 px UI labels and the `termview`
+grid in both themes. See `E:/mds-target/vhint/shots/review/{unhinted,before,after}/`.
+The review fix changed 143 pixels on the 125% UI sheet; the other five sheets did not
+change from the pre-fix render.
+
+**Finding 1 fixed (Astra review, 2026-11-26):** Swash 0.2.10 can return a partly fitted
+TrueType outline after a glyph-program error. The fitter now draws with
+`DrawSettings::hinted(instance, true)` and keeps the unhinted outline on error, before any
+geometric checks or Y replacement. With owner approval it names `skrifa = "=0.44.0"`
+directly; this is the version already used by swash in `Cargo.lock`. A synthetic test
+moves the top edge one pixel before the program errors and verifies unhinted masks in
+all three modes at all four X phases. The same program without the error matches the
+previous hinted masks at those phases.
+
+### Left open from the Astra review (2026-11-26)
+
+- **Finding 3 — Point correspondence.** Matching commands and point counts with X within 1/16 px is a
+   geometric check, not proof of point identity. TrueType on-curve flags can change contour
+   construction, and in CFF/CFF2 different degenerate segments can disappear after scaling.
+   An accepted path has the hinted commands and Y and the exact unhinted X. Source-point
+   correspondence would be needed if point identity became a requirement.
+- **Finding 4 — Grayscale hint target.** `Subpixel::None` produces one coverage value, but still uses
+   the same smooth horizontal LCD hint target as RGB and BGR. A font can choose different
+   stem adjustments for a grayscale hint target; that target is not selected here.
+- **Finding 5 — Fractional CFF/CFF2.** The `head.flags` check can skip fitting for these outlines even
+   though skrifa supports fractional sizes for them. The fallback is the unhinted mask at
+   the requested size.
+- **Finding 6 — Portable coverage.** The cache-key test no longer has a Windows gate. A synthetic
+   TrueType fixture checks a rejected fit against the legacy alpha, RGB and BGR masks at
+   all four X phases. The installed-Segoe tests remain Windows-only and exercise static
+   Segoe UI, not Segoe UI Variable Text. Portable comparisons for composite, variable and
+   CFF/CFF2 outlines are still open.
+
+**Other open questions:**
+
+- Outline-matching fallback happens glyph by glyph and is not counted.
+- A cold eligible miss scales the outline twice and runs the hinter. Like swash, the fitter
+   caches eight hinting instances per format group (TrueType, CFF/CFF2, other), keyed by
+   face, exact device size and normalized coordinates. A busy page can make it rebuild them.
+   Cold-cache cost has not been measured.
+- The exact-size cache key also drops the old 1/64 px bucketing for unhinted glyphs, so sizes
+  that differ only by float noise no longer share masks (fewer hits, not wrong pixels). Keying
+  on "hinted or not" plus the old bucket would keep the old hit rate.
+- `fract() == 0.0` is exact: a computed 16.000002 counts as fractional and stays unhinted.
+  Treating sizes within 1/128 px of a whole number as whole would be safe.
+
+Windows verification: formatting, workspace Clippy and tests with `host,a11y` (the tests
+excluded `explorer_tests`), `term` Clippy and `termview` tests, and the UI ignored tests
+without a specimen directory override passed. No existing pixel test expectation needed
+updating. The full release CI matrix was not run.
+
+For the Astra bounds fix, the Windows workspace Clippy and test checks with `host,a11y`
+(`explorer_tests` excluded), formatting and the catalogue check passed on Rust 1.99.1.
+The synthetic regressions fail without the corresponding geometry or mask-size guards.
+For the pedantic draw, those checks passed again, and the Windows release renderer suite
+passed with the existing goldens and an explicit `MDV_ENGINE` path. Linux `mdshared-text`
+Clippy with a `pkg-config` stub type-checked only; nothing was linked or run on Linux.
+The sheets have not been judged by a person or checked in a running application. Linux and
+macOS were not run. The remaining ideas are in [ROADMAP.md](ROADMAP.md#text-sharpness).
+
 ## Vue and Svelte highlighting (`mdshared-highlight`)
 
 `.vue` and `.svelte` files, and the fence names `vue` and `svelte`, are highlighted by a line
@@ -1029,8 +1408,9 @@ directory: `host.rs` (the events, the trait, the config, the proxy), `host/cx.rs
   optional dependency.
 
 Deliberately not here (row W1b): tabs and several windows, the Linux client-drawn shadow and
-corners, a backdrop off Windows (it needs a present with alpha), macOS specifics, key releases,
-regions with their own damage.
+corners, a backdrop off Windows (it needs a present with alpha), macOS specifics, key releases.
+(Regions with their own damage, named timers and a hidden-but-alive window came later; see the
+K1 section below.)
 
 Run: 34 unit tests of the pure parts with `host,a11y` (33 with `host`): the damage join
 against a plain min and max over random rectangles, the outward device rounding against fine
@@ -1435,6 +1815,38 @@ focus, the system asked nothing more); `cargo clippy --workspace --all-targets -
 mdshared-ui/host,mdshared-ui/a11y -- -D warnings`; `cargo fmt --all --check`; on Windows only.
 Not seen on a frosted window.
 
+## Apply and Cancel in a colour picker popup (`colour_picker`, `settings::Form`)
+
+Use `confirmation_flyout`, `ConfirmationLayout`, `draw_picker_with_confirmation` and the
+picker's `*_with_confirmation` methods. The caller closes on `Confirmation::Applied(rgb)`
+or `Confirmation::Cancelled`; `Open` leaves the preview on screen. Apply and Cancel act on
+release over the pressed button. Tab goes from the square to hue, hex, Apply and Cancel;
+Shift+Tab goes back, and Space activates the focused button. Enter always applies the last
+valid colour; Escape restores the opening colour and cancels. The drawer uses the toolkit's
+dialog buttons with the caller's palette and keeps their base colours under high contrast.
+
+There is no shared commit rule: menus and dropdowns dismiss without making a new selection,
+the settings dialog closes without undoing its already-reported changes, and the legacy
+colour row rolls back live edits. The confirming picker uses the requested WinUI-style rule:
+an outside press applies, Escape cancels. In settings the press closes only the picker and
+does not act on the control underneath.
+
+`Form::show_as_colour_with_confirmation(id)` stages changes in the popup and reports one
+`Outcome::Changed` if applying changes the row's value. `picker_confirmation_layout`
+adds access to the two hit rectangles. `show_as_colour`, the plain picker and their
+existing behavior stay unchanged. The single-page `colour_picker` example uses the
+confirming row: `cargo run -p mdshared-ui --features host --example colour_picker`.
+
+Verification on Windows (Rust 1.99.1): formatting, workspace Clippy with `host,a11y`,
+catalogue check and the enabled examples build passed. Workspace tests passed with
+`explorer_tests` skipped (2,409 with `host,a11y`; 2,324 in the default release build).
+Release Clippy and the filtered feature tests also passed for `recycle`, `media-session`,
+`notify`, `a11y`, `host`, `host,a11y` and `term`.
+Tests cover activation, cancellation and restore, outside presses, Tab order, settings
+value reports and button pixels in light, dark and a high-contrast palette at 1× and 1.5×.
+The pixel test failed with button drawing disabled. The example was not launched or seen
+by a person. Linux, macOS and downstream applications were not run.
+
 ## While a colour picker is open (`settings::Form`, 2026-11-26, `fix/colour-open`, asked by mdplay)
 
 Two follow-ups to the colour row, from mdplay's Look dialog, whose picker card covers three rows:
@@ -1704,8 +2116,17 @@ Decisions:
 - **Unix: the standard library starts the child** (it forks and executes safely from a program
   with threads); the only step added between the two is a new session with the slave as its
   controlling terminal. `TERM` is `xterm-256color` unless the command sets it. After the
-  program ends the output is called ended 50 ms later even if a background child still holds
-  the terminal open.
+  program ends, the output is called ended once the master has been quiet for 50 ms, or after
+  1 s of reading at the latest (time held at `HIGH_WATER` does not count), even if a
+  background child still holds the terminal open and writes. What such a child writes after
+  that is read and thrown away: it is not shown, and it never blocks on a full terminal.
+  (Review fixes R1, I16 and I17: the reading thread waits in `poll` on the master and a wake
+  pipe, so the end never cuts off output held at `HIGH_WATER`, and a drop makes it let its
+  copy of the master go, so the terminal hangs up also on a program that ignores `SIGHUP`.
+  The terminal's ends and the pipe are close-on-exec: from the start on Linux
+  (`posix_openpt`, `pipe2`), one call after they are made elsewhere, so a child started on
+  another thread in that moment can still inherit them. The program is reaped only after
+  signals to it are stopped, so `kill` cannot reach a process that took its id.)
 - **Dependencies:** `windows-sys` 0.59 and `libc`, both in the lock already, for the calls
   themselves. `mdshared-term` is a dev-dependency only (the doc example and one test).
 
@@ -1714,8 +2135,12 @@ Run on Windows 11: `cargo test -p mdshared-pty` (17 tests and the doctest), whic
 by the program before and after a resize, kill, drop, the flood, a batch file with arguments,
 a `Screen` on the other side; and `cargo clippy -p mdshared-pty --all-targets -- -D warnings`.
 
-Not verified: **the Unix side was never run.** It was compiled and linted from Windows for
-`x86_64-unknown-linux-gnu`, `aarch64-apple-darwin` and `aarch64-linux-android` (roadmap T8).
+Not verified: **the Unix side was never run on a machine of ours.** It was compiled and linted
+from Windows for `x86_64-unknown-linux-gnu`, `aarch64-apple-darwin` and `aarch64-linux-android`
+(roadmap T8). Since R1 it has five tests of its own (`on_unix` in `tests.rs`: output and exit
+code, all output after an end at `HIGH_WATER`, a background child that keeps writing, a drop
+that ends a program ignoring `SIGHUP`, kill), written for CI's Linux and macOS runners:
+compiled, not run until the branch has been through CI.
 Windows before 11 was not tried (ConPTY needs Windows 10 1809; before 11 22H2 closing the
 console waits for the output to be read, which the reading thread does, untested). No
 full-screen program (an editor, a pager) was driven through it by the tests, and nothing has
@@ -1785,6 +2210,97 @@ reviewing session, not by the owner), the speed test (`termview_speed`, release)
 `cargo clippy -p mdshared-ui --features term --all-targets -- -D warnings`, and
 `cargo check -p mdshared-ui` without the feature. Not run on Linux or macOS. In a window it
 has been seen only through the application that uses it.
+
+## A translucent terminal background (`mdshared_ui::termview`, feature `term`, roadmap CS1)
+
+Enable Mica or Acrylic with `Cx::set_backdrop`, then use `draw_screen_with_background` or
+`draw_rows_with_background` with `BackgroundOpacity::new(0.65).with_padding(true)`. Padding
+is opaque by default. Redraw the whole area when changing the opacity or padding option;
+otherwise the rows call still works with damage bands. To blink the cursor, use
+`cursor_blinks_on` to decide what to pass to `View::cursor_shown`. The old draw calls and
+opacity `1.0` give the same opaque pixels as before.
+
+On Windows the host asks DWM for per-pixel alpha through the blur-behind setup, and for Mica
+or Acrylic through the system backdrop attribute. It copies damaged BGRA pixels into
+softbuffer's Win32 DIB, keys out alpha-254 chrome, and softbuffer copies the DIB to the window
+with `BitBlt`. The terminal does not use that chrome key colour or its veil. Each affected row
+replaces its background with premultiplied pixels. Over translucent pixels, glyphs use
+grayscale coverage instead of subpixel colour masks. Partial coverage of glyphs, colour emoji,
+box edges and shades blends both colour and alpha, leaving the uncovered fraction for DWM to
+composite. Fully covered ink, explicit backgrounds, inverse cells, selection and a filled block
+cursor stay opaque. The row's finish and the animation blends avoid producing alpha 254 from
+premultiplied pixels, so the chrome key does not key them out. There is no separate surface,
+mask buffer, or change to the present path.
+
+The floor keeps the nominal ink at least 4.5:1 against the default background in the 8-bit
+composite if it already had that contrast when opaque. Black and white bound the possible
+composited background in each channel, so checking the near bound in luminance covers
+intermediate desktop colours too. Ink that starts below 4.5:1 (for example dim ANSI colours)
+keeps its original opaque background instead of being recoloured. This can make individual
+`ls --color` cells look like solid rectangles; that is expected and avoids making those
+colours harder to read. This is a floor for the foreground colour, not a contrast claim for
+every antialiased sample or colour-emoji palette.
+
+The stock host uses the opaque path when the backdrop is off, unavailable or refused, when
+the window loses focus, under high contrast, and on Linux and macOS. If an application owns
+its own loop, only give the painter a frost key while its present path supports premultiplied
+alpha and a backdrop is active. These pixels are ready to present: do not pass the terminal
+area through the chrome's `Cx::frost`. Ordinary scrollbars (including animated and horizontal
+variants) and `Painter::text` for IME or search labels are not safe directly over these pixels.
+Reserve an opaque gutter or fill an opaque backing under the full overlay bounds, including
+its antialiased edges. Repaint the terminal when removing the overlay.
+
+Verified on Windows: requested debug lint and test commands, the release lint and test
+matrix (the workspace runs skipped `explorer_tests`), the two-second host example,
+fail-before checks with the new paths disabled, and `terminal_backdrop_sheet` (simulated
+desktops, light and dark, at 1 and 1.5). The two-second `term_backdrop` runs logged the
+backdrop active while focused for Acrylic and Mica, and inactive with `--off` and on focus
+loss. No compositor screenshot or human visual approval; high contrast was not toggled
+live. Linux and macOS were not run.
+
+The review fix was checked with the Windows debug commands, the specimen, and two-second
+terminal runs with Acrylic, Mica and the backdrop off. Pixel regressions check the edges
+over black and white, the frost marker throughout a fade, and repeat repaint of an already
+translucent row. The release matrix was not rerun for the review fix.
+
+Left open from the re-review:
+- No test pins the subpixel path on opaque pixels while a backdrop is active. A glyph on an
+  explicit background, compared pixel for pixel with `draw_screen`, would cover it.
+- The repaint test is a regression guard: it also passes on the commit before the fix.
+- Overlays are documented only. `scroll::draw_scrollbar` (0.55 and 0.85 alpha) still lets the
+  desktop show through for an app that skips the gutter. Possible guards: a `debug_assert!` on
+  a destination alpha below 255 that is not the chrome value, or an opaque-backing option on
+  the scrollbar.
+
+The Astra review fixes keep Swash colour outlines premultiplied over translucent pixels and
+leave bitmap strikes and the legacy opaque glyph path unchanged. Terminal glyph ink is clipped
+to its owning one- or two-cell span only with backdrop translucency active. Outside termview,
+finish plain premultiplied drawing with `frost::finish_premultiplied(bitmap, device_rect)` before
+the key pass; that rectangle must not include deliberately marked chrome. Page crossfades and
+slide-fades use the painter's frost key to decode mixed chrome and premultiplied endpoints.
+
+On Windows with Rust 1.99.1, the requested debug checks passed: formatting, both Clippy
+checks, the catalogue check, the workspace suite (2,373 passed, excluding `explorer_tests`)
+and the terminal suite (58 passed). Each blocking regression failed before its fix. The
+default Rust 1.100 run instead hit a Clippy warning in `sections_tests.rs` and an updater
+test that assumes Cargo puts test binaries in `deps`. No live compositor pixels, visual
+approval, Linux or macOS runs were part of these fixes.
+
+### Left open from the Astra review (2026-11-26)
+
+- **5 — Transition fallback:** A saved translucent page can be blended into an opaque frame
+  after focus loss or another change to the backdrop. Until snapshots track the key, callers
+  should cancel the switch or redraw and rebase its saved page when the frost key changes.
+- **6 — Stale availability:** Power saver or the system transparency preference can change
+  while the window stays focused. Backdrop availability is cached; invalidating it on system
+  changes and repainting when the effective state changes still needs OS-level work.
+- **7 — Win32 presentation:** The locked softbuffer 0.4.8 backend uses a 32-bit DIB and
+  `BitBlt(SRCCOPY)`, but softbuffer's public buffer contract says the high byte must be zero.
+  Alpha preservation is not guaranteed. Check pixels at the compositor before upgrading the
+  backend, or move to one with an explicit alpha contract.
+- **8 — Opaque baseline:** The fallback test is now named for what it compares: two current
+  entry points. An independent row-wide glyph reference covers the narrow-cell overhang case,
+  not the full pre-CS1 renderer.
 
 ## `system_is_dark` off the UI thread on Linux (2026-11-26, roadmap X9)
 
@@ -2164,6 +2680,9 @@ still make `prepare_image` allocate hundreds of MiB, as above.
 
 ## Everyday controls (roadmap K4, first slice): `controls`
 
+The [second slice](#everyday-controls-second-slice-k4bt2-and-l16-labelled-choices-and-dashboard-tiles)
+completes K4 and supersedes the default mark and contrast details recorded here.
+
 Roadmap K4 is the everyday controls a settings page or a dashboard needs. It is large, so this
 branch does its first slice and leaves the rest there: **not here** are the check box with a
 label and a mixed state, the radio group, the chip with remove, the badge and count, the card,
@@ -2352,3 +2871,1205 @@ every item.
 Not run for the fix: the rest of the CI matrix, release builds, Linux and macOS; the example
 still has not been driven by a person, and the high-contrast panels of the sheet have not been
 seen on a real contrast theme.
+
+## Named timers, a hidden window and separate damage regions (`mdshared_ui::host`, roadmap K1/BT3, 2026-11-26, `feat/k1-host-one-window`)
+
+Three additive pieces of the one-window host. Every existing public signature, `host::Event`
+and every other enum stayed as it was: the new behaviour is new methods on `Cx`, two new
+defaulted methods on `App`, and a new module. An application that changes nothing behaves
+exactly as before.
+
+- **Named timers.** `Cx::timer_at(name, at)` sets a timer under a name, or moves it when that
+  name already waits; `Cx::cancel_timer(name)` removes it and answers whether one was waiting.
+  When one is due the application gets `App::timer_fired(cx, name)`, a new defaulted trait
+  method (nothing by default). A turn takes a snapshot of the names due when it begins
+  (earliest first, set order at one instant) and fires each only while it is still waiting and
+  still due: a callback may cancel a sibling that was also due, or move it later, and that is
+  obeyed. Anything set during the turn, even at `now`, waits for the next turn, so a callback
+  that re-arms its own name at `now` fires once per turn instead of spinning the loop. They
+  join the one wake-up: the loop takes the earliest of the animator's deadline,
+  `Cx::wake_at` and every named timer, so any number of timers is still one
+  `ControlFlow::WaitUntil`. A timer set in the past is due at the next turn of the loop. The
+  model is `host/timers.rs` (`NamedTimers`: `set`, `cancel`, `at`, `next`, `len`,
+  `due_at`, `take_if_due`), pure and on passed instants; the turn's loop is
+  `run::fire_due_timers`, and the fold with the animator is `frame::next_wake`.
+- **A window hidden but alive.** `Cx::hide_window` hides the window for a close to a tray;
+  `Cx::show_window` asks the host to show it again; `Cx::hidden` answers whether the application
+  hid it. `Visibility` gained an `app` flag beside `occluded` and `minimized`, so every check
+  that reads `hidden()` (`frame`, `after`, `about_to_wait`, the redraw request) now also covers
+  an application-hidden window: no frame is drawn or presented, no redraw is asked of winit, but
+  the animator's deadline is dropped while timers, named timers and worker messages still come.
+  Hiding also clears `focused` (a window off screen has no keyboard). A `Resized` while
+  application-hidden is still delivered as `Event::Resize`, so the application can lay out
+  while away; while OS-minimized it is swallowed as before. Showing is done by the loop, after
+  the call: it draws the whole window and presents it while still hidden, then calls
+  `set_visible(true)` and presents again, so the client area is never seen undrawn (the same
+  path as the first show at launch). The keyboard is read again after showing, and
+  `Event::Focus` is sent when it differs; a window hidden in `App::start` is not focused. No
+  tray icon is provided: an application adds one with `crate::tray` (or a second launch, or a
+  shortcut) and calls `show_window` from it. The window keeps its place, size and state; it is
+  not minimized or closed. **On Wayland `hide_window` does nothing** and the flag is not set:
+  winit's `set_visible` is a no-op on a Wayland surface, so hiding would only freeze the
+  window; it keeps drawing and `hidden` stays false. On macOS, `orderOut` is likely reported as
+  `Occluded`, so a resize while application-hidden is then swallowed as OS-hidden and the
+  first frame after showing comes on `Occluded(false)`; this is not verified. On X11 the first
+  present may come before the map; an Expose heals it (also not verified here).
+
+Known limits on the platforms not run here: on X11 a re-show can flip focused → unfocused →
+focused, because focus arrives after the map; and `Focus(true)` can be delivered twice on a
+successful re-show, once from `reveal` and once from winit's buffered event.
+
+- **Regions with their own damage.** `App::damage_regions()`, a new defaulted method answering
+  false and read once before `App::start`, opts an application into one `draw` call per damage
+  rectangle instead of one for their union. An application that does not opt in keeps the old
+  O(1) union and allocates nothing: no pieces are collected at all. `Damage` keeps each
+  rectangle as a piece beside the union, joining overlaps as they are added (a join that grows
+  a piece restarts the scan, so pieces are pairwise disjoint in logical px) and capping the list
+  at 16; beyond that the union is drawn as one rectangle, so a long-hidden or minimized window
+  cannot grow it without bound. `Damage::pieces` rounds each piece outwards to device px on its
+  own; at a fractional scale two logical neighbours can round to share one device column, which
+  is copied twice (the same pixels). `present` copies and presents several device rectangles
+  with `present_with_damage`, so the gap between a caret's blink and a list's scroll is neither
+  drawn nor sent to the window. The animator's group is reset before each region's `draw`, as
+  `begin_frame` does for the one-call frame, so a group set in one does not leak into the next.
+  A frame with one piece, or an application that did not opt in, keeps the old one-call,
+  one-rectangle path exactly.
+
+New public API: `Cx::{timer_at, cancel_timer, hide_window, show_window, hidden}`,
+`App::{timer_fired, damage_regions}`. Everything else is private: `NamedTimers`, the pieces of
+`Damage`, `paint_regions`, `next_wake`, `can_hide` and `present`.
+
+Tests (all in `host_tests.rs` and the new `timers_tests.rs`): the earliest named timer wins; a
+name is moved rather than duplicated; a cancelled one is gone (and cancelling twice is false);
+a turn snapshots its due names in firing order and takes each once; a timer moved later
+mid-turn is not taken by that turn; a timer in the past is due at once and a later one waits;
+the loop's wake is the earliest of the animator and a named timer, and a hidden window drops
+only the animator's; the firing loop (`run::fire_due_timers`) fires a callback that re-arms
+itself at `now` once per turn and ends, obeys a callback that cancels a sibling, and fires a
+moved sibling once later; an application-hidden window is hidden until shown (also while
+covered) and `wants_frame` — the function both `after` and the loop use — says no draw while it
+is hidden, with timers still coming; two far-apart rectangles stay two pieces with the gap in
+the union but in neither piece; a growing join restarts the scan; random adds leave pairwise
+disjoint pieces; 10,000 disjoint rectangles stay at most 16 pieces and fall back to the union,
+while a non-opted-in application keeps no pieces; a whole window is one piece and pieces outside
+the bitmap are left out; and the host's region loop (`paint_regions`, the code `Host::frame`
+runs) paints two pieces into a bitmap with a real clip each, leaving the gap at the old frame.
+Each new or changed test was seen failing under a deliberately broken implementation before it
+passed: appending instead of moving, `next` answering the maximum, ignoring the application's
+hidden flag, `pieces` answering the union, no cap, the old non-restarting join, and the old
+open-ended firing loop (the re-arm test panicked on its iteration guard instead of hanging, so
+a re-armed timer was fired again and again in one turn). The files were restored afterwards.
+
+Run on Windows 11, `CARGO_TARGET_DIR=E:/mds-target/k1`: `cargo run -p mdshared-ui --features
+host --example host_regions -- --seconds 2` drew two full frames (the first, and the unfocused
+redraw), then at every 530 ms tick one *frame* whose two `draw` calls were `24,72 360x32` (the
+field's caret) and `24,136 480x260` (the list), printed by the application, and closed on the
+one-shot timer; the gap between the two rectangles was never drawn. `cargo fmt --all --check`,
+the workspace clippy and the workspace tests with `host,a11y` all passed (counts in the commit
+message). Not run on Linux or macOS, so `can_hide`'s Wayland branch is compiled only there and
+was not run. **Not seen by a person**: the window itself, the blink and the scroll, and the
+close-to-tray show/hide path (only the pure hidden-window state was tested). The tray icon that
+makes close-to-tray usable is out of scope and is the application's to add.
+
+## A cursor style the application chooses (`mdshared_ui::termview`, roadmap CS2)
+
+`View::cursor_preference(shape, blinking)` sets the application's default cursor style without
+writing anything to the grid. Pass `mdshared_term::CursorShape::Block`, `Bar` or `Underline` and
+whether the cursor should blink. A view without a preference draws exactly as before.
+An explicit program style takes precedence for shape and blink; `CSI 0 SP q` (also with the
+parameter omitted) restores the application preference. `Screen::cursor_style_is_explicit()`
+distinguishes those cases even when the program explicitly chooses the built-in blinking
+block. The built-in values returned by `Screen::cursor()` are unchanged.
+
+DECTCEM still hides the cursor; an unfocused cursor is still a steady outline. The cursor uses
+the existing wide-character bounds, including when positioned on the second cell. The animated
+draws use the same interval and motion policy as before; a steady preference asks for no blink
+frame. After a preference change, an application painting only dirty rows can redraw the row
+returned by `View::cursor_row`.
+
+Run on Windows with `CARGO_TARGET_DIR=E:/mds-target/cs2` and two build jobs: formatting,
+workspace Clippy with `host,a11y`, and `mdshared-ui` Clippy with `term` passed. Workspace
+tests with `host,a11y` passed (1,880 including doctests, 38 ignored, four Explorer tests
+skipped); the `termview` suite passed (50 passed, two ignored). All eight new pixel tests
+failed when the preference was disabled, and targeted regressions also failed for block
+fill, program precedence, reset, visibility and wide coverage. The screen state test
+failed when zero did not clear the explicit flag. The extra release CI matrix was not run
+locally. Not run on Linux or macOS; not seen by a person in a live terminal.
+
+When `feat/t3-reflow` is merged with this branch, its `screen/dispatch.rs` must carry the line that sets
+`cursor_style_is_explicit`, or the preference silently beats every program.
+
+## Rich text through the painter (`richtext`, `Painter::rich_text`, `Painter::wavy_underline`, 2026-11-26, `feat/k7-rich-text`, roadmap K7, Barbican BT1)
+
+An application that shapes its own text with parley can now hand that layout to the painter
+and get it drawn with a brush per run: a colour, a family, a size, a weight and the fourth byte
+of the brush (raised, lowered, marked) as the layout says them. The painter draws the layout's
+glyph runs through its own `TextEngine::draw_layout_clipped`, so the glyph cache, the subpixel
+masks and the antialiasing are the ones every other text draw uses, and nothing is shaped or
+rasterized twice. A spelling squiggle is one path, drawn under a run of the caller's choosing.
+
+API added, all of it additive:
+
+- `gfx::Brush` is public (it was a private alias in `gfx.rs`): red, green, blue and a fourth
+  byte that is 255 on the baseline or `mdshared_text::text::{RAISED, LOWERED, MARKED}`. It is
+  the same type as `mdshared_text::text::Brush`. `RAISED` and `LOWERED` move the run;
+  `MARKED` (a `<mark>`) only splits the run, so that a caller can find its box and draw a
+  highlight behind it. Nothing here draws that highlight.
+- `Painter::rich_text(&layout, x, y) -> Rect` draws the whole layout at a point in logical px,
+  at the painter's scale, offset and clip, and answers the rectangle the lines occupy in
+  logical px, so a caller can put a background, a caret or a squiggle against it without
+  measuring again.
+- `Painter::wavy_underline(band, thickness, wavelength, c, alpha)` draws a squiggle across the
+  whole width of `band` and fills its height.
+- New module `richtext`: `runs(&layout) -> Vec<RunBox>` gives every glyph run's byte range, the
+  box it was placed in and its line's baseline, in the layout's own units; `RunBox` (`#[non_exhaustive]`,
+  so a field can be added later); and `parley` and `Brush` re-exported, so an application names
+  one version of parley (the one this crate draws with) and needs no dependency of its own on
+  it.
+
+Decisions:
+
+- **The layout is in device units.** Parley is shaped at a size, so a caller shapes at
+  `size * scale`, as `Painter::paragraph` already does internally, and passes the place in
+  logical px. The returned rectangle is the union of the glyph runs' advance boxes (the same
+  rectangles `runs` gives), measured in logical px: the leftmost run's inline start (its
+  alignment offset) to the rightmost run's end. A centred or end-aligned line, a right-to-left
+  one and a justified one's added spacing are all in those places and widths, so the rectangle
+  covers them where they are drawn; it is the runs' advance box, not their ink, so a raised or
+  lowered run may reach past it. Earlier it was the layout's width from `x` (which left out
+  alignment and justification), then each line's `advance` (which leaves out justification);
+  the review found both, and the blocks' own widths are used now.
+- **The band is the squiggle's clip.** A round stroke end reaches half its thickness past the
+  path's end, so a squiggle that must not paint outside its band (the test's requirement, and a
+  spelling checker's) is drawn with the band intersected into the painter's clip for the one
+  call, and the clip is restored after it. Nothing else about the caller's clip changes. A
+  thickness more than the band's height is held to the band's height: the stroke would be cut
+  back to the band anyway, and the rasterizer would otherwise be asked for a mask far taller
+  than the band.
+- **The wave is one path of quadratics.** A whole number of equal half waves across the band
+  starts and ends it on the middle line whatever the width; each half wave is one quadratic
+  whose control point is twice the amplitude out, which puts its top exactly half the band's
+  height less half the stroke from the middle line. So the stroke fills the band edge to edge
+  and no later mark is needed to close a gap: the pixels of every column of the band are inked,
+  which is what "continuous under a run" means here. A wavelength that is zero, negative or not
+  a number gives one arch, as wide as the band (a half wave, not a whole one); a wavelength far
+  below a pixel is cut at a thousand half waves, since nothing on a display would show the
+  rest. A band with no width or height is refused before a path is built. Only the half waves
+  the clip can show are put in the path, widened by the stroke's thickness at each end and
+  taken as whole half waves: every join inside the clip is then the one the whole band draws,
+  the path's ends and their round caps are cut by the clip itself, and a band far wider than
+  the window costs a mask about as wide as the window, while the wave inside the clip is the
+  unclipped drawing pixel for pixel.
+- **Where `runs` gets a byte range.** Parley places glyph runs, split at style changes, but a
+  glyph run carries no byte range of its own: `Run::text_range` is the part of the shaped run on
+  that line, which a style change does not split. Parley groups by shaped cluster (atom), not by
+  grapheme, and a brush change is not a shaping change, so a ligature's second letter can carry
+  another style while belonging to the first letter's glyph. So the run's clusters are walked in
+  **logical** order and gathered into atoms: a cluster that is not a continuation opens one, and
+  continuations extend it; an atom takes the style of its first cluster and notes whether it has
+  glyphs. A right-to-left run's atoms are then turned round, because parley places that run's
+  glyph runs in visual order, and neighbouring atoms of one style are grouped. An atom with no
+  glyph of its own (a soft hyphen) makes no glyph run: its bytes join the group before it, or
+  wait for the one after it. A run of nothing but such atoms has no entry of its own and leaves
+  its bytes to the last run of the line before it that has glyphs (a line with no glyph run at
+  all keeps none of them); every byte of a run that has glyphs is in exactly one range — a
+  branch no font here reaches, which is why it has no test of its own. The k-th group is then
+  the k-th glyph run.
+  Walking *visual* clusters instead fails two ways: a ligature's continuation comes before the
+  cluster that starts it, so `لا` with the alef in another brush gave `2..4` and lost `0..2`, and
+  `بلا` with the alef alone blue gave `4..6` for a box covering the whole word. Both are in the
+  tests, which fail with that grouping.
+- **Mixed families need no code.** Each run's font, size and normalized coordinates come from
+  the layout, as `TextEngine` already reads them, so a run in the mono family is drawn with it;
+  the test checks that the pixels are the engine's own and that parley shaped the two runs in
+  two different fonts, and says so and passes where the machine has no family of another width
+  to show that with.
+- **For the owner: `parley` is part of the public API now.** `richtext` re-exports it, and
+  `Painter::rich_text` takes a `parley::Layout<Brush>`; a caller cannot draw a rich layout
+  without naming the type, so parley's version is in this crate's signature either way. A
+  later parley bump is therefore a change to a public path and type, and under "add, do not
+  change" it is a stop-and-ask, not a routine dependency bump. If the owner would rather not
+  re-export it, dropping the `pub use` costs nothing else; the signature stays as it is.
+
+Tests (`cargo test -p mdshared-ui --lib rich`), each of which is new and does not compile
+against the tree before this change; each assertion was also shown failing under a mutation:
+
+- `gfx::rich::tests::two_runs_are_drawn_in_their_own_colours`: two runs of one text in red and
+  blue; the strongest pixel inside each run's box is nearer that run's colour than the other's
+  and within 60 of it, and the whole drawing is the `TextEngine`'s own draw of the same layout
+  at the same place, pixel for pixel. Drawing every run in the first run's colour fails it with
+  "run 1 is [200, 30, 30], not near [20, 60, 220]".
+- `a_run_of_another_family_is_drawn_as_that_family_shaped_it`: the mono family on the second
+  half; `runs` reports two ranges, parley resolved two different fonts, and the pixels are the
+  engine's.
+- `a_ligature_across_a_brush_change_keeps_its_bytes_in_one_run`: two sets of cases. The Arabic
+  lam-alef is tried on every machine, in Cambria, Times and DejaVu/Noto Naskh Arabic, because
+  its ligature is not optional wherever Arabic is shaped; the Latin `find` with the `fi` halves
+  in two brushes is tried in Calibri, Georgia and DejaVu. The first family of each set that
+  shapes the ligature is used and its ranges asserted (`0..4` for the lam-alef, `0..2` and
+  `2..4` for `find`). If no Arabic font forms the lam-alef, or no font forms `fi`, the test
+  prints a note and goes on without that set, so it does not depend on the machine. With the
+  style-only grouping the Arabic case gives `[2..4]` and `find` gives `[0..1, 1..4]` — both seen
+  on this machine.
+- `richtext::tests::a_ligature_in_a_right_to_left_line_keeps_its_bytes` and
+  `a_brush_on_a_continuation_in_a_right_to_left_word_keeps_the_word_whole`: `لا` with the alef
+  in another brush is one run covering the whole text, and `بلا` with only the alef blue keeps
+  the ligature's bytes (`2..6`) in one run; both skip with a note where no Arabic font ligates.
+  With the visual-cluster grouping they fail with `2..4` and `4..6`.
+- `a_wavy_underline_is_continuous_across_its_band_and_stays_inside_it`: every device column of
+  the band has ink in it, nothing outside the band is touched, the crest and the trough reach
+  the band's first and last row, the two halves of one wavelength are on opposite sides of the
+  middle line, a band thinner than the stroke is a straight line filling it, a stroke a million
+  px thick on a four-px band inks exactly the band, and zero or negative thickness, alpha or
+  band, or a NaN of either or of a place, draw nothing. A straight line instead of a wave fails
+  it ("no crest").
+- `the_painter_clip_cuts_the_layout_and_the_wave`: outside the clip the bitmap is the page
+  before the draw; inside it every pixel is the unclipped drawing's, text and wave alike;
+  the text ink is on both sides of the clip's edge, the clipped one keeps its share and
+  some of the text was cut off. A `rich_text` that draws nothing fails it.
+- `a_line_placed_by_its_alignment_is_drawn_and_the_rect_covers_it`: `OK` broken at 300 and
+  aligned to the end sits at about 270, and a clip over only 150 to 320 keeps all of it; the
+  pixels inside the clip are the unclipped ones and nothing is drawn left of 150. The answered
+  rectangle is the line's own place, the same with and without the clip. It fails with the
+  earlier box taken from the layout's width ("the aligned line was not drawn inside the clip").
+- `a_justified_line_answers_the_width_its_words_were_spread_over`: a paragraph broken at 200 and
+  justified; the answered rectangle reaches past the widest line's `advance`, by the
+  justification's own spacing, and agrees with the runs. It fails with a rectangle measured from
+  the lines' `advance`.
+- `the_offset_moves_the_text_and_the_squiggle_by_whole_pixels`: with `Painter::offset(7, 9)` the
+  text and the wave are the un-offset drawing moved by seven across and nine down, whole
+  device pixels, and the answered rectangle does not move.
+- `the_scale_places_the_layout_and_keeps_the_wave_in_its_band`: at scale 1, 1.5 and 2, the
+  answered rectangle is the layout's size divided by the scale, the pixels are the engine's at
+  the device place the scale names, and the wave's ink box is exactly the band in device px
+  (120 by 10 at scale 2).
+- `richtext::tests::each_run_gives_its_text_and_the_box_it_was_placed_in`,
+  `a_colour_that_changes_back_makes_the_middle_word_a_run_of_its_own`,
+  `a_right_to_left_line_keeps_each_range_with_its_own_box`,
+  `a_right_to_left_line_split_between_two_fonts_reports_each_part`, and
+  `a_wrapped_layout_reports_its_runs_line_by_line` share one helper (`checked`) that asserts
+  what holds whatever fonts the machine has, since a fallback may split a line into more runs
+  by itself: the ranges tile the text in reading order, every brush boundary is a run boundary,
+  and the boxes of one line touch in visual order; the widths of the boxes add up to the same
+  line drawn in one colour, which is what "each range's box is where its text was drawn" means
+  here. The RTL test finds its boxes by the byte they start at and checks that the three-letter
+  range is the wide one and sits left of the one-letter range; the split test asks for the space
+  in the mono family so that a font fallback's own split (the shape a Mac gives of its own
+  accord) is exercised on every machine, and notes and passes where the machine has no mono
+  family to split with. All of them fail when `runs` reports the shaped run's own range (`0..11` three times, `0..10` for both halves); the RTL test also fails when the
+  atoms are not turned round for a right-to-left run (the boxes no longer touch and the narrow
+  range gets the wide box).
+
+Run on Windows 11: `cargo fmt --all --check`; `cargo clippy --workspace --all-targets
+--features mdshared-ui/host,mdshared-ui/a11y -- -D warnings`; `cargo test --workspace
+--features mdshared-ui/host,mdshared-ui/a11y --no-fail-fast -- --skip explorer_tests` (every
+test binary passes; the `mdshared-ui` library alone ran 1138 tests with 34 ignored and 4
+filtered, and the doctests passed); and the sheet
+`cargo test -p mdshared-ui --lib rich_text_sheet -- --ignored`, which writes
+`target/specimen/richtext.png` and `richtext-150.png` (light and dark, each with a mixed line,
+a marked word squiggled under, and raised and lowered runs). The agent that wrote it looked at
+both sheets; the owner has not. Not run on Linux or macOS. Not seen in a window: no application
+uses it yet.
+
+Reviewed; its ten findings are fixed in the second commit of the branch. The two blocking ones
+first: the skip that lost an end-aligned line is gone, and the returned rectangle now comes from
+the lines' own offsets; and `runs` keeps a ligature's bytes together, which the style-only
+grouping split (`find` gave `0..1` and `1..4`). Then: the squiggle's thickness is held to its
+band, the "one wave" wording became "one arch", the scale figure is 120 by 10, `Run::text_range`
+is described as the part of a run on its line, the wrapped test also checks that runs begin and
+end where the style does, the clip test asserts that some text was cut off, negative band,
+thickness and alpha joined the nonsense inputs, `MARKED` is written down as a split that draws
+no highlight, `RunBox` is `#[non_exhaustive]`, a `Painter::offset` test was added, and the
+parley re-export is recorded above as an owner decision.
+
+The re-review found two more blockers, fixed in the third commit of the branch. First, `runs`
+grouped clusters in visual order, which is right to left for an RTL run, so a ligature's
+continuation came before the cluster that starts it: `لا` with the alef in another brush lost
+`0..2`, and `بلا` with only the alef blue answered a box as wide as the alef. The grouping now
+walks the clusters in logical order into atoms, turns them round for a right-to-left run and
+folds an atom with no glyph into the group next to it, which is what parley's own glyph runs
+are; the two cases are tests, and both failed with the old grouping (`2..4`, `4..6`). Second,
+the ligature test made the Arabic case depend on the Latin fonts it tried first and failed the
+whole test on a machine without either; the Arabic lam-alef is now tried on every machine and
+the Latin `fi` cases are skipped with a note when no font forms them (as is the Arabic case
+when no Arabic font is there). From the non-blocking list: the answered rectangle now comes
+from the glyph runs, so a justified line's added spacing is in it (with a test); the drawing
+doc says what the engine really skips (lines above or below the clip, not beside it); the wave
+is built only over the half waves the clip can show, widened by the stroke at each end and taken
+whole, so a band far wider than the window costs a mask about as wide as the window while the
+pixels inside the clip are the unclipped drawing's; and this section's sentences about the
+Arabic fallback say what the test now does.
+
+A last pass made three small fixes. A run of nothing but atoms without glyphs used to keep its
+bytes in the grouping's waiting range and drop them; they now join the last run of the line
+before it that has glyphs (a branch no font here reaches, so it has no test of its own, and the
+doc says "every byte of a run that has glyphs"). An empty layout now answers
+`Rect(x, y, 0, layout.height() / scale)` rather than no height, so a caret or a field's
+background has its place (with a test). And the wave is now cut a stroke's thickness beyond the
+clip on each side and taken as whole half waves rather than shortened inside it, so the pixels
+inside the clip are exactly the unclipped drawing's and the clip test demands equality again.
+
+PR #38 then failed on both macOS runners: `a_right_to_left_line_keeps_each_range_with_its_own_box`
+expected two runs, and a Mac's font fallback splits `א אאא` into three (the space comes from
+another font), so the count and the exact ranges were a statement about the machine, not about
+`runs`. Every test that counted runs was rewritten to assert what holds on any font: the ranges
+tile the text, every brush boundary is a run boundary, the boxes of a line touch in visual
+order, and their widths add up to the same line drawn in one colour; boxes are found by the byte
+they start at, never by index. A new test pins the split shape on purpose — the space asked for
+in the mono family — so the three-run case is exercised on Windows and Linux too. The awkward
+half of this was that a single-atom run cannot show a range paired with the wrong box, which is
+what the RTL test is for; the split test therefore checks the split shape while the pairing test
+keeps its two runs (still three on a Mac, where the properties hold). Both still fail when the
+atoms are not turned round (the boxes stop touching and the narrow range gets the wide box).
+
+## A folder's entries as a file manager's list (`mdshared_app::dirlist`, 2026-11-26, `feat/f1-dir-listing`, roadmap F1)
+
+The model behind a files list: what a folder holds, sorted, filtered and kept in step with the
+disk without reading it all again, plus a remap that keeps the selection on its entries.
+
+**Where it lives, and why.** It reads files and runs a worker, and it draws nothing, so it is in
+`mdshared-app` ([NEW-MODULE.md](NEW-MODULE.md)). That places it below `mdshared-ui`, which is why
+it has its own `Column` and `Sort` rather than borrowing `table::Sort`: `mdshared-app` cannot
+depend on the toolkit. The application maps a header hit to `Listing::toggle_sort(Column::...)`,
+and a click on a column already sorted the same way turns the direction round, as `Table` does.
+
+**Reading, off the window thread.** `read(dir, cancel)` lists the entries in the folder's own
+order and asks `cancel` before each one; an entry it cannot read (deleted between being listed
+and being asked for, a name the system will not open) is skipped, and the read goes on.
+`read_checked` is the same read with the folder's own error kept, so the application can tell a
+folder it may not open from an empty one; `read` keeps its old shape and answers nothing for one
+that cannot be opened. `FolderRead::start(dir, wake)` runs the read on a `job::Job` — one long
+read per folder is what a job is for, while the pool is for many short pieces — and `take` or
+`take_checked` hands the folder and its entries over once, after the wake. Cancelling, by
+`FolderRead::cancel` or by dropping the handle, delivers nothing: the take drops what a
+cancelled read had read instead of handing it over half read. A cancel is seen between entries
+and cannot interrupt a system call, so a dead network path keeps its worker thread where it is;
+the window is never in that call.
+
+**Links are never followed.** `read` uses the scan's own `DirEntry::file_type` and
+`DirEntry::metadata` (on Windows both come from the folder scan, so neither costs another
+read), and `Entry::at` uses `symlink_metadata`. A symbolic link or a Windows junction is
+`Kind::Other` whatever it points at, so a link to a dead share, a link to another folder or a
+link to itself cannot stall the read of the folder or send it anywhere else. A junction cannot
+be told from a symbolic link without asking what it points at — the scan and the link's own
+metadata both call it a link — and that question is the follow this refuses, so no link is ever
+a `Kind::Folder`; it is listed, with the link's own hidden flag and times, which is what makes a
+hidden junction such as `C:\Documents and Settings` come out hidden. An application that opens a
+link to a folder therefore follows it itself, off the thread that draws, as it would follow any
+slow path. The junction test sets the attribute on the link itself and checks that it is listed,
+hidden and Other.
+
+**What an entry holds.** Name, kind, size, modified and created times, and the hidden flag: the
+`FILE_ATTRIBUTE_HIDDEN` attribute on Windows, a leading dot elsewhere. The times are
+`Option<SystemTime>` because a file system may not have a birth time. A folder's size is what
+the system reports for it, usually zero — its contents are never added up.
+
+**Paths are compared exactly**, as the platform spelled them: no case folding and no tidying of
+separators. Two names that differ only in case are two entries where the file system tells them
+apart; on Windows they cannot both exist, and the disk test says so and skips, while a model
+test with two such paths runs everywhere. That puts one rule on the watcher: it must report
+paths in the folder's own spelling — no `\\?\` prefix and no 8.3 short name, which can name
+the same entry another way on Windows, and on macOS `/private/var` and `/var` are two paths —
+because `apply` matches exactly and a path spelled otherwise is one the list does not hold.
+Folder membership is `Path::parent` against the folder, so a change for a path outside the
+folder is ignored: a rename out of it is a removal, a rename into it a creation, and the folder
+itself is not one of its entries.
+
+**Sorting.** Folders come first whatever the column and the direction; names use
+`fmt::natural_cmp`, so `"file2"` comes before `"file10"`; times sort with "unknown" before any
+time. Ties are broken by the name in natural order and then by the path's bytes, so the order is
+total: an applied change and a fresh read agree under every column and both directions. Each
+entry's lower-case name is made once when it comes in, and is the key for both the name column
+and the filter, so no pass lower-cases a name again.
+
+**Changes without a re-read.** `Change::{Created, Removed, Renamed { from, to }, Modified}` is
+what a watcher (F2) will report; `apply` finds the entry through a hash index of its path (no
+path is copied into the index), removes it from the sorted rows by binary search, changes it and
+inserts it again by binary search — no sort runs for a change. A `Modified` for a path the list
+does not hold inserts it, because a save the watcher reports as a change may be a file it never
+reported being created. A `Renamed` carries the entry read at its new path (`Entry::at`).
+
+**The selection.** Every call that changes the rows returns a `Remap`: for each old row, its new
+row or `None`, handed over as `selection.remap(remap.mapping())`. A change describes itself with
+a handful of row edits (one removed, one inserted) and a few rows named by hand, so a change on
+a list of a million entries builds no per-row table; a new sort or filter has no such
+description and keeps one answer per old row. A rename needs the hand-named row: the old path is
+gone, so `apply` maps the old row of `from` to the new row of `to`, and the selection stays on
+the entry under its new name. A replaced entry does the same for its own row.
+
+Tests, `dirlist_tests.rs` (20) and one in `mdshared-ui`'s `select`:
+
+- reading a temporary folder gives the right entries, kinds, size and row lookups;
+- the system's way of hiding a file is read (attribute on Windows via `attrib +h`, a dot
+  elsewhere), and a hidden junction on Windows is listed and hidden (skipped with a note where
+  `mklink /J` is not available);
+- a link to a folder, a dead link and a link to itself are all listed as `Kind::Other` and the
+  folder is still read to its end (skipped with a note where the machine will not make links),
+  and a junction is Other as well;
+- every column sorts with the folders first, the name sort is natural, the direction turns, the
+  name then the path settle every tie, and a click turns a column round;
+- the filter and the hidden switch narrow the list, together, and their remap says what went;
+- create, remove, rename, modify (and a change of kind on disk) applied one by one give the same
+  list as a full re-read under every column and both directions, with equal sizes in play;
+- a rename onto a name already listed replaces it, and the row follows;
+- a change outside the folder is ignored, and a rename across the folder's edge is a removal or
+  a creation by its direction;
+- a cancelled read reads nothing, a cancel part way stops the read at that entry, and a
+  cancelled worker hands nothing over even when its thread finished;
+- a folder read on a worker hands its entries over once, and a folder that cannot be opened is
+  an error through `take_checked`;
+- an entry that cannot be read is skipped without a panic (the skip step is checked directly on
+  Unix, where the disk is asked again, and through an injected step elsewhere), and a missing
+  folder or path gives nothing;
+- two paths that differ only in case are two entries, and a change moves one of them (the disk
+  test of the same is skipped where the file system folds case);
+- a remap answers `None` for a row past the list's old end, and for the end of `usize`;
+- a filter narrows and widens without losing the sorted order, and a hundred filter changes on
+  100,000 entries stay inside the test's four-second bound because none of them sorts (a re-sort
+  each time would not);
+- 1,000 changes on 100,000 entries finish well inside the test's two-second bound: 17 ms of
+  applies in a debug build on Windows 11;
+- in `mdshared-ui`, a selection follows its entry through a re-sort, a rename and a removal.
+
+Each test was seen failing under a mutation of the implementation, one at a time: links followed
+with `fs::metadata` (failing both the link test and the junction test), no folder check, the
+name and path tiebreak removed (failing both the sort test and the applied-equals-re-read test),
+the hand-named rows ignored (failing both the replace test and the rename-onto test), keys
+case-folded, the cancel flag ignored by the read, a cancelled worker handing its entries over,
+`read_checked` swallowing the folder's error, an unreadable entry not skipped (and an injected
+step that skips nothing, which fails the order-independent test), the remap's guard for a row
+past the end removed, a re-sort put back into every filter change (which the filter test's
+bound then fails), and a full re-sort added to every change (which the 100,000-entry apply test
+then fails). The files were restored afterwards. The earlier round's mutations (kind always
+`File`, hidden always false, plain `cmp`, filter and switch ignored, and so on) still fail their
+tests.
+
+Initial checks on Windows 11, debug profile: `cargo fmt --all --check`, `cargo clippy --workspace
+--all-targets --features mdshared-ui/host,mdshared-ui/a11y -- -D warnings`, and `cargo test
+--workspace --features mdshared-ui/host,mdshared-ui/a11y --no-fail-fast -- --skip
+explorer_tests`. On Linux the crate is type-checked only: `cargo clippy --target
+x86_64-unknown-linux-gnu -p mdshared-app --all-targets -- -D warnings` passes, and nothing was
+run there — the Unix hidden flag, the link creation and the skip of a vanished entry in
+`read_entry` were compiled, not run. Nothing here was seen by a person or used by an application:
+it is a model with no drawing.
+
+Known behaviours and limits for later:
+
+- A filter change drops the selection of every row it hides, and clearing the filter does not
+  bring that selection back: `Selection::remap` is told those rows are gone, so the application
+  would have to remember them itself if a filtered selection must survive.
+- Freeing a large result happens on the thread that replaces it: dropping a folder's
+  `Vec<Entry>` (in `set_entries`, or when a cancelled or stale read is dropped) releases its
+  paths and names on the window's thread. A folder of a million entries should be handed to a
+  worker to drop if that pause is ever measured to matter.
+- A new sort is O(n log n) and its remap one answer per old row. A filter keystroke or a
+  show-hidden switch is O(n) and sorts nothing: every entry is kept in the sort's order, and
+  the rows shown are chosen out of it, so a keystroke only walks the entries; the remap stays
+  exact, one answer per old row. `set_entries` rebuilds the index, the lower-case keys and the
+  order, O(n) and O(n log n) for the sort. A change is O(log n) plus the rows' own move, which
+  is `Vec::insert`/`remove` and so up to O(n) bytes copied, in both the order and the rows, and
+  the `Remap` it returns is lazy. `row_of` is a hash lookup and a binary search. The index keeps
+  one hash per entry and no copied path; the lower-case name of every entry is kept beside it,
+  and the sorted order is one `usize` per entry, so a folder costs about its names again in
+  memory.
+- F2 (`dirwatch`, below) now supplies the changes, and an application's list view is what would
+  show this to a person first.
+
+## A watcher that says what changed (`mdshared_app::dirwatch`)
+
+`watch::FileWatcher` says only "something in this folder". A file manager needs one change per
+entry, so `dirwatch` watches one folder (not its subfolders) and reports `dirlist::Change`
+values that `Listing::apply` takes directly, a `Signal::Rescan` after an overflow, or a
+`Signal::Lost` when the folder itself is gone. It is built on the `notify` crate the workspace
+already names; no dependency was added.
+
+**The model, and the edge.** `Coalescer` has no clock and no disk. Raw events arrive through
+`push(RawChange, Instant)` and leave through `flush(now)` as `Verdict`s that name paths;
+`deadline()` says when the open burst may be reported (the last event plus the debounce, and at
+most `MAX_WAIT` after its first event), and a flush before it gives nothing. The rules are the
+ones the roadmap asked for:
+
+- create then modifies is one `Created`;
+- create then remove is nothing (the list never saw it);
+- remove then create (or remove then modify) is one `Modified`;
+- a rename chain `a` to `b` to `c` is one `Renamed { from: a, to: c }`;
+- a burst of modifies is one `Modified`;
+- a rescan or a lost watch clears what was pending and reports only itself.
+
+A report is ordered for application, not by path: whatever takes a name away (a rename's old
+name, or a removal) comes before whatever puts an entry under that name (a creation, a
+modification, or a rename's new name). A backup on save (`f` to `f~`, then a new `f`) is
+therefore the rename followed by the creation; log rotation moves the oldest file first; a
+rename onto an existing name removes that name where the platform reports no removal. When the
+verdicts form a cycle — two renames that swap their names through a temporary one — only the
+renames in the cycle are broken into a removal and a modification, and the disk decides whether
+each name is there; an unrelated rename stays a rename, so the selection can follow it. The
+order is the same for the same events: among the verdicts that can go next, the first one seen
+goes. The puts are indexed by path and the next verdict comes from a heap. A pure test checks
+that a report preserves 20,000 removals and renames; it does not assert a runtime.
+
+Windows reports separate, untracked rename halves, paired oldest first. The Linux adapter keeps
+inotify's cookies and ignores the redundant tracked `Both` notification from notify 8.2.1.
+A tracked half never pairs with a different cookie or an untracked half. An old name still
+waiting at flush is removed; a new name without its old name is created. An explicit complete
+rename does not consume a waiting old name. The public coalescer ignores an immediate echo
+of just-paired untracked halves if nothing has brought the old name back. An ambiguous match
+later in the same burst requests a rescan instead of guessing which names to remove. Repeated
+complete renames without untracked halves are processed in order. FSEvents can report
+a rename without saying which side it is. That requests a rescan, so a case-only rename is
+resolved using directory names, not two successful metadata lookups.
+
+**The watcher.** `DirWatcher::new(folder, wake)` waits for registration. A backend owner holds
+the native watcher; a separate worker waits on a condition variable, detaches batches before
+coalescing them, reads metadata, and publishes signals. Each queue and the worker's accumulated
+burst have a limit of 4,096 items. Overflow collapses to a rescan; a lost watch supersedes a
+pending rescan. Waking is `FileWatcher`'s: call `woken()` before `take()` to re-arm it.
+`with_debounce` takes a quiet period of the caller's choice; `MAX_WAIT` (one second) caps the
+coalescer's deadline from the first callback, not OS delivery or filesystem I/O.
+
+The root the OS watcher is given is worked out once, at start: `std::path::absolute` on Windows
+and Linux, `canonicalize` on macOS. Every event path is compared against that root as it is and
+rewritten as the caller's folder joined with the event's own file name, so the list's exact
+matching works where the platform spells paths another way (macOS FSEvents reports
+`/private/var/...` for a folder given as `/var/...`). The callback does no disk I/O. The worker
+reads under the captured root and rewrites only the reported path, so changing the working
+directory cannot redirect its metadata reads. A path whose parent is not the root is dropped.
+
+Drop stops delivery, then signals native teardown without waiting for either thread. A
+filesystem call already in progress may keep its thread occupied. At most 64 watcher worker
+pairs may be outstanding per process. Each pair keeps its slot until **both** the backend
+owner and the metadata worker exit, including after drop. The builder returns
+`WouldBlock` at the limit; the older constructors still return `None`. Only `NotFound` counts as
+absence in a metadata read: a creation that vanished is dropped, and a modification or rename
+whose destination vanished becomes a removal. Other errors invalidate the incremental batch
+and request a rescan.
+
+The watched folder itself being deleted or renamed is a lost watch: Linux reports it on the
+folder's own path (`DELETE_SELF`, `MOVE_SELF`). The callback only says the folder may be gone;
+the worker confirms it before the application hears anything — the folder is not there, or it
+is not the same folder on Unix (the device and inode of the followed directory, checked on
+both sides of registration) — and reports `Signal::Lost`. The application can drop that
+watcher and start a fresh one if the folder is available again. If the original folder is
+still present, a rescan is the fallback. Without periodic reconciliation this is event-driven.
+
+**Periodic reconciliation.** On Windows the default is 30 seconds: missed changes are
+eventually found without constantly reading large or remote folders. It is off by default
+on other platforms. `reconcile_interval(None)` or zero disables it; positive intervals
+below one second are rounded up to one second. The worker waits for the native owner to
+acknowledge its re-registration attempt before doing a strict directory read. It can still
+handle native events while waiting. On a reported restart failure or after two seconds
+without acknowledgement, the worker continues with scans only. A late acknowledgement
+does not schedule another restart. A slow read cannot stack up more reads. A pending native
+burst settles first. If callbacks arrive during the read or diff, the worker reconciles
+untouched paths and leaves the touched paths (both ends of a rename) to native events or
+a later scan. This lets a native rename transfer selection without hiding missed changes
+to unrelated paths. The event queue bounds how many paths can be tracked; overflow falls
+back to one plain `Rescan` without installing a racing snapshot. Confirmed `Lost` takes
+precedence over that reset. When an exact snapshot races a rename, the worker reports the
+settled native changes followed by a plain `Rescan`, without waiting for a rename-free scan.
+
+With `initial_entries` from the caller's unfiltered list, the worker starts with that
+baseline and keeps it in step with the changes it reports. When it needs a new baseline,
+the first complete read queues `Rescan` with the exact entries used for comparison.
+Call `woken()` and `take_with_snapshot()` to drain both atomically; install the snapshot
+for that `Rescan` and then apply later signals in order. As before, an unaccompanied `Rescan`
+requires an independent read. Legacy `take()` discards a supplied snapshot and returns a
+standalone `Rescan`; recovery does not assume that the independent read installed the worker's
+entries, and the next complete scan offers a fresh snapshot. That can mean two directory
+reads every interval even when nothing changed: the worker's scan and the caller's reread.
+Use `take_with_snapshot()` to avoid the second read when a snapshot is available.
+Once a baseline is shared, later reads report removals, creations and metadata changes
+through `Changed`. No rename
+identity is inferred from a snapshot.
+An incomplete read is never used as a snapshot. If opening the root says it no longer
+exists or is not a directory, the worker reports `Lost`. Native notification failures are
+still not observable as such, and snapshots cannot recover changes that happen and undo
+themselves between reads.
+
+**Public API.** `DirWatcher` (`new`, `with_debounce`, `builder`, `folder`, `take`,
+`take_with_snapshot`, `woken`),
+`DirWatcherBuilder` (`debounce`, `reconcile_interval`, `initial_entries`, `start`), `Signal`
+(`Changed(Change)`, `Rescan`, `Lost`), `Coalescer` (`new`, `with_max_wait`, `push`, `flush`,
+`deadline`, `is_idle`), `RawChange`, `Verdict`, `DEBOUNCE` and `MAX_WAIT`. No existing public
+signature, field or variant changed.
+
+Tests: `dirwatch_tests.rs`, `dirwatch_model_tests.rs` and
+`dirwatch_watcher_tests.rs`. The pure tests cover the coalescing rules, the debounce and
+the longest wait, a burst that cancels out leaving no stale wait, order and deduplication,
+unpaired renames, a name created where another was renamed away, two renames onto one name, a
+cycle beside an unrelated rename, the folder itself, paths outside the folder, lost and rescan,
+the `notify` translation of every event kind (rescan, create, remove, modify, the two rename
+halves, a pair, macOS' single path, access, an error, the folder itself), the path rewriting
+(the root the watcher was given versus the folder the caller named, macOS' canonical root, a
+path outside), the verdict to `Change` reading, the wake contract, and 20,000 removals and
+renames in one report. The model tests are the cases a review asked for: backup on save, log
+rotation, a swap through a temporary name, a rename onto an existing name then removed, a name
+created and renamed onto an existing one then removed, a name moved in onto an existing one
+then removed, an inotify rename onto an existing name that moves again, a chain that leaves the
+folder, and a random model: 2,000 seeds per style with the operations of create, remove,
+modify, rename, swap, backup, chain, move in and move out on a made-up disk; each run advances
+a clock so reports are split by the quiet period and the longest wait; Windows reports the
+removal of an overwritten name, the legacy untracked path can receive echoes, and the model
+also exercises modifications of touched paths; every verdict is resolved through the made-up
+disk and applied to a `Listing`. The list must equal the disk in names and generations. Separate
+synthetic adapter tests cover tracked inotify moves and ambiguous spellings. Channel gates
+check teardown and metadata-worker shutdown, and the Windows real-disk test waits for the
+expected listing until its outer deadline, then compares with a fresh read.
+
+Initial implementation's fail-before evidence, each test seen failing under a change with the file
+restored afterwards. Before the ordering fix, the model's first seed, backup, rotation and swap
+failed; before the displaced-name fix, the rename-onto-then-removed and chain tests failed; the
+inotify chain test requires the chain's verdict shape. Under mutations of this round: no
+dependency ordering failed the backup, rotation, swap, random and created-beside-rename tests;
+no cycle split failed the swap and the random test; no removal for a landed-on name failed the
+rename-onto-then-removed, chain and random tests; no removal for a renamed-away created name
+failed the created-at-the-new-name and random tests; no rename pair remembered failed the
+inotify chain and random tests; macOS' pair read as removal plus creation failed its adapter
+test; a path not rewritten as the folder failed the canonicalised-folder test; no stop check
+between reads failed the two-reads test; a drop that waits failed the drop test; reporting after
+the stop failed the drop test's wake assertion; an ignored error failed the rescan test; an
+ignored folder event failed the lost test; and an ignored longest wait failed the wait test.
+This round: the two hole-2 tests and the random model failed before the fix that keeps a landing
+name's removal; a chain leaving the folder failed before the first name's removal was reported;
+the burst-that-cancels test failed before the wait was reset; the random model also found a
+rename chain whose last hop left the folder and lost the first name; the 20,000-verdict test
+took 27 s with the quadratic edge loop and is held to a few seconds; splitting every rename
+with a cycle failed the cycle-only test; per-event canonicalisation failed the path-rewriting
+tests; always-lost and never-lost failed the two folder-loss tests.
+
+Run on Windows 11, debug profile: `cargo fmt --all --check`, `cargo clippy --workspace
+--all-targets --features mdshared-ui/host,mdshared-ui/a11y -- -D warnings`, `cargo test
+--workspace --features mdshared-ui/host,mdshared-ui/a11y --no-fail-fast -- --skip
+explorer_tests`, and `cargo clippy --target x86_64-unknown-linux-gnu -p mdshared-app
+--all-targets -- -D warnings`.
+
+Known behaviours and limits for later:
+
+- A rename that happens entirely outside the folder, or into it from outside, is seen by one
+  side only and reported as a creation or a removal, as the platform allows.
+- On macOS a side-less rename requests a rescan, not a pair that transfers selection.
+- On Windows notify 8.2.1 can return success even when the initial `ReadDirectoryChangesW` call
+  fails. Zero-byte overflows and terminal read failures can also go unreported. `DirWatcher`
+  cannot distinguish these from a quiet watch. The periodic full read and watch restart work
+  around those failures without changing notify.
+- The watcher reads each changed path's details on its own thread; a dead network path can hold
+  that thread for as long as the system takes to answer, but it never holds the window, and the
+  drop does not wait for it.
+- No subfolders are watched. An entry's change of kind (a file becoming a folder) is read as a
+  change of its details, which `Listing::apply` replaces in place.
+
+### Left open from the Astra review (2026-11-26)
+
+- **#9 — Fixed.** Relative paths are resolved under the captured root before restoring the
+  caller's path spelling.
+- **#10 — Mitigated by periodic recovery.** Native notifications with 8.3 short names can still
+  produce a duplicate or leave the long-name row stale until a complete read corrects the list.
+  The native path does not expand a removed alias.
+- **#11 — Open.** `dirlist::read_checked` skips errors after enumeration opens. Reconciliation
+  now has a private strict scan; the caller-facing best-effort API and manual `Rescan` recovery
+  are unchanged.
+- **#12 — Fixed.** The worker tests use gates and observe exit, the disk test waits for the
+  expected listing, and the 20,000-verdict test checks correctness rather than wall time.
+
+Astra follow-up verification: Windows fmt, workspace Clippy and workspace tests (`host,a11y`,
+skip `explorer_tests`) passed under Rust 1.99.1; the catalogue check passed. The workspace
+suite passed 2,379 tests (45 ignored, four filtered out). The default Rust 1.100.0 instead
+flagged an unchanged `needless_range_loop` in `sections_tests.rs`. Synthetic regressions for
+ambiguous renames, wrong cookie pairing, repeated complete renames, metadata errors and queue
+overflow failed before their fixes; a synchronous teardown mutation failed the gated drop
+test. The `mdshared-app` tests type-checked for Linux x86-64 and macOS ARM64, but were not
+ run there. No disconnected share or Windows backend failure was reproduced, and no
+application was tested.
+
+Re-review verification: Windows Rust 1.99.1 fmt and both Clippy checks passed (workspace with
+`host,a11y`, and `mdshared-app` with no default features). The Windows all-features
+`mdshared-app` tests passed (650 passed, one ignored); the catalogue check passed. The
+delayed-echo and temp-collision tests failed before their fixes. Removing the periodic wake
+deadline or the owner cap failed the corresponding fake-backend test. Linux x86-64 Clippy
+passed with the `pkg-config` stub on Rust 1.100.0, without linking or running anything for
+Linux. The reconciliation test uses a silent fake backend; it does not reproduce a native
+overflow or stalled SMB share. macOS was not checked in this round.
+
+Second re-review: all six checks passed (Windows Rust 1.99.1 fmt, workspace and
+no-default-features Clippy, all-features `mdshared-app` tests with 655 passed and one
+ignored, Linux x86-64 Clippy with the stub, and the catalogue check). Fake-clock or
+channel-gated regressions failed when scan ordering, snapshot invalidation, the shared
+permit, or restart acknowledgement was disabled. Linux was type-checked only; macOS and
+real Windows restart failures, overflows and blocked network calls were not exercised.
+
+Third re-review: all six checks passed on Rust 1.99.1, including 658 Windows tests
+(one ignored) and Linux x86-64 Clippy with the `pkg-config` stub. The fake-clock tests
+reproduced busy-scan starvation, the missing overflow reset, and the hung restart
+before the fixes. No native hung restart or continuously changing directory was
+reproduced; Linux tests were not run and macOS was not checked.
+
+## X13. The Markdown page renderer
+
+Copied without history from `markdown-viewer-rs` at `01f67b2`. `mdshared-md-core` carries
+the parser, document model, rich selection, limits, selection, task boxes, find and links,
+with their autolink, emoji, front matter, HTML and slug helpers. `mdshared-md-render` carries
+the headless page layout, drawing, images and HTML export. `mdshared-md-engine` carries the
+SVG, TeX and Mermaid rasterizer, still shipped as `mdview-engine`; `mdshared-md-engine-proto`
+carries its versionless wire format. `mdshared-md-preview` carries the `MDVPREVIEW7` wire
+format with no default features, plus the rendering loop behind `server`. Both wire
+implementations are byte-identical copies, with independent fixed-byte tests.
+
+The viewer keeps the session, updater, watcher, commands, status, file loading, window
+placement, link previews, single-instance handling and slides, along with their app-only
+tests and the `mdv-bench` and `mdv-app` binaries. The parser uses the toolkit's byte decoder
+directly; mdview's file module had only re-exported it. Switching mdview and mdedit to the new
+packages is mdapps' step. The [renderer README](../crates/mdshared-md-render/README.md)
+explains aliases, release profiles and how to ship the engine.
+
+Core disables `mdshared-app` defaults and builds only `notes`, `wikilink`, `files` and
+`paths`, with zero third-party dependencies from that crate. The default `full` feature
+preserves the old API and dependency set: `notify` 8.2.1 everywhere (inotify on Linux,
+FSEvents on macOS and ReadDirectoryChangesW on Windows), plus direct `windows-sys` 0.59.0
+on Windows. A protocol-only preview client has no dependencies; the renderer and preview
+server talk to the separate engine and do not depend on the engine crate.
+
+The new direct registry dependencies are `pulldown-cmark` 0.13.6, `unicase` 2.10.0,
+`gif` 0.14.2, `image-webp` 0.2.4, `resvg` 0.47.0, `ratex-layout`, `ratex-parser` and
+`ratex-svg` 0.1.15, `ratex-types` 0.1.16 and `merman` 0.9.3 (the source manifest's exact
+registry pin, not a git revision), with the source's 31 diagram features and `svg`.
+The already-locked `memchr`, `regex-syntax`, `serde_json` (test-only), `parley`, `png` and
+`zune-jpeg` are reused. No new CI system package is needed; Linux already installs Fontconfig.
+The owner accepted the new third-party dependencies on 2026-11-26.
+
+Left open: versioning the engine protocol, and giving callers a way to distinguish an
+engine that was not found from other failures. Today an engine that is not found gives
+only a placeholder for SVG, TeX or Mermaid; the rest of the page still renders.
+
+The copied suites include parser specs/fuzzing, fixed Windows pixel goldens, raster jobs
+and preview server tests. The parser, preview server, HTML export, raster store and two
+integration suites are split into modules, all under 1,000 lines. The three oversized
+data exceptions are the generated `mdshared-md-core/src/emoji_table.rs` and the unchanged
+parser fixtures `fixtures/md/spec/spec.json` and `fixtures/md/spec/spec.txt`.
+Fixtures live in `fixtures/md`: 21 top-level Markdown fixtures, eight images, eight goldens
+and two spec files. Windows debug format, workspace Clippy
+(`host,a11y`), and workspace tests (`host,a11y`, excluding the four `explorer_tests`) passed.
+The moved suites and new wire tests, including the separate `server` run, account for
+388 passing tests, zero failures and five upstream ignored tests. Windows release
+workspace Clippy and tests (same Explorer exclusion) and all seven UI feature Clippy/test
+pairs also passed. Locally, the cold release workspace build took 19m 36s at two jobs;
+the Markdown test executables accounted for about 71s of test time, including 62s of fuzz
+tests. No before/after CI build-time comparison was measured. Linux (with the cross-target
+`pkg-config` stub) and both macOS targets passed Clippy, including the opt-in preview server;
+compiled, not linked or run there. The output was pixel-tested on Windows, not seen by a
+person in an application.
+
+After the split and merge with main, Windows debug format, Clippy and workspace tests
+passed again: 195 core and 148 render tests passed, unchanged. Across all five Markdown
+crates (including preview with `server`), the total remained 388 passed, zero failed and
+five ignored. Release and cross-target checks were not rerun for the split.
+
+The review follow-up ran Windows debug format, workspace Clippy and workspace tests
+again (2,364 passed, zero failed, four Explorer tests excluded). Clippy also passed for
+preview with `server` (20 tests passed) and app without default features (41 tests passed).
+The catalogue check exited zero. Release and other platforms were not rerun locally.
+
+After #49 (vertical-only text hinting), all eight Windows page goldens were refreshed.
+With the fit temporarily bypassed, all eight PNG files matched the old files byte for
+byte. With the fit on, only glyph pixels changed. Removing the text paints gave identical
+pages in both runs; dimensions, 518 line records (including source ranges and metrics)
+and 74 image-placement records also matched. No check tolerance or renderer code changed.
+On Windows with the CI-pinned Rust 1.99.1, format and workspace Clippy passed, as did
+workspace tests (2,370 passed, four Explorer tests filtered), release render (148 passed)
+and release preview with `server` (20 passed). The catalogue check passed. On local
+Rust 1.100.0, Clippy additionally flagged an unrelated range loop in `sections_tests.rs`;
+no change was made there. Linux and macOS were not run for this refresh.
+
+The Astra follow-up checks local image names before touching the filesystem, rejects
+relative names without an absolute document directory, and reads only regular file
+handles. Linux and macOS open first with `O_NONBLOCK` so a FIFO cannot wait for a writer.
+Default SVG options ignore external image references. Applications look only beside
+the running executable or at an explicit absolute engine path. WebP stills and animation
+frames use a bounded header walk to check bitstream dimensions before decoding.
+
+The preview passes its device size separately from the minimum text column, and the
+renderer caps full-page and viewport raster bytes before allocation. A clipped table
+lays out a prefix of rows that can reach the height limit; the reported content height
+describes the measured prefix, not a second full layout. Inline math delimiter searches
+and the span walks for HTML export and rich copy no longer rescan the same suffix or
+paragraph for each opener or child.
+
+The renderer review follow-up uses sets for inline atom membership and the ordered
+remote-request queue. Draining the queue removes just the emitted requests from its set,
+so a small batch does not scan the table left by a larger one. Scroll bands whose page
+origin cannot be represented exactly fall back to a full repaint.
+On Windows with Rust 1.99.1, format, workspace and preview-server Clippy, and the catalogue
+check passed. With the engine helper built, release tests passed for the engine protocol (8),
+renderer (165, including both golden checks; two ignored) and preview server (22).
+Extra workspace and feature checks, other platforms, and manual visual review were not run.
+
+### Left open from the Astra review (2026-11-26)
+
+- **10 — Engine supervision:** reap a normally idle-exited helper without waiting for
+  another job; start execution deadlines when the job starts and handle queue expiry separately.
+- **11 — Preview message size:** a full 8192 × 8192 bitmap plus the fixed 72-byte update
+  overhead is eight bytes above the reader's limit. Budget the full serialized update,
+  including optional metadata, and enforce the same limit in the writer.
+- **12 — Peer dimensions:** fixed in this follow-up. Check both preview band bounds and
+  engine reply dimensions before multiplying or moving kept pixels.
+- **13 — Preview request queue:** enforce per-kind lengths before allocating and bound
+  queued work; coalesce superseded revisions without reordering input.
+- **14 — Clipboard offsets:** fixed in this follow-up. Rich copy declines offsets inside
+  a UTF-8 character.
+- **15 — Layout cache identity:** a replacement document of the same byte length and
+  block count can match the existing cache. The preview already calls `layout` on `Text`;
+  other callers need to invalidate explicitly until the renderer has a revision key.
+- **16 — Decoder input:** fixed in this follow-up. Check the image input cap at ingress
+  and engine request lengths before assembling or copying the payload.
+
+Checked on Windows with Rust 1.99.1: format, workspace Clippy and tests with `host,a11y`
+(2,383 passed; four Explorer tests excluded), the catalogue, preview-server Clippy, release
+renderer (156 passed, including all eight unchanged goldens), and release preview server
+(22 passed). Nine regression tests failed when their corresponding fixes were temporarily
+disabled. The FIFO test was cross-checked by Clippy for Linux and both macOS targets;
+it was not linked or run on Unix. No application visuals were reviewed by a person.
+
+Re-review follow-up: #1 now rejects a host base before normalization, including a
+double-slash spelling on Unix. On Windows a caller-supplied canonical local drive
+base is accepted; document-supplied device and UNC paths are still refused. For #3,
+only renderer unit tests search ancestors; shipping with debug assertions does not
+enable that search. The direct renderer uses one normalized scale for page margins,
+layout and hit tests. These four re-review items are closed; #10, #11, #13 and #15
+remain open.
+
+All four re-review regressions failed before the fixes and passed after them on Windows.
+Format, workspace Clippy with `host,a11y`, preview-server Clippy and the catalogue check
+passed. Release renderer tests passed (159 passed, two ignored), including all eight
+goldens, whose hashes did not change. Release preview-server tests passed (22 passed).
+Linux renderer Clippy passed with the `pkg-config` stub; Unix runtime behavior was not tested.
+
+PR #53 Windows CI: the `render` integration tests shared engine configuration. The
+source-hit test could set the engine path between another test's full-page and slice
+renders. Forcing that order reproduced `4663.8486 vs 3622` exactly. The suite now
+sets up the engine before rendering fixtures, and the slice comparison still checks
+the original height and pixel assertions with a second engine lookup between renders.
+This did not involve the layout cache; #15 remains open.
+On Windows with Rust 1.99.1, the regression passed in isolation and the entire render
+integration binary passed 60 runs with 64 test threads. Format, workspace Clippy with
+`host,a11y`, the catalogue, release render (159 passed) and release preview server
+(22 passed) passed. Release workspace tests passed (2,304 passed, four Explorer tests
+excluded to leave the desktop alone). All eight golden hashes were unchanged.
+CI, Linux and macOS were not rerun for this test-only change.
+
+### Task writeback review follow-up
+
+Task writeback now uses the exact source byte behind each rendered task, including in
+files with bare carriage returns. The offset parse starts after recognised front matter;
+an unmatched or duplicate task event does not authorize a write. The loader's lossy UTF-8
+decoding is mapped back to the original file bytes. The read stops at one byte beyond the
+Markdown size limit and rejects the file if that byte exists. A file changed externally
+but still presenting the same sequence of task states cannot be detected by `expected` alone.
+
+On Windows with Rust 1.99.1, format, catalogue, release workspace Clippy, and the
+release core suite passed (215 tests). The wrong-byte, front-matter, lossy UTF-8 and
+bounded-read tests failed before their fixes; the long multibyte note already passed
+with #61. Release workspace tests passed with the network, Explorer, native process
+and engine-dependent checks excluded (2,327 passed). Linux and macOS were not run.
+
+The second review made the display-math guard skip code block events and made writeback
+check the opened handle is a regular file before reading it. On Windows with Rust 1.99.1,
+format, catalogue, release Clippy and tests, and the additional feature checks passed.
+Both code-fence cases failed with CRLF before the fix and passed with CRLF and LF after it.
+The strengthened YAML fixture reproduced a wrong-byte write decision with the old scanner.
+Linux-target Clippy checked the Unix FIFO regression; it was not run. macOS was not run.
+
+The third review moved the display-math guard into the final page parse, including math
+that the parser shows as literal text. The page does not assign opener and closer roles
+to standalone literal `$$` lines, so writeback refuses a task between them rather than
+guessing which lines pair. It also added a pre-open check (at first without following
+symbolic links) in addition to the opened-handle check. A path replaced between the
+first check and `open` can still make `open` block.
+
+On Windows with Rust 1.99.1, formatting, catalogue, release Clippy and tests, and the
+additional feature checks passed. The rejected-math case, stray delimiter case and
+directory case each failed without their fix. Linux-target Clippy checked the Unix
+tests, but Linux and macOS were not run.
+
+The fourth review excludes hidden `<rp>` text from the display-math guard and restores
+writeback through stable symbolic links to regular files. Both regular-file checks remain.
+On Windows with Rust 1.99.1, formatting, catalogue, release Clippy and tests, and the
+additional feature checks passed. The `<rp>` test failed before its fix and passed
+after it. The Unix symlink test was checked by Linux-target Clippy but not run.
+
+The fifth review excludes HTML code (`<code>`, `<tt>`, `<samp>`), keyboard labels and
+ruby annotations from the display-math guard. Footnotes and summaries cannot supply a
+delimiter to the main text. A `<details>` body has its own delimiter tracking whether
+it starts open or closed; ordinary alert text stays in the main text flow. Markdown code,
+`<pre>`, raw HTML, comments, image alt text, duplicate footnotes and `<rp>` were checked
+as separate paths. On Windows with Rust 1.99.1, four regressions failed before the fix
+and passed after it. Formatting, catalogue, release Clippy, tests and the feature checks
+passed. Linux-target Clippy passed; Linux and macOS runtime tests were not run.
+
+The sixth review gave each separate Markdown container its own delimiter run. The guard
+recognises a standalone `$$` after the container's parsed source prefix, including quote
+marks, list markers and indentation, and footnote labels. A footnote's delimiters cannot
+pair with main text. A lazy line can still belong to an enclosing run, and an item
+can complete a region that its list interrupted. The guard tracks prefixes even when
+layout first flattens deep blocks and refuses writeback if its own nesting limit is reached.
+
+On Windows with Rust 1.99.1, both reported cases and the lazy-alert case allowed writes
+before the fix and refused them afterward. The lone footnote delimiter did not block
+main-text tasks. Formatting, catalogue, release Clippy and tests, and the feature checks
+passed. Linux-target Clippy passed; Linux and macOS runtime tests were not run.
+
+The seventh review made a list item inherit both the possible display-math opener
+and whether a task followed it. Closing an item sends its task observation back to
+the parent, but leaves the item's own delimiter in that item. Other container runs
+stay separate. Windows Rust 1.99.1 checks passed, including the reported regression
+and its mirror. The reported case failed without inheritance; the mirror failed
+when the exit merge was disabled. Linux-target Clippy passed; Linux and macOS
+runtime tests were not run.
+
+The eighth review removed the second container and tab-column parser. Writeback now
+refuses the whole document if the final page parse emits literal `$$` in prose.
+Footnotes may keep task markers in the model without a visible entry, and details
+can open in the view. The document-wide rule also preserves the earlier refusal
+whose delimiters and task land in three different parsed blocks. Complete math,
+code and discarded text do not trigger the guard. No existing refusal was changed;
+eight branch-only success fixtures changed or were narrowed to test an exclusion alone.
+
+Both tab fixtures authorized writes before the change and now refuse them. On Windows
+with Rust 1.99.1, formatting, the catalogue, release Clippy and tests, and the feature
+checks passed. Linux-target Clippy passed; Linux and macOS runtime tests were not run.
+
+## Independent review: updater, text fields, plan and task toggles
+
+- `mdshared-app` (U1–U2): retire and clean up an owned regular `.old` by name, even when
+  hard links elsewhere keep the inode alive. A `.new` still has to be singly linked.
+  Take the update lock only after downloads and hash checks. When `flock` is unsupported,
+  atomically publish a private owner record under the same claim name; recover a crashed
+  owner from this machine without trusting file age or a PID alone. The
+  [Linux notes](LINUX.md#appimage-self-update) explain when recovery remains manual.
+- `mdshared-ui` (U3, U5): keyboard Paste and secret menu Paste stop at CR or LF and accept
+  the first line if it fits in 64 KiB, regardless of the length of the rest. Ordinary
+  menu Paste still turns line breaks into spaces and caps the whole text. Windows and
+  macOS read a bounded prefix; on Linux the clipboard backend supplies the whole text.
+- `mdshared-md-core` (U4): editor text uses the parser's 48 MiB decoded-text limit
+  for task toggles. Disk reads and lossy file input keep the 16 MiB limit, and
+  UTF-16 task writeback remains refused.
+- `mdshared-ui` (F1–F2): plan rename hits and the hover I-beam stay within the list
+  even when a rename is partly scrolled behind the header. A press in a field's
+  padding places the caret at the nearest text hit, but actual pointer coordinates
+  determine the click count and when a drag starts. This also covers the settings
+  colour picker's hex field.
+
+On Windows with Rust 1.99.1, formatting, the catalogue check, release Clippy for
+the workspace and CI feature sets, and the release tests passed: 2,552 workspace
+on an unchanged rerun, 175 combined UI features, 58 host-only, and 22 preview server.
+The first workspace run failed three existing pixel comparisons; all three passed
+in isolation and on the full rerun. The follow-up Linux AppImage tests were
+type-checked with Clippy, as was the macOS clipboard code. Native Linux and macOS
+checks are left to CI; no real AppImage, network share, clipboard or interactive
+window was used for these regressions. The pointer fixes were not seen by a person.
+
+## A fixed list of font files (`mdshared_text::fixed_fonts`, `Gfx::with_fonts`, `host::Config::fonts`, 2026-11-28, `feat/tk1-font-files`, roadmap TK1, Purge's TK-1)
+
+Purge's broker draws its consent dialog in an elevated process, and the user reads it as the
+truth about what will be deleted. Every other `Gfx` takes its fonts from the system's collection
+by family name (`shared_fonts`, `UI_FAMILY`). Any process of the user can install a font for that
+user alone under a name the list asks for ("Segoe UI Variable Text" on Windows 10, "Inter" on
+Windows 11), and a font can draw any character as any other. Purge asked (its
+`docs/TOOLKIT_REQUESTS.md`, TK-1) for a way to draw with three named files and nothing else.
+
+**What was added.** All additive; every existing constructor draws as before.
+
+```rust
+// mdshared-text (crate root)
+pub struct FixedFonts { /* private; Clone + Send + Sync, a clone shares the data */ }
+#[non_exhaustive]
+pub enum FixedFontsError {
+    Read { file: PathBuf, error: io::Error }, // also InvalidInput: not a regular file
+    NotAFont { file: PathBuf },
+    Empty,
+    TooLarge { file: PathBuf, len: u64 },
+}
+pub const MAX_FONT_FILE: u64 = 64 << 20;
+pub fn fixed_fonts(files: &[&Path]) -> Result<FixedFonts, FixedFontsError>;
+impl FixedFonts {
+    pub fn has_glyph(&self, weight: f32, c: char) -> bool;               // one character alone
+    pub fn undrawn(&self, weight: f32, text: &str) -> Vec<Range<usize>>; // clusters drawn as .notdef
+    pub fn font_context(&self) -> parley::FontContext;    // a copy of the private collection
+    pub fn families(&self) -> parley::FontFamily<'static>; // the family list a layout asks for
+    pub fn family_names(&self) -> &[String];
+    pub fn files(&self) -> &[PathBuf];
+}
+// mdshared-ui
+impl Gfx { pub fn with_fonts(fonts: &FixedFonts) -> Gfx; }
+impl Face { pub fn weight(self) -> f32; } // 600 for Semibold, 400 otherwise
+impl host::Config { pub fn fonts(self, fonts: FixedFonts) -> Config; }
+```
+
+**Loading.** `fixed_fonts` asks each path's metadata without opening it and reads only a regular
+file. A folder, a pipe or a device is `Read` with `ErrorKind::InvalidInput`, and a file over
+`MAX_FONT_FILE` (64 MiB) is `TooLarge`. The opened handle is checked again, and at most the cap
+plus one byte is ever read. The path is used as given: no search and no environment. A relative
+path is relative to the current directory, as for any `std::fs` call. Each file is registered
+with `Collection::register_fonts` in a fontique collection made with
+`CollectionOptions { shared: false, system_fonts: false }`. Nothing else is set: no fallback for
+any script, no generic family, no `add_fallbacks`.
+
+Two files of one family (Segoe UI regular and semibold) become one family with two weights. The
+family list is every family once, in the order of the files that brought them. It goes to parley
+as a list of names (`FontFamily::List`), never as a CSS string, so a name is never parsed as a
+generic. The first file that fails is the error: never a shorter list.
+
+**Drawing.** `Gfx::with_fonts` is `Gfx::new` with another font context and that list for every
+face (`Ui`, `Semibold` and `Mono` alike), and without `push_emoji_runs`. The host makes its one
+`Gfx` through `gfx_for(&config)`, which uses `with_fonts` when `Config::fonts` was given. It
+makes no other `Gfx`. An application's own measuring `Gfx` must be made the same way (Purge's
+`ConsentApp::new` does). `FixedFonts`' `Debug`, and so `Config`'s, prints the number of files and
+the family names, not the paths: a path under a user's profile names the user. The errors'
+`Display` still names the file, as TK-1 asks.
+
+**The escape rule, the toolkit's side.** A cluster no font covers is drawn with the `.notdef` of
+the first font the layout's query yields: parley takes the first font when none covers a cluster
+fully. There are two questions, and two answers.
+
+- `FixedFonts::undrawn(weight, line)` is the one Purge should use for its lines (rule 2). It lays
+  the whole line out with parley exactly as `Gfx::with_fonts` does and returns the byte ranges of
+  the clusters that hold glyph 0. Parley picks one font per grapheme cluster: when no single file
+  has a letter and its combining mark together, the first file that has part of it shapes it all
+  and the rest is `.notdef`. With Purge's real files, `\u{430}\u{20dd}` is drawable character by
+  character, but the mark draws as `.notdef` (the review found this). Purge escapes every
+  character of each range for each face it draws the line in (`Face::Ui.weight()` and
+  `Face::Semibold.weight()`). An escape is made of ASCII, so a second pass reports nothing.
+  Because it asks parley itself, it stays right if parley's font selection changes.
+- `FixedFonts::has_glyph(weight, c)` answers for one character standing alone. It walks the
+  fontique query parley walks: the families in order; in each, the fonts the matching picks for
+  the weight, then the family's default font. It looks the character up in those fonts'
+  character maps. So a character only the regular file of the family has is `true` at 600, and
+  the layout draws it from the regular file. It is right for Purge's rule 1, the fixed characters
+  of its own words. It is not right for a line, because of clusters.
+
+The painter adds one character of its own. `Painter::text` and `Painter::elide` end a line they
+shorten with U+2026. Purge should add U+2026 to its rule-1 set (Segoe UI has it), or draw consent
+lines with `max = f32::INFINITY` and wrap or shorten them itself. Shortening cuts between
+characters, not clusters, so it can split a base from its mark or cut an escape short.
+
+**Differences from Purge's proposal**, which Purge adapts to:
+
+- `FixedFontsError` is `#[non_exhaustive]` (the compatibility rule: a later reason is a new
+  variant), so a `match` on it needs a `_` arm. It has one more variant, `TooLarge`, and `Read`
+  also covers a path that is not a regular file. It implements `Display` and `std::error::Error`.
+- The `.notdef` drawn for a missing character is that of the first family's font *for the face's
+  weight*: file 1's for `Face::Ui`, the semibold file's for `Face::Semibold`. Purge's request says
+  "of file 1". It is never a glyph from outside the list either way.
+- More public items than proposed: `undrawn` (the cluster-level check Purge's lines need),
+  `MAX_FONT_FILE`, `font_context` and `families` (what `mdshared-ui` needs to lay out with the
+  fonts), `family_names` and `files` (for a caller's checks and messages).
+- `has_glyph` answers from the character maps only. A shaper that draws a missing character some
+  other way (a no-break space as a space, a default-ignorable as nothing) is still `false`, which
+  only errs towards escaping. `undrawn` reports what is really drawn.
+
+**What Purge does to adopt it:**
+
+1. Move the pin to the commit that carries this.
+2. Call `fixed_fonts(&[segoeui, seguisb, seguisym])` once. An `Err` marks the toolkit dead, and
+   the TaskDialog is used.
+3. Use `Config::new(..).fonts(fonts.clone())`, and `Gfx::with_fonts(&fonts)` for the first
+   measuring `Gfx` and in `ConsentApp::new`.
+4. For rule 1, use `has_glyph` on both faces, and add U+2026 to the fixed characters.
+5. For rule 2, use `undrawn` on each whole line, for both faces, instead of the per-character
+   `fonts_have`. Escape every character of every reported range.
+6. Add a `_` arm to any `match` on `FixedFontsError`.
+7. In `xtask check-deps` rule 6, add `fixed_fonts`, `FixedFonts` and `FixedFontsError` (and
+   `MAX_FONT_FILE` if it is used).
+8. Run its planted per-user-font pixel test.
+
+**Notes for the next person.** The test fonts are generated by
+`crates/mdshared-text/testdata/fonts/gen.py` with fontTools, using a fixed date so the bytes
+repeat. The glyphs are rectangles and a triangle, the repository's own, so there is no licence
+question. `fixed-symbol.ttf` alone has the combining mark U+20DD, so `x\u{20dd}` is a cluster no
+single file covers. The regular and semibold files have U+2026.
+
+Purge's requirement 1 (a planted per-user font changes no pixel) is shown here by construction,
+not by planting a font:
+
+- The fixed collection, and a fixed `Gfx`'s own context before and after drawing, list only the
+  files' families. A `FontContext::new()` would list the system's.
+- There is no generic family and no fallback.
+- Every glyph of a mixed-script, emoji and "Segoe UI Inter sans-serif" text comes from one of the
+  files' bytes.
+
+The crate-private, test-only `shared_fonts_loaded` sees only calls to `shared_fonts()` on the
+current thread, so the family checks are the ones that count. Purge's own planted-font test is
+still the real one.
+
+Run on Windows 11 with Rust 1.99.1 (CI's) and `CARGO_TARGET_DIR=E:/mds-target/tk1-199`.
+
+- All ten commands of AGENTS.md passed:
+  - formatting and workspace Clippy;
+  - workspace tests: 2,575 passed, 46 ignored (`mdshared-text` 56 passed and 1 ignored, 17 of them in `fixed`; `mdshared-ui` 1,218 passed and 36 ignored, 9 of them in `gfx::fixed`);
+  - Clippy and tests with `recycle,media-session,notify,a11y,host,term`: 176 tests passed;
+  - Clippy and `host::` tests with `host`: 59 passed, among them `the_host_makes_its_gfx_from_the_fixed_list_when_given_one`;
+  - the preview server's checks and no-default `mdshared-app`'s Clippy.
+- `check-catalogue.sh` passed.
+- Clippy of `mdshared-text` and `mdshared-ui` (feature `host`) for `x86_64-unknown-linux-gnu`
+  (stub `pkg-config`) and `x86_64-apple-darwin` passed: compiled, not linked or run.
+- `examples/fixed_fonts.rs` ran with the test fonts and wrote `target/specimen/fixed_fonts.png`.
+  The escaped lines are `C:\\u{65e5}\u{672c}\app.exe` (as Purge's request writes it) and
+  `\u{78}\u{20dd}` for the uncovered cluster, while `A\u{20dd}` stays.
+
+Not run: with Windows' own `segoeui.ttf`, `seguisb.ttf` and `seguisym.ttf` here (the review ran
+the earlier `has_glyph` against them and found the cluster case), with a per-user font planted,
+in a host window, on Linux or macOS. Not seen by a person.
+
+## Everyday controls, second slice (K4/BT2 and L16): labelled choices and dashboard tiles
+
+- `controls::checkbox::CheckBox` draws a label and an unchecked, checked or mixed mark. The
+  label is part of the hit. Space or a completed click turns mixed into checked; only the
+  application sets mixed again (for example, when only some children are checked).
+- `controls::radio::RadioGroup` takes one `Focus` Tab stop. Arrows wrap and skip disabled
+  choices; Home and End choose the first and last enabled choices. Only the same enabled row
+  pressed and released selects with the pointer. The caller supplies the rows and rectangle.
+- The review added label-width targets for check boxes and radio choices. `radio::Layout`
+  arranges them down a column or left to right; use the same rectangles for draw, hit and
+  `a11y::radio_group`. The example exposes the check box, radio group and recipient chip.
+- `controls::chip::Chip` reserves its own remove rectangle. Tab can reach the remove button;
+  Enter, Space, Delete or Backspace request removal, as does a completed click. The caller
+  removes the entry and decides where focus goes next. A chip without remove is passive.
+- `controls::display` draws text badges and exact counts, a dashboard tile with content padding,
+  horizontal and vertical one-device-pixel dividers, and round avatars. `avatar_picture`
+  centre-crops an image once and hands it to `picture::Picture` to cache the scaled pixels.
+  The caller supplies the picture or the initials. These display pieces are not focus stops.
+- L16: `FramedField::input_area` gives `textfield::FieldInput` the same text geometry as the
+  painter, with the leading icon and padding in the hit area. With `host`, `input_event`
+  lets the edit menu take events first and reserves the clear button for the frame. Text presses
+  now follow the shaped pointer path in `examples/controls.rs`: drag selection, double/triple
+  click, edge scroll and the edit menu. Clear still waits for release and keeps field focus.
+  The original `press`, `release` and drawing API are unchanged; no host changes are needed.
+- The default mark is now a one-device-pixel text-colour outline, separated from both the fill
+  and the focus ring. Pressed Primary text reaches 4.5:1; the resting field edge and pressed
+  unchecked-box and unselected-radio edges reach 3:1 against their fills. The focused chip's
+  remove ring stays inside the pill. The independent review also added tests of L16's host
+  routing without a window.
+
+The tests use `Focus`, exact pixels in light/dark and both built-in high-contrast palettes, and
+a manual clock for framed input. `examples/controls_specimen.rs` renders those four palettes
+at 100% and 150% into `specimen/k4-controls.png` and `specimen/k4-controls-150.png` under
+`CARGO_TARGET_DIR`. To regenerate both without opening a window:
+`cargo test --release -p mdshared-ui --example controls_specimen k4_controls_specimen -- --ignored`.
+
+Verified headlessly on Windows with Rust 1.99.1: formatting, catalogue, all five CI Clippy
+configurations, 59 controls tests (one old specimen ignored), the new specimen test, and 176
+passing tests (four ignored) in the combined UI feature run. The host-only filter passed 59
+and the preview server passed 22.
+The final parallel workspace run passed 2,649 tests, ignored 47 and failed two pixel
+comparisons in unchanged code (`gfx::covered` and paged settings); related failures also
+reproduced with `controls::` excluded. Isolated reruns were intermittent; one serial UI unit
+run passed 1,285 tests with 37 ignored. The serial workspace rerun (`RUST_TEST_THREADS=1`)
+passed all 2,651 tests with 47 ignored; it is not a substitute for the parallel CI run.
+The owner has not yet seen the sheet. No real window or application was started. Linux and
+macOS are left to CI; the new tests have no platform-specific exclusions.
+
+The review rerun added five synthetic host-route cases, a radio accessibility-tree test,
+and pixel and layout regressions. Windows passed 71 controls tests with the combined UI
+features, 182 tests under the combined CI filter, 64 under the host-only filter, and 22 for
+the preview server. Formatting, catalogue and the five CI Clippy configurations passed.
+The headless specimen test passed and regenerated both sheets. The parallel workspace
+rerun passed 2,656 tests with 47 ignored and only the two known shadow and settings pixel
+failures.

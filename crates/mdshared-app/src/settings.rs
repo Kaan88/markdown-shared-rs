@@ -8,18 +8,23 @@ use std::path::{Path, PathBuf};
 /// The per-user application data folder for `app`: `%LOCALAPPDATA%\<app>` on Windows,
 /// `~/Library/Application Support/<app>` on macOS, `$XDG_DATA_HOME/<app>` or
 /// `~/.local/share/<app>` elsewhere. `None` if no base is known.
+///
+/// A variable that holds a relative path is taken as not set: a relative base would put the
+/// files in whatever folder the application was started from.
 pub fn data_dir(app: &str) -> Option<PathBuf> {
-    let base = if cfg!(windows) {
-        std::env::var_os("LOCALAPPDATA").map(PathBuf::from)
+    data_base(|name| std::env::var_os(name)).map(|b| b.join(app))
+}
+
+/// The base of [`data_dir`] from the variables `var` gives, every one of them only when absolute.
+fn data_base(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> Option<PathBuf> {
+    let env = |name: &str| var(name).map(PathBuf::from).filter(|p| p.is_absolute());
+    if cfg!(windows) {
+        env("LOCALAPPDATA")
     } else if cfg!(target_os = "macos") {
-        std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Library/Application Support"))
+        env("HOME").map(|h| h.join("Library/Application Support"))
     } else {
-        std::env::var_os("XDG_DATA_HOME")
-            .map(PathBuf::from)
-            .filter(|p| p.is_absolute())
-            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))
-    };
-    base.map(|b| b.join(app))
+        env("XDG_DATA_HOME").or_else(|| env("HOME").map(|h| h.join(".local/share")))
+    }
 }
 
 /// `settings.ini` in [`data_dir`].
@@ -281,6 +286,31 @@ mod tests {
         assert!(!dir.join("taken.ini.tmp").exists());
         assert!(path.join("inside").is_dir());
         _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_relative_base_variable_counts_as_not_set() {
+        use std::ffi::OsString;
+        let abs = if cfg!(windows) {
+            r"C:\Users\u\AppData\Local"
+        } else {
+            "/home/u"
+        };
+        let var = if cfg!(windows) {
+            "LOCALAPPDATA"
+        } else {
+            "HOME"
+        };
+        let only = |value: &'static str| move |n: &str| (n == var).then(|| OsString::from(value));
+        let base = super::data_base(only(abs)).expect("an absolute base");
+        assert!(base.starts_with(abs), "{base:?}");
+        assert_eq!(super::data_base(only("relative/home")), None);
+        assert_eq!(super::data_base(only("")), None);
+        assert_eq!(super::data_base(|_| None), None);
+        if cfg!(all(unix, not(target_os = "macos"))) {
+            let xdg = |n: &str| (n == "XDG_DATA_HOME").then(|| OsString::from("data"));
+            assert_eq!(super::data_base(xdg), None);
+        }
     }
 
     #[test]

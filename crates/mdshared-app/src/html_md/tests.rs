@@ -1,5 +1,16 @@
 use super::*;
 
+#[test]
+fn a_numeric_reference_is_digits_only_and_a_sign_is_not_one() {
+    assert_eq!(reference("#65"), Some('A'));
+    assert_eq!(reference("#x41"), Some('A'));
+    assert_eq!(reference("#+65"), None);
+    assert_eq!(reference("#-65"), None);
+    assert_eq!(reference("#x+41"), None);
+    assert_eq!(reference("#"), None);
+    assert_eq!(reference("#x"), None);
+}
+
 fn md(html: &str) -> String {
     to_markdown(html).unwrap_or_else(|| panic!("no Markdown for {html:?}"))
 }
@@ -15,6 +26,34 @@ fn headings_paragraphs_and_emphasis() {
         " **spaced** x".trim()
     );
     assert_eq!(md("<p><s>gone</s> <del>too</del></p>"), "~~gone~~ ~~too~~");
+}
+
+#[test]
+fn backslashes_in_destinations_and_markup_in_alt_stay_literal() {
+    assert_eq!(
+        md(r#"<a href="\\server\share\plan.md">Plan</a>"#),
+        "[Plan](%5C%5Cserver%5Cshare%5Cplan.md)"
+    );
+    assert_eq!(
+        md(r#"<img src="img\" alt="&lt;em&gt;*A*&lt;/em&gt;">"#),
+        r"![\<em>\*A\*\</em>](img%5C)"
+    );
+}
+
+#[test]
+fn image_alt_inside_code_keeps_its_previous_escapes() {
+    assert_eq!(
+        md(r#"<code><img src="img" alt="&lt;em&gt;*A*&lt;/em&gt; \ &amp;amp;"></code>"#),
+        r"`![<em>*A*</em> \\ \&amp;](img)`"
+    );
+}
+
+#[test]
+fn image_source_inside_code_keeps_its_backslashes() {
+    assert_eq!(
+        md(r#"<code><img src="dir\pic name.png" alt="Pic"></code>"#),
+        r"`![Pic](dir\pic%20name.png)`"
+    );
 }
 
 #[test]
