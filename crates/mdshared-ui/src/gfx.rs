@@ -14,7 +14,7 @@ use std::rc::Rc;
 mod covered;
 mod fixed;
 #[cfg(test)]
-pub(crate) use covered::WHOLE_SHADOW;
+pub(crate) use covered::{BANDS_LEFT_OUT, WHOLE_SHADOW};
 mod painted;
 mod rich;
 mod rounding;
@@ -905,15 +905,7 @@ impl<'a> Painter<'a> {
         text: &str,
         wrap: Wrap,
     ) -> f32 {
-        if text.is_empty() {
-            return 0.0;
-        }
-        // The same expression as in `paragraph`, so the two always agree (NaN.max(1.0) is 1.0).
-        let width = (w * self.scale).max(1.0);
-        self.gfx
-            .layout_wrapped(face, size * self.scale, [0, 0, 0], width, text, wrap)
-            .height()
-            / self.scale
+        self.paragraph_metrics_wrapped(face, size, w, text, wrap).0
     }
 
     /// The wrapped lines of [`paragraph`](Self::paragraph), without drawing them, for a caller

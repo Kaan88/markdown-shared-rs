@@ -11,7 +11,8 @@
 //!
 //! Deliberately not here: a public entry point. The saving holds only when the caller draws
 //! `frame(r, radius, ..)` next with the same rectangle, radius, clip and offset; inside the
-//! crate the callers are the dialog card, the toast and the tip of [`crate::overlay`], which do.
+//! crate the callers are the dialog card, the toast and the tip of [`crate::overlay`] and the
+//! card of [`crate::palette`], which do.
 
 use super::{Painter, Rect};
 
@@ -20,6 +21,11 @@ thread_local! {
     /// Tests set this to have [`Painter::shadow_under_frame`] draw the whole shadow, as the
     /// callers drew it before, so that a widget's drawing can be compared with the old one.
     pub(crate) static WHOLE_SHADOW: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+
+    /// How many times [`Painter::shadow_under_frame`] has left a band out on this thread, so
+    /// that a test can tell a widget's card goes through it and not through the whole shadow,
+    /// which draws the same bytes.
+    pub(crate) static BANDS_LEFT_OUT: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
 impl Painter<'_> {
@@ -55,6 +61,8 @@ impl Painter<'_> {
         if ex1 <= ex0 || ey1 <= ey0 {
             return self.shadow_with(r, radius, dark, k);
         }
+        #[cfg(test)]
+        BANDS_LEFT_OUT.with(|n| n.set(n.get() + 1));
         // The clip less the band, as four disjoint pieces: above, below, left of, right of it.
         let c = self.clip;
         let pieces = [

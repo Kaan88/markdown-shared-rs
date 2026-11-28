@@ -1227,7 +1227,9 @@ impl Palette {
         self.scale = p.scale;
         self.layout(window, title_h);
         let card = self.card;
-        p.shadow(card, 10.0, pal.dark);
+        // The frame covers the card's middle opaquely, so the shadow leaves it out: the pixels
+        // are those of the whole shadow, at a fraction of the cost under a large card.
+        p.shadow_under_frame(card, 10.0, pal.dark, 1.0);
         p.frame(card, 10.0, pal.popup, pal.popup_line);
 
         // The query box.
@@ -2287,5 +2289,99 @@ mod tests {
         let t = std::time::Instant::now();
         p.set_query("");
         println!("clear: {:?}", t.elapsed());
+    }
+
+    /// The palette drawn in a `w` x `h` device px window at `scale`, typed into, its card's
+    /// shadow blended whole (as it was before it left out what the card covers) or not, at
+    /// presence `t`. Under it is a pattern that differs from one pixel to the next, so that a
+    /// shadow blended where it was not before cannot round away to the same bytes.
+    fn card_drawn(pal: &Colors, w: u32, h: u32, scale: f32, t: f32, whole: bool) -> Vec<u8> {
+        let mut gfx = Gfx::new();
+        let mut bmp = Bitmap::new(w, h);
+        for (i, px) in bmp.pixels.chunks_mut(4).enumerate() {
+            let v = (i * 37 % 251) as u8;
+            px.copy_from_slice(&[v, 255 - v, v / 2 + 60, 255]);
+        }
+        crate::gfx::WHOLE_SHADOW.with(|s| s.set(whole));
+        {
+            let mut p = Painter::new(&mut bmp, &mut gfx, scale);
+            let win = Rect::new(0.0, 0.0, w as f32 / scale, h as f32 / scale);
+            let mut pl = palette(entries(40));
+            typed(&mut pl, "c");
+            pl.draw_presence(&mut p, pal, win, 40.0, true, t);
+        }
+        crate::gfx::WHOLE_SHADOW.with(|s| s.set(false));
+        bmp.pixels
+    }
+
+    #[test]
+    fn the_palette_draws_as_it_did_when_its_cards_whole_shadow_was_blended() {
+        for pal in [&crate::theme::LIGHT, &crate::theme::DARK] {
+            for scale in [1.0, 1.25, 1.5, 1.75, 2.0] {
+                for (w, h) in [(1100u32, 700u32), (1650, 1050), (1013, 777), (300, 200)] {
+                    for t in [1.0, 0.6] {
+                        assert!(
+                            card_drawn(pal, w, h, scale, t, true)
+                                == card_drawn(pal, w, h, scale, t, false),
+                            "{w} x {h} at {scale}, t {t}, dark {}",
+                            pal.dark
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_cards_shadow_is_not_blended_where_the_card_covers_it() {
+        // The whole shadow and the one under the frame give the same bytes, so the test above
+        // cannot tell them apart; this one asks which was drawn.
+        for scale in [1.0, 1.5] {
+            crate::gfx::BANDS_LEFT_OUT.with(|n| n.set(0));
+            card_drawn(&crate::theme::DARK, 1650, 1050, scale, 1.0, false);
+            assert_eq!(
+                crate::gfx::BANDS_LEFT_OUT.with(|n| n.get()),
+                1,
+                "at {scale}"
+            );
+        }
+    }
+
+    /// Not a test: the time of a frame of the palette open over a 1100 x 700 window at 1.5
+    /// (1650 x 1050 device px), with the card's whole shadow and without.
+    /// `cargo test --release -p mdshared-ui palette_draw_time -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn palette_draw_time() {
+        for (name, pal) in [
+            ("light", &crate::theme::LIGHT),
+            ("dark", &crate::theme::DARK),
+        ] {
+            for whole in [true, false] {
+                let mut gfx = Gfx::new();
+                let mut bmp = Bitmap::new(1650, 1050);
+                let win = Rect::new(0.0, 0.0, 1100.0, 700.0);
+                let mut pl = palette(entries(75));
+                crate::gfx::WHOLE_SHADOW.with(|s| s.set(whole));
+                let mut p = Painter::new(&mut bmp, &mut gfx, 1.5);
+                pl.draw(&mut p, pal, win, 40.0, true);
+                let runs = 30;
+                let t = std::time::Instant::now();
+                for _ in 0..runs {
+                    pl.draw(&mut p, pal, win, 40.0, true);
+                }
+                let each = t.elapsed() / runs;
+                crate::gfx::WHOLE_SHADOW.with(|s| s.set(false));
+                println!(
+                    "{name}, {}: {each:?} a frame, card {:?}",
+                    if whole {
+                        "whole shadow"
+                    } else {
+                        "shadow under the card"
+                    },
+                    pl.card
+                );
+            }
+        }
     }
 }
