@@ -574,6 +574,129 @@ fn whole(n: Option<f64>) -> Option<f64> {
     n.filter(|n| n.is_finite() && n.fract() == 0.0)
 }
 
+/// What the range checks found for one answer entry, at the same index as its input.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RangeCheck {
+    /// The ends were not ordered whole line numbers inside the document.
+    Invalid,
+    /// Snapping, overlap or trimming left no non-blank lines.
+    Empty,
+    /// A zero-based, half-open cut, the changes to its boundaries, and whether the start
+    /// or end lost blank lines after snapping and overlap were resolved.
+    Kept {
+        range: Range<usize>,
+        start_fix: Option<Fix>,
+        end_fix: Option<Fix>,
+        overlapped: bool,
+        trimmed: bool,
+    },
+}
+
+/// Checks strict, one-based inclusive line ranges without making split notes. Invalid ends
+/// are refused, not clamped or swapped. Ends snap by the same block rules as [`plan`]; cuts
+/// then claim lines in source order (answer order on ties). Returns one outcome per input,
+/// in input order, so the caller keeps the other fields of each entry. `headings` are the
+/// zero-based headings the caller found in `doc`, as for [`outline`].
+pub fn check_ranges(
+    doc: &dyn Lines,
+    headings: &[Heading],
+    ranges: &[(Option<f64>, Option<f64>)],
+) -> Vec<RangeCheck> {
+    let total = line_count(doc);
+    let mut heads: Vec<_> = headings.iter().map(|h| h.line).collect();
+    heads.sort_unstable();
+    heads.dedup();
+    let blocks = blocks(doc, total, &heads);
+    let mut out = vec![RangeCheck::Invalid; ranges.len()];
+    let mut cuts = Vec::new();
+    for (index, &(from, to)) in ranges.iter().enumerate() {
+        let (Some(from), Some(to)) = (whole(from), whole(to)) else {
+            continue;
+        };
+        if from < 1.0 || to < from || to > total as f64 {
+            continue;
+        }
+        let (start, start_fix) = snap_start(&blocks, (from as usize).saturating_sub(1));
+        let (end, end_fix) = snap_end(&blocks, to as usize);
+        cuts.push((index, start, end, start_fix, end_fix));
+    }
+    cuts.sort_by_key(|cut| cut.1);
+    let mut previous_end = 0;
+    let mut body = String::new();
+    for (index, start, end, start_fix, end_fix) in cuts {
+        let first = start.max(previous_end);
+        let (mut a, mut b) = (first, end);
+        while a < b {
+            doc.line_text(a, &mut body);
+            if !is_blank(&body) {
+                break;
+            }
+            a += 1;
+        }
+        while a < b {
+            doc.line_text(b - 1, &mut body);
+            if !is_blank(&body) {
+                break;
+            }
+            b -= 1;
+        }
+        let check = if a < b {
+            previous_end = b;
+            RangeCheck::Kept {
+                range: a..b,
+                start_fix,
+                end_fix,
+                overlapped: first != start,
+                trimmed: a != first || b != end,
+            }
+        } else {
+            RangeCheck::Empty
+        };
+        if let Some(slot) = out.get_mut(index) {
+            *slot = check;
+        }
+    }
+    out
+}
+
+/// The words of a caller-supplied heading, not its ATX marks.
+pub(crate) fn heading_words(line: &str) -> String {
+    super::atx(line).map_or_else(|| line.trim().to_owned(), |atx| atx.text().to_owned())
+}
+
+/// The opening line of a fence still open at EOF, and the supplied headings outside fences.
+pub(crate) fn outside_fences(
+    doc: &dyn Lines,
+    headings: &[Heading],
+) -> (Option<usize>, Vec<Heading>) {
+    let mut fence = Fence::default();
+    let mut opening = None;
+    let mut body = String::new();
+    let mut heads = headings.to_vec();
+    heads.sort_by_key(|h| h.line);
+    heads.dedup_by_key(|h| h.line);
+    let mut heads = heads.into_iter().peekable();
+    let mut outside = Vec::new();
+    for line in 0..line_count(doc) {
+        doc.line_text(line, &mut body);
+        let was_open = fence.open.is_some();
+        let code = fence.line(&body);
+        if !was_open && fence.open.is_some() {
+            opening = Some(line);
+        } else if fence.open.is_none() {
+            opening = None;
+        }
+        if heads.peek().is_some_and(|h| h.line == line)
+            && let Some(head) = heads.next()
+            && !code
+            && (1..=6).contains(&head.level)
+        {
+            outside.push(head);
+        }
+    }
+    (opening, outside)
+}
+
 /// The plan an answer makes of `doc`, after checks 4 to 10, and what they dropped. `headings` are
 /// the document's (as for [`super::plan`]); `level` is what the plan would be cut at if the owner
 /// goes back to headings; `known` are the section paths the group already has, so a section the
