@@ -94,7 +94,7 @@ pub fn rows(library: &Library, folded: &HashSet<String>) -> Vec<Row> {
                 continue;
             }
             let key = key_of(&group.file, section);
-            let depth = section.len() as u16;
+            let depth = u16::try_from(section.len()).unwrap_or(u16::MAX);
             rows.push(Row {
                 kind: Kind::Section,
                 label: section.last().cloned().unwrap_or_default(),
@@ -111,7 +111,7 @@ pub fn rows(library: &Library, folded: &HashSet<String>) -> Vec<Row> {
                     .entries
                     .iter()
                     .filter(|e| e.sections == *section)
-                    .map(|e| note(e, depth + 1)),
+                    .map(|e| note(e, depth.saturating_add(1))),
             );
         }
     }
@@ -242,7 +242,7 @@ pub fn empty_state(dir: &Path) -> Empty {
 /// `shown` is what the pane draws, `read` the groups the reader kept (a library file that only
 /// names a note is not drawn), and `omitted` the files past the reader's limit.
 pub fn omitted_label(shown: usize, read: usize, omitted: usize) -> Option<String> {
-    (omitted > 0).then(|| format!("{shown} of {} groups shown", read + omitted))
+    (omitted > 0).then(|| format!("{shown} of {} groups shown", read.saturating_add(omitted)))
 }
 
 #[cfg(test)]

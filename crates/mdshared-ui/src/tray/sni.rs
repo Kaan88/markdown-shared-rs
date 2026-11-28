@@ -6,10 +6,14 @@
 //! The icon is sent as pixels (`IconPixmap`, ARGB in network order), so no icon theme is
 //! needed. The menu's items are numbered from 1 in the order shown (0 is the root), anew with
 //! each [`Item::set_menu`]; its revision counts the changes.
+//!
+//! Every call this makes on the bus has a time limit ([`METHOD_TIMEOUT`]), so a watcher that owns
+//! its name but does not answer makes [`Item::open`] fail instead of hanging the caller.
 
 use std::collections::HashMap;
 use std::io;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use mdshared_text::image::Image;
 use zbus::blocking::{Connection, Proxy, connection};
@@ -22,6 +26,9 @@ const ITEM_PATH: &str = "/StatusNotifierItem";
 const MENU_PATH: &str = "/MenuBar";
 const ITEM: &str = "org.kde.StatusNotifierItem";
 const MENU: &str = "com.canonical.dbusmenu";
+
+/// How long a call on the tray's connection may take before it fails.
+const METHOD_TIMEOUT: Duration = Duration::from_secs(5);
 
 fn err(e: zbus::Error) -> io::Error {
     io::Error::other(e)
@@ -361,7 +368,7 @@ impl Item {
                     },
                 )
             })
-            .and_then(|b| b.build())
+            .and_then(|b| b.method_timeout(METHOD_TIMEOUT).build())
             .map_err(err)?;
         let watcher = Proxy::new(
             &connection,

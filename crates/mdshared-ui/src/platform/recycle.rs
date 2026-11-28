@@ -262,7 +262,10 @@ mod imp {
     /// Where the bin of the owner's home is: `$XDG_DATA_HOME/Trash` on Linux (`~/.local/share`
     /// when that is not set), `~/.Trash` on macOS.
     fn home_bin() -> Option<PathBuf> {
-        let home = std::env::var_os("HOME").map(PathBuf::from)?;
+        // A relative HOME is none: it would put the bin under the working folder.
+        let home = std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())?;
         if cfg!(target_os = "macos") {
             return Some(home.join(".Trash"));
         }

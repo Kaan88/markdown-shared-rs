@@ -223,7 +223,12 @@ impl LevelMeter {
         if self.at_rest(now) {
             None
         } else {
-            Some(now + interval.max(LEAST_WAKE))
+            // An interval past what the clock holds is the farthest wake there is.
+            Some(
+                now.checked_add(interval.max(LEAST_WAKE))
+                    .or_else(|| now.checked_add(Duration::from_secs(100 * 365 * 24 * 3600)))
+                    .unwrap_or(now),
+            )
         }
     }
 }

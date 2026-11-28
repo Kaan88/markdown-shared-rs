@@ -2116,8 +2116,17 @@ Decisions:
 - **Unix: the standard library starts the child** (it forks and executes safely from a program
   with threads); the only step added between the two is a new session with the slave as its
   controlling terminal. `TERM` is `xterm-256color` unless the command sets it. After the
-  program ends the output is called ended 50 ms later even if a background child still holds
-  the terminal open.
+  program ends, the output is called ended once the master has been quiet for 50 ms, or after
+  1 s of reading at the latest (time held at `HIGH_WATER` does not count), even if a
+  background child still holds the terminal open and writes. What such a child writes after
+  that is read and thrown away: it is not shown, and it never blocks on a full terminal.
+  (Review fixes R1, I16 and I17: the reading thread waits in `poll` on the master and a wake
+  pipe, so the end never cuts off output held at `HIGH_WATER`, and a drop makes it let its
+  copy of the master go, so the terminal hangs up also on a program that ignores `SIGHUP`.
+  The terminal's ends and the pipe are close-on-exec: from the start on Linux
+  (`posix_openpt`, `pipe2`), one call after they are made elsewhere, so a child started on
+  another thread in that moment can still inherit them. The program is reaped only after
+  signals to it are stopped, so `kill` cannot reach a process that took its id.)
 - **Dependencies:** `windows-sys` 0.59 and `libc`, both in the lock already, for the calls
   themselves. `mdshared-term` is a dev-dependency only (the doc example and one test).
 
@@ -2126,8 +2135,12 @@ Run on Windows 11: `cargo test -p mdshared-pty` (17 tests and the doctest), whic
 by the program before and after a resize, kill, drop, the flood, a batch file with arguments,
 a `Screen` on the other side; and `cargo clippy -p mdshared-pty --all-targets -- -D warnings`.
 
-Not verified: **the Unix side was never run.** It was compiled and linted from Windows for
-`x86_64-unknown-linux-gnu`, `aarch64-apple-darwin` and `aarch64-linux-android` (roadmap T8).
+Not verified: **the Unix side was never run on a machine of ours.** It was compiled and linted
+from Windows for `x86_64-unknown-linux-gnu`, `aarch64-apple-darwin` and `aarch64-linux-android`
+(roadmap T8). Since R1 it has five tests of its own (`on_unix` in `tests.rs`: output and exit
+code, all output after an end at `HIGH_WATER`, a background child that keeps writing, a drop
+that ends a program ignoring `SIGHUP`, kill), written for CI's Linux and macOS runners:
+compiled, not run until the branch has been through CI.
 Windows before 11 was not tried (ConPTY needs Windows 10 1809; before 11 22H2 closing the
 console waits for the output to be read, which the reading thread does, untested). No
 full-screen program (an editor, a pager) was driven through it by the tests, and nothing has
@@ -3628,6 +3641,36 @@ eight branch-only success fixtures changed or were narrowed to test an exclusion
 Both tab fixtures authorized writes before the change and now refuse them. On Windows
 with Rust 1.99.1, formatting, the catalogue, release Clippy and tests, and the feature
 checks passed. Linux-target Clippy passed; Linux and macOS runtime tests were not run.
+
+## Independent review: updater, text fields, plan and task toggles
+
+- `mdshared-app` (U1–U2): retire and clean up an owned regular `.old` by name, even when
+  hard links elsewhere keep the inode alive. A `.new` still has to be singly linked.
+  Take the update lock only after downloads and hash checks. When `flock` is unsupported,
+  atomically publish a private owner record under the same claim name; recover a crashed
+  owner from this machine without trusting file age or a PID alone. The
+  [Linux notes](LINUX.md#appimage-self-update) explain when recovery remains manual.
+- `mdshared-ui` (U3, U5): keyboard Paste and secret menu Paste stop at CR or LF and accept
+  the first line if it fits in 64 KiB, regardless of the length of the rest. Ordinary
+  menu Paste still turns line breaks into spaces and caps the whole text. Windows and
+  macOS read a bounded prefix; on Linux the clipboard backend supplies the whole text.
+- `mdshared-md-core` (U4): editor text uses the parser's 48 MiB decoded-text limit
+  for task toggles. Disk reads and lossy file input keep the 16 MiB limit, and
+  UTF-16 task writeback remains refused.
+- `mdshared-ui` (F1–F2): plan rename hits and the hover I-beam stay within the list
+  even when a rename is partly scrolled behind the header. A press in a field's
+  padding places the caret at the nearest text hit, but actual pointer coordinates
+  determine the click count and when a drag starts. This also covers the settings
+  colour picker's hex field.
+
+On Windows with Rust 1.99.1, formatting, the catalogue check, release Clippy for
+the workspace and CI feature sets, and the release tests passed: 2,552 workspace
+on an unchanged rerun, 175 combined UI features, 58 host-only, and 22 preview server.
+The first workspace run failed three existing pixel comparisons; all three passed
+in isolation and on the full rerun. The follow-up Linux AppImage tests were
+type-checked with Clippy, as was the macOS clipboard code. Native Linux and macOS
+checks are left to CI; no real AppImage, network share, clipboard or interactive
+window was used for these regressions. The pointer fixes were not seen by a person.
 
 ## A fixed list of font files (`mdshared_text::fixed_fonts`, `Gfx::with_fonts`, `host::Config::fonts`, 2026-11-28, `feat/tk1-font-files`, roadmap TK1, Purge's TK-1)
 

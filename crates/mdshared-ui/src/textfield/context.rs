@@ -12,13 +12,15 @@ pub enum ContextAction {
     Cut,
     /// Copy the selection, leaving the field unchanged.
     Copy,
-    /// Insert clipboard text, replacing any selection and turning line breaks into spaces.
+    /// Insert clipboard text, replacing any selection. Secret fields take only the first
+    /// line, as with keyboard Paste; other fields turn line breaks into spaces.
     Paste,
     /// Select the entire field.
     SelectAll,
 }
 
-/// Maximum UTF-8 byte length for menu Paste, before cleaning.
+/// Maximum UTF-8 byte length before cleaning: the first line for keyboard or secret
+/// menu Paste, the whole clipboard text for ordinary menu Paste.
 pub const MAX_PASTE_BYTES: usize = 64 * 1024;
 
 /// The words of the edit menu, one per [`ContextAction`]: what
@@ -79,7 +81,8 @@ impl Default for EditLabels {
 
 pub(super) trait Clipboard {
     fn may_have_text(&mut self) -> bool;
-    fn read(&mut self, limit: Option<usize>) -> Option<String>;
+    fn read(&mut self, limit: usize) -> Option<String>;
+    fn read_first_line(&mut self, limit: usize) -> Option<String>;
     fn write(&mut self, text: &str) -> bool;
 }
 
@@ -111,17 +114,20 @@ impl Clipboard for SystemClipboard {
         platform::clipboard_may_have_text()
     }
 
-    fn read(&mut self, limit: Option<usize>) -> Option<String> {
+    fn read(&mut self, limit: usize) -> Option<String> {
         #[cfg(test)]
         if let Some(text) = PASTE_FIXTURE.get() {
-            return limit
-                .is_none_or(|limit| text.len() <= limit)
-                .then(|| text.to_owned());
+            return (text.len() <= limit).then(|| text.to_owned());
         }
-        match limit {
-            Some(limit) => platform::clipboard_text_bounded(limit),
-            None => platform::clipboard_text(),
+        platform::clipboard_text_bounded(limit)
+    }
+
+    fn read_first_line(&mut self, limit: usize) -> Option<String> {
+        #[cfg(test)]
+        if let Some(text) = PASTE_FIXTURE.get() {
+            return platform::first_clipboard_line(text, limit).map(str::to_owned);
         }
+        platform::clipboard_first_line(limit)
     }
 
     fn write(&mut self, text: &str) -> bool {
@@ -151,7 +157,8 @@ impl TextField {
     /// Applies an item chosen from the menu, checking again that it is allowed. Returns true
     /// when the field was edited, a selection was made, or text was copied successfully.
     /// A failed clipboard write never deletes the selection. As with the keyboard shortcuts,
-    /// secret fields accept Paste but refuse Cut and Copy so the secret cannot be exported.
+    /// secret fields accept only the first line on Paste and refuse Cut and Copy so the secret
+    /// cannot be exported. Other fields still paste the whole clipboard text, within the cap.
     pub fn apply_context_action(&mut self, action: ContextAction) -> bool {
         self.apply_with(action, &mut SystemClipboard)
     }
@@ -198,25 +205,31 @@ impl TextField {
         }
     }
 
-    /// The keyboard shortcut takes the first line even from a large clipboard. A line that
-    /// cleans to nothing still replaces a selection. Only secret fields keep Unicode separators.
+    /// The keyboard shortcut and secret menu Paste take the first line of bounded clipboard
+    /// text, ending at the first CR or LF. A line that cleans to nothing still replaces a
+    /// selection. Only secret fields keep Unicode separators.
     pub(super) fn paste_first_line(&mut self, clipboard: &mut impl Clipboard) -> bool {
-        clipboard.read(None).is_some_and(|text| {
-            let first = text.lines().next().unwrap_or("");
-            self.insert_clean(&super::clean_with(first, !self.is_secret()))
-        })
+        clipboard
+            .read_first_line(MAX_PASTE_BYTES)
+            .is_some_and(|first| self.insert_clean(&super::clean_with(&first, !self.is_secret())))
     }
 
     fn paste_from_menu(&mut self, clipboard: &mut impl Clipboard) -> bool {
-        let Some(text) = clipboard
-            .read(Some(MAX_PASTE_BYTES))
-            .filter(|text| text.len() <= MAX_PASTE_BYTES)
-        else {
+        if self.is_secret() {
+            return self.paste_first_line(clipboard);
+        }
+        let Some(text) = read_paste(clipboard) else {
             return false;
         };
         let clean = super::clean(&text);
         !clean.is_empty() && self.insert_clean(&clean)
     }
+}
+
+fn read_paste(clipboard: &mut impl Clipboard) -> Option<String> {
+    clipboard
+        .read(MAX_PASTE_BYTES)
+        .filter(|text| text.len() <= MAX_PASTE_BYTES)
 }
 
 #[cfg(test)]
@@ -239,10 +252,16 @@ mod tests {
             self.text.is_some()
         }
 
-        fn read(&mut self, limit: Option<usize>) -> Option<String> {
+        fn read(&mut self, limit: usize) -> Option<String> {
             self.reads += 1;
-            self.requested_limit = limit;
+            self.requested_limit = Some(limit);
             self.text.clone()
+        }
+
+        fn read_first_line(&mut self, limit: usize) -> Option<String> {
+            self.reads += 1;
+            self.requested_limit = Some(limit);
+            platform::first_clipboard_line(self.text.as_deref()?, limit).map(str::to_owned)
         }
 
         fn write(&mut self, text: &str) -> bool {
@@ -420,7 +439,7 @@ mod tests {
             (1, 1, 0)
         );
         // The public system adapters are safe to call in the secret case as well.
-        let _clipboard = paste_fixture(" again");
+        let _clipboard = paste_fixture(" again\r\nignored");
         assert!(f.context_menu()[2].enabled);
         assert!(f.apply_context_action(Paste));
         assert_eq!(f.text(), "outside again");
@@ -490,19 +509,29 @@ mod tests {
     }
 
     #[test]
-    fn secret_keyboard_paste_takes_the_first_line_even_with_a_large_tail() {
-        let mut f = TextField::new();
-        f.set_secret(true);
-        f.set_text("old");
-        f.select_all();
-        let mut clipboard = Fake {
-            text: Some(format!("key\r\n{}", "x".repeat(MAX_PASTE_BYTES))),
-            ..Fake::default()
-        };
-        assert_eq!(ctrl(&mut f, 'v', &mut clipboard), Some(true));
-        assert_eq!(clipboard.requested_limit, None);
-        assert_eq!(f.text(), "key");
-        assert!(!f.has_selection());
+    fn keyboard_paste_ignores_a_large_tail_but_refuses_a_first_line_over_the_limit() {
+        for secret in [false, true] {
+            let mut f = TextField::new();
+            f.set_secret(secret);
+            f.set_text("old");
+            f.select_all();
+            let mut clipboard = Fake {
+                text: Some(format!("key\r{}", "x".repeat(MAX_PASTE_BYTES))),
+                ..Fake::default()
+            };
+            assert_eq!(ctrl(&mut f, 'v', &mut clipboard), Some(true));
+            assert_eq!(clipboard.requested_limit, Some(MAX_PASTE_BYTES));
+            assert_eq!(f.text(), "key");
+            f.set_text("old");
+            f.select_all();
+            clipboard.text = Some(format!("{}\nignored", "x".repeat(MAX_PASTE_BYTES + 1)));
+            assert_eq!(ctrl(&mut f, 'v', &mut clipboard), Some(false));
+            assert_eq!(f.selected_text(), "old");
+            clipboard.text.as_mut().unwrap().remove(MAX_PASTE_BYTES);
+            assert_eq!(ctrl(&mut f, 'v', &mut clipboard), Some(true));
+            assert_eq!(f.text().len(), MAX_PASTE_BYTES);
+            assert!(!f.has_selection());
+        }
     }
 
     #[test]
@@ -521,21 +550,32 @@ mod tests {
     }
 
     #[test]
-    fn non_secret_keyboard_paste_takes_the_first_line_even_with_a_large_tail() {
-        let mut f = TextField::new();
-        f.set_text("old");
-        f.select_all();
-        let mut clipboard = Fake {
-            text: Some(format!("first\r\n{}", "x".repeat(MAX_PASTE_BYTES))),
-            ..Fake::default()
-        };
-        assert!(!f.apply_with(Paste, &mut clipboard));
-        assert_eq!(f.selected_text(), "old");
-        assert_eq!(clipboard.requested_limit, Some(MAX_PASTE_BYTES));
-        assert_eq!(ctrl(&mut f, 'v', &mut clipboard), Some(true));
-        assert_eq!(clipboard.requested_limit, None);
-        assert_eq!(f.text(), "first");
-        assert!(!f.has_selection());
+    fn secret_menu_and_keyboard_paste_agree_including_an_empty_first_line() {
+        for (text, expected) in [
+            ("key\n", "key"),
+            ("key\r", "key"),
+            ("key\r\nnext", "key"),
+            ("\nnext", ""),
+        ] {
+            let mut clipboard = Fake {
+                text: Some(text.to_owned()),
+                ..Fake::default()
+            };
+            for menu in [false, true] {
+                let mut f = TextField::new();
+                f.set_secret(true);
+                f.set_text("old");
+                f.select_all();
+                let changed = if menu {
+                    f.apply_with(Paste, &mut clipboard)
+                } else {
+                    ctrl(&mut f, 'v', &mut clipboard) == Some(true)
+                };
+                assert!(changed);
+                assert_eq!(f.text(), expected);
+                assert!(!f.has_selection());
+            }
+        }
     }
 
     #[test]
