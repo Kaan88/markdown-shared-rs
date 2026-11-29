@@ -159,6 +159,10 @@ name = "host_regions"
 required-features = ["host"]
 
 [[example]]
+name = "dnd"
+required-features = ["host"]
+
+[[example]]
 name = "child_windows"
 required-features = ["host"]
 
