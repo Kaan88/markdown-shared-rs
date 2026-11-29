@@ -86,10 +86,13 @@ file's last member:
 ```
 
 `Record::to_json` is unchanged and holds no signature (mdedit measures a record with it). The
-member is added when the file is written, and the reader allows a signed file 128 bytes more
-than `RECORD_MAX`, so a record that just fits still reads back. A reader from before signing
-skips the member; when such a version writes the record again it writes it without one, and the
-record is then unsigned.
+member is added when the file is written. A signed file is never longer than `RECORD_MAX`,
+which is all a version from before signing reads: `rewrite_fits`, `start_parts` and the other
+checks of whether a record fits leave room for the signature (101 bytes), and a record an
+application sized to the limit by its own measure is written without a signature sooner than
+too long (it is then an unsigned record to the next session). A reader from before signing
+skips the member; when such a version writes the record again it writes it without one, and
+the record is then unsigned.
 
 Paths inside the library are written relative to it, as before, so a library that is renamed or
 moved keeps its signatures.

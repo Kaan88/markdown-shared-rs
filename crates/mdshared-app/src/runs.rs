@@ -1555,7 +1555,8 @@ pub fn start_parts(
     }
     // Reserve room for the actual source digest, then leave it empty on disk until the
     // outcome is saved. The planned digest has the same length as the eventual one.
-    let size = record.to_json(library).len() as u64;
+    // And room for the signature the file is written with (`runs/seal.rs`).
+    let size = record.to_json(library).len() as u64 + seal::SIGNATURE;
     if size > RECORD_MAX {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -1831,10 +1832,12 @@ pub fn rewrite_fits(record: &Record, library: &Path, file: &RewriteFile) -> bool
 }
 
 /// Whether `record` is one this program reads back ([`RECORD_MAX`]) in whatever state it is
-/// closed with. Its state is left as the longest.
+/// closed with, signed: its JSON and the signature its file ends with (`runs/seal.rs`) fit
+/// together, so a version from before signing reads the file too. Its state is left as the
+/// longest.
 fn reads_back(record: &mut Record, library: &Path) -> bool {
     record.state = State::longest();
-    record.to_json(library).len() as u64 <= RECORD_MAX
+    record.to_json(library).len() as u64 + seal::SIGNATURE <= RECORD_MAX
 }
 
 /// The record's entry for one file of a rewrite: its original text, and the digests before and
@@ -1882,7 +1885,7 @@ pub struct Unread {
 /// Reads one record; `Err(newer)` when it cannot be used, saying whether a later version wrote it.
 fn inspect(path: &Path, library: &Path) -> Result<Record, bool> {
     let meta = std::fs::metadata(path).map_err(|_| false)?;
-    if !meta.is_file() || meta.len() > RECORD_MAX + seal::ROOM {
+    if !meta.is_file() || meta.len() > RECORD_MAX {
         return Err(false);
     }
     let text = std::fs::read_to_string(path).map_err(|_| false)?;

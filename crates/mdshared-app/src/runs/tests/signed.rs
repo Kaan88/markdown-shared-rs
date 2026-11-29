@@ -550,3 +550,87 @@ fn nonsense_under_a_signature_is_never_acted_on_and_never_panics() {
         assert!(report.refusal.is_some() && !report.marked);
     }
 }
+
+/// A record that just fits is signed and its file is no more than a version from before signing
+/// reads; one the application sized to the last byte by itself is written without a signature
+/// sooner than too long.
+#[test]
+fn a_signed_record_is_never_longer_than_a_version_from_before_signing_reads() {
+    let dir = crate::paths::canonical_or_absolute(&scratch("signed-size"));
+    let library = dir.join("library");
+    std::fs::create_dir_all(&library).expect("the library");
+    let file = dir.join("notes.txt");
+    write_file(&file, "one\n");
+    let (path, mut record) = start_rewrite(&library, "x", None, &file).expect("a record");
+    let fits = |n: usize| {
+        rewrite_fits(
+            &record,
+            &library,
+            &rewrite_file(&file, &"a".repeat(n), "b\n"),
+        )
+    };
+    let (mut low, mut high) = (0usize, RECORD_MAX as usize);
+    while low + 1 < high {
+        let mid = (low + high) / 2;
+        if fits(mid) { low = mid } else { high = mid }
+    }
+    assert!(fits(low) && !fits(low + 1), "{low}");
+    let before = "a".repeat(low);
+    write_file(&file, &before);
+    rewrite_into(
+        &path,
+        &mut record,
+        &library,
+        &rewrite_file(&file, &before, "b\n"),
+    )
+    .expect("the write");
+    // Closed in its longest state, the file is signed and still within the limit.
+    let mut closed = record.clone();
+    closed.state = State::UndoPending;
+    closed.close(&path, &library).expect("written");
+    let len = std::fs::metadata(&path).expect("the record").len();
+    assert!(is_signed(&path));
+    assert!(len <= RECORD_MAX, "{len}");
+    assert!(
+        len + seal::SIGNATURE > RECORD_MAX,
+        "it is the longest that fits: {len}"
+    );
+    assert_eq!(
+        standing(&read_later(&path, &library, &closed)),
+        Standing::Signed
+    );
+
+    // A record whose own JSON is the limit to the byte, as an application's own measure
+    // allows: no signature fits, so it has none, and reads back.
+    let mut full = start_rewrite(&library, "y", None, &file)
+        .expect("a record")
+        .1;
+    let room = RECORD_MAX as usize - full.to_json(&library).len();
+    full.instruction.push_str(&"i".repeat(room));
+    assert_eq!(full.to_json(&library).len() as u64, RECORD_MAX);
+    let full_path = full.create(&library).expect("written");
+    assert!(!is_signed(&full_path));
+    assert_eq!(
+        std::fs::metadata(&full_path).expect("there").len(),
+        RECORD_MAX
+    );
+    assert_eq!(
+        standing(&full),
+        Standing::Signed,
+        "in the session that made it"
+    );
+    assert_eq!(
+        standing(&read_later(&full_path, &library, &full)),
+        Standing::Unsigned
+    );
+    // One byte shorter than what a signature needs is unsigned too; with room, signed.
+    for (spare, signed) in [(seal::SIGNATURE - 4, false), (seal::SIGNATURE - 3, true)] {
+        let mut near = full.clone();
+        near.instruction
+            .truncate(near.instruction.len() - spare as usize);
+        let near_path = near.create(&library).expect("written");
+        assert_eq!(is_signed(&near_path), signed, "{spare}");
+        assert!(std::fs::metadata(&near_path).expect("there").len() <= RECORD_MAX);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

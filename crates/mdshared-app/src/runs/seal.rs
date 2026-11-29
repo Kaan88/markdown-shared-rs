@@ -48,9 +48,10 @@ use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-/// What a signature adds to a record's file at most, so a record that just fits
-/// [`RECORD_MAX`] is still read back with one.
-pub(super) const ROOM: u64 = 128;
+/// What a signature adds to a record's file at most. A record is sized with this much left
+/// over ([`super::rewrite_fits`], [`super::start_parts`]), so its signed file is never more than
+/// [`RECORD_MAX`], which is all a version from before signing reads.
+pub(super) const SIGNATURE: u64 = (HEAD.len() + 64 + FOOT.len()) as u64;
 
 /// The signature's member, up to its 64 hex digits, and what follows them. A signed file ends
 /// with exactly this, so the signed text is found without parsing.
@@ -245,7 +246,10 @@ fn sign(record: &Record, library: &Path, text: String) -> String {
             remember(&mut s.genuine, print);
         }
     });
+    // A record the application sized by itself may leave no room for a signature: it is
+    // written without one sooner than as a file no version before signing could read.
     key.and_then(|key| with_signature(&text, &key))
+        .filter(|signed| signed.len() as u64 <= RECORD_MAX)
         .unwrap_or(text)
 }
 
@@ -254,7 +258,7 @@ fn continues(path: &Path, library: &Path) -> bool {
     if seen(|s| s.overflowed || s.not_genuine_at.iter().any(|p| same_path(p, path))) {
         return false;
     }
-    let Some(text) = super::read_regular(path, RECORD_MAX + ROOM, false)
+    let Some(text) = super::read_regular(path, RECORD_MAX, false)
         .and_then(|bytes| String::from_utf8(bytes).ok())
     else {
         return false;
@@ -499,7 +503,8 @@ mod tests {
         let text = "{\n  \"version\": 1,\n  \"originals\": []\n}\n";
         let signed = with_signature(text, &key).expect("signed");
         assert!(signed.starts_with("{\n  \"version\": 1,\n  \"originals\": [],\n  \"signature\""));
-        assert!(signed.len() as u64 <= text.len() as u64 + ROOM);
+        assert!(signed.len() as u64 <= text.len() as u64 + SIGNATURE);
+        assert_eq!(signed.len() as u64, text.len() as u64 + SIGNATURE - 3);
         let (body, signature) = split(&signed).expect("a signature");
         assert_eq!(body, "{\n  \"version\": 1,\n  \"originals\": []");
         assert_eq!(signature, mac(&key, body));
