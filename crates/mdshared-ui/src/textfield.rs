@@ -52,6 +52,7 @@ mod draw;
 mod input;
 mod line;
 mod pointer;
+mod select;
 
 #[cfg(test)]
 pub(crate) use context::paste_fixture;

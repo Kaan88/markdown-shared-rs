@@ -903,6 +903,30 @@ mod hosted {
             (outcome, false)
         }
 
+        /// [`event`](Self::event)'s routing without a window, for a model that owns a field
+        /// and its input (`rename`): the managed route when the host manages the input
+        /// method (`Cx::ime_managed`), else the plain one, with the caller's clock and
+        /// modifiers. The caller then does what `event` does after it: `apply_timer`, and a
+        /// redraw when the flag or the outcome asks for one.
+        #[allow(clippy::too_many_arguments)]
+        pub(crate) fn route_for(
+            &mut self,
+            managed: bool,
+            field: &mut TextField,
+            gfx: &mut Gfx,
+            area: FieldArea,
+            focused: bool,
+            mods: Mods,
+            now: Instant,
+            event: &Event,
+        ) -> (FieldOutcome, bool) {
+            if managed {
+                self.route_managed(field, gfx, area, focused, mods, now, event)
+            } else {
+                self.route(field, gfx, area, focused, mods, now, event)
+            }
+        }
+
         /// The timer came: it is no longer set. [`tick`](Self::tick), with `Taken` for nothing
         /// moved, since the timer was this input's.
         pub(super) fn fired(
