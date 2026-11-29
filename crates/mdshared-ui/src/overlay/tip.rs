@@ -10,8 +10,81 @@ use crate::theme::Palette;
 const TIP_PAD_X: f32 = 9.0;
 const TIP_PAD_Y: f32 = 7.0;
 const TIP_H: f32 = 26.0;
-const MARGIN: f32 = 8.0;
+pub(super) const MARGIN: f32 = 8.0;
 const GAP: f32 = 6.0;
+
+/// A tip's text laid out, not yet placed.
+pub(super) struct Laid {
+    /// The text as it is drawn: cut to 16 KiB, its odd line breaks made newlines.
+    pub text: String,
+    /// The frame's width before it is rounded up to a whole pixel.
+    pub w: f32,
+    /// The frame's height, a whole number.
+    pub h: f32,
+    /// Whether the text is drawn as a paragraph and not as [`Bubble::tip`]'s one line.
+    pub wrapped: bool,
+}
+
+/// Lays `text` out for a tip inside `area`, its frame at most `max_width` wide and [`MARGIN`]
+/// inside the area on every side. `None` when no tip can be drawn: a painter without a real
+/// scale, an area that is not of numbers, is larger than the layout limit in logical or device
+/// pixels or lies further from the origin than that, a width limit or an anchor that is not a
+/// number, or an area with no room for a tip.
+pub(super) fn lay_out(
+    p: &mut Painter,
+    text: &str,
+    area: Rect,
+    max_width: f32,
+    anchor: Rect,
+) -> Option<Laid> {
+    // The painter snaps to signed device coordinates and needs space beyond the frame
+    // for its shadow. A huge window must not produce saturated coordinates.
+    let max_extent = MAX_LENGTH.min(MAX_LENGTH / p.scale);
+    if !p.scale.is_finite()
+        || p.scale <= 0.0
+        || !(0.0..=max_extent).contains(&area.w)
+        || !(0.0..=max_extent).contains(&area.h)
+        || !(-max_extent..=max_extent).contains(&area.x)
+        || !(-max_extent..=max_extent).contains(&area.y)
+        || !max_width.is_finite()
+        || ![anchor.x, anchor.y, anchor.w, anchor.h]
+            .into_iter()
+            .all(f32::is_finite)
+    {
+        return None;
+    }
+    let room_w = (area.w - 2.0 * MARGIN).min(max_width).floor();
+    let room_h = (area.h - 2.0 * MARGIN).floor();
+    if room_w <= 2.0 * TIP_PAD_X || room_h <= 2.0 * TIP_PAD_Y {
+        return None;
+    }
+
+    // Keep even a string of alternating emoji and plain text well below the shaper's
+    // 16-bit style index limit. The shaper treats these three controls as visible rather
+    // than as mandatory breaks, so give it newlines for those breaks in a tooltip.
+    let text =
+        text[..text.floor_char_boundary(16 * 1024)].replace(['\u{b}', '\u{c}', '\u{85}'], "\n");
+    let natural_w = p.measure(Face::Ui, 12.0, &text) + 2.0 * TIP_PAD_X;
+    let w = natural_w.min(room_w);
+    let column = w.ceil() - 2.0 * TIP_PAD_X;
+    let (text_h, line_count) =
+        p.paragraph_metrics_wrapped(Face::Ui, 12.0, column, &text, Wrap::Anywhere);
+    // A single cluster can still be wider than the entire column. Use the clipped
+    // paragraph drawing rather than the one-line elision in that case.
+    let wrapped = line_count > 1 || natural_w > room_w;
+    let h = if wrapped {
+        (text_h + 2.0 * TIP_PAD_Y).ceil()
+    } else {
+        TIP_H
+    }
+    .min(room_h);
+    Some(Laid {
+        text,
+        w,
+        h,
+        wrapped,
+    })
+}
 
 pub(super) fn draw_tip_frame(p: &mut Painter, pal: &Palette, rect: Rect) {
     p.shadow_under_frame(rect, 5.0, pal.dark, 1.0);
@@ -40,53 +113,18 @@ impl Bubble {
         win_h: f32,
         max_width: f32,
     ) -> WrappedTip {
-        let mut tip = WrappedTip {
-            bubble: Bubble {
-                kind: Kind::Tip,
-                rect: Rect::default(),
-                text: String::new(),
-            },
-            wrapped: false,
+        let area = Rect::new(0.0, 0.0, win_w, win_h);
+        let Some(laid) = lay_out(p, text, area, max_width, anchor) else {
+            return WrappedTip::empty();
         };
-        // The painter snaps to signed device coordinates and needs space beyond the frame
-        // for its shadow. A huge window must not produce saturated coordinates.
-        let max_extent = MAX_LENGTH.min(MAX_LENGTH / p.scale);
-        if !p.scale.is_finite()
-            || p.scale <= 0.0
-            || !(0.0..=max_extent).contains(&win_w)
-            || !(0.0..=max_extent).contains(&win_h)
-            || !max_width.is_finite()
-            || ![anchor.x, anchor.y, anchor.w, anchor.h]
-                .into_iter()
-                .all(f32::is_finite)
-        {
-            return tip;
-        }
-        let room_w = (win_w - 2.0 * MARGIN).min(max_width).floor();
-        let room_h = (win_h - 2.0 * MARGIN).floor();
-        if room_w <= 2.0 * TIP_PAD_X || room_h <= 2.0 * TIP_PAD_Y {
-            return tip;
-        }
-
-        // Keep even a string of alternating emoji and plain text well below the shaper's
-        // 16-bit style index limit. The shaper treats these three controls as visible rather
-        // than as mandatory breaks, so give it newlines for those breaks in a tooltip.
-        let text =
-            text[..text.floor_char_boundary(16 * 1024)].replace(['\u{b}', '\u{c}', '\u{85}'], "\n");
-        let natural_w = p.measure(Face::Ui, 12.0, &text) + 2.0 * TIP_PAD_X;
-        let w = natural_w.min(room_w);
-        let column = w.ceil() - 2.0 * TIP_PAD_X;
-        let (text_h, line_count) =
-            p.paragraph_metrics_wrapped(Face::Ui, 12.0, column, &text, Wrap::Anywhere);
-        // A single cluster can still be wider than the entire column. Use the clipped
-        // paragraph drawing rather than the one-line elision in that case.
-        tip.wrapped = line_count > 1 || natural_w > room_w;
-        let h = if tip.wrapped {
-            (text_h + 2.0 * TIP_PAD_Y).ceil()
-        } else {
-            TIP_H
-        }
-        .min(room_h);
+        let Laid {
+            text,
+            w,
+            h,
+            wrapped,
+        } = laid;
+        let mut tip = WrappedTip::empty();
+        tip.wrapped = wrapped;
 
         // Use the unrounded width to centre a single line exactly as `tip` does. Clamp the
         // rounded position against the actual frame width so rounding cannot lose the margin.
@@ -112,11 +150,23 @@ impl Bubble {
 /// A laid-out tooltip from [`Bubble::tip_wrapped`]. Its frame and fade are those of a
 /// [`Bubble`]; it keeps its own line layout choice so existing bubbles still draw as before.
 pub struct WrappedTip {
-    bubble: Bubble,
-    wrapped: bool,
+    pub(super) bubble: Bubble,
+    pub(super) wrapped: bool,
 }
 
 impl WrappedTip {
+    /// The tip that draws nothing: what unusable geometry gives.
+    pub(super) fn empty() -> WrappedTip {
+        WrappedTip {
+            bubble: Bubble {
+                kind: Kind::Tip,
+                rect: Rect::default(),
+                text: String::new(),
+            },
+            wrapped: false,
+        }
+    }
+
     /// The tooltip's frame in logical pixels, not including its shadow.
     pub fn rect(&self) -> Rect {
         self.bubble.rect
