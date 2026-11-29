@@ -95,7 +95,8 @@
 //! underlined, the input method's clause marked; [`TextArea::draw`] returns the caret's rectangle
 //! (the input method's caret while composing; a selection stays marked, as what a commit
 //! replaces) for [`Cx::set_ime_focus`](crate::host::Cx::set_ime_focus).
-//! A commit ([`TextArea::commit_ime`]) inserts as typing does; the hosted route drops the preedit
+//! A commit ([`TextArea::commit_ime`]) inserts as typing does (an empty one leaves the text and
+//! the selection alone); the hosted route drops the preedit
 //! on [`Event::ImeDisabled`](crate::host::Event::ImeDisabled), when the area loses the keyboard,
 //! and when the menu opens.
 //!
