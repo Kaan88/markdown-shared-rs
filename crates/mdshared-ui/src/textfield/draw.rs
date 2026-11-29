@@ -12,6 +12,8 @@ impl TextField {
     /// the caller drew), clipped to it and vertically centred, scrolling horizontally so the caret
     /// stays visible. A selection and the caret (when `caret_on`) show only when `focused`. When
     /// the text is empty, `placeholder` is drawn in the placeholder colour.
+    /// During preedit, the selected text stays in place with no highlight and the temporary
+    /// text is drawn at the caret beside it. Only a commit replaces the selection.
     #[allow(clippy::too_many_arguments)]
     pub fn draw(
         &mut self,
@@ -24,6 +26,27 @@ impl TextField {
         focused: bool,
         caret_on: bool,
     ) {
+        self.draw_with_caret(p, area, face, size, colors, placeholder, focused, caret_on);
+    }
+
+    /// Draws exactly as [`Self::draw`] does and returns the caret rectangle at the same
+    /// horizontal scroll and scale, whether or not the blink currently shows it.
+    /// While drawing a preedit the rectangle follows the input method's caret. A secret
+    /// uses the caret in its masked text. The rectangle is in the drawing's logical
+    /// coordinates, before any painter offset or clip; pass it in client-area coordinates to
+    /// `Cx::set_ime_focus` for a focused field in a hosted window.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_with_caret(
+        &mut self,
+        p: &mut Painter,
+        area: Rect,
+        face: Face,
+        size: f32,
+        colors: &FieldColors,
+        placeholder: &str,
+        focused: bool,
+        caret_on: bool,
+    ) -> Rect {
         // While an input method composes, its text is drawn in place at the caret, underlined,
         // with the input method's caret; the selection is not shown.
         // A secret shows neither its text nor what is being composed for it.
@@ -105,11 +128,13 @@ impl TextField {
                 }
             }
         }
+        let x = if shown.is_empty() { area.x } else { ox + cx };
+        let caret = Rect::new(x, top, 1.0f32.max(p.px()), h);
         if focused && caret_on {
-            let x = if shown.is_empty() { area.x } else { ox + cx };
-            p.fill(Rect::new(x, top, 1.0f32.max(p.px()), h), colors.caret);
+            p.fill(caret, colors.caret);
         }
         p.restore(old);
+        caret
     }
 }
 

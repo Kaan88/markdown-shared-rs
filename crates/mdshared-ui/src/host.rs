@@ -135,6 +135,7 @@ pub mod child_window;
 mod children;
 mod cx;
 mod frame;
+mod ime;
 mod input;
 mod run;
 mod timers;
@@ -209,12 +210,18 @@ pub enum Event {
     /// A key went down.
     Key(KeyPress),
     /// Text an input method committed (an accent typed with a dead key, Chinese or Japanese
-    /// input). Input methods are on only on macOS ([`window::created`](crate::window::created)):
-    /// a window that takes Chinese or Japanese names in a field turns them on with
-    /// `cx.window().set_ime_allowed(true)` while the field has the keyboard.
+    /// input). For focus and candidate placement use [`Cx::set_ime_focus`]. Without opting in,
+    /// input methods keep their old default (allowed on macOS only).
     Text(String),
     /// What an input method is composing, `None` when it stopped.
     Preedit(Option<Preedit>),
+    /// The input method started accepting composition input. Sent only after opting in with
+    /// [`Cx::set_ime_focus`]. On Windows this marks the start of a composition, not merely
+    /// that the window allows one.
+    ImeEnabled,
+    /// The input method stopped. Discard any preedit left on screen without inserting it.
+    /// Sent only after opting in with [`Cx::set_ime_focus`].
+    ImeDisabled,
     /// The modifiers held changed ([`Cx::mods`] has them too).
     Modifiers(Mods),
     /// The window got (`true`) or lost the keyboard. With native children managed by the host,
