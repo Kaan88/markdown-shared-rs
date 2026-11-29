@@ -31,6 +31,10 @@
 //! - TS6: DirectWrite through Direct2D into a WIC bitmap, ClearType natural symmetric with the
 //!   system's rendering parameters, in the same families and sizes (Windows only). Its terminal
 //!   draws the box-drawing characters from the font; the toolkit's grid draws them as shapes.
+//! - TS6 toolkit: the toolkit as it now is on Windows (TS6 done): its own layout, positions and
+//!   terminal grid, with each glyph rasterised by DirectWrite and blended as DirectWrite blends
+//!   (`Gfx::set_directwrite`, `CellFont::set_directwrite`). Every other column has DirectWrite
+//!   off, so it shows what it showed before. Off Windows the column is today's.
 //!
 //! TS3 to TS5 use `TextEngine`'s hidden `Experiment` switches, through `Gfx::set_text_experiment`
 //! and `CellFont::set_text_experiment`; they are not part of the supported API.
@@ -86,9 +90,10 @@ enum Column {
     Ts5Bgr,
     Ts5Grey,
     Ts6,
+    Ts6Toolkit,
 }
 
-const COLUMNS: [Column; 9] = [
+const COLUMNS: [Column; 10] = [
     Column::Today,
     Column::Ts2,
     Column::Ts3,
@@ -98,6 +103,7 @@ const COLUMNS: [Column; 9] = [
     Column::Ts5Bgr,
     Column::Ts5Grey,
     Column::Ts6,
+    Column::Ts6Toolkit,
 ];
 
 impl Column {
@@ -112,6 +118,7 @@ impl Column {
             Column::Ts5Bgr => "TS5 BGR",
             Column::Ts5Grey => "TS5 grey",
             Column::Ts6 => "TS6",
+            Column::Ts6Toolkit => "TS6 toolkit",
         }
     }
 
@@ -126,6 +133,7 @@ impl Column {
             Column::Ts5Bgr => "system settings, BGR order",
             Column::Ts5Grey => "system settings, greyscale",
             Column::Ts6 => "native DirectWrite",
+            Column::Ts6Toolkit => "DirectWrite glyphs, our layout",
         }
     }
 
@@ -139,7 +147,7 @@ impl Column {
             ..Experiment::default()
         };
         match self {
-            Column::Today | Column::Ts2 | Column::Ts6 => Experiment::default(),
+            Column::Today | Column::Ts2 | Column::Ts6 | Column::Ts6Toolkit => Experiment::default(),
             Column::Ts3 => Experiment {
                 whole_pixel_below: small,
                 ..Experiment::default()
@@ -487,6 +495,7 @@ fn sheet(scale: f32, sys: &System) -> (Bitmap, Changed) {
     let label_ink: Rgb = [0x10, 0x10, 0x10];
     bmp.clear(sheet_bg);
     let mut labels = Gfx::new();
+    labels.set_directwrite(false);
     let col_x = |i: usize| MARGIN + i as f32 * (PANEL_W + GAP);
     {
         let mut p = Painter::new(&mut bmp, &mut labels, scale);
@@ -537,6 +546,9 @@ fn sheet(scale: f32, sys: &System) -> (Bitmap, Changed) {
         for (i, &column) in COLUMNS.iter().enumerate() {
             let mut gfx = Gfx::new();
             let mut font = CellFont::new();
+            let native = column == Column::Ts6Toolkit;
+            gfx.set_directwrite(native);
+            font.set_directwrite(native);
             let experiment = column.experiment(scale, sys);
             gfx.set_text_experiment(experiment);
             font.set_text_experiment(experiment);
@@ -659,7 +671,7 @@ fn main() {
         println!("{}", path.display());
         let _ = writeln!(readme, "  {name}%:");
         for (column, light, dark) in changed {
-            let _ = writeln!(readme, "    {:<9} {light:>6} {dark:>6}", column.title());
+            let _ = writeln!(readme, "    {:<11} {light:>6} {dark:>6}", column.title());
         }
     }
     let path = out.join("README.txt");
@@ -717,6 +729,14 @@ TS6       DirectWrite drawing the same strings through Direct2D into a WIC bitma
           differ by a pixel where DirectWrite's line height differs. Its terminal draws each
           character from the font at the same cells, including the box-drawing characters,
           which the toolkit's grid draws as shapes instead.
+TS6 toolkit
+          The toolkit as it is with TS6 done (on Windows, the default): the toolkit's own
+          layout, glyph positions (quarter pixels), line heights and terminal grid with its
+          box drawing as shapes, and each glyph's coverage from DirectWrite (ClearType natural
+          symmetric, the font's grid fitting, the system's rendering parameters), blended as
+          DirectWrite blends (its enhanced contrast and gamma correction). Every other column
+          has DirectWrite turned off, so it shows what it showed before. Off Windows it is
+          today's column.
 
 How they were made: cargo run --release -p mdshared-ui --features term --example text_sheet
 ";
