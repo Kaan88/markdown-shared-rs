@@ -2020,6 +2020,7 @@ dependencies = [
  "rustix 1.1.6",
  "softbuffer",
  "trash",
+ "unicode-segmentation",
  "wayland-backend",
  "wayland-client",
  "wayland-protocols-plasma",

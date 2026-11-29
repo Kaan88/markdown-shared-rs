@@ -41,6 +41,7 @@ requests adding different features do not touch the same lines.
 - [k5-layout.md](features/k5-layout.md): A layout helper: rows and columns of boxes (`layout`)
 - [k7-rich-text.md](features/k7-rich-text.md): Rich text through the painter (`richtext`)
 - [k8-drag-and-drop.md](features/k8-drag-and-drop.md): Drag and drop inside a window (`dnd`, host file events)
+- [k9-textarea.md](features/k9-textarea.md): A multi-line plain text area with undo and find (`textarea`)
 - [l10-colour-row-picker.md](features/l10-colour-row-picker.md): A colour row with an in-form picker (`colour_picker`)
 - [l10-drag-number-rows.md](features/l10-drag-number-rows.md): Number rows dragged left and right (`settings::Form::make_draggable`)
 - [l10-paged-settings-motion.md](features/l10-paged-settings-motion.md): The paged settings form in motion

@@ -79,14 +79,14 @@ impl Default for EditLabels {
     }
 }
 
-pub(super) trait Clipboard {
+pub(crate) trait Clipboard {
     fn may_have_text(&mut self) -> bool;
     fn read(&mut self, limit: usize) -> Option<String>;
     fn read_first_line(&mut self, limit: usize) -> Option<String>;
     fn write(&mut self, text: &str) -> bool;
 }
 
-pub(super) struct SystemClipboard;
+pub(crate) struct SystemClipboard;
 
 #[cfg(test)]
 thread_local! {
