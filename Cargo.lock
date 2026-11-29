@@ -1999,6 +1999,8 @@ dependencies = [
  "png",
  "skrifa",
  "swash",
+ "windows",
+ "windows-core",
  "zune-jpeg",
 ]
 
@@ -2026,6 +2028,7 @@ dependencies = [
  "wayland-protocols-plasma",
  "webview2-com",
  "windows",
+ "windows-numerics",
  "windows-sys 0.59.0",
  "winit",
  "wry",

@@ -16,7 +16,9 @@ crates/mdshared-md-render/src/engine.rs
 crates/mdshared-pty/src/tests.rs
 crates/mdshared-pty/src/unix.rs
 crates/mdshared-pty/src/windows.rs
+crates/mdshared-text/src/text/directwrite.rs
 crates/mdshared-ui/examples/child_windows/platform.rs
+crates/mdshared-ui/examples/text_sheet/directwrite.rs
 crates/mdshared-ui/examples/webview_child/platform.rs
 crates/mdshared-ui/src/blur/wl.rs
 crates/mdshared-ui/src/corners.rs

@@ -271,6 +271,30 @@ impl Gfx {
         layout
     }
 
+    /// Whether this painter's text is rasterised by DirectWrite (see
+    /// [`TextEngine::directwrite`]). On by default on Windows
+    /// ([`mdshared_text::text::directwrite_default`]); always `false` elsewhere.
+    pub fn directwrite(&self) -> bool {
+        self.engine.directwrite()
+    }
+
+    /// Switches this painter's glyphs between DirectWrite's (`true`, Windows only) and the
+    /// toolkit's own rasteriser (`false`), for text drawn from now on (see
+    /// [`TextEngine::set_directwrite`]). Measuring and layout do not change, only each glyph's
+    /// pixels; what is on screen is the caller's to repaint. To choose for every painter at
+    /// once, call [`mdshared_text::text::set_directwrite_default`] before making them.
+    pub fn set_directwrite(&mut self, on: bool) {
+        self.engine.set_directwrite(on);
+    }
+
+    /// Switches the text-sharpness comparison sheet's rendering candidates for this window's
+    /// text (`examples/text_sheet.rs`). Not part of the supported API: see
+    /// [`mdshared_text::text::Experiment`].
+    #[doc(hidden)]
+    pub fn set_text_experiment(&mut self, experiment: mdshared_text::text::Experiment) {
+        self.engine.set_experiment(experiment);
+    }
+
     /// How many laid-out labels the cache holds, for tests that check two calls share one.
     #[cfg(test)]
     pub(crate) fn cached_layouts(&self) -> usize {
@@ -1072,6 +1096,10 @@ impl<'a> Painter<'a> {
 }
 
 mod metrics;
+
+#[cfg(test)]
+#[path = "gfx/directwrite_tests.rs"]
+mod directwrite_tests;
 
 #[cfg(test)]
 mod tests {

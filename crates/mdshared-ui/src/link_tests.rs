@@ -22,7 +22,7 @@ fn painter<'a>(bmp: &'a mut Bitmap, gfx: &'a mut Gfx) -> Painter<'a> {
 /// A page with one link drawn on it, and the rectangle the link asked for.
 fn drawn(pal: &Palette, text: &str, look: Look) -> (Bitmap, Rect) {
     let mut bmp = Bitmap::new(PAGE_W as u32, PAGE_H as u32);
-    let mut gfx = Gfx::new();
+    let mut gfx = toolkit_gfx();
     let r = {
         let mut p = painter(&mut bmp, &mut gfx);
         p.fill(Rect::new(0.0, 0.0, PAGE_W, PAGE_H), pal.page);
@@ -33,11 +33,21 @@ fn drawn(pal: &Palette, text: &str, look: Look) -> (Bitmap, Rect) {
     (bmp, r)
 }
 
+/// A painter on the toolkit's own glyph rasteriser. Several of these tests check that nothing is
+/// drawn outside the link's rectangle, which holds on this rasteriser only: DirectWrite's masks
+/// (TS6) reach past the measured advance, and the link leaves them room.
+/// `directwrite_text_keeps_its_fringe_past_the_links_rectangle` checks the DirectWrite drawing.
+fn toolkit_gfx() -> Gfx {
+    let mut gfx = Gfx::new();
+    gfx.set_directwrite(false);
+    gfx
+}
+
 /// A page with `text` drawn in `colour` at the link's place, and no underline or ring: what a
 /// link with that colour and no marks must draw.
 fn text_only(pal: &Palette, r: Rect, text: &str, colour: [u8; 3]) -> Bitmap {
     let mut bmp = Bitmap::new(PAGE_W as u32, PAGE_H as u32);
-    let mut gfx = Gfx::new();
+    let mut gfx = toolkit_gfx();
     {
         let mut p = painter(&mut bmp, &mut gfx);
         p.fill(Rect::new(0.0, 0.0, PAGE_W, PAGE_H), pal.page);
@@ -497,4 +507,59 @@ fn the_ink_replaces_the_accent() {
         );
         assert!(longest_run(&over, pal.accent) < (r.w * 0.5) as usize);
     }
+}
+
+/// With DirectWrite's glyphs (TS6, the default on Windows) a link at rest is the plain, unclipped
+/// text in the accent, the whole page over: its masks reach past the measured advance, and the
+/// link's clip leaves room for that. Without the room the last letter lost its fringe column.
+#[test]
+fn directwrite_text_keeps_its_fringe_past_the_links_rectangle() {
+    const LABELS: [&str; 5] = ["Open the file", "Show all", "Learn more", "f", "WWW"];
+    let mut past_the_edge = 0;
+    for pal in [&LIGHT, &DARK] {
+        for scale in [1.0, 1.25, 1.5, 1.75, 2.0] {
+            for label in LABELS {
+                for x in [AT, AT + 0.3, AT + 0.5, AT + 0.8] {
+                    let size = ((PAGE_W * scale) as u32, (PAGE_H * scale) as u32);
+                    let page = |draw: &dyn Fn(&mut Painter<'_>)| {
+                        let mut bmp = Bitmap::new(size.0, size.1);
+                        let mut gfx = Gfx::new();
+                        gfx.set_directwrite(true);
+                        {
+                            let mut p = Painter::new(&mut bmp, &mut gfx, scale);
+                            p.fill(Rect::new(0.0, 0.0, PAGE_W, PAGE_H), pal.page);
+                            draw(&mut p);
+                        }
+                        bmp
+                    };
+                    let r = {
+                        let mut bmp = Bitmap::new(8, 8);
+                        let mut gfx = Gfx::new();
+                        gfx.set_directwrite(true);
+                        let mut p = Painter::new(&mut bmp, &mut gfx, scale);
+                        link_rect(&mut p, x, DOWN, label)
+                    };
+                    let link = page(&|p| draw_link(p, pal, r, label, Look::default()));
+                    let text = page(&|p| {
+                        p.text(Face::Ui, LINK_TEXT, r.x, r.cy(), label, pal.accent, r.w);
+                    });
+                    // Off Windows there is no DirectWrite, and the link clips at its rectangle.
+                    assert!(
+                        !cfg!(windows) || link.pixels == text.pixels,
+                        "{label:?} at {x}, scale {scale}: the link trimmed its text"
+                    );
+                    // How much of the text lies past the rectangle's right edge.
+                    let right = (r.right() * scale).round() as usize;
+                    let ground = at(&link, 0, 0);
+                    for y in 0..size.1 as usize {
+                        for col in right..size.0 as usize {
+                            past_the_edge += usize::from(at(&link, col, y) != ground);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // The comparison means something: on Windows there is ink past the edge to keep.
+    assert_eq!(past_the_edge > 0, cfg!(windows));
 }

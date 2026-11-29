@@ -145,15 +145,17 @@ coordinates, the nearest monitor, `WM_DPICHANGED`, never restore minimised) are 
 
 ## Text sharpness
 
-These are candidates for later review, not part of vertical-only hinting.
+These are candidates for later review, not part of vertical-only hinting. On Windows, TS6 (done)
+replaced the toolkit's rasteriser with DirectWrite's, so TS2 to TS5 stay open for Linux and
+macOS only (the owner's decision, 2026-11-29).
 
 | Id | What | Size | Risk | Deps | Builds on | Status |
 |---|---|---|---|---|---|---|
-| TS2 | **Round the final device font size at fractional scales.** For example, 13 px at 125% is 16.25 device px; compare using 16 px instead. | S | medium | owner decides | `gfx`, `mdshared_text::text` | open |
-| TS3 | **Whole-pixel glyph positions.** Try them for small UI text (under about 14 px at 100%) and use them throughout the terminal grid. Keep quarter-pixel positioning for body text. | M | medium | owner decides | `gfx`, `termview`, `mdshared_text::text` | open |
-| TS4 | **Small light text on dark backgrounds.** Compare stem darkening with a separate gamma for this case. | M | medium | owner decides | `mdshared_text::text` masks and blend tables | open |
-| TS5 | **Follow system ClearType settings.** Respect on/off, contrast and stripe order rather than assuming RGB. The Windows UI already reads on/off and stripe order when `Gfx` is created; review contrast and coverage across text entry points. | M | medium | owner decides | `platform::subpixel_order`, `mdshared_text::text` | open |
-| TS6 | **DirectWrite rasterization on Windows.** Match the native Windows look. This is the largest change, and the rendered look would differ by platform. | XL | high | owner decides | `mdshared_text::text`, `platform` | open |
+| TS2 | **Round the final device font size at fractional scales.** For example, 13 px at 125% is 16.25 device px; compare using 16 px instead. | S | medium | owner decides | `gfx`, `mdshared_text::text` | open for Linux and macOS only; Windows: covered by TS6 |
+| TS3 | **Whole-pixel glyph positions.** Try them for small UI text (under about 14 px at 100%) and use them throughout the terminal grid. Keep quarter-pixel positioning for body text. | M | medium | owner decides | `gfx`, `termview`, `mdshared_text::text` | open for Linux and macOS only; Windows: covered by TS6 |
+| TS4 | **Small light text on dark backgrounds.** Compare stem darkening with a separate gamma for this case. | M | medium | owner decides | `mdshared_text::text` masks and blend tables | open for Linux and macOS only; Windows: covered by TS6 |
+| TS5 | **Follow system ClearType settings.** Respect on/off, contrast and stripe order rather than assuming RGB. The Windows UI already reads on/off and stripe order when `Gfx` is created; review contrast and coverage across text entry points. | M | medium | owner decides | `platform::subpixel_order`, `mdshared_text::text` | open for Linux and macOS only; Windows: covered by TS6 |
+| TS6 | **DirectWrite rasterization on Windows.** Match the native Windows look. This is the largest change, and the rendered look would differ by platform. | XL | high | owner decides | `mdshared_text::text`, `platform` | done: DirectWrite rasterises glyphs on Windows by default, at the toolkit's own positions, with an opt-out (write-up in [features/ts6-directwrite.md](features/ts6-directwrite.md)) |
 
 ## Purge (fast track, 2026-11-25)
 
