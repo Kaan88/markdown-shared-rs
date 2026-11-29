@@ -59,6 +59,7 @@ pub mod meter;
 pub mod notice;
 pub mod notify;
 pub mod open_documents;
+pub mod outline;
 pub mod overlay;
 pub mod palette;
 pub mod pane;
