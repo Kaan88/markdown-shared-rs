@@ -18,6 +18,16 @@
 //! the AppIndicator extension; a desktop without a watcher answers an error). On macOS
 //! [`Tray::new`] answers `Unsupported` for now.
 //!
+//! Robustness. [`Tray::new`] waits for the shell to take the icon, without a limit (a hung
+//! Explorer holds the caller); [`Tray::new_within`] waits at most a given time. When Explorer
+//! restarts and the icon cannot be put back, [`Tray::is_shown`] turns false and `wake` is
+//! called; the next change the application makes ([`Tray::set_tooltip`], [`Tray::set_icon`]),
+//! or the next restart of Explorer, tries again. On Windows an icon can also be given as a
+//! handle ([`Tray::from_hicon`], [`Tray::set_hicon`]), which the tray copies. A panic in `wake`
+//! is caught where it is called: that one wake is lost, the event stays queued for the next
+//! [`Tray::events`], and the tray keeps running (a panic unwinding into the system's callback
+//! would abort the process). Under `panic = "abort"` nothing is caught, as everywhere.
+//!
 //! Status: on Windows the example (`cargo run -p mdshared-ui --example tray`) was run and the
 //! icon looked for through the shell; clicks and the menu were not used by a person. The Linux
 //! backend is only type-checked (from Windows, and in CI); it is **unverified** against a real
@@ -29,9 +39,14 @@
 //! roadmap keeps it open).
 
 use std::io;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use mdshared_text::image::Image;
+#[cfg(windows)]
+use windows_sys::Win32::UI::WindowsAndMessaging::HICON;
 
 use crate::menu::{self, Item};
 
@@ -64,18 +79,49 @@ pub struct Identity<'a> {
 /// The queue the system's threads add to.
 pub(crate) struct Inbox {
     events: Mutex<Vec<Event>>,
+    /// Whether the system shows the icon; true from the start, since a [`Tray`] exists only
+    /// once its icon was taken.
+    shown: AtomicBool,
     #[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
     wake: Box<dyn Fn() + Send + Sync>,
 }
 
 impl Inbox {
+    fn new(wake: Box<dyn Fn() + Send + Sync>) -> Arc<Inbox> {
+        Arc::new(Inbox {
+            events: Mutex::new(Vec::new()),
+            shown: AtomicBool::new(true),
+            wake,
+        })
+    }
+
     #[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
     pub(crate) fn push(&self, event: Event) {
         self.events
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push(event);
-        (self.wake)();
+        self.wake();
+    }
+
+    /// Records whether the icon is shown, and wakes the application when that changed.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub(crate) fn set_shown(&self, shown: bool) {
+        if self.shown.swap(shown, Ordering::SeqCst) != shown {
+            self.wake();
+        }
+    }
+
+    fn shown(&self) -> bool {
+        self.shown.load(Ordering::SeqCst)
+    }
+
+    /// Calls the application's `wake`. A panic in it stops here: it is called from the
+    /// system's threads (on Windows inside a window's procedure, where unwinding aborts the
+    /// process), so that wake is lost and what it announced stays queued.
+    #[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
+    fn wake(&self) {
+        _ = catch_unwind(AssertUnwindSafe(|| (self.wake)()));
     }
 
     fn take(&self) -> Vec<Event> {
@@ -101,17 +147,56 @@ impl Tray {
     /// system's threads when an event waits; it must be cheap and must not block.
     /// `Unsupported` on macOS; otherwise the system's error (no session bus, no tray on the
     /// desktop, the shell refusing the icon).
+    ///
+    /// It returns once the shell took the icon, and waits for that without a limit: on
+    /// Windows a hung Explorer holds the calling thread. [`Tray::new_within`] bounds the wait.
     pub fn new(
         identity: &Identity,
         icon: &Image,
         wake: impl Fn() + Send + Sync + 'static,
     ) -> io::Result<Tray> {
-        let inbox = Arc::new(Inbox {
-            events: Mutex::new(Vec::new()),
-            wake: Box::new(wake),
-        });
+        Tray::start(wake, |inbox| open(identity, icon, inbox, None))
+    }
+
+    /// [`Tray::new`], waiting at most `timeout` for the shell to take the icon: past it, an
+    /// error of kind `TimedOut`, and the icon, when the shell takes it at last, is taken away
+    /// again by the tray's own thread (nothing is left behind). A zero timeout still takes an
+    /// answer that is already there. On Linux the bus calls keep their own limit (five
+    /// seconds each) and `timeout` adds none.
+    pub fn new_within(
+        identity: &Identity,
+        icon: &Image,
+        wake: impl Fn() + Send + Sync + 'static,
+        timeout: Duration,
+    ) -> io::Result<Tray> {
+        Tray::start(wake, |inbox| open(identity, icon, inbox, Some(timeout)))
+    }
+
+    /// [`Tray::new`] with the icon as a Windows icon handle instead of pixels. The tray copies
+    /// the handle (`CopyIcon`) before it returns, so the caller keeps its own and may destroy
+    /// it at any time; the copy is destroyed by the tray. `timeout` is as in
+    /// [`Tray::new_within`], `None` waiting without a limit as [`Tray::new`] does. A null
+    /// handle is `InvalidInput`; a handle that is not an icon is the system's error.
+    #[cfg(windows)]
+    pub fn from_hicon(
+        identity: &Identity,
+        icon: HICON,
+        wake: impl Fn() + Send + Sync + 'static,
+        timeout: Option<Duration>,
+    ) -> io::Result<Tray> {
+        let picture = win::Picture::Handle(win::OwnedIcon::copy(icon)?);
+        Tray::start(wake, |inbox| {
+            win::Icon::open(identity, picture, inbox, timeout)
+        })
+    }
+
+    fn start(
+        wake: impl Fn() + Send + Sync + 'static,
+        open: impl FnOnce(Arc<Inbox>) -> io::Result<Backend>,
+    ) -> io::Result<Tray> {
+        let inbox = Inbox::new(Box::new(wake));
         Ok(Tray {
-            backend: open(identity, icon, inbox.clone())?,
+            backend: open(inbox.clone())?,
             inbox,
         })
     }
@@ -119,6 +204,24 @@ impl Tray {
     /// Changes the icon.
     pub fn set_icon(&mut self, icon: &Image) -> io::Result<()> {
         set_icon(&mut self.backend, icon)
+    }
+
+    /// Changes the icon to a Windows icon handle, copied as in [`Tray::from_hicon`] (the
+    /// caller keeps its own).
+    #[cfg(windows)]
+    pub fn set_hicon(&mut self, icon: HICON) -> io::Result<()> {
+        self.backend
+            .set_picture(win::Picture::Handle(win::OwnedIcon::copy(icon)?))
+    }
+
+    /// Whether the system shows the icon now. It turns false when Explorer restarted and
+    /// took neither the icon anew nor a change to it (the application's `wake` is called when
+    /// it turns, either way), and true again when a later try worked: the next tooltip or
+    /// icon the application sets, or the next restart of Explorer. An application may then
+    /// offer its window another way, or drop the tray and make a new one. Always true on
+    /// Linux, where the watcher's going away is not followed yet.
+    pub fn is_shown(&self) -> bool {
+        self.inbox.shown()
     }
 
     /// Changes the tooltip: what the icon says when the pointer rests on it ("mdplay — Song").
@@ -140,16 +243,33 @@ impl Tray {
 }
 
 #[cfg(windows)]
-fn open(identity: &Identity, icon: &Image, inbox: Arc<Inbox>) -> io::Result<Backend> {
-    win::Icon::open(identity, icon, inbox)
+fn open(
+    identity: &Identity,
+    icon: &Image,
+    inbox: Arc<Inbox>,
+    timeout: Option<Duration>,
+) -> io::Result<Backend> {
+    win::Icon::open(identity, win::Picture::Pixels(icon.clone()), inbox, timeout)
 }
 #[cfg(target_os = "linux")]
-fn open(identity: &Identity, icon: &Image, inbox: Arc<Inbox>) -> io::Result<Backend> {
+fn open(
+    identity: &Identity,
+    icon: &Image,
+    inbox: Arc<Inbox>,
+    timeout: Option<Duration>,
+) -> io::Result<Backend> {
+    // The bus calls carry their own limit.
+    _ = timeout;
     sni::Item::open(identity, icon, inbox)
 }
 #[cfg(not(any(windows, target_os = "linux")))]
-fn open(identity: &Identity, icon: &Image, inbox: Arc<Inbox>) -> io::Result<Backend> {
-    _ = (identity, icon, inbox);
+fn open(
+    identity: &Identity,
+    icon: &Image,
+    inbox: Arc<Inbox>,
+    timeout: Option<Duration>,
+) -> io::Result<Backend> {
+    _ = (identity, icon, inbox, timeout);
     Err(io::Error::new(
         io::ErrorKind::Unsupported,
         "no tray icon on this system yet",

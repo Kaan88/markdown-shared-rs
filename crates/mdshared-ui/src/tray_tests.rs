@@ -87,6 +87,68 @@ fn the_tooltip_is_cut_at_a_chars_edge() {
     assert_eq!(tooltip_units(&s, 127).len(), 126);
 }
 
+#[test]
+fn a_wake_that_panics_is_caught_and_the_event_stays_queued() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let calls = Arc::new(AtomicUsize::new(0));
+    let seen = calls.clone();
+    let inbox = Inbox::new(Box::new(move || {
+        seen.fetch_add(1, Ordering::SeqCst);
+        panic!("a test's panicking wake");
+    }));
+    inbox.push(Event::Clicked);
+    inbox.push(Event::Chosen(3));
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    assert_eq!(inbox.take(), [Event::Clicked, Event::Chosen(3)]);
+    assert!(inbox.take().is_empty());
+}
+
+#[test]
+fn a_lost_icon_is_reported_once_per_turn_and_wakes_the_application() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let calls = Arc::new(AtomicUsize::new(0));
+    let seen = calls.clone();
+    let inbox = Inbox::new(Box::new(move || {
+        seen.fetch_add(1, Ordering::SeqCst);
+    }));
+    assert!(inbox.shown());
+    inbox.set_shown(true);
+    assert_eq!(calls.load(Ordering::SeqCst), 0, "no turn, no wake");
+    inbox.set_shown(false);
+    inbox.set_shown(false);
+    assert!(!inbox.shown());
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    inbox.set_shown(true);
+    assert!(inbox.shown());
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    assert!(inbox.take().is_empty(), "a turn is not an event");
+}
+
+#[cfg(windows)]
+#[test]
+fn a_null_icon_handle_makes_no_tray() {
+    let identity = Identity { name: "t", id: "t" };
+    assert_eq!(
+        Tray::from_hicon(&identity, std::ptr::null_mut(), || {}, None)
+            .err()
+            .map(|e| e.kind()),
+        Some(io::ErrorKind::InvalidInput)
+    );
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+#[test]
+fn without_a_backend_there_is_no_tray_even_within_a_time() {
+    let image = Image::new(1, 1, vec![0; 4]).unwrap();
+    let identity = Identity { name: "t", id: "t" };
+    assert_eq!(
+        Tray::new_within(&identity, &image, || {}, Duration::ZERO)
+            .err()
+            .map(|e| e.kind()),
+        Some(io::ErrorKind::Unsupported)
+    );
+}
+
 #[cfg(not(any(windows, target_os = "linux")))]
 #[test]
 fn without_a_backend_there_is_no_tray() {
