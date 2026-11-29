@@ -6,11 +6,46 @@
 //! for a font or library update nudging an edge, not for real changes. A share of the page would
 //! be too loose: a gantt axis that lost half its labels changed 646 pixels, 0.02% of a 4071 px page.
 //!
+//! The goldens are the toolkit's own glyph rasteriser: on Windows the text engine draws with
+//! DirectWrite by default (roadmap TS6), so these renders turn it off for the process while
+//! they run, under a lock. A separate test checks that the DirectWrite renders lay out the same
+//! pages.
+//!
 //! After an intended visual change, regenerate with `MDV_BLESS=1 cargo test --release -p
 //! mdshared-md-render --test golden` and review the new images before committing them.
 
 use mdshared_md_render::{DARK, LIGHT, Options, Theme, render};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+/// Held while a test renders with the process's DirectWrite default changed, so no other test
+/// of this file renders meanwhile.
+static DEFAULT: Mutex<()> = Mutex::new(());
+
+/// The page of `fixture` at `scale` in `theme`, with DirectWrite's glyphs or the toolkit's.
+fn render_with(
+    fixture: &str,
+    theme: Theme,
+    scale: f32,
+    directwrite: bool,
+) -> mdshared_text::Bitmap {
+    let showcase = root().join(format!("fixtures/md/{fixture}.md"));
+    let doc = mdshared_md_core::parse_bytes(&std::fs::read(&showcase).unwrap());
+    let _held = DEFAULT.lock().unwrap_or_else(|e| e.into_inner());
+    mdshared_text::text::set_directwrite_default(directwrite);
+    let rendered = render(
+        &doc,
+        &Options {
+            width: 780.0,
+            scale,
+            theme,
+            max_height: None,
+            base_dir: showcase.parent().map(Path::to_path_buf),
+        },
+    );
+    mdshared_text::text::set_directwrite_default(true);
+    rendered.bitmap
+}
 
 mod common;
 
@@ -39,25 +74,13 @@ fn read_rgb(path: &Path) -> (u32, u32, Vec<u8>) {
 
 fn check(fixture: &str, name: &str, theme: Theme, scale: f32) {
     common::engine_available();
-    let showcase = root().join(format!("fixtures/md/{fixture}.md"));
-    let doc = mdshared_md_core::parse_bytes(&std::fs::read(&showcase).unwrap());
-    let rendered = render(
-        &doc,
-        &Options {
-            width: 780.0,
-            scale,
-            theme,
-            max_height: None,
-            base_dir: showcase.parent().map(Path::to_path_buf),
-        },
-    );
+    let bitmap = &render_with(fixture, theme, scale, false);
     let golden = root().join(format!("fixtures/md/golden/{fixture}-{name}.png"));
     if std::env::var_os("MDV_BLESS").is_some() {
-        rendered.bitmap.write_png(&golden).unwrap();
+        bitmap.write_png(&golden).unwrap();
         return;
     }
     let (width, height, expected) = read_rgb(&golden);
-    let bitmap = &rendered.bitmap;
     assert_eq!(
         (bitmap.width, bitmap.height),
         (width, height),
@@ -126,4 +149,26 @@ fn floats_match_the_golden() {
     }
     check("floats", "light@1.0", LIGHT, 1.0);
     check("floats", "dark@1.5", DARK, 1.5);
+}
+
+/// DirectWrite's glyphs (TS6) change pixels, never the page: the same size at every fixture,
+/// theme and scale, and on Windows different pixels.
+#[test]
+fn directwrite_renders_lay_out_the_same_pages() {
+    common::engine_available();
+    for (fixture, theme, scale) in [
+        ("showcase", LIGHT, 1.0),
+        ("showcase", DARK, 1.5),
+        ("tables", LIGHT, 1.25),
+        ("floats", DARK, 1.0),
+    ] {
+        let toolkit = render_with(fixture, theme, scale, false);
+        let native = render_with(fixture, theme, scale, true);
+        assert_eq!(
+            (native.width, native.height),
+            (toolkit.width, toolkit.height),
+            "{fixture} at {scale}"
+        );
+        assert_eq!(native.pixels != toolkit.pixels, cfg!(windows), "{fixture}");
+    }
 }
