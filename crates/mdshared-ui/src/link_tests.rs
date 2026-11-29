@@ -33,11 +33,10 @@ fn drawn(pal: &Palette, text: &str, look: Look) -> (Bitmap, Rect) {
     (bmp, r)
 }
 
-/// A painter on the toolkit's own glyph rasteriser. These tests compare a link with plain text
-/// pixel for pixel, and the link clips its text to its rectangle: DirectWrite's ClearType masks
-/// (TS6) can reach a pixel past the measured advance, which the clip trims, so the identity holds
-/// only for masks that stay inside the advance. `directwrite_text_is_the_plain_text_inside_the_link`
-/// checks the DirectWrite drawing.
+/// A painter on the toolkit's own glyph rasteriser. Several of these tests check that nothing is
+/// drawn outside the link's rectangle, which holds on this rasteriser only: DirectWrite's masks
+/// (TS6) reach past the measured advance, and the link leaves them room.
+/// `directwrite_text_keeps_its_fringe_past_the_links_rectangle` checks the DirectWrite drawing.
 fn toolkit_gfx() -> Gfx {
     let mut gfx = Gfx::new();
     gfx.set_directwrite(false);
@@ -510,54 +509,56 @@ fn the_ink_replaces_the_accent() {
     }
 }
 
-/// With DirectWrite's glyphs (TS6, the default on Windows) a link at rest is the plain text in
-/// the accent inside its rectangle, and outside it nothing but the page: the clip trims at most a
-/// glyph's overhanging fringe, never anything of its own.
+/// With DirectWrite's glyphs (TS6, the default on Windows) a link at rest is the plain, unclipped
+/// text in the accent, the whole page over: its masks reach past the measured advance, and the
+/// link's clip leaves room for that. Without the room the last letter lost its fringe column.
 #[test]
-fn directwrite_text_is_the_plain_text_inside_the_link() {
+fn directwrite_text_keeps_its_fringe_past_the_links_rectangle() {
+    const LABELS: [&str; 5] = ["Open the file", "Show all", "Learn more", "f", "WWW"];
+    let mut past_the_edge = 0;
     for pal in [&LIGHT, &DARK] {
-        let page = |draw: &dyn Fn(&mut Painter<'_>)| {
-            let mut bmp = Bitmap::new(PAGE_W as u32, PAGE_H as u32);
-            let mut gfx = Gfx::new();
-            gfx.set_directwrite(true);
-            {
-                let mut p = painter(&mut bmp, &mut gfx);
-                p.fill(Rect::new(0.0, 0.0, PAGE_W, PAGE_H), pal.page);
-                draw(&mut p);
-            }
-            bmp
-        };
-        let r = {
-            let mut bmp = Bitmap::new(PAGE_W as u32, PAGE_H as u32);
-            let mut gfx = Gfx::new();
-            let mut p = painter(&mut bmp, &mut gfx);
-            link_rect(&mut p, AT, DOWN, "Open the file")
-        };
-        let link = page(&|p| draw_link(p, pal, r, "Open the file", Look::default()));
-        let text = page(&|p| {
-            p.text(
-                Face::Ui,
-                LINK_TEXT,
-                r.x,
-                r.cy(),
-                "Open the file",
-                pal.accent,
-                r.w,
-            );
-        });
-        let blank = blank(pal);
-        let (x0, y0) = (r.x.round() as u32, r.y.round() as u32);
-        let (x1, y1) = (r.right().round() as u32, r.bottom().round() as u32);
-        let mut inked = 0;
-        for y in 0..PAGE_H as u32 {
-            for x in 0..PAGE_W as u32 {
-                let o = ((y * PAGE_W as u32 + x) * 4) as usize;
-                let inside = x >= x0 && x < x1 && y >= y0 && y < y1;
-                let want = if inside { &text } else { &blank };
-                assert_eq!(link.pixels[o..o + 4], want.pixels[o..o + 4], "{x},{y}");
-                inked += (inside && link.pixels[o..o + 4] != blank.pixels[o..o + 4]) as usize;
+        for scale in [1.0, 1.25, 1.5, 1.75, 2.0] {
+            for label in LABELS {
+                for x in [AT, AT + 0.3, AT + 0.5, AT + 0.8] {
+                    let size = ((PAGE_W * scale) as u32, (PAGE_H * scale) as u32);
+                    let page = |draw: &dyn Fn(&mut Painter<'_>)| {
+                        let mut bmp = Bitmap::new(size.0, size.1);
+                        let mut gfx = Gfx::new();
+                        gfx.set_directwrite(true);
+                        {
+                            let mut p = Painter::new(&mut bmp, &mut gfx, scale);
+                            p.fill(Rect::new(0.0, 0.0, PAGE_W, PAGE_H), pal.page);
+                            draw(&mut p);
+                        }
+                        bmp
+                    };
+                    let r = {
+                        let mut bmp = Bitmap::new(8, 8);
+                        let mut gfx = Gfx::new();
+                        gfx.set_directwrite(true);
+                        let mut p = Painter::new(&mut bmp, &mut gfx, scale);
+                        link_rect(&mut p, x, DOWN, label)
+                    };
+                    let link = page(&|p| draw_link(p, pal, r, label, Look::default()));
+                    let text = page(&|p| {
+                        p.text(Face::Ui, LINK_TEXT, r.x, r.cy(), label, pal.accent, r.w);
+                    });
+                    assert!(
+                        link.pixels == text.pixels,
+                        "{label:?} at {x}, scale {scale}: the link trimmed its text"
+                    );
+                    // How much of the text lies past the rectangle's right edge.
+                    let right = (r.right() * scale).round() as usize;
+                    let ground = at(&link, 0, 0);
+                    for y in 0..size.1 as usize {
+                        for col in right..size.0 as usize {
+                            past_the_edge += usize::from(at(&link, col, y) != ground);
+                        }
+                    }
+                }
             }
         }
-        assert!(inked > 50);
     }
+    // The comparison means something: on Windows there is ink past the edge to keep.
+    assert_eq!(past_the_edge > 0, cfg!(windows));
 }

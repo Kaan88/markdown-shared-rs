@@ -68,6 +68,21 @@ nothing); a texture with no ink or over 4 million pixels; a device size not betw
 px; and any error from any call. Nothing is reported. The toolkit's experiments (`Experiment`,
 still hidden) act on its own rasteriser only.
 
+**The link's clip.** `link::draw_link` is the one widget that clipped a label to exactly its
+measured width, and DirectWrite's ClearType masks reach past the advance, so the last letter lost
+its fringe column. With DirectWrite on, text that fits its rectangle is now clipped 2 device px
+wider on each side; the rectangle, the hit and the layout are unchanged, and so is the drawing on
+the toolkit's rasteriser. Measured over printable ASCII and a few words at seven scales from 1 to
+3, DirectWrite's ink reaches at most 2 device px past the right edge (`f`, `\`: the font's own
+overhang and the fringe). On the left a `j` reaches 3 or 4 px at 1.75 and 3; that is the letter's
+overhang, which the toolkit's rasteriser has too, and its tip is still trimmed. Elided text
+narrower than its own ellipsis is clipped to the rectangle as before. Checked and left alone,
+because their clip is a frame with padding round the text and not the text's width: check box,
+radio, chip, badge, avatar initials, table header, menu, wrapped tooltip, info bar, the colour
+picker's confirmation buttons; `bar_button`, dialog buttons, segments, tabs (`chrome::draw_tab`
+clips its row, the label is elided to the tab) and the one-line tooltip set no clip on their
+label.
+
 ## API added (all additive)
 
 In `mdshared_text::text` (re-exported paths unchanged):
@@ -157,11 +172,8 @@ ClearType level 1):
 - `cargo test --release --workspace --no-fail-fast`: everything passed except three, which were
   updated deliberately. `mdshared-md-render`'s goldens (approved on the toolkit's rasteriser)
   now render with the process default off under a lock, and a new test checks the DirectWrite
-  pages have the same sizes. `mdshared-ui`'s link test "a link at rest is plain text in the
-  accent" draws on the toolkit's rasteriser, because the link clips its text to its rectangle
-  and DirectWrite's ClearType fringe can reach one pixel past the advance (two pixels of the last
-  letter were trimmed); a new test checks the DirectWrite drawing inside and outside the
-  rectangle. That trimmed fringe is a small real effect of the link's clip, left as it is.
+  pages have the same sizes. `mdshared-ui`'s link tests that check nothing is drawn outside the
+  link's rectangle draw on the toolkit's rasteriser (see "The link's clip" below).
 - `mdshared-ui`'s new `gfx/directwrite_tests.rs`: a paragraph's layout, lines, stops, widths,
   caret stops and elision identical with DirectWrite on and off at three scales, each line's
   ink within a pixel; a terminal grid's metrics identical, box drawing the same pixels, every
