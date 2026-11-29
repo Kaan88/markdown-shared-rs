@@ -182,6 +182,10 @@ name = "webview_child"
 required-features = ["host"]
 
 [[example]]
+name = "textarea"
+required-features = ["host"]
+
+[[example]]
 name = "textfield"
 required-features = ["host"]
 
