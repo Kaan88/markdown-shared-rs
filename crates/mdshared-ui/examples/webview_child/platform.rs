@@ -247,13 +247,13 @@ fn with_dib(width: i32, height: i32, fill: impl FnOnce(HDC) -> bool) -> Option<I
         let mut bits: *mut c_void = null_mut();
         let dib = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
         let mut ok = false;
-        if !dib.is_null() && !bits.is_null() {
+        if let (false, Some(bits)) = (dib.is_null(), std::ptr::NonNull::new(bits.cast::<u8>())) {
             let old = SelectObject(dc, dib);
-            bits.cast::<u8>().write_bytes(0, len);
+            bits.as_ptr().write_bytes(0, len);
             ok = fill(dc);
             GdiFlush();
             if ok {
-                for p in std::slice::from_raw_parts(bits.cast::<u8>(), len)
+                for p in std::slice::from_raw_parts(bits.as_ptr(), len)
                     .as_chunks::<4>()
                     .0
                 {
