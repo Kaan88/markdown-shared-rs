@@ -784,6 +784,22 @@ mod hosted {
             self.settle(cx, outcome, false)
         }
 
+        /// The timer `name` came, without a window: [`fired`](Self::fired) when it is this
+        /// input's, [`FieldOutcome::Unused`] for any other name. The caller applies the timer.
+        pub(crate) fn fire_named(
+            &mut self,
+            field: &mut TextField,
+            gfx: &mut Gfx,
+            area: FieldArea,
+            name: &str,
+            now: Instant,
+        ) -> FieldOutcome {
+            if name != self.timer {
+                return FieldOutcome::Unused;
+            }
+            self.fired(field, gfx, area, now)
+        }
+
         pub(crate) fn apply_timer<M: 'static>(&mut self, cx: &mut Cx<'_, M>) {
             match self.next_timer() {
                 Timer::Set(at) => cx.timer_at(self.timer, at),
