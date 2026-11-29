@@ -1,0 +1,537 @@
+//! A record's signature (ROADMAP I14, `runs/seal.rs`): a record made or changed by hand is not
+//! acted on, a genuine one is undone as before by a process started later, and one from before
+//! signing is undone only inside the library folder.
+
+use super::copies::{move_run, run};
+use super::*;
+
+struct Rewrite {
+    dir: PathBuf,
+    library: PathBuf,
+    /// The file the run rewrote from `one` to `ONE`.
+    file: PathBuf,
+    /// A file beside it that holds `ONE` too, and that the run never touched.
+    victim: PathBuf,
+    path: PathBuf,
+    record: Record,
+}
+
+impl Drop for Rewrite {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// A rewrite of one file, inside the library folder or beside it.
+fn rewrite(tag: &str, inside_library: bool) -> Rewrite {
+    let dir = crate::paths::canonical_or_absolute(&scratch(tag));
+    let library = dir.join("library");
+    std::fs::create_dir_all(&library).expect("the library");
+    let folder = if inside_library {
+        library.join("Notes")
+    } else {
+        dir.join("elsewhere")
+    };
+    rewrite_at(dir, library, &folder)
+}
+
+fn rewrite_at(dir: PathBuf, library: PathBuf, folder: &Path) -> Rewrite {
+    let file = folder.join("notes.txt");
+    let victim = folder.join("victim.txt");
+    write_file(&file, "one\n");
+    write_file(&victim, "ONE\n");
+    let (path, mut record) = start_rewrite(&library, "x", None, &file).expect("a record");
+    rewrite_into(
+        &path,
+        &mut record,
+        &library,
+        &rewrite_file(&file, "one\n", "ONE\n"),
+    )
+    .expect("the write");
+    assert_eq!(read(&file), "ONE\n");
+    Rewrite {
+        dir,
+        library,
+        file,
+        victim,
+        path,
+        record,
+    }
+}
+
+/// The record as a process started later reads it: nothing is known of it but its file.
+fn read_later(path: &Path, library: &Path, record: &Record) -> Record {
+    seal::forget(record);
+    // What it reads back as need not be the record to the letter (an empty path comes back as
+    // the library folder), and that is forgotten too.
+    seal::forget(&load(path, library).expect("it reads back"));
+    load(path, library).expect("it reads back")
+}
+
+/// The record's file as it was before records were signed.
+fn unsign(path: &Path) {
+    let text = read(path);
+    assert!(text.contains("\"signature\""), "{text}");
+    std::fs::write(path, seal::without_signature(&text)).expect("written");
+    assert!(!read(path).contains("\"signature\""));
+}
+
+fn is_signed(path: &Path) -> bool {
+    let text = read(path);
+    text.contains(",\n  \"signature\": \"hmac-sha256-v1:") && text.ends_with("\"\n}\n")
+}
+
+#[test]
+fn a_new_record_is_signed_on_disk_and_reads_back_as_the_record_it_was() {
+    let r = rewrite("signed-new", false);
+    assert!(is_signed(&r.path), "{}", read(&r.path));
+    // The JSON the record gives is as it was: the signature is the file's.
+    let json = r.record.to_json(&r.library);
+    assert!(!json.contains("signature"));
+    assert_eq!(seal::without_signature(&read(&r.path)), json);
+    assert_eq!(standing(&r.record), Standing::Signed);
+    // A reader from before signing skips the member.
+    assert_eq!(
+        Record::from_json(&read(&r.path), &r.library).map(|read| read.to_json(&r.library)),
+        Some(json.clone())
+    );
+    let loaded = read_later(&r.path, &r.library, &r.record);
+    assert_eq!(loaded.to_json(&r.library), json);
+    assert_eq!(loaded.originals, r.record.originals);
+    assert_eq!(standing(&loaded), Standing::Signed);
+    // A record changed in memory is another record, and nothing is known of it.
+    let mut edited = loaded.clone();
+    edited.originals[0].path = r.victim.clone();
+    assert_eq!(standing(&edited), Standing::Unsigned);
+    assert_eq!(standing(&loaded), Standing::Signed);
+}
+
+#[test]
+fn a_genuine_rewrite_outside_the_library_is_undone_as_before_by_a_later_process() {
+    let r = rewrite("signed-later", false);
+    let loaded = read_later(&r.path, &r.library, &r.record);
+    let plan = prepare(&loaded, &r.library);
+    assert_eq!(plan.refusal, None);
+    assert_eq!(plan.restore, vec![r.file.clone()]);
+    let report = undo(&r.path, &loaded, &r.library, &mut TestGate::new());
+    assert_eq!(report.refusal, None);
+    assert_eq!(read(&r.file), "one\n");
+    assert_eq!(report.restored, vec![r.file.clone()]);
+    assert!(report.marked);
+    // The record undo wrote again is signed still, and says so to the next process.
+    assert!(is_signed(&r.path));
+    let after = read_later(&r.path, &r.library, &loaded);
+    assert_eq!(after.state, State::Undone);
+    assert_eq!(standing(&after), Standing::Signed);
+    assert_eq!(read(&r.victim), "ONE\n");
+}
+
+#[test]
+fn a_genuine_move_in_is_undone_as_before_by_a_later_process() {
+    let r = move_run("signed-move-later");
+    assert!(is_signed(&r.record_path));
+    let loaded = read_later(&r.record_path, &r.library, &r.record);
+    assert_eq!(standing(&loaded), Standing::Signed);
+    let plan = prepare(&loaded, &r.library);
+    assert_eq!(plan.refusal, None);
+    assert_eq!(plan.put_back.len(), 3, "{plan:?}");
+    let report = undo(&r.record_path, &loaded, &r.library, &mut TestGate::new());
+    assert_eq!(
+        std::fs::read(&r.md).unwrap_or_default(),
+        r.md_bytes,
+        "{report:?}"
+    );
+    assert_eq!(read(&r.picture), "PNG beach");
+    assert_eq!(read(&r.note), r.note_text);
+    assert!(!r.copy.exists(), "{report:?}");
+    assert!(is_signed(&r.record_path));
+}
+
+/// Whatever is changed in a signed record, undo does nothing: not to the file the record was
+/// made to name, not to the one it named, not to the record.
+#[test]
+fn a_signed_record_changed_by_hand_is_refused_whatever_was_changed() {
+    let two = crate::update::sha256_hex(b"TWO\n");
+    let one_upper = crate::update::sha256_hex(b"ONE\n");
+    type Change = Box<dyn Fn(&str) -> String>;
+    let changes: [(&str, Change); 7] = [
+        ("a path", Box::new(|t| t.replace("notes.txt", "victim.txt"))),
+        ("a digest", Box::new(move |t| t.replace(&one_upper, &two))),
+        (
+            "the text put back",
+            Box::new(|t| t.replace("\"text\": \"one\\n\"", "\"text\": \"mine\\n\"")),
+        ),
+        (
+            "the state",
+            Box::new(|t| t.replace("\"state\": \"writing\"", "\"state\": \"done\"")),
+        ),
+        (
+            "the version",
+            Box::new(|t| t.replace("\"version\": 1", "\"version\": 0")),
+        ),
+        (
+            "one digit of the signature",
+            Box::new(|t| {
+                let at = t.len() - 5;
+                let digit = if &t[at..=at] == "0" { "1" } else { "0" };
+                format!("{}{digit}{}", &t[..at], &t[at + 1..])
+            }),
+        ),
+        (
+            "a member added",
+            Box::new(|t| t.replacen("{\n", "{\n  \"extra\": 1,\n", 1)),
+        ),
+    ];
+    for (what, change) in &changes {
+        let r = rewrite("signed-changed", false);
+        // What the change would have undo take for the file the run wrote.
+        write_file(&r.dir.join("elsewhere/other.txt"), "TWO\n");
+        let genuine = read(&r.path);
+        let forged = change(&genuine);
+        assert_ne!(forged, genuine, "{what}");
+        std::fs::write(&r.path, &forged).expect("written");
+        let loaded = load(&r.path, &r.library).unwrap_or_else(|| panic!("{what}: a record"));
+        assert_eq!(standing(&loaded), Standing::Refused, "{what}");
+        let plan = prepare(&loaded, &r.library);
+        assert_eq!(plan.refusal.as_deref(), Some(RECORD_NOT_CHECKED), "{what}");
+        assert!(!plan.acts(), "{what}");
+        let report = undo(&r.path, &loaded, &r.library, &mut TestGate::new());
+        assert_eq!(
+            report.refusal.as_deref(),
+            Some(RECORD_NOT_CHECKED),
+            "{what}"
+        );
+        assert!(!report.marked && report.restored.is_empty(), "{what}");
+        assert_eq!(read(&r.file), "ONE\n", "{what}");
+        assert_eq!(read(&r.victim), "ONE\n", "{what}");
+        assert_eq!(read(&r.path), forged, "{what}: the record is as it was");
+    }
+}
+
+#[test]
+fn a_signature_taken_from_another_record_is_refused() {
+    let a = rewrite("signed-swap-a", false);
+    let b = rewrite("signed-swap-b", false);
+    let (text_a, text_b) = (read(&a.path), read(&b.path));
+    let tail = |t: &str| t[t.rfind(",\n  \"signature\"").expect("signed")..].to_string();
+    let body = |t: &str| t[..t.rfind(",\n  \"signature\"").expect("signed")].to_string();
+    assert_ne!(tail(&text_a), tail(&text_b));
+    // B's signature under A's record, as it is and repointed.
+    for forged in [
+        format!("{}{}", body(&text_a), tail(&text_b)),
+        format!(
+            "{}{}",
+            body(&text_a).replace("notes.txt", "victim.txt"),
+            tail(&text_b)
+        ),
+    ] {
+        std::fs::write(&a.path, &forged).expect("written");
+        let loaded = load(&a.path, &a.library).expect("a record");
+        assert_eq!(standing(&loaded), Standing::Refused);
+        let report = undo(&a.path, &loaded, &a.library, &mut TestGate::new());
+        assert_eq!(report.refusal.as_deref(), Some(RECORD_NOT_CHECKED));
+        assert_eq!(read(&a.file), "ONE\n");
+        assert_eq!(read(&a.victim), "ONE\n");
+    }
+}
+
+/// A lost key, or a record signed under another account: the runs signed with the other key are
+/// not undone, and a run made now is signed with the key there is.
+#[test]
+fn a_signature_made_with_another_key_is_refused_and_new_runs_use_the_new_key() {
+    key::FORCED.with(|f| f.set(Some(Some([1; 32]))));
+    let old = rewrite("signed-key", false);
+    seal::forget(&old.record);
+    key::FORCED.with(|f| f.set(Some(Some([2; 32]))));
+    let loaded = load(&old.path, &old.library).expect("a record");
+    assert_eq!(standing(&loaded), Standing::Refused);
+    let report = undo(&old.path, &loaded, &old.library, &mut TestGate::new());
+    assert_eq!(report.refusal.as_deref(), Some(RECORD_NOT_CHECKED));
+    assert_eq!(read(&old.file), "ONE\n");
+    // A record someone signed with a key of their own is no better.
+    let forged = seal::signed_with(
+        &seal::without_signature(&read(&old.path)).replace("notes.txt", "victim.txt"),
+        &[7; 32],
+    );
+    std::fs::write(&old.path, forged).expect("written");
+    let loaded = load(&old.path, &old.library).expect("a record");
+    assert_eq!(standing(&loaded), Standing::Refused);
+    assert!(prepare(&loaded, &old.library).refusal.is_some());
+    assert_eq!(read(&old.victim), "ONE\n");
+    // A run made under the new key is undone as any.
+    let new = rewrite("signed-key-new", false);
+    let loaded = read_later(&new.path, &new.library, &new.record);
+    assert_eq!(standing(&loaded), Standing::Signed);
+    let report = undo(&new.path, &loaded, &new.library, &mut TestGate::new());
+    assert_eq!(report.refusal, None);
+    assert_eq!(read(&new.file), "one\n");
+}
+
+/// I14 as it was reported: a record with no signature that has undo make a file where the
+/// record says one was. Nothing is made, and the copies stay.
+#[test]
+fn an_unsigned_record_cannot_have_undo_make_a_file_outside_the_library() {
+    let r = move_run("unsigned-move");
+    let startup = r.dir.join("Startup").join("run-me.md");
+    std::fs::create_dir_all(startup.parent().expect("a folder")).expect("the folder");
+    let was = super::stored(&r.md, &r.library);
+    let aimed = super::stored(&startup, &r.library);
+    for repoint in [false, true] {
+        let mut text = seal::without_signature(&read(&r.record_path));
+        if repoint {
+            assert!(text.contains(&esc(&was)), "{text}");
+            text = text.replace(&esc(&was), &esc(&aimed));
+        }
+        std::fs::write(&r.record_path, &text).expect("written");
+        seal::forget(&r.record);
+        let loaded = load(&r.record_path, &r.library).expect("a record");
+        assert_eq!(standing(&loaded), Standing::Unsigned);
+        let plan = prepare(&loaded, &r.library);
+        let why = plan.refusal.clone().expect("refused");
+        assert!(why.contains("not signed"), "{why}");
+        assert!(why.contains("outside the library folder"), "{why}");
+        assert!(!plan.acts());
+        let report = undo(&r.record_path, &loaded, &r.library, &mut TestGate::new());
+        assert_eq!(report.refusal, Some(why));
+        assert!(!startup.exists() && !r.md.exists() && !r.picture.exists());
+        assert!(r.copy.exists(), "the copy stays");
+        assert_ne!(read(&r.note), r.note_text, "the note is as the run left it");
+        assert_eq!(read(&r.record_path), text, "the record is as it was");
+    }
+}
+
+#[test]
+fn an_unsigned_rewrite_is_undone_inside_the_library_and_refused_outside_it() {
+    let inside = rewrite("unsigned-inside", true);
+    unsign(&inside.path);
+    let loaded = read_later(&inside.path, &inside.library, &inside.record);
+    assert_eq!(standing(&loaded), Standing::Unsigned);
+    assert_eq!(prepare(&loaded, &inside.library).refusal, None);
+    let report = undo(&inside.path, &loaded, &inside.library, &mut TestGate::new());
+    assert_eq!(report.refusal, None);
+    assert_eq!(read(&inside.file), "one\n");
+    // Undo marks it and does not sign it: it is still a record from before signing.
+    assert!(report.marked);
+    assert!(!is_signed(&inside.path));
+    let after = load(&inside.path, &inside.library).expect("a record");
+    assert_eq!(after.state, State::Undone);
+    assert_eq!(standing(&after), Standing::Unsigned);
+
+    let outside = rewrite("unsigned-outside", false);
+    unsign(&outside.path);
+    let loaded = read_later(&outside.path, &outside.library, &outside.record);
+    let why = prepare(&loaded, &outside.library).refusal.expect("refused");
+    assert!(
+        why.contains(&outside.file.display().to_string()) && why.contains("not signed"),
+        "{why}"
+    );
+    let report = undo(
+        &outside.path,
+        &loaded,
+        &outside.library,
+        &mut TestGate::new(),
+    );
+    assert_eq!(report.refusal, Some(why));
+    assert_eq!(read(&outside.file), "ONE\n");
+    assert!(!report.marked);
+}
+
+/// A run that only made files in the library and listed them writes nowhere else when it is
+/// undone, so its record from before signing is undone as it always was.
+#[test]
+fn an_unsigned_run_of_copies_is_undone_as_before() {
+    let r = run("unsigned-copies");
+    unsign(&r.record_path);
+    let loaded = read_later(&r.record_path, &r.library, &r.record);
+    assert_eq!(standing(&loaded), Standing::Unsigned);
+    let plan = prepare(&loaded, &r.library);
+    assert_eq!(plan.refusal, None);
+    let report = undo(&r.record_path, &loaded, &r.library, &mut TestGate::new());
+    assert!(!r.copy.exists() && !r.picture.exists(), "{report:?}");
+    assert!(r.linked.exists() && r.original_picture.exists());
+    assert_eq!(read(&r.group), r.before);
+    assert!(!is_signed(&r.record_path));
+}
+
+/// A folder in the library that is a link to one outside it is outside it.
+#[test]
+fn an_unsigned_record_does_not_reach_outside_the_library_through_a_link() {
+    let dir = crate::paths::canonical_or_absolute(&scratch("unsigned-link"));
+    let library = dir.join("library");
+    let target = dir.join("elsewhere");
+    std::fs::create_dir_all(&library).expect("the library");
+    std::fs::create_dir_all(&target).expect("the target");
+    let link = library.join("Out");
+    #[cfg(unix)]
+    let made = std::os::unix::fs::symlink(&target, &link).is_ok();
+    #[cfg(windows)]
+    let made = std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(&link)
+        .arg(&target)
+        .output()
+        .is_ok_and(|o| o.status.success());
+    #[cfg(not(any(unix, windows)))]
+    let made = false;
+    if !made || !link.join(".").is_dir() {
+        // No link can be made here (no leave, or no such thing): nothing to check.
+        let _ = std::fs::remove_dir_all(&dir);
+        return;
+    }
+    let r = rewrite_at(dir, library, &link);
+    assert_eq!(read(&target.join("notes.txt")), "ONE\n", "through the link");
+    unsign(&r.path);
+    let loaded = read_later(&r.path, &r.library, &r.record);
+    let why = prepare(&loaded, &r.library).refusal.expect("refused");
+    assert!(why.contains("outside the library folder"), "{why}");
+    let report = undo(&r.path, &loaded, &r.library, &mut TestGate::new());
+    assert!(report.refusal.is_some());
+    assert_eq!(read(&target.join("notes.txt")), "ONE\n");
+    // The link goes before the scratch folder does, so nothing is removed through it.
+    #[cfg(windows)]
+    let _ = std::fs::remove_dir(&link);
+    #[cfg(not(windows))]
+    let _ = std::fs::remove_file(&link);
+}
+
+/// Writing a record again never makes a signed record of one that was not: not after it was
+/// read without a signature, not after it was read with a bad one, and not when a genuine file
+/// is put under its name in between.
+#[test]
+fn writing_a_record_again_does_not_sign_one_that_was_not_genuine() {
+    // Read without a signature, then closed as finish and undo close it.
+    let r = rewrite("launder-unsigned", false);
+    let genuine = read(&r.path);
+    unsign(&r.path);
+    let loaded = read_later(&r.path, &r.library, &r.record);
+    let mut forged = loaded.clone();
+    forged.originals[0].path = r.victim.clone();
+    forged.state = State::Done;
+    forged.close(&r.path, &r.library).expect("written");
+    assert!(!is_signed(&r.path));
+    assert_eq!(standing(&forged), Standing::Unsigned);
+    // A genuine file put there meanwhile does not lend its standing to the next write.
+    std::fs::write(&r.path, &genuine).expect("swapped in");
+    forged.close(&r.path, &r.library).expect("written");
+    assert!(!is_signed(&r.path), "{}", read(&r.path));
+    assert_eq!(standing(&forged), Standing::Unsigned);
+    let again = load(&r.path, &r.library).expect("a record");
+    assert_eq!(standing(&again), Standing::Unsigned);
+    assert!(prepare(&again, &r.library).refusal.is_some());
+    assert_eq!(read(&r.victim), "ONE\n");
+
+    // Read with a signature that is not ours: written again, it has none.
+    let r = rewrite("launder-refused", false);
+    std::fs::write(&r.path, read(&r.path).replace("notes.txt", "victim.txt")).expect("forged");
+    let loaded = load(&r.path, &r.library).expect("a record");
+    assert_eq!(standing(&loaded), Standing::Refused);
+    loaded.close(&r.path, &r.library).expect("written");
+    assert!(!is_signed(&r.path));
+    let again = load(&r.path, &r.library).expect("a record");
+    assert_ne!(standing(&again), Standing::Signed);
+    assert!(prepare(&again, &r.library).refusal.is_some());
+
+    // A record closed where no file is has nothing to continue.
+    let r = rewrite("launder-nowhere", false);
+    let nowhere = r.path.with_file_name("2026-01-01T00-00-00Z-rewrite.json");
+    let mut other = r.record.clone();
+    other.instruction = "another".to_string();
+    other.close(&nowhere, &r.library).expect("written");
+    assert!(!is_signed(&nowhere));
+    assert_eq!(standing(&other), Standing::Unsigned);
+}
+
+/// With no key to be had a run is still undone in the session that made it; its record has no
+/// signature, and is a record from before signing to the next session.
+#[test]
+fn with_no_key_a_run_is_undone_in_its_session_and_is_unsigned_to_the_next() {
+    // A record signed while there was a key cannot be checked without one.
+    let signed = rewrite("nokey-signed", false);
+    seal::forget(&signed.record);
+    key::FORCED.with(|f| f.set(Some(None)));
+    let loaded = load(&signed.path, &signed.library).expect("a record");
+    assert_eq!(standing(&loaded), Standing::Refused);
+    assert_eq!(read(&signed.file), "ONE\n");
+
+    let r = rewrite("nokey", false);
+    assert!(!read(&r.path).contains("signature"));
+    assert_eq!(standing(&r.record), Standing::Signed);
+    let loaded = load(&r.path, &r.library).expect("a record");
+    assert_eq!(standing(&loaded), Standing::Signed);
+    let report = undo(&r.path, &loaded, &r.library, &mut TestGate::new());
+    assert_eq!(report.refusal, None);
+    assert_eq!(read(&r.file), "one\n");
+    assert_eq!(
+        standing(&load(&r.path, &r.library).expect("a record")),
+        Standing::Signed
+    );
+
+    let next = rewrite("nokey-next", false);
+    let loaded = read_later(&next.path, &next.library, &next.record);
+    assert_eq!(standing(&loaded), Standing::Unsigned);
+    let report = undo(&next.path, &loaded, &next.library, &mut TestGate::new());
+    assert!(report.refusal.is_some_and(|why| why.contains("not signed")));
+    assert_eq!(read(&next.file), "ONE\n");
+}
+
+#[test]
+fn nonsense_under_a_signature_is_never_acted_on_and_never_panics() {
+    let r = rewrite("signed-nonsense", false);
+    let genuine = read(&r.path);
+    let zeros = format!(
+        ",\n  \"signature\": \"hmac-sha256-v1:{}\"\n}}\n",
+        "0".repeat(64)
+    );
+    let body = seal::without_signature(&genuine);
+    let open = body.trim_end().trim_end_matches('}').trim_end().to_string();
+    // Not records at all, signed or not.
+    for text in [
+        String::new(),
+        zeros.clone(),
+        format!("{{{zeros}"),
+        format!("[1, 2{zeros}"),
+        format!("{}{zeros}", "{".repeat(100)),
+        "\u{FEFF}{}".to_string(),
+    ] {
+        std::fs::write(&r.path, &text).expect("written");
+        assert!(load(&r.path, &r.library).is_none(), "{text:?}");
+    }
+    // The record under a signature of zeros, and under two signatures.
+    for text in [
+        format!("{open}{zeros}"),
+        format!(
+            "{}{zeros}",
+            genuine.trim_end().trim_end_matches('}').trim_end()
+        ),
+    ] {
+        std::fs::write(&r.path, &text).expect("written");
+        let loaded = load(&r.path, &r.library).expect("a record");
+        assert_eq!(standing(&loaded), Standing::Refused, "{text}");
+        assert!(prepare(&loaded, &r.library).refusal.is_some());
+    }
+    // A signature that is not the last member is no signature: the record is unsigned.
+    let first = body.replacen(
+        "{\n",
+        &format!(
+            "{{\n  \"signature\": \"hmac-sha256-v1:{}\",\n",
+            "0".repeat(64)
+        ),
+        1,
+    );
+    std::fs::write(&r.path, first).expect("written");
+    seal::forget(&r.record);
+    let loaded = load(&r.path, &r.library).expect("a record");
+    assert_eq!(standing(&loaded), Standing::Unsigned);
+    assert!(prepare(&loaded, &r.library).refusal.is_some());
+    assert_eq!(read(&r.file), "ONE\n");
+    // A record nothing is known of, with no library folder to be inside of.
+    let mut unknown = r.record.clone();
+    unknown.instruction = "never saved".to_string();
+    unknown.originals[0].path = PathBuf::from("relative.txt");
+    assert_eq!(standing(&unknown), Standing::Unsigned);
+    for library in [Path::new(""), Path::new("relative"), r.library.as_path()] {
+        assert!(prepare(&unknown, library).refusal.is_some());
+        let report = undo(&r.path, &unknown, library, &mut TestGate::new());
+        assert!(report.refusal.is_some() && !report.marked);
+    }
+}

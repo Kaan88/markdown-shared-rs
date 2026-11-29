@@ -1,0 +1,214 @@
+# Signed run records (`mdshared-app`, `runs` and `moves`, ROADMAP I14)
+
+A run's record is a file in `<library>/.runs`. Undo reads it and puts files back where it says
+they were, so whoever can write that folder could, with a record made by hand, have undo create
+a file of their choosing at any path (the full review's I14: a `.runs/*.json` in a shared or
+unzipped library, and a file in the Startup folder once the owner presses Undo). Stricter
+checks of a record against itself were tried and rejected, because a record says whatever its
+writer wants and each round broke undo of genuine older runs. The owner decided: sign the
+records.
+
+No application changes a line. `Record::create`, `Record::close`, `load`, `list`, `prepare`,
+`undo`, `moves::prepare` and `moves::undo` have the signatures they had, and a genuine run is
+written, listed, finished and undone as before.
+
+## The key
+
+One key per user account: 32 bytes from the system's generator, made the first time a record is
+signed or checked, kept outside every library (`runs/key.rs`).
+
+| System | Where | Why |
+|---|---|---|
+| Windows | `%LOCALAPPDATA%\mdshared\runs.key`, the key protected by the Data Protection API (`CryptProtectData`, no prompt) | The folder's access list keeps other accounts out. The protection adds that a copy of the file (a backup, the disk read from another system) does not give the key away. The Credential Manager would do the same with more calls. `windows-sys` and its `Win32_Security_Cryptography` feature were already in the crate's manifest |
+| macOS | `~/Library/Application Support/mdshared/runs.key`, mode 0600 in a folder of mode 0700, the key in hex | The Keychain is reached through Security.framework's dictionaries: a new dependency or a good deal of hand-written FFI, and it asks the owner for leave when a binary signed differently reads the item |
+| Linux | `$XDG_CONFIG_HOME/mdshared/runs.key`, or `~/.config/mdshared/`, the same file and modes | The secret service may be absent or locked, and a key that is sometimes there would make undo sometimes refuse |
+
+Random bytes come from `ProcessPrng` on Windows and from `/dev/urandom` elsewhere (a file read,
+so no `libc` call). On Unix the file is written under a name of the process's own with mode 0600
+from the start and then hard-linked to its name, which fails when the name was taken meanwhile;
+a mode that gives others anything is tightened when the key is read. A variable that holds a
+relative path counts as not set, as in `settings::data_dir`.
+
+**No new dependency.** HMAC-SHA-256 is written in `runs/seal.rs` (thirty lines, RFC 2104) on
+the SHA-256 the crate already has in `update`; `Cargo.lock` has `sha2` only as a dependency of
+other crates' dependencies, and the house style is to write a bounded job here.
+
+**A lost or corrupt key.** A key file that is there and holds no key (cut short, edited,
+protected by another account) is moved to `runs.key.bad` and a new key is made. The records
+signed with the lost key are no longer undone (they read as "does not carry a signature this
+account can check"); new runs are signed with the new key. A file that cannot be read at all
+(the disk refuses, or a folder or a link has the key's name) is left alone and there is no key
+for now, so a passing fault never replaces a good key.
+
+**No key at all** (no account folder, no random bytes, a disk that refuses): nothing fails.
+Records are written without a signature. A run can still be undone in the session that made it,
+and is a record without a signature to the next session.
+
+## The signature
+
+HMAC-SHA-256 with the account's key over a fixed label and the record exactly as it is written:
+the whole JSON text before its closing brace. That text is the program's own, deterministic
+encoding of the record, and holds everything undo acts on: the version, the kind, the state,
+every path and every digest, and the original text a rewrite puts back. The signature is the
+file's last member:
+
+```json
+  "originals": [],
+  "signature": "hmac-sha256-v1:<64 hex digits>"
+}
+```
+
+`Record::to_json` is unchanged and holds no signature (mdedit measures a record with it). The
+member is added when the file is written, and the reader allows a signed file 128 bytes more
+than `RECORD_MAX`, so a record that just fits still reads back. A reader from before signing
+skips the member; when such a version writes the record again it writes it without one, and the
+record is then unsigned.
+
+Paths inside the library are written relative to it, as before, so a library that is renamed or
+moved keeps its signatures.
+
+## What undo trusts
+
+Undo is handed a `Record` in memory, not a file, and the application may hold one for a while
+(the question, then the answer). So `runs/seal.rs` keeps, for the life of the process, the
+fingerprints of the records it knows to be genuine: the ones it signed, and the ones `load` and
+`list` read from a file whose signature it checked. A fingerprint is the SHA-256 of the
+record's JSON with every path in full. `prepare`, `undo`, `moves::prepare` and `moves::undo`
+look the record up before anything else:
+
+- **Signed:** undo acts as it always did.
+- **Refused:** the file had a signature that is not this key's over that text. Undo does
+  nothing, creates and moves nothing, and does not write the record again. The refusal is
+  `runs::RECORD_NOT_CHECKED`, in `UndoPlan::refusal`, `UndoReport::refusal` and
+  `moves::Report::start_error`, where the applications already show a refusal.
+- **Unsigned:** see below.
+
+Any change to a record in memory makes it another record, of which nothing is known.
+
+**A record is not signed by being written again.** `create` signs: a new record is the
+application's own. `close` signs only when the file it replaces is a genuine record at that
+moment. Written over a record with no signature, or with a bad one, the new text has none, so
+finishing or undoing a hand-made record never turns it into a signed one. A path at which the
+process has read a record that was not genuine is never signed again in that process, so a
+genuine file swapped in between the read and the write does not help.
+
+## Records from before signing
+
+A genuine record written before this change has no signature, and neither has a hand-made one;
+nothing tells them apart. The rule chosen keeps old undo working wherever it is provably safe:
+
+> An unsigned record is undone only when every file undo would create, replace or move back is
+> inside the library folder, with every link on the way resolved. Otherwise undo refuses the
+> whole run and names the first such path.
+
+Why that is safe: the record lies in `<library>/.runs`, so whoever could plant it can write the
+library folder already. Undo confined to that folder gives them nothing they did not have. A
+path is inside when it is absolute, has no `..`, and lies below the library once the disk has
+resolved both (the rule `runs` already used for what it removes), so a folder in the library
+that is a symbolic link or a junction to somewhere else is outside.
+
+What that means for each kind of run without a signature:
+
+| Run | Undo |
+|---|---|
+| Split, Markdown, Write notes, File them, Copy them in | As before. These remove what the run made and take lines out of the library's own files, inside the reach undo already checks; they write nowhere else |
+| Move them in | Refused when an original was outside the library, which is the usual case and is I14 itself. The copies stay in the library; the files can be moved back by hand |
+| Rewrite, filing a note's parts | As before for files inside the library folder; refused when a file is outside it |
+| Move (a group's notes) | As before when the files go back to places inside the library folder |
+| Move (the whole library) | Refused: the files and the library files would go back to the folder the record names |
+
+The other option, showing every unsigned record as "cannot be undone safely", was simpler and
+would have taken undo from every run made before the update, most of which never write outside
+the library. Refusing a whole run, and not putting back only the files that are inside, keeps
+the record from being marked "undone" with half of it done.
+
+Records are pruned past the newest twenty once they are ninety days old, so the unsigned ones
+age out.
+
+## What someone who can write the runs folder can and cannot do
+
+- **Cannot** have undo create, replace or move a file outside the library folder: that takes a
+  signature, and the key is not in the folder. Changing a signed record, moving a signature
+  from another record, or signing with another key is refused whole.
+- **Cannot** turn an unsigned or changed record into a signed one through Finish, Undo or any
+  other write of the record.
+- **Can** take the signature off, or plant a record without one. Undo then writes only inside
+  the library folder, which they can write themselves.
+- **Can** put a genuine signed record back (an older state of the same run, or the record of
+  another run of the same account in the same library). Undo then does what that genuine undo
+  does, with every check against the disk it always made: nothing they chose.
+- **Left as it was:** what undo removes. An unsigned record can still have undo take away a
+  note or a picture in the folder a group's library file names, only while the file holds the
+  exact bytes the record gives, has an extension a run writes, and no library file lists it.
+  The review found that rule sound; it was not the item.
+- **Not covered:** someone who can read the account's own folders (they can read the key), and
+  two processes of the account making the first key at the same instant on Windows, where the
+  last writer's key stays and the other process's signatures of that session are refused later.
+
+A library used from two computers or two accounts: a run is undone fully on the computer and
+account that made it. Elsewhere its signature cannot be checked and undo refuses, where before
+this change it would have run.
+
+## API added (`mdshared_app::runs`)
+
+```rust
+#[non_exhaustive]
+pub enum Standing { Signed, Unsigned, Refused }
+pub fn standing(record: &Record) -> Standing;
+pub const RECORD_NOT_CHECKED: &str;
+```
+
+`standing` reads no file: it says what this process knows of a record it loaded or made, so a
+window can mark a run it will not undo before the owner asks. The error type of undo is a
+sentence (`Option<String>`), so no enum gained a variant and no struct a field: `Record` is
+built with a literal by mdedit and has all its fields public, which is why the signature is the
+file's and not the record's.
+
+## Files
+
+- `crates/mdshared-app/src/runs/seal.rs`: the signature, the fingerprints, the rule for
+  unsigned records, HMAC-SHA-256.
+- `crates/mdshared-app/src/runs/key.rs`: the key's file on each system.
+- `crates/mdshared-app/src/runs/key/windows.rs`: `ProcessPrng`, `CryptProtectData`,
+  `CryptUnprotectData`. The only `unsafe`; listed in `.github/unsafe-allowed.txt`.
+- `runs.rs`: `create` and `close` sign, the reader reports what it read, `plan_of` asks first.
+  `moves.rs`: `plan_undo` asks first.
+
+## What was run and what was not
+
+Windows 11, Rust 1.99.1, release tests of `mdshared-app`: 848 passed, 3 ignored (818 before),
+and the integration test. The 30 new tests:
+
+- `runs::tests::signed` (13): a new record is signed and reads back; a genuine rewrite outside
+  the library and a genuine "Move them in" are undone by a process that knows only the file;
+  seven kinds of change to a signed record (a path, a digest, the text put back, the state, the
+  version, one digit of the signature, a member added) are each refused with nothing written;
+  a signature from another record; a signature from another key, and a new run under the new
+  key; I14 as reported, with and without a repointed path; an unsigned rewrite inside and
+  outside the library; an unsigned run of copies; a junction (a symbolic link on Unix) inside
+  the library that leads out; a record written again is not signed (unsigned, bad signature,
+  a genuine file swapped in, no file); no key; nonsense under a signature, a relative and an
+  empty library folder.
+- `moves::tests` (3): a group move from before signing is undone; a library move from before
+  signing is refused; a signed move changed by hand is refused.
+- `runs::seal::tests` (5): HMAC-SHA-256 against RFC 4231 cases 1, 2, 3, 4, 6 and 7; hex;
+  splitting a signed text; nonsense; the comparison.
+- `runs::key::tests` (6 on Windows) and `runs::key::windows::tests` (3): first use, a lost key,
+  eight kinds of corrupt file, a folder under the key's name, the folder from the variables,
+  and the Data Protection API round trip, a changed blob and the random bytes.
+
+With the three checks taken out of `plan_of` and `plan_undo`, eleven of the new tests fail; the
+tests that existed before pass unchanged with the checks in.
+
+Every test uses a fixed key in memory or a key folder in the temporary folder: none reads or
+writes the key of the account that runs them, so **the real key file under `%LOCALAPPDATA%`
+was never made or read by a run**, and the cached key of a real process is covered only by its
+parts.
+
+Checks: `cargo fmt --all --check`; clippy for the workspace with all targets; clippy for
+`mdshared-app` with no default features; the two `mdshared-ui` feature sets; `check-unsafe.sh`
+and `check-catalogue.sh`. Clippy for `mdshared-app` on `x86_64-unknown-linux-gnu` and
+`x86_64-apple-darwin` type-checked from Windows: **compiled, not run**. The Unix key file (its
+modes, the hard link, `/dev/urandom`) and the symbolic-link test have run nowhere yet; CI's
+Linux and macOS jobs are their first run. No application was built against this branch, and
+nobody has seen the refusals in a window.

@@ -28,6 +28,13 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 #[cfg(windows)]
 mod file_id_windows;
+mod key;
+mod seal;
+
+pub(crate) use seal::refusal as unsigned_refusal;
+pub use seal::{RECORD_NOT_CHECKED, Standing, standing};
+#[cfg(test)]
+pub(crate) use seal::{forget, without_signature};
 
 /// The folder of the records, inside the library folder. The reader takes only the `.md` files
 /// directly in the library folder, so nothing in here is ever read as a group.
@@ -1185,11 +1192,14 @@ impl Record {
 
     /// Writes the record as a new file in `<library>/.runs`, and gives its path. A name that is
     /// taken is another run's record: the next number is used, and no file is ever replaced.
+    ///
+    /// The file is signed with the account's key when there is one (`runs/seal.rs`), and the
+    /// record is [`Standing::Signed`] from here on.
     pub fn create(&self, library: &Path) -> io::Result<PathBuf> {
         let dir = library.join(RUNS_DIR);
         std::fs::create_dir_all(&dir)?;
         let stem = stamp(self.started_secs, self.kind);
-        let text = self.to_json(library);
+        let text = seal::for_new(self, library, self.to_json(library));
         for n in 1..=99 {
             let name = if n == 1 {
                 format!("{stem}.json")
@@ -1211,8 +1221,12 @@ impl Record {
 
     /// Writes the record again in place. The file is the run's own, named when step 1 made it,
     /// so this replaces it with the same run's newer state.
+    ///
+    /// It is signed again only when the file it replaces is a genuine record: one written over
+    /// a record with no signature, or with one that is not this account's, has none.
     pub fn close(&self, path: &Path, library: &Path) -> io::Result<()> {
-        crate::settings::write_atomic(path, &self.to_json(library))
+        let text = seal::for_close(self, path, library, self.to_json(library));
+        crate::settings::write_atomic(path, &text)
     }
 
     /// Appends one line to the `<same name>.done` beside the record.
@@ -1868,12 +1882,15 @@ pub struct Unread {
 /// Reads one record; `Err(newer)` when it cannot be used, saying whether a later version wrote it.
 fn inspect(path: &Path, library: &Path) -> Result<Record, bool> {
     let meta = std::fs::metadata(path).map_err(|_| false)?;
-    if !meta.is_file() || meta.len() > RECORD_MAX {
+    if !meta.is_file() || meta.len() > RECORD_MAX + seal::ROOM {
         return Err(false);
     }
     let text = std::fs::read_to_string(path).map_err(|_| false)?;
     match Record::from_json(&text, library) {
-        Some(record) => Ok(record),
+        Some(record) => {
+            seal::after_read(path, &text, &record);
+            Ok(record)
+        }
         None => Err(written_by_newer(&text)),
     }
 }
@@ -3732,6 +3749,12 @@ fn plan_of(record: &Record, library: &Path) -> (UndoPlan, Option<Reach>) {
         plan.refusal = Some("A move is undone by its own command.".to_string());
         return (plan, None);
     }
+    // A record whose signature is not this account's is not acted on, and one with no signature
+    // only where it writes nothing outside the library folder (`runs/seal.rs`).
+    if let Some(why) = seal::refusal_of(record, library) {
+        plan.refusal = Some(why);
+        return (plan, None);
+    }
     if record.kind == Kind::Parts {
         return (plan_parts(record), None);
     }
@@ -4922,6 +4945,7 @@ mod tests {
     mod copies;
     mod notes;
     mod parts_run;
+    mod signed;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     static NEXT: AtomicUsize = AtomicUsize::new(0);
