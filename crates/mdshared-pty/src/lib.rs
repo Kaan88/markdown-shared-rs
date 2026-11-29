@@ -282,8 +282,9 @@ impl Shared {
 }
 
 /// A running program and its terminal. Dropping it closes the terminal and ends the program:
-/// Windows closes the console on everything attached to it and then terminates the program
-/// itself; Unix sends it `SIGHUP`, as a closed terminal window does, which a program may ignore.
+/// Windows terminates the program and then closes the console on everything else attached to
+/// it (on another thread, so the drop does not wait for the console); Unix sends it `SIGHUP`,
+/// as a closed terminal window does, which a program may ignore.
 pub struct Pty {
     shared: Arc<Shared>,
     /// To the writing thread. `None` only during drop.
