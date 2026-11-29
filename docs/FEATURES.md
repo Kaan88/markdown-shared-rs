@@ -80,6 +80,7 @@ requests adding different features do not touch the same lines.
 - [tray-menu-reentry.md](features/tray-menu-reentry.md): The tray's window entered again while its menu is open
 - [tray-sturdier-windows.md](features/tray-sturdier-windows.md): A sturdier tray on Windows
 - [w1-window-host.md](features/w1-window-host.md): The window host for one window (`host`)
+- [w10-macos-tray.md](features/w10-macos-tray.md): The tray on macOS, and being told of a reopen (`tray`, `open_documents`)
 - [w8-accessibility.md](features/w8-accessibility.md): Accessibility for UI Automation (`a11y`)
 - [windows-file-identity.md](features/windows-file-identity.md): Windows file identity for filing note parts
 - [x10-page-switch-resize.md](features/x10-page-switch-resize.md): A page switch that survives a resize (`PageTransition`)

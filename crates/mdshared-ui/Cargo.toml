@@ -90,8 +90,8 @@ arboard = { version = "3", default-features = false }
 softbuffer = { version = "=0.4.8", default-features = false, optional = true }
 # The appearance setting (dark mode) from the user defaults. The version winit's AppKit side and
 # rfd already bring in.
-# The open-documents Apple Event (src/open_documents.rs). The versions winit's AppKit side and rfd
-# already bring in.
+# The open-documents and reopen Apple Events (src/open_documents.rs) and the tray's picture
+# (src/tray/mac.rs). The versions winit's AppKit side and rfd already bring in.
 objc2 = "0.6.5"
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSString", "NSUserDefaults", "NSAppleEventManager", "NSAppleEventDescriptor", "NSURL", "NSValue", "NSDictionary", "NSGeometry", "NSNotification", "NSData", "NSThread", "objc2-core-services"] }
 

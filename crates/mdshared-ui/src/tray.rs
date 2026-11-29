@@ -24,7 +24,7 @@
 //! is [`Event::MiddleClicked`]. A press without a pointer (VoiceOver) is a click. The tray is
 //! made and changed on the main thread only, which is the thread winit's loop runs on there:
 //! call [`Tray::new`] from the loop once it runs; off the main thread it and every change
-//! answer an error and do nothing. Dropping the tray takes the icon away (from another thread,
+//! answer an error and do nothing. `wake` is called on that thread too. Dropping the tray takes the icon away (from another thread,
 //! when the main run loop next turns). The icon is drawn 18 points high, its shape kept (at
 //! most 36 points wide), for screens of one and of two pixels a point. It keeps its colours
 //! (it is not a template image), so give a picture that reads on a light and on a dark menu
