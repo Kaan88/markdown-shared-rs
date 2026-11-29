@@ -2,5 +2,5 @@
 
 - [ ] Updated CATALOGUE and the “I want to …” index, or neither needs a change.
 - [ ] Updated the ROADMAP row, or this change has no row.
-- [ ] Added a FEATURES section, or this change adds no feature.
+- [ ] Added a file in `docs/features/` and its line in the FEATURES index, or this change adds no feature.
 - [ ] Updated the sibling revision table if a toolkit pin or reusable sibling crate changed.
