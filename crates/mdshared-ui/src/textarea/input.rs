@@ -242,12 +242,21 @@ impl TextArea {
 
     /// Text an input method committed (or a key's text that came with no key name, as an emoji
     /// panel's), for the area that has the keyboard: inserted as typing. Dropped while the menu
-    /// is open.
+    /// is open. Empty or control-only text leaves the text and the selection alone: it answers
+    /// [`Outcome::Redraw`] when it ended a composition, else [`Outcome::Unused`].
     pub fn text_input(&mut self, text: &str) -> Outcome {
         if self.menu.is_some() {
             return Outcome::Taken;
         }
         let had = self.preedit.is_some();
+        if super::buffer::clean(text).is_empty() {
+            self.commit_ime(text);
+            return if had {
+                Outcome::Redraw
+            } else {
+                Outcome::Unused
+            };
+        }
         if self.commit_ime(text) {
             self.pointer.cancel();
             Outcome::Edited

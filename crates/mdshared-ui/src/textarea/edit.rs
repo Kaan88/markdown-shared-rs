@@ -13,14 +13,23 @@ impl TextArea {
     /// [module](super)), cut to the maximum length, one undo step of its own. True when the text
     /// changed; false in a read-only area, for text that cleans to nothing with no selection, and
     /// when the area is full.
+    ///
+    /// This is the explicit call: with a selection, an empty `text` (or one that cleans to
+    /// nothing) still replaces it, so the selection is deleted as one undo step. Typed and
+    /// committed text does not: an input method's empty commit leaves the selection alone
+    /// ([`commit_ime`](Self::commit_ime)).
     pub fn insert(&mut self, text: &str) -> bool {
         self.insert_as(&buffer::clean(text), Kind::Other)
     }
 
     /// Typed text: as [`insert`](Self::insert), but joined to the typing before it for undo
-    /// (a line break is a step of its own).
+    /// (a line break is a step of its own). Text that cleans to nothing does nothing, and a
+    /// selection stays.
     pub(super) fn type_text(&mut self, text: &str) -> bool {
         let clean = buffer::clean(text);
+        if clean.is_empty() {
+            return false;
+        }
         let kind = if clean.contains('\n') {
             Kind::Other
         } else {

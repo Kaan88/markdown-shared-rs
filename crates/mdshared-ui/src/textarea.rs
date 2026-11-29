@@ -490,7 +490,9 @@ impl TextArea {
     }
 
     /// Ends a composition with `text`: the preedit goes, and the text is inserted as typed text
-    /// is. True when the text changed.
+    /// is. An empty commit, or one of only control characters, ends the composition and leaves
+    /// the text and the selection alone. True when the text changed; a preedit can disappear
+    /// even when this returns false.
     pub fn commit_ime(&mut self, text: &str) -> bool {
         self.preedit = None;
         self.type_text(text)

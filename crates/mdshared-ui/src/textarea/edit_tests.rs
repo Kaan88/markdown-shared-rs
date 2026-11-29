@@ -256,3 +256,26 @@ fn undoing_every_pseudo_random_edit_gives_the_first_text_and_redoing_them_the_la
     while r.a.redo() {}
     assert_eq!(r.a.text(), last);
 }
+
+#[test]
+fn an_empty_or_control_only_commit_keeps_the_selection() {
+    for text in ["", "\u{1b}", "\u{7}\u{0}"] {
+        let mut a = TextArea::with_text("hello world");
+        a.select_range(0..5);
+        assert!(!a.commit_ime(text), "{text:?}");
+        assert_eq!(a.text_input(text), Outcome::Unused, "{text:?}");
+        assert_eq!(a.text(), "hello world", "{text:?}");
+        assert_eq!(a.selection(), 0..5, "{text:?}");
+        assert_eq!(a.undo_steps(), 0, "{text:?}");
+        // The composition it ends still goes, which is something to draw.
+        a.set_preedit(crate::textfield::Preedit::new("か".into(), None));
+        assert_eq!(a.text_input(text), Outcome::Redraw, "{text:?}");
+        assert_eq!(a.preedit(), None);
+        assert_eq!(a.text(), "hello world");
+    }
+    // `insert` is the explicit call: with a selection, nothing replaces it.
+    let mut a = TextArea::with_text("hello world");
+    a.select_range(0..5);
+    assert!(a.insert(""));
+    assert_eq!(a.text(), " world");
+}
