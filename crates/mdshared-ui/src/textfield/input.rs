@@ -683,16 +683,10 @@ mod hosted {
             focused: bool,
             event: &Event,
         ) -> FieldOutcome {
-            let (outcome, redraw) = if cx.ime_managed() {
-                self.route_managed(field, gfx, area, focused, cx.mods(), cx.now(), event)
-            } else {
-                self.route(field, gfx, area, focused, cx.mods(), cx.now(), event)
-            };
-            self.apply_timer(cx);
-            if redraw || outcome.redraw() {
-                cx.request_redraw_all();
-            }
-            outcome
+            let (managed, mods, now) = (cx.ime_managed(), cx.mods(), cx.now());
+            let (outcome, redraw) =
+                self.dispatch(managed, field, gfx, area, focused, mods, now, event);
+            self.settle(cx, outcome, redraw)
         }
 
         /// Passes on [`App::timer_fired`](crate::host::App::timer_fired): when `name` is this
@@ -712,11 +706,98 @@ mod hosted {
                 return FieldOutcome::Unused;
             }
             let outcome = self.fired(field, gfx, area, cx.now());
+            self.settle(cx, outcome, false)
+        }
+
+        /// [`event`](Self::event) measured with the window's own [`Gfx`] ([`Cx::gfx`]), so the
+        /// application keeps no second one: the same routing, timer and whole-window redraw.
+        /// Outside an event (during [`App::draw`](crate::host::App::draw), where the host lends
+        /// no `Gfx`) it does nothing and answers [`FieldOutcome::Unused`].
+        pub fn on_event<M: 'static>(
+            &mut self,
+            cx: &mut Cx<'_, M>,
+            field: &mut TextField,
+            area: FieldArea,
+            focused: bool,
+            event: &Event,
+        ) -> FieldOutcome {
+            let (managed, mods, now) = (cx.ime_managed(), cx.mods(), cx.now());
+            let Some(gfx) = cx.gfx() else {
+                return FieldOutcome::Unused;
+            };
+            let (outcome, redraw) =
+                self.dispatch(managed, field, gfx, area, focused, mods, now, event);
+            self.settle(cx, outcome, redraw)
+        }
+
+        /// The managed (host input method) or plain route of one event.
+        #[allow(clippy::too_many_arguments)]
+        fn dispatch(
+            &mut self,
+            managed: bool,
+            field: &mut TextField,
+            gfx: &mut Gfx,
+            area: FieldArea,
+            focused: bool,
+            mods: Mods,
+            now: Instant,
+            event: &Event,
+        ) -> (FieldOutcome, bool) {
+            if managed {
+                self.route_managed(field, gfx, area, focused, mods, now, event)
+            } else {
+                self.route(field, gfx, area, focused, mods, now, event)
+            }
+        }
+
+        /// After an event: the timer, and a whole-window redraw when something changed.
+        fn settle<M: 'static>(
+            &mut self,
+            cx: &mut Cx<'_, M>,
+            outcome: FieldOutcome,
+            redraw: bool,
+        ) -> FieldOutcome {
             self.apply_timer(cx);
-            if outcome.redraw() {
+            if redraw || outcome.redraw() {
                 cx.request_redraw_all();
             }
             outcome
+        }
+
+        /// [`timer_fired`](Self::timer_fired) measured with the window's own [`Gfx`]
+        /// ([`Cx::gfx`]). [`FieldOutcome::Unused`] for another timer's name, and during a draw.
+        pub fn on_timer<M: 'static>(
+            &mut self,
+            cx: &mut Cx<'_, M>,
+            field: &mut TextField,
+            area: FieldArea,
+            name: &str,
+        ) -> FieldOutcome {
+            if name != self.timer {
+                return FieldOutcome::Unused;
+            }
+            let now = cx.now();
+            let Some(gfx) = cx.gfx() else {
+                return FieldOutcome::Unused;
+            };
+            let outcome = self.fired(field, gfx, area, now);
+            self.settle(cx, outcome, false)
+        }
+
+        /// The timer `name` came, without a window: [`fired`](Self::fired) when it is this
+        /// input's, [`FieldOutcome::Unused`] for any other name. The caller applies the timer.
+        pub(crate) fn fire_named(
+            &mut self,
+            field: &mut TextField,
+            gfx: &mut Gfx,
+            area: FieldArea,
+            name: &str,
+            now: Instant,
+        ) -> FieldOutcome {
+            if name != self.timer {
+                return FieldOutcome::Unused;
+            }
+            self.fired(field, gfx, area, now)
         }
 
         pub(crate) fn apply_timer<M: 'static>(&mut self, cx: &mut Cx<'_, M>) {

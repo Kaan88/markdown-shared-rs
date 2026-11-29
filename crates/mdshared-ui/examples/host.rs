@@ -5,7 +5,9 @@
 //!
 //! One window: a title row with the caption buttons (drag it, double-click it, rest on the
 //! maximize button for the snap layouts), frosted over Mica where the system shows it (Windows
-//! only; elsewhere the title row stays flat); a button
+//! only; elsewhere the title row stays flat), and a search field in it (a `FramedField` routed
+//! by `on_event` with the window's own `Gfx`, which redraws only itself and its edit menu, and
+//! leaves at least `chrome::DRAG_MIN` of the row empty for the drag); a button
 //! with a tooltip after a delay; a text field whose caret blinks at the system's rate; and a
 //! worker thread that sends a message every second through the host's proxy. Each frame prints
 //! the rectangle it drew, and each thing the window does is printed, so a run with nobody
@@ -19,11 +21,12 @@ use mdshared_app::backdrop::Backdrop;
 #[cfg(feature = "a11y")]
 use mdshared_ui::a11y;
 use mdshared_ui::chrome::{self, WinButton};
+use mdshared_ui::controls::field::{self, FramedField};
 use mdshared_ui::cursor::Cursor;
 use mdshared_ui::gfx::{Face, Painter, Rect};
 use mdshared_ui::host::{self, App, Button, Config, Cx, Event};
 use mdshared_ui::overlay::Bubble;
-use mdshared_ui::textfield::{FieldColors, TextField};
+use mdshared_ui::textfield::{FieldColors, FieldInput, FieldOutcome, TextField};
 use mdshared_ui::theme::{DARK, LIGHT, Palette};
 use mdshared_ui::{platform, window};
 
@@ -41,12 +44,19 @@ enum Msg {
 enum Target {
     Title,
     Caption(WinButton),
+    Search,
     Hello,
     Field,
 }
 
 struct Demo {
     pal: Palette,
+    /// The title row's search field, and its pointer selection and edit menu.
+    search: FramedField,
+    search_input: FieldInput,
+    search_focused: bool,
+    /// The pointer is over the search field's clear button.
+    over_clear: bool,
     field: TextField,
     field_focused: bool,
     /// The field's caret stops, from the last frame (the painter measures them).
@@ -77,6 +87,21 @@ fn caption(w: f32, b: WinButton) -> Rect {
     chrome::win_button_rect(w, n)
 }
 
+/// Where the title row's search field starts (after the title), its widest, and its narrowest
+/// before it is left out.
+const SEARCH_X: f32 = 180.0;
+const SEARCH_W: f32 = 280.0;
+const SEARCH_MIN: f32 = 80.0;
+
+/// The title row's search field: after the title, and short of the caption buttons by at least
+/// [`chrome::DRAG_MIN`] of empty row, so the row can still be dragged, double-clicked and
+/// snapped. `None` when the window is too narrow for a usable field.
+fn search_rect(w: f32) -> Option<Rect> {
+    let right = caption(w, WinButton::Min).x - chrome::DRAG_MIN;
+    let width = (right - SEARCH_X).min(SEARCH_W);
+    (width >= SEARCH_MIN).then(|| Rect::new(SEARCH_X, 6.0, width, chrome::TITLE_H - 12.0))
+}
+
 const HELLO: Rect = Rect::new(24.0, 72.0, 140.0, 32.0);
 const FIELD: Rect = Rect::new(24.0, 128.0, 320.0, 32.0);
 const FOOTER: Rect = Rect::new(24.0, 180.0, 600.0, 24.0);
@@ -97,7 +122,10 @@ impl Demo {
                 return Some(Target::Caption(b));
             }
         }
-        if title_row(w).contains(x, y) {
+        // The field's hit comes before the title row's, which takes the rest of the row.
+        if search_rect(w).is_some_and(|r| r.contains(x, y)) {
+            Some(Target::Search)
+        } else if title_row(w).contains(x, y) {
             Some(Target::Title)
         } else if HELLO.contains(x, y) {
             Some(Target::Hello)
@@ -112,6 +140,7 @@ impl Demo {
         match t {
             Target::Title => title_row(w),
             Target::Caption(b) => caption(w, b),
+            Target::Search => search_rect(w).unwrap_or_default(),
             Target::Hello => HELLO,
             Target::Field => FIELD,
         }
@@ -134,6 +163,30 @@ impl Demo {
         {
             cx.wake_at(since + TIP_DELAY);
         }
+    }
+
+    /// Gives the title row's search field first refusal of an event; true when it took it.
+    /// It measures with the window's own `Gfx` and asks to redraw only itself and its menu,
+    /// so what its answer changes elsewhere (the body field's focus) is redrawn here.
+    fn search_event(&mut self, cx: &mut Cx<'_, Msg>, event: &Event) -> bool {
+        let Some(r) = search_rect(cx.size().0) else {
+            return false;
+        };
+        let outcome =
+            self.search
+                .on_event(cx, &mut self.search_input, r, self.search_focused, event);
+        match outcome {
+            FieldOutcome::Focus => {
+                self.hide_tip(cx);
+                self.search_focused = true;
+                if std::mem::take(&mut self.field_focused) {
+                    cx.request_redraw(FIELD);
+                }
+            }
+            FieldOutcome::Edited => println!("search: {:?}", self.search.text()),
+            _ => {}
+        }
+        outcome.taken()
     }
 
     fn hide_tip(&mut self, cx: &mut Cx<'_, Msg>) {
@@ -186,6 +239,9 @@ impl App for Demo {
     #[allow(deprecated)]
     fn event(&mut self, cx: &mut Cx<'_, Msg>, event: Event) {
         let w = cx.size().0;
+        if self.search_event(cx, &event) {
+            return;
+        }
         match event {
             Event::PointerMove { x, y } => {
                 let t = self.target(w, x, y);
@@ -197,7 +253,15 @@ impl App for Demo {
                     self.hover_since = (t == Some(Target::Hello)).then(|| cx.now());
                     self.timers(cx);
                 }
-                cx.set_cursor(if t == Some(Target::Field) {
+                let over_clear = search_rect(w)
+                    .and_then(|r| self.search.clear_rect(r))
+                    .is_some_and(|c| c.contains(x, y));
+                if over_clear != self.over_clear {
+                    self.over_clear = over_clear;
+                    Self::redraw(cx, Some(Target::Search));
+                }
+                let text = t == Some(Target::Field) || (t == Some(Target::Search) && !over_clear);
+                cx.set_cursor(if text || self.search_input.is_dragging() {
                     Cursor::Text
                 } else {
                     Cursor::Default
@@ -220,6 +284,10 @@ impl App for Demo {
                 self.field_focused = t == Some(Target::Field);
                 if was != self.field_focused {
                     cx.request_redraw(FIELD);
+                }
+                // The search field answered its own presses; one anywhere else takes its focus.
+                if std::mem::take(&mut self.search_focused) {
+                    Self::redraw(cx, Some(Target::Search));
                 }
                 match t {
                     Some(Target::Title) if clicks == 2 => cx.title_double_click(),
@@ -318,6 +386,12 @@ impl App for Demo {
         }
     }
 
+    fn timer_fired(&mut self, cx: &mut Cx<'_, Msg>, name: &str) {
+        if let Some(r) = search_rect(cx.size().0) {
+            self.search.on_timer(cx, &mut self.search_input, r, name);
+        }
+    }
+
     fn message(&mut self, cx: &mut Cx<'_, Msg>, m: Msg) {
         let Msg::Tick(n) = m;
         self.ticks = n;
@@ -346,8 +420,30 @@ impl App for Demo {
             title.cy(),
             "mdshared-ui host",
             pal.text,
-            w / 2.0,
+            SEARCH_X - 24.0,
         );
+        if let Some(r) = search_rect(w) {
+            let look = field::Look {
+                focused: self.search_focused && cx.focused(),
+                hovered_clear: self.over_clear,
+                pressed_clear: self.search.clear_held(),
+                high_contrast: cx.high_contrast(),
+                ..field::Look::default()
+            };
+            field::draw_blinking(
+                p,
+                &pal,
+                cx.anim(),
+                "search",
+                self.blink,
+                r,
+                &mut self.search,
+                look,
+            );
+            if look.focused {
+                cx.animating(r);
+            }
+        }
         for b in [WinButton::Min, WinButton::Max, WinButton::Close] {
             let t = Some(Target::Caption(b));
             chrome::draw_win_button(
@@ -424,23 +520,37 @@ impl App for Demo {
                 Bubble::tip(p, TIP_TEXT, HELLO, w, h).draw(p, &pal);
             }
         }
+        // The search field's edit menu, over everything else.
+        self.search_input
+            .draw_menu(p, &pal, Rect::new(0.0, 0.0, w, h));
     }
 
     #[cfg(feature = "a11y")]
     fn accessibility(&mut self, cx: &mut Cx<'_, Msg>, tree: &mut a11y::Tree) -> accesskit::NodeId {
         // Under `a11y::window` the bounds are logical px: its transform scales them.
         let root = tree.root();
-        let (hello, field) = (a11y::id("Hello"), a11y::id("Field"));
-        tree.add(
-            root,
-            a11y::window(cx.title(), cx.scale(), vec![hello, field]),
-        );
+        let (hello, field, search) = (a11y::id("Hello"), a11y::id("Field"), a11y::id("Search"));
+        let mut kids = vec![hello, field];
+        if let Some(r) = search_rect(cx.size().0) {
+            kids.insert(0, search);
+            tree.add(
+                search,
+                a11y::text_input("Search", "Search", r, self.search.text(), false),
+            );
+        }
+        tree.add(root, a11y::window(cx.title(), cx.scale(), kids));
         tree.add(hello, a11y::button("Say hello", "Hello", HELLO, false));
         tree.add(
             field,
             a11y::text_input("Text", "Field", FIELD, self.field.text(), false),
         );
-        if self.field_focused { field } else { root }
+        if self.search_focused {
+            search
+        } else if self.field_focused {
+            field
+        } else {
+            root
+        }
     }
 }
 
@@ -459,6 +569,12 @@ fn main() {
     }
     let demo = Demo {
         pal,
+        search: FramedField::new()
+            .with_icon(mdshared_ui::glyph::SEARCH)
+            .with_placeholder("Search"),
+        search_input: FieldInput::new(),
+        search_focused: false,
+        over_clear: false,
         field: TextField::new(),
         field_focused: true,
         stops: Vec::new(),
