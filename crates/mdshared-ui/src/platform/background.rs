@@ -464,6 +464,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "shows real windows (off screen, never activated); AGENTS.md keeps the default run headless. Run with: cargo test -p mdshared-ui --features host --lib -- --ignored platform::background"]
     fn a_hidden_window_stays_hidden_through_minimize_and_restore() {
         let hwnd = framed_window();
         assert!(keep(hwnd as isize));
@@ -502,6 +503,7 @@ mod tests {
     /// Both windows are shown (off every screen, without activating): the Z order of windows
     /// on screen is what a restore would change.
     #[test]
+    #[ignore = "shows real windows (off screen, never activated); AGENTS.md keeps the default run headless. Run with: cargo test -p mdshared-ui --features host --lib -- --ignored platform::background"]
     fn a_restore_to_normal_size_does_not_raise_the_window() {
         let (kept, other) = (framed_window(), framed_window());
         assert!(keep(kept as isize));
