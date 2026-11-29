@@ -9,9 +9,23 @@
 //! limit set from the deadline. One easy handle is made per request and dropped after it, so a
 //! [`Session`] may be used from any thread and nothing is kept alive between requests.
 //!
+//! # The private-address rule
+//!
+//! When the rule is on, libcurl is asked to let this module open every socket it connects
+//! (`CURLOPT_OPENSOCKETFUNCTION`). libcurl calls it after its own name resolution, once for each
+//! address it tries, with that address; [`open_socket`] makes no socket for an address that
+//! `address::blocked` names, so libcurl cannot connect there, whatever the name resolved to and
+//! whenever. When every address was refused, the request fails with [`Error::Private`]; a name
+//! with both kinds of address can load from an allowed one, and the blocked ones are never
+//! contacted. Through a proxy (libcurl reads `http_proxy`, `https_proxy`, `all_proxy` and
+//! `no_proxy` from the environment) the socket is the proxy's: a proxy on a blocked address is
+//! refused like any other, and the target is then reached by the proxy, by name, where this
+//! module cannot see it.
+//!
 //! Every `unsafe` block of the crate on this platform is in this module.
 
-use std::ffi::{CStr, CString, c_char, c_int, c_long, c_void};
+use std::ffi::{CStr, CString, c_char, c_int, c_long, c_uint, c_void};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::ptr::null_mut;
 use std::sync::OnceLock;
 use std::time::Instant;
@@ -47,6 +61,11 @@ const CURLOPT_MAXFILESIZE_LARGE: c_int = 30117;
 const CURLOPT_PROTOCOLS_STR: c_int = 10318;
 const CURLOPT_REDIR_PROTOCOLS_STR: c_int = 10319;
 const CURLOPT_HTTPAUTH: c_int = 107;
+const CURLOPT_OPENSOCKETFUNCTION: c_int = 20163;
+const CURLOPT_OPENSOCKETDATA: c_int = 10164;
+/// `CURLSOCKTYPE_IPCXN`: a socket for an outgoing connection, the only kind asked for here.
+const CURLSOCKTYPE_IPCXN: c_int = 0;
+const CURL_SOCKET_BAD: c_int = -1;
 const CURLAUTH_NONE: c_long = 0;
 /// `CURLPROTO_HTTP | CURLPROTO_HTTPS`, for libcurl older than 7.85 which lacks the `_STR` options.
 const CURLPROTO_HTTP_HTTPS: c_long = 1 | 2;
@@ -61,6 +80,18 @@ const MAX_HEADER_VALUE: usize = 8 * 1024;
 
 type SetOpt = unsafe extern "C" fn(Handle, c_int, ...) -> c_int;
 type WriteCb = extern "C" fn(*const u8, usize, usize, *mut c_void) -> usize;
+type OpenSocketCb = extern "C" fn(*mut c_void, c_int, *mut CurlSockaddr) -> c_int;
+
+/// `struct curl_sockaddr` from <curl/curl.h>. `addr` is declared as a `struct sockaddr`, but
+/// libcurl stores the whole address there, `addrlen` bytes of it (a `sockaddr_in6` is longer).
+#[repr(C)]
+struct CurlSockaddr {
+    family: c_int,
+    socktype: c_int,
+    protocol: c_int,
+    addrlen: c_uint,
+    addr: libc::sockaddr,
+}
 
 /// The libcurl entry points this module uses. The library is never unloaded.
 struct Api {
@@ -197,6 +228,8 @@ struct Transfer {
     stopped: Option<Error>,
     /// A body that is not wanted (status other than 200) was refused.
     skipped: bool,
+    /// [`open_socket`] refused an address under the private-address rule.
+    refused: bool,
 }
 
 fn header_value(slot: &mut Option<String>, value: &str, stopped: &mut Option<Error>) {
@@ -240,6 +273,84 @@ fn receive(
         }
     })
     .unwrap_or(0)
+}
+
+/// libcurl's request for a socket to connect to `address`: none (`CURL_SOCKET_BAD`) for an address
+/// the private-address rule refuses, for one that is not IPv4 or IPv6, or for anything but an
+/// outgoing connection; otherwise a socket made as libcurl would make it, close-on-exec.
+extern "C" fn open_socket(user: *mut c_void, purpose: c_int, address: *mut CurlSockaddr) -> c_int {
+    std::panic::catch_unwind(|| {
+        if user.is_null() || address.is_null() || purpose != CURLSOCKTYPE_IPCXN {
+            return CURL_SOCKET_BAD;
+        }
+        // SAFETY: libcurl passes a valid `curl_sockaddr` whose `addr` holds `addrlen` bytes of
+        // the address, read through the raw pointer it gave (`peer_ip`), and the userdata
+        // installed by `get`, a live `Transfer` used only by this thread during the transfer.
+        let (ip, family, socktype, protocol, transfer) = unsafe {
+            (
+                peer_ip(address),
+                (*address).family,
+                (*address).socktype,
+                (*address).protocol,
+                &mut *user.cast::<Transfer>(),
+            )
+        };
+        if ip.is_none_or(crate::address::blocked) {
+            transfer.refused = true;
+            return CURL_SOCKET_BAD;
+        }
+        new_socket(family, socktype, protocol)
+    })
+    .unwrap_or(CURL_SOCKET_BAD)
+}
+
+/// The IP address in a `curl_sockaddr`, or `None` for another family or a short length.
+///
+/// # Safety
+/// `address` must point to a valid `curl_sockaddr` whose `addr` holds `addrlen` readable bytes.
+unsafe fn peer_ip(address: *const CurlSockaddr) -> Option<IpAddr> {
+    // SAFETY: the caller's contract; the address bytes are read unaligned through a pointer
+    // derived from `address`, never through a reference to the shorter `sockaddr` field.
+    unsafe {
+        let len = (*address).addrlen as usize;
+        let addr = (&raw const (*address).addr).cast::<u8>();
+        match (*address).family {
+            libc::AF_INET if len >= size_of::<libc::sockaddr_in>() => {
+                let sin = addr.cast::<libc::sockaddr_in>().read_unaligned();
+                Some(IpAddr::V4(Ipv4Addr::from(u32::from_be(
+                    sin.sin_addr.s_addr,
+                ))))
+            }
+            libc::AF_INET6 if len >= size_of::<libc::sockaddr_in6>() => {
+                let sin6 = addr.cast::<libc::sockaddr_in6>().read_unaligned();
+                Some(IpAddr::V6(Ipv6Addr::from(sin6.sin6_addr.s6_addr)))
+            }
+            _ => None,
+        }
+    }
+}
+
+/// `socket(family, socktype, protocol)`, close-on-exec so a program the application starts does
+/// not inherit it; `CURL_SOCKET_BAD` when the system refuses.
+fn new_socket(family: c_int, socktype: c_int, protocol: c_int) -> c_int {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        // SAFETY: plain system call with integer arguments.
+        let fd = unsafe { libc::socket(family, socktype | libc::SOCK_CLOEXEC, protocol) };
+        if fd < 0 { CURL_SOCKET_BAD } else { fd }
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    {
+        // SAFETY: plain system calls with integer arguments, on the descriptor just made.
+        unsafe {
+            let fd = libc::socket(family, socktype, protocol);
+            if fd < 0 {
+                return CURL_SOCKET_BAD;
+            }
+            libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
+            fd
+        }
+    }
 }
 
 fn parse_header(t: &mut Transfer, line: &[u8]) -> usize {
@@ -323,13 +434,15 @@ impl Session {
     /// One GET of `url`, no redirects followed, finished or abandoned by `deadline`.
     /// `extra_headers` are complete `Name: value` lines the caller has checked for CR/LF. The body
     /// is read only for status 200 and fails with [`Error::TooLarge`] as soon as it would exceed
-    /// `max_bytes`.
+    /// `max_bytes`. Without `allow_private`, the private-address rule applies (see the module
+    /// documentation): [`Error::Private`] when every address tried was refused.
     pub fn get(
         &self,
         url: &Url,
         extra_headers: &[String],
         deadline: Instant,
         max_bytes: usize,
+        allow_private: bool,
     ) -> Result<Response, Error> {
         let left = deadline.saturating_duration_since(Instant::now());
         if left.is_zero() {
@@ -388,6 +501,16 @@ impl Session {
         let state: *mut c_void = (&mut transfer as *mut Transfer).cast();
         set(easy.ptr(CURLOPT_HEADERDATA, state));
         set(easy.ptr(CURLOPT_WRITEDATA, state));
+        if !allow_private {
+            set(easy.ptr(CURLOPT_OPENSOCKETDATA, state));
+            // SAFETY: the callback has the signature libcurl documents for this option, passed as
+            // a function pointer through the variadic option setter. A libcurl that refuses the
+            // option fails the request here (`rc`), so the rule is never silently off.
+            set(unsafe {
+                let open: OpenSocketCb = open_socket;
+                (self.api.easy_setopt)(easy.handle, CURLOPT_OPENSOCKETFUNCTION, open)
+            });
+        }
         // SAFETY: the callbacks have the signatures libcurl documents; they are passed as
         // function pointers through the variadic option setter.
         unsafe {
@@ -415,6 +538,9 @@ impl Session {
 
         if let Some(e) = transfer.stopped {
             return Err(e);
+        }
+        if code != 0 && transfer.refused {
+            return Err(Error::Private);
         }
         match code {
             0 => {}

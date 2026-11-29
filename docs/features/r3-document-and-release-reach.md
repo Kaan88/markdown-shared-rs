@@ -115,3 +115,70 @@ longer add a path or an option; an older receiver (the old payload reader, which
 that opens nothing, with `forward` false, `deliver_request` `Older` and the ordinary half not
 sent. `sister/raw.rs`: escaping and WTF-8 against their inverses and malformed input. The names
 are `cfg`'d: bytes `caf\xe9 \xff` on Unix, an unpaired U+D800 on Windows.
+
+## No image downloads to this machine or the local network (review minor 5)
+
+**Before.** `mdshared_fetch::Fetcher` had no rule on addresses: an image URL in a document made
+the viewer GET `http://127.0.0.1:<port>/`, a router's page at `http://192.168.1.1/`, or any
+host on the local network, directly, by a redirect or by a name that resolves there. The module
+doc called it a product decision.
+
+**After.** By default a `Fetcher` connects to no loopback (127/8, ::1), private (RFC 1918;
+RFC 4193 fc00::/7 and the retired fec0::/10), link-local (169.254/16, fe80::/10), carrier-grade
+NAT (100.64/10), "this network" (0/8) or unspecified (::) address, nor to an IPv6 address that
+carries such an IPv4 one (mapped, compatible, NAT64 `64:ff9b::/96`). The rule judges addresses
+after name resolution, on every hop, so a redirect or a name that resolves to such an address
+fails like an unreachable server (`State::Failed`, retried after the usual delay). New:
+`Fetcher::allow_private_addresses(&self, allowed: bool)`, which turns the rule off (and on again)
+for downloads that start after it; call `retry_failed` after it to try failed URLs at once.
+`fetch_file`, the updater's download, has no rule (its URL is the application's own, or one
+the person typed; the macOS installation trial uses `https://localhost`).
+
+Where the check sits, per transport (`address.rs`, `curl.rs`, `winhttp.rs`):
+
+- **libcurl (Linux, macOS):** `CURLOPT_OPENSOCKETFUNCTION`. libcurl calls back after its own
+  resolution, once per address it tries, with the address; a blocked one gets no socket, so no
+  connection is made. Sound against DNS rebinding: there is no second lookup to win. A name with
+  both kinds of address can load from the allowed one. The callback makes the socket itself
+  (close-on-exec), which is why `libc` (`=0.2.191`, already in `Cargo.lock` for
+  `mdshared-pty` and `mdshared-app`) is now a dependency of `mdshared-fetch` off Windows.
+- **WinHTTP (Windows):** synchronous WinHTTP resolves, connects and sends in one call with no
+  hook between, so the crate resolves the name itself (the system resolver, on a thread bounded
+  by the download's deadline), refuses the name if any of its addresses is blocked, and pins the
+  connection to one checked address with `WINHTTP_OPTION_RESOLUTION_HOSTNAME`, trying the next on
+  a failed connection. WinHTTP then never looks the name up; the `Host` header, SNI and the
+  certificate check keep the URL's name. Sound against rebinding where WinHTTP knows the option.
+  **The gap:** on a Windows build whose WinHTTP does not know it (not every Windows build has the
+  option; the Windows 11 build these changes ran on has it), setting it fails and the request goes on unpinned,
+  checked on the crate's own resolution only, and WinHTTP's own lookup a moment later could give
+  another answer. No sound check is possible there in synchronous WinHTTP, which reports where it
+  connected only after the request was sent.
+- **Proxies.** Through libcurl's environment proxy, the socket is the proxy's: a proxy on a
+  blocked address is refused, and a public one reaches the target by name where the crate cannot
+  see it. WinHTTP's own proxy setting (`netsh winhttp`) likewise reaches the target itself; the
+  check is then on the crate's resolution of the name. A network where only the proxy can resolve
+  names gets no document images on Windows unless the application allows private addresses.
+
+**Who is affected.** An application that shows documents with images served from the user's
+own machine or network (a local image server, an intranet wiki's pictures, a NAS) now shows the
+failed placeholder for them until it calls `allow_private_addresses(true)`, for example behind a
+setting. Images from public servers load as before. On Windows each download now resolves its
+name once more on a short-lived thread before WinHTTP connects.
+
+**Tests.** `address.rs`: every range and its neighbours, IPv6 with carried IPv4 addresses, a sweep
+of the IPv4 space against the ranges written as prefixes, `localhost`, and (Windows) resolution
+refusing a blocked address, a name with no address and a passed deadline. `tests.rs`: a document
+URL to the loopback test server, by address and by `localhost`, fails with no connection made,
+loads once allowed and fails again once disallowed; the update download has no rule;
+(Windows) WinHTTP pinned to 127.0.0.1 reaches the server for the unresolvable `pinned.invalid`,
+which shows the pin is honoured, and keeps the name in `Host`. Not run: the libcurl transport
+(it was only compiled here; CI's Linux and macOS runners run the same tests), https through the
+pin (no TLS server in the tests), a Windows build without the option, and any proxy.
+
+## Run and not run
+
+Run on Windows 11: `cargo fmt --all --check`; the clippy and release test commands listed in
+AGENTS.md (results in the report of 2026-11-29); `check-catalogue.sh` and `check-unsafe.sh`.
+Type-checked, not run, for `x86_64-unknown-linux-gnu` and `x86_64-apple-darwin` with a stub
+`pkg-config`: `mdshared-app` and `mdshared-fetch`. Not run on Linux or macOS. mdview and mdedit
+were not built against these changes; each section says what they would have to do.

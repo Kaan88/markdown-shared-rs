@@ -40,6 +40,7 @@ motion ([ANIMATION.md](ANIMATION.md)).
 - **Paste HTML as Markdown:** [`mdshared-app`'s `html_md`](#application-plumbing-mdshared-app-mdshared-fetch).
 - **Hand files or unsaved text to a running window:** [`single` and `sister`](#application-plumbing-mdshared-app-mdshared-fetch) authenticate before sending, with a private runtime fallback and bounded file batches; legacy peers get liveness checks only.
 - **Find the file a Linux update can replace:** [`updater::installed_files`](#application-plumbing-mdshared-app-mdshared-fetch) verifies the executable's mount, that it is the application the image's `AppRun` starts, the AppImage runtime's file identity and that the mounted filesystem is the one inside that file.
+- **Download a document's images, or let them come from the user's own network:** [`mdshared_fetch::Fetcher`](#application-plumbing-mdshared-app-mdshared-fetch) refuses loopback, private, link-local and carrier-grade NAT addresses by default; `Fetcher::allow_private_addresses(true)` lets them through.
 - **Update an AppImage on a filesystem without `flock`:** [`updater::install`](#application-plumbing-mdshared-app-mdshared-fetch) uses an [exclusive claim beside the verified image](LINUX.md#appimage-self-update).
 - **Accept files dropped from Explorer, Finder or a file manager:** the [`host`](#platform-mdshared-ui)'s `Event::FileDropped` (no position: the whole window is the target) and [`dnd::FileHover`](#list-and-layout-models-mdshared-ui); dragging files out to other applications is not yet built ([ROADMAP L8](ROADMAP.md#lists-menus-and-input)).
 - **Reorder rows by dragging, or drop things onto a folder:** [`dnd::Drag`](#list-and-layout-models-mdshared-ui) and `dnd::place`; `dnd::AutoScroll` scrolls a list while dragging near its edge.
@@ -282,7 +283,7 @@ No window system. All of it is usable from a test with a temporary folder.
 | `update`, `updater`, `selfupdate`, `relaunch`, `appimage` | Updating the application in place: manifest and SHA-256, download and check, the file swap, restarting; Linux verifies the running AppImage before swapping or cleaning up, swaps the files it holds, and uses an exclusive filesystem claim with or without `flock`. Retired hard-linked copies are unlinked without touching their other names | `updater::App`, `check`, `install`, `Stage`, `allow_manifest_env` (a release build reads `App::manifest_env` only after it); `update::Version`, `verify_sha256_file`; `relaunch::spawn` |
 | `crash` | Crash reports written at a panic or a fatal fault, offered at the next start | `install`, `pending`, `report_text` |
 | `backdrop` | The "Window backdrop" setting's type and words | `Backdrop` |
-| `mdshared_fetch` | Downloading untrusted `http(s)` URLs with strict limits and a disk cache; one file for an update | `Fetcher`, `State`, `fetch_file`, `ImageRequests` |
+| `mdshared_fetch` | Downloading untrusted `http(s)` URLs with strict limits and a disk cache, never to this machine or the local network unless allowed (judged after name resolution); one file for an update | `Fetcher`, `State`, `Fetcher::allow_private_addresses`, `fetch_file`, `ImageRequests` |
 
 ## Terminal (`mdshared-term`)
 

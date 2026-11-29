@@ -16,21 +16,38 @@
 //! the handle is only ever used through [`Request::call`], which refuses to start a call once the
 //! deadline has passed, and the watchdog only closes the handle while a call is running; otherwise
 //! the handle is closed by the worker when the request is dropped. Either way it is closed once.
+//!
+//! # The private-address rule
+//!
+//! Synchronous WinHTTP resolves the name and connects inside `WinHttpSendRequest`, which also
+//! sends the request, and offers no hook between the two. So when the rule is on, [`Session::get`]
+//! resolves the name itself (`address::resolve`), refuses it if any address is blocked, and pins
+//! the connection to one checked address with `WINHTTP_OPTION_RESOLUTION_HOSTNAME`: WinHTTP then
+//! resolves that address literal instead of the name, and keeps the name for the `Host` header,
+//! SNI and the certificate check. A name that resolves to something else a moment later (DNS
+//! rebinding) is never looked up again. Each checked address is tried in turn while the
+//! connection fails. Where WinHTTP does not know the option (Windows builds older than the one
+//! that added it), setting it fails and the request goes on unpinned: then the check is on this
+//! crate's resolution only, and WinHTTP's own lookup, a moment later, could give another answer.
+//! That gap is not closed; the request is sent before WinHTTP reports where it connected. A proxy
+//! (WinHTTP's own setting, `netsh winhttp`) reaches the target itself, by name.
 
 use std::ffi::c_void;
+use std::net::IpAddr;
 use std::ptr::{NonNull, null, null_mut};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::Instant;
 
 use windows_sys::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, GetLastError};
 use windows_sys::Win32::Networking::WinHttp::{
-    ERROR_WINHTTP_HEADER_NOT_FOUND, ERROR_WINHTTP_TIMEOUT, WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
-    WINHTTP_AUTOLOGON_SECURITY_LEVEL_HIGH, WINHTTP_DISABLE_AUTHENTICATION, WINHTTP_DISABLE_COOKIES,
-    WINHTTP_DISABLE_REDIRECTS, WINHTTP_FLAG_SECURE, WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2,
-    WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_3, WINHTTP_OPTION_AUTOLOGON_POLICY,
-    WINHTTP_OPTION_CLIENT_CERT_CONTEXT, WINHTTP_OPTION_DISABLE_FEATURE,
-    WINHTTP_OPTION_RECEIVE_RESPONSE_TIMEOUT, WINHTTP_OPTION_RECEIVE_TIMEOUT,
-    WINHTTP_OPTION_REDIRECT_POLICY, WINHTTP_OPTION_REDIRECT_POLICY_NEVER,
+    ERROR_WINHTTP_CANNOT_CONNECT, ERROR_WINHTTP_HEADER_NOT_FOUND, ERROR_WINHTTP_TIMEOUT,
+    WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_AUTOLOGON_SECURITY_LEVEL_HIGH,
+    WINHTTP_DISABLE_AUTHENTICATION, WINHTTP_DISABLE_COOKIES, WINHTTP_DISABLE_REDIRECTS,
+    WINHTTP_FLAG_SECURE, WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2, WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_3,
+    WINHTTP_OPTION_AUTOLOGON_POLICY, WINHTTP_OPTION_CLIENT_CERT_CONTEXT,
+    WINHTTP_OPTION_DISABLE_FEATURE, WINHTTP_OPTION_RECEIVE_RESPONSE_TIMEOUT,
+    WINHTTP_OPTION_RECEIVE_TIMEOUT, WINHTTP_OPTION_REDIRECT_POLICY,
+    WINHTTP_OPTION_REDIRECT_POLICY_NEVER, WINHTTP_OPTION_RESOLUTION_HOSTNAME,
     WINHTTP_OPTION_SECURE_PROTOCOLS, WINHTTP_QUERY_CONTENT_LENGTH, WINHTTP_QUERY_ETAG,
     WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_LAST_MODIFIED, WINHTTP_QUERY_LOCATION,
     WINHTTP_QUERY_STATUS_CODE, WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest,
@@ -293,14 +310,44 @@ impl Session {
     /// One GET of `url`, no redirects followed, finished or abandoned by `deadline`.
     /// `extra_headers` are complete `Name: value` lines the caller has checked for CR/LF. The body
     /// is read only for status 200 and fails with [`Error::TooLarge`] as soon as it would exceed
-    /// `max_bytes`.
+    /// `max_bytes`. Without `allow_private`, the private-address rule applies (see the module
+    /// documentation): [`Error::Private`] for a blocked address, [`Error::Resolve`] for a name
+    /// with none.
     pub fn get(
         &self,
         url: &Url,
         extra_headers: &[String],
         deadline: Instant,
         max_bytes: usize,
+        allow_private: bool,
     ) -> Result<Response, Error> {
+        if allow_private {
+            return self.get_via(url, extra_headers, deadline, max_bytes, None);
+        }
+        let checked = crate::address::resolve(url.connect_host(), url.port, deadline)?;
+        let mut last = Error::Resolve;
+        for address in checked {
+            match self.get_via(url, extra_headers, deadline, max_bytes, Some(address.ip())) {
+                Err(Error::Os(ERROR_WINHTTP_CANNOT_CONNECT)) => {
+                    last = Error::Os(ERROR_WINHTTP_CANNOT_CONNECT);
+                }
+                done => return done,
+            }
+        }
+        Err(last)
+    }
+
+    /// [`Session::get`] connecting to `pin` when one is given (and WinHTTP knows how), else to
+    /// whatever WinHTTP resolves the URL's host to.
+    pub(crate) fn get_via(
+        &self,
+        url: &Url,
+        extra_headers: &[String],
+        deadline: Instant,
+        max_bytes: usize,
+        pin: Option<IpAddr>,
+    ) -> Result<Response, Error> {
+        let pinned = pin.map(|ip| wide(&ip.to_string()));
         let host = wide(url.connect_host());
         // SAFETY: the session handle is open; `host` is NUL-terminated and outlives the call.
         // WinHttpConnect only records the server; nothing goes on the network yet.
@@ -354,6 +401,17 @@ impl Session {
                         null(),
                         0,
                     ))?;
+                }
+                if let Some(pinned) = &pinned {
+                    // `pinned` is a NUL-terminated address literal that outlives the call; the
+                    // length is in characters, without the NUL. A WinHTTP that does not know the
+                    // option refuses it, and the request goes on unpinned (module documentation).
+                    let _ = WinHttpSetOption(
+                        h,
+                        WINHTTP_OPTION_RESOLUTION_HOSTNAME,
+                        pinned.as_ptr().cast(),
+                        (pinned.len() - 1) as u32,
+                    );
                 }
                 set_timeouts(h, deadline)?;
                 // `headers` is NUL-terminated (length -1 says so) and outlives the call; there is
