@@ -32,12 +32,29 @@ pub(super) fn points(width: u32, height: u32) -> Option<(u32, u32)> {
 /// size for a screen of one pixel a point and for one of two (a Retina screen). `None` for a
 /// picture with a zero side or whose pixels do not match its size.
 pub(super) fn pictures(image: &Image) -> Option<((u32, u32), [Image; 2])> {
-    let (w, h) = points(image.width, image.height)?;
-    let bytes = u64::from(image.width) * u64::from(image.height) * 4;
-    if image.rgba.len() as u64 != bytes {
-        return None;
-    }
-    Some(((w, h), [image.scaled(w, h)?, image.scaled(2 * w, 2 * h)?]))
+    from_sizes(std::slice::from_ref(image))
+}
+
+/// [`pictures`] of one picture drawn at several sizes: the size in points is the largest one's,
+/// and each screen's picture is resampled from the smallest that is at least as large as it
+/// needs, or else from the largest, so a picture given at exactly that size is used as it is.
+/// A picture with a zero side or whose pixels do not match its size is passed over; `None` when
+/// none is left.
+pub(super) fn from_sizes(images: &[Image]) -> Option<((u32, u32), [Image; 2])> {
+    let area = |i: &Image| u64::from(i.width) * u64::from(i.height);
+    let whole = |i: &&Image| area(i) > 0 && i.rgba.len() as u64 == area(i) * 4;
+    let largest = images.iter().filter(whole).max_by_key(|i| area(i))?;
+    let (w, h) = points(largest.width, largest.height)?;
+    let at = |tw: u32, th: u32| {
+        images
+            .iter()
+            .filter(whole)
+            .filter(|i| i.width >= tw && i.height >= th)
+            .min_by_key(|i| area(i))
+            .unwrap_or(largest)
+            .scaled(tw, th)
+    };
+    Some(((w, h), [at(w, h)?, at(2 * w, 2 * h)?]))
 }
 
 /// A row of the menu as an `NSMenu` takes it.
@@ -141,6 +158,36 @@ mod tests {
         assert_eq!((two.width, two.height), (36, 36));
         assert_eq!(one.pixel(9, 9), Some([255, 0, 0, 255]));
         assert_eq!(two.pixel(35, 35), Some([255, 0, 0, 255]));
+    }
+
+    #[test]
+    fn a_glyph_given_at_both_sizes_is_used_as_it_is_in_either_order() {
+        let solid = |side: u32, alpha: u8| {
+            let rgba = [0, 0, 0, alpha].repeat((side * side) as usize);
+            Image::new(side, side, rgba).unwrap()
+        };
+        let (one, two) = (solid(18, 40), solid(36, 200));
+        for list in [[one.clone(), two.clone()], [two.clone(), one.clone()]] {
+            let (size, [a, b]) = from_sizes(&list).unwrap();
+            assert_eq!(size, (18, 18));
+            assert_eq!((&a.rgba, &b.rgba), (&one.rgba, &two.rgba));
+        }
+        // Between the two sizes: both screens are drawn from the next one up.
+        let (_, [a, b]) = from_sizes(&[solid(24, 90), solid(64, 10)]).unwrap();
+        assert_eq!(
+            (a.pixel(0, 0), b.pixel(0, 0)),
+            (Some([0, 0, 0, 90]), Some([0, 0, 0, 10]))
+        );
+        // Only a small one: enlarged. A damaged one beside it is passed over.
+        let mut damaged = solid(36, 1);
+        damaged.rgba.clear();
+        let (_, [a, b]) = from_sizes(&[damaged.clone(), solid(18, 40)]).unwrap();
+        assert_eq!(
+            (a.width, b.width, b.pixel(35, 35)),
+            (18, 36, Some([0, 0, 0, 40]))
+        );
+        assert!(from_sizes(&[damaged]).is_none());
+        assert!(from_sizes(&[]).is_none());
     }
 
     #[test]

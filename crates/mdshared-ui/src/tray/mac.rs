@@ -14,8 +14,9 @@
 //! menu closes, during which the application's events are handled and it may change the menu
 //! or drop the tray; nothing is borrowed across it.
 //!
-//! The picture is not a template image: it keeps its own colours, as on the other systems, and
-//! so the application picks a picture that reads on a light and on a dark menu bar.
+//! The picture given to [`Icon::open`] and [`Icon::set_icon`] is not a template image: it keeps
+//! its own colours, as on the other systems. The one given to [`Icon::set_template_icon`] is:
+//! AppKit reads its alpha alone and draws the shape in the menu bar's colour.
 
 use std::cell::{Cell, RefCell};
 use std::io;
@@ -193,11 +194,14 @@ fn main_thread() -> io::Result<MainThreadMarker> {
         .ok_or_else(|| io::Error::other("a status item is made and changed on the main thread"))
 }
 
-/// The picture as an `NSImage` of the menu bar's size, with a representation for a screen of one
-/// pixel a point and one for two.
-fn picture(icon: &Image) -> io::Result<Retained<NSImage>> {
-    let ((w, h), sized) = bar::pictures(icon)
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "the icon has no pixels"))?;
+/// An `NSImage` of the menu bar's size, with a representation for a screen of one pixel a point
+/// and one for two, from what [`bar::pictures`] or [`bar::from_sizes`] answered.
+fn picture(
+    made: Option<((u32, u32), [Image; 2])>,
+    template: bool,
+) -> io::Result<Retained<NSImage>> {
+    let ((w, h), sized) =
+        made.ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "the icon has no pixels"))?;
     let size = NSSize::new(f64::from(w), f64::from(h));
     let image = NSImage::initWithSize(NSImage::alloc(), size);
     for one in sized {
@@ -207,7 +211,7 @@ fn picture(icon: &Image) -> io::Result<Retained<NSImage>> {
         rep.setSize(size);
         image.addRepresentation(&rep);
     }
-    image.setTemplate(false);
+    image.setTemplate(template);
     Ok(image)
 }
 
@@ -219,7 +223,7 @@ pub(super) struct Icon {
 impl Icon {
     pub(super) fn open(identity: &Identity, icon: &Image, inbox: Arc<Inbox>) -> io::Result<Icon> {
         let mtm = main_thread()?;
-        let image = picture(icon)?;
+        let image = picture(bar::pictures(icon), false)?;
         let item = NSStatusBar::systemStatusBar().statusItemWithLength(NSVariableStatusItemLength);
         let Some(button) = item.button(mtm) else {
             NSStatusBar::systemStatusBar().removeStatusItem(&item);
@@ -252,7 +256,14 @@ impl Icon {
     }
 
     pub(super) fn set_icon(&mut self, icon: &Image) -> io::Result<()> {
-        let image = picture(icon)?;
+        self.show(picture(bar::pictures(icon), false)?)
+    }
+
+    pub(super) fn set_template_icon(&mut self, sizes: &[Image]) -> io::Result<()> {
+        self.show(picture(bar::from_sizes(sizes), true)?)
+    }
+
+    fn show(&mut self, image: Retained<NSImage>) -> io::Result<()> {
         with_target(self.key, |target, mtm| {
             if let Some(button) = target.ivars().item.button(mtm) {
                 button.setImage(Some(&image));

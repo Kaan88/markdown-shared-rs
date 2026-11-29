@@ -5,6 +5,9 @@
 //! event is printed. "Shuffle" turns its tick on and off, which changes the menu; the tooltip
 //! counts the events. It exits after the given seconds (default 60), or when "Quit" is chosen.
 //!
+//! On macOS the icon is a one-colour template glyph (a ring around a dot), which the system
+//! draws in the menu bar's colour; elsewhere the call that asks for it does nothing.
+//!
 //! On macOS the status item needs the main thread's run loop, so there it runs a winit loop
 //! with no window, wired as an application would be. It also prints "reopen" when it is opened
 //! again while running (only as a bundle; `.github/scripts/mac-tray-smoke.sh` makes one), and
@@ -37,6 +40,26 @@ fn icon() -> Image {
         }
     }
     Image::new(size, size, rgba).expect("the icon's size matches its pixels")
+}
+
+/// A ring around a dot, black on transparency with the shape in the alpha, `size` px square:
+/// drawn on a grid of 18 with a pixel of room around it, smoothed by sixteen samples a pixel.
+fn glyph(size: u32) -> Image {
+    let mut rgba = Vec::with_capacity((size * size * 4) as usize);
+    let unit = 18.0 / size as f32;
+    for y in 0..size {
+        for x in 0..size {
+            let mut hits = 0u32;
+            for s in 0..16u32 {
+                let sx = (x as f32 + ((s % 4) as f32 + 0.5) / 4.0) * unit - 9.0;
+                let sy = (y as f32 + ((s / 4) as f32 + 0.5) / 4.0) * unit - 9.0;
+                let r = (sx * sx + sy * sy).sqrt();
+                hits += u32::from(r <= 3.0 || (6.0..=8.0).contains(&r));
+            }
+            rgba.extend_from_slice(&[0, 0, 0, (hits * 255 / 16) as u8]);
+        }
+    }
+    Image::new(size, size, rgba).expect("the glyph's size matches its pixels")
 }
 
 fn menu(shuffle: bool) -> Vec<Item<u32>> {
@@ -72,6 +95,10 @@ impl Demo {
                 return None;
             }
         };
+        // Does something on macOS only.
+        if let Err(e) = tray.set_template_icon(&[glyph(18), glyph(36)]) {
+            eprintln!("template icon: {e}");
+        }
         if let Err(e) = tray.set_menu(&menu(false)) {
             eprintln!("menu: {e}");
         }

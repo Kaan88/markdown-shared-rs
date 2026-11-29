@@ -26,9 +26,10 @@
 //! call [`Tray::new`] from the loop once it runs; off the main thread it and every change
 //! answer an error and do nothing. `wake` is called on that thread too. Dropping the tray takes the icon away (from another thread,
 //! when the main run loop next turns). The icon is drawn 18 points high, its shape kept (at
-//! most 36 points wide), for screens of one and of two pixels a point. It keeps its colours
-//! (it is not a template image), so give a picture that reads on a light and on a dark menu
-//! bar. A menu item's `hint` is its tooltip, and there are no access keys. macOS keeps the
+//! most 36 points wide), for screens of one and of two pixels a point. The icon of
+//! [`Tray::new`] and [`Tray::set_icon`] keeps its colours. A Mac's menu bar icons are as a rule
+//! one-colour template images, which the system draws dark on a light menu bar, light on a dark
+//! one and highlighted while pressed: give one with [`Tray::set_template_icon`]. A menu item's `hint` is its tooltip, and there are no access keys. macOS keeps the
 //! item's place under [`Identity::id`], and may leave out an item for which the menu bar has no
 //! room, which [`Tray::is_shown`] does not tell.
 //!
@@ -51,8 +52,7 @@
 //!
 //! Deliberately not here: submenus in the tray's menu (roadmap L1 is the drawn menus'); icons
 //! beside the menu's items; balloon messages (notifications are [`crate::notify`]'s); an
-//! animated icon; the order among other programs' icons; and, on macOS, a template image that
-//! takes the menu bar's colour.
+//! animated icon; and the order among other programs' icons.
 
 use std::io;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -255,6 +255,32 @@ impl Tray {
     /// Changes the icon.
     pub fn set_icon(&mut self, icon: &Image) -> io::Result<()> {
         set_icon(&mut self.backend, icon)
+    }
+
+    /// On macOS, changes the icon to a template image: only the alpha of each pixel is read, and
+    /// the system draws that shape in the colour of the menu bar. On Windows and Linux this does
+    /// nothing and answers `Ok`, so the icon of [`Tray::new`] or [`Tray::set_icon`] stays and
+    /// an application calls it without a `cfg`.
+    ///
+    /// `sizes` is one glyph at one or more sizes, in any order: black (or any colour) on
+    /// transparency, the shape in the alpha. The menu bar shows it 18 points high, so 18 by 18
+    /// and 36 by 36 pixels are used as they are, on screens of one and of two pixels a point;
+    /// one of 36 by 36 alone does for both. Leave a pixel or two of transparency around the
+    /// shape at the smaller size. A later [`Tray::set_icon`] puts a coloured icon back.
+    ///
+    /// On macOS `InvalidInput` when no picture of `sizes` has pixels (or `sizes` is empty), and
+    /// an error off the main thread; the icon then stays as it was. To start with a template
+    /// icon, call this right after [`Tray::new`]: nothing is drawn in between.
+    pub fn set_template_icon(&mut self, sizes: &[Image]) -> io::Result<()> {
+        #[cfg(target_os = "macos")]
+        {
+            self.backend.set_template_icon(sizes)
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            _ = sizes;
+            Ok(())
+        }
     }
 
     /// Changes the icon to a Windows icon handle, copied as in [`Tray::from_hicon`] (the

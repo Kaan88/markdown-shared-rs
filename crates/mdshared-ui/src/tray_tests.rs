@@ -199,3 +199,11 @@ fn a_tray_may_still_be_moved_and_shared_between_threads() {
     fn both<T: Send + Sync>() {}
     both::<Tray>();
 }
+
+// There is no tray to call it on in a headless test: what it does elsewhere than on macOS is
+// nothing by construction, and on macOS the example `tray` calls it. This holds the signature
+// that applications call on every system.
+#[test]
+fn a_template_icon_is_asked_for_the_same_way_on_every_system() {
+    let _: fn(&mut Tray, &[Image]) -> io::Result<()> = Tray::set_template_icon;
+}

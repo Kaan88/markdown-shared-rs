@@ -3,9 +3,11 @@ set -u
 
 # Run from the repository root, on macOS with a graphical session (CI's macos-15 runner). Runs
 # the example `tray` as a bundle, photographs the screen, opens the bundle again (the reopen
-# Apple Event), and tries to click the icon. Fails when the status item was not made, when
+# Apple Event), tries to click the icon, and tries to photograph it again in dark mode (it puts
+# the appearance back). Fails when the status item was not made, when
 # "reopen" did not arrive, or when the tray was not dropped. The clicks need the right to
-# control the computer, which a machine may refuse: they are reported and fail nothing.
+# control the computer, and dark mode the right to script System Events; a machine may refuse either: they
+# are reported and fail nothing.
 # What it leaves in target/mac-tray is for a person to look at.
 out="$PWD/target/mac-tray"
 rm -rf "$out"
@@ -30,7 +32,7 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 PLIST
 
 log="$out/log.txt"
-open --stdout "$log" --stderr "$out/err.txt" "$app" --args 45 || exit 1
+open --stdout "$log" --stderr "$out/err.txt" "$app" --args 90 || exit 1
 sleep 10
 screencapture -x "$out/1-shown.png"
 
@@ -89,16 +91,38 @@ SWIFT
     sleep 2
     screencapture -x "$out/3-menu-checked.png"
     "$out/click" key 53
-    rm -f "$out/click"
+    sleep 1
 fi
 
-# The example drops the tray 45 s after it started and exits 5 s later.
-for _ in $(seq 1 60); do
+# The template icon on a dark menu bar, and highlighted with its menu open.
+dark() {
+    osascript -e "tell application \"System Events\" to tell appearance preferences to set dark mode to $1"
+}
+if dark true 2> "$out/dark.txt"; then
+    sleep 5
+    echo "dark mode: $(defaults read -g AppleInterfaceStyle 2>&1)"
+    screencapture -x "$out/4-dark.png"
+    if [[ -n "$at" ]]; then
+        "$out/click" right "$x" "$y"
+        sleep 2
+        screencapture -x "$out/5-dark-menu.png"
+        "$out/click" key 53
+        sleep 1
+    fi
+    dark false
+    sleep 3
+else
+    echo "dark mode could not be set: $(cat "$out/dark.txt")"
+fi
+rm -f "$out/click"
+
+# The example drops the tray 90 s after it started and exits 5 s later.
+for _ in $(seq 1 90); do
     grep -q '^the icon was dropped' "$log" && break
     sleep 1
 done
 sleep 2
-screencapture -x "$out/4-dropped.png"
+screencapture -x "$out/6-dropped.png"
 
 echo "--- the example printed"
 cat "$log"
