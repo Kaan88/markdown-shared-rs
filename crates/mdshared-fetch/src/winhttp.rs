@@ -482,9 +482,10 @@ impl Session {
                     ))?;
                 }
                 if let Some(pinned) = &pinned {
-                    // `pinned` is a NUL-terminated address literal that outlives the call; the
-                    // length is in characters, without the NUL. A WinHTTP that does not know the
-                    // option refuses it: the request fails here, before anything is sent
+                    // `pinned` is a NUL-terminated address literal that outlives the call. The
+                    // length passed is its count of UTF-16 units, without the NUL, not its size
+                    // in bytes; WinHTTP was found to accept either. A WinHTTP that does not know
+                    // the option refuses it: the request fails here, before anything is sent
                     // (module documentation).
                     check(WinHttpSetOption(
                         h,
