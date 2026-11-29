@@ -72,3 +72,41 @@ origin mode, a narrow or a wide character, counts 1 to 400) where the screen aft
 compared line by line, cell by cell, with the character written out, as are the cursor, the
 scrollback less lines full of the character, and the screen after more text; and 65,535 on 80
 by 24 against the same, with the scrollback bounded. Not compared against a running xterm.
+
+## 45. Drive-letter links are decoded like other local links; `file:` resolves against the document (`mdshared-md-core`)
+
+**Before.** In `links::classify_link` and `classify_image`, a link starting with a drive
+letter (`C:/x.md#h`, `C:\x%20y.md`, Windows only) was taken whole as a path: the fragment
+stayed in the file name (`C:/x.md#h` named a file `x.md#h`) and `%20` was not decoded. A
+relative `file:` URL (`file:notes.md`) gave the relative path `notes.md`, which whatever opened
+it resolved against the process's working folder.
+
+**After.** Every local form goes through one function, `local_path`: the fragment (and a
+`?query`) is split off, the path percent-decoded, checked for a host as before, joined to the
+document's folder and its `.` and `..` resolved. So `C:/x.md#h` opens `C:\x.md` at `h`;
+`C:\x%20y.md` is `C:\x y.md`; `file:notes.md` is `<document folder>/notes.md`;
+`file:///C:/x.md` is `C:\x.md` as before; on Windows `file:///x.md` (a root, no drive) takes
+the document's drive. A drive with no root after it (`file:C:notes.md`, or `C%3Anotes.md`
+decoded), which Windows resolves against that drive's working folder, is now ignored
+(`Ignored` / `Unsupported`). UNC and device paths in any form are refused as before.
+
+**Who sees a change.** No signature changed. An application that passes these results on to
+open a file now gets:
+
+- for a drive-letter link with `#`: the file without the fragment, plus the fragment to scroll
+  to (a real file whose name contains `#` can no longer be named that way, as with relative
+  links already);
+- for a drive-letter link with `%xx`: the decoded name (a file whose name holds a literal `%20`
+  needs `%2520`, as with relative links);
+- for a relative `file:` link or image: an absolute path in the document's folder where it got
+  a relative path; `mdshared-md-render`'s image loader already joined a relative `file:`
+  path to its base, so pictures are unchanged there;
+- for `file:C:x.md` and other drive-relative forms: `Ignored` where it got a path.
+
+**Run.** On Windows 11: `cargo test --release -p mdshared-md-core` (all pass; four new tests
+in `links.rs` for `C:/x.md#h`, `C:\x%20y.md`, `C:\a\..\b.md?raw=1#top`, `file:notes.md`,
+`file:../a%20b.md#h`, `file:///C:/x.md#h`, `file:C:/x.md`, `file:///x.md`, drive-relative
+forms, and seven UNC or device spellings including encoded ones), `cargo test --release -p
+mdshared-md-render` (all pass, the goldens with the engine built), clippy for Windows and for
+`x86_64-unknown-linux-gnu`. The Windows-only tests are `cfg(windows)`; the others were not run
+on Linux or macOS here.
