@@ -320,9 +320,9 @@ fn offer_for(
     Ok(Some(Offer {
         version: manifest.version,
         notes: manifest.notes,
-        app: Download {
-            url: asset.url,
-            sha256: asset.sha256,
+        app: {
+            let size = asset.size();
+            Download::new(asset.url, asset.sha256).with_size(size)
         },
         engine,
         extras,
@@ -511,11 +511,19 @@ fn checked_download<'a>(
     fetch: Fetch,
 ) -> Result<(&'a Path, Vec<u8>), String> {
     let bytes = fetch(&download.url, MAX_FILE_BYTES, FILE_TIMEOUT)?;
-    if !update::verify_sha256(&bytes, &download.sha256) {
+    let name = || target.file_name().unwrap_or_default().to_string_lossy();
+    // The size first, where the manifest states one: a cut-off or wrong file says so.
+    if let Some(size) = download.size()
+        && bytes.len() as u64 != size
+    {
         return Err(format!(
-            "{} does not match its SHA-256",
-            target.file_name().unwrap_or_default().to_string_lossy()
+            "{} is {} bytes long, not the {size} the manifest says",
+            name(),
+            bytes.len()
         ));
+    }
+    if !update::verify_sha256(&bytes, &download.sha256) {
+        return Err(format!("{} does not match its SHA-256", name()));
     }
     Ok((target, bytes))
 }
@@ -960,10 +968,8 @@ impl Updates {
     /// Puts the bar at a stage (`available`, `installing` or `installed`) with a made-up
     /// version, for a screenshot or a test.
     pub fn preview(&mut self, stage: &str) {
-        let download = |name: &str| Download {
-            url: format!("https://example.com/{name}"),
-            sha256: "0".repeat(64),
-        };
+        let download =
+            |name: &str| Download::new(format!("https://example.com/{name}"), "0".repeat(64));
         let offer = Offer {
             version: Version::parse("0.2.0").expect("a valid version"),
             notes: Some("Faster scrolling in long documents.".to_string()),

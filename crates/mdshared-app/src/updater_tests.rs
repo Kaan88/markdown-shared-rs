@@ -978,3 +978,42 @@ fn closed_stderr_child() {
     assert!(u.begin().is_some());
     assert!(u.finished(&APP, Err("no match".into())).is_some());
 }
+
+#[test]
+fn a_stated_size_is_checked_before_the_hash_and_nothing_is_replaced_when_it_differs() {
+    let files = files("size", false);
+    let offer = |size: Option<u64>, body: &[u8]| Offer {
+        version: Version::parse("9.0.0").unwrap(),
+        notes: None,
+        app: Download::new("https://example.com/app", sha256_hex(body)).with_size(size),
+        engine: None,
+        extras: Vec::new(),
+    };
+    let fetch = |_: &str, _: usize, _: Duration| Ok(b"app 2".to_vec());
+    for wrong in [4, 6] {
+        // The hash is wrong too, and the size is what is reported.
+        let e = install(&offer(Some(wrong), b"other"), &files, &fetch).unwrap_err();
+        assert!(
+            e.contains("5 bytes") && e.contains(&wrong.to_string()),
+            "{e}"
+        );
+    }
+    let e = install(&offer(Some(5), b"other"), &files, &fetch).unwrap_err();
+    assert!(e.contains("SHA-256"), "{e}");
+    assert_eq!(read(&files.app), "app 1");
+    assert!(!selfupdate::staged(&files.app).exists() && !selfupdate::retired(&files.app).exists());
+    install(&offer(Some(5), b"app 2"), &files, &fetch).unwrap();
+    assert_eq!(read(&files.app), "app 2");
+    _ = std::fs::remove_dir_all(files.app.parent().unwrap());
+}
+
+#[test]
+fn an_offer_carries_the_size_the_manifest_states() {
+    let current = ALONE.current_version();
+    let m = win_manifest("0.3.0", b"app 2", None);
+    let o = win_offer(&ALONE, &m, &current).unwrap().unwrap();
+    assert_eq!(o.app.size(), None);
+    let sized = format!("{m}windows-x86_64.size: 5\n");
+    let o = win_offer(&ALONE, &sized, &current).unwrap().unwrap();
+    assert_eq!(o.app.size(), Some(5));
+}
