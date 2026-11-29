@@ -17,12 +17,14 @@ requests adding different features do not touch the same lines.
 - [colour-picker-explicit-apply.md](features/colour-picker-explicit-apply.md): An explicit Apply told apart from a dismissal
 - [colour-picker-focus.md](features/colour-picker-focus.md): The colour picker's focus for the application, and an outside press that changes nothing
 - [colour-picker-while-open.md](features/colour-picker-while-open.md): While a colour picker is open (`settings::Form`)
+- [controls-small-badge.md](features/controls-small-badge.md): A small badge for an icon's corner (`controls::display::BadgeSize`)
 - [cs1-translucent-terminal-background.md](features/cs1-translucent-terminal-background.md): A translucent terminal background (`termview`)
 - [cs2-terminal-cursor-style.md](features/cs2-terminal-cursor-style.md): A cursor style the application chooses (`termview`)
 - [d4-title-row-hover-flash.md](features/d4-title-row-hover-flash.md): No one-frame hover flash on the title row (`chrome`)
 - [dropdown-and-toggle.md](features/dropdown-and-toggle.md): A drop-down list and a toggle switch on their own (`dropdown`, `toggle`)
 - [f1-dir-listing.md](features/f1-dir-listing.md): A folder's entries as a file manager's list (`dirlist`)
 - [f2-dirwatch.md](features/f2-dirwatch.md): A watcher that says what changed (`dirwatch`)
+- [field-early-keys-and-blink.md](features/field-early-keys-and-blink.md): Input before a field's first draw, and the caret blink of a field drawn without `Cx`
 - [focus-pane-groups.md](features/focus-pane-groups.md): Pane groups: F6 between a window's panes (`focus`)
 - [highlight-vue-svelte.md](features/highlight-vue-svelte.md): Vue and Svelte highlighting
 - [host-background.md](features/host-background.md): A host window kept in the background (`host::Config::background`)
@@ -51,11 +53,13 @@ requests adding different features do not touch the same lines.
 - [l15-settings-colour-hex-field.md](features/l15-settings-colour-hex-field.md): The settings colour row's hex field on the pointer route
 - [l17-press-lost.md](features/l17-press-lost.md): A press the window lost, and the toolkit's own fields on `FieldInput` (L17, L15)
 - [l18-cx-gfx-framed-field.md](features/l18-cx-gfx-framed-field.md): The window's Gfx in events, and a framed field that redraws only itself
+- [l2-sections-append.md](features/l2-sections-append.md): Rows added to and removed from a sectioned list without a rebuild (`sections`)
 - [l21-field-edit-menu-damage.md](features/l21-field-edit-menu-damage.md): Damage for a field's edit menu
 - [l5-rename.md](features/l5-rename.md): Rename in place (`rename`)
 - [menu-access-keys.md](features/menu-access-keys.md): Access keys in menus
 - [menu-radio-marks.md](features/menu-radio-marks.md): Radio marks for menu choices
 - [outline-tree.md](features/outline-tree.md): A tree of the caller's own nodes (`outline`)
+- [overlay-tip-beside.md](features/overlay-tip-beside.md): A tooltip beside its anchor (`overlay::beside`, `Bubble::tip_beside`)
 - [overlay-wrapped-tooltips.md](features/overlay-wrapped-tooltips.md): Wrapped tooltips (`overlay`)
 - [p7-selectable-text.md](features/p7-selectable-text.md): Read-only selectable text (`seltext`)
 - [p8-single-instance-mutex.md](features/p8-single-instance-mutex.md): One instance per session with no socket (`single_mutex`, Windows)
