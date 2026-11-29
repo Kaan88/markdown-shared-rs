@@ -158,6 +158,16 @@ pub fn load(path: &Path) -> Option<DecodedImage> {
 }
 
 /// The file's bytes, or `None` when it is unreadable or over [`MAX_BYTES`].
+/// The real path of a local file: symbolic links and `..` resolved (`std::fs::canonicalize`).
+/// `None` when it does not exist or cannot be resolved. Counts as a probe in the tests.
+pub(crate) fn real_path(path: &Path) -> Option<PathBuf> {
+    #[cfg(test)]
+    if substitute_probe() {
+        return None;
+    }
+    std::fs::canonicalize(path).ok()
+}
+
 pub(crate) fn read(path: &Path) -> Option<Vec<u8>> {
     #[cfg(test)]
     if substitute_probe() {

@@ -110,3 +110,47 @@ forms, and seven UNC or device spellings including encoded ones), `cargo test --
 mdshared-md-render` (all pass, the goldens with the engine built), clippy for Windows and for
 `x86_64-unknown-linux-gnu`. The Windows-only tests are `cfg(windows)`; the others were not run
 on Linux or macOS here.
+
+## 51. HTML export takes local images only from inside the document's folder (`mdshared-md-render`)
+
+**Before.** `export_html` embedded any local image the document named (`../../x.png`, an
+absolute path, a `file:` URL, a symbolic link inside the folder that points out of it), and
+for a file over 4 MiB wrote its absolute `file://` address. A document received from someone
+else, exported and sent back, could so carry a file of the reader's out.
+
+**After.** New, additive:
+
+```rust
+pub enum LocalImages { InsideBaseDir /* default */, Anywhere }
+pub fn export_html_with_images(doc: &Document, opts: &ExportOptions, local_images: LocalImages) -> String
+```
+
+`export_html(doc, opts)` is `export_html_with_images(doc, opts, LocalImages::InsideBaseDir)`.
+Inside the base folder means: the image's real path (`std::fs::canonicalize`: symbolic links
+and `..` resolved) starts with the real path of `ExportOptions::base_dir`, compared by whole
+path components (a sibling `doc-other` is not inside `doc`). The real path is also what is
+read, so what was checked is what goes into the file. With no base folder no local image is
+taken. `ExportOptions` did not change (a new field would break applications that build it with
+a literal), so the choice is a second function.
+
+**An image outside is its alt text**, as a missing image already is, chosen over a link:
+a `file://` link would still write the absolute path of the user's file (and their user name)
+into a file that may be sent away, and it opens on this machine only anyway. Images inside the
+folder over 4 MiB are still linked by their (now real) `file://` address, as before.
+
+**Who sees a change.** An application that calls `export_html` (mdview's "Export as HTML" and
+"Print") now gets the alt text, not the picture, for an image outside the document's folder or
+reached through a link out of it, and no `file://` address for such an image. Images in the
+folder and its subfolders are embedded as before. An application that wants the old behaviour
+for documents it trusts calls `export_html_with_images(.., LocalImages::Anywhere)`. A hard link
+inside the folder cannot be told from the file and counts as inside.
+
+**Run.** On Windows 11: `cargo test --release -p mdshared-md-render` (all pass), with five new
+tests: an image outside by `../`, by `sub/../../`, by absolute path and by `file:` URL (alt
+text, no path written) against three inside (embedded), and all seven with `Anywhere`; a
+sibling folder whose name starts with the folder's; no base folder; a symbolic link to a file
+outside and (Unix only) to a folder outside; a base folder reached through a symbolic link.
+Windows let this process make symbolic links (developer mode), so the symbolic-link tests ran
+here; where it cannot, they say so and check nothing. The existing test that counts file
+probes counts the real-path lookup as the one probe. Clippy for Windows and Linux. Not run on
+Linux or macOS.
