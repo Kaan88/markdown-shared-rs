@@ -320,6 +320,8 @@ impl TextArea {
         self.caret = hit;
         self.affinity = affinity;
         if let Some((lo, hi)) = base {
+            // Every change of the text ends the press; held to the text all the same.
+            let (lo, hi) = (self.buf.floor(lo), self.buf.floor(hi));
             if hit < lo {
                 self.anchor = hi;
             } else {

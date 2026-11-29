@@ -408,7 +408,8 @@ impl TextArea {
 
     /// Replaces the text (cleaned: see the [module](self)), caret at the start, nothing
     /// selected, the view at the top, the history and the preedit emptied. The find query stays,
-    /// and its matches are found again.
+    /// and its matches are found again. A held press ends, as it does after any change of the
+    /// text: its drag was measured in the text that was there.
     pub fn set_text(&mut self, text: &str) {
         self.buf.set(buffer::clean(text));
         self.caret = 0;
@@ -417,6 +418,7 @@ impl TextArea {
         self.goal = None;
         self.preedit = None;
         self.history.clear();
+        self.pointer.cancel();
         self.scroll = Scroll::default();
         self.measure.reset(self.buf.paras());
         self.finder.rescan(self.buf.text());

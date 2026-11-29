@@ -185,8 +185,10 @@ impl TextArea {
         self.restart = true;
     }
 
-    /// The text changes, with everything kept in step with it; no history.
+    /// The text changes, with everything kept in step with it; no history. A held press ends:
+    /// what it holds (the word of a double press) is bytes of the text before the change.
     pub(super) fn apply_edits(&mut self, edits: &[Edit]) {
+        self.pointer.cancel();
         if let [e] = edits {
             let (a, b) = (e.at, e.at + e.removed.len());
             let (p0, p1) = (self.buf.para_of(a), self.buf.para_of(b));
