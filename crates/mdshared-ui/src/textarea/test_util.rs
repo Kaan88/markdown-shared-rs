@@ -63,6 +63,17 @@ pub(super) fn ctrl() -> Mods {
     }
 }
 
+/// The modifier that makes Left, Right, Backspace and Delete go by word on this platform:
+/// Option on a Mac (where [`ctrl`] is Command, which means other things; see
+/// [`crate::keys::text_key`]), Ctrl elsewhere.
+pub(super) fn word() -> Mods {
+    Mods {
+        ctrl: !crate::keys::MAC,
+        alt: crate::keys::MAC,
+        ..Mods::default()
+    }
+}
+
 pub(super) fn shift() -> Mods {
     Mods {
         shift: true,

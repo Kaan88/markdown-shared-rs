@@ -1,6 +1,6 @@
 //! The keys that move the caret and the ones that edit, on shaped text.
 
-use super::test_util::{Rig, ctrl, ctrl_shift, none, shift, sized};
+use super::test_util::{Rig, ctrl, ctrl_shift, none, shift, sized, word};
 use super::*;
 use crate::gfx::{Face, Rect};
 use crate::keys::KeyName;
@@ -111,7 +111,7 @@ fn shift_extends_and_a_plain_arrow_drops_the_selection_at_its_end() {
 }
 
 #[test]
-fn left_and_right_never_stop_inside_a_cluster_and_ctrl_steps_words() {
+fn left_and_right_never_stop_inside_a_cluster_and_the_word_key_steps_words() {
     let text = "e\u{301}x 👨\u{200d}👩\u{200d}👧 🇹🇷 word\nnext";
     let mut r = Rig::new(text);
     let mut seen = vec![0];
@@ -127,11 +127,11 @@ fn left_and_right_never_stop_inside_a_cluster_and_ctrl_steps_words() {
         seen.len() < text.chars().count(),
         "clusters were stepped whole"
     );
-    r.key(KeyName::Left, ctrl());
+    r.key(KeyName::Left, word());
     assert_eq!(r.caret(), text.len() - 4);
-    r.key(KeyName::Left, ctrl());
+    r.key(KeyName::Left, word());
     assert_eq!(r.caret(), text.len() - 5, "the line break alone");
-    assert_eq!(r.key(KeyName::Right, ctrl()), Outcome::Redraw);
+    assert_eq!(r.key(KeyName::Right, word()), Outcome::Redraw);
     assert_eq!(r.caret(), text.len() - 4);
 }
 
@@ -158,8 +158,13 @@ fn page_down_moves_the_caret_and_the_view_by_the_view() {
     assert_eq!(r.a.text()[..r.caret()].matches('\n').count(), 0);
 }
 
+/// Off the Mac. On a Mac the same `Mods` are Command, whose Up and Down are the text's ends:
+/// the test after this one.
 #[test]
 fn ctrl_up_and_down_scroll_a_line_and_leave_the_caret() {
+    if crate::keys::MAC {
+        return;
+    }
     let text: String = (0..100).map(|i| format!("{i}\n")).collect();
     let mut r = Rig::new(&text);
     let y0 = r.caret_rect().y;
@@ -173,6 +178,29 @@ fn ctrl_up_and_down_scroll_a_line_and_leave_the_caret() {
         Outcome::Taken,
         "already at the top"
     );
+}
+
+#[test]
+fn on_a_mac_command_arrows_go_to_the_ends_of_the_line_and_of_the_text() {
+    if !crate::keys::MAC {
+        return;
+    }
+    let mut r = Rig::new(
+        "one two
+three four
+five",
+    );
+    r.a.set_caret(12);
+    r.key(KeyName::Left, ctrl());
+    assert_eq!(r.caret(), 8, "the line's start, not a word back");
+    r.key(KeyName::Right, ctrl());
+    assert_eq!(r.caret(), 18, "the line's end");
+    r.key(KeyName::Up, ctrl());
+    assert_eq!(r.caret(), 0);
+    r.key(KeyName::Down, ctrl());
+    assert_eq!(r.caret(), r.a.text().len());
+    r.key(KeyName::Up, ctrl_shift());
+    assert_eq!(r.a.selected_text(), r.a.text());
 }
 
 #[test]
