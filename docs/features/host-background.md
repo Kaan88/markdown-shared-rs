@@ -36,8 +36,8 @@ need the window active (the child-focus events, `cx.focused()`) in the backgroun
 they would fail there by design.
 
 `examples/host.rs` has a new `--cycle` flag. It runs the host's own state changes on named
-timers, one every 400 ms from 0.5 s in: maximize, minimize, restore, restore, maximize and
-restore by `toggle_maximize`, the title row's double click twice, hide, show. Each step prints
+timers, one every 400 ms from 0.5 s in: maximize, minimize, restore, restore, minimize and
+restore at normal size, maximize and restore by `toggle_maximize`, the title row's double click twice, hide, show. Each step prints
 the state it left behind.
 
 ## What holds, by system
@@ -65,10 +65,15 @@ the state it left behind.
   `WPF_RESTORETOMAXIMIZED` set when the window was maximized. Then winit's `set_minimized(true)`
   is called. It finds the window minimized already and only updates its own record.
 - `Cx::restore` of a minimized window is done here as well, not by winit: `SW_MAXIMIZE`
-  inside the guard when the placement says the window was maximized, else `SW_SHOWNOACTIVATE`.
+  when the placement says the window was maximized, else `SW_SHOWNOACTIVATE`, both inside the
+  guard (`SW_SHOWNOACTIVATE` does not activate, but on its own it can raise the window).
   winit's own `SW_RESTORE` is followed by a rewrite of the style from what winit last recorded,
   and the first run showed that this leaves a window minimized from maximized at its normal
   size.
+- A hidden window stays hidden through `Cx::minimize` and `Cx::restore`. The commands that
+  change its state also make it visible, so each is followed by `SW_HIDE`, as winit does for
+  its own calls; the window can be on screen for the moment between the two. `cx.hidden()` is
+  not touched, and `show_window` draws before it shows as before.
 - The host makes no `SetForegroundWindow`, `focus_window` or `request_user_attention` call of
   its own. The only `SetForegroundWindow` in `mdshared-ui` is the tray's, for its own menu
   window. The press that hands the keyboard back from a native child (`focus_parent`) runs only
@@ -128,14 +133,29 @@ control run did at launch. Neither run showed it doing harm. The same holds for 
 and a click: nobody pressed or dragged a background window, and the Windows guarantee for those
 is `WS_EX_NOACTIVATE` plus `MA_NOACTIVATE`.
 
-Tests: `host::tests` gained two (the builder, and the variable's values: on only with
+After the review of the first version, `host --seconds 7 --cycle` in the background was run
+twice with the fix for the restore to normal size and twice without it. A watcher put the host
+behind a window of its own while the host was minimized the second time, and sampled the Z order
+every few ms. Without the fix the restore raised the host above that window; with it the host
+stayed behind, through the rest of the cycle too. The host never became the foreground window in
+the four runs, and the foreground window stayed above it in both builds.
+
+Tests added after that review: in `host::tests`, the step `restore` takes (nothing where the
+minimized state is unknown, or where un-minimizing would activate); in
+`platform::background::tests`, a hidden window through minimize and restore, a restore to normal
+size under another window (both fail without their fix; these two use windows of the test's own
+placed off every screen, the second one shown there), and no entry left when the procedure is not
+replaced.
+
+Tests of the first version: `host::tests` gained two (the builder, and the variable's values: on only with
 1/true/yes/on, never off, not Unicode is off). `platform::background::tests` has four, on
 hidden windows of the test's own (`WM_MOUSEACTIVATE` answered `MA_NOACTIVATE`; the style survives a
 rewrite of the whole extended style; the guard adds the flags only inside `quietly`, nested,
 and ends after a panic; nothing for a handle that is no window).
 
 Checks (Windows, Rust 1.99.1): the ten commands of AGENTS.md pass (workspace tests 2939
-passed, 0 failed, 53 ignored; `host::` with `host` 91; the full-features filter 209), as do
+passed, 0 failed, 53 ignored; `host::` with `host` 93; the full-features filter 211;
+`platform::background` with `host` 7), as do
 `fmt --check`, `check-catalogue.sh` and `check-unsafe.sh`. `clippy -p mdshared-ui --all-targets
 --features host -D warnings` passes for `x86_64-unknown-linux-gnu` (stub `pkg-config`) and
 `x86_64-apple-darwin`. Those are type-checks: nothing was linked or run there.
