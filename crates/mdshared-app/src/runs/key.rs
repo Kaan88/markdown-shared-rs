@@ -60,8 +60,52 @@ const LOCK_WAIT: Duration = Duration::from_secs(2);
 /// A key file of more than this is not one of ours.
 const FILE_MAX: u64 = 4096;
 
-/// The key once it was read or made, so the disk and the system are asked once a process.
-static KEY: Mutex<Option<Key>> = Mutex::new(None);
+/// How long a failure to get the key is remembered before the disk and the system are asked
+/// again. Getting the key may wait for another process ([`LOCK_WAIT`]), and it is asked for at
+/// every record read and written: without this, a window listing twenty runs while the key is
+/// not to be had would wait that long twenty times.
+const RETRY_AFTER: Duration = Duration::from_secs(5);
+
+/// What is remembered of the key in this process.
+struct Kept {
+    /// The key once it was read or made, so the disk and the system are asked once.
+    key: Option<Key>,
+    /// The last failure to get it, and when: not tried again before [`RETRY_AFTER`] is up.
+    failed: Option<(Instant, String)>,
+}
+
+static KEY: Mutex<Kept> = Mutex::new(Kept {
+    key: None,
+    failed: None,
+});
+
+/// The key from what is `kept`, or from `load` when there is nothing fresh enough: a key is
+/// kept for good, and a failure until [`RETRY_AFTER`] after `now` was when it happened.
+fn remembered(
+    kept: &mut Kept,
+    now: Instant,
+    load: impl FnOnce() -> Result<Key, String>,
+) -> Result<Key, String> {
+    if let Some(key) = kept.key {
+        return Ok(key);
+    }
+    if let Some((at, why)) = &kept.failed
+        && now.saturating_duration_since(*at) < RETRY_AFTER
+    {
+        return Err(why.clone());
+    }
+    match load() {
+        Ok(key) => {
+            kept.key = Some(key);
+            kept.failed = None;
+            Ok(key)
+        }
+        Err(why) => {
+            kept.failed = Some((now, why.clone()));
+            Err(why)
+        }
+    }
+}
 
 #[cfg(test)]
 thread_local! {
@@ -80,16 +124,24 @@ thread_local! {
 
 /// The account's key, read or made on first use; `None` when there is none to be had now.
 pub(super) fn key() -> Option<Key> {
+    key_or_why().ok()
+}
+
+/// [`key`], or why there is none, in words for a person.
+pub(super) fn key_or_why() -> Result<Key, String> {
     #[cfg(test)]
     if let Some(forced) = FORCED.with(std::cell::Cell::get) {
-        return forced;
+        return forced.ok_or_else(|| "a test has taken the key away".to_string());
     }
     let mut kept = KEY.lock().unwrap_or_else(|e| e.into_inner());
-    if kept.is_none() {
-        *kept =
-            folder_from(|name| std::env::var_os(name)).and_then(|dir| load_or_create(&dir).ok());
-    }
-    *kept
+    remembered(&mut kept, Instant::now(), || {
+        let dir = folder_from(|name| std::env::var_os(name)).ok_or_else(|| {
+            "the account's own folder for settings is not known, so there is nowhere to \
+             keep the key"
+                .to_string()
+        })?;
+        load_or_create(&dir).map_err(|e| e.to_string())
+    })
 }
 
 /// The folder the key is kept in, from the variables `var` gives; each only when it holds an
@@ -197,6 +249,7 @@ impl Lock {
             match file.try_lock() {
                 Ok(()) => return Ok(Lock(file)),
                 Err(std::fs::TryLockError::WouldBlock) => {}
+                // Any other refusal is not a lock that is held, and is not waited for.
                 Err(std::fs::TryLockError::Error(e)) => return Err(e),
             }
             if begun.elapsed() >= wait {
@@ -528,6 +581,64 @@ mod tests {
         let _ = std::fs::remove_dir_all(real);
     }
 
+    /// A failure is remembered for five seconds and the key for good, so the disk and the
+    /// system are not asked at every record.
+    #[test]
+    fn a_failure_to_get_the_key_is_not_tried_again_for_a_while_and_a_key_is_kept() {
+        let mut kept = Kept {
+            key: None,
+            failed: None,
+        };
+        let start = Instant::now();
+        let at = |seconds: u64| start + Duration::from_secs(seconds);
+        let asked = std::cell::Cell::new(0);
+        let ask = |kept: &mut Kept, now: Instant, gives: Result<Key, String>| {
+            remembered(kept, now, || {
+                asked.set(asked.get() + 1);
+                gives
+            })
+        };
+        let refused = || Err("the lock is held".to_string());
+        assert_eq!(ask(&mut kept, at(0), refused()), refused());
+        // Asked again within the five seconds: the same answer, and nothing was tried, even
+        // when it would now succeed.
+        for seconds in [0, 1, 4] {
+            assert_eq!(ask(&mut kept, at(seconds), Ok([7; 32])), refused());
+        }
+        assert_eq!(asked.get(), 1);
+        // A clock that reads earlier than the failure does not make it old.
+        assert_eq!(ask(&mut kept, start, Ok([7; 32])), refused());
+        assert_eq!(asked.get(), 1);
+        // After five seconds it is tried again; a second failure starts the wait anew.
+        let other = || Err("the disk refuses".to_string());
+        assert_eq!(ask(&mut kept, at(5), other()), other());
+        assert_eq!(asked.get(), 2);
+        assert_eq!(ask(&mut kept, at(9), Ok([7; 32])), other());
+        assert_eq!(asked.get(), 2);
+        assert_eq!(ask(&mut kept, at(10), Ok([7; 32])), Ok([7; 32]));
+        assert_eq!(asked.get(), 3);
+        // A key is kept for good: nothing is asked again, whatever it would say.
+        for seconds in [10, 11, 100_000] {
+            assert_eq!(ask(&mut kept, at(seconds), refused()), Ok([7; 32]));
+        }
+        assert_eq!(asked.get(), 3);
+        assert!(kept.failed.is_none());
+    }
+
+    /// A refusal that is not "the lock is held" is not waited for: a folder in the lock's
+    /// place refuses at once, though the wait allowed is long.
+    #[test]
+    fn a_lock_that_cannot_be_opened_is_refused_at_once() {
+        let dir = scratch("lock-refused");
+        std::fs::create_dir_all(dir.join(LOCK)).unwrap();
+        let begun = Instant::now();
+        assert!(Lock::take(&dir, Duration::from_secs(30)).is_err());
+        assert!(load_or_create_within(&dir, Duration::from_secs(30)).is_err());
+        assert!(begun.elapsed() < Duration::from_secs(10));
+        assert!(dir.join(LOCK).is_dir());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[test]
     fn a_lost_key_is_replaced_by_a_new_one() {
         let dir = scratch("lost");
@@ -840,6 +951,7 @@ mod tests {
         assert_eq!(key(), Some([0x4B; 32]));
         FORCED.with(|f| f.set(Some(None)));
         assert_eq!(key(), None);
+        assert!(key_or_why().is_err_and(|why| !why.is_empty()));
         FORCED.with(|f| f.set(Some(Some([1; 32]))));
         assert_eq!(key(), Some([1; 32]));
     }

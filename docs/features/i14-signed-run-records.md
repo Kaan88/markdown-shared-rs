@@ -45,7 +45,11 @@ removed, guessed from its age whether its maker lived, and could have one proces
 another's fresh lock. The lock's file itself is empty and is never removed. A corrupt file is moved only while it still holds the
 bytes that were found corrupt. So two applications started together agree on one key, and
 neither sets aside the key the other has just made. A process that cannot get the lock within
-two seconds has no key for now and changes nothing. A variable that holds a
+two seconds has no key for now and changes nothing. Only a lock that is held is waited for;
+any other refusal (the folder's access list, a folder under the lock's name) fails at once.
+A failure to get the key is remembered for five seconds, and the key itself for the life of
+the process, so a window that lists twenty runs while there is no key waits once, not twenty
+times. A variable that holds a
 relative path counts as not set, as in `settings::data_dir`.
 
 **No new dependency.** HMAC-SHA-256 is written in `runs/seal.rs` (thirty lines, RFC 2104) on
