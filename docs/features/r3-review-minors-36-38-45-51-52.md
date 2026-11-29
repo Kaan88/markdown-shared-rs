@@ -40,3 +40,35 @@ starts `cmd.exe /c pause` on the same console and prints its id; the drop return
 seconds and both processes are gone. **Not run:** Windows before 11 24H2, where the hang
 was; this machine's `ClosePseudoConsole` returns at once in either order, so the test proves the
 drop is prompt and complete here, not that the old order hung.
+
+## 38. REP is bounded by the grid, with xterm's screen and cursor (`mdshared-term`)
+
+**Before.** `CSI Ps b` (REP, repeat the last printed character) printed the character `Ps`
+times. The parser caps a parameter at 65,535, so 9 bytes of output cost 65,535 prints; every
+other counted sequence is bounded by the grid.
+
+**What xterm does.** xterm's `ctlseqs` says only "Repeat the preceding graphic character Ps
+times (REP)", and its `charproc.c` (`case CASE_REP:`, checked on the snapshot of 2026-10-11)
+loops `while (count-- > 0) dotext(...)`: no cap at the screen size. So xterm's screen after
+REP is exactly the screen after the character written out `Ps` times.
+
+**After.** `Screen::repeats` (crate-private) gives how many prints are made: all of them up to
+`cols * (rows + 2)`, and beyond that only the remainder modulo one row's worth of characters
+(`cols / width`). Once that many have been printed, every row the writing reaches has been
+written over and each further row's worth gives the same screen, the same cursor and pending
+wrap, and one more line full of the character in the scrollback. So the visible screen and
+the cursor are exactly xterm's, the work is at most `cols * (rows + 3)` prints, and the
+scrollback gets fewer copies of a line full of the character, never more. The plain cap the
+review suggested (`cols * rows`) would have left the cursor in a different column from xterm's.
+
+**Who sees a change.** No API changed. A program that sends a REP longer than the screen holds
+leaves the same screen and cursor as before; the scrollback holds at most `rows + 2` new lines
+full of the repeated character where it held up to 65,535 / `cols` (796 for `ab` and REP 65,535
+on 80 by 24), and the line numbers after it count on from fewer lines.
+
+**Run.** `cargo test --release -p mdshared-term` (56 tests and the doctest), with two new ones:
+3,000 pseudo-random set-ups (sizes up to 9 by 6, a scroll region, autowrap off, insert mode,
+origin mode, a narrow or a wide character, counts 1 to 400) where the screen after REP is
+compared line by line, cell by cell, with the character written out, as are the cursor, the
+scrollback less lines full of the character, and the screen after more text; and 65,535 on 80
+by 24 against the same, with the scrollback bounded. Not compared against a running xterm.
