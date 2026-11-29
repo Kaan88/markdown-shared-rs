@@ -1,9 +1,9 @@
 use super::*;
 
-const AREA: Rect = Rect::new(0.0, 100.0, 300.0, 200.0);
+pub(super) const AREA: Rect = Rect::new(0.0, 100.0, 300.0, 200.0);
 
 /// Three groups with 24 px headings: 5 rows, 0 rows, 30 rows, rows 20 px.
-fn library() -> Sections {
+pub(super) fn library() -> Sections {
     let mut s = Sections::new(200.0, 20.0);
     s.add_group(5, Some(24.0));
     s.add_group(0, Some(24.0));
@@ -291,4 +291,362 @@ fn clearing_leaves_an_empty_list() {
     assert_eq!(s.anchor(), None);
     s.add_group(2, Some(10.0));
     assert_eq!(s.content(), 50.0);
+}
+
+/// Every entry's kind and top, and the sum, against a list worked out the plain way.
+pub(super) fn is_consistent(s: &Sections) {
+    let mut top = 0.0;
+    let mut i = 0;
+    for gi in 0..s.groups() {
+        if let Some(h) = s.index(Entry::Heading(gi)) {
+            assert_eq!(h, i, "heading of group {gi}");
+            assert_eq!(s.top(i), top);
+            top += f64::from(s.height(i));
+            i += 1;
+        }
+        let rows = s.rows_of(gi);
+        assert_eq!(rows.start, i, "rows of group {gi}");
+        for (row, at) in rows.enumerate() {
+            assert_eq!(s.entry(at), Some(Entry::Row { group: gi, row }));
+            assert_eq!(s.top(at), top, "top of {at}");
+            top += f64::from(s.height(at));
+            i += 1;
+        }
+    }
+    assert_eq!(i, s.len());
+    assert_eq!(s.content(), top);
+}
+
+/// What the screen shows: each visible entry's index as it was before `new` went in (none for
+/// a new one) and where it is drawn.
+fn screen(s: &Sections, new: &Range<usize>) -> Vec<(Option<usize>, f32)> {
+    s.visible()
+        .into_iter()
+        .map(|i| {
+            let old = if new.contains(&i) {
+                None
+            } else if i >= new.end {
+                Some(i - new.len())
+            } else {
+                Some(i)
+            };
+            (old, s.rect(AREA, i).y)
+        })
+        .collect()
+}
+
+#[test]
+fn rows_appended_to_the_last_group_move_nothing() {
+    let mut s = library();
+    s.set_height(9, 44.0);
+    s.scroll = 120.0;
+    let before = screen(&s, &(0..0));
+    let new = s.append_rows(2, 10);
+    assert_eq!(new, 38..48);
+    assert_eq!(s.len(), 48);
+    assert_eq!(s.rows_of(2), 8..48);
+    assert_eq!(s.height(9), 44.0);
+    assert!(s.is_measured(9));
+    assert!(
+        new.clone()
+            .all(|i| !s.is_measured(i) && s.height(i) == 20.0)
+    );
+    assert_eq!(s.scroll, 120.0);
+    assert_eq!(screen(&s, &new), before);
+    assert!((0..38).all(|i| Sections::index_after(i, &new) == i));
+    is_consistent(&s);
+}
+
+#[test]
+fn rows_appended_to_a_middle_group_move_the_later_indices_and_keep_their_heights() {
+    let mut s = library();
+    s.set_height(3, 31.0);
+    s.set_height(9, 44.0);
+    s.set_collapsed(0, true);
+    let new = s.append_rows(1, 4);
+    assert_eq!(new, 7..11);
+    assert_eq!(s.rows_of(1), 7..11);
+    assert_eq!(s.index(Entry::Heading(2)), Some(11));
+    assert_eq!(s.height(Sections::index_after(9, &new)), 44.0);
+    assert!(s.is_measured(13) && !s.is_measured(9));
+    assert!(s.is_collapsed(0) && !s.is_collapsed(1));
+    is_consistent(&s);
+    s.set_collapsed(0, false);
+    assert_eq!(s.height(3), 31.0);
+    is_consistent(&s);
+}
+
+#[test]
+fn rows_appended_to_a_collapsed_group_have_no_height_until_it_opens() {
+    let mut s = library();
+    s.set_collapsed(0, true);
+    s.scroll = 200.0;
+    let (content, before) = (s.content(), screen(&s, &(0..0)));
+    let new = s.append_rows(0, 3);
+    assert_eq!(new, 6..9);
+    assert_eq!(s.content(), content);
+    assert_eq!(s.scroll, 200.0);
+    assert_eq!(screen(&s, &new), before);
+    assert!(new.clone().all(|i| !s.is_shown(i)));
+    s.set_collapsed(0, false);
+    assert!(new.clone().all(|i| s.height(i) == 20.0));
+    is_consistent(&s);
+}
+
+#[test]
+fn the_top_entry_stays_at_the_top_when_rows_go_in_anywhere() {
+    // At many offsets, into every group, at the top, middle and end of it.
+    let mut above = 0;
+    for step in 0..40 {
+        for (group, row) in [(0, 0), (0, 2), (0, 5), (1, 0), (2, 0), (2, 30)] {
+            let mut s = library();
+            s.set_height(2, 37.0);
+            s.scroll = (f64::from(step) * 17.0).min(s.max_scroll());
+            let top = s.anchor().unwrap();
+            let before = screen(&s, &(0..0));
+            let new = s.insert_rows(group, row, 3);
+            assert_eq!(new.len(), 3);
+            is_consistent(&s);
+            let now = s.anchor().unwrap();
+            assert_eq!(now.entry, Sections::index_after(top.entry, &new));
+            assert_eq!(now.offset, top.offset, "{group}/{row} at step {step}");
+            // Rows that went in above the view leave the whole screen as it was.
+            if top.entry >= new.start {
+                above += 1;
+                assert_eq!(screen(&s, &new), before, "{group}/{row} at step {step}");
+            }
+        }
+    }
+    assert!(above > 40);
+}
+
+#[test]
+fn rows_measured_after_going_in_above_keep_the_screen_still() {
+    let mut s = library();
+    s.scroll = 300.0;
+    let before = screen(&s, &(0..0));
+    let new = s.append_rows(0, 5);
+    assert_eq!(s.scroll, 400.0);
+    for i in new.clone() {
+        s.set_height(i, 33.0);
+    }
+    assert_eq!(s.scroll, 465.0);
+    assert_eq!(screen(&s, &new), before);
+}
+
+#[test]
+fn rows_put_before_the_entry_at_offset_zero_are_above_the_view() {
+    let mut plain = Sections::new(100.0, 20.0);
+    plain.add_group(10, None);
+    let new = plain.insert_rows(0, 0, 3);
+    assert_eq!(new, 0..3);
+    assert_eq!(plain.scroll, 60.0);
+    // Under a heading the heading is the top entry, so they show.
+    let mut s = library();
+    s.insert_rows(0, 0, 3);
+    assert_eq!(s.scroll, 0.0);
+    assert_eq!(&s.visible()[..4], &[0, 1, 2, 3]);
+}
+
+#[test]
+fn an_offset_past_the_end_is_brought_within_the_list_before_rows_go_in() {
+    let mut s = library();
+    s.scroll = 1e9;
+    let end = s.max_scroll();
+    s.append_rows(2, 50);
+    assert_eq!(s.scroll, end);
+    // A list that fits the view and then does not stays within itself.
+    let mut short = Sections::new(100.0, 20.0);
+    short.add_group(4, None);
+    short.insert_rows(0, 0, 2);
+    assert_eq!(short.scroll, 20.0);
+}
+
+#[test]
+fn a_selection_is_moved_with_the_rows_it_holds() {
+    use crate::keys::Mods;
+    use crate::select::Selection;
+    let mut s = library();
+    let mut sel = Selection::new();
+    sel.click(4, Mods::default());
+    let shift = Mods {
+        shift: true,
+        ..Mods::default()
+    };
+    sel.click(9, shift);
+    // Rows 3 and 4 of group 0, the two later headings and two rows of group 2.
+    assert_eq!(sel.ranges(), std::slice::from_ref(&(4..10)));
+    let held: Vec<_> = sel.iter().map(|i| s.entry(i)).collect();
+    let new = s.append_rows(0, 3);
+    sel.remap(|i| Some(Sections::index_after(i, &new)));
+    assert_eq!(sel.iter().map(|i| s.entry(i)).collect::<Vec<_>>(), held);
+    assert_eq!(sel.ranges(), &[4..6, 9..13]);
+    assert_eq!((sel.anchor(), sel.cursor()), (Some(4), Some(12)));
+}
+
+#[test]
+fn an_index_is_moved_only_from_the_first_new_row_on() {
+    assert_eq!(Sections::index_after(4, &(5..8)), 4);
+    assert_eq!(Sections::index_after(5, &(5..8)), 8);
+    assert_eq!(Sections::index_after(9, &(5..8)), 12);
+    assert_eq!(Sections::index_after(9, &(0..0)), 9);
+    assert_eq!(Sections::index_after(usize::MAX, &(0..3)), usize::MAX);
+}
+
+#[test]
+fn a_group_added_to_a_list_in_use_leaves_the_rest_as_it_was() {
+    let mut s = library();
+    s.set_height(9, 44.0);
+    s.set_collapsed(0, true);
+    s.scroll = 150.0;
+    let before = screen(&s, &(0..0));
+    let content = s.content();
+    assert_eq!(s.add_group(3, Some(24.0)), 3);
+    assert_eq!(s.scroll, 150.0);
+    assert_eq!(screen(&s, &(38..42)), before);
+    assert_eq!(s.height(9), 44.0);
+    assert!(s.is_collapsed(0));
+    assert_eq!(s.content(), content + 84.0);
+    assert_eq!(s.index(Entry::Heading(3)), Some(38));
+    assert_eq!(s.nav(Some(37), Nav::Down), Some(39));
+    is_consistent(&s);
+    // Rows can be appended to it, and to one added empty with no heading.
+    assert_eq!(s.append_rows(3, 2), 42..44);
+    let g = s.add_group(0, None);
+    s.add_group(1, Some(24.0));
+    assert_eq!(s.append_rows(g, 2), 44..46);
+    assert_eq!(s.entry(44), Some(Entry::Row { group: g, row: 0 }));
+    assert_eq!(s.index(Entry::Heading(g + 1)), Some(46));
+    is_consistent(&s);
+}
+
+#[test]
+fn the_heading_sticks_and_is_pushed_by_where_the_next_one_is_after_an_append() {
+    let mut s = Sections::new(100.0, 20.0);
+    s.add_group(10, Some(24.0));
+    s.add_group(10, Some(24.0));
+    // The second heading, at 224, is pushing the first up.
+    s.scroll = 210.0;
+    assert_eq!(s.sticky(AREA).unwrap().1.y, 90.0);
+    // Five more rows put it at 324: the first heading is back in its place.
+    s.append_rows(0, 5);
+    assert_eq!(s.scroll, 210.0);
+    assert_eq!(
+        s.sticky(AREA),
+        Some((0, Rect::new(0.0, 100.0, 300.0, 24.0)))
+    );
+    s.scroll = 310.0;
+    assert_eq!(s.sticky(AREA).unwrap().1.y, 90.0);
+    s.scroll = 330.0;
+    assert_eq!(s.sticky(AREA).map(|t| t.0), s.index(Entry::Heading(1)));
+    // In the second group, rows appended to the first leave the second's heading stuck.
+    let new = s.append_rows(0, 5);
+    assert_eq!(new, 16..21);
+    assert_eq!(s.scroll, 430.0);
+    assert_eq!(
+        s.sticky(AREA),
+        Some((21, Rect::new(0.0, 100.0, 300.0, 24.0)))
+    );
+}
+
+#[test]
+fn keys_reveal_and_points_cross_the_new_rows() {
+    let mut s = library();
+    let new = s.append_rows(0, 3);
+    assert_eq!(new, 6..9);
+    assert_eq!(s.nav(Some(5), Nav::Down), Some(6));
+    // Over the two headings that moved to 9 and 10.
+    assert_eq!(s.nav(Some(8), Nav::Down), Some(11));
+    assert_eq!(s.nav(Some(11), Nav::Up), Some(8));
+    // The new rows are at 124 to 184 down the list.
+    assert_eq!(s.entry_at(AREA, 10.0, 100.0 + 125.0), Some(6));
+    assert_eq!(s.entry_at(AREA, 10.0, 100.0 + 183.0), Some(8));
+    assert_eq!(s.entry_at(AREA, 10.0, 100.0 + 185.0), Some(9));
+    assert_eq!(s.reveal(8), 0.0);
+    assert_eq!(s.reveal(11), s.top(11) + 20.0 - 200.0);
+    s.scroll = 300.0;
+    assert_eq!(s.reveal(7), s.top(7) - 24.0);
+}
+
+#[test]
+fn a_page_appended_to_a_long_list_walks_only_the_new_rows_and_those_after() {
+    let mut s = Sections::new(600.0, 20.0);
+    s.add_group(200_000, Some(24.0));
+    s.add_group(100, Some(24.0));
+    s.add_group(200_000, Some(24.0));
+    let work = |s: &mut Sections, group: usize| {
+        PUSHES.with(|n| n.set(0));
+        assert_eq!(s.append_rows(group, 10_000).len(), 10_000);
+        PUSHES.with(std::cell::Cell::get)
+    };
+    // At the end of the list, the new rows alone, where a rebuild walks 410,103 entries.
+    assert_eq!(work(&mut s, 2), 10_000);
+    // At the end of the middle group: the new rows, and the last group and its heading.
+    assert_eq!(work(&mut s, 1), 10_000 + 210_001);
+    let rows: usize = (0..s.groups()).map(|g| s.rows_of(g).len()).sum();
+    assert_eq!(rows, 420_100);
+    assert_eq!(s.content(), rows as f64 * 20.0 + 3.0 * 24.0);
+    assert_eq!(s.top(s.len() - 1), s.content() - 20.0);
+}
+
+#[test]
+fn nonsense_adds_no_rows() {
+    let mut s = library();
+    s.scroll = 1e9;
+    for new in [
+        s.append_rows(3, 5),
+        s.append_rows(usize::MAX, 5),
+        s.append_rows(0, 0),
+        s.append_rows(0, usize::MAX),
+        s.append_rows(0, Sections::MOST_ENTRIES),
+        s.insert_rows(0, 6, 1),
+        s.insert_rows(0, usize::MAX, 1),
+        s.insert_rows(1, 1, 1),
+        Sections::new(100.0, 10.0).append_rows(0, 1),
+    ] {
+        assert!(new.is_empty());
+    }
+    assert_eq!(s.len(), 38);
+    assert_eq!(s.scroll, 1e9);
+    is_consistent(&s);
+    // A view and an offset that are not numbers, and an estimate of no height.
+    let mut odd = Sections::new(f32::NAN, f32::INFINITY);
+    odd.add_group(1, Some(f32::NAN));
+    odd.scroll = f64::NAN;
+    assert_eq!(odd.append_rows(0, 3), 2..5);
+    assert_eq!((odd.scroll, odd.content()), (0.0, 0.0));
+    is_consistent(&odd);
+}
+
+#[test]
+fn a_list_grown_at_random_agrees_with_plain_sums() {
+    let mut seed = 7u32;
+    let mut next = |n: usize| {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (seed >> 16) as usize % n
+    };
+    let mut s = library();
+    for _ in 0..300 {
+        match next(5) {
+            0 => {
+                let heading = (next(2) == 0).then_some(24.0);
+                s.add_group(next(3), heading);
+            }
+            1 => {
+                let g = next(s.groups());
+                let row = next(s.rows_of(g).len() + 1);
+                s.insert_rows(g, row, next(4));
+            }
+            2 => {
+                let i = next(s.len());
+                s.set_height(i, next(60) as f32);
+            }
+            3 => {
+                let g = next(s.groups());
+                s.toggle(g);
+            }
+            _ => s.scroll = next(2000) as f64,
+        }
+        is_consistent(&s);
+    }
 }
