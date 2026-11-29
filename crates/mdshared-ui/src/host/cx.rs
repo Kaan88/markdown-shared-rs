@@ -20,7 +20,7 @@ use crate::child_window::{
 use crate::corners::Corners;
 use crate::cursor::Cursor;
 use crate::frost;
-use crate::gfx::{Painter, Rect};
+use crate::gfx::{Gfx, Painter, Rect};
 use crate::keys::Mods;
 use crate::theme::Palette;
 use crate::window;
@@ -74,6 +74,9 @@ pub struct Cx<'a, M: 'static> {
     /// During [`App::draw`](super::App::draw): the frame's device rectangle, and whether the
     /// chrome is frosted.
     pub(super) drawing: Option<((i32, i32, i32, i32), bool)>,
+    /// The window's own [`Gfx`], lent for a call outside a draw ([`Cx::gfx`]). `None` during
+    /// [`App::draw`](super::App::draw), where the painter holds it.
+    pub(super) gfx: Option<&'a mut Gfx>,
 }
 
 impl<M: 'static> Cx<'_, M> {
@@ -199,6 +202,21 @@ impl<M: 'static> Cx<'_, M> {
     /// given instead of reading a clock.
     pub fn now(&self) -> Instant {
         self.now
+    }
+
+    /// The window's own [`Gfx`] (its fonts, shaping and glyph caches), for measuring or
+    /// hit-testing shaped text in an event: a press placed in a field
+    /// ([`FieldInput`](crate::textfield::FieldInput)), a settings form's pointer. It is the
+    /// same `Gfx` the frames are drawn with, so text is measured as it was drawn (the same
+    /// fonts, [`Config::fonts`](super::Config::fonts) included) and no second set of font
+    /// caches is kept. Lent for every call outside a draw: an event, a message, a named timer,
+    /// [`App::start`](super::App::start) and the accessibility tree.
+    ///
+    /// `None` during [`App::draw`](super::App::draw), where the painter already holds it: use
+    /// the painter's `gfx` field there. Borrowing it costs nothing: it is a reference the host
+    /// hands in with the call, not a lock, so nothing here can panic or block.
+    pub fn gfx(&mut self) -> Option<&mut Gfx> {
+        self.gfx.as_deref_mut()
     }
 
     /// The scale: device px per logical px.

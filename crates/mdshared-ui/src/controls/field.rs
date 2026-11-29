@@ -14,7 +14,9 @@
 //! For shaped pointer selection and an edit menu, keep a [`crate::textfield::FieldInput`] beside
 //! the field. Give it [`FramedField::input_area`] and `field_mut()`. Give an open edit menu
 //! first refusal; otherwise a primary press that hits the clear button belongs to the frame,
-//! not to text input. With `host`, `FramedField::input_event` does this routing for you.
+//! not to text input. With `host`, `FramedField::input_event` does this routing for you, and
+//! `FramedField::on_event` and `on_timer` do it with the window's own `Gfx` (`Cx::gfx`), so the
+//! application keeps no second one.
 //!
 //! Escape is **off** by default because it already means "close" in this toolkit's dialogs,
 //! dropdowns, colour picker and command palette; a search field that wants Windows' clear-on-
@@ -395,6 +397,47 @@ impl FramedField {
             cx.request_redraw_all();
         }
         outcome
+    }
+
+    /// [`input_event`](Self::input_event) measured with the window's own
+    /// [`Gfx`](crate::gfx::Gfx) ([`Cx::gfx`](crate::host::Cx::gfx)), so the application keeps
+    /// no second one and the text is hit where it was drawn. The same routing and timer.
+    /// Outside an event (during [`App::draw`](crate::host::App::draw), where the host lends no
+    /// `Gfx`) it does nothing and answers [`FieldOutcome::Unused`](crate::textfield::FieldOutcome::Unused).
+    pub fn on_event<M: 'static>(
+        &mut self,
+        cx: &mut crate::host::Cx<'_, M>,
+        input: &mut crate::textfield::FieldInput,
+        r: Rect,
+        focused: bool,
+        event: &crate::host::Event,
+    ) -> crate::textfield::FieldOutcome {
+        let (scale, mods, now) = (cx.scale(), cx.mods(), cx.now());
+        let Some(gfx) = cx.gfx() else {
+            return crate::textfield::FieldOutcome::Unused;
+        };
+        let (outcome, redraw) = self.route(input, gfx, r, scale, focused, mods, now, event);
+        input.apply_timer(cx);
+        if redraw || outcome.redraw() {
+            cx.request_redraw_all();
+        }
+        outcome
+    }
+
+    /// Passes on [`App::timer_fired`](crate::host::App::timer_fired) to the companion input
+    /// ([`FieldInput::on_timer`](crate::textfield::FieldInput::on_timer)) with this field's
+    /// [`input_area`](Self::input_area) in `r`, measured with the window's own `Gfx`.
+    /// [`FieldOutcome::Unused`](crate::textfield::FieldOutcome::Unused) for any other timer's
+    /// name.
+    pub fn on_timer<M: 'static>(
+        &mut self,
+        cx: &mut crate::host::Cx<'_, M>,
+        input: &mut crate::textfield::FieldInput,
+        r: Rect,
+        name: &str,
+    ) -> crate::textfield::FieldOutcome {
+        let area = self.input_area(r, cx.scale());
+        input.on_timer(cx, &mut self.field, area, name)
     }
 
     /// The host route without a window, with the caller's clock, scale and modifiers. The

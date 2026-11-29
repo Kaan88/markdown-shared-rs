@@ -319,6 +319,7 @@ impl<A: App> Host<A> {
             st: &mut self.st,
             now,
             drawing: None,
+            gfx: Some(&mut self.gfx),
         };
         f(&mut self.app, &mut cx);
         self.after();
@@ -515,6 +516,7 @@ impl<A: App> Host<A> {
             st: &mut self.st,
             now: Instant::now(),
             drawing: None,
+            gfx: Some(&mut self.gfx),
         };
         let app = &mut self.app;
         let mut build = || {
@@ -699,6 +701,7 @@ impl<A: App> Host<A> {
                                 st,
                                 now,
                                 drawing: Some((clip, key.is_some())),
+                                gfx: None,
                             };
                             app.draw(&mut cx, p, region);
                         },
@@ -722,6 +725,7 @@ impl<A: App> Host<A> {
                         st,
                         now,
                         drawing: Some((clip, key.is_some())),
+                        gfx: None,
                     };
                     app.draw(&mut cx, &mut p, damage);
                 }
@@ -1113,6 +1117,7 @@ impl<A: App> ApplicationHandler<Wake<A::Message>> for Host<A> {
             let window = &win.window;
             let st = &mut self.st;
             let anim = &mut self.anim;
+            let gfx = &mut self.gfx;
             let proxy = &self.proxy;
             let app = &mut self.app;
             fire_due_timers(&mut self.timers, now, |timers, name| {
@@ -1125,6 +1130,7 @@ impl<A: App> ApplicationHandler<Wake<A::Message>> for Host<A> {
                         st: &mut *st,
                         now,
                         drawing: None,
+                        gfx: Some(&mut *gfx),
                     };
                     app.timer_fired(&mut cx, name);
                 }
