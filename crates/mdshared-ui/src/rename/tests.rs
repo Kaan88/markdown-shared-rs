@@ -613,7 +613,27 @@ fn the_caret_is_drawn_only_when_it_is_on() {
     let (off, caret_off) = draw_with(&mut r, false);
     assert_eq!(caret_on, caret_off, "the rectangle is given either way");
     assert_ne!(on.pixels, off.pixels);
-    assert!(count_in(&on, LIGHT.text, caret_on) > count_in(&off, LIGHT.text, caret_on));
+    // Every pixel the caret changes lies in its rectangle (one pixel of slack for its
+    // antialiased edges: where it falls between pixels depends on the platform's fonts).
+    let slack = Rect::new(
+        caret_on.x - 1.0,
+        caret_on.y - 1.0,
+        caret_on.w + 2.0,
+        caret_on.h + 2.0,
+    );
+    let mut changed = 0;
+    for y in 0..on.height as usize {
+        for x in 0..on.width as usize {
+            if at(&on, x, y) != at(&off, x, y) {
+                assert!(
+                    slack.contains(x as f32, y as f32),
+                    "({x}, {y}) outside {caret_on:?}"
+                );
+                changed += 1;
+            }
+        }
+    }
+    assert!(changed > 0);
 }
 
 #[test]
