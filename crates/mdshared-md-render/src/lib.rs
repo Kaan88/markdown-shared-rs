@@ -12,7 +12,7 @@ use mdshared_highlight as highlight;
 use mdshared_text::{bitmap, text};
 
 pub use bitmap::Bitmap;
-pub use engine::set_engine_path;
+pub use engine::{set_engine_memory_limit, set_engine_path};
 pub use export::{ExportOptions, LocalImages, export_html, export_html_with_images};
 pub use image::{DecodedImage, decode_image};
 pub use layout::{

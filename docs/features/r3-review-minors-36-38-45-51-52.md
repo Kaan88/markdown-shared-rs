@@ -154,3 +154,76 @@ Windows let this process make symbolic links (developer mode), so the symbolic-l
 here; where it cannot, they say so and check nothing. The existing test that counts file
 probes counts the real-path lookup as the one probe. Clippy for Windows and Linux. Not run on
 Linux or macOS.
+
+## 52. The engine's stall hook only in test builds; the engine limits its own memory (`mdshared-md-engine`)
+
+**Before.** The shipped `mdview-engine` read `MDV_ENGINE_STALL` and, when it was set, hung every
+job for 60 s: a test hook anyone could switch on in a user's environment. And the engine had no
+memory limit: an SVG with nested `<use>` or a huge filter could allocate for the whole 5 s
+before the viewer killed it.
+
+**After: the hook.** It exists only in a build with the new `test-hooks` cargo feature
+(`[features] test-hooks = []` in `mdshared-md-engine`). A plain build, which is what an
+application ships, has neither the lookup nor the string (checked: `MDV_ENGINE_STALL` occurs 0
+times in the plain release binary and once in the `test-hooks` one). The two tests that use it
+are `#[ignore]`d, as before, and are run so:
+
+```sh
+cargo test --release -p mdshared-md-engine --features test-hooks -- --ignored
+cargo build --release -p mdshared-md-engine --features test-hooks
+cargo test --release -p mdshared-md-render --lib stalled -- --ignored
+```
+
+The watchdog test is compiled only with the feature (`#![cfg(feature = "test-hooks")]`); the
+renderer's deadline test says to build the engine so when it finds a plain one.
+
+**After: the memory limit.** The engine limits its own private memory at startup, before it
+reads a job (`src/limit.rs`, listed in `.github/unsafe-allowed.txt`):
+
+- Windows: a new job object with `JOB_OBJECT_LIMIT_PROCESS_MEMORY` (committed memory; mapped
+  font files do not count). Nested jobs (Windows 8 and later) let it join one even when the
+  viewer itself runs in a job.
+- Unix: `setrlimit(RLIMIT_DATA)`, soft and hard, never above an existing hard limit. Linux has
+  counted private anonymous mappings in it since 4.7. macOS applies it only to the `brk` heap,
+  which its allocator does not use: there the call succeeds and bounds nothing. `RLIMIT_AS` was
+  not chosen because it counts every mapped file and stack reservation.
+
+Why the engine sets the limit on itself, not the viewer at spawn time: std's `Command` cannot
+start a process suspended, so a job object assigned by the parent would come after the child
+had already run. Setting it before the first read leaves no moment without it, needs no
+`unsafe` in the renderer, and works the same from any parent. If the system refuses, the
+engine runs without a limit, as before; the 5 s deadline and 6 s watchdog still bound a job.
+
+The size is the caller's: `mdshared_md_render::set_engine_memory_limit(bytes)` (new) passes
+`--memory-limit=<bytes>` to each engine started after the call; 0 goes back to the default. The
+protocol crate has `DEFAULT_MEMORY_LIMIT` (1 GiB), `MIN_MEMORY_LIMIT` (64 MiB; a smaller value is
+raised to it), `MEMORY_LIMIT_ARG` and `memory_limit_from_args` (the last valid argument wins,
+nonsense is ignored).
+
+**Measured** (Windows 11, release build, peak private bytes of the engine process from
+`Get-Process`): every fixture in `fixtures/md` as one 43 KB document (dozens of Mermaid
+diagrams, formulas, SVGs) drawn at 900 px wide peaked at **37 MB** at scale 1 and **96 MB** at
+scale 2; the largest raster the engine allows (4,800 by 4,800, blurred) at **359 MB**. The
+default of 1 GiB is ten times the real document and nearly three times the worst allowed job.
+
+**A job beyond the limit** fails its allocation; the drawing code aborts the process, so the
+viewer reads a closed pipe and gives `None`, a placeholder. The client retries once on a closed
+pipe (that retry exists for an engine that exited while idle), so such a job costs two short
+engine starts. Measured: under a 128 MiB limit the 4,800-pixel job ended the engine after
+131 ms (engine test) and came back to the renderer as `None` after 373 ms, both tries included.
+
+**Who sees a change.** A user who set `MDV_ENGINE_STALL` no longer sees every diagram time
+out. A job that needs more than 1 GiB, which before could take up to 5 s and that much memory,
+is now a placeholder at once; nothing in the fixtures comes near it. An application that
+ships an older engine binary beside a newer renderer gets no limit (the old engine ignores the
+argument), and an older renderer with a newer engine gets the 1 GiB default.
+
+**Run.** On Windows 11: `cargo test --release -p mdshared-md-engine` with the new
+`tests/memory.rs` (a small job under 128 MiB, the huge one failing cleanly under it, and drawn
+under the default); `cargo test --release -p mdshared-md-engine-proto` with the argument test;
+`cargo test --release -p mdshared-md-render` with two new tests (the argument, and the huge job a
+placeholder under 128 MiB before the deadline, then drawn under the default); the two hook tests
+with an engine built with `test-hooks` (the stalled job gave up after 5.1 s, the watchdog ended
+the engine with code 3). Clippy with and without `test-hooks`, and for `x86_64-unknown-linux-gnu`
+and `x86_64-apple-darwin`. **Not run:** the Unix limit (Linux `RLIMIT_DATA` was compiled only;
+the engine test expects a clean failure there and only "no hang" on macOS), Windows before 11.
