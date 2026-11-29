@@ -18,8 +18,8 @@
 //! [`viewport::wheel_delta`](crate::viewport::wheel_delta)), a key press as a
 //! [`keys::KeyName`](crate::keys::KeyName) with the modifiers and the text it typed, the text
 //! and composition of an input method, the focus, the scale, the size, the system's theme and
-//! contrast, and the close request. A worker's reply arrives through [`App::message`], sent from
-//! any thread with the [`Proxy`] that [`Cx::proxy`] gives.
+//! contrast, files dragged in from the system, and the close request. A worker's reply arrives
+//! through [`App::message`], sent from any thread with the [`Proxy`] that [`Cx::proxy`] gives.
 //!
 //! **Frames.** The application asks for a redraw of a rectangle ([`Cx::request_redraw`]); the
 //! rectangles asked for before a frame are kept. An application that did not ask for regions
@@ -271,6 +271,19 @@ pub enum Event {
     /// The window's close button of the system, Alt+F4 or the taskbar asked to close. The
     /// window stays open unless the application calls [`Cx::exit`].
     CloseRequested,
+    /// A file dragged from the system (Explorer, Finder, a file manager) came over the window.
+    /// When several are dragged together each comes in an event of its own, one after the
+    /// other. There is no position: winit does not give one, and on Windows the system runs its
+    /// own loop during the drag, so no [`PointerMove`](Event::PointerMove) comes either; the
+    /// whole window is the target. [`dnd::FileHover`](crate::dnd::FileHover) keeps the set.
+    FileHovered(std::path::PathBuf),
+    /// The files hovered over the window left it without being dropped (or the drag was
+    /// cancelled). Sent once however many were hovered. Not sent after a drop.
+    FileHoverCancelled,
+    /// A file was dropped on the window: one event for each file of the drop, in the order the
+    /// system gives them, and no cancel after them. Nothing marks the last one; an application
+    /// that wants the files together takes them on its next [`Wake`](Event::Wake) or frame.
+    FileDropped(std::path::PathBuf),
     /// An assistive technology asked for an action (features `host` and `a11y`; only Windows
     /// has an adapter that sends any).
     #[cfg(feature = "a11y")]

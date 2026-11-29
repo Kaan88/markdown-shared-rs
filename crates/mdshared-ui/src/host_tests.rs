@@ -6,7 +6,7 @@
 
 use super::frame::*;
 use super::input::*;
-use super::run::fire_due_timers;
+use super::run::{file_event, fire_due_timers};
 use super::timers::NamedTimers;
 use super::*;
 use crate::anim::Animator;
@@ -1125,4 +1125,33 @@ fn all_damage_pieces_submit_before_native_placement_and_present() {
         },
     );
     assert_eq!(trace.into_inner(), [0, 20, -1, -2]);
+}
+
+// ---- files from the system ----
+
+#[test]
+fn files_hovered_cancelled_and_dropped_become_the_toolkits_events_with_their_paths() {
+    use std::path::PathBuf;
+    use winit::event::WindowEvent;
+    let path = PathBuf::from("letters").join("a.txt");
+    assert_eq!(
+        file_event(WindowEvent::HoveredFile(path.clone())),
+        Some(Event::FileHovered(path.clone()))
+    );
+    assert_eq!(
+        file_event(WindowEvent::HoveredFileCancelled),
+        Some(Event::FileHoverCancelled)
+    );
+    assert_eq!(
+        file_event(WindowEvent::DroppedFile(path.clone())),
+        Some(Event::FileDropped(path))
+    );
+}
+
+#[test]
+fn events_that_are_not_about_files_are_not_files() {
+    use winit::event::WindowEvent;
+    assert_eq!(file_event(WindowEvent::Destroyed), None);
+    assert_eq!(file_event(WindowEvent::CloseRequested), None);
+    assert_eq!(file_event(WindowEvent::Occluded(true)), None);
 }
