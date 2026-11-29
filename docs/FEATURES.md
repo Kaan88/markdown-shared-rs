@@ -51,7 +51,7 @@ requests adding different features do not touch the same lines.
 - [l15-settings-colour-hex-field.md](features/l15-settings-colour-hex-field.md): The settings colour row's hex field on the pointer route
 - [l17-press-lost.md](features/l17-press-lost.md): A press the window lost, and the toolkit's own fields on `FieldInput` (L17, L15)
 - [l18-cx-gfx-framed-field.md](features/l18-cx-gfx-framed-field.md): The window's Gfx in events, and a framed field that redraws only itself
-- [l2-sections-append.md](features/l2-sections-append.md): Rows added to a sectioned list without a rebuild (`sections`)
+- [l2-sections-append.md](features/l2-sections-append.md): Rows added to and removed from a sectioned list without a rebuild (`sections`)
 - [l21-field-edit-menu-damage.md](features/l21-field-edit-menu-damage.md): Damage for a field's edit menu
 - [l5-rename.md](features/l5-rename.md): Rename in place (`rename`)
 - [menu-access-keys.md](features/menu-access-keys.md): Access keys in menus

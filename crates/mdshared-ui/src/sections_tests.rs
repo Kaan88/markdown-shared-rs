@@ -1,9 +1,9 @@
 use super::*;
 
-const AREA: Rect = Rect::new(0.0, 100.0, 300.0, 200.0);
+pub(super) const AREA: Rect = Rect::new(0.0, 100.0, 300.0, 200.0);
 
 /// Three groups with 24 px headings: 5 rows, 0 rows, 30 rows, rows 20 px.
-fn library() -> Sections {
+pub(super) fn library() -> Sections {
     let mut s = Sections::new(200.0, 20.0);
     s.add_group(5, Some(24.0));
     s.add_group(0, Some(24.0));
@@ -294,7 +294,7 @@ fn clearing_leaves_an_empty_list() {
 }
 
 /// Every entry's kind and top, and the sum, against a list worked out the plain way.
-fn is_consistent(s: &Sections) {
+pub(super) fn is_consistent(s: &Sections) {
     let mut top = 0.0;
     let mut i = 0;
     for gi in 0..s.groups() {

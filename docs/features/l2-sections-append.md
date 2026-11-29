@@ -1,8 +1,8 @@
-# Rows added to a sectioned list without a rebuild (`mdshared-ui::sections`)
+# Rows added to and removed from a sectioned list without a rebuild (`mdshared-ui::sections`)
 
 A message list loads mail a page at a time. Building `Sections` again for each page loses the
 measured heights, so the view jumps or the rows have to be measured again. The list now grows
-in place.
+in place, and it shrinks in place when mail is deleted or moved (see "Removing" below).
 
 ```rust
 let at_top = list.scroll <= 0.0;
@@ -64,17 +64,58 @@ An unknown group, a count of 0, a row past the group's end, or a count that woul
 list past `MOST_ENTRIES` adds nothing and answers an empty range. `add_group` has no such
 limit, as before: a count near `usize::MAX` given to it still fails to allocate.
 
-## Not here
+## Removing
 
-Removing rows (a deleted or moved message) and removing a group: `Sections` still has only
-`clear` for that.
+```rust
+let gone = list.remove_rows(group, row..row + 1);    // or list.remove_group(group)
+selection.remap(|i| Sections::index_after_removal(i, &gone));
+```
+
+- `Sections::remove_rows(group, rows) -> Range<usize>`: rows counted within the group; the
+  answer is the flat indices they had.
+- `Sections::remove_group(group) -> Option<Range<usize>>`: heading and rows. `None` for no
+  such group; an empty range for a group that had no entry (emptied, with no heading).
+- `Sections::index_after_removal(index, &gone) -> Option<usize>`: `None` for a removed index.
+
+Later entries move down by the number removed. **Group numbers are positions: `remove_group`
+moves every later group's number down by one.** `remove_rows` never changes a group's number.
+
+**A group emptied by `remove_rows` keeps its heading.** Group numbers then do not change under
+a caller that only deleted messages, the collapsed state stays, and rows can be added again.
+An application that does not want an empty date group calls `remove_group` when
+`rows_of(group)` is empty. An emptied group with no heading has no entry and draws nothing.
+
+A range that is empty, reversed or ends past the group's last row removes nothing; it is not
+cut to fit.
+
+A `Selection` remapped this way forgets a cursor or anchor that was on a removed row. An
+application that wants the cursor on the neighbour after Delete puts it there itself.
+
+**The view.** If the entry at the top of the viewport survives, `scroll` moves with it, so
+removals above the view move nothing on screen. If it was removed, the next shown entry takes
+the top; a row goes just under its sticky heading (as `reveal` places one), so the heading
+does not cover it. With nothing shown after the removed rows, the view goes to the end of the
+list, showing the entry before them. `scroll` is then kept within the list: near the end
+there may not be enough below to fill the view, and the screen moves down.
+
+**Cost.** The tree is built again from the first removed entry to the end, so a removal near
+the top of a long list costs about as much as building the tree. Many scattered rows removed
+one by one pay that each time; there is no batched removal.
 
 ## What was run and what was not
 
-Fifteen new tests in `sections_tests.rs`: appends to the last, a middle and a collapsed group;
+For adding, fifteen tests in `sections_tests.rs`: appends to the last, a middle and a collapsed group;
 the top entry kept at many offsets and insertion points; measurements after an insertion;
 offset 0; an offset past the end; a `Selection` remapped; `add_group` after use; the sticky
 heading; `nav`, `reveal` and `entry_at` across the new rows; the counted work of a 10,000-row
-page; nonsense; and 300 pseudo-random operations checked against plain sums. Run on Windows
-only. Nothing was drawn or seen by a person, no time was measured, and no application uses it
-yet.
+page; nonsense; and 300 pseudo-random operations checked against plain sums.
+
+For removing, thirteen tests in `sections_removal_tests.rs`: rows from the top, middle and
+end of a group; the top entry kept at many offsets; the top entry itself removed (mid-group,
+the rest of a group, the end of the list, everything); a collapsed group; the sticky heading;
+an emptied group; `remove_group`; a `Selection` remapped; nonsense; and 600 pseudo-random
+additions and removals checked against a plain list of what each entry measured.
+
+The tests were run on Windows only. The Linux and macOS code was type-checked with clippy,
+not run. Nothing was drawn or seen by a person, no time was measured, and no application uses
+it yet.
