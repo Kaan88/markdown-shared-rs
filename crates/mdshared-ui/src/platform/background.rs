@@ -1,0 +1,393 @@
+//! Windows: keeps a window of the host in the background ([`Config::background`]), so that a
+//! test run, an automation run or a screenshot run never takes the keyboard from what the person
+//! at the machine is doing, and never comes up over it.
+//!
+//! [`Config::background`]: crate::host::Config::background
+//!
+//! **What it does to the window.** [`keep`] puts the window, still hidden, just behind the
+//! window that is in the foreground now (unless that one is always on top, or is the process's
+//! own), gives it the extended style `WS_EX_NOACTIVATE`, and puts a window procedure in front of
+//! winit's that
+//!
+//! - answers `WM_MOUSEACTIVATE` with `MA_NOACTIVATE`: a press in the window is delivered to the
+//!   application, but does not activate the window;
+//! - keeps `WS_EX_NOACTIVATE` through `WM_STYLECHANGING`: winit writes the whole extended style
+//!   again after many of its own calls (a show, a maximize), which would drop it. With the style
+//!   the system does not activate the window when the foreground window is closed or minimized,
+//!   and a move by its title row (`drag_window`) runs without activating it;
+//! - inside [`quietly`], adds `SWP_NOACTIVATE` and `SWP_NOZORDER` to every change of the
+//!   window's place (`WM_WINDOWPOSCHANGING`): the `ShowWindow` calls winit makes for a show, a
+//!   maximize and a restore (`SW_SHOW`, `SW_MAXIMIZE`, `SW_RESTORE`) then neither activate the
+//!   window nor raise it. The host wraps its own calls in it; what the person does (a click on the
+//!   taskbar button, Alt+Tab) is not inside it and activates the window as usual.
+//!
+//! A minimize is made here ([`minimize`], `SW_SHOWMINNOACTIVE`), not by winit: winit's
+//! `SW_MINIMIZE` activates the next window, which would move the foreground.
+//!
+//! The procedure is replaced with `SetWindowLongPtrW` and chained with `CallWindowProcW`, for the
+//! reason [`snap`](crate::snap) gives: `SetWindowSubclass` needs comctl32 version 6.
+//!
+//! Deliberately not here: refusing activation the application itself asks for
+//! (`Window::focus_window`, a `SetForegroundWindow` of its own), which is the application's to
+//! leave out in background mode; and Linux and macOS, which have no such procedure (the host's
+//! module doc says what holds there).
+
+use std::cell::{Cell, RefCell};
+
+use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    CallWindowProcW, DefWindowProcW, GWL_EXSTYLE, GWLP_WNDPROC, GetForegroundWindow,
+    GetWindowLongPtrW, GetWindowLongW, GetWindowPlacement, GetWindowThreadProcessId, IsIconic,
+    IsZoomed, MA_NOACTIVATE, STYLESTRUCT, SW_MAXIMIZE, SW_SHOWMINNOACTIVE, SW_SHOWNOACTIVATE,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetWindowLongPtrW, SetWindowLongW,
+    SetWindowPlacement, SetWindowPos, ShowWindow, WINDOWPLACEMENT, WINDOWPOS, WM_MOUSEACTIVATE,
+    WM_NCDESTROY, WM_STYLECHANGING, WM_WINDOWPOSCHANGING, WNDPROC, WPF_RESTORETOMAXIMIZED,
+    WS_EX_NOACTIVATE, WS_EX_TOPMOST,
+};
+
+/// A window whose procedure was replaced by [`procedure`], and the one it replaced (winit's).
+struct Entry {
+    hwnd: isize,
+    prev: isize,
+}
+
+thread_local! {
+    /// The windows of this thread kept in the background. A window handles its messages on its
+    /// own thread, so a thread-local is all the sharing there is.
+    static ENTRIES: RefCell<Vec<Entry>> = const { RefCell::new(Vec::new()) };
+    /// How deep the thread is in [`quietly`].
+    static QUIET: Cell<u32> = const { Cell::new(0) };
+}
+
+fn prev_of(hwnd: isize) -> Option<isize> {
+    ENTRIES.with(|e| e.borrow().iter().find(|x| x.hwnd == hwnd).map(|x| x.prev))
+}
+
+/// Whether `hwnd` is a window of this thread (which is what every call here needs).
+fn on_this_thread(hwnd: HWND) -> bool {
+    // SAFETY: the call takes a handle by value and a null process id, which is allowed; a stale
+    // handle makes it return 0.
+    let thread = unsafe { GetWindowThreadProcessId(hwnd, std::ptr::null_mut()) };
+    // SAFETY: no arguments.
+    thread != 0 && thread == unsafe { GetCurrentThreadId() }
+}
+
+/// Keeps the window `hwnd` (the host's, still hidden) in the background from now on, as the
+/// module doc says. False, and nothing done, for a window that is not of this thread. A second
+/// call for the same window does nothing more and answers true.
+pub(crate) fn keep(hwnd: isize) -> bool {
+    let window = hwnd as HWND;
+    if !on_this_thread(window) {
+        return false;
+    }
+    if prev_of(hwnd).is_some() {
+        return true;
+    }
+    behind_foreground(window);
+    // SAFETY: reads the window procedure of a window of this thread.
+    let prev = unsafe { GetWindowLongPtrW(window, GWLP_WNDPROC) };
+    if prev == 0 {
+        return false;
+    }
+    // The entry is in place before the procedure that looks for it.
+    ENTRIES.with(|e| e.borrow_mut().push(Entry { hwnd, prev }));
+    // SAFETY: `procedure` is an `extern "system"` function with the signature of a window
+    // procedure, which passes everything on to `prev`; the window belongs to this thread.
+    unsafe {
+        SetWindowLongPtrW(
+            window,
+            GWLP_WNDPROC,
+            procedure as *const () as usize as isize,
+        )
+    };
+    // SAFETY: reads and writes the extended style of a window of this thread; the procedure in
+    // place sees the write (`WM_STYLECHANGING`) and keeps the style it adds.
+    unsafe {
+        let ex = GetWindowLongW(window, GWL_EXSTYLE) as u32;
+        SetWindowLongW(window, GWL_EXSTYLE, (ex | WS_EX_NOACTIVATE) as i32);
+    }
+    true
+}
+
+/// Puts `window` just behind the foreground window, so that it opens under what the person is
+/// working in. Nothing when there is no foreground window, when it is this process's own (a run
+/// started from a window of the program itself), or when it is always on top (a window put
+/// after one of those would be made always on top too).
+fn behind_foreground(window: HWND) {
+    // SAFETY: no arguments; the answer may be null.
+    let fg = unsafe { GetForegroundWindow() };
+    if fg.is_null() || fg == window {
+        return;
+    }
+    let mut pid = 0u32;
+    // SAFETY: `pid` is a local valid for the write; a stale handle returns 0 and writes nothing.
+    unsafe { GetWindowThreadProcessId(fg, &mut pid) };
+    // SAFETY: reads a style; a stale handle answers 0.
+    let topmost = unsafe { GetWindowLongW(fg, GWL_EXSTYLE) } as u32 & WS_EX_TOPMOST != 0;
+    if pid == 0 || pid == std::process::id() || topmost {
+        return;
+    }
+    // SAFETY: both handles are windows (a stale `fg` makes the call fail); the flags change only
+    // the Z order.
+    unsafe {
+        SetWindowPos(
+            window,
+            fg,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+        )
+    };
+}
+
+/// Runs `f` with every change of place of a window kept in the background made without
+/// activating it and without raising it (`SWP_NOACTIVATE | SWP_NOZORDER`). Nested calls are
+/// fine; the guard ends with the outermost, also when `f` panics.
+pub(crate) fn quietly<R>(f: impl FnOnce() -> R) -> R {
+    struct Guard;
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            QUIET.with(|q| q.set(q.get().saturating_sub(1)));
+        }
+    }
+    QUIET.with(|q| q.set(q.get() + 1));
+    let _guard = Guard;
+    f()
+}
+
+/// Minimizes `hwnd` without activating any window (`SW_SHOWMINNOACTIVE`). A maximized window
+/// is restored maximized afterwards, as after winit's own minimize: `SW_SHOWMINNOACTIVE` does not
+/// say so in the window's placement (`WPF_RESTORETOMAXIMIZED`), which is set here. Nothing for a
+/// window that is not of this thread.
+pub(crate) fn minimize(hwnd: isize) {
+    let window = hwnd as HWND;
+    if !on_this_thread(window) {
+        return;
+    }
+    // SAFETY: a window of this thread; the calls take no pointer.
+    let zoomed = unsafe { IsZoomed(window) } != 0;
+    // SAFETY: as above.
+    unsafe { ShowWindow(window, SW_SHOWMINNOACTIVE) };
+    if zoomed {
+        // SAFETY: `place` is a local with its length set, as both calls require; the placement
+        // written back is the one read with one flag added, and its show command is the
+        // minimize just made, which does not activate.
+        unsafe {
+            let mut place: WINDOWPLACEMENT = std::mem::zeroed();
+            place.length = size_of::<WINDOWPLACEMENT>() as u32;
+            if GetWindowPlacement(window, &mut place) != 0
+                && place.flags & WPF_RESTORETOMAXIMIZED == 0
+            {
+                place.flags |= WPF_RESTORETOMAXIMIZED;
+                place.showCmd = SW_SHOWMINNOACTIVE as u32;
+                SetWindowPlacement(window, &place);
+            }
+        }
+    }
+}
+
+/// Brings a minimized `hwnd` back without activating it: maximized when it was maximized before
+/// (the placement's `WPF_RESTORETOMAXIMIZED`, by `SW_MAXIMIZE` inside [`quietly`]), else to its
+/// normal place (`SW_SHOWNOACTIVATE`). winit's own restore (`SW_RESTORE`, followed by its rewrite
+/// of the window's style from what it last recorded) leaves a window minimized by [`minimize`] at
+/// its normal size. Nothing for a window that is not minimized or not of this thread.
+pub(crate) fn restore(hwnd: isize) {
+    let window = hwnd as HWND;
+    // SAFETY: the call takes a handle by value; a stale one answers 0.
+    if !on_this_thread(window) || unsafe { IsIconic(window) } == 0 {
+        return;
+    }
+    // SAFETY: `place` is a local with its length set, as the call requires.
+    let maximized = unsafe {
+        let mut place: WINDOWPLACEMENT = std::mem::zeroed();
+        place.length = size_of::<WINDOWPLACEMENT>() as u32;
+        GetWindowPlacement(window, &mut place) != 0 && place.flags & WPF_RESTORETOMAXIMIZED != 0
+    };
+    if maximized {
+        // SAFETY: a window of this thread; the command takes no pointer.
+        quietly(|| unsafe { ShowWindow(window, SW_MAXIMIZE) });
+    } else {
+        // SAFETY: as above.
+        unsafe { ShowWindow(window, SW_SHOWNOACTIVATE) };
+    }
+}
+
+/// The window procedure in front of winit's for a window kept in the background.
+///
+/// # Safety
+/// Called by Windows as the window procedure of a window of this thread.
+unsafe extern "system" fn procedure(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    let Some(prev) = prev_of(hwnd as isize) else {
+        // Cannot happen: the entry is made before the procedure is set and removed only after
+        // the window's last message.
+        // SAFETY: the default procedure for the message received.
+        return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
+    };
+    // SAFETY: `prev` came from `GetWindowLongPtrW(GWLP_WNDPROC)` of this window, a window
+    // procedure or a handle `CallWindowProcW` knows how to call; `WNDPROC` is an optional
+    // function pointer, the same size as that value. The message is the one received.
+    let pass = |lparam: LPARAM| unsafe {
+        CallWindowProcW(
+            std::mem::transmute::<isize, WNDPROC>(prev),
+            hwnd,
+            msg,
+            wparam,
+            lparam,
+        )
+    };
+    match msg {
+        WM_MOUSEACTIVATE => MA_NOACTIVATE as LRESULT,
+        WM_STYLECHANGING if wparam as i32 == GWL_EXSTYLE => {
+            // SAFETY: for this message and `GWL_EXSTYLE`, `lparam` points at the STYLESTRUCT
+            // the system passes, writable for the length of the call.
+            unsafe {
+                let style = lparam as *mut STYLESTRUCT;
+                if !style.is_null() {
+                    (*style).styleNew |= WS_EX_NOACTIVATE;
+                }
+            }
+            pass(lparam)
+        }
+        WM_WINDOWPOSCHANGING if QUIET.with(Cell::get) > 0 => {
+            // SAFETY: for this message `lparam` points at the WINDOWPOS the system passes,
+            // writable for the length of the call; the changed flags are read after it returns.
+            unsafe {
+                let pos = lparam as *mut WINDOWPOS;
+                if !pos.is_null() {
+                    (*pos).flags |= SWP_NOACTIVATE | SWP_NOZORDER;
+                }
+            }
+            pass(lparam)
+        }
+        WM_NCDESTROY => {
+            let result = pass(lparam);
+            ENTRIES.with(|e| e.borrow_mut().retain(|x| x.hwnd != hwnd as isize));
+            result
+        }
+        _ => pass(lparam),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DestroyWindow, RegisterClassW, SendMessageW, WNDCLASSW, WS_OVERLAPPED,
+    };
+
+    /// A hidden top-level window of this thread, with the default procedure standing in for
+    /// winit's. Nothing is shown.
+    fn window() -> HWND {
+        let class: Vec<u16> = "mdshared-ui background test\0".encode_utf16().collect();
+        // SAFETY: the class names a live, NUL-terminated string and the default procedure; a
+        // second registration fails harmlessly. The window is made hidden, with no parent,
+        // menu or creation data.
+        unsafe {
+            let wc = WNDCLASSW {
+                lpfnWndProc: Some(DefWindowProcW),
+                lpszClassName: class.as_ptr(),
+                ..std::mem::zeroed()
+            };
+            RegisterClassW(&wc);
+            CreateWindowExW(
+                0,
+                class.as_ptr(),
+                class.as_ptr(),
+                WS_OVERLAPPED,
+                0,
+                0,
+                100,
+                100,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null(),
+            )
+        }
+    }
+
+    fn ex_style(hwnd: HWND) -> u32 {
+        // SAFETY: reads a style of a live window of this thread.
+        unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 }
+    }
+
+    #[test]
+    fn a_window_kept_in_the_background_refuses_the_activation_of_a_press() {
+        let hwnd = window();
+        assert!(!hwnd.is_null());
+        // SAFETY: a live window of this thread; the message carries no pointer.
+        let before = unsafe { SendMessageW(hwnd, WM_MOUSEACTIVATE, 0, 0) };
+        assert_ne!(before, MA_NOACTIVATE as LRESULT);
+        assert!(keep(hwnd as isize));
+        // SAFETY: as above.
+        let after = unsafe { SendMessageW(hwnd, WM_MOUSEACTIVATE, 0, 0) };
+        assert_eq!(after, MA_NOACTIVATE as LRESULT);
+        // SAFETY: a window of this thread, destroyed once.
+        unsafe { DestroyWindow(hwnd) };
+        assert!(
+            prev_of(hwnd as isize).is_none(),
+            "the entry goes with the window"
+        );
+    }
+
+    #[test]
+    fn the_no_activate_style_survives_a_write_of_the_whole_extended_style() {
+        let hwnd = window();
+        assert!(keep(hwnd as isize));
+        assert!(ex_style(hwnd) & WS_EX_NOACTIVATE != 0);
+        // What winit does after a show or a maximize: the whole extended style, without it.
+        // SAFETY: writes a style of a live window of this thread.
+        unsafe { SetWindowLongW(hwnd, GWL_EXSTYLE, 0) };
+        assert!(ex_style(hwnd) & WS_EX_NOACTIVATE != 0);
+        assert!(keep(hwnd as isize), "a second call answers true");
+        // SAFETY: a window of this thread, destroyed once.
+        unsafe { DestroyWindow(hwnd) };
+    }
+
+    #[test]
+    fn quietly_adds_no_activate_and_no_z_order_only_inside_it_and_unwinds() {
+        let hwnd = window();
+        assert!(keep(hwnd as isize));
+        let send = |flags: u32| {
+            let mut pos = WINDOWPOS {
+                hwnd,
+                hwndInsertAfter: std::ptr::null_mut(),
+                x: 0,
+                y: 0,
+                cx: 0,
+                cy: 0,
+                flags,
+            };
+            // SAFETY: `pos` is a local WINDOWPOS valid for the call, as the message expects.
+            unsafe { SendMessageW(hwnd, WM_WINDOWPOSCHANGING, 0, &mut pos as *mut _ as LPARAM) };
+            pos.flags
+        };
+        assert_eq!(send(SWP_NOMOVE), SWP_NOMOVE);
+        let inside = quietly(|| quietly(|| send(SWP_NOMOVE)));
+        assert_eq!(inside, SWP_NOMOVE | SWP_NOACTIVATE | SWP_NOZORDER);
+        let _ = std::panic::catch_unwind(|| quietly(|| panic!("unwinds")));
+        assert_eq!(
+            send(SWP_NOMOVE),
+            SWP_NOMOVE,
+            "the guard ends with the outermost call"
+        );
+        // SAFETY: a window of this thread, destroyed once.
+        unsafe { DestroyWindow(hwnd) };
+    }
+
+    #[test]
+    fn nothing_is_done_for_a_window_that_is_not_one() {
+        assert!(!keep(0));
+        assert!(!keep(-1));
+        minimize(0);
+        minimize(-1);
+    }
+}

@@ -59,6 +59,8 @@ pub(super) struct Shared {
     /// Where the resize band is off ([`Cx::set_no_resize`]).
     pub(super) no_resize: Vec<Rect>,
     pub(super) children: Children,
+    /// The window is kept in the background ([`Config::background`](super::Config::background)).
+    pub(super) background: bool,
 }
 
 /// The host's side of the loop that an [`App`](super::App) may touch during a call: what it asks
@@ -175,7 +177,8 @@ impl<M: 'static> Cx<'_, M> {
         if !self.st.vis.app_hidden() {
             self.st.vis.set_app_hidden(true);
             self.st.show = false;
-            self.window.set_visible(false);
+            let window = self.window;
+            super::run::quietly(self.st.background, || window.set_visible(false));
             // A window that is not on screen has no keyboard.
             self.st.focused = false;
         }
@@ -381,18 +384,71 @@ impl<M: 'static> Cx<'_, M> {
 
     /// Does what a double click on the title row does on this system
     /// ([`window::title_double_click`]).
+    /// In the background ([`Config::background`](super::Config::background)) it neither
+    /// activates nor raises the window.
     pub fn title_double_click(&mut self) {
-        window::title_double_click(self.window);
+        let window = self.window;
+        super::run::quietly(self.st.background, || window::title_double_click(window));
     }
 
     /// Maximizes the window, or restores it when it is maximized (the caption's middle button).
+    /// In the background ([`Config::background`](super::Config::background)) it neither
+    /// activates nor raises the window.
     pub fn toggle_maximize(&mut self) {
-        self.window.set_maximized(!self.window.is_maximized());
+        let window = self.window;
+        super::run::quietly(self.st.background, || {
+            window.set_maximized(!window.is_maximized());
+        });
     }
 
-    /// Minimizes the window.
+    /// Minimizes the window. In the background
+    /// ([`Config::background`](super::Config::background)) on Windows it is minimized without
+    /// activating the next window (`SW_SHOWMINNOACTIVE`), so the foreground stays where it was.
     pub fn minimize(&mut self) {
+        #[cfg(windows)]
+        if self.st.background
+            && let Some(h) = super::run::hwnd(self.window)
+        {
+            crate::platform::background::minimize(h);
+            // winit reads the window's state first and finds it minimized already: this only
+            // brings its own record up to date, and shows nothing.
+            self.window.set_minimized(true);
+            return;
+        }
         self.window.set_minimized(true);
+    }
+
+    /// Brings the window back: a minimized one to how it was before (maximized or not), else a
+    /// maximized one to its normal size. Nothing for a window that is neither, and nothing for
+    /// a minimized one where the system does not say it is (Wayland: winit cannot tell). In the
+    /// background ([`Config::background`](super::Config::background)) it neither activates nor
+    /// raises the window.
+    pub fn restore(&mut self) {
+        let window = self.window;
+        #[cfg(windows)]
+        if self.st.background
+            && window.is_minimized() == Some(true)
+            && let Some(h) = super::run::hwnd(window)
+        {
+            crate::platform::background::restore(h);
+            // As in `minimize`: winit finds the window restored already and only updates its
+            // own record.
+            window.set_minimized(false);
+            return;
+        }
+        super::run::quietly(self.st.background, || {
+            if window.is_minimized() == Some(true) {
+                window.set_minimized(false);
+            } else if window.is_maximized() {
+                window.set_maximized(false);
+            }
+        });
+    }
+
+    /// Whether the window is kept in the background
+    /// ([`Config::background`](super::Config::background)).
+    pub fn background(&self) -> bool {
+        self.st.background
     }
 
     /// Ends the loop after this call: the window closes and [`run`](super::run) returns. A

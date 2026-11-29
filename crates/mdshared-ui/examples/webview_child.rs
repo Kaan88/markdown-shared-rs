@@ -1,7 +1,9 @@
 //! A WebView2 (through wry) as a registered native child in a toolkit layout slot. The slot
 //! moves and resizes, keyboard focus goes into the page and is handed back by a press in the
 //! parent, the child is captured three ways and hidden under a scrim, then shown again. The
-//! program checks what it can, prints what it found and closes itself.
+//! program checks what it can, prints what it found and closes itself. With
+//! `MDSHARED_BACKGROUND=1` the window is kept in the background, and the three checks that need
+//! it active (the child focus events, `cx.focused()`) are skipped.
 //!
 //! `--shot PATH` saves the toolkit frame under the scrim (with the capture drawn in the slot)
 //! at PATH, and beside it, named after PATH's stem: the screen's own pixels of the window at
@@ -215,6 +217,17 @@ fn main() {
             println!("{} {what}", if ok { "ok:  " } else { "FAIL:" });
             if !ok {
                 self.failures.borrow_mut().push(what.to_owned());
+            }
+        }
+
+        /// A check that needs the window active. In the background (`MDSHARED_BACKGROUND=1`)
+        /// the window is never activated, so the host reports no keyboard of its own and no
+        /// child focus: the check is skipped and said so.
+        fn check_active(&self, cx: &Cx<'_, Msg>, ok: bool, what: &str) {
+            if cx.background() {
+                println!("skip: {what} (in the background the window is never active)");
+            } else {
+                self.check(ok, what);
             }
         }
 
@@ -445,11 +458,13 @@ fn main() {
                         fs.local_in_child || fs.foreground_focus_in_child,
                         "the keyboard is inside the container after wry's focus",
                     );
-                    self.check(
+                    self.check_active(
+                        cx,
                         self.child_focus.last() == Some(&Some(id)),
                         "Event::ChildFocus(Some(id)) after the page took the keyboard",
                     );
-                    self.check(
+                    self.check_active(
+                        cx,
                         cx.focused(),
                         "cx.focused() stays true with the keyboard in the child",
                     );
@@ -483,7 +498,8 @@ fn main() {
                     let fs = self.focus_report(cx, "after the posted press");
                     self.check(self.presses > 0, "the host saw the posted press");
                     self.check(fs.local_is_parent, "GetFocus is the parent after the press");
-                    self.check(
+                    self.check_active(
+                        cx,
                         self.child_focus.last() == Some(&None),
                         "Event::ChildFocus(None) after the press",
                     );
@@ -687,7 +703,8 @@ fn main() {
     host::run(
         Config::new("mdshared-ui: a WebView2 child")
             .size(900.0, 580.0)
-            .native_children(true),
+            .native_children(true)
+            .background_from_env(),
         Demo {
             webview: None,
             adapter: None,
