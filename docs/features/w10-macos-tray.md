@@ -17,7 +17,10 @@ on every system.
   Control-click; another button is `MiddleClicked`; a press without a pointer is `Clicked`.
   Many Mac menu bar icons open their menu on the primary click instead; that would have meant
   `Clicked` never arrived. A status item with a menu reports no clicks, so the menu is lent to
-  the item for the one press that opens it.
+  the item for the one press that opens it. The press is acted on when the button is let go:
+  with the menu opened from the right button's press, the button's mouse tracking was still
+  waiting for the release the menu had taken, and Sözlük's "Quit" item closed its windows but
+  the process did not end until another click.
 - **Threads.** AppKit takes a status item on the main thread only. `Tray` stays `Send` and
   `Sync` as on the other systems: the AppKit objects stay in a list on the main thread and the
   tray holds a number. `Tray::new` and every change answer an error of kind `Other` off the

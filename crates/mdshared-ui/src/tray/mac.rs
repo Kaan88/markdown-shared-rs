@@ -247,8 +247,12 @@ impl Icon {
             button.setTarget(Some(&target));
             button.setAction(Some(sel!(mdPress:)));
         }
+        // Every button's release, not its press. A menu opened from the press would run inside
+        // the button's mouse tracking and take the release that tracking waits for: the main
+        // thread then stays in it until the next click, and an application that ends from a
+        // chosen item does not exit.
         button.sendActionOn(
-            NSEventMask::LeftMouseUp | NSEventMask::RightMouseDown | NSEventMask::OtherMouseUp,
+            NSEventMask::LeftMouseUp | NSEventMask::RightMouseUp | NSEventMask::OtherMouseUp,
         );
         let key = NEXT.fetch_add(1, Ordering::Relaxed);
         TARGETS.with_borrow_mut(|all| all.push((key, target)));
