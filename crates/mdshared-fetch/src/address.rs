@@ -38,8 +38,13 @@ use crate::Error;
 /// private ranges (RFC 1918: 10/8, 172.16/12, 192.168/16; RFC 4193 unique local fc00::/7, and the
 /// retired site-local fec0::/10), link-local (169.254/16, fe80::/10), shared address space for
 /// carrier-grade NAT (100.64/10), "this network" (0/8, which includes the unspecified 0.0.0.0) and
-/// the unspecified `::`. An IPv6 address that carries an IPv4 one (IPv4-mapped `::ffff:a.b.c.d`,
+/// the unspecified `::`; the benchmarking range 198.18/15 and the protocol-assignment block
+/// 192.0.0/24; multicast (224/4, ff00::/8) and the broadcast address 255.255.255.255. An IPv6 address that carries an IPv4 one (IPv4-mapped `::ffff:a.b.c.d`,
 /// the old IPv4-compatible `::a.b.c.d`, and NAT64's `64:ff9b::/96`) is judged by the IPv4 address.
+///
+/// 6to4 (`2002::/16`) and Teredo (`2001::/32`) addresses also carry IPv4 ones and are left alone
+/// on purpose: they are tunnels through relays on the internet, so a connection to one reaches the
+/// internet, not this machine or the local network.
 pub(crate) fn blocked(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => blocked_v4(v4),
@@ -48,7 +53,7 @@ pub(crate) fn blocked(ip: IpAddr) -> bool {
 }
 
 fn blocked_v4(ip: Ipv4Addr) -> bool {
-    let [a, b, ..] = ip.octets();
+    let [a, b, c, _] = ip.octets();
     a == 0
         || a == 10
         || a == 127
@@ -56,6 +61,10 @@ fn blocked_v4(ip: Ipv4Addr) -> bool {
         || (a == 169 && b == 254)
         || (a == 172 && (16..32).contains(&b))
         || (a == 192 && b == 168)
+        || (a == 192 && b == 0 && c == 0)
+        || (a == 198 && (18..20).contains(&b))
+        || ip.is_multicast()
+        || ip.is_broadcast()
 }
 
 fn blocked_v6(ip: Ipv6Addr) -> bool {
@@ -67,7 +76,7 @@ fn blocked_v6(ip: Ipv6Addr) -> bool {
         [0x64, 0xff9b, 0, 0, 0, 0, ..] => true,
         _ => false,
     };
-    if ip.is_unspecified() || ip.is_loopback() {
+    if ip.is_unspecified() || ip.is_loopback() || ip.is_multicast() {
         return true;
     }
     if embedded {
@@ -161,6 +170,13 @@ mod tests {
             "172.31.255.255",
             "192.168.0.1",
             "192.168.255.255",
+            "192.0.0.0",
+            "192.0.0.255",
+            "198.18.0.0",
+            "198.19.255.255",
+            "224.0.0.1",
+            "239.255.255.250",
+            "255.255.255.255",
         ] {
             assert!(v4(ip), "{ip}");
         }
@@ -179,6 +195,13 @@ mod tests {
             "192.167.255.255",
             "192.169.0.0",
             "8.8.8.8",
+            "191.255.255.255",
+            "192.0.1.0",
+            "198.17.255.255",
+            "198.20.0.0",
+            "223.255.255.255",
+            "240.0.0.0",
+            "255.255.255.254",
         ] {
             assert!(!v4(ip), "{ip}");
         }
@@ -198,6 +221,9 @@ mod tests {
             "::ffff:192.168.1.1",
             "::10.0.0.1",
             "64:ff9b::a9fe:a9fe",
+            "ff00::",
+            "ff02::1",
+            "::ffff:224.0.0.1",
         ] {
             assert!(blocked(ip.parse().unwrap()), "{ip}");
         }
@@ -205,7 +231,10 @@ mod tests {
             "2001:db8::1",
             "2606:4700::1111",
             "fbff::1",
-            "ff02::1",
+            "fe00::1",
+            // 6to4 and Teredo, which carry 127.0.0.1 here and are left alone.
+            "2002:7f00:1::1",
+            "2001:0:7f00:1::1",
             "::ffff:8.8.8.8",
             "64:ff9b::808:808",
         ] {
@@ -216,7 +245,7 @@ mod tests {
     /// Every IPv4 address against a plain list of the ranges, by their prefix lengths.
     #[test]
     fn the_ipv4_rule_agrees_with_the_ranges_as_prefixes() {
-        let ranges: [(u32, u32); 7] = [
+        let ranges: [(u32, u32); 11] = [
             (0x0000_0000, 8),
             (0x0A00_0000, 8),
             (0x6440_0000, 10),
@@ -224,6 +253,10 @@ mod tests {
             (0xA9FE_0000, 16),
             (0xAC10_0000, 12),
             (0xC0A8_0000, 16),
+            (0xC000_0000, 24),
+            (0xC612_0000, 15),
+            (0xE000_0000, 4),
+            (0xFFFF_FFFF, 32),
         ];
         let in_ranges = |ip: u32| {
             ranges

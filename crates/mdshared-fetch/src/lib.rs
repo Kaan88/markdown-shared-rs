@@ -40,8 +40,8 @@
 //!
 //! # Addresses
 //!
-//! A [`Fetcher`] connects to no loopback, private, link-local, shared (carrier-grade NAT) or
-//! unspecified address, so a document cannot make the viewer GET `http://127.0.0.1:port/` or a
+//! A [`Fetcher`] connects to no loopback, private, link-local, shared (carrier-grade NAT),
+//! unspecified, benchmarking, protocol-assignment, multicast or broadcast address, so a document cannot make the viewer GET `http://127.0.0.1:port/` or a
 //! host on the local network, directly, by a redirect, or by a name that resolves there. The rule
 //! judges the address each connection is made to, after name resolution: see `address.rs` for the
 //! ranges and how each transport applies it. Such a URL fails like an unreachable one. On a Windows
@@ -331,8 +331,8 @@ impl Fetcher {
     }
 
     /// Lets downloads connect to this machine and the local network (`allowed: true`), or not
-    /// (`false`, the default): loopback, the private ranges, link-local, shared carrier-grade NAT
-    /// and unspecified addresses, judged after name resolution (see the crate's "Addresses").
+    /// (`false`, the default): loopback, the private ranges, link-local, shared carrier-grade NAT,
+    /// unspecified, benchmarking, protocol-assignment, multicast and broadcast addresses, judged after name resolution (see the crate's "Addresses").
     /// For an application whose users want images from a server of their own; a document can
     /// then make the viewer GET any such address. It applies to downloads that start after the
     /// call. A URL that failed under the rule stays failed until the retry delay passes, so call

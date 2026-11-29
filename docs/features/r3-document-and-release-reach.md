@@ -127,8 +127,11 @@ doc called it a product decision.
 
 **After.** By default a `Fetcher` connects to no loopback (127/8, ::1), private (RFC 1918;
 RFC 4193 fc00::/7 and the retired fec0::/10), link-local (169.254/16, fe80::/10), carrier-grade
-NAT (100.64/10), "this network" (0/8) or unspecified (::) address, nor to an IPv6 address that
-carries such an IPv4 one (mapped, compatible, NAT64 `64:ff9b::/96`). The rule judges addresses
+NAT (100.64/10), "this network" (0/8), unspecified (::), benchmarking (198.18/15),
+protocol-assignment (192.0.0/24), multicast (224/4, ff00::/8) or broadcast (255.255.255.255)
+address, nor to an IPv6 address that carries such an IPv4 one (mapped, compatible, NAT64
+`64:ff9b::/96`). 6to4 and Teredo addresses are not judged by the IPv4 one inside: they go through
+relays on the internet, not to the local network. The rule judges addresses
 after name resolution, on every hop, so a redirect or a name that resolves to such an address
 fails like an unreachable server (`State::Failed`, retried after the usual delay). New:
 `Fetcher::allow_private_addresses(&self, allowed: bool)`, which turns the rule off (and on again)
