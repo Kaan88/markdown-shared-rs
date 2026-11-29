@@ -27,85 +27,21 @@ impl<'a> Badge<'a> {
     }
 }
 
-/// How large a badge is drawn. The functions that take no size draw [`BadgeSize::Normal`].
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub enum BadgeSize {
-    /// The badge of a list row or a dashboard tile: [`BADGE_H`] high, with 11 px text.
-    #[default]
-    Normal,
-    /// The badge on the corner of an icon ([`badge_corner`]): [`BADGE_SMALL_H`] high, with
-    /// 10 px text and a tighter pill. A count above 99 is shown as "99+", since an exact count
-    /// would be wider than the icon it sits on; a label is shown as given.
-    Small,
-}
-
-impl BadgeSize {
-    /// The logical height of a badge of this size: [`BADGE_H`] or [`BADGE_SMALL_H`].
-    pub const fn height(self) -> f32 {
-        match self {
-            Self::Normal => BADGE_H,
-            Self::Small => BADGE_SMALL_H,
-        }
-    }
-
-    /// The text's size and the padding at each end of the pill.
-    const fn text_and_pad(self) -> (f32, f32) {
-        match self {
-            Self::Normal => (BADGE_TEXT, BADGE_PAD),
-            Self::Small => (10.0, 4.0),
-        }
-    }
-
-    /// What `badge` says at this size.
-    fn text<'a>(self, badge: Badge<'a>) -> Cow<'a, str> {
-        match (self, badge) {
-            (Self::Small, Badge::Count(n)) if n > 99 => Cow::Borrowed("99+"),
-            _ => badge.text(),
-        }
-    }
-}
-
 /// The logical height of a badge at its natural size.
 pub const BADGE_H: f32 = 22.0;
-/// The logical height of a [`BadgeSize::Small`] badge.
-pub const BADGE_SMALL_H: f32 = 14.0;
 const BADGE_TEXT: f32 = 11.0;
 const BADGE_PAD: f32 = 8.0;
 
 /// Measures the badge in the font it draws in, including padding and a minimum round size.
 pub fn badge_width(p: &mut Painter, badge: Badge<'_>) -> f32 {
-    badge_width_sized(p, badge, BadgeSize::Normal)
-}
-
-/// [`badge_width`] for a badge of `size`: the width of what it says at that size (a small
-/// count above 99 says "99+"), its padding, and never less than its height, so that one digit
-/// is a circle.
-pub fn badge_width_sized(p: &mut Painter, badge: Badge<'_>, size: BadgeSize) -> f32 {
-    let (text, pad) = size.text_and_pad();
-    (p.measure(Face::Semibold, text, &size.text(badge)) + 2.0 * pad)
+    (p.measure(Face::Semibold, BADGE_TEXT, &badge.text()) + 2.0 * BADGE_PAD)
         .ceil()
-        .max(size.height())
+        .max(BADGE_H)
 }
 
 /// Draws a pill containing `badge` in `r`: accent and on-accent ink when `emphasized`, otherwise
 /// the field with a line and normal text. A short or narrow badge clips its text to its box.
 pub fn draw_badge(p: &mut Painter, pal: &Palette, r: Rect, badge: Badge<'_>, emphasized: bool) {
-    draw_badge_sized(p, pal, r, badge, emphasized, BadgeSize::Normal);
-}
-
-/// [`draw_badge`] for a badge of `size`, in `r` (as high as [`BadgeSize::height`] and as wide
-/// as [`badge_width_sized`] at its natural size). The colours are the same at every size and
-/// come from the palette alone, so a high-contrast palette gives a high-contrast badge. With
-/// [`BadgeSize::Normal`] this is `draw_badge`, pixel for pixel. An invalid rectangle draws
-/// nothing.
-pub fn draw_badge_sized(
-    p: &mut Painter,
-    pal: &Palette,
-    r: Rect,
-    badge: Badge<'_>,
-    emphasized: bool,
-    size: BadgeSize,
-) {
     if !sane(r) {
         return;
     }
@@ -118,31 +54,8 @@ pub fn draw_badge_sized(
         pal.text
     };
     let clip = p.clip(r);
-    let (text, _) = size.text_and_pad();
-    p.text_center(Face::Semibold, text, r, &size.text(badge), ink);
+    p.text_center(Face::Semibold, BADGE_TEXT, r, &badge.text(), ink);
     p.restore(clip);
-}
-
-/// Where a badge `width` wide and of `size` goes on the top right corner of `icon`, an icon's
-/// rectangle: it overlaps the corner and stands out past the icon's top and right edges by
-/// two fifths of its height (6 px for [`BadgeSize::Small`]). A wider badge grows to the left,
-/// over the icon, so a rail's badge stays inside the rail. Draw it after the icon, with
-/// [`draw_badge_sized`].
-///
-/// A width below the badge's height, or one that is NaN, infinite or negative, is the height:
-/// a circle. An icon with a side that is not a number gives an empty rectangle, which draws
-/// nothing.
-pub fn badge_corner(icon: Rect, width: f32, size: BadgeSize) -> Rect {
-    if ![icon.x, icon.y, icon.w, icon.h]
-        .into_iter()
-        .all(f32::is_finite)
-    {
-        return Rect::default();
-    }
-    let h = size.height();
-    let w = if width.is_finite() { width.max(h) } else { h };
-    let out = (h * 0.4).round();
-    Rect::new(icon.x + icon.w.max(0.0) + out - w, icon.y - out, w, h)
 }
 
 /// The rectangle in which to lay out a dashboard tile's content: 12 logical pixels of padding
@@ -256,10 +169,6 @@ pub fn draw_avatar(p: &mut Painter, pal: &Palette, r: Rect, avatar: Avatar<'_>) 
         Avatar::Picture(picture) => picture.draw(p, square, d / 2.0, 1.0),
     }
 }
-
-#[cfg(test)]
-#[path = "badge_tests.rs"]
-mod badge_tests;
 
 #[cfg(test)]
 mod tests {
