@@ -101,7 +101,9 @@ the public API.
 and an older running receiver: the receiver opens nothing for such a path (it did not open the
 garbled one either), and the sender is told, where before it got `ok`: `forward` returns false
 (the application then opens the paths itself, so a selection with one such path opens in a new
-window), and `deliver_request` / `sister::deliver` return `Older` (`send` false). A selection
+window), and `deliver_request` / `sister::deliver` return `Older` (`send` false). A request for a
+document beside such a path asks the receiver first and sends an older one nothing, so one that
+knows documents and not `?raw=` never takes the document without its path. A selection
 with ordinary paths beside such a path is not split: the older receiver gets none of it. An
 older sender and a new receiver: nothing changes, since an older sender never writes `?raw`. A
 `forward` of a path with a line feed now delivers it where it used to skip it (the test that

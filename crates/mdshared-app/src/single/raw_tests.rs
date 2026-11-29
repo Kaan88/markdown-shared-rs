@@ -2,7 +2,7 @@
 //! reaches a receiver unchanged; one that predates those lines opens nothing, and the sender is
 //! told so.
 
-use super::test_fixture::{hold_lock, old_serve};
+use super::test_fixture::{hold_lock, old_doc_serve, old_serve};
 use super::*;
 use crate::sister::Delivery;
 use std::ffi::OsString;
@@ -169,5 +169,46 @@ fn an_old_receiver_opens_nothing_and_the_sender_is_told() {
     // An ordinary selection is taken by it as before.
     assert!(forward(std::slice::from_ref(&plain)));
     assert_eq!(rx.recv_timeout(WAIT).unwrap().path, plain);
+    _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A receiver that knows documents and not `?raw=` lines would take a document's request without
+/// its path: it is asked first, and sent nothing.
+#[test]
+fn a_document_beside_a_raw_path_is_not_sent_to_a_receiver_that_would_drop_the_path() {
+    let dir = scratch("old-doc");
+    let settings = dir.join("settings.ini");
+    let (tx, rx) = channel();
+    let port = old_doc_serve(APP, tx);
+    std::fs::write(port_file(&settings), port.to_string()).unwrap();
+    let _lock = hold_lock(&settings);
+    let deliver = |r: &Request| super::test_fixture::deliver_request(APP, &settings, r);
+    let mut request = Request::new(dir.join(odd_name()));
+    request.doc = Some("mdedit-7-2".into());
+    assert_eq!(deliver(&request), Delivery::Older);
+    assert!(
+        rx.recv_timeout(Duration::from_millis(300)).is_err(),
+        "no pathless document request"
+    );
+    // With an ordinary path, or none, the document is taken by it as before.
+    for path in [dir.join("plain.md"), PathBuf::new()] {
+        request.path = path;
+        assert_eq!(deliver(&request), Delivery::Taken);
+        assert_eq!(rx.recv_timeout(WAIT).unwrap().doc, request.doc);
+    }
+    _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_document_beside_a_raw_path_reaches_a_new_receiver_whole() {
+    let dir = scratch("new-doc");
+    let settings = dir.join("settings.ini");
+    let rx = listen_unresolved_requests_waking(APP, &settings, || {}).unwrap();
+    let mut request = Request::new(dir.join(odd_name()));
+    request.doc = Some("mdedit-7-2".into());
+    assert_eq!(deliver_request(APP, &settings, &request), Delivery::Taken);
+    assert_eq!(rx.recv_timeout(WAIT).unwrap(), request);
+    assert!(rx.try_recv().is_err(), "the probe queued nothing");
+    drop(rx);
     _ = std::fs::remove_dir_all(&dir);
 }

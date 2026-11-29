@@ -173,7 +173,9 @@ itself. A selection that mixes such paths with ordinary ones first sends `?raw` 
 path, which a new receiver answers `ok raw` and an old one takes as an empty launch (`ok`), so an
 old receiver is never handed the ordinary half; that costs one more connection. Should the
 running instance be replaced between that question and the selection, an older one could still
-take the ordinary half. An older *sender* never writes `?raw`.
+take the ordinary half. A request for a document (`?doc=`) beside such a path asks the same
+question first: a receiver that knows documents and not `?raw=` would otherwise take the request
+without its path, so it is `Older` and sent nothing more. An older *sender* never writes `?raw`.
 
 Receiver side: `single::listen_requests_waking(app, settings, wake) -> Option<Receiver<Request>>`
 (instead of `listen_waking`, which still gives paths to files only). A worker filters ordinary

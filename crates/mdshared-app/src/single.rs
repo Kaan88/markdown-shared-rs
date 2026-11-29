@@ -118,6 +118,11 @@ const OK_DOC_RAW: &str = "ok doc raw";
 /// document without a file is `Taken` only by a receiver that knows such documents. An
 /// older listener that cannot be reached over the authenticated protocol is `Older`
 /// for any kind of request and receives no request at all.
+///
+/// For a document beside a path that goes as `?raw=`, it first asks the receiver whether it reads
+/// such lines (one more connection, as [`forward`] does): a receiver that knows documents and not
+/// those lines would otherwise take the request without its path, so it is `Older` and sent
+/// nothing more.
 pub fn deliver_request(app: &str, settings: &Path, request: &Request) -> Delivery {
     let mut request = request.clone();
     if !request.path.as_os_str().is_empty() {
@@ -131,7 +136,13 @@ pub fn deliver_request(app: &str, settings: &Path, request: &Request) -> Deliver
         (false, true) => OK_RAW,
         (false, false) => OK,
     };
-    match exchange(settings, &request.to_wire(app)) {
+    let reply =
+        match (request.doc.is_some() && raw).then(|| exchange(settings, &wire::raw_probe(app))) {
+            // Not a reader of `?raw=` lines, or no answer: the request is not sent.
+            Some(probe) if probe.as_deref() != Some(OK_RAW) => probe,
+            _ => exchange(settings, &request.to_wire(app)),
+        };
+    match reply {
         Some(reply) if reply == wanted => Delivery::Taken,
         Some(reply) if reply == OK || reply == OK_DOC => Delivery::Older,
         _ if !matches!(discovery(settings), Discovery::Ready(_))
