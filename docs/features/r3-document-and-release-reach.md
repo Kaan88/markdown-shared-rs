@@ -51,3 +51,29 @@ build run with `--install-update`), and mdedit's renderer build, which starts
 **Tests.** `a_release_build_honours_the_named_manifest_only_once_it_is_allowed`,
 `a_named_manifest_replaces_the_application_s_own_and_none_leaves_it` (`updater_tests.rs`),
 `a_release_build_reads_mdv_engine_only_once_it_is_allowed` (`engine.rs`).
+
+## One temporary per save (review minor 18)
+
+**Before.** `settings::write_atomic` and `write_atomic_bytes` wrote every save of a file through
+the one name `<name>.tmp`, created over whatever had that name. Two writers of one file (two
+windows saving the session, two threads of the thumbnail cache storing one key) could write into
+the same temporary at once and rename a mix of both into place.
+
+**After.** Each save makes its own temporary, `<name>.<process id>.<number>.tmp` in the same
+folder, with `File::create_new`: a name that is taken is left alone and the next number is
+tried (up to 64), so no file is ever written over or removed. A failed write or rename removes
+the temporary, as before. The last rename wins, whole. No signature changed.
+
+**Who is affected.** Nothing that reads the saved files: the file at `<name>` is written as
+before. Only the temporary's name changed. A crash or a power cut between a save's creation of
+its temporary and its rename leaves `<name>.<pid>.<n>.tmp` behind where the old code left
+`<name>.tmp`, which the next save then wrote over; nothing removes the new one. An application
+that looked for, or cleaned up, `<name>.tmp` itself would no longer find it; none in the
+toolkit does (the runs folder lists `.json` files, the thumbnail cache trims `.png` files).
+
+**Tests.** `two_writers_of_one_file_never_publish_half_a_file` (two threads saving 256 KiB
+files twenty times each while a third reads),
+`a_file_with_the_temporary_s_name_is_left_alone`, and the existing save tests now check that the
+folder holds only the file. Two runs tests made a save fail by putting a folder at
+`<record>.tmp`, which no longer blocks anything; they now refuse the write with a test-only
+guard, `settings::refused::writes_to(path)` (`#[cfg(test)]`, this crate only).
