@@ -28,7 +28,8 @@ use windows_sys::Wdk::Storage::FileSystem::{
     FILE_SYNCHRONOUS_IO_NONALERT, FileRenameInformation, NtCreateFile, NtSetInformationFile,
 };
 use windows_sys::Win32::Foundation::{
-    ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED, HANDLE, RtlNtStatusToDosError, UNICODE_STRING,
+    ERROR_INVALID_FUNCTION, ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED, HANDLE,
+    RtlNtStatusToDosError, UNICODE_STRING,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     DELETE, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_READONLY,
@@ -221,11 +222,17 @@ fn or_the_old_way(first: io::Result<()>, old: impl FnOnce() -> io::Result<()>) -
 }
 
 /// Whether the failure says the information class or one of its flags is not known: a Windows
-/// before 10 version 1809, or a file system (FAT, many network shares) without it.
+/// before 10 version 1809, or a file system (FAT, many network shares) without it. A driver
+/// that does not implement the call at all (WinFsp, Dokan, cloud filters, VM shares) says
+/// `ERROR_INVALID_FUNCTION`, which the standard library also takes this way.
 fn removes_the_old_way(e: &io::Error) -> bool {
-    [ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED]
-        .iter()
-        .any(|&code| e.raw_os_error() == Some(code as i32))
+    [
+        ERROR_INVALID_PARAMETER,
+        ERROR_NOT_SUPPORTED,
+        ERROR_INVALID_FUNCTION,
+    ]
+    .iter()
+    .any(|&code| e.raw_os_error() == Some(code as i32))
 }
 
 /// `FileDispositionInfoEx`: delete, with POSIX semantics, whatever the read-only attribute says.
@@ -658,12 +665,16 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// The old way is taken for the two codes that say the new one is not known, and for no
+    /// The old way is taken for the three codes that say the new one is not known, and for no
     /// other; when it is taken, it does remove.
     #[test]
     fn the_old_way_of_removing_is_taken_only_where_the_new_one_is_not_known() {
         let dir = scratch("old-way");
-        for code in [ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED] {
+        for code in [
+            ERROR_INVALID_PARAMETER,
+            ERROR_NOT_SUPPORTED,
+            ERROR_INVALID_FUNCTION,
+        ] {
             let path = dir.join("note.md");
             std::fs::write(&path, "x").unwrap();
             let doomed = OpenOptions::new()
