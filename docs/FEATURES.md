@@ -58,6 +58,7 @@ requests adding different features do not touch the same lines.
 - [outline-tree.md](features/outline-tree.md): A tree of the caller's own nodes (`outline`)
 - [overlay-wrapped-tooltips.md](features/overlay-wrapped-tooltips.md): Wrapped tooltips (`overlay`)
 - [p7-selectable-text.md](features/p7-selectable-text.md): Read-only selectable text (`seltext`)
+- [p7-seltext-long-text.md](features/p7-seltext-long-text.md): Long read-only text that shapes only what shows (`seltext::LongText`)
 - [p8-single-instance-mutex.md](features/p8-single-instance-mutex.md): One instance per session with no socket (`single_mutex`, Windows)
 - [p8b-handover-to-winit-window.md](features/p8b-handover-to-winit-window.md): A second launch's hand-over reaching a winit window (`handover`)
 - [parts-filing-note-parts.md](features/parts-filing-note-parts.md): File parts of a note into existing notes (`mdshared_app::parts`)
