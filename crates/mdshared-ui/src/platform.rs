@@ -5,6 +5,9 @@ pub use mdshared_text::Subpixel;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+#[cfg(feature = "host")]
+pub(crate) mod child_window;
+
 #[cfg(all(windows, feature = "host"))]
 pub(crate) mod ime;
 #[cfg(feature = "recycle")]
@@ -967,7 +970,9 @@ mod imp {
     use std::sync::Mutex;
 
     /// One clipboard for the life of the process. On X11 the text is served by the process that
-    /// set it, so dropping the handle after a copy would empty the clipboard.
+    /// set it, so dropping the handle after a copy would empty the clipboard. On a Mac the lock
+    /// also guards every direct AppKit pasteboard call (`with_pasteboard`), so no two threads
+    /// are ever inside `NSPasteboard` at once, through arboard or not.
     static CLIPBOARD: Mutex<Option<arboard::Clipboard>> = Mutex::new(None);
 
     fn with_clipboard<T>(f: impl FnOnce(&mut arboard::Clipboard) -> Option<T>) -> Option<T> {
@@ -982,19 +987,33 @@ mod imp {
         with_clipboard(|c| c.get_text().ok())
     }
 
+    /// Runs `f` on the general pasteboard while holding [`CLIPBOARD`]. AppKit does not promise
+    /// that `NSPasteboard` may be used from several threads at once, and the library's tests do
+    /// just that: parallel test threads opening an edit menu each asked the pasteboard whether it
+    /// held text, and the macOS test binary died of SIGSEGV. Taking arboard's lock means a direct
+    /// call never overlaps an arboard one either. A poisoned lock is still taken: it guards no
+    /// state `f` reads. Whatever `f` gets from AppKit must be used up inside it.
+    #[cfg(target_os = "macos")]
+    fn with_pasteboard<T>(f: impl FnOnce(&objc2_app_kit::NSPasteboard) -> T) -> T {
+        let _guard = CLIPBOARD.lock().unwrap_or_else(|e| e.into_inner());
+        f(&objc2_app_kit::NSPasteboard::generalPasteboard())
+    }
+
     pub(super) fn clipboard_may_have_text() -> bool {
         // arboard's Linux backends expose no metadata-only query for text.
         #[cfg(not(target_os = "macos"))]
         return true;
         #[cfg(target_os = "macos")]
         {
-            use objc2_app_kit::{NSPasteboard, NSPasteboardTypeString};
+            use objc2_app_kit::NSPasteboardTypeString;
             use objc2_foundation::NSArray;
             // SAFETY: AppKit exports a live, immutable NSString for this type.
             let string = unsafe { NSPasteboardTypeString };
-            NSPasteboard::generalPasteboard()
-                .availableTypeFromArray(&NSArray::from_slice(&[string]))
-                .is_some()
+            with_pasteboard(|board| {
+                board
+                    .availableTypeFromArray(&NSArray::from_slice(&[string]))
+                    .is_some()
+            })
         }
     }
 
@@ -1003,13 +1022,15 @@ mod imp {
         return clipboard_text().filter(|s| s.len() <= limit);
         #[cfg(target_os = "macos")]
         {
-            use objc2_app_kit::{NSPasteboard, NSPasteboardTypeString};
+            use objc2_app_kit::NSPasteboardTypeString;
             // SAFETY: AppKit exports a live, immutable NSString for this type.
             let string = unsafe { NSPasteboardTypeString };
-            let value = NSPasteboard::generalPasteboard().stringForType(string)?;
-            // The pasteboard supplies an NSString; cap the UTF-16 length before scanning for
-            // the UTF-8 byte count, then cap again before copying into a Rust String.
-            (value.length() <= limit && value.len() <= limit).then(|| value.to_string())
+            with_pasteboard(|board| {
+                let value = board.stringForType(string)?;
+                // The pasteboard supplies an NSString; cap the UTF-16 length before scanning for
+                // the UTF-8 byte count, then cap again before copying into a Rust String.
+                (value.length() <= limit && value.len() <= limit).then(|| value.to_string())
+            })
         }
     }
 
@@ -1019,16 +1040,19 @@ mod imp {
             .and_then(|s| super::first_clipboard_line(&s, limit).map(str::to_owned));
         #[cfg(target_os = "macos")]
         {
-            use objc2_app_kit::{NSPasteboard, NSPasteboardTypeString};
+            use objc2_app_kit::NSPasteboardTypeString;
             use objc2_foundation::NSRange;
             // SAFETY: AppKit exports a live, immutable NSString for this type.
             let string = unsafe { NSPasteboardTypeString };
-            let value = NSPasteboard::generalPasteboard().stringForType(string)?;
-            let len = value.length().min(limit.saturating_add(1));
-            let mut units = vec![0; len];
-            let ptr = std::ptr::NonNull::from(units.as_mut_slice()).cast();
-            // SAFETY: the range is inside the string, and `units` has room for every unit.
-            unsafe { value.getCharacters_range(ptr, NSRange::new(0, len)) };
+            let units = with_pasteboard(|board| {
+                let value = board.stringForType(string)?;
+                let len = value.length().min(limit.saturating_add(1));
+                let mut units = vec![0; len];
+                let ptr = std::ptr::NonNull::from(units.as_mut_slice()).cast();
+                // SAFETY: the range is inside the string, and `units` has room for every unit.
+                unsafe { value.getCharacters_range(ptr, NSRange::new(0, len)) };
+                Some(units)
+            })?;
             super::first_clipboard_line_utf16(&units, limit, false)
         }
     }

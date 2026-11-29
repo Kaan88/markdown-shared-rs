@@ -7,7 +7,7 @@ use crate::cursor::Cursor;
 use crate::gfx::{Face, Gfx, Rect};
 use crate::keys::Mods;
 use crate::menu::Item;
-use crate::textfield::{ContextAction, FieldHit, Pointer, TextField};
+use crate::textfield::{ContextAction, EditLabels, FieldHit, Pointer, TextField};
 use std::time::Instant;
 
 #[derive(Default)]
@@ -195,7 +195,7 @@ macro_rules! text_edit_methods {
         pub fn context_menu(&mut self, at: Option<(f32, f32)>) -> Option<Vec<Item<ContextAction>>> {
             self.cancel_text_pointer();
             if let Some(items) = self.popup_text_menu(at) {
-                return Some(items);
+                return Some(self.word_edit_menu(items));
             }
             if self.popup_open() {
                 return None;
@@ -205,7 +205,8 @@ macro_rules! text_edit_methods {
                 None => self.focused_text(),
             }?;
             self.focus_text(i);
-            Some(self.text_parts(i).1.context_menu())
+            let items = self.text_parts(i).1.context_menu();
+            Some(self.word_edit_menu(items))
         }
 
         /// Applies a menu action to the focused text field, unless a form popup is open.
@@ -246,6 +247,24 @@ pub(super) use text_edit_methods;
 
 impl Form {
     text_edit_methods!();
+
+    /// Words the edit menu of every text field the form owns by `labels`, from the next
+    /// [`context_menu`](Self::context_menu) on (English until then): each text row's field, an
+    /// open colour picker's hex field, and the fields of rows that come later with
+    /// [`set_rows`](Self::set_rows), since the words are the form's, not a field's. The items,
+    /// their order and which are enabled are the same; only the words differ. A menu already
+    /// built keeps the words it was built with.
+    pub fn set_edit_labels(&mut self, labels: EditLabels) {
+        self.edit_labels = labels;
+    }
+
+    /// An edit menu built by a field (in English) worded by the form's labels.
+    fn word_edit_menu(&self, mut items: Vec<Item<ContextAction>>) -> Vec<Item<ContextAction>> {
+        for item in &mut items {
+            self.edit_labels.label(item.id).clone_into(&mut item.label);
+        }
+        items
+    }
 
     /// Whether a dropdown or colour picker is taking input, even before it is drawn.
     pub fn popup_open(&self) -> bool {

@@ -30,7 +30,7 @@ use crate::overlay::{
     draw_dialog_button, draw_dialog_card_with,
 };
 use crate::scroll;
-use crate::textfield::{FieldColors, TextField};
+use crate::textfield::{EditLabels, FieldColors, TextField};
 use crate::theme::Palette as Colors;
 
 mod colour_row;
@@ -406,6 +406,8 @@ pub struct Form {
     rows: Vec<Row>,
     fields: Vec<TextField>,
     text_pointer: text_edit::TextPointer,
+    /// The words of every edit menu the form builds ([`Form::set_edit_labels`]).
+    edit_labels: EditLabels,
     /// A row index, or `rows.len()` for the Close button.
     focus: Option<usize>,
     /// The focus ring shows once the keyboard has been used.
@@ -457,6 +459,7 @@ impl Form {
             rows: Vec::new(),
             fields: Vec::new(),
             text_pointer: text_edit::TextPointer::default(),
+            edit_labels: EditLabels::ENGLISH,
             focus: None,
             focus_visible: false,
             scroll: 0.0,

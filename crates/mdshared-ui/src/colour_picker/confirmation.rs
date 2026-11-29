@@ -23,6 +23,29 @@ pub enum Button {
     Cancel,
 }
 
+/// The stop of a picker's Tab order that has the keyboard: one of its three parts, or one of
+/// the confirmation buttons. [`Picker::picker_focus`] gives it for a picker, and
+/// [`Form::picker_focus`](crate::settings::Form::picker_focus) for a settings form's open one.
+///
+/// With confirmation, Tab goes Square, Hue, Hex, Apply, Cancel and back to Square (Shift+Tab
+/// the other way); without it, Square, Hue, Hex. A picker made with [`Picker::new`] starts on
+/// Square. It is the one answer an application needs to mirror nothing: while it is `Hex`
+/// the hex field shows a caret (so a blink is worth a frame), and on `Apply` or `Cancel`
+/// Space activates that button.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PickerFocus {
+    /// The saturation and brightness square.
+    Square,
+    /// The hue strip.
+    Hue,
+    /// The hex field: its caret is the one that blinks.
+    Hex,
+    /// The Apply button (with confirmation only).
+    Apply,
+    /// The Cancel button (with confirmation only).
+    Cancel,
+}
+
 /// Whether a popup event closes the picker. The caller closes on either terminal result.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Confirmation {
@@ -109,11 +132,36 @@ impl Picker {
         self.button_focus
     }
 
+    /// The stop of the Tab order with the keyboard: the focused confirmation button if there
+    /// is one ([`Picker::confirmation_focus`]), otherwise the part with focus
+    /// ([`Picker::focus`]). A picker without confirmation is only ever on a part.
+    pub fn picker_focus(&self) -> PickerFocus {
+        match (self.button_focus, self.focus) {
+            (Some(Button::Apply), _) => PickerFocus::Apply,
+            (Some(Button::Cancel), _) => PickerFocus::Cancel,
+            (None, Part::Square) => PickerFocus::Square,
+            (None, Part::Hue) => PickerFocus::Hue,
+            (None, Part::Hex) => PickerFocus::Hex,
+        }
+    }
+
+    /// Whether the last [`Confirmation::Applied`] this picker answered was an explicit apply:
+    /// the Apply button (pressed and released on it), Enter, or Space with Apply focused. False
+    /// when it came from a press outside the card, which applies too but is the user leaving
+    /// the popup rather than choosing; false after [`Confirmation::Cancelled`] and before any
+    /// answer. `Applied` carries the colour whether or not it differs from the one the picker
+    /// opened on, so an explicit apply of the same colour is still told apart from a
+    /// dismissal by this. Read it right after the answer: the next answer replaces it.
+    pub fn applied_explicitly(&self) -> bool {
+        self.explicit
+    }
+
     fn finish_confirmation(&mut self, button: Button) -> Confirmation {
         self.release();
         self.button_held = None;
         self.button_hover = None;
         self.button_focus = None;
+        self.explicit = button == Button::Apply;
         match button {
             Button::Apply => {
                 self.show_hex();
@@ -141,7 +189,9 @@ impl Picker {
             return Confirmation::Open;
         }
         if !layout.card.contains(x, y) {
-            return self.finish_confirmation(Button::Apply);
+            let answer = self.finish_confirmation(Button::Apply);
+            self.explicit = false;
+            return answer;
         }
         self.button_hover = layout.button_at(x, y);
         if let Some(button) = self.button_hover {

@@ -4,6 +4,40 @@ One section per feature that was added to the shared crates after both applicati
 them. Each says what it is, how the applications use it, and what was not verified. The summary
 for a release is in [next/shared-more.md](next/shared-more.md).
 
+## File parts of a note into existing notes (`mdshared_app::parts`)
+
+Build one prompt from the source's non-blank lines and the destination outlines. The numbered
+source is never shortened; if the prompt is too large, try with every destination reduced to
+headings, then refuse with both byte counts. No path is needed. The app picks the eligible files,
+supplies their headings, and keeps the source and numbered destinations in the same order when
+reading the answer. `split::answer::check_ranges` uses the split's block boundaries but returns
+strict range results per answer entry. The existing split plan still takes its original route.
+
+The plan has separate ticks for source ranges and new headings, whose words may be renamed.
+The preview and proof preserve every original destination byte, including trailing blank lines
+that follow an append. Only source lines, separating breaks, and the exact regenerated lines
+of ticked headings may be added. A successful note write (or verified unchanged duplicate)
+yields a `PlacedParts` receipt from `NoteEdit`; pass those receipts to `compose_source` and
+`prove_source`. Later ticks cannot change what those receipts accounted for. If removal exposes
+a new end in the source, drop its trailing blank lines and keep the original final-break style.
+
+Ranges that touch opening YAML front matter or cut through a raw HTML block are refused and
+counted. The block guard follows explicit quote markers and list indentation for fences and
+CommonMark HTML types 1–5, not a full Markdown container parse. A thematic break does not open
+a list. An unclosed fence or raw block cannot swallow an insertion just before its container
+ends, and text found only inside a fence or raw block is not a duplicate.
+Titles can follow front matter; heading matching considers alternative English and Turkish
+plural stems, and new heading shortcodes stay literal in the Markdown reader and HTML output.
+
+The Windows headless tests exercise the contract, including 400 generated answers and 400 byte
+strings, random review edits, and parsing and rendering the filed headings as HTML. The review
+regressions, including the follow-ups on byte preservation, hidden blocks, list fences, and
+thematic breaks, failed when their fixes were disabled. In 100 timed release runs on a
+200,000-byte source, 200 parts, fifty new headings and five destinations, checks took 0.73 ms
+median (0.92 ms p95); composing and proving all output texts took 0.17 ms median (0.21 ms p95).
+All ten AGENTS.md checks and the catalogue check passed on Windows with Rust 1.99.1. No model,
+editor integration, or real-file writes are exercised here; Linux and macOS have not been run.
+
 ## Mouse editing in settings text rows (`mdshared_ui::settings`)
 
 Both the single-page `Form` and `pages::Form` can opt into the single-line field's shaped
@@ -4064,6 +4098,124 @@ Not run: with Windows' own `segoeui.ttf`, `seguisb.ttf` and `seguisym.ttf` here 
 the earlier `has_glyph` against them and found the cluster case), with a per-user font planted,
 in a host window, on Linux or macOS. Not seen by a person.
 
+## Native children in the layout (`mdshared-ui`, K3 / BT4)
+
+`host::Config::native_children(true)` enables management on Windows. Winit already clips
+the parent's software drawing around children by default. The application creates each child
+hidden or offscreen and registers its raw Win32 handle with `Cx::register_child`. The child
+must be a direct child on the host's thread; the application still owns it and unregisters it
+before destroying or reparenting it. Unregistering does not hide the child or restore its old
+bounds. Applications that do not opt in use the same host window and frame path as before.
+
+In `App::draw`, give `Cx::place_child` a logical rectangle from the layout and say `Shown`,
+`Hidden` or `Parked`. The host rounds both edges with the frame's scale and applies the last
+submission per child after all the damage pieces are drawn, before presenting. A partly
+outside child keeps its size and the parent clips it to its client area, not to a painter
+clip or a scroll viewport. An empty, invalid or wholly outside `Shown` slot hides. `Parked`
+moves a child outside the client area at the slot's size, keeping it shown for engines that stop rendering
+when hidden. Use `Parked` instead of `Shown` if such a child's slot scrolls wholly out of
+view. An omitted child keeps its last slot; a DPI change converts that slot again before
+the next present, even if it is not submitted again. Invalidate the old and new slots when
+they need repainting, and submit `Hidden` on leaving a page. A press in the parent returns
+keyboard focus from a registered child or its descendants; parking and hiding do too.
+
+`Event::ChildFocus` tells the application which registered child has the keyboard.
+The parent keeps its active look (`Cx::focused()` stays true), and a move into a child does
+not send `Focus(false)`, `PressLost` or winit's empty modifier reset as toolkit events.
+Leaving the whole window still clears modifiers, sends `Focus(false)` and cancels held presses,
+even from a child. `App::raw` still gets all of winit's events; the host reconciles its own
+events once native focus settles.
+
+Before covering a live child, call `Cx::capture_child` once and draw the resulting RGBA image
+in the slot below the scrim or transition. Capture reads the last applied placement, even
+inside the draw that queues a hide. `Parent` (the default) prints the parent's composed
+client and crops to the slot. Call it before the scrim is presented or it may be in the
+capture. Use `Parent` for compositor-drawn children like WebView2: `Child` prints the child
+client directly, and wry's container does not paint its web content. The call is synchronous
+and Windows can return incomplete pixels. The application owns the fallback and when to
+refresh the image. `PrintWindow` prints the whole client, so the 64 MiB cap applies to the
+input bitmap, not only to the crop.
+
+No new dependency: the `host` feature enables the existing `windows-sys` binding for
+`PrintWindow`. For wry's `build_as_child`, register the container HWND returned by
+`WebViewExtWindows::hwnd()` with `Cx::register_child_with_bounds`. An application adapter
+implementing `SetBounds` calls wry's `set_bounds` with a physical position and size so both
+the container and the WebView2 controller resize. Prefer a weak reference to the engine.
+If the controller starts hidden, implement the optional `set_visible` method to update
+the controller: native visibility alone does not turn it on. The adapter hears `false`
+on a hide or a failed move; a parked child still counts as shown.
+This does not forward browser input or make policy for showing mail. Registration returns
+`Unsupported` on Linux and macOS.
+
+The self-closing Windows example `child_windows` moves one of two plain native controls,
+captures both, parks one and hides the other under a scrim, and restores them. An adapter
+checks the physical bounds and show/hide calls, then refuses a move and checks that the
+previously visible child is hidden. Add
+`-- --shot target/specimen/k3-child-windows.png` to save its scrim frame after creating
+`target/specimen`. The Windows review run wrote `target/specimen/k3-child-windows-followup.png`
+(820 × 360). Its live checks passed for placement, capture, parking, hiding, restoring and the
+adapter's failed move. The host's headless tests
+cover edge rounding against the painter, reapplying a slot on a scale change, focus transfer,
+visibility, and applying placement once after all damage pieces and before present. The
+`host::` tests also check the capture byte limit and pixel conversion.
+
+In the initial Windows run (Rust 1.99.1), formatting, catalogue and all five release Clippy
+checks passed, and the two-second `host,a11y` smoke example closed itself. Release tests passed
+for combined UI features (181), `host` alone (64), capture (1), and the preview server (22).
+The workspace release command did not pass with `host` disabled. The first run had
+2,591 passes and one settings high-contrast motion failure, which passed in isolation from
+the same test binary. The second had 2,588 passes and four different failures: two settings
+motion pixel comparisons, a framed shadow pixel comparison, and the Windows PTY resize test.
+The settings cases passed when run by name; the shadow and PTY failures reproduced. None of
+those paths was changed here.
+
+The Windows review follow-up passed formatting, the catalogue check, all five release Clippy
+checks and both self-closing examples. Release tests passed for `host::` (70), combined UI
+features (187), and the preview server (22). Both UI runs include the focus decisions,
+damage-piece ordering, DPI reapplication and capture conversion. The workspace run had 2,591
+passes, 46 ignored and one failure, the known `gfx::covered` framed-shadow comparison.
+
+Not run: a live move across two monitors at different scales, interactive focus hand-back,
+or a WebView2/parent-crop capture. Linux and macOS builds and the unsupported-registration
+test branch are left to CI. Not seen by a person.
+
+## The colour picker's focus for the application, and an outside press that changes nothing (`colour_picker::PickerFocus`, `settings::Form::picker_focus`, 2026-11-28, `feat/mdplay-picker`)
+
+Two requests from mdplay's settings form, both additive.
+
+**Which stop has the keyboard.** mdplay mirrored the picker's five-step Tab order (square, hue,
+hex, Apply, Cancel) to know when to blink the hex caret and whether Space means Apply or Cancel.
+The mirror went out of step when an outside press closed the picker (a reopened picker always
+starts on the square): the caret kept waking an idle window, and Space on Cancel applied. Now the
+form says it:
+
+- `colour_picker::PickerFocus { Square, Hue, Hex, Apply, Cancel }`, a new enum;
+- `Picker::picker_focus(&self) -> PickerFocus`: the focused button if there is one, else the part;
+- `settings::Form::picker_focus(&self) -> Option<PickerFocus>`: the open picker's, `None` when
+  none is open (after an outside press, Enter, Escape, a button or `set_rows`).
+
+Its doc says when to blink: the hex caret is the only caret in the form while a picker is open,
+and it shows only on `Some(PickerFocus::Hex)`, so the application asks `Animator::blink` (with
+`platform::caret_blink_time`) only then and passes the answer as `caret_on`. The paged form
+(`settings::pages::Form`) has no colour row, so it has no such method.
+
+**An outside press on an untouched picker.** A confirming colour row whose text was not a colour
+(`#12`, say) opened its picker on the grey fallback, and a click outside applied `#808080`: the
+form compared the colour applied with the row's text read as a colour, which was nothing. The
+form now tells an outside press from an explicit Apply. An outside press applies only a colour
+other than the one the picker opened on (fallback included), so dismissing an untouched picker
+changes nothing. Apply, Enter and Space on Apply still write the colour shown into such a row,
+as before. A row that held a colour already behaves exactly as it did: its opening colour is its
+text's.
+
+Tests: `settings::colour_tests::an_outside_press_on_an_untouched_picker_of_incomplete_text_changes_nothing`
+(fails without the fix: it reported `Changed` to `#808080`),
+`picker_focus_follows_the_tab_order_and_is_none_once_an_outside_press_closes_it`, and
+`colour_picker::confirmation::tests::picker_focus_names_the_button_or_else_the_part`.
+
+Run on Windows 11 with Rust 1.99.1: the commands of AGENTS.md (see the branch's report). Not run
+on Linux or macOS (CI only), not in mdplay, not seen by a person.
+
 ## Everyday controls, second slice (K4/BT2 and L16): labelled choices and dashboard tiles
 
 - `controls::checkbox::CheckBox` draws a label and an unchecked, checked or mixed mark. The
@@ -4238,6 +4390,54 @@ switches or Win+Space mid-composition, or candidate placement when moving betwee
 of different scales on Windows. The drawing has not been seen by a person. Linux and macOS
 are CI only.
 
+## Windows file identity for filing note parts (`mdshared-app`)
+
+`runs::start_parts` refuses to save a record when the source and a destination, or two
+destinations, are hard links to one file. Windows now checks the volume serial number and the
+128-bit file ID from `FileIdInfo`, using the older 64-bit index only when `FileIdInfo` is
+unsupported. The handle requests no access to the file's contents and shares read, write and
+delete access. It does not follow a reparse point in the final path component, though parent
+folders still resolve as usual. Unix still compares the device and inode. No public API or
+record format changed.
+
+The existing path comparison still applies when a filesystem cannot supply an identity, such
+as a network share without file IDs, a ReFS query that returns a zero file ID, or a query that
+returns a zero volume serial number. Two different files with identical text still count as
+distinct. Explicit NTFS stream paths use only the existing path comparison: separate data
+streams can have the same file ID.
+
+**Verification.** On Windows the hard-link test failed before the fix and passed after it.
+The filing tests also cover case, verbatim prefixes, `..` and distinct files with identical
+bytes. Direct tests cover the 128-bit ID for a file and its hard link, a distinct ID for a copy,
+no ID for a named stream, and junctions at the final component and in a parent folder. Unit
+tests cover both ID formats and the decision to fall back. The release workspace tests,
+formatting, catalogue and all CI Clippy and feature-specific test checks passed.
+The host example was not run. No real ReFS volume or network share lacking `FileIdInfo` was used.
+Linux and macOS runs, including the Unix device-and-inode check, are left to CI.
+
+## Damage for a field's edit menu (`mdshared-ui`, roadmap L21)
+
+`FieldInput`, `Palette` and `PlanScreen` add `edit_menu_bounds(&self) -> Option<Rect>`.
+The rectangle uses the same logical coordinates as the owner's draw and follows the menu's
+last placement, including any flip or shift at the window edge. It covers the shadow and
+allows for pixel rounding. `None` means the menu is closed or has not been placed yet.
+
+Opening a menu still needs a draw to place it. Once placed, an application can use this
+rectangle to repaint just the menu and keep the old rectangle to clear it when the menu
+closes or moves. `FieldInput::menu_bounds` and the card-only `Palette::presence_bounds` are
+unchanged. No drawing or event handling changed.
+
+Tests check every changed pixel at 1× and 1.5× with both regular and soft menu shadows, and
+compare the palette and plan drawings with and without their menus. The palette test also
+shows that the menu paints outside the card's bounds.
+
+**Run and not run.** On Windows with Rust 1.99.1, formatting, all five CI Clippy checks and the
+catalogue check passed. The workspace suite had 2,601 passes and two known flaky pixel failures
+in `gfx::covered` and `settings::pages::motion_tests`. The combined UI feature suite passed 176
+tests, host alone 59, preview with `server` 22, and the focused edit-menu run 5. Linux and macOS
+were left to CI. The host's real-window example and sibling applications were not run; no
+drawing changed or was reviewed by a person.
+
 ## Radio marks for menu choices
 
 `mdshared-ui` gives an on radio item a dot in the same column and colour as a check mark.
@@ -4269,3 +4469,118 @@ wrote both sheets. A separate run of the default UI suite passed 1,228 tests and
 reported `gfx::covered` pixel failure outside these modules. The new tests are not
 platform-specific; Linux and macOS are CI only. No application or host smoke window was
 opened, and the result was not seen by a person.
+
+## A sturdier tray on Windows (`tray`, 2026-11-29, `fix/tray-robust`)
+
+A review of mdplay's tray icon found five weak places in `tray`'s Windows backend. All of the
+changes are additive: `Tray::new` and the other existing calls behave as before, and the
+`Event` enum is unchanged (mdplay matches it exhaustively, so a new variant would break it).
+
+- **Panics stop at the system's edge.** The application's `wake` is called from the tray's
+  thread, inside the window's procedure, where a panic unwinding into Win32 aborts the process.
+  The wake is now called under `catch_unwind` (in the shared `Inbox`, so Linux's bus threads
+  get it too): that one wake is lost, the event stays queued for the next `Tray::events`, and
+  the tray keeps running. The window procedure itself is guarded as well: a message whose
+  handling panicked gets the system's default answer, and a panic while the window is being
+  taken down still deletes the icon (with data that reads no state and takes no lock) and
+  destroys the window, so dropping a `Tray` never waits forever. The tray's popup menu is held
+  by a guard that destroys it on every way out, a panic's unwinding included.
+  Under `panic = "abort"` nothing can be caught.
+- **Elevated programs hear Explorer restart.** The window lets `TaskbarCreated` through the
+  message filter (`ChangeWindowMessageFilterEx(.., MSGFLT_ALLOW, ..)`); before, a program run as
+  administrator lost its icon for good when Explorer restarted.
+- **Putting the icon back.** After `TaskbarCreated` the tray tries `NIM_ADD`, and when the shell
+  refuses that (the broadcast can come while the icon still exists) `NIM_MODIFY`, and asks for
+  the version 4 messages again after either. Before, a
+  refused add was ignored and the tray thought itself gone, so later changes and the final
+  delete were skipped. When both fail, the icon is lost: `Tray::is_shown()` turns false and
+  `wake` is called. The next tooltip or icon the application sets, or the next restart of
+  Explorer, tries again, and `is_shown()` turns true (with a wake) when it works. A method was
+  chosen over an event because `Event` is not `#[non_exhaustive]` and applications match it.
+- **A bounded wait.** `Tray::new` still waits for the shell without a limit (documented now);
+  `Tray::new_within(identity, icon, wake, timeout)` waits at most `timeout` and answers
+  `TimedOut` past it. The answer is handed over under a lock, so either the caller takes the
+  window or the thread learns nobody did: it then stops waking the application and posts its
+  own quit, which deletes the icon. This is not a full clean-up: if the shell never answers,
+  the thread and its hidden window stay blocked until the process ends (a loop retrying during
+  a hang leaves one per try), and a late add just before the process ends can leave an icon on
+  the taskbar until the pointer passes over it. On Linux the bus calls keep their own
+  five-second limit.
+- **An icon from a handle** (Windows): `Tray::from_hicon(identity, hicon, wake, timeout:
+  Option<Duration>)` and `Tray::set_hicon(hicon)`. The tray copies the handle with `CopyIcon`
+  before returning, so the caller keeps its own and may destroy it at once; a null handle is
+  `InvalidInput`.
+
+What mdplay can drop: its conversion of foobar2000's icon to RGBA for the tray (give the
+`HICON` to `from_hicon`); the risk of freezing foobar2000's main thread on a hung Explorer (use
+`new_within`); and treating "the `Tray` exists" as "the icon is up" (read `is_shown()` after a
+wake, and offer the window another way, or drop the tray, when it is false).
+
+**Run and not run.** Windows, Rust 1.99.1: `cargo fmt --check`; clippy with warnings as errors
+for the workspace, for `mdshared-ui` with `recycle,media-session,notify,a11y,host,term` and with
+`host`; the Linux and macOS type-checks of `mdshared-ui` from Windows (stub `pkg-config` for
+Linux; nothing linked or run); the `tray` tests (19, release), which cover the add-or-modify
+decision, the lost-icon report and its wakes, a panicking wake and a panicking procedure body,
+the timed hand-over (in time, too late with the answer given back, zero time, a thread that
+ends), a muted inbox that never wakes, the menu guard under a panic, the bare delete data, and
+the icon copy. Not run: a real tray icon (no test makes one), a real Explorer restart,
+an elevated process, a hung Explorer, the `tray` example, and mdplay against this branch.
+
+## An explicit Apply told apart from a dismissal (`colour_picker::Picker::applied_explicitly`, `settings::Form::take_colour_applied`, 2026-11-29, `feat/mdplay-apply-labels`)
+
+An mdplay request. A settings form's confirming colour row answered `Outcome::Redraw` both when
+the user applied the colour the row already had and when the picker was dismissed, so mdplay
+could not tell a choice from a dismissal: it mirrored a press held on Apply and Enter and Space
+itself. Now the toolkit says it. Both additions are new methods; no enum gained a variant
+(`settings::Outcome` and `colour_picker::Confirmation` are matched exhaustively by
+applications and are not `non_exhaustive`), and nothing that was answered before is answered
+differently.
+
+- `Picker::applied_explicitly(&self) -> bool`: whether the last `Confirmation::Applied` came
+  from the Apply button, Enter or Space on Apply. A press outside the card answers `Applied`
+  as before but gives false here; so do `Cancelled` and a picker that has not answered.
+- `settings::Form::take_colour_applied(&mut self) -> Option<u32>`: the id of the colour row
+  whose picker an explicit apply closed, once (reading clears it). On a confirming row that is
+  Apply, Enter, or Space on Apply; on a live-preview row (`show_as_colour`), Enter. It comes
+  with the colour unchanged (the event's answer `Redraw`) as with a changed one (`Changed`, as
+  before). Escape, Cancel and a press outside give `None`; an outside press still saves a
+  colour picked on a confirming row. Opening a picker forgets an answer not taken; `set_rows`
+  does not, so an application may rebuild its rows on the change before it asks.
+
+Tests: `colour_picker::confirmation::tests::an_explicit_apply_of_the_unchanged_colour_is_told_apart_from_every_dismissal`
+and `settings::colour_tests::an_explicit_apply_of_the_same_colour_is_reported_and_a_dismissal_is_not`
+(Apply, Enter and Space on the unchanged colour; a changed colour; Escape, Cancel and an outside
+press with and without a colour picked; an answer not taken forgotten at the next opening; the
+picker without confirmation).
+
+**Run and not run.** Windows 11, Rust 1.99.1, `-j 8`: `cargo fmt --all --check`, the
+workspace Clippy, the `mdshared-ui` Clippy with `recycle,media-session,notify,a11y,host,term`
+and with `host` alone, all with `-D warnings`, the catalogue check, and the release
+`mdshared-ui` library tests filtered to `colour_picker` and `settings` (176 passed) passed. Not
+run: the whole workspace suite, the feature test runs, the preview server and no-defaults
+`mdshared-app` checks, Linux and macOS (CI only), mdplay. Nothing drawn changed; not seen by a
+person.
+
+## Edit menu words for a settings form (`settings::Form::set_edit_labels`, 2026-11-29, `feat/mdplay-apply-labels`)
+
+An mdplay request: `Palette` and `PlanScreen` take `set_edit_labels(EditLabels)`, the
+single-page settings form did not, and mdplay reworded the items of every menu
+`Form::context_menu` gave it. `Form::set_edit_labels(&mut self, labels: EditLabels)` now words
+every edit menu the form builds from the next `context_menu` on: each text row's field, an open
+colour picker's hex field, and the fields of rows that come later with `set_rows` (the words are
+kept by the form, not by a field, so a field made later has them too). The items, their order
+and which are enabled are those of the field's own menu; only the words differ. A form never
+told is English, as before. The paged form (`settings::pages::Form`) shares the routing code and
+keeps the field's own (English) words; it has no such setter yet.
+
+Test: `settings::text_edit::tests::set_edit_labels_words_every_text_field_menu_the_form_owns_including_later_ones`
+(English before the call; both rows, by point and by focus; the open picker's hex field; a row
+added after the call).
+
+**Run and not run.** Windows 11, Rust 1.99.1, `-j 8`: `cargo fmt --all --check`, the
+workspace Clippy, the `mdshared-ui` Clippy with `recycle,media-session,notify,a11y,host,term`
+and with `host` alone, all with `-D warnings`, the catalogue check, and the release
+`mdshared-ui` library tests filtered to `colour_picker` and `settings` (176 passed) passed. Not
+run: the whole workspace suite, the feature test runs, the preview server and no-defaults
+`mdshared-app` checks, Linux and macOS (CI only), mdplay. Nothing drawn changed; not seen by a
+person.

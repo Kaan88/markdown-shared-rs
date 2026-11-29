@@ -1,0 +1,407 @@
+//! Native child windows in a [`host`](crate::host) layout. The application creates and owns
+//! each child, lays out its slot in logical pixels and decides when it is covered. The host
+//! places the child before presenting the frame and returns focus on a press in the main window.
+//! On Windows it can also take a still picture for the application's scrim or transition.
+//! Deliberately not here: creating children, browser policy, forwarding keys, drawing the
+//! overlay, or choosing the order of overlapping native children. Linux and macOS do not
+//! support registration yet.
+
+use crate::gfx::Rect;
+
+/// A child registered with the current host. The value is not a native handle and is not
+/// reused within that host.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Id(pub(crate) u64);
+
+/// How to show the child in a frame.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Visibility {
+    /// Show the child in its slot, unless the slot is empty or outside the client area.
+    Shown,
+    /// Hide the native window without changing its bounds.
+    #[default]
+    Hidden,
+    /// Keep the child shown at the size of the slot, but move it just outside the client area.
+    /// This lets an engine such as WebView2 keep working under an overlay or when its
+    /// slot scrolls wholly out of view. In the latter case submit `Parked`, not `Shown`.
+    /// An empty slot hides it instead.
+    Parked,
+}
+
+/// The rectangle a native child receives, in **device pixels** relative to its parent's client
+/// area. Both edges were rounded separately; the size is always positive.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DeviceBounds {
+    /// Left edge, in device pixels.
+    pub x: i32,
+    /// Top edge, in device pixels.
+    pub y: i32,
+    /// Width, in device pixels.
+    pub width: i32,
+    /// Height, in device pixels.
+    pub height: i32,
+}
+
+/// Optional OS adapter for a native child with its own size API. A plain HWND needs no adapter.
+/// For example, wry's `set_bounds` must size both the container HWND and the WebView2 controller
+/// inside it. The application keeps owning the child and gives the host a shared adapter.
+/// Prefer a [`Weak`](std::rc::Weak) reference to the engine in the adapter, so registration
+/// cannot keep the engine alive after its parent window closes.
+pub trait SetBounds {
+    /// Move and size the native child and its contents synchronously, using **physical**
+    /// positions and sizes. Do not change focus, visibility or z-order. Return false on failure;
+    /// the host then attempts to hide the child rather than leave it at the wrong place.
+    fn set_device_bounds(&self, bounds: DeviceBounds) -> bool;
+
+    /// Tell an engine with its own visibility state when it is shown or hidden. Parking counts
+    /// as shown; a failed move counts as hidden. Do not change focus or z-order. The default
+    /// does nothing; the host still manages the native window's visibility.
+    fn set_visible(&self, _shown: bool) {}
+}
+
+/// What Windows should print to make a picture of a shown child.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CaptureSource {
+    /// Print the child's own client area. Use only for a child that implements native printing:
+    /// WebView2's container does not paint its web content and can return a black image.
+    Child,
+    /// Print the composed parent's client area and keep only the child's slot. Use this for
+    /// compositor-drawn children such as WebView2, before the scrim is presented. The slot
+    /// must lie wholly in the parent.
+    #[default]
+    Parent,
+}
+
+/// Why the host could not register, place or capture a child.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Error {
+    /// This system has no native child-window backend.
+    Unsupported,
+    /// The host was not configured to manage native children.
+    Disabled,
+    /// The handle is not a live, direct child on the host window's thread.
+    InvalidWindow,
+    /// This native window is already registered.
+    AlreadyRegistered,
+    /// The host has exhausted the supply of child ids.
+    TooManyChildren,
+    /// The child is no longer registered, or the id does not belong to this host.
+    UnknownChild,
+    /// A placement may only be submitted during the host's draw.
+    NotDrawing,
+    /// The child does not have a visible, applied placement to capture.
+    NotShown,
+    /// The capture could not be made, or it would exceed the capture size limit.
+    CaptureFailed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Placement {
+    Hidden,
+    Parked(DeviceBounds),
+    Shown(DeviceBounds),
+}
+
+impl Placement {
+    pub(crate) fn resolve(
+        slot: Rect,
+        visibility: Visibility,
+        scale: f32,
+        client: (u32, u32),
+    ) -> Self {
+        if visibility == Visibility::Hidden
+            || !scale.is_finite()
+            || scale <= 0.0
+            || slot.w <= 0.0
+            || slot.h <= 0.0
+            || client.0 == 0
+            || client.1 == 0
+        {
+            return Self::Hidden;
+        }
+        let edge = |v: f32| {
+            let n = f64::from((v * scale).round());
+            (f64::from(i32::MIN)..=f64::from(i32::MAX))
+                .contains(&n)
+                .then_some(n as i32)
+        };
+        let (Some(x), Some(y), Some(right), Some(bottom)) = (
+            edge(slot.x),
+            edge(slot.y),
+            edge(slot.right()),
+            edge(slot.bottom()),
+        ) else {
+            return Self::Hidden;
+        };
+        let (Some(width), Some(height)) = (right.checked_sub(x), bottom.checked_sub(y)) else {
+            return Self::Hidden;
+        };
+        if width <= 0 || height <= 0 {
+            return Self::Hidden;
+        }
+        let bounds = DeviceBounds {
+            x,
+            y,
+            width,
+            height,
+        };
+        if visibility == Visibility::Parked {
+            // Put the far edges at the client origin so the child stays parked even while the
+            // OS resizes the parent, before the next toolkit frame.
+            return Self::Parked(DeviceBounds {
+                x: -width,
+                y: -height,
+                ..bounds
+            });
+        }
+        if right <= 0
+            || bottom <= 0
+            || i64::from(x) >= i64::from(client.0)
+            || i64::from(y) >= i64::from(client.1)
+        {
+            Self::Hidden
+        } else {
+            // Do not resize a partly clipped child; the parent clips it without reflowing it.
+            Self::Shown(bounds)
+        }
+    }
+}
+
+/// The application's last slot, not a layout: a scale change gives it new physical bounds even
+/// when the application doesn't submit it again. The last applied bounds avoid idle moves.
+#[derive(Default)]
+pub(crate) struct Frame {
+    pending: Option<(Rect, Visibility)>,
+    last: Option<(Rect, Visibility)>,
+    pub(crate) applied: Option<Placement>,
+}
+
+impl Frame {
+    pub(crate) fn queue(&mut self, slot: Rect, visibility: Visibility) {
+        self.pending = Some((slot, visibility));
+    }
+
+    pub(crate) fn rescale(&mut self) {
+        self.pending = self.pending.or(self.last);
+    }
+
+    pub(crate) fn take_change(&mut self, scale: f32, client: (u32, u32)) -> Option<Placement> {
+        let (slot, visibility) = self.pending.take()?;
+        self.last = Some((slot, visibility));
+        let next = Placement::resolve(slot, visibility, scale, client);
+        (Some(next) != self.applied).then_some(next)
+    }
+}
+
+#[cfg(any(windows, test))]
+const MAX_CAPTURE_BYTES: usize = 64 * 1024 * 1024;
+
+/// Bounds the full native bitmap: PrintWindow receives a whole-client destination.
+#[cfg(any(windows, test))]
+pub(crate) fn capture_len(w: i32, h: i32) -> Option<usize> {
+    if w <= 0 || h <= 0 {
+        return None;
+    }
+    let n = (w as usize).checked_mul(h as usize)?.checked_mul(4)?;
+    (n <= MAX_CAPTURE_BYTES).then_some(n)
+}
+
+/// Copies a checked crop of a top-down native bitmap as opaque RGBA.
+#[cfg(any(windows, test))]
+pub(crate) fn crop_rgba(bgra: &[u8], width: i32, crop: DeviceBounds, rgba: &mut Vec<u8>) {
+    for y in crop.y..crop.y + crop.height {
+        let start = (y as usize * width as usize + crop.x as usize) * 4;
+        let row = &bgra[start..start + crop.width as usize * 4];
+        for &[b, g, r, _] in row.as_chunks::<4>().0 {
+            rgba.extend_from_slice(&[r, g, b, 255]);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::gfx::{Gfx, Painter};
+    use crate::layout::{Flex, Item};
+    use mdshared_text::Bitmap;
+
+    #[test]
+    fn adjacent_slots_match_the_painter_at_each_scale_and_can_swap() {
+        let slots = Flex::row().layout(
+            Rect::new(0.3, 1.2, 134.9, 53.7),
+            &[Item::flex(1.0), Item::flex(1.0)],
+        );
+        let mut bmp = Bitmap::new(512, 512);
+        let mut gfx = Gfx::new();
+        let mut first = Frame::default();
+        let mut second = Frame::default();
+        for (i, scale) in [1.0, 1.25, 1.5, 2.0].into_iter().enumerate() {
+            let p = Painter::new(&mut bmp, &mut gfx, scale);
+            let at = |slot| {
+                let Placement::Shown(b) =
+                    Placement::resolve(slot, Visibility::Shown, scale, (512, 512))
+                else {
+                    panic!("slot should be shown");
+                };
+                assert_eq!((b.x, b.y, b.x + b.width, b.y + b.height), p.dev_rect(slot));
+                b
+            };
+            let (left, right) = (at(slots[0]), at(slots[1]));
+            assert_eq!(left.x + left.width, right.x);
+            let (a, b) = if i % 2 == 0 {
+                (left, right)
+            } else {
+                (right, left)
+            };
+            first.queue(slots[i % 2], Visibility::Shown);
+            second.queue(slots[1 - i % 2], Visibility::Shown);
+            first.applied = first.take_change(scale, (512, 512));
+            second.applied = second.take_change(scale, (512, 512));
+            assert_eq!(first.applied, Some(Placement::Shown(a)));
+            assert_eq!(second.applied, Some(Placement::Shown(b)));
+        }
+    }
+
+    #[test]
+    fn visibility_does_not_clip_a_partially_visible_child_or_reflow_a_parked_one() {
+        let r = Rect::new(-5.0, 10.0, 30.0, 12.0);
+        let b = DeviceBounds {
+            x: -10,
+            y: 20,
+            width: 60,
+            height: 24,
+        };
+        let at = |visibility| Placement::resolve(r, visibility, 2.0, (100, 50));
+        assert_eq!(at(Visibility::Shown), Placement::Shown(b));
+        assert_eq!(at(Visibility::Hidden), Placement::Hidden);
+        assert_eq!(
+            at(Visibility::Parked),
+            Placement::Parked(DeviceBounds {
+                x: -60,
+                y: -24,
+                ..b
+            })
+        );
+        for r in [
+            Rect::new(50.0, 0.0, 10.0, 10.0),
+            Rect::new(-5.0, 0.0, 5.0, 5.0),
+        ] {
+            assert_eq!(
+                Placement::resolve(r, Visibility::Shown, 2.0, (100, 50)),
+                Placement::Hidden
+            );
+        }
+    }
+
+    #[test]
+    fn nonsense_and_empty_or_subpixel_slots_hide_instead_of_leaving_old_bounds_on_screen() {
+        for (r, s, client) in [
+            (Rect::new(f32::NAN, 0.0, 2.0, 2.0), 1.0, (10, 10)),
+            (Rect::new(0.0, 0.0, f32::INFINITY, 2.0), 1.0, (10, 10)),
+            (Rect::new(0.0, 0.0, 0.0, 2.0), 1.0, (10, 10)),
+            (Rect::new(0.0, 0.0, -1.0, 2.0), 1.0, (10, 10)),
+            (Rect::new(0.0, 0.0, 0.1, 2.0), 1.0, (10, 10)),
+            (Rect::new(-2e9, 0.0, 3e9, 2.0), 1.0, (10, 10)),
+            (Rect::new(0.0, 0.0, 2.0, 2.0), f32::NAN, (10, 10)),
+            (Rect::new(0.0, 0.0, 2.0, 2.0), 0.0, (10, 10)),
+            (Rect::new(0.0, 0.0, 2.0, 2.0), 1.0, (0, 10)),
+        ] {
+            for vis in [Visibility::Shown, Visibility::Parked] {
+                assert_eq!(Placement::resolve(r, vis, s, client), Placement::Hidden);
+            }
+        }
+    }
+
+    #[test]
+    fn the_last_piece_wins_and_an_unmentioned_or_unchanged_child_is_left_alone() {
+        let slot = Rect::new(2.0, 4.0, 17.0, 15.0);
+        let shown = Placement::Shown(DeviceBounds {
+            x: 2,
+            y: 4,
+            width: 17,
+            height: 15,
+        });
+        let mut frame = Frame::default();
+        let change = |frame: &mut Frame| frame.take_change(1.0, (100, 100));
+        assert!(change(&mut frame).is_none());
+        frame.queue(slot, Visibility::Hidden);
+        frame.queue(slot, Visibility::Shown);
+        assert!(
+            frame.applied.is_none(),
+            "the old placement is still in force while drawing"
+        );
+        assert_eq!(change(&mut frame), Some(shown));
+        frame.applied = Some(shown);
+        assert!(change(&mut frame).is_none());
+        frame.queue(slot, Visibility::Shown);
+        assert!(change(&mut frame).is_none());
+        frame.queue(slot, Visibility::Hidden);
+        assert_eq!(change(&mut frame), Some(Placement::Hidden));
+        assert_eq!(
+            frame.applied,
+            Some(shown),
+            "failure does not claim a change was applied"
+        );
+        frame.queue(slot, Visibility::Hidden);
+        assert_eq!(
+            change(&mut frame),
+            Some(Placement::Hidden),
+            "a later frame can retry"
+        );
+    }
+
+    #[test]
+    fn a_scale_change_reapplies_the_last_slot_without_another_submission() {
+        let mut frame = Frame::default();
+        frame.queue(Rect::new(10.0, 20.0, 20.0, 30.0), Visibility::Shown);
+        frame.applied = frame.take_change(1.0, (100, 100));
+        assert_eq!(
+            frame.applied,
+            Some(Placement::Shown(DeviceBounds {
+                x: 10,
+                y: 20,
+                width: 20,
+                height: 30
+            }))
+        );
+        frame.rescale();
+        assert_eq!(
+            frame.take_change(1.5, (150, 150)),
+            Some(Placement::Shown(DeviceBounds {
+                x: 15,
+                y: 30,
+                width: 30,
+                height: 45
+            }))
+        );
+        frame.rescale();
+        frame.queue(Rect::default(), Visibility::Hidden);
+        assert_eq!(frame.take_change(1.5, (150, 150)), Some(Placement::Hidden));
+    }
+
+    #[test]
+    fn a_capture_is_bounded_and_a_crop_keeps_top_down_opaque_rgba_pixels() {
+        assert_eq!(CaptureSource::default(), CaptureSource::Parent);
+        assert_eq!(capture_len(0, 2), None);
+        assert_eq!(capture_len(i32::MAX, i32::MAX), None);
+        assert_eq!(capture_len(4096, 4096), Some(MAX_CAPTURE_BYTES));
+        assert_eq!(capture_len(4096, 4097), None);
+        let bgra = [1, 2, 3, 0, 4, 5, 6, 99, 7, 8, 9, 0, 10, 11, 12, 0];
+        let mut rgba = Vec::new();
+        crop_rgba(
+            &bgra,
+            2,
+            DeviceBounds {
+                x: 1,
+                y: 0,
+                width: 1,
+                height: 2,
+            },
+            &mut rgba,
+        );
+        assert_eq!(rgba, [6, 5, 4, 255, 12, 11, 10, 255]);
+    }
+}

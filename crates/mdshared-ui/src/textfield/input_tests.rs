@@ -556,6 +556,84 @@ fn the_menu_bounds_cover_the_placed_menu_and_nothing_is_drawn_when_closed() {
 }
 
 #[test]
+fn edit_menu_bounds_contain_every_pixel_when_the_menu_flips_or_is_pushed_inside() {
+    let _clipboard = paste_fixture("test text");
+    let mut gfx = Gfx::new();
+    let now = ManualClock::new().now();
+    for scale in [1.0, 1.5] {
+        for soft_shadow in [false, true] {
+            for (w, h) in [(420.0, 320.0), (156.0, 104.0)] {
+                let window = Rect::new(40.0, 48.0, w, h);
+                let at = (window.right() - 6.5, window.bottom() - 6.5);
+                let area = FieldArea::text_only(FieldHit {
+                    area: Rect::new(at.0 - 24.0, at.1 - 20.0, 26.0, 22.0),
+                    face: Face::Ui,
+                    size: 14.0,
+                    scale,
+                });
+                let mut field = TextField::new();
+                field.set_text("alpha");
+                field.select_all();
+                let mut input = FieldInput::new().menu_look(Look {
+                    soft_shadow,
+                    ..Look::ROUNDED
+                });
+                assert_eq!(input.edit_menu_bounds(), None);
+                assert_eq!(
+                    input.secondary_press(&mut field, &mut gfx, area, at, now),
+                    FieldOutcome::Focus,
+                );
+                assert_eq!(input.edit_menu_bounds(), None, "not placed yet");
+
+                let mut bitmap =
+                    Bitmap::new(((w + 100.0) * scale) as u32, ((h + 120.0) * scale) as u32);
+                bitmap.clear(LIGHT.page);
+                let before = bitmap.clone();
+                let mut p = Painter::new(&mut bitmap, &mut gfx, scale);
+                input.draw_menu(&mut p, &LIGHT, window);
+                let menu = input.menu().unwrap().menu(0).unwrap();
+                assert!(menu.opened_above() && menu.opened_left());
+                if h == 104.0 {
+                    assert_eq!(menu.rect().y, window.y + crate::submenu::MARGIN);
+                    assert!(menu.rect().bottom() > at.1, "pushed over the anchor");
+                } else {
+                    assert!((menu.rect().bottom() - at.1).abs() <= 0.5);
+                    assert!((menu.rect().right() - at.0).abs() <= 0.5);
+                }
+                let bounds = input.edit_menu_bounds().unwrap();
+                let (mx0, my0, mx1, my1) = p.dev_rect(menu.rect());
+                let mut shadow_seen = false;
+                for (i, (a, b)) in before
+                    .pixels
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .zip(bitmap.pixels.as_chunks::<4>().0)
+                    .enumerate()
+                {
+                    if a == b {
+                        continue;
+                    }
+                    let x = (i % bitmap.width as usize) as i32;
+                    let y = (i / bitmap.width as usize) as i32;
+                    assert!(
+                        x as f32 / scale >= bounds.x
+                            && y as f32 / scale >= bounds.y
+                            && (x + 1) as f32 / scale <= bounds.right()
+                            && (y + 1) as f32 / scale <= bounds.bottom(),
+                        "pixel {x},{y} outside {bounds:?} at scale {scale}, soft shadow {soft_shadow}"
+                    );
+                    shadow_seen |= x < mx0 || y < my0 || x >= mx1 || y >= my1;
+                }
+                assert!(shadow_seen);
+                input.close_menu();
+                assert_eq!(input.edit_menu_bounds(), None);
+            }
+        }
+    }
+}
+
+#[test]
 fn a_new_scale_makes_a_new_pointer_so_a_run_of_clicks_starts_again() {
     let Some(mut r) = Rig::new("alpha beta") else {
         return;

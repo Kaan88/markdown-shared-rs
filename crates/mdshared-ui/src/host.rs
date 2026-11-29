@@ -65,6 +65,15 @@
 //! The tray icon that would bring it back is the application's to add ([`crate::tray`]); the
 //! host provides no icon of its own.
 //!
+//! **Native children** (Windows, opt-in). Winit clips the parent's drawing around child windows
+//! by default; [`Config::native_children`] enables the host's management. Register them with [`Cx::register_child`]
+//! and give their layout slots to [`Cx::place_child`] in `draw`. The host applies them before the
+//! present, and a press in the main window takes the keyboard back from a registered child.
+//! A transfer into a child gives [`Event::ChildFocus`], not a window focus loss or a modifier
+//! reset. Raw winit events are still passed through unchanged.
+//! [`Cx::capture_child`] can freeze the child before the application parks or hides it under
+//! a scrim. See [`crate::child_window`] for the visibility rules and capture limits.
+//!
 //! **The backdrop** (Windows only). Mica or Acrylic ([`Cx::set_backdrop`]) is asked for through
 //! [`frost::Frost`](crate::frost::Frost): never under high contrast
 //! ([`tokens::allowed_backdrop`](crate::tokens::allowed_backdrop), with the contrast the host
@@ -121,6 +130,9 @@ use crate::gfx::{Painter, Rect};
 use crate::keys::{KeyName, Mods};
 use crate::textfield::Preedit;
 
+mod child_focus;
+pub mod child_window;
+mod children;
 mod cx;
 mod frame;
 mod ime;
@@ -212,8 +224,12 @@ pub enum Event {
     ImeDisabled,
     /// The modifiers held changed ([`Cx::mods`] has them too).
     Modifiers(Mods),
-    /// The window got (`true`) or lost the keyboard.
+    /// The window got (`true`) or lost the keyboard. With native children managed by the host,
+    /// this is for the whole window; a move of focus within it is [`Self::ChildFocus`].
     Focus(bool),
+    /// A registered native child got keyboard focus, or no registered child now has it.
+    /// An internal move does not unfocus the main window's appearance or cancel held presses.
+    ChildFocus(Option<child_window::Id>),
     /// The window lost the keyboard with `button` still held since its [`Press`](Event::Press):
     /// the press is gone, and no [`Release`](Event::Release) is coming for it. Sent right after
     /// [`Focus(false)`](Event::Focus), once for each button held (left, right, middle, back,
@@ -394,6 +410,7 @@ pub struct Config {
     dark: bool,
     corners: Corners,
     fonts: Option<mdshared_text::FixedFonts>,
+    native_children: bool,
 }
 
 impl Config {
@@ -409,6 +426,7 @@ impl Config {
             dark: false,
             corners: Corners::Round,
             fonts: None,
+            native_children: false,
         }
     }
 
@@ -466,6 +484,14 @@ impl Config {
     /// [`Gfx::with_fonts`](crate::gfx::Gfx::with_fonts)).
     pub fn fonts(mut self, fonts: mdshared_text::FixedFonts) -> Config {
         self.fonts = Some(fonts);
+        self
+    }
+
+    /// Enables management of native child windows on Windows. Winit already clips the parent
+    /// around child windows by default. Off by default; off Windows, registration returns
+    /// [`Unsupported`](crate::child_window::Error::Unsupported).
+    pub fn native_children(mut self, enabled: bool) -> Config {
+        self.native_children = enabled;
         self
     }
 }

@@ -269,6 +269,9 @@ terminal's. The K ids are Barbican's and clash with nothing here.
 | K4 | **Everyday controls.** Push buttons (primary, secondary, subtle, destructive), an icon button with a tooltip, a button that opens a menu, a split button, a framed text field (leading icon, clear button, error state), a check box with a label and a mixed state, a radio group, a chip with remove, a badge and a count, a card (dashboard tiles), a divider, an avatar (initials or picture, round) | L | low | `overlay::draw_dialog_button`, `check`, `textfield`, `menu::Menu::around`, `link`, `tooltip`, K14 | implemented in `controls` (`feat/k4-controls` and `feat/k4-controls-2`); BT2 owner review of the specimen still pending. Open, not built: per-sender avatar colours, badge tones, clickable cards |
 | K1 | **Host additions for one window** (shrunk): several named timers folded into one wake-up; the main window hidden but alive (close to tray); regions with their own damage, so a caret blink and a list scroll do not repaint one union rectangle. Not wanted: run-time top-level windows, tabs, per-window animators or a11y adapters | M | medium | `host`, the damage part of W1 | done: `feat/k1-host-one-window`, written by DeepSeek Flash — `Cx::{timer_at, cancel_timer, hide_window, show_window, hidden}`, `App::{timer_fired, damage_regions}`, `host/timers.rs`, `examples/host_regions.rs`; pieces only when opted in (capped at 16), named timers taken one at a time, show draws before it shows, Wayland keeps drawing; left: the tray icon (the application's), no real-window run by a person, Linux and macOS only compiled |
 | K7 | **Rich text through the painter.** A public way to draw a caller's parley layout with per-run brushes, a wavy underline as one path (spelling squiggles), mixed families per run | S | low | `Painter`'s layout drawing (`gfx.rs`) | done: `richtext` (`runs`, `RunBox`, `parley` re-exported), `Painter::rich_text`, `Painter::wavy_underline` (this branch), written by DeepSeek Flash (opencode), reviewed twice (the aligned-line skip, the ligature ranges and the right-to-left grouping among the fixes); a specimen sheet looked at by the agent, not seen in a window |
+| K4 | **Everyday controls.** Push buttons (primary, secondary, subtle, destructive), an icon button with a tooltip, a button that opens a menu, a split button, a framed text field (leading icon, clear button, error state), a check box with a label and a mixed state, a radio group, a chip with remove, a badge and a count, a card (dashboard tiles), a divider, an avatar (initials or picture, round) | L | low | `overlay::draw_dialog_button`, `check`, `textfield`, `menu::Menu::around`, `link`, `tooltip`, K14 | open |
+| K3 | **Native child windows in the layout** (WebView2 through wry): rectangles laid out each frame given to child windows, bounds set before the present; shown and hidden by rule; keyboard focus handed back on a press elsewhere; scale changes; a capture of a child (PrintWindow) for frames when something covers it (a scrim, a page transition). More than one child, or one moved between places | M | medium-high | `host`; Barbican's `src/mailview.rs` and `src/capture.rs` as the source | implemented on `feat/k3-child-windows`: [`child_window`](CATALOGUE.md#platform-mdshared-ui), Windows only. BT4 still needs a two-monitor DPI run; WebView2 itself has not been run. |
+
 | K3 | **Native child windows in the layout** (WebView2 through wry): rectangles laid out each frame given to child windows, bounds set before the present; shown and hidden by rule; keyboard focus handed back on a press elsewhere; scale changes; a capture of a child (PrintWindow) for frames when something covers it (a scrim, a page transition). More than one child, or one moved between places | M | medium-high | `host`; Barbican's `src/mailview.rs` and `src/capture.rs` as the source | open |
 | K8 | **Drag and drop** (= L7): a threshold, a drag image, drop targets that light up, the insert position between rows, auto-scroll; files hovered and dropped from the system reduced to host events | M | medium | `rows`, `sections`, `select`, `anim`, `host` | open |
 | K9 | **A multi-line plain text area**: wrapping, scrolling, selection, undo, IME, find. Owner or Barbican decides its form first: this, a smaller M without find, or Barbican's own rich text editor in a plain mode and no K9 | M-L | medium | `textfield`, `viewport`, `seltext`; mdedit's editor as a source | open (form undecided) |
@@ -377,6 +380,27 @@ F7 = L5, F8 = F7 (deferred); T1 = T1, T3 = T2, T6 = row damage, part of T1, T7 =
 - F1–F2: clipped plan rename hits and click counting in field padding — implemented; not seen by a person.
 - Follow-up review (U2/U3/U5): take the AppImage claim only after the download, recover abandoned
   local claims, and preserve a short first clipboard line even when the remaining text is large.
+
+## Windows file identity for filing note parts
+
+- Refuse hard-linked aliases in `mdshared-app`'s `runs::start_parts` on Windows — implemented on
+  `feat/win-file-id`, not merged; [feature notes](FEATURES.md#windows-file-identity-for-filing-note-parts-mdshared-app).
+- Follow-up: read the final path component without following a reparse point, test the Windows
+  file-ID query directly, and document the limits of the one-time identity check.
+
+## mdplay's colour picker requests (2026-11-28)
+
+| Id | What | Status |
+|---|---|---|
+| MP-P1 | **Which stop of the open colour picker has the keyboard**, for an application that blinks the hex caret and maps Space: `colour_picker::PickerFocus`, `Picker::picker_focus`, `settings::Form::picker_focus` | done on `feat/mdplay-picker`; not merged |
+| MP-P2 | **An outside press on an untouched confirming picker changes nothing**, even when the row's text is not a colour (it applied the grey fallback) | fixed on `feat/mdplay-picker`; not merged |
+
+## Edit menu damage (L21)
+
+- L21 is claimed on `feat/l21-edit-menu-bounds`.
+- Implemented on that branch, not merged: `edit_menu_bounds()` on `textfield::FieldInput`,
+  `palette::Palette` and `plan::PlanScreen`. The placed menu and its shadow have their own
+  damage rectangle; the palette card's bounds are unchanged.
 
 ## mdplay menu marks (2026-11-28)
 

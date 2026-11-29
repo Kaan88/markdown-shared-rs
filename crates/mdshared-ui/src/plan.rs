@@ -1745,6 +1745,13 @@ impl PlanScreen {
         self.input.menu_open()
     }
 
+    /// A rectangle covering the field's edit menu and its shadow in the logical window
+    /// coordinates used by [`draw`](Self::draw), as last placed. `None` while closed or before
+    /// the first placement. Keep this rectangle as damage when the menu closes or moves.
+    pub fn edit_menu_bounds(&self) -> Option<Rect> {
+        self.input.edit_menu_bounds()
+    }
+
     /// "Write the notes": records that it was pressed, and nothing else. The writer is the next
     /// job.
     fn write(&mut self) -> Act {
@@ -2928,20 +2935,23 @@ mod tests {
 
     #[test]
     fn a_right_press_in_the_rename_field_opens_its_edit_menu_which_takes_the_keys_first() {
+        let _clipboard = crate::textfield::paste_fixture("test text");
         let Some((mut s, mut gfx)) = renaming() else {
             return;
         };
         let t = Instant::now();
         let area = s.field_at.unwrap();
         let at = (area.text().area.x + 2.0, area.text().area.cy());
+        assert_eq!(s.edit_menu_bounds(), None);
         assert!(s.secondary_press(at, t, &mut gfx));
         assert!(s.edit_menu_open());
         assert!(
             field(&s).has_selection(),
             "a right press keeps the selection"
         );
-        // The screen draws it over everything: the frame differs from one without it.
-        let with = render(&mut s, &LIGHT, 1280, 800).pixels;
+        // The screen draws it over everything, but only its own rectangle needs repainting.
+        let with = render(&mut s, &LIGHT, 1280, 800);
+        let bounds = s.edit_menu_bounds().unwrap();
         // Escape closes the menu and leaves the rename open.
         assert_eq!(
             s.key_with_menu(
@@ -2954,8 +2964,24 @@ mod tests {
             Act::Nothing
         );
         assert!(!s.edit_menu_open());
+        assert_eq!(s.edit_menu_bounds(), None);
         assert!(s.edit.is_some());
-        assert_ne!(with, render(&mut s, &LIGHT, 1280, 800).pixels);
+        let without = render(&mut s, &LIGHT, 1280, 800);
+        assert_ne!(with.pixels, without.pixels);
+        for (i, (a, b)) in with
+            .pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(without.pixels.as_chunks::<4>().0)
+            .enumerate()
+        {
+            if a != b {
+                let x = (i % with.width as usize) as f32;
+                let y = (i / with.width as usize) as f32;
+                assert!(bounds.contains(x, y), "{x},{y} outside {bounds:?}");
+            }
+        }
         // The Menu key opens it at the caret; a cancel closes it.
         s.key_with_menu(None, true, Mods::default(), None, &mut gfx);
         assert!(s.edit_menu_open());

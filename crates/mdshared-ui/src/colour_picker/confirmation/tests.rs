@@ -248,3 +248,85 @@ fn confirmation_specimen() {
         }
     }
 }
+
+#[test]
+fn picker_focus_names_the_button_or_else_the_part() {
+    let (mut p, l) = open();
+    assert_eq!(p.picker_focus(), PickerFocus::Square);
+    let order = [
+        PickerFocus::Square,
+        PickerFocus::Hue,
+        PickerFocus::Hex,
+        PickerFocus::Apply,
+        PickerFocus::Cancel,
+    ];
+    for k in 1..=order.len() * 2 {
+        p.key_with_confirmation(&KeyName::Tab, Mods::default(), None);
+        assert_eq!(p.picker_focus(), order[k % order.len()]);
+        assert_eq!(
+            p.confirmation_focus().is_some(),
+            k % order.len() >= 3,
+            "{k}"
+        );
+    }
+    p.press_with_confirmation(&l, l.apply.cx(), l.apply.cy());
+    assert_eq!(p.picker_focus(), PickerFocus::Apply);
+    p.press_with_confirmation(&l, l.picker.hue.cx(), l.picker.hue.cy());
+    assert_eq!(p.picker_focus(), PickerFocus::Hue);
+}
+
+#[test]
+fn an_explicit_apply_of_the_unchanged_colour_is_told_apart_from_every_dismissal() {
+    let fresh = || {
+        let (_, l) = open();
+        (Picker::new(OLD, HexForm::DEFAULT), l)
+    };
+    let (p, _) = fresh();
+    assert!(!p.applied_explicitly(), "before any answer");
+    let none = Mods::default();
+
+    // The three explicit applies, each on the colour the picker opened with.
+    let (mut p, l) = fresh();
+    p.press_with_confirmation(&l, l.apply.cx(), l.apply.cy());
+    let answer = p.release_with_confirmation(&l, l.apply.cx(), l.apply.cy());
+    assert_eq!(answer, Confirmation::Applied(OLD));
+    assert!(p.applied_explicitly());
+    let (mut p, _) = fresh();
+    assert_eq!(
+        p.key_with_confirmation(&KeyName::Enter, none, None),
+        Confirmation::Applied(OLD)
+    );
+    assert!(p.applied_explicitly());
+    let (mut p, _) = fresh();
+    for _ in 0..3 {
+        p.key_with_confirmation(&KeyName::Tab, none, None);
+    }
+    assert_eq!(p.picker_focus(), PickerFocus::Apply);
+    assert_eq!(
+        p.key_with_confirmation(&KeyName::Space, none, None),
+        Confirmation::Applied(OLD)
+    );
+    assert!(p.applied_explicitly());
+
+    // A press outside applies too, but is not explicit, and it replaces an earlier explicit one.
+    assert_eq!(
+        p.press_with_confirmation(&l, 4.0, 4.0),
+        Confirmation::Applied(OLD)
+    );
+    assert!(!p.applied_explicitly());
+    // Escape and the Cancel button.
+    let (mut p, _) = fresh();
+    p.key_with_confirmation(&KeyName::Enter, none, None);
+    assert_eq!(
+        p.key_with_confirmation(&KeyName::Escape, none, None),
+        Confirmation::Cancelled
+    );
+    assert!(!p.applied_explicitly());
+    let (mut p, l) = fresh();
+    p.press_with_confirmation(&l, l.cancel.cx(), l.cancel.cy());
+    assert_eq!(
+        p.release_with_confirmation(&l, l.cancel.cx(), l.cancel.cy()),
+        Confirmation::Cancelled
+    );
+    assert!(!p.applied_explicitly());
+}
