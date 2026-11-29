@@ -65,6 +65,7 @@ requests adding different features do not touch the same lines.
 - [p8b-handover-to-winit-window.md](features/p8b-handover-to-winit-window.md): A second launch's hand-over reaching a winit window (`handover`)
 - [parts-filing-note-parts.md](features/parts-filing-note-parts.md): File parts of a note into existing notes (`mdshared_app::parts`)
 - [pieces-for-the-next-applications.md](features/pieces-for-the-next-applications.md): Pieces for the next applications (2026-11-24)
+- [popup-pointer-routing.md](features/popup-pointer-routing.md): The pointer under an open popup (`popup::PointerOutcome`)
 - [purge-fast-track-smaller-pieces.md](features/purge-fast-track-smaller-pieces.md): The Purge fast track's smaller pieces (W5b, X8, P1, P2, P3, P5, P6)
 - [review-updater-textfields-plan-toggles.md](features/review-updater-textfields-plan-toggles.md): Independent review: updater, text fields, plan and task toggles
 - [r3-review-minors-36-38-45-51-52.md](features/r3-review-minors-36-38-45-51-52.md): Review minors the owner decided: close order, REP, local links, export images, engine limits
