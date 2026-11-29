@@ -6,6 +6,9 @@
 //! wheel while renaming: the field moves with its row and stays open when scrolled out of
 //! view. Right-click the field for its edit menu, and try an input method in it.
 //!
+//! Right-click a row for its context menu and move over it: the rows under the menu do not
+//! light up, because the menu has the pointer first (`popup`).
+//!
 //! `cargo run -p mdshared-ui --features host --example rename`
 //! (`-- --seconds N` closes it after N seconds, for a smoke run.)
 
@@ -16,9 +19,12 @@ use mdshared_ui::{
     gfx::{Face, Gfx, Painter, Rect},
     host::{self, App, Button, Config, Cx, Event},
     keys::KeyName,
+    menu::{self, Menu},
     platform,
+    popup::PointerOutcome,
     rename::{self, Outcome, Place, Rename, Select},
     rows::Rows,
+    submenu,
     theme::LIGHT,
 };
 
@@ -32,10 +38,21 @@ struct Item {
     folder: bool,
 }
 
+/// What a row's context menu offers.
+#[derive(Clone, Copy)]
+enum Action {
+    Rename,
+    Duplicate,
+}
+
 struct Demo {
     gfx: Gfx,
     items: Vec<Item>,
     selected: usize,
+    /// The row under the pointer: never one that is under the open menu.
+    hover: Option<usize>,
+    /// The open context menu, for the selected row.
+    menu: Option<Menu<Action>>,
     scroll: f32,
     /// The row being renamed and its field, while a rename is under way.
     renaming: Option<(usize, Rename)>,
@@ -70,7 +87,101 @@ impl Demo {
         Place::new(frame, view, cx.scale())
     }
 
+    /// Opens the context menu of row `i` at the pointer.
+    fn open_menu(&mut self, cx: &mut Cx<'_, ()>, i: usize, x: f32, y: f32) {
+        let items = vec![
+            menu::Item::new(Action::Rename, "Rename").hint("F2"),
+            menu::Item::new(Action::Duplicate, "Duplicate"),
+        ];
+        self.menu = Some(Menu::new(items, x, y, false).around(Rect::new(x, y, 0.0, 0.0)));
+        self.selected = i;
+        // The pointer need not move again before the next frame.
+        self.hover = None;
+        cx.request_redraw_all();
+    }
+
+    fn act(&mut self, cx: &mut Cx<'_, ()>, action: Action) {
+        let i = self.selected;
+        match action {
+            Action::Rename => self.begin(cx, i),
+            Action::Duplicate => {
+                let item = &self.items[i];
+                let copy = Item {
+                    name: format!("copy of {}", item.name),
+                    folder: item.folder,
+                };
+                self.said = format!("Made {}.", copy.name);
+                self.items.insert(i + 1, copy);
+            }
+        }
+    }
+
+    /// The open menu's turn at an event, before anything else sees it. True when the event
+    /// goes no further. A move is left to `hover_at`, which asks the menu first.
+    fn menu_event(&mut self, cx: &mut Cx<'_, ()>, event: &Event) -> bool {
+        let Some(menu) = &mut self.menu else {
+            return false;
+        };
+        let mut chosen = None;
+        let mut close = false;
+        match event {
+            Event::Press {
+                x,
+                y,
+                button: Button::Left,
+                ..
+            } => match menu.click(*x, *y) {
+                submenu::Outcome::Chosen(action) => chosen = Some(action),
+                // The press that dismisses reaches no row, as on Windows.
+                submenu::Outcome::Outside => close = true,
+                _ => {}
+            },
+            Event::Press { x, y, .. } => close = !menu.contains(*x, *y),
+            // The list does not scroll away from under its menu.
+            Event::Wheel { .. } => return true,
+            Event::Key(k) => match k.name {
+                Some(KeyName::Escape) => close = true,
+                Some(KeyName::Up) => menu.step(false),
+                Some(KeyName::Down) => menu.step(true),
+                Some(KeyName::Enter) => chosen = menu.chosen(),
+                _ => {}
+            },
+            // The menu goes, and the application still sees the event.
+            Event::Focus(false) | Event::Resize { .. } => {
+                self.menu = None;
+                cx.request_redraw_all();
+                return false;
+            }
+            _ => return false,
+        }
+        if close || chosen.is_some() {
+            self.menu = None;
+        }
+        if let Some(action) = chosen {
+            self.act(cx, action);
+        }
+        cx.request_redraw_all();
+        true
+    }
+
+    /// The pointer moved: the menu first, then the rows, which have the pointer only where
+    /// the menu does not.
+    fn hover_at(&mut self, cx: &mut Cx<'_, ()>, x: f32, y: f32) {
+        let out = match &mut self.menu {
+            Some(menu) => menu.route_pointer(x, y),
+            None => PointerOutcome::default(),
+        };
+        let view = view(cx);
+        let row = out.underneath(self.rows(view).row_at(view, x, y));
+        if out.changed || row != self.hover {
+            cx.request_redraw_all();
+        }
+        self.hover = row;
+    }
+
     fn begin(&mut self, cx: &mut Cx<'_, ()>, i: usize) {
+        self.menu = None;
+        self.hover = None;
         let item = &self.items[i];
         let select = if item.folder {
             Select::All
@@ -132,7 +243,11 @@ impl App for Demo {
             cx.exit();
             return;
         }
-        // The rename first, while there is one: it has the keyboard.
+        // An open menu first: it is over everything.
+        if self.menu_event(cx, &event) {
+            return;
+        }
+        // The rename next, while there is one: it has the keyboard.
         if let Some(i) = self.renaming.as_ref().map(|(i, _)| *i) {
             let place = self.place(cx, i);
             let (_, field) = self.renaming.as_mut().expect("checked above");
@@ -156,6 +271,21 @@ impl App for Demo {
         }
         let view = view(cx);
         match event {
+            Event::PointerMove { x, y } => self.hover_at(cx, x, y),
+            Event::PointerLeave => {
+                self.hover = None;
+                cx.request_redraw_all();
+            }
+            Event::Press {
+                x,
+                y,
+                button: Button::Right,
+                ..
+            } => {
+                if let Some(i) = self.rows(view).row_at(view, x, y) {
+                    self.open_menu(cx, i, x, y);
+                }
+            }
             Event::Press {
                 x,
                 y,
@@ -233,6 +363,8 @@ impl App for Demo {
             let row = rows.rect(view, i);
             if i == self.selected {
                 p.rbox(row.inset(2.0), 4.0, pal.on);
+            } else if self.hover == Some(i) {
+                p.rbox(row.inset(2.0), 4.0, pal.hover);
             }
             let item = &self.items[i];
             let glyph = if item.folder {
@@ -278,6 +410,10 @@ impl App for Demo {
             field.draw_menu(p, &pal, window);
         }
         cx.set_ime_focus(ime_caret);
+        // The context menu last, over everything.
+        if let Some(menu) = &mut self.menu {
+            menu.draw_in(p, &pal, window);
+        }
     }
 }
 
@@ -318,9 +454,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 ),
             ],
             selected: 2,
+            hover: None,
+            menu: None,
             scroll: 0.0,
             renaming: None,
-            said: "F2 or a double click renames the selected row.".into(),
+            said: "F2 or a double click renames; a right click opens a menu.".into(),
             blink: platform::caret_blink_time(),
             quit_at,
         },

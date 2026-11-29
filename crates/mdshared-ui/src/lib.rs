@@ -68,6 +68,7 @@ pub mod pins;
 pub mod place;
 pub mod plan;
 pub mod platform;
+pub mod popup;
 pub mod rename;
 pub mod richtext;
 pub mod rows;

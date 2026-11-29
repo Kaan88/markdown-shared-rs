@@ -11,6 +11,12 @@
 //! `bool` that says whether to draw again, or an [`Outcome`] (an item chosen, the cascade to
 //! close, a key it did not use). Nothing here reads a clock.
 //!
+//! Over a list or a page, use [`Cascade::route_pointer`] and [`Cascade::route_wheel`] in place
+//! of `pointer` and `wheel`: they also say whether the point is the cascade's. While it is open,
+//! give it pointer events first; when it says `over`, do not pass the event on; clear the hover
+//! of what is underneath when it opens; and on [`Outcome::Outside`] close it and, as Windows
+//! does, keep the press from what is under it. See [`popup`](crate::popup).
+//!
 //! The hover delay: resting on a row that opens a submenu opens it [`DELAY`] after the
 //! pointer came onto the row, and resting on another row of a menu whose submenu is open closes
 //! or replaces that submenu after the same delay, so a pointer that only crosses a row changes

@@ -13,6 +13,11 @@
 //! caller sends it every key and every press, whatever is under the pointer, since an open menu
 //! takes them all, and draws it last, over everything, with [`draw_dropdown_menu`].
 //!
+//! What lies under the open list must not light up: use [`Dropdown::route_pointer`] and
+//! [`Dropdown::route_wheel`], which also say whether the point is the list's. Give them the
+//! event first; when they say `over`, do not pass it on; and clear the hover of what is
+//! underneath when the list opens ([`popup`](crate::popup)).
+//!
 //! Keys, as a Windows combo box has them. Closed: Space, Enter, Alt+Down, Alt+Up and F4 open
 //! it; Up and Left choose the option before, Down and Right the one after, Home and End the
 //! first and the last, and a letter the next option that begins with it, all without opening.
