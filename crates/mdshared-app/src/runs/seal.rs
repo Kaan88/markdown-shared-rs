@@ -20,7 +20,8 @@
 //!
 //! - [`Standing::Signed`]: undo acts as it always did.
 //! - [`Standing::Refused`]: the file had a signature and it is not this key's over this text.
-//!   Undo does nothing ([`RECORD_NOT_CHECKED`]).
+//!   Undo does nothing ([`RECORD_NOT_CHECKED`]). A signature that could not be checked because
+//!   there was no key just then is not this: the record is unsigned until it is read again.
 //! - [`Standing::Unsigned`]: no signature: a record from before signing, one an older version
 //!   wrote again, or a [`Record`] the application built and never saved. Undo acts only when
 //!   every file it would create, replace or move back is inside the library folder, with every
@@ -258,7 +259,7 @@ fn continues(path: &Path, library: &Path) -> bool {
     else {
         return false;
     };
-    if verified(&text) == Some(true) {
+    if checked(&text) == Checked::Ours {
         return true;
     }
     Record::from_json(&text, library).is_some_and(|on_disk| standing(&on_disk) == Standing::Signed)
@@ -268,27 +269,49 @@ fn continues(path: &Path, library: &Path) -> bool {
 /// is the file at `path`, and `record` what it parsed as.
 pub(super) fn after_read(path: &Path, text: &str, record: &Record) {
     let print = fingerprint(record);
-    let verified = verified(text);
-    seen(|s| match verified {
-        Some(true) => remember(&mut s.genuine, print),
+    let checked = checked(text);
+    seen(|s| match checked {
+        Checked::Ours => remember(&mut s.genuine, print),
         _ if s.genuine.contains(&print) => {}
-        Some(false) => {
+        Checked::NotOurs => {
             remember(&mut s.refused, print);
             s.not_genuine(path);
         }
         // The last file read says what the record is: one seen with a bad signature and now
         // with none is unsigned, which is what taking the signature off gets anyone.
-        None => {
+        Checked::Unsigned => {
             s.refused.retain(|p| p != &print);
             s.not_genuine(path);
         }
+        // Nothing was learned, so nothing is held against the record or its path: it is
+        // unsigned for now, and signed again the next time it is read with the key there.
+        Checked::CannotTell => {}
     });
 }
 
-/// Whether a file's signature is this account's over its text; `None` when it has none.
-fn verified(text: &str) -> Option<bool> {
-    let (body, signature) = split(text)?;
-    Some(key::key().is_some_and(|key| same_bytes(&mac(&key, body), &signature)))
+/// What a file's signature turned out to be.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Checked {
+    /// This account's key, over this text.
+    Ours,
+    /// A signature that is not this account's key over this text.
+    NotOurs,
+    /// The file has no signature.
+    Unsigned,
+    /// It has one, and there is no key to check it with just now. That is not the record's
+    /// doing: the key may be back in a moment (`key.rs` says when it is not to be had).
+    CannotTell,
+}
+
+fn checked(text: &str) -> Checked {
+    let Some((body, signature)) = split(text) else {
+        return Checked::Unsigned;
+    };
+    match key::key() {
+        Some(key) if same_bytes(&mac(&key, body), &signature) => Checked::Ours,
+        Some(_) => Checked::NotOurs,
+        None => Checked::CannotTell,
+    }
 }
 
 /// A signed file's text before the signature, and the signature; `None` when the file does not
@@ -519,7 +542,19 @@ mod tests {
         assert!(split(HEAD).is_none());
         assert!(split(&format!("{HEAD}{FOOT}")).is_none());
         assert!(split(&format!("{HEAD}{}{FOOT}", "é".repeat(32))).is_none());
-        assert_eq!(verified("{}"), None);
+        assert_eq!(checked("{}"), Checked::Unsigned);
+        assert_eq!(checked(""), Checked::Unsigned);
+        // Signed, and checked with the key, with another key, and with none.
+        assert_eq!(checked(&signed), Checked::NotOurs);
+        key::FORCED.with(|f| f.set(Some(Some(key))));
+        assert_eq!(checked(&signed), Checked::Ours);
+        assert_eq!(
+            checked(&signed.replace("\"a\": 1", "\"a\": 2")),
+            Checked::NotOurs
+        );
+        key::FORCED.with(|f| f.set(Some(None)));
+        assert_eq!(checked(&signed), Checked::CannotTell);
+        assert_eq!(checked("{}"), Checked::Unsigned);
     }
 
     #[test]

@@ -445,13 +445,28 @@ fn writing_a_record_again_does_not_sign_one_that_was_not_genuine() {
 /// signature, and is a record from before signing to the next session.
 #[test]
 fn with_no_key_a_run_is_undone_in_its_session_and_is_unsigned_to_the_next() {
-    // A record signed while there was a key cannot be checked without one.
+    // A record signed while there was a key cannot be checked without one. Nothing is held
+    // against it: it is unsigned for now, so undo writes nothing outside the library.
     let signed = rewrite("nokey-signed", false);
     seal::forget(&signed.record);
     key::FORCED.with(|f| f.set(Some(None)));
     let loaded = load(&signed.path, &signed.library).expect("a record");
-    assert_eq!(standing(&loaded), Standing::Refused);
+    assert_eq!(standing(&loaded), Standing::Unsigned);
+    let report = undo(&signed.path, &loaded, &signed.library, &mut TestGate::new());
+    assert!(report.refusal.is_some_and(|why| why.contains("not signed")));
     assert_eq!(read(&signed.file), "ONE\n");
+    assert!(is_signed(&signed.path), "the file is as it was");
+    // The key is back: the same file is a signed record again, is undone as any, and the
+    // record undo writes is signed, so nothing was lost by the key being away.
+    key::FORCED.with(|f| f.set(None));
+    key::FORCED.with(|f| f.set(Some(Some([0x4B; 32]))));
+    let loaded = load(&signed.path, &signed.library).expect("a record");
+    assert_eq!(standing(&loaded), Standing::Signed);
+    let report = undo(&signed.path, &loaded, &signed.library, &mut TestGate::new());
+    assert_eq!(report.refusal, None);
+    assert_eq!(read(&signed.file), "one\n");
+    assert!(is_signed(&signed.path));
+    key::FORCED.with(|f| f.set(Some(None)));
 
     let r = rewrite("nokey", false);
     assert!(!read(&r.path).contains("signature"));

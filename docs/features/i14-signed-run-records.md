@@ -64,9 +64,12 @@ is, there is no key for that session, and records are written unsigned. The same
 file that cannot be read (the disk refuses, or a folder or a link has the key's name). On Unix
 "plainly no key" is anything but 64 hex digits.
 
-**No key at all** (no account folder, no random bytes, a disk that refuses): nothing fails.
-Records are written without a signature. A run can still be undone in the session that made it,
-and is a record without a signature to the next session.
+**No key at all** (no account folder, no random bytes, a disk that refuses, a key the system
+cannot give back just now): nothing fails. Records are written without a signature. A run can
+still be undone in the session that made it, and is a record without a signature to the next
+session. A signed record read while there is no key cannot be checked, which is not the
+record's doing: it is treated as unsigned for now, nothing is remembered against it or its
+path, and it is a signed record again the next time it is read with the key there.
 
 ## The signature
 
