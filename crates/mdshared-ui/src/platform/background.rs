@@ -39,7 +39,7 @@
 
 use std::cell::{Cell, RefCell};
 
-use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows_sys::Win32::Foundation::{GetLastError, HWND, LPARAM, LRESULT, SetLastError, WPARAM};
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CallWindowProcW, DefWindowProcW, GWL_EXSTYLE, GWLP_WNDPROC, GetForegroundWindow,
@@ -79,7 +79,8 @@ fn on_this_thread(hwnd: HWND) -> bool {
 }
 
 /// Keeps the window `hwnd` (the host's, still hidden) in the background from now on, as the
-/// module doc says. False, and nothing done, for a window that is not of this thread. A second
+/// module doc says. False, and nothing done, for a window that is not of this thread; false,
+/// without the style or the procedure, when the procedure cannot be replaced. A second
 /// call for the same window does nothing more and answers true.
 pub(crate) fn keep(hwnd: isize) -> bool {
     let window = hwnd as HWND;
@@ -95,17 +96,23 @@ pub(crate) fn keep(hwnd: isize) -> bool {
     if prev == 0 {
         return false;
     }
-    // The entry is in place before the procedure that looks for it.
-    ENTRIES.with(|e| e.borrow_mut().push(Entry { hwnd, prev }));
-    // SAFETY: `procedure` is an `extern "system"` function with the signature of a window
-    // procedure, which passes everything on to `prev`; the window belongs to this thread.
-    unsafe {
-        SetWindowLongPtrW(
-            window,
-            GWLP_WNDPROC,
-            procedure as *const () as usize as isize,
-        )
-    };
+    let replaced = enter(hwnd, prev, || {
+        // SAFETY: `procedure` is an `extern "system"` function with the signature of a window
+        // procedure, which passes everything on to `prev`; the window belongs to this thread.
+        // The last error is cleared first, since 0 can be a valid previous value.
+        unsafe {
+            SetLastError(0);
+            SetWindowLongPtrW(
+                window,
+                GWLP_WNDPROC,
+                procedure as *const () as usize as isize,
+            ) != 0
+                || GetLastError() == 0
+        }
+    });
+    if !replaced {
+        return false;
+    }
     // SAFETY: reads and writes the extended style of a window of this thread; the procedure in
     // place sees the write (`WM_STYLECHANGING`) and keeps the style it adds.
     unsafe {
@@ -113,6 +120,19 @@ pub(crate) fn keep(hwnd: isize) -> bool {
         SetWindowLongW(window, GWL_EXSTYLE, (ex | WS_EX_NOACTIVATE) as i32);
     }
     true
+}
+
+/// Makes the entry of `hwnd` and then runs `swap`, which puts [`procedure`] in place and
+/// answers whether it did. The entry comes first, for the procedure to find, and is taken out
+/// again when the swap failed: nothing would see the window's end and remove it, and a later
+/// [`keep`] would take the window as kept.
+fn enter(hwnd: isize, prev: isize, swap: impl FnOnce() -> bool) -> bool {
+    ENTRIES.with(|e| e.borrow_mut().push(Entry { hwnd, prev }));
+    let swapped = swap();
+    if !swapped {
+        ENTRIES.with(|e| e.borrow_mut().retain(|x| x.hwnd != hwnd));
+    }
+    swapped
 }
 
 /// Puts `window` just behind the foreground window, so that it opens under what the person is
@@ -512,6 +532,15 @@ mod tests {
             DestroyWindow(kept);
             DestroyWindow(other);
         }
+    }
+
+    #[test]
+    fn a_procedure_that_cannot_be_replaced_leaves_no_entry() {
+        assert!(!enter(1, 2, || false));
+        assert!(prev_of(1).is_none());
+        assert!(enter(1, 2, || prev_of(1) == Some(2)));
+        assert_eq!(prev_of(1), Some(2));
+        ENTRIES.with(|e| e.borrow_mut().clear());
     }
 
     #[test]
