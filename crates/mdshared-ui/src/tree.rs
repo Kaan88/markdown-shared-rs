@@ -1,7 +1,8 @@
 //! Headless lazy folder-tree model for the "Files" side pane.
 //!
 //! Only expanded folders are read from disk. Collapsing a folder keeps the expansion state of its
-//! nested folders, so expanding it again restores them.
+//! nested folders, so expanding it again restores them. For a tree of nodes that are not files
+//! (the caller's own accounts and folders), see [`outline`](crate::outline).
 
 use mdshared_app::paths::strip_verbatim;
 use std::collections::HashSet;

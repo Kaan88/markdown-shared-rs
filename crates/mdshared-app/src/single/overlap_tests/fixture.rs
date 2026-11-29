@@ -52,6 +52,23 @@ pub(super) fn remove(path: PathBuf) {
     }
 }
 
+/// Waits until no listener holds the lifetime lock for `settings`, for at most
+/// [`READ_DEADLINE`]. True when none does. A dropped listener releases its lock at once, but
+/// on Unix the lock belongs to the open file, and a process that another test is starting
+/// shares every open file from its fork until its exec closes them. Until then the lock
+/// stays held, and a listener started in that moment finds the instance busy.
+pub(super) fn released(settings: &Path) -> bool {
+    let end = Instant::now() + READ_DEADLINE;
+    loop {
+        if matches!(discovery(settings), Discovery::Absent) {
+            return true;
+        }
+        if !retry(end, &mut std::thread::sleep) {
+            return false;
+        }
+    }
+}
+
 #[test]
 fn a_loopback_fixture_clears_stale_state_and_releases_its_directory() {
     let name = "reusable-loopback-fixture";
@@ -76,6 +93,7 @@ fn dropping_a_guarded_receiver_allows_immediate_relisten_without_sending() {
     let first = listen_waking_guarded(APP, &settings, || {}).unwrap();
     assert!(listen_guarded(APP, &settings).is_none());
     drop(first);
+    assert!(released(&settings), "drop released the lock");
     let second = listen_guarded(APP, &settings).expect("drop released the lock");
     let file = path.join("note.md");
     fs::write(&file, b"note").unwrap();
@@ -95,6 +113,8 @@ fn dropping_a_guarded_receiver_releases_its_lifetime_lock_before_deferred_public
     let first = listen_on(APP, &settings, waiting);
     assert!(!authenticated_port_file(&settings).exists());
     drop(first);
+    // The first worker cannot pass its pause before `release`: the drop alone released it.
+    assert!(released(&settings), "drop released the lifetime lock");
     _ = release.send(());
     let (waiting, release) = pause_legacy();
     let second = listen_on(APP, &settings, waiting);
