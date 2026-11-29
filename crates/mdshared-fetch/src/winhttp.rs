@@ -30,10 +30,12 @@
 //! deadline, every attempt but the last has a connect timeout of its share of what is left
 //! (`connect_slice`); the send and receive timeouts stay at the whole of it. WinHTTP rounds a
 //! connect timeout up coarsely (on Windows 11 anything up to 4 s took 4 s, and up to 8 s took
-//! 8 s), so an attempt can outlast its share. Where WinHTTP does not know the option (Windows builds older than the one
-//! that added it), setting it fails and the request goes on unpinned: then the check is on this
-//! crate's resolution only, and WinHTTP's own lookup, a moment later, could give another answer.
-//! That gap is not closed; the request is sent before WinHTTP reports where it connected. A proxy
+//! 8 s), so an attempt can outlast its share.
+//!
+//! Where WinHTTP does not know the option (Windows builds older than the one that added it), or
+//! refuses it for any other reason, the request fails with [`Error::Unsupported`] and nothing is
+//! sent: with the rule on, a request never goes on unpinned, so on such a build no document image
+//! loads unless private addresses are allowed (then nothing is resolved or pinned here). A proxy
 //! (WinHTTP's own setting, `netsh winhttp`) reaches the target itself, by name.
 
 use std::ffi::c_void;
@@ -388,8 +390,8 @@ impl Session {
         Err(last)
     }
 
-    /// [`Session::get`] connecting to `pin` when one is given (and WinHTTP knows how), else to
-    /// whatever WinHTTP resolves the URL's host to.
+    /// [`Session::get`] connecting to `pin` when one is given ([`Error::Unsupported`] if WinHTTP
+    /// cannot), else to whatever WinHTTP resolves the URL's host to.
     pub(crate) fn get_via(
         &self,
         url: &Url,
@@ -482,13 +484,15 @@ impl Session {
                 if let Some(pinned) = &pinned {
                     // `pinned` is a NUL-terminated address literal that outlives the call; the
                     // length is in characters, without the NUL. A WinHTTP that does not know the
-                    // option refuses it, and the request goes on unpinned (module documentation).
-                    let _ = WinHttpSetOption(
+                    // option refuses it: the request fails here, before anything is sent
+                    // (module documentation).
+                    check(WinHttpSetOption(
                         h,
                         WINHTTP_OPTION_RESOLUTION_HOSTNAME,
                         pinned.as_ptr().cast(),
                         (pinned.len() - 1) as u32,
-                    );
+                    ))
+                    .map_err(|_| Error::Unsupported)?;
                 }
                 set_timeouts(h, deadline, connect_timeout)?;
                 // `headers` is NUL-terminated (length -1 says so) and outlives the call; there is

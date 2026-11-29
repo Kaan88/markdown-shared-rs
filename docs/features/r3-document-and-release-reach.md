@@ -146,17 +146,17 @@ Where the check sits, per transport (`address.rs`, `curl.rs`, `winhttp.rs`):
   hook between, so the crate resolves the name itself (the system resolver, on a thread bounded
   by the download's deadline), refuses the name if any of its addresses is blocked, and pins the
   connection to one checked address with `WINHTTP_OPTION_RESOLUTION_HOSTNAME`, trying the next on
-  a failed or timed-out connection. While more than one address is left, an attempt's connect
-  timeout is its share of what is left (at least 2 s), so a dead first address does not take the
-  whole deadline; send and receive timeouts stay at the deadline. WinHTTP rounds the connect
-  timeout up coarsely (measured: up to 4 s took 4 s, up to 8 s took 8 s), so with several dead
-  addresses fewer are tried than the shares suggest. WinHTTP then never looks the name up; the `Host` header, SNI and the
-  certificate check keep the URL's name. Sound against rebinding where WinHTTP knows the option.
-  **The gap:** on a Windows build whose WinHTTP does not know it (not every Windows build has the
-  option; the Windows 11 build these changes ran on has it), setting it fails and the request goes on unpinned,
-  checked on the crate's own resolution only, and WinHTTP's own lookup a moment later could give
-  another answer. No sound check is possible there in synchronous WinHTTP, which reports where it
-  connected only after the request was sent.
+  a failed or timed-out connection. WinHTTP then never looks the name up; the `Host` header, SNI
+  and the certificate check keep the URL's name. Sound against rebinding. While more than one
+  address is left, an attempt's connect timeout is its share of what is left (at least 2 s), so a
+  dead first address does not take the whole deadline; send and receive timeouts stay at the
+  deadline. WinHTTP rounds the connect timeout up coarsely (measured: up to 4 s took 4 s, up to
+  8 s took 8 s), so with several dead addresses fewer are tried than the shares suggest.
+  Where setting the option fails (not every Windows build has it; the Windows 11 build these
+  changes ran on does), the request fails with `Error::Unsupported` and nothing is sent: it never
+  goes on unpinned while the rule is on. The earlier gap (a request checked on the crate's own
+  resolution only) is closed, at the cost of every document image failing on such a build unless
+  the application allows private addresses, which skips the check and the pin.
 - **Proxies.** Through libcurl's environment proxy, the socket is the proxy's, and the proxy
   reaches the target by name where the crate cannot see it. A proxy on a blocked address (a local
   one such as `http://127.0.0.1:7890` is common) is let through: `proxy.rs` reads the variables
@@ -184,7 +184,8 @@ loads once allowed and fails again once disallowed; the update download has no r
 (Windows) WinHTTP pinned to 127.0.0.1 reaches the server for the unresolvable `pinned.invalid`,
 which shows the pin is honoured, and keeps the name in `Host`. Not run: the libcurl transport
 (it was only compiled here; CI's Linux and macOS runners run the same tests), https through the
-pin (no TLS server in the tests), a Windows build without the option, and any proxy. The proxy
+pin (no TLS server in the tests), a Windows build without the option (so its failure path is
+untested), and any proxy. The proxy
 decisions are pure functions tested on Windows (`proxy.rs`); no transfer through a real proxy was
 made.
 

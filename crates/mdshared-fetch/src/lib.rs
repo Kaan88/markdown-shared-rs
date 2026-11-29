@@ -44,8 +44,9 @@
 //! unspecified address, so a document cannot make the viewer GET `http://127.0.0.1:port/` or a
 //! host on the local network, directly, by a redirect, or by a name that resolves there. The rule
 //! judges the address each connection is made to, after name resolution: see `address.rs` for the
-//! ranges and how each transport applies it, including the one gap (Windows builds whose WinHTTP
-//! lacks `WINHTTP_OPTION_RESOLUTION_HOSTNAME`). Such a URL fails like an unreachable one.
+//! ranges and how each transport applies it. Such a URL fails like an unreachable one. On a Windows
+//! build whose WinHTTP lacks `WINHTTP_OPTION_RESOLUTION_HOSTNAME` the rule cannot be applied
+//! soundly, so every image fails while it is on.
 //! [`Fetcher::allow_private_addresses`] turns the rule off, for an application whose users show
 //! images from their own machine or network. [`fetch_file`], the update download, has no such
 //! rule. Before 2026-11-29 there was no rule at all.
@@ -119,7 +120,8 @@ const MAX_VALIDATOR_LEN: usize = 1024;
 /// Why a download failed. Internal: callers only see [`State::Failed`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Error {
-    /// No transport on this platform, or the WinHTTP session could not be opened.
+    /// No transport on this platform, or the WinHTTP session could not be opened; or the
+    /// private-address rule is on and this WinHTTP cannot pin a connection to a checked address.
     Unsupported,
     Os(u32),
     Timeout,
