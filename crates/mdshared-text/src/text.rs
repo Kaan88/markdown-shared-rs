@@ -1220,17 +1220,18 @@ mod tests {
         let mut fb = Bitmap::new(1200, layout.height().ceil() as u32 + 20);
         for round in 0..4 {
             let n = 20;
-            let mut misses = 0;
+            let (mut misses, mut bytes) = (0, 0);
             let t = std::time::Instant::now();
             for _ in 0..n {
                 let mut engine = TextEngine::new(4 << 20);
                 fb.clear([255, 255, 255]);
                 engine.draw_layout(&mut fb, &layout, 10.3, 5.0);
                 misses = engine.stats.misses;
+                bytes = engine.stats.bytes;
             }
             let total = t.elapsed().as_secs_f64() / n as f64;
             println!(
-                "round {round}: {misses} misses: {:.2} ms per page, {:.1} us per miss",
+                "round {round}: {misses} misses: {:.2} ms per page, {:.1} us per miss, {bytes} cached bytes",
                 total * 1e3,
                 total / misses as f64 * 1e6
             );
