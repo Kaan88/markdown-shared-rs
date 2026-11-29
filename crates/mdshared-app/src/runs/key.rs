@@ -35,7 +35,9 @@
 //! replaces a good key. A fault that does not pass is bounded: after three sessions in a row,
 //! over 24 hours or more, the file is set aside like a corrupt one and a new key is made
 //! ([`Failures`]), so an account is not left writing unsigned records for good. A day, because
-//! a fault can last hours and still pass (a domain laptop away from its network).
+//! a fault can last hours and still pass (a domain laptop away from its network). On Windows a
+//! key file that is another account's (two accounts sharing one `%LOCALAPPDATA%`) is never
+//! counted and never set aside: there is no key for the other account, which is told so.
 //! [`key_status`] tells the application whether records are being signed, and why not.
 //!
 //! Deliberately not here: what is signed and how (`seal`), and any way to export, rotate or
@@ -128,6 +130,8 @@ thread_local! {
     /// It fails for these stored bytes only, so a key made afterwards reads back.
     static UNWRAP_FAILS: std::cell::RefCell<Option<Vec<u8>>> =
         const { std::cell::RefCell::new(None) };
+    /// A test's stand-in for the key's file being another account's, which a test cannot make.
+    static ANOTHERS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Whether the records this process writes are signed.
@@ -263,6 +267,14 @@ fn load_or_create_at(
         }
         (Stored::Corrupt, bytes) => set_aside(&bytes)?,
         (Stored::Unreadable(why), bytes) => {
+            // Asked before anything is counted: an account that was never able to read this
+            // key says nothing about whether its owner can.
+            if another_accounts(&path)? {
+                return Err(io::Error::other(format!(
+                    "the stored signing key belongs to another account, and the system would \
+                     not give it to this one ({why}); it is left as it is"
+                )));
+            }
             let failures = Failures::note(dir, &bytes, now, new_session());
             if !failures.enough(now) {
                 return Err(io::Error::other(format!(
@@ -305,7 +317,8 @@ const FAILURES: &str = "runs.key.failures";
 
 /// The sessions that found the key's file unreadable though its bytes look like a key: the
 /// system would not give it back (on Windows, any failure of the Data Protection API but "bad
-/// data": a key protected by another account, a master key that is gone).
+/// data": a key protected under another profile and copied here, a master key that is gone).
+/// A key file that another account owns is not counted at all ([`another_accounts`]).
 ///
 /// Such a failure may pass, even after hours (a domain account away from its network), so the
 /// key is left alone, for a day at least. But while it lasts no record is
@@ -587,6 +600,24 @@ fn make_folder(dir: &Path) -> io::Result<()> {
     std::fs::create_dir_all(dir)
 }
 
+/// Whether the key's file is another account's, so that this one's failures to read it must not
+/// set it aside: two accounts that share one `%LOCALAPPDATA%` (`runas /env`) would take the key
+/// from each other for ever. On Windows the file's owner says; elsewhere another user's file is
+/// not read in the first place ([`own_file`]).
+fn another_accounts(path: &Path) -> io::Result<bool> {
+    #[cfg(test)]
+    if ANOTHERS.with(std::cell::Cell::get) {
+        return Ok(true);
+    }
+    #[cfg(windows)]
+    return windows::another_accounts(path);
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        Ok(false)
+    }
+}
+
 /// Writes the key's file only when the name is free, whole or not at all: under a name of this
 /// process's own (on Unix with mode 0600 from the start), then hard-linked to the real name,
 /// which fails when the name was taken meanwhile and never replaces a file. A file system with
@@ -605,6 +636,10 @@ fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let mut file = options.open(&temp)?;
     let written = file.write_all(bytes).and_then(|()| file.sync_all());
     drop(file);
+    // The file is made the user's own, so that another account can tell it is not its. Where
+    // that is refused the key is written all the same.
+    #[cfg(windows)]
+    let _ = windows::own(&temp);
     let done = written.and_then(|()| std::fs::hard_link(&temp, path));
     let _ = std::fs::remove_file(&temp);
     done
@@ -986,6 +1021,38 @@ mod tests {
         assert!(!dir.join(FAILURES).exists());
         assert_eq!(try_at(99_999, true).expect("the new key"), new);
         UNWRAP_FAILS.with(|f| *f.borrow_mut() = None);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Two accounts sharing one folder: however many sessions of the other account fail, and
+    /// over however long, the key is neither counted against nor moved, and it says why.
+    #[test]
+    fn another_accounts_key_is_never_counted_against_or_set_aside() {
+        let dir = scratch("anothers");
+        let key = load_or_create(&dir).expect("a key");
+        // The key written here is the user's own.
+        assert!(!another_accounts(&dir.join(FILE)).expect("asked"));
+        let held = std::fs::read(dir.join(FILE)).expect("the key's file");
+        UNWRAP_FAILS.with(|f| *f.borrow_mut() = Some(held.clone()));
+        ANOTHERS.with(|f| f.set(true));
+        for session in 0..6u64 {
+            let now = 1_000 + session * 2 * GIVE_UP_SPAN;
+            let why = load_or_create_at(&dir, Duration::ZERO, now, || {
+                panic!("not counted as a session")
+            })
+            .expect_err("another's")
+            .to_string();
+            assert!(why.contains("belongs to another account"), "{why}");
+        }
+        assert!(!dir.join(FAILURES).exists());
+        assert_eq!(std::fs::read(dir.join(FILE)).expect("still there"), held);
+        assert!(set_aside(&dir).is_empty());
+        // Its owner's own failures are counted as ever, and it reads the key once it can.
+        ANOTHERS.with(|f| f.set(false));
+        assert!(load_or_create_at(&dir, Duration::ZERO, 1_000, || true).is_err());
+        assert_eq!(counted(&dir), "1 1000");
+        UNWRAP_FAILS.with(|f| *f.borrow_mut() = None);
+        assert_eq!(load_or_create(&dir).expect("the key"), key);
         let _ = std::fs::remove_dir_all(dir);
     }
 

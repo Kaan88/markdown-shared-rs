@@ -89,9 +89,20 @@ three processes in a row have failed on the same key file, the first of them 24 
 or more (a fault can last hours and still pass: a domain laptop away from its network, which a
 shorter span would have cost its good key), the file is set aside as a corrupt one is (its own name, never removed) and a new
 key is made. Reading the key, or a different key file, starts the count again; a count that
-makes no sense is no count. Two accounts that share one `%LOCALAPPDATA%` (`runas /env`)
-will take the key from each other this way, three sessions at a time, each time leaving the
-other's key set aside and recoverable; nothing better can be done for them with one file.
+makes no sense is no count.
+
+**Another account's key.** Two accounts that share one `%LOCALAPPDATA%` (`runas /env`) would
+take the key from each other this way. So on Windows the owner of the key's file is asked
+before a failure is counted: when it is neither the user the process acts as nor the
+Administrators group, nothing is counted and nothing is moved, there is no key, and
+`key_status` says the key belongs to another account. That account writes unsigned records
+for as long as it uses the folder. A new key file is given its maker as owner
+(`SetNamedSecurityInfoW`), because an elevated process's files are the Administrators'
+otherwise. A file the group does own (copied by an elevated process) is counted as before,
+since it does not say whose it is. The other side: a key file restored with a former owner
+kept (a profile copied with its security) is never replaced, and has to be removed by hand.
+Putting the user's identifier into the count instead was not enough: the second account's own
+three sessions would still have set the first one's key aside.
 
 **Telling the application.** `runs::key_status()` says whether records are being signed, and
 when they are not, why, in a sentence: the folder is not known, the folder or the key is not

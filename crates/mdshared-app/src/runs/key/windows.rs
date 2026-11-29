@@ -1,16 +1,27 @@
 //! The Windows calls behind the signing key of the runs' records: random bytes from the system's
-//! generator, and the Data Protection API, which encrypts a few bytes so that only the account
-//! that protected them, on the computer it did so, reads them back. The caller owns the file the
-//! protected bytes are kept in. Deliberately not here: where that file is, what the key is used
-//! for, and any prompt (every call forbids the system's own).
+//! generator, the Data Protection API, which encrypts a few bytes so that only the account
+//! that protected them, on the computer it did so, reads them back, and who owns the file they
+//! are kept in. The caller owns that file. Deliberately not here: where the file is, what the
+//! key is used for, and any prompt (every call forbids the system's own).
 
 use std::io;
+use std::os::windows::ffi::OsStrExt;
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use std::path::Path;
 use std::ptr::{null, null_mut};
-use windows_sys::Win32::Foundation::{ERROR_INVALID_DATA, LocalFree, NTE_BAD_DATA};
+use windows_sys::Win32::Foundation::{ERROR_INVALID_DATA, ERROR_SUCCESS, LocalFree, NTE_BAD_DATA};
+use windows_sys::Win32::Security::Authorization::{
+    GetNamedSecurityInfoW, SE_FILE_OBJECT, SetNamedSecurityInfoW,
+};
 use windows_sys::Win32::Security::Cryptography::{
     CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData, CryptUnprotectData,
     ProcessPrng,
 };
+use windows_sys::Win32::Security::{
+    EqualSid, GetTokenInformation, IsWellKnownSid, OWNER_SECURITY_INFORMATION, PSID, TOKEN_QUERY,
+    TOKEN_USER, TokenUser, WinBuiltinAdministratorsSid,
+};
+use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
 /// Mixed into the protection, so a blob another program of the same account protected for its own
 /// use is not read as this key.
@@ -76,6 +87,126 @@ pub(super) fn protect(plain: &[u8]) -> io::Result<Vec<u8>> {
         return Err(io::Error::last_os_error());
     }
     Ok(taken(out))
+}
+
+/// Gives `use_sid` the security identifier of the user this process acts as. The identifier is
+/// good only inside the call.
+fn with_user<T>(use_sid: impl FnOnce(PSID) -> T) -> io::Result<T> {
+    let mut token = null_mut();
+    // SAFETY: the process's own pseudo-handle needs no closing; `token` is live and is written
+    // by the call.
+    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: the call succeeded, so `token` is a new handle that nothing else owns.
+    let token = unsafe { OwnedHandle::from_raw_handle(token) };
+    // A `TOKEN_USER` and the identifier it points to, which is at most 68 bytes; whole `u64`s,
+    // so the buffer is aligned for the struct.
+    let mut buffer = [0u64; 32];
+    let mut length = 0;
+    // SAFETY: the handle is live; `buffer` is live, aligned and of the size passed, and
+    // `length` is live. A buffer too small makes the call fail and write nothing past it.
+    let ok = unsafe {
+        GetTokenInformation(
+            token.as_raw_handle(),
+            TokenUser,
+            buffer.as_mut_ptr().cast(),
+            size_of_val(&buffer) as u32,
+            &mut length,
+        )
+    };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: the call succeeded, so the buffer begins with a `TOKEN_USER`, whose `Sid`
+    // points into the same buffer, which lives until after `use_sid` returns.
+    let sid = unsafe { (*buffer.as_ptr().cast::<TOKEN_USER>()).User.Sid };
+    Ok(use_sid(sid))
+}
+
+/// `path` as the system takes it, ended with a zero.
+fn wide(path: &Path) -> io::Result<Vec<u16>> {
+    let mut wide: Vec<u16> = path.as_os_str().encode_wide().collect();
+    if wide.contains(&0) {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    wide.push(0);
+    Ok(wide)
+}
+
+/// Gives `ask` the identifier of the owner of the file `path`.
+fn with_owner<T>(path: &Path, ask: impl FnOnce(PSID) -> io::Result<T>) -> io::Result<T> {
+    let name = wide(path)?;
+    let mut owner: PSID = null_mut();
+    let mut descriptor = null_mut();
+    // SAFETY: `name` ends with a zero and lives through the call; `owner` and `descriptor` are
+    // live and written by it; what is not asked for may be null.
+    let code = unsafe {
+        GetNamedSecurityInfoW(
+            name.as_ptr(),
+            SE_FILE_OBJECT,
+            OWNER_SECURITY_INFORMATION,
+            &mut owner,
+            null_mut(),
+            null_mut(),
+            null_mut(),
+            &mut descriptor,
+        )
+    };
+    if code != ERROR_SUCCESS {
+        return Err(io::Error::from_raw_os_error(code as i32));
+    }
+    let answer = if owner.is_null() {
+        Err(io::Error::other("the file has no owner"))
+    } else {
+        ask(owner)
+    };
+    // SAFETY: the call succeeded, so `descriptor` is its `LocalAlloc`ed block, which `owner`
+    // points into; it is freed once, after the last use of `owner`.
+    unsafe { LocalFree(descriptor) };
+    answer
+}
+
+/// Whether the file `path` is another account's: its owner is neither the user this process acts
+/// as nor the group of the administrators. The group is not another account: it is what the
+/// system makes the owner of a file that an elevated process writes (a copy of a profile made
+/// that way, say), and it does not say which account that was.
+pub(super) fn another_accounts(path: &Path) -> io::Result<bool> {
+    with_owner(path, |owner| {
+        with_user(|user| {
+            // SAFETY: both identifiers are valid for the length of these calls, which only
+            // read them.
+            unsafe {
+                EqualSid(owner, user) == 0
+                    && IsWellKnownSid(owner, WinBuiltinAdministratorsSid) == 0
+            }
+        })
+    })
+}
+
+/// Makes the user this process acts as the owner of the file `path`. An elevated process's
+/// files are the administrators' otherwise, and [`another_accounts`] could not tell whose.
+pub(super) fn own(path: &Path) -> io::Result<()> {
+    let name = wide(path)?;
+    let code = with_user(|user| {
+        // SAFETY: `name` ends with a zero and `user` is a valid identifier, both through the
+        // call, which only reads them; only the owner is set, so the other parts are null.
+        unsafe {
+            SetNamedSecurityInfoW(
+                name.as_ptr(),
+                SE_FILE_OBJECT,
+                OWNER_SECURITY_INFORMATION,
+                user,
+                null_mut(),
+                null(),
+                null(),
+            )
+        }
+    })?;
+    if code != ERROR_SUCCESS {
+        return Err(io::Error::from_raw_os_error(code as i32));
+    }
+    Ok(())
 }
 
 /// What reading a protected blob back gave.
@@ -210,6 +341,29 @@ mod tests {
             assert!(!says_malformed(Some(code)), "{code:#x}");
         }
         assert!(!says_malformed(None));
+    }
+
+    /// A file made the user's own is the user's; the system's own programs, which belong to
+    /// the system's installer, are another account's; a file that is not there is neither.
+    #[test]
+    fn a_file_is_told_from_another_accounts_by_its_owner() {
+        let path =
+            std::env::temp_dir().join(format!("mdshared-runs-key-owner-{}", std::process::id()));
+        std::fs::write(&path, "x").expect("written");
+        own(&path).expect("owned");
+        let user_is_owner = with_owner(&path, |owner| {
+            // SAFETY: both identifiers are valid for the length of the call.
+            with_user(|user| unsafe { EqualSid(owner, user) != 0 })
+        });
+        assert!(user_is_owner.expect("asked"));
+        assert!(!another_accounts(&path).expect("asked"));
+        let system = std::env::var_os("SystemRoot").expect("the system's folder");
+        let notepad = Path::new(&system).join("System32").join("notepad.exe");
+        assert!(another_accounts(&notepad).expect("asked"));
+        std::fs::remove_file(&path).expect("removed");
+        assert!(another_accounts(&path).is_err());
+        assert!(own(&path).is_err());
+        assert!(another_accounts(Path::new("a\0b")).is_err());
     }
 
     #[test]
