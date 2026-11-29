@@ -127,7 +127,7 @@ the row says the widget holds state.
 
 | Module | For | Start at |
 |---|---|---|
-| `chrome` | The title row: caption buttons, the tab strip's widths, one tab; their hover fades (`_animated`, the plain pixels at rest) | `TITLE_H`, `draw_win_button`, `tab_widths`, `draw_tab`, `draw_new_tab_button`, `button_fill`; `draw_win_button_animated`, `draw_tab_animated`, `draw_new_tab_button_animated`, `button_fill_animated` |
+| `chrome` | The title row: caption buttons, the tab strip's widths, one tab; their hover fades (`_animated`, the plain pixels at rest); `DRAG_MIN`, the width of row to leave empty so the window can still be dragged. The title-row pattern under `host` is the application's own hit test: a widget on the row records its hit before the `Title` target, so a press on the widget is the widget's, and a press on the bare row calls `Cx::drag_window` (two clicks: `Cx::title_double_click`); `Cx::set_maximize_button` says where the maximize button is, for the snap layouts (`examples/host.rs`) | `TITLE_H`, `DRAG_MIN`, `draw_win_button`, `tab_widths`, `draw_tab`, `draw_new_tab_button`, `button_fill`; `draw_win_button_animated`, `draw_tab_animated`, `draw_new_tab_button_animated`, `button_fill_animated` |
 | `window` | Frameless-window helpers: resize edges, title double click, identity, pinch zoom | `edge_at`, `title_double_click`, `identify`, `set_edited`, `PinchZoom` |
 | `window_state` | A window's place saved as one settings value and put back on the monitors there are now: its own, else the nearest; at that monitor's scale; shrunk and moved onto the work area (provisional) | `WindowState::{to_setting, from_setting}`, `restore(&state, &monitors) -> Option<Placement>`, `Monitor`, `MonitorId`; `capture(&window)`, `monitors(&window)` (winit) |
 | `focus` | Which widget has the keyboard: Tab order declared each frame, rings on keyboard use only, scopes for a dialog or a menu that give the focus back when they close, pane groups that F6 and Shift+F6 move between, landing where the focus last was in each pane (inert while a scope is open) (provisional) | `Focus::new()`, `begin_frame`, `add` / `add_with(id, Options::no_tab_stop())` / `add_in(scope, id)` / `add_in_group(group, id)` / `add_in_group_with`, `end_frame`, `tab(shift)`, `next_group(shift)`, `group_of(id)`, `focused_group`, `focus(id)`, `blur`, `key_used`, `pointer_used`, `is_focused`, `ring_visible`, `push_scope`, `pop_scope`; `draw_ring` |
@@ -312,7 +312,10 @@ and `openpty` on Unix. Bytes out for `mdshared_term::Screen::feed`, bytes in fro
 ## What an application still writes itself
 
 The window loop (winit events, softbuffer present, damage, timers), unless one window is
-enough and `host` runs it, focus between widgets, drag and drop, and everything listed in [ROADMAP.md](ROADMAP.md). A typical frame:
+enough and `host` runs it, and everything listed in [ROADMAP.md](ROADMAP.md). Focus between
+widgets and drag and drop are no longer on that list: `focus` keeps which widget has the
+keyboard and `dnd` a drag inside the window; the application declares its widgets to them each
+frame and passes them the events. A typical frame:
 
 ```rust
 anim.begin_frame(clock.now());
