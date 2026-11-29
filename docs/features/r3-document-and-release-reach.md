@@ -146,7 +146,11 @@ Where the check sits, per transport (`address.rs`, `curl.rs`, `winhttp.rs`):
   hook between, so the crate resolves the name itself (the system resolver, on a thread bounded
   by the download's deadline), refuses the name if any of its addresses is blocked, and pins the
   connection to one checked address with `WINHTTP_OPTION_RESOLUTION_HOSTNAME`, trying the next on
-  a failed connection. WinHTTP then never looks the name up; the `Host` header, SNI and the
+  a failed or timed-out connection. While more than one address is left, an attempt's connect
+  timeout is its share of what is left (at least 2 s), so a dead first address does not take the
+  whole deadline; send and receive timeouts stay at the deadline. WinHTTP rounds the connect
+  timeout up coarsely (measured: up to 4 s took 4 s, up to 8 s took 8 s), so with several dead
+  addresses fewer are tried than the shares suggest. WinHTTP then never looks the name up; the `Host` header, SNI and the
   certificate check keep the URL's name. Sound against rebinding where WinHTTP knows the option.
   **The gap:** on a Windows build whose WinHTTP does not know it (not every Windows build has the
   option; the Windows 11 build these changes ran on has it), setting it fails and the request goes on unpinned,

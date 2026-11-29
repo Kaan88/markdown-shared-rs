@@ -277,6 +277,24 @@ mod net {
         assert!(head.contains("\r\nhost: pinned.invalid:"), "{head}");
     }
 
+    /// A first address that never answers (TEST-NET-1) leaves time for the next one. WinHTTP
+    /// takes about 4 s over its 3 s share; without a share it would take the whole deadline.
+    #[cfg(windows)]
+    #[test]
+    fn a_dead_first_address_leaves_time_for_the_next() {
+        let server = Server::start(|_, _, s| respond(s, "200 OK", &[], b"second"));
+        let session = Session::new("mdshared").unwrap();
+        let url = Url::parse(&format!("http://pinned.invalid:{}/p", server.port)).unwrap();
+        let addresses = ["192.0.2.1".parse().unwrap(), "127.0.0.1".parse().unwrap()];
+        let soon = |s| Instant::now() + Duration::from_secs(s);
+        let response = session
+            .get_pinned(&url, &[], soon(6), 1024, &addresses)
+            .expect("the second address is reached");
+        assert_eq!(response.body, b"second");
+        let none = session.get_pinned(&url, &[], soon(1), 1024, &[]);
+        assert_eq!(none.err(), Some(Error::Resolve));
+    }
+
     /// The transport itself: a redirect is reported, not followed; a non-200 body is not read; the
     /// validators come back; the size cap holds with and without a declared length.
     #[test]

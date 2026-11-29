@@ -26,7 +26,11 @@
 //! resolves that address literal instead of the name, and keeps the name for the `Host` header,
 //! SNI and the certificate check. A name that resolves to something else a moment later (DNS
 //! rebinding) is never looked up again. Each checked address is tried in turn while the
-//! connection fails. Where WinHTTP does not know the option (Windows builds older than the one
+//! connection fails or is not made in time. So that a dead first address does not use up the
+//! deadline, every attempt but the last has a connect timeout of its share of what is left
+//! (`connect_slice`); the send and receive timeouts stay at the whole of it. WinHTTP rounds a
+//! connect timeout up coarsely (on Windows 11 anything up to 4 s took 4 s, and up to 8 s took
+//! 8 s), so an attempt can outlast its share. Where WinHTTP does not know the option (Windows builds older than the one
 //! that added it), setting it fails and the request goes on unpinned: then the check is on this
 //! crate's resolution only, and WinHTTP's own lookup, a moment later, could give another answer.
 //! That gap is not closed; the request is sent before WinHTTP reports where it connected. A proxy
@@ -36,7 +40,7 @@ use std::ffi::c_void;
 use std::net::IpAddr;
 use std::ptr::{NonNull, null, null_mut};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, GetLastError};
 use windows_sys::Win32::Networking::WinHttp::{
@@ -102,15 +106,32 @@ unsafe fn set_u32(h: Raw, option: u32, value: u32) -> Result<(), Error> {
     })
 }
 
-/// Sets every WinHTTP timeout on `h` to what is left before `deadline`.
+/// The least a connect attempt is given while other addresses wait.
+const CONNECT_FLOOR: Duration = Duration::from_secs(2);
+
+/// The connect timeout of the next attempt, with `remaining` of the deadline and `left` addresses
+/// still to try, this one included: all of it for the last, else an equal share, at least
+/// [`CONNECT_FLOOR`] and never more than `remaining`.
+fn connect_slice(remaining: Duration, left: usize) -> Duration {
+    if left <= 1 {
+        return remaining;
+    }
+    let share = remaining / u32::try_from(left).unwrap_or(u32::MAX);
+    share.max(CONNECT_FLOOR).min(remaining)
+}
+
+/// Sets every WinHTTP timeout on `h` to what is left before `deadline`, the connect timeout to
+/// `connect` when that is shorter.
 ///
 /// # Safety
 /// `h` must be an open WinHTTP request handle.
-unsafe fn set_timeouts(h: Raw, deadline: Instant) -> Result<(), Error> {
+unsafe fn set_timeouts(h: Raw, deadline: Instant, connect: Option<Duration>) -> Result<(), Error> {
     let ms = remaining_ms(deadline)?;
     let ms_i = ms as i32;
+    // At least 1: 0 would mean no timeout at all.
+    let connect_i = connect.map_or(ms_i, |c| c.as_millis().clamp(1, u128::from(ms)) as i32);
     // SAFETY: `h` is open (caller's contract); the timeouts are plain integers.
-    check(unsafe { WinHttpSetTimeouts(h, ms_i, ms_i, ms_i, ms_i) })?;
+    check(unsafe { WinHttpSetTimeouts(h, ms_i, connect_i, ms_i, ms_i) })?;
     // Waiting for the response headers has its own timeout (90 s by default), which
     // WinHttpSetTimeouts does not touch.
     // SAFETY: as above.
@@ -324,12 +345,42 @@ impl Session {
         if allow_private {
             return self.get_via(url, extra_headers, deadline, max_bytes, None);
         }
-        let checked = crate::address::resolve(url.connect_host(), url.port, deadline)?;
+        let checked: Vec<IpAddr> = crate::address::resolve(url.connect_host(), url.port, deadline)?
+            .iter()
+            .map(|a| a.ip())
+            .collect();
+        self.get_pinned(url, extra_headers, deadline, max_bytes, &checked)
+    }
+
+    /// One GET pinned to each of `addresses` in turn until one connects, each attempt but the last
+    /// with its [`connect_slice`] of the deadline. [`Error::Resolve`] for no addresses.
+    pub(crate) fn get_pinned(
+        &self,
+        url: &Url,
+        extra_headers: &[String],
+        deadline: Instant,
+        max_bytes: usize,
+        addresses: &[IpAddr],
+    ) -> Result<Response, Error> {
         let mut last = Error::Resolve;
-        for address in checked {
-            match self.get_via(url, extra_headers, deadline, max_bytes, Some(address.ip())) {
-                Err(Error::Os(ERROR_WINHTTP_CANNOT_CONNECT)) => {
-                    last = Error::Os(ERROR_WINHTTP_CANNOT_CONNECT);
+        for (i, &address) in addresses.iter().enumerate() {
+            let left = addresses.len() - i;
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            let connect = (left > 1).then(|| connect_slice(remaining, left));
+            let mut sent = false;
+            let result = self.attempt(
+                url,
+                extra_headers,
+                deadline,
+                max_bytes,
+                Some(address),
+                connect,
+                &mut sent,
+            );
+            match result {
+                // Not connected: refused or unreachable, or no connection within the time.
+                Err(e @ (Error::Os(ERROR_WINHTTP_CANNOT_CONNECT) | Error::Timeout)) if !sent => {
+                    last = e;
                 }
                 done => return done,
             }
@@ -346,6 +397,32 @@ impl Session {
         deadline: Instant,
         max_bytes: usize,
         pin: Option<IpAddr>,
+    ) -> Result<Response, Error> {
+        let mut sent = false;
+        self.attempt(
+            url,
+            extra_headers,
+            deadline,
+            max_bytes,
+            pin,
+            None,
+            &mut sent,
+        )
+    }
+
+    /// [`Session::get_via`] with a connect timeout of its own when `connect_timeout` is given.
+    /// `sent` is set once the request has been sent, so a failure before that is one of
+    /// connecting.
+    #[allow(clippy::too_many_arguments)]
+    fn attempt(
+        &self,
+        url: &Url,
+        extra_headers: &[String],
+        deadline: Instant,
+        max_bytes: usize,
+        pin: Option<IpAddr>,
+        connect_timeout: Option<Duration>,
+        sent: &mut bool,
     ) -> Result<Response, Error> {
         let pinned = pin.map(|ip| wide(&ip.to_string()));
         let host = wide(url.connect_host());
@@ -413,7 +490,7 @@ impl Session {
                         (pinned.len() - 1) as u32,
                     );
                 }
-                set_timeouts(h, deadline)?;
+                set_timeouts(h, deadline, connect_timeout)?;
                 // `headers` is NUL-terminated (length -1 says so) and outlives the call; there is
                 // no request body.
                 let (ptr, len) = if extra_headers.is_empty() {
@@ -424,10 +501,11 @@ impl Session {
                 check(WinHttpSendRequest(h, ptr, len, null(), 0, 0, 0))
             }
         })?;
+        *sent = true;
         request.call(|h| {
             // SAFETY: the handle is open and the request was sent; the reserved argument is null.
             unsafe {
-                set_timeouts(h, deadline)?;
+                set_timeouts(h, deadline, None)?;
                 check(WinHttpReceiveResponse(h, null_mut()))
             }
         })?;
@@ -546,4 +624,22 @@ unsafe fn query_string(h: Raw, info: u32) -> Result<Option<String>, Error> {
         }
     }
     Err(Error::BadResponse)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_address_but_the_last_gets_a_share_of_what_is_left() {
+        let s = Duration::from_secs;
+        assert_eq!(connect_slice(s(10), 1), s(10));
+        assert_eq!(connect_slice(s(10), 0), s(10));
+        assert_eq!(connect_slice(s(10), 2), s(5));
+        assert_eq!(connect_slice(s(9), 3), s(3));
+        assert_eq!(connect_slice(s(10), 8), CONNECT_FLOOR);
+        assert_eq!(connect_slice(s(1), 4), s(1));
+        assert_eq!(connect_slice(Duration::ZERO, 4), Duration::ZERO);
+        assert_eq!(connect_slice(s(10), usize::MAX), CONNECT_FLOOR);
+    }
 }
