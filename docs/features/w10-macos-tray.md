@@ -2,7 +2,8 @@
 
 Sözlük closes and minimises to the tray, and on macOS it had to grey those switches:
 `Tray::new` answered `Unsupported`. A window it hid would also have had no way back from the
-Dock or Finder. Both pieces are additive. No signature changed and no new crate was added
+Dock or Finder. The owner then asked for the Mac's own style of menu bar icon, a one-colour
+template image. All of it is additive. No signature changed and no new crate was added
 (features of `objc2-app-kit` and `objc2-foundation`, which were already there).
 
 ## The status item
@@ -22,9 +23,16 @@ on every system.
   tray holds a number. `Tray::new` and every change answer an error of kind `Other` off the
   main thread. A tray dropped off it asks the main thread to remove the item.
 - **Picture.** 18 points high, its shape kept, at most 36 points wide, with a representation
-  for one and for two pixels a point. It is not a template image: it keeps its colours like
-  the other systems' icons, so the application's picture has to read on a light and on a dark
-  menu bar. A template image would be an additive method if an application asks.
+  for one and for two pixels a point. The icon of `Tray::new` and `set_icon` keeps its colours,
+  like the other systems' icons.
+- **Template icon** (the Mac's own style for a menu bar, asked for by the owner).
+  `Tray::set_template_icon(&mut self, sizes: &[Image]) -> io::Result<()>` gives the item a
+  template image: AppKit reads the alpha alone and draws the shape dark on a light menu bar,
+  light on a dark one and highlighted while pressed. `sizes` is one glyph at one or more sizes;
+  18 by 18 and 36 by 36 are used as they are, 36 by 36 alone does for both. It is a method
+  and not a field of `Identity`, which applications build as a literal. On Windows and Linux it
+  does nothing and answers `Ok`, so the coloured icon stays and no `cfg` is needed. Call it
+  right after `Tray::new` to start with it; `set_icon` puts a coloured icon back.
 - **Menu.** Access marks are stripped (a Mac's menus have no access keys), a hint is the
   item's tooltip (a real key equivalent would be a shortcut, which a hint is not), check marks
   and disabled items are the system's.
@@ -42,8 +50,9 @@ unminimises and focuses its window itself. Elsewhere it does nothing.
 
 ## What was run
 
-On Windows, Rust 1.99.1: `check-catalogue.sh`, `check-unsafe.sh`, the ten commands of
-AGENTS.md, and the `host` and `tray` examples (the shell took the icon; nothing was clicked).
+On Windows, Rust 1.99.1, before the template icon: `check-catalogue.sh`, `check-unsafe.sh`,
+the ten commands of AGENTS.md, and the `host` and `tray` examples (the shell took the icon;
+nothing was clicked).
 
 On CI's macOS 15 runner (Apple Silicon), run
 [46249995433](https://github.com/Kaan88/markdown-shared-rs/actions/runs/46249995433): clippy
@@ -58,11 +67,27 @@ bundle. Its screenshots and output (artifact `mac-tray-aarch64`) showed:
   opened again;
 - the tray dropped from another thread: the icon gone from the menu bar.
 
+The pictures of that run are of the coloured icon, from before the template icon.
+
+**The template icon**, on the same runner, run
+[46260784612](https://github.com/Kaan88/markdown-shared-rs/actions/runs/46260784612) (on
+`f3d7a52`; Linux, Windows and macOS passed). The `tray` example gives a ring around a dot at
+18 and 36 px, and the smoke script also switches the system to dark mode, which the runner
+allowed. Its screenshots, looked at by an agent, showed:
+
+- on the light menu bar the glyph in one dark colour, like the system's icons beside it;
+- on the dark menu bar the same glyph in white;
+- with the menu open, on either bar, the system's highlight behind the glyph;
+- the glyph gone after the tray was dropped.
+
+The runner's screen has one pixel a point, so only the 18 px picture was on it.
+
 **Not seen by a person on a real Mac.** Not run anywhere: a Control-click, a two-finger tap, a
-middle click, VoiceOver, the tooltips, `set_icon`, a Retina screen, a dark menu bar, a menu
-bar without room, dropping the tray while its menu is open, a reopen by a real Dock or Finder
-click (only `open`), `on_reopen` together with `on_open`, an Intel Mac (it runs on pushes to
-`main`; the smoke script does not run there). The Linux and macOS type-checks from Windows
+middle click, VoiceOver, the tooltips beyond the one in a picture, `set_icon` (also after a
+template icon), a Retina screen and with it the 36 px picture, a menu bar tinted by a wallpaper,
+a menu bar without room, dropping the tray while its menu is open, a reopen by a real Dock or
+Finder click (only `open`), `on_reopen` together with `on_open`, an Intel Mac (it runs on pushes
+to `main`; the smoke script does not run there). The Linux and macOS type-checks from Windows
 were not run; CI compiles both.
 
 Part 2 of W10 (Linux registering again when the watcher restarts) is open.
