@@ -1,15 +1,29 @@
 //! winit's input reduced to the toolkit's: device positions to logical px, buttons, the wheel,
-//! and the click count. Pure, so `host_tests.rs` tests it without a window.
+//! the click count and key presses. Pure, so tests can drive it without a window.
 
 use winit::event::{MouseButton, MouseScrollDelta};
+use winit::keyboard::Key;
 
-use super::{Button, Event, WHEEL_LINE};
+use super::{Button, Event, KeyPress, WHEEL_LINE};
 use crate::clicks::ClickCounter;
+use crate::keys::Mods;
 
 #[cfg(test)]
 pub(super) use crate::clicks::MAX_CLICKS;
 pub(super) use crate::clicks::click_slop;
 pub(super) type Clicks = ClickCounter<Button>;
+
+/// Reduce an ordinary pressed key, whether or not an IME composition is open. On Windows
+/// winit handles composition results separately. A key handled by the IME is `Named(Process)`
+/// with no text; it does not become an edit or a shortcut.
+pub(super) fn key(logical: &Key, mods: Mods, text: Option<&str>, repeat: bool) -> Event {
+    Event::Key(KeyPress {
+        name: crate::keys::key_name(logical),
+        mods,
+        text: text.map(str::to_owned),
+        repeat,
+    })
+}
 
 /// A scale that is a positive number, else 1.
 pub(super) fn clean_scale(s: f64) -> f32 {

@@ -8,6 +8,8 @@ use std::time::Duration;
 #[cfg(feature = "host")]
 pub(crate) mod child_window;
 
+#[cfg(all(windows, feature = "host"))]
+pub(crate) mod ime;
 #[cfg(feature = "recycle")]
 mod recycle;
 #[cfg(feature = "recycle")]

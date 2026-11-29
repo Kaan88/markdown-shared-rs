@@ -666,6 +666,14 @@ mod hosted {
         /// outcome is [`taken`](FieldOutcome::taken). Focus, scale and every other event the
         /// field does not consume come back [`FieldOutcome::Unused`], so the application
         /// still sees them.
+        ///
+        /// With [`Cx::set_ime_focus`] in use, this cancels preedit when the input method stops,
+        /// the field loses text focus or an edit menu takes over. A window blur alone preserves
+        /// the field's composition if it keeps text focus. Pass `focused` for the selected
+        /// editor even while the window is blurred so a late commit can still reach it.
+        /// This route accepts keyboard text even without a shortcut name (for example a
+        /// multi-character emoji) and uses [`TextField::commit_ime`] for committed text.
+        /// The caller still sets the host's IME focus and provides the caret area.
         pub fn event<M: 'static>(
             &mut self,
             cx: &mut Cx<'_, M>,
@@ -675,8 +683,11 @@ mod hosted {
             focused: bool,
             event: &Event,
         ) -> FieldOutcome {
-            let (outcome, redraw) =
-                self.route(field, gfx, area, focused, cx.mods(), cx.now(), event);
+            let (outcome, redraw) = if cx.ime_managed() {
+                self.route_managed(field, gfx, area, focused, cx.mods(), cx.now(), event)
+            } else {
+                self.route(field, gfx, area, focused, cx.mods(), cx.now(), event)
+            };
             self.apply_timer(cx);
             if redraw || outcome.redraw() {
                 cx.request_redraw_all();
@@ -715,6 +726,56 @@ mod hosted {
                     cx.cancel_timer(self.timer);
                 }
                 Timer::Leave => {}
+            }
+        }
+
+        #[allow(clippy::too_many_arguments)]
+        pub(super) fn route_managed(
+            &mut self,
+            field: &mut TextField,
+            gfx: &mut Gfx,
+            area: FieldArea,
+            focused: bool,
+            mods: Mods,
+            now: Instant,
+            event: &Event,
+        ) -> (FieldOutcome, bool) {
+            let (outcome, mut redraw) = match event {
+                Event::ImeEnabled | Event::ImeDisabled => (FieldOutcome::Unused, false),
+                Event::Text(_) | Event::Preedit(_) if self.menu_open() => {
+                    (FieldOutcome::Taken, false)
+                }
+                Event::Text(t) if focused => (self.commit_ime(field, t), false),
+                Event::Key(k) if k.name.is_none() && self.menu_open() => {
+                    (FieldOutcome::Taken, false)
+                }
+                Event::Key(k) if focused && k.name.is_none() => {
+                    let outcome = k
+                        .text
+                        .as_deref()
+                        .filter(|t| {
+                            !t.is_empty()
+                                && crate::keys::types_text(k.mods)
+                                && !t.chars().any(char::is_control)
+                        })
+                        .map_or(FieldOutcome::Unused, |t| self.commit_ime(field, t));
+                    (outcome, false)
+                }
+                _ => self.route(field, gfx, area, focused, mods, now, event),
+            };
+            if !focused || self.menu_open() || matches!(event, Event::ImeDisabled) {
+                redraw |= field.set_preedit(None);
+            }
+            (outcome, redraw)
+        }
+
+        fn commit_ime(&mut self, field: &mut TextField, text: &str) -> FieldOutcome {
+            let had_preedit = field.preedit().is_some();
+            if field.commit_ime(text) {
+                self.end_drag();
+                FieldOutcome::Edited
+            } else {
+                changed(had_preedit)
             }
         }
 

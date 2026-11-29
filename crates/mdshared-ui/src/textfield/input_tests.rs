@@ -784,6 +784,8 @@ mod host {
         })
     }
 
+    include!("input_ime_tests.rs");
+
     #[test]
     fn host_events_reach_the_same_methods_and_keys_need_the_keyboard() {
         let Some(mut r) = Rig::new("alpha beta") else {

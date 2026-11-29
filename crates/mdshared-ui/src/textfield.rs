@@ -196,6 +196,19 @@ impl TextField {
         self.preedit.as_ref()
     }
 
+    /// Clears the preedit and inserts committed input-method text, replacing the selection.
+    /// Like [`Self::insert`], it makes the text a single line and drops control characters.
+    /// An empty or control-only commit leaves the text and selection alone. Returns true
+    /// when text was inserted; a preedit can disappear even when this returns false.
+    pub fn commit_ime(&mut self, text: &str) -> bool {
+        let text = clean(text);
+        if text.is_empty() {
+            self.set_preedit(None);
+            return false;
+        }
+        self.insert_clean(&text)
+    }
+
     /// Replaces the text, caret at the end, no selection.
     pub fn set_text(&mut self, text: &str) {
         self.restart = true;

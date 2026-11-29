@@ -129,8 +129,8 @@ is linked or run that way; say so when you report it.
 - **Nonsense in, nothing out.** Public functions take NaN, infinities, empty lists, zero sizes
   and hand-edited settings lines without panicking, and the tests feed them these.
 - **`unsafe` only at the system's edge.** It lives in the modules that call the OS: `platform`
-  (and `platform/recycle`, `platform/child_window`), `snap`, `handover`, `corners`, `place`,
-  `menu_bar`, `open_documents`, `desktop_entry`, `blur/wl`, `shadow/wl`, `mdshared-app/crash`,
+  (and `platform/ime`, `platform/recycle`, `platform/child_window`), `snap`, `handover`, `corners`,
+  `place`, `menu_bar`, `open_documents`, `desktop_entry`, `blur/wl`, `shadow/wl`, `mdshared-app/crash`,
   `mdshared-app/runs/file_id_windows`, `mdshared-app/single_mutex`,
   `mdshared-app/single/private_unix` and `private_windows`, `mdshared-app/appimage` (and
   `appimage/runtime`), `mdshared-fetch/winhttp` and `curl`, and the native example's
