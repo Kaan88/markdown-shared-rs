@@ -26,8 +26,17 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+mod confined;
 #[cfg(windows)]
 mod file_id_windows;
+mod key;
+mod seal;
+
+pub use key::{KeyStatus, key_status};
+pub(crate) use seal::move_refusal;
+pub use seal::{RECORD_NOT_CHECKED, Standing, UNSIGNED_MOVE, standing};
+#[cfg(test)]
+pub(crate) use seal::{forget, without_signature};
 
 /// The folder of the records, inside the library folder. The reader takes only the `.md` files
 /// directly in the library folder, so nothing in here is ever read as a group.
@@ -1185,11 +1194,14 @@ impl Record {
 
     /// Writes the record as a new file in `<library>/.runs`, and gives its path. A name that is
     /// taken is another run's record: the next number is used, and no file is ever replaced.
+    ///
+    /// The file is signed with the account's key when there is one (`runs/seal.rs`), and the
+    /// record is [`Standing::Signed`] from here on.
     pub fn create(&self, library: &Path) -> io::Result<PathBuf> {
         let dir = library.join(RUNS_DIR);
         std::fs::create_dir_all(&dir)?;
         let stem = stamp(self.started_secs, self.kind);
-        let text = self.to_json(library);
+        let text = seal::for_new(self, library, self.to_json(library));
         for n in 1..=99 {
             let name = if n == 1 {
                 format!("{stem}.json")
@@ -1211,8 +1223,12 @@ impl Record {
 
     /// Writes the record again in place. The file is the run's own, named when step 1 made it,
     /// so this replaces it with the same run's newer state.
+    ///
+    /// It is signed again only when the file it replaces is a genuine record: one written over
+    /// a record with no signature, or with one that is not this account's, has none.
     pub fn close(&self, path: &Path, library: &Path) -> io::Result<()> {
-        crate::settings::write_atomic(path, &self.to_json(library))
+        let text = seal::for_close(self, path, library, self.to_json(library));
+        crate::settings::write_atomic(path, &text)
     }
 
     /// Appends one line to the `<same name>.done` beside the record.
@@ -1541,7 +1557,8 @@ pub fn start_parts(
     }
     // Reserve room for the actual source digest, then leave it empty on disk until the
     // outcome is saved. The planned digest has the same length as the eventual one.
-    let size = record.to_json(library).len() as u64;
+    // And room for the signature the file is written with (`runs/seal.rs`).
+    let size = record.to_json(library).len() as u64 + seal::SIGNATURE;
     if size > RECORD_MAX {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -1817,10 +1834,12 @@ pub fn rewrite_fits(record: &Record, library: &Path, file: &RewriteFile) -> bool
 }
 
 /// Whether `record` is one this program reads back ([`RECORD_MAX`]) in whatever state it is
-/// closed with. Its state is left as the longest.
+/// closed with, signed: its JSON and the signature its file ends with (`runs/seal.rs`) fit
+/// together, so a version from before signing reads the file too. Its state is left as the
+/// longest.
 fn reads_back(record: &mut Record, library: &Path) -> bool {
     record.state = State::longest();
-    record.to_json(library).len() as u64 <= RECORD_MAX
+    record.to_json(library).len() as u64 + seal::SIGNATURE <= RECORD_MAX
 }
 
 /// The record's entry for one file of a rewrite: its original text, and the digests before and
@@ -1873,7 +1892,10 @@ fn inspect(path: &Path, library: &Path) -> Result<Record, bool> {
     }
     let text = std::fs::read_to_string(path).map_err(|_| false)?;
     match Record::from_json(&text, library) {
-        Some(record) => Ok(record),
+        Some(record) => {
+            seal::after_read(path, &text, &record);
+            Ok(record)
+        }
         None => Err(written_by_newer(&text)),
     }
 }
@@ -3732,6 +3754,12 @@ fn plan_of(record: &Record, library: &Path) -> (UndoPlan, Option<Reach>) {
         plan.refusal = Some("A move is undone by its own command.".to_string());
         return (plan, None);
     }
+    // A record whose signature is not this account's is not acted on, and one with no signature
+    // only where it writes nothing outside the library folder (`runs/seal.rs`).
+    if let Some(why) = seal::refusal_of(record, library) {
+        plan.refusal = Some(why);
+        return (plan, None);
+    }
     if record.kind == Kind::Parts {
         return (plan_parts(record), None);
     }
@@ -3764,6 +3792,12 @@ fn plan_of(record: &Record, library: &Path) -> (UndoPlan, Option<Reach>) {
             return (plan, None);
         }
     };
+    // For a record with no signature, the library files undo would rewrite must lead inside
+    // the library folder too: a name there can be a link (`runs/seal.rs`).
+    if let Some(why) = seal::library_files_refusal(record, library) {
+        plan.refusal = Some(why);
+        return (plan, None);
+    }
     // The original. Undo is the one thing that deletes, so it does not run unless the notes can
     // not be the only copy: the original is where it was, with the length and the digest it had.
     // A source in the Recycle Bin must be back for the same reason.
@@ -4087,8 +4121,19 @@ fn without_new_trailing_blanks(old: &str, new: String) -> String {
 /// the notes those lines name stay, and the record says "links pending" so it can be tried again.
 /// A note is removed only when, after the links step, no library file lists it: the library is
 /// read again for that, so whatever kept a line (an edit, a move, a refusal) keeps its note.
+///
+/// The notes and pictures are removed for good ([`Delete`]). For a record with no signature
+/// they are removed only inside the library folder or the group's folder, reached without
+/// crossing a link (`runs/confined.rs`).
 pub fn undo(path: &Path, record: &Record, library: &Path, gate: &mut dyn Gate) -> UndoReport {
-    undo_with(path, record, library, gate, &mut Delete)
+    if standing(record) == Standing::Signed {
+        return undo_with(path, record, library, gate, &mut Delete);
+    }
+    let mut bin = seal::ConfinedDelete {
+        library,
+        home: declared_home(&record.group.file, library),
+    };
+    undo_with(path, record, library, gate, &mut bin)
 }
 
 /// [`undo`], with the notes and the pictures it removes handed to `bin`: the Recycle Bin, once
@@ -4108,11 +4153,14 @@ pub fn undo_with(
         report.plan = Some(plan);
         return report;
     }
+    // A record with no signature is written only inside the library folder, by a way no link
+    // put there since the plan can lead out of (`runs/confined.rs`).
+    let writes = seal::Writes::of(record, library);
     if record.kind == Kind::Rewrite {
-        return undo_rewrite(path, record, library, plan, report);
+        return undo_rewrite(path, record, library, plan, report, &writes);
     }
     if record.kind == Kind::Parts {
-        return undo_parts(path, record, library, plan, report);
+        return undo_parts(path, record, library, plan, report, &writes);
     }
     let Some(reach) = reach else {
         report.refusal = plan.refusal.clone();
@@ -4122,7 +4170,7 @@ pub fn undo_with(
     // 1b. A move's originals back where they were, and the notes it rewrote, before anything of
     //     the copies goes: a copy goes only while its original is there again (D-210).
     if record.kind == Kind::Copies {
-        put_back(record, &plan, &mut report, bin);
+        put_back(record, &plan, &mut report, bin, &writes);
     }
     // A note the move rewrote and undo kept (changed since, open with changes not saved, or its
     // original not back) still leads to the copies: those stay with it.
@@ -4148,9 +4196,13 @@ pub fn undo_with(
         } else {
             &[]
         };
-        let removed = match record.added.iter().find(|a| same_path(&a.file, file)) {
-            Some(added) => gate.remove_links_added(file, removals, headings, added),
-            None => gate.remove_links(file, removals, headings),
+        let removed = if !writes.may_rewrite(file) {
+            Err(confined::outside(file).to_string())
+        } else {
+            match record.added.iter().find(|a| same_path(&a.file, file)) {
+                Some(added) => gate.remove_links_added(file, removals, headings, added),
+                None => gate.remove_links(file, removals, headings),
+            }
         };
         match removed {
             Ok(()) => report.removed_links += removals.len(),
@@ -4244,7 +4296,7 @@ pub fn undo_with(
             && file.symlink_metadata().is_ok_and(|m| m.is_file())
             && (only_heading_and_home(file) || holds_what_it_was_made_with(record, file))
         {
-            if std::fs::remove_file(file).is_ok() {
+            if writes.remove_file(file, None).is_ok() {
                 report.group_removed = true;
             } else {
                 report.group_kept = true;
@@ -4258,7 +4310,8 @@ pub fn undo_with(
         let real = folder
             .symlink_metadata()
             .is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink());
-        if real && reach.allows(folder) && std::fs::remove_dir(folder).is_ok() {
+        if real && reach.allows(folder) && writes.remove_dir(folder, reach.home.as_deref()).is_ok()
+        {
             report.folders_removed.push(folder.clone());
         } else {
             report.folders_kept.push(folder.clone());
@@ -4374,6 +4427,7 @@ fn undo_parts(
     library: &Path,
     plan: UndoPlan,
     mut report: UndoReport,
+    writes: &seal::Writes,
 ) -> UndoReport {
     let Some((source, notes)) = parts_originals(record) else {
         report.refusal = Some(parts_refusal(
@@ -4393,7 +4447,7 @@ fn undo_parts(
         {
             let result = checked_original(source)
                 .ok_or_else(|| io::Error::other("The record does not hold the original text."))
-                .and_then(|bytes| crate::files::replace(&source.path, &bytes));
+                .and_then(|bytes| writes.replace(&source.path, &bytes));
             if let Err(error) = result {
                 report
                     .failures
@@ -4429,7 +4483,7 @@ fn undo_parts(
     }
     for note in notes {
         if plan.restore.iter().any(|p| same_path(p, &note.path)) {
-            restore_original(note, note, &mut report);
+            restore_original(note, note, &mut report, writes);
         }
     }
     close_restore(path, record, library, plan, report)
@@ -4444,18 +4498,24 @@ fn undo_rewrite(
     library: &Path,
     plan: UndoPlan,
     mut report: UndoReport,
+    writes: &seal::Writes,
 ) -> UndoReport {
     report.kept.extend(plan.restore_kept.iter().cloned());
     report.restore_kept = plan.restore_kept.clone();
     for (first, last) in rewrite_chains(record) {
         if plan.restore.iter().any(|p| same_path(p, &first.path)) {
-            restore_original(first, last, &mut report);
+            restore_original(first, last, &mut report, writes);
         }
     }
     close_restore(path, record, library, plan, report)
 }
 
-fn restore_original(first: &Original, last: &Original, report: &mut UndoReport) {
+fn restore_original(
+    first: &Original,
+    last: &Original,
+    report: &mut UndoReport,
+    writes: &seal::Writes,
+) {
     // Read again just before writing: the file may have changed since the plan was made.
     if !digest_of(&first.path).is_some_and(|d| d.eq_ignore_ascii_case(&last.written)) {
         report.restore_kept.push(first.path.clone());
@@ -4463,7 +4523,7 @@ fn restore_original(first: &Original, last: &Original, report: &mut UndoReport) 
         return;
     }
     let bytes = encoded(&first.text, first.bom);
-    match crate::files::replace(&first.path, &bytes) {
+    match writes.replace(&first.path, &bytes) {
         Ok(()) => report.restored.push(first.path.clone()),
         Err(e) => report
             .failures
@@ -4629,7 +4689,13 @@ fn put_back_plan(record: &Record, plan: &mut UndoPlan) {
 /// Puts back what [`put_back_plan`] said, each read again just before: the originals first,
 /// each made new where it was (never over a file), then the notes, each only while it holds what
 /// the run wrote.
-fn put_back(record: &Record, plan: &UndoPlan, report: &mut UndoReport, bin: &mut dyn Bin) {
+fn put_back(
+    record: &Record,
+    plan: &UndoPlan,
+    report: &mut UndoReport,
+    bin: &mut dyn Bin,
+    writes: &seal::Writes,
+) {
     let planned = |p: &Path| plan.put_back.iter().any(|r| same_path(r, p));
     for r in record.removed.iter().filter(|r| planned(&r.path)) {
         let Some(bytes) = removed_bytes(record, r) else {
@@ -4637,16 +4703,7 @@ fn put_back(record: &Record, plan: &UndoPlan, report: &mut UndoReport, bin: &mut
             report.kept.push(r.path.clone());
             continue;
         };
-        let made = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&r.path)
-            .and_then(|mut f| {
-                use std::io::Write;
-                f.write_all(&bytes)?;
-                f.sync_all()
-            });
-        match made {
+        match writes.create_new(&r.path, &bytes) {
             Ok(()) => report.restored.push(r.path.clone()),
             Err(e) => report.failures.push(Failure::new(&r.path, e.to_string())),
         }
@@ -4674,7 +4731,7 @@ fn put_back(record: &Record, plan: &UndoPlan, report: &mut UndoReport, bin: &mut
             report.kept.push(o.path.clone());
             continue;
         }
-        match crate::files::replace(&o.path, &encoded(&o.text, o.bom)) {
+        match writes.replace(&o.path, &encoded(&o.text, o.bom)) {
             Ok(()) => report.restored.push(o.path.clone()),
             Err(e) => report.failures.push(Failure::new(&o.path, e.to_string())),
         }
@@ -4922,6 +4979,7 @@ mod tests {
     mod copies;
     mod notes;
     mod parts_run;
+    mod signed;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     static NEXT: AtomicUsize = AtomicUsize::new(0);

@@ -5,17 +5,17 @@
 use super::*;
 use crate::moves::copy_in::{self, Wanted};
 
-struct Run1 {
-    dir: PathBuf,
-    library: PathBuf,
-    group: PathBuf,
-    record_path: PathBuf,
-    record: Record,
-    before: String,
-    copy: PathBuf,
-    linked: PathBuf,
-    picture: PathBuf,
-    original_picture: PathBuf,
+pub(super) struct Run1 {
+    pub(super) dir: PathBuf,
+    pub(super) library: PathBuf,
+    pub(super) group: PathBuf,
+    pub(super) record_path: PathBuf,
+    pub(super) record: Record,
+    pub(super) before: String,
+    pub(super) copy: PathBuf,
+    pub(super) linked: PathBuf,
+    pub(super) picture: PathBuf,
+    pub(super) original_picture: PathBuf,
 }
 
 impl Drop for Run1 {
@@ -26,7 +26,7 @@ impl Drop for Run1 {
 
 /// A run that copies `trip.md` (with the picture it shows) into the group's folder, and links
 /// `kept.md`, a file already in the library, where it is.
-fn run(tag: &str) -> Run1 {
+pub(super) fn run(tag: &str) -> Run1 {
     let dir = scratch(tag);
     let dir = crate::paths::canonical_or_absolute(&dir);
     let library = dir.join("library");
@@ -307,17 +307,17 @@ fn undo_keeps_a_copy_the_record_names_no_original_for() {
 
 // ---- Move them in (C2, D-210) --------------------------------------------------------------
 
-struct Moved1 {
-    dir: PathBuf,
-    library: PathBuf,
-    record_path: PathBuf,
-    record: Record,
-    md: PathBuf,
-    md_bytes: Vec<u8>,
-    picture: PathBuf,
-    copy: PathBuf,
-    note: PathBuf,
-    note_text: String,
+pub(super) struct Moved1 {
+    pub(super) dir: PathBuf,
+    pub(super) library: PathBuf,
+    pub(super) record_path: PathBuf,
+    pub(super) record: Record,
+    pub(super) md: PathBuf,
+    pub(super) md_bytes: Vec<u8>,
+    pub(super) picture: PathBuf,
+    pub(super) copy: PathBuf,
+    pub(super) note: PathBuf,
+    pub(super) note_text: String,
 }
 
 impl Drop for Moved1 {
@@ -329,7 +329,7 @@ impl Drop for Moved1 {
 /// A run that moves `trip.md` in with the picture it shows; its link to a logo outside its
 /// folder is rewritten in the copy, and a note of the library that links to it is rewritten to
 /// lead to the copy.
-fn move_run(tag: &str) -> Moved1 {
+pub(super) fn move_run(tag: &str) -> Moved1 {
     let dir = crate::paths::canonical_or_absolute(&scratch(tag));
     let library = dir.join("library");
     let group = library.join("trips.md");

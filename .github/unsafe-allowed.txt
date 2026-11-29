@@ -3,7 +3,11 @@ crates/mdshared-app/src/appimage.rs
 crates/mdshared-app/src/appimage/runtime.rs
 crates/mdshared-app/src/crash.rs
 crates/mdshared-app/src/dirlist_tests.rs
+crates/mdshared-app/src/runs/confined/unix.rs
+crates/mdshared-app/src/runs/confined/windows.rs
 crates/mdshared-app/src/runs/file_id_windows.rs
+crates/mdshared-app/src/runs/key/unix.rs
+crates/mdshared-app/src/runs/key/windows.rs
 crates/mdshared-app/src/single/overlap_tests.rs
 crates/mdshared-app/src/single/private_unix.rs
 crates/mdshared-app/src/single/private_windows.rs
