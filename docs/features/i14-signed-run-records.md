@@ -36,9 +36,13 @@ before anything in it is read. The key's file must be that user's too. On Window
 is under the account's own `%LOCALAPPDATA%` and the key is protected for the account besides.
 
 **Two processes at once.** A key that is there is read with no lock. Making the key, and
-setting a corrupt file aside, is done under a lock file beside it (`runs.key.lock`, made with
-`create_new`, removed afterwards, taken over when it is 30 seconds old), and what the holder
-finds is read again under the lock. A corrupt file is moved only while it still holds the
+setting a corrupt file aside, is done under a lock of the system's on a file beside it
+(`runs.key.lock`; `File::try_lock`, which is `LockFileEx` on Windows and `flock` elsewhere),
+and what the holder finds is read again under the lock. The system lets the lock go when its
+holder closes the file or dies, so no dead process leaves a lock behind, nothing grows stale
+and nothing is taken over: the first version kept the lock as a file that was made and
+removed, guessed from its age whether its maker lived, and could have one process remove
+another's fresh lock. The lock's file itself is empty and is never removed. A corrupt file is moved only while it still holds the
 bytes that were found corrupt. So two applications started together agree on one key, and
 neither sets aside the key the other has just made. A process that cannot get the lock within
 two seconds has no key for now and changes nothing. A variable that holds a

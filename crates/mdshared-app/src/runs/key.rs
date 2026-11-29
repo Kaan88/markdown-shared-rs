@@ -54,11 +54,9 @@ const FILE: &str = "runs.key";
 /// How the name of a key file that held no key begins once it is set aside ([`free_aside`]), so
 /// that nothing is deleted for good.
 const SET_ASIDE: &str = "runs.key.bad";
-/// The lock's file ([`Lock`]), how long a process waits for it, and how old a lock must be to be
-/// one that a dead process left.
+/// The lock's file ([`Lock`]), and how long a process waits for the lock.
 const LOCK: &str = "runs.key.lock";
 const LOCK_WAIT: Duration = Duration::from_secs(2);
-const LOCK_STALE: Duration = Duration::from_secs(30);
 /// A key file of more than this is not one of ours.
 const FILE_MAX: u64 = 4096;
 
@@ -172,36 +170,34 @@ fn load_or_create_within(dir: &Path, wait: Duration) -> io::Result<Key> {
     }
 }
 
-/// The one process that may make the key or set its file aside: a file `runs.key.lock` beside
-/// it, made with `create_new` and removed when the work is done. A lock older than
-/// [`LOCK_STALE`] is what a process that died left, and is removed; the work under a lock takes
-/// milliseconds.
-struct Lock(PathBuf);
+/// The one process that may make the key or set its file aside: a lock of the system's on the
+/// file `runs.key.lock` beside it ([`std::fs::File::try_lock`]: `LockFileEx` on Windows, `flock`
+/// elsewhere), held while the work is done, which takes milliseconds.
+///
+/// The system lets the lock go when its holder closes the file or dies, whatever way it dies.
+/// So there is no lock a dead process left behind, nothing that grows stale, and nothing to
+/// take over or to steal: an earlier version kept the lock as a file that was made and
+/// removed, and had to guess from its age whether its maker was alive. The lock's file is
+/// never removed: it is empty, and removing it is where two processes could come to hold "the"
+/// lock on two files of the same name.
+struct Lock(std::fs::File);
 
 impl Lock {
     fn take(dir: &Path, wait: Duration) -> io::Result<Lock> {
-        let path = dir.join(LOCK);
+        let mut options = std::fs::OpenOptions::new();
+        options.read(true).write(true).create(true).truncate(false);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let file = options.open(dir.join(LOCK))?;
         let begun = Instant::now();
         loop {
-            match std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&path)
-            {
-                Ok(_) => return Ok(Lock(path)),
-                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
-                // Windows says this of a name whose file is being removed: the holder is
-                // just letting go. Tried again like a lock that is held, until the wait is up.
-                Err(e) if e.kind() == io::ErrorKind::PermissionDenied && begun.elapsed() < wait => {
-                }
-                Err(e) => return Err(e),
-            }
-            let stale = std::fs::symlink_metadata(&path)
-                .and_then(|m| m.modified())
-                .is_ok_and(|at| at.elapsed().is_ok_and(|age| age > LOCK_STALE));
-            if stale {
-                let _ = std::fs::remove_file(&path);
-                continue;
+            match file.try_lock() {
+                Ok(()) => return Ok(Lock(file)),
+                Err(std::fs::TryLockError::WouldBlock) => {}
+                Err(std::fs::TryLockError::Error(e)) => return Err(e),
             }
             if begun.elapsed() >= wait {
                 return Err(io::Error::new(
@@ -216,7 +212,8 @@ impl Lock {
 
 impl Drop for Lock {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
+        // Closing the file lets the lock go too; this only says so.
+        let _ = self.0.unlock();
     }
 }
 
@@ -479,8 +476,10 @@ mod tests {
         std::fs::set_permissions(dir.join(FILE), std::fs::Permissions::from_mode(0o644)).unwrap();
         assert_eq!(load_or_create(&dir).expect("the key"), key);
         assert_eq!(mode(&dir.join(FILE)), 0o600);
-        // No temporary is left beside it.
-        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        // No temporary is left beside it: the key, and the lock's file, which is the user's
+        // alone too.
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
+        assert_eq!(mode(&dir.join(LOCK)), 0o600);
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -652,43 +651,116 @@ mod tests {
                 Vec::new()
             };
             assert_eq!(set_aside(&dir), expected, "corrupt: {corrupt}");
-            // Nothing is left but the key and what was set aside.
+            // Nothing is left but the key, the lock's file and what was set aside.
             let left = std::fs::read_dir(&dir).unwrap().count();
-            assert_eq!(left, 1 + expected.len(), "corrupt: {corrupt}");
+            assert_eq!(left, 2 + expected.len(), "corrupt: {corrupt}");
             let _ = std::fs::remove_dir_all(dir);
         }
     }
 
+    /// Another holder of the lock, as another process would be: its own open of the file.
+    fn hold_lock(dir: &Path) -> std::fs::File {
+        let file = std::fs::File::options()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(dir.join(LOCK))
+            .expect("the lock's file");
+        file.try_lock().expect("locked");
+        file
+    }
+
     #[test]
-    fn a_lock_another_holds_gives_no_key_and_changes_nothing_and_a_stale_one_is_cleared() {
+    fn a_lock_another_holds_gives_no_key_and_changes_nothing_until_it_is_let_go() {
         let dir = scratch("locked");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join(FILE), b"not a key").unwrap();
-        std::fs::write(dir.join(LOCK), b"").unwrap();
+        let held = hold_lock(&dir);
         let refused = load_or_create_within(&dir, Duration::from_millis(30)).expect_err("held");
         assert_eq!(refused.kind(), io::ErrorKind::WouldBlock);
         assert_eq!(std::fs::read(dir.join(FILE)).unwrap(), b"not a key");
-        assert!(set_aside(&dir).is_empty() && dir.join(LOCK).exists());
+        assert!(set_aside(&dir).is_empty());
         // A key that is there is read whoever holds the lock.
         let other = scratch("locked-read");
         let key = load_or_create(&other).expect("a key");
-        std::fs::write(other.join(LOCK), b"").unwrap();
+        let other_held = hold_lock(&other);
         assert_eq!(
             load_or_create_within(&other, Duration::ZERO).expect("read"),
             key
         );
-        // A lock a dead process left, a minute old, is taken over.
-        let old = std::time::SystemTime::now() - Duration::from_secs(60);
-        std::fs::File::options()
-            .write(true)
-            .open(dir.join(LOCK))
-            .and_then(|f| f.set_modified(old))
-            .expect("made old");
-        assert!(load_or_create_within(&dir, Duration::from_millis(30)).is_ok());
+        drop(other_held);
+        // Let go, by the holder closing its file, which is also what its death does.
+        drop(held);
+        assert!(load_or_create_within(&dir, Duration::ZERO).is_ok());
         assert_eq!(set_aside(&dir), vec![b"not a key".to_vec()]);
-        assert!(!dir.join(LOCK).exists());
         let _ = std::fs::remove_dir_all(dir);
         let _ = std::fs::remove_dir_all(other);
+    }
+
+    /// The second review's two cases, which a lock that was a file had and a lock of the
+    /// system's has not: a lock's file left behind by a process that died holds nothing,
+    /// however old or new its time is (a clock set back leaves one "from the future"); and
+    /// one holder cannot take away, or be let go by, another.
+    #[test]
+    fn a_lock_file_left_behind_holds_nothing_and_no_holder_lets_another_go() {
+        let dir = scratch("lock-left");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(LOCK);
+        let now = std::time::SystemTime::now();
+        for (seconds, ahead) in [
+            (0u64, false),
+            (60, false),
+            (86_400 * 400, false),
+            (3600, true),
+        ] {
+            std::fs::write(&path, b"left by a process that died").unwrap();
+            let span = Duration::from_secs(seconds);
+            std::fs::File::options()
+                .write(true)
+                .open(&path)
+                .and_then(|f| f.set_modified(if ahead { now + span } else { now - span }))
+                .expect("its time set");
+            let taken = Lock::take(&dir, Duration::ZERO);
+            assert!(taken.is_ok(), "{seconds}s, ahead: {ahead}");
+        }
+        // Held by one, it is refused to the next, at once and after a wait.
+        let first = Lock::take(&dir, Duration::ZERO).expect("taken");
+        assert!(Lock::take(&dir, Duration::ZERO).is_err());
+        assert!(Lock::take(&dir, Duration::from_millis(30)).is_err());
+        // A try that failed and went away did not let the holder's lock go.
+        assert!(Lock::take(&dir, Duration::ZERO).is_err(), "still held");
+        drop(first);
+        let second = Lock::take(&dir, Duration::ZERO).expect("free again");
+        drop(second);
+        assert!(path.is_file(), "the lock's file stays");
+        // Twelve at once: one holder at a time, and every one gets its turn.
+        let holding = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let threads: Vec<_> = (0..12)
+            .map(|_| {
+                let (dir, holding) = (dir.clone(), holding.clone());
+                std::thread::spawn(move || {
+                    use std::sync::atomic::Ordering;
+                    let lock = Lock::take(&dir, Duration::from_secs(60)).expect("in turn");
+                    let others = holding.fetch_add(1, Ordering::SeqCst);
+                    std::thread::yield_now();
+                    holding.fetch_sub(1, Ordering::SeqCst);
+                    drop(lock);
+                    others
+                })
+            })
+            .collect();
+        let overlaps: usize = threads
+            .into_iter()
+            .map(|t| t.join().expect("no panic"))
+            .sum();
+        assert_eq!(overlaps, 0, "two held the lock at once");
+        assert_eq!(
+            std::fs::read_dir(&dir).unwrap().count(),
+            1,
+            "only the lock's file"
+        );
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// The name is never replaced: a key that appears while this one is being written wins.
