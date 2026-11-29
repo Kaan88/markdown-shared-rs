@@ -378,6 +378,366 @@ fn a_new_model_is_empty_and_the_options_default_to_a_tab_stop() {
     assert_eq!(a.scope(), None);
 }
 
+const SIDEBAR: u32 = 100;
+const LIST: u32 = 200;
+const READER: u32 = 300;
+
+/// Declares, in the base scope, each group's widgets in turn, and ends the frame.
+fn grouped(f: &mut Focus<u32>, groups: &[(u32, &[u32])]) {
+    f.begin_frame();
+    for &(group, ids) in groups {
+        for &id in ids {
+            f.add_in_group(group, id);
+        }
+    }
+    f.end_frame();
+}
+
+/// The three panes of a mail client: a sidebar, a message list and a reader.
+fn mail(f: &mut Focus<u32>) {
+    grouped(f, &[(SIDEBAR, &[1, 2]), (LIST, &[3, 4]), (READER, &[5])]);
+}
+
+#[test]
+fn f6_moves_to_each_group_in_declaration_order_and_wraps_round_both_ways() {
+    let mut f = Focus::<u32>::new();
+    mail(&mut f);
+    assert!(
+        f.next_group(false) && f.focused() == Some(1),
+        "nothing focused: the first"
+    );
+    assert_eq!(f.focused_group(), Some(SIDEBAR));
+    assert!(f.next_group(false) && f.focused() == Some(3));
+    assert_eq!(f.focused_group(), Some(LIST));
+    assert!(f.next_group(false) && f.focused() == Some(5));
+    assert!(
+        f.next_group(false) && f.focused() == Some(1),
+        "F6 wraps to the first group"
+    );
+    assert!(
+        f.next_group(true) && f.focused() == Some(5),
+        "Shift+F6 wraps to the last group"
+    );
+    assert!(f.next_group(true) && f.focused() == Some(3));
+    assert!(f.next_group(true) && f.focused() == Some(1));
+
+    let mut g = Focus::<u32>::new();
+    mail(&mut g);
+    assert!(
+        g.next_group(true) && g.focused() == Some(5),
+        "nothing focused: Shift+F6 starts at the last"
+    );
+}
+
+#[test]
+fn f6_lands_on_the_widget_that_last_had_the_focus_in_each_group() {
+    let mut f = Focus::<u32>::new();
+    mail(&mut f);
+    f.next_group(false);
+    f.tab(false);
+    assert_eq!(f.focused(), Some(2));
+    mail(&mut f);
+    f.next_group(false);
+    f.tab(false);
+    assert_eq!(f.focused(), Some(4));
+    mail(&mut f);
+    f.next_group(false);
+    assert_eq!(f.focused(), Some(5));
+    mail(&mut f);
+    assert!(f.next_group(false));
+    assert_eq!(
+        f.focused(),
+        Some(2),
+        "the sidebar's last focus, not its first"
+    );
+    assert!(f.next_group(false));
+    assert_eq!(
+        f.focused(),
+        Some(4),
+        "and the list's, with no frame between"
+    );
+    f.focus(1);
+    assert!(f.next_group(false) && f.focused() == Some(4));
+    assert!(f.next_group(false) && f.focused() == Some(5));
+    assert!(f.next_group(false));
+    assert_eq!(f.focused(), Some(1), "a press counts as the last focus too");
+}
+
+#[test]
+fn a_remembered_widget_that_is_removed_gives_way_to_the_groups_first_tab_stop() {
+    let declare = |f: &mut Focus<u32>, sidebar: &[u32]| {
+        f.begin_frame();
+        f.add_in_group_with(SIDEBAR, 0, Options::no_tab_stop());
+        for &id in sidebar {
+            f.add_in_group(SIDEBAR, id);
+        }
+        f.add_in_group(LIST, 3);
+        f.end_frame();
+    };
+    let mut f = Focus::<u32>::new();
+    declare(&mut f, &[1, 2, 8]);
+    f.next_group(false);
+    f.tab(false);
+    assert_eq!(f.focused(), Some(2));
+    f.next_group(false);
+    assert_eq!(f.focused(), Some(3));
+    declare(&mut f, &[1, 8]);
+    assert!(f.next_group(false));
+    assert_eq!(
+        f.focused(),
+        Some(1),
+        "the first Tab stop: not the widget without one, not the gone one's neighbour"
+    );
+    f.tab(false);
+    assert_eq!(f.focused(), Some(8));
+    f.next_group(false);
+    assert_eq!(f.focused(), Some(3));
+    declare(&mut f, &[1]);
+    declare(&mut f, &[1, 8]);
+    assert!(f.next_group(false));
+    assert_eq!(
+        f.focused(),
+        Some(1),
+        "a widget that went away and came back is not remembered"
+    );
+}
+
+#[test]
+fn a_group_with_no_tab_stop_is_passed_over_both_ways() {
+    let mut f = Focus::<u32>::new();
+    let declare = |f: &mut Focus<u32>| {
+        f.begin_frame();
+        f.add_in_group(SIDEBAR, 1);
+        f.add_in_group_with(LIST, 3, Options::no_tab_stop());
+        f.add_in_group(READER, 5);
+        f.end_frame();
+    };
+    declare(&mut f);
+    f.next_group(false);
+    assert_eq!(f.focused(), Some(1));
+    assert!(
+        f.next_group(false) && f.focused() == Some(5),
+        "the list is skipped"
+    );
+    assert!(f.next_group(true) && f.focused() == Some(1), "Shift+F6 too");
+    f.focus(3);
+    assert_eq!(f.focused_group(), Some(LIST));
+    assert!(
+        f.next_group(false) && f.focused() == Some(5),
+        "from inside it, the group after it"
+    );
+    f.focus(3);
+    assert!(
+        f.next_group(true) && f.focused() == Some(1),
+        "and the group before it"
+    );
+}
+
+#[test]
+fn a_widget_a_press_focused_is_where_its_group_returns_even_with_no_tab_stop() {
+    let mut f = Focus::<u32>::new();
+    f.begin_frame();
+    f.add_in_group(SIDEBAR, 1);
+    f.add_in_group_with(SIDEBAR, 2, Options::no_tab_stop());
+    f.add_in_group(LIST, 3);
+    f.end_frame();
+    f.focus(2);
+    assert!(f.next_group(false) && f.focused() == Some(3));
+    assert!(f.next_group(false) && f.focused() == Some(2));
+}
+
+#[test]
+fn a_group_that_disappears_is_forgotten_and_starts_on_its_first_stop_when_it_returns() {
+    let mut f = Focus::<u32>::new();
+    grouped(&mut f, &[(SIDEBAR, &[1, 2]), (LIST, &[3, 4])]);
+    f.next_group(false);
+    f.next_group(false);
+    f.tab(false);
+    assert_eq!(f.focused(), Some(4));
+    f.next_group(false);
+    assert_eq!(f.focused(), Some(1));
+    grouped(&mut f, &[(SIDEBAR, &[1, 2])]);
+    assert!(
+        f.next_group(false) && f.focused() == Some(1),
+        "one group: F6 stays where the focus was in it"
+    );
+    grouped(&mut f, &[(SIDEBAR, &[1, 2]), (LIST, &[3, 4])]);
+    assert!(f.next_group(false));
+    assert_eq!(
+        f.focused(),
+        Some(3),
+        "the list came back new: its first stop"
+    );
+}
+
+#[test]
+fn f6_does_nothing_while_a_scope_is_open_and_works_again_once_it_closes() {
+    let declare = |f: &mut Focus<u32>, dialog: bool| {
+        f.begin_frame();
+        f.add_in_group(SIDEBAR, 1);
+        f.add_in_group(LIST, 3);
+        if dialog {
+            f.add_in(10, 20);
+            f.add_in(10, 21);
+        }
+        f.end_frame();
+    };
+    let mut f = Focus::<u32>::new();
+    declare(&mut f, false);
+    f.next_group(false);
+    assert_eq!(f.focused(), Some(1));
+    f.push_scope(10);
+    declare(&mut f, true);
+    assert_eq!(f.focused(), Some(20));
+    assert_eq!(f.focused_group(), None, "the dialog's widget is in no pane");
+    f.pointer_used();
+    assert!(!f.next_group(false), "F6 does nothing in a dialog");
+    assert_eq!(f.focused(), Some(20), "the focus stays in it");
+    assert!(f.ring_visible(20), "the key still shows the ring");
+    assert!(!f.next_group(true));
+    assert_eq!(f.focused(), Some(20));
+    assert!(f.pop_scope());
+    assert_eq!(f.focused(), Some(1), "the scope gives back what it took");
+    declare(&mut f, false);
+    assert!(
+        f.next_group(false) && f.focused() == Some(3),
+        "and F6 works again"
+    );
+}
+
+#[test]
+fn tab_walks_the_whole_order_across_groups_and_groups_need_not_be_contiguous() {
+    let mut f = Focus::<u32>::new();
+    f.begin_frame();
+    f.add(0);
+    f.add_in_group(SIDEBAR, 1);
+    f.add_in_group(LIST, 3);
+    f.add_in_group(SIDEBAR, 2);
+    f.add(9);
+    f.end_frame();
+    for want in [0, 1, 3, 2, 9, 0] {
+        assert!(f.tab(false));
+        assert_eq!(f.focused(), Some(want), "Tab forward");
+    }
+    for want in [9, 2, 3, 1, 0] {
+        assert!(f.tab(true));
+        assert_eq!(f.focused(), Some(want), "Shift+Tab");
+    }
+    f.blur();
+    assert!(f.next_group(false) && f.focused() == Some(1));
+    f.tab(false);
+    f.tab(false);
+    assert_eq!(
+        f.focused(),
+        Some(2),
+        "Tab left the list for the sidebar again"
+    );
+    assert_eq!(f.focused_group(), Some(SIDEBAR));
+    assert!(
+        f.next_group(false) && f.focused() == Some(3),
+        "the list follows"
+    );
+    assert!(
+        f.next_group(false) && f.focused() == Some(2),
+        "the sidebar's last focus, declared after the list"
+    );
+}
+
+#[test]
+fn f6_from_a_widget_in_no_group_goes_to_the_group_after_it_or_before_it() {
+    let mut f = Focus::<u32>::new();
+    f.begin_frame();
+    f.add(0);
+    f.add_in_group(SIDEBAR, 1);
+    f.add(6);
+    f.add_in_group(LIST, 3);
+    f.add(9);
+    f.end_frame();
+    f.focus(0);
+    assert!(f.next_group(false) && f.focused() == Some(1));
+    f.focus(6);
+    assert!(f.next_group(false) && f.focused() == Some(3));
+    f.focus(6);
+    assert!(f.next_group(true) && f.focused() == Some(1));
+    f.focus(0);
+    assert!(
+        f.next_group(true) && f.focused() == Some(3),
+        "before the first group: Shift+F6 wraps to the last"
+    );
+    f.focus(9);
+    assert!(
+        f.next_group(false) && f.focused() == Some(1),
+        "after the last group: F6 wraps to the first"
+    );
+    f.focus(77);
+    assert!(
+        f.next_group(false) && f.focused() == Some(1),
+        "an undeclared focus counts as none"
+    );
+}
+
+#[test]
+fn f6_with_no_group_or_on_an_empty_frame_answers_false_and_moves_nothing() {
+    let mut f = Focus::<u32>::new();
+    assert!(!f.next_group(false), "a new model has no group");
+    assert!(!f.next_group(true));
+    frame(&mut f, &[1, 2]);
+    f.tab(false);
+    f.pointer_used();
+    assert!(!f.next_group(false));
+    assert_eq!(f.focused(), Some(1), "the focus stays");
+    assert!(f.ring_visible(1), "and the key shows its ring");
+
+    let mut g = Focus::<u32>::new();
+    mail(&mut g);
+    g.next_group(false);
+    frame(&mut g, &[]);
+    assert_eq!(g.focused(), None);
+    assert!(!g.next_group(false));
+    assert!(!g.next_group(true));
+    assert_eq!(g.focused(), None);
+    assert_eq!(g.focused_group(), None);
+    assert_eq!(g.group_of(1), None);
+    mail(&mut g);
+    assert!(
+        g.next_group(false) && g.focused() == Some(1),
+        "the panes came back new"
+    );
+}
+
+#[test]
+fn f6_shows_the_ring_as_a_key_does() {
+    let mut f = Focus::<u32>::new();
+    mail(&mut f);
+    f.focus(1);
+    assert!(!f.ring_visible(1), "a click shows no ring");
+    f.next_group(false);
+    assert!(f.ring_visible(3), "F6 does");
+}
+
+#[test]
+fn group_of_answers_the_group_of_the_first_declaration_in_the_base() {
+    let mut f = Focus::<u32>::new();
+    f.begin_frame();
+    f.add_in_group(SIDEBAR, 1);
+    f.add_in_group(LIST, 1);
+    f.add(4);
+    f.add_in_group(LIST, 4);
+    f.add_in_group(LIST, 3);
+    f.add_in(10, 20);
+    f.end_frame();
+    assert_eq!(f.group_of(1), Some(SIDEBAR), "the first declaration stands");
+    assert_eq!(f.group_of(4), None, "first declared in no group");
+    assert_eq!(f.group_of(3), Some(LIST));
+    assert_eq!(f.group_of(20), None, "a scope's widget is in no group");
+    assert_eq!(f.group_of(77), None, "nor is an undeclared one");
+    assert_eq!(f.focused_group(), None, "nothing has the focus");
+    f.focus(3);
+    assert_eq!(f.focused_group(), Some(LIST));
+    f.focus(4);
+    assert_eq!(f.focused_group(), None);
+}
+
 fn at(bmp: &Bitmap, x: usize, y: usize) -> [u8; 3] {
     let o = (y * 60 + x) * 4;
     [bmp.pixels[o + 2], bmp.pixels[o + 1], bmp.pixels[o]]
