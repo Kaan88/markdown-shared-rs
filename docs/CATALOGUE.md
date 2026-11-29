@@ -51,6 +51,7 @@ motion ([ANIMATION.md](ANIMATION.md)).
 - **Lay out controls:** [`layout`](#list-and-layout-models-mdshared-ui) for flexible rows and columns.
 - **Draw buttons and edit a framed field:** [`controls`](#widgets-mdshared-ui) for push, icon, menu and split buttons and a framed `FieldInput`; [`overlay::draw_dialog_button`, `link`, `check`, `toggle`, `dropdown` and `slider`](#widgets-mdshared-ui) for the other controls.
 - **Offer check boxes, radio choices or removable chips:** [`controls::{checkbox, radio, chip}`](#widgets-mdshared-ui), with Tab order from `focus` and pointer and key methods for each model.
+- **Open a window that never takes the focus (test and screenshot runs):** the [`host`](#platform-mdshared-ui)'s `Config::background(true)`, or `Config::background_from_env()` with `MDSHARED_BACKGROUND=1`; it stays behind through maximize, minimize and restore (`Cx::restore`).
 - **Hit-test shaped text in an event without a second `Gfx`:** the [`host`](#platform-mdshared-ui)'s `Cx::gfx`; a framed field's `FramedField::on_event` uses it.
 
 - **Rename an item in place (a file, a mail folder, a label):** [`rename`](#widgets-mdshared-ui): a field over the row's or cell's rectangle with the stem selected, Enter commits, Escape or a press outside cancels; `rename::check_name` alone checks a name against a platform's rules.
