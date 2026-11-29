@@ -20,6 +20,13 @@ use crate::textfield::line::{Line, Stop};
 /// with.
 pub(super) const LINE: f32 = 1.45;
 
+/// The visual lines a paragraph of `bytes` bytes is guessed to wrap into at `width`, in the
+/// unit of `size`, before it is shaped: half the size per byte, and at least one line.
+/// [`crate::seltext::LongText`] estimates with it too.
+pub(crate) fn estimated_lines(bytes: usize, size: f32, width: f32) -> f32 {
+    (bytes as f32 * 0.5 * size / width.max(1.0)).ceil().max(1.0)
+}
+
 /// The scroll: see the [module](self).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(super) struct Scroll {
@@ -344,9 +351,7 @@ impl TextArea {
         match geo.wrap {
             Some(w) => {
                 let r = self.buf.para(i);
-                let chars = (r.end - r.start) as f32;
-                let lines = (chars * 0.5 * geo.size / w.max(1.0)).ceil().max(1.0);
-                lines * pitch
+                estimated_lines(r.end - r.start, geo.size, w) * pitch
             }
             None => pitch,
         }

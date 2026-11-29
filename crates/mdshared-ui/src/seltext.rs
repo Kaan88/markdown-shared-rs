@@ -6,13 +6,15 @@
 //!
 //! # How much text
 //!
-//! One paragraph, of the size a details pane shows: a few lines, a few hundred at most. It is
-//! not a log view. Every press and drag is given the lines of the whole paragraph, which the
+//! The functions here treat the text as one paragraph of the size a details pane shows: a few
+//! lines, a few hundred at most. **For long text (a mail body) use [`LongText`]**, which shapes
+//! only the paragraphs near the view and gives this model the lines it needs. With [`lines`] and
+//! [`draw`], every press and drag is given the lines of the whole paragraph, which the
 //! caller gets from [`lines`] (a cached layout is read again, but the stops of every line are
 //! built each time: linear in the text, about 2 ms for 100,000 chars in release on the machine
-//! that wrote this), and [`draw`] does the same on every frame that shows a selection. There is
-//! no scrolling and no virtualisation: the whole paragraph is laid out and drawn into its
-//! rectangle, clipped. Output that grows without end belongs in a list of rows, one line each.
+//! that wrote this), and [`draw`] does the same on every frame that shows a selection. These two
+//! do not scroll or virtualise: the whole paragraph is laid out and drawn into its rectangle,
+//! clipped. Output that grows without end belongs in a list of rows, one line each.
 //!
 //! # The lines
 //!
@@ -96,6 +98,10 @@ use crate::menu::Item;
 use crate::textfield::{Class, class};
 use crate::theme::Palette;
 use std::ops::Range;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+mod long;
+pub use long::{Frame, LongText, WHOLE_TEXT_LIMIT};
 
 /// What a key or a context menu asks the caller to do. The clipboard is the caller's: Copy names
 /// the text and the caller puts it there, and Select all selects everything in the model.
@@ -135,6 +141,26 @@ pub struct SelectableText {
     dragging: bool,
     /// Where the paragraph may break its lines, for [`lines`] and [`draw`].
     wrap: Wrap,
+    /// Which text this is, so [`LongText`] knows when to forget what it measured.
+    stamp: Stamp,
+}
+
+/// A number [`SelectableText::set_text`] takes anew each time, so that no two texts given to
+/// models share one. It says nothing about what a model holds, so it never tells two apart.
+#[derive(Clone, Copy, Debug, Default)]
+struct Stamp(u64);
+
+impl PartialEq for Stamp {
+    fn eq(&self, _: &Stamp) -> bool {
+        true
+    }
+}
+
+impl Stamp {
+    fn next() -> Stamp {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        Stamp(NEXT.fetch_add(1, Ordering::Relaxed))
+    }
 }
 
 impl SelectableText {
@@ -174,6 +200,7 @@ impl SelectableText {
     /// [`set_lines`](Self::set_lines).
     pub fn set_text(&mut self, text: &str) {
         self.text = text.to_string();
+        self.stamp = Stamp::next();
         self.caret = 0;
         self.anchor = 0;
         self.upstream = false;
@@ -637,41 +664,10 @@ pub fn draw(
     let old = p.clip(area);
     if focused && model.has_selection() {
         let lines = lines(p, pal, area.w, face, size, model);
-        let selection = model.selection();
         let s = p.scale;
         // The device px corner the paragraph's glyphs are placed from.
-        let (ox, oy) = ((area.x * s).round(), (area.y * s).round());
-        let mut space = None;
-        for line in &lines {
-            let from = selection.start.max(line.range.start);
-            let to = selection.end.min(line.range.end);
-            if from >= to {
-                continue;
-            }
-            let (mut x0, mut x1) = (x_of(line, &model.text, from), x_of(line, &model.text, to));
-            if x1 < x0 {
-                std::mem::swap(&mut x0, &mut x1);
-            }
-            if content_end(&model.text, line.range.clone()) == line.range.start {
-                let w = *space.get_or_insert_with(|| {
-                    p.caret_stops(face, size, " ")
-                        .last()
-                        .copied()
-                        .unwrap_or(0.0)
-                });
-                x1 = x1.max(x0 + w);
-            }
-            p.fill_a(
-                Rect::new(
-                    (ox + x0 * s) / s,
-                    (oy + line.y * s) / s,
-                    x1 - x0,
-                    line.height,
-                ),
-                pal.selection,
-                0.35,
-            );
-        }
+        let corner = ((area.x * s).round(), (area.y * s).round());
+        highlight(p, pal, corner, &lines, face, size, model);
     }
     p.paragraph_wrapped(
         face,
@@ -684,6 +680,52 @@ pub fn draw(
         model.wrap,
     );
     p.restore(old);
+}
+
+/// The selection of `model` behind `lines`, whose paragraph has its top left at `(ox, oy)` in
+/// device px.
+fn highlight(
+    p: &mut Painter,
+    pal: &Palette,
+    (ox, oy): (f32, f32),
+    lines: &[Line],
+    face: Face,
+    size: f32,
+    model: &SelectableText,
+) {
+    let selection = model.selection();
+    let s = p.scale;
+    let mut space = None;
+    for line in lines {
+        let from = selection.start.max(line.range.start);
+        let to = selection.end.min(line.range.end);
+        if from >= to {
+            continue;
+        }
+        let (mut x0, mut x1) = (x_of(line, &model.text, from), x_of(line, &model.text, to));
+        if x1 < x0 {
+            std::mem::swap(&mut x0, &mut x1);
+        }
+        if content_end(&model.text, line.range.clone()) == line.range.start {
+            let w = *space.get_or_insert_with(|| {
+                p.caret_stops(face, size, " ")
+                    .last()
+                    .copied()
+                    .unwrap_or(0.0)
+            });
+            x1 = x1.max(x0 + w);
+        }
+        p.fill_a(
+            Rect::new(
+                (ox + x0 * s) / s,
+                (oy + line.y * s) / s,
+                x1 - x0,
+                line.height,
+            ),
+            pal.selection,
+            0.35,
+        );
+    }
 }
 
 /// Whether `line` can be read against `text`: its range lies in the text on char boundaries,
