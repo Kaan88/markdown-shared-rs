@@ -15,8 +15,22 @@
 //! shows the menu with `TrackPopupMenuEx`), which puts the icon back when Explorer restarts; on
 //! Linux a StatusNotifierItem with its menu as `com.canonical.dbusmenu`, served by zbus on the
 //! session bus, registered with the desktop's StatusNotifierWatcher (KDE Plasma, and GNOME with
-//! the AppIndicator extension; a desktop without a watcher answers an error). On macOS
-//! [`Tray::new`] answers `Unsupported` for now.
+//! the AppIndicator extension; a desktop without a watcher answers an error). On macOS an
+//! `NSStatusItem` in the menu bar, through `objc2-app-kit`.
+//!
+//! macOS. The primary click on the icon is [`Event::Clicked`], as on the other systems, and
+//! does not open the menu (which is what many of a Mac's menu bar icons do): the menu opens on
+//! a secondary click (a right click, a two-finger tap) or a Control-click, and another button
+//! is [`Event::MiddleClicked`]. A press without a pointer (VoiceOver) is a click. The tray is
+//! made and changed on the main thread only, which is the thread winit's loop runs on there:
+//! call [`Tray::new`] from the loop once it runs; off the main thread it and every change
+//! answer an error and do nothing. Dropping the tray takes the icon away (from another thread,
+//! when the main run loop next turns). The icon is drawn 18 points high, its shape kept (at
+//! most 36 points wide), for screens of one and of two pixels a point. It keeps its colours
+//! (it is not a template image), so give a picture that reads on a light and on a dark menu
+//! bar. A menu item's `hint` is its tooltip, and there are no access keys. macOS keeps the
+//! item's place under [`Identity::id`], and may leave out an item for which the menu bar has no
+//! room, which [`Tray::is_shown`] does not tell.
 //!
 //! Robustness. [`Tray::new`] waits for the shell to take the icon, without a limit (a hung
 //! Explorer holds the caller); [`Tray::new_within`] waits at most a given time. When Explorer
@@ -31,12 +45,14 @@
 //! Status: on Windows the example (`cargo run -p mdshared-ui --example tray`) was run and the
 //! icon looked for through the shell; clicks and the menu were not used by a person. The Linux
 //! backend is only type-checked (from Windows, and in CI); it is **unverified** against a real
-//! tray.
+//! tray. The macOS backend was compiled and run on CI's macOS 15 runner only (see
+//! `docs/features/w10-macos-tray.md` for what that showed); it was **not seen by a person on a
+//! real Mac**.
 //!
 //! Deliberately not here: submenus in the tray's menu (roadmap L1 is the drawn menus'); icons
 //! beside the menu's items; balloon messages (notifications are [`crate::notify`]'s); an
-//! animated icon; the order among other programs' icons; and macOS (`NSStatusItem`, the
-//! roadmap keeps it open).
+//! animated icon; the order among other programs' icons; and, on macOS, a template image that
+//! takes the menu bar's colour.
 
 use std::io;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -50,6 +66,10 @@ use windows_sys::Win32::UI::WindowsAndMessaging::HICON;
 
 use crate::menu::{self, Item};
 
+#[cfg(any(target_os = "macos", test))]
+mod bar;
+#[cfg(target_os = "macos")]
+mod mac;
 #[cfg(target_os = "linux")]
 mod sni;
 #[cfg(windows)]
@@ -59,6 +79,7 @@ mod win;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Event {
     /// A click on the icon (or Enter on it from the keyboard): show the window, or hide it.
+    /// On macOS the primary button's click; the menu opens on the secondary one.
     Clicked,
     /// A middle click: a player plays or pauses.
     MiddleClicked,
@@ -70,9 +91,10 @@ pub enum Event {
 #[derive(Clone, Copy, Debug)]
 pub struct Identity<'a> {
     /// The name people read: "mdplay". The tooltip's first line on Linux, and the tooltip on
-    /// Windows until one is set.
+    /// Windows and macOS until one is set.
     pub name: &'a str,
-    /// A name for the bus and the tray's settings, letters, digits, `-` and `_`: "mdplay".
+    /// A name for the bus and the tray's settings, letters, digits, `-` and `_`: "mdplay". On
+    /// macOS the name the item's place in the menu bar is saved under.
     pub id: &'a str,
 }
 
@@ -84,7 +106,10 @@ pub(crate) struct Inbox {
     shown: AtomicBool,
     /// No [`Tray`] holds this inbox (the caller stopped waiting): `wake` is not called.
     muted: AtomicBool,
-    #[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
+    #[cfg_attr(
+        not(any(windows, target_os = "linux", target_os = "macos")),
+        allow(dead_code)
+    )]
     wake: Box<dyn Fn() + Send + Sync>,
 }
 
@@ -98,7 +123,10 @@ impl Inbox {
         })
     }
 
-    #[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
+    #[cfg_attr(
+        not(any(windows, target_os = "linux", target_os = "macos")),
+        allow(dead_code)
+    )]
     pub(crate) fn push(&self, event: Event) {
         self.events
             .lock()
@@ -128,7 +156,10 @@ impl Inbox {
     /// Calls the application's `wake`. A panic in it stops here: it is called from the
     /// system's threads (on Windows inside a window's procedure, where unwinding aborts the
     /// process), so that wake is lost and what it announced stays queued.
-    #[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
+    #[cfg_attr(
+        not(any(windows, target_os = "linux", target_os = "macos")),
+        allow(dead_code)
+    )]
     fn wake(&self) {
         if self.muted.load(Ordering::SeqCst) {
             return;
@@ -145,7 +176,9 @@ impl Inbox {
 type Backend = win::Icon;
 #[cfg(target_os = "linux")]
 type Backend = sni::Item;
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(target_os = "macos")]
+type Backend = mac::Icon;
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 type Backend = ();
 
 /// The program's icon in the tray. Dropping it takes the icon away.
@@ -157,8 +190,9 @@ pub struct Tray {
 impl Tray {
     /// Puts `icon` in the tray (any size: it is scaled to the tray's). `wake` is called from the
     /// system's threads when an event waits; it must be cheap and must not block.
-    /// `Unsupported` on macOS; otherwise the system's error (no session bus, no tray on the
-    /// desktop, the shell refusing the icon).
+    /// The error is the system's (no session bus, no tray on the desktop, the shell refusing
+    /// the icon); on macOS an error off the main thread and `InvalidInput` for an icon with no
+    /// pixels; `Unsupported` on a system with no backend.
     ///
     /// It returns once the shell took the icon, and waits for that without a limit: on
     /// Windows a hung Explorer holds the calling thread. [`Tray::new_within`] bounds the wait.
@@ -179,7 +213,7 @@ impl Tray {
     /// a late add, the icon may stay on the taskbar until the pointer passes over it (as for
     /// any program that ends without removing its icon). A zero timeout still takes an
     /// answer that is already there. On Linux the bus calls keep their own limit (five
-    /// seconds each) and `timeout` adds none.
+    /// seconds each) and `timeout` adds none; on macOS nothing is waited for.
     pub fn new_within(
         identity: &Identity,
         icon: &Image,
@@ -236,7 +270,7 @@ impl Tray {
     /// it turns, either way), and true again when a later try worked: the next tooltip or
     /// icon the application sets, or the next restart of Explorer. An application may then
     /// offer its window another way, or drop the tray and make a new one. Always true on
-    /// Linux, where the watcher's going away is not followed yet.
+    /// Linux, where the watcher's going away is not followed yet, and on macOS.
     pub fn is_shown(&self) -> bool {
         self.inbox.shown()
     }
@@ -279,7 +313,18 @@ fn open(
     _ = timeout;
     sni::Item::open(identity, icon, inbox)
 }
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(target_os = "macos")]
+fn open(
+    identity: &Identity,
+    icon: &Image,
+    inbox: Arc<Inbox>,
+    timeout: Option<Duration>,
+) -> io::Result<Backend> {
+    // Nothing to wait for: the item is made in this call.
+    _ = timeout;
+    mac::Icon::open(identity, icon, inbox)
+}
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 fn open(
     identity: &Identity,
     icon: &Image,
@@ -293,31 +338,31 @@ fn open(
     ))
 }
 
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 fn set_icon(backend: &mut Backend, icon: &Image) -> io::Result<()> {
     backend.set_icon(icon)
 }
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 fn set_icon(backend: &mut Backend, icon: &Image) -> io::Result<()> {
     _ = (backend, icon);
     Ok(())
 }
 
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 fn set_tooltip(backend: &mut Backend, text: &str) -> io::Result<()> {
     backend.set_tooltip(text)
 }
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 fn set_tooltip(backend: &mut Backend, text: &str) -> io::Result<()> {
     _ = (backend, text);
     Ok(())
 }
 
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 fn set_menu(backend: &mut Backend, items: &[Item<u32>]) -> io::Result<()> {
     backend.set_menu(&entries(items))
 }
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 fn set_menu(backend: &mut Backend, items: &[Item<u32>]) -> io::Result<()> {
     _ = (backend, items);
     Ok(())
@@ -325,7 +370,10 @@ fn set_menu(backend: &mut Backend, items: &[Item<u32>]) -> io::Result<()> {
 
 /// A row of the system's menu: an item, or the line between two.
 #[derive(Clone, PartialEq, Eq, Debug)]
-#[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
+#[cfg_attr(
+    not(any(windows, target_os = "linux", target_os = "macos")),
+    allow(dead_code)
+)]
 pub(crate) enum Entry {
     Separator,
     Item {
@@ -344,7 +392,10 @@ pub(crate) enum Entry {
 
 /// The menu as the systems take it: the items in order with a separator wherever one asks for
 /// one before it (never first, never two in a row).
-#[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
+#[cfg_attr(
+    not(any(windows, target_os = "linux", target_os = "macos")),
+    allow(dead_code)
+)]
 pub(crate) fn entries(items: &[Item<u32>]) -> Vec<Entry> {
     let mut out = Vec::with_capacity(items.len());
     for item in items {
