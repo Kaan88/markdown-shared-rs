@@ -15,6 +15,12 @@
 //! and closing it ([`Focus::pop_scope`]) returns the focus to the widget that had it before.
 //! Scopes nest.
 //!
+//! A group ([`Focus::add_in_group`]) is a pane of the window: a sidebar, a list, a reader.
+//! F6 ([`Focus::next_group`]) moves the focus from one group to the next, as it does between
+//! the panes of Windows applications, and lands where the focus last was in that group. Tab
+//! does not see groups: it walks the whole order, across them. [`Focus::focused_group`] says
+//! which pane to draw as the active one.
+//!
 //! The caller owns the widgets, their values, their hits and their keys; the model holds only
 //! ids, so the id type is the application's own (`K: Copy + Eq`, a `u32` or an enum). It draws
 //! nothing but the focus ring ([`draw_ring`]), and reads no clock. Deliberately not here: the
@@ -29,6 +35,7 @@
 //! focus.add(Widget::FileMenu);
 //! focus.add_with(Widget::Find, Options::no_tab_stop());
 //! focus.add(Widget::Editor);
+//! focus.add_in_group(Widget::ListPane, Widget::Messages);
 //! focus.end_frame();
 //! ```
 
@@ -75,6 +82,8 @@ struct Decl<K> {
     id: K,
     /// The scope it was declared in; `None` is the base, what is left when no scope is open.
     scope: Option<K>,
+    /// The group (pane) it belongs to, if any. Groups are declared in the base only.
+    group: Option<K>,
     tab_stop: bool,
 }
 
@@ -119,6 +128,8 @@ pub struct Focus<K> {
     /// The ids that were in the active scope's order at the last ended frame, which says where
     /// a widget that disappears was standing.
     last_order: Vec<K>,
+    /// Per group, the widget that last had the focus in it, while both are still declared.
+    remembered: Vec<(K, K)>,
 }
 
 impl<K> Default for Focus<K> {
@@ -130,6 +141,7 @@ impl<K> Default for Focus<K> {
             scopes: Vec::new(),
             pending: None,
             last_order: Vec::new(),
+            remembered: Vec::new(),
         }
     }
 }
@@ -176,13 +188,34 @@ impl<K: Copy + Eq> Focus<K> {
         self.declare(Some(scope), id, options);
     }
 
+    /// Declares a widget in the base scope as a Tab stop, as [`add`](Focus::add) does, and puts
+    /// it in `group`: a pane of the window that [`next_group`](Focus::next_group) (F6) moves
+    /// between. The groups are ordered by the first widget declared in each, and a group's
+    /// widgets need not be declared one after the other. Tab ignores groups and visits the
+    /// widget at its place in the whole order. A group id is any value of the id type; it
+    /// names a group, not a widget, and may equal a widget's id without harm.
+    pub fn add_in_group(&mut self, group: K, id: K) {
+        self.declare_in(None, Some(group), id, Options::new());
+    }
+
+    /// [`add_in_group`](Focus::add_in_group) with the widget's options. A group none of whose
+    /// widgets is a Tab stop is passed over by F6.
+    pub fn add_in_group_with(&mut self, group: K, id: K, options: Options) {
+        self.declare_in(None, Some(group), id, options);
+    }
+
     fn declare(&mut self, scope: Option<K>, id: K, options: Options) {
+        self.declare_in(scope, None, id, options);
+    }
+
+    fn declare_in(&mut self, scope: Option<K>, group: Option<K>, id: K, options: Options) {
         if self.declared.iter().any(|d| d.id == id) {
             return;
         }
         self.declared.push(Decl {
             id,
             scope,
+            group,
             tab_stop: options.tab_stop,
         });
     }
@@ -248,6 +281,16 @@ impl<K: Copy + Eq> Focus<K> {
         }
 
         self.last_order = order.iter().map(|&(id, _)| id).collect();
+
+        // Remember where the focus is, then forget what this frame no longer declares in its
+        // group: a removed widget, or a whole group that went away.
+        self.remember();
+        let declared = &self.declared;
+        self.remembered.retain(|&(group, id)| {
+            declared
+                .iter()
+                .any(|d| d.id == id && d.scope.is_none() && d.group == Some(group))
+        });
     }
 
     // ---- questions -----------------------------------------------------------------------
@@ -305,6 +348,7 @@ impl<K: Copy + Eq> Focus<K> {
             }
         });
         self.current = Some(order[next].0);
+        self.remember();
         true
     }
 
@@ -316,6 +360,7 @@ impl<K: Copy + Eq> Focus<K> {
         let changed = self.current != Some(id);
         self.current = Some(id);
         self.ring = false;
+        self.remember();
         changed
     }
 
@@ -336,6 +381,123 @@ impl<K: Copy + Eq> Focus<K> {
     /// the next key.
     pub fn pointer_used(&mut self) {
         self.ring = false;
+    }
+
+    // ---- groups --------------------------------------------------------------------------
+
+    /// Moves the focus to the next group (the previous one with `shift`), the F6 and Shift+F6
+    /// of a window with panes, wrapping round at either end, and shows the rings: this was the
+    /// keyboard. Returns whether the focus moved into a group.
+    ///
+    /// The groups are those of the last ended frame, ordered by the first widget declared in
+    /// each; a group with no Tab stop is passed over. The focus lands on the widget that last
+    /// had it in that group, if it is still declared there (a widget a press focused counts,
+    /// Tab stop or not), else on the group's first Tab stop. From a focused widget in no
+    /// group, the next group is the first one that starts after it in the order, and the
+    /// previous one the last that starts before it; with nothing focused, it is the first
+    /// group (the last with `shift`). With one group, F6 goes back to where the focus last was
+    /// in it.
+    ///
+    /// While a scope is open, F6 does nothing and answers `false`. A dialog or a menu holds the
+    /// keyboard until it closes, and its scope promises to give the focus back to the widget
+    /// that had it before; F6 moving the focus out to a pane behind it would break both and
+    /// leave a menu open with the focus elsewhere. The panes are the window's, not the
+    /// dialog's, so there is nothing inside the scope for F6 to move between either. The
+    /// `false` lets the application give the key to the dialog or close the menu.
+    ///
+    /// With no group, or none with a Tab stop, the focus stays where it is and the answer is
+    /// `false`.
+    pub fn next_group(&mut self, shift: bool) -> bool {
+        self.ring = true;
+        if !self.scopes.is_empty() {
+            return false;
+        }
+        self.remember();
+        let base: Vec<&Decl<K>> = self.declared.iter().filter(|d| d.scope.is_none()).collect();
+        // The groups with a Tab stop, each with the place of its first widget in the base.
+        let mut groups: Vec<(K, usize)> = Vec::new();
+        for (i, d) in base.iter().enumerate() {
+            if let Some(g) = d.group
+                && !groups.iter().any(|&(x, _)| x == g)
+            {
+                groups.push((g, i));
+            }
+        }
+        groups.retain(|&(g, _)| base.iter().any(|d| d.group == Some(g) && d.tab_stop));
+        if groups.is_empty() {
+            return false;
+        }
+        let n = groups.len();
+        let from = self
+            .focused_group()
+            .and_then(|g| groups.iter().position(|&(x, _)| x == g));
+        let target = match from {
+            Some(i) if shift => (i + n - 1) % n,
+            Some(i) => (i + 1) % n,
+            None => {
+                let at = self
+                    .current
+                    .and_then(|id| base.iter().position(|d| d.id == id));
+                match at {
+                    Some(at) if shift => groups
+                        .iter()
+                        .rposition(|&(_, start)| start < at)
+                        .unwrap_or(n - 1),
+                    Some(at) => groups
+                        .iter()
+                        .position(|&(_, start)| start > at)
+                        .unwrap_or(0),
+                    None if shift => n - 1,
+                    None => 0,
+                }
+            }
+        };
+        let group = groups[target].0;
+        let in_group = |id: K| base.iter().any(|d| d.id == id && d.group == Some(group));
+        let landing = self
+            .remembered
+            .iter()
+            .find(|&&(g, id)| g == group && in_group(id))
+            .map(|&(_, id)| id)
+            .or_else(|| {
+                base.iter()
+                    .find(|d| d.group == Some(group) && d.tab_stop)
+                    .map(|d| d.id)
+            });
+        if landing.is_none() {
+            return false;
+        }
+        self.current = landing;
+        true
+    }
+
+    /// The group `id` was declared in by the last frame, or `None` when it is in no group, in
+    /// a scope, or not declared.
+    pub fn group_of(&self, id: K) -> Option<K> {
+        self.declared
+            .iter()
+            .find(|d| d.id == id && d.scope.is_none())
+            .and_then(|d| d.group)
+    }
+
+    /// The group of the focused widget: the pane to draw as the active one. `None` when
+    /// nothing has the focus, or the focused widget is in no group or in a scope.
+    pub fn focused_group(&self) -> Option<K> {
+        self.current.and_then(|id| self.group_of(id))
+    }
+
+    /// Records the focused widget as the one its group returns to.
+    fn remember(&mut self) {
+        let Some(id) = self.current else {
+            return;
+        };
+        let Some(group) = self.group_of(id) else {
+            return;
+        };
+        match self.remembered.iter_mut().find(|(g, _)| *g == group) {
+            Some(entry) => entry.1 = id,
+            None => self.remembered.push((group, id)),
+        }
     }
 
     // ---- scopes --------------------------------------------------------------------------
