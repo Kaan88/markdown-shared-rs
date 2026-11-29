@@ -12,8 +12,13 @@ pub fn engine_available() -> bool {
 
 fn configure_engine() -> bool {
     if let Some(path) = std::env::var_os("MDV_ENGINE") {
+        // Handed to the renderer in code: a release build ignores the variable by itself.
         let path = PathBuf::from(path);
-        return path.is_absolute() && path.is_file();
+        let usable = path.is_absolute() && path.is_file();
+        if usable {
+            mdshared_md_render::set_engine_path(path);
+        }
+        return usable;
     }
     let name = if cfg!(windows) {
         "mdview-engine.exe"

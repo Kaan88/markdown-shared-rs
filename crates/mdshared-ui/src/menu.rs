@@ -5,6 +5,11 @@
 //! keys are [`submenu::Cascade`](crate::submenu::Cascade), which is made of these menus placed
 //! [`beside`](Menu::beside) one another. A menu can be drawn joined to the control that opens
 //! it, the control a tab of the menu: [`join_under`], [`join_over`] and [`joins`].
+//!
+//! While a menu is open, give it pointer events first
+//! ([`route_pointer`](Menu::route_pointer), [`click`](Menu::click),
+//! [`route_wheel`](Menu::route_wheel)); when it says `over`, do not pass the event on; and
+//! clear the hover of what is underneath when the menu opens. See [`popup`](crate::popup).
 
 use crate::gfx::{Face, LIGHT_SHADOW, Painter, Rect, Rgb, Shade, soft_bounds};
 use crate::scroll;

@@ -61,6 +61,13 @@ jobs:
       - run: cargo clippy --release -p mdshared-md-preview --features server --all-targets -- -D warnings
       - run: cargo test --release -p mdshared-md-preview --features server
       - run: cargo clippy --release -p mdshared-app --no-default-features --all-targets -- -D warnings
+      # Last, because it leaves a hooks-built engine in target/release. The engine's tests build
+      # it so; the build step is for the renderer's deadline test, which only starts it.
+      - name: Engine hook tests
+        run: |
+          cargo test --release -p mdshared-md-engine --features test-hooks -- --ignored
+          cargo build --release -p mdshared-md-engine --features test-hooks
+          cargo test --release -p mdshared-md-render --lib stalled -- --ignored
 
   windows:
     runs-on: windows-latest
@@ -114,3 +121,13 @@ jobs:
       - run: cargo clippy --release -p mdshared-md-preview --features server --all-targets -- -D warnings
       - run: cargo test --release -p mdshared-md-preview --features server
       - run: cargo clippy --release -p mdshared-app --no-default-features --all-targets -- -D warnings
+      # A status item in the runner's menu bar, the reopen Apple Event and pictures of both
+      # (the artifact mac-tray-<arch>).
+      - run: bash .github/scripts/mac-tray-smoke.sh
+        if: matrix.arch == 'aarch64'
+        timeout-minutes: 15
+      - uses: actions/upload-artifact@v7
+        if: always() && matrix.arch == 'aarch64'
+        with:
+          name: mac-tray-${{ matrix.arch }}
+          path: target/mac-tray

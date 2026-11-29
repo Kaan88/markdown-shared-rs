@@ -44,6 +44,9 @@ pub struct App {
     pub manifest_url: &'static str,
     /// An environment variable that names another manifest, for trying a release before it is
     /// the latest. It is fetched under the same rules: https only, and its hashes are checked.
+    /// A debug build honours it always; a release build only after [`allow_manifest_env`] (which
+    /// [`install_and_restart`] calls), so a variable left in the environment cannot point an
+    /// installed application at another manifest by itself.
     pub manifest_env: &'static str,
     /// The file stem of a second executable that ships beside the application's and is replaced
     /// with it (`mdview-engine`), if there is one. The manifest's `engine.*` keys describe it.
@@ -63,20 +66,51 @@ impl App {
         Version::parse(self.version).expect("the package version is a valid version")
     }
 
-    /// The manifest this build reads: the one named by [`App::manifest_env`] if set, else
+    /// The manifest this build reads: the one named by [`App::manifest_env`] if it is set and
+    /// honoured (a debug build, or a release build after [`allow_manifest_env`]), else
     /// [`App::manifest_url`], which a macOS build turns into its own file
     /// (`mdview-update.txt` to `mdview-update-macos.txt`). Builds up to mdview 0.5.0 and mdedit
     /// 0.7.0 refuse a manifest with keys they do not know, so the macOS entries cannot go into the
     /// shared file without stopping their update checks.
     pub fn manifest_url(&self) -> String {
-        std::env::var(self.manifest_env).unwrap_or_else(|_| {
-            if cfg!(target_os = "macos") {
-                macos_manifest(self.manifest_url)
-            } else {
-                self.manifest_url.to_string()
-            }
-        })
+        let named = if manifest_env_honoured() {
+            std::env::var(self.manifest_env).ok()
+        } else {
+            None
+        };
+        chosen_manifest(self.manifest_url, named)
     }
+}
+
+/// Whether a release build reads [`App::manifest_env`]: off until [`allow_manifest_env`].
+static MANIFEST_ENV_ALLOWED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Lets this process's release build read the manifest named by [`App::manifest_env`], as a
+/// debug build always does. An application calls it when the person asked for it in a way only
+/// they can, such as a command-line flag (`--install-update` does, through
+/// [`install_and_restart`]); an environment variable alone is not enough, since one left behind
+/// or set by another program would otherwise choose what an installed application downloads and
+/// runs. It cannot be taken back; later calls do nothing more.
+pub fn allow_manifest_env() {
+    MANIFEST_ENV_ALLOWED.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// A debug build, or a release build after [`allow_manifest_env`].
+fn manifest_env_honoured() -> bool {
+    cfg!(debug_assertions) || MANIFEST_ENV_ALLOWED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// The manifest named in the environment when there is one to honour, else the application's
+/// own, with the macOS file for a macOS build.
+fn chosen_manifest(url: &str, named: Option<String>) -> String {
+    named.unwrap_or_else(|| {
+        if cfg!(target_os = "macos") {
+            macos_manifest(url)
+        } else {
+            url.to_string()
+        }
+    })
 }
 
 /// `…/name.txt` to `…/name-macos.txt`; any other URL gets `-macos` at its end.
@@ -579,9 +613,13 @@ fn stage_and_swap<'a>(
 
 /// `--install-update`: looks for a newer version, installs it as the bar's Update button would,
 /// and starts it as the Restart button would; no window. For trying the whole installation on a
-/// machine (the macOS runners do, against a manifest named by [`App::manifest_env`]). Returns
+/// machine (the macOS runners do, against a manifest named by [`App::manifest_env`], which this
+/// lets a release build honour through [`allow_manifest_env`]). Returns
 /// the process exit code: 0 when the new version was installed or there was nothing newer.
 pub fn install_and_restart(app: &App, fetch: Fetch) -> i32 {
+    // The person asked for this run on the command line, so a release build honours the
+    // manifest named in its environment here, as the runners' trial needs.
+    allow_manifest_env();
     let Some(files) = installed_files(app) else {
         eprintln!("{}: {NOT_INSTALLED}", app.name);
         return 1;

@@ -68,6 +68,7 @@ pub mod pins;
 pub mod place;
 pub mod plan;
 pub mod platform;
+pub mod popup;
 pub mod rename;
 pub mod richtext;
 pub mod rows;
@@ -89,6 +90,7 @@ pub mod submenu;
 pub mod table;
 #[cfg(feature = "term")]
 pub mod termview;
+pub mod textarea;
 pub mod textfield;
 pub mod theme;
 pub mod thumbs;

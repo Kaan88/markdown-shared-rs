@@ -151,7 +151,7 @@ fn a_null_icon_handle_makes_no_tray() {
     );
 }
 
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 #[test]
 fn without_a_backend_there_is_no_tray_even_within_a_time() {
     let image = Image::new(1, 1, vec![0; 4]).unwrap();
@@ -164,7 +164,7 @@ fn without_a_backend_there_is_no_tray_even_within_a_time() {
     );
 }
 
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 #[test]
 fn without_a_backend_there_is_no_tray() {
     let image = Image::new(1, 1, vec![0; 4]).unwrap();
@@ -173,4 +173,37 @@ fn without_a_backend_there_is_no_tray() {
         Tray::new(&identity, &image, || {}).err().map(|e| e.kind()),
         Some(io::ErrorKind::Unsupported)
     );
+}
+
+// A test cannot make a status item: AppKit takes one from the main thread alone, and tests run
+// on others. The example `tray` is what makes one (CI's macOS job runs it).
+#[cfg(target_os = "macos")]
+#[test]
+fn off_the_main_thread_there_is_no_status_item() {
+    // A thread of the test's own: with one test thread the harness runs tests on the main one.
+    std::thread::spawn(|| {
+        let image = Image::new(1, 1, vec![0; 4]).unwrap();
+        let identity = Identity { name: "t", id: "t" };
+        let made = Tray::new(&identity, &image, || {});
+        assert_eq!(made.err().map(|e| e.kind()), Some(io::ErrorKind::Other));
+        let made = Tray::new_within(&identity, &image, || {}, Duration::ZERO);
+        assert_eq!(made.err().map(|e| e.kind()), Some(io::ErrorKind::Other));
+    })
+    .join()
+    .unwrap();
+}
+
+#[test]
+fn a_tray_may_still_be_moved_and_shared_between_threads() {
+    // An application that holds one across threads, on any system, still compiles.
+    fn both<T: Send + Sync>() {}
+    both::<Tray>();
+}
+
+// There is no tray to call it on in a headless test: what it does elsewhere than on macOS is
+// nothing by construction, and on macOS the example `tray` calls it. This holds the signature
+// that applications call on every system.
+#[test]
+fn a_template_icon_is_asked_for_the_same_way_on_every_system() {
+    let _: fn(&mut Tray, &[Image]) -> io::Result<()> = Tray::set_template_icon;
 }

@@ -46,11 +46,11 @@ use crate::gfx::{Face, Painter, Rect, Rgb};
 use crate::keys::{KeyName, Mods};
 use std::time::Duration;
 
-mod context;
+pub(crate) mod context;
 mod diagnostic;
 mod draw;
 mod input;
-mod line;
+pub(crate) mod line;
 mod pointer;
 mod select;
 
@@ -309,50 +309,12 @@ impl TextField {
 
     /// The start of the word before `i`: skip whitespace, then one run of the same class.
     fn prev_word(&self, i: usize) -> usize {
-        let mut pos = i;
-        let mut chars = self.text[..i].char_indices().rev().peekable();
-        while let Some(&(p, c)) = chars.peek() {
-            if class(c) != Class::Space {
-                break;
-            }
-            pos = p;
-            chars.next();
-        }
-        let Some(&(_, first)) = chars.peek() else {
-            return pos;
-        };
-        let k = class(first);
-        for (p, c) in chars {
-            if class(c) != k {
-                break;
-            }
-            pos = p;
-        }
-        pos
+        prev_word(&self.text, i)
     }
 
     /// The end of the word after `i`: skip whitespace, then one run of the same class.
     fn next_word(&self, i: usize) -> usize {
-        let mut pos = i;
-        let mut chars = self.text[i..].chars().peekable();
-        while let Some(&c) = chars.peek() {
-            if class(c) != Class::Space {
-                break;
-            }
-            pos += c.len_utf8();
-            chars.next();
-        }
-        let Some(&first) = chars.peek() else {
-            return pos;
-        };
-        let k = class(first);
-        for c in chars {
-            if class(c) != k {
-                break;
-            }
-            pos += c.len_utf8();
-        }
-        pos
+        next_word(&self.text, i)
     }
 
     /// Caret movement and deletion. `word` is Ctrl held (move/delete by word), `extend` is Shift
@@ -649,6 +611,57 @@ impl TextField {
     fn masked(&self, at: usize) -> usize {
         self.text[..at].chars().count() * MASK.len_utf8()
     }
+}
+
+/// The start of the word before byte `i` of `text`: skip whitespace, then one run of the same
+/// [`class`]. The word rule of Ctrl+Left and Ctrl+Backspace, shared with
+/// [`crate::textarea`]. `i` must be a char boundary of `text`.
+pub(crate) fn prev_word(text: &str, i: usize) -> usize {
+    let mut pos = i;
+    let mut chars = text[..i].char_indices().rev().peekable();
+    while let Some(&(p, c)) = chars.peek() {
+        if class(c) != Class::Space {
+            break;
+        }
+        pos = p;
+        chars.next();
+    }
+    let Some(&(_, first)) = chars.peek() else {
+        return pos;
+    };
+    let k = class(first);
+    for (p, c) in chars {
+        if class(c) != k {
+            break;
+        }
+        pos = p;
+    }
+    pos
+}
+
+/// The end of the word after byte `i` of `text`: skip whitespace, then one run of the same
+/// [`class`]. The word rule of Ctrl+Right and Ctrl+Delete, shared with [`crate::textarea`].
+pub(crate) fn next_word(text: &str, i: usize) -> usize {
+    let mut pos = i;
+    let mut chars = text[i..].chars().peekable();
+    while let Some(&c) = chars.peek() {
+        if class(c) != Class::Space {
+            break;
+        }
+        pos += c.len_utf8();
+        chars.next();
+    }
+    let Some(&first) = chars.peek() else {
+        return pos;
+    };
+    let k = class(first);
+    for c in chars {
+        if class(c) != k {
+            break;
+        }
+        pos += c.len_utf8();
+    }
+    pos
 }
 
 /// Drops control characters; newlines and tabs become spaces.

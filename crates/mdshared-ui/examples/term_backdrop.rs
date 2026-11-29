@@ -98,7 +98,9 @@ fn main() -> Result<(), winit::error::EventLoopError> {
     let mut selection = Selection::start(&screen, Point::new(line, 0), SelectionKind::Stream, 1);
     selection.extend(&screen, Point::new(line, 7));
     host::run(
-        Config::new("Terminal background").size(650.0, 215.0),
+        Config::new("Terminal background")
+            .size(650.0, 215.0)
+            .background_from_env(),
         Demo {
             font: CellFont::new(),
             screen,

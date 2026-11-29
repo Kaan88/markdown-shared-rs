@@ -84,6 +84,18 @@ impl Vertical {
         Some(image)
     }
 
+    /// Widens the outline in `linear` by `width` device px horizontally, for the comparison
+    /// sheet's stem darkening (`Experiment::darken`). swash's emboldening moves every edge
+    /// outward by its strength and then the whole outline right by the same amount; half the
+    /// width as the strength and a shift back left by it leave the glyph's centre in place.
+    pub(super) fn darken(&mut self, width: f32) {
+        let half = width / 2.0;
+        self.linear.embolden(half, 0.0);
+        for point in self.linear.points_mut() {
+            point.x -= half;
+        }
+    }
+
     /// Rasterize the unhinted fallback under the same limits as the fitted path.
     pub(super) fn render(&mut self, format: Format, offset: Vector) -> Option<Image> {
         render_outline(

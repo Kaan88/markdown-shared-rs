@@ -1,3 +1,6 @@
+//! These test the toolkit's own rasteriser, so every engine here is made with
+//! `TextEngine::toolkit` (DirectWrite off on Windows).
+
 use crate::bitmap::Bitmap;
 use crate::text::{Entry, Key, Subpixel, TextEngine};
 use parley::{FontData, LayoutContext, StyleProperty};
@@ -62,7 +65,7 @@ fn small_segoe_ui_cap_and_crossbar_snap_without_moving_x() {
     let mut unhinted = ctx.builder(reference).size(size).build();
     let outline = unhinted.scale_outline(glyph).unwrap();
     let legacy = legacy_mask(&mut unhinted, glyph, 1);
-    let mut engine = TextEngine::new(4 << 20);
+    let mut engine = TextEngine::toolkit(4 << 20);
     engine.set_subpixel(Subpixel::None);
     let got = mask(&mut engine, &font, glyph, size, 1);
     assert_eq!(
@@ -96,7 +99,7 @@ fn a_word_keeps_its_unhinted_masks(size: f32) {
     let reference = FontRef::from_index(font.data.as_ref(), 0).unwrap();
     let mut ctx = ScaleContext::new();
     let mut unhinted = ctx.builder(reference).size(size).build();
-    let mut engine = TextEngine::new(4 << 20);
+    let mut engine = TextEngine::toolkit(4 << 20);
     engine.set_subpixel(Subpixel::None);
     // Narrow and wide glyphs in one word, plus a superscript. Exercise every X phase.
     for ch in "Illuminatingˡ".chars() {
@@ -153,7 +156,7 @@ fn neighbouring_fractional_sizes_do_not_share_cached_masks() {
         layout.break_all_lines(None);
         layout
     };
-    let mut engine = TextEngine::new(4 << 20);
+    let mut engine = TextEngine::toolkit(4 << 20);
     let mut fb = Bitmap::new(320, 80);
     engine.draw_layout(&mut fb, &layout(16.0), 0.0, 0.0);
     assert_eq!(engine.stats.misses, 1);
@@ -248,7 +251,7 @@ fn check_rejected_fit(font: &FontData, size: f32, expected_shift: f32, modes: &[
         .collect();
     assert_eq!(moved, [expected_shift; 2]);
 
-    let mut engine = TextEngine::new(4 << 20);
+    let mut engine = TextEngine::toolkit(4 << 20);
     for &mode in modes {
         engine.set_subpixel(mode);
         for sub in 0..4 {
@@ -300,7 +303,7 @@ fn a_successful_hint_keeps_the_previous_pixels_at_every_phase() {
     let size = 16.0;
     let mut ctx = ScaleContext::new();
     let mut hinted = ctx.builder(reference).size(size).hint(true).build();
-    let mut engine = TextEngine::new(4 << 20);
+    let mut engine = TextEngine::toolkit(4 << 20);
     for mode in [Subpixel::None, Subpixel::Rgb, Subpixel::Bgr] {
         engine.set_subpixel(mode);
         for sub in 0..4 {
@@ -338,7 +341,7 @@ fn a_fit_that_exceeds_the_mask_budget_keeps_the_unhinted_pixels() {
 #[test]
 fn an_unhinted_glyph_over_the_mask_budget_is_not_rasterized() {
     let font = square_font(0);
-    let mut engine = TextEngine::new(4 << 20);
+    let mut engine = TextEngine::toolkit(4 << 20);
     // The fractional request bypasses the hinter. At 1026 x 1026 x 4 bytes the mask would
     // be just above the 4 MiB budget.
     let got = mask(&mut engine, &font, 0, 2050.25, 0);

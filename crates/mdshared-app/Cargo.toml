@@ -27,9 +27,13 @@ notify = { version = "=8.2.1", default-features = false, optional = true }
 libc = { version = "=0.2.191", optional = true }
 
 # Windows: the unhandled-exception filter of the crash reports; the named mutex, its record (a
-# file mapping), the windows and WM_COPYDATA of `single_mutex`.
+# file mapping), the windows and WM_COPYDATA of `single_mutex`; `NtCreateFile` with a root
+# directory for `runs/confined` (the `Wdk` features and `Win32_System_IO`: more of the same crate,
+# no new one).
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "=0.59.0", optional = true, features = [
+    "Wdk_Foundation",
+    "Wdk_Storage_FileSystem",
     "Win32_Foundation",
     "Win32_Security",
     "Win32_Security_Authorization",
@@ -37,6 +41,7 @@ windows-sys = { version = "=0.59.0", optional = true, features = [
     "Win32_Storage_FileSystem",
     "Win32_System_DataExchange",
     "Win32_System_Diagnostics_Debug",
+    "Win32_System_IO",
     "Win32_System_Kernel",
     "Win32_System_LibraryLoader",
     "Win32_System_Memory",

@@ -14,3 +14,5 @@ windows-sys = { version = "=0.59.0", features = [
 # Loads the system libcurl at run time (no link-time dependency on it).
 [target.'cfg(not(windows))'.dependencies]
 libloading = "=0.9.1"
+# The socket calls of the private-address rule (curl.rs).
+libc = "=0.2.191"

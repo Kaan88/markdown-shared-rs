@@ -1912,6 +1912,7 @@ dependencies = [
 name = "mdshared-fetch"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "libloading 0.9.1",
  "windows-sys 0.59.0",
 ]
@@ -1939,6 +1940,7 @@ dependencies = [
 name = "mdshared-md-engine"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "mdshared-md-engine-proto",
  "merman",
  "ratex-layout",
@@ -1946,6 +1948,7 @@ dependencies = [
  "ratex-svg",
  "ratex-types",
  "resvg",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -1996,6 +1999,8 @@ dependencies = [
  "png",
  "skrifa",
  "swash",
+ "windows",
+ "windows-core",
  "zune-jpeg",
 ]
 
@@ -2017,11 +2022,13 @@ dependencies = [
  "rustix 1.1.6",
  "softbuffer",
  "trash",
+ "unicode-segmentation",
  "wayland-backend",
  "wayland-client",
  "wayland-protocols-plasma",
  "webview2-com",
  "windows",
+ "windows-numerics",
  "windows-sys 0.59.0",
  "winit",
  "wry",

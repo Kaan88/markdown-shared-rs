@@ -652,6 +652,27 @@ fn the_widget_nodes_have_their_roles_and_states() {
         Some("fire")
     );
     assert_eq!(text_input("Pin", "p", r, "1234", true).value(), None);
+    let area = text_area(
+        "Body",
+        "MailBody",
+        r,
+        "Dear Ada,
+thanks.",
+        false,
+    );
+    assert_eq!(
+        (area.role(), area.value()),
+        (
+            Role::MultilineTextInput,
+            Some(
+                "Dear Ada,
+thanks."
+            )
+        )
+    );
+    assert!(area.supports_action(Action::SetValue) && !area.is_read_only());
+    let shown = text_area("Log", "Log", r, "", true);
+    assert!(shown.is_read_only() && !shown.supports_action(Action::SetValue));
     assert_eq!(tab("Apps", "TabApps", r, true, 0).is_selected(), Some(true));
     let dl = dialog("Uninstall?", "ConfirmDialog", r, true, vec![id("Yes")]);
     assert!(dl.is_modal());

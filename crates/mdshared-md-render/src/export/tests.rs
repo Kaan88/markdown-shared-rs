@@ -547,3 +547,172 @@ fn highlight_runs_carry_the_dark_colour_when_both_lists_agree() {
     highlighted(&mut out, source, &light, Some(&other));
     assert!(!out.contains("--d"), "{out}");
 }
+
+fn export_images(md: &str, base: &Path, local_images: LocalImages) -> String {
+    let _engine = crate::engine::TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    export_html_with_images(
+        &parse(md),
+        &ExportOptions {
+            title: "",
+            theme: LIGHT,
+            base_dir: Some(base),
+            remote_images: false,
+            print: false,
+        },
+        local_images,
+    )
+}
+
+/// `<scratch>/doc` with `inside.png` and `sub/deep.png`, and `<scratch>/outside.png` next to it.
+fn folder_with_an_image_outside(name: &str) -> (PathBuf, PathBuf) {
+    let root = scratch(name);
+    let doc = root.join("doc");
+    std::fs::create_dir_all(doc.join("sub")).unwrap();
+    std::fs::write(doc.join("inside.png"), PIXEL).unwrap();
+    std::fs::write(doc.join("sub").join("deep.png"), PIXEL).unwrap();
+    std::fs::write(root.join("outside.png"), PIXEL).unwrap();
+    (root, doc)
+}
+
+fn embedded(html: &str) -> usize {
+    body(html).matches("src=\"data:image/png;base64,").count()
+}
+
+#[test]
+fn only_images_inside_the_documents_folder_are_embedded() {
+    let (root, doc) = folder_with_an_image_outside("inside-only");
+    let outside = root.join("outside.png");
+    let md = format!(
+        "![in](inside.png) ![deep](sub/deep.png) ![back](sub/../inside.png) \
+         ![esc](../outside.png) ![far](sub/../../outside.png) ![abs]({}) ![url]({})\n",
+        outside.display(),
+        file_url(&outside)
+    );
+    let html = export_images(&md, &doc, LocalImages::InsideBaseDir);
+    let b = body(&html);
+    assert_eq!(embedded(&html), 3, "{b}");
+    // An image outside is its alt text, and its path is not written either.
+    for alt in ["esc", "far", "abs", "url"] {
+        assert!(b.contains(alt), "{alt}: {b}");
+    }
+    assert!(!b.contains("outside.png"), "{b}");
+    assert!(!b.contains("file:"), "{b}");
+    // The default export is the same.
+    assert_eq!(
+        export_html(
+            &parse(&md),
+            &ExportOptions {
+                title: "",
+                theme: LIGHT,
+                base_dir: Some(&doc),
+                remote_images: false,
+                print: false,
+            }
+        ),
+        html
+    );
+    // The caller may choose the old behaviour.
+    let anywhere = export_images(&md, &doc, LocalImages::Anywhere);
+    assert_eq!(embedded(&anywhere), 7, "{}", body(&anywhere));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_folder_named_like_the_documents_with_more_after_it_is_outside() {
+    // `doc-other` starts with the text `doc` but is not inside `doc`.
+    let (root, doc) = folder_with_an_image_outside("prefix");
+    std::fs::create_dir_all(root.join("doc-other")).unwrap();
+    std::fs::write(root.join("doc-other").join("p.png"), PIXEL).unwrap();
+    let html = export_images(
+        "![o](../doc-other/p.png)\n",
+        &doc,
+        LocalImages::InsideBaseDir,
+    );
+    assert_eq!(embedded(&html), 0);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn without_a_base_folder_no_local_image_is_taken_unless_the_caller_says_anywhere() {
+    let (root, _) = folder_with_an_image_outside("no-base");
+    let outside = root.join("outside.png");
+    let md = format!("![abs]({})\n", outside.display());
+    let opts = ExportOptions {
+        title: "",
+        theme: LIGHT,
+        base_dir: None,
+        remote_images: false,
+        print: false,
+    };
+    let doc = parse(&md);
+    let _engine = crate::engine::TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    assert_eq!(embedded(&export_html(&doc, &opts)), 0);
+    assert_eq!(
+        embedded(&export_html_with_images(&doc, &opts, LocalImages::Anywhere)),
+        1
+    );
+    drop(_engine);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A symbolic link inside the folder to a file outside it. `false` where the system does not
+/// let this process make one (Windows without developer mode or the right).
+fn link_out(target: &Path, link: &Path) -> bool {
+    #[cfg(unix)]
+    return std::os::unix::fs::symlink(target, link).is_ok();
+    #[cfg(windows)]
+    return std::os::windows::fs::symlink_file(target, link).is_ok();
+    #[allow(unreachable_code)]
+    false
+}
+
+#[test]
+fn a_symbolic_link_out_of_the_folder_is_outside() {
+    let (root, doc) = folder_with_an_image_outside("symlink");
+    if !link_out(&root.join("outside.png"), &doc.join("link.png")) {
+        eprintln!("no symbolic link could be made here; the case is not checked");
+        let _ = std::fs::remove_dir_all(&root);
+        return;
+    }
+    // A link to a folder outside, too, where the system allows it.
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&root, doc.join("up")).unwrap();
+    let md = "![link](link.png) ![dir](up/outside.png) ![in](inside.png)\n";
+    let html = export_images(md, &doc, LocalImages::InsideBaseDir);
+    assert_eq!(embedded(&html), 1, "{}", body(&html));
+    assert!(body(&html).contains("link"));
+    let anywhere = export_images(md, &doc, LocalImages::Anywhere);
+    assert_eq!(embedded(&anywhere), if cfg!(unix) { 3 } else { 2 });
+    // A link inside the folder to a file inside it is inside.
+    if link_out(&doc.join("inside.png"), &doc.join("sub").join("again.png")) {
+        let html = export_images("![a](sub/again.png)\n", &doc, LocalImages::InsideBaseDir);
+        assert_eq!(embedded(&html), 1);
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_base_folder_reached_through_a_symbolic_link_still_takes_its_own_images() {
+    let (root, doc) = folder_with_an_image_outside("linked-base");
+    let alias = root.join("alias");
+    #[cfg(unix)]
+    let made = std::os::unix::fs::symlink(&doc, &alias).is_ok();
+    #[cfg(windows)]
+    let made = std::os::windows::fs::symlink_dir(&doc, &alias).is_ok();
+    if !made {
+        eprintln!("no symbolic link could be made here; the case is not checked");
+        let _ = std::fs::remove_dir_all(&root);
+        return;
+    }
+    let html = export_images(
+        "![in](inside.png) ![esc](../outside.png)\n",
+        &alias,
+        LocalImages::InsideBaseDir,
+    );
+    assert_eq!(embedded(&html), 1, "{}", body(&html));
+    let _ = std::fs::remove_dir_all(&root);
+}

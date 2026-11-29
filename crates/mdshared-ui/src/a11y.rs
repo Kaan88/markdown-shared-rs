@@ -530,6 +530,22 @@ pub fn text_input(label: &str, author: &str, r: Rect, value: &str, secret: bool)
     n
 }
 
+/// A multi-line text area (`textarea`): UIA Value, settable unless `read_only`, as
+/// [`text_input`] is a field's. The value is the whole text (`TextArea::text`); give the hint
+/// it draws while empty with [`Node::set_placeholder`]. The text ranges a reader walks by line
+/// and word (UIA's Text pattern) are not here: roadmap K12.
+pub fn text_area(label: &str, author: &str, r: Rect, value: &str, read_only: bool) -> Node {
+    let mut n = named(Role::MultilineTextInput, label, author, r);
+    n.set_value(value);
+    n.add_action(Action::Focus);
+    if read_only {
+        n.set_read_only();
+    } else {
+        n.add_action(Action::SetValue);
+    }
+    n
+}
+
 /// A tab strip or selector bar (`segments::draw_selector`): its tabs are `children`, in their
 /// order. It carries the count of its tabs, which each tab's "2 of 4" needs (AccessKit reads the
 /// set's size only from an ancestor).

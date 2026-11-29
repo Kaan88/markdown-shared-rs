@@ -42,6 +42,11 @@ pub enum LinkAction {
     Ignored,
 }
 
+/// What following `href` in a document in `doc_dir` means. Every local form (a relative path,
+/// a drive letter such as `C:/x.md#h`, a `file:` URL) has its fragment split off and its path
+/// percent-decoded, and resolves against `doc_dir`, never the process's working folder: a
+/// relative `file:notes.md` is `doc_dir/notes.md`, and a drive with no root after it
+/// (`C:notes.md`) is ignored. A path naming another host is ignored.
 pub fn classify_link(href: &str, doc_dir: &Path) -> LinkAction {
     let href = href.trim();
     match scheme_of(href) {
@@ -52,12 +57,20 @@ pub fn classify_link(href: &str, doc_dir: &Path) -> LinkAction {
         {
             LinkAction::External(href.to_string())
         }
-        Some(s) if s.eq_ignore_ascii_case("file") => match file_url_path(&href[s.len() + 1..]) {
-            Some((path, fragment)) => local_target(path, fragment),
-            None => LinkAction::Ignored,
-        },
+        Some(s) if s.eq_ignore_ascii_case("file") => {
+            match file_url_path(&href[s.len() + 1..], doc_dir) {
+                Some((path, fragment)) => local_target(path, fragment),
+                None => LinkAction::Ignored,
+            }
+        }
+        // A drive letter (`C:/x.md#h`, `C:\x%20y.md`) is a local path like a relative one: the
+        // fragment is split off and the rest percent-decoded.
         Some(s) if s.len() == 1 && Path::new(href).is_absolute() => {
-            local_target(PathBuf::from(href), None)
+            let (path, fragment) = split_url(href);
+            match local_path(&percent_decode(path), doc_dir) {
+                Some(path) => local_target(path, fragment.map(str::to_string)),
+                None => LinkAction::Ignored,
+            }
         }
         Some(_) => LinkAction::Ignored,
         None => {
@@ -65,14 +78,30 @@ pub fn classify_link(href: &str, doc_dir: &Path) -> LinkAction {
             if path.is_empty() {
                 return LinkAction::Fragment(fragment.unwrap_or("").to_string());
             }
-            let decoded = percent_decode(path);
-            if names_a_host(&decoded) {
-                return LinkAction::Ignored;
+            match local_path(&percent_decode(path), doc_dir) {
+                Some(path) => local_target(path, fragment.map(str::to_string)),
+                None => LinkAction::Ignored,
             }
-            let target = doc_dir.join(decoded);
-            local_target(normalize(&target), fragment.map(str::to_string))
         }
     }
+}
+
+/// A decoded local path made absolute against the document's folder, `.` and `..` resolved.
+/// `None` for a path that names a host (see [`names_a_host`]) and for a drive with no root
+/// after it (`C:notes.md`), which Windows resolves against that drive's working folder: the
+/// process's, not the document's. A path that is already absolute stays as it is; on Windows
+/// a path with a root and no drive (`/x.md`) takes the document's drive.
+fn local_path(decoded: &str, doc_dir: &Path) -> Option<PathBuf> {
+    if names_a_host(decoded) {
+        return None;
+    }
+    let path = Path::new(decoded);
+    let drive_relative =
+        matches!(path.components().next(), Some(Component::Prefix(_))) && !path.has_root();
+    if drive_relative {
+        return None;
+    }
+    Some(normalize(&doc_dir.join(path)))
 }
 
 fn local_target(path: PathBuf, fragment: Option<String>) -> LinkAction {
@@ -100,7 +129,9 @@ fn split_url(url: &str) -> (&str, Option<&str>) {
     (rest.split('?').next().unwrap_or(rest), fragment)
 }
 
-fn file_url_path(after_scheme: &str) -> Option<(PathBuf, Option<String>)> {
+/// The path and fragment of a `file:` URL, given what follows `file:`. A relative one
+/// (`file:notes.md`) resolves against the document's folder, like a link with no scheme.
+fn file_url_path(after_scheme: &str, doc_dir: &Path) -> Option<(PathBuf, Option<String>)> {
     let (rest, fragment) = split_url(after_scheme);
     let path = match rest.strip_prefix("//") {
         Some(authority) => {
@@ -118,10 +149,10 @@ fn file_url_path(after_scheme: &str) -> Option<(PathBuf, Option<String>)> {
     }
     // file:///C:/x has a leading slash that is not part of a Windows path.
     let trimmed = match decoded.as_bytes() {
-        [b'/', d, b':', ..] if d.is_ascii_alphabetic() && cfg!(windows) => decoded[1..].to_string(),
-        _ => decoded,
+        [b'/', d, b':', ..] if d.is_ascii_alphabetic() && cfg!(windows) => &decoded[1..],
+        _ => &decoded,
     };
-    Some((PathBuf::from(trimmed), fragment.map(str::to_string)))
+    Some((local_path(trimmed, doc_dir)?, fragment.map(str::to_string)))
 }
 
 /// True for `//host/x`, `\\host\x` and mixes of them. On Windows these are UNC or device paths, and
@@ -204,12 +235,15 @@ pub fn classify_image(src: &str, doc_dir: &Path) -> ImageSource {
                 ImageSource::Unsupported
             }
         }
-        Some(s) if s.eq_ignore_ascii_case("file") => match file_url_path(&src[5..]) {
+        Some(s) if s.eq_ignore_ascii_case("file") => match file_url_path(&src[5..], doc_dir) {
             Some((path, _)) => ImageSource::Local(path),
             None => ImageSource::Unsupported,
         },
         Some(s) if s.len() == 1 && Path::new(src).is_absolute() => {
-            ImageSource::Local(PathBuf::from(src))
+            match local_path(&percent_decode(split_url(src).0), doc_dir) {
+                Some(path) => ImageSource::Local(path),
+                None => ImageSource::Unsupported,
+            }
         }
         Some(_) => ImageSource::Unsupported,
         None => {
@@ -217,11 +251,116 @@ pub fn classify_image(src: &str, doc_dir: &Path) -> ImageSource {
             if path.is_empty() {
                 return ImageSource::Unsupported;
             }
-            let decoded = percent_decode(path);
-            if names_a_host(&decoded) {
-                return ImageSource::Unsupported;
+            match local_path(&percent_decode(path), doc_dir) {
+                Some(path) => ImageSource::Local(path),
+                None => ImageSource::Unsupported,
             }
-            ImageSource::Local(normalize(&doc_dir.join(decoded)))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn open(path: &str, fragment: Option<&str>) -> LinkAction {
+        LinkAction::OpenMarkdown {
+            path: PathBuf::from(path),
+            fragment: fragment.map(str::to_string),
+        }
+    }
+
+    #[test]
+    fn a_relative_file_url_resolves_against_the_documents_folder() {
+        let dir = Path::new("/docs/sub");
+        assert_eq!(
+            classify_link("file:notes.md", dir),
+            open("/docs/sub/notes.md", None)
+        );
+        assert_eq!(
+            classify_link("file:../a%20b.md#h", dir),
+            open("/docs/a b.md", Some("h"))
+        );
+        assert_eq!(
+            classify_image("file:pic.png", dir),
+            ImageSource::Local("/docs/sub/pic.png".into())
+        );
+        // Never the process's working folder, whatever that is.
+        let cwd = std::env::current_dir().unwrap();
+        match classify_link("file:notes.md", dir) {
+            LinkAction::OpenMarkdown { path, .. } => assert!(!path.starts_with(&cwd)),
+            other => panic!("{other:?}"),
+        }
+        // An absolute one is as before.
+        assert_eq!(
+            classify_link("file:///abs/x.md#h", dir),
+            open("/abs/x.md", Some("h"))
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_drive_letter_link_keeps_its_fragment_and_is_percent_decoded() {
+        let dir = Path::new(r"D:\docs");
+        assert_eq!(classify_link("C:/x.md#h", dir), open(r"C:\x.md", Some("h")));
+        assert_eq!(classify_link(r"C:\x%20y.md", dir), open(r"C:\x y.md", None));
+        assert_eq!(
+            classify_link(r"C:\a\..\b.md?raw=1#top", dir),
+            open(r"C:\b.md", Some("top"))
+        );
+        assert_eq!(
+            classify_link("file:///C:/x.md#h", dir),
+            open(r"C:\x.md", Some("h"))
+        );
+        assert_eq!(classify_link("file:C:/x.md", dir), open(r"C:\x.md", None));
+        assert_eq!(
+            classify_link("file:notes.md", dir),
+            open(r"D:\docs\notes.md", None)
+        );
+        // A root with no drive takes the document's drive, not the working folder's.
+        assert_eq!(classify_link("file:///x.md", dir), open(r"D:\x.md", None));
+        assert_eq!(
+            classify_image(r"C:\a%20b.png#x", dir),
+            ImageSource::Local(r"C:\a b.png".into())
+        );
+        assert_eq!(
+            classify_link("C:/x.pdf#p", dir),
+            LinkAction::OtherLocalFile(r"C:\x.pdf".into())
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_drive_with_no_root_is_refused_as_it_would_be_the_working_folders() {
+        let dir = Path::new(r"D:\docs");
+        for href in ["file:C:notes.md", "C%3Anotes.md", "file:///C:notes.md"] {
+            assert_eq!(classify_link(href, dir), LinkAction::Ignored, "{href}");
+            assert_eq!(
+                classify_image(href, dir),
+                ImageSource::Unsupported,
+                "{href}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_unc_path_in_any_local_form_is_refused() {
+        let dir = Path::new("/docs");
+        for href in [
+            r"\\host\share\x.md",
+            "//host/share/x.md",
+            "%5C%5Chost/share/x.md#h",
+            "file:////host/share/x.md",
+            "file://host/share/x.md",
+            "file:%5C%5Chost%5Cshare%5Cx.md",
+            r"\\?\C:\x.md",
+        ] {
+            assert_eq!(classify_link(href, dir), LinkAction::Ignored, "{href}");
+            assert_eq!(
+                classify_image(href, dir),
+                ImageSource::Unsupported,
+                "{href}"
+            );
         }
     }
 }

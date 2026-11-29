@@ -16,6 +16,8 @@
 //! `a11y::link` gives (the role hyperlink with Invoke, the link's text as its name, and
 //! [`link_rect`]'s rectangle as its bounds).
 
+use std::borrow::Cow;
+
 use crate::cursor::Cursor;
 use crate::focus::draw_ring;
 use crate::gfx::{Face, Painter, Rect, Rgb, mix};
@@ -38,6 +40,11 @@ const RADIUS: f32 = 3.0;
 /// How much of the text colour a pressed link mixes into the accent: enough to read as a second
 /// state without turning the link into ordinary text.
 const PRESS: f32 = 0.3;
+
+/// How many device px past each side of its rectangle a link's DirectWrite text may be drawn.
+/// A ClearType mask reaches a pixel further than the toolkit's, and a letter such as `f` already
+/// leans a pixel past its advance.
+const FRINGE: f32 = 2.0;
 
 /// A link: its text, and nothing else. The caller keeps one beside the data the link belongs
 /// to, asks it for the rectangle it needs, and passes the text to [`draw_link`].
@@ -157,7 +164,11 @@ pub struct Look {
 /// Text wider than `r` is elided with an ellipsis at `r`'s width, and the underline covers what
 /// is shown. An empty text, a rectangle with a side that is not positive or not finite, or one
 /// whose numbers are not finite draws nothing at all. Nothing is drawn outside `r` except the
-/// focus ring of a focused link.
+/// focus ring of a focused link and, with DirectWrite's glyphs ([`Painter`]'s default on
+/// Windows), at most two device pixels of a letter's edge to the left and right of text that
+/// fits: their masks reach past the measured advance, and trimming them would thin the first and
+/// last letters. The hit rectangle and the layout are `r` all the same. A caller that repaints
+/// only part of a window takes those pixels into the part.
 pub fn draw_link(p: &mut Painter, pal: &Palette, r: Rect, text: &str, look: Look) {
     if text.is_empty() || [r.x, r.y, r.w, r.h].iter().any(|v| !v.is_finite()) {
         return;
@@ -177,36 +188,32 @@ pub fn draw_link(p: &mut Painter, pal: &Palette, r: Rect, text: &str, look: Look
         draw_ring(p, pal, r, RADIUS);
     }
     // What fits is drawn as it is; what does not is shortened once, so that the underline can be
-    // drawn under exactly the characters on screen. The clip keeps an ellipsis that is itself
-    // wider than a very narrow `r` inside it.
-    let saved = p.clip(r);
-    if p.measure(Face::Ui, LINK_TEXT, text) > r.w {
-        let shown = p.elide(Face::Ui, LINK_TEXT, text, r.w);
-        p.text(Face::Ui, LINK_TEXT, r.x, r.cy(), &shown, colour, r.w);
-        if !look.disabled && (look.hovered || look.pressed) {
-            p.underline_range(
-                Face::Ui,
-                LINK_TEXT,
-                r.x,
-                r.cy(),
-                &shown,
-                0..shown.len(),
-                colour,
-            );
-        }
+    // drawn under exactly the characters on screen.
+    let shown = if p.measure(Face::Ui, LINK_TEXT, text) > r.w {
+        Cow::Owned(p.elide(Face::Ui, LINK_TEXT, text, r.w))
     } else {
-        p.text(Face::Ui, LINK_TEXT, r.x, r.cy(), text, colour, r.w);
-        if !look.disabled && (look.hovered || look.pressed) {
-            p.underline_range(
-                Face::Ui,
-                LINK_TEXT,
-                r.x,
-                r.cy(),
-                text,
-                0..text.len(),
-                colour,
-            );
-        }
+        Cow::Borrowed(text)
+    };
+    // The clip keeps an ellipsis that is itself wider than a very narrow `r` inside it. Text
+    // that fits gets room at the sides for DirectWrite's fringe; the toolkit's own rasteriser
+    // is clipped to `r` as it always was.
+    let fringe = if p.gfx.directwrite() && p.measure(Face::Ui, LINK_TEXT, &shown) <= r.w {
+        FRINGE * p.px()
+    } else {
+        0.0
+    };
+    let saved = p.clip(Rect::new(r.x - fringe, r.y, r.w + 2.0 * fringe, r.h));
+    p.text(Face::Ui, LINK_TEXT, r.x, r.cy(), &shown, colour, r.w);
+    if !look.disabled && (look.hovered || look.pressed) {
+        p.underline_range(
+            Face::Ui,
+            LINK_TEXT,
+            r.x,
+            r.cy(),
+            &shown,
+            0..shown.len(),
+            colour,
+        );
     }
     p.restore(saved);
 }

@@ -1,9 +1,9 @@
 //! ConPTY: two pipes, a pseudo-console between them, and a process attached to it.
 //!
 //! Three threads per terminal: one reads the output pipe, one writes the input pipe, one waits
-//! for the process. The pseudo-console is closed when the process ends (or the handle is
-//! dropped, whichever is first); closing it is what makes the output pipe end, and it ends any
-//! other program still attached to the console.
+//! for the process. The pseudo-console is closed by the waiting thread when the process ends
+//! (a dropped handle terminates the process first); closing it is what makes the output pipe
+//! end, and it ends any other program still attached to the console.
 
 use crate::{Command, Exit, Shared};
 use std::collections::BTreeMap;
@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
-use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
+use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0};
 use windows_sys::Win32::Storage::FileSystem::{ReadFile, WriteFile};
 use windows_sys::Win32::System::Console::{
     COORD, ClosePseudoConsole, CreatePseudoConsole, HPCON, ResizePseudoConsole,
@@ -91,14 +91,29 @@ impl Inner {
         }
     }
 
-    /// Closes the console on whatever is still attached to it, and ends the program itself if
-    /// that did not: a program may sit out the console's closing (measured: `cmd.exe` waiting
-    /// in `pause` outlived it by more than 30 seconds).
+    /// Ends the program, then closes the console on whatever else is still attached to it.
+    ///
+    /// The program is terminated first. `ClosePseudoConsole` only sends `CTRL_CLOSE_EVENT` to
+    /// what is attached, and before Windows 11 24H2 (build 26100) it "will wait indefinitely
+    /// for the pseudoconsole to exit" (Microsoft's `ClosePseudoConsole` page, Remarks). A
+    /// program may sit out that event (measured: `cmd.exe` waiting in `pause` outlived it by
+    /// more than 30 seconds), so closing first could hang the caller on those systems until
+    /// the program ended of its own accord.
+    ///
+    /// The console is not closed on the caller's thread when it can be helped: once the
+    /// program has ended, the waiting thread closes it (as it does for a program that ends by
+    /// itself), so a grandchild that ignores the close event holds up that thread and not the
+    /// caller. Only when terminating fails while the program still runs is the console closed
+    /// here, so that the program is still asked to end.
     pub(crate) fn close(&self) {
-        self.close_console();
         // SAFETY: the process handle is open for as long as this Arc lives. On a process that
         // has ended the call fails and changes nothing.
-        unsafe { TerminateProcess(self.process.0, 1) };
+        let terminated = unsafe { TerminateProcess(self.process.0, 1) } != 0;
+        // SAFETY: as above; a zero timeout only asks whether the process has ended.
+        let ended = unsafe { WaitForSingleObject(self.process.0, 0) } == WAIT_OBJECT_0;
+        if !terminated && !ended {
+            self.close_console();
+        }
     }
 
     fn close_console(&self) {
@@ -107,8 +122,8 @@ impl Inner {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .take();
-        // Dropped outside the lock: before Windows 11 22H2 the close waits for the output to
-        // be read, which the reading thread does.
+        // Dropped outside the lock: before Windows 11 24H2 the close waits for the console
+        // to finish, which needs the output to be read, which the reading thread does.
         drop(console);
     }
 }

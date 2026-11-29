@@ -3,6 +3,11 @@
 //! cache is byte-capped, and text uses subpixel masks in the order [`Subpixel`] names (RGB by
 //! default), or greyscale coverage with `Subpixel::None`. Only the height of an outline is
 //! grid-fitted; its horizontal geometry and parley's layout are left alone.
+//!
+//! On Windows glyphs are rasterised by DirectWrite by default instead (roadmap TS6, see
+//! [`set_directwrite_default`] and [`TextEngine::set_directwrite`]), at the same positions and
+//! blended as DirectWrite blends; colour glyphs, and any glyph DirectWrite cannot draw, keep
+//! the toolkit's rasteriser. Layout never depends on which one draws.
 
 use crate::bitmap::Bitmap;
 use parley::{FontData, Layout, PositionedLayoutItem};
@@ -13,7 +18,16 @@ use swash::scale::{Render, ScaleContext, Source, StrikeWith};
 use swash::zeno::{Format, Vector};
 use swash::{CacheKey, FontRef};
 
+#[cfg(windows)]
+mod directwrite;
+mod experiment;
+mod native;
 mod vertical;
+#[doc(hidden)]
+pub use experiment::Experiment;
+use experiment::sane_blend;
+use native::Blend;
+pub use native::{DIRECTWRITE_ENV, directwrite_default, set_directwrite_default};
 use vertical::{Vertical, can_hint_at_size};
 
 pub type Brush = [u8; 4];
@@ -70,12 +84,23 @@ struct Lut(Box<[[u8; 256]; 8]>);
 impl Lut {
     /// The gamma and contrast the text spike settled on.
     fn new(gamma: f32, contrast: f32) -> Self {
+        Lut::build(gamma, contrast, true)
+    }
+
+    /// [`Lut::new`], with the contrast boost scaled by how dark the text is (`follow_ground`,
+    /// today's table, where light text gets none) or the same for every colour (the separate
+    /// light-text table of [`Experiment::light_blend`]).
+    fn build(gamma: f32, contrast: f32, follow_ground: bool) -> Self {
         let mut table = Box::new([[0u8; 256]; 8]);
         for (bucket, tab) in table.iter_mut().enumerate() {
             let src = bucket as f32 / 7.0;
             let dst = 1.0 - src;
             let (ls, ld) = (src.powf(gamma), dst.powf(gamma));
-            let adj = contrast * ld;
+            let adj = if follow_ground {
+                contrast * ld
+            } else {
+                contrast
+            };
             for (i, v) in tab.iter_mut().enumerate() {
                 let raw = i as f32 / 255.0;
                 let a = raw + (1.0 - raw) * adj * raw;
@@ -95,7 +120,24 @@ impl Lut {
     fn channel(&self, c: u8) -> &[u8; 256] {
         &self.0[(c >> 5) as usize]
     }
+
+    /// The three channels' tables for ink `brush`.
+    #[inline]
+    fn tables(&self, brush: Brush) -> [&[u8; 256]; 3] {
+        [
+            self.channel(brush[0]),
+            self.channel(brush[1]),
+            self.channel(brush[2]),
+        ]
+    }
 }
+
+/// What a table of the system's blend is made for: the ink, the blend's index in
+/// `TextEngine::blends`, and whether the masks are greyscale.
+type NativeKey = ([u8; 3], u8, bool);
+
+/// How many inks' system-blend tables an engine keeps before it starts over.
+const MAX_NATIVE_TABLES: usize = 64;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct Key {
@@ -122,6 +164,9 @@ struct Entry {
     h: u32,
     pixels: GlyphPixels,
     data: Box<[u8]>,
+    /// 0 for a glyph of the toolkit's rasteriser; otherwise DirectWrite drew it and this is one
+    /// more than the index of its blend in `TextEngine::blends`.
+    native: u8,
     /// The engine's tick when this glyph was last drawn, for least-recently-used eviction.
     last_used: u64,
 }
@@ -201,11 +246,21 @@ pub struct TextEngine {
     pub stats: CacheStats,
     lut: Lut,
     subpixel: Subpixel,
+    experiment: Experiment,
+    /// The blend table of small light text under [`Experiment::light_blend`].
+    light_lut: Option<Lut>,
+    /// Whether glyphs are rasterised by DirectWrite (always `false` off Windows).
+    directwrite: bool,
+    /// The distinct blends of DirectWrite's glyphs, which `Entry::native` points into.
+    blends: Vec<Blend>,
+    /// The per-channel tables of the system's blend, by ink, blend and greyscale.
+    native_luts: Vec<(NativeKey, Box<[[u8; 256]; 3]>)>,
 }
 
 impl TextEngine {
     /// `cap` bounds the raster cache in bytes. The plan's hard cap is 4 MB. Text starts with
-    /// [`Subpixel::Rgb`] masks.
+    /// [`Subpixel::Rgb`] masks, rasterised by DirectWrite if [`directwrite_default`] says so
+    /// (on Windows, unless the application or the environment turned it off).
     pub fn new(cap: usize) -> Self {
         TextEngine {
             scaler: ScaleContext::new(),
@@ -217,7 +272,74 @@ impl TextEngine {
             stats: CacheStats::default(),
             lut: Lut::new(1.4, 0.5),
             subpixel: Subpixel::default(),
+            experiment: Experiment::default(),
+            light_lut: None,
+            directwrite: directwrite_default(),
+            blends: Vec::new(),
+            native_luts: Vec::new(),
         }
+    }
+
+    /// Whether this engine rasterises glyphs with DirectWrite. Always `false` off Windows.
+    pub fn directwrite(&self) -> bool {
+        self.directwrite
+    }
+
+    /// Switches between DirectWrite's glyphs (`true`, Windows only; ignored elsewhere) and the
+    /// toolkit's own rasteriser (`false`) for glyphs drawn from now on. Layout, positions and
+    /// measurements do not change, only the pixels of each glyph. A change empties the glyph
+    /// cache, as [`set_subpixel`](Self::set_subpixel) does; pixels already drawn are the
+    /// caller's to repaint. The [`Experiment`] switches act on the toolkit's rasteriser only.
+    pub fn set_directwrite(&mut self, on: bool) {
+        let on = on && cfg!(windows);
+        if on == self.directwrite {
+            return;
+        }
+        self.directwrite = on;
+        self.clear_glyphs();
+    }
+
+    /// An engine on the toolkit's own rasteriser whatever the default, for the tests of that
+    /// rasteriser.
+    #[cfg(test)]
+    pub(crate) fn toolkit(cap: usize) -> Self {
+        let mut engine = TextEngine::new(cap);
+        engine.set_directwrite(false);
+        engine
+    }
+
+    /// Empties the glyph cache.
+    fn clear_glyphs(&mut self) {
+        self.map.clear();
+        self.stats.bytes = 0;
+        self.stats.entries = 0;
+    }
+
+    /// The comparison sheet's switches in force (see [`Experiment`]); the default is today's.
+    #[doc(hidden)]
+    pub fn experiment(&self) -> Experiment {
+        self.experiment
+    }
+
+    /// Switches the comparison sheet's rendering candidates for glyphs drawn from now on. Not
+    /// part of the supported API (see [`Experiment`]). A change empties the glyph cache, as
+    /// [`set_subpixel`](Self::set_subpixel) does; nonsense values fall back to today's.
+    #[doc(hidden)]
+    pub fn set_experiment(&mut self, experiment: Experiment) {
+        if let Some(subpixel) = experiment.subpixel {
+            self.set_subpixel(subpixel);
+        }
+        if experiment == self.experiment {
+            return;
+        }
+        let (gamma, contrast) = experiment.blend.map_or((1.4, 0.5), sane_blend);
+        self.lut = Lut::new(gamma, contrast);
+        self.light_lut = experiment.light_blend.map(|b| {
+            let (gamma, contrast) = sane_blend(b);
+            Lut::build(gamma, contrast, false)
+        });
+        self.experiment = experiment;
+        self.clear_glyphs();
     }
 
     pub fn subpixel(&self) -> Subpixel {
@@ -232,9 +354,7 @@ impl TextEngine {
             return;
         }
         self.subpixel = subpixel;
-        self.map.clear();
-        self.stats.bytes = 0;
-        self.stats.entries = 0;
+        self.clear_glyphs();
     }
 
     /// Empties the glyph cache and gives its memory back, for a window that will not be drawn
@@ -272,7 +392,12 @@ impl TextEngine {
             .normalized_coords(coords.clone())
             .build();
         let format = self.subpixel.format();
-        let offset = Vector::new(key.sub as f32 / 4.0, 0.0);
+        let offset = Vector::new((key.sub & 3) as f32 / 4.0, 0.0);
+        let darken = if key.sub & 4 != 0 {
+            self.experiment.darken_px()
+        } else {
+            0.0
+        };
         // Keep colour sources as they were. Only the monochrome fallback uses fitted outlines.
         let color = Render::new(&[
             Source::ColorOutline(0),
@@ -281,6 +406,20 @@ impl TextEngine {
         .format(format)
         .offset(offset)
         .render(&mut unhinted, key.glyph);
+        if color.is_none()
+            && self.directwrite
+            && let Some(entry) = raster_native(
+                &mut self.blends,
+                self.subpixel,
+                self.tick,
+                key,
+                font,
+                coords.clone(),
+                size,
+            )
+        {
+            return entry;
+        }
         let image = if color.is_some() {
             color
         } else if unhinted.scale_outline_into(key.glyph, &mut self.vertical.linear) {
@@ -293,7 +432,13 @@ impl TextEngine {
             } else {
                 None
             };
-            fitted.or_else(|| self.vertical.render(format, offset))
+            if darken > 0.0 {
+                // After a successful fit `linear` holds the fitted outline: widen that one.
+                self.vertical.darken(darken);
+                self.vertical.render(format, offset)
+            } else {
+                fitted.or_else(|| self.vertical.render(format, offset))
+            }
         } else {
             None
         };
@@ -306,6 +451,7 @@ impl TextEngine {
                 h: 0,
                 pixels: GlyphPixels::Mask,
                 data: Box::new([]),
+                native: 0,
                 last_used: tick,
             };
         };
@@ -323,8 +469,17 @@ impl TextEngine {
             }
             Content::SubpixelMask => {
                 let mut data = Vec::with_capacity((w * h * 3) as usize);
+                let level = self.experiment.level();
                 for pixel in image.data.as_chunks::<4>().0 {
-                    data.extend_from_slice(&pixel[..3]);
+                    if level < 1.0 {
+                        let mean = (u32::from(pixel[0]) + u32::from(pixel[1]) + u32::from(pixel[2]))
+                            as f32
+                            / 3.0;
+                        let mix = |c: u8| (c as f32 * level + mean * (1.0 - level)).round() as u8;
+                        data.extend_from_slice(&[mix(pixel[0]), mix(pixel[1]), mix(pixel[2])]);
+                    } else {
+                        data.extend_from_slice(&pixel[..3]);
+                    }
                 }
                 (GlyphPixels::Mask, data.into_boxed_slice())
             }
@@ -343,6 +498,7 @@ impl TextEngine {
             h,
             pixels,
             data,
+            native: 0,
             last_used: tick,
         }
     }
@@ -449,6 +605,7 @@ impl TextEngine {
         if clip.0 >= clip.2 || clip.1 >= clip.3 {
             return;
         }
+        let grey = self.subpixel == Subpixel::None;
         for line in layout.lines() {
             let metrics = line.metrics();
             if oy + metrics.baseline + metrics.line_height < clip.1 as f32
@@ -472,10 +629,18 @@ impl TextEngine {
                 let own = glyph_run.style().brush;
                 let brush = tint.map_or(own, |c| [c[0], c[1], c[2], own[3]]);
                 let shift = baseline_shift(brush, size);
+                let whole = size < self.experiment.whole_pixel_below;
+                let light = self.experiment.is_light_small(size, brush);
+                let dark_bit = if light && self.experiment.darken_px() > 0.0 {
+                    4
+                } else {
+                    0
+                };
                 for glyph in glyph_run.positioned_glyphs() {
                     let (x, y) = (ox + glyph.x, (oy + glyph.y).round() + shift);
+                    let x = if whole { x.round() } else { x };
                     let floor_x = x.floor();
-                    let sub = (((x - floor_x) * 4.0) as u8).min(3);
+                    let sub = (((x - floor_x) * 4.0) as u8).min(3) | dark_bit;
                     let key = Key {
                         font: font.data.id(),
                         index: font.index,
@@ -489,13 +654,25 @@ impl TextEngine {
                     if let Some(entry) = self.map.get_mut(&key) {
                         entry.last_used = tick;
                         self.stats.hits += 1;
+                        let lut = match (&self.light_lut, light) {
+                            (Some(light_lut), true) => light_lut,
+                            _ => &self.lut,
+                        };
+                        let tables = tables_for(
+                            entry,
+                            brush,
+                            lut,
+                            &self.blends,
+                            &mut self.native_luts,
+                            grey,
+                        );
                         blit(
                             fb,
                             clip,
                             entry,
                             (floor_x as i32, y as i32),
                             brush,
-                            &self.lut,
+                            tables,
                             premultiplied,
                         );
                         continue;
@@ -510,19 +687,108 @@ impl TextEngine {
                     let Some(entry) = self.map.get(&key) else {
                         continue;
                     };
+                    let lut = match (&self.light_lut, light) {
+                        (Some(light_lut), true) => light_lut,
+                        _ => &self.lut,
+                    };
+                    let tables =
+                        tables_for(entry, brush, lut, &self.blends, &mut self.native_luts, grey);
                     blit(
                         fb,
                         clip,
                         entry,
                         (floor_x as i32, y as i32),
                         brush,
-                        &self.lut,
+                        tables,
                         premultiplied,
                     );
                 }
             }
         }
     }
+}
+
+/// The glyph of `key` from DirectWrite, or `None` to draw it with the toolkit's rasteriser. Its
+/// blend goes into `blends` (once), and the entry points at it.
+#[cfg(windows)]
+fn raster_native(
+    blends: &mut Vec<Blend>,
+    subpixel: Subpixel,
+    tick: u64,
+    key: Key,
+    font: &FontData,
+    coords: impl Iterator<Item = i16>,
+    size: f32,
+) -> Option<Entry> {
+    let coords: Vec<i16> = coords.collect();
+    let x = f32::from(key.sub & 3) / 4.0;
+    let glyph = directwrite::rasterize(font, &coords, key.coords, key.glyph, size, x, subpixel)?;
+    let native = match blends.iter().position(|b| *b == glyph.blend) {
+        Some(i) => i,
+        None if blends.len() < usize::from(u8::MAX) => {
+            blends.push(glyph.blend);
+            blends.len() - 1
+        }
+        None => return None,
+    };
+    Some(Entry {
+        left: glyph.left,
+        top: glyph.top,
+        w: glyph.w,
+        h: glyph.h,
+        pixels: GlyphPixels::Mask,
+        data: glyph.data.into_boxed_slice(),
+        native: native as u8 + 1,
+        last_used: tick,
+    })
+}
+
+/// Off Windows there is no system rasteriser.
+#[cfg(not(windows))]
+fn raster_native(
+    _blends: &mut Vec<Blend>,
+    _subpixel: Subpixel,
+    _tick: u64,
+    _key: Key,
+    _font: &FontData,
+    _coords: impl Iterator<Item = i16>,
+    _size: f32,
+) -> Option<Entry> {
+    None
+}
+
+/// The tables `entry` is blended through for ink `brush`: the engine's own (`lut`) for the
+/// toolkit's glyphs, the system's blend for DirectWrite's, made the first time an ink is drawn
+/// and kept in `native_luts`.
+#[inline]
+fn tables_for<'a>(
+    entry: &Entry,
+    brush: Brush,
+    lut: &'a Lut,
+    blends: &[Blend],
+    native_luts: &'a mut Vec<(NativeKey, Box<[[u8; 256]; 3]>)>,
+    grey: bool,
+) -> [&'a [u8; 256]; 3] {
+    if entry.native == 0 {
+        return lut.tables(brush);
+    }
+    let key = ([brush[0], brush[1], brush[2]], entry.native, grey);
+    let i = match native_luts.iter().position(|(k, _)| *k == key) {
+        Some(i) => i,
+        None => {
+            if native_luts.len() >= MAX_NATIVE_TABLES {
+                native_luts.clear();
+            }
+            let blend = blends
+                .get(usize::from(entry.native) - 1)
+                .copied()
+                .unwrap_or(Blend::DEFAULT);
+            native_luts.push((key, blend.tables(key.0, grey)));
+            native_luts.len() - 1
+        }
+    };
+    let t = &native_luts[i].1;
+    [&t[0], &t[1], &t[2]]
 }
 
 #[inline]
@@ -532,7 +798,7 @@ fn blit(
     entry: &Entry,
     (gx, gy): (i32, i32),
     brush: Brush,
-    lut: &Lut,
+    [lr, lg, lb]: [&[u8; 256]; 3],
     premultiplied: bool,
 ) {
     if entry.w == 0 || entry.h == 0 {
@@ -540,11 +806,6 @@ fn blit(
     }
     let (x0, y0) = (gx + entry.left, gy - entry.top);
     let (w, h) = (entry.w as i32, entry.h as i32);
-    let (lr, lg, lb) = (
-        lut.channel(brush[0]),
-        lut.channel(brush[1]),
-        lut.channel(brush[2]),
-    );
     let bpp = if entry.pixels == GlyphPixels::Mask {
         3
     } else {
@@ -639,7 +900,7 @@ mod tests {
         layout
     }
 
-    const SAMPLE: &str = "The quick brown fox jumps over the lazy dog. Pack my box with five dozen \
+    pub(super) const SAMPLE: &str = "The quick brown fox jumps over the lazy dog. Pack my box with five dozen \
         liquor jugs! 0123456789 (sphinx of black quartz, judge my vow) — Ünïcödé façade, 日本語. ";
 
     #[test]
@@ -676,7 +937,15 @@ mod tests {
         let clip = (0, 0, entry.w as i32, entry.h as i32);
         let at = (-entry.left, entry.top);
         bmp.pixels.fill(0);
-        blit(&mut bmp, clip, &entry, at, [0; 4], &engine.lut, true);
+        blit(
+            &mut bmp,
+            clip,
+            &entry,
+            at,
+            [0; 4],
+            engine.lut.tables([0; 4]),
+            true,
+        );
         let mut edges = 0;
         for (rgba, bgra) in entry
             .data
@@ -718,6 +987,7 @@ mod tests {
                 h: 1,
                 pixels,
                 data: data.into_boxed_slice(),
+                native: 0,
                 last_used: 0,
             };
             let mut bmp = Bitmap::new(2, 1);
@@ -729,7 +999,7 @@ mod tests {
                 &entry,
                 (0, 0),
                 [ink[0], ink[1], ink[2], 255],
-                &lut,
+                lut.tables([ink[0], ink[1], ink[2], 255]),
                 true,
             );
             assert_eq!(&bmp.pixels[..4], &[21, 21, 21, 179]);
@@ -969,6 +1239,35 @@ mod tests {
             println!(
                 "{glyphs} glyphs: {:.1} ns/glyph (draw only, clear subtracted)",
                 (total - clear) / (n * glyphs) as f64 * 1e9
+            );
+        }
+    }
+
+    /// Not a correctness test: `cargo test --release -p mdshared-text text_miss_speed --
+    /// --ignored --nocapture` prints the time of a page of text drawn by a new engine, every
+    /// glyph a cache miss once (with `MDSHARED_DIRECTWRITE=0` or `1` to choose the rasteriser).
+    #[test]
+    #[ignore]
+    fn text_miss_speed() {
+        let text = SAMPLE.repeat(12);
+        let layout = paragraph(&text, 15.0, 1100.0, [30, 30, 30, 255]);
+        let mut fb = Bitmap::new(1200, layout.height().ceil() as u32 + 20);
+        for round in 0..4 {
+            let n = 20;
+            let (mut misses, mut bytes) = (0, 0);
+            let t = std::time::Instant::now();
+            for _ in 0..n {
+                let mut engine = TextEngine::new(4 << 20);
+                fb.clear([255, 255, 255]);
+                engine.draw_layout(&mut fb, &layout, 10.3, 5.0);
+                misses = engine.stats.misses;
+                bytes = engine.stats.bytes;
+            }
+            let total = t.elapsed().as_secs_f64() / n as f64;
+            println!(
+                "round {round}: {misses} misses: {:.2} ms per page, {:.1} us per miss, {bytes} cached bytes",
+                total * 1e3,
+                total / misses as f64 * 1e6
             );
         }
     }
