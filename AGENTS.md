@@ -72,7 +72,9 @@ cargo test --release -p mdshared-md-preview --features server
 cargo clippy --release -p mdshared-app --no-default-features --all-targets -- -D warnings
 ```
 
-Run all ten before you say a code change is done. Keep `host` without `a11y` for the host's
+Run all ten before you say a code change is done. CI's Linux job also runs two scripts first,
+`bash .github/scripts/check-catalogue.sh` and `bash .github/scripts/check-unsafe.sh` (the
+`unsafe` rule below); run them from the repository root. Keep `host` without `a11y` for the host's
 non-accessibility build, and keep the preview server and no-defaults `mdshared-app` checks
 separate so the UI build cannot turn on `mdshared-app`'s default features. The Windows job also
 runs the host's example for two seconds (`cargo run --release -p mdshared-ui --features host,a11y
@@ -128,14 +130,14 @@ is linked or run that way; say so when you report it.
   module (`settings/`, `plan/`, `anim/`).
 - **Nonsense in, nothing out.** Public functions take NaN, infinities, empty lists, zero sizes
   and hand-edited settings lines without panicking, and the tests feed them these.
-- **`unsafe` only at the system's edge.** It lives in the modules that call the OS: `platform`
-  (and `platform/ime`, `platform/recycle`, `platform/child_window`), `snap`, `handover`, `corners`,
-  `place`, `menu_bar`, `open_documents`, `desktop_entry`, `blur/wl`, `shadow/wl`, `mdshared-app/crash`,
-  `mdshared-app/runs/file_id_windows`, `mdshared-app/single_mutex`,
-  `mdshared-app/single/private_unix` and `private_windows`, `mdshared-app/appimage` (and
-  `appimage/runtime`), `mdshared-fetch/winhttp` and `curl`, and the native examples'
-  `examples/child_windows/platform.rs` and `examples/webview_child/platform.rs`. Every block
-  has a `// SAFETY:` line.
+- **`unsafe` only at the system's edge.** It lives in the modules that call the OS (`platform`,
+  `snap`, `mdshared-pty`, `mdshared-fetch/winhttp`, the native examples' `platform.rs`), and in
+  a few tests that must call the system to set a case up. Which files those are is in
+  [.github/unsafe-allowed.txt](.github/unsafe-allowed.txt), one path a line, sorted; CI runs
+  `bash .github/scripts/check-unsafe.sh`, which fails when a file that uses `unsafe` is not in
+  the list, or a listed file no longer uses it. A file's first `unsafe` therefore comes with
+  its line in that list, in sorted order; do not name the modules here. Every block has a
+  `// SAFETY:` line.
   A model, a widget or a parser has none.
 - Logical pixels in every public API; the painter multiplies by the scale and snaps to device
   pixels. Functions that take device pixels say so in their name or doc (`fill_dev`, `blit`).
