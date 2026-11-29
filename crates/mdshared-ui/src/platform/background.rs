@@ -24,6 +24,11 @@
 //! A minimize is made here ([`minimize`], `SW_SHOWMINNOACTIVE`), not by winit: winit's
 //! `SW_MINIMIZE` activates the next window, which would move the foreground.
 //!
+//! A window that is hidden stays hidden through [`minimize`] and [`restore`]: the commands that
+//! change its state (`SW_SHOWMINNOACTIVE`, `SW_MAXIMIZE`, `SW_SHOWNOACTIVATE`) also make it
+//! visible, so each is followed by `SW_HIDE`, as winit does for its own. The window can be on
+//! screen between the two calls.
+//!
 //! The procedure is replaced with `SetWindowLongPtrW` and chained with `CallWindowProcW`, for the
 //! reason [`snap`](crate::snap) gives: `SetWindowSubclass` needs comctl32 version 6.
 //!
@@ -39,11 +44,11 @@ use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CallWindowProcW, DefWindowProcW, GWL_EXSTYLE, GWLP_WNDPROC, GetForegroundWindow,
     GetWindowLongPtrW, GetWindowLongW, GetWindowPlacement, GetWindowThreadProcessId, IsIconic,
-    IsZoomed, MA_NOACTIVATE, STYLESTRUCT, SW_MAXIMIZE, SW_SHOWMINNOACTIVE, SW_SHOWNOACTIVATE,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetWindowLongPtrW, SetWindowLongW,
-    SetWindowPlacement, SetWindowPos, ShowWindow, WINDOWPLACEMENT, WINDOWPOS, WM_MOUSEACTIVATE,
-    WM_NCDESTROY, WM_STYLECHANGING, WM_WINDOWPOSCHANGING, WNDPROC, WPF_RESTORETOMAXIMIZED,
-    WS_EX_NOACTIVATE, WS_EX_TOPMOST,
+    IsWindowVisible, IsZoomed, MA_NOACTIVATE, STYLESTRUCT, SW_HIDE, SW_MAXIMIZE,
+    SW_SHOWMINNOACTIVE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+    SetWindowLongPtrW, SetWindowLongW, SetWindowPlacement, SetWindowPos, ShowWindow,
+    WINDOWPLACEMENT, WINDOWPOS, WM_MOUSEACTIVATE, WM_NCDESTROY, WM_STYLECHANGING,
+    WM_WINDOWPOSCHANGING, WNDPROC, WPF_RESTORETOMAXIMIZED, WS_EX_NOACTIVATE, WS_EX_TOPMOST,
 };
 
 /// A window whose procedure was replaced by [`procedure`], and the one it replaced (winit's).
@@ -158,15 +163,32 @@ pub(crate) fn quietly<R>(f: impl FnOnce() -> R) -> R {
     f()
 }
 
+/// Runs `change`, which may make `window` (of this thread) visible, and hides it again when it
+/// was hidden before.
+fn keeping_hidden(window: HWND, change: impl FnOnce()) {
+    // SAFETY: the call takes a handle by value.
+    let hidden = unsafe { IsWindowVisible(window) } == 0;
+    change();
+    if hidden {
+        // SAFETY: a window of this thread; the command takes no pointer.
+        quietly(|| unsafe { ShowWindow(window, SW_HIDE) });
+    }
+}
+
 /// Minimizes `hwnd` without activating any window (`SW_SHOWMINNOACTIVE`). A maximized window
 /// is restored maximized afterwards, as after winit's own minimize: `SW_SHOWMINNOACTIVE` does not
-/// say so in the window's placement (`WPF_RESTORETOMAXIMIZED`), which is set here. Nothing for a
-/// window that is not of this thread.
+/// say so in the window's placement (`WPF_RESTORETOMAXIMIZED`), which is set here. A hidden
+/// window stays hidden. Nothing for a window that is not of this thread.
 pub(crate) fn minimize(hwnd: isize) {
     let window = hwnd as HWND;
     if !on_this_thread(window) {
         return;
     }
+    keeping_hidden(window, || minimize_shown(window));
+}
+
+/// [`minimize`] for a window of this thread, which it may make visible.
+fn minimize_shown(window: HWND) {
     // SAFETY: a window of this thread; the calls take no pointer.
     let zoomed = unsafe { IsZoomed(window) } != 0;
     // SAFETY: as above.
@@ -193,7 +215,8 @@ pub(crate) fn minimize(hwnd: isize) {
 /// (the placement's `WPF_RESTORETOMAXIMIZED`, by `SW_MAXIMIZE` inside [`quietly`]), else to its
 /// normal place (`SW_SHOWNOACTIVATE`). winit's own restore (`SW_RESTORE`, followed by its rewrite
 /// of the window's style from what it last recorded) leaves a window minimized by [`minimize`] at
-/// its normal size. Nothing for a window that is not minimized or not of this thread.
+/// its normal size. A hidden window stays hidden. Nothing for a window that is not minimized or
+/// not of this thread.
 pub(crate) fn restore(hwnd: isize) {
     let window = hwnd as HWND;
     // SAFETY: the call takes a handle by value; a stale one answers 0.
@@ -206,13 +229,20 @@ pub(crate) fn restore(hwnd: isize) {
         place.length = size_of::<WINDOWPLACEMENT>() as u32;
         GetWindowPlacement(window, &mut place) != 0 && place.flags & WPF_RESTORETOMAXIMIZED != 0
     };
-    if maximized {
-        // SAFETY: a window of this thread; the command takes no pointer.
-        quietly(|| unsafe { ShowWindow(window, SW_MAXIMIZE) });
+    let command = if maximized {
+        SW_MAXIMIZE
     } else {
-        // SAFETY: as above.
-        unsafe { ShowWindow(window, SW_SHOWNOACTIVATE) };
-    }
+        SW_SHOWNOACTIVATE
+    };
+    keeping_hidden(window, || {
+        // SAFETY: a window of this thread; the command takes no pointer.
+        let show = || unsafe { ShowWindow(window, command) };
+        if maximized {
+            quietly(show);
+        } else {
+            show();
+        }
+    });
 }
 
 /// The window procedure in front of winit's for a window kept in the background.
@@ -280,7 +310,8 @@ unsafe extern "system" fn procedure(
 mod tests {
     use super::*;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DestroyWindow, RegisterClassW, SendMessageW, WNDCLASSW, WS_OVERLAPPED,
+        CreateWindowExW, DestroyWindow, GWL_STYLE, RegisterClassW, SWP_FRAMECHANGED, SendMessageW,
+        WNDCLASSW, WS_OVERLAPPED, WS_OVERLAPPEDWINDOW,
     };
 
     /// A hidden top-level window of this thread, with the default procedure standing in for
@@ -379,6 +410,62 @@ mod tests {
             SWP_NOMOVE,
             "the guard ends with the outermost call"
         );
+        // SAFETY: a window of this thread, destroyed once.
+        unsafe { DestroyWindow(hwnd) };
+    }
+
+    /// A hidden window of this thread with a frame that can be maximized, far off every screen
+    /// so that nothing is seen while a state change has it visible.
+    fn framed_window() -> HWND {
+        let hwnd = window();
+        // SAFETY: writes the style and place of a live, hidden window of this thread.
+        unsafe {
+            SetWindowLongW(hwnd, GWL_STYLE, WS_OVERLAPPEDWINDOW as i32);
+            SetWindowPos(
+                hwnd,
+                std::ptr::null_mut(),
+                -20000,
+                -20000,
+                300,
+                200,
+                SWP_NOACTIVATE | SWP_NOZORDER | SWP_FRAMECHANGED,
+            );
+        }
+        hwnd
+    }
+
+    /// Visible, minimized, maximized.
+    fn state(hwnd: HWND) -> (bool, bool, bool) {
+        // SAFETY: each reads the state of a live window of this thread.
+        unsafe {
+            (
+                IsWindowVisible(hwnd) != 0,
+                IsIconic(hwnd) != 0,
+                IsZoomed(hwnd) != 0,
+            )
+        }
+    }
+
+    #[test]
+    fn a_hidden_window_stays_hidden_through_minimize_and_restore() {
+        let hwnd = framed_window();
+        assert!(keep(hwnd as isize));
+        assert_eq!(state(hwnd), (false, false, false));
+        minimize(hwnd as isize);
+        assert_eq!(state(hwnd), (false, true, false));
+        restore(hwnd as isize);
+        assert_eq!(state(hwnd), (false, false, false));
+        // And from maximized, which it comes back as.
+        // SAFETY: a window of this thread; neither command takes a pointer.
+        quietly(|| unsafe {
+            ShowWindow(hwnd, SW_MAXIMIZE);
+            ShowWindow(hwnd, SW_HIDE);
+        });
+        assert_eq!(state(hwnd), (false, false, true));
+        minimize(hwnd as isize);
+        assert_eq!(state(hwnd), (false, true, false));
+        restore(hwnd as isize);
+        assert_eq!(state(hwnd), (false, false, true));
         // SAFETY: a window of this thread, destroyed once.
         unsafe { DestroyWindow(hwnd) };
     }
