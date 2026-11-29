@@ -36,7 +36,7 @@
 //! - no flow control on writing: what is written is queued in memory until the program reads it.
 //!   Output the caller does not take is held back at the program (see [`Pty::take_output`]).
 //!
-//! What was checked and what was not is in the crate's section of `docs/FEATURES.md`. In short:
+//! What was checked and what was not is in `docs/features/t2-pty.md`. In short:
 //! the Windows side runs in the tests; the Unix side is only type-checked.
 
 use std::ffi::{OsStr, OsString};

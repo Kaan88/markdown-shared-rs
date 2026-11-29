@@ -30,7 +30,7 @@
 //! its input keeps its copy of the master until the program ends.
 //!
 //! From Windows this side is only type-checked; its tests (`on_unix` in `tests.rs`) are meant
-//! for CI's Linux and macOS runners (`docs/FEATURES.md`).
+//! for CI's Linux and macOS runners (`docs/features/t2-pty.md`).
 
 use crate::{Command, Exit, Shared};
 use std::fs::File;
