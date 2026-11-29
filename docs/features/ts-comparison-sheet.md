@@ -50,6 +50,11 @@ The columns:
   draws every character from the font in the same cells, box drawing included (the toolkit's
   grid draws those as shapes). Elsewhere the column says "Windows only".
 
+- **TS6 toolkit** (added with TS6 itself, [ts6-directwrite.md](ts6-directwrite.md)): the
+  toolkit as it is after TS6, its own layout and terminal grid with DirectWrite's glyphs. Every
+  other column, and the labels, are drawn with DirectWrite off (`Gfx::set_directwrite(false)`,
+  `CellFont::set_directwrite(false)`), so they show what they showed before.
+
 ## What was added to library code
 
 All of it hidden from the documentation (`#[doc(hidden)]`) and not part of the supported API.
