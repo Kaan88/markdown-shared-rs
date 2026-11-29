@@ -8,8 +8,11 @@
 //!
 //! [`check`] and [`install`] block, so they run on a thread of their own: [`spawn_at_launch`],
 //! [`spawn_check`] and [`spawn_install`] start one and hand the [`Event`] to the shell's `post`,
-//! which sends it to its event loop. The binaries are not code-signed, so the hash in the
-//! manifest, fetched over TLS, is the only integrity check there is.
+//! which sends it to its event loop. The binaries are signed with no certificate (a macOS
+//! bundle is signed ad hoc, which says nothing about who made it), so the hash in the manifest,
+//! fetched over TLS, is the only check of where a download came from. A manifest may also state
+//! the size of the application's file, which is then checked before the hash. What a macOS
+//! bundle is checked for besides, and how it is swapped, is [`crate::bundle`].
 
 /// `eprintln!` for this module, shadowing `std`'s: a stderr that is gone (a closed pipe: os error
 /// 232 on Windows, EPIPE elsewhere) is ignored instead of being a panic, which the applications'
@@ -188,15 +191,16 @@ pub fn installed_files(_app: &App) -> Option<Files> {
     }
 }
 
-/// The `.app` bundle this process runs from, when this copy can update itself: the bundle's
-/// folder can be written to. Not a copy the system runs from a read-only place (an app opened
-/// where it was downloaded, before it was moved), nor a bare executable. The engine, if the
-/// application has one, is inside the bundle. The owner's decision of 2026-11-16 (it was the
-/// download page before).
+/// The `.app` bundle this process runs from, when this copy can update itself: nothing that
+/// `crate::bundle::blocker` knows of stands in the way (the bundle's folder can be written to;
+/// it is not translocated or on a read-only volume, as an app opened where it was downloaded
+/// is). Not a bare executable. The engine, if the application has one, is inside the bundle.
+/// The owner's decision of 2026-11-16 (it was the download page before). Where this is `None`
+/// for a bundle, `crate::bundle::running_blocker` says why.
 #[cfg(target_os = "macos")]
 pub fn installed_files(_app: &App) -> Option<Files> {
     let bundle = bundle_of(&std::env::current_exe().ok()?)?;
-    crate::appimage::folder_is_writable(bundle.parent()?).then_some(Files {
+    crate::bundle::blocker(&bundle).is_none().then_some(Files {
         app: bundle,
         engine: None,
         extras: Vec::new(),
@@ -205,7 +209,7 @@ pub fn installed_files(_app: &App) -> Option<Files> {
 
 /// The bundle `exe` is the executable of (`X.app/Contents/MacOS/exe`), if it is one.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-fn bundle_of(exe: &std::path::Path) -> Option<PathBuf> {
+pub(crate) fn bundle_of(exe: &std::path::Path) -> Option<PathBuf> {
     let macos = exe.parent()?;
     let contents = macos.parent()?;
     let bundle = contents.parent()?;
@@ -213,47 +217,6 @@ fn bundle_of(exe: &std::path::Path) -> Option<PathBuf> {
         && contents.file_name()? == "Contents"
         && bundle.extension()? == "app")
         .then(|| bundle.to_path_buf())
-}
-
-/// Unpacks a release zip (`ditto -c -k --keepParent`, the bundle at its top) and stages the
-/// bundle in it beside `bundle` for [`selfupdate::swap_in`]: only a bundle of the same name with
-/// its `Info.plist` and an executable of the running one's name is taken.
-#[cfg(target_os = "macos")]
-fn stage_bundle(zip: &[u8], bundle: &std::path::Path) -> Result<(), String> {
-    let with = |suffix: &str| {
-        let mut name = bundle.as_os_str().to_os_string();
-        name.push(suffix);
-        PathBuf::from(name)
-    };
-    let (archive, unpacked, staged) = (with(".zip"), with(".unzip"), selfupdate::staged(bundle));
-    for p in [&archive, &unpacked, &staged] {
-        selfupdate::remove_any(p).map_err(|e| e.to_string())?;
-    }
-    let result = (|| {
-        std::fs::write(&archive, zip).map_err(|e| e.to_string())?;
-        let status = std::process::Command::new("/usr/bin/ditto")
-            .args(["-x", "-k"])
-            .arg(&archive)
-            .arg(&unpacked)
-            .stdin(std::process::Stdio::null())
-            .status()
-            .map_err(|e| e.to_string())?;
-        if !status.success() {
-            return Err("the download could not be unpacked".to_string());
-        }
-        let inner = unpacked.join(bundle.file_name().ok_or("no bundle name")?);
-        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-        let exe_name = exe.file_name().ok_or("no executable name")?;
-        if !inner.join("Contents/Info.plist").is_file()
-            || !inner.join("Contents/MacOS").join(exe_name).is_file()
-        {
-            return Err("the download holds no bundle of this application".to_string());
-        }
-        std::fs::rename(&inner, &staged).map_err(|e| e.to_string())
-    })();
-    _ = selfupdate::remove_any(&archive);
-    _ = selfupdate::remove_any(&unpacked);
-    result
 }
 
 #[cfg(any(target_os = "linux", test))]
@@ -439,6 +402,12 @@ fn install_checked(
     #[cfg(not(target_os = "linux"))]
     let pinned = &mut Pinned;
     require_installation(verify(files))?;
+    // A macOS bundle has a way of its own (`crate::bundle`): its lock, checks and swap, and
+    // the removal of its own leftovers while it still holds the lock.
+    #[cfg(target_os = "macos")]
+    if files.app.is_dir() {
+        return install_bundle(offer, files, fetch);
+    }
     #[cfg(target_os = "linux")]
     {
         // Downloads can outlive the window and take minutes. Leave the installation
@@ -472,6 +441,22 @@ fn install_checked(
         }
         result
     }
+}
+
+/// The installation of a macOS `.app` bundle, which comes as a zip of it. The size and the
+/// SHA-256 are checked before anything is written; everything after that is
+/// [`crate::bundle`]'s.
+#[cfg(target_os = "macos")]
+fn install_bundle(offer: &Offer, files: &Files, fetch: Fetch) -> Result<(), String> {
+    let pairs = download_pairs(offer, files)?;
+    let [(download, target)] = pairs[..] else {
+        return Err("a bundle is one file".to_string());
+    };
+    if let Some(blocker) = crate::bundle::blocker(&files.app) {
+        return Err(blocker.to_string());
+    }
+    let (target, zip) = checked_download(download, target, fetch)?;
+    crate::bundle::macos::install(target, &zip)
 }
 
 fn require_installation(verified: bool) -> Result<(), String> {
@@ -539,12 +524,6 @@ fn stage_and_swap<'a>(
         let (target, bytes) = download?;
         // A download may take minutes; do not stage beside a path that changed while waiting.
         require_installation(verify(files))?;
-        // A macOS bundle comes as a zip of it.
-        #[cfg(target_os = "macos")]
-        if target.is_dir() {
-            stage_bundle(&bytes, target)?;
-            continue;
-        }
         let staged = selfupdate::staged(target);
         #[cfg(target_os = "linux")]
         {
@@ -640,6 +619,13 @@ pub fn clean_up(files: &Files) {
 
 fn clean_up_checked(files: &Files, verify: impl Fn(&Files) -> bool) {
     if !verify(files) {
+        return;
+    }
+    // A bundle's leftovers are removed only under its install lock: while another copy is
+    // installing, what looks left over is what it is working on.
+    #[cfg(target_os = "macos")]
+    if files.app.is_dir() {
+        crate::bundle::macos::clean_up(&files.app);
         return;
     }
     // AppImage leftovers are this account's plain files, never directories to be removed

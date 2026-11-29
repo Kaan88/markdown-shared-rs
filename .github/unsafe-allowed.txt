@@ -1,6 +1,7 @@
 crates/mdshared-app/examples/crash.rs
 crates/mdshared-app/src/appimage.rs
 crates/mdshared-app/src/appimage/runtime.rs
+crates/mdshared-app/src/bundle/macos/sys.rs
 crates/mdshared-app/src/crash.rs
 crates/mdshared-app/src/dirlist_tests.rs
 crates/mdshared-app/src/runs/file_id_windows.rs
