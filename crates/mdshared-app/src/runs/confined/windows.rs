@@ -27,13 +27,17 @@ use windows_sys::Wdk::Storage::FileSystem::{
     FILE_OPEN_FOR_BACKUP_INTENT, FILE_OPEN_REPARSE_POINT, FILE_RENAME_INFORMATION,
     FILE_SYNCHRONOUS_IO_NONALERT, FileRenameInformation, NtCreateFile, NtSetInformationFile,
 };
-use windows_sys::Win32::Foundation::{HANDLE, RtlNtStatusToDosError, UNICODE_STRING};
+use windows_sys::Win32::Foundation::{
+    ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED, HANDLE, RtlNtStatusToDosError, UNICODE_STRING,
+};
 use windows_sys::Win32::Storage::FileSystem::{
     DELETE, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_READONLY,
-    FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_TAG_INFO, FILE_DISPOSITION_INFO,
-    FILE_FLAG_BACKUP_SEMANTICS, FILE_GENERIC_WRITE, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES,
-    FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE, FileAttributeTagInfo,
-    FileDispositionInfo, GetFileInformationByHandleEx, SYNCHRONIZE, SetFileInformationByHandle,
+    FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_TAG_INFO, FILE_DISPOSITION_FLAG_DELETE,
+    FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE, FILE_DISPOSITION_FLAG_POSIX_SEMANTICS,
+    FILE_DISPOSITION_INFO, FILE_DISPOSITION_INFO_EX, FILE_FLAG_BACKUP_SEMANTICS,
+    FILE_GENERIC_WRITE, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE,
+    FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE, FileAttributeTagInfo, FileDispositionInfo,
+    FileDispositionInfoEx, GetFileInformationByHandleEx, SYNCHRONIZE, SetFileInformationByHandle,
 };
 use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
 
@@ -199,9 +203,57 @@ fn plain_folder(dir: File) -> io::Result<File> {
     Ok(dir)
 }
 
-/// Marks an open file to be removed when its last handle closes, which for a file just made
-/// here is when this one does.
+/// Removes an open file or empty folder, as the standard library's removals do: the name goes
+/// as soon as this handle closes, though others have it open (with delete sharing: a preview, a
+/// virus scanner, a reader), and the read-only attribute does not stand in the way. A system or
+/// file system that does not know that way ([`removes_the_old_way`]) is asked the old way,
+/// where the name stays until the last handle closes and a read-only file is refused.
 fn remove_on_close(file: &File) -> io::Result<()> {
+    or_the_old_way(remove_posix(file), || remove_when_last_closed(file))
+}
+
+/// What `first` gave, or what `old` gives when `first` says the way it asked is not known here.
+fn or_the_old_way(first: io::Result<()>, old: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
+    match first {
+        Err(e) if removes_the_old_way(&e) => old(),
+        other => other,
+    }
+}
+
+/// Whether the failure says the information class or one of its flags is not known: a Windows
+/// before 10 version 1809, or a file system (FAT, many network shares) without it.
+fn removes_the_old_way(e: &io::Error) -> bool {
+    [ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED]
+        .iter()
+        .any(|&code| e.raw_os_error() == Some(code as i32))
+}
+
+/// `FileDispositionInfoEx`: delete, with POSIX semantics, whatever the read-only attribute says.
+fn remove_posix(file: &File) -> io::Result<()> {
+    let info = FILE_DISPOSITION_INFO_EX {
+        Flags: FILE_DISPOSITION_FLAG_DELETE
+            | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS
+            | FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE,
+    };
+    // SAFETY: `file`'s handle is live and was opened with `DELETE`; `info` is a live struct of
+    // the size passed, which is the one this information class reads.
+    let ok = unsafe {
+        SetFileInformationByHandle(
+            file.as_raw_handle(),
+            FileDispositionInfoEx,
+            (&raw const info).cast(),
+            size_of::<FILE_DISPOSITION_INFO_EX>() as u32,
+        )
+    };
+    if ok == 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
+}
+
+/// `FileDispositionInfo`: marks the file to be removed when its last handle closes.
+fn remove_when_last_closed(file: &File) -> io::Result<()> {
     let info = FILE_DISPOSITION_INFO { DeleteFile: 1 };
     // SAFETY: `file`'s handle is live and was opened with `DELETE`; `info` is a live struct of
     // the size passed, which is the one this information class reads.
@@ -322,8 +374,8 @@ impl Folder {
     }
 
     /// Removes `name` from the folder: a file, or with `folder` an empty folder. It is opened
-    /// by handle as itself and marked to go when that handle closes, so a link under the name
-    /// is what goes, not what it leads to.
+    /// by handle as itself and removed by that handle ([`remove_on_close`]), so a link under
+    /// the name is what goes, not what it leads to.
     pub(super) fn remove(&self, name: &OsStr, folder: bool) -> io::Result<()> {
         let options = if folder {
             FILE_DIRECTORY_FILE | FILE_OPEN_FOR_BACKUP_INTENT
@@ -558,6 +610,76 @@ mod tests {
         } else {
             Ok(())
         }
+    }
+
+    #[test]
+    fn a_read_only_file_is_removed() {
+        let dir = scratch("read-only");
+        let file = dir.join("note.md");
+        std::fs::write(&file, "x").unwrap();
+        let mut permissions = std::fs::metadata(&file).expect("there").permissions();
+        permissions.set_readonly(true);
+        std::fs::set_permissions(&file, permissions).expect("read-only");
+        let folder = Folder::open(&dir, &[]).expect("reached");
+        folder
+            .remove(OsStr::new("note.md"), false)
+            .expect("removed");
+        assert!(std::fs::symlink_metadata(&file).is_err());
+        drop(folder);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// As a preview or a virus scanner holds it: the name is gone at once all the same, so the
+    /// folder it was in is empty and can be removed while the other handle is still open.
+    #[test]
+    fn a_file_another_has_open_is_gone_by_name_at_once_and_its_folder_can_be_removed() {
+        let dir = scratch("open-elsewhere");
+        let sub = dir.join("Sub");
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::write(sub.join("note.md"), "x").unwrap();
+        let reader = File::open(sub.join("note.md")).expect("opened");
+        let inside = Folder::open(&dir, &[OsString::from("Sub")]).expect("reached");
+        inside
+            .remove(OsStr::new("note.md"), false)
+            .expect("removed");
+        assert_eq!(std::fs::read_dir(&sub).unwrap().count(), 0);
+        drop(inside);
+        let top = Folder::open(&dir, &[]).expect("reached");
+        top.remove(OsStr::new("Sub"), true).expect("the folder");
+        assert!(!sub.exists());
+        drop(reader);
+        drop(top);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The old way is taken for the two codes that say the new one is not known, and for no
+    /// other; when it is taken, it does remove.
+    #[test]
+    fn the_old_way_of_removing_is_taken_only_where_the_new_one_is_not_known() {
+        let dir = scratch("old-way");
+        for code in [ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED] {
+            let path = dir.join("note.md");
+            std::fs::write(&path, "x").unwrap();
+            let doomed = OpenOptions::new()
+                .access_mode(DELETE)
+                .open(&path)
+                .expect("opened");
+            let refused = Err(io::Error::from_raw_os_error(code as i32));
+            or_the_old_way(refused, || remove_when_last_closed(&doomed)).expect("the old way");
+            drop(doomed);
+            assert!(!path.exists(), "{code}");
+        }
+        for e in [
+            io::Error::from_raw_os_error(5),
+            io::Error::from_raw_os_error(145),
+            io::Error::other("no code"),
+        ] {
+            let kind = e.kind();
+            let got = or_the_old_way(Err(e), || panic!("not the old way"));
+            assert_eq!(got.expect_err("as it was").kind(), kind);
+        }
+        or_the_old_way(Ok(()), || panic!("not the old way")).expect("done already");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

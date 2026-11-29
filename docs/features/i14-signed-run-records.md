@@ -255,7 +255,13 @@ itself are made like its writes, by handle from the library folder down, or from
 the group's library file names when the file lies there: the group's library file when the
 run made it, the folders the run made (only while empty), and the notes and pictures when the
 application calls `undo`, which removes them for good. A link under the name is what goes,
-never what it leads to. An application that calls `undo_with` with a bin of its own (the
+never what it leads to. On Windows a removal by handle is the one the standard library makes
+(`FileDispositionInfoEx` with POSIX semantics, ignoring the read-only attribute): a read-only
+file goes, and so does the name of a file a preview or a virus scanner has open, at once, so
+its folder can be removed after it. Where that is not known (`ERROR_INVALID_PARAMETER`,
+`ERROR_NOT_SUPPORTED`: an old Windows, some file systems) the old `FileDispositionInfo` is
+used, which refuses a read-only file and keeps an open one's name until it is closed. An
+application that calls `undo_with` with a bin of its own (the
 Recycle Bin) has its bin take the notes and pictures by path, as before; see the threat model.
 
 **Why a move is refused whole.** A move is undone by the application's own file mover
