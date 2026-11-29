@@ -250,3 +250,15 @@ fn the_damage_is_the_area_and_the_menu_before_and_after() {
         Damage::Rects([Some(area), Some(placed), None])
     );
 }
+
+#[test]
+fn an_empty_commit_from_the_window_leaves_the_selection() {
+    for managed in [false, true] {
+        let mut r = Rig::new("hello world");
+        r.a.select_range(0..5);
+        let (o, _) = route(&mut r, managed, true, Event::Text(String::new()));
+        assert_eq!(o, Outcome::Unused);
+        assert_eq!(r.a.text(), "hello world");
+        assert_eq!(r.a.selection(), 0..5);
+    }
+}

@@ -323,3 +323,91 @@ fn textarea_sheet() {
         bmp.write_png(&out.join(file)).unwrap();
     }
 }
+
+#[test]
+fn the_selection_stays_marked_while_an_input_method_composes_and_not_over_the_preedit() {
+    let mut g = gfx();
+    let mut a = TextArea::with_text("abcdef");
+    a.set_caret(1);
+    let one = a.caret_rect(&mut g, inset()).unwrap().x;
+    let cell = one - inset().rect.x;
+    // The pixels of the chars `from..to` of the line as drawn.
+    let cells = |bmp: &Bitmap, from: f32, to: f32| -> Vec<Rgb> {
+        let x0 = (10.0 + from * cell) as usize + 1;
+        let x1 = (10.0 + to * cell) as usize - 1;
+        (12..24)
+            .flat_map(|y| (x0..x1).map(move |x| pixel(bmp, x, y)))
+            .collect()
+    };
+    let pre = crate::textfield::Preedit::new("XY".into(), None);
+    // (anchor, caret, where the selected chars are drawn, where the preedit is)
+    for (anchor, caret, selected, composed) in [(1, 3, 1.0, 3.0), (3, 1, 3.0, 1.0)] {
+        a.set_caret(caret);
+        a.set_preedit(pre.clone());
+        let (plain, _) = render(&mut a, &mut g, &LIGHT, true, false);
+        a.set_selection(anchor, caret);
+        let (marked, _) = render(&mut a, &mut g, &LIGHT, true, false);
+        assert_ne!(
+            cells(&plain, selected, selected + 2.0),
+            cells(&marked, selected, selected + 2.0),
+            "caret {caret}: the selection is marked"
+        );
+        assert_eq!(
+            cells(&plain, composed, composed + 2.0),
+            cells(&marked, composed, composed + 2.0),
+            "caret {caret}: the preedit is not"
+        );
+        a.set_preedit(None);
+    }
+}
+
+#[test]
+fn a_paragraph_loses_the_height_of_a_preedit_that_goes_without_an_edit() {
+    type Drop = fn(&mut Rig);
+    let drops: [(&str, Drop); 6] = [
+        ("cancelled", |r| {
+            r.a.set_preedit(None);
+        }),
+        ("empty commit", |r| {
+            r.a.commit_ime("");
+        }),
+        ("read-only", |r| r.a.set_read_only(true)),
+        ("pressed elsewhere", |r| {
+            r.press((5.0, 290.0), Default::default());
+        }),
+        ("caret moved", |r| {
+            let end = r.a.text().len();
+            r.a.set_caret(end);
+            r.a.set_preedit(None);
+        }),
+        ("edit elsewhere", |r| {
+            let end = r.a.text().len();
+            r.a.replace_range(end..end, "!");
+        }),
+    ];
+    for (name, drop) in drops {
+        let mut r = Rig::new("ab\ncd");
+        let height = |r: &mut Rig| {
+            let geo = r.a.geo(r.area).unwrap();
+            r.a.total_height(&geo)
+        };
+        r.a.caret_rect(&mut r.gfx, r.area);
+        let plain = height(&mut r);
+        r.a.set_preedit(crate::textfield::Preedit::new("w ".repeat(100), None));
+        r.a.caret_rect(&mut r.gfx, r.area);
+        assert!(height(&mut r) > plain, "{name}: the preedit wraps");
+        drop(&mut r);
+        // Within a pixel: a forgotten paragraph counts by its estimate until it is shaped.
+        assert!((height(&mut r) - plain).abs() < 1.0, "{name}");
+    }
+    // A preedit that moves with the caret leaves no height behind either.
+    let mut r = Rig::new("ab\ncd");
+    let geo = r.a.geo(r.area).unwrap();
+    r.a.set_preedit(crate::textfield::Preedit::new("w ".repeat(100), None));
+    r.a.caret_rect(&mut r.gfx, r.area);
+    let one = r.a.total_height(&geo);
+    r.a.set_caret(5);
+    r.a.caret_rect(&mut r.gfx, r.area);
+    let geo = r.a.geo(r.area).unwrap();
+    assert!((r.a.total_height(&geo) - one).abs() < 1.0);
+}

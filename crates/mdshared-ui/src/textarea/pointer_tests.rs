@@ -304,3 +304,53 @@ fn the_cursor_is_the_i_beam_over_the_text_and_the_callers_elsewhere() {
     assert_eq!(r.a.cursor_at(&mut r.gfx, r.area, (410.0, 10.0)), None);
     assert_eq!(r.a.cursor_at(&mut r.gfx, r.area, (f32::NAN, 10.0)), None);
 }
+
+#[test]
+fn a_text_changed_under_a_held_double_or_triple_press_ends_the_drag() {
+    type Change = fn(&mut TextArea);
+    let changes: [(&str, Change); 4] = [
+        ("set_text", |a| a.set_text("x")),
+        ("replace_range", |a| {
+            a.replace_range(0..a.text().len(), "x");
+        }),
+        ("insert", |a| {
+            a.select_all();
+            a.insert("x");
+        }),
+        ("undo", |a| {
+            a.undo();
+        }),
+    ];
+    for presses in [2, 3] {
+        for (name, change) in changes {
+            let mut r = Rig::new("");
+            // One undo step that leaves a short text when it is undone.
+            r.a.insert("hello world\nsecond line\nthird");
+            let at = (60.0, 8.0);
+            r.press(at, none());
+            for _ in 1..presses {
+                r.release(at);
+                r.press_again(at);
+            }
+            assert!(r.a.has_selection() && r.a.is_dragging());
+            change(&mut r.a);
+            assert!(!r.a.is_dragging(), "{name}");
+            let after = r.a.caret();
+            r.drag((200.0, 8.0));
+            r.release((200.0, 400.0));
+            assert_eq!(r.a.caret(), after, "{name}");
+            let _ = r.a.selected_text();
+        }
+    }
+}
+
+#[test]
+fn setting_the_text_closes_the_edit_menu() {
+    let mut r = Rig::new("hello");
+    r.a.select_all();
+    r.a.secondary_press_with(&mut r.gfx, r.area, (10.0, 8.0), &mut r.clip);
+    assert!(r.a.menu_open());
+    // Its Cut and Copy were enabled for a selection that the new text does not have.
+    r.a.set_text("other");
+    assert!(!r.a.menu_open());
+}

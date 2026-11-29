@@ -55,6 +55,8 @@ pub(super) struct Measure {
     key: Option<Key>,
     heights: Vec<f32>,
     widths: Vec<f32>,
+    /// The paragraph whose kept height and width include a preedit.
+    composed: Option<usize>,
 }
 
 impl Measure {
@@ -62,12 +64,30 @@ impl Measure {
     pub(super) fn reset(&mut self, paras: usize) {
         self.heights = vec![f32::NAN; paras];
         self.widths = vec![f32::NAN; paras];
+        self.composed = None;
+    }
+
+    /// Forgets what was measured with a preedit in it: the preedit changed, moved or went.
+    pub(super) fn forget_composed(&mut self) {
+        if let Some(i) = self.composed.take() {
+            if let Some(h) = self.heights.get_mut(i) {
+                *h = f32::NAN;
+            }
+            if let Some(w) = self.widths.get_mut(i) {
+                *w = f32::NAN;
+            }
+        }
     }
 
     /// The paragraphs `old` became `new` paragraphs, not measured yet.
     pub(super) fn splice(&mut self, old: Range<usize>, new: usize) {
         let fresh = std::iter::repeat_n(f32::NAN, new);
         let old = old.start.min(self.heights.len())..old.end.min(self.heights.len());
+        self.composed = match self.composed {
+            Some(c) if c >= old.end => Some(c - old.len() + new),
+            Some(c) if c >= old.start => None,
+            c => c,
+        };
         self.heights.splice(old.clone(), fresh.clone());
         self.widths.splice(old, fresh);
     }
@@ -141,6 +161,16 @@ impl Shaped {
         }
         match self.pre {
             Some((p, len)) if d > p => d + len,
+            _ => d,
+        }
+    }
+
+    /// Where a range that starts at byte `at` is drawn from: [`display`](Self::display), but
+    /// past a preedit put in at that byte, which is not part of the range.
+    pub(super) fn display_from(&self, at: usize) -> usize {
+        let d = self.display(at);
+        match self.pre {
+            Some((p, len)) if d == p => p + len,
             _ => d,
         }
     }
@@ -258,6 +288,11 @@ impl TextArea {
             self.measure.key = key;
             self.measure.reset(self.buf.paras());
         }
+        // A preedit that went, or moved with the caret, since its paragraph was measured.
+        let composing = self.preedit.as_ref().map(|_| self.buf.para_of(self.caret));
+        if self.measure.composed != composing {
+            self.measure.forget_composed();
+        }
         Some(geo)
     }
 
@@ -294,6 +329,10 @@ impl TextArea {
             .as_ref()
             .filter(|_| pre && range.start <= self.caret && self.caret <= range.end);
         if let Some(p) = composing {
+            if self.measure.composed != Some(i) {
+                self.measure.forget_composed();
+                self.measure.composed = Some(i);
+            }
             let d = shaped.display(self.caret);
             display.insert_str(d, &p.text);
             shaped.pre = Some((d, p.text.len()));

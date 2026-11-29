@@ -123,7 +123,7 @@ impl TextArea {
             if a >= b {
                 continue;
             }
-            let (da, db) = (s.display(a), s.display(b));
+            let (da, db) = (s.display_from(a), s.display(b));
             for l in &s.lines {
                 l.cells.spans(da..db, |sp| {
                     out.push(Rect::new(

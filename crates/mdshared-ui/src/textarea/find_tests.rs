@@ -241,3 +241,31 @@ fn ctrl_f_asks_for_the_bar_and_f3_steps_through_the_matches() {
         "a selection over a line break seeds nothing"
     );
 }
+
+#[test]
+fn a_replacement_past_the_maximum_length_is_refused_whole() {
+    let mut a = TextArea::with_text("ab ab ab").max_chars(10);
+    a.set_find("ab", FindOptions::default());
+    // Three more chars each: one fits in the two to spare only if it grows by at most two.
+    a.find_next();
+    let sel = a.selection();
+    assert!(!a.replace("abcde"));
+    assert_eq!(a.text(), "ab ab ab");
+    assert_eq!(a.selection(), sel, "the refused match stays selected");
+    // Two chars each would be six more in all: none is made, not only the first.
+    assert_eq!(a.replace_all("abcd"), 0);
+    assert_eq!(a.text(), "ab ab ab");
+    assert_eq!(a.undo_steps(), 0);
+    // Exactly to the maximum is allowed.
+    assert!(a.replace("abcd"));
+    assert_eq!(a.char_count(), 10);
+    a.undo();
+    // A text already longer takes replacements that do not make it longer.
+    a.set_max_chars(Some(3));
+    assert_eq!(a.replace_all("abc"), 0);
+    assert_eq!(a.replace_all("cd"), 3);
+    assert_eq!(a.text(), "cd cd cd");
+    a.set_find("cd", FindOptions::default());
+    assert_eq!(a.replace_all(""), 3);
+    assert_eq!(a.text(), "  ");
+}

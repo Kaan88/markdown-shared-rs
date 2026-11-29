@@ -93,8 +93,10 @@
 //!
 //! [`TextArea::set_preedit`] shows what an input method composes, drawn inline at the caret and
 //! underlined, the input method's clause marked; [`TextArea::draw`] returns the caret's rectangle
-//! (the input method's caret while composing) for [`Cx::set_ime_focus`](crate::host::Cx::set_ime_focus).
-//! A commit ([`TextArea::commit_ime`]) inserts as typing does; the hosted route drops the preedit
+//! (the input method's caret while composing; a selection stays marked, as what a commit
+//! replaces) for [`Cx::set_ime_focus`](crate::host::Cx::set_ime_focus).
+//! A commit ([`TextArea::commit_ime`]) inserts as typing does (an empty one leaves the text and
+//! the selection alone); the hosted route drops the preedit
 //! on [`Event::ImeDisabled`](crate::host::Event::ImeDisabled), when the area loses the keyboard,
 //! and when the menu opens.
 //!
@@ -409,7 +411,10 @@ impl TextArea {
 
     /// Replaces the text (cleaned: see the [module](self)), caret at the start, nothing
     /// selected, the view at the top, the history and the preedit emptied. The find query stays,
-    /// and its matches are found again.
+    /// and its matches are found again. A held press ends, as it does after any change of the
+    /// text: its drag was measured in the text that was there. The edit menu closes: its items
+    /// were enabled for that text. A caller that redraws by parts takes
+    /// [`edit_menu_bounds`](Self::edit_menu_bounds) first.
     pub fn set_text(&mut self, text: &str) {
         self.buf.set(buffer::clean(text));
         self.caret = 0;
@@ -418,6 +423,8 @@ impl TextArea {
         self.goal = None;
         self.preedit = None;
         self.history.clear();
+        self.pointer.cancel();
+        self.menu = None;
         self.scroll = Scroll::default();
         self.measure.reset(self.buf.paras());
         self.finder.rescan(self.buf.text());
@@ -486,12 +493,17 @@ impl TextArea {
             .filter(|_| !self.read_only);
         let changed = self.preedit != preedit;
         self.restart |= changed;
+        if changed {
+            self.measure.forget_composed();
+        }
         self.preedit = preedit;
         changed
     }
 
     /// Ends a composition with `text`: the preedit goes, and the text is inserted as typed text
-    /// is. True when the text changed.
+    /// is. An empty commit, or one of only control characters, ends the composition and leaves
+    /// the text and the selection alone. True when the text changed; a preedit can disappear
+    /// even when this returns false.
     pub fn commit_ime(&mut self, text: &str) -> bool {
         self.preedit = None;
         self.type_text(text)
@@ -558,6 +570,9 @@ mod edit_tests;
 #[cfg(test)]
 #[path = "textarea/find_tests.rs"]
 mod find_tests;
+#[cfg(test)]
+#[path = "textarea/fuzz_tests.rs"]
+mod fuzz_tests;
 #[cfg(all(test, feature = "host"))]
 #[path = "textarea/hosted_tests.rs"]
 mod hosted_tests;

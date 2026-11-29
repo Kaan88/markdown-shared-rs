@@ -66,6 +66,23 @@ right-click menu. The application owns the focus, the frame, the find bar and th
   clipboard text, as the field refuses one past its 64 KiB. It is plain text, cleaned as typed
   text is. The maximum length (in chars, kept as a running count) cuts typing and pasting on a
   cluster boundary. A text set longer than the maximum stays as it is and can only get shorter.
+  What fits in part replaces the selection; when nothing fits, nothing changes and the
+  selection stays. A clipboard with nothing to paste (none, empty, only control characters)
+  changes nothing either, and Ctrl+V is then left to the caller (`Outcome::Unused`).
+  On Linux a clipboard that holds no text at all cannot be told from one too long to read, so
+  there Ctrl+V answers `Taken`; nothing changes either way.
+  Replace and replace all are not cut: one that would make the text longer than the maximum is
+  refused whole (replace all replaces all or none), because a cut one would leave a word half
+  written. `replace_range` is not limited.
+- **An empty commit is not a delete.** An input method may commit an empty string, and committed
+  text of only control characters cleans to nothing. Both end the composition and leave the text
+  and the selection alone, as `textfield` does. `insert("")` is the explicit call that deletes
+  a selection.
+- **A change of the text ends a held press**, and `set_text` also closes the edit menu: both
+  held things that belong to the old text.
+- **Composing over a selection.** The selection stays marked beside the preedit, so what a
+  commit will replace shows. A paragraph measured with a preedit is measured again after the
+  preedit goes or moves.
 - **Find is a model; the bar is the application's.** No bar in this toolkit is laid out by its
   module, and Barbican will put the bar in its composer's header. So the area keeps the query,
   the options (match case, whole word), and every match as sorted byte ranges, one paragraph at
@@ -134,10 +151,11 @@ fewer than 40 paragraphs, a keystroke at most 2, Ctrl+End fewer than 120 in all,
 
 ## What was run and what was not
 
-- Tests: 67 in `textarea` (buffer, edits and undo, find, keys, pointer, drawing by pixels, the
+- Tests: 77 in `textarea` (buffer, edits and undo, find, keys, pointer, drawing by pixels, the
   host route and the shaping count), plus the `a11y` node's test. Pseudo-random checks: the
   paragraph index against a count, undo-all and redo-all after 300 random edits, and find's
-  matches against a whole new search after 600 random edits. Nonsense input: a NaN, infinite,
+  matches against a whole new search after 600 random edits, and 300 seeds of 60 mixed edits,
+  replacements and finds over text that is awkward to fold and cut. Nonsense input: a NaN, infinite,
   zero or negative area and size, an empty text, a zero-width view.
 - `cargo test -p mdshared-ui --features host --lib`: all passed. The release runs and clippy are
   listed in the commit messages.
