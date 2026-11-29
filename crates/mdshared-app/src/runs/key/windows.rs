@@ -403,7 +403,7 @@ mod tests {
         std::fs::remove_file(&path).expect("removed");
         assert!(another_accounts(&path).is_err());
         assert!(own(&path).is_err());
-        assert!(another_accounts(Path::new("a b")).is_err());
+        assert!(another_accounts(Path::new("a\0b")).is_err());
     }
 
     /// The user's own account is a user, and is in its own token; the Administrators are not a
