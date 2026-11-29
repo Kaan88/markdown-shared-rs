@@ -429,6 +429,16 @@ impl FramedField {
     /// [`Edited`](crate::textfield::FieldOutcome::Edited), another control losing the focus on
     /// [`Focus`](crate::textfield::FieldOutcome::Focus)) is the application's to redraw.
     ///
+    /// **Before the first draw.** A field that has the keyboard but has not been drawn yet (a
+    /// sign-in dialog that has just opened, and a user already typing) must still be given its
+    /// events: pass [`Rect::default`] for `r`, and do not skip the field because no draw has
+    /// recorded its rectangle. Keys, typing, committed text, paste and Escape are applied as
+    /// they are to a drawn field and are there when it draws; a change asks for the whole window
+    /// to be drawn, since there is no rectangle to ask for. Pointer events find nothing to hit
+    /// and come back [`FieldOutcome::Unused`](crate::textfield::FieldOutcome::Unused). With the
+    /// host's input method ([`Cx::set_ime_focus`](crate::host::Cx::set_ime_focus)), give the
+    /// caret's place again once the first draw has made it known.
+    ///
     /// Outside an event (during [`App::draw`](crate::host::App::draw), where the host lends no
     /// `Gfx`) it does nothing and answers
     /// [`FieldOutcome::Unused`](crate::textfield::FieldOutcome::Unused).
@@ -565,6 +575,10 @@ impl FramedField {
         if !changed && before == after {
             return Damage::Nothing;
         }
+        if changed && self.damage_rect(r).is_none() {
+            // The field changed and nobody has said where it is (not drawn yet).
+            return Damage::All;
+        }
         Damage::Rects([self.damage_rect(r), before, after])
     }
 }
@@ -577,7 +591,8 @@ pub(crate) enum Damage {
     Nothing,
     /// These rectangles: the field's, and the edit menu's before and after the event.
     Rects([Option<Rect>; 3]),
-    /// The whole window (an edit menu not placed yet).
+    /// The whole window (an edit menu not placed yet, or a field that changed and has no
+    /// rectangle to ask for).
     All,
 }
 

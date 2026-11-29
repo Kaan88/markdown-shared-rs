@@ -325,3 +325,134 @@ fn closing_the_edit_menu_damages_the_field_and_where_the_menu_was() {
         );
     }
 }
+
+/// The rectangle of a field that has not been drawn yet: the application learns where its
+/// field is from the layout its draw records, and until then it has nothing better to give.
+const UNDRAWN: Rect = Rect::new(0.0, 0.0, 0.0, 0.0);
+
+impl Rig {
+    /// A new, focused, empty field, as a dialog that has just opened has.
+    fn just_opened() -> Self {
+        let mut r = Rig::new();
+        r.framed = FramedField::new();
+        r
+    }
+
+    /// One event for a field that is not drawn yet, with the damage `on_event` would ask for.
+    fn early(&mut self, mods: Mods, event: Event) -> (FieldOutcome, Damage) {
+        let before = self.input.edit_menu_bounds();
+        let (outcome, redraw) = self.framed.route(
+            &mut self.input,
+            &mut self.gfx,
+            UNDRAWN,
+            1.0,
+            true,
+            mods,
+            self.clock.now(),
+            &event,
+        );
+        let damage = self
+            .framed
+            .damage(&self.input, UNDRAWN, before, redraw || outcome.redraw());
+        (outcome, damage)
+    }
+
+    /// The field drawn in its place, focused with the caret on.
+    fn drawn(&mut self) -> Vec<u8> {
+        let mut bmp = Bitmap::new(440, 80);
+        let look = Look {
+            focused: true,
+            ..Look::default()
+        };
+        draw(
+            &mut Painter::new(&mut bmp, &mut self.gfx, 1.0),
+            &LIGHT,
+            FIELD,
+            &mut self.framed,
+            look,
+            true,
+        );
+        bmp.pixels
+    }
+}
+
+fn pressed(name: Option<KeyName>, mods: Mods, text: Option<&str>) -> Event {
+    Event::Key(KeyPress {
+        name,
+        mods,
+        text: text.map(str::to_owned),
+        repeat: false,
+    })
+}
+
+#[test]
+fn typing_and_paste_before_the_first_draw_are_there_when_the_field_draws() {
+    let _clipboard = crate::textfield::paste_fixture("ple.org");
+    let none = Mods::default();
+    let ctrl = Mods { ctrl: true, ..none };
+    let mut r = Rig::just_opened();
+    for (c, name) in [("r", 'r'), ("x", 'x')] {
+        let key = pressed(Some(KeyName::Char(name)), none, Some(c));
+        assert_eq!(r.early(none, key), (FieldOutcome::Edited, Damage::All));
+    }
+    let back = pressed(Some(KeyName::Backspace), none, None);
+    assert_eq!(r.early(none, back), (FieldOutcome::Edited, Damage::All));
+    // Committed text, as an input method or an emoji panel sends it.
+    let text = Event::Text("@exam".into());
+    assert_eq!(r.early(none, text), (FieldOutcome::Edited, Damage::All));
+    let paste = pressed(Some(KeyName::Char('v')), ctrl, None);
+    assert_eq!(r.early(ctrl, paste), (FieldOutcome::Edited, Damage::All));
+    // A caret move changes what is drawn too, so it asks for a frame as an edit does.
+    let home = pressed(Some(KeyName::Home), none, None);
+    assert_eq!(r.early(none, home), (FieldOutcome::Redraw, Damage::All));
+    let end = pressed(Some(KeyName::End), none, None);
+    assert_eq!(r.early(none, end), (FieldOutcome::Redraw, Damage::All));
+    assert_eq!(r.framed.text(), "r@example.org");
+
+    let mut set = Rig::just_opened();
+    set.framed.field_mut().set_text("r@example.org");
+    assert_eq!(r.drawn(), set.drawn());
+}
+
+#[test]
+fn escape_clears_before_the_first_draw_and_enter_stays_the_callers() {
+    let none = Mods::default();
+    let mut r = Rig::just_opened();
+    r.framed.set_escape_clears(true);
+    r.early(none, Event::Text("abc".into()));
+    assert_eq!(
+        r.early(none, pressed(Some(KeyName::Enter), none, None)),
+        (FieldOutcome::Unused, Damage::Nothing)
+    );
+    assert_eq!(
+        r.early(none, pressed(Some(KeyName::Escape), none, None)),
+        (FieldOutcome::Edited, Damage::All)
+    );
+    assert!(r.framed.is_empty());
+}
+
+#[test]
+fn the_pointer_has_nothing_to_hit_before_the_first_draw() {
+    let none = Mods::default();
+    let mut r = Rig::just_opened();
+    r.early(none, Event::Text("abc".into()));
+    for at in [(0.0, 0.0), (FIELD.x + 20.0, FIELD.cy()), (f32::NAN, 1.0)] {
+        for button in [Button::Left, Button::Right] {
+            let press = Event::Press {
+                x: at.0,
+                y: at.1,
+                button,
+                clicks: 1,
+            };
+            assert_eq!(r.early(none, press).0, FieldOutcome::Unused, "{at:?}");
+            let up = Event::Release {
+                x: at.0,
+                y: at.1,
+                button,
+            };
+            assert_eq!(r.early(none, up).0, FieldOutcome::Unused, "{at:?}");
+        }
+    }
+    assert!(!r.input.menu_open() && !r.input.is_dragging() && !r.framed.clear_held());
+    assert_eq!(r.framed.text(), "abc");
+}
