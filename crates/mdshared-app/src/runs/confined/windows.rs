@@ -149,11 +149,51 @@ fn attributes_of(file: &File) -> io::Result<(u32, u32)> {
     Ok((info.FileAttributes, info.ReparseTag))
 }
 
+/// The bit of a reparse tag that says the file stands for another name ("name surrogate"),
+/// as `IsReparseTagNameSurrogate` reads it.
+const NAME_SURROGATE: u32 = 0x2000_0000;
+
+/// The reparse tags without that bit that lead somewhere else all the same.
+const IO_REPARSE_TAG_DFS: u32 = 0x8000_000A;
+const IO_REPARSE_TAG_DFSR: u32 = 0x8000_0012;
+const IO_REPARSE_TAG_APPEXECLINK: u32 = 0x8000_001B;
+
+/// Whether a reparse point with this tag sends whoever opens it somewhere else.
+///
+/// A reparse point is not always a link. Files and folders of a cloud drive that are not on the
+/// disk yet (OneDrive and the other users of the cloud files API), compressed and deduplicated
+/// files, and projected folders carry a tag and are the file or folder itself: refusing them
+/// would refuse a library kept in OneDrive. The tags refused are those that stand for another
+/// name, which Windows marks with one bit:
+///
+/// - `IO_REPARSE_TAG_MOUNT_POINT` (a junction, a mounted volume) and `IO_REPARSE_TAG_SYMLINK`;
+/// - `IO_REPARSE_TAG_GLOBAL_REPARSE`, `IO_REPARSE_TAG_LX_SYMLINK` (a link made by the Linux
+///   subsystem), `IO_REPARSE_TAG_WCI_LINK` and `IO_REPARSE_TAG_WCI_LINK_1` (container layers),
+///   `IO_REPARSE_TAG_PROJFS_TOMBSTONE`, and any tag of another maker with that bit;
+///
+/// and three without the bit: `IO_REPARSE_TAG_DFS` and `IO_REPARSE_TAG_DFSR` (a folder that is
+/// served from another server) and `IO_REPARSE_TAG_APPEXECLINK` (a file that starts another).
+/// A tag of another maker without the bit is taken as the file itself: what its filter does
+/// with it cannot be known from here.
+fn redirects(tag: u32) -> bool {
+    tag & NAME_SURROGATE != 0
+        || [
+            IO_REPARSE_TAG_DFS,
+            IO_REPARSE_TAG_DFSR,
+            IO_REPARSE_TAG_APPEXECLINK,
+        ]
+        .contains(&tag)
+}
+
+/// Whether what was opened is a link: a reparse point whose tag [`redirects`].
+fn is_link(attributes: u32, tag: u32) -> bool {
+    attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 && redirects(tag)
+}
+
 /// Refuses an open folder that is a link, or not a folder.
 fn plain_folder(dir: File) -> io::Result<File> {
-    let (attributes, _tag) = attributes_of(&dir)?;
-    if attributes & FILE_ATTRIBUTE_DIRECTORY == 0 || attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
-    {
+    let (attributes, tag) = attributes_of(&dir)?;
+    if attributes & FILE_ATTRIBUTE_DIRECTORY == 0 || is_link(attributes, tag) {
         return Err(io::Error::other("a link, or not a folder"));
     }
     Ok(dir)
@@ -295,9 +335,9 @@ impl Folder {
             FILE_OPEN,
             FILE_NON_DIRECTORY_FILE,
         )?;
-        let (attributes, _tag) = attributes_of(&old)?;
+        let (attributes, tag) = attributes_of(&old)?;
         drop(old);
-        if attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        if is_link(attributes, tag) {
             return Err(io::Error::other("not a plain file"));
         }
         if attributes & FILE_ATTRIBUTE_READONLY != 0 {
@@ -461,6 +501,107 @@ mod tests {
             );
         }
         let _ = std::fs::remove_dir(&empty);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Sets a reparse point of another maker's on the empty folder `dir`: a tag with a
+    /// maker's identifier and no data, as a cloud or archive product would.
+    fn set_foreign_tag(dir: &Path, tag: u32) -> Result<(), i32> {
+        let folder = OpenOptions::new()
+            .access_mode(GENERIC_WRITE)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | 0x0020_0000)
+            .open(dir)
+            .map_err(|e| e.raw_os_error().unwrap_or(-1))?;
+        let mut buffer: Vec<u8> = Vec::new();
+        buffer.extend_from_slice(&tag.to_le_bytes());
+        buffer.extend_from_slice(&0u16.to_le_bytes());
+        buffer.extend_from_slice(&0u16.to_le_bytes());
+        buffer.extend_from_slice(b"mdshared-testtag");
+        let mut returned = 0u32;
+        // SAFETY: as in `make_junction`: a live handle, a live input slice of the length
+        // passed, no output buffer, a live count, and a synchronous call.
+        let ok = unsafe {
+            DeviceIoControl(
+                folder.as_raw_handle(),
+                FSCTL_SET_REPARSE_POINT,
+                buffer.as_ptr().cast(),
+                buffer.len() as u32,
+                null_mut(),
+                0,
+                &mut returned,
+                null_mut(),
+            )
+        };
+        if ok == 0 {
+            Err(io::Error::last_os_error().raw_os_error().unwrap_or(-1))
+        } else {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn only_the_tags_that_lead_elsewhere_are_links() {
+        // Links: a junction, a symbolic link, the other name surrogates, and the three named.
+        for tag in [
+            0xA000_0003u32,
+            0xA000_000C,
+            0xA000_0019,
+            0xA000_001D,
+            0xA000_0027,
+            0xA000_1027,
+            0xA000_0022,
+            0x2000_1234,
+            0x8000_000A,
+            0x8000_0012,
+            0x8000_001B,
+        ] {
+            assert!(redirects(tag), "{tag:#x}");
+            assert!(is_link(FILE_ATTRIBUTE_REPARSE_POINT, tag), "{tag:#x}");
+            // Without the attribute there is no reparse point, whatever the number says.
+            assert!(!is_link(FILE_ATTRIBUTE_DIRECTORY, tag), "{tag:#x}");
+        }
+        // The file itself: cloud files (OneDrive), compression, deduplication, projected
+        // files, a Unix socket, a container layer's file, another maker's tag, and none.
+        for tag in [
+            0x9000_001Au32,
+            0x9000_101A,
+            0x9000_F01A,
+            0x8000_0021,
+            0x8000_0017,
+            0x8000_0013,
+            0x9000_001C,
+            0x8000_0023,
+            0x8000_0018,
+            0x8000_001E,
+            0x0000_1234,
+            0,
+        ] {
+            assert!(!redirects(tag), "{tag:#x}");
+            assert!(!is_link(FILE_ATTRIBUTE_REPARSE_POINT, tag), "{tag:#x}");
+        }
+    }
+
+    /// On the disk: a folder with a reparse point that is no link is walked through like any
+    /// folder, and one that is a junction is refused.
+    #[test]
+    fn a_folder_with_a_tag_that_is_no_link_is_reached_and_a_junction_is_not() {
+        let dir = scratch("tags");
+        let (tagged, junction, target) = (dir.join("Tagged"), dir.join("Junction"), dir.join("t"));
+        for folder in [&tagged, &junction, &target] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        set_foreign_tag(&tagged, 0x0000_1234).expect("tagged");
+        make_junction(&junction, &target, GENERIC_WRITE).expect("a junction");
+        let reached = Folder::open(&dir, &[OsString::from("Tagged")]).expect("reached");
+        let (attributes, tag) = attributes_of(&reached.dir).expect("asked");
+        assert_ne!(attributes & FILE_ATTRIBUTE_REPARSE_POINT, 0);
+        assert_eq!(tag, 0x0000_1234);
+        drop(reached);
+        assert!(Folder::open(&dir, &[OsString::from("Junction")]).is_err());
+        assert!(Folder::open(&dir, &[OsString::from("t")]).is_ok());
+        let _ = std::fs::remove_dir(&junction);
+        let _ = std::fs::remove_dir(&tagged);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -183,6 +183,19 @@ it by name, never through a link, and the file is made or replaced in the folder
 A link under the file's own name is refused, never written through. A signed record is
 written exactly as before (`files::replace`, a plain create).
 
+**What counts as a link on Windows.** Not every reparse point is one. The files and folders
+of a cloud drive that are not on the disk yet (OneDrive, and the other users of the cloud
+files API), compressed and deduplicated files and projected folders carry a reparse tag and
+are the file or folder itself; refusing them would refuse a library kept in OneDrive. A
+folder or file is refused when its tag stands for another name, which Windows marks with one
+bit (`IsReparseTagNameSurrogate`): `IO_REPARSE_TAG_MOUNT_POINT` (junctions, mounted volumes),
+`IO_REPARSE_TAG_SYMLINK`, `IO_REPARSE_TAG_GLOBAL_REPARSE`, `IO_REPARSE_TAG_LX_SYMLINK`,
+`IO_REPARSE_TAG_WCI_LINK` and `_1`, `IO_REPARSE_TAG_PROJFS_TOMBSTONE`, and any other maker's
+tag with that bit. Three tags without the bit are refused too: `IO_REPARSE_TAG_DFS` and
+`IO_REPARSE_TAG_DFSR` (a folder served from another server) and `IO_REPARSE_TAG_APPEXECLINK`.
+Another maker's tag without the bit is taken as the file itself: what its filter driver does
+cannot be known from here.
+
 **What the first fix on Windows got wrong** (the second review's finding 1). It held each
 folder open and then wrote by path, on the reasoning that a held folder cannot be replaced.
 It shared writing, so another program could open an empty held folder and turn it into a
