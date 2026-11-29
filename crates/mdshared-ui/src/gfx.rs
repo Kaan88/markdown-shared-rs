@@ -206,6 +206,19 @@ impl Gfx {
         }
     }
 
+    /// Empties the caches of laid-out labels, icon masks and rasterized glyphs, and gives their
+    /// memory back: for a window that will not be drawn for a while. The fonts stay, so nothing
+    /// is enumerated or read again; the next frame lays out and rasterizes what it draws and
+    /// gives the same pixels. The window host calls it with `Config::release_when_hidden`
+    /// (feature `host`); an application with a loop of its own, or with a second `Gfx` for
+    /// measuring, calls it itself.
+    pub fn release_caches(&mut self) {
+        self.cache = HashMap::new();
+        self.icons = HashMap::new();
+        self.layouts = LayoutContext::new();
+        self.engine.clear_cache();
+    }
+
     /// A laid-out label. `size` is in device px; `wrap` is a device-px line width, or 0 for one
     /// line. Layouts are cached, since the chrome draws the same labels every frame.
     fn layout(
@@ -1621,5 +1634,36 @@ mod tests {
             );
             assert!(p.paragraph_height(Face::Ui, 12.5, f32::NAN, text) > 2.0 * one_line);
         }
+    }
+
+    #[test]
+    fn released_caches_are_empty_and_the_next_frame_draws_the_same_pixels() {
+        let draw = |gfx: &mut Gfx| {
+            let mut bmp = Bitmap::new(240, 80);
+            let mut p = Painter::new(&mut bmp, gfx, 1.5);
+            let all = Rect::new(0.0, 0.0, 160.0, 54.0);
+            p.fill(all, [250, 245, 230]);
+            p.text(
+                Face::Ui,
+                13.0,
+                8.0,
+                20.0,
+                "Sözlük, a label",
+                [20, 20, 20],
+                120.0,
+            );
+            p.icon(crate::glyph::DOC, 16.0, 140.0, 30.0, [200, 0, 0]);
+            bmp
+        };
+        let mut gfx = Gfx::new();
+        // Nothing to release yet.
+        gfx.release_caches();
+        let first = draw(&mut gfx);
+        assert!(!gfx.cache.is_empty() && !gfx.icons.is_empty());
+        assert!(gfx.engine.stats.entries > 0);
+        gfx.release_caches();
+        assert_eq!((gfx.cache.capacity(), gfx.icons.capacity()), (0, 0));
+        assert_eq!((gfx.engine.stats.entries, gfx.engine.stats.bytes), (0, 0));
+        assert!(draw(&mut gfx).pixels == first.pixels);
     }
 }

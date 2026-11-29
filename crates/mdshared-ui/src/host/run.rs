@@ -1,6 +1,7 @@
 //! The loop: winit's `ApplicationHandler` for the one window, which reduces its events, calls
 //! the application, draws the damage and decides when to wake.
 
+use std::num::NonZeroU32;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -15,7 +16,9 @@ use winit::window::{ResizeDirection, Window, WindowId};
 use super::child_focus::ChildFocus;
 use super::children::Children;
 use super::cx::{Cx, Shared};
-use super::frame::{Damage, Deadlines, Visibility, minimized, next_wake, present, wants_frame};
+use super::frame::{
+    Damage, Deadlines, Release, Visibility, let_go, minimized, next_wake, present, wants_frame,
+};
 use super::input::{Clicks, Held, button, clean_scale, click_slop, key, logical, wheel};
 use super::timers::NamedTimers;
 use super::{App, Button, Config, Event, Proxy, Wake};
@@ -62,6 +65,9 @@ struct Host<A: App> {
     double_click: Duration,
     /// The double-click rectangle, device px.
     double_click_size: (u32, u32),
+    /// Whether the frame's buffers and caches are to be let go of while the window is out of
+    /// sight, and whether they have been.
+    release: Release,
     /// What [`snap`] was last told; `None` before the first time and after a change of scale.
     snap_sent: Option<Option<Rect>>,
     /// The loop asked the window for a redraw and has not had it yet.
@@ -121,6 +127,7 @@ pub fn run<A: App>(config: Config, app: A) -> Result<(), winit::error::EventLoop
     };
     // With `Config::fonts` the window's text is drawn with those files only (TK-1).
     let gfx = super::gfx_for(&config);
+    let release = Release::new(config.release_when_hidden);
     let mut host = Host {
         app,
         config,
@@ -137,6 +144,7 @@ pub fn run<A: App>(config: Config, app: A) -> Result<(), winit::error::EventLoop
         pointer_seen: false,
         clicks: Clicks::default(),
         held: Held::default(),
+        release,
         double_click: platform::double_click_time(),
         double_click_size: platform::double_click_size(),
         snap_sent: None,
@@ -336,6 +344,31 @@ impl<A: App> Host<A> {
         if self.st.touched && !frame_coming {
             self.refresh_tree(false);
         }
+        self.release_unseen();
+    }
+
+    /// With [`Config::release_when_hidden`], once the window is minimized or hidden by the
+    /// application: the bitmap and the window's buffer become one pixel and the caches are
+    /// emptied. The next frame, which is not drawn until the window is seen again, builds them
+    /// and draws everything.
+    fn release_unseen(&mut self) {
+        if !self.release.enabled() {
+            return;
+        }
+        let Some(win) = self.win.as_mut() else {
+            return;
+        };
+        let system = if self.st.vis.hidden() {
+            win.window.is_minimized()
+        } else {
+            None
+        };
+        if !self.release.due(self.st.vis, system) {
+            return;
+        }
+        let_go(&mut win.bmp, &mut self.gfx, &mut self.st.damage);
+        // A surface that will not shrink only keeps its size: the next present resizes it.
+        let _ = win.surface.resize(NonZeroU32::MIN, NonZeroU32::MIN);
     }
 
     /// Shows a window the application hid: draw and present it while it is still hidden, then
