@@ -884,6 +884,76 @@ fn a_minimized_window_wakes_for_timers_only_and_comes_back_drawn_whole() {
     assert!(damage.full);
 }
 
+// ---- letting go while out of sight ----
+
+/// A visibility with the three reasons set as given.
+fn seen(occluded: bool, minimized: bool, hidden: bool) -> Visibility {
+    let mut v = Visibility::default();
+    v.set_occluded(occluded);
+    v.set_minimized(minimized);
+    v.set_app_hidden(hidden);
+    v
+}
+
+#[test]
+fn a_minimized_or_hidden_window_is_released_once_until_it_is_seen_again() {
+    for vis in [
+        seen(false, true, false),
+        seen(false, false, true),
+        seen(true, true, true),
+    ] {
+        let mut r = Release::new(true);
+        assert!(r.due(vis, None), "{vis:?}");
+        // Timers and messages keep coming: not again.
+        assert!(!r.due(vis, None), "{vis:?}");
+        // Seen, then out of sight again.
+        assert!(!r.due(seen(false, false, false), Some(false)));
+        assert!(r.due(vis, None), "{vis:?}");
+    }
+}
+
+#[test]
+fn a_covered_window_is_not_released_unless_the_system_says_it_is_minimized() {
+    let covered = seen(true, false, false);
+    let mut r = Release::new(true);
+    assert!(!r.due(covered, None));
+    assert!(!r.due(covered, Some(false)));
+    // Minimizing told of by `Occluded` alone.
+    assert!(r.due(covered, Some(true)));
+    // A window that can be seen is never released, whatever the system says.
+    let mut r = Release::new(true);
+    assert!(!r.due(Visibility::default(), Some(true)));
+}
+
+#[test]
+fn nothing_is_released_unless_the_application_asked() {
+    let mut r = Release::new(false);
+    assert!(!r.enabled());
+    for vis in [seen(false, true, false), seen(false, false, true)] {
+        assert!(!r.due(vis, Some(true)));
+    }
+    assert_eq!(Release::default(), Release::new(false));
+    assert!(!Config::new("x").release_when_hidden);
+    assert!(
+        Config::new("x")
+            .release_when_hidden(true)
+            .release_when_hidden
+    );
+}
+
+#[test]
+fn a_released_window_is_drawn_whole_in_a_new_bitmap() {
+    let mut bmp = mdshared_text::Bitmap::new(300, 200);
+    let mut gfx = crate::gfx::Gfx::new();
+    // Only a caret was due when the window was minimized.
+    let mut damage = Damage::with_pieces(true);
+    damage.add(Rect::new(10.0, 10.0, 2.0, 18.0));
+    let_go(&mut bmp, &mut gfx, &mut damage);
+    assert_eq!((bmp.width, bmp.height, bmp.pixels.len()), (1, 1, 4));
+    assert_eq!(damage.device(1.5, 300, 200), Some((0, 0, 300, 200)));
+    assert_eq!(damage.pieces(1.5, 300, 200), vec![(0, 0, 300, 200)]);
+}
+
 // ---- reduction ----
 
 #[test]

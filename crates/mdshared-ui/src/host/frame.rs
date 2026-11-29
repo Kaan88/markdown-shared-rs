@@ -13,7 +13,7 @@ use winit::window::Window;
 use super::input::clean_scale;
 use super::timers::NamedTimers;
 use crate::frost;
-use crate::gfx::Rect;
+use crate::gfx::{Gfx, Rect};
 
 /// The most pieces a frame keeps before it falls back to their union. Every `request_redraw`
 /// adds a piece when the application draws regions, and a window left minimized or hidden for
@@ -279,6 +279,60 @@ impl Visibility {
         self.minimized = minimized;
         was && !self.hidden()
     }
+}
+
+/// When the host lets go of what it draws with
+/// ([`Config::release_when_hidden`](super::Config::release_when_hidden)): once each time the
+/// window goes out of sight because it was minimized or the application hid it. A window that
+/// is only covered keeps everything: it can be uncovered at any moment, as often as another
+/// window is moved over it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct Release {
+    enabled: bool,
+    /// Already let go of since the window was last seen.
+    released: bool,
+}
+
+impl Release {
+    /// Off when `enabled` is false: [`due`](Self::due) then never answers true.
+    pub(super) fn new(enabled: bool) -> Release {
+        Release {
+            enabled,
+            released: false,
+        }
+    }
+
+    /// Whether anything may ever be let go of.
+    pub(super) fn enabled(self) -> bool {
+        self.enabled
+    }
+
+    /// Whether to let go now, asked after anything that may have changed what is seen.
+    /// `system_minimized` is winit's `is_minimized` read at this moment: where a minimized
+    /// window is told of by `Occluded` alone, `vis` knows only that it is covered. A window
+    /// `vis` can see is never released, whatever the system says, since it would be drawn, and
+    /// so built, again at once.
+    pub(super) fn due(&mut self, vis: Visibility, system_minimized: Option<bool>) -> bool {
+        if !vis.hidden() {
+            self.released = false;
+            return false;
+        }
+        let gone = vis.app || vis.minimized || system_minimized == Some(true);
+        if !self.enabled || self.released || !gone {
+            return false;
+        }
+        self.released = true;
+        true
+    }
+}
+
+/// Lets go of the frame's bitmap and of `gfx`'s caches, and asks for the whole window: the next
+/// frame makes a bitmap of the window's size again, which holds nothing of the last frame. The
+/// window's own buffer is the caller's, which has the surface.
+pub(super) fn let_go(bmp: &mut Bitmap, gfx: &mut Gfx, damage: &mut Damage) {
+    *bmp = Bitmap::new(1, 1);
+    gfx.release_caches();
+    damage.all();
 }
 
 /// Whether a window whose client area is `size` device px, and which says `is_minimized`

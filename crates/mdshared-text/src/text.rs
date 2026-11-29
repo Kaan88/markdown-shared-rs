@@ -357,6 +357,16 @@ impl TextEngine {
         self.clear_glyphs();
     }
 
+    /// Empties the glyph cache and gives its memory back, for a window that will not be drawn
+    /// for a while. The next draw rasterizes what it needs again and draws the same pixels.
+    /// [`CacheStats::bytes`] and [`CacheStats::entries`] go to zero; the counts of hits, misses
+    /// and evictions and the peak stay.
+    pub fn clear_cache(&mut self) {
+        self.map = GlyphMap::default();
+        self.stats.bytes = 0;
+        self.stats.entries = 0;
+    }
+
     fn raster(
         &mut self,
         key: Key,
@@ -1072,6 +1082,30 @@ mod tests {
         let misses = engine.stats.misses;
         engine.draw_layout_clipped_tinted(&mut got, &red, 3.25, 2.0, clip, [0, 160, 0]);
         assert_eq!(engine.stats.misses, misses);
+    }
+
+    #[test]
+    fn a_cleared_cache_is_empty_and_draws_the_same_again() {
+        let layout = paragraph(SAMPLE, 18.0, 600.0, [0, 0, 0, 255]);
+        let mut engine = TextEngine::new(4 << 20);
+        let draw = |engine: &mut TextEngine| {
+            let mut fb = Bitmap::new(640, layout.height().ceil() as u32 + 10);
+            fb.clear([255, 255, 255]);
+            engine.draw_layout(&mut fb, &layout, 3.0, 5.0);
+            fb
+        };
+        let first = draw(&mut engine);
+        assert!(engine.stats.entries > 0 && engine.stats.bytes > 0);
+        let misses = engine.stats.misses;
+        engine.clear_cache();
+        assert_eq!((engine.stats.entries, engine.stats.bytes), (0, 0));
+        assert_eq!(engine.map.capacity(), 0);
+        let again = draw(&mut engine);
+        assert!(again.pixels == first.pixels);
+        // The glyphs were rasterized again.
+        assert!(engine.stats.misses > misses);
+        // A cache never used clears too.
+        TextEngine::new(0).clear_cache();
     }
 
     #[test]

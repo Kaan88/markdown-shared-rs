@@ -32,7 +32,9 @@
 //! backdrop or of its palette, and the window coming back from being covered, minimized or
 //! hidden by the application repaint everything. A window that is covered (winit's `Occluded`),
 //! minimized (a size of zero, or `is_minimized`; winit 0.30 never says `Occluded` on Windows)
-//! or hidden by the application ([`Cx::hide_window`]) is not drawn until it is seen again.
+//! or hidden by the application ([`Cx::hide_window`]) is not drawn until it is seen again. With
+//! [`Config::release_when_hidden`] (off by default) a minimized or hidden window also gives up
+//! its bitmap, its buffer and the caches of its `Gfx` until then.
 //!
 //! **Every animated value on every frame.** A frame that draws only its damage still ends the
 //! animator's frame, and [`Animator::end_frame`](crate::anim::Animator::end_frame) forgets every
@@ -431,6 +433,7 @@ pub struct Config {
     corners: Corners,
     fonts: Option<mdshared_text::FixedFonts>,
     native_children: bool,
+    release_when_hidden: bool,
     background: bool,
 }
 
@@ -452,6 +455,7 @@ impl Config {
             corners: Corners::Round,
             fonts: None,
             native_children: false,
+            release_when_hidden: false,
             background: false,
         }
     }
@@ -518,6 +522,24 @@ impl Config {
     /// [`Unsupported`](crate::child_window::Error::Unsupported).
     pub fn native_children(mut self, enabled: bool) -> Config {
         self.native_children = enabled;
+        self
+    }
+
+    /// Lets go of what the window is drawn with while it is minimized or hidden by the
+    /// application ([`Cx::hide_window`]): the frame's bitmap and the window's buffer are made
+    /// one pixel and the host's `Gfx` empties its caches
+    /// ([`Gfx::release_caches`](crate::gfx::Gfx::release_caches)). When the window is seen again
+    /// they are built anew and the whole window is drawn, so that first frame takes longer. For
+    /// an application that stays in a tray or on the taskbar for long. Off by default.
+    ///
+    /// A window that is only covered keeps everything. How much goes depends on the system.
+    /// Windows frees the window's buffer. On X11 the shared memory segment stays at its size
+    /// (softbuffer only grows it), so the bitmap and the caches are what goes there, and only
+    /// if the system tells the window it was minimized. On Wayland the system does not say that
+    /// a window is minimized and `hide_window` does nothing, so nothing is let go of. What the
+    /// application holds itself, a second `Gfx` for measuring among it, is its own to release.
+    pub fn release_when_hidden(mut self, release: bool) -> Config {
+        self.release_when_hidden = release;
         self
     }
 
