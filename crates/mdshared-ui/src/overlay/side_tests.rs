@@ -297,10 +297,17 @@ const LONG: &str = "Copies the selected messages into the archive and leaves the
                     where they are, so nothing is lost if the archive is removed later.";
 
 fn measure<T>(f: impl FnOnce(&mut Painter<'_>) -> T) -> T {
+    measure_at(1.0, f)
+}
+
+/// [`measure`] on a painter of `scale`. A font may space its letters by the size it is shaped
+/// at (the macOS system font does), so a text's width in logical px can differ from one scale to
+/// another: a tip to be compared with a drawing is laid out at that drawing's scale.
+fn measure_at<T>(scale: f32, f: impl FnOnce(&mut Painter<'_>) -> T) -> T {
     f(&mut Painter::new(
         &mut Bitmap::new(1, 1),
         &mut Gfx::new(),
-        1.0,
+        scale,
     ))
 }
 
@@ -352,7 +359,13 @@ fn one_line_beside_draws_the_frame_and_text_of_the_old_tip_at_that_place() {
         for scale in [1.0, 1.5] {
             for side in SIDES {
                 let anchor = Rect::new(200.3, 150.7, 31.4, 24.0);
-                let rect = measure(|p| tip(p, anchor, side).rect());
+                let (rect, wrapped) = measure_at(scale, |p| {
+                    let t = tip(p, anchor, side);
+                    (t.rect(), t.wrapped)
+                });
+                // One line of the old tip's height: `WrappedTip::draw` hands it to
+                // `Bubble::draw`, the old tip's own drawing.
+                assert_eq!((wrapped, rect.h), (false, 26.0), "{side:?} at {scale}");
                 let old = image(pal, scale, |p| {
                     Bubble {
                         kind: Kind::Tip,

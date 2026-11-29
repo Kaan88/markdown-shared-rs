@@ -26,8 +26,11 @@ pixel for pixel.
 ## The small size
 
 14 px high, 10 px semibold text, 4 px of padding at each end where the normal badge has 8, and
-never narrower than its height, so one digit is a circle. The colours are the normal badge's
-and come from the palette alone: accent and on-accent ink when emphasized, otherwise the field
+never narrower than its height. A badge that says one character (a digit) is exactly as wide as
+it is high, a circle, in every font: its width is not measured, since a digit and 8 px of padding
+come to more than 14 px in the fonts of the Linux and macOS test machines. The normal size has no
+such rule and is unchanged: it is the measured width, 22 px at least. The colours are the normal
+badge's and come from the palette alone: accent and on-accent ink when emphasized, otherwise the field
 with a line. A high-contrast palette therefore gives a high-contrast badge with no flag.
 
 **A small count above 99 says "99+".** The normal badge does not cap: it shows the exact count
@@ -55,11 +58,12 @@ as a point; and an icon that is not of numbers gives an empty rectangle.
 Seven tests in `controls/badge_tests.rs`, one of them an ignored sheet: the normal size
 measured and drawn as before (four palettes, scale 1 and 1.5, seven badges); the small size's
 widths and its "99+"; its pill in the palette's colours with nothing drawn outside its box
-(four palettes, scale 1 and 1.5); its digits lower than the normal badge's and centred in the
-pill; the corner's rectangle and a badge drawn on an icon; and rectangles out of reason.
+(four palettes, scale 1 and 1.5); its 10 px text centred in the pill and the normal badge's
+11 px, each compared with the same drawn by hand; the corner's rectangle and a badge drawn on an icon; and rectangles out of reason.
 
 `cargo test -p mdshared-ui small_badge_sheet -- --ignored` writes
 `small-badge-{light,dark,hc-light,hc-dark}` at scale 1 and 1.5 under `target/specimen/`. The
 agent that wrote this looked at two of the eight; no person has seen them, and the sizes (14 px,
-the 6 px overhang, the cap at 99) are the agent's choices, not approved ones. Run on Windows
-only. `examples/controls_specimen.rs` does not show the small size. No application uses it yet.
+the 6 px overhang, the cap at 99) are the agent's choices, not approved ones. The tests were run
+on Windows. CI ran their first version on Linux and macOS, where the one-digit width failed; this
+version has not been run there. `examples/controls_specimen.rs` does not show the small size. No application uses it yet.

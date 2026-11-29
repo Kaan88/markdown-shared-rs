@@ -75,5 +75,7 @@ check that `beside_with` and `tip_wrapped` behave as before.
 
 `cargo test -p mdshared-ui tip_beside_specimen -- --ignored` writes `tip-beside-{light,dark}`
 at scale 1 and 1.5 under `target/specimen/`. The agent that wrote this looked at the light
-sheet at scale 1; no person has seen it. Run on Windows only: nothing here is platform code,
-but no Linux or macOS run was made. No application uses it yet.
+sheet at scale 1; no person has seen it. The tests were run on Windows. CI ran their first
+version on Linux and macOS: on macOS the pixel comparison failed, because it laid the tip out at
+scale 1 and drew it at 1.5, and the system font spaces its letters by size. Both sides are now
+laid out at the drawing's scale; this version has not been run on Linux or macOS. No application uses it yet.

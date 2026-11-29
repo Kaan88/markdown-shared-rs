@@ -3,7 +3,7 @@
 use super::*;
 use crate::{
     controls::tests::{PALETTES, pixel},
-    gfx::{Gfx, Rgb},
+    gfx::Gfx,
 };
 use mdshared_text::Bitmap;
 
@@ -18,8 +18,13 @@ fn page(pal: &Palette, scale: f32, draw: impl FnOnce(&mut Painter<'_>)) -> Bitma
 }
 
 fn width(badge: Badge<'_>, size: BadgeSize) -> f32 {
+    width_at(1.0, badge, size)
+}
+
+/// [`width`] on a painter of `scale`: a font may space its letters by the size it is shaped at.
+fn width_at(scale: f32, badge: Badge<'_>, size: BadgeSize) -> f32 {
     let mut out = 0.0;
-    page(&PALETTES[0], 1.0, |p| {
+    page(&PALETTES[0], scale, |p| {
         out = badge_width_sized(p, badge, size)
     });
     out
@@ -96,9 +101,30 @@ fn a_small_badge_is_a_tighter_pill_and_says_99_plus_above_99() {
     assert_eq!(SMALL.height(), BADGE_SMALL_H);
     assert_eq!(BADGE_SMALL_H, 14.0);
     // One digit is a circle; two are a short pill; every count above 99 is as wide as "99+".
-    assert_eq!(width(Badge::Count(0), SMALL), 14.0);
-    assert_eq!(width(Badge::Count(7), SMALL), 14.0);
-    assert!(width(Badge::Count(42), SMALL) > 14.0);
+    // The widths beyond the circle's are the font's: only their order is fixed.
+    for scale in [1.0, 1.25, 1.5, 2.0] {
+        for n in 0..10 {
+            let w = width_at(scale, Badge::Count(n), SMALL);
+            assert_eq!(w, BADGE_SMALL_H, "{n} at {scale}");
+        }
+        // So is any other single character, however wide, and nothing at all.
+        for label in ["", "!", "W", "\u{4e00}"] {
+            let w = width_at(scale, Badge::Label(label), SMALL);
+            assert_eq!(w, BADGE_SMALL_H, "{label:?} at {scale}");
+        }
+        let capped = width_at(scale, Badge::Count(100), SMALL);
+        for n in [10, 42, 99] {
+            let w = width_at(scale, Badge::Count(n), SMALL);
+            assert!(w >= BADGE_SMALL_H && w < capped, "{n} at {scale}: {w}");
+        }
+    }
+    // The normal size has no such rule: it stays the measured width with a minimum.
+    page(&PALETTES[0], 1.0, |p| {
+        for n in 0..10 {
+            let badge = Badge::Count(n);
+            assert_eq!(badge_width(p, badge), width_before(p, badge), "{n}");
+        }
+    });
     let capped = width(Badge::Count(100), SMALL);
     assert!(capped > width(Badge::Count(99), SMALL));
     for n in [101, 1_000, 12_345, u64::MAX] {
@@ -124,22 +150,14 @@ fn a_small_badge_is_a_tighter_pill_and_says_99_plus_above_99() {
     }
 }
 
-/// The first and last row of `r` (at whole pixels, scale 1) that hold something other than
-/// `fill` in the middle third of the rectangle: where the text's ink is. The pill's own top and
-/// bottom two rows are left out, since a round end is not all fill there.
-fn ink_rows(bmp: &Bitmap, r: Rect, fill: Rgb) -> (usize, usize) {
-    let (x0, x1) = ((r.x + r.w / 3.0) as usize, (r.right() - r.w / 3.0) as usize);
-    let inked = |y: &usize| (x0..x1).any(|x| pixel(bmp, x, *y) != fill);
-    let mut rows = r.y as usize + 2..r.bottom() as usize - 2;
-    let first = rows.find(inked).expect("no ink");
-    (first, rows.rfind(inked).unwrap_or(first))
-}
-
 #[test]
 fn a_small_badge_draws_its_pill_in_the_palettes_colours_and_its_count_up_to_99() {
-    let r = Rect::new(40.0, 20.0, 14.0, BADGE_SMALL_H);
     for pal in PALETTES {
         for scale in [1.0, 1.5] {
+            // As wide as "99+" at this scale, so that no font's text is cut short and the
+            // comparisons below are between whole texts.
+            let w = width_at(scale, Badge::Count(100), SMALL);
+            let r = Rect::new(40.0, 20.0, w, BADGE_SMALL_H);
             let s = |logical: f32| (logical * scale).round() as usize;
             let draw = |badge: Badge<'_>, emphasized: bool| {
                 page(&pal, scale, |p| {
@@ -163,7 +181,7 @@ fn a_small_badge_draws_its_pill_in_the_palettes_colours_and_its_count_up_to_99()
             assert!(capped.pixels == draw(Badge::Count(54_321), true).pixels);
             assert!(capped.pixels == draw(Badge::Label("99+"), true).pixels);
             // Nothing is drawn outside the box, by a device pixel of snapping.
-            let (x0, x1, y0, y1) = (s(40.0) - 1, s(54.0) + 1, s(20.0) - 1, s(34.0) + 1);
+            let (x0, x1, y0, y1) = (s(40.0) - 1, s(r.right()) + 1, s(20.0) - 1, s(34.0) + 1);
             for y in 0..90 {
                 for x in 0..120 {
                     if !(x0..x1).contains(&x) || !(y0..y1).contains(&y) {
@@ -178,30 +196,28 @@ fn a_small_badge_draws_its_pill_in_the_palettes_colours_and_its_count_up_to_99()
 }
 
 #[test]
-fn a_small_badges_digits_are_lower_than_the_normal_badges_and_fit_ten_pixels() {
-    // The digits of a 10 px face are about 7 px high, those of the 11 px face a little more.
-    let small_box = Rect::new(40.0, 20.0, 14.0, BADGE_SMALL_H);
-    let normal_box = Rect::new(40.0, 50.0, 22.0, BADGE_H);
+fn a_small_badge_draws_ten_pixel_text_centred_in_its_pill_and_the_normal_one_eleven() {
+    // Compared with the pill and the text drawn by hand, so nothing here depends on how high
+    // or wide the font's digits are.
+    let r = Rect::new(40.0, 20.0, 30.0, BADGE_SMALL_H);
     for pal in PALETTES {
-        let bmp = page(&pal, 1.0, |p| {
-            draw_badge_sized(p, &pal, small_box, Badge::Count(8), true, SMALL);
-            draw_badge_sized(
-                p,
-                &pal,
-                normal_box,
-                Badge::Count(8),
-                true,
-                BadgeSize::Normal,
-            );
-        });
-        let (top, bottom) = ink_rows(&bmp, small_box, pal.accent);
-        let low = bottom - top + 1;
-        let (normal_top, normal_bottom) = ink_rows(&bmp, normal_box, pal.accent);
-        let high = normal_bottom - normal_top + 1;
-        assert!((6..=9).contains(&low) && low <= high, "{low} and {high}");
-        // The ink is in the middle of the pill: as many clear rows above it as below, by one.
-        let (above, below) = (top - 20, 33 - bottom);
-        assert!(above.abs_diff(below) <= 1, "{above} above, {below} below");
+        for scale in [1.0, 1.5] {
+            let by_hand = |size: f32| {
+                page(&pal, scale, |p| {
+                    p.rbox(r, r.h / 2.0, pal.accent);
+                    p.text_center(Face::Semibold, size, r, "8", pal.on_accent);
+                })
+            };
+            let drawn = |size: BadgeSize| {
+                page(&pal, scale, |p| {
+                    draw_badge_sized(p, &pal, r, Badge::Count(8), true, size)
+                })
+            };
+            assert!(drawn(SMALL).pixels == by_hand(10.0).pixels, "at {scale}");
+            let normal = drawn(BadgeSize::Normal);
+            assert!(normal.pixels == by_hand(11.0).pixels, "at {scale}");
+            assert!(by_hand(10.0).pixels != by_hand(11.0).pixels, "at {scale}");
+        }
     }
 }
 
@@ -250,8 +266,9 @@ fn a_corner_badge_overlaps_the_icons_top_right_corner_and_grows_to_the_left() {
             let r = badge_corner(icon, w, SMALL);
             draw_badge_sized(p, &pal, r, Badge::Count(3), true, SMALL);
         });
-        assert_eq!(pixel(&bmp, 28, 31), pal.accent, "over the icon");
-        assert_eq!(pixel(&bmp, 37, 31), pal.accent, "past its right edge");
+        // Near the circle's two ends, clear of the digit in any font.
+        assert_eq!(pixel(&bmp, 27, 31), pal.accent, "over the icon");
+        assert_eq!(pixel(&bmp, 38, 31), pal.accent, "past its right edge");
         assert_eq!(pixel(&bmp, 16, 45), pal.text, "the icon beside it");
     }
 }

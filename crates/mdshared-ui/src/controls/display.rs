@@ -78,11 +78,19 @@ pub fn badge_width(p: &mut Painter, badge: Badge<'_>) -> f32 {
 }
 
 /// [`badge_width`] for a badge of `size`: the width of what it says at that size (a small
-/// count above 99 says "99+"), its padding, and never less than its height, so that one digit
-/// is a circle.
+/// count above 99 says "99+"), its padding, and never less than its height.
+///
+/// A small badge that says one character (a Unicode scalar value, such as a digit) is exactly
+/// as wide as it is high, a circle, however wide the font draws it: the character takes the
+/// room from the padding. The normal size has the minimum alone, so a font with wide digits
+/// makes a one-digit normal badge a little wider than it is high.
 pub fn badge_width_sized(p: &mut Painter, badge: Badge<'_>, size: BadgeSize) -> f32 {
+    let said = size.text(badge);
+    if size == BadgeSize::Small && said.chars().nth(1).is_none() {
+        return size.height();
+    }
     let (text, pad) = size.text_and_pad();
-    (p.measure(Face::Semibold, text, &size.text(badge)) + 2.0 * pad)
+    (p.measure(Face::Semibold, text, &said) + 2.0 * pad)
         .ceil()
         .max(size.height())
 }
