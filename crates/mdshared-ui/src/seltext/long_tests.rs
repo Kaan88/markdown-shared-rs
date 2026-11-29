@@ -518,6 +518,14 @@ fn a_new_width_or_scale_forgets_the_heights_and_keeps_the_text_at_the_top() {
         // may fall inside a line, whose top is then the view's top.
         let now = on_screen(&mut r, &mut long, &m, width, f);
         assert!(now.abs() <= 1.01, "width {width}, scale {scale}: {now}");
+        // The kept byte is the start of the line that was at the top, and in the new layout that
+        // line may begin before it: the top then moves up to the start of its line, and the
+        // text at the top is the old byte's line, not the byte. So the next change starts from
+        // the caret at the start of what is at the top now, whichever font wraps where.
+        let y = f.top as f32 + 1.0;
+        let l = near(&mut r, &mut long, &m, width, y);
+        m.press(&l, 0.0, y, Mods::default(), 1);
+        m.release();
     }
 }
 
