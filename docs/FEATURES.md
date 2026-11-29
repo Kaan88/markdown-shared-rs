@@ -54,6 +54,7 @@ requests adding different features do not touch the same lines.
 - [l5-rename.md](features/l5-rename.md): Rename in place (`rename`)
 - [menu-access-keys.md](features/menu-access-keys.md): Access keys in menus
 - [menu-radio-marks.md](features/menu-radio-marks.md): Radio marks for menu choices
+- [mu1-macos-update-safety.md](features/mu1-macos-update-safety.md): Safe self-update of a macOS bundle (`bundle`, `updater`)
 - [outline-tree.md](features/outline-tree.md): A tree of the caller's own nodes (`outline`)
 - [overlay-wrapped-tooltips.md](features/overlay-wrapped-tooltips.md): Wrapped tooltips (`overlay`)
 - [p7-selectable-text.md](features/p7-selectable-text.md): Read-only selectable text (`seltext`)
