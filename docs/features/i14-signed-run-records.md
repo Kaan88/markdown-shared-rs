@@ -79,6 +79,25 @@ is, there is no key for that session, and records are written unsigned. The same
 file that cannot be read (the disk refuses, or a folder or a link has the key's name). On Unix
 "plainly no key" is anything but 64 hex digits.
 
+**A key the system keeps refusing.** Leaving the file alone is right for a fault that passes,
+and wrong for one that does not: while there is no key every record is written unsigned, and
+an unsigned move can never be undone, so an account whose key file came from another profile
+(a copied `%LOCALAPPDATA%`, `NTE_BAD_KEY_STATE` for good) would lose undo of its moves
+without a word. So the failures are counted, in a small file beside the key
+(`runs.key.failures`: sessions, the time of the first, a digest of the key's file). When
+three processes in a row have failed on the same key file, the first of them ten minutes ago
+or more, the file is set aside as a corrupt one is (its own name, never removed) and a new
+key is made. Reading the key, or a different key file, starts the count again; a count that
+makes no sense is no count. Two accounts that share one `%LOCALAPPDATA%` (`runas /env`)
+will take the key from each other this way, three sessions at a time, each time leaving the
+other's key set aside and recoverable; nothing better can be done for them with one file.
+
+**Telling the application.** `runs::key_status()` says whether records are being signed, and
+when they are not, why, in a sentence: the folder is not known, the folder or the key is not
+the user's own, the disk refuses, another process holds the lock, the system would not give
+the key back (with the session count). A window can then say that undo protection is off
+before a run is made that could not be undone later.
+
 **No key at all** (no account folder, no random bytes, a disk that refuses, a key the system
 cannot give back just now): nothing fails. Records are written without a signature. A run can
 still be undone in the session that made it, and is a record without a signature to the next
@@ -308,7 +327,15 @@ pub enum Standing { Signed, Unsigned, Refused }
 pub fn standing(record: &Record) -> Standing;
 pub const RECORD_NOT_CHECKED: &str;
 pub const UNSIGNED_MOVE: &str;
+
+#[non_exhaustive]
+pub enum KeyStatus { Signing, NotSigning(String) }
+pub fn key_status() -> KeyStatus;
 ```
+
+`key_status` reads the key, and makes it when the account has none, as the first record
+written would. It may wait up to two seconds once for another process; a failure is kept for
+five seconds. It is meant to be asked where a run is about to be made, not every frame.
 
 `standing` reads no file: it says what this process knows of a record it loaded or made, so a
 window can mark a run it will not undo before the owner asks. The error type of undo is a
@@ -333,28 +360,33 @@ file's and not the record's.
 
 ## What was run and what was not
 
-Windows 11, Rust 1.99.1, `cargo test --release -p mdshared-app`: 865 passed, 3 ignored (818
-before this work), and the integration test. The 47 new tests:
+Windows 11, Rust 1.99.1, `cargo test --release -p mdshared-app`: 881 passed, 3 ignored (818
+before this work), and the integration test. The 63 new tests, by module:
 
-- `runs::tests::signed` (17): a new record is signed and reads back; a genuine rewrite outside
-  the library and a genuine "Move them in" are undone by a process that knows only the file;
-  seven kinds of change to a signed record are each refused with nothing written; a signature
-  from another record, and from another key; I14 as reported, with and without a repointed
-  path; an unsigned rewrite inside and outside the library; an unsigned run of copies; a
-  junction inside the library that leads out; a record written again is not signed; no key,
-  and a signed record read while there is none and again once it is back; nonsense under a
-  signature; a record at the size limit; a folder swapped for a junction between undo's plan
-  and its write; a library file that is a link out, at the plan and between plan and gate.
-- `runs::confined::tests` (6 on Windows): a file made and replaced inside; a missing,
-  read-only or non-file target; paths outside however spelled; a junction out of the library;
-  a folder swapped for a junction after the path was checked, one and two levels down, for a
-  create and a replace; held folders cannot be renamed.
-- `runs::key::tests` (12 on Windows) and `runs::key::windows::tests` (4): first use, a lost
-  key, eight kinds of corrupt file each set aside under a name of its own, ten set aside in a
-  row, a key the system cannot give back three times and is the key again, twelve threads
-  started together, a held and a stale lock, the name never replaced, the folder's owner and
-  mode as a decision, the Data Protection API round trip, nine kinds of bytes that are no
-  blob, the failure codes.
+- `runs::tests::signed` (19): a new record is signed and reads back; genuine runs undone by
+  a process that knows only the file; seven kinds of change to a signed record, a signature
+  from another record and from another key, each refused; I14 as reported; unsigned rewrites
+  inside and outside the library; a junction inside the library that leads out; a record
+  written again is not signed; no key, and a signed record read without one; nonsense; the
+  size limit; a folder swapped for a junction between undo's plan and its write, and between
+  plan and removal; a library file that is a link out, at the plan and between plan and gate;
+  an unsigned run's files and folders removed as before.
+- `runs::confined::tests` (8) and `runs::confined::windows::tests` (5): a file made, replaced
+  and removed inside and refused outside however spelled; a junction out of the library; a
+  folder swapped for a junction after the path was checked, one and two levels down, for a
+  create, a replace and a removal; held folders cannot be renamed; the second review's script
+  as a test (`FSCTL_SET_REPARSE_POINT` on a held empty folder: refused as the script opened
+  it, converted with `FILE_WRITE_ATTRIBUTES` alone, and the file made by handle still goes
+  nowhere else); names that are more than one step; nothing lands in the current directory;
+  the reparse tags one by one, and a folder with another maker's tag reached while a junction
+  is refused.
+- `runs::key::tests` (19 on Windows) and `runs::key::windows::tests` (4): first use, a lost
+  key, corrupt files set aside under names of their own, a key the system cannot give back
+  (left alone; set aside after three sessions over ten minutes; the count starting again), the
+  status, twelve threads started together, a held lock, a lock's file left behind whatever
+  its time, a lock that cannot be opened refused at once, a failure remembered for five
+  seconds on a clock moved by hand, the name never replaced, the folder's owner and mode and
+  a linked folder as decisions, the Data Protection API round trip and its failure codes.
 - `runs::seal::tests` (5): HMAC-SHA-256 against RFC 4231 cases 1, 2, 3, 4, 6 and 7; hex;
   splitting a signed text; nonsense and the four answers of a check; the comparison.
 - `moves::tests` (3): a signed move is undone and the same record without its signature is
@@ -366,20 +398,23 @@ passes the new argument of a private function. Every other earlier test passes u
 
 Taken out, the checks are missed: without the three refusals in `plan_of` and `plan_undo`,
 eleven of the first version's tests fail; with the writes of an unsigned record sent by path
-again, the two race tests fail. `runs::key`'s tests ran 300 times in a row after the lock was
-put right.
+again, the race tests fail. `runs::key`'s tests ran 200 times in a row with the lock as it
+is now.
 
-Every test uses a fixed key in memory or a key folder in the temporary folder: none reads or
-writes the key of the account that runs them, so **the real key file under `%LOCALAPPDATA%`
-was never made or read by a run**, and the cached key of a real process is covered only by its
-parts. A real failure of `CryptUnprotectData` for another account's blob was not produced: a
-test switch stands in for it. Threads stand in for processes in the lock's test.
+What the tests do not reach. Every test uses a fixed key in memory or a key folder in the
+temporary folder, so **the real key file under `%LOCALAPPDATA%` was never made or read by a
+run**, and the cached key of a real process is covered only by its parts. A real failure of
+`CryptUnprotectData` for another account's blob was not produced: a test switch stands in for
+it. Threads with their own opens of the lock's file stand in for processes. No cloud
+placeholder was at hand: the cloud reparse tags are tested as numbers. A test that needs a
+folder link fails when it gets none; the two that need a file link say SKIPPED where Windows
+gives no leave for one, and ran in full on the machine used.
 
 Checks, all passing: `cargo fmt --all --check`; clippy for the workspace with all targets;
 clippy for `mdshared-app` with no default features; the two `mdshared-ui` feature sets;
 `check-unsafe.sh` and `check-catalogue.sh`. Clippy for `mdshared-app` on
 `x86_64-unknown-linux-gnu` and `x86_64-apple-darwin`, type-checked from Windows: **compiled,
-not run**. That is all of the Unix code: the key file (modes, owner checks, `geteuid`, the
-hard link, `/dev/urandom`), `confined/unix.rs` (`openat`, `renameat`, `unlinkat`) and the
-Unix-only tests. CI's Linux and macOS jobs are their first run. No application was built
-against this branch, and nobody has seen the refusals in a window.
+not run**. That is all of the Unix code: the key file (modes, owner and link checks,
+`geteuid`, the hard link, `flock`, `/dev/urandom`), `confined/unix.rs` (`openat`, `renameat`,
+`unlinkat`) and the Unix-only tests. CI's Linux and macOS jobs are their first run. No
+application was built against this branch, and nobody has seen the refusals in a window.

@@ -32,6 +32,7 @@ mod file_id_windows;
 mod key;
 mod seal;
 
+pub use key::{KeyStatus, key_status};
 pub(crate) use seal::move_refusal;
 pub use seal::{RECORD_NOT_CHECKED, Standing, UNSIGNED_MOVE, standing};
 #[cfg(test)]

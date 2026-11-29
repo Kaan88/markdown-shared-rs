@@ -32,7 +32,10 @@
 //! the system cannot give back for a reason that is not the bytes (on Windows every failure of
 //! the Data Protection API but "the data is bad": another account, a master key that is not
 //! there just now), is left alone and there is no key for now, so a passing fault never
-//! replaces a good key.
+//! replaces a good key. A fault that does not pass is bounded: after three sessions in a row,
+//! over ten minutes or more, the file is set aside like a corrupt one and a new key is made
+//! ([`Failures`]), so an account is not left writing unsigned records for good.
+//! [`key_status`] tells the application whether records are being signed, and why not.
 //!
 //! Deliberately not here: what is signed and how (`seal`), and any way to export, rotate or
 //! share the key between computers.
@@ -121,7 +124,36 @@ thread_local! {
 thread_local! {
     /// A test's stand-in for the system failing to give a stored key back for a reason that is
     /// not the stored bytes (on Windows, the account's master key not being there to be had).
-    static UNWRAP_FAILS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// It fails for these stored bytes only, so a key made afterwards reads back.
+    static UNWRAP_FAILS: std::cell::RefCell<Option<Vec<u8>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Whether the records this process writes are signed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum KeyStatus {
+    /// There is a key: records are signed, and undo acts on them in full.
+    Signing,
+    /// There is no key to be had now, and why, in a sentence for a person. Records are written
+    /// without a signature: a run can still be undone in the session that made it, but to a
+    /// later session it is an unsigned record, which is undone only inside the library folder,
+    /// and a move not at all.
+    NotSigning(String),
+}
+
+/// Whether the records this process writes are signed, so a window can say "undo protection
+/// is off" and why, before a run is made that could not be undone later.
+///
+/// It reads the key, and makes it when the account has none, as the first record written
+/// would: at most once a process when it works. When it does not, the answer is kept for five
+/// seconds; getting the key may wait up to two seconds for another process that is making it.
+/// So call it from where a record would be written, not from every frame.
+pub fn key_status() -> KeyStatus {
+    match key_or_why() {
+        Ok(_) => KeyStatus::Signing,
+        Err(why) => KeyStatus::NotSigning(why),
+    }
 }
 
 /// The account's key, read or made on first use; `None` when there is none to be had now.
@@ -167,6 +199,10 @@ enum Stored {
     Key(Key),
     /// A file that is there and is not a key this account can read.
     Corrupt,
+    /// A file whose bytes may well be the key, which the system would not give back just now,
+    /// and what it said. Not corrupt: left alone, until this has happened in enough sessions
+    /// ([`Failures`]).
+    Unreadable(String),
 }
 
 /// The key in `dir`, made when there is none. `Err` when the disk or the system refuses: the
@@ -182,29 +218,64 @@ pub(super) fn load_or_create(dir: &Path) -> io::Result<Key> {
 /// under it. So two processes that start together agree on one key, and neither sets aside
 /// the key the other has just made.
 fn load_or_create_within(dir: &Path, wait: Duration) -> io::Result<Key> {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    /// Whether this process has counted itself among the sessions that could not read the key.
+    static COUNTED: AtomicBool = AtomicBool::new(false);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    load_or_create_at(dir, wait, now, || !COUNTED.swap(true, Ordering::SeqCst))
+}
+
+/// [`load_or_create_within`] at the time `now` (seconds since 1970); `new_session` says, when
+/// it is asked, whether this is the first time this process finds the key unreadable.
+fn load_or_create_at(
+    dir: &Path,
+    wait: Duration,
+    now: u64,
+    new_session: impl FnOnce() -> bool,
+) -> io::Result<Key> {
     let path = dir.join(FILE);
     own_folder(dir)?;
     // Read with no lock, a file may be caught while the lock's holder moves it aside or links
     // it into place: whatever is not a key here, an error too, is looked at again under the
     // lock, where it holds still.
     if let Ok((Stored::Key(key), _)) = read(&path) {
+        Failures::forget(dir);
         return Ok(key);
     }
     make_folder(dir)?;
     own_folder(dir)?;
     let _lock = Lock::take(dir, wait)?;
+    let set_aside = |bytes: &[u8]| -> io::Result<()> {
+        // Only the very file that was read is moved: read once more, it must still hold
+        // those bytes.
+        if std::fs::read(&path)? != bytes {
+            return Err(io::Error::other("the key's file changed while it was read"));
+        }
+        std::fs::rename(&path, free_aside(dir)?)
+    };
     match read(&path)? {
-        (Stored::Key(key), _) => return Ok(key),
-        (Stored::Corrupt, bytes) => {
-            // Only the very file that was read and found corrupt is moved: read once more, it
-            // must still hold those bytes.
-            if std::fs::read(&path)? != bytes {
-                return Err(io::Error::other("the key's file changed while it was read"));
+        (Stored::Key(key), _) => {
+            Failures::forget(dir);
+            return Ok(key);
+        }
+        (Stored::Corrupt, bytes) => set_aside(&bytes)?,
+        (Stored::Unreadable(why), bytes) => {
+            let failures = Failures::note(dir, &bytes, now, new_session());
+            if !failures.enough(now) {
+                return Err(io::Error::other(format!(
+                    "the system would not give the stored signing key back ({why}); the key \
+                     is kept as it is, and this was session {} of {GIVE_UP_SESSIONS} before it \
+                     is set aside and a new one is made",
+                    failures.sessions
+                )));
             }
-            std::fs::rename(&path, free_aside(dir)?)?;
+            set_aside(&bytes)?;
         }
         (Stored::Absent, _) => {}
     }
+    Failures::forget(dir);
     let mut key = [0u8; 32];
     random(&mut key)?;
     if key == [0u8; 32] {
@@ -221,6 +292,72 @@ fn load_or_create_within(dir: &Path, wait: Duration) -> io::Result<Key> {
     match read(&path)?.0 {
         Stored::Key(key) => Ok(key),
         _ => Err(io::Error::other("the key could not be read back")),
+    }
+}
+
+/// How many sessions in a row must find the key unreadable, and over how long, before it is
+/// set aside and a new one made.
+const GIVE_UP_SESSIONS: u32 = 3;
+const GIVE_UP_SPAN: u64 = 10 * 60;
+/// The file beside the key that counts them.
+const FAILURES: &str = "runs.key.failures";
+
+/// The sessions that found the key's file unreadable though its bytes look like a key: the
+/// system would not give it back (on Windows, any failure of the Data Protection API but "bad
+/// data": a key protected by another account, a master key that is gone).
+///
+/// One such failure may pass, so the key is left alone. But while it lasts no record is
+/// signed, and an unsigned move can never be undone; a failure that never passes would leave
+/// the account so for good, without a word. So the failures are counted in a small file
+/// beside the key, `<sessions> <first, in seconds> <digest of the key's file>`: once
+/// [`GIVE_UP_SESSIONS`] processes in a row have failed on the same file, the first of them at
+/// least [`GIVE_UP_SPAN`] seconds ago, the file is set aside like a corrupt one (under a name
+/// of its own, never removed) and a new key is made. The count starts again when the key is
+/// read, when the key's file changes, and when the count's own file makes no sense.
+struct Failures {
+    sessions: u32,
+    first: u64,
+}
+
+impl Failures {
+    /// Counts this failure on the key file `bytes`, as a new session's or as one more of a
+    /// session that is counted already, and writes the count down.
+    fn note(dir: &Path, bytes: &[u8], now: u64, new_session: bool) -> Failures {
+        let digest = crate::update::sha256_hex(bytes);
+        let path = dir.join(FAILURES);
+        let before = std::fs::read_to_string(&path).ok().and_then(|text| {
+            let mut parts = text.split_whitespace();
+            let sessions: u32 = parts.next()?.parse().ok()?;
+            let first: u64 = parts.next()?.parse().ok()?;
+            // A count for another key file, or one from a time yet to come, is no count.
+            (parts.next()? == digest && parts.next().is_none() && first <= now && sessions > 0)
+                .then_some(Failures { sessions, first })
+        });
+        let failures = match before {
+            Some(was) => Failures {
+                sessions: was.sessions.saturating_add(u32::from(new_session)),
+                first: was.first,
+            },
+            None => Failures {
+                sessions: 1,
+                first: now,
+            },
+        };
+        // Written whole over the old count; a count that cannot be written is one more session
+        // the key is left alone, never a key set aside too early.
+        let text = format!("{} {} {digest}\n", failures.sessions, failures.first);
+        let _ = crate::files::replace(&path, text.as_bytes());
+        failures
+    }
+
+    /// Whether the key has been unreadable in enough sessions, over long enough.
+    fn enough(&self, now: u64) -> bool {
+        self.sessions >= GIVE_UP_SESSIONS && now.saturating_sub(self.first) >= GIVE_UP_SPAN
+    }
+
+    /// The key was read, or replaced: there is nothing to count.
+    fn forget(dir: &Path) {
+        let _ = std::fs::remove_file(dir.join(FAILURES));
     }
 }
 
@@ -305,11 +442,13 @@ fn read(path: &Path) -> io::Result<(Stored, Vec<u8>)> {
         return Ok((Stored::Corrupt, bytes));
     }
     keep_private(path, &meta);
-    // `Err` here is the system not giving the key back for a reason that is not the bytes: the
-    // file is left as it is, and there is no key for now.
-    let stored = unwrap(&bytes)?
-        .filter(|key| key != &[0u8; 32])
-        .map_or(Stored::Corrupt, Stored::Key);
+    // An error here is the system not giving the key back for a reason that is not the bytes.
+    let stored = match unwrap(&bytes) {
+        Ok(key) => key
+            .filter(|key| key != &[0u8; 32])
+            .map_or(Stored::Corrupt, Stored::Key),
+        Err(e) => Stored::Unreadable(e.to_string()),
+    };
     Ok((stored, bytes))
 }
 
@@ -484,7 +623,7 @@ fn wrap(key: &Key) -> io::Result<Vec<u8>> {
 #[cfg(windows)]
 fn unwrap(bytes: &[u8]) -> io::Result<Option<Key>> {
     #[cfg(test)]
-    if UNWRAP_FAILS.with(std::cell::Cell::get) {
+    if UNWRAP_FAILS.with(|f| f.borrow().as_deref() == Some(bytes)) {
         return Err(io::Error::from_raw_os_error(0x8009_000B_u32 as i32));
     }
     Ok(match windows::unprotect(bytes)? {
@@ -510,7 +649,7 @@ fn wrap(key: &Key) -> io::Result<Vec<u8>> {
 #[cfg(not(windows))]
 fn unwrap(bytes: &[u8]) -> io::Result<Option<Key>> {
     #[cfg(test)]
-    if UNWRAP_FAILS.with(std::cell::Cell::get) {
+    if UNWRAP_FAILS.with(|f| f.borrow().as_deref() == Some(bytes)) {
         return Err(io::Error::other("the system could not say"));
     }
     Ok(std::str::from_utf8(bytes)
@@ -779,15 +918,128 @@ mod tests {
         let dir = scratch("unreadable-now");
         let key = load_or_create(&dir).expect("a key");
         let held = std::fs::read(dir.join(FILE)).expect("the key's file");
-        UNWRAP_FAILS.with(|f| f.set(true));
+        UNWRAP_FAILS.with(|f| *f.borrow_mut() = Some(held.clone()));
         for _ in 0..3 {
             assert!(load_or_create(&dir).is_err());
             assert_eq!(std::fs::read(dir.join(FILE)).expect("still there"), held);
             assert!(set_aside(&dir).is_empty());
         }
-        UNWRAP_FAILS.with(|f| f.set(false));
+        UNWRAP_FAILS.with(|f| *f.borrow_mut() = None);
         assert_eq!(load_or_create(&dir).expect("the key"), key);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The count beside the key, as the file holds it.
+    fn counted(dir: &Path) -> String {
+        std::fs::read_to_string(dir.join(FAILURES))
+            .unwrap_or_default()
+            .split_whitespace()
+            .take(2)
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    /// The second review's case: the system never gives the key back (a key file brought over
+    /// from another profile). It is left alone for two sessions, and for a third that comes too
+    /// soon; then it is set aside, never removed, and a new key is made, so the account does
+    /// not stay unsigned for good.
+    #[test]
+    fn a_key_the_system_never_gives_back_is_set_aside_after_three_sessions_and_a_new_one_made() {
+        let dir = scratch("never");
+        let old = load_or_create(&dir).expect("a key");
+        let held = std::fs::read(dir.join(FILE)).expect("the key's file");
+        UNWRAP_FAILS.with(|f| *f.borrow_mut() = Some(held.clone()));
+        let wait = Duration::ZERO;
+        let try_at = |now: u64, new: bool| load_or_create_at(&dir, wait, now, || new);
+        let untouched = || {
+            assert_eq!(std::fs::read(dir.join(FILE)).expect("still there"), held);
+            assert!(set_aside(&dir).is_empty());
+        };
+        // The first session, however often it asks, is one.
+        let why = try_at(1_000, true).expect_err("unreadable").to_string();
+        assert!(why.contains("session 1 of 3"), "{why}");
+        assert!(try_at(1_001, false).is_err() && try_at(1_002, false).is_err());
+        assert_eq!(counted(&dir), "1 1000");
+        untouched();
+        // The second, and a third that comes within ten minutes of the first.
+        assert!(try_at(1_100, true).is_err());
+        assert_eq!(counted(&dir), "2 1000");
+        let why = try_at(1_200, true).expect_err("too soon").to_string();
+        assert!(why.contains("session 3 of 3"), "{why}");
+        assert_eq!(counted(&dir), "3 1000");
+        untouched();
+        // Ten minutes after the first: set aside, a new key, and the count gone.
+        let new = try_at(1_000 + GIVE_UP_SPAN, false).expect("a new key");
+        assert_ne!(new, old);
+        assert_eq!(
+            set_aside(&dir),
+            vec![held.clone()],
+            "set aside, not removed"
+        );
+        assert!(!dir.join(FAILURES).exists());
+        assert_eq!(try_at(9_999, true).expect("the new key"), new);
+        UNWRAP_FAILS.with(|f| *f.borrow_mut() = None);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The count is for one key file and for failures in a row: it starts again when the key
+    /// is read, when the key's file is another, and when the count's file is nonsense.
+    #[test]
+    fn the_count_of_failures_starts_again_when_the_key_is_read_or_changed() {
+        let dir = scratch("count");
+        let key = load_or_create(&dir).expect("a key");
+        let held = std::fs::read(dir.join(FILE)).expect("the key's file");
+        let try_at = |now: u64| load_or_create_at(&dir, Duration::ZERO, now, || true);
+        UNWRAP_FAILS.with(|f| *f.borrow_mut() = Some(held.clone()));
+        assert!(try_at(100).is_err() && try_at(200).is_err());
+        assert_eq!(counted(&dir), "2 100");
+        // The system gives the key back: the count is gone, and a later failure is the first.
+        UNWRAP_FAILS.with(|f| *f.borrow_mut() = None);
+        assert_eq!(try_at(300).expect("the key"), key);
+        assert!(!dir.join(FAILURES).exists());
+        UNWRAP_FAILS.with(|f| *f.borrow_mut() = Some(held.clone()));
+        assert!(try_at(5_000).is_err());
+        assert_eq!(counted(&dir), "1 5000");
+        // A count's file that makes no sense, or that is from a time yet to come, or for
+        // another key file, is no count: the key is not set aside on its word.
+        for nonsense in [
+            "",
+            "three sessions",
+            "99",
+            "99 1",
+            "99 1 not-the-digest",
+            "0 1 x",
+            "-5 1 x",
+            "99 99999999999999999999 x",
+            "\0\0\0",
+        ] {
+            std::fs::write(dir.join(FAILURES), nonsense).unwrap();
+            assert!(try_at(900_000).is_err(), "{nonsense:?}");
+            assert_eq!(counted(&dir), "1 900000", "{nonsense:?}");
+            assert_eq!(std::fs::read(dir.join(FILE)).unwrap(), held);
+        }
+        let digest = crate::update::sha256_hex(&held);
+        std::fs::write(dir.join(FAILURES), format!("99 950000 {digest}")).unwrap();
+        assert!(try_at(900_000).is_err(), "a first failure after now");
+        assert_eq!(counted(&dir), "1 900000");
+        // The same count for these very bytes, old enough, is believed.
+        std::fs::write(dir.join(FAILURES), format!("2 1 {digest}")).unwrap();
+        assert!(try_at(900_000).is_ok());
+        assert_eq!(set_aside(&dir), vec![held]);
+        UNWRAP_FAILS.with(|f| *f.borrow_mut() = None);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_status_says_whether_records_are_signed_and_why_not() {
+        assert_eq!(key_status(), KeyStatus::Signing);
+        FORCED.with(|f| f.set(Some(None)));
+        match key_status() {
+            KeyStatus::NotSigning(why) => assert!(!why.is_empty()),
+            other => panic!("{other:?}"),
+        }
+        FORCED.with(|f| f.set(Some(Some([3; 32]))));
+        assert_eq!(key_status(), KeyStatus::Signing);
     }
 
     /// Whatever was set aside before stays: ten bad files in a row are ten files set aside.
