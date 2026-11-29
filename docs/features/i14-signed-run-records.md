@@ -24,9 +24,18 @@ signed or checked, kept outside every library (`runs/key.rs`).
 | Linux | `$XDG_CONFIG_HOME/mdshared/runs.key`, or `~/.config/mdshared/`, the same file and modes | The secret service may be absent or locked, and a key that is sometimes there would make undo sometimes refuse |
 
 Random bytes come from `ProcessPrng` on Windows and from `/dev/urandom` elsewhere (a file read,
-so no `libc` call). On Unix the file is written under a name of the process's own with mode 0600
-from the start and then hard-linked to its name, which fails when the name was taken meanwhile;
-a mode that gives others anything is tightened when the key is read. A variable that holds a
+so no `libc` call). On every system the file is written under a name of the process's own (on
+Unix with mode 0600 from the start) and then hard-linked to its name, which fails when the name
+was taken meanwhile and never replaces a file; a mode that gives others anything is tightened
+when the key is read.
+
+**Two processes at once.** A key that is there is read with no lock. Making the key, and
+setting a corrupt file aside, is done under a lock file beside it (`runs.key.lock`, made with
+`create_new`, removed afterwards, taken over when it is 30 seconds old), and what the holder
+finds is read again under the lock. A corrupt file is moved only while it still holds the
+bytes that were found corrupt. So two applications started together agree on one key, and
+neither sets aside the key the other has just made. A process that cannot get the lock within
+two seconds has no key for now and changes nothing. A variable that holds a
 relative path counts as not set, as in `settings::data_dir`.
 
 **No new dependency.** HMAC-SHA-256 is written in `runs/seal.rs` (thirty lines, RFC 2104) on
@@ -150,9 +159,7 @@ age out.
   note or a picture in the folder a group's library file names, only while the file holds the
   exact bytes the record gives, has an extension a run writes, and no library file lists it.
   The review found that rule sound; it was not the item.
-- **Not covered:** someone who can read the account's own folders (they can read the key), and
-  two processes of the account making the first key at the same instant on Windows, where the
-  last writer's key stays and the other process's signatures of that session are refused later.
+- **Not covered:** someone who can read the account's own folders (they can read the key).
 
 A library used from two computers or two accounts: a run is undone fully on the computer and
 account that made it. Elsewhere its signature cannot be checked and undo refuses, where before

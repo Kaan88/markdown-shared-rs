@@ -36,6 +36,7 @@
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 #[cfg(windows)]
 mod windows;
@@ -49,6 +50,11 @@ const FILE: &str = "runs.key";
 /// How the name of a key file that held no key begins once it is set aside ([`free_aside`]), so
 /// that nothing is deleted for good.
 const SET_ASIDE: &str = "runs.key.bad";
+/// The lock's file ([`Lock`]), how long a process waits for it, and how old a lock must be to be
+/// one that a dead process left.
+const LOCK: &str = "runs.key.lock";
+const LOCK_WAIT: Duration = Duration::from_secs(2);
+const LOCK_STALE: Duration = Duration::from_secs(30);
 /// A key file of more than this is not one of ours.
 const FILE_MAX: u64 = 4096;
 
@@ -110,13 +116,34 @@ enum Stored {
 /// The key in `dir`, made when there is none. `Err` when the disk or the system refuses: the
 /// caller then has no key, and nothing was replaced.
 pub(super) fn load_or_create(dir: &Path) -> io::Result<Key> {
+    load_or_create_within(dir, LOCK_WAIT)
+}
+
+/// [`load_or_create`], waiting at most `wait` for another process that is making the key.
+///
+/// A key that is there is read with no lock. Making one, and setting a corrupt file aside, is
+/// done by one process at a time ([`Lock`]), and what the lock's holder finds is read again
+/// under it. So two processes that start together agree on one key, and neither sets aside
+/// the key the other has just made.
+fn load_or_create_within(dir: &Path, wait: Duration) -> io::Result<Key> {
     let path = dir.join(FILE);
-    match read(&path)? {
-        Stored::Key(key) => return Ok(key),
-        Stored::Corrupt => std::fs::rename(&path, free_aside(dir)?)?,
-        Stored::Absent => {}
+    if let Stored::Key(key) = read(&path)?.0 {
+        return Ok(key);
     }
     make_folder(dir)?;
+    let _lock = Lock::take(dir, wait)?;
+    match read(&path)? {
+        (Stored::Key(key), _) => return Ok(key),
+        (Stored::Corrupt, bytes) => {
+            // Only the very file that was read and found corrupt is moved: read once more, it
+            // must still hold those bytes.
+            if std::fs::read(&path)? != bytes {
+                return Err(io::Error::other("the key's file changed while it was read"));
+            }
+            std::fs::rename(&path, free_aside(dir)?)?;
+        }
+        (Stored::Absent, _) => {}
+    }
     let mut key = [0u8; 32];
     random(&mut key)?;
     if key == [0u8; 32] {
@@ -124,14 +151,59 @@ pub(super) fn load_or_create(dir: &Path) -> io::Result<Key> {
     }
     match write_new(&path, &wrap(&key)?) {
         Ok(()) => {}
-        // Another process made the key at the same moment: its key is the account's.
+        // A process that does not take the lock (an older build) made the key meanwhile: the
+        // name is never replaced, so its key is the account's.
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
         Err(e) => return Err(e),
     }
     // What the file holds is the key, whoever wrote it.
-    match read(&path)? {
+    match read(&path)?.0 {
         Stored::Key(key) => Ok(key),
         _ => Err(io::Error::other("the key could not be read back")),
+    }
+}
+
+/// The one process that may make the key or set its file aside: a file `runs.key.lock` beside
+/// it, made with `create_new` and removed when the work is done. A lock older than
+/// [`LOCK_STALE`] is what a process that died left, and is removed; the work under a lock takes
+/// milliseconds.
+struct Lock(PathBuf);
+
+impl Lock {
+    fn take(dir: &Path, wait: Duration) -> io::Result<Lock> {
+        let path = dir.join(LOCK);
+        let begun = Instant::now();
+        loop {
+            match std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&path)
+            {
+                Ok(_) => return Ok(Lock(path)),
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(e) => return Err(e),
+            }
+            let stale = std::fs::symlink_metadata(&path)
+                .and_then(|m| m.modified())
+                .is_ok_and(|at| at.elapsed().is_ok_and(|age| age > LOCK_STALE));
+            if stale {
+                let _ = std::fs::remove_file(&path);
+                continue;
+            }
+            if begun.elapsed() >= wait {
+                return Err(io::Error::new(
+                    io::ErrorKind::WouldBlock,
+                    "another process is making the key",
+                ));
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
+
+impl Drop for Lock {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
     }
 }
 
@@ -151,26 +223,28 @@ fn free_aside(dir: &Path) -> io::Result<PathBuf> {
         .ok_or_else(|| io::Error::other("no name is free to set the key's file aside"))
 }
 
-fn read(path: &Path) -> io::Result<Stored> {
+/// What the key's file holds, and its bytes as they were read.
+fn read(path: &Path) -> io::Result<(Stored, Vec<u8>)> {
     let meta = match std::fs::symlink_metadata(path) {
         Ok(meta) => meta,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Stored::Absent),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok((Stored::Absent, Vec::new())),
         Err(e) => return Err(e),
     };
     // A link or a folder under the key's name is not followed and not moved away.
     if !meta.is_file() {
         return Err(io::Error::other("the key's name is not a file"));
     }
-    if meta.len() > FILE_MAX {
-        return Ok(Stored::Corrupt);
-    }
     let bytes = std::fs::read(path)?;
+    if bytes.len() as u64 > FILE_MAX {
+        return Ok((Stored::Corrupt, bytes));
+    }
     keep_private(path, &meta);
     // `Err` here is the system not giving the key back for a reason that is not the bytes: the
     // file is left as it is, and there is no key for now.
-    Ok(unwrap(&bytes)?
+    let stored = unwrap(&bytes)?
         .filter(|key| key != &[0u8; 32])
-        .map_or(Stored::Corrupt, Stored::Key))
+        .map_or(Stored::Corrupt, Stored::Key);
+    Ok((stored, bytes))
 }
 
 /// Takes away what others may do with the key's file, when its mode gives them anything.
@@ -200,32 +274,26 @@ fn make_folder(dir: &Path) -> io::Result<()> {
 }
 
 /// Writes the key's file only when the name is free, whole or not at all: under a name of this
-/// process's own with mode 0600 from the start, then linked to the real name, which fails when
-/// the name was taken meanwhile.
-#[cfg(unix)]
+/// process's own (on Unix with mode 0600 from the start), then hard-linked to the real name,
+/// which fails when the name was taken meanwhile and never replaces a file. A file system with
+/// no hard links gives an error, and then there is no key.
 fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
     use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
     let temp = path.with_file_name(format!("{FILE}.{}.new", std::process::id()));
     let _ = std::fs::remove_file(&temp);
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&temp)?;
-    let done = file
-        .write_all(bytes)
-        .and_then(|()| file.sync_all())
-        .and_then(|()| std::fs::hard_link(&temp, path));
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(&temp)?;
+    let written = file.write_all(bytes).and_then(|()| file.sync_all());
+    drop(file);
+    let done = written.and_then(|()| std::fs::hard_link(&temp, path));
     let _ = std::fs::remove_file(&temp);
     done
-}
-
-/// Writes the key's file only when the name is free ([`crate::files::create_new`]). The folder's
-/// access list is the account's, and the bytes are protected besides.
-#[cfg(not(unix))]
-fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    crate::files::create_new(path, bytes)
 }
 
 #[cfg(windows)]
@@ -415,6 +483,92 @@ mod tests {
             expected.push(bad);
         }
         assert_eq!(set_aside(&dir), expected);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Many at once, as two applications started together: with no key file, and with a
+    /// corrupt one. Everyone gets the same key, the corrupt file is set aside once, and no
+    /// fresh key is set aside by a latecomer.
+    #[test]
+    fn processes_that_start_together_agree_on_one_key_and_set_aside_only_the_corrupt_file() {
+        for corrupt in [false, true] {
+            let dir = scratch("together");
+            std::fs::create_dir_all(&dir).unwrap();
+            if corrupt {
+                std::fs::write(dir.join(FILE), b"not a key").unwrap();
+            }
+            let gate = std::sync::Arc::new(std::sync::Barrier::new(12));
+            let threads: Vec<_> = (0..12)
+                .map(|_| {
+                    let (dir, gate) = (dir.clone(), gate.clone());
+                    std::thread::spawn(move || {
+                        gate.wait();
+                        load_or_create_within(&dir, Duration::from_secs(20))
+                    })
+                })
+                .collect();
+            let keys: Vec<Key> = threads
+                .into_iter()
+                .map(|t| t.join().expect("no panic").expect("a key"))
+                .collect();
+            assert!(keys.iter().all(|k| k == &keys[0]), "corrupt: {corrupt}");
+            assert_eq!(load_or_create(&dir).expect("the key"), keys[0]);
+            let expected: Vec<Vec<u8>> = if corrupt {
+                vec![b"not a key".to_vec()]
+            } else {
+                Vec::new()
+            };
+            assert_eq!(set_aside(&dir), expected, "corrupt: {corrupt}");
+            // Nothing is left but the key and what was set aside.
+            let left = std::fs::read_dir(&dir).unwrap().count();
+            assert_eq!(left, 1 + expected.len(), "corrupt: {corrupt}");
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    #[test]
+    fn a_lock_another_holds_gives_no_key_and_changes_nothing_and_a_stale_one_is_cleared() {
+        let dir = scratch("locked");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(FILE), b"not a key").unwrap();
+        std::fs::write(dir.join(LOCK), b"").unwrap();
+        let refused = load_or_create_within(&dir, Duration::from_millis(30)).expect_err("held");
+        assert_eq!(refused.kind(), io::ErrorKind::WouldBlock);
+        assert_eq!(std::fs::read(dir.join(FILE)).unwrap(), b"not a key");
+        assert!(set_aside(&dir).is_empty() && dir.join(LOCK).exists());
+        // A key that is there is read whoever holds the lock.
+        let other = scratch("locked-read");
+        let key = load_or_create(&other).expect("a key");
+        std::fs::write(other.join(LOCK), b"").unwrap();
+        assert_eq!(
+            load_or_create_within(&other, Duration::ZERO).expect("read"),
+            key
+        );
+        // A lock a dead process left, a minute old, is taken over.
+        let old = std::time::SystemTime::now() - Duration::from_secs(60);
+        std::fs::File::options()
+            .write(true)
+            .open(dir.join(LOCK))
+            .and_then(|f| f.set_modified(old))
+            .expect("made old");
+        assert!(load_or_create_within(&dir, Duration::from_millis(30)).is_ok());
+        assert_eq!(set_aside(&dir), vec![b"not a key".to_vec()]);
+        assert!(!dir.join(LOCK).exists());
+        let _ = std::fs::remove_dir_all(dir);
+        let _ = std::fs::remove_dir_all(other);
+    }
+
+    /// The name is never replaced: a key that appears while this one is being written wins.
+    #[test]
+    fn writing_the_key_never_replaces_a_file_that_has_its_name() {
+        let dir = scratch("no-replace");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(FILE);
+        write_new(&path, b"first").expect("written");
+        let taken = write_new(&path, b"second").expect_err("taken");
+        assert_eq!(taken.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read(&path).unwrap(), b"first");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "no temporary");
         let _ = std::fs::remove_dir_all(dir);
     }
 
