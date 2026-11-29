@@ -17,7 +17,9 @@ an opt-in on its `Config`.
 - `host::BACKGROUND_ENV: &str = "MDSHARED_BACKGROUND"`.
 - `host::Cx::restore(&mut self)`: brings a minimized window back to how it was before
   (maximized or not), else a maximized one to its normal size. Nothing for a window that is
-  neither. Background or not, this is new: before it, an application had no host call to undo
+  neither. On Wayland it does nothing at all, also for a maximized window: winit cannot tell
+  whether a window is minimized there (`toggle_maximize` restores a maximized one). Background
+  or not, this is new: before it, an application had no host call to undo
   `Cx::minimize`.
 - `host::Cx::background(&self) -> bool`.
 

@@ -1216,3 +1216,13 @@ fn events_that_are_not_about_files_are_not_files() {
     assert_eq!(file_event(WindowEvent::CloseRequested), None);
     assert_eq!(file_event(WindowEvent::Occluded(true)), None);
 }
+
+#[test]
+fn a_restore_does_nothing_where_the_system_does_not_say_whether_the_window_is_minimized() {
+    assert_eq!(restore_step(None, true), Restore::Nothing);
+    assert_eq!(restore_step(None, false), Restore::Nothing);
+    assert_eq!(restore_step(Some(true), true), Restore::Unminimize);
+    assert_eq!(restore_step(Some(true), false), Restore::Unminimize);
+    assert_eq!(restore_step(Some(false), true), Restore::Unmaximize);
+    assert_eq!(restore_step(Some(false), false), Restore::Nothing);
+}

@@ -288,6 +288,25 @@ pub(super) fn minimized(size: (u32, u32), is_minimized: Option<bool>) -> bool {
     size.0 == 0 || size.1 == 0 || is_minimized == Some(true)
 }
 
+/// What [`Cx::restore`](super::cx::Cx::restore) does to the window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Restore {
+    Unminimize,
+    Unmaximize,
+    Nothing,
+}
+
+/// The step for a window that says `is_minimized` (winit's answer, `None` where the system does
+/// not say) and `is_maximized`. A maximized window is only brought to its normal size when it is
+/// known not to be minimized: with no answer, it may be minimized, and nothing is done.
+pub(super) fn restore_step(is_minimized: Option<bool>, is_maximized: bool) -> Restore {
+    match is_minimized {
+        Some(true) => Restore::Unminimize,
+        Some(false) if is_maximized => Restore::Unmaximize,
+        _ => Restore::Nothing,
+    }
+}
+
 /// The two things that wake the loop: the animator's deadline and the application's timer.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct Deadlines {

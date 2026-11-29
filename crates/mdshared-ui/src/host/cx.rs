@@ -10,7 +10,7 @@ use winit::window::Window;
 
 use super::Proxy;
 use super::children::Children;
-use super::frame::{Damage, Deadlines, Visibility};
+use super::frame::{Damage, Deadlines, Restore, Visibility, restore_step};
 use super::ime::InputMethod;
 use super::timers::NamedTimers;
 use crate::anim::Animator;
@@ -419,9 +419,14 @@ impl<M: 'static> Cx<'_, M> {
     }
 
     /// Brings the window back: a minimized one to how it was before (maximized or not), else a
-    /// maximized one to its normal size. Nothing for a window that is neither, and nothing for
-    /// a minimized one where the system does not say it is (Wayland: winit cannot tell). In the
-    /// background ([`Config::background`](super::Config::background)) it neither activates nor
+    /// maximized one to its normal size. Nothing for a window that is neither.
+    ///
+    /// **On Wayland this does nothing**, also for a maximized window: winit cannot tell whether
+    /// a window is minimized there, and taking the maximized state off a minimized one would
+    /// change how it comes back. [`toggle_maximize`](Self::toggle_maximize) restores a
+    /// maximized window there.
+    ///
+    /// In the background ([`Config::background`](super::Config::background)) it neither activates nor
     /// raises the window.
     pub fn restore(&mut self) {
         let window = self.window;
@@ -436,12 +441,11 @@ impl<M: 'static> Cx<'_, M> {
             window.set_minimized(false);
             return;
         }
-        super::run::quietly(self.st.background, || {
-            if window.is_minimized() == Some(true) {
-                window.set_minimized(false);
-            } else if window.is_maximized() {
-                window.set_maximized(false);
-            }
+        let step = restore_step(window.is_minimized(), window.is_maximized());
+        super::run::quietly(self.st.background, || match step {
+            Restore::Unminimize => window.set_minimized(false),
+            Restore::Unmaximize => window.set_maximized(false),
+            Restore::Nothing => {}
         });
     }
 
