@@ -167,73 +167,6 @@ fn a_bundle_is_found_from_its_executable() {
     assert_eq!(bundle_of(&p("/x/mdview/Contents/MacOS/mdview")), None);
 }
 
-/// The whole macOS installation with the system's `ditto`: a zip of a bundle replaces the
-/// bundle, and a zip of anything else changes nothing.
-#[cfg(target_os = "macos")]
-#[test]
-fn a_zipped_bundle_replaces_the_bundle() {
-    use std::process::Command;
-    let d = std::env::temp_dir().join(format!("mdshared-bundle-{}", std::process::id()));
-    _ = std::fs::remove_dir_all(&d);
-    let exe = std::env::current_exe().unwrap();
-    let exe_name = exe.file_name().unwrap();
-    let make = |root: &std::path::Path, text: &str| {
-        std::fs::create_dir_all(root.join("Contents/MacOS")).unwrap();
-        std::fs::write(root.join("Contents/Info.plist"), "<plist/>").unwrap();
-        std::fs::write(root.join("Contents/MacOS").join(exe_name), text).unwrap();
-    };
-    let zip_of = |root: &std::path::Path| {
-        let zip = root.with_extension("zip");
-        let ok = Command::new("/usr/bin/ditto")
-            .args(["-c", "-k", "--keepParent"])
-            .arg(root)
-            .arg(&zip)
-            .status()
-            .unwrap()
-            .success();
-        assert!(ok);
-        std::fs::read(zip).unwrap()
-    };
-    let app = d.join("mdtest.app");
-    make(&app, "version 1");
-    make(&d.join("new/mdtest.app"), "version 2");
-    make(&d.join("other/other.app"), "something else");
-    let installed = |app: &std::path::Path| {
-        std::fs::read_to_string(app.join("Contents/MacOS").join(exe_name)).unwrap()
-    };
-    let files = Files {
-        app: app.clone(),
-        engine: None,
-        extras: Vec::new(),
-    };
-    let offer_of = |zip: &[u8]| Offer {
-        version: Version::parse("0.3.0").unwrap(),
-        notes: None,
-        app: Download {
-            url: "https://example.com/mdtest.zip".to_string(),
-            sha256: sha256_hex(zip),
-        },
-        engine: None,
-        extras: Vec::new(),
-    };
-
-    let other = zip_of(&d.join("other/other.app"));
-    let fetch = |_: &str, _: usize, _: Duration| Ok(other.clone());
-    assert!(install(&offer_of(&other), &files, &fetch).is_err());
-    assert_eq!(installed(&app), "version 1");
-    assert!(!selfupdate::staged(&app).exists());
-
-    let new = zip_of(&d.join("new/mdtest.app"));
-    let fetch = |_: &str, _: usize, _: Duration| Ok(new.clone());
-    install(&offer_of(&new), &files, &fetch).unwrap();
-    assert_eq!(installed(&app), "version 2");
-    assert_eq!(installed(&selfupdate::retired(&app)), "version 1");
-    assert_eq!(crate::relaunch::target(Some(&files)), Some(app.clone()));
-    clean_up(&files);
-    assert!(!selfupdate::retired(&app).exists());
-    _ = std::fs::remove_dir_all(&d);
-}
-
 #[test]
 fn the_macos_builds_read_a_manifest_of_their_own() {
     assert_eq!(
@@ -1006,4 +939,43 @@ fn closed_stderr_child() {
     u.preview("available");
     assert!(u.begin().is_some());
     assert!(u.finished(&APP, Err("no match".into())).is_some());
+}
+
+#[test]
+fn a_stated_size_is_checked_before_the_hash_and_nothing_is_replaced_when_it_differs() {
+    let files = files("size", false);
+    let offer = |size: Option<u64>, body: &[u8]| Offer {
+        version: Version::parse("9.0.0").unwrap(),
+        notes: None,
+        app: Download::new("https://example.com/app", sha256_hex(body)).with_size(size),
+        engine: None,
+        extras: Vec::new(),
+    };
+    let fetch = |_: &str, _: usize, _: Duration| Ok(b"app 2".to_vec());
+    for wrong in [4, 6] {
+        // The hash is wrong too, and the size is what is reported.
+        let e = install(&offer(Some(wrong), b"other"), &files, &fetch).unwrap_err();
+        assert!(
+            e.contains("5 bytes") && e.contains(&wrong.to_string()),
+            "{e}"
+        );
+    }
+    let e = install(&offer(Some(5), b"other"), &files, &fetch).unwrap_err();
+    assert!(e.contains("SHA-256"), "{e}");
+    assert_eq!(read(&files.app), "app 1");
+    assert!(!selfupdate::staged(&files.app).exists() && !selfupdate::retired(&files.app).exists());
+    install(&offer(Some(5), b"app 2"), &files, &fetch).unwrap();
+    assert_eq!(read(&files.app), "app 2");
+    _ = std::fs::remove_dir_all(files.app.parent().unwrap());
+}
+
+#[test]
+fn an_offer_carries_the_size_the_manifest_states() {
+    let current = ALONE.current_version();
+    let m = win_manifest("0.3.0", b"app 2", None);
+    let o = win_offer(&ALONE, &m, &current).unwrap().unwrap();
+    assert_eq!(o.app.size(), None);
+    let sized = format!("{m}windows-x86_64.size: 5\n");
+    let o = win_offer(&ALONE, &sized, &current).unwrap().unwrap();
+    assert_eq!(o.app.size(), Some(5));
 }

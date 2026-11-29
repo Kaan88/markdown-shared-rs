@@ -6,7 +6,7 @@
 //! (`pool`), a folder's entries as a file manager's list (`dirlist`) and the watcher that says
 //! what changed in one (`dirwatch`), the small texts of sizes,
 //! counts, times and dates (`fmt`), updating the application
-//! in place, crash reports, the cut of a document into notes at its headings (`split`), and filing its lines into
+//! in place (what is a macOS `.app` bundle's own is `bundle`), crash reports, the cut of a document into notes at its headings (`split`), and filing its lines into
 //! existing notes (`parts`); and
 //! for the notes library: the note index and wiki-links (`notes`, `wikilink`), the library files
 //! (`library`), moving notes in with their undo records (`moves`, `runs`), and pasted HTML as
@@ -24,6 +24,8 @@ mod appimage;
 pub mod backdrop;
 #[cfg(feature = "full")]
 pub mod brief;
+#[cfg(feature = "full")]
+pub mod bundle;
 #[cfg(feature = "full")]
 pub mod crash;
 #[cfg(feature = "full")]
