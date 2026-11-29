@@ -5,7 +5,8 @@
 //! deadline kills the process and forgets it, so the next job starts a fresh one. A broken or slow
 //! rasterizer therefore costs a placeholder, never the viewer.
 //!
-//! Applications use the binary beside their executable or an explicit absolute override.
+//! Applications use the binary beside their executable or an explicit absolute override: one set
+//! in code with [`set_engine_path`], or `MDV_ENGINE` in a debug build or after [`allow_engine_env`].
 
 use crate::image::{DecodedImage, MAX_BYTES, MAX_PIXELS};
 use mdshared_md_engine_proto::{
@@ -248,11 +249,32 @@ pub fn set_engine_path(path: PathBuf) {
     let _ = ENGINE_AT.set(path);
 }
 
+/// Whether a release build reads `MDV_ENGINE`: off until [`allow_engine_env`].
+static ENGINE_ENV_ALLOWED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Lets this process's release build take the engine from the absolute path in the
+/// `MDV_ENGINE` environment variable, as a debug build always does. A program calls it when the
+/// variable comes from something it trusts: a parent program that starts it with the variable
+/// set for its child (mdedit starting `mdview --preview-server`), or a flag the person typed.
+/// Without it a release build ignores the variable, so one left in the environment, or set by
+/// another program, cannot choose the executable a document's formulas and diagrams are handed
+/// to. [`set_engine_path`] still wins over the variable. It cannot be taken back.
+pub fn allow_engine_env() {
+    ENGINE_ENV_ALLOWED.store(true, Ordering::Relaxed);
+}
+
+/// The path in `MDV_ENGINE`, when this build honours it: a debug build, or a release build
+/// after [`allow_engine_env`].
+fn engine_env() -> Option<PathBuf> {
+    let honoured = cfg!(debug_assertions) || ENGINE_ENV_ALLOWED.load(Ordering::Relaxed);
+    honoured
+        .then(|| std::env::var_os("MDV_ENGINE").map(PathBuf::from))
+        .flatten()
+}
+
 fn engine_path() -> Option<PathBuf> {
-    let override_path = ENGINE_AT
-        .get()
-        .cloned()
-        .or_else(|| std::env::var_os("MDV_ENGINE").map(PathBuf::from));
+    let override_path = ENGINE_AT.get().cloned().or_else(engine_env);
     let exe = std::env::current_exe().ok();
     discover(exe.as_deref(), override_path, cfg!(test), Path::is_file)
 }
@@ -344,6 +366,24 @@ mod tests {
                 "relative path was probed"
             )),
             None
+        );
+    }
+
+    #[test]
+    fn a_release_build_reads_mdv_engine_only_once_it_is_allowed() {
+        // Read without the variable's value: whether it is honoured is the whole question. The
+        // call cannot be taken back, so this is the only test that makes it.
+        let before = ENGINE_ENV_ALLOWED.load(Ordering::Relaxed);
+        let honoured = || cfg!(debug_assertions) || ENGINE_ENV_ALLOWED.load(Ordering::Relaxed);
+        assert_eq!(honoured(), cfg!(debug_assertions) || before);
+        if !honoured() {
+            assert_eq!(engine_env(), None, "a release build ignores MDV_ENGINE");
+        }
+        allow_engine_env();
+        assert!(honoured());
+        assert_eq!(
+            engine_env(),
+            std::env::var_os("MDV_ENGINE").map(PathBuf::from)
         );
     }
 
