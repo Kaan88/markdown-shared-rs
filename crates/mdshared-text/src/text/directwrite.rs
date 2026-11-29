@@ -13,9 +13,11 @@
 //!
 //! The DirectWrite objects live in a per-thread cache: an isolated factory (so nothing is
 //! registered with the process's shared one), an in-memory font file loader, the rendering
-//! parameters, and one font face per font file, face index and variable-font instance. The font
-//! bytes are not copied: DirectWrite reads parley's own blob, kept alive by a small COM object
-//! that owns a clone of it for as long as DirectWrite holds the file. COM is not initialised:
+//! parameters, one font file per font blob, and one font face per blob, face index and
+//! variable-font instance (up to 256; past that the caches start over with a new loader, which
+//! releases every file the old one held). The font bytes are not copied: DirectWrite reads
+//! parley's own blob, kept alive by a small COM object that owns a clone of it for as long as
+//! DirectWrite holds the file. COM is not initialised:
 //! `DWriteCreateFactory` does not need it. Engines stay `Send`, since they hold none of this.
 //!
 //! Every failure gives `None` (a face DirectWrite cannot load, a factory too old for in-memory
@@ -113,6 +115,18 @@ struct Native {
     /// Faces by font blob, face index and instance; `None` for one DirectWrite refused, so it
     /// is not asked again.
     faces: HashMap<(u64, u32, u64), Option<IDWriteFontFace>>,
+    /// The font file of each blob, with its type and face count, or `None` where DirectWrite
+    /// refused it. The loader holds every file it made until it is released, so files are made
+    /// once per blob and the loader is replaced when the caches start over.
+    files: HashMap<u64, Option<File>>,
+}
+
+/// A font file DirectWrite read: the file, its face type, and how many faces it holds.
+#[derive(Clone)]
+struct File {
+    file: IDWriteFontFile,
+    face_type: DWRITE_FONT_FACE_TYPE,
+    faces: u32,
 }
 
 /// The owner DirectWrite keeps a counted reference to while it reads a font file from memory:
@@ -142,6 +156,7 @@ impl Native {
                 params,
                 grey_contrast,
                 faces: HashMap::new(),
+                files: HashMap::new(),
             })
         }
     }
@@ -157,14 +172,44 @@ impl Native {
             return face.clone();
         }
         if self.faces.len() >= MAX_FACES {
-            self.faces.clear();
+            self.start_over();
         }
         let face = self.load(font, coords);
         self.faces.insert(key, face.clone());
         face
     }
 
-    fn load(&self, font: &FontData, coords: &[i16]) -> Option<IDWriteFontFace> {
+    /// Empties the face and file caches and replaces the loader, which releases every font
+    /// file (and so every blob) DirectWrite was holding.
+    fn start_over(&mut self) {
+        self.faces.clear();
+        self.files.clear();
+        // SAFETY: plain calls on live counted interfaces. The old loader was registered with
+        // this factory; whichever loader is kept is registered again before it is used.
+        unsafe {
+            let _ = self.factory.UnregisterFontFileLoader(&self.loader);
+            if let Ok(loader) = self.factory.CreateInMemoryFontFileLoader()
+                && self.factory.RegisterFontFileLoader(&loader).is_ok()
+            {
+                self.loader = loader;
+            } else {
+                let _ = self.factory.RegisterFontFileLoader(&self.loader);
+            }
+        }
+    }
+
+    /// The font file of `font`'s blob, made the first time it is asked for.
+    fn file(&mut self, font: &FontData) -> Option<File> {
+        let id = font.data.id();
+        if let Some(file) = self.files.get(&id) {
+            return file.clone();
+        }
+        let file = self.read(font);
+        self.files.insert(id, file.clone());
+        file
+    }
+
+    fn read(&self, font: &FontData) -> Option<File> {
         let bytes: &[u8] = font.data.as_ref();
         let len = u32::try_from(bytes.len()).ok()?;
         let owner: IUnknown = Owner(font.clone()).into();
@@ -186,9 +231,26 @@ impl Native {
                 &mut faces,
             )
             .ok()?;
-            if !supported.as_bool() || font.index >= faces {
-                return None;
-            }
+            supported.as_bool().then_some(File {
+                file,
+                face_type,
+                faces,
+            })
+        }
+    }
+
+    fn load(&mut self, font: &FontData, coords: &[i16]) -> Option<IDWriteFontFace> {
+        let File {
+            file,
+            face_type,
+            faces,
+        } = self.file(font)?;
+        if font.index >= faces {
+            return None;
+        }
+        let factory: &IDWriteFactory = &self.factory;
+        // SAFETY: the file is a live counted reference; out values are locals.
+        unsafe {
             if coords.iter().all(|&c| c == 0) {
                 return factory
                     .CreateFontFace(
@@ -199,7 +261,7 @@ impl Native {
                     )
                     .ok();
             }
-            let values = axis_values(bytes, font.index, coords)?;
+            let values = axis_values(font.data.as_ref(), font.index, coords)?;
             let reference = self
                 .factory6
                 .as_ref()?
@@ -322,6 +384,7 @@ impl Native {
 impl Drop for Native {
     fn drop(&mut self) {
         self.faces.clear();
+        self.files.clear();
         // SAFETY: the loader was registered with this factory in `open`.
         let _ = unsafe { self.factory.UnregisterFontFileLoader(&self.loader) };
     }
