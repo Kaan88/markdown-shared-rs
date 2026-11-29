@@ -77,3 +77,41 @@ files twenty times each while a third reads),
 folder holds only the file. Two runs tests made a save fail by putting a folder at
 `<record>.tmp`, which no longer blocks anything; they now refuse the write with a test-only
 guard, `settings::refused::writes_to(path)` (`#[cfg(test)]`, this crate only).
+
+## Hand-over paths without loss (review minor 13)
+
+**Before.** The single-instance hand-over (`single::forward`, `Request::encode`, so
+`single::forward_request`, `deliver_request`, `sister::send` and `deliver`) wrote each path as
+a UTF-8 line through `to_string_lossy()` or `display()`. A Linux or macOS name that is not UTF-8,
+or a Windows name with an unpaired surrogate, arrived garbled: the receiver answered `ok` and
+opened nothing. `forward` skipped a name with a line feed, but `Request::encode` wrote it, so the
+rest of the name was read as more lines: another path, or an option such as `?line=`.
+
+**After.** A path that is valid Unicode with no line feed is sent byte for byte as before (one
+ending in a carriage return now ends its line with CRLF in `Request::encode` too, as `forward`
+already did). Any other goes as `?raw=<percent-escaped bytes>`: the path's own bytes on Unix,
+its UTF-16 units as WTF-8 on Windows, written and read by hand in `sister::raw` rather than
+through `OsStr::as_encoded_bytes`, whose form is not promised. `Request::parse` reads `?raw=`
+as a path. A receiver that reads it answers `ok raw` (`ok doc raw` with a document); the full
+protocol, including how a mixed selection first asks with a `?raw` line alone, is in
+[SISTER.md](../SISTER.md#paths-a-line-cannot-carry). No signature changed; nothing was added to
+the public API.
+
+**Who is affected.** Between two builds with this change, such a path now opens. A new sender
+and an older running receiver: the receiver opens nothing for such a path (it did not open the
+garbled one either), and the sender is told, where before it got `ok`: `forward` returns false
+(the application then opens the paths itself, so a selection with one such path opens in a new
+window), and `deliver_request` / `sister::deliver` return `Older` (`send` false). A selection
+with ordinary paths beside such a path is not split: the older receiver gets none of it. An
+older sender and a new receiver: nothing changes, since an older sender never writes `?raw`. A
+`forward` of a path with a line feed now delivers it where it used to skip it (the test that
+pinned the skip now pins the delivery). An application that builds or reads the message with
+`Request::encode` and `Request::parse` itself gets the same: `?raw=` lines out, paths in.
+
+**Tests.** `single/raw_tests.rs`: the encoding and that a Unicode path's message is unchanged
+byte for byte; a name that is not Unicode reaching a new receiver unchanged, alone, in a mixed
+selection, with options and in a 300-path selection sent in batches; a line feed that can no
+longer add a path or an option; an older receiver (the old payload reader, which skips `?raw`)
+that opens nothing, with `forward` false, `deliver_request` `Older` and the ordinary half not
+sent. `sister/raw.rs`: escaping and WTF-8 against their inverses and malformed input. The names
+are `cfg`'d: bytes `caf\xe9 \xff` on Unix, an unpaired U+D800 on Windows.

@@ -151,6 +151,30 @@ gives its path as `?path=...` and has no plain path line, so an old receiver, wh
 and raise a plain path at every caret move, does nothing. A non-follow request to an old receiver
 opens the file and loses the line, which is the right fallback.
 
+### Paths a line cannot carry
+
+Added 2026-11-29 (review minor 13). A path that is valid Unicode with no line feed goes as its
+own line, as it always has (one that ends in a carriage return ends its line with CRLF, so the
+reader keeps that byte). Any other path, one that is not valid Unicode or holds a line feed, goes
+as `?raw=<escaped bytes>` in place of its plain or `?path=` line: printable ASCII is itself,
+every other byte and `%` is `%XX`. The bytes are the path's own on Unix, and on Windows its UTF-16
+units written as WTF-8 (UTF-8, with an unpaired surrogate as the three bytes of its code point).
+A path with a NUL can name no file and is still skipped. Before, such a path went through
+`display()` or `to_string_lossy()`: a name that is not Unicode arrived garbled (answered `ok`,
+nothing opened), and a line feed in a name started a line of its own, which could add an option
+or a second path.
+
+A receiver that reads `?raw=` lines answers `ok raw` (or `ok doc raw`) to a message that holds
+one, in place of `ok` (`ok doc`). One that predates them skips the line as an unknown option and
+answers as before, having opened nothing for it; a large selection that holds one is refused
+whole by such a receiver, which wants every path line of a batch absolute. The sender reads
+that: `forward` returns false and `deliver` returns `Older`, so the application opens the path
+itself. A selection that mixes such paths with ordinary ones first sends `?raw` alone, with no
+path, which a new receiver answers `ok raw` and an old one takes as an empty launch (`ok`), so an
+old receiver is never handed the ordinary half; that costs one more connection. Should the
+running instance be replaced between that question and the selection, an older one could still
+take the ordinary half. An older *sender* never writes `?raw`.
+
 Receiver side: `single::listen_requests_waking(app, settings, wake) -> Option<Receiver<Request>>`
 (instead of `listen_waking`, which still gives paths to files only). A worker filters ordinary
 requests to existing files or folders. A document, `?closed`, or `?unplace` doesn't need an

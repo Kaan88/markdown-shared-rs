@@ -137,7 +137,11 @@ fn old_payload_peer(
             if lines.next().as_deref() != Some(app) {
                 continue;
             }
-            let body: Vec<String> = lines.take_while(|l| !l.is_empty()).collect();
+            // The old parser skipped `?raw=` as an option it did not know.
+            let body: Vec<String> = lines
+                .take_while(|l| !l.is_empty())
+                .filter(|l| !l.starts_with("?raw"))
+                .collect();
             for request in Request::parse(body.iter().map(String::as_str)) {
                 if request.path.is_file() {
                     _ = delivered.send(request);
