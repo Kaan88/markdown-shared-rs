@@ -7,11 +7,28 @@
 //! with `TrackPopupMenuEx` (which needs the window in front first, or the menu does not close
 //! when the person clicks elsewhere), and adds the icon again when Explorer restarts
 //! (`TaskbarCreated`). A hidden top-level window is used, not a message-only one, because only
-//! top-level windows hear that broadcast.
+//! top-level windows hear that broadcast. The window lets that broadcast through the message
+//! filter (`ChangeWindowMessageFilterEx`), because an elevated program is otherwise never told
+//! (Explorer runs at a lower integrity level, and Windows drops its broadcast to a higher one).
+//!
+//! When Explorer restarts, the icon is added again; when the shell still has it (the broadcast
+//! can come while the icon is there), it is changed instead; when both fail, the icon is lost:
+//! `Inbox::set_shown` tells the application (`Tray::is_shown`), and the next tooltip or icon
+//! the application sets, or the next restart of Explorer, tries again.
+//!
+//! A panic inside the window's procedure (the application's `wake` is caught earlier, in
+//! `Inbox`) is caught there too, because unwinding out of a Win32 callback aborts the process:
+//! the message is dropped (the system's default answer is given instead) and the tray keeps
+//! running. A panic while the window is being taken down still takes it down, so dropping the
+//! tray never waits forever.
 
 use std::io;
+use std::mem::ManuallyDrop;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
+use std::time::Duration;
 
 use mdshared_text::image::Image;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
@@ -24,13 +41,14 @@ use windows_sys::Win32::UI::Shell::{
     NIN_SELECT, NOTIFYICON_VERSION_4, NOTIFYICONDATAW, Shell_NotifyIconW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CREATESTRUCTW, CreateIconIndirect, CreatePopupMenu, CreateWindowExW,
-    DefWindowProcW, DestroyIcon, DestroyMenu, DestroyWindow, DispatchMessageW, GWLP_USERDATA,
-    GetCursorPos, GetMessageW, GetSystemMetrics, GetWindowLongPtrW, HICON, ICONINFO, MF_CHECKED,
-    MF_GRAYED, MF_SEPARATOR, MF_STRING, MSG, PostMessageW, PostQuitMessage, RegisterClassW,
-    RegisterWindowMessageW, SM_CXSMICON, SetForegroundWindow, SetWindowLongPtrW, TPM_NONOTIFY,
-    TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenuEx, TranslateMessage, WM_APP, WM_CONTEXTMENU,
-    WM_DESTROY, WM_MBUTTONUP, WM_NCCREATE, WM_NULL, WNDCLASSW, WS_OVERLAPPED,
+    AppendMenuW, CREATESTRUCTW, ChangeWindowMessageFilterEx, CopyIcon, CreateIconIndirect,
+    CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyMenu, DestroyWindow,
+    DispatchMessageW, GWLP_USERDATA, GetCursorPos, GetMessageW, GetSystemMetrics,
+    GetWindowLongPtrW, HICON, HMENU, ICONINFO, MF_CHECKED, MF_GRAYED, MF_SEPARATOR, MF_STRING, MSG,
+    MSGFLT_ALLOW, PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW,
+    SM_CXSMICON, SetForegroundWindow, SetWindowLongPtrW, TPM_NONOTIFY, TPM_RETURNCMD,
+    TPM_RIGHTBUTTON, TrackPopupMenuEx, TranslateMessage, WM_APP, WM_CONTEXTMENU, WM_DESTROY,
+    WM_MBUTTONUP, WM_NCCREATE, WM_NULL, WNDCLASSW, WS_OVERLAPPED,
 };
 
 use super::{Entry, Event, Identity, Inbox, marked, tooltip_units};
@@ -44,9 +62,57 @@ const QUIT: u32 = WM_APP + 3;
 /// Enter or Space on the icon: `NIN_SELECT | NINF_KEY`, which windows-sys does not name.
 const NIN_KEYSELECT: u32 = NIN_SELECT | 0x1;
 
+/// A picture for the icon, as the application gave it.
+pub(super) enum Picture {
+    /// RGBA pixels, made into an icon of the small icon's size on the window's thread.
+    Pixels(Image),
+    /// A copy of the application's icon handle, the tray's own.
+    Handle(OwnedIcon),
+}
+
+/// An icon handle the tray owns: destroyed when dropped, unless given away with
+/// [`OwnedIcon::into_raw`].
+pub(super) struct OwnedIcon(HICON);
+
+// SAFETY: an icon is a USER object of the process, usable from any of its threads; this handle
+// is owned by the value alone, so moving it moves its only owner.
+unsafe impl Send for OwnedIcon {}
+
+impl OwnedIcon {
+    /// A copy of `icon` (`CopyIcon`), so the caller may destroy its own handle at once. An
+    /// error when the handle is null or not an icon.
+    pub(super) fn copy(icon: HICON) -> io::Result<OwnedIcon> {
+        if icon.is_null() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "a null icon handle",
+            ));
+        }
+        // SAFETY: CopyIcon reads the handle and answers null for one that is not an icon.
+        let copy = unsafe { CopyIcon(icon) };
+        if copy.is_null() {
+            Err(io::Error::last_os_error())
+        } else {
+            Ok(OwnedIcon(copy))
+        }
+    }
+
+    /// The handle, which the receiver now destroys.
+    fn into_raw(self) -> HICON {
+        ManuallyDrop::new(self).0
+    }
+}
+
+impl Drop for OwnedIcon {
+    fn drop(&mut self) {
+        // SAFETY: the copy is ours and was given to no one.
+        unsafe { DestroyIcon(self.0) };
+    }
+}
+
 /// What the application set, read by the window's thread.
 struct Shared {
-    icon: Option<Image>,
+    icon: Option<Picture>,
     tooltip: String,
     menu: Vec<Entry>,
 }
@@ -76,13 +142,24 @@ fn wide(s: &str) -> Vec<u16> {
 }
 
 impl Icon {
-    pub(super) fn open(identity: &Identity, icon: &Image, inbox: Arc<Inbox>) -> io::Result<Icon> {
+    /// Makes the window and its thread and adds the icon. With a `timeout`, waits that long for
+    /// the shell at most: past it, `TimedOut`. The thread is left to itself then: if the shell
+    /// answers at last, it takes its icon away again (and no longer wakes the application) and
+    /// ends; if the shell never answers, it stays blocked with its window for the life of the
+    /// process, and an icon added just before the process ends may stay on the taskbar until
+    /// the pointer passes over it.
+    pub(super) fn open(
+        identity: &Identity,
+        icon: Picture,
+        inbox: Arc<Inbox>,
+        timeout: Option<Duration>,
+    ) -> io::Result<Icon> {
         let shared = Arc::new(Mutex::new(Shared {
-            icon: Some(icon.clone()),
+            icon: Some(icon),
             tooltip: identity.name.to_string(),
             menu: Vec::new(),
         }));
-        let (tx, rx) = std::sync::mpsc::channel::<io::Result<isize>>();
+        let (tx, rx) = handoff::<io::Result<isize>>();
         let state = State {
             shared: shared.clone(),
             inbox,
@@ -93,9 +170,20 @@ impl Icon {
         let thread = std::thread::Builder::new()
             .name("tray".into())
             .spawn(move || run(state, tx))?;
-        let hwnd = rx
-            .recv()
-            .map_err(|_| io::Error::other("the tray's thread ended before its window"))??;
+        let hwnd = match rx.wait(timeout) {
+            Ok(answer) => answer?,
+            Err(Waited::Ended) => {
+                return Err(io::Error::other(
+                    "the tray's thread ended before its window",
+                ));
+            }
+            Err(Waited::TimedOut) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "the shell did not answer in time",
+                ));
+            }
+        };
         Ok(Icon {
             shared,
             hwnd,
@@ -118,7 +206,12 @@ impl Icon {
     }
 
     pub(super) fn set_icon(&mut self, icon: &Image) -> io::Result<()> {
-        self.shared().icon = Some(icon.clone());
+        self.set_picture(Picture::Pixels(icon.clone()))
+    }
+
+    /// A picture not yet taken by the window is replaced (and a handle in it destroyed).
+    pub(super) fn set_picture(&mut self, picture: Picture) -> io::Result<()> {
+        self.shared().icon = Some(picture);
         self.changed()
     }
 
@@ -144,8 +237,89 @@ impl Drop for Icon {
     }
 }
 
-/// The window's thread: makes the window, adds the icon, answers `tx`, and runs the loop.
-fn run(state: State, tx: std::sync::mpsc::Sender<io::Result<isize>>) {
+/// How a wait for the window's thread ended without an answer.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Waited {
+    /// The time ran out; the answer, when it comes, is given back to the thread.
+    TimedOut,
+    /// The thread ended (or dropped its side) without answering.
+    Ended,
+}
+
+/// The thread's side of [`handoff`].
+struct Deliver<T> {
+    tx: Sender<T>,
+    abandoned: Arc<Mutex<bool>>,
+}
+
+/// The waiting caller's side of [`handoff`].
+struct Await<T> {
+    rx: Receiver<T>,
+    abandoned: Arc<Mutex<bool>>,
+}
+
+/// A one-time answer from a thread to a caller who may stop waiting: either the caller takes
+/// the answer, or the thread is given it back and knows it must clean up, never both and never
+/// neither. The decision is made under one lock: the thread looks and sends under it, and the
+/// caller who stops waiting looks once more and gives up under it.
+fn handoff<T>() -> (Deliver<T>, Await<T>) {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let abandoned = Arc::new(Mutex::new(false));
+    (
+        Deliver {
+            tx,
+            abandoned: abandoned.clone(),
+        },
+        Await { rx, abandoned },
+    )
+}
+
+impl<T> Deliver<T> {
+    /// Gives `value` to the caller; `Err(value)` when the caller stopped waiting (or is gone),
+    /// so whatever `value` holds is the thread's to undo.
+    fn deliver(self, value: T) -> Result<(), T> {
+        let gone = self
+            .abandoned
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if *gone {
+            return Err(value);
+        }
+        self.tx.send(value).map_err(|e| e.0)
+    }
+}
+
+impl<T> Await<T> {
+    /// Waits for the answer, forever with `None`. A timeout of zero looks once.
+    fn wait(self, timeout: Option<Duration>) -> Result<T, Waited> {
+        let Some(timeout) = timeout else {
+            return self.rx.recv().map_err(|_| Waited::Ended);
+        };
+        match self.rx.recv_timeout(timeout) {
+            Ok(v) => Ok(v),
+            Err(RecvTimeoutError::Disconnected) => Err(Waited::Ended),
+            Err(RecvTimeoutError::Timeout) => {
+                let mut gone = self
+                    .abandoned
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                // An answer sent between the timeout and this lock is still taken.
+                match self.rx.try_recv() {
+                    Ok(v) => Ok(v),
+                    Err(TryRecvError::Disconnected) => Err(Waited::Ended),
+                    Err(TryRecvError::Empty) => {
+                        *gone = true;
+                        Err(Waited::TimedOut)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The window's thread: makes the window, adds the icon, answers `tx`, and runs the loop. When
+/// the caller stopped waiting, the loop runs only to take the icon away again and end.
+fn run(state: State, tx: Deliver<io::Result<isize>>) {
     let class = wide("mdshared-tray");
     let wc = WNDCLASSW {
         lpfnWndProc: Some(proc_),
@@ -180,18 +354,38 @@ fn run(state: State, tx: std::sync::mpsc::Sender<io::Result<isize>>) {
         let e = io::Error::last_os_error();
         // SAFETY: the window was not made, so nothing else holds `state`.
         drop(unsafe { Box::from_raw(state) });
-        _ = tx.send(Err(e));
+        _ = tx.deliver(Err(e));
         return;
+    }
+    // SAFETY: the window is ours and the state is alive (WM_NCCREATE ran). Explorer's
+    // TaskbarCreated is let through to an elevated process; a failure leaves the filter as it
+    // was, which is harmless for a process that is not elevated.
+    unsafe {
+        ChangeWindowMessageFilterEx(
+            hwnd,
+            (*state).taskbar_created,
+            MSGFLT_ALLOW,
+            std::ptr::null_mut(),
+        );
     }
     // SAFETY: the window's state is set (WM_NCCREATE ran) and only this thread touches it.
     let added = unsafe { add(hwnd, &mut *state) };
     if let Err(e) = added {
         // SAFETY: the window is ours; WM_DESTROY frees `state`.
         unsafe { DestroyWindow(hwnd) };
-        _ = tx.send(Err(e));
+        _ = tx.deliver(Err(e));
         return;
     }
-    _ = tx.send(Ok(hwnd as isize));
+    if tx.deliver(Ok(hwnd as isize)).is_err() {
+        // Nobody holds the window: its loop deletes the icon at QUIT, destroys it, and ends.
+        // Until then nothing it hears (a TaskbarCreated, say) wakes the application, which
+        // never got this tray.
+        // SAFETY: the state is alive until WM_DESTROY, and the window is ours and alive.
+        unsafe {
+            (*state).inbox.mute();
+            PostMessageW(hwnd, QUIT, 0, 0);
+        }
+    }
     // SAFETY: an ordinary message loop on the window's own thread.
     unsafe {
         let mut msg: MSG = std::mem::zeroed();
@@ -224,6 +418,17 @@ fn data(hwnd: HWND, state: &State) -> NOTIFYICONDATAW {
     d
 }
 
+/// The least data that names the icon, enough for `NIM_DELETE`. It reads no state and takes
+/// no lock, so it is safe to use after a panic.
+fn bare(hwnd: HWND) -> NOTIFYICONDATAW {
+    // SAFETY: an all-zero NOTIFYICONDATAW is valid; the fields that name the icon are set.
+    let mut d: NOTIFYICONDATAW = unsafe { std::mem::zeroed() };
+    d.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
+    d.hWnd = hwnd;
+    d.uID = 1;
+    d
+}
+
 /// Makes the icon's picture anew from what the application set, if it set one.
 fn refresh_icon(state: &mut State) {
     let image = state
@@ -232,11 +437,15 @@ fn refresh_icon(state: &mut State) {
         .unwrap_or_else(PoisonError::into_inner)
         .icon
         .take();
-    if let Some(image) = image {
-        let new = hicon(&image);
+    if let Some(picture) = image {
+        let new = match picture {
+            Picture::Pixels(image) => hicon(&image),
+            Picture::Handle(owned) => owned.into_raw(),
+        };
         if !new.is_null() {
             if !state.hicon.is_null() {
-                // SAFETY: made by `hicon` and no longer given to the shell after this.
+                // SAFETY: the tray's own (made by `hicon`, or a `CopyIcon` copy) and no
+                // longer given to the shell after this.
                 unsafe { DestroyIcon(state.hicon) };
             }
             state.hicon = new;
@@ -260,6 +469,53 @@ unsafe fn add(hwnd: HWND, state: &mut State) -> io::Result<()> {
     unsafe { Shell_NotifyIconW(NIM_SETVERSION, &d) };
     state.added = true;
     Ok(())
+}
+
+/// What putting the icon back gave.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Back {
+    /// The shell took it anew.
+    Added,
+    /// The shell still had it and took the change.
+    Changed,
+    /// The shell took neither: no icon is shown.
+    Lost,
+}
+
+/// Puts the icon back: `add`, and when the shell refuses that (it still has the icon), `modify`.
+/// `modify` is not tried after an add that worked.
+fn put_back(add: impl FnOnce() -> bool, modify: impl FnOnce() -> bool) -> Back {
+    if add() {
+        Back::Added
+    } else if modify() {
+        Back::Changed
+    } else {
+        Back::Lost
+    }
+}
+
+/// Puts the icon back after Explorer restarted, or after it was lost, and tells the
+/// application whether it is shown.
+///
+/// # Safety
+/// `hwnd` is the tray's window, on its own thread.
+unsafe fn restore(hwnd: HWND, state: &mut State) {
+    refresh_icon(state);
+    let mut d = data(hwnd, state);
+    let back = put_back(
+        // SAFETY: `d` is filled for this window.
+        || unsafe { Shell_NotifyIconW(NIM_ADD, &d) } != 0,
+        // SAFETY: as above.
+        || unsafe { Shell_NotifyIconW(NIM_MODIFY, &d) } != 0,
+    );
+    if back != Back::Lost {
+        // Asked after a change too: the shell that kept the icon may not keep its version.
+        d.Anonymous.uVersion = NOTIFYICON_VERSION_4;
+        // SAFETY: as above.
+        unsafe { Shell_NotifyIconW(NIM_SETVERSION, &d) };
+    }
+    state.added = back != Back::Lost;
+    state.inbox.set_shown(state.added);
 }
 
 /// An icon from RGBA pixels, at the size of a small icon: a 32-bit colour bitmap with its
@@ -348,6 +604,8 @@ unsafe fn show_menu(hwnd: HWND, menu: &[Entry], x: i32, y: i32) -> Option<u32> {
         if hmenu.is_null() {
             return None;
         }
+        // Destroyed on every way out, a panic's unwinding included.
+        let _menu = MenuGuard(hmenu);
         let mut ids = Vec::new();
         for entry in menu {
             match entry {
@@ -392,11 +650,20 @@ unsafe fn show_menu(hwnd: HWND, menu: &[Entry], x: i32, y: i32) -> Option<u32> {
         );
         // The documented nudge so the next opening works.
         PostMessageW(hwnd, WM_NULL, 0, 0);
-        DestroyMenu(hmenu);
         usize::try_from(chosen)
             .ok()
             .and_then(|c| c.checked_sub(1))
             .and_then(|i| ids.get(i).copied())
+    }
+}
+
+/// A popup menu destroyed when this is dropped.
+struct MenuGuard(HMENU);
+
+impl Drop for MenuGuard {
+    fn drop(&mut self) {
+        // SAFETY: the menu was made by `show_menu` and is destroyed once, here.
+        unsafe { DestroyMenu(self.0) };
     }
 }
 
@@ -408,7 +675,41 @@ fn split(wparam: WPARAM, lparam: LPARAM) -> (u32, i32, i32) {
     (event, x, y)
 }
 
+/// Runs `f`, and `None` when it panicked: the panic stops here.
+fn guarded<T>(f: impl FnOnce() -> T) -> Option<T> {
+    catch_unwind(AssertUnwindSafe(f)).ok()
+}
+
 unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    // SAFETY: the window's own procedure, called by the system on the window's thread.
+    if let Some(r) = guarded(|| unsafe { handle(hwnd, msg, wparam, lparam) }) {
+        return r;
+    }
+    // The message panicked: it is dropped. The window is still taken down when it was going
+    // (with its icon, which a failed delete leaves as it was), so the loop ends and dropping
+    // the tray does not wait forever.
+    // SAFETY: the window is ours, on its thread; `bare` names its icon.
+    unsafe {
+        match msg {
+            QUIT => {
+                Shell_NotifyIconW(NIM_DELETE, &bare(hwnd));
+                DestroyWindow(hwnd);
+                0
+            }
+            WM_DESTROY => {
+                PostQuitMessage(0);
+                0
+            }
+            _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+        }
+    }
+}
+
+/// The window's messages.
+///
+/// # Safety
+/// Called only from [`proc_`], on the window's thread.
+unsafe fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     // SAFETY (whole function): the state pointer is set at WM_NCCREATE from the Box made in
     // `run`, read only on this thread, and freed once at WM_DESTROY.
     unsafe {
@@ -452,17 +753,19 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
                 0
             }
             CHANGED => {
-                refresh_icon(s);
                 if s.added {
+                    refresh_icon(s);
                     let d = data(hwnd, s);
                     Shell_NotifyIconW(NIM_MODIFY, &d);
+                } else {
+                    // The icon was lost: a change from the application tries again.
+                    restore(hwnd, s);
                 }
                 0
             }
             QUIT => {
                 if s.added {
-                    let d = data(hwnd, s);
-                    Shell_NotifyIconW(NIM_DELETE, &d);
+                    Shell_NotifyIconW(NIM_DELETE, &bare(hwnd));
                     s.added = false;
                 }
                 DestroyWindow(hwnd);
@@ -478,9 +781,9 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
                 0
             }
             m if m == s.taskbar_created && m != 0 => {
-                // Explorer restarted: the icon is gone from the new taskbar; add it again.
-                s.added = false;
-                _ = add(hwnd, s);
+                // Explorer restarted: the icon is gone from the new taskbar (or, now and then,
+                // still there); add it again, or change it.
+                restore(hwnd, s);
                 0
             }
             _ => DefWindowProcW(hwnd, msg, wparam, lparam),
@@ -507,5 +810,109 @@ mod tests {
         assert!(!icon.is_null());
         // SAFETY: made just above and not given to anyone.
         unsafe { DestroyIcon(icon) };
+    }
+
+    #[test]
+    fn a_menu_is_destroyed_when_a_panic_unwinds_past_it() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::IsMenu;
+        // SAFETY: a menu made for the test, destroyed by the guard.
+        let hmenu = unsafe { CreatePopupMenu() };
+        assert!(!hmenu.is_null());
+        assert_eq!(
+            guarded(|| {
+                let _menu = MenuGuard(hmenu);
+                panic!("a test's panic");
+            }),
+            None
+        );
+        // SAFETY: IsMenu only asks whether the handle is still a menu.
+        assert_eq!(unsafe { IsMenu(hmenu) }, 0);
+    }
+
+    #[test]
+    fn the_bare_data_names_the_icon_and_nothing_else() {
+        let d = bare(std::ptr::null_mut());
+        assert_eq!(d.cbSize as usize, std::mem::size_of::<NOTIFYICONDATAW>());
+        assert_eq!((d.uID, d.uFlags), (1, 0));
+        assert!(d.hIcon.is_null());
+    }
+
+    #[test]
+    fn putting_the_icon_back_adds_it_or_changes_it_or_reports_it_lost() {
+        assert_eq!(put_back(|| true, || panic!("not tried")), Back::Added);
+        assert_eq!(put_back(|| false, || true), Back::Changed);
+        assert_eq!(put_back(|| false, || false), Back::Lost);
+    }
+
+    #[test]
+    fn a_panic_in_the_windows_procedure_stops_at_the_guard() {
+        assert_eq!(guarded(|| 7), Some(7));
+        assert_eq!(guarded(|| -> i32 { panic!("a test's panic") }), None);
+    }
+
+    #[test]
+    fn an_answer_in_time_is_taken() {
+        let (tx, rx) = handoff::<u32>();
+        let t = std::thread::spawn(move || tx.deliver(5));
+        assert_eq!(rx.wait(Some(Duration::from_secs(30))), Ok(5));
+        assert_eq!(t.join().unwrap(), Ok(()));
+        let (tx, rx) = handoff::<u32>();
+        assert_eq!(tx.deliver(6), Ok(()));
+        assert_eq!(rx.wait(None), Ok(6));
+    }
+
+    #[test]
+    fn an_answer_after_the_timeout_goes_back_to_the_thread() {
+        let (tx, rx) = handoff::<u32>();
+        let (go, gate) = std::sync::mpsc::channel::<()>();
+        let t = std::thread::spawn(move || {
+            gate.recv().unwrap();
+            tx.deliver(5)
+        });
+        assert_eq!(
+            rx.wait(Some(Duration::from_millis(20))),
+            Err(Waited::TimedOut)
+        );
+        go.send(()).unwrap();
+        assert_eq!(t.join().unwrap(), Err(5));
+    }
+
+    #[test]
+    fn an_answer_already_sent_is_taken_even_with_no_time_to_wait() {
+        let (tx, rx) = handoff::<u32>();
+        assert_eq!(tx.deliver(5), Ok(()));
+        assert_eq!(rx.wait(Some(Duration::ZERO)), Ok(5));
+    }
+
+    #[test]
+    fn a_thread_that_ends_without_answering_ends_the_wait() {
+        let (tx, rx) = handoff::<u32>();
+        drop(tx);
+        assert_eq!(rx.wait(None), Err(Waited::Ended));
+        let (tx, rx) = handoff::<u32>();
+        drop(tx);
+        assert_eq!(rx.wait(Some(Duration::from_secs(30))), Err(Waited::Ended));
+        let (tx, rx) = handoff::<u32>();
+        drop(rx);
+        assert_eq!(tx.deliver(5), Err(5));
+    }
+
+    #[test]
+    fn an_icon_handle_is_copied_and_a_null_one_refused() {
+        let image = Image::new(16, 16, vec![200; 16 * 16 * 4]).unwrap();
+        let mine = hicon(&image);
+        assert!(!mine.is_null());
+        let copy = OwnedIcon::copy(mine).unwrap();
+        // The caller's handle may go at once; the copy is the tray's own.
+        // SAFETY: made just above and not given to anyone.
+        unsafe { DestroyIcon(mine) };
+        assert!(!copy.0.is_null() && copy.0 != mine);
+        drop(copy);
+        assert_eq!(
+            OwnedIcon::copy(std::ptr::null_mut())
+                .err()
+                .map(|e| e.kind()),
+            Some(io::ErrorKind::InvalidInput)
+        );
     }
 }
