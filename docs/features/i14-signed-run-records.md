@@ -87,20 +87,27 @@ without a word. So the failures are counted, in a small file beside the key
 (`runs.key.failures`: sessions, the time of the first, a digest of the key's file). When
 three processes in a row have failed on the same key file, the first of them 24 hours ago
 or more (a fault can last hours and still pass: a domain laptop away from its network, which a
-shorter span would have cost its good key), the file is set aside as a corrupt one is (its own name, never removed) and a new
-key is made. Reading the key, or a different key file, starts the count again; a count that
+shorter span would have cost its good key), the file is set aside as a corrupt one is (its own
+name, never removed) and a new key is made. Reading the key, or a different key file, starts the count again; a count that
 makes no sense is no count.
 
 **Another account's key.** Two accounts that share one `%LOCALAPPDATA%` (`runas /env`) would
 take the key from each other this way. So on Windows the owner of the key's file is asked
-before a failure is counted: when it is neither the user the process acts as nor the
-Administrators group, nothing is counted and nothing is moved, there is no key, and
-`key_status` says the key belongs to another account. That account writes unsigned records
-for as long as it uses the folder. A new key file is given its maker as owner
-(`SetNamedSecurityInfoW`), because an elevated process's files are the Administrators'
-otherwise. A file the group does own (copied by an elevated process) is counted as before,
-since it does not say whose it is. The other side: a key file restored with a former owner
-kept (a profile copied with its security) is never replaced, and has to be removed by hand.
+before a failure is counted. It is another account's only when it resolves
+(`LookupAccountSidW`) to a user account that is not the user the process acts as and is not
+among the token's groups (`CheckTokenMembership`, which covers the Administrators and the
+SID history of a migrated account). Then nothing is counted and nothing is moved, there is no
+key, and `key_status` says the key belongs to another account and to remove or rename
+`runs.key` for a new one. That account writes unsigned records for as long as it uses the
+folder. Every other owner is counted as an unreadable key always was, so that the key is set
+aside after a day and the account does not stay unsigned for good: the system and
+TrustedInstaller (the owners of files an elevated process or an installer wrote), a group such
+as the Administrators, an identifier that no longer resolves (the user's own from before a
+reinstall, restored with its ACLs). A question the system cannot answer (the owner cannot be
+read, the lookup fails) is answered no, and the failure is counted. A new key file is given
+its maker as owner (`SetNamedSecurityInfoW`), because an elevated process's files are the
+Administrators' otherwise. The other side: a key file restored with another user's owner kept
+(a profile copied with its security) is never replaced, and has to be removed by hand.
 Putting the user's identifier into the count instead was not enough: the second account's own
 three sessions would still have set the first one's key aside.
 
@@ -261,8 +268,8 @@ used instead, for which a bare name with no root directory means the file's own 
 documented form of `FILE_RENAME_INFORMATION` for a rename within a folder), and a test checks
 that nothing lands in the current directory. Passing the held folder's handle as the root
 directory was tried and fails with a sharing violation: the system opens that folder to write
-to it, which the hold does not share. It would take holding the file's folder sharing writes. And while a folder is held sharing reads only, other
-programs cannot rename or create files in it: for the milliseconds of one write they get a
+to it, which the hold does not share. It would take holding the file's folder sharing writes. And while a folder is held sharing
+reads only, other programs cannot rename or create files in it: for the milliseconds of one write they get a
 sharing violation, in the library's folders that are on the way to the file.
 
 **What undo removes goes the same way.** For an unsigned record the removals this crate makes
@@ -382,8 +389,8 @@ file's and not the record's.
 
 ## What was run and what was not
 
-Windows 11, Rust 1.99.1, `cargo test --release -p mdshared-app`: 881 passed, 3 ignored (818
-before this work), and the integration test. The 63 new tests, by module:
+Windows 11, Rust 1.99.1, `cargo test --release -p mdshared-app`: 887 passed, 3 ignored (818
+before this work), and the integration test. The 69 new tests, by module:
 
 - `runs::tests::signed` (19): a new record is signed and reads back; genuine runs undone by
   a process that knows only the file; seven kinds of change to a signed record, a signature
@@ -393,7 +400,7 @@ before this work), and the integration test. The 63 new tests, by module:
   size limit; a folder swapped for a junction between undo's plan and its write, and between
   plan and removal; a library file that is a link out, at the plan and between plan and gate;
   an unsigned run's files and folders removed as before.
-- `runs::confined::tests` (8) and `runs::confined::windows::tests` (5): a file made, replaced
+- `runs::confined::tests` (8) and `runs::confined::windows::tests` (8): a file made, replaced
   and removed inside and refused outside however spelled; a junction out of the library; a
   folder swapped for a junction after the path was checked, one and two levels down, for a
   create, a replace and a removal; held folders cannot be renamed; the second review's script
@@ -401,14 +408,17 @@ before this work), and the integration test. The 63 new tests, by module:
   it, converted with `FILE_WRITE_ATTRIBUTES` alone, and the file made by handle still goes
   nowhere else); names that are more than one step; nothing lands in the current directory;
   the reparse tags one by one, and a folder with another maker's tag reached while a junction
-  is refused.
-- `runs::key::tests` (19 on Windows) and `runs::key::windows::tests` (4): first use, a lost
+  is refused; the removal by handle: a read-only file, a file another handle holds open, and
+  the three codes that fall back to the old way.
+- `runs::key::tests` (20 on Windows) and `runs::key::windows::tests` (6): first use, a lost
   key, corrupt files set aside under names of their own, a key the system cannot give back
   (left alone; set aside after three sessions over a day; the count starting again), the
   status, twelve threads started together, a held lock, a lock's file left behind whatever
   its time, a lock that cannot be opened refused at once, a failure remembered for five
   seconds on a clock moved by hand, the name never replaced, the folder's owner and mode and
-  a linked folder as decisions, the Data Protection API round trip and its failure codes.
+  a linked folder as decisions, the Data Protection API round trip and its failure codes, and
+  the owner of the key's file: an account's own file, a file of the installer's, one that is
+  not there, a group and an unknown identifier.
 - `runs::seal::tests` (5): HMAC-SHA-256 against RFC 4231 cases 1, 2, 3, 4, 6 and 7; hex;
   splitting a signed text; nonsense and the four answers of a check; the comparison.
 - `moves::tests` (3): a signed move is undone and the same record without its signature is

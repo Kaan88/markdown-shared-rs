@@ -269,10 +269,10 @@ fn load_or_create_at(
         (Stored::Unreadable(why), bytes) => {
             // Asked before anything is counted: an account that was never able to read this
             // key says nothing about whether its owner can.
-            if another_accounts(&path)? {
+            if another_accounts(&path) {
                 return Err(io::Error::other(format!(
                     "the stored signing key belongs to another account, and the system would \
-                     not give it to this one ({why}); it is left as it is"
+                     not give it to this one ({why}); it is left as it is (remove or rename                      runs.key to make a new key)"
                 )));
             }
             let failures = Failures::note(dir, &bytes, now, new_session());
@@ -603,18 +603,19 @@ fn make_folder(dir: &Path) -> io::Result<()> {
 /// Whether the key's file is another account's, so that this one's failures to read it must not
 /// set it aside: two accounts that share one `%LOCALAPPDATA%` (`runas /env`) would take the key
 /// from each other for ever. On Windows the file's owner says; elsewhere another user's file is
-/// not read in the first place ([`own_file`]).
-fn another_accounts(path: &Path) -> io::Result<bool> {
+/// not read in the first place ([`own_file`]). A question the system cannot answer is not a
+/// reason to leave the key for good: it is answered no, and the failure is counted.
+fn another_accounts(path: &Path) -> bool {
     #[cfg(test)]
     if ANOTHERS.with(std::cell::Cell::get) {
-        return Ok(true);
+        return true;
     }
     #[cfg(windows)]
-    return windows::another_accounts(path);
+    return windows::another_accounts(path).unwrap_or(false);
     #[cfg(not(windows))]
     {
         let _ = path;
-        Ok(false)
+        false
     }
 }
 
@@ -978,8 +979,8 @@ mod tests {
 
     /// The second review's case: the system never gives the key back (a key file brought over
     /// from another profile). It is left alone for two sessions, and for any number that come
-    /// within a day of the first; then it is set aside, never removed, and a new key is made, so the account does
-    /// not stay unsigned for good.
+    /// within a day of the first; then it is set aside, never removed, and a new key is made, so
+    /// the account does not stay unsigned for good.
     #[test]
     fn a_key_the_system_never_gives_back_is_set_aside_after_three_sessions_over_a_day() {
         let dir = scratch("never");
@@ -1031,7 +1032,7 @@ mod tests {
         let dir = scratch("anothers");
         let key = load_or_create(&dir).expect("a key");
         // The key written here is the user's own.
-        assert!(!another_accounts(&dir.join(FILE)).expect("asked"));
+        assert!(!another_accounts(&dir.join(FILE)));
         let held = std::fs::read(dir.join(FILE)).expect("the key's file");
         UNWRAP_FAILS.with(|f| *f.borrow_mut() = Some(held.clone()));
         ANOTHERS.with(|f| f.set(true));
