@@ -64,8 +64,10 @@ pub trait SetBounds {
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum CaptureSource {
-    /// Print the child's own client area. Use only for a child that implements native printing:
-    /// WebView2's container does not paint its web content and can return a black image.
+    /// Print the child's own client area. The host prints with full content
+    /// (`PW_RENDERFULLCONTENT`), so a WebView2 container gave its real page in the
+    /// `webview_child` example on Windows 11; without that flag it prints black. A child that
+    /// paints neither way gives an empty picture: prefer [`Parent`](Self::Parent) when unsure.
     Child,
     /// Print the composed parent's client area and keep only the child's slot. Use this for
     /// compositor-drawn children such as WebView2, before the scrim is presented. The slot

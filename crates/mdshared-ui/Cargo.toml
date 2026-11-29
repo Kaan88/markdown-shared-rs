@@ -97,6 +97,13 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = ["s
 # The window of examples/purge_shape.rs; the applications bring their own.
 [target.'cfg(windows)'.dev-dependencies]
 softbuffer = { version = "=0.4.8", default-features = false }
+# examples/webview_child.rs only: a WebView2 as a registered native child, the engine an
+# application such as a mail client would bring. Its default features are Linux's WebKitGTK.
+# The windows and webview2-com versions wry already brings in, named for WebView2's own capture
+# (ICoreWebView2::CapturePreview into an in-memory stream).
+wry = { version = "=0.57.2", default-features = false }
+webview2-com = "=0.39.1"
+windows = { version = "=0.62.2", features = ["Win32_Foundation", "Win32_System_Com", "Win32_System_Com_StructuredStorage"] }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 softbuffer = { version = "=0.4.8", default-features = false, features = ["x11", "wayland", "wayland-dlopen"] }
@@ -160,6 +167,10 @@ required-features = ["host"]
 
 [[example]]
 name = "child_windows"
+required-features = ["host"]
+
+[[example]]
+name = "webview_child"
 required-features = ["host"]
 
 [[example]]
