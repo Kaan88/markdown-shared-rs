@@ -28,7 +28,7 @@
 //! tells libcurl to use that proxy for the transfer whatever `no_proxy` says (`CURLOPT_PROXY`,
 //! and `CURLOPT_NOPROXY` empty), so the exemption can never serve a direct connection to the
 //! proxy's port that a document asked for. No exemption is made for a URL that itself says it is
-//! local (a blocked literal address, a `localhost` name).
+//! local (a blocked literal address in any spelling, a `localhost` name).
 //!
 //! Every `unsafe` block of the crate on this platform is in this module.
 

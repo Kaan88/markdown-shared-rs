@@ -132,13 +132,27 @@ fn in_block(ip: IpAddr, entry: &str) -> bool {
 }
 
 /// Whether `host`, as a URL has it, says by itself that it is this machine or the local network:
-/// a literal address the rule blocks, or a `localhost` name. Such a target gets no way through a
-/// local proxy either; any other name is the proxy's to resolve.
+/// a literal address the rule blocks, or a `localhost` name. A number that is not a standard
+/// address but that a resolver may read as one (`127.1`, `2130706433`, `0x7f.0.0.1`) counts too,
+/// whatever it would mean. Such a target gets no way through a local proxy either; any other name
+/// is the proxy's to resolve.
 pub(crate) fn plainly_private(host: &str) -> bool {
     let host = host.trim_end_matches('.').to_ascii_lowercase();
-    host == "localhost"
-        || host.ends_with(".localhost")
-        || host.parse().is_ok_and(crate::address::blocked)
+    if host == "localhost" || host.ends_with(".localhost") {
+        return true;
+    }
+    match host.parse() {
+        Ok(address) => crate::address::blocked(address),
+        Err(_) => host.rsplit('.').next().is_some_and(numeric),
+    }
+}
+
+/// Whether a host's label is a decimal or `0x` hexadecimal number.
+fn numeric(label: &str) -> bool {
+    match label.strip_prefix("0x") {
+        Some(hex) => hex.bytes().all(|b| b.is_ascii_hexdigit()),
+        None => !label.is_empty() && label.bytes().all(|b| b.is_ascii_digit()),
+    }
 }
 
 /// Whether a connection to `peer` is a connection to the proxy whose addresses (with its port)
@@ -261,10 +275,15 @@ mod tests {
             "192.168.1.1",
             "LocalHost.",
             "a.localhost",
+            "127.1",
+            "2130706433",
+            "0x7f.0.0.1",
+            "0x7f000001",
+            "0177.0.0.01",
         ] {
             assert!(plainly_private(host), "{host}");
         }
-        for host in ["e.com", "8.8.8.8", "notlocalhost", ""] {
+        for host in ["e.com", "8.8.8.8", "notlocalhost", "1.e.com", "e.0xg", ""] {
             assert!(!plainly_private(host), "{host}");
         }
     }
