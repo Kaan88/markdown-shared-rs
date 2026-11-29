@@ -8,8 +8,10 @@
 //!
 //! The goldens are the toolkit's own glyph rasteriser: on Windows the text engine draws with
 //! DirectWrite by default (roadmap TS6), so these renders turn it off for the process while
-//! they run, under a lock. A separate test checks that the DirectWrite renders lay out the same
-//! pages.
+//! they run, under a lock, and put it back afterwards, a panic included. `render` makes its own
+//! engine, so there is no engine to switch instead. A call in code wins over the
+//! `MDSHARED_DIRECTWRITE` environment variable, so these tests pass with it set to either value.
+//! A separate test checks that the DirectWrite renders lay out the same pages.
 //!
 //! After an intended visual change, regenerate with `MDV_BLESS=1 cargo test --release -p
 //! mdshared-md-render --test golden` and review the new images before committing them.
@@ -22,6 +24,16 @@ use std::sync::Mutex;
 /// of this file renders meanwhile.
 static DEFAULT: Mutex<()> = Mutex::new(());
 
+/// Puts the process's DirectWrite default back to what it was when dropped, also while a failed
+/// render unwinds.
+struct Restore(bool);
+
+impl Drop for Restore {
+    fn drop(&mut self) {
+        mdshared_text::text::set_directwrite_default(self.0);
+    }
+}
+
 /// The page of `fixture` at `scale` in `theme`, with DirectWrite's glyphs or the toolkit's.
 fn render_with(
     fixture: &str,
@@ -32,6 +44,8 @@ fn render_with(
     let showcase = root().join(format!("fixtures/md/{fixture}.md"));
     let doc = mdshared_md_core::parse_bytes(&std::fs::read(&showcase).unwrap());
     let _held = DEFAULT.lock().unwrap_or_else(|e| e.into_inner());
+    // Declared after the lock, so it is dropped, and the default restored, before the lock goes.
+    let _restore = Restore(mdshared_text::text::directwrite_default());
     mdshared_text::text::set_directwrite_default(directwrite);
     let rendered = render(
         &doc,
@@ -43,7 +57,6 @@ fn render_with(
             base_dir: showcase.parent().map(Path::to_path_buf),
         },
     );
-    mdshared_text::text::set_directwrite_default(true);
     rendered.bitmap
 }
 

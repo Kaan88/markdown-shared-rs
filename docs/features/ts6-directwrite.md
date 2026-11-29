@@ -129,8 +129,10 @@ tests' own): call `set_directwrite_default(false)` once at start, before making 
 every engine follows. To switch live (a setting changed while the window is open), call
 `Gfx::set_directwrite` and `CellFont::set_directwrite` (or `TextEngine::set_directwrite`) and
 repaint; a change empties that engine's glyph cache. For comparing by eye without rebuilding, the
-environment variable `MDSHARED_DIRECTWRITE=0` (or `off`, `false`, `no`) turns it off and `1`
-(`on`, `true`, `yes`) on, over the application's default; it is read once per process. A host
+environment variable `MDSHARED_DIRECTWRITE=0` (or `off`, `false`, `no`) starts the default off and
+`1` (`on`, `true`, `yes`) on; it is read once per process. **Code wins over it:** after any call of
+`set_directwrite_default` the variable no longer counts, and an engine's own switch always wins. So
+it compares the two only in an application that does not call the function. A host
 `Config` setting was not added (the host is another piece of work); a host application calls
 `set_directwrite_default` before `host::run`.
 

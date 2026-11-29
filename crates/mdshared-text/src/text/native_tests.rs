@@ -17,21 +17,37 @@ fn the_environment_switch_understands_on_and_off_and_ignores_the_rest() {
 
 #[test]
 fn the_default_is_on_on_windows_only_and_new_engines_follow_it() {
-    // Other tests make engines meanwhile; they do not depend on the default.
-    let env = env_switch();
-    assert_eq!(directwrite_default(), cfg!(windows) && env.unwrap_or(true));
+    // Other tests make engines meanwhile; they do not depend on the default. No other test of
+    // this crate sets it, so before the calls below it is still the environment's.
+    assert_eq!(
+        directwrite_default(),
+        cfg!(windows) && env_switch().unwrap_or(true)
+    );
     set_directwrite_default(false);
     let off = TextEngine::new(1 << 16);
     set_directwrite_default(true);
     let on = TextEngine::new(1 << 16);
-    assert_eq!(off.directwrite(), cfg!(windows) && env == Some(true));
-    assert_eq!(on.directwrite(), cfg!(windows) && env != Some(false));
+    // Whatever the environment holds, the calls win.
+    assert!(!off.directwrite());
+    assert_eq!(on.directwrite(), cfg!(windows));
     // An engine's own switch wins, and off Windows it cannot be turned on.
     let mut e = TextEngine::new(1 << 16);
     e.set_directwrite(true);
     assert_eq!(e.directwrite(), cfg!(windows));
     e.set_directwrite(false);
     assert!(!e.directwrite());
+}
+
+#[test]
+fn an_explicit_call_wins_over_the_environment() {
+    for env in [None, Some(false), Some(true)] {
+        let switch = Switch::new();
+        assert_eq!(switch.get(|| env), env.unwrap_or(true), "unset, {env:?}");
+        for on in [false, true, false] {
+            switch.set(on);
+            assert_eq!(switch.get(|| env), on, "set {on}, {env:?}");
+        }
+    }
 }
 
 #[test]

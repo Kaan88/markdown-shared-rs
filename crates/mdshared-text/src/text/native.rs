@@ -8,10 +8,12 @@
 //! layout is the same with the switch on or off, to the glyph.
 //!
 //! Who decides: an engine starts with the process's default ([`directwrite_default`]), which is
-//! on on Windows. An application changes the default once at start with
-//! [`set_directwrite_default`], before it makes its painters, and the environment variable
-//! `MDSHARED_DIRECTWRITE` (`0` or `1`) overrides both, for comparing the two by eye without
-//! rebuilding. One engine is switched with [`TextEngine::set_directwrite`](super::TextEngine::set_directwrite).
+//! on on Windows. The environment variable `MDSHARED_DIRECTWRITE` (`0` or `1`) changes where
+//! that default starts, for comparing the two by eye without rebuilding. Code wins over it: once
+//! an application (or a test) has called [`set_directwrite_default`], the default is what it
+//! said, whatever the environment holds. An application that wants every engine the same calls it
+//! at start, before it makes its painters. One engine is switched with
+//! [`TextEngine::set_directwrite`](super::TextEngine::set_directwrite).
 //!
 //! The blend reproduces DirectWrite's own (what Direct2D does with a ClearType or greyscale
 //! mask): the mask is first given the "enhanced contrast" of the system's rendering parameters,
@@ -26,30 +28,62 @@
 //! layout.
 
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU8, Ordering};
 
-/// The environment variable that overrides the default: `0`, `off`, `false` or `no` for the
-/// toolkit's rasteriser, `1`, `on`, `true` or `yes` for the system's (case ignored, spaces
-/// trimmed). Anything else, or unset, leaves the default to the application.
+/// The environment variable that sets where the default starts: `0`, `off`, `false` or `no` for
+/// the toolkit's rasteriser, `1`, `on`, `true` or `yes` for the system's (case ignored, spaces
+/// trimmed). Anything else, or unset, starts with the system's. A call of
+/// [`set_directwrite_default`] wins over it.
 pub const DIRECTWRITE_ENV: &str = "MDSHARED_DIRECTWRITE";
 
-/// The application's default for new engines; on unless it said otherwise.
-static DEFAULT: AtomicBool = AtomicBool::new(true);
+/// What code has said about the default for new engines.
+static DEFAULT: Switch = Switch::new();
+
+/// A default that code may set: until it does, the environment's value counts, and without one
+/// the default is on. The environment is passed in, so tests need not set the process's.
+pub(super) struct Switch(AtomicU8);
+
+impl Switch {
+    const UNSET: u8 = 0;
+    const OFF: u8 = 1;
+    const ON: u8 = 2;
+
+    pub const fn new() -> Switch {
+        Switch(AtomicU8::new(Switch::UNSET))
+    }
+
+    /// Says what the default is from now on.
+    pub fn set(&self, on: bool) {
+        let value = if on { Switch::ON } else { Switch::OFF };
+        self.0.store(value, Ordering::Relaxed);
+    }
+
+    /// The default: what [`set`](Self::set) said last, else what `env` says, else on. `env` is
+    /// only asked while nothing has been set.
+    pub fn get(&self, env: impl FnOnce() -> Option<bool>) -> bool {
+        match self.0.load(Ordering::Relaxed) {
+            Switch::OFF => false,
+            Switch::ON => true,
+            _ => env().unwrap_or(true),
+        }
+    }
+}
 
 /// Sets whether text engines made from now on rasterise glyphs with DirectWrite (`true`, the
 /// default) or with the toolkit's own rasteriser (`false`). Engines that exist keep their mode;
-/// switch them with [`TextEngine::set_directwrite`](super::TextEngine::set_directwrite). The
-/// environment variable [`DIRECTWRITE_ENV`] wins over this when it is set. Off Windows the
-/// toolkit's rasteriser is the only one and this changes nothing.
+/// switch them with [`TextEngine::set_directwrite`](super::TextEngine::set_directwrite). From
+/// the first call on, the environment variable [`DIRECTWRITE_ENV`] no longer counts. Off Windows
+/// the toolkit's rasteriser is the only one and this changes nothing.
 pub fn set_directwrite_default(on: bool) {
-    DEFAULT.store(on, Ordering::Relaxed);
+    DEFAULT.set(on);
 }
 
-/// Whether a new text engine rasterises glyphs with DirectWrite: the environment variable
-/// [`DIRECTWRITE_ENV`] when it is set to a value it understands, otherwise the application's
-/// [`set_directwrite_default`] (on by default). Always `false` off Windows.
+/// Whether a new text engine rasterises glyphs with DirectWrite: what the last call of
+/// [`set_directwrite_default`] said; before any call, the environment variable
+/// [`DIRECTWRITE_ENV`] when it is set to a value it understands, and otherwise on. Always
+/// `false` off Windows.
 pub fn directwrite_default() -> bool {
-    cfg!(windows) && env_switch().unwrap_or_else(|| DEFAULT.load(Ordering::Relaxed))
+    cfg!(windows) && DEFAULT.get(env_switch)
 }
 
 /// The environment variable's value, read once per process.
