@@ -343,3 +343,14 @@ fn a_text_changed_under_a_held_double_or_triple_press_ends_the_drag() {
         }
     }
 }
+
+#[test]
+fn setting_the_text_closes_the_edit_menu() {
+    let mut r = Rig::new("hello");
+    r.a.select_all();
+    r.a.secondary_press_with(&mut r.gfx, r.area, (10.0, 8.0), &mut r.clip);
+    assert!(r.a.menu_open());
+    // Its Cut and Copy were enabled for a selection that the new text does not have.
+    r.a.set_text("other");
+    assert!(!r.a.menu_open());
+}
