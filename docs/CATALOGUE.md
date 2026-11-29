@@ -381,8 +381,8 @@ For example, [Claude Switch](https://github.com/Kaan88/claude-switch) at `deefd9
 `mdshared-text`, `mdshared-highlight` and `mdshared-app` (`48eb3ce` and `48eedb8`); it gives
 `Painter::image` RGBA bytes rather than handing it the renderer's `Bitmap`.
 
-[mdedit](https://github.com/Kaan88/markdown-editor-rs) at `b02ff89` (1.6.2) no longer uses mdview:
-its preview is this toolkit's `mdshared-md-preview` at `84c0fc8`, the revision the rest of the
+[mdedit](https://github.com/Kaan88/markdown-editor-rs) at `f405725` (1.7.0) no longer uses mdview:
+its preview is this toolkit's `mdshared-md-preview` at `e7342ff`, the revision the rest of the
 editor pins, so its lockfile has one copy of each toolkit crate. The exception is deliberate: a
 dev-dependency, `mdshared-app-106` (`mdshared-app` at `49de4ec`), with which the release
 manifest test reads the update manifest as mdedit 1.0.6 does. It is not a pin to move.
@@ -391,7 +391,7 @@ manifest test reads the update manifest as mdedit 1.0.6 does. It is not a pin to
 
 | Repository (`git`) | Repository `rev` |
 |---|---|
-| [markdown-editor-rs](https://github.com/Kaan88/markdown-editor-rs) | `b02ff895f6ab350c72883fd7153f3eec5e793347` |
+| [markdown-editor-rs](https://github.com/Kaan88/markdown-editor-rs) | `f40572596031bfa576fc396789ad63d5b9665528` |
 | [mdmix](https://github.com/Kaan88/mdmix) (Rust port on `f/g0-proto`, not `main`) | `adb10855c95a5f2b39c10da05f214827da6f5a29` |
 | [purge](https://github.com/Kaan88/purge) | `7022fde4771ab6762a3f7111fae6e94c83aff0df` |
 | [claude-switch](https://github.com/Kaan88/claude-switch) | `deefd9df0761cf819b73758157608b34b7feac23` |
@@ -399,8 +399,8 @@ manifest test reads the update manifest as mdedit 1.0.6 does. It is not a pin to
 
 | Repository | Crate | Path | For | Toolkit pin |
 |---|---|---|---|---|
-| mdedit | `mdedit-core` | `crates/mdedit-core` | Headless editor: text buffer, editing and search | `84c0fc8` (`mdshared-app`) |
-| mdedit | `mdedit-highlight` | `crates/mdedit-highlight` | Background syntax highlighting over rope snapshots | `84c0fc8` (`mdshared-highlight`) |
+| mdedit | `mdedit-core` | `crates/mdedit-core` | Headless editor: text buffer, editing and search | `e7342ff` (`mdshared-app`) |
+| mdedit | `mdedit-highlight` | `crates/mdedit-highlight` | Background syntax highlighting over rope snapshots | `e7342ff` (`mdshared-highlight`) |
 | mdedit | `mdedit-outline` | `crates/mdedit-outline` | Find headings, functions and types for an outline | None |
 | mdmix | `g6-proto` | `rust/g6-proto` | Sound BlasterX G6 packet builders and status parsers, without I/O | None |
 | mdmix | `g6-device` | `rust/g6-device` | G6 device access over HID | None |
@@ -423,6 +423,7 @@ pointer routes (with the edit menu on the query box), its playlist rename field 
 and its Look dialog to the settings form's `pointer_press` route, so #71's colour hex field
 reaches it. It runs its own window loop rather than the toolkit's host, so a lost capture
 (`WM_CAPTURECHANGED`) calls each widget's `cancel` in place of `Event::PressLost`. mdedit
-and mdview pin `84c0fc8` and have moved their palettes (and mdedit its plan screen) to the
-pointer routes; they call each widget's `cancel` on `Focus(false)`, and keep Settings on its old
+pins `e7342ff` (1.7.0) and mdview `84c0fc8` (1.2.2); both have moved their palettes (and mdedit
+its plan screen) to the pointer routes, and mdedit puts the palette's and its parts review's edit
+menus in its damage by `edit_menu_bounds`; they call each widget's `cancel` on `Focus(false)`, and keep Settings on its old
 `press` route, so #71's colour hex field does not reach them.
