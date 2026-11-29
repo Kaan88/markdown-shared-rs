@@ -1996,6 +1996,8 @@ dependencies = [
  "png",
  "skrifa",
  "swash",
+ "windows",
+ "windows-core",
  "zune-jpeg",
 ]
 

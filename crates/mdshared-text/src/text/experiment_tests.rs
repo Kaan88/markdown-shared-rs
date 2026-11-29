@@ -1,3 +1,6 @@
+//! These test the toolkit's own rasteriser, so every engine here is made with
+//! `TextEngine::toolkit` (DirectWrite off on Windows).
+
 use super::super::tests::paragraph;
 use super::super::*;
 
@@ -6,7 +9,7 @@ const WORDS: &str = "Settings il1|O0 Wi-Fi & Bluetooth 0123456789";
 /// `WORDS` at `size` device px in `ink` on `ground`, drawn by an engine with `experiment`.
 fn draw(experiment: Experiment, size: f32, ink: [u8; 3], ground: [u8; 3]) -> Bitmap {
     let layout = paragraph(WORDS, size, 2000.0, [ink[0], ink[1], ink[2], 255]);
-    let mut engine = TextEngine::new(4 << 20);
+    let mut engine = TextEngine::toolkit(4 << 20);
     engine.set_experiment(experiment);
     let mut fb = Bitmap::new(layout.width().ceil() as u32 + 8, layout.height() as u32 + 8);
     fb.clear(ground);
@@ -27,7 +30,7 @@ fn the_default_experiment_is_todays_drawing_and_going_back_to_it_restores_it() {
     for (ink, ground) in [DARK_INK, LIGHT_INK] {
         let today = draw(Experiment::default(), 13.0, ink, ground);
         let layout = paragraph(WORDS, 13.0, 2000.0, [ink[0], ink[1], ink[2], 255]);
-        let mut engine = TextEngine::new(4 << 20);
+        let mut engine = TextEngine::toolkit(4 << 20);
         engine.set_experiment(Experiment {
             whole_pixel_below: 99.0,
             light_below: 99.0,
@@ -54,7 +57,7 @@ fn the_default_experiment_is_todays_drawing_and_going_back_to_it_restores_it() {
 fn whole_pixel_positions_use_phase_zero_only_under_the_size_given() {
     let layout = paragraph(WORDS, 13.0, 2000.0, [0, 0, 0, 255]);
     let phases = |below: f32| {
-        let mut engine = TextEngine::new(4 << 20);
+        let mut engine = TextEngine::toolkit(4 << 20);
         engine.set_experiment(Experiment {
             whole_pixel_below: below,
             ..Experiment::default()
@@ -85,7 +88,7 @@ fn stem_darkening_widens_a_glyph_by_about_the_width_given() {
     let font = run.run().font().clone();
     let glyph = run.positioned_glyphs().next().unwrap().id as u16;
     let ink = |sub: u8| {
-        let mut engine = TextEngine::new(4 << 20);
+        let mut engine = TextEngine::toolkit(4 << 20);
         engine.set_subpixel(Subpixel::None);
         engine.set_experiment(Experiment {
             light_below: 99.0,
@@ -217,7 +220,7 @@ fn nonsense_switches_draw_as_today() {
 
 #[test]
 fn a_subpixel_mode_in_the_experiment_switches_the_engine() {
-    let mut engine = TextEngine::new(1 << 20);
+    let mut engine = TextEngine::toolkit(1 << 20);
     engine.set_experiment(Experiment {
         subpixel: Some(Subpixel::Bgr),
         ..Experiment::default()
