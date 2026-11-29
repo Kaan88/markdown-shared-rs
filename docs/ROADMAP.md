@@ -455,3 +455,10 @@ The first frame took 16–18 ms, cold. A cleared 2560×1440 layer plus the panel
 - The Fluent palette and tokens.
 - If CA1–CA3 are done well, the idle cost of a damage-tracked UI is lower than egui's
   re-tessellation every frame.
+
+## Sözlük on macOS (2026-11-29)
+
+| Id | What | Status |
+|---|---|---|
+| MU1 | **Safe self-update of an unnotarised macOS bundle:** size and hash checked before anything is written, an install lock, quarantine, `codesign` and identifier checks, a one-step swap, and a refusal an application can word for a translocated or read-only copy. See [the feature](features/mu1-macos-update-safety.md) | done on `feat/macos-update-safety`; run on CI's macos-15 runner only, on no real Mac; Intel not run |
+| MU2 | **See MU1 on a real Mac:** an app dragged from its `.dmg` to Applications, quarantined by a browser download and allowed in System Settings, updates and restarts; opened inside the `.dmg` and from Downloads it says to move it. Also: what macOS 13 and later does about "App Management" when one build of an ad-hoc signed app replaces another in `/Applications` | open |

@@ -20,6 +20,12 @@
 //!     userinfo), `P.sha256: 64 hex digits` (either case, stored lower-case).
 //!     A platform is present only if all three of its keys are present. These three describe
 //!     the application's own executable.
+//!     `P.size: bytes` (optional; decimal digits, no sign, no leading zero, at most
+//!     [`MAX_SIZE_DIGITS`] of them) says how long the application's file is. A download of
+//!     another length is refused before its hash is looked at. It needs the three keys above.
+//!     Only a manifest whose every reader knows this key may carry it: builds of this crate from
+//!     before it, which are all that mdview, mdedit and Hub have released so far, reject the
+//!     whole manifest as one with an unknown key.
 //!     `P.engine.url` and `P.engine.sha256` (same rules; both or neither) describe the engine
 //!     executable that ships beside it. A build that updates itself in place needs both files, so
 //!     it ignores a platform entry without them.
@@ -60,6 +66,7 @@
 
 use std::fmt;
 use std::io::Read;
+use std::num::NonZeroU64;
 use std::path::Path;
 
 pub const MAX_MANIFEST_BYTES: usize = 8 * 1024;
@@ -67,6 +74,8 @@ pub const MAX_LINES: usize = 64;
 pub const MAX_NOTES_BYTES: usize = 1024;
 const MAX_URL_BYTES: usize = 512;
 const MAX_ASSET_BYTES: usize = 128;
+/// The most digits a `P.size` has.
+pub const MAX_SIZE_DIGITS: usize = 15;
 
 /// Why a version or manifest was rejected.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -302,6 +311,33 @@ pub struct Download {
     pub url: String,
     /// Lower-case 64-digit hex.
     pub sha256: String,
+    /// Private, so that the manifest's optional size could be added: see [`Download::size`].
+    /// Eight bytes and no more, so that [`crate::updater::Event`], which holds these, does not
+    /// grow into a size that lints warn of.
+    size: Option<NonZeroU64>,
+}
+
+impl Download {
+    /// A file at `url` that must hash to `sha256` (lower-case 64-digit hex), of no stated size.
+    pub fn new(url: impl Into<String>, sha256: impl Into<String>) -> Download {
+        Download {
+            url: url.into(),
+            sha256: sha256.into(),
+            size: None,
+        }
+    }
+
+    /// The same download, which must also be exactly `size` bytes long. `None`, and zero, which
+    /// no file to install is, state no size.
+    pub fn with_size(mut self, size: Option<u64>) -> Download {
+        self.size = size.and_then(NonZeroU64::new);
+        self
+    }
+
+    /// The length in bytes the file must have, if the manifest states one (`P.size`).
+    pub fn size(&self) -> Option<u64> {
+        self.size.map(NonZeroU64::get)
+    }
 }
 
 /// A platform's release: the application's executable, and the engine's when the manifest lists it.
@@ -315,9 +351,15 @@ pub struct Asset {
     /// Further executables beside the application's, by file stem (`mdedit-ai`), in the order
     /// the manifest lists them. Only a format-2 manifest has them.
     pub extras: Vec<(String, Download)>,
+    size: Option<u64>,
 }
 
 impl Asset {
+    /// The length in bytes of the application's file, if the manifest states one (`P.size`).
+    pub fn size(&self) -> Option<u64> {
+        self.size
+    }
+
     /// The further executable of this stem, if the manifest lists it.
     pub fn extra(&self, stem: &str) -> Option<&Download> {
         self.extras.iter().find(|(s, _)| s == stem).map(|(_, d)| d)
@@ -360,6 +402,7 @@ impl UpdateManifest {
         let mut extras: [Vec<PartFile>; 4] = Default::default();
         let mut notes = None;
         let mut fields: [[Option<String>; 5]; 4] = Default::default();
+        let mut sizes: [Option<u64>; 4] = Default::default();
         for (i, raw) in text.lines().enumerate() {
             let line = raw.trim();
             if line.is_empty() || line.starts_with('#') {
@@ -410,6 +453,12 @@ impl UpdateManifest {
                         "engine.url" => return Err(UpdateError::BadValue("engine.url")),
                         "engine.sha256" if valid_sha(v) => (4, v.to_ascii_lowercase()),
                         "engine.sha256" => return Err(UpdateError::BadValue("engine.sha256")),
+                        "size" => {
+                            let size = parse_size(v).ok_or(UpdateError::BadValue("size"))?;
+                            sizes[pi] = Some(size);
+                            seen.push(k);
+                            continue;
+                        }
                         _ => {
                             let extra = field
                                 .rsplit_once('.')
@@ -453,18 +502,18 @@ impl UpdateManifest {
         }
         let version = version.ok_or(UpdateError::MissingField("version"))?;
         let mut assets: [Option<Asset>; 4] = Default::default();
-        for (pi, (f, more)) in fields.into_iter().zip(extras).enumerate() {
+        for (pi, ((f, more), size)) in fields.into_iter().zip(extras).zip(sizes).enumerate() {
             let [name, url, sha256, engine_url, engine_sha256] = f;
             let mut extras = Vec::new();
             for (stem, url, sha256) in more {
                 match (url, sha256) {
-                    (Some(url), Some(sha256)) => extras.push((stem, Download { url, sha256 })),
+                    (Some(url), Some(sha256)) => extras.push((stem, Download::new(url, sha256))),
                     _ => return Err(UpdateError::MissingField("platform file url/sha256")),
                 }
             }
             let engine = match (engine_url, engine_sha256) {
                 (None, None) => None,
-                (Some(url), Some(sha256)) => Some(Download { url, sha256 }),
+                (Some(url), Some(sha256)) => Some(Download::new(url, sha256)),
                 _ => {
                     return Err(UpdateError::MissingField(
                         "platform engine.url/engine.sha256",
@@ -472,7 +521,7 @@ impl UpdateManifest {
                 }
             };
             match (name, url, sha256) {
-                (None, None, None) if engine.is_none() && extras.is_empty() => {}
+                (None, None, None) if engine.is_none() && extras.is_empty() && size.is_none() => {}
                 (Some(name), Some(url), Some(sha256)) => {
                     assets[pi] = Some(Asset {
                         name,
@@ -480,6 +529,7 @@ impl UpdateManifest {
                         sha256,
                         engine,
                         extras,
+                        size,
                     })
                 }
                 _ => return Err(UpdateError::MissingField("platform asset/url/sha256")),
@@ -504,6 +554,15 @@ fn valid_stem(v: &str) -> bool {
         && !matches!(v, "asset" | "url" | "sha256" | "engine")
         && v.bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+/// A `P.size`: a positive whole number of bytes, written one way only.
+fn parse_size(v: &str) -> Option<u64> {
+    let plain = !v.is_empty()
+        && v.len() <= MAX_SIZE_DIGITS
+        && !v.starts_with('0')
+        && v.bytes().all(|b| b.is_ascii_digit());
+    plain.then(|| v.parse().ok())?
 }
 
 fn valid_asset(v: &str) -> bool {
@@ -709,6 +768,76 @@ mod tests {
              windows-x86_64.url: https://example.com/a/mdview-setup-0.2.0.exe\n\
              windows-x86_64.sha256: {SHA}\n{extra}"
         )
+    }
+
+    #[test]
+    fn a_size_is_read_beside_the_hash_and_kept_with_the_asset() {
+        let size = |m: &str| {
+            UpdateManifest::parse(m.as_bytes())
+                .unwrap()
+                .asset(Platform::WindowsX64)
+                .unwrap()
+                .size()
+        };
+        assert_eq!(
+            size(&manifest("")),
+            None,
+            "a manifest without it, as before"
+        );
+        assert_eq!(size(&manifest("windows-x86_64.size: 1234\n")), Some(1234));
+        assert_eq!(
+            size(&manifest("windows-x86_64.size: 999999999999999\n")),
+            Some(999_999_999_999_999)
+        );
+        for bad in [
+            "",
+            "0",
+            "012",
+            "-1",
+            "+1",
+            "1.5",
+            "1 2",
+            "12MB",
+            "1000000000000000",
+        ] {
+            let m = manifest(&format!("windows-x86_64.size: {bad}\n"));
+            assert_eq!(
+                UpdateManifest::parse(m.as_bytes()),
+                Err(UpdateError::BadValue("size")),
+                "{bad:?}"
+            );
+        }
+        let twice = manifest("windows-x86_64.size: 1\nwindows-x86_64.size: 1\n");
+        assert!(matches!(
+            UpdateManifest::parse(twice.as_bytes()),
+            Err(UpdateError::DuplicateKey(_))
+        ));
+        // A size for a platform whose asset, url and hash are not there.
+        assert_eq!(
+            UpdateManifest::parse(manifest("linux-x86_64.size: 5\n").as_bytes()),
+            Err(UpdateError::MissingField("platform asset/url/sha256"))
+        );
+        // Only the application's own file has one; a size of the engine stays an unknown key.
+        for unknown in ["engine.size", "mdedit-ai.size"] {
+            let m = manifest(&format!("windows-x86_64.{unknown}: 5\n"));
+            assert!(
+                matches!(
+                    UpdateManifest::parse(m.as_bytes()),
+                    Err(UpdateError::UnknownKey(_))
+                ),
+                "{unknown}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_download_has_no_size_unless_one_is_given() {
+        let d = Download::new("https://example.com/a", SHA);
+        assert_eq!(d.size(), None);
+        assert_eq!(d.clone().with_size(Some(7)).size(), Some(7));
+        assert_eq!(d.clone().with_size(Some(0)).size(), None);
+        assert_ne!(d.clone().with_size(Some(7)), d);
+        assert_eq!(d.clone().with_size(Some(7)).with_size(None), d);
     }
 
     #[test]
