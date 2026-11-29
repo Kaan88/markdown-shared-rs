@@ -29,9 +29,10 @@
 //! most 36 points wide), for screens of one and of two pixels a point. The icon of
 //! [`Tray::new`] and [`Tray::set_icon`] keeps its colours. A Mac's menu bar icons are as a rule
 //! one-colour template images, which the system draws dark on a light menu bar, light on a dark
-//! one and highlighted while pressed: give one with [`Tray::set_template_icon`]. A menu item's `hint` is its tooltip, and there are no access keys. macOS keeps the
-//! item's place under [`Identity::id`], and may leave out an item for which the menu bar has no
-//! room, which [`Tray::is_shown`] does not tell.
+//! one and highlighted while pressed: give one with [`Tray::set_template_icon`]. A menu item's
+//! `hint` is its tooltip, and there are no access keys. macOS keeps the item's place under
+//! [`Identity::id`], and may leave out an item for which the menu bar has no room, which
+//! [`Tray::is_shown`] does not tell.
 //!
 //! Robustness. [`Tray::new`] waits for the shell to take the icon, without a limit (a hung
 //! Explorer holds the caller); [`Tray::new_within`] waits at most a given time. When Explorer

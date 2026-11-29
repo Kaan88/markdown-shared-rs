@@ -42,7 +42,7 @@ pub(super) fn pictures(image: &Image) -> Option<((u32, u32), [Image; 2])> {
 /// none is left.
 pub(super) fn from_sizes(images: &[Image]) -> Option<((u32, u32), [Image; 2])> {
     let area = |i: &Image| u64::from(i.width) * u64::from(i.height);
-    let whole = |i: &&Image| area(i) > 0 && i.rgba.len() as u64 == area(i) * 4;
+    let whole = |i: &&Image| area(i) > 0 && i.rgba.len() as u64 == area(i).saturating_mul(4);
     let largest = images.iter().filter(whole).max_by_key(|i| area(i))?;
     let (w, h) = points(largest.width, largest.height)?;
     let at = |tw: u32, th: u32| {
@@ -186,6 +186,9 @@ mod tests {
             (a.width, b.width, b.pixel(35, 35)),
             (18, 36, Some([0, 0, 0, 40]))
         );
+        assert!(from_sizes(&[damaged.clone()]).is_none());
+        // Sides too large for their bytes to be counted are damaged too, not a panic.
+        (damaged.width, damaged.height) = (u32::MAX, u32::MAX);
         assert!(from_sizes(&[damaged]).is_none());
         assert!(from_sizes(&[]).is_none());
     }
