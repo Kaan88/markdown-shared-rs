@@ -988,104 +988,7 @@ impl<'a> Painter<'a> {
             text,
             wrap,
         );
-        let mut lines = Vec::with_capacity(layout.len());
-        for line in layout.lines() {
-            let range = line.text_range();
-            let metrics = line.metrics();
-            let Some(piece) = text.get(range.clone()) else {
-                continue;
-            };
-            // The stop index of every char boundary of the line, by byte offset from its start,
-            // so a cluster finds its stops without counting chars from the start of the line.
-            let mut index = vec![usize::MAX; piece.len() + 1];
-            let mut count = 0;
-            for (b, _) in piece.char_indices() {
-                index[b] = count;
-                count += 1;
-            }
-            index[piece.len()] = count;
-            let count = count + 1;
-            // Device px, one entry per char boundary of the line, NaN until a run gives it.
-            let mut xs = vec![f32::NAN; count];
-            let mut edges = vec![true; count];
-            // A run may appear as several glyph runs when its styles differ; its clusters are
-            // all there once, on the first of them.
-            let mut seen = None;
-            for item in line.items() {
-                let parley::PositionedLayoutItem::GlyphRun(run) = item else {
-                    continue;
-                };
-                if seen == Some(run.run().index()) {
-                    continue;
-                }
-                seen = Some(run.run().index());
-                let rtl = run.run().is_rtl();
-                let mut x = run.offset();
-                for cluster in run.run().visual_clusters() {
-                    let at = cluster.text_range();
-                    let advance = cluster.advance();
-                    let (a, b) = (
-                        at.start.clamp(range.start, range.end) - range.start,
-                        at.end.clamp(range.start, range.end) - range.start,
-                    );
-                    x += advance;
-                    let (Some(&first), Some(&last)) = (index.get(a), index.get(b)) else {
-                        continue;
-                    };
-                    if first == usize::MAX || last == usize::MAX || last < first {
-                        continue;
-                    }
-                    let left = x - advance;
-                    // Where the text of this cluster starts and ends, in reading order: for
-                    // right-to-left text the first char is at the cluster's right edge.
-                    let (from, to) = if rtl {
-                        (left + advance, left)
-                    } else {
-                        (left, left + advance)
-                    };
-                    // The chars inside the cluster sit at its start and are no edge.
-                    for (i, slot) in xs[first..last].iter_mut().enumerate() {
-                        if slot.is_nan() {
-                            *slot = from;
-                        }
-                        if i > 0 {
-                            edges[first + i] = false;
-                        }
-                    }
-                    if xs[last].is_nan() {
-                        xs[last] = if first == last { from } else { to };
-                    }
-                }
-            }
-            let left = (metrics.offset + metrics.inline_min_coord) / self.scale;
-            let first_known = xs.iter().position(|x| !x.is_nan());
-            match first_known {
-                Some(i) => {
-                    let v = xs[i];
-                    for slot in &mut xs[..i] {
-                        *slot = v;
-                    }
-                }
-                None => {
-                    xs.fill(left * self.scale);
-                }
-            }
-            for i in 1..xs.len() {
-                if xs[i].is_nan() {
-                    xs[i] = xs[i - 1];
-                }
-            }
-            edges[0] = true;
-            edges[count - 1] = true;
-            lines.push(Line {
-                range,
-                y: metrics.block_min_coord / self.scale,
-                height: (metrics.block_max_coord - metrics.block_min_coord) / self.scale,
-                stops: xs.into_iter().map(|x| x / self.scale).collect(),
-                edges,
-            });
-        }
-        lines
+        layout_lines(&layout, text, self.scale)
     }
 
     /// The x offset of each character boundary of `text` (one entry per `char`, plus the end), in
@@ -1093,6 +996,110 @@ impl<'a> Painter<'a> {
     pub fn caret_stops(&mut self, face: Face, size: f32, text: &str) -> Vec<f32> {
         self.gfx.caret_stops_at(face, size, text, self.scale)
     }
+}
+
+/// The [`Line`]s of `layout`, which was shaped from `text` at `scale` device px to a logical
+/// one: what [`Painter::paragraph_lines_wrapped`] reports, also for a caller that shapes a
+/// paragraph of a longer text on its own ([`crate::seltext::LongText`]).
+pub(crate) fn layout_lines(layout: &Layout<Brush>, text: &str, scale: f32) -> Vec<Line> {
+    let mut lines = Vec::with_capacity(layout.len());
+    for line in layout.lines() {
+        let range = line.text_range();
+        let metrics = line.metrics();
+        let Some(piece) = text.get(range.clone()) else {
+            continue;
+        };
+        // The stop index of every char boundary of the line, by byte offset from its start,
+        // so a cluster finds its stops without counting chars from the start of the line.
+        let mut index = vec![usize::MAX; piece.len() + 1];
+        let mut count = 0;
+        for (b, _) in piece.char_indices() {
+            index[b] = count;
+            count += 1;
+        }
+        index[piece.len()] = count;
+        let count = count + 1;
+        // Device px, one entry per char boundary of the line, NaN until a run gives it.
+        let mut xs = vec![f32::NAN; count];
+        let mut edges = vec![true; count];
+        // A run may appear as several glyph runs when its styles differ; its clusters are
+        // all there once, on the first of them.
+        let mut seen = None;
+        for item in line.items() {
+            let parley::PositionedLayoutItem::GlyphRun(run) = item else {
+                continue;
+            };
+            if seen == Some(run.run().index()) {
+                continue;
+            }
+            seen = Some(run.run().index());
+            let rtl = run.run().is_rtl();
+            let mut x = run.offset();
+            for cluster in run.run().visual_clusters() {
+                let at = cluster.text_range();
+                let advance = cluster.advance();
+                let (a, b) = (
+                    at.start.clamp(range.start, range.end) - range.start,
+                    at.end.clamp(range.start, range.end) - range.start,
+                );
+                x += advance;
+                let (Some(&first), Some(&last)) = (index.get(a), index.get(b)) else {
+                    continue;
+                };
+                if first == usize::MAX || last == usize::MAX || last < first {
+                    continue;
+                }
+                let left = x - advance;
+                // Where the text of this cluster starts and ends, in reading order: for
+                // right-to-left text the first char is at the cluster's right edge.
+                let (from, to) = if rtl {
+                    (left + advance, left)
+                } else {
+                    (left, left + advance)
+                };
+                // The chars inside the cluster sit at its start and are no edge.
+                for (i, slot) in xs[first..last].iter_mut().enumerate() {
+                    if slot.is_nan() {
+                        *slot = from;
+                    }
+                    if i > 0 {
+                        edges[first + i] = false;
+                    }
+                }
+                if xs[last].is_nan() {
+                    xs[last] = if first == last { from } else { to };
+                }
+            }
+        }
+        let left = (metrics.offset + metrics.inline_min_coord) / scale;
+        let first_known = xs.iter().position(|x| !x.is_nan());
+        match first_known {
+            Some(i) => {
+                let v = xs[i];
+                for slot in &mut xs[..i] {
+                    *slot = v;
+                }
+            }
+            None => {
+                xs.fill(left * scale);
+            }
+        }
+        for i in 1..xs.len() {
+            if xs[i].is_nan() {
+                xs[i] = xs[i - 1];
+            }
+        }
+        edges[0] = true;
+        edges[count - 1] = true;
+        lines.push(Line {
+            range,
+            y: metrics.block_min_coord / scale,
+            height: (metrics.block_max_coord - metrics.block_min_coord) / scale,
+            stops: xs.into_iter().map(|x| x / scale).collect(),
+            edges,
+        });
+    }
+    lines
 }
 
 mod metrics;

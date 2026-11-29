@@ -151,6 +151,7 @@ mod history;
 mod hosted;
 mod input;
 mod layout;
+pub(crate) use layout::estimated_lines;
 mod nav;
 mod options;
 mod pointer;

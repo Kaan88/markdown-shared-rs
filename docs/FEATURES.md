@@ -64,6 +64,7 @@ requests adding different features do not touch the same lines.
 - [overlay-tip-beside.md](features/overlay-tip-beside.md): A tooltip beside its anchor (`overlay::beside`, `Bubble::tip_beside`)
 - [overlay-wrapped-tooltips.md](features/overlay-wrapped-tooltips.md): Wrapped tooltips (`overlay`)
 - [p7-selectable-text.md](features/p7-selectable-text.md): Read-only selectable text (`seltext`)
+- [p7-seltext-long-text.md](features/p7-seltext-long-text.md): Long read-only text that shapes only what shows (`seltext::LongText`)
 - [p8-single-instance-mutex.md](features/p8-single-instance-mutex.md): One instance per session with no socket (`single_mutex`, Windows)
 - [p8b-handover-to-winit-window.md](features/p8b-handover-to-winit-window.md): A second launch's hand-over reaching a winit window (`handover`)
 - [parts-filing-note-parts.md](features/parts-filing-note-parts.md): File parts of a note into existing notes (`mdshared_app::parts`)

@@ -38,6 +38,20 @@ impl Gfx {
         self.layout_wrapped(face, size * scale, [0; 3], width, text, Wrap::Anywhere)
     }
 
+    /// The layout [`Painter::paragraph_wrapped`] draws: `size` and `width` in device px, in
+    /// the cache every other label shares. For a caller that needs the layout itself.
+    pub(crate) fn block_layout(
+        &mut self,
+        face: Face,
+        size: f32,
+        ink: Rgb,
+        width: f32,
+        text: &str,
+        wrap: Wrap,
+    ) -> Rc<Layout<Brush>> {
+        self.layout_wrapped(face, size, ink, width, text, wrap)
+    }
+
     pub(super) fn measure_at(&mut self, face: Face, size: f32, text: &str, scale: f32) -> f32 {
         if text.is_empty() {
             return 0.0;
@@ -136,6 +150,12 @@ impl Painter<'_> {
         self.gfx
             .engine
             .draw_layout_clipped_tinted(self.bmp, layout, dx, dy, self.clip, rgb);
+    }
+
+    /// The clip in force, `(left, top, right, bottom)` in device px of the bitmap: for a
+    /// caller that draws only what can show.
+    pub(crate) fn clip_dev(&self) -> (i32, i32, i32, i32) {
+        self.clip
     }
 
     pub(crate) fn paint_field_layout(&mut self, layout: &Layout<Brush>, x: f32, cy: f32) {
