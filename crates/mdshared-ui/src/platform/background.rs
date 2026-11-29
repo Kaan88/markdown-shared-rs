@@ -211,9 +211,10 @@ fn minimize_shown(window: HWND) {
     }
 }
 
-/// Brings a minimized `hwnd` back without activating it: maximized when it was maximized before
-/// (the placement's `WPF_RESTORETOMAXIMIZED`, by `SW_MAXIMIZE` inside [`quietly`]), else to its
-/// normal place (`SW_SHOWNOACTIVATE`). winit's own restore (`SW_RESTORE`, followed by its rewrite
+/// Brings a minimized `hwnd` back without activating or raising it: maximized when it was
+/// maximized before (the placement's `WPF_RESTORETOMAXIMIZED`, by `SW_MAXIMIZE`), else to its
+/// normal place (`SW_SHOWNOACTIVATE`, which does not activate but can raise on its own), either
+/// one inside [`quietly`]. winit's own restore (`SW_RESTORE`, followed by its rewrite
 /// of the window's style from what it last recorded) leaves a window minimized by [`minimize`] at
 /// its normal size. A hidden window stays hidden. Nothing for a window that is not minimized or
 /// not of this thread.
@@ -236,12 +237,7 @@ pub(crate) fn restore(hwnd: isize) {
     };
     keeping_hidden(window, || {
         // SAFETY: a window of this thread; the command takes no pointer.
-        let show = || unsafe { ShowWindow(window, command) };
-        if maximized {
-            quietly(show);
-        } else {
-            show();
-        }
+        quietly(|| unsafe { ShowWindow(window, command) });
     });
 }
 
@@ -310,8 +306,9 @@ unsafe extern "system" fn procedure(
 mod tests {
     use super::*;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DestroyWindow, GWL_STYLE, RegisterClassW, SWP_FRAMECHANGED, SendMessageW,
-        WNDCLASSW, WS_OVERLAPPED, WS_OVERLAPPEDWINDOW,
+        CreateWindowExW, DestroyWindow, GW_HWNDPREV, GWL_STYLE, GetWindow, HWND_TOP,
+        RegisterClassW, SWP_FRAMECHANGED, SendMessageW, WNDCLASSW, WS_OVERLAPPED,
+        WS_OVERLAPPEDWINDOW,
     };
 
     /// A hidden top-level window of this thread, with the default procedure standing in for
@@ -468,6 +465,53 @@ mod tests {
         assert_eq!(state(hwnd), (false, false, true));
         // SAFETY: a window of this thread, destroyed once.
         unsafe { DestroyWindow(hwnd) };
+    }
+
+    /// Whether `above` comes before `below` in the Z order.
+    fn is_above(above: HWND, below: HWND) -> bool {
+        let mut at = below;
+        loop {
+            // SAFETY: walks the Z order; a stale handle answers null.
+            at = unsafe { GetWindow(at, GW_HWNDPREV) };
+            if at.is_null() || at == above {
+                return !at.is_null();
+            }
+        }
+    }
+
+    /// Both windows are shown (off every screen, without activating): the Z order of windows
+    /// on screen is what a restore would change.
+    #[test]
+    fn a_restore_to_normal_size_does_not_raise_the_window() {
+        let (kept, other) = (framed_window(), framed_window());
+        assert!(keep(kept as isize));
+        // SAFETY: live windows of this thread; the calls take no pointer.
+        unsafe {
+            ShowWindow(kept, SW_SHOWNOACTIVATE);
+            ShowWindow(other, SW_SHOWNOACTIVATE);
+        }
+        minimize(kept as isize);
+        // SAFETY: as above; only the Z order changes.
+        unsafe {
+            SetWindowPos(
+                other,
+                HWND_TOP,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            );
+        }
+        assert!(is_above(other, kept), "the case is set up");
+        restore(kept as isize);
+        assert_eq!(state(kept), (true, false, false));
+        assert!(is_above(other, kept));
+        // SAFETY: windows of this thread, each destroyed once.
+        unsafe {
+            DestroyWindow(kept);
+            DestroyWindow(other);
+        }
     }
 
     #[test]

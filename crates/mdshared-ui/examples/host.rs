@@ -16,8 +16,8 @@
 //! N seconds by a timer of the host. Use `--wrapped-tip` to see a longer tooltip on the button
 //! and `--dark` to draw the demo in the dark palette. `--cycle` takes the window through the
 //! host's own state changes, one every 400 ms from half a second in: maximize, minimize,
-//! restore, restore, maximize, restore by toggling, the title row's double click twice, hide and
-//! show; each step prints the state it left. With `MDSHARED_BACKGROUND=1` the window is kept in
+//! restore, restore, minimize and restore at normal size, maximize, restore by toggling, the
+//! title row's double click twice, hide and show; each step prints the state it left. With `MDSHARED_BACKGROUND=1` the window is kept in
 //! the background (`Config::background_from_env`), which is how a test run leaves the keyboard
 //! where it was.
 
@@ -83,10 +83,12 @@ struct Demo {
 }
 
 /// The steps of `--cycle`, in order.
-const CYCLE: [&str; 10] = [
+const CYCLE: [&str; 12] = [
     "maximize",
     "minimize",
     "restore",
+    "restore",
+    "minimize",
     "restore",
     "toggle",
     "toggle",
