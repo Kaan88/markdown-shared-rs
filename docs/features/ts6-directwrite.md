@@ -190,6 +190,12 @@ ClearType level 1):
 - macOS: clippy of `mdshared-text` (all targets) for `x86_64-apple-darwin`: type-checked,
   nothing linked or run.
 
+After the review's fixes (precedence over the environment variable, the link's clip, the cache's
+failures), on Windows: `cargo test --release --workspace --no-fail-fast` passes (`mdshared-text`
+now 86), the link and DirectWrite tests of `mdshared-ui` with `term`, the goldens with
+`MDSHARED_DIRECTWRITE` unset, 1 and 0; the clippy forms and scripts above; the Linux and macOS
+type-checks again. The fallback during thread-local teardown has no test.
+
 Not run or not seen: the sheets and the change in real applications have not been seen by a
 person; no application was run with it. BGR and greyscale were tested on synthetic masks only
 (this screen is RGB with ClearType on). A system with ClearType tuned to another gamma or
