@@ -17,43 +17,7 @@ device size, quarter-pixel x phase and variable-font instance.
 
 **What DirectWrite does** (`text/directwrite.rs`, Windows only, the one file with `unsafe`).
 On a cache miss for a glyph that is not a colour glyph, the engine gives DirectWrite a
-one-glyph `DWRITE_GLYPH_Run on Windows 11 (ClearType on, RGB, DirectWrite gamma 1.8, enhanced contrast 0.5,
-ClearType level 1):
-
-- `cargo test --release -p mdshared-text`: 83 pass. New: 12 in `text/directwrite_tests.rs`,
-  7 in `text/native_tests.rs` (see the commit). The tests of the toolkit's own rasteriser
-  (`vertical_tests.rs`, `experiment_tests.rs`) now make their engines with DirectWrite off
-  (`TextEngine::toolkit`, test only); none was changed otherwise.
-- `cargo test --release --workspace --no-fail-fast`: everything passed except three, which were
-  updated deliberately. `mdshared-md-render`'s goldens (approved on the toolkit's rasteriser)
-  now render with the process default off under a lock, and a new test checks the DirectWrite
-  pages have the same sizes. `mdshared-ui`'s link test "a link at rest is plain text in the
-  accent" draws on the toolkit's rasteriser, because the link clips its text to its rectangle
-  and DirectWrite's ClearType fringe can reach one pixel past the advance (two pixels of the last
-  letter were trimmed); a new test checks the DirectWrite drawing inside and outside the
-  rectangle. That trimmed fringe is a small real effect of the link's clip, left as it is.
-- `mdshared-ui`'s new `gfx/directwrite_tests.rs`: a paragraph's layout, lines, stops, widths,
-  caret stops and elision identical with DirectWrite on and off at three scales, each line's
-  ink within a pixel; a terminal grid's metrics identical, box drawing the same pixels, every
-  other cell's ink within a pixel.
-- Clippy with `-D warnings`: the workspace, `mdshared-ui` with
-  `recycle,media-session,notify,a11y,host,term` and with `host`. `check-unsafe.sh`,
-  `check-catalogue.sh`, `cargo fmt --check`.
-- The sheet at 100%, 125% and 150% (`text_sheet` into a directory of the build), looked at by
-  the agent in enlarged crops, and the ink figures above computed from it.
-- Linux: clippy of `mdshared-text`, `mdshared-md-render` and `mdshared-ui` (feature `term`,
-  all targets) for `x86_64-unknown-linux-gnu` with a stub `pkg-config`: type-checked, nothing
-  linked or run.
-- macOS: clippy of `mdshared-text` (all targets) for `x86_64-apple-darwin`: type-checked,
-  nothing linked or run.
-
-Not run or not seen: the sheets and the change in real applications have not been seen by a
-person; no application was run with it. BGR and greyscale were tested on synthetic masks only
-(this screen is RGB with ClearType on). A system with ClearType tuned to another gamma or
-contrast, a high-contrast theme, and Windows versions without `IDWriteFactory5` (before
-Windows 10 1703) or `IDWriteFactory6` (variable instances, before 1803) were not tried: the
-code falls back to the toolkit's rasteriser there by design. Changing the ClearType settings
-while an application runs takes effect for threads that start afterwards.` at the device size and asks
+one-glyph `DWRITE_GLYPH_RUN` at the device size and asks
 `IDWriteFactory3::CreateGlyphRunAnalysis` for its coverage, with the pen's quarter-pixel phase
 as the baseline origin's x:
 
