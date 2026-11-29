@@ -514,10 +514,20 @@ fn a_new_width_or_scale_forgets_the_heights_and_keeps_the_text_at_the_top() {
         f = frame(&mut r, &mut long, &m, width, f.top);
         let shaped = long.shaped_paragraphs();
         assert!(shaped < long.paragraphs() / 2, "{shaped}: forgotten");
-        // The caret is at the start of the byte kept at the top. At a narrower width that byte
-        // may fall inside a line, whose top is then the view's top.
+        // The view keeps its own byte at the top, which may lie inside the top line; the caret
+        // is at the start of the line that was at the top. In the new layout the two can fall on
+        // neighbouring lines, so the caret's line is the top line or the one just above it,
+        // whichever font wraps where, and never further.
+        let line = f64::from(
+            long.caret_rect(&mut r.p(), &LIGHT, width, Face::Ui, SIZE, &m)
+                .unwrap()
+                .h,
+        );
         let now = on_screen(&mut r, &mut long, &m, width, f);
-        assert!(now.abs() <= 1.01, "width {width}, scale {scale}: {now}");
+        assert!(
+            now <= 1.01 && now >= -(line + 1.01),
+            "width {width}, scale {scale}: {now} (a line is {line})"
+        );
         // The kept byte is the start of the line that was at the top, and in the new layout that
         // line may begin before it: the top then moves up to the start of its line, and the
         // text at the top is the old byte's line, not the byte. So the next change starts from
