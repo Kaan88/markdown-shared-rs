@@ -13,7 +13,7 @@ use mdshared_md_engine_proto::{
     STATUS_FAILED, memory_limit_from_args, read_math_request, read_mermaid_request, read_request,
     read_svg_at_request, write_reply,
 };
-use std::io::{self, BufReader, BufWriter};
+use std::io::{self, BufReader, BufWriter, Write};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
@@ -30,7 +30,11 @@ fn main() {
     // Before anything is read: a limit that comes after the first job would come too late. When
     // the system refuses (a job object that forbids nesting) the engine runs without one, as
     // it always did; the 6 s watchdog and the viewer's 5 s deadline still bound a job.
-    let _limited = limit::limit_own_memory(memory_limit_from_args(std::env::args_os().skip(1)));
+    let limited = limit::limit_own_memory(memory_limit_from_args(std::env::args_os().skip(1)));
+    if let Some(warning) = limited.warning() {
+        // Not `eprintln!`, which panics when stderr cannot be written.
+        let _ = writeln!(io::stderr(), "{warning}");
+    }
     // A deadline self-test hook, only in a build with the `test-hooks` feature: with this set,
     // every job hangs, which is how the client's timeout test and the watchdog test stand in for
     // a parser stuck on bad input. A build that ships has no such lookup.

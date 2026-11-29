@@ -194,6 +194,14 @@ had already run. Setting it before the first read leaves no moment without it, n
 `unsafe` in the renderer, and works the same from any parent. If the system refuses, the
 engine runs without a limit, as before; the 5 s deadline and 6 s watchdog still bound a job.
 
+`limit_own_memory` (private to the binary) returns `Enforced`, `Accepted` (macOS: set, not
+enforced) or `Refused(reason)`, and anything but `Enforced` is one line on the engine's stderr.
+**A viewer cannot read this status:** the renderer discards the engine's stderr, and the
+protocol has no handshake or other message that could carry it (a job and its reply are all
+there is), so none was added. The line is for a person who runs the engine by hand. Tests: on
+Windows the limit is `Enforced`; only an enforced limit is silent. The `Accepted` and `Refused`
+lines were not seen from a real system.
+
 The size is the caller's: `mdshared_md_render::set_engine_memory_limit(bytes)` (new) passes
 `--memory-limit=<bytes>` to each engine started after the call; 0 goes back to the default. The
 protocol crate has `DEFAULT_MEMORY_LIMIT` (1 GiB), `MIN_MEMORY_LIMIT` (64 MiB; a smaller value is
