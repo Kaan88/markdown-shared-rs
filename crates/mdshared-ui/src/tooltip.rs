@@ -29,8 +29,7 @@ use std::time::{Duration, Instant};
 pub struct Over<K> {
     pub key: K,
     pub text: String,
-    /// The control's rectangle, which the tip is placed under ([`crate::overlay::Bubble::tip`])
-    /// or beside ([`crate::overlay::Bubble::tip_beside`]).
+    /// The control's rectangle, which the tip is placed under ([`crate::overlay::Bubble::tip`]).
     pub anchor: Rect,
 }
 
