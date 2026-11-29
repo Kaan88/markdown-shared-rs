@@ -568,6 +568,9 @@ mod edit_tests;
 #[cfg(test)]
 #[path = "textarea/find_tests.rs"]
 mod find_tests;
+#[cfg(test)]
+#[path = "textarea/fuzz_tests.rs"]
+mod fuzz_tests;
 #[cfg(all(test, feature = "host"))]
 #[path = "textarea/hosted_tests.rs"]
 mod hosted_tests;
