@@ -336,7 +336,7 @@ impl TextArea {
     }
 
     /// The kept height of paragraph `i`, or an estimate from its length.
-    fn guess(&self, geo: &Geo, i: usize) -> f32 {
+    pub(super) fn guess(&self, geo: &Geo, i: usize) -> f32 {
         if let Some(h) = self.measure.heights.get(i).filter(|h| !h.is_nan()) {
             return *h;
         }

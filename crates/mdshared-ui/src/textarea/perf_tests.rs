@@ -122,6 +122,19 @@ fn megabyte_timings() {
         draw(&mut r, &mut bmp);
     }
     let wheel = t.elapsed() / 50;
+    r.key(KeyName::Home, ctrl());
+    draw(&mut r, &mut bmp);
+    let (track, thumb) = r.a.bars(&mut r.gfx, r.area).0.expect("a vertical bar");
+    let grab = (thumb.x + thumb.w / 2.0, thumb.y + 2.0);
+    r.press(grab, none());
+    let t = Instant::now();
+    for k in 1..=50 {
+        let y = grab.1 + (track.h - thumb.h) * k as f32 / 50.0;
+        r.drag((grab.0, y));
+        draw(&mut r, &mut bmp);
+    }
+    let thumb_drag = t.elapsed() / 50;
+    r.release((grab.0, track.bottom()));
     let t = Instant::now();
     r.key(KeyName::End, ctrl());
     draw(&mut r, &mut bmp);
@@ -163,6 +176,7 @@ fn megabyte_timings() {
     println!("backspace + draw: {backspace:?}");
     println!("page down + draw: {page:?}");
     println!("wheel + draw: {wheel:?}");
+    println!("thumb drag step + draw: {thumb_drag:?}");
     println!("ctrl+end + draw: {jump:?}");
     println!("find, case-blind, {} matches: {find:?}", found.total);
     println!("find, match case, {} matches: {case:?}", blind.total);

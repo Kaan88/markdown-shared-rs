@@ -370,7 +370,7 @@ impl TextArea {
         let paras = self.buf.paras();
         let mut acc = 0.0;
         for i in 0..paras {
-            let h = self.para_y(geo, i + 1) - self.para_y(geo, i);
+            let h = self.guess(geo, i);
             if acc + h > y || i + 1 == paras {
                 return self.set_top(gfx, geo, i, y - acc);
             }

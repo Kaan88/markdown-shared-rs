@@ -111,19 +111,22 @@ code, moved into free functions that the methods call.
 
 ## Performance (release, Windows, 1.1 MB in 20,001 paragraphs, an 800 by 600 view)
 
+Two runs, on a desktop that was busy with other builds:
+
 | What | Time |
 |---|---|
-| First draw (shapes one screen) | 14.3 ms |
-| A keystroke in the middle of the text, then a draw | 0.37 ms |
-| Backspace, then a draw | 0.40 ms |
-| Page Down, then a draw | 0.40 ms |
-| A wheel notch, then a draw | 0.29 ms |
-| Ctrl+End, then a draw | 0.28 ms |
-| Find, case-blind, ASCII ("dolor", 24,000 matches) | 1.7 ms |
-| Find, match case (no match) | 0.15 ms |
-| Find, a non-ASCII query ("çay") | 1.8 ms |
-| A keystroke with find active, then a draw | 0.40 ms |
-| Replace all (24,001), and its undo | 3.9 ms each |
+| First draw (shapes one screen) | 5.3 to 14.3 ms |
+| A keystroke in the middle of the text, then a draw | 0.37 to 0.39 ms |
+| Backspace, then a draw | 0.36 to 0.40 ms |
+| Page Down, then a draw | 0.38 to 0.40 ms |
+| A wheel notch, then a draw | 0.29 to 0.30 ms |
+| A step of a scrollbar thumb drag, then a draw | 1.0 ms |
+| Ctrl+End, then a draw | 0.28 to 0.40 ms |
+| Find, case-blind, ASCII ("dolor", 24,000 matches) | 1.7 to 3.2 ms |
+| Find, match case (no match) | 0.15 to 0.20 ms |
+| Find, a non-ASCII query ("çay") | 1.8 to 3.4 ms |
+| A keystroke with find active, then a draw | 0.40 to 0.42 ms |
+| Replace all (24,001), and its undo | 3.1 to 4.4 ms |
 
 From `cargo test --release -p mdshared-ui --features host --lib textarea::perf_tests --
 --ignored --nocapture`. The test that always runs checks the shaping itself: one screen shapes
@@ -138,8 +141,9 @@ fewer than 40 paragraphs, a keystroke at most 2, Ctrl+End fewer than 120 in all,
   zero or negative area and size, an empty text, a zero-width view.
 - `cargo test -p mdshared-ui --features host --lib`: all passed. The release runs and clippy are
   listed in the commit messages.
-- `textarea_sheet` (ignored) writes `target/specimen/textarea.png` and `textarea-150.png`. Not
-  looked at by a person.
+- `textarea_sheet` (ignored) writes `target/specimen/textarea.png` and `textarea-150.png`. It
+  was run and the agent looked at the image (tab stops, find marks, the current match); the owner
+  has not.
 - The example builds and ran for two seconds on Windows (`-- --seconds 2`, and with `--big`):
   the window opened and closed. On the line of Japanese text parley printed "ICU4X data error:
   No segmentation model for complex script: Chinese/Japanese" to stderr. Its bundled data has no
