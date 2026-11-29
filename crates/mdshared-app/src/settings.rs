@@ -97,7 +97,8 @@ pub fn read_patiently(path: &Path) -> io::Result<Option<String>> {
 /// the thumbnail cache): the temporary is `<name>.<process id>.<number>.tmp` in the same folder,
 /// made new, never over a file that has that name (the next number is tried instead). So two
 /// writers of one file, in one process or in two, each write a temporary of their own, and the
-/// last rename wins whole. A file of the owner's is written with [`crate::files::replace`],
+/// last rename wins whole. A successful save then removes old temporaries of this file that a
+/// crash left behind ([`write_atomic_bytes`] says which). A file of the owner's is written with [`crate::files::replace`],
 /// whose temporary can never be one of the owner's.
 pub fn write_atomic(path: &Path, text: &str) -> io::Result<()> {
     write_atomic_bytes(path, text.as_bytes())
@@ -105,8 +106,12 @@ pub fn write_atomic(path: &Path, text: &str) -> io::Result<()> {
 
 /// [`write_atomic`] with the bytes as given. A write that fails after the temporary file was
 /// made removes it, so no temporary is left behind. Only a crash or a power cut between the
-/// temporary's creation and its rename leaves one (`<name>.<pid>.<n>.tmp`), which nothing
-/// removes later.
+/// temporary's creation and its rename leaves one (`<name>.<pid>.<n>.tmp`).
+///
+/// A later successful save of the same file removes such leftovers: the files in its folder
+/// named `<name>.<digits>.<digits>.tmp` whose last change is more than 24 hours old, at most 32
+/// a save. A younger one may belong to a save still running and is kept. What cannot be listed or
+/// removed is left, without an error.
 pub fn write_atomic_bytes(path: &Path, bytes: &[u8]) -> io::Result<()> {
     use std::io::Write;
     #[cfg(test)]
@@ -130,7 +135,59 @@ pub fn write_atomic_bytes(path: &Path, bytes: &[u8]) -> io::Result<()> {
     {
         let _ = d.sync_all();
     }
+    sweep_temporaries(path, std::time::SystemTime::now());
     Ok(())
+}
+
+/// How old a temporary must be to count as a leftover.
+const LEFTOVER_AGE: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
+/// The most leftovers one save removes.
+const SWEEP_LIMIT: usize = 32;
+
+/// Whether `name` is a temporary of the file `of`: `<of>.<digits>.<digits>.tmp`.
+fn is_temporary_of(name: &std::ffi::OsStr, of: &std::ffi::OsStr) -> bool {
+    let digits = |part: &[u8]| !part.is_empty() && part.iter().all(u8::is_ascii_digit);
+    let Some(rest) = name
+        .as_encoded_bytes()
+        .strip_prefix(of.as_encoded_bytes())
+        .and_then(|rest| rest.strip_prefix(b"."))
+        .and_then(|rest| rest.strip_suffix(b".tmp"))
+    else {
+        return false;
+    };
+    let mut parts = rest.split(|&b| b == b'.');
+    parts.next().is_some_and(digits) && parts.next().is_some_and(digits) && parts.next().is_none()
+}
+
+/// Removes the temporaries of `path` last changed more than [`LEFTOVER_AGE`] before `now`, up to
+/// [`SWEEP_LIMIT`] of them. Every error is ignored: the save has already succeeded.
+fn sweep_temporaries(path: &Path, now: std::time::SystemTime) {
+    let Some(name) = path.file_name() else {
+        return;
+    };
+    let dir = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    entries
+        .flatten()
+        .filter(|entry| is_temporary_of(&entry.file_name(), name))
+        .filter(|entry| {
+            // The entry's own metadata: a link or a folder with such a name is not ours.
+            entry.metadata().is_ok_and(|m| {
+                m.is_file()
+                    && m.modified()
+                        .ok()
+                        .and_then(|changed| now.duration_since(changed).ok())
+                        .is_some_and(|age| age > LEFTOVER_AGE)
+            })
+        })
+        .filter(|entry| std::fs::remove_file(entry.path()).is_ok())
+        .take(SWEEP_LIMIT)
+        .for_each(drop);
 }
 
 /// The temporaries made by this process so far, for their numbers.
@@ -425,6 +482,69 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "a=1\n");
         write_atomic(&path, "a=3\n").unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "a=3\n");
+        _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A file at `path` whose last change was `hours` ago.
+    fn aged(path: &Path, hours: u64) {
+        let file = std::fs::File::create(path).unwrap();
+        let then = std::time::SystemTime::now() - std::time::Duration::from_secs(hours * 3600);
+        file.set_modified(then).unwrap();
+    }
+
+    #[test]
+    fn a_save_removes_old_temporaries_of_its_file_and_nothing_else() {
+        let dir =
+            std::env::temp_dir().join(format!("mdshared-settings-sweep-{}", std::process::id()));
+        _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("app.ini");
+        aged(&dir.join("app.ini.11.0.tmp"), 25);
+        aged(&dir.join("app.ini.4000000000.18.tmp"), 24 * 400);
+        let kept = [
+            "app.ini.12.0.tmp",   // young: perhaps a save still running
+            "app.ini.future.tmp", // not two numbers, as all the rest
+            "app.ini.1.tmp",
+            "app.ini.1.2.3.tmp",
+            "app.ini.1..tmp",
+            "app.ini.1.x.tmp",
+            "app.ini.tmp",
+            "app.ini.1.2.bak",
+            "other.ini.1.2.tmp",
+            "app.ini1.2.tmp",
+        ];
+        for name in kept {
+            aged(
+                &dir.join(name),
+                if name == "app.ini.12.0.tmp" { 23 } else { 48 },
+            );
+        }
+        std::fs::create_dir(dir.join("app.ini.13.0.tmp")).unwrap();
+        write_atomic(&path, "a=1\n").unwrap();
+        let mut expected: Vec<_> = kept.iter().map(|n| n.to_string()).collect();
+        expected.extend(["app.ini".to_string(), "app.ini.13.0.tmp".to_string()]);
+        expected.sort();
+        assert_eq!(names(&dir), expected);
+        _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn one_save_removes_at_most_thirty_two_leftovers() {
+        let dir =
+            std::env::temp_dir().join(format!("mdshared-settings-bound-{}", std::process::id()));
+        _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("app.ini");
+        for n in 0..40 {
+            aged(&dir.join(format!("app.ini.1.{n}.tmp")), 48);
+        }
+        write_atomic(&path, "a=1\n").unwrap();
+        assert_eq!(names(&dir).len(), 1 + 40 - SWEEP_LIMIT);
+        write_atomic(&path, "a=2\n").unwrap();
+        assert_eq!(names(&dir), ["app.ini"]);
+        // A path with no folder or no name is nothing to sweep, not a panic.
+        sweep_temporaries(Path::new(""), std::time::SystemTime::now());
+        sweep_temporaries(Path::new(".."), std::time::SystemTime::UNIX_EPOCH);
         _ = std::fs::remove_dir_all(&dir);
     }
 

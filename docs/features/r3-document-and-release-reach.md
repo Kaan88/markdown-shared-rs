@@ -64,16 +64,23 @@ folder, with `File::create_new`: a name that is taken is left alone and the next
 tried (up to 64), so no file is ever written over or removed. A failed write or rename removes
 the temporary, as before. The last rename wins, whole. No signature changed.
 
+**Leftovers.** A crash or a power cut between a save's creation of its temporary and its rename
+leaves `<name>.<pid>.<n>.tmp` behind. A later successful save of `<name>` removes them: files in
+its folder named `<name>.<digits>.<digits>.tmp` whose last change is more than 24 hours old, at
+most 32 a save, errors ignored. Each successful save therefore lists its folder once. A leftover
+of a file that is never saved again (a thumbnail cache key, say) stays.
+
 **Who is affected.** Nothing that reads the saved files: the file at `<name>` is written as
-before. Only the temporary's name changed. A crash or a power cut between a save's creation of
-its temporary and its rename leaves `<name>.<pid>.<n>.tmp` behind where the old code left
-`<name>.tmp`, which the next save then wrote over; nothing removes the new one. An application
-that looked for, or cleaned up, `<name>.tmp` itself would no longer find it; none in the
-toolkit does (the runs folder lists `.json` files, the thumbnail cache trims `.png` files).
+before. Only the temporary's name changed. An application that looked for, or cleaned up,
+`<name>.tmp` itself would no longer find it; none in the toolkit does (the runs folder lists
+`.json` files, the thumbnail cache trims `.png` files). A file of the application's own that is
+named like a temporary of a saved file would be removed by the sweep once a day old.
 
 **Tests.** `two_writers_of_one_file_never_publish_half_a_file` (two threads saving 256 KiB
 files twenty times each while a third reads),
-`a_file_with_the_temporary_s_name_is_left_alone`, and the existing save tests now check that the
+`a_file_with_the_temporary_s_name_is_left_alone`,
+`a_save_removes_old_temporaries_of_its_file_and_nothing_else`,
+`one_save_removes_at_most_thirty_two_leftovers`, and the existing save tests now check that the
 folder holds only the file. Two runs tests made a save fail by putting a folder at
 `<record>.tmp`, which no longer blocks anything; they now refuse the write with a test-only
 guard, `settings::refused::writes_to(path)` (`#[cfg(test)]`, this crate only).
