@@ -29,10 +29,17 @@ Unix with mode 0600 from the start) and then hard-linked to its name, which fail
 was taken meanwhile and never replaces a file; a mode that gives others anything is tightened
 when the key is read.
 
-**Whose folder.** On Unix the key's folder must be a real folder owned by the user the process
-acts as (`geteuid`, the one new `unsafe` line there): a folder that is another user's, or a
-link, is not used and there is no key. A folder the group or everyone may write is set to 0700
-before anything in it is read. The key's file must be that user's too. On Windows the folder
+**Whose folder.** On Unix the key's folder must be owned by the user the process acts as
+(`geteuid`, the one new `unsafe` line there): a folder that is another user's is not used and
+there is no key. A folder the group or everyone may write is set to 0700 before anything in
+it is read. The key's file must be that user's too.
+
+A key folder that is a symbolic link is used when the link is the user's own and leads to a
+folder of the user's that nobody else may write: that is what GNU Stow and the other dotfile
+managers make of `~/.config/mdshared`. A link to a folder others may write is refused and the
+folder's mode is left alone (a link's target is not this program's to change); so is a link
+to nothing or to a file, and a link another user made. With a link refused there is no key,
+records are written unsigned, and `runs::key_status` says why. On Windows the folder
 is under the account's own `%LOCALAPPDATA%` and the key is protected for the account besides.
 
 **Two processes at once.** A key that is there is read with no lock. Making the key, and

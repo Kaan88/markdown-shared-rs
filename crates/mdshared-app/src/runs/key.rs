@@ -11,8 +11,10 @@
 //!   give the key away. The Credential Manager would do the same with more calls and a size cap.
 //! - **macOS:** `~/Library/Application Support/mdshared/runs.key`, a file only its owner may read
 //!   (mode 0600, in a folder of mode 0700), holding the key in hex. The folder and the file must
-//!   be this user's: a folder that is another user's or a link is not used, and one the group or
-//!   everyone may write is tightened first. Not the Keychain: it is
+//!   be this user's: a folder that is another user's is not used, and one the group or everyone
+//!   may write is tightened first. A folder that is a symbolic link (a dotfile manager's) is
+//!   used when the link is the user's and leads to a folder of the user's that nobody else may
+//!   write. Not the Keychain: it is
 //!   reached through Security.framework's dictionaries, which here would mean a new dependency
 //!   or a good deal of hand-written FFI, and it asks the owner for leave whenever a binary that
 //!   is not signed the same way reads the item.
@@ -346,10 +348,25 @@ fn folder_is(owner: u32, user: u32, mode: u32) -> FolderIs {
     }
 }
 
-/// Checks that the key's folder, when it is there, is a real folder of this user's that only
-/// this user may write, and takes the write bits of the group and of everyone away when it has
-/// them. A folder that is another user's, or a link, gives an error: there is then no key, and
-/// nothing in that folder is read or written. A folder that is not there is fine.
+/// Whether a key's folder that is a symbolic link may be used: the link is the user's own, and
+/// what it leads to is a folder of the user's that nobody else may write. People who keep
+/// their settings in one place and link them into the account (GNU Stow and the other dotfile
+/// managers) have exactly this. A target that is loose is refused and not tightened: changing
+/// the mode of whatever a link leads to is not this program's to do.
+#[cfg(any(unix, test))]
+fn linked_folder_is_usable(link_owner: u32, user: u32, target: &FolderIs) -> bool {
+    link_owner == user && *target == FolderIs::Private
+}
+
+/// Checks that the key's folder, when it is there, is this user's and that only this user may
+/// write it.
+///
+/// - A real folder of the user's is used, and the write bits of the group and of everyone are
+///   taken away when it has them.
+/// - A symbolic link is used only when [`linked_folder_is_usable`] says so.
+/// - A folder, or a link's target, that is another user's gives an error: there is then no
+///   key, and nothing there is read or written. So does anything that is not a folder.
+/// - A folder that is not there is fine: it will be made.
 #[cfg(unix)]
 fn own_folder(dir: &Path) -> io::Result<()> {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -358,16 +375,34 @@ fn own_folder(dir: &Path) -> io::Result<()> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
         Err(e) => return Err(e),
     };
+    let user = unix::effective_user();
+    let foreign = || {
+        io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "the key's folder is not this user's own",
+        )
+    };
+    if meta.file_type().is_symlink() {
+        // What the link leads to: a link to nothing, or to something that is no folder, is
+        // not a folder to keep a key in.
+        let target = std::fs::metadata(dir)?;
+        if !target.is_dir() {
+            return Err(io::Error::other("the key's folder is not a folder"));
+        }
+        let target_is = folder_is(target.uid(), user, target.mode());
+        return if linked_folder_is_usable(meta.uid(), user, &target_is) {
+            Ok(())
+        } else {
+            Err(foreign())
+        };
+    }
     if !meta.is_dir() {
         return Err(io::Error::other("the key's folder is not a folder"));
     }
-    match folder_is(meta.uid(), unix::effective_user(), meta.mode()) {
+    match folder_is(meta.uid(), user, meta.mode()) {
         FolderIs::Private => Ok(()),
         FolderIs::Loose => std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)),
-        FolderIs::Foreign => Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "the key's folder belongs to another user",
-        )),
+        FolderIs::Foreign => Err(foreign()),
     }
 }
 
@@ -551,12 +586,22 @@ mod tests {
         assert_eq!(folder_is(0, 0, 0o700), FolderIs::Private);
     }
 
+    #[test]
+    fn a_linked_folder_is_usable_only_when_link_and_target_are_the_users_own_and_private() {
+        assert!(linked_folder_is_usable(1000, 1000, &FolderIs::Private));
+        assert!(!linked_folder_is_usable(1000, 1000, &FolderIs::Loose));
+        assert!(!linked_folder_is_usable(1000, 1000, &FolderIs::Foreign));
+        // A link someone else made, even to the user's own private folder.
+        assert!(!linked_folder_is_usable(0, 1000, &FolderIs::Private));
+        assert!(!linked_folder_is_usable(1001, 1000, &FolderIs::Private));
+        assert!(linked_folder_is_usable(0, 0, &FolderIs::Private));
+    }
+
     /// A folder that was there with a mode that lets the group or everyone write it is made
-    /// the user's alone before the key is read from it or written to it; a link in its place
-    /// is not followed.
+    /// the user's alone before the key is read from it or written to it.
     #[cfg(unix)]
     #[test]
-    fn a_folder_others_may_write_is_tightened_and_a_link_in_its_place_is_refused() {
+    fn a_folder_others_may_write_is_tightened() {
         use std::os::unix::fs::PermissionsExt;
         let mode = |p: &Path| std::fs::metadata(p).expect("there").permissions().mode() & 0o777;
         for loose in [0o777, 0o775, 0o722] {
@@ -571,14 +616,46 @@ mod tests {
             assert_eq!(mode(&dir), 0o700, "{loose:o}");
             let _ = std::fs::remove_dir_all(dir);
         }
+    }
+
+    /// A key folder that is a link, as a dotfile manager makes it: used when the link and its
+    /// target are the user's and the target is private; refused, and the target's mode left
+    /// alone, when the target is loose; refused when it leads to nothing or to a file.
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_key_folder_of_the_users_own_is_used_and_a_loose_or_broken_one_is_not() {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |p: &Path| std::fs::metadata(p).expect("there").permissions().mode() & 0o777;
         let real = scratch("linked-real");
         let key = load_or_create(&real).expect("a key");
         let link = scratch("linked");
         std::os::unix::fs::symlink(&real, &link).expect("a link");
-        assert!(load_or_create(&link).is_err());
+        assert_eq!(load_or_create(&link).expect("through the link"), key);
         assert_eq!(load_or_create(&real).expect("the key"), key);
-        let _ = std::fs::remove_file(link);
+        // A key is made through a link to an empty folder too.
+        let empty = scratch("linked-empty");
+        std::fs::create_dir_all(&empty).unwrap();
+        std::fs::set_permissions(&empty, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let empty_link = scratch("linked-empty-link");
+        std::os::unix::fs::symlink(&empty, &empty_link).expect("a link");
+        let made = load_or_create(&empty_link).expect("made through the link");
+        assert_eq!(load_or_create(&empty).expect("the same key"), made);
+        // Loose target: refused, and not tightened through the link.
+        std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o775)).unwrap();
+        assert!(load_or_create(&link).is_err());
+        assert_eq!(mode(&real), 0o775);
+        // A link to nothing, and a link to a file.
+        let nowhere = scratch("linked-nowhere");
+        std::os::unix::fs::symlink(real.join("none"), &nowhere).expect("a link");
+        assert!(load_or_create(&nowhere).is_err());
+        let to_file = scratch("linked-file");
+        std::os::unix::fs::symlink(real.join(FILE), &to_file).expect("a link");
+        assert!(load_or_create(&to_file).is_err());
+        for l in [&link, &empty_link, &nowhere, &to_file] {
+            let _ = std::fs::remove_file(l);
+        }
         let _ = std::fs::remove_dir_all(real);
+        let _ = std::fs::remove_dir_all(empty);
     }
 
     /// A failure is remembered for five seconds and the key for good, so the disk and the
