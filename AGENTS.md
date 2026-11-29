@@ -233,7 +233,7 @@ Windows is the first platform; Linux and macOS are supported and checked by CI.
 | [What exists outside these crates](docs/CATALOGUE.md#what-exists-outside-these-crates) | Update the sibling revision table when an app moves its toolkit pin or adds or moves a reusable crate. |
 | [docs/NEW-MODULE.md](docs/NEW-MODULE.md) | The checklist for adding a module |
 | [docs/ROADMAP.md](docs/ROADMAP.md) | Claim an item before starting it. When it merges, mark the row done or remove it, and point each index line that sent readers to that item at the module instead. |
-| [docs/FEATURES.md](docs/FEATURES.md) | One section per feature added since the applications began using the crates: design notes, API added, what was verified |
+| [docs/features/](docs/features/), indexed by [docs/FEATURES.md](docs/FEATURES.md) | One file per feature added since the applications began using the crates: design notes, API added, what was verified. A new feature is a new file, `docs/features/<slug>.md` (roadmap id first when it has one), plus one line in the index, which is sorted by file name. Do not append sections to FEATURES.md or to another feature's file |
 | [docs/ANIMATION.md](docs/ANIMATION.md) | The animation model and how an application wires it into its loop |
 | [docs/PLAN.md](docs/PLAN.md) | Why the repository exists and the original order of work (the shared window frame, step 4, is still open; see the roadmap) |
 | [docs/LINUX.md](docs/LINUX.md), [docs/SISTER.md](docs/SISTER.md), [docs/CI.md](docs/CI.md) | Linux support, the hand-off protocol between the two Markdown applications, CI |

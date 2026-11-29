@@ -66,11 +66,16 @@ test without a painter is not separated enough.
 - [ ] No existing signature, public field or drawing changed (AGENTS.md, "Compatibility").
 - [ ] **An entry in [CATALOGUE.md](CATALOGUE.md)**, in the right group: one line of purpose
       and the entry points.
-- [ ] **A section in [FEATURES.md](FEATURES.md)** if the feature has design decisions worth
-      keeping or things that were not verified; for a small module the catalogue line and the
-      commit message are enough.
+- [ ] **A file of its own in [features/](features/)** (`docs/features/<slug>.md`, the roadmap
+      id first when there is one, the feature's name as the `# ` title) and one line for it in
+      the index, [FEATURES.md](FEATURES.md), where its file name sorts, if the feature has
+      design decisions worth keeping or things that were not verified; for a small module the
+      catalogue line and the commit message are enough.
 - [ ] If the work came from [ROADMAP.md](ROADMAP.md): the item marked done there, with the
       commit, and anything left over listed as a new item.
+- [ ] If a file gains its first `unsafe` (only at the system's edge; AGENTS.md, "Shape of the
+      code"): its path added to `.github/unsafe-allowed.txt`, in sorted order, and
+      `bash .github/scripts/check-unsafe.sh` passes.
 - [ ] README.md still true (it lists the crates and what each holds).
 - [ ] The five CI commands pass (AGENTS.md, "Build, test, lint").
 - [ ] One commit for the module, its message saying what was run and what was not.
