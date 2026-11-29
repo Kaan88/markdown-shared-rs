@@ -18,6 +18,13 @@
 //! the top of the viewport that changes height moves the offset with it, so what is on screen
 //! stays where it is.
 //!
+//! A list that arrives in pages grows without being built again:
+//! [`Sections::add_group`] adds a group at the end, [`Sections::append_rows`] and
+//! [`Sections::insert_rows`] add rows to a group that is there. Measured heights and collapsed
+//! groups stay, and the screen stays still. **Rows added anywhere but at the end of the list
+//! move every later index up**, so whatever the caller keeps by index must be moved with
+//! [`Sections::index_after`].
+//!
 //! It draws nothing and knows nothing of an event loop. Deliberately not here: the drawing of
 //! a heading and its chevron (the caller's, at [`Sections::rect`] and [`Sections::sticky`]);
 //! a rubber band across groups; columns; animation of a group opening (the caller can animate
@@ -41,9 +48,17 @@ impl Fenwick {
         self.tree.len().saturating_sub(1)
     }
 
+    /// Keeps the first `n` values. A node covers only values at or before its own, so the
+    /// nodes that stay are still right.
+    fn truncate(&mut self, n: usize) {
+        self.tree.truncate(n.saturating_add(1));
+    }
+
     /// Adds a value at the end: the new node covers the values from just past its low bit to
     /// itself, which are the new value and the sum of the last of the ones before.
     fn push(&mut self, v: f64) {
+        #[cfg(test)]
+        PUSHES.with(|n| n.set(n.get() + 1));
         if self.tree.is_empty() {
             self.tree.push(0.0);
         }
@@ -88,6 +103,13 @@ impl Fenwick {
         }
         pos
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many values this thread has pushed into a tree: the tests count the work an
+    /// insertion does with it, in place of timing it.
+    static PUSHES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// What an index of a [`Sections`] stands for.
@@ -152,6 +174,11 @@ pub struct Sections {
 }
 
 impl Sections {
+    /// The most entries [`insert_rows`](Self::insert_rows) and
+    /// [`append_rows`](Self::append_rows) let a list grow to. A count past it is taken for a
+    /// mistake (a negative number cast, a length read wrong) rather than allocated.
+    pub const MOST_ENTRIES: usize = 1 << 26;
+
     /// An empty list at its top, whose rows are laid out `estimate` tall until measured.
     pub fn new(view: f32, estimate: f32) -> Sections {
         Sections {
@@ -173,6 +200,12 @@ impl Sections {
 
     /// Adds a group of `rows` rows at the end, with a heading `heading` tall (none for `None`),
     /// open, and answers its number. A list with no headings is one group added with `None`.
+    ///
+    /// It may be called at any time, on a list that has been drawn, scrolled and measured: no
+    /// index, height or collapsed group changes, and [`scroll`](Self::scroll) is left as it
+    /// is, so what is on screen stays. (An offset the caller left past the end of the list may
+    /// not be past the end any more; [`clamp_scroll`](Self::clamp_scroll) it first if it may
+    /// be.)
     pub fn add_group(&mut self, rows: usize, heading: Option<f32>) -> usize {
         let start = self.heights.len();
         if let Some(h) = heading {
@@ -193,6 +226,102 @@ impl Sections {
             collapsed: false,
         });
         self.groups.len() - 1
+    }
+
+    /// Adds `count` rows at the end of group `group` and answers their indices:
+    /// [`insert_rows`](Self::insert_rows) after the group's last row, with all it says.
+    pub fn append_rows(&mut self, group: usize, count: usize) -> Range<usize> {
+        let row = self.groups.get(group).map_or(0, |g| g.rows);
+        self.insert_rows(group, row, count)
+    }
+
+    /// Adds `count` rows to group `group` before its row `row` (0 for the top of the group,
+    /// the number of its rows for the end) and answers their indices. The new rows are at the
+    /// estimate, unmeasured; those of a collapsed group have no height until it opens.
+    ///
+    /// Nothing changes, and the range is empty, for a `count` of 0, a group that is not there,
+    /// a `row` past the end of the group, or a count that would take the list past
+    /// [`MOST_ENTRIES`](Self::MOST_ENTRIES).
+    ///
+    /// Every entry that was there keeps its height and whether it was measured, and every
+    /// group its number and whether it is collapsed. **Indices from the first new one on move
+    /// up by `count`**, and so do the row numbers ([`Entry::Row`]) of that group's later rows.
+    /// The list keeps no selection, cursor or anchor of its own, so the caller moves what it
+    /// keeps with [`index_after`](Self::index_after): a
+    /// [`Selection`](crate::select::Selection) with
+    /// `selection.remap(|i| Some(Sections::index_after(i, &new)))`, which leaves the new rows
+    /// unselected even inside a selected run; and likewise an [`Anchor`], a hovered or dragged
+    /// index, and heights still on their way to [`set_height`](Self::set_height). Rows added at
+    /// the end of the last group move nothing.
+    ///
+    /// The screen stays still: when the entry at the top of the viewport is one that moved up
+    /// (the rows went in above it), [`scroll`](Self::scroll) moves down the list by their
+    /// height, as it does when a row above is measured. That holds at the top of the list too:
+    /// rows put before the entry at offset 0 are above the view. A caller that wants new rows
+    /// to show themselves to someone who is at the top asks `scroll <= 0.0` before and sets
+    /// `scroll = 0.0` after. (Under a heading at offset 0 the heading is the top entry, so rows
+    /// put below it show without that.) The offset is left within the list.
+    ///
+    /// The tree of heights is built again from the first new row on, at a logarithm for each
+    /// row from there to the end, and not for the rows before: adding at the end of a long
+    /// list does not walk it.
+    pub fn insert_rows(&mut self, group: usize, row: usize, count: usize) -> Range<usize> {
+        let Some(&g) = self.groups.get(group) else {
+            return 0..0;
+        };
+        let room = Self::MOST_ENTRIES.saturating_sub(self.len());
+        if count == 0 || row > g.rows || count > room {
+            return 0..0;
+        }
+        let at = g.first_row() + row;
+        let scroll = self.clamp_scroll(self.scroll);
+        let above = self.at_offset(scroll).is_some_and(|top| top >= at);
+
+        self.heights
+            .splice(at..at, std::iter::repeat_n(self.estimate, count));
+        self.measured
+            .splice(at..at, std::iter::repeat_n(false, count));
+        self.groups[group].rows += count;
+        for later in &mut self.groups[group + 1..] {
+            later.start += count;
+        }
+        self.lay_from(group, at);
+
+        let added = if g.collapsed {
+            0.0
+        } else {
+            f64::from(self.estimate) * count as f64
+        };
+        self.scroll = self.clamp_scroll(if above { scroll + added } else { scroll });
+        at..at + count
+    }
+
+    /// Builds the tree again from entry `at`, which is in group `group`, to the end.
+    fn lay_from(&mut self, group: usize, at: usize) {
+        self.laid.truncate(at);
+        for g in &self.groups[group..] {
+            for i in g.start.max(at)..g.end() {
+                let shown = !g.collapsed || (g.heading && i == g.start);
+                self.laid.push(if shown {
+                    f64::from(self.heights[i])
+                } else {
+                    0.0
+                });
+            }
+        }
+    }
+
+    /// Where the entry that was at index `index` is after rows were added at `inserted`, the
+    /// range [`insert_rows`](Self::insert_rows) or [`append_rows`](Self::append_rows)
+    /// answered: moved up by their number from the first of them on, and where it was before
+    /// that. An empty range moves nothing. After several additions, apply each range in the
+    /// order the additions were made.
+    pub fn index_after(index: usize, inserted: &Range<usize>) -> usize {
+        if index >= inserted.start {
+            index.saturating_add(inserted.len())
+        } else {
+            index
+        }
     }
 
     /// Removes every group.
@@ -603,7 +732,9 @@ impl Sections {
 
     /// The entry at the top of the viewport and how far into it the viewport begins: take it
     /// before groups are added or rows re-measured in bulk, and [`restore`](Self::restore) it
-    /// after, so the view does not move.
+    /// after, so the view does not move. [`insert_rows`](Self::insert_rows) keeps the view
+    /// still itself; an anchor taken before it names an index that may have moved
+    /// ([`index_after`](Self::index_after)).
     pub fn anchor(&self) -> Option<Anchor> {
         let s = self.clamp_scroll(self.scroll);
         let entry = self.at_offset(s)?;
