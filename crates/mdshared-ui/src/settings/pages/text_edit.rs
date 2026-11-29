@@ -12,6 +12,11 @@ use std::time::Instant;
 impl Form {
     text_edit_methods!();
 
+    /// The paged form's edit menus keep the field's own words.
+    fn word_edit_menu(&self, items: Vec<Item<ContextAction>>) -> Vec<Item<ContextAction>> {
+        items
+    }
+
     /// Whether a form popup (currently a dropdown) is taking input, even before it is drawn.
     pub fn popup_open(&self) -> bool {
         self.menu.is_some()

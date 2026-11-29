@@ -31,7 +31,9 @@
 //! The outside press is consumed, just as it is for an open dropdown, and saves only a colour
 //! other than the one the picker opened on, so dismissing an untouched picker leaves the row
 //! as it was even when its text is not a colour. [`Form::picker_focus`] says which stop of the
-//! picker's Tab order has the keyboard.
+//! picker's Tab order has the keyboard, and [`Form::take_colour_applied`] whether the picker
+//! that just closed was applied (Apply, Enter, Space on Apply) rather than dismissed, which
+//! the outcome alone cannot say when the colour applied is the row's already.
 //!
 //! No timer and no clock: the picker moves only on events, and an idle form with the picker
 //! open does nothing. The square and the strip are kept as bitmaps between frames (see
@@ -77,6 +79,8 @@ pub(super) struct Colours {
     pressed: Option<usize>,
     hover: Option<usize>,
     cache: Cache,
+    /// The id of the row whose picker an explicit apply closed, until it is taken.
+    applied: Option<u32>,
 }
 
 /// An open picker.
@@ -169,6 +173,23 @@ impl Form {
         self.rows.get(o.row).and_then(Row::id)
     }
 
+    /// The id of the colour row whose picker was closed by an explicit apply, once: reading it
+    /// clears it, so read it after each event that closes a picker
+    /// ([`colour_open`](Self::colour_open) going to `None`). An explicit apply is, on a row
+    /// marked with [`show_as_colour_with_confirmation`](Self::show_as_colour_with_confirmation),
+    /// the Apply button, Enter, or Space with Apply focused; on a row marked with
+    /// [`show_as_colour`](Self::show_as_colour), Enter. It is reported even when the colour
+    /// applied is the row's colour already, when the event's own answer is
+    /// [`Outcome::Redraw`] (a changed colour is still also [`Outcome::Changed`], as before).
+    /// A dismissal gives `None`: Escape, Cancel, and a press outside the card (which still
+    /// saves a colour picked on a confirming row, as [`Outcome::Changed`], but is the user
+    /// leaving rather than choosing). Opening a picker forgets an answer not taken;
+    /// [`set_rows`](Self::set_rows) does not, so the application may rebuild its rows on the
+    /// change before it asks.
+    pub fn take_colour_applied(&mut self) -> Option<u32> {
+        self.colours.applied.take()
+    }
+
     /// The index of the row whose picker is open, if one is.
     pub(super) fn colour_open_row(&self) -> Option<usize> {
         self.colours.open.as_ref().map(|o| o.row)
@@ -258,6 +279,7 @@ impl Form {
         self.menu = None;
         self.drag = Drag::None;
         self.focus = Some(i);
+        self.colours.applied = None;
         self.colours.open = Some(Open {
             row: i,
             picker: Picker::from_text(&text, FALLBACK),
@@ -350,7 +372,10 @@ impl Form {
                 self.picked();
                 self.colour_report()
             }
-            colour_picker::Outcome::Accept => self.close_colour_picker(true),
+            colour_picker::Outcome::Accept => {
+                self.colours.applied = self.colour_open();
+                self.close_colour_picker(true)
+            }
             colour_picker::Outcome::Cancel => self.close_colour_picker(false),
             colour_picker::Outcome::Redraw => Outcome::Redraw,
             colour_picker::Outcome::None => Outcome::None,
@@ -367,9 +392,12 @@ impl Form {
         if answer == Confirmation::Open {
             return Outcome::Redraw;
         }
+        let id = self.colour_open();
         let Some(o) = self.colours.open.take() else {
             return Outcome::None;
         };
+        let explicit = matches!(answer, Confirmation::Applied(_)) && o.picker.applied_explicitly();
+        self.colours.applied = id.filter(|_| explicit);
         if let Confirmation::Applied(rgb) = answer
             && !(outside && rgb == o.picker.opened())
             && let Some(Row::Text { id, value, .. }) = self.rows.get(o.row)

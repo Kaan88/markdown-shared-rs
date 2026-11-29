@@ -248,3 +248,78 @@ fn consecutive_clicks_select_a_word_then_the_line_and_shift_uses_the_anchor() {
     form.pointer_release(end, now, &mut gfx);
     assert_eq!(form.fields[0].selection_for_export(), Some("one two"));
 }
+
+#[test]
+fn set_edit_labels_words_every_text_field_menu_the_form_owns_including_later_ones() {
+    use crate::textfield::EditLabels;
+    let words = |menu: &[Item<ContextAction>]| {
+        menu.iter()
+            .map(|item| (item.id, item.label.clone()))
+            .collect::<Vec<_>>()
+    };
+    let worded = vec![
+        (Cut, "Kes".to_string()),
+        (Copy, "Kopyala".to_string()),
+        (Paste, "Yapıştır".to_string()),
+        (SelectAll, "Tümünü seç".to_string()),
+    ];
+    let mut form = Form::new(
+        "Settings",
+        vec![
+            Row::text(1, "Name", "one"),
+            Row::text(2, "Colour", "#123456"),
+        ],
+    );
+    assert!(form.show_as_colour_with_confirmation(2));
+    let mut gfx = Gfx::new();
+    let mut bmp = Bitmap::new(800, 480);
+    let mut draw = |form: &mut Form| {
+        let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
+        form.draw(&mut p, &LIGHT, WINDOW, false);
+    };
+    draw(&mut form);
+    let at = |form: &Form, i: usize| (form.text_area(i).x, form.text_area(i).cy());
+
+    // English until told, as before.
+    let english = form.context_menu(Some(at(&form, 0))).unwrap();
+    assert_eq!(
+        words(&english),
+        [
+            (Cut, "Cut".to_string()),
+            (Copy, "Copy".to_string()),
+            (Paste, "Paste".to_string()),
+            (SelectAll, "Select all".to_string()),
+        ]
+    );
+
+    form.set_edit_labels(EditLabels::new("Kes", "Kopyala", "Yapıştır", "Tümünü seç"));
+    for i in 0..2 {
+        let menu = form.context_menu(Some(at(&form, i))).unwrap();
+        assert_eq!(words(&menu), worded, "row {i}");
+        // Only the words differ from the field's own menu.
+        let own = form.fields[i].context_menu();
+        assert_eq!(menu.len(), own.len());
+        assert!(menu.iter().zip(&own).all(|(a, b)| a.enabled == b.enabled));
+    }
+    assert_eq!(words(&form.context_menu(None).unwrap()), worded);
+
+    // The open colour picker's hex field.
+    assert!(form.focus_row(2));
+    assert_eq!(form.key(&KeyName::Enter, MODS, None), Outcome::Redraw);
+    let hex = form.picker_layout().unwrap().hex;
+    let menu = form.context_menu(Some((hex.cx(), hex.cy()))).unwrap();
+    assert_eq!(words(&menu), worded);
+    assert_eq!(words(&form.context_menu(None).unwrap()), worded);
+    form.key(&KeyName::Escape, MODS, None);
+    assert_eq!(form.colour_open(), None);
+
+    // A field that came later with new rows.
+    form.set_rows(vec![
+        Row::text(1, "Name", "one"),
+        Row::text(2, "Colour", "#123456"),
+        Row::text(3, "Later", "three"),
+    ]);
+    draw(&mut form);
+    let menu = form.context_menu(Some(at(&form, 2))).unwrap();
+    assert_eq!(words(&menu), worded);
+}
