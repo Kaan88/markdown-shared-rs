@@ -15,6 +15,29 @@ impl Gfx {
     ) -> Rc<Layout<Brush>> {
         self.layout(face, size * scale, ink, 0.0, text)
     }
+    /// The layout of one paragraph of [`crate::textarea`]: shaped at `size * scale` device px
+    /// with the paragraph line height (1.45 times the size, the same for every line, so a
+    /// paragraph of `n` visual lines is `n` lines tall), broken at `wrap` logical px, words that
+    /// do not fit broken between clusters ([`Wrap::Anywhere`]); `None` never breaks. Black
+    /// brush: the caller draws it in its colour with [`Painter::draw_layout_tinted`]. It shares
+    /// the cache of every other label, so a paragraph drawn twice is shaped once.
+    pub(crate) fn area_layout(
+        &mut self,
+        face: Face,
+        size: f32,
+        scale: f32,
+        wrap: Option<f32>,
+        text: &str,
+    ) -> Rc<Layout<Brush>> {
+        // A very wide column gives the paragraph line height with no break: `layout_wrapped`
+        // sets that height only for a wrapped layout.
+        let width = match wrap {
+            Some(w) => (w * scale).max(1.0),
+            None => 1.0e9,
+        };
+        self.layout_wrapped(face, size * scale, [0; 3], width, text, Wrap::Anywhere)
+    }
+
     pub(super) fn measure_at(&mut self, face: Face, size: f32, text: &str, scale: f32) -> f32 {
         if text.is_empty() {
             return 0.0;
@@ -100,6 +123,19 @@ impl Painter<'_> {
             self.gfx.field_layout(face, size, text, self.scale, ink),
             self.scale,
         )
+    }
+
+    /// Draws a layout from [`Gfx::area_layout`] with its top left at `(x, y)` logical px, every
+    /// glyph in `rgb`, honouring the clip and the offset.
+    pub(crate) fn draw_layout_tinted(&mut self, layout: &Layout<Brush>, x: f32, y: f32, rgb: Rgb) {
+        if !x.is_finite() || !y.is_finite() {
+            return;
+        }
+        let dx = (x * self.scale).round() + self.origin.0 as f32;
+        let dy = (y * self.scale).round() + self.origin.1 as f32;
+        self.gfx
+            .engine
+            .draw_layout_clipped_tinted(self.bmp, layout, dx, dy, self.clip, rgb);
     }
 
     pub(crate) fn paint_field_layout(&mut self, layout: &Layout<Brush>, x: f32, cy: f32) {

@@ -13,7 +13,7 @@ struct Cell {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct Stop {
+pub(crate) struct Stop {
     pub byte: usize,
     pub affinity: Affinity,
 }
@@ -34,33 +34,42 @@ impl Cell {
     }
 }
 
-pub(super) struct Line {
+pub(crate) struct Line {
     cells: Vec<Cell>,
     pub width: f32,
 }
 
 impl Line {
-    pub fn new(layout: &Layout<Brush>, scale: f32) -> Self {
-        let mut cells = Vec::new();
-        let mut width = 0.0;
-        if let Some(line) = layout.get(0) {
-            let metrics = line.metrics();
-            let mut x = metrics.offset + metrics.inline_min_coord;
-            for run in line.runs() {
-                let mut at = x;
-                for cluster in run.visual_clusters() {
-                    let end = at + cluster.advance();
-                    cells.push(Cell {
-                        bytes: cluster.text_range(),
-                        span: at / scale..end / scale,
-                        rtl: cluster.is_rtl(),
-                    });
-                    at = end;
-                }
-                x += run.advance();
-            }
-            width = x / scale;
+    pub(crate) fn new(layout: &Layout<Brush>, scale: f32) -> Self {
+        match layout.get(0) {
+            Some(line) => Self::of(&line, scale),
+            None => Self {
+                cells: Vec::new(),
+                width: 0.0,
+            },
         }
+    }
+
+    /// The cells of one line of a layout, which may be any line of a wrapped one: what
+    /// [`crate::textarea`] hit-tests each visual line with. Byte ranges are the layout's.
+    pub(crate) fn of(line: &parley::Line<'_, Brush>, scale: f32) -> Self {
+        let mut cells = Vec::new();
+        let metrics = line.metrics();
+        let mut x = metrics.offset + metrics.inline_min_coord;
+        for run in line.runs() {
+            let mut at = x;
+            for cluster in run.visual_clusters() {
+                let end = at + cluster.advance();
+                cells.push(Cell {
+                    bytes: cluster.text_range(),
+                    span: at / scale..end / scale,
+                    rtl: cluster.is_rtl(),
+                });
+                at = end;
+            }
+            x += run.advance();
+        }
+        let width = x / scale;
         Self { cells, width }
     }
 
@@ -69,7 +78,7 @@ impl Line {
         self.cells.get(i).or_else(|| self.cells.last())
     }
 
-    pub fn hit(&self, x: f32) -> Stop {
+    pub(crate) fn hit(&self, x: f32) -> Stop {
         self.cell_at(x).map_or(
             Stop {
                 byte: 0,
@@ -79,7 +88,7 @@ impl Line {
         )
     }
 
-    pub fn x(&self, stop: Stop) -> f32 {
+    pub(crate) fn x(&self, stop: Stop) -> f32 {
         let mut alternate = None;
         for cell in &self.cells {
             for (edge, x) in [
@@ -105,14 +114,14 @@ impl Line {
         alternate.unwrap_or(self.width)
     }
 
-    pub fn edges(&self) -> impl DoubleEndedIterator<Item = f32> + '_ {
+    pub(crate) fn edges(&self) -> impl DoubleEndedIterator<Item = f32> + '_ {
         self.cells
             .iter()
             .map(|cell| cell.span.start)
             .chain(std::iter::once(self.width))
     }
 
-    pub fn word_at(&self, text: &str, x: f32) -> Range<usize> {
+    pub(crate) fn word_at(&self, text: &str, x: f32) -> Range<usize> {
         let Some(hit) = self.cell_at(x) else {
             return 0..0;
         };
@@ -138,7 +147,7 @@ impl Line {
     }
 
     /// Calls back once for each contiguous visual part of the logical selection.
-    pub fn spans(&self, bytes: Range<usize>, mut visit: impl FnMut(Range<f32>)) {
+    pub(crate) fn spans(&self, bytes: Range<usize>, mut visit: impl FnMut(Range<f32>)) {
         let mut span: Option<Range<f32>> = None;
         for cell in &self.cells {
             if cell.span.start >= cell.span.end {

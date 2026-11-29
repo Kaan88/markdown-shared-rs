@@ -1,0 +1,258 @@
+//! Editing, undo and redo, the maximum length and a read-only area.
+
+use super::test_util::{Lcg, Rig, ctrl, ctrl_shift, none};
+use super::*;
+use crate::keys::KeyName;
+
+#[test]
+fn typing_in_one_place_is_one_undo_step_and_a_new_word_after_a_space_starts_another() {
+    let mut r = Rig::new("");
+    r.type_each("hello world");
+    assert_eq!(r.a.text(), "hello world");
+    assert_eq!(r.a.undo_steps(), 2, "\"hello \" and \"world\"");
+    assert_eq!(r.key(KeyName::Char('z'), ctrl()), Outcome::Edited);
+    assert_eq!(r.a.text(), "hello ");
+    assert_eq!(r.caret(), 6);
+    r.key(KeyName::Char('z'), ctrl());
+    assert_eq!(r.a.text(), "");
+    assert_eq!(
+        r.key(KeyName::Char('z'), ctrl()),
+        Outcome::Taken,
+        "nothing left"
+    );
+    r.key(KeyName::Char('y'), ctrl());
+    assert_eq!(r.a.text(), "hello ");
+    r.key(KeyName::Char('z'), ctrl_shift());
+    assert_eq!(r.a.text(), "hello world");
+    assert_eq!(r.caret(), 11);
+}
+
+#[test]
+fn moving_the_caret_or_pressing_enter_ends_a_typing_step() {
+    let mut r = Rig::new("");
+    r.type_each("ab");
+    r.key(KeyName::Left, none());
+    r.type_each("c");
+    assert_eq!(r.a.text(), "acb");
+    assert_eq!(r.a.undo_steps(), 2);
+    r.key(KeyName::End, none());
+    r.type_each("d\ne");
+    assert_eq!(r.a.text(), "acbd\ne");
+    // "d", the line break, "e".
+    assert_eq!(r.a.undo_steps(), 5);
+    r.a.undo();
+    assert_eq!(r.a.text(), "acbd\n");
+    r.a.undo();
+    assert_eq!(r.a.text(), "acbd");
+}
+
+#[test]
+fn runs_of_backspace_and_of_delete_are_one_step_each() {
+    let mut r = Rig::new("abcdef");
+    r.a.set_caret(4);
+    r.key(KeyName::Backspace, none());
+    r.key(KeyName::Backspace, none());
+    assert_eq!(r.a.text(), "abef");
+    r.key(KeyName::Delete, none());
+    r.key(KeyName::Delete, none());
+    assert_eq!(r.a.text(), "ab");
+    assert_eq!(r.a.undo_steps(), 2);
+    r.a.undo();
+    assert_eq!(r.a.text(), "abef");
+    assert_eq!(r.a.caret(), (2, 2));
+    r.a.undo();
+    assert_eq!(r.a.text(), "abcdef");
+    assert_eq!(
+        r.a.caret(),
+        (4, 4),
+        "the caret comes back where the run began"
+    );
+}
+
+#[test]
+fn undo_brings_back_the_selection_that_typing_replaced() {
+    let mut r = Rig::new("one two three");
+    r.a.select_range(4..7);
+    r.type_each("2");
+    assert_eq!(r.a.text(), "one 2 three");
+    r.a.undo();
+    assert_eq!(r.a.text(), "one two three");
+    assert_eq!(r.a.selection(), 4..7);
+    assert_eq!(r.a.caret(), (7, 4));
+    assert!(r.a.can_redo());
+    r.type_each("x");
+    assert!(!r.a.can_redo(), "a new edit empties redo");
+}
+
+#[test]
+fn backspace_and_delete_take_whole_clusters_and_words() {
+    let family = "👨\u{200d}👩\u{200d}👧";
+    let text = format!("ae\u{301}{family}b");
+    let mut r = Rig::new(&text);
+    r.a.set_caret(text.len() - 1);
+    r.key(KeyName::Backspace, none());
+    assert_eq!(r.a.text(), "ae\u{301}b");
+    r.key(KeyName::Backspace, none());
+    assert_eq!(r.a.text(), "ab", "the accent goes with its letter");
+    r.a.set_caret(0);
+    r.key(KeyName::Delete, none());
+    assert_eq!(r.a.text(), "b");
+    let mut w = Rig::new("one two\nthree");
+    w.a.set_caret(8);
+    w.key(KeyName::Backspace, ctrl());
+    assert_eq!(
+        w.a.text(),
+        "one twothree",
+        "the line break is a word of its own"
+    );
+    w.key(KeyName::Backspace, ctrl());
+    assert_eq!(w.a.text(), "one three");
+    w.key(KeyName::Delete, ctrl());
+    assert_eq!(w.a.text(), "one ");
+    assert_eq!(w.key(KeyName::Delete, ctrl()), Outcome::Taken);
+}
+
+#[test]
+fn paste_is_cleaned_and_one_step_and_cut_and_copy_use_the_clipboard() {
+    let mut r = Rig::new("x");
+    r.a.set_caret(1);
+    r.clip.text = Some("a\r\nb\rc\u{0}".into());
+    assert_eq!(r.key(KeyName::Char('v'), ctrl()), Outcome::Edited);
+    assert_eq!(r.a.text(), "xa\nb\nc");
+    assert_eq!(r.a.undo_steps(), 1);
+    r.a.select_range(1..4);
+    assert_eq!(r.key(KeyName::Char('c'), ctrl()), Outcome::Taken);
+    assert_eq!(r.clip.text.as_deref(), Some("a\nb"));
+    assert_eq!(r.key(KeyName::Char('x'), ctrl()), Outcome::Edited);
+    assert_eq!(r.a.text(), "x\nc");
+    assert_eq!(r.clip.writes, 2);
+    // A clipboard text past the limit is not pasted at all.
+    r.clip.text = Some("y".repeat(MAX_PASTE_BYTES + 1));
+    assert_eq!(r.key(KeyName::Char('v'), ctrl()), Outcome::Taken);
+    assert_eq!(r.a.text(), "x\nc");
+    // Copy with nothing selected writes nothing.
+    r.key(KeyName::Char('c'), ctrl());
+    assert_eq!(r.clip.writes, 2);
+}
+
+#[test]
+fn the_maximum_length_cuts_typing_and_pasting_on_a_cluster_boundary() {
+    let mut r = Rig::with(TextArea::with_text("abc").max_chars(5));
+    r.a.set_caret(3);
+    r.clip.text = Some("de\u{301}f".into());
+    r.key(KeyName::Char('v'), ctrl());
+    assert_eq!(
+        r.a.text(),
+        "abcd",
+        "e and its accent would pass the limit together"
+    );
+    r.type_each("z");
+    assert_eq!(r.a.text(), "abcdz");
+    assert_eq!(r.typed("q"), Outcome::Taken, "full");
+    // Replacing a selection makes room.
+    r.a.select_range(0..2);
+    r.type_each("Q");
+    assert_eq!(r.a.text(), "Qcdz");
+    assert_eq!(r.a.char_count(), 4);
+    // A text set longer than the limit stays, and only gets shorter.
+    r.a.set_text("0123456789");
+    r.a.set_caret(10);
+    assert_eq!(r.typed("x"), Outcome::Taken);
+    assert_eq!(r.key(KeyName::Backspace, none()), Outcome::Edited);
+}
+
+#[test]
+fn a_read_only_area_moves_selects_and_copies_but_never_edits() {
+    let mut r = Rig::with(TextArea::with_text("look\nonly").read_only(true));
+    assert_eq!(r.typed("x"), Outcome::Taken);
+    assert_eq!(r.key(KeyName::Backspace, none()), Outcome::Taken);
+    assert_eq!(r.key(KeyName::Enter, none()), Outcome::Unused);
+    assert_eq!(r.key(KeyName::Tab, none()), Outcome::Unused);
+    r.clip.text = Some("pasted".into());
+    assert_eq!(r.key(KeyName::Char('v'), ctrl()), Outcome::Taken);
+    assert_eq!(r.key(KeyName::Char('a'), ctrl()), Outcome::Redraw);
+    assert_eq!(r.key(KeyName::Char('x'), ctrl()), Outcome::Taken);
+    assert_eq!(r.key(KeyName::Char('c'), ctrl()), Outcome::Taken);
+    assert_eq!(r.clip.text.as_deref(), Some("look\nonly"));
+    assert!(!r.a.insert("x") && !r.a.replace_range(0..1, "y") && !r.a.undo());
+    assert!(!r.a.set_preedit(crate::textfield::Preedit::new("か".into(), None)));
+    assert_eq!(r.a.text(), "look\nonly");
+    assert_eq!(r.a.set_find("o", FindOptions::default()).total, 3);
+    assert!(!r.a.replace("0"));
+    assert_eq!(r.a.replace_all("0"), 0);
+}
+
+#[test]
+fn replace_range_is_one_step_and_set_text_forgets_the_history() {
+    let mut a = TextArea::with_text("Dear X,\n\n");
+    assert!(a.replace_range(5..6, "Ada"));
+    assert_eq!(a.text(), "Dear Ada,\n\n");
+    assert_eq!(a.caret(), (8, 8));
+    assert!(!a.replace_range(5..8, "Ada"), "the same text is no change");
+    #[allow(clippy::reversed_empty_ranges)]
+    let reversed = 9..2;
+    assert!(a.replace_range(reversed, "!"));
+    assert_eq!(a.text(), "Dear Ada,!\n\n");
+    assert!(a.undo() && a.undo());
+    assert_eq!(a.text(), "Dear X,\n\n");
+    a.set_text("new\r\ntext");
+    assert_eq!(a.text(), "new\ntext");
+    assert!(!a.can_undo() && !a.can_redo());
+    assert_eq!(a.paragraphs(), 2);
+}
+
+#[test]
+fn the_history_keeps_only_the_newest_steps() {
+    let mut a = TextArea::new();
+    for i in 0..MAX_UNDO_STEPS + 20 {
+        a.insert(&format!("{}", i % 10));
+    }
+    assert_eq!(a.undo_steps(), MAX_UNDO_STEPS);
+    while a.undo() {}
+    assert_eq!(
+        a.text().len(),
+        20,
+        "the oldest twenty steps can no longer be undone"
+    );
+}
+
+#[test]
+fn undoing_every_pseudo_random_edit_gives_the_first_text_and_redoing_them_the_last() {
+    let first = "alpha beta\ngamma\n\ndelta ğüş 日本 😀 e\u{301}";
+    let mut r = Rig::new(first);
+    let mut rng = Lcg(42);
+    for _ in 0..300 {
+        let len = r.a.text().len();
+        let at = rng.below(len + 1);
+        match rng.below(8) {
+            0 => r.a.set_caret(at),
+            1 => r.a.select_range(at..rng.below(len + 1)),
+            2 => {
+                r.typed(["x", "ü", " ", "日"][rng.below(4)]);
+            }
+            3 => {
+                let m = if rng.below(2) == 0 { none() } else { ctrl() };
+                r.key(KeyName::Backspace, m);
+            }
+            4 => {
+                let m = if rng.below(2) == 0 { none() } else { ctrl() };
+                r.key(KeyName::Delete, m);
+            }
+            5 => {
+                r.key(KeyName::Enter, none());
+            }
+            6 => {
+                r.a.insert("pasted\ntext");
+            }
+            _ => {
+                r.a.undo();
+            }
+        }
+        assert!(r.a.text().is_char_boundary(r.caret()));
+    }
+    let last = r.a.text().to_owned();
+    while r.a.undo() {}
+    assert_eq!(r.a.text(), first);
+    while r.a.redo() {}
+    assert_eq!(r.a.text(), last);
+}
