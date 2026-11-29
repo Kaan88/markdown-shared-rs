@@ -132,7 +132,10 @@ pub(super) fn load_or_create(dir: &Path) -> io::Result<Key> {
 fn load_or_create_within(dir: &Path, wait: Duration) -> io::Result<Key> {
     let path = dir.join(FILE);
     own_folder(dir)?;
-    if let Stored::Key(key) = read(&path)?.0 {
+    // Read with no lock, a file may be caught while the lock's holder moves it aside or links
+    // it into place: whatever is not a key here, an error too, is looked at again under the
+    // lock, where it holds still.
+    if let Ok((Stored::Key(key), _)) = read(&path) {
         return Ok(key);
     }
     make_folder(dir)?;
@@ -187,6 +190,10 @@ impl Lock {
             {
                 Ok(_) => return Ok(Lock(path)),
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+                // Windows says this of a name whose file is being removed: the holder is
+                // just letting go. Tried again like a lock that is held, until the wait is up.
+                Err(e) if e.kind() == io::ErrorKind::PermissionDenied && begun.elapsed() < wait => {
+                }
                 Err(e) => return Err(e),
             }
             let stale = std::fs::symlink_metadata(&path)
