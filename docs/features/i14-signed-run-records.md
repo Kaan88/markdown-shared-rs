@@ -216,6 +216,14 @@ nothing lands in the current directory. And while a folder is held sharing reads
 programs cannot rename or create files in it: for the milliseconds of one write they get a
 sharing violation, in the library's folders that are on the way to the file.
 
+**What undo removes goes the same way.** For an unsigned record the removals this crate makes
+itself are made like its writes, by handle from the library folder down, or from the folder
+the group's library file names when the file lies there: the group's library file when the
+run made it, the folders the run made (only while empty), and the notes and pictures when the
+application calls `undo`, which removes them for good. A link under the name is what goes,
+never what it leads to. An application that calls `undo_with` with a bin of its own (the
+Recycle Bin) has its bin take the notes and pictures by path, as before; see the threat model.
+
 **Why a move is refused whole.** A move is undone by the application's own file mover
 (`moves::Files`), which this crate hands paths: it makes the folders and renames the files
 where those paths lead at that moment. The crate cannot hold those inside the library as it
@@ -260,10 +268,17 @@ age out.
   recorded bytes, and replaces a file only while it holds what the run wrote. So the most a
   replay does is bring a file the account once had back to where it once was, or take away a
   copy whose bytes the record names. Nothing in it is chosen by whoever replays it.
-- **Left as it was:** what undo removes. An unsigned record can still have undo take away a
-  note or a picture in the folder a group's library file names, only while the file holds the
-  exact bytes the record gives, has an extension a run writes, and no library file lists it.
-  The review found that rule sound; it was not the item.
+- **Left as it was:** which files undo may remove. An unsigned record can still have undo
+  take away a note or a picture in the folder a group's library file names, only while the
+  file holds the exact bytes the record gives, has an extension a run writes, and no library
+  file lists it. The review found that rule sound; it was not the item.
+- **Only narrowed, for an unsigned record:** what goes through the application's own code.
+  The application's gate rewrites library files by path, and the application's bin (the
+  Recycle Bin, through `undo_with`) takes notes and pictures by path. Undo looks at each file
+  just before it hands it over, and a file that leads outside by then is kept; but a link put
+  in the way in the instant after that look is followed by the application's code. Closing
+  that takes the applications' gates and bins opening their files without following links;
+  it is not this crate's to do.
 - **Not covered:** someone who can read the account's own folders (they can read the key).
 
 A library used from two computers or two accounts: a run is undone fully on the computer and

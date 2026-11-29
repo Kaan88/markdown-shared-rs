@@ -62,6 +62,21 @@ fn unlink_at(dir: &OwnedFd, name: &OsStr) {
     }
 }
 
+/// Removes `name` from the folder `dir`: a file, or with `folder` an empty folder. A link under
+/// the name is removed itself.
+fn remove_at(dir: &OwnedFd, name: &OsStr, folder: bool) -> io::Result<()> {
+    let name = c_name(name)?;
+    let flags = if folder { libc::AT_REMOVEDIR } else { 0 };
+    // SAFETY: `dir` is an open descriptor and `name` a NUL-terminated string that outlives the
+    // call, which keeps neither.
+    let done = unsafe { libc::unlinkat(dir.as_raw_fd(), name.as_ptr(), flags) };
+    if done == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
 impl Folder {
     /// The folder `steps` below `root`, each step a folder's name, none of them a link.
     pub(super) fn open(root: &Path, steps: &[OsString]) -> io::Result<Folder> {
@@ -100,6 +115,12 @@ impl Folder {
         if let Ok(dir) = self.dir.try_clone() {
             let _ = File::from(dir).sync_all();
         }
+    }
+
+    pub(super) fn remove(&self, name: &OsStr, folder: bool) -> io::Result<()> {
+        remove_at(&self.dir, name, folder)?;
+        self.sync();
+        Ok(())
     }
 
     pub(super) fn create_new(&self, name: &OsStr, bytes: &[u8]) -> io::Result<()> {

@@ -321,6 +321,26 @@ impl Folder {
         }
     }
 
+    /// Removes `name` from the folder: a file, or with `folder` an empty folder. It is opened
+    /// by handle as itself and marked to go when that handle closes, so a link under the name
+    /// is what goes, not what it leads to.
+    pub(super) fn remove(&self, name: &OsStr, folder: bool) -> io::Result<()> {
+        let options = if folder {
+            FILE_DIRECTORY_FILE | FILE_OPEN_FOR_BACKUP_INTENT
+        } else {
+            FILE_NON_DIRECTORY_FILE
+        };
+        let doomed = open_at(
+            &self.dir,
+            name,
+            DELETE | FILE_READ_ATTRIBUTES,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            FILE_OPEN,
+            options,
+        )?;
+        remove_on_close(&doomed)
+    }
+
     pub(super) fn create_new(&self, name: &OsStr, bytes: &[u8]) -> io::Result<()> {
         Folder::fill(self.new_file(name)?, bytes).map(drop)
     }

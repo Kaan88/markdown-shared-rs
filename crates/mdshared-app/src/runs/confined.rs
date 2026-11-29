@@ -61,6 +61,25 @@ pub(super) fn replace(library: &Path, path: &Path, bytes: &[u8]) -> io::Result<(
     folder.replace(&name, bytes)
 }
 
+/// Removes the file `path`, only inside `root` (the library folder, or the folder a group's
+/// library file names): the name itself goes, never what a link under it leads to.
+pub(super) fn remove_file(root: &Path, path: &Path) -> io::Result<()> {
+    let (folder, name) = reach(root, path)?;
+    folder.remove(&name, false)
+}
+
+/// Removes the folder `path`, only inside `root` and only while it is empty.
+pub(super) fn remove_dir(root: &Path, path: &Path) -> io::Result<()> {
+    let (folder, name) = reach(root, path)?;
+    folder.remove(&name, true)
+}
+
+/// The first of `roots` that `path` lies below, as the disk has both now. The removal that
+/// follows works it out again for itself; this only picks which folder to start from.
+pub(super) fn root_of<'a>(roots: &[&'a Path], path: &Path) -> Option<&'a Path> {
+    roots.iter().copied().find(|root| steps(root, path).is_ok())
+}
+
 /// What is said when a path leads out of the library folder or crosses a link on the way.
 pub(super) fn outside(path: &Path) -> io::Error {
     io::Error::new(
@@ -134,6 +153,9 @@ impl Folder {
         Err(io::ErrorKind::Unsupported.into())
     }
     fn replace(&self, _name: &std::ffi::OsStr, _bytes: &[u8]) -> io::Result<()> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+    fn remove(&self, _name: &std::ffi::OsStr, _folder: bool) -> io::Result<()> {
         Err(io::ErrorKind::Unsupported.into())
     }
 }
@@ -367,6 +389,90 @@ pub(crate) mod tests {
             unlink_folder(&real);
             std::fs::rename(&moved, &real).expect("moved back");
         }
+    }
+
+    #[test]
+    fn a_file_and_an_empty_folder_are_removed_inside_and_nothing_outside() {
+        let w = world("remove");
+        let note = w.library.join("Sub").join("Deep").join("note.md");
+        let deep = w.library.join("Sub").join("Deep");
+        // A folder that holds something stays, and so does what it holds.
+        assert!(remove_dir(&w.library, &deep).is_err());
+        assert!(note.is_file());
+        // A file is not removed as a folder, nor a folder as a file.
+        assert!(remove_dir(&w.library, &note).is_err());
+        assert!(remove_file(&w.library, &deep).is_err());
+        assert!(note.is_file() && deep.is_dir());
+        remove_file(&w.library, &note).expect("removed");
+        assert!(!note.exists());
+        assert!(remove_file(&w.library, &note).is_err(), "gone already");
+        remove_dir(&w.library, &deep).expect("removed");
+        assert!(!deep.exists() && w.library.join("Sub").is_dir());
+        // Outside, however spelled, nothing goes.
+        let other = w.outside.join("Sub").join("Deep").join("note.md");
+        for path in [
+            other.clone(),
+            w.library
+                .join("..")
+                .join("outside")
+                .join("Sub")
+                .join("Deep")
+                .join("note.md"),
+            w.library.clone(),
+            w.outside.join("Sub").join("Deep"),
+        ] {
+            assert!(
+                remove_file(&w.library, &path).is_err(),
+                "{}",
+                path.display()
+            );
+            assert!(remove_dir(&w.library, &path).is_err(), "{}", path.display());
+        }
+        assert_eq!(read(&other), "old\n");
+        // The root a path lies below is found, and none when it lies below neither.
+        let roots = [w.library.as_path(), w.outside.as_path()];
+        assert_eq!(root_of(&roots, &other), Some(w.outside.as_path()));
+        assert_eq!(
+            root_of(&roots, &w.library.join("Sub").join("x.md")),
+            Some(w.library.as_path())
+        );
+        assert_eq!(root_of(&roots, &w.dir.join("x.md")), None);
+        assert_eq!(root_of(&[], &other), None);
+    }
+
+    /// The race again, for a removal: the folder is a link out of the library by the time the
+    /// file is reached. What the link leads to keeps its file and its folder.
+    #[test]
+    fn a_folder_swapped_for_a_link_is_not_removed_through() {
+        let w = world("remove-swap");
+        let real = w.library.join("Sub");
+        let moved = w.library.join("Sub.moved");
+        let target = w.outside.join("Sub");
+        let swap = {
+            let (real, moved, target) = (real.clone(), moved.clone(), target.clone());
+            move || {
+                std::fs::rename(&real, &moved).expect("moved away");
+                must_link_folder(&target, &real);
+            }
+        };
+        BEFORE_REACHING.with(|hook| *hook.borrow_mut() = Some(Box::new(swap.clone())));
+        let note = real.join("Deep").join("note.md");
+        assert!(remove_file(&w.library, &note).is_err());
+        assert_eq!(read(&target.join("Deep").join("note.md")), "old\n");
+        unlink_folder(&real);
+        std::fs::rename(&moved, &real).expect("moved back");
+        // An empty folder outside is not removed through the link either.
+        std::fs::remove_file(target.join("Deep").join("note.md")).expect("emptied");
+        BEFORE_REACHING.with(|hook| *hook.borrow_mut() = Some(Box::new(swap)));
+        assert!(remove_dir(&w.library, &real.join("Deep")).is_err());
+        assert!(target.join("Deep").is_dir());
+        unlink_folder(&real);
+        std::fs::rename(&moved, &real).expect("moved back");
+        // The link itself, asked for by its own name, is what goes: its target stays.
+        let link = w.library.join("Link");
+        must_link_folder(&target, &link);
+        remove_dir(&w.library, &link).expect("the link is removed");
+        assert!(!link.exists() && target.join("Deep").is_dir());
     }
 
     /// A link under the file's own name is not written through, and a new file is not made

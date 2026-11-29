@@ -797,3 +797,105 @@ fn an_unsigned_undo_does_not_hand_the_gate_a_library_file_that_leads_outside_by_
     );
     let _ = std::fs::remove_file(&r.group);
 }
+
+/// What undo removes for a record with no signature goes by the same way as what it writes:
+/// a folder of the library swapped for a link out of it after the plan does not lead a removal
+/// outside, though the files outside hold exactly the bytes the record names.
+#[test]
+fn an_unsigned_undo_removes_nothing_through_a_link_put_there_after_the_plan() {
+    let r = run("unsigned-remove-swap");
+    let home = r.library.join("Trips");
+    let moved = r.library.join("Trips.moved");
+    let outside = r.dir.join("elsewhere");
+    // The same files, byte for byte, where the link will lead.
+    write_file(&outside.join("trip.md"), &read(&r.copy));
+    write_file(&outside.join("img").join("beach.png"), &read(&r.picture));
+    unsign(&r.record_path);
+    let loaded = read_later(&r.record_path, &r.library, &r.record);
+    let plan = prepare(&loaded, &r.library);
+    assert_eq!(plan.refusal, None);
+    assert_eq!(plan.notes, vec![r.copy.clone()], "{plan:?}");
+    let swap = {
+        let (home, moved, outside) = (home.clone(), moved.clone(), outside.clone());
+        move || {
+            std::fs::rename(&home, &moved).expect("moved away");
+            crate::runs::confined::tests::must_link_folder(&outside, &home);
+        }
+    };
+    seal::AFTER_PLAN.with(|hook| *hook.borrow_mut() = Some(Box::new(swap)));
+    let report = undo(&r.record_path, &loaded, &r.library, &mut TestGate::new());
+    assert!(outside.join("trip.md").is_file(), "{report:?}");
+    assert!(
+        outside.join("img").join("beach.png").is_file(),
+        "{report:?}"
+    );
+    assert!(outside.join("img").is_dir(), "{report:?}");
+    assert!(report.removed_notes.is_empty(), "{report:?}");
+    assert!(report.removed_pictures.is_empty(), "{report:?}");
+    assert!(report.folders_removed.is_empty(), "{report:?}");
+    // Undo's own look at each file, just before, already finds it outside and keeps it.
+    assert!(
+        report.kept.iter().any(|p| same_path(p, &r.copy)),
+        "{report:?}"
+    );
+    crate::runs::confined::tests::unlink_folder(&home);
+    std::fs::rename(&moved, &home).expect("moved back");
+    assert!(r.copy.is_file(), "the run's own copy is where it was");
+
+    // And the removal itself, should the link appear after that look: the bin undo uses for
+    // an unsigned record does not follow it.
+    let mut bin = seal::ConfinedDelete {
+        library: &r.library,
+        home: None,
+    };
+    let swap = {
+        let (home, moved, outside) = (home.clone(), moved.clone(), outside.clone());
+        move || {
+            std::fs::rename(&home, &moved).expect("moved away");
+            crate::runs::confined::tests::must_link_folder(&outside, &home);
+        }
+    };
+    crate::runs::confined::BEFORE_REACHING.with(|hook| *hook.borrow_mut() = Some(Box::new(swap)));
+    let refused = bin.recycle(&r.copy).expect_err("a link");
+    assert!(refused.contains("not inside the library"), "{refused}");
+    assert!(outside.join("trip.md").is_file());
+    crate::runs::confined::tests::unlink_folder(&home);
+    std::fs::rename(&moved, &home).expect("moved back");
+    // A file outside the library and the group's folder is not the bin's to take; one in a
+    // group's folder outside the library is.
+    assert!(bin.recycle(&outside.join("trip.md")).is_err());
+    assert!(outside.join("trip.md").is_file());
+    let mut with_home = seal::ConfinedDelete {
+        library: &r.library,
+        home: Some(outside.clone()),
+    };
+    with_home
+        .recycle(&outside.join("trip.md"))
+        .expect("removed");
+    assert!(!outside.join("trip.md").exists());
+    bin.recycle(&r.copy).expect("removed");
+    assert!(!r.copy.exists());
+}
+
+/// Without a link in the way, an unsigned run's files, its folders and the group file it made
+/// go as they always did, in the library and in a group's folder outside it.
+#[test]
+fn an_unsigned_undo_removes_what_the_run_made_as_before() {
+    let r = run("unsigned-remove");
+    unsign(&r.record_path);
+    let loaded = read_later(&r.record_path, &r.library, &r.record);
+    let report = undo(&r.record_path, &loaded, &r.library, &mut TestGate::new());
+    assert_eq!(report.removed_notes, vec![r.copy.clone()], "{report:?}");
+    assert_eq!(
+        report.removed_pictures,
+        vec![r.picture.clone()],
+        "{report:?}"
+    );
+    assert!(report.bin_failures.is_empty(), "{report:?}");
+    assert!(!r.copy.exists() && !r.picture.exists());
+    assert!(r.linked.exists() && r.original_picture.exists());
+    for folder in &report.folders_removed {
+        assert!(!folder.exists(), "{}", folder.display());
+    }
+    assert!(report.folders_kept.is_empty(), "{report:?}");
+}

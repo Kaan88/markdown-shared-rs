@@ -4120,8 +4120,19 @@ fn without_new_trailing_blanks(old: &str, new: String) -> String {
 /// the notes those lines name stay, and the record says "links pending" so it can be tried again.
 /// A note is removed only when, after the links step, no library file lists it: the library is
 /// read again for that, so whatever kept a line (an edit, a move, a refusal) keeps its note.
+///
+/// The notes and pictures are removed for good ([`Delete`]). For a record with no signature
+/// they are removed only inside the library folder or the group's folder, reached without
+/// crossing a link (`runs/confined.rs`).
 pub fn undo(path: &Path, record: &Record, library: &Path, gate: &mut dyn Gate) -> UndoReport {
-    undo_with(path, record, library, gate, &mut Delete)
+    if standing(record) == Standing::Signed {
+        return undo_with(path, record, library, gate, &mut Delete);
+    }
+    let mut bin = seal::ConfinedDelete {
+        library,
+        home: declared_home(&record.group.file, library),
+    };
+    undo_with(path, record, library, gate, &mut bin)
 }
 
 /// [`undo`], with the notes and the pictures it removes handed to `bin`: the Recycle Bin, once
@@ -4284,7 +4295,7 @@ pub fn undo_with(
             && file.symlink_metadata().is_ok_and(|m| m.is_file())
             && (only_heading_and_home(file) || holds_what_it_was_made_with(record, file))
         {
-            if std::fs::remove_file(file).is_ok() {
+            if writes.remove_file(file, None).is_ok() {
                 report.group_removed = true;
             } else {
                 report.group_kept = true;
@@ -4298,7 +4309,8 @@ pub fn undo_with(
         let real = folder
             .symlink_metadata()
             .is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink());
-        if real && reach.allows(folder) && std::fs::remove_dir(folder).is_ok() {
+        if real && reach.allows(folder) && writes.remove_dir(folder, reach.home.as_deref()).is_ok()
+        {
             report.folders_removed.push(folder.clone());
         } else {
             report.folders_kept.push(folder.clone());

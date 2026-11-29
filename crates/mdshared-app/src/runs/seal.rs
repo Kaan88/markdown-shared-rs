@@ -213,6 +213,30 @@ impl<'a> Writes<'a> {
             .is_none_or(|library| in_library(library, file))
     }
 
+    /// Removes the file `path`: [`std::fs::remove_file`] for a signed record, and for one with
+    /// no signature only inside the library folder or `home` (the folder the group's library
+    /// file names), reached without crossing a link.
+    pub(super) fn remove_file(&self, path: &Path, home: Option<&Path>) -> std::io::Result<()> {
+        match self.confined_to {
+            None => std::fs::remove_file(path),
+            Some(library) => match root_of(library, home, path) {
+                Some(root) => super::confined::remove_file(root, path),
+                None => Err(super::confined::outside(path)),
+            },
+        }
+    }
+
+    /// Removes the empty folder `path`, as [`Writes::remove_file`] removes a file.
+    pub(super) fn remove_dir(&self, path: &Path, home: Option<&Path>) -> std::io::Result<()> {
+        match self.confined_to {
+            None => std::fs::remove_dir(path),
+            Some(library) => match root_of(library, home, path) {
+                Some(root) => super::confined::remove_dir(root, path),
+                None => Err(super::confined::outside(path)),
+            },
+        }
+    }
+
     /// Makes `path` with `bytes` when nothing has its name: never over a file.
     pub(super) fn create_new(&self, path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         use std::io::Write;
@@ -234,6 +258,31 @@ impl<'a> Writes<'a> {
         match self.confined_to {
             Some(library) => super::confined::replace(library, path, bytes),
             None => crate::files::replace(path, bytes),
+        }
+    }
+}
+
+/// The folder a removal starts from: the library folder, or the group's folder when the path
+/// lies below that and not below the library.
+fn root_of<'a>(library: &'a Path, home: Option<&'a Path>, path: &Path) -> Option<&'a Path> {
+    let roots: Vec<&Path> = std::iter::once(library).chain(home).collect();
+    super::confined::root_of(&roots, path)
+}
+
+/// The bin [`super::undo`] hands the notes and pictures of a record with no signature to: it
+/// removes each one for good, as [`super::Delete`] does, but only inside the library folder or
+/// the group's folder, reached without crossing a link. An application that passes a bin of its
+/// own ([`super::undo_with`]: the Recycle Bin) removes by path, as it always did.
+pub(super) struct ConfinedDelete<'a> {
+    pub(super) library: &'a Path,
+    pub(super) home: Option<std::path::PathBuf>,
+}
+
+impl super::Bin for ConfinedDelete<'_> {
+    fn recycle(&mut self, path: &Path) -> Result<(), String> {
+        match root_of(self.library, self.home.as_deref(), path) {
+            Some(root) => super::confined::remove_file(root, path).map_err(|e| e.to_string()),
+            None => Err(super::confined::outside(path).to_string()),
         }
     }
 }
