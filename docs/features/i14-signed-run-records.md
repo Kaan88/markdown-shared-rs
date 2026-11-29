@@ -29,6 +29,12 @@ Unix with mode 0600 from the start) and then hard-linked to its name, which fail
 was taken meanwhile and never replaces a file; a mode that gives others anything is tightened
 when the key is read.
 
+**Whose folder.** On Unix the key's folder must be a real folder owned by the user the process
+acts as (`geteuid`, the one new `unsafe` line there): a folder that is another user's, or a
+link, is not used and there is no key. A folder the group or everyone may write is set to 0700
+before anything in it is read. The key's file must be that user's too. On Windows the folder
+is under the account's own `%LOCALAPPDATA%` and the key is protected for the account besides.
+
 **Two processes at once.** A key that is there is read with no lock. Making the key, and
 setting a corrupt file aside, is done under a lock file beside it (`runs.key.lock`, made with
 `create_new`, removed afterwards, taken over when it is 30 seconds old), and what the holder
@@ -186,7 +192,8 @@ file's and not the record's.
   unsigned records, HMAC-SHA-256.
 - `crates/mdshared-app/src/runs/key.rs`: the key's file on each system.
 - `crates/mdshared-app/src/runs/key/windows.rs`: `ProcessPrng`, `CryptProtectData`,
-  `CryptUnprotectData`. The only `unsafe`; listed in `.github/unsafe-allowed.txt`.
+  `CryptUnprotectData`; `crates/mdshared-app/src/runs/key/unix.rs`: `geteuid`. Both use
+  `unsafe` and are listed in `.github/unsafe-allowed.txt`.
 - `runs.rs`: `create` and `close` sign, the reader reports what it read, `plan_of` asks first.
   `moves.rs`: `plan_undo` asks first.
 

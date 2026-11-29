@@ -10,7 +10,9 @@
 //!   protection adds that a copy of the file (a backup, a disk read from another system) does not
 //!   give the key away. The Credential Manager would do the same with more calls and a size cap.
 //! - **macOS:** `~/Library/Application Support/mdshared/runs.key`, a file only its owner may read
-//!   (mode 0600, in a folder of mode 0700), holding the key in hex. Not the Keychain: it is
+//!   (mode 0600, in a folder of mode 0700), holding the key in hex. The folder and the file must
+//!   be this user's: a folder that is another user's or a link is not used, and one the group or
+//!   everyone may write is tightened first. Not the Keychain: it is
 //!   reached through Security.framework's dictionaries, which here would mean a new dependency
 //!   or a good deal of hand-written FFI, and it asks the owner for leave whenever a binary that
 //!   is not signed the same way reads the item.
@@ -38,6 +40,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
+#[cfg(unix)]
+mod unix;
 #[cfg(windows)]
 mod windows;
 
@@ -127,10 +131,12 @@ pub(super) fn load_or_create(dir: &Path) -> io::Result<Key> {
 /// the key the other has just made.
 fn load_or_create_within(dir: &Path, wait: Duration) -> io::Result<Key> {
     let path = dir.join(FILE);
+    own_folder(dir)?;
     if let Stored::Key(key) = read(&path)?.0 {
         return Ok(key);
     }
     make_folder(dir)?;
+    own_folder(dir)?;
     let _lock = Lock::take(dir, wait)?;
     match read(&path)? {
         (Stored::Key(key), _) => return Ok(key),
@@ -234,6 +240,7 @@ fn read(path: &Path) -> io::Result<(Stored, Vec<u8>)> {
     if !meta.is_file() {
         return Err(io::Error::other("the key's name is not a file"));
     }
+    own_file(&meta)?;
     let bytes = std::fs::read(path)?;
     if bytes.len() as u64 > FILE_MAX {
         return Ok((Stored::Corrupt, bytes));
@@ -258,6 +265,80 @@ fn keep_private(path: &Path, meta: &std::fs::Metadata) {
 
 #[cfg(not(unix))]
 fn keep_private(_path: &Path, _meta: &std::fs::Metadata) {}
+
+/// What is to be done about the key's folder, from who owns it and its mode.
+#[cfg(any(unix, test))]
+#[derive(Debug, PartialEq, Eq)]
+enum FolderIs {
+    /// The user's own, and only the user may write it.
+    Private,
+    /// The user's own, but its group or everyone may write it: the mode is to be tightened.
+    Loose,
+    /// Another user's: whoever owns it can put a key there, so it is not used.
+    Foreign,
+}
+
+#[cfg(any(unix, test))]
+fn folder_is(owner: u32, user: u32, mode: u32) -> FolderIs {
+    if owner != user {
+        FolderIs::Foreign
+    } else if mode & 0o022 != 0 {
+        FolderIs::Loose
+    } else {
+        FolderIs::Private
+    }
+}
+
+/// Checks that the key's folder, when it is there, is a real folder of this user's that only
+/// this user may write, and takes the write bits of the group and of everyone away when it has
+/// them. A folder that is another user's, or a link, gives an error: there is then no key, and
+/// nothing in that folder is read or written. A folder that is not there is fine.
+#[cfg(unix)]
+fn own_folder(dir: &Path) -> io::Result<()> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let meta = match std::fs::symlink_metadata(dir) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    if !meta.is_dir() {
+        return Err(io::Error::other("the key's folder is not a folder"));
+    }
+    match folder_is(meta.uid(), unix::effective_user(), meta.mode()) {
+        FolderIs::Private => Ok(()),
+        FolderIs::Loose => std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)),
+        FolderIs::Foreign => Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "the key's folder belongs to another user",
+        )),
+    }
+}
+
+/// On Windows the folder is under the account's own `%LOCALAPPDATA%`, whose access list the
+/// system keeps, and the key is protected for the account besides.
+#[cfg(not(unix))]
+fn own_folder(_dir: &Path) -> io::Result<()> {
+    Ok(())
+}
+
+/// Checks that the key's file is this user's: a key another user wrote is not used.
+#[cfg(unix)]
+fn own_file(meta: &std::fs::Metadata) -> io::Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    if meta.uid() == unix::effective_user() {
+        Ok(())
+    } else {
+        Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "the key's file belongs to another user",
+        ))
+    }
+}
+
+#[cfg(not(unix))]
+fn own_file(_meta: &std::fs::Metadata) -> io::Result<()> {
+    Ok(())
+}
 
 #[cfg(unix)]
 fn make_folder(dir: &Path) -> io::Result<()> {
@@ -394,6 +475,51 @@ mod tests {
         // No temporary is left beside it.
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_folder_is_private_only_when_it_is_the_users_and_no_one_else_may_write_it() {
+        for mode in [0o700, 0o755, 0o500, 0o40700, 0o711, 0] {
+            assert_eq!(folder_is(1000, 1000, mode), FolderIs::Private, "{mode:o}");
+        }
+        for mode in [0o770, 0o775, 0o777, 0o702, 0o720, 0o40777, 0o1777] {
+            assert_eq!(folder_is(1000, 1000, mode), FolderIs::Loose, "{mode:o}");
+        }
+        for (owner, user) in [(0, 1000), (1000, 0), (1000, 1001), (u32::MAX, 0)] {
+            assert_eq!(folder_is(owner, user, 0o700), FolderIs::Foreign);
+            assert_eq!(folder_is(owner, user, 0o777), FolderIs::Foreign);
+        }
+        assert_eq!(folder_is(0, 0, 0o700), FolderIs::Private);
+    }
+
+    /// A folder that was there with a mode that lets the group or everyone write it is made
+    /// the user's alone before the key is read from it or written to it; a link in its place
+    /// is not followed.
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_others_may_write_is_tightened_and_a_link_in_its_place_is_refused() {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |p: &Path| std::fs::metadata(p).expect("there").permissions().mode() & 0o777;
+        for loose in [0o777, 0o775, 0o722] {
+            let dir = scratch("loose");
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(loose)).unwrap();
+            let key = load_or_create(&dir).expect("a key");
+            assert_eq!(mode(&dir), 0o700, "{loose:o}");
+            // Loosened again with the key there, it is tightened before the key is read.
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(loose)).unwrap();
+            assert_eq!(load_or_create(&dir).expect("the key"), key);
+            assert_eq!(mode(&dir), 0o700, "{loose:o}");
+            let _ = std::fs::remove_dir_all(dir);
+        }
+        let real = scratch("linked-real");
+        let key = load_or_create(&real).expect("a key");
+        let link = scratch("linked");
+        std::os::unix::fs::symlink(&real, &link).expect("a link");
+        assert!(load_or_create(&link).is_err());
+        assert_eq!(load_or_create(&real).expect("the key"), key);
+        let _ = std::fs::remove_file(link);
+        let _ = std::fs::remove_dir_all(real);
     }
 
     #[test]
