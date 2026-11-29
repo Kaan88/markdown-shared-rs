@@ -54,15 +54,30 @@ shared installation. If you need to override an inherited `MDV_ENGINE`, call
 `set_engine_path` with the bundled path. The renderer looks in this order:
 
 1. The absolute path passed to `mdshared_md_render::set_engine_path`.
-2. The absolute path in the `MDV_ENGINE` environment variable.
+2. The absolute path in the `MDV_ENGINE` environment variable, in a debug build, or in a
+   release build that called `mdshared_md_render::allow_engine_env` (a program started by a
+   parent that sets the variable for it, as mdedit starts `mdview --preview-server`). A release
+   build that did not call it ignores the variable.
 3. A sibling of the running executable.
 
 An invalid explicit path does not fall back. Debug builds and Cargo examples follow the
 same rules: if the engine is not a sibling of the example, set `MDV_ENGINE` to its absolute
-path. `cargo test --workspace` builds the engine for the workspace tests. Renderer unit
+path (a debug build reads it; a `--release` example does not unless it allows it). `cargo test --workspace` builds the engine for the workspace tests. Renderer unit
 tests may search parent directories; engine-dependent integration tests set the engine's
 absolute path from the Cargo profile directory. If testing only the renderer, build the
 engine first in that target directory and profile.
+
+Each engine limits its own memory to 1 GiB (a job object on Windows, `RLIMIT_DATA` on
+Linux; macOS accepts the setting but it bounds nothing there). A job beyond it is a
+placeholder. `set_engine_memory_limit(bytes)` changes the limit for engines started after the
+call. An engine older than this ignores the argument and runs without a limit. When the limit is
+not in force the engine writes a line to its stderr, which the renderer discards: an application
+cannot ask whether the limit holds.
+
+The ignored deadline test (`a_stalled_engine_is_killed_and_the_next_job_starts_fresh`) needs an
+engine built with the `test-hooks` feature (`cargo build --release -p mdshared-md-engine
+--features test-hooks`), which hangs every job when `MDV_ENGINE_STALL` is set. Never ship that
+build; a plain build has no such hook.
 
 ## Release settings
 

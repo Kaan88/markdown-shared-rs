@@ -14,3 +14,12 @@ png = "0.18"
 # JPEG for cover art, thumbnails and photos (`image`); pure Rust. The owner chose it on
 # 2026-11-24 (docs/ROADMAP.md, "Decided by the owner").
 zune-jpeg = "=0.5.15"
+
+# Glyph rasterising by DirectWrite on Windows (src/text/directwrite.rs, roadmap TS6). The
+# windows crate at the version Cargo.lock already holds (mdshared-ui's media-session and notify
+# and its examples use it); only the DirectWrite feature is added. windows-core (already a
+# dependency of windows) is named because the `implement` macro of the font-data owner refers
+# to it by name.
+[target.'cfg(windows)'.dependencies]
+windows = { version = "=0.62.2", features = ["Win32_Foundation", "Win32_Graphics_DirectWrite"] }
+windows-core = "=0.62.2"

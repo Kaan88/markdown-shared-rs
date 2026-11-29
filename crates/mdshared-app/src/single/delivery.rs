@@ -85,15 +85,18 @@ impl Stop {
 pub(super) struct Pending {
     stream: TcpStream,
     requests: Vec<Request>,
+    /// The message held a `?raw` line: the answer says it was read (`ok raw`, `ok doc raw`).
+    raw: bool,
     deadline: Instant,
 }
 
 impl Pending {
-    pub(super) fn new(stream: TcpStream, requests: Vec<Request>, now: Instant) -> Self {
+    pub(super) fn new(stream: TcpStream, requests: Vec<Request>, raw: bool, now: Instant) -> Self {
         let deadline = now + ack_budget(requests.len());
         Self {
             stream,
             requests,
+            raw,
             deadline,
         }
     }
@@ -107,10 +110,14 @@ impl Pending {
         filter: impl Fn(Request) -> Option<T>,
     ) -> bool {
         let mut writer = Timed(&self.stream, self.deadline, &SystemClock);
-        let answer = if self.requests.iter().any(|request| request.doc.is_some()) {
-            b"ok doc\n".as_slice()
-        } else {
-            b"ok\n"
+        let answer = match (
+            self.requests.iter().any(|request| request.doc.is_some()),
+            self.raw,
+        ) {
+            (true, true) => b"ok doc raw\n".as_slice(),
+            (true, false) => b"ok doc\n",
+            (false, true) => b"ok raw\n",
+            (false, false) => b"ok\n",
         };
         let mut accepted = Vec::new();
         for request in self.requests {
@@ -200,6 +207,7 @@ fn a_full_path_queue_refuses_one_message_without_stopping_the_listener() {
         let pending = Pending {
             stream,
             requests: vec![Request::new(name)],
+            raw: false,
             deadline: Instant::now() + test_deadline,
         };
         assert!(dispatch(pending, &stop));

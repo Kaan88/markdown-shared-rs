@@ -180,6 +180,35 @@ fn the_macos_builds_read_a_manifest_of_their_own() {
 }
 
 #[test]
+fn a_named_manifest_replaces_the_application_s_own_and_none_leaves_it() {
+    let own = if cfg!(target_os = "macos") {
+        "https://example.com/update-macos.txt"
+    } else {
+        "https://example.com/update.txt"
+    };
+    assert_eq!(chosen_manifest("https://example.com/update.txt", None), own);
+    assert_eq!(
+        chosen_manifest(
+            "https://example.com/update.txt",
+            Some("https://example.com/trial.txt".into())
+        ),
+        "https://example.com/trial.txt"
+    );
+    // With the variable unset, either way the application's own manifest is read.
+    assert_eq!(APP.manifest_url(), own);
+}
+
+#[test]
+fn a_release_build_honours_the_named_manifest_only_once_it_is_allowed() {
+    // A debug build always honours it; a release build only after the call, which cannot be
+    // taken back, so this is the only test that makes it.
+    let before = MANIFEST_ENV_ALLOWED.load(std::sync::atomic::Ordering::Relaxed);
+    assert_eq!(manifest_env_honoured(), cfg!(debug_assertions) || before);
+    allow_manifest_env();
+    assert!(manifest_env_honoured());
+}
+
+#[test]
 fn the_threads_post_what_happened() {
     use std::sync::mpsc::channel;
     let wait = Duration::from_secs(20);

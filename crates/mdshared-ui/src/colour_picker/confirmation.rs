@@ -6,6 +6,7 @@ use crate::flyout::Flyout;
 use crate::gfx::{Painter, Rect, Rgb};
 use crate::keys::{KeyName, Mods};
 use crate::overlay::draw_dialog_button;
+use crate::popup::PointerOutcome;
 use crate::theme::Palette;
 
 /// A flyout sized for the picker and its confirmation buttons. Place it and pass it to
@@ -219,6 +220,26 @@ impl Picker {
         let hover = layout.button_at(x, y);
         let redraw = std::mem::replace(&mut self.button_hover, hover) != hover;
         self.drag(&layout.picker, x, y) != Outcome::None || redraw
+    }
+
+    /// [`pointer_with_confirmation`](Picker::pointer_with_confirmation), also saying whether
+    /// the move is the popup's: on the card, or part of a press that began on it (a colour
+    /// control or a button still held, wherever the pointer has gone). See
+    /// [`popup`](crate::popup) for the routing rule. A point that is not a number changes
+    /// nothing and is over nothing.
+    pub fn route_pointer_with_confirmation(
+        &mut self,
+        layout: &ConfirmationLayout,
+        x: f32,
+        y: f32,
+    ) -> PointerOutcome {
+        if !x.is_finite() || !y.is_finite() {
+            return PointerOutcome::default();
+        }
+        let changed = self.pointer_with_confirmation(layout, x, y);
+        let over =
+            layout.card.contains(x, y) || self.held().is_some() || self.button_held.is_some();
+        PointerOutcome::new(over, changed)
     }
 
     /// Drops a press under way with no answer, for when the window lost the pointer (where a

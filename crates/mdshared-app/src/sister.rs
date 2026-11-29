@@ -11,6 +11,8 @@
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
+pub(crate) mod raw;
+
 /// A rectangle in physical screen pixels, as winit reports a window's outer position and size.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Rect {
@@ -166,8 +168,21 @@ impl Request {
     /// and does not raise its window. `closed` is `?closed`, also in a `follow` request, with
     /// the file's `?path=` or the document's `?doc=`: an older receiver finds a live update with
     /// no line, and does nothing.
+    ///
+    /// A path that a line cannot carry as it is (not valid Unicode, or holding a line feed or a
+    /// NUL) goes as `?raw=<escaped bytes>` in place of its plain or `?path=` line: the bytes are
+    /// the path's own on Unix and its UTF-16 units as WTF-8 on Windows, percent-escaped. A
+    /// receiver that predates it skips the line and opens nothing, where before it was handed a
+    /// garbled name, or a line feed in the name started a line of its own. A path that ends in a
+    /// carriage return keeps it: its line ends with CRLF, of which the reader strips only the CR
+    /// before the LF.
     pub fn encode(&self, app: &str) -> String {
-        let path = self.path.display();
+        let plain = raw::plain(&self.path);
+        let end = if plain.is_some_and(|p| p.ends_with('\r')) {
+            "\r\n"
+        } else {
+            "\n"
+        };
         let mut out = format!("{app}\n");
         let doc = self.doc.as_deref().and_then(doc_id);
         let open = self.open && doc.is_some();
@@ -177,10 +192,18 @@ impl Request {
             if follow {
                 out.push_str(&format!("{OPTION}follow\n"));
             }
-        } else if follow {
-            out.push_str(&format!("{OPTION}path={path}\n{OPTION}follow\n"));
         } else {
-            out.push_str(&format!("{path}\n"));
+            match plain {
+                Some(path) if follow => out.push_str(&format!("{OPTION}path={path}{end}")),
+                Some(path) => out.push_str(&format!("{path}{end}")),
+                None => {
+                    let escaped = raw::escape(&self.path);
+                    out.push_str(&format!("{OPTION}{}={escaped}\n", raw::KEY));
+                }
+            }
+            if follow {
+                out.push_str(&format!("{OPTION}follow\n"));
+            }
         }
         if let Some(doc) = doc {
             out.push_str(&format!("{OPTION}doc={doc}\n"));
@@ -243,6 +266,8 @@ impl Request {
     /// The requests in a message's lines, after the application's name and up to the empty line:
     /// one for each path, all with the options the message carries, or one without a path for a
     /// document that has no file. Unknown or malformed option lines are skipped one by one.
+    /// `?raw=<escaped bytes>` is a path ([`Request::encode`] says when one is sent); a value
+    /// that does not unescape to a path is skipped.
     pub fn parse<'a>(lines: impl IntoIterator<Item = &'a str>) -> Vec<Request> {
         let mut paths = Vec::new();
         let mut options = Request::default();
@@ -255,6 +280,7 @@ impl Request {
             let number = || value.parse::<u32>().ok().filter(|&n| n >= 1);
             match key {
                 "path" => paths.push(PathBuf::from(value)),
+                raw::KEY => paths.extend(raw::unescape(value)),
                 "line" => options.line = number(),
                 "col" => options.column = number(),
                 "follow" => options.follow = true,

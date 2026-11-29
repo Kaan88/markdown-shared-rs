@@ -10,6 +10,10 @@ mdshared-text = { path = "../mdshared-text" }
 parley = "=0.12.0"
 # The rasterizer swash already brings in; it strokes the icons.
 zeno = "=0.3.3"
+# Grapheme clusters for the text area's caret and deletes (`textarea`): a cluster of "e" and its
+# accent, a joined emoji or a flag is stepped over and deleted whole. Already in the lock (the
+# Markdown crates bring it in); no dependencies of its own.
+unicode-segmentation = "=1.13.3"
 # The Recycle Bin (`platform::recycle`, D-046), only for an application that turns on the feature
 # `recycle`. Without its default features: its date crate `jiff` is left out, and everything else
 # it needs is already in the lock at versions it accepts.
@@ -81,18 +85,19 @@ x11rb = { version = "0.13.2", optional = true, default-features = false, feature
 # macOS: AppKit through winit and rfd; the colour scheme comes from winit's theme.
 [target.'cfg(target_os = "macos")'.dependencies]
 winit = { version = "=0.30.13", default-features = false, features = ["rwh_06"] }
-# The menu bar (src/menu_bar.rs). The version arboard and rfd already bring in.
-objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSApplication", "NSMenu", "NSMenuItem", "NSEvent", "NSResponder", "NSScreen", "NSGraphics", "NSWorkspace", "NSAccessibility", "NSDocumentController"] }
+# The menu bar (src/menu_bar.rs) and the tray's status item (src/tray/mac.rs). The version
+# arboard and rfd already bring in.
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSApplication", "NSMenu", "NSMenuItem", "NSEvent", "NSResponder", "NSScreen", "NSGraphics", "NSWorkspace", "NSAccessibility", "NSDocumentController", "NSStatusBar", "NSStatusItem", "NSStatusBarButton", "NSButton", "NSControl", "NSView", "NSCell", "NSImage", "NSImageRep", "NSBitmapImageRep", "objc2-core-foundation"] }
 rfd = { version = "0.15.4", default-features = false }
 arboard = { version = "3", default-features = false }
 # The window host's present (feature `host`).
 softbuffer = { version = "=0.4.8", default-features = false, optional = true }
 # The appearance setting (dark mode) from the user defaults. The version winit's AppKit side and
 # rfd already bring in.
-# The open-documents Apple Event (src/open_documents.rs). The versions winit's AppKit side and rfd
-# already bring in.
+# The open-documents and reopen Apple Events (src/open_documents.rs) and the tray's picture
+# (src/tray/mac.rs). The versions winit's AppKit side and rfd already bring in.
 objc2 = "0.6.5"
-objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSString", "NSUserDefaults", "NSAppleEventManager", "NSAppleEventDescriptor", "NSURL", "NSValue", "NSDictionary", "NSGeometry", "NSNotification", "objc2-core-services"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSString", "NSUserDefaults", "NSAppleEventManager", "NSAppleEventDescriptor", "NSURL", "NSValue", "NSDictionary", "NSGeometry", "NSNotification", "NSData", "NSThread", "objc2-core-services"] }
 
 # The window of examples/purge_shape.rs; the applications bring their own.
 [target.'cfg(windows)'.dev-dependencies]
@@ -103,7 +108,10 @@ softbuffer = { version = "=0.4.8", default-features = false }
 # (ICoreWebView2::CapturePreview into an in-memory stream).
 wry = { version = "=0.57.2", default-features = false }
 webview2-com = "=0.39.1"
-windows = { version = "=0.62.2", features = ["Win32_Foundation", "Win32_System_Com", "Win32_System_Com_StructuredStorage"] }
+# examples/text_sheet.rs also draws its TS6 column with DirectWrite through Direct2D into a WIC
+# bitmap, and names the windows-numerics that windows 0.62 already brings in (Direct2D's points).
+windows = { version = "=0.62.2", features = ["Win32_Foundation", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_Graphics_Direct2D", "Win32_Graphics_Direct2D_Common", "Win32_Graphics_DirectWrite", "Win32_Graphics_Dxgi_Common", "Win32_Graphics_Imaging"] }
+windows-numerics = "=0.3.1"
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 softbuffer = { version = "=0.4.8", default-features = false, features = ["x11", "wayland", "wayland-dlopen"] }
@@ -178,6 +186,10 @@ name = "webview_child"
 required-features = ["host"]
 
 [[example]]
+name = "textarea"
+required-features = ["host"]
+
+[[example]]
 name = "textfield"
 required-features = ["host"]
 
@@ -196,3 +208,7 @@ required-features = ["host"]
 [[example]]
 name = "term_backdrop"
 required-features = ["host", "term"]
+
+[[example]]
+name = "text_sheet"
+required-features = ["term"]

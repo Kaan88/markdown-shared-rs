@@ -281,9 +281,15 @@ impl Shared {
     }
 }
 
-/// A running program and its terminal. Dropping it closes the terminal and ends the program:
-/// Windows closes the console on everything attached to it and then terminates the program
-/// itself; Unix sends it `SIGHUP`, as a closed terminal window does, which a program may ignore.
+/// A running program and its terminal. Dropping it closes the terminal and ends the program.
+///
+/// Windows terminates the program. When that succeeds, a detached thread then finishes closing
+/// the console, which ends the other programs attached to it: the drop does not wait for that, so
+/// they may still be running when it returns, and before Windows 11 24H2 the close may wait for
+/// a grandchild that sits out the close event. Only when terminating fails while the program
+/// still runs does the drop close the console itself.
+///
+/// Unix sends the program `SIGHUP`, as a closed terminal window does, which a program may ignore.
 pub struct Pty {
     shared: Arc<Shared>,
     /// To the writing thread. `None` only during drop.
@@ -400,8 +406,10 @@ impl Pty {
         self.pid
     }
 
-    /// Ends the program by force (`TerminateProcess`; `SIGKILL`). Its children that share the
-    /// terminal are ended when the `Pty` is dropped. Nothing when it has ended already.
+    /// Ends the program by force (`TerminateProcess`; `SIGKILL`). Nothing when it has ended
+    /// already. This call does not itself end the program's children: on Windows the console is
+    /// closed on them by a detached thread once the program has ended, as for a program that ends
+    /// by itself (see [`Pty`] for what that close may wait for).
     pub fn kill(&self) -> io::Result<()> {
         if self.shared.has_exited() {
             return Ok(());

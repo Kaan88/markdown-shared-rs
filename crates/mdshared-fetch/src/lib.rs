@@ -40,12 +40,16 @@
 //!
 //! # Addresses
 //!
-//! There is no rule against private addresses: a document can make the viewer GET
-//! `http://127.0.0.1:port/` or a host on the local network, directly or by a redirect, as a
-//! browser showing the same page would. Only a `200` with a body under the cap is kept, and
-//! nothing but the fixed headers is sent, so such a request reads nothing back into the document
-//! that it could not show from any other image server. An application that must not reach the
-//! local network has to filter the URL before [`Fetcher::request`].
+//! A [`Fetcher`] connects to no loopback, private, link-local, shared (carrier-grade NAT),
+//! unspecified, benchmarking, protocol-assignment, multicast or broadcast address, so a document cannot make the viewer GET `http://127.0.0.1:port/` or a
+//! host on the local network, directly, by a redirect, or by a name that resolves there. The rule
+//! judges the address each connection is made to, after name resolution: see `address.rs` for the
+//! ranges and how each transport applies it. Such a URL fails like an unreachable one. On a Windows
+//! build whose WinHTTP lacks `WINHTTP_OPTION_RESOLUTION_HOSTNAME` the rule cannot be applied
+//! soundly, so every image fails while it is on.
+//! [`Fetcher::allow_private_addresses`] turns the rule off, for an application whose users show
+//! images from their own machine or network. [`fetch_file`], the update download, has no such
+//! rule. Before 2026-11-29 there was no rule at all.
 //!
 //! # Platforms
 //!
@@ -54,7 +58,10 @@
 //! `Error::Unsupported`, which callers see as [`State::Failed`]. These two files hold the only
 //! `unsafe` code in the crate.
 
+mod address;
 mod cache;
+#[cfg(any(not(windows), test))]
+mod proxy;
 mod requests;
 mod url;
 
@@ -74,6 +81,7 @@ mod tests;
 use std::collections::{HashMap, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -112,7 +120,8 @@ const MAX_VALIDATOR_LEN: usize = 1024;
 /// Why a download failed. Internal: callers only see [`State::Failed`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Error {
-    /// No transport on this platform, or the WinHTTP session could not be opened.
+    /// No transport on this platform, or the WinHTTP session could not be opened; or the
+    /// private-address rule is on and this WinHTTP cannot pin a connection to a checked address.
     Unsupported,
     Os(u32),
     Timeout,
@@ -122,6 +131,11 @@ pub(crate) enum Error {
     BadRedirect,
     InsecureRedirect,
     BadResponse,
+    /// The address to connect to is one the private-address rule refuses (see `address.rs`).
+    Private,
+    /// The host name resolved to no address (WinHTTP only: libcurl reports its own failure).
+    #[cfg_attr(not(windows), allow(dead_code))]
+    Resolve,
 }
 
 /// One response from the transport. The body is read only for a 200.
@@ -146,6 +160,9 @@ pub(crate) struct Config {
     pub retry_after: Duration,
     pub idle_exit: Duration,
     pub max_workers: usize,
+    /// Whether downloads may connect to the addresses the private-address rule refuses. Off for
+    /// a [`Fetcher`] until [`Fetcher::allow_private_addresses`]; the tests' server is on loopback.
+    pub allow_private: bool,
 }
 
 impl Default for Config {
@@ -159,6 +176,7 @@ impl Default for Config {
             retry_after: RETRY_AFTER,
             idle_exit: IDLE_EXIT,
             max_workers: MAX_WORKERS,
+            allow_private: false,
         }
     }
 }
@@ -175,6 +193,8 @@ pub struct Fetcher {
 
 struct Inner {
     cfg: Config,
+    /// [`Config::allow_private`], changed by [`Fetcher::allow_private_addresses`].
+    allow_private: AtomicBool,
     cache: Option<DiskCache>,
     wake: Box<dyn Fn() + Send + Sync>,
     shared: Mutex<Shared>,
@@ -241,6 +261,7 @@ impl Fetcher {
                     idle: 0,
                     shutdown: false,
                 }),
+                allow_private: AtomicBool::new(cfg.allow_private),
                 cfg,
                 cache,
                 wake: Box::new(wake),
@@ -307,6 +328,25 @@ impl Fetcher {
     /// Forget failures so they are retried on the next `request` (the user pressed Reload).
     pub fn retry_failed(&self) {
         self.inner.lock().requests.on_reload();
+    }
+
+    /// Lets downloads connect to this machine and the local network (`allowed: true`), or not
+    /// (`false`, the default): loopback, the private ranges, link-local, shared carrier-grade NAT,
+    /// unspecified, benchmarking, protocol-assignment, multicast and broadcast addresses, judged after name resolution (see the crate's "Addresses").
+    /// For an application whose users want images from a server of their own; a document can
+    /// then make the viewer GET any such address. It applies to downloads that start after the
+    /// call. A URL that failed under the rule stays failed until the retry delay passes, so call
+    /// [`retry_failed`](Self::retry_failed) after allowing them, to try it again at once.
+    ///
+    /// A proxy is the user's own choice, so the rule does not keep a download from it: on the
+    /// libcurl platforms the connection to the proxy the environment names (`http_proxy`,
+    /// `https_proxy`, `all_proxy`, unless `no_proxy` names the host) is let through even when the
+    /// proxy is on this machine or the local network. Where the proxy then connects cannot be
+    /// judged: a name that resolves to a private address on the proxy's side is fetched. Through
+    /// such a local proxy a URL that itself says it is local (a blocked literal address, a
+    /// `localhost` name) is still refused.
+    pub fn allow_private_addresses(&self, allowed: bool) {
+        self.inner.allow_private.store(allowed, Ordering::Relaxed);
     }
 
     /// Drop in-memory copies (the disk cache stays), e.g. when no document shows them any more.
@@ -410,8 +450,9 @@ impl Inner {
             .stale
             .as_ref()
             .map(|e| (e.etag.as_str(), e.last_modified.as_str()));
+        let private = self.allow_private.load(Ordering::Relaxed);
         let result = match session {
-            Some(session) => download(session, &job.url, validators, &self.cfg),
+            Some(session) => download(session, &job.url, validators, &self.cfg, private),
             None => Err(Error::Unsupported),
         };
         let disk_key = job.url.to_string();
@@ -476,12 +517,14 @@ enum Downloaded {
 /// `validators` (ETag, Last-Modified; empty when absent) the request is conditional and a 304 is
 /// accepted, until a redirect leads to another origin (scheme, host or port), which is asked
 /// without them: after such a redirect a `304` is not possible and the whole body comes again.
-/// The validators kept are the final response's, stored under the URL asked for.
+/// The validators kept are the final response's, stored under the URL asked for. Without
+/// `allow_private` no hop connects to an address the private-address rule refuses.
 fn download(
     session: &Session,
     url: &Url,
     validators: Option<(&str, &str)>,
     cfg: &Config,
+    allow_private: bool,
 ) -> Result<Downloaded, Error> {
     let deadline = Instant::now() + cfg.deadline;
     let mut headers = Vec::new();
@@ -495,7 +538,7 @@ fn download(
     }
     let mut current = url.clone();
     for hop in 0..=MAX_REDIRECTS {
-        let response = session.get(&current, &headers, deadline, cfg.max_bytes)?;
+        let response = session.get(&current, &headers, deadline, cfg.max_bytes, allow_private)?;
         match response.status {
             200 => {
                 let keep = |v: Option<String>| v.filter(|v| header_safe(v)).unwrap_or_default();
@@ -531,7 +574,8 @@ fn download(
 ///
 /// The same transport and rules as an image download (no cookies or credentials, redirects
 /// followed by hand and never down to http, only a 200 counts), with the caller's size cap and
-/// deadline, `Accept: */*`, no cache and no retry. Call it from a thread of your own; it returns
+/// deadline, `Accept: */*`, no cache and no retry, and no private-address rule (the URL is the
+/// application's own, or one the person named). Call it from a thread of your own; it returns
 /// when the body has arrived or the deadline has passed. The error is a short reason for a log.
 pub fn fetch_file(
     user_agent: &'static str,
@@ -551,7 +595,7 @@ pub fn fetch_file(
         deadline: timeout,
         ..Config::default()
     };
-    match download(&session, &url, None, &cfg) {
+    match download(&session, &url, None, &cfg, true) {
         Ok(Downloaded::Body(entry)) => Ok(entry.body),
         Ok(Downloaded::NotModified) => Err("unexpected 304".to_string()),
         Err(e) => Err(format!("{e:?}")),

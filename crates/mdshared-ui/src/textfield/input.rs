@@ -52,6 +52,11 @@
 //! applied to the field and reported as [`FieldOutcome::Edited`] when the text changed, so
 //! the application handles Cut and Paste exactly as it handles typing.
 //!
+//! The menu sits over other content, so route to the field's input before anything else:
+//! while it is open every move comes back [`taken`](FieldOutcome::taken), so what is underneath
+//! does not light up. Clear the hover underneath when the menu opens
+//! ([`popup`](crate::popup)).
+//!
 //! Deliberately not here: the focus between fields (the caller's: give the keyboard to the
 //! field whose press returned [`FieldOutcome::Focus`]); the field's drawing and caret blink
 //! ([`TextField::draw_blinking`]); the pointer's cursor, which the caller sets from

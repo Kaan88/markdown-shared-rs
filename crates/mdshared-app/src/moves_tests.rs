@@ -1178,6 +1178,88 @@ fn undo_of_a_library_move_puts_the_library_back_exactly() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+// ---- a record's signature (ROADMAP I14, `runs/seal.rs`) -------------------------------------------
+
+/// The record of a move as a process started later reads it, with its signature taken off when
+/// `unsign` says so: a record from before signing.
+fn read_later(path: &Path, library: &Path, unsign: bool) -> Record {
+    runs::forget(&runs::load(path, library).expect("record"));
+    if unsign {
+        let unsigned = runs::without_signature(&text(path));
+        assert_ne!(unsigned, text(path), "it was signed");
+        std::fs::write(path, unsigned).expect("written");
+    }
+    runs::load(path, library).expect("record")
+}
+
+#[test]
+fn a_move_is_signed_and_one_from_before_signing_is_not_undone() {
+    let w = world("unsigned");
+    let report = do_write(&group_plan(&w).request(), &mut gate(), &mut flaky());
+    let path = report.record_path.expect("record");
+    assert!(text(&path).contains("\"signature\": \"hmac-sha256-v1:"));
+    let signed = read_later(&path, &w.library, false);
+    assert_eq!(runs::standing(&signed), runs::Standing::Signed);
+    assert!(prepare(&signed, &w.library).acts());
+    // Without its signature nothing goes back: the files would be moved by their paths, which
+    // nothing holds inside the library folder while it is done.
+    let record = read_later(&path, &w.library, true);
+    assert_eq!(runs::standing(&record), runs::Standing::Unsigned);
+    let plan = prepare(&record, &w.library);
+    assert_eq!(plan.refusal.as_deref(), Some(runs::UNSIGNED_MOVE));
+    assert!(!plan.acts());
+    let unsigned = text(&path);
+    let back = undo(&path, &record, &w.library, &mut gate(), &mut flaky());
+    assert_eq!(back.start_error.as_deref(), Some(runs::UNSIGNED_MOVE));
+    assert!(back.moved.is_empty() && !back.closed, "{back:?}");
+    assert!(!w.library.join("Work/Tokyo/a.md").exists() && !w.library.join("Work/b.md").exists());
+    assert_eq!(text(&path), unsigned, "the record is as it was");
+    let _ = std::fs::remove_dir_all(&w.dir);
+}
+
+#[test]
+fn a_library_move_from_before_signing_is_not_undone_into_the_folder_its_record_names() {
+    let (dir, old, new) = old_library("unsignedlib");
+    let report = do_write(
+        &plan_library(&old, &new).request(),
+        &mut gate(),
+        &mut flaky(),
+    );
+    let path = report.record_path.expect("record");
+    let record = read_later(&path, &new, true);
+    let plan = prepare(&record, &new);
+    assert_eq!(plan.refusal.as_deref(), Some(runs::UNSIGNED_MOVE));
+    assert!(!plan.acts());
+    let back = undo(&path, &record, &new, &mut gate(), &mut flaky());
+    assert_eq!(back.start_error.as_deref(), Some(runs::UNSIGNED_MOVE));
+    assert!(back.moved.is_empty() && !back.closed, "{back:?}");
+    assert!(new.join("Work.md").is_file() && new.join("Work/a.md").is_file());
+    assert!(!old.join("Work.md").exists() && !old.join("Work/a.md").exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_signed_move_changed_by_hand_is_refused_and_nothing_moves() {
+    let w = world("forged");
+    let report = do_write(&group_plan(&w).request(), &mut gate(), &mut flaky());
+    let path = report.record_path.expect("record");
+    let genuine = text(&path);
+    // The place one file goes back to, changed to another name in the library.
+    let forged = genuine.replace("Work/b.md", "Work/c.md");
+    assert_ne!(forged, genuine);
+    std::fs::write(&path, &forged).expect("written");
+    let record = runs::load(&path, &w.library).expect("record");
+    assert_eq!(runs::standing(&record), runs::Standing::Refused);
+    let plan = prepare(&record, &w.library);
+    assert_eq!(plan.refusal.as_deref(), Some(runs::RECORD_NOT_CHECKED));
+    let back = undo(&path, &record, &w.library, &mut gate(), &mut flaky());
+    assert_eq!(back.start_error.as_deref(), Some(runs::RECORD_NOT_CHECKED));
+    assert!(back.moved.is_empty() && !back.closed, "{back:?}");
+    assert!(!w.library.join("Work/b.md").exists() && !w.library.join("Work/c.md").exists());
+    assert_eq!(text(&path), forged, "the record is as it was");
+    let _ = std::fs::remove_dir_all(&w.dir);
+}
+
 #[test]
 fn undo_keeps_a_note_changed_since_with_its_line_and_puts_the_rest_back() {
     let w = world("undochanged");
@@ -1263,6 +1345,9 @@ fn undo_keeps_a_note_when_something_is_at_its_old_place_or_its_folder_is_gone() 
     if let Some(m) = changed.moved.as_mut() {
         m.emptied.clear();
     }
+    // Saved as the run's own record: one only changed in memory has no signature, and a move
+    // with none is not undone at all (ROADMAP I14).
+    changed.close(&path, &w.library).expect("saved");
     std::fs::remove_dir_all(w.library.join("Work")).expect("removed");
     let question = prepare(&changed, &w.library);
     assert!(

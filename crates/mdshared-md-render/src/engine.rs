@@ -5,12 +5,17 @@
 //! deadline kills the process and forgets it, so the next job starts a fresh one. A broken or slow
 //! rasterizer therefore costs a placeholder, never the viewer.
 //!
-//! Applications use the binary beside their executable or an explicit absolute override.
+//! Applications use the binary beside their executable or an explicit absolute override: one set
+//! in code with [`set_engine_path`], or `MDV_ENGINE` in a debug build or after [`allow_engine_env`].
+//!
+//! Each engine limits its own memory ([`set_engine_memory_limit`]; 1 GiB unless the application
+//! says otherwise). A job beyond it ends the engine or fails, which comes back here as a closed
+//! pipe or a failed reply: a placeholder, like a deadline.
 
 use crate::image::{DecodedImage, MAX_BYTES, MAX_PIXELS};
 use mdshared_md_engine_proto::{
-    KIND_MATH, KIND_MERMAID, KIND_SVG, KIND_SVG_AT, MAX_REPLY, MAX_REQUEST, Request, STATUS_OK,
-    math_payload, mermaid_payload, read_reply, svg_at_payload, write_request,
+    KIND_MATH, KIND_MERMAID, KIND_SVG, KIND_SVG_AT, MAX_REPLY, MAX_REQUEST, MEMORY_LIMIT_ARG,
+    Request, STATUS_OK, math_payload, mermaid_payload, read_reply, svg_at_payload, write_request,
 };
 use std::io;
 use std::path::{Path, PathBuf};
@@ -33,6 +38,27 @@ const ATTEMPTS: usize = 2;
 static SHARED: Mutex<Option<Handle>> = Mutex::new(None);
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 static STARTS: AtomicU64 = AtomicU64::new(0);
+/// The memory limit given to each engine started from now on, in bytes; 0 for the engine's own
+/// default.
+static MEMORY_LIMIT: AtomicU64 = AtomicU64::new(0);
+
+/// Sets the memory limit, in bytes, of each engine process started after this call (one that
+/// runs already keeps its own until it exits, at most 10 s after its last job). The engine holds
+/// its private memory to it (a job object on Windows, `RLIMIT_DATA` on Linux; on macOS it is
+/// set but bounds nothing in practice), and a job that needs more becomes a placeholder.
+///
+/// 0 returns to the engine's default, `mdshared_md_engine_proto::DEFAULT_MEMORY_LIMIT` (1 GiB;
+/// a document with dozens of diagrams peaked under 100 MB, the largest raster allowed near
+/// 360 MB). A value below `MIN_MEMORY_LIMIT` (64 MiB) is raised to it by the engine;
+/// `u64::MAX` is no limit in practice.
+pub fn set_engine_memory_limit(bytes: u64) {
+    MEMORY_LIMIT.store(bytes, Ordering::Relaxed);
+}
+
+/// The engine's argument for a limit of `bytes`, or `None` for its default.
+fn memory_limit_arg(bytes: u64) -> Option<String> {
+    (bytes != 0).then(|| format!("{MEMORY_LIMIT_ARG}{bytes}"))
+}
 
 struct Job {
     kind: u32,
@@ -63,6 +89,9 @@ fn connect() -> Option<Handle> {
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
+    if let Some(arg) = memory_limit_arg(MEMORY_LIMIT.load(Ordering::Relaxed)) {
+        command.arg(arg);
+    }
     // The engine is a console program. Started from a GUI shell without this, Windows gives it a
     // new console, and with Windows Terminal as the default terminal that handoff can take longer
     // than the 5 s deadline, so the first diagram on a page became a placeholder.
@@ -248,11 +277,32 @@ pub fn set_engine_path(path: PathBuf) {
     let _ = ENGINE_AT.set(path);
 }
 
+/// Whether a release build reads `MDV_ENGINE`: off until [`allow_engine_env`].
+static ENGINE_ENV_ALLOWED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Lets this process's release build take the engine from the absolute path in the
+/// `MDV_ENGINE` environment variable, as a debug build always does. A program calls it when the
+/// variable comes from something it trusts: a parent program that starts it with the variable
+/// set for its child (mdedit starting `mdview --preview-server`), or a flag the person typed.
+/// Without it a release build ignores the variable, so one left in the environment, or set by
+/// another program, cannot choose the executable a document's formulas and diagrams are handed
+/// to. [`set_engine_path`] still wins over the variable. It cannot be taken back.
+pub fn allow_engine_env() {
+    ENGINE_ENV_ALLOWED.store(true, Ordering::Relaxed);
+}
+
+/// The path in `MDV_ENGINE`, when this build honours it: a debug build, or a release build
+/// after [`allow_engine_env`].
+fn engine_env() -> Option<PathBuf> {
+    let honoured = cfg!(debug_assertions) || ENGINE_ENV_ALLOWED.load(Ordering::Relaxed);
+    honoured
+        .then(|| std::env::var_os("MDV_ENGINE").map(PathBuf::from))
+        .flatten()
+}
+
 fn engine_path() -> Option<PathBuf> {
-    let override_path = ENGINE_AT
-        .get()
-        .cloned()
-        .or_else(|| std::env::var_os("MDV_ENGINE").map(PathBuf::from));
+    let override_path = ENGINE_AT.get().cloned().or_else(engine_env);
     let exe = std::env::current_exe().ok();
     discover(exe.as_deref(), override_path, cfg!(test), Path::is_file)
 }
@@ -345,6 +395,78 @@ mod tests {
             )),
             None
         );
+    }
+
+    #[test]
+    fn a_release_build_reads_mdv_engine_only_once_it_is_allowed() {
+        // Read without the variable's value: whether it is honoured is the whole question. The
+        // call cannot be taken back, so this is the only test that makes it.
+        let before = ENGINE_ENV_ALLOWED.load(Ordering::Relaxed);
+        let honoured = || cfg!(debug_assertions) || ENGINE_ENV_ALLOWED.load(Ordering::Relaxed);
+        assert_eq!(honoured(), cfg!(debug_assertions) || before);
+        if !honoured() {
+            assert_eq!(engine_env(), None, "a release build ignores MDV_ENGINE");
+        }
+        allow_engine_env();
+        assert!(honoured());
+        assert_eq!(
+            engine_env(),
+            std::env::var_os("MDV_ENGINE").map(PathBuf::from)
+        );
+    }
+
+    #[test]
+    fn the_memory_limit_is_passed_as_an_argument_and_zero_is_the_default() {
+        assert_eq!(memory_limit_arg(0), None);
+        assert_eq!(
+            memory_limit_arg(512 << 20).as_deref(),
+            Some("--memory-limit=536870912")
+        );
+        assert_eq!(
+            mdshared_md_engine_proto::memory_limit_from_args(memory_limit_arg(512 << 20)),
+            512 << 20
+        );
+        assert_eq!(
+            mdshared_md_engine_proto::memory_limit_from_args(memory_limit_arg(0)),
+            mdshared_md_engine_proto::DEFAULT_MEMORY_LIMIT
+        );
+    }
+
+    #[test]
+    fn a_job_beyond_the_engines_memory_limit_is_a_placeholder_not_a_hang() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        if engine_path().is_none() {
+            eprintln!("skipping: no mdview-engine beside the test binary");
+            return;
+        }
+        // The largest raster allowed, blurred: about 360 MB at its peak.
+        let huge = b"<svg xmlns='http://www.w3.org/2000/svg' width='4800' height='4800'>\
+            <filter id='b'><feGaussianBlur stdDeviation='30'/></filter>\
+            <rect width='4800' height='4800' fill='red'/>\
+            <circle cx='2400' cy='2400' r='2000' fill='blue' filter='url(#b)'/></svg>";
+        reset_engine();
+        set_engine_memory_limit(128 << 20);
+        let started = Instant::now();
+        let limited = render_svg(huge);
+        let took = started.elapsed();
+        // The badge still draws under the small limit, in a fresh engine if the last one ended.
+        let badge_image = render_svg(badge());
+        set_engine_memory_limit(0);
+        reset_engine();
+        eprintln!("engine: the huge job under 128 MiB gave up after {took:?}");
+        assert!(
+            took < DEADLINE,
+            "the limit should end the job before the deadline"
+        );
+        if !cfg!(target_os = "macos") {
+            assert!(limited.is_none(), "drawn beyond the limit");
+        }
+        assert!(
+            badge_image.is_some(),
+            "a small job runs under the small limit"
+        );
+        let image = render_svg(huge).expect("the default limit draws it");
+        assert_eq!((image.width, image.height), (4800, 4800));
     }
 
     #[test]
@@ -479,14 +601,18 @@ mod tests {
             return;
         }
         reset_engine();
-        // The engine honours MDV_ENGINE_STALL by hanging every job, which is how this test hangs
-        // one without a special job kind in the protocol.
+        // An engine built with the `test-hooks` feature honours MDV_ENGINE_STALL by hanging every
+        // job, which is how this test hangs one without a special job kind in the protocol. Build
+        // it so first: `cargo build --release -p mdshared-md-engine --features test-hooks`.
         unsafe { std::env::set_var("MDV_ENGINE_STALL", "1") };
         let started = Instant::now();
         let stalled = render_svg(badge());
         let waited = started.elapsed();
         unsafe { std::env::remove_var("MDV_ENGINE_STALL") };
-        assert!(stalled.is_none(), "a stalled job becomes a placeholder");
+        assert!(
+            stalled.is_none(),
+            "a stalled job becomes a placeholder (is the engine built with --features test-hooks?)"
+        );
         assert!(
             waited >= Duration::from_secs(4) && waited < Duration::from_secs(8),
             "the deadline took {waited:?}"

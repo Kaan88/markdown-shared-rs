@@ -40,8 +40,54 @@
 //! on release should reset its own composition (winit's IME state) the way it does when it
 //! cancels a composition.
 //!
-//! Deliberately not here: the caret's blink ([`FramedField::draw_blinking`] takes it from an
-//! [`Animator`](crate::anim::Animator), as [`TextField::draw`] does), the clipboard's contents
+//! # The caret's blink
+//!
+//! The field keeps no time. [`draw_blinking`] draws with an
+//! [`Animator`]'s blink. None of it needs the window host's `Cx`: an
+//! `Animator` is an ordinary value, and [`TextField::blink_caret`] turns it into the `caret_on`
+//! that [`draw`] takes, so drawing code can be handed that `bool` by its caller. With an
+//! animator of your own:
+//!
+//! ```
+//! use std::time::{Duration, Instant};
+//! use mdshared_ui::anim::Animator;
+//! use mdshared_ui::controls::field::FramedField;
+//!
+//! let mut field = FramedField::new();
+//! let mut anim = Animator::new();
+//! // Read these two from the system, and again when the window gets the keyboard:
+//! // `platform::motion_reduced()` and `platform::caret_blink_time()`, which is `None` when
+//! // the system says the caret does not blink.
+//! anim.set_system_reduced(false);
+//! let blink = Some(Duration::from_millis(530));
+//!
+//! // One frame, at a time the caller read. `focused`: the field and its window have the keyboard.
+//! let now = Instant::now();
+//! anim.begin_frame(now);
+//! let caret_on = field.field_mut().blink_caret(&mut anim, "email", blink, true);
+//! // ... controls::field::draw(p, pal, r, &mut field, look, caret_on) ...
+//! let next = anim.end_frame();
+//!
+//! assert!(caret_on, "a blink starts with the caret shown");
+//! // Wait until `next` (`ControlFlow::WaitUntil`), then draw again as above: the caret has
+//! // turned over. `None` means there is nothing to wake for.
+//! assert_eq!(next, Some(now + Duration::from_millis(530)));
+//! ```
+//!
+//! * The deadline is [`end_frame`](crate::anim::Animator::end_frame)'s, so there is one after
+//!   each frame drawn this way. Redraw after an edit, as ever, and take the new deadline.
+//! * Typing, deleting, moving the caret (by key or pointer) and changing the selection start
+//!   the blink again with the caret shown, at the next frame.
+//! * Ask in every frame the animator begins, as long as the field has the keyboard (or call
+//!   [`keep`](crate::anim::Animator::keep) for its name): a name a frame does not ask for is
+//!   forgotten, and the blink then starts again.
+//! * No deadline, and no caret, while the field is not focused or shows a selection; no
+//!   deadline and a steady caret when `blink` is `None` or motion is reduced.
+//! * In a window of `host` (feature `host`), use the window's animator (`Cx::anim`) in
+//!   `App::draw`: the host sets it up and wakes at its deadline, so nothing is waited for by
+//!   hand. Take the `bool` there and hand it to whatever draws the field.
+//!
+//! Deliberately not here: a clock or a timer for the blink (above), the clipboard's contents
 //! (the field reads it when `clipboard` is true, as it always has), an input method's preedit
 //! (the field has it), the label or name above the box (the caller's), and the accessible nodes,
 //! which the caller builds with [`crate::a11y::text_input`] and [`crate::a11y::button`].
@@ -429,6 +475,16 @@ impl FramedField {
     /// [`Edited`](crate::textfield::FieldOutcome::Edited), another control losing the focus on
     /// [`Focus`](crate::textfield::FieldOutcome::Focus)) is the application's to redraw.
     ///
+    /// **Before the first draw.** A field that has the keyboard but has not been drawn yet (a
+    /// sign-in dialog that has just opened, and a user already typing) must still be given its
+    /// events: pass [`Rect::default`] for `r`, and do not skip the field because no draw has
+    /// recorded its rectangle. Keys, typing, committed text, paste and Escape are applied as
+    /// they are to a drawn field and are there when it draws; a change asks for the whole window
+    /// to be drawn, since there is no rectangle to ask for. Pointer events find nothing to hit
+    /// and come back [`FieldOutcome::Unused`](crate::textfield::FieldOutcome::Unused). With the
+    /// host's input method ([`Cx::set_ime_focus`](crate::host::Cx::set_ime_focus)), give the
+    /// caret's place again once the first draw has made it known.
+    ///
     /// Outside an event (during [`App::draw`](crate::host::App::draw), where the host lends no
     /// `Gfx`) it does nothing and answers
     /// [`FieldOutcome::Unused`](crate::textfield::FieldOutcome::Unused).
@@ -565,6 +621,10 @@ impl FramedField {
         if !changed && before == after {
             return Damage::Nothing;
         }
+        if changed && self.damage_rect(r).is_none() {
+            // The field changed and nobody has said where it is (not drawn yet).
+            return Damage::All;
+        }
         Damage::Rects([self.damage_rect(r), before, after])
     }
 }
@@ -577,7 +637,8 @@ pub(crate) enum Damage {
     Nothing,
     /// These rectangles: the field's, and the edit menu's before and after the event.
     Rects([Option<Rect>; 3]),
-    /// The whole window (an edit menu not placed yet).
+    /// The whole window (an edit menu not placed yet, or a field that changed and has no
+    /// rectangle to ask for).
     All,
 }
 

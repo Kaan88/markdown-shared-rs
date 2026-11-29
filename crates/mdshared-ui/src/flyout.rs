@@ -26,6 +26,10 @@
 //! - [`Outcome::Unused`]: any other key, or a pointer that is not a number; hand the key to the
 //!   content that has the focus.
 //!
+//! A move or a wheel turn goes to [`Flyout::route_pointer`] first: when it says `over`, do not
+//! pass the event to what is under the card, and clear the hover there when the flyout opens
+//! ([`popup`](crate::popup)).
+//!
 //! The focus: a flyout is a focus scope of its own in [`focus::Focus`](crate::focus::Focus).
 //! The application picks an id for the scope, of its own id type, and:
 //!

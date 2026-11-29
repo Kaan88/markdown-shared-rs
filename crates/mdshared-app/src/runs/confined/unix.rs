@@ -1,0 +1,201 @@
+//! [`super`] on Unix: every folder and the file are opened relative to the folder before, by
+//! name, with `openat` and `O_NOFOLLOW`, so no path is looked up twice and no link is crossed.
+//! The three calls the standard library does not make (`openat`, `renameat`, `unlinkat`) are
+//! the `unsafe` here; everything done with a descriptor once it is open is the library's.
+
+use super::{TEMP_TRIES, temporary};
+use std::ffi::{CString, OsStr, OsString};
+use std::fs::File;
+use std::io::{self, Write};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
+
+/// A folder inside the library, open.
+pub(super) struct Folder {
+    dir: OwnedFd,
+}
+
+fn c_name(name: &OsStr) -> io::Result<CString> {
+    CString::new(name.as_bytes())
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "a name with a NUL in it"))
+}
+
+/// Opens `name` in the folder `dir`, never through a link: `O_NOFOLLOW` is always added, and
+/// `O_CLOEXEC`, so a program started meanwhile does not inherit the descriptor.
+fn open_at(dir: &OwnedFd, name: &OsStr, flags: libc::c_int, mode: u32) -> io::Result<OwnedFd> {
+    let name = c_name(name)?;
+    let flags = flags | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+    // SAFETY: `dir` is an open descriptor for the length of the call, `name` is a
+    // NUL-terminated string that outlives it, and the mode is passed as the unsigned int the
+    // variadic call reads. The call returns a new descriptor or -1 and keeps neither pointer.
+    let fd = unsafe { libc::openat(dir.as_raw_fd(), name.as_ptr(), flags, mode as libc::c_uint) };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `fd` was just returned by `openat` and is owned by nothing else.
+    Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+}
+
+/// Renames `from` to `to`, both names in the folder `dir`. A link under `to` is replaced
+/// itself, not followed.
+fn rename_at(dir: &OwnedFd, from: &OsStr, to: &OsStr) -> io::Result<()> {
+    let (from, to) = (c_name(from)?, c_name(to)?);
+    // SAFETY: `dir` is an open descriptor and both names are NUL-terminated strings that
+    // outlive the call, which keeps neither.
+    let done =
+        unsafe { libc::renameat(dir.as_raw_fd(), from.as_ptr(), dir.as_raw_fd(), to.as_ptr()) };
+    if done == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+/// Removes the file `name` from the folder `dir`; a link is removed itself.
+fn unlink_at(dir: &OwnedFd, name: &OsStr) {
+    if let Ok(name) = c_name(name) {
+        // SAFETY: `dir` is an open descriptor and `name` a NUL-terminated string that outlives
+        // the call, which keeps neither. The result is not needed: this only tidies up.
+        unsafe { libc::unlinkat(dir.as_raw_fd(), name.as_ptr(), 0) };
+    }
+}
+
+/// Removes `name` from the folder `dir`: a file, or with `folder` an empty folder. A link under
+/// the name is removed itself.
+fn remove_at(dir: &OwnedFd, name: &OsStr, folder: bool) -> io::Result<()> {
+    let name = c_name(name)?;
+    let flags = if folder { libc::AT_REMOVEDIR } else { 0 };
+    // SAFETY: `dir` is an open descriptor and `name` a NUL-terminated string that outlives the
+    // call, which keeps neither.
+    let done = unsafe { libc::unlinkat(dir.as_raw_fd(), name.as_ptr(), flags) };
+    if done == 0 {
+        return Ok(());
+    }
+    let error = io::Error::last_os_error();
+    // A link to a folder, asked for as a folder, is removed as the link it is (as on Windows,
+    // where a folder link goes the way a folder does); what it leads to is not touched.
+    if folder && error.raw_os_error() == Some(libc::ENOTDIR) && is_link_at(dir, &name) {
+        // SAFETY: as above.
+        if unsafe { libc::unlinkat(dir.as_raw_fd(), name.as_ptr(), 0) } == 0 {
+            return Ok(());
+        }
+        return Err(io::Error::last_os_error());
+    }
+    Err(error)
+}
+
+/// Whether `name` in `dir` is a symbolic link itself, not followed.
+fn is_link_at(dir: &OwnedFd, name: &CString) -> bool {
+    let mut st = std::mem::MaybeUninit::<libc::stat>::uninit();
+    // SAFETY: `dir` is an open descriptor, `name` a NUL-terminated string and `st` room for one
+    // `stat`, all through the call, which keeps none of them.
+    let done = unsafe {
+        libc::fstatat(
+            dir.as_raw_fd(),
+            name.as_ptr(),
+            st.as_mut_ptr(),
+            libc::AT_SYMLINK_NOFOLLOW,
+        )
+    };
+    // SAFETY: a call that succeeded filled `st`.
+    done == 0 && unsafe { st.assume_init() }.st_mode & libc::S_IFMT == libc::S_IFLNK
+}
+
+impl Folder {
+    /// The folder `steps` below `root`, each step a folder's name, none of them a link.
+    pub(super) fn open(root: &Path, steps: &[OsString]) -> io::Result<Folder> {
+        let root = File::open(root)?;
+        if !root.metadata()?.is_dir() {
+            return Err(io::Error::other("not a folder"));
+        }
+        let mut dir = OwnedFd::from(root);
+        for step in steps {
+            dir = open_at(&dir, step, libc::O_RDONLY | libc::O_DIRECTORY, 0)?;
+        }
+        Ok(Folder { dir })
+    }
+
+    /// Writes `bytes` to a file just made under `name`, and takes the file away again when
+    /// they cannot all be written.
+    fn fill(&self, made: OwnedFd, name: &OsStr, bytes: &[u8], mode: Option<u32>) -> io::Result<()> {
+        let mut file = File::from(made);
+        let written = file
+            .write_all(bytes)
+            .and_then(|()| match mode {
+                // What the process's umask took off the mode is put back.
+                Some(mode) => file.set_permissions(std::fs::Permissions::from_mode(mode)),
+                None => Ok(()),
+            })
+            .and_then(|()| file.sync_all());
+        if written.is_err() {
+            unlink_at(&self.dir, name);
+        }
+        written
+    }
+
+    /// Syncs the folder, so the new name is on the disk; a failure of this is not one of the
+    /// write.
+    fn sync(&self) {
+        if let Ok(dir) = self.dir.try_clone() {
+            let _ = File::from(dir).sync_all();
+        }
+    }
+
+    pub(super) fn remove(&self, name: &OsStr, folder: bool) -> io::Result<()> {
+        remove_at(&self.dir, name, folder)?;
+        self.sync();
+        Ok(())
+    }
+
+    pub(super) fn create_new(&self, name: &OsStr, bytes: &[u8]) -> io::Result<()> {
+        let flags = libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL;
+        let made = open_at(&self.dir, name, flags, 0o666)?;
+        self.fill(made, name, bytes, None)?;
+        self.sync();
+        Ok(())
+    }
+
+    pub(super) fn replace(&self, name: &OsStr, bytes: &[u8]) -> io::Result<()> {
+        // Opened only to ask what it is; `O_NONBLOCK` so a pipe under the name does not wait.
+        let old = File::from(open_at(
+            &self.dir,
+            name,
+            libc::O_RDONLY | libc::O_NONBLOCK,
+            0,
+        )?);
+        let meta = old.metadata()?;
+        if !meta.is_file() {
+            return Err(io::Error::other("not a plain file"));
+        }
+        if meta.permissions().readonly() {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "the file is read-only",
+            ));
+        }
+        let mode = meta.permissions().mode() & 0o777;
+        let flags = libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL;
+        let mut last = io::Error::from(io::ErrorKind::AlreadyExists);
+        for attempt in 0..TEMP_TRIES {
+            let temp = temporary(name, attempt);
+            let made = match open_at(&self.dir, &temp, flags, mode) {
+                Ok(made) => made,
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                    last = e;
+                    continue;
+                }
+                Err(e) => return Err(e),
+            };
+            self.fill(made, &temp, bytes, Some(mode))?;
+            if let Err(e) = rename_at(&self.dir, &temp, name) {
+                unlink_at(&self.dir, &temp);
+                return Err(e);
+            }
+            self.sync();
+            return Ok(());
+        }
+        Err(last)
+    }
+}

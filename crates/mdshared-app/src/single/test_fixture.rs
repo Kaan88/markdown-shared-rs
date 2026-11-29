@@ -13,6 +13,7 @@ struct OldPayload {
     port: u16,
     app: &'static str,
     delivered: Sender<Request>,
+    docs: bool,
 }
 
 thread_local! {
@@ -97,7 +98,7 @@ pub(super) fn hold_lock(settings: &Path) -> File {
         let (lock, record) = registration
             .publish(&dir, listener.local_addr().unwrap().port())
             .unwrap();
-        old_payload_peer(listener, old.app, old.delivered, Some(record.key));
+        old_payload_peer(listener, old.app, old.delivered, old.docs, Some(record.key));
         lock
     } else {
         registration.publish(&dir, port).unwrap().0
@@ -105,6 +106,16 @@ pub(super) fn hold_lock(settings: &Path) -> File {
 }
 
 pub(super) fn old_serve(app: &'static str, delivered: Sender<Request>) -> u16 {
+    serve_old(app, delivered, false)
+}
+
+/// [`old_serve`] for a receiver of the time between: it knows documents without a file, taking one
+/// and answering `ok doc`, and not yet `?raw=` lines.
+pub(super) fn old_doc_serve(app: &'static str, delivered: Sender<Request>) -> u16 {
+    serve_old(app, delivered, true)
+}
+
+fn serve_old(app: &'static str, delivered: Sender<Request>, docs: bool) -> u16 {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     let port = listener.local_addr().unwrap().port();
     OLD_PAYLOAD.with(|peer| {
@@ -112,9 +123,10 @@ pub(super) fn old_serve(app: &'static str, delivered: Sender<Request>) -> u16 {
             port,
             app,
             delivered: delivered.clone(),
+            docs,
         });
     });
-    old_payload_peer(listener, app, delivered, None);
+    old_payload_peer(listener, app, delivered, docs, None);
     port
 }
 
@@ -122,6 +134,7 @@ fn old_payload_peer(
     listener: TcpListener,
     app: &'static str,
     delivered: Sender<Request>,
+    docs: bool,
     key: Option<[u8; 32]>,
 ) {
     std::thread::spawn(move || {
@@ -137,13 +150,22 @@ fn old_payload_peer(
             if lines.next().as_deref() != Some(app) {
                 continue;
             }
-            let body: Vec<String> = lines.take_while(|l| !l.is_empty()).collect();
+            // The old parser skipped `?raw=` as an option it did not know.
+            let body: Vec<String> = lines
+                .take_while(|l| !l.is_empty())
+                .filter(|l| !l.starts_with("?raw"))
+                .collect();
+            let mut reply: &[u8] = b"ok\n";
             for request in Request::parse(body.iter().map(String::as_str)) {
-                if request.path.is_file() {
+                let doc = docs && request.doc.is_some();
+                if doc {
+                    reply = b"ok doc\n";
+                }
+                if doc || request.path.is_file() {
                     _ = delivered.send(request);
                 }
             }
-            _ = (&stream).write_all(b"ok\n");
+            _ = (&stream).write_all(reply);
         }
     });
 }

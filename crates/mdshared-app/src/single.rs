@@ -76,9 +76,25 @@ fn connect(port: u16, timeout: Duration) -> io::Result<TcpStream> {
 /// queued only once the whole selection is received. Paths that cannot fit on a wire
 /// line are skipped. A nonempty selection with no frameable path returns false.
 /// A genuinely empty selection can still be acknowledged as a no-op.
+///
+/// A path that is not valid Unicode or holds a line feed goes losslessly as a `?raw=` line
+/// ([`Request::encode`]). A receiver that predates those lines skips them and opens nothing:
+/// then this returns false, and nothing was queued, so the caller opens the paths itself. With
+/// such a path and others in one selection, it first asks the receiver whether it reads them,
+/// with a message that does nothing (one more connection), so an older receiver is not handed
+/// half the selection.
 pub fn forward(app: &str, settings: &Path, paths: &[PathBuf]) -> bool {
+    let lines: Vec<_> = paths.iter().filter_map(|p| wire::path_line(p)).collect();
+    let raw = lines.iter().any(|(_, raw)| *raw);
+    if raw
+        && lines.iter().any(|(_, raw)| !*raw)
+        && exchange(settings, &wire::raw_probe(app)).as_deref() != Some(OK_RAW)
+    {
+        return false;
+    }
+    let wanted = if raw { OK_RAW } else { OK };
     exchange_writing(settings, |writer| wire::write_paths(app, paths, writer))
-        .is_some_and(|reply| reply == OK)
+        .is_some_and(|reply| reply == wanted)
 }
 
 /// [`forward`] for a file with a place to show: see [`Request::encode`] for the payload.
@@ -92,23 +108,43 @@ pub fn forward_request(app: &str, settings: &Path, request: &Request) -> bool {
 /// found no file in them: that is how the sender knows it was not understood.
 const OK: &str = "ok";
 const OK_DOC: &str = "ok doc";
+/// What a receiver that reads `?raw=` paths answers to a message that holds one (`?raw` alone
+/// included), in place of [`OK`] and [`OK_DOC`]. A receiver that predates them answers those,
+/// having skipped the line.
+const OK_RAW: &str = "ok raw";
+const OK_DOC_RAW: &str = "ok doc raw";
 
 /// [`forward_request`], saying which of three things happened: see [`Delivery`]. A request for a
 /// document without a file is `Taken` only by a receiver that knows such documents. An
 /// older listener that cannot be reached over the authenticated protocol is `Older`
 /// for any kind of request and receives no request at all.
+///
+/// For a document beside a path that goes as `?raw=`, it first asks the receiver whether it reads
+/// such lines (one more connection, as [`forward`] does): a receiver that knows documents and not
+/// those lines would otherwise take the request without its path, so it is `Older` and sent
+/// nothing more.
 pub fn deliver_request(app: &str, settings: &Path, request: &Request) -> Delivery {
     let mut request = request.clone();
     if !request.path.as_os_str().is_empty() {
         request.path = std::path::absolute(&request.path).unwrap_or(request.path);
     }
-    let wanted = match request.doc {
-        Some(_) => OK_DOC,
-        None => OK,
+    // A path that goes as `?raw=` (see `Request::encode`): an older receiver skipped it.
+    let raw = crate::sister::raw::plain(&request.path).is_none();
+    let wanted = match (request.doc.is_some(), raw) {
+        (true, true) => OK_DOC_RAW,
+        (true, false) => OK_DOC,
+        (false, true) => OK_RAW,
+        (false, false) => OK,
     };
-    match exchange(settings, &request.to_wire(app)) {
+    let reply =
+        match (request.doc.is_some() && raw).then(|| exchange(settings, &wire::raw_probe(app))) {
+            // Not a reader of `?raw=` lines, or no answer: the request is not sent.
+            Some(probe) if probe.as_deref() != Some(OK_RAW) => probe,
+            _ => exchange(settings, &request.to_wire(app)),
+        };
+    match reply {
         Some(reply) if reply == wanted => Delivery::Taken,
-        Some(reply) if reply == OK => Delivery::Older,
+        Some(reply) if reply == OK || reply == OK_DOC => Delivery::Older,
         _ if !matches!(discovery(settings), Discovery::Ready(_))
             && legacy::alive(settings, CONNECT) =>
         {
@@ -511,14 +547,16 @@ fn invalid_listener(error: &io::Error) -> bool {
     }
 }
 
+/// The requests of one message, and whether it held a `?raw` line (see [`OK_RAW`]).
 fn read_requests(
     reader: &mut BufReader<Timed<'_, impl Transport>>,
     app: &str,
-) -> Option<Vec<Request>> {
+) -> Option<(Vec<Request>, bool)> {
     let body = match wire::read_header(reader, app)? {
         wire::Header::Message(body) => body,
-        wire::Header::Selection(requests) => return Some(requests),
+        wire::Header::Selection(requests, raw) => return Some((requests, raw)),
     };
+    let raw = wire::has_raw(&body);
     let destinations = wire::bounded_destinations(&body)?;
     let text_len = wire::checked_text_length(&body)?;
     if text_len.is_some() && destinations != 1 {
@@ -533,7 +571,7 @@ fn read_requests(
         timed.1 = timed.2.now() + READ_DEADLINE;
         request.text = Some(read_text(reader, n)?);
     }
-    Some(requests)
+    Some((requests, raw))
 }
 
 /// Authenticate, parse, and queue the message without resolving paths. A valid empty
@@ -557,10 +595,11 @@ fn receive(
         if wire::authenticate(&mut reader, &mut writer, &record.key).is_none() {
             continue;
         }
-        let Some(requests) = read_requests(&mut reader, app) else {
+        let Some((requests, raw)) = read_requests(&mut reader, app) else {
             continue;
         };
-        if stop.requested() || !dispatch(Pending::new(stream, requests, Instant::now()), stop) {
+        let pending = Pending::new(stream, requests, raw, Instant::now());
+        if stop.requested() || !dispatch(pending, stop) {
             break;
         }
     }
@@ -973,6 +1012,9 @@ mod overlap_tests;
 
 #[cfg(test)]
 mod timing_tests;
+
+#[cfg(test)]
+mod raw_tests;
 
 #[cfg(test)]
 mod test_fixture;

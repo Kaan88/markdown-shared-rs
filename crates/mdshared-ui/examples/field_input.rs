@@ -237,7 +237,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     host::run(
         Config::new("FieldInput demo")
             .size(390.0, 230.0)
-            .min_size(390.0, 230.0),
+            .min_size(390.0, 230.0)
+            .background_from_env(),
         Demo {
             gfx: Gfx::new(),
             fields: [
