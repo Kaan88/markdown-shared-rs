@@ -95,7 +95,21 @@ skips the member; when such a version writes the record again it writes it witho
 the record is then unsigned.
 
 Paths inside the library are written relative to it, as before, so a library that is renamed or
-moved keeps its signatures.
+moved keeps its signatures, and so does one the application moves with "move the library",
+which carries the records along.
+
+**No library identifier in the signed text.** The review suggested binding a record to its
+library, so that a signed record cannot be replayed in another library of the account. The
+only identifier that someone who can write the runs folder cannot copy along with the record
+is the library's path, and a record bound to the path stops being signed the moment the
+library is renamed, moved, or reached by another spelling (a mapped drive, a junction): every
+"Move them in" and every rewrite outside the library made before the rename would lose its
+undo. An identifier kept in the library (a file beside the records) binds nothing, since it
+is copied with the record. What a replay can do is bounded as the threat model below says,
+so the binding was left out and this note says plainly that a signed record is valid in any
+library of the account. It can be added later without touching older records: a member
+`"library"` under the signature, and a record whose library is another one treated as
+unsigned.
 
 ## What undo trusts
 
@@ -204,9 +218,16 @@ age out.
 - **Can** take the signature off, or plant a record without one. Undo then writes only inside
   the library folder, which they can write themselves, and a link put in the way while undo
   runs does not lead a write out of it. A move is then not undone at all.
-- **Can** put a genuine signed record back (an older state of the same run, or the record of
-  another run of the same account in the same library). Undo then does what that genuine undo
-  does, with every check against the disk it always made: nothing they chose.
+- **Can** put a genuine signed record back: an older state of the same run, or the record of
+  any run of the same account, from this library or from another one. The signature covers
+  the record's text, and a path inside the library is written relative to it, so a signed
+  record is as valid in another library of the account as in its own, and its relative paths
+  then mean files of that library. Undo does what that genuine undo does, with every check
+  against the disk it always made: it removes a file only while it holds the recorded bytes
+  and nothing lists it, puts an original back only where nothing is and only with the
+  recorded bytes, and replaces a file only while it holds what the run wrote. So the most a
+  replay does is bring a file the account once had back to where it once was, or take away a
+  copy whose bytes the record names. Nothing in it is chosen by whoever replays it.
 - **Left as it was:** what undo removes. An unsigned record can still have undo take away a
   note or a picture in the folder a group's library file names, only while the file holds the
   exact bytes the record gives, has an extension a run writes, and no library file lists it.
@@ -249,39 +270,53 @@ file's and not the record's.
 
 ## What was run and what was not
 
-Windows 11, Rust 1.99.1, release tests of `mdshared-app`: 848 passed, 3 ignored (818 before),
-and the integration test. The 30 new tests:
+Windows 11, Rust 1.99.1, `cargo test --release -p mdshared-app`: 865 passed, 3 ignored (818
+before this work), and the integration test. The 47 new tests:
 
-- `runs::tests::signed` (13): a new record is signed and reads back; a genuine rewrite outside
+- `runs::tests::signed` (17): a new record is signed and reads back; a genuine rewrite outside
   the library and a genuine "Move them in" are undone by a process that knows only the file;
-  seven kinds of change to a signed record (a path, a digest, the text put back, the state, the
-  version, one digit of the signature, a member added) are each refused with nothing written;
-  a signature from another record; a signature from another key, and a new run under the new
-  key; I14 as reported, with and without a repointed path; an unsigned rewrite inside and
-  outside the library; an unsigned run of copies; a junction (a symbolic link on Unix) inside
-  the library that leads out; a record written again is not signed (unsigned, bad signature,
-  a genuine file swapped in, no file); no key; nonsense under a signature, a relative and an
-  empty library folder.
-- `moves::tests` (3): a group move from before signing is undone; a library move from before
-  signing is refused; a signed move changed by hand is refused.
+  seven kinds of change to a signed record are each refused with nothing written; a signature
+  from another record, and from another key; I14 as reported, with and without a repointed
+  path; an unsigned rewrite inside and outside the library; an unsigned run of copies; a
+  junction inside the library that leads out; a record written again is not signed; no key,
+  and a signed record read while there is none and again once it is back; nonsense under a
+  signature; a record at the size limit; a folder swapped for a junction between undo's plan
+  and its write; a library file that is a link out, at the plan and between plan and gate.
+- `runs::confined::tests` (6 on Windows): a file made and replaced inside; a missing,
+  read-only or non-file target; paths outside however spelled; a junction out of the library;
+  a folder swapped for a junction after the path was checked, one and two levels down, for a
+  create and a replace; held folders cannot be renamed.
+- `runs::key::tests` (12 on Windows) and `runs::key::windows::tests` (4): first use, a lost
+  key, eight kinds of corrupt file each set aside under a name of its own, ten set aside in a
+  row, a key the system cannot give back three times and is the key again, twelve threads
+  started together, a held and a stale lock, the name never replaced, the folder's owner and
+  mode as a decision, the Data Protection API round trip, nine kinds of bytes that are no
+  blob, the failure codes.
 - `runs::seal::tests` (5): HMAC-SHA-256 against RFC 4231 cases 1, 2, 3, 4, 6 and 7; hex;
-  splitting a signed text; nonsense; the comparison.
-- `runs::key::tests` (6 on Windows) and `runs::key::windows::tests` (3): first use, a lost key,
-  eight kinds of corrupt file, a folder under the key's name, the folder from the variables,
-  and the Data Protection API round trip, a changed blob and the random bytes.
+  splitting a signed text; nonsense and the four answers of a check; the comparison.
+- `moves::tests` (3): a signed move is undone and the same record without its signature is
+  not; an unsigned library move is not; a signed move changed by hand is refused.
 
-With the three checks taken out of `plan_of` and `plan_undo`, eleven of the new tests fail; the
-tests that existed before pass unchanged with the checks in.
+Two tests that existed before were touched: one moves test that asks for the plan of a record
+edited in memory now saves it first (an unsigned move is not undone), and one parts test
+passes the new argument of a private function. Every other earlier test passes unchanged.
+
+Taken out, the checks are missed: without the three refusals in `plan_of` and `plan_undo`,
+eleven of the first version's tests fail; with the writes of an unsigned record sent by path
+again, the two race tests fail. `runs::key`'s tests ran 300 times in a row after the lock was
+put right.
 
 Every test uses a fixed key in memory or a key folder in the temporary folder: none reads or
 writes the key of the account that runs them, so **the real key file under `%LOCALAPPDATA%`
 was never made or read by a run**, and the cached key of a real process is covered only by its
-parts.
+parts. A real failure of `CryptUnprotectData` for another account's blob was not produced: a
+test switch stands in for it. Threads stand in for processes in the lock's test.
 
-Checks: `cargo fmt --all --check`; clippy for the workspace with all targets; clippy for
-`mdshared-app` with no default features; the two `mdshared-ui` feature sets; `check-unsafe.sh`
-and `check-catalogue.sh`. Clippy for `mdshared-app` on `x86_64-unknown-linux-gnu` and
-`x86_64-apple-darwin` type-checked from Windows: **compiled, not run**. The Unix key file (its
-modes, the hard link, `/dev/urandom`) and the symbolic-link test have run nowhere yet; CI's
-Linux and macOS jobs are their first run. No application was built against this branch, and
-nobody has seen the refusals in a window.
+Checks, all passing: `cargo fmt --all --check`; clippy for the workspace with all targets;
+clippy for `mdshared-app` with no default features; the two `mdshared-ui` feature sets;
+`check-unsafe.sh` and `check-catalogue.sh`. Clippy for `mdshared-app` on
+`x86_64-unknown-linux-gnu` and `x86_64-apple-darwin`, type-checked from Windows: **compiled,
+not run**. That is all of the Unix code: the key file (modes, owner checks, `geteuid`, the
+hard link, `/dev/urandom`), `confined/unix.rs` (`openat`, `renameat`, `unlinkat`) and the
+Unix-only tests. CI's Linux and macOS jobs are their first run. No application was built
+against this branch, and nobody has seen the refusals in a window.
