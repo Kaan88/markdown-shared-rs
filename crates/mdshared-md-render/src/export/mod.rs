@@ -61,6 +61,9 @@ pub struct ExportOptions<'a> {
 /// symbolic link inside its folder that points out of it). Exporting a document received from
 /// someone else and sending the result back would then carry that file out, so by default only
 /// images inside the base folder are taken.
+///
+/// Out of scope: someone writing inside the document's folder while the export runs. A part of a
+/// path swapped for a link between the check and the open is not noticed.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum LocalImages {
     /// Only images whose real path (symbolic links and `..` resolved) is inside the real path of
