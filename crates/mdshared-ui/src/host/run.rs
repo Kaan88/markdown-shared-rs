@@ -317,6 +317,24 @@ pub(super) fn can_hide(w: &Window) -> bool {
     }
 }
 
+/// Whether the window is on X11 (XWayland included), where winit's `set_minimized(false)` asks
+/// the window manager to activate the window (`_NET_ACTIVE_WINDOW`).
+pub(super) fn on_x11(w: &Window) -> bool {
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        matches!(
+            w.window_handle().map(|h| h.as_raw()),
+            Ok(RawWindowHandle::Xlib(_) | RawWindowHandle::Xcb(_))
+        )
+    }
+    #[cfg(any(not(unix), target_os = "macos"))]
+    {
+        let _ = w;
+        false
+    }
+}
+
 /// Whether high contrast is on, read where it is cheap: Windows (`SPI_GETHIGHCONTRAST`). Off
 /// Windows the portal read can wait half a second, and the host shows no backdrop there to turn
 /// off, so it is not read (the application reads it itself).

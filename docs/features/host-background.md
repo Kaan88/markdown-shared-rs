@@ -87,6 +87,13 @@ own. Not done: `_NET_WM_USER_TIME = 0` on X11, which asks most window managers n
 window. It is cheap, but it needs the X connection in the host and was not run anywhere. Compiled
 for `x86_64-unknown-linux-gnu`; not run.
 
+On X11, `Cx::restore` of a minimized window does nothing in the background: winit 0.30.13's
+`set_minimized(false)` sends `_NET_ACTIVE_WINDOW`, which asks the window manager to activate the
+window, and the background promise is that the host never does. The application sees a window
+that stays minimized (`is_minimized()` stays `Some(true)`, no event, no frame) until a person
+brings it back. A maximized window that is not minimized is still brought to its normal size.
+XWayland counts as X11. Out of the background nothing changes.
+
 **Not covered anywhere**: what the application asks for itself through `Cx::window()` (a
 `focus_window`, a `set_maximized` of its own), windows it opens itself, and a native child it
 gives the keyboard. In one of three `webview_child` runs the window was briefly raised above the

@@ -299,9 +299,15 @@ pub(super) enum Restore {
 /// The step for a window that says `is_minimized` (winit's answer, `None` where the system does
 /// not say) and `is_maximized`. A maximized window is only brought to its normal size when it is
 /// known not to be minimized: with no answer, it may be minimized, and nothing is done.
-pub(super) fn restore_step(is_minimized: Option<bool>, is_maximized: bool) -> Restore {
+/// `unminimize_activates` is true where bringing a minimized window back would give it the
+/// keyboard against the background mode (X11): it then stays minimized.
+pub(super) fn restore_step(
+    is_minimized: Option<bool>,
+    is_maximized: bool,
+    unminimize_activates: bool,
+) -> Restore {
     match is_minimized {
-        Some(true) => Restore::Unminimize,
+        Some(true) if !unminimize_activates => Restore::Unminimize,
         Some(false) if is_maximized => Restore::Unmaximize,
         _ => Restore::Nothing,
     }

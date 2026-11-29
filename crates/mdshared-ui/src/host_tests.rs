@@ -1219,10 +1219,18 @@ fn events_that_are_not_about_files_are_not_files() {
 
 #[test]
 fn a_restore_does_nothing_where_the_system_does_not_say_whether_the_window_is_minimized() {
-    assert_eq!(restore_step(None, true), Restore::Nothing);
-    assert_eq!(restore_step(None, false), Restore::Nothing);
-    assert_eq!(restore_step(Some(true), true), Restore::Unminimize);
-    assert_eq!(restore_step(Some(true), false), Restore::Unminimize);
-    assert_eq!(restore_step(Some(false), true), Restore::Unmaximize);
-    assert_eq!(restore_step(Some(false), false), Restore::Nothing);
+    assert_eq!(restore_step(None, true, false), Restore::Nothing);
+    assert_eq!(restore_step(None, false, false), Restore::Nothing);
+    assert_eq!(restore_step(Some(true), true, false), Restore::Unminimize);
+    assert_eq!(restore_step(Some(true), false, false), Restore::Unminimize);
+    assert_eq!(restore_step(Some(false), true, false), Restore::Unmaximize);
+    assert_eq!(restore_step(Some(false), false, false), Restore::Nothing);
+}
+
+#[test]
+fn a_minimized_window_stays_so_where_bringing_it_back_would_activate_it() {
+    assert_eq!(restore_step(Some(true), true, true), Restore::Nothing);
+    assert_eq!(restore_step(Some(true), false, true), Restore::Nothing);
+    // A maximized window on screen is still brought to its normal size.
+    assert_eq!(restore_step(Some(false), true, true), Restore::Unmaximize);
 }

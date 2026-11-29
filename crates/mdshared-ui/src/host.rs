@@ -546,7 +546,8 @@ impl Config {
     ///   this one is not active. Compiled, not run.
     /// - **Linux.** winit 0.30 ignores `with_active` on X11 and Wayland: whether a new window
     ///   gets the keyboard is the window manager's or compositor's policy. The host calls no
-    ///   focus or activation request of its own. Compiled, not run.
+    ///   focus or activation request of its own. So on X11 [`Cx::restore`] leaves a minimized
+    ///   window minimized: bringing it back is such a request there. Compiled, not run.
     ///
     /// Not covered anywhere: what the application asks for itself through [`Cx::window`] (a
     /// `focus_window`, a `request_user_attention`, a `set_maximized` of its own), and windows it

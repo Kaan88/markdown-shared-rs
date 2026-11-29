@@ -426,6 +426,12 @@ impl<M: 'static> Cx<'_, M> {
     /// change how it comes back. [`toggle_maximize`](Self::toggle_maximize) restores a
     /// maximized window there.
     ///
+    /// **On X11 in the background, a minimized window stays minimized.** The only way winit
+    /// brings one back there asks the window manager to activate it, so nothing is done:
+    /// [`window`](Self::window)`().is_minimized()` stays `Some(true)`, no event comes and no
+    /// frame is drawn until a person brings the window back (its taskbar entry). A maximized
+    /// window that is not minimized is brought to its normal size as elsewhere.
+    ///
     /// In the background ([`Config::background`](super::Config::background)) it neither activates nor
     /// raises the window.
     pub fn restore(&mut self) {
@@ -441,7 +447,11 @@ impl<M: 'static> Cx<'_, M> {
             window.set_minimized(false);
             return;
         }
-        let step = restore_step(window.is_minimized(), window.is_maximized());
+        let step = restore_step(
+            window.is_minimized(),
+            window.is_maximized(),
+            self.st.background && super::run::on_x11(window),
+        );
         super::run::quietly(self.st.background, || match step {
             Restore::Unminimize => window.set_minimized(false),
             Restore::Unmaximize => window.set_maximized(false),
