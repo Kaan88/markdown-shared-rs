@@ -29,7 +29,9 @@ Three release checks stay separate:
   checked on its own so no other package can turn those features back on.
 
 The Windows job then runs the host's example for two seconds, a real window that draws a few
-frames and closes on its timer. The Linux job checks the catalogue and has a 60-minute timeout;
+frames and closes on its timer. The Linux job ends with the engine's hook tests, which need an
+engine built with `test-hooks` and are ignored in a plain run: the engine's ignored tests with the
+feature, then the same engine built and the renderer's `stalled` deadline test. The Linux job checks the catalogue and has a 60-minute timeout;
 the Windows job and both Mac runners have 90 minutes.
 
 The Rust toolchain is pinned in the workflow (`RUST_TOOLCHAIN`, 1.99.1, `dtolnay/rust-toolchain`);
