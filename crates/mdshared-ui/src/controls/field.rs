@@ -14,7 +14,9 @@
 //! For shaped pointer selection and an edit menu, keep a [`crate::textfield::FieldInput`] beside
 //! the field. Give it [`FramedField::input_area`] and `field_mut()`. Give an open edit menu
 //! first refusal; otherwise a primary press that hits the clear button belongs to the frame,
-//! not to text input. With `host`, `FramedField::input_event` does this routing for you.
+//! not to text input. With `host`, `FramedField::input_event` does this routing for you, and
+//! `FramedField::on_event` and `on_timer` do it with the window's own `Gfx` (`Cx::gfx`), so the
+//! application keeps no second one.
 //!
 //! Escape is **off** by default because it already means "close" in this toolkit's dialogs,
 //! dropdowns, colour picker and command palette; a search field that wants Windows' clear-on-
@@ -286,6 +288,18 @@ impl FramedField {
             .map(|_| Rect::new(r.x, r.bottom(), r.w, ERROR_H))
     }
 
+    /// Everything [`draw`] can paint for a field in `r`: the box, and the error band under it
+    /// while there is a message ([`error_rect`](Self::error_rect)). `None` when `r` cannot be
+    /// drawn (a side that is not a positive number), since `draw` paints nothing then. The
+    /// rectangle to redraw after a change to the field alone.
+    pub fn damage_rect(&self, r: Rect) -> Option<Rect> {
+        if !sane(r) {
+            return None;
+        }
+        let band = if self.error.is_some() { ERROR_H } else { 0.0 };
+        Some(Rect::new(r.x, r.y, r.w, r.h + band))
+    }
+
     /// A press at `x`, `y` inside the box: on the clear button it is held and answers
     /// [`Hit::Clear`] (the text is still there until [`FramedField::release`]); elsewhere inside
     /// the box it answers [`Hit::Text`], and the caller routes the press to
@@ -397,6 +411,74 @@ impl FramedField {
         outcome
     }
 
+    /// [`input_event`](Self::input_event) measured with the window's own
+    /// [`Gfx`](crate::gfx::Gfx) ([`Cx::gfx`](crate::host::Cx::gfx)), so the application keeps
+    /// no second one and the text is hit where it was drawn, and drawn again only where it
+    /// changed. The same routing and timer as `input_event`.
+    ///
+    /// **What it redraws.** Not the whole window, as `input_event` does, but only what the field
+    /// draws: the box `r` with the error band under it ([`damage_rect`](Self::damage_rect)),
+    /// plus the open edit menu where it was before the event and where it is after, so a menu
+    /// that closed or moved is cleared from its old place. A keystroke or a caret move at 4K
+    /// repaints a field, not a screen. The one exception is a menu that has just opened: it is
+    /// placed when [`FieldInput::draw_menu`](crate::textfield::FieldInput::draw_menu) draws it,
+    /// in the area the application gives there, so until then nobody knows where it will be
+    /// and the whole window is asked for, once per opening.
+    ///
+    /// What the application changes in answer (a list filtered on
+    /// [`Edited`](crate::textfield::FieldOutcome::Edited), another control losing the focus on
+    /// [`Focus`](crate::textfield::FieldOutcome::Focus)) is the application's to redraw.
+    ///
+    /// Outside an event (during [`App::draw`](crate::host::App::draw), where the host lends no
+    /// `Gfx`) it does nothing and answers
+    /// [`FieldOutcome::Unused`](crate::textfield::FieldOutcome::Unused).
+    pub fn on_event<M: 'static>(
+        &mut self,
+        cx: &mut crate::host::Cx<'_, M>,
+        input: &mut crate::textfield::FieldInput,
+        r: Rect,
+        focused: bool,
+        event: &crate::host::Event,
+    ) -> crate::textfield::FieldOutcome {
+        let (scale, mods, now) = (cx.scale(), cx.mods(), cx.now());
+        let Some(gfx) = cx.gfx() else {
+            return crate::textfield::FieldOutcome::Unused;
+        };
+        let before = input.edit_menu_bounds();
+        let (outcome, redraw) = self.route(input, gfx, r, scale, focused, mods, now, event);
+        input.apply_timer(cx);
+        self.damage(input, r, before, redraw || outcome.redraw())
+            .ask(cx);
+        outcome
+    }
+
+    /// Passes on [`App::timer_fired`](crate::host::App::timer_fired) to the companion input
+    /// with this field's [`input_area`](Self::input_area) in `r`, measured with the window's
+    /// own `Gfx`, and redraws only what [`on_event`](Self::on_event) would. The timer is the
+    /// input's ([`FieldInput::timer_name`](crate::textfield::FieldInput::timer_name)).
+    /// [`FieldOutcome::Unused`](crate::textfield::FieldOutcome::Unused) for any other timer's
+    /// name, and during a draw.
+    pub fn on_timer<M: 'static>(
+        &mut self,
+        cx: &mut crate::host::Cx<'_, M>,
+        input: &mut crate::textfield::FieldInput,
+        r: Rect,
+        name: &str,
+    ) -> crate::textfield::FieldOutcome {
+        let (scale, now) = (cx.scale(), cx.now());
+        let Some(gfx) = cx.gfx() else {
+            return crate::textfield::FieldOutcome::Unused;
+        };
+        let before = input.edit_menu_bounds();
+        let area = self.input_area(r, scale);
+        let outcome = input.fire_named(&mut self.field, gfx, area, name, now);
+        if outcome.taken() {
+            input.apply_timer(cx);
+        }
+        self.damage(input, r, before, outcome.redraw()).ask(cx);
+        outcome
+    }
+
     /// The host route without a window, with the caller's clock, scale and modifiers. The
     /// extra redraw flag covers a dropped hold or closed menu on an otherwise unused event.
     #[allow(clippy::too_many_arguments)]
@@ -462,6 +544,55 @@ impl FramedField {
             _ => FieldOutcome::Unused,
         };
         (outcome, redraw)
+    }
+
+    /// What [`on_event`](Self::on_event) asks to be drawn again after an event that may have
+    /// changed the field (`changed`), given the edit menu's bounds before it (`before`,
+    /// [`FieldInput::edit_menu_bounds`](crate::textfield::FieldInput::edit_menu_bounds)).
+    /// A menu that opened, closed or moved counts as a change even when `changed` is false.
+    pub(crate) fn damage(
+        &self,
+        input: &crate::textfield::FieldInput,
+        r: Rect,
+        before: Option<Rect>,
+        changed: bool,
+    ) -> Damage {
+        let after = input.edit_menu_bounds();
+        if input.menu_open() && after.is_none() {
+            // Opened and not placed yet: it is placed where the application draws it.
+            return Damage::All;
+        }
+        if !changed && before == after {
+            return Damage::Nothing;
+        }
+        Damage::Rects([self.damage_rect(r), before, after])
+    }
+}
+
+/// What a hosted framed field asks the host to draw again.
+#[cfg(feature = "host")]
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) enum Damage {
+    /// Nothing it draws changed.
+    Nothing,
+    /// These rectangles: the field's, and the edit menu's before and after the event.
+    Rects([Option<Rect>; 3]),
+    /// The whole window (an edit menu not placed yet).
+    All,
+}
+
+#[cfg(feature = "host")]
+impl Damage {
+    fn ask<M: 'static>(self, cx: &mut crate::host::Cx<'_, M>) {
+        match self {
+            Damage::Nothing => {}
+            Damage::Rects(rects) => {
+                for r in rects.into_iter().flatten() {
+                    cx.request_redraw(r);
+                }
+            }
+            Damage::All => cx.request_redraw_all(),
+        }
     }
 }
 

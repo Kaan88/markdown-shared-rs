@@ -782,3 +782,33 @@ fn a_field_with_no_room_draws_nothing() {
         assert_eq!(bmp.pixels, page.pixels, "drew {r:?}");
     }
 }
+
+#[test]
+fn the_damage_rect_holds_every_pixel_the_field_draws_and_nothing_for_nonsense() {
+    for (name, pal) in palettes() {
+        let mut field = filled("a long line of text that runs past the box's right edge");
+        field.set_error("A message under the box, also long enough to run past its edge");
+        let look = Look {
+            focused: true,
+            hovered_clear: true,
+            ..Look::default()
+        };
+        let bmp = drawn(pal, &mut field, look, true);
+        let damage = field.damage_rect(R).unwrap();
+        let page = at(&blank(pal), 0, 0);
+        let everything = Rect::new(0.0, 0.0, PAGE_W as f32, PAGE_H as f32);
+        let inside = ink_in(&bmp, page, damage);
+        assert!(inside > 0, "{name}");
+        assert_eq!(ink_in(&bmp, page, everything), inside, "{name}");
+    }
+    let field = filled("text");
+    assert_eq!(field.damage_rect(R), Some(R));
+    for bad in [
+        Rect::new(f32::NAN, 0.0, 10.0, 10.0),
+        Rect::new(0.0, 0.0, f32::INFINITY, 10.0),
+        Rect::new(0.0, 0.0, 0.0, 10.0),
+        Rect::new(0.0, 0.0, 10.0, -1.0),
+    ] {
+        assert_eq!(field.damage_rect(bad), None, "{bad:?}");
+    }
+}
