@@ -259,7 +259,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     host::run(
         Config::new("Text field mouse demo")
             .size(410.0, 290.0)
-            .min_size(368.0, 265.0),
+            .min_size(368.0, 265.0)
+            .background_from_env(),
         Demo {
             gfx: Gfx::new(),
             fields,

@@ -319,7 +319,8 @@ fn main() {
     host::run(
         Config::new("mdshared-ui: native child windows")
             .size(820.0, 360.0)
-            .native_children(true),
+            .native_children(true)
+            .background_from_env(),
         Demo {
             shot,
             ..Demo::default()

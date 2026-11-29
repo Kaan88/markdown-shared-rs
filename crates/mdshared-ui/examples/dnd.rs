@@ -369,7 +369,8 @@ fn main() {
     let config = Config::new("mdshared-ui drag and drop")
         .size(600.0, 480.0)
         .min_size(600.0, 480.0)
-        .app_id("mdshared-dnd");
+        .app_id("mdshared-dnd")
+        .background_from_env();
     if let Err(e) = host::run(config, demo) {
         eprintln!("host: {e}");
         std::process::exit(1);

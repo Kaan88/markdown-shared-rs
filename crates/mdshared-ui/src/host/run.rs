@@ -89,7 +89,16 @@ struct Access {
 /// event loop or the loop ends with an error.
 pub fn run<A: App>(config: Config, app: A) -> Result<(), winit::error::EventLoopError> {
     let collect = app.damage_regions();
-    let event_loop = EventLoop::<Wake<A::Message>>::with_user_event().build()?;
+    #[allow(unused_mut)]
+    let mut builder = EventLoop::<Wake<A::Message>>::with_user_event();
+    // In the background the application is not brought forward at launch (winit's default
+    // activates it over every other one).
+    #[cfg(target_os = "macos")]
+    if config.background {
+        use winit::platform::macos::EventLoopBuilderExtMacOS;
+        builder.with_activate_ignoring_other_apps(false);
+    }
+    let event_loop = builder.build()?;
     event_loop.set_control_flow(ControlFlow::Wait);
     let proxy = Proxy(event_loop.create_proxy());
     let st = Shared {
@@ -118,6 +127,7 @@ pub fn run<A: App>(config: Config, app: A) -> Result<(), winit::error::EventLoop
         shown: false,
         no_resize: Vec::new(),
         children: Children::new(config.native_children),
+        background: config.background,
     };
     // With `Config::fonts` the window's text is drawn with those files only (TK-1).
     let gfx = super::gfx_for(&config);
@@ -182,12 +192,24 @@ impl<M: Send + 'static> accesskit::ActivationHandler for Latest<M> {
 }
 
 #[cfg(windows)]
-fn hwnd(w: &Window) -> Option<isize> {
+pub(super) fn hwnd(w: &Window) -> Option<isize> {
     use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
     match w.window_handle().ok()?.as_raw() {
         RawWindowHandle::Win32(h) => Some(h.hwnd.get()),
         _ => None,
     }
+}
+
+/// Runs `f`, the host's own show, hide, maximize or restore of the window, so that a window kept
+/// in the background ([`Config::background`]) is neither activated nor raised by it (Windows;
+/// elsewhere, and out of the background, it only runs `f`).
+pub(super) fn quietly<R>(background: bool, f: impl FnOnce() -> R) -> R {
+    #[cfg(windows)]
+    if background {
+        return platform::background::quietly(f);
+    }
+    let _ = background;
+    f()
 }
 
 /// The dark title-bar mode and the corners (Windows; nothing elsewhere).
@@ -295,6 +317,24 @@ pub(super) fn can_hide(w: &Window) -> bool {
     }
 }
 
+/// Whether the window is on X11 (XWayland included), where winit's `set_minimized(false)` asks
+/// the window manager to activate the window (`_NET_ACTIVE_WINDOW`).
+pub(super) fn on_x11(w: &Window) -> bool {
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        matches!(
+            w.window_handle().map(|h| h.as_raw()),
+            Ok(RawWindowHandle::Xlib(_) | RawWindowHandle::Xcb(_))
+        )
+    }
+    #[cfg(any(not(unix), target_os = "macos"))]
+    {
+        let _ = w;
+        false
+    }
+}
+
 /// Whether high contrast is on, read where it is cheap: Windows (`SPI_GETHIGHCONTRAST`). Off
 /// Windows the portal read can wait half a second, and the host shows no backdrop there to turn
 /// off, so it is not read (the application reads it itself).
@@ -348,7 +388,8 @@ impl<A: App> Host<A> {
         }
         self.st.vis.set_app_hidden(false);
         self.st.touched = true;
-        self.reveal(now, true);
+        // In the background the system will not activate it: drawn as the keyboard says.
+        self.reveal(now, !self.st.background);
     }
 
     /// Draws the whole window and presents it to a window that is still hidden, then shows it
@@ -370,7 +411,8 @@ impl<A: App> Host<A> {
             self.refresh_tree(true);
         }
         if let Some(win) = self.win.as_ref() {
-            win.window.set_visible(true);
+            let window = &win.window;
+            quietly(self.st.background, || window.set_visible(true));
         }
         self.present_all();
         let Some(win) = self.win.as_ref() else {
@@ -936,6 +978,8 @@ impl<A: App> ApplicationHandler<Wake<A::Message>> for Host<A> {
             .with_title(c.title.clone())
             .with_decorations(false)
             .with_visible(false)
+            // In the background the first show is SW_SHOWNOACTIVATE on Windows.
+            .with_active(!c.background)
             .with_inner_size(LogicalSize::new(f64::from(c.size.0), f64::from(c.size.1)))
             .with_min_inner_size(LogicalSize::new(
                 f64::from(c.min_size.0),
@@ -960,6 +1004,13 @@ impl<A: App> ApplicationHandler<Wake<A::Message>> for Host<A> {
         };
         window::created(&window);
         style(&window, self.st.dark, self.st.corners);
+        // Before the first show: behind the foreground window, and never activated by a press.
+        #[cfg(windows)]
+        if self.st.background
+            && let Some(h) = hwnd(&window)
+        {
+            platform::background::keep(h);
+        }
         // Before the window is shown: AccessKit panics on a visible one.
         #[cfg(all(feature = "a11y", windows))]
         let adapter = accesskit_winit::Adapter::with_mixed_handlers(

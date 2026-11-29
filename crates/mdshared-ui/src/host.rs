@@ -89,6 +89,13 @@
 //! frame is drawn as focused, since a window winit shows is activated (`with_active`, true by
 //! default); if it turns out not to have the keyboard once shown, it is drawn again unfocused.
 //!
+//! **In the background** ([`Config::background`], or [`Config::background_from_env`] with
+//! `MDSHARED_BACKGROUND=1`, for test and automation runs) the window opens without taking the
+//! keyboard and without coming in front of the window in use, its first frame is drawn
+//! unfocused, and the host's own show, hide, maximize, minimize and restore never activate it;
+//! on Windows a press in it does not activate it either. What holds on each system is in
+//! [`Config::background`].
+//!
 //! **Accessibility** (features `host` and `a11y`). The application adds its nodes to the
 //! host's [`a11y::Tree`](crate::a11y::Tree) in [`App::accessibility`]; the host begins and ends
 //! that tree, so AccessKit gets only what changed, and keeps it whole for the system's first
@@ -424,7 +431,12 @@ pub struct Config {
     corners: Corners,
     fonts: Option<mdshared_text::FixedFonts>,
     native_children: bool,
+    background: bool,
 }
+
+/// The environment variable [`Config::background_from_env`] reads: `1`, `true`, `yes` or `on`
+/// (any case, spaces around ignored) keep the window in the background.
+pub const BACKGROUND_ENV: &str = "MDSHARED_BACKGROUND";
 
 impl Config {
     /// A window titled `title`, 900 x 640 logical px, at least 520 x 360, light title bar,
@@ -440,6 +452,7 @@ impl Config {
             corners: Corners::Round,
             fonts: None,
             native_children: false,
+            background: false,
         }
     }
 
@@ -507,6 +520,69 @@ impl Config {
         self.native_children = enabled;
         self
     }
+
+    /// Keeps the window in the background: it opens without taking the keyboard or coming in
+    /// front of the window the person is working in, and the host's own calls never activate it
+    /// or raise it later. For test, automation and screenshot runs. Off by default, and off it
+    /// changes nothing.
+    ///
+    /// What holds, by system:
+    ///
+    /// - **Windows.** The window is made with winit's `with_active(false)`, so its first show is
+    ///   `SW_SHOWNOACTIVATE`, and it is placed, still hidden, just behind the foreground window
+    ///   (not behind one that is always on top or is this process's own). It has the style
+    ///   `WS_EX_NOACTIVATE`, kept through winit's rewrites of the style, and a press in it
+    ///   (`WM_MOUSEACTIVATE`) is delivered but does not activate it, so a click, a move by the
+    ///   title row ([`Cx::drag_window`]) and a resize by the edge leave the foreground where it
+    ///   was. [`Cx::show_window`], [`Cx::hide_window`], [`Cx::toggle_maximize`],
+    ///   [`Cx::title_double_click`] and [`Cx::restore`] neither activate nor raise it (the
+    ///   host adds `SWP_NOACTIVATE | SWP_NOZORDER` to the moves they make), and
+    ///   [`Cx::minimize`] is `SW_SHOWMINNOACTIVE`. The first frame is drawn unfocused.
+    ///   A person can still give it the keyboard on purpose (its taskbar button, Alt+Tab).
+    /// - **macOS.** The event loop does not activate the application at launch
+    ///   (`with_activate_ignoring_other_apps(false)`) and the window is made with
+    ///   `with_active(false)`. Showing it is still winit's `makeKeyAndOrderFront`: it becomes
+    ///   the application's key window, which takes no keyboard from another application while
+    ///   this one is not active. Compiled, not run.
+    /// - **Linux.** winit 0.30 ignores `with_active` on X11 and Wayland: whether a new window
+    ///   gets the keyboard is the window manager's or compositor's policy. The host calls no
+    ///   focus or activation request of its own. So on X11 [`Cx::restore`] leaves a minimized
+    ///   window minimized: bringing it back is such a request there. Compiled, not run.
+    ///
+    /// Not covered anywhere: what the application asks for itself through [`Cx::window`] (a
+    /// `focus_window`, a `request_user_attention`, a `set_maximized` of its own), and windows it
+    /// opens itself (a native child, a tray menu).
+    pub fn background(mut self, background: bool) -> Config {
+        self.background = background;
+        self
+    }
+
+    /// [`background`](Self::background)`(true)` when the environment variable
+    /// [`BACKGROUND_ENV`] (`MDSHARED_BACKGROUND`) is `1`, `true`, `yes` or `on`, any case. Any
+    /// other value, or none, leaves the config as it was: an application's own
+    /// `background(true)` is not turned off by it. The toolkit's examples call it, so a test run
+    /// sets the variable and every window it opens stays in the background; an application
+    /// that wants the same for its automation calls it too. The host never reads the variable
+    /// on its own.
+    pub fn background_from_env(self) -> Config {
+        if env_says_background(std::env::var_os(BACKGROUND_ENV).as_deref()) {
+            self.background(true)
+        } else {
+            self
+        }
+    }
+}
+
+/// Whether a value of [`BACKGROUND_ENV`] asks for the background: `1`, `true`, `yes` or `on`, in
+/// any case and with spaces around. Nothing else does (unset, empty, `0`, not Unicode).
+fn env_says_background(value: Option<&std::ffi::OsStr>) -> bool {
+    let Some(v) = value.and_then(|v| v.to_str()) else {
+        return false;
+    };
+    let v = v.trim();
+    ["1", "true", "yes", "on"]
+        .iter()
+        .any(|on| v.eq_ignore_ascii_case(on))
 }
 
 /// The window's `Gfx` for `config`: [`Gfx::with_fonts`](crate::gfx::Gfx::with_fonts) when

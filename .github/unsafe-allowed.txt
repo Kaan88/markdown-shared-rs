@@ -27,6 +27,7 @@ crates/mdshared-ui/src/notify/toast.rs
 crates/mdshared-ui/src/open_documents.rs
 crates/mdshared-ui/src/place.rs
 crates/mdshared-ui/src/platform.rs
+crates/mdshared-ui/src/platform/background.rs
 crates/mdshared-ui/src/platform/child_window.rs
 crates/mdshared-ui/src/platform/clipboard_owner.rs
 crates/mdshared-ui/src/platform/ime.rs

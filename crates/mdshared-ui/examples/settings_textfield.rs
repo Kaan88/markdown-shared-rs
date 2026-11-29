@@ -191,7 +191,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     host::run(
         Config::new("Settings text editing")
             .size(790.0, 440.0)
-            .min_size(640.0, 300.0),
+            .min_size(640.0, 300.0)
+            .background_from_env(),
         Demo {
             gfx: Gfx::new(),
             form: pages::Form::new("Settings text editing", vec![general]),

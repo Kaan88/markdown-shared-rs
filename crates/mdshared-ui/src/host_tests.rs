@@ -1043,6 +1043,67 @@ fn a_config_takes_nonsense_sizes_as_its_defaults() {
 }
 
 #[test]
+fn a_config_is_in_the_foreground_unless_told_and_the_last_call_wins() {
+    assert!(!Config::new("T").background);
+    assert!(Config::new("T").background(true).background);
+    assert!(
+        !Config::new("T")
+            .background(true)
+            .background(false)
+            .background
+    );
+    // The other builders leave it alone, and it leaves them alone.
+    let c = Config::new("T")
+        .background(true)
+        .size(800.0, 600.0)
+        .dark(true);
+    assert!(c.background && c.dark);
+    assert_eq!(c.size, (800.0, 600.0));
+    assert!(format!("{c:?}").contains("background: true"));
+}
+
+#[test]
+fn the_environment_turns_the_background_on_only_with_a_yes_and_never_off() {
+    use std::ffi::OsStr;
+    for on in [
+        "1", "true", "TRUE", "Yes", "on", " 1 ", "	on
+",
+    ] {
+        assert!(env_says_background(Some(OsStr::new(on))), "{on:?}");
+    }
+    for off in [
+        "",
+        " ",
+        "0",
+        "false",
+        "no",
+        "off",
+        "2",
+        "yes please",
+        "1.0",
+        "ja",
+    ] {
+        assert!(!env_says_background(Some(OsStr::new(off))), "{off:?}");
+    }
+    assert!(!env_says_background(None));
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStringExt;
+        // Not Unicode: a lone surrogate.
+        let bad = std::ffi::OsString::from_wide(&[0xD800]);
+        assert!(!env_says_background(Some(&bad)));
+    }
+    // Whatever the variable says, an application's own `background(true)` stays.
+    assert!(
+        Config::new("T")
+            .background(true)
+            .background_from_env()
+            .background
+    );
+    assert_eq!(BACKGROUND_ENV, "MDSHARED_BACKGROUND");
+}
+
+#[test]
 fn the_host_makes_its_gfx_from_the_fixed_list_when_given_one() {
     assert!(Config::new("T").fonts.is_none());
     let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -1154,4 +1215,22 @@ fn events_that_are_not_about_files_are_not_files() {
     assert_eq!(file_event(WindowEvent::Destroyed), None);
     assert_eq!(file_event(WindowEvent::CloseRequested), None);
     assert_eq!(file_event(WindowEvent::Occluded(true)), None);
+}
+
+#[test]
+fn a_restore_does_nothing_where_the_system_does_not_say_whether_the_window_is_minimized() {
+    assert_eq!(restore_step(None, true, false), Restore::Nothing);
+    assert_eq!(restore_step(None, false, false), Restore::Nothing);
+    assert_eq!(restore_step(Some(true), true, false), Restore::Unminimize);
+    assert_eq!(restore_step(Some(true), false, false), Restore::Unminimize);
+    assert_eq!(restore_step(Some(false), true, false), Restore::Unmaximize);
+    assert_eq!(restore_step(Some(false), false, false), Restore::Nothing);
+}
+
+#[test]
+fn a_minimized_window_stays_so_where_bringing_it_back_would_activate_it() {
+    assert_eq!(restore_step(Some(true), true, true), Restore::Nothing);
+    assert_eq!(restore_step(Some(true), false, true), Restore::Nothing);
+    // A maximized window on screen is still brought to its normal size.
+    assert_eq!(restore_step(Some(false), true, true), Restore::Unmaximize);
 }

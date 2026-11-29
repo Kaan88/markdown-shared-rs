@@ -27,6 +27,7 @@ requests adding different features do not touch the same lines.
 - [field-early-keys-and-blink.md](features/field-early-keys-and-blink.md): Input before a field's first draw, and the caret blink of a field drawn without `Cx`
 - [focus-pane-groups.md](features/focus-pane-groups.md): Pane groups: F6 between a window's panes (`focus`)
 - [highlight-vue-svelte.md](features/highlight-vue-svelte.md): Vue and Svelte highlighting
+- [host-background.md](features/host-background.md): A host window kept in the background (`host::Config::background`)
 - [html-md-rich-text-paste.md](features/html-md-rich-text-paste.md): Rich text pasted as Markdown (`html_md`, `clipboard_html`)
 - [k1-host-timers-hidden-window-damage.md](features/k1-host-timers-hidden-window-damage.md): Named timers, a hidden window and separate damage regions (`host`)
 - [k10-ime.md](features/k10-ime.md): Input-method focus and preedit

@@ -223,7 +223,8 @@ fn main() {
     let config = Config::new("mdshared-ui host regions")
         .size(640.0, 440.0)
         .min_size(420.0, 320.0)
-        .app_id("mdshared-host-regions");
+        .app_id("mdshared-host-regions")
+        .background_from_env();
     let started = Instant::now();
     if let Err(e) = host::run(config, demo) {
         eprintln!("host: {e}");

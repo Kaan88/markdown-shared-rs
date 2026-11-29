@@ -89,7 +89,8 @@ fn main() {
     form.show_as_colour_with_confirmation(ACCENT);
     let config = Config::new("Colour picker")
         .size(760.0, 620.0)
-        .min_size(400.0, 320.0);
+        .min_size(400.0, 320.0)
+        .background_from_env();
     if let Err(e) = host::run(config, Demo { form, dark: false }) {
         eprintln!("{e}");
     }
