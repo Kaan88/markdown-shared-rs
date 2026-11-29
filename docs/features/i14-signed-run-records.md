@@ -85,8 +85,9 @@ an unsigned move can never be undone, so an account whose key file came from ano
 (a copied `%LOCALAPPDATA%`, `NTE_BAD_KEY_STATE` for good) would lose undo of its moves
 without a word. So the failures are counted, in a small file beside the key
 (`runs.key.failures`: sessions, the time of the first, a digest of the key's file). When
-three processes in a row have failed on the same key file, the first of them ten minutes ago
-or more, the file is set aside as a corrupt one is (its own name, never removed) and a new
+three processes in a row have failed on the same key file, the first of them 24 hours ago
+or more (a fault can last hours and still pass: a domain laptop away from its network, which a
+shorter span would have cost its good key), the file is set aside as a corrupt one is (its own name, never removed) and a new
 key is made. Reading the key, or a different key file, starts the count again; a count that
 makes no sense is no count. Two accounts that share one `%LOCALAPPDATA%` (`runas /env`)
 will take the key from each other this way, three sessions at a time, each time leaving the
@@ -391,7 +392,7 @@ before this work), and the integration test. The 63 new tests, by module:
   is refused.
 - `runs::key::tests` (19 on Windows) and `runs::key::windows::tests` (4): first use, a lost
   key, corrupt files set aside under names of their own, a key the system cannot give back
-  (left alone; set aside after three sessions over ten minutes; the count starting again), the
+  (left alone; set aside after three sessions over a day; the count starting again), the
   status, twelve threads started together, a held lock, a lock's file left behind whatever
   its time, a lock that cannot be opened refused at once, a failure remembered for five
   seconds on a clock moved by hand, the name never replaced, the folder's owner and mode and

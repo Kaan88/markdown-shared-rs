@@ -33,8 +33,9 @@
 //! the Data Protection API but "the data is bad": another account, a master key that is not
 //! there just now), is left alone and there is no key for now, so a passing fault never
 //! replaces a good key. A fault that does not pass is bounded: after three sessions in a row,
-//! over ten minutes or more, the file is set aside like a corrupt one and a new key is made
-//! ([`Failures`]), so an account is not left writing unsigned records for good.
+//! over 24 hours or more, the file is set aside like a corrupt one and a new key is made
+//! ([`Failures`]), so an account is not left writing unsigned records for good. A day, because
+//! a fault can last hours and still pass (a domain laptop away from its network).
 //! [`key_status`] tells the application whether records are being signed, and why not.
 //!
 //! Deliberately not here: what is signed and how (`seal`), and any way to export, rotate or
@@ -298,7 +299,7 @@ fn load_or_create_at(
 /// How many sessions in a row must find the key unreadable, and over how long, before it is
 /// set aside and a new one made.
 const GIVE_UP_SESSIONS: u32 = 3;
-const GIVE_UP_SPAN: u64 = 10 * 60;
+const GIVE_UP_SPAN: u64 = 24 * 60 * 60;
 /// The file beside the key that counts them.
 const FAILURES: &str = "runs.key.failures";
 
@@ -306,7 +307,8 @@ const FAILURES: &str = "runs.key.failures";
 /// system would not give it back (on Windows, any failure of the Data Protection API but "bad
 /// data": a key protected by another account, a master key that is gone).
 ///
-/// One such failure may pass, so the key is left alone. But while it lasts no record is
+/// Such a failure may pass, even after hours (a domain account away from its network), so the
+/// key is left alone, for a day at least. But while it lasts no record is
 /// signed, and an unsigned move can never be undone; a failure that never passes would leave
 /// the account so for good, without a word. So the failures are counted in a small file
 /// beside the key, `<sessions> <first, in seconds> <digest of the key's file>`: once
@@ -940,11 +942,11 @@ mod tests {
     }
 
     /// The second review's case: the system never gives the key back (a key file brought over
-    /// from another profile). It is left alone for two sessions, and for a third that comes too
-    /// soon; then it is set aside, never removed, and a new key is made, so the account does
+    /// from another profile). It is left alone for two sessions, and for any number that come
+    /// within a day of the first; then it is set aside, never removed, and a new key is made, so the account does
     /// not stay unsigned for good.
     #[test]
-    fn a_key_the_system_never_gives_back_is_set_aside_after_three_sessions_and_a_new_one_made() {
+    fn a_key_the_system_never_gives_back_is_set_aside_after_three_sessions_over_a_day() {
         let dir = scratch("never");
         let old = load_or_create(&dir).expect("a key");
         let held = std::fs::read(dir.join(FILE)).expect("the key's file");
@@ -961,14 +963,19 @@ mod tests {
         assert!(try_at(1_001, false).is_err() && try_at(1_002, false).is_err());
         assert_eq!(counted(&dir), "1 1000");
         untouched();
-        // The second, and a third that comes within ten minutes of the first.
+        // The second, and a third that comes within a day of the first.
         assert!(try_at(1_100, true).is_err());
         assert_eq!(counted(&dir), "2 1000");
         let why = try_at(1_200, true).expect_err("too soon").to_string();
         assert!(why.contains("session 3 of 3"), "{why}");
         assert_eq!(counted(&dir), "3 1000");
         untouched();
-        // Ten minutes after the first: set aside, a new key, and the count gone.
+        // Many sessions through a long outage, up to a second short of a day: left alone.
+        for now in [1_000 + 10 * 60, 1_000 + 8 * 60 * 60, 1_000 + 86_400 - 1] {
+            assert!(try_at(now, true).is_err(), "{now}");
+        }
+        untouched();
+        // A day after the first: set aside, a new key, and the count gone.
         let new = try_at(1_000 + GIVE_UP_SPAN, false).expect("a new key");
         assert_ne!(new, old);
         assert_eq!(
@@ -977,7 +984,7 @@ mod tests {
             "set aside, not removed"
         );
         assert!(!dir.join(FAILURES).exists());
-        assert_eq!(try_at(9_999, true).expect("the new key"), new);
+        assert_eq!(try_at(99_999, true).expect("the new key"), new);
         UNWRAP_FAILS.with(|f| *f.borrow_mut() = None);
         let _ = std::fs::remove_dir_all(dir);
     }
