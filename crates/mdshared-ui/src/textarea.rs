@@ -67,6 +67,12 @@
 //! * While an input method composes (a preedit is shown), Enter and Escape belong to it: they
 //!   are taken and do nothing here.
 //!
+//! "Ctrl" above is [`Mods::ctrl`](crate::keys::Mods), the primary modifier, with the Windows and
+//! Linux meanings. On a Mac the keys first go through [`crate::keys::text_key`], as the field's
+//! do: Option+Left, Right, Backspace and Delete go by word, Command+Left and Right to the visual
+//! line's ends, Command+Up and Down to the text's ends, and Control+A and Control+E to the
+//! line's ends. So a Mac has no key that scrolls a line and leaves the caret.
+//!
 //! A read-only area moves, selects, copies and finds, and refuses every edit.
 //!
 //! # Undo

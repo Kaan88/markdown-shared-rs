@@ -1,6 +1,6 @@
 //! Editing, undo and redo, the maximum length and a read-only area.
 
-use super::test_util::{Lcg, Rig, ctrl, ctrl_shift, none};
+use super::test_util::{Lcg, Rig, ctrl, ctrl_shift, none, word};
 use super::*;
 use crate::keys::KeyName;
 
@@ -99,17 +99,17 @@ fn backspace_and_delete_take_whole_clusters_and_words() {
     assert_eq!(r.a.text(), "b");
     let mut w = Rig::new("one two\nthree");
     w.a.set_caret(8);
-    w.key(KeyName::Backspace, ctrl());
+    w.key(KeyName::Backspace, word());
     assert_eq!(
         w.a.text(),
         "one twothree",
         "the line break is a word of its own"
     );
-    w.key(KeyName::Backspace, ctrl());
+    w.key(KeyName::Backspace, word());
     assert_eq!(w.a.text(), "one three");
-    w.key(KeyName::Delete, ctrl());
+    w.key(KeyName::Delete, word());
     assert_eq!(w.a.text(), "one ");
-    assert_eq!(w.key(KeyName::Delete, ctrl()), Outcome::Taken);
+    assert_eq!(w.key(KeyName::Delete, word()), Outcome::Taken);
 }
 
 #[test]
@@ -231,11 +231,11 @@ fn undoing_every_pseudo_random_edit_gives_the_first_text_and_redoing_them_the_la
                 r.typed(["x", "ü", " ", "日"][rng.below(4)]);
             }
             3 => {
-                let m = if rng.below(2) == 0 { none() } else { ctrl() };
+                let m = if rng.below(2) == 0 { none() } else { word() };
                 r.key(KeyName::Backspace, m);
             }
             4 => {
-                let m = if rng.below(2) == 0 { none() } else { ctrl() };
+                let m = if rng.below(2) == 0 { none() } else { word() };
                 r.key(KeyName::Delete, m);
             }
             5 => {

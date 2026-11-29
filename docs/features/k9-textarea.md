@@ -54,6 +54,9 @@ right-click menu. The application owns the focus, the frame, the find bar and th
   next stop, and `TabKey::MoveFocus` leaves Tab to the caller. Shift+Tab and Ctrl+Tab are always
   the caller's. Escape is always the caller's. While an input method composes, Enter and Escape
   are taken and do nothing, because they are the input method's.
+- **Keys on a Mac.** The area reads keys through `keys::text_key`, as the field does:
+  Option+Left, Right, Backspace and Delete go by word, Command+Left and Right to the line's ends,
+  Command+Up and Down to the text's ends. So the Mac has no Ctrl+Up/Down line scroll.
 - **Undo.** A step is the edits of one action, with the caret and selection before and after.
   Typing in one place joins the last step until the caret moves, until a line break or another
   kind of edit, or until a word starts after a space (so undo takes a word at a time). Runs of
@@ -169,5 +172,7 @@ fewer than 40 paragraphs, a keystroke at most 2, Ctrl+End fewer than 120 in all,
   module's. It was not run interactively, and nobody has typed in it, used an input
   method in it (Japanese, Chinese, Korean, Win+., dead keys) or resized it by hand. Not seen by
   a person.
-- Linux and macOS: the code has no platform part. It was not compiled for those targets here.
+- Linux and macOS: the only platform part is the key mapping above. CI runs the tests there; two
+  key tests failed on macOS because they sent Command where a Mac uses Option, and were fixed
+  from the log. The fix was type-checked for `x86_64-apple-darwin` on Windows, not run on a Mac.
 - Accessibility: the node was not tried with Narrator.
