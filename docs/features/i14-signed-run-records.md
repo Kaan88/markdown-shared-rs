@@ -138,6 +138,15 @@ path is inside when it is absolute, has no `..`, and lies below the library once
 resolved both (the rule `runs` already used for what it removes), so a folder in the library
 that is a symbolic link or a junction to somewhere else is outside.
 
+**The library's own files count too.** Undo takes a run's lines out of library files, and may
+put back the whole text a file had before the run (`added`). A library file lies directly in
+the library folder, but its name can be a symbolic link to a file anywhere, and the
+application's gate writes where the name leads. So for an unsigned record the group's library
+file and every file in `added` are among the paths that must lead inside the library, at the
+plan and again just before the gate is called. The gate is the application's and writes by
+path, so the second check narrows the moment a link could be put under the name and does not
+close it: that needs the applications' gates to open their files without following a link.
+
 **The check and the write are not one moment.** Undo plans, then writes; a program running
 beside it could put a junction or a symbolic link where one of the library's folders was in
 between, and a write by path would follow it. So for an unsigned record the file is not

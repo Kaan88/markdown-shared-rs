@@ -3791,6 +3791,12 @@ fn plan_of(record: &Record, library: &Path) -> (UndoPlan, Option<Reach>) {
             return (plan, None);
         }
     };
+    // For a record with no signature, the library files undo would rewrite must lead inside
+    // the library folder too: a name there can be a link (`runs/seal.rs`).
+    if let Some(why) = seal::library_files_refusal(record, library) {
+        plan.refusal = Some(why);
+        return (plan, None);
+    }
     // The original. Undo is the one thing that deletes, so it does not run unless the notes can
     // not be the only copy: the original is where it was, with the length and the digest it had.
     // A source in the Recycle Bin must be back for the same reason.
@@ -4178,9 +4184,13 @@ pub fn undo_with(
         } else {
             &[]
         };
-        let removed = match record.added.iter().find(|a| same_path(&a.file, file)) {
-            Some(added) => gate.remove_links_added(file, removals, headings, added),
-            None => gate.remove_links(file, removals, headings),
+        let removed = if !writes.may_rewrite(file) {
+            Err(confined::outside(file).to_string())
+        } else {
+            match record.added.iter().find(|a| same_path(&a.file, file)) {
+                Some(added) => gate.remove_links_added(file, removals, headings, added),
+                None => gate.remove_links(file, removals, headings),
+            }
         };
         match removed {
             Ok(()) => report.removed_links += removals.len(),

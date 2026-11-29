@@ -698,3 +698,121 @@ fn an_unsigned_undo_is_not_led_out_of_the_library_by_a_link_put_there_after_the_
     );
     assert_eq!(read(&signed.file), "one\n", "{report:?}");
 }
+
+/// A library file is in the library folder, but its name can be a link to a file anywhere,
+/// and undo rewrites library files through the application's gate, by path. For a record with
+/// no signature the group's file and the files whose text the record holds must lead inside.
+#[test]
+fn an_unsigned_record_does_not_have_undo_rewrite_a_library_file_that_leads_outside() {
+    let r = run("unsigned-libfile");
+    let outside = r.dir.join("elsewhere").join("victim.md");
+    write_file(&outside, "# Victim\n");
+    // The rule itself, whatever the reach says of such a record: the group's file, then a
+    // file of `added`, then both inside.
+    let mut record = r.record.clone();
+    assert_eq!(seal::library_files_refusal(&record, &r.library), None);
+    seal::forget(&record);
+    record.instruction = "never saved".to_string();
+    assert_eq!(standing(&record), Standing::Unsigned);
+    assert_eq!(
+        seal::library_files_refusal(&record, &r.library),
+        None,
+        "all inside"
+    );
+    assert!(
+        !record.added.is_empty(),
+        "the run kept the text before its add"
+    );
+    record.added[0].file = outside.clone();
+    let why = seal::library_files_refusal(&record, &r.library).expect("refused");
+    assert!(why.contains(&outside.display().to_string()), "{why}");
+    record.added.clear();
+    record.group.file = outside.clone();
+    let why = seal::library_files_refusal(&record, &r.library).expect("refused");
+    assert!(
+        why.contains(&outside.display().to_string()) && why.contains("not signed"),
+        "{why}"
+    );
+    // Undo refuses such a record whatever kind it says it is.
+    for kind in [Kind::Split, Kind::Markdown, Kind::Links, Kind::Notes] {
+        record.kind = kind;
+        assert!(prepare(&record, &r.library).refusal.is_some(), "{kind:?}");
+    }
+    // A record with no group has no library file, and an empty path is no file to check.
+    record.group.file = PathBuf::new();
+    assert_eq!(seal::library_files_refusal(&record, &r.library), None);
+
+    // And on the disk: the group's own file replaced by a link to a file outside that holds
+    // the same text. Undo refuses, and the file outside keeps the run's lines.
+    let with_lines = read(&r.group);
+    std::fs::write(&outside, &with_lines).expect("the same text");
+    std::fs::remove_file(&r.group).expect("removed");
+    #[cfg(unix)]
+    let linked = std::os::unix::fs::symlink(&outside, &r.group).is_ok();
+    #[cfg(windows)]
+    let linked = std::os::windows::fs::symlink_file(&outside, &r.group).is_ok();
+    #[cfg(not(any(unix, windows)))]
+    let linked = false;
+    if !linked {
+        // No leave to make a file link here (Windows without developer mode).
+        return;
+    }
+    unsign(&r.record_path);
+    let loaded = read_later(&r.record_path, &r.library, &r.record);
+    let why = prepare(&loaded, &r.library).refusal.expect("refused");
+    assert!(why.contains("not signed"), "{why}");
+    let report = undo(&r.record_path, &loaded, &r.library, &mut TestGate::new());
+    assert!(report.refusal.is_some() && report.removed_links == 0);
+    assert_eq!(read(&outside), with_lines);
+    assert!(r.copy.exists());
+    let _ = std::fs::remove_file(&r.group);
+}
+
+/// The same asked again when undo is about to call the gate: a library file that led inside
+/// when undo planned and leads outside now is not handed to the gate.
+#[test]
+fn an_unsigned_undo_does_not_hand_the_gate_a_library_file_that_leads_outside_by_then() {
+    let r = run("unsigned-libfile-late");
+    let outside = r.dir.join("elsewhere").join("victim.md");
+    let with_lines = read(&r.group);
+    write_file(&outside, &with_lines);
+    // Whether a file link can be made here at all.
+    let probe = r.dir.join("probe.md");
+    #[cfg(unix)]
+    let can = std::os::unix::fs::symlink(&outside, &probe).is_ok();
+    #[cfg(windows)]
+    let can = std::os::windows::fs::symlink_file(&outside, &probe).is_ok();
+    #[cfg(not(any(unix, windows)))]
+    let can = false;
+    if !can {
+        return;
+    }
+    let _ = std::fs::remove_file(&probe);
+    unsign(&r.record_path);
+    let loaded = read_later(&r.record_path, &r.library, &r.record);
+    assert_eq!(prepare(&loaded, &r.library).refusal, None);
+    let swap = {
+        let (group, outside) = (r.group.clone(), outside.clone());
+        move || {
+            std::fs::remove_file(&group).expect("removed");
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(&outside, &group).expect("a link");
+            #[cfg(windows)]
+            std::os::windows::fs::symlink_file(&outside, &group).expect("a link");
+        }
+    };
+    seal::AFTER_PLAN.with(|hook| *hook.borrow_mut() = Some(Box::new(swap)));
+    let mut gate = TestGate::new();
+    let report = undo(&r.record_path, &loaded, &r.library, &mut gate);
+    assert_eq!(read(&outside), with_lines, "{report:?}");
+    assert!(gate.removed.is_empty(), "the gate was not called");
+    assert_eq!(report.removed_links, 0);
+    assert!(
+        report
+            .failures
+            .iter()
+            .any(|f| f.why.contains("not inside the library")),
+        "{report:?}"
+    );
+    let _ = std::fs::remove_file(&r.group);
+}

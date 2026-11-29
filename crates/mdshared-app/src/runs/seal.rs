@@ -122,8 +122,8 @@ fn refusal<'a>(
     }
 }
 
-/// [`refusal`] for every kind of run but a move, which names its files in its own way: the
-/// originals a rewrite or a run of parts puts back, and what "Move them in" took away.
+/// [`refusal`] for every kind of run but a move ([`move_refusal`]), asked before anything else:
+/// the originals a rewrite or a run of parts puts back, and what "Move them in" took away.
 pub(super) fn refusal_of(record: &Record, library: &Path) -> Option<String> {
     let originals = record.originals.iter().map(|o| o.path.as_path());
     match record.kind {
@@ -137,10 +137,22 @@ pub(super) fn refusal_of(record: &Record, library: &Path) -> Option<String> {
                 .map(|r| r.path.as_path())
                 .chain(originals),
         ),
-        // These remove what the run made and take lines out of the library's own files, all
-        // inside the reach undo checks for itself; they write nowhere else.
+        // These remove what the run made, inside the reach undo checks for itself, and take
+        // lines out of the library's files ([`library_files_refusal`]).
         _ => refusal(record, library, None),
     }
+}
+
+/// [`refusal`] for the library files undo rewrites to take a run's lines out: the group's
+/// file, and every file the record holds the text of from before the run (`added`), which
+/// undo may put back whole. Asked once undo's own check of the record's reach has passed,
+/// which says a library file lies directly in the library folder; this adds that its name is
+/// not a link to a file somewhere else, since the application's gate writes where it leads.
+pub(super) fn library_files_refusal(record: &Record, library: &Path) -> Option<String> {
+    let files = std::iter::once(record.group.file.as_path())
+        .chain(record.added.iter().map(|a| a.file.as_path()))
+        .filter(|file| !file.as_os_str().is_empty());
+    refusal(record, library, files)
 }
 
 /// Why the undo of a move does not act on `record`: its signature is not ours, or it has none.
@@ -189,6 +201,16 @@ impl<'a> Writes<'a> {
         Writes {
             confined_to: (standing(record) != Standing::Signed).then_some(library),
         }
+    }
+
+    /// Whether the library file `file` may be handed to the application's gate to be rewritten
+    /// now: always for a signed record, and for one with no signature only while the name
+    /// still leads to a file inside the library folder. Asked again just before the gate is
+    /// called, since the plan was made a while ago; the gate writes by path, so this narrows
+    /// the moment a link could be put under the name and does not close it.
+    pub(super) fn may_rewrite(&self, file: &Path) -> bool {
+        self.confined_to
+            .is_none_or(|library| in_library(library, file))
     }
 
     /// Makes `path` with `bytes` when nothing has its name: never over a file.
