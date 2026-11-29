@@ -12,6 +12,13 @@
 //! [`Look::open`](crate::controls::button::Look::open), which draws the pressed fill whatever
 //! the pointer is doing.
 //!
+//! The open menu sits over other content: give it pointer events first
+//! ([`Menu::route_pointer`], [`Menu::click`], [`Menu::route_wheel`]), do not pass on what it
+//! says is `over` it, and clear the hover underneath when it opens
+//! ([`popup`](crate::popup)). A press on the button while its menu is open is
+//! [`Outside`](crate::submenu::Outcome::Outside): close the menu and keep the press, so the
+//! button does not open it again.
+//!
 //! Deliberately not here: the menu's items, its keyboard (the `Menu` has `step`, `pointer` and
 //! `chosen`), Escape to close it (the menu's scope does that), a menu that follows the button
 //! when the window scrolls or moves (the caller places it each frame, which is what `Menu::around`

@@ -13,6 +13,12 @@
 //! [`ConfirmationLayout`] and the `*_with_confirmation` methods. They return a
 //! [`Confirmation`] so the caller can keep edits local until the picker is applied.
 //!
+//! The popup sits over other content: give it a move first
+//! ([`Picker::route_pointer_with_confirmation`], or [`Flyout::route_pointer`] for a popup
+//! without the buttons), do not pass on what is `over` it, and clear the hover underneath when
+//! it opens ([`popup`](crate::popup)). With the buttons, a press outside applies; keep that
+//! press from what is under it.
+//!
 //! The colour is kept as HSV, and the hex is made from it, never the other way round while the
 //! user works: so a drag through grey or black keeps the hue (and through black the saturation)
 //! that the square was showing, where a colour read back from its hex would have lost them. A
