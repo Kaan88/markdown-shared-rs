@@ -52,8 +52,9 @@ each subpixel toward the pixel's mean, as the hidden TS5 switch did.
 
 **Caching and lifetime.** The DirectWrite objects live in a per-thread cache, made on the first
 miss: an isolated factory (nothing registered in the process's shared one), the loader, the
-rendering parameters, and up to 256 font faces (the cache starts over past that; a face
-DirectWrite refused is remembered as refused). Engines hold none of it, so a `TextEngine` stays
+rendering parameters, and up to 256 font faces (the caches start over past that; a face
+DirectWrite refused is remembered apart, up to 1024, and does not count). A factory that could
+not be made is tried again after 1000 glyphs. Engines hold none of it, so a `TextEngine` stays
 `Send`. `DWriteCreateFactory` needs no COM initialisation and none is done. The loader is
 unregistered when the thread's cache is dropped. Cache hits are as before: the blend tables of
 an entry are found by a short search in a list of inks; the mask blit is the same code.

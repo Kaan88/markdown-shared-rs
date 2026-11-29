@@ -14,8 +14,10 @@
 //! The DirectWrite objects live in a per-thread cache: an isolated factory (so nothing is
 //! registered with the process's shared one), an in-memory font file loader, the rendering
 //! parameters, one font file per font blob, and one font face per blob, face index and
-//! variable-font instance (up to 256; past that the caches start over with a new loader, which
-//! releases every file the old one held). The font bytes are not copied: DirectWrite reads
+//! variable-font instance (up to 256 faces or files; past that they start over with a new
+//! loader, which releases every file the old one held). A face DirectWrite refused is remembered
+//! apart, up to 1024 of them, so it neither counts as a face nor is asked for again when the
+//! faces start over. The font bytes are not copied: DirectWrite reads
 //! parley's own blob, kept alive by a small COM object that owns a clone of it for as long as
 //! DirectWrite holds the file. COM is not initialised:
 //! `DWriteCreateFactory` does not need it. Engines stay `Send`, since they hold none of this.
@@ -23,7 +25,8 @@
 //! Every failure gives `None` (a face DirectWrite cannot load, a factory too old for in-memory
 //! fonts or for variable instances, an error from any call, an empty texture), and the engine
 //! then draws the glyph with its own rasteriser; nothing is reported. A thread whose factory
-//! cannot be made stops asking.
+//! cannot be made leaves the next 1000 glyphs it is asked for to the toolkit and then tries
+//! again. A thread that is being torn down, its cache already gone, gets `None` too.
 //!
 //! Deliberately not here: colour glyphs (the engine keeps them on its own path before asking
 //! here), bold or oblique synthesis (the engine does neither), sideways and vertical text,
@@ -33,7 +36,7 @@ use super::Subpixel;
 use super::native::Blend;
 use parley::FontData;
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::mem::ManuallyDrop;
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FACTORY_TYPE_ISOLATED, DWRITE_FONT_AXIS_TAG, DWRITE_FONT_AXIS_VALUE,
@@ -64,8 +67,13 @@ pub(super) struct Glyph {
 const MAX_SIZE: f32 = 1024.0;
 /// The largest texture accepted, in pixels.
 const MAX_PIXELS: i64 = 4 << 20;
-/// Font faces kept per thread before the cache starts over.
+/// Font faces (and font files) kept per thread before the caches start over.
 const MAX_FACES: usize = 256;
+/// Refused faces remembered per thread before that memory is emptied.
+const MAX_REFUSED: usize = 1024;
+/// Glyphs left to the toolkit after a thread's factory could not be made, before it is tried
+/// again.
+const RETRY_AFTER: u32 = 1000;
 
 /// `glyph` of `font` at `size` device px, its pen `x_offset` px (0 to 1) right of a whole
 /// pixel, in variable-font instance `coords` (parley's normalised coordinates, one per axis, in
@@ -83,26 +91,46 @@ pub(super) fn rasterize(
     if !(size.is_finite() && size > 0.0 && size <= MAX_SIZE && x_offset.is_finite()) {
         return None;
     }
-    NATIVE.with(|cell| {
-        let mut state = cell.borrow_mut();
-        if matches!(*state, State::Unopened) {
-            *state = Native::open().map_or(State::Failed, State::Open);
-        }
-        let State::Open(native) = &mut *state else {
-            return None;
-        };
-        native.rasterize(font, coords, coords_key, glyph, size, x_offset, subpixel)
-    })
+    // `try_with`: a glyph drawn from another thread local's destructor, after this one is gone,
+    // falls back instead of panicking.
+    NATIVE
+        .try_with(|cell| {
+            let mut state = cell.borrow_mut();
+            let native = state.get(Native::open)?;
+            native.rasterize(font, coords, coords_key, glyph, size, x_offset, subpixel)
+        })
+        .ok()
+        .flatten()
 }
 
 thread_local! {
     static NATIVE: RefCell<State> = const { RefCell::new(State::Unopened) };
 }
 
-enum State {
+/// A thread's cache, made when first asked for. `T` is [`Native`] but in the tests.
+enum State<T = Native> {
     Unopened,
-    Failed,
-    Open(Native),
+    /// Opening failed; this many more glyphs are refused before the next try.
+    Failed(u32),
+    Open(T),
+}
+
+impl<T> State<T> {
+    /// The open cache, opening it with `open` if it is not and no refusals are left to give.
+    fn get(&mut self, open: impl FnOnce() -> Option<T>) -> Option<&mut T> {
+        match self {
+            State::Failed(left) if *left > 0 => {
+                *left -= 1;
+                return None;
+            }
+            State::Open(_) => {}
+            _ => *self = open().map_or(State::Failed(RETRY_AFTER), State::Open),
+        }
+        match self {
+            State::Open(open) => Some(open),
+            _ => None,
+        }
+    }
 }
 
 /// One thread's DirectWrite objects.
@@ -112,14 +140,18 @@ struct Native {
     loader: IDWriteInMemoryFontFileLoader,
     params: IDWriteRenderingParams,
     grey_contrast: f32,
-    /// Faces by font blob, face index and instance; `None` for one DirectWrite refused, so it
-    /// is not asked again.
-    faces: HashMap<(u64, u32, u64), Option<IDWriteFontFace>>,
+    /// Faces by font blob, face index and instance.
+    faces: HashMap<FaceKey, IDWriteFontFace>,
+    /// The faces DirectWrite refused, so that it is not asked again.
+    refused: HashSet<FaceKey>,
     /// The font file of each blob, with its type and face count, or `None` where DirectWrite
     /// refused it. The loader holds every file it made until it is released, so files are made
     /// once per blob and the loader is replaced when the caches start over.
     files: HashMap<u64, Option<File>>,
 }
+
+/// A font blob's id, a face index in it and a variable-font instance's key.
+type FaceKey = (u64, u32, u64);
 
 /// A font file DirectWrite read: the file, its face type, and how many faces it holds.
 #[derive(Clone)]
@@ -156,6 +188,7 @@ impl Native {
                 params,
                 grey_contrast,
                 faces: HashMap::new(),
+                refused: HashSet::new(),
                 files: HashMap::new(),
             })
         }
@@ -169,13 +202,24 @@ impl Native {
     ) -> Option<IDWriteFontFace> {
         let key = (font.data.id(), font.index, coords_key);
         if let Some(face) = self.faces.get(&key) {
-            return face.clone();
+            return Some(face.clone());
         }
-        if self.faces.len() >= MAX_FACES {
+        if self.refused.contains(&key) {
+            return None;
+        }
+        // Files as well as faces: a refused face may have left its file behind.
+        if self.faces.len() >= MAX_FACES || self.files.len() >= MAX_FACES {
             self.start_over();
         }
         let face = self.load(font, coords);
-        self.faces.insert(key, face.clone());
+        if let Some(face) = &face {
+            self.faces.insert(key, face.clone());
+        } else {
+            if self.refused.len() >= MAX_REFUSED {
+                self.refused.clear();
+            }
+            self.refused.insert(key);
+        }
         face
     }
 

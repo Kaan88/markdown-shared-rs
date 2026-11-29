@@ -385,3 +385,45 @@ fn many_faces_and_threads_do_not_leak_or_break() {
         assert!(h.join().unwrap());
     }
 }
+
+#[test]
+fn a_factory_that_could_not_be_made_is_tried_again_after_a_thousand_glyphs() {
+    let mut state: State<u8> = State::Unopened;
+    let mut tries = 0;
+    for _ in 0..2 * (RETRY_AFTER + 1) {
+        let got = state.get(|| {
+            tries += 1;
+            None
+        });
+        assert!(got.is_none());
+    }
+    assert_eq!(tries, 2);
+    // The next try succeeds, and what it made is kept: nothing opens again.
+    assert_eq!(state.get(|| Some(7)).copied(), Some(7));
+    assert_eq!(state.get(|| panic!("opened twice")).copied(), Some(7));
+}
+
+#[test]
+fn refused_faces_do_not_count_as_faces_and_are_not_asked_for_again() {
+    let (Some(font), Some(mut native)) = (windows_font("segoeui.ttf"), Native::open()) else {
+        eprintln!("skipped: Segoe UI or DirectWrite is unavailable");
+        return;
+    };
+    assert!(native.face(&font, &[], 0).is_some());
+    // As many refusals as the face cap holds, all of one blob that is no font.
+    let garbage = FontData::new(vec![0u8; 64].into(), 0);
+    for key in 0..MAX_FACES as u64 + 10 {
+        assert!(native.face(&garbage, &[], key).is_none());
+    }
+    assert_eq!(native.faces.len(), 1, "the good face was thrown out");
+    assert_eq!(native.refused.len(), MAX_FACES + 10);
+    // A refusal is remembered without reading the file again, and outlasts a fresh start.
+    native.start_over();
+    assert!(native.face(&garbage, &[], 0).is_none());
+    assert!(native.files.is_empty());
+    // The memory of refusals is bounded.
+    for key in 0..2 * MAX_REFUSED as u64 {
+        assert!(native.face(&garbage, &[], key).is_none());
+        assert!(native.refused.len() <= MAX_REFUSED);
+    }
+}
