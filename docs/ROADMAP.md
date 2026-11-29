@@ -391,3 +391,65 @@ F7 = L5, F8 = F7 (deferred); T1 = T1, T3 = T2, T6 = row damage, part of T1, T7 =
 
 - Menu radio marks in the check column (`menu` and `submenu`): implemented, merged in #94
   (`f56b237`). See [the radio mark feature](features/menu-radio-marks.md).
+
+## Caustica parity (maybe, owner 2026-11-29)
+
+Caustica is a path tracer in Rust whose UI is egui 0.37, drawn over a D3D12/Vulkan swapchain the
+renderer owns. It has about 20k lines of egui UI: six tabs of settings, an outliner, a timeline,
+floating windows (Statistics, Graph, Console, Assets), material thumbnails, and a gizmo and
+overlays drawn over the 3D viewport. The owner asked what this toolkit would need to match egui,
+or do better, for an app like it. **Every row is a maybe:** nothing is committed or ordered, and
+the owner has not decided to switch. Linux parity is needed for all of it (Caustica ships Windows
+and Linux builds), with no new system dependencies beyond what winit already needs.
+
+A throwaway spike drew Caustica's Render tab with this toolkit at `8f0c57a`, without `host`, and
+measured full repaints:
+
+| Scale | Panel size (px) | Mean | p95 | Upload |
+|---|---|---|---|---|
+| 1.0 | 340×1152 | 0.38 ms | 0.46 ms | 1.6 MB |
+| 1.5 | 510×1728 | 0.83 ms | 1.28 ms | 3.5 MB |
+| 2.0 | 680×2304 | 1.41 ms | 1.68 ms | 6.3 MB |
+
+The first frame took 16–18 ms, cold. A cleared 2560×1440 layer plus the panel took 2.1–2.6 ms
+(mean) and 14.8 MB per frame. The look was judged good; the gaps are below.
+
+**A. Embedding.** Without these the toolkit cannot be used in Caustica at all.
+
+| Id | What | Size | Risk | Builds on | Status |
+|---|---|---|---|---|---|
+| CA1 | **Draw into a caller-owned surface without `host`.** The app supplies events, a size and a scale, and gets back a premultiplied, sRGB-encoded RGBA bitmap, transparent where nothing was drawn, ready to upload as a texture and blend over a 3D image. Today's `Bitmap` is opaque BGRA | L | high | `gfx`, `Painter`, D3 (a fade that keeps frost's alpha mark) | maybe |
+| CA2 | **Damage rectangles out.** Each frame returns the changed regions, or none, so the app uploads only those; an idle frame costs nothing. Target: a slider drag redraws and uploads well under 0.2 ms at 1.5 scale | M | medium | K1's damage regions, CA1 | maybe |
+| CA3 | **Separately cached layers,** one per panel, popup or overlay, each repainting on its own and composited by the app in z-order | M | medium | CA1, CA2 | maybe |
+| CA4 | **An input adapter without `host`:** winit 0.30 events turned into the toolkit's events, reporting "wants pointer" and "wants keyboard" per event as egui does (so unused input reaches the 3D viewport), with the cursor shape, IME rectangle and clipboard requests handed back to the app | M | medium | `host`'s event reduction, `cursor`, K10's IME, `platform` clipboard | maybe |
+| CA5 | **Per-frame scale changes** (per-monitor DPI) with the caches staying valid | S | medium | CA1, glyph and layout caches | maybe |
+
+**B. Widgets egui has that Caustica uses.**
+
+| Id | What | Size | Risk | Builds on | Status |
+|---|---|---|---|---|---|
+| CA6 | **A number field like egui's DragValue:** drag to scrub, click to type, range clamping, logarithmic scale, decimals, a unit suffix, Shift and Ctrl for fine and coarse steps; and a slider paired with an editable value box | M | low | `textfield`, `slider`, `controls` | maybe |
+| CA7 | **Floating windows inside one native window:** movable, resizable, collapsible, a title bar with close, z-order and bring to front, clamped to the area, size and position saved. Docking would beat egui but is not required | L | medium | `focus` scopes, `splitter`, CA3 | maybe |
+| CA8 | **A multi-line text area** for the console, an AI chat panel and the script field | — | — | K9 `textarea` (#111) | covered by K9 |
+| CA9 | **A plot:** line series with axes, a hover readout, zoom and pan (egui_plot's job), for frame-time graphs and histograms | M | low | `viewport`, `Painter` paths | maybe |
+| CA10 | **The colour picker with HDR linear values:** intensity above 1, a Kelvin row, hex and RGB fields | M | low | `colour_picker` | maybe |
+| CA11 | **Images the app updates every frame** without preparing them again (material-ball thumbnails, a video preview): `Picture` with a cheap pixel update | S | low | K14 pictures | maybe |
+| CA12 | **Context menus on any region, submenus, and tooltips that hold widgets,** not only text | S | low | `menu`, `submenu` (L1), `tooltip`, `flyout` | maybe (menus and submenus exist) |
+| CA13 | **A tree with drag reordering and reparenting** for the outliner, with Ctrl and Shift multi-select | M | low | `outline` (#104), `dnd` (K8), `select` | maybe |
+| CA14 | **Modal dialogs over the app area,** with focus trapped inside them | S | low | `overlay`, `focus` scopes | maybe (scopes exist) |
+
+**C. Porting cost.** The biggest factor in whether a switch happens.
+
+| Id | What | Size | Risk | Builds on | Status |
+|---|---|---|---|---|---|
+| CA15 | **A thin immediate-mode layer over the retained models**, such as `ui.slider("Bounces", &mut v, 1..=32)`, `ui.checkbox`, `ui.combo`, `ui.collapsing`, with automatic ids and row/column auto-layout; the layer keeps widget state under the hood. With it, porting 20k lines of egui is mostly mechanical; without it, it is a rewrite | L | high | `layout` (K5), every widget model | maybe |
+| CA16 | **A widget gallery example and a contact sheet** covering every item above, as `controls_specimen` does now | S | low | everything above | maybe |
+
+**D. Where it could beat egui** (worth keeping in mind, not required):
+
+- The text is already crisper than egui's greyscale text; on Windows TS6 renders glyphs with
+  DirectWrite.
+- Motion and accessibility (AccessKit) are already better.
+- The Fluent palette and tokens.
+- If CA1–CA3 are done well, the idle cost of a damage-tracked UI is lower than egui's
+  re-tessellation every frame.
