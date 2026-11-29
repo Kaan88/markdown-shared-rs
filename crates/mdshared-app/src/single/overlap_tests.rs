@@ -149,7 +149,7 @@ fn legacy_first_is_detected_without_payload_and_registration_waits_for_exit() {
     ));
     let (waiting, release) = pause_legacy();
     let rx = listen_on(APP, &settings, waiting);
-    assert!(matches!(discovery(&settings), Discovery::Deferred));
+    assert!(matches!(settled(&settings), Discovery::Deferred));
     assert!(!authenticated_port_file(&settings).exists());
     old_listener.set_nonblocking(true).unwrap();
     let mut probes = 0;
@@ -176,10 +176,11 @@ fn legacy_first_is_detected_without_payload_and_registration_waits_for_exit() {
     remove(path);
 }
 
-/// A clock whose first pause on the deferred worker waits for `release`. Pauses on the
-/// thread that made it are the claim's retries while `serve` runs: they wait for real, as
-/// the system clock would, and leave the gate to the worker. On Unix a lock briefly shared
-/// with a process another test is starting can make the claim retry.
+/// A clock whose first pause on the deferred worker waits for `release`, or for the test
+/// to end. Pauses on the thread that made it are the claim's retries while `serve` runs:
+/// they wait for real, as the system clock would, and leave the gate to the worker. On
+/// Unix a lock briefly shared with a process another test is starting can make the claim
+/// retry (see [`settled`]).
 fn pause_legacy() -> (impl Clock, std::sync::mpsc::Sender<()>) {
     let (release, gate) = channel();
     let gate = std::sync::Mutex::new(Some(gate));
@@ -188,11 +189,58 @@ fn pause_legacy() -> (impl Clock, std::sync::mpsc::Sender<()>) {
         if std::thread::current().id() == caller {
             std::thread::sleep(delay);
         } else if let Some(gate) = gate.lock().unwrap().take() {
-            gate.recv_timeout(READ_DEADLINE).unwrap();
+            // No time limit here: a slow test is not the worker's failure, and a test that
+            // fails drops `release`, which ends this wait.
+            _ = gate.recv();
         }
         clock.advance(delay);
     });
     (waiting, release)
+}
+
+/// The registration state for `settings` once no claim holds the publishing gate, waiting
+/// at most [`STARTUP`]. A claim holds the gate exclusively for a moment. On Unix the lock
+/// belongs to the open file, and a process that another test starts in that moment shares
+/// every open file from its fork until its exec closes them (an exec on macOS can be
+/// slow). Until then the gate stays held and discovery reads `Starting`, though the claim
+/// has let it go. The crate's own readers wait out `Starting` in the same way.
+fn settled(settings: &Path) -> Discovery {
+    let end = Instant::now() + STARTUP;
+    loop {
+        match discovery(settings) {
+            Discovery::Starting if retry(end, &mut std::thread::sleep) => {}
+            state => return state,
+        }
+    }
+}
+
+/// Runs `call` on a clock of its own whose pauses wait for real, and checks that it did
+/// not wait until its [`STARTUP`] deadline: a deferred listener is not waited for. A few
+/// pauses are allowed, for a gate that a starting process shares for a moment (see
+/// [`settled`]). The clock is not the worker's, so these pauses do not move its deadline.
+fn without_waiting<T>(call: impl FnOnce(Sleeping) -> T) -> T {
+    let time = ManualClock::new();
+    let start = time.now();
+    let result = call(Sleeping(time.clone()));
+    assert!(
+        time.now() - start < STARTUP,
+        "do not wait for a deferred listener"
+    );
+    result
+}
+
+/// A hand-moved clock whose pauses also take real time, so a lock held elsewhere can go.
+struct Sleeping(ManualClock);
+
+impl Clock for Sleeping {
+    fn now(&self) -> Instant {
+        self.0.now()
+    }
+
+    fn pause(&self, delay: Duration) {
+        std::thread::sleep(delay);
+        self.0.advance(delay);
+    }
 }
 
 #[test]
@@ -208,27 +256,34 @@ fn the_v2_listener_publishes_at_the_deadline_even_if_the_predecessor_releases_la
     let (next, step) = channel::<Duration>();
     let step = std::sync::Mutex::new(step);
     let clock = ManualClock::new();
+    let caller = std::thread::current().id();
     let waiting = clock.clone().with_pause(move |clock, delay| {
-        assert_eq!(delay, POLL);
-        paused.send(()).unwrap();
-        clock.advance(step.lock().unwrap().recv_timeout(READ_DEADLINE).unwrap());
+        // The claim's retries on this thread are not the worker's pauses (see pause_legacy).
+        if std::thread::current().id() == caller {
+            std::thread::sleep(delay);
+            clock.advance(delay);
+        } else {
+            assert_eq!(delay, POLL);
+            paused.send(()).unwrap();
+            // The test drives every step; if it fails, `next` is dropped and this wait ends.
+            if let Ok(step) = step.lock().unwrap().recv() {
+                clock.advance(step);
+            }
+        }
     });
     let rx = listen_on(APP, &settings, waiting);
     at_pause.recv_timeout(READ_DEADLINE).unwrap();
-    assert!(matches!(discovery(&settings), Discovery::Deferred));
+    assert!(matches!(settled(&settings), Discovery::Deferred));
     assert!(
         !authenticated_port_file(&settings).exists(),
         "no stale record"
     );
-    let no_wait = clock
-        .clone()
-        .with_pause(|_, _| panic!("do not wait for a deferred listener"));
-    assert!(exchange_on(&settings, |_| unreachable!(), &no_wait).is_none());
-    assert!(serve(APP, &settings, |_, _| unreachable!(), no_wait).is_none());
+    assert!(without_waiting(|clock| exchange_on(&settings, |_| unreachable!(), &clock)).is_none());
+    assert!(without_waiting(|clock| serve(APP, &settings, |_, _| unreachable!(), clock)).is_none());
     assert!(!wait_gone_on(&settings, Duration::ZERO, &clock));
     next.send(LEGACY_DEFER - POLL).unwrap();
     at_pause.recv_timeout(READ_DEADLINE).unwrap();
-    assert!(matches!(discovery(&settings), Discovery::Deferred));
+    assert!(matches!(settled(&settings), Discovery::Deferred));
     next.send(POLL).unwrap();
     await_publication(&rx);
     let first = Request::document("first", "");
