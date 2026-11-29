@@ -93,6 +93,7 @@ requests adding different features do not touch the same lines.
 - [ts-comparison-sheet.md](features/ts-comparison-sheet.md): The text-sharpness comparison sheet (`examples/text_sheet.rs`, TS2 to TS6)
 - [ts6-directwrite.md](features/ts6-directwrite.md): Glyphs rasterised by DirectWrite on Windows, on by default (`mdshared_text::text`, TS6)
 - [w1-window-host.md](features/w1-window-host.md): The window host for one window (`host`)
+- [w10-macos-tray.md](features/w10-macos-tray.md): The tray on macOS, and being told of a reopen (`tray`, `open_documents`)
 - [w8-accessibility.md](features/w8-accessibility.md): Accessibility for UI Automation (`a11y`)
 - [windows-file-identity.md](features/windows-file-identity.md): Windows file identity for filing note parts
 - [x10-page-switch-resize.md](features/x10-page-switch-resize.md): A page switch that survives a resize (`PageTransition`)

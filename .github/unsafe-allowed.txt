@@ -40,5 +40,6 @@ crates/mdshared-ui/src/platform/ime.rs
 crates/mdshared-ui/src/platform/recycle.rs
 crates/mdshared-ui/src/shadow/wl.rs
 crates/mdshared-ui/src/snap.rs
+crates/mdshared-ui/src/tray/mac.rs
 crates/mdshared-ui/src/tray/win.rs
 crates/mdshared-ui/src/window_state.rs
