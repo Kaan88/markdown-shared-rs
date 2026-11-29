@@ -174,7 +174,7 @@ cargo build --release -p mdshared-md-engine --features test-hooks
 cargo test --release -p mdshared-md-render --lib stalled -- --ignored
 ```
 
-The watchdog test is compiled only with the feature (`#![cfg(feature = "test-hooks")]`); the
+CI's Linux job runs these three as its last step. The watchdog test is compiled only with the feature (`#![cfg(feature = "test-hooks")]`); the
 renderer's deadline test says to build the engine so when it finds a plain one.
 
 **After: the memory limit.** The engine limits its own private memory at startup, before it
