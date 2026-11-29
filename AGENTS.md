@@ -74,7 +74,8 @@ cargo clippy --release -p mdshared-app --no-default-features --all-targets -- -D
 
 Run all ten before you say a code change is done. CI's Linux job also runs two scripts first,
 `bash .github/scripts/check-catalogue.sh` and `bash .github/scripts/check-unsafe.sh` (the
-`unsafe` rule below); run them from the repository root. Keep `host` without `a11y` for the host's
+`unsafe` rule below); run them from the repository root. It ends with the engine's hook tests
+([docs/CI.md](docs/CI.md)). Keep `host` without `a11y` for the host's
 non-accessibility build, and keep the preview server and no-defaults `mdshared-app` checks
 separate so the UI build cannot turn on `mdshared-app`'s default features. The Windows job also
 runs the host's example for two seconds (`cargo run --release -p mdshared-ui --features host,a11y

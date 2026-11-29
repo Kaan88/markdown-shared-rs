@@ -12,8 +12,8 @@ use mdshared_highlight as highlight;
 use mdshared_text::{bitmap, text};
 
 pub use bitmap::Bitmap;
-pub use engine::{allow_engine_env, set_engine_path};
-pub use export::{ExportOptions, export_html};
+pub use engine::{allow_engine_env, set_engine_memory_limit, set_engine_path};
+pub use export::{ExportOptions, LocalImages, export_html, export_html_with_images};
 pub use image::{DecodedImage, decode_image};
 pub use layout::{
     AnimationTick, BlockBox, Code, DocumentRenderer, Frame, Gap, Hit, ImageStats, Jump, Options,

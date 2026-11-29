@@ -868,3 +868,108 @@ fn a_shell_session_a_full_screen_program_and_back() {
     assert_eq!(s.scrollback_line(1).unwrap().text(), "dir  file.txt");
     check(&s);
 }
+
+/// A screen in one of many states: size, scroll region, autowrap, insert mode, origin mode, a
+/// cursor somewhere, some text, and a narrow or a wide last character.
+fn repeat_setup(seed: &mut u64) -> (usize, usize, String) {
+    let mut next = |m: u64| {
+        *seed ^= *seed << 13;
+        *seed ^= *seed >> 7;
+        *seed ^= *seed << 17;
+        (*seed % m) as usize
+    };
+    let (cols, rows) = (1 + next(9), 1 + next(6));
+    let mut setup = String::new();
+    for i in 0..next(3 * (cols * rows) as u64 + 1) {
+        setup.push(char::from(b'a' + (i % 26) as u8));
+    }
+    if next(2) == 0 {
+        let top = 1 + next(rows as u64);
+        let bottom = top + next((rows - top + 1) as u64);
+        setup.push_str(&format!("\x1b[{top};{bottom}r"));
+    }
+    if next(4) == 0 {
+        setup.push_str("\x1b[?7l");
+    }
+    if next(4) == 0 {
+        setup.push_str("\x1b[4h");
+    }
+    if next(4) == 0 {
+        setup.push_str("\x1b[?6h");
+    }
+    setup.push_str(&format!(
+        "\x1b[{};{}H",
+        1 + next(rows as u64),
+        1 + next(cols as u64)
+    ));
+    setup.push(if next(3) == 0 { '漢' } else { 'x' });
+    (cols, rows, setup)
+}
+
+#[test]
+fn a_repeat_leaves_the_screen_and_cursor_of_printing_the_character_that_many_times() {
+    // The plain way to compute it: the character written out `n` times, as xterm does.
+    let mut seed = 0x2545_f491_4f6c_dd1du64;
+    for round in 0..3000 {
+        let (cols, rows, setup) = repeat_setup(&mut seed);
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        let n = 1 + (seed % 400) as usize; // 0 is the default, 1
+        let last = setup.chars().last().unwrap();
+        let mut repeated = Screen::new(cols, rows, 1000);
+        repeated.feed(format!("{setup}\x1b[{n}b").as_bytes());
+        let mut written = Screen::new(cols, rows, 1000);
+        written.feed(setup.as_bytes());
+        written.feed(last.to_string().repeat(n).as_bytes());
+        let what = format!("round {round}: {cols}x{rows} {setup:?} then {n}");
+        check(&repeated);
+        for r in 0..rows {
+            assert_eq!(repeated.line(r), written.line(r), "{what}, row {r}");
+        }
+        assert_eq!(repeated.cursor(), written.cursor(), "{what}");
+        assert!(
+            repeated.scrollback_len() <= written.scrollback_len(),
+            "{what}"
+        );
+        // What scrolled out is the same, except for lines full of the repeated character,
+        // of which the repeat may keep fewer.
+        let kept = |s: &Screen| -> Vec<Line> {
+            (0..s.scrollback_len())
+                .map(|i| s.scrollback_line(i).unwrap().clone())
+                .filter(|l| !l.text().trim_end().chars().all(|c| c == last))
+                .collect()
+        };
+        assert_eq!(kept(&repeated), kept(&written), "{what}");
+        // Typing on afterwards goes on in the same place.
+        repeated.feed(b"Z\r\nQ");
+        written.feed(b"Z\r\nQ");
+        for r in 0..rows {
+            assert_eq!(repeated.line(r), written.line(r), "{what}, after, row {r}");
+        }
+    }
+}
+
+#[test]
+fn a_huge_repeat_costs_the_screen_not_the_count() {
+    let mut huge = Screen::new(80, 24, 10_000);
+    huge.feed(b"ab\x1b[65535b");
+    let mut written = Screen::new(80, 24, 10_000);
+    written.feed(b"ab");
+    written.feed("b".repeat(65_535).as_bytes());
+    for r in 0..24 {
+        assert_eq!(huge.line(r), written.line(r), "row {r}");
+    }
+    assert_eq!(huge.cursor(), written.cursor());
+    // xterm would scroll 796 lines of `b` into the scrollback; the cap at most the screen's.
+    assert_eq!(written.scrollback_len(), 796);
+    assert!(huge.scrollback_len() <= 24 + 2, "{}", huge.scrollback_len());
+    // The count past what fills the screen is cut by whole rows: 65,535 - 80 * 26 = 63,455,
+    // and 63,455 % 80 = 15.
+    assert_eq!(huge.repeats(65_535, 'b'), 80 * 26 + 15);
+    assert_eq!(huge.repeats(0, 'b'), 0);
+    assert_eq!(
+        huge.repeats(usize::MAX, '漢'),
+        80 * 26 + (usize::MAX - 80 * 26) % 40
+    );
+}

@@ -230,12 +230,28 @@ pub fn beside_with(
     look: &Look,
 ) -> Placement {
     let look = look.sane();
+    beside_at(w, h, item, area, leftward, look.gap, item.y - look.pad)
+}
+
+/// The geometry under [`beside_with`], with the two numbers a look gives it passed plainly:
+/// `gap` between `item` and the menu, and `top`, where the menu's top edge goes before it is
+/// slid inside the area. [`overlay::beside`](crate::overlay::beside) places a bubble with it,
+/// with a `top` that centres the bubble on its anchor.
+pub(crate) fn beside_at(
+    w: f32,
+    h: f32,
+    item: Rect,
+    area: Rect,
+    leftward: bool,
+    gap: f32,
+    top: f32,
+) -> Placement {
     let room = room(area);
     let w = size(w).min(room.w);
     let shown = size(h).min(room.h);
     let (lo, hi) = (room.x, room.right());
-    let right = (item.right() + look.gap, false);
-    let left = (item.x - look.gap - w, true);
+    let right = (item.right() + gap, false);
+    let left = (item.x - gap - w, true);
     let order = if leftward {
         [left, right]
     } else {
@@ -249,7 +265,7 @@ pub fn beside_with(
             let x = if more_left { left.0 } else { right.0 };
             (push_in(x, w, lo, hi), more_left)
         });
-    let y = push_in(item.y - look.pad, shown, room.y, room.bottom());
+    let y = push_in(top, shown, room.y, room.bottom());
     Placement {
         rect: Rect::new(x, y, w, shown),
         left: went_left,

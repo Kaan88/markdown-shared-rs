@@ -1940,6 +1940,7 @@ dependencies = [
 name = "mdshared-md-engine"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "mdshared-md-engine-proto",
  "merman",
  "ratex-layout",
@@ -1947,6 +1948,7 @@ dependencies = [
  "ratex-svg",
  "ratex-types",
  "resvg",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
