@@ -1,4 +1,9 @@
 //! The engine ends itself when a job hangs, even if nobody is left to kill it.
+//!
+//! It needs the `MDV_ENGINE_STALL` hook, which only a build with the `test-hooks` feature has:
+//! `cargo test --release -p mdshared-md-engine --features test-hooks -- --ignored`.
+
+#![cfg(feature = "test-hooks")]
 
 use mdshared_md_engine_proto::{KIND_SVG, Request, write_request};
 use std::io::Write;

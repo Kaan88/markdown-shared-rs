@@ -67,6 +67,7 @@ requests adding different features do not touch the same lines.
 - [pieces-for-the-next-applications.md](features/pieces-for-the-next-applications.md): Pieces for the next applications (2026-11-24)
 - [purge-fast-track-smaller-pieces.md](features/purge-fast-track-smaller-pieces.md): The Purge fast track's smaller pieces (W5b, X8, P1, P2, P3, P5, P6)
 - [review-updater-textfields-plan-toggles.md](features/review-updater-textfields-plan-toggles.md): Independent review: updater, text fields, plan and task toggles
+- [r3-review-minors-36-38-45-51-52.md](features/r3-review-minors-36-38-45-51-52.md): Review minors the owner decided: close order, REP, local links, export images, engine limits
 - [rf3-image-scaled.md](features/rf3-image-scaled.md): `Image::scaled` without a full-size buffer
 - [roadmap-foundations-and-music-player-pieces.md](features/roadmap-foundations-and-music-player-pieces.md): The roadmap's foundations and music-player pieces (2026-11-24)
 - [settings-edit-menu-labels.md](features/settings-edit-menu-labels.md): Edit menu words for a settings form (`settings::Form::set_edit_labels`)

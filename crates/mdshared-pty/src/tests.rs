@@ -221,6 +221,52 @@ mod on_windows {
         }
     }
 
+    #[test]
+    fn dropping_the_terminal_returns_at_once_and_ends_a_child_that_shares_the_console() {
+        // PowerShell starts `cmd.exe` in `pause` on the same console and prints its id; then
+        // both wait. Dropping the terminal must not wait for either, and must end both.
+        let script = "$c = Start-Process cmd.exe -ArgumentList '/d','/c','pause' \
+                      -NoNewWindow -PassThru; Write-Output \"child=$($c.Id).\"; Start-Sleep 600";
+        let (mut pty, wakes) = start(Command::new("powershell.exe").args([
+            "-NoLogo",
+            "-NoProfile",
+            "-Command",
+            script,
+        ]));
+        let began = Instant::now();
+        let mut all = String::new();
+        let child: u32 = loop {
+            let _ = wakes.recv_timeout(Duration::from_millis(200));
+            all.push_str(&String::from_utf8_lossy(&pty.take_output()));
+            let found = all.split("child=").nth(1).and_then(|rest| {
+                let digits = rest.split('.').next()?;
+                digits.trim().parse().ok().filter(|_| rest.contains('.'))
+            });
+            if let Some(pid) = found {
+                break pid;
+            }
+            assert!(
+                began.elapsed() < LIMIT,
+                "no child id; output so far: {all:?}"
+            );
+        };
+        let pid = pty.pid();
+        assert!(process_exists(pid) && process_exists(child));
+
+        let dropping = Instant::now();
+        drop(pty);
+        assert!(
+            dropping.elapsed() < Duration::from_secs(5),
+            "the drop waited {:?}",
+            dropping.elapsed()
+        );
+        let began = Instant::now();
+        while process_exists(pid) || process_exists(child) {
+            assert!(began.elapsed() < LIMIT, "a program outlived its terminal");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
     fn process_exists(pid: u32) -> bool {
         let out = std::process::Command::new("tasklist")
             .args(["/fo", "csv", "/nh", "/fi", &format!("PID eq {pid}")])

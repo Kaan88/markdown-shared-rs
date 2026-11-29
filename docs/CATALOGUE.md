@@ -107,6 +107,10 @@ it with `mdshared_md_render::render` or keep a `DocumentRenderer` for a view tha
 See the [Markdown renderer README](../crates/mdshared-md-render/README.md) for dependencies,
 engine shipping and editor previews. The renderer does not run a window loop.
 
+**I want to export a page as HTML with images from outside its folder:** `export_html` takes
+local images only from inside `ExportOptions::base_dir`; for a document the user wrote, pass
+`LocalImages::Anywhere` to `mdshared_md_render::export_html_with_images`.
+
 **I want to draw into an exact-size preview pane:** use `DocumentRenderer::view_frame_sized`
 with the pane's device dimensions and pass the logical layout options separately. For a
 clipped whole page, set `Options::max_height` instead. Scroll bands use frame-relative device
@@ -120,9 +124,9 @@ without adding more wrappers.
 | `mdshared_md_core::{autolink, emoji, frontmatter, html, slug}` | Recognise bare links, shortcodes, front matter and HTML, and make heading anchors | `find_links`, `replace`, `take`, `Tokenizer`, `Slugger` |
 | `mdshared_md_core::{find, links, rich, select, tasks}` | Search the page, classify links and pictures, copy selected text as HTML and toggle task marks by their original file byte, even in lossy-decoded UTF-8; refuse ambiguous matches or literal `$$` in the page's prose; check for a regular file before opening (following links) and before reading | `find`, `classify_link`, `classify_image`, `selection_html`, `SpanChildren`, `word_range`, `document_boxes`, `toggle`, `toggle_in_file` |
 | `mdshared_md_core::tasks` (editor text) | Toggle task markers in already-decoded editor text up to the parser's decoded-text limit without raising the disk-read limit | `markers`, `toggle`, `limits::MAX_DECODED_BYTES` |
-| `mdshared-md-render` (`mdshared_md_render`) | Page layout, bounded bitmap drawing, animated images and export, with no window system; image paths and caller-supplied base directories are checked before probing, and layout uses one normalized scale | `DocumentRenderer`, `view_frame_sized`, `Options`, `render`, `render_slice`, `decode_image`, `export_html`, `set_engine_path` |
-| `mdshared-md-engine-proto` (`mdshared_md_engine_proto`) | Versionless request and reply frames between the renderer and the separate rasterizer | `Request`, `Reply`, `write_request`, `read_reply` |
-| `mdshared-md-engine` (`mdshared_md_engine`) | Separate process that draws SVG, TeX and Mermaid; its default SVG options do not load filesystem image references | `mdview-engine` binary; `options`, `render_svg`, `render_math`, `render_mermaid` |
+| `mdshared-md-render` (`mdshared_md_render`) | Page layout, bounded bitmap drawing, animated images and export, with no window system; image paths and caller-supplied base directories are checked before probing, and layout uses one normalized scale; HTML export takes local images only from inside the base folder unless the caller says `LocalImages::Anywhere`; the engine's memory limit is the caller's to set | `DocumentRenderer`, `view_frame_sized`, `Options`, `render`, `render_slice`, `decode_image`, `export_html`, `export_html_with_images`, `LocalImages`, `set_engine_path`, `set_engine_memory_limit` |
+| `mdshared-md-engine-proto` (`mdshared_md_engine_proto`) | Versionless request and reply frames between the renderer and the separate rasterizer, and the engine's memory-limit argument | `Request`, `Reply`, `write_request`, `read_reply`, `DEFAULT_MEMORY_LIMIT`, `MEMORY_LIMIT_ARG`, `memory_limit_from_args` |
+| `mdshared-md-engine` (`mdshared_md_engine`) | Separate process that draws SVG, TeX and Mermaid; its default SVG options do not load filesystem image references; it limits its own memory at startup (1 GiB unless `--memory-limit=<bytes>`); its stall hook exists only with the `test-hooks` feature | `mdview-engine` binary; `options`, `render_svg`, `render_math`, `render_mermaid` |
 | `mdshared-md-preview` (`mdshared_md_preview`) | Version 7 editor preview frames; `server` opts into the drawing loop | `Request`, `Update`, `wire::MAGIC`, `Server`, `serve` |
 
 ## Widgets (`mdshared-ui`)

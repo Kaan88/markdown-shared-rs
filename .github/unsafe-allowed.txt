@@ -11,6 +11,7 @@ crates/mdshared-app/src/single_mutex.rs
 crates/mdshared-app/src/single_mutex_tests.rs
 crates/mdshared-fetch/src/curl.rs
 crates/mdshared-fetch/src/winhttp.rs
+crates/mdshared-md-engine/src/limit.rs
 crates/mdshared-md-render/src/engine.rs
 crates/mdshared-pty/src/tests.rs
 crates/mdshared-pty/src/unix.rs

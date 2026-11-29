@@ -36,6 +36,29 @@ impl Screen {
         }
     }
 
+    /// How many of the `n` repeats REP asks for are printed: all of them when they are at most
+    /// what fills the screen, otherwise only as many as leave the same screen and cursor.
+    ///
+    /// xterm puts no cap of its own on REP: its `CASE_REP` (charproc.c) prints the character
+    /// `count` times, and the count is only bounded by the parameter's limit (65,535 here). So
+    /// 9 bytes would cost 65,535 prints. Once `cols * (rows + 2)` characters have been printed,
+    /// every row the writing reaches has been written over and the screen is periodic: each
+    /// further row's worth (`cols / width` characters with autowrap; any number without, since
+    /// the cursor then stays in the last column) gives the same screen and cursor, plus one more
+    /// line of the character in the scrollback. So the rest is taken modulo a row: the screen,
+    /// the cursor and its pending wrap are exactly xterm's; the scrollback gets fewer copies of
+    /// a line full of the character, never more, and the work is bounded by the grid.
+    pub(crate) fn repeats(&self, n: usize, c: char) -> usize {
+        let width = (char_width(c) as usize).max(1);
+        let per_row = (self.cols / width).max(1);
+        let settled = self.cols.saturating_mul(self.rows.saturating_add(2));
+        if n <= settled {
+            n
+        } else {
+            settled + (n - settled) % per_row
+        }
+    }
+
     pub(super) fn csi(&mut self, p: &Params, private: u8, inter: &[u8], last: u8) {
         let n = p.get_or(0, 1) as usize;
         match (private, inter, last) {
@@ -105,7 +128,7 @@ impl Screen {
             (0, [], b'Z') => (0..n.min(self.cols)).for_each(|_| self.back_tab()),
             (0, [], b'b') => {
                 if let Some(c) = self.last {
-                    (0..n).for_each(|_| self.print(c));
+                    (0..self.repeats(n, c)).for_each(|_| self.print(c));
                 }
             }
             (0, [], b'c') if p.get(0) == 0 => self.reply(b"\x1b[?1;2c"),
