@@ -245,8 +245,11 @@ sharing reads only, as a second line.
 
 Two things the tests turned up on the way. `SetFileInformationByHandle` takes a bare new name
 as relative to the process's current directory, and moved the file there; the native call is
-used instead, for which a bare name means the file's own folder, and a test checks that
-nothing lands in the current directory. And while a folder is held sharing reads only, other
+used instead, for which a bare name with no root directory means the file's own folder (the
+documented form of `FILE_RENAME_INFORMATION` for a rename within a folder), and a test checks
+that nothing lands in the current directory. Passing the held folder's handle as the root
+directory was tried and fails with a sharing violation: the system opens that folder to write
+to it, which the hold does not share. It would take holding the file's folder sharing writes. And while a folder is held sharing reads only, other
 programs cannot rename or create files in it: for the milliseconds of one write they get a
 sharing violation, in the library's folders that are on the way to the file.
 

@@ -276,9 +276,15 @@ fn remove_when_last_closed(file: &File) -> io::Result<()> {
 /// that name. A link under `name` is what goes, not the file it leads to.
 ///
 /// This is the system's own call (`NtSetInformationFile`), for which a name with no root
-/// directory and no separator means the file's own folder. The Win32 call over it
+/// directory and no separator means the file's own folder. Microsoft's page for
+/// `FILE_RENAME_INFORMATION` says so: "A simple file name. (The RootDirectory member is NULL.)
+/// In this case, the file is simply renamed within the same directory." The Win32 call over it
 /// (`SetFileInformationByHandle`) is not used: it turns such a name into a path first, relative
 /// to the process's current directory, and the file would be moved there.
+///
+/// The folder's handle is not passed as the root directory: that form names a target folder,
+/// which the system then opens to write to it, and the hold on the folder ([`Folder::open`],
+/// sharing reads only) refuses that with a sharing violation.
 fn rename_in_place(file: &File, name: &OsStr) -> io::Result<()> {
     let wide = one_name(name)?;
     let name_bytes = wide.len() * 2;
