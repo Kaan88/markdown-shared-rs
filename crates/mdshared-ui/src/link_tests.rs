@@ -22,7 +22,7 @@ fn painter<'a>(bmp: &'a mut Bitmap, gfx: &'a mut Gfx) -> Painter<'a> {
 /// A page with one link drawn on it, and the rectangle the link asked for.
 fn drawn(pal: &Palette, text: &str, look: Look) -> (Bitmap, Rect) {
     let mut bmp = Bitmap::new(PAGE_W as u32, PAGE_H as u32);
-    let mut gfx = Gfx::new();
+    let mut gfx = toolkit_gfx();
     let r = {
         let mut p = painter(&mut bmp, &mut gfx);
         p.fill(Rect::new(0.0, 0.0, PAGE_W, PAGE_H), pal.page);
@@ -33,11 +33,22 @@ fn drawn(pal: &Palette, text: &str, look: Look) -> (Bitmap, Rect) {
     (bmp, r)
 }
 
+/// A painter on the toolkit's own glyph rasteriser. These tests compare a link with plain text
+/// pixel for pixel, and the link clips its text to its rectangle: DirectWrite's ClearType masks
+/// (TS6) can reach a pixel past the measured advance, which the clip trims, so the identity holds
+/// only for masks that stay inside the advance. `directwrite_text_is_the_plain_text_inside_the_link`
+/// checks the DirectWrite drawing.
+fn toolkit_gfx() -> Gfx {
+    let mut gfx = Gfx::new();
+    gfx.set_directwrite(false);
+    gfx
+}
+
 /// A page with `text` drawn in `colour` at the link's place, and no underline or ring: what a
 /// link with that colour and no marks must draw.
 fn text_only(pal: &Palette, r: Rect, text: &str, colour: [u8; 3]) -> Bitmap {
     let mut bmp = Bitmap::new(PAGE_W as u32, PAGE_H as u32);
-    let mut gfx = Gfx::new();
+    let mut gfx = toolkit_gfx();
     {
         let mut p = painter(&mut bmp, &mut gfx);
         p.fill(Rect::new(0.0, 0.0, PAGE_W, PAGE_H), pal.page);
@@ -496,5 +507,57 @@ fn the_ink_replaces_the_accent() {
             "the underline is not in the ink"
         );
         assert!(longest_run(&over, pal.accent) < (r.w * 0.5) as usize);
+    }
+}
+
+/// With DirectWrite's glyphs (TS6, the default on Windows) a link at rest is the plain text in
+/// the accent inside its rectangle, and outside it nothing but the page: the clip trims at most a
+/// glyph's overhanging fringe, never anything of its own.
+#[test]
+fn directwrite_text_is_the_plain_text_inside_the_link() {
+    for pal in [&LIGHT, &DARK] {
+        let page = |draw: &dyn Fn(&mut Painter<'_>)| {
+            let mut bmp = Bitmap::new(PAGE_W as u32, PAGE_H as u32);
+            let mut gfx = Gfx::new();
+            gfx.set_directwrite(true);
+            {
+                let mut p = painter(&mut bmp, &mut gfx);
+                p.fill(Rect::new(0.0, 0.0, PAGE_W, PAGE_H), pal.page);
+                draw(&mut p);
+            }
+            bmp
+        };
+        let r = {
+            let mut bmp = Bitmap::new(PAGE_W as u32, PAGE_H as u32);
+            let mut gfx = Gfx::new();
+            let mut p = painter(&mut bmp, &mut gfx);
+            link_rect(&mut p, AT, DOWN, "Open the file")
+        };
+        let link = page(&|p| draw_link(p, pal, r, "Open the file", Look::default()));
+        let text = page(&|p| {
+            p.text(
+                Face::Ui,
+                LINK_TEXT,
+                r.x,
+                r.cy(),
+                "Open the file",
+                pal.accent,
+                r.w,
+            );
+        });
+        let blank = blank(pal);
+        let (x0, y0) = (r.x.round() as u32, r.y.round() as u32);
+        let (x1, y1) = (r.right().round() as u32, r.bottom().round() as u32);
+        let mut inked = 0;
+        for y in 0..PAGE_H as u32 {
+            for x in 0..PAGE_W as u32 {
+                let o = ((y * PAGE_W as u32 + x) * 4) as usize;
+                let inside = x >= x0 && x < x1 && y >= y0 && y < y1;
+                let want = if inside { &text } else { &blank };
+                assert_eq!(link.pixels[o..o + 4], want.pixels[o..o + 4], "{x},{y}");
+                inked += (inside && link.pixels[o..o + 4] != blank.pixels[o..o + 4]) as usize;
+            }
+        }
+        assert!(inked > 50);
     }
 }

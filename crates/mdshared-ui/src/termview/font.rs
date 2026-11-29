@@ -138,6 +138,20 @@ impl CellFont {
         self.engine.set_subpixel(subpixel);
     }
 
+    /// Whether the grid's glyphs are rasterised by DirectWrite (see
+    /// [`TextEngine::directwrite`]); on by default on Windows, always `false` elsewhere.
+    pub fn directwrite(&self) -> bool {
+        self.engine.directwrite()
+    }
+
+    /// Switches the grid's glyphs between DirectWrite's (`true`, Windows only) and the
+    /// toolkit's own rasteriser (`false`), for glyphs drawn from now on (see
+    /// [`TextEngine::set_directwrite`]). Cells, metrics and the box-drawing shapes do not
+    /// change; what is on screen is the caller's to repaint.
+    pub fn set_directwrite(&mut self, on: bool) {
+        self.engine.set_directwrite(on);
+    }
+
     /// Switches the text-sharpness comparison sheet's rendering candidates for the grid
     /// (`examples/text_sheet.rs`). Not part of the supported API: see
     /// [`mdshared_text::text::Experiment`].
