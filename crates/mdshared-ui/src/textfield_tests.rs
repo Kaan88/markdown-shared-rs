@@ -371,3 +371,65 @@ fn a_selection_is_drawn_without_a_caret() {
         "draw shows one"
     );
 }
+
+#[test]
+fn the_ime_area_is_the_painted_caret_after_shaping_and_scrolling() {
+    let area = Rect::new(8.0, 10.0, 85.0, 30.0);
+    let mut gfx = Gfx::new();
+    let mut field = TextField::new();
+    field.set_text("a long line that needs horizontal scrolling");
+    for scale in [1.0, 1.5] {
+        let draw = |gfx: &mut Gfx, field: &mut TextField, on| {
+            let mut bmp = Bitmap::new(160, 80);
+            let mut p = Painter::new(&mut bmp, gfx, scale);
+            p.fill(area, BACK);
+            let caret = field.draw_with_caret(&mut p, area, Face::Ui, 16.0, &COLORS, "", true, on);
+            (bmp, caret)
+        };
+        // At the end of composing, the viewport must scroll. When the IME moves its
+        // caret back to the beginning of the preedit, the real caret follows it.
+        let preedit = "temporary";
+        field.set_preedit(Preedit::new(preedit.into(), None));
+        let (on, end) = draw(&mut gfx, &mut field, true);
+        assert!(field.scroll > 0.0);
+        let (off, hidden) = draw(&mut gfx, &mut field, false);
+        assert_eq!(end, hidden);
+        let y = (area.cy() * scale).round() as u32;
+        let x = (end.x * scale).round() as u32;
+        assert_eq!(pixel(&on, x, y), COLORS.caret);
+        assert_ne!(pixel(&off, x, y), COLORS.caret);
+        field.set_preedit(Preedit::new(preedit.into(), Some((0, 0))));
+        let (_, start) = draw(&mut gfx, &mut field, true);
+        assert!(start.x < end.x);
+    }
+}
+
+#[test]
+fn the_field_underlines_preedit_without_committing_it_or_showing_secret_preedit() {
+    let mut field = TextField::new();
+    field.set_text("a");
+    field.set_preedit(Preedit::new("temporary".into(), None));
+    let pending = plain(&field, true, false);
+    let mut committed = field.clone();
+    assert!(committed.commit_ime("temporary"));
+    let normal = plain(&committed, true, false);
+    assert_eq!(field.text(), "a");
+    assert_eq!(committed.text(), "atemporary");
+    assert!(committed.preedit().is_none());
+
+    let mut rows = Vec::new();
+    for y in 0..pending.height {
+        for x in 0..pending.width {
+            if pixel(&pending, x, y) != pixel(&normal, x, y) {
+                assert_eq!(pixel(&pending, x, y), COLORS.text);
+                rows.push(y);
+            }
+        }
+    }
+    assert!(!rows.is_empty());
+    assert!(rows.iter().all(|&y| y == rows[0]), "one underline row");
+    field.set_secret(true);
+    let secret = plain(&field, true, false);
+    field.set_preedit(None);
+    assert_eq!(secret.pixels, plain(&field, true, false).pixels);
+}

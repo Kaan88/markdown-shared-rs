@@ -16,16 +16,15 @@ use super::child_focus::ChildFocus;
 use super::children::Children;
 use super::cx::{Cx, Shared};
 use super::frame::{Damage, Deadlines, Visibility, minimized, next_wake, present, wants_frame};
-use super::input::{Clicks, Held, button, clean_scale, click_slop, logical, wheel};
+use super::input::{Clicks, Held, button, clean_scale, click_slop, key, logical, wheel};
 use super::timers::NamedTimers;
-use super::{App, Button, Config, Event, KeyPress, Proxy, Wake};
+use super::{App, Button, Config, Event, Proxy, Wake};
 use crate::anim::Animator;
 use crate::corners::Corners;
 use crate::cursor::{Cursor, CursorState};
 use crate::frost::Frost;
 use crate::gfx::{Gfx, Painter, Rect};
 use crate::keys::Mods;
-use crate::textfield::Preedit;
 use crate::theme::LIGHT;
 use crate::{chrome, platform, snap, window};
 
@@ -109,6 +108,7 @@ pub fn run<A: App>(config: Config, app: A) -> Result<(), winit::error::EventLoop
         deadlines: Deadlines::default(),
         cursor: Cursor::Default,
         snap: None,
+        ime: Default::default(),
         backdrop: Backdrop::Off,
         veil: None,
         pal: LIGHT,
@@ -451,9 +451,12 @@ impl<A: App> Host<A> {
         }
     }
 
-    /// The cursor and the snap rectangle, after a call or a frame.
+    /// The cursor, snap rectangle and input method, after a call or a frame.
     fn sync_window(&mut self) {
         self.sync_cursor();
+        if let Some(win) = self.win.as_ref() {
+            self.st.ime.sync(&win.window, self.st.scale);
+        }
         if let Some(win) = self.win.as_ref()
             && self.snap_sent != Some(self.st.snap)
         {
@@ -896,19 +899,13 @@ impl<A: App> Host<A> {
                 event,
                 is_synthetic: false,
                 ..
-            } if event.state.is_pressed() => Event::Key(KeyPress {
-                name: crate::keys::key_name(&event.logical_key),
-                mods: self.st.mods,
-                text: event.text.as_ref().map(|t| t.to_string()),
-                repeat: event.repeat,
-            }),
-            WindowEvent::Ime(winit::event::Ime::Commit(text)) => Event::Text(text),
-            WindowEvent::Ime(winit::event::Ime::Preedit(text, cursor)) => {
-                Event::Preedit(Preedit::new(text, cursor))
-            }
-            WindowEvent::Ime(winit::event::Ime::Enabled | winit::event::Ime::Disabled) => {
-                Event::Preedit(None)
-            }
+            } if event.state.is_pressed() => key(
+                &event.logical_key,
+                self.st.mods,
+                event.text.as_deref(),
+                event.repeat,
+            ),
+            WindowEvent::Ime(ime) => return self.st.ime.event(ime),
             _ => return None,
         })
     }

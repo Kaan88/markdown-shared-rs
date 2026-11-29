@@ -7,7 +7,8 @@
 //! [`Painter::rich_text`](crate::gfx::Painter::rich_text). [`runs`] says where each run went, so
 //! a caller can put a [`wavy_underline`](crate::gfx::Painter::wavy_underline) under a misspelled
 //! word, a highlight behind a run, or a caret between two runs, without walking the layout
-//! again.
+//! again. [`draw_preedit`] draws a layout that includes temporary input-method text and marks
+//! where that text is, without editing the document.
 //!
 //! Deliberately not here: shaping, wrapping and alignment (parley does those), the font
 //! contexts (the caller keeps them, as it keeps the layout), hit testing a point to a byte, the
@@ -16,9 +17,60 @@
 pub use crate::gfx::Brush;
 pub use parley;
 
-use crate::gfx::Rect;
-use parley::{Layout, PositionedLayoutItem};
+use crate::gfx::{Painter, Rect, Rgb};
+use parley::{Affinity, Cluster, Cursor, Layout, PositionedLayoutItem, Selection};
 use std::ops::Range;
+
+/// Draws `layout` at `(x, y)` like [`Painter::rich_text`] and puts a one-device-pixel
+/// underline under the temporary input-method text at `bytes`. Shape the preedit into a
+/// temporary copy of the line or paragraph at the insertion point, not into the document.
+/// The caller owns the selection, caret and commit, and can shape the preedit in its current
+/// font and style. The underline follows the visual spans of the byte range, including
+/// wraps and changes in writing direction. Endpoints inside a shaped cluster include that
+/// cluster; an empty or reversed range only draws the layout.
+///
+/// The origin is in logical pixels and the layout in device pixels, just like
+/// [`Painter::rich_text`]. Both drawing and underline obey the painter's offset and clip.
+/// Returns the normal layout rectangle, not the underline's bounds.
+pub fn draw_preedit(
+    p: &mut Painter,
+    layout: &Layout<Brush>,
+    x: f32,
+    y: f32,
+    bytes: Range<usize>,
+    underline: Rgb,
+) -> Rect {
+    let scale = p.scale;
+    if !x.is_finite() || !y.is_finite() || !scale.is_finite() || scale <= 0.0 {
+        return Rect::new(x, y, 0.0, 0.0);
+    }
+    let bounds = p.rich_text(layout, x, y);
+    if bytes.is_empty() {
+        return bounds;
+    }
+    let end = Cluster::from_byte_index(layout, bytes.end - 1)
+        .map_or(bytes.end, |cluster| cluster.text_range().end);
+    let range = Selection::new(
+        Cursor::from_byte_index(layout, bytes.start, Affinity::Downstream),
+        Cursor::from_byte_index(layout, end, Affinity::Upstream),
+    );
+    let (dx, dy) = ((x * scale).round(), (y * scale).round());
+    range.geometry_with(layout, |span, i| {
+        if let Some(line) = layout.get(i) {
+            let base = (dy + line.metrics().baseline.round() + 2.0) / scale;
+            p.fill(
+                Rect::new(
+                    (dx + span.x0 as f32) / scale,
+                    base,
+                    (span.x1 - span.x0) as f32 / scale,
+                    1.0 / scale,
+                ),
+                underline,
+            );
+        }
+    });
+    bounds
+}
 
 /// One glyph run of a layout: the text it covers and the box it was placed in.
 ///
@@ -485,5 +537,185 @@ mod tests {
     #[test]
     fn nothing_comes_of_nothing() {
         assert!(runs(&layout("", 18.0, RED, |_| ())).is_empty());
+    }
+
+    #[test]
+    fn a_rich_preedit_marks_only_its_shaped_span_even_with_scale_offset_and_clip() {
+        use crate::gfx::Gfx;
+        use mdshared_text::Bitmap;
+        const MARK: Rgb = [11, 20, 220];
+
+        for scale in [1.0, 1.5] {
+            let mut gfx = Gfx::new();
+            let layout = layout("aa bb cc", 20.0 * scale, RED, |b| {
+                b.push(StyleProperty::Brush(BLUE), 3..5);
+            });
+            let boxes = runs(&layout);
+            let run = boxes.iter().find(|r| r.range == (3..5)).unwrap();
+            let sample = |gfx: &mut Gfx, bytes| {
+                let mut bmp = Bitmap::new(240, 100);
+                let mut p = Painter::new(&mut bmp, gfx, scale);
+                p.offset(8.0, 3.0);
+                let x = 1.25;
+                let y = 2.25;
+                let start = (x * scale).round() + run.rect.x;
+                // Deliberately clip off part of the underline at its first end.
+                p.clip(Rect::new((start + 2.0) / scale, 0.0, 130.0, 50.0));
+                let bounds = draw_preedit(&mut p, &layout, x, y, bytes, MARK);
+                let (ox, oy) = p.origin();
+                let row = (y * scale).round() as i32 + run.baseline.round() as i32 + 2 + oy;
+                let left = (start + 2.0).round() as i32 + ox;
+                let right = (start + run.rect.w).round() as i32 + ox;
+                (bmp, bounds, row, left..right)
+            };
+            let (marked, rect, row, span) = sample(&mut gfx, 3..5);
+            let (plain, plain_rect, _, _) = sample(&mut gfx, 0..0);
+            assert_eq!(rect, plain_rect);
+            assert!(!span.is_empty());
+            for (index, (a, b)) in marked
+                .pixels
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(plain.pixels.as_chunks::<4>().0)
+                .enumerate()
+            {
+                let (x, y) = (index as i32 % 240, index as i32 / 240);
+                if y == row && span.contains(&x) {
+                    assert_eq!(*a, [MARK[2], MARK[1], MARK[0], 255]);
+                    assert_ne!(a, b);
+                } else {
+                    assert_eq!(a, b, "{x},{y} at {scale}x");
+                }
+            }
+        }
+    }
+
+    const PREEDIT_INK: Rgb = [3, 201, 57];
+
+    fn preedit_bitmap(layout: &Layout<Brush>, bytes: Range<usize>) -> mdshared_text::Bitmap {
+        let mut bmp = mdshared_text::Bitmap::new(260, 160);
+        let mut gfx = crate::gfx::Gfx::new();
+        let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
+        draw_preedit(&mut p, layout, 0.0, 0.0, bytes, PREEDIT_INK);
+        bmp
+    }
+
+    // Read the underline under the midpoint of a run, independently of Parley's
+    // selection geometry (which is what the helper uses to position the underline).
+    fn marked_at_run_midpoint(bmp: &mdshared_text::Bitmap, run: &RunBox) -> bool {
+        let x = run.rect.cx().floor() as usize;
+        let y = run.baseline.round() as usize + 2;
+        let [r, g, b] = PREEDIT_INK;
+        bmp.pixels.as_chunks::<4>().0[y * bmp.width as usize + x] == [b, g, r, 255]
+    }
+
+    #[test]
+    fn a_wrapped_preedit_marks_the_selected_runs_on_both_lines() {
+        let mark = 3..8;
+        let width = layout("aa bb", 20.0, RED, |_| ()).width() + 1.0;
+        let mut layout = layout("aa bb cc dd", 20.0, RED, |b| {
+            b.push(StyleProperty::Brush(BLUE), mark.clone());
+        });
+        layout.break_all_lines(Some(width));
+        let boxes = runs(&layout);
+        let bmp = preedit_bitmap(&layout, mark.clone());
+
+        let mut selected_rows = Vec::new();
+        for run in &boxes {
+            let selected = mark.start <= run.range.start && run.range.end <= mark.end;
+            assert_eq!(marked_at_run_midpoint(&bmp, run), selected, "{run:?}");
+            if selected && !selected_rows.contains(&run.baseline) {
+                selected_rows.push(run.baseline);
+            }
+        }
+        assert_eq!(selected_rows.len(), 2);
+    }
+
+    #[test]
+    fn a_right_to_left_preedit_marks_the_visual_run_not_the_logical_side() {
+        let mark = 3..9;
+        let layout = layout("א אאא", 22.0, RED, |b| {
+            b.push(StyleProperty::Brush(BLUE), mark.clone());
+        });
+        let boxes = runs(&layout);
+        let left = boxes.iter().find(|r| r.range == mark).unwrap();
+        let right = boxes.iter().find(|r| r.range.start == 0).unwrap();
+        assert!(left.rect.x < right.rect.x);
+        let bmp = preedit_bitmap(&layout, mark);
+        assert!(marked_at_run_midpoint(&bmp, left));
+        assert!(!marked_at_run_midpoint(&bmp, right));
+    }
+
+    #[test]
+    fn a_preedit_cutting_through_a_cluster_underlines_the_whole_cluster() {
+        let whole = 2..5; // e followed by a combining acute accent.
+        let layout = layout("a e\u{301} z", 22.0, RED, |b| {
+            b.push(StyleProperty::Brush(BLUE), whole.clone());
+        });
+        let boxes = runs(&layout);
+        let cluster = boxes.iter().find(|r| r.range == whole).unwrap();
+        // A range starting and ending before the end of the cluster, even inside
+        // a UTF-8 character, must not collapse to an empty underline.
+        let cut = preedit_bitmap(&layout, 3..4);
+        assert!(marked_at_run_midpoint(&cut, cluster));
+        assert_eq!(cut.pixels, preedit_bitmap(&layout, whole).pixels);
+    }
+
+    #[test]
+    #[ignore = "writes a specimen for a person to look at"]
+    fn ime_specimen() {
+        use crate::gfx::{Face, Gfx};
+        use crate::textfield::{FieldColors, Preedit, TextField};
+        use crate::theme::{DARK, LIGHT};
+        use mdshared_text::Bitmap;
+        use std::path::PathBuf;
+
+        let out = std::env::var_os("CARGO_TARGET_DIR")
+            .map_or_else(|| PathBuf::from("../../target"), PathBuf::from)
+            .join("specimen");
+        std::fs::create_dir_all(&out).unwrap();
+        let mut gfx = Gfx::new();
+        for (theme, pal) in [("light", LIGHT), ("dark", DARK)] {
+            for scale in [1.0f32, 1.5] {
+                let mut bmp = Bitmap::new((360.0 * scale) as u32, (130.0 * scale) as u32);
+                let mut p = Painter::new(&mut bmp, &mut gfx, scale);
+                p.fill(Rect::new(0.0, 0.0, 360.0, 130.0), pal.page);
+                let frame = Rect::new(16.0, 18.0, 328.0, 40.0);
+                p.rbox(frame, 5.0, pal.field);
+                let mut field = TextField::new();
+                field.set_text("Letter: ");
+                field.set_preedit(Preedit::new("にほんご".into(), Some((0, 6))));
+                let colors = FieldColors {
+                    text: pal.text,
+                    placeholder: pal.muted,
+                    selection: pal.accent,
+                    caret: pal.accent,
+                };
+                field.draw_with_caret(
+                    &mut p,
+                    frame.inset(8.0),
+                    Face::Ui,
+                    17.0,
+                    &colors,
+                    "",
+                    true,
+                    true,
+                );
+                let [r, g, b] = pal.text;
+                let [ar, ag, ab] = pal.accent;
+                let layout = layout(
+                    "An inline temporary run.",
+                    20.0 * scale,
+                    [r, g, b, 255],
+                    |b| {
+                        b.push(StyleProperty::Brush([ar, ag, ab, 255]), 10..19);
+                    },
+                );
+                draw_preedit(&mut p, &layout, 24.0, 76.0, 10..19, pal.accent);
+                bmp.write_png(&out.join(format!("ime-{theme}-{scale}.png")))
+                    .unwrap();
+            }
+        }
     }
 }

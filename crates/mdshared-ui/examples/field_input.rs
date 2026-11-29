@@ -2,7 +2,10 @@
 //! calls: `event` for every event, `timer_fired` for its timer, `draw_menu` last. Try clicking,
 //! dragging past either end, double and triple clicks, Shift+click, a click in the padding left
 //! of the text (where an icon would be), right-click, Shift+F10, and switching windows in the
-//! middle of a drag. The second field's menu is in Turkish.
+//! middle of a drag. The second field's menu is in Turkish. On Windows, try a dead-key
+//! layout, the Win+. emoji panel and a Japanese, Chinese or Korean IME in each field.
+//! Switch editors and blur the window during composition. Click the background to leave
+//! text focus, or drag the window to a monitor at a different scale.
 //!
 //! `cargo run -p mdshared-ui --features host --example field_input`
 //! (`-- --seconds N` closes it after N seconds, for a smoke run.)
@@ -28,7 +31,7 @@ struct Field {
 struct Demo {
     gfx: Gfx,
     fields: [Field; 2],
-    focused: usize,
+    focused: Option<usize>,
     blink: Option<Duration>,
     quit_at: Option<Instant>,
 }
@@ -74,11 +77,20 @@ impl App for Demo {
         for i in 0..self.fields.len() {
             let a = area(cx, i);
             let f = &mut self.fields[i];
-            let outcome =
-                f.input
-                    .event(cx, &mut f.text, &mut self.gfx, a, self.focused == i, &event);
+            let outcome = f.input.event(
+                cx,
+                &mut f.text,
+                &mut self.gfx,
+                a,
+                self.focused == Some(i),
+                &event,
+            );
+            let menu_open = f.input.menu_open();
             if outcome == mdshared_ui::textfield::FieldOutcome::Focus {
-                self.focused = i;
+                self.focus_field(cx, Some(i));
+            }
+            if menu_open {
+                cx.set_ime_focus(None);
             }
             if outcome.taken() {
                 self.set_cursor(cx, &event);
@@ -88,8 +100,13 @@ impl App for Demo {
         match event {
             Event::PointerMove { .. } => self.set_cursor(cx, &event),
             Event::Key(k) if k.name == Some(KeyName::Tab) => {
-                self.focused = 1 - self.focused;
-                cx.request_redraw_all();
+                self.focus_field(cx, Some(self.focused.map_or(0, |i| 1 - i)));
+            }
+            Event::Press {
+                button: host::Button::Left,
+                ..
+            } => {
+                self.focus_field(cx, None);
             }
             Event::Focus(_) => cx.request_redraw_all(),
             Event::CloseRequested => cx.exit(),
@@ -130,7 +147,7 @@ impl App for Demo {
             selection: pal.accent,
             caret: pal.text,
         };
-        let focused = cx.focused();
+        let mut ime_caret = None;
         for i in 0..self.fields.len() {
             let a = area(cx, i);
             let f = &mut self.fields[i];
@@ -151,19 +168,26 @@ impl App for Demo {
                 a.frame().cy(),
                 pal.muted,
             );
-            f.text.draw_blinking(
+            let has_focus = self.focused == Some(i);
+            let focused = cx.focused() && has_focus;
+            let caret_on = f
+                .text
+                .blink_caret(cx.anim(), ("field", i), self.blink, focused);
+            let caret = f.text.draw_with_caret(
                 p,
-                cx.anim(),
-                ("field", i),
-                self.blink,
                 a.text().area,
                 Face::Ui,
                 15.0,
                 &colors,
                 "Type here",
-                focused && self.focused == i,
+                focused,
+                caret_on,
             );
+            if has_focus && !f.input.menu_open() {
+                ime_caret = Some(caret);
+            }
         }
+        cx.set_ime_focus(ime_caret);
         // The menus last, over everything.
         for f in &mut self.fields {
             f.input.draw_menu(p, &pal, window);
@@ -172,6 +196,20 @@ impl App for Demo {
 }
 
 impl Demo {
+    fn focus_field(&mut self, cx: &mut Cx<'_, ()>, next: Option<usize>) {
+        if self.focused != next {
+            if let Some(i) = self.focused {
+                cx.cancel_ime_composition();
+                self.fields[i].text.set_preedit(None);
+            }
+            if next.is_none() {
+                cx.set_ime_focus(None);
+            }
+            self.focused = next;
+            cx.request_redraw_all();
+        }
+    }
+
     fn set_cursor(&self, cx: &mut Cx<'_, ()>, event: &Event) {
         let Event::PointerMove { x, y } = *event else {
             return;
@@ -216,7 +254,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     label: "Turkish menu",
                 },
             ],
-            focused: 0,
+            focused: Some(0),
             blink: platform::caret_blink_time(),
             quit_at,
         },
