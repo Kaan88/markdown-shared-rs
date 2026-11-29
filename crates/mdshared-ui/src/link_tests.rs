@@ -543,8 +543,9 @@ fn directwrite_text_keeps_its_fringe_past_the_links_rectangle() {
                     let text = page(&|p| {
                         p.text(Face::Ui, LINK_TEXT, r.x, r.cy(), label, pal.accent, r.w);
                     });
+                    // Off Windows there is no DirectWrite, and the link clips at its rectangle.
                     assert!(
-                        link.pixels == text.pixels,
+                        !cfg!(windows) || link.pixels == text.pixels,
                         "{label:?} at {x}, scale {scale}: the link trimmed its text"
                     );
                     // How much of the text lies past the rectangle's right edge.
