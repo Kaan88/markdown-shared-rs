@@ -4,6 +4,7 @@
 //! the editing keys and a quiet disabled look.
 
 use super::*;
+use crate::anim::Animator;
 use crate::controls::button::high_contrast;
 use crate::cover::contrast;
 use crate::gfx::{Gfx, Rect};
@@ -811,4 +812,125 @@ fn the_damage_rect_holds_every_pixel_the_field_draws_and_nothing_for_nonsense() 
     ] {
         assert_eq!(field.damage_rect(bad), None, "{bad:?}");
     }
+}
+
+/// A field drawn without the window host: the caller's animator on a clock moved by hand, the
+/// blink as the caller read it from the system, and plain [`draw`] given a `bool`.
+struct Blinker {
+    field: FramedField,
+    anim: Animator,
+    clock: crate::anim::ManualClock,
+    blink: Option<Duration>,
+    focused: bool,
+}
+
+const HALF: Duration = Duration::from_millis(530);
+
+impl Blinker {
+    fn new() -> Blinker {
+        Blinker {
+            field: filled("alpha beta"),
+            anim: Animator::new(),
+            clock: crate::anim::ManualClock::new(),
+            blink: Some(HALF),
+            focused: true,
+        }
+    }
+
+    /// One frame `ms` later: whether the caret is on, and how long until the next deadline.
+    /// What is drawn is checked to be what [`draw`] draws with that `bool`.
+    fn frame(&mut self, ms: u64) -> (bool, Option<Duration>) {
+        use crate::anim::Clock;
+        self.clock.advance_ms(ms);
+        let now = self.clock.now();
+        self.anim.begin_frame(now);
+        let caret_on =
+            self.field
+                .field_mut()
+                .blink_caret(&mut self.anim, "field", self.blink, self.focused);
+        let look = Look {
+            focused: self.focused,
+            ..Look::default()
+        };
+        drawn(&LIGHT, &mut self.field, look, caret_on);
+        let next = self.anim.end_frame();
+        (caret_on, next.map(|at| at - now))
+    }
+}
+
+#[test]
+fn a_field_drawn_without_cx_blinks_at_the_deadlines_its_animator_gives() {
+    let mut b = Blinker::new();
+    assert_eq!(b.frame(0), (true, Some(HALF)));
+    // Drawn again early for something else: the same phase, and the rest of the wait.
+    assert_eq!(b.frame(200), (true, Some(Duration::from_millis(330))));
+    assert_eq!(b.frame(330), (false, Some(HALF)));
+    assert_eq!(b.frame(530), (true, Some(HALF)));
+    assert_eq!(b.frame(530), (false, Some(HALF)));
+}
+
+/// Something done to a field between two frames.
+type Act<'a> = &'a mut dyn FnMut(&mut FramedField);
+
+#[test]
+fn an_edit_or_a_caret_move_shows_the_caret_of_a_field_drawn_without_cx_again() {
+    use crate::textfield::FieldInput;
+    use std::time::Instant;
+
+    let mut b = Blinker::new();
+    let mut input = FieldInput::new();
+    let mut gfx = Gfx::new();
+    let none = Mods::default();
+    let acts: [(&str, Act<'_>); 5] = [
+        ("typing", &mut |f| {
+            type_key(f, "x");
+        }),
+        ("Backspace", &mut |f| {
+            f.key(&KeyName::Backspace, none, None, false, false);
+        }),
+        ("a caret key", &mut |f| {
+            f.key(&KeyName::Left, none, None, false, false);
+        }),
+        ("a press in the text", &mut |f| {
+            let area = f.input_area(R, 1.0);
+            let at = (f.text_rect(R).x + 2.0, R.cy());
+            let now = Instant::now();
+            input.press(f.field_mut(), &mut gfx, area, at, none, now);
+            input.release(f.field_mut(), &mut gfx, area, at, now);
+        }),
+        ("the clear button", &mut |f| {
+            f.clear();
+        }),
+    ];
+    b.frame(0);
+    for (what, act) in acts {
+        // Into the off phase, then the edit, drawn part of the way through it.
+        assert_eq!(b.frame(530), (false, Some(HALF)), "{what}");
+        act(&mut b.field);
+        assert_eq!(b.frame(100), (true, Some(HALF)), "{what}");
+    }
+}
+
+#[test]
+fn a_field_drawn_without_cx_is_steady_or_dark_with_nothing_to_wake_for() {
+    // The system's caret does not blink (`platform::caret_blink_time` gave `None`).
+    let mut off = Blinker::new();
+    off.blink = None;
+    assert_eq!(off.frame(0), (true, None));
+    assert_eq!(off.frame(530), (true, None));
+
+    // Motion is reduced.
+    let mut reduced = Blinker::new();
+    reduced.anim.set_system_reduced(true);
+    assert_eq!(reduced.frame(0), (true, None));
+    assert_eq!(reduced.frame(530), (true, None));
+
+    // Not focused, and a selection shown: no caret. Focus starts the blink with it shown.
+    let mut away = Blinker::new();
+    away.focused = false;
+    assert_eq!(away.frame(0), (false, None));
+    away.focused = true;
+    assert_eq!(away.frame(700), (true, Some(HALF)));
+    away.field.field_mut().select_all();
+    assert_eq!(away.frame(10), (false, None));
 }
