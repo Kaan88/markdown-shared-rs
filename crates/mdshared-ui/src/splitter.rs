@@ -62,6 +62,10 @@ pub struct Splitter {
     /// Whether dragging far into a pane's minimum closes it.
     snap_a: bool,
     snap_b: bool,
+    /// What a closed pane keeps of the area, in logical px: 0 unless
+    /// [`collapses_to`](Splitter::collapses_to) said otherwise.
+    strip_a: f32,
+    strip_b: f32,
     collapsed: Option<Side>,
     /// With the handle in hand: how far the pointer is from the cut, along the axis.
     grab: Option<f32>,
@@ -77,6 +81,8 @@ impl Splitter {
             min_b: 80.0,
             snap_a: false,
             snap_b: false,
+            strip_a: 0.0,
+            strip_b: 0.0,
             collapsed: None,
             grab: None,
         }
@@ -98,6 +104,30 @@ impl Splitter {
             Side::B => self.snap_b = true,
         }
         self
+    }
+
+    /// The same, with `side` keeping `px` of the area while it is closed instead of none: a
+    /// sidebar that folds down to a strip of icons. Without this a closed pane is 0 px, as it
+    /// always was. The strip is not held to the pane's least size (it is usually smaller) and
+    /// is never longer than the area; a size that is not a number, or is negative, is 0. Under
+    /// a drag a pane that [`snaps`](Self::snaps) closes half way between its least size and
+    /// the strip, and the handle of a closed pane lies over the strip's inner edge, where
+    /// dragging it away from the strip opens the pane again.
+    pub const fn collapses_to(mut self, side: Side, px: f32) -> Splitter {
+        match side {
+            Side::A => self.strip_a = px,
+            Side::B => self.strip_b = px,
+        }
+        self
+    }
+
+    /// What `side` keeps of the area while it is closed: 0 unless
+    /// [`collapses_to`](Self::collapses_to) gave it a strip.
+    pub fn collapsed_size(&self, side: Side) -> f32 {
+        clean(match side {
+            Side::A => self.strip_a,
+            Side::B => self.strip_b,
+        })
     }
 
     /// What the cut holds on to, with its number as it is now.
@@ -138,12 +168,14 @@ impl Splitter {
     }
 
     /// Where the cut is in an area `len` long: A's size, in whole px. A closed A puts it at 0,
-    /// a closed B at `len`.
+    /// a closed B at `len`; a closed pane that [`collapses_to`](Self::collapses_to) a strip
+    /// puts it that far from its end of the area, or at the other end in an area shorter than
+    /// the strip.
     pub fn position(&self, len: f32) -> f32 {
         let len = clean(len);
         match self.collapsed {
-            Some(Side::A) => 0.0,
-            Some(Side::B) => len,
+            Some(Side::A) => self.collapsed_size(Side::A).min(len).round(),
+            Some(Side::B) => (len - self.collapsed_size(Side::B).min(len)).round(),
             None => {
                 let at = match self.hold {
                     Hold::Ratio(r) => len * clean(r).min(1.0),
@@ -159,7 +191,8 @@ impl Splitter {
     /// and neither gives room to the handle, which is the strip [`GRIP`] wide over their
     /// meeting edge, for hit testing and for [`draw`]. A closed pane is an empty rectangle at
     /// its side of the area, and the handle then lies at the area's edge, still there to be
-    /// dragged back.
+    /// dragged back. A closed pane that [`collapses_to`](Self::collapses_to) a strip is that
+    /// strip, with the handle over its inner edge.
     pub fn rects(&self, area: Rect, axis: Axis) -> (Rect, Rect, Rect) {
         let (start, len) = Splitter::span(area, axis);
         let at = self.position(len);
@@ -198,7 +231,9 @@ impl Splitter {
 
     /// The pointer moved with the handle in hand: the cut follows it, stopping at each pane's
     /// least size. A pane that [`snaps`](Self::snaps) closes when the pointer is more than
-    /// half way into its least size and opens again when it comes back. Returns whether
+    /// half way into its least size and opens again when it comes back; when the pane
+    /// [`collapses_to`](Self::collapses_to) a strip, half way is between the least size and
+    /// the strip, and a pointer that has not left the strip leaves the pane closed. Returns whether
     /// anything changed (the caller lays out and redraws); false with no handle in hand.
     pub fn drag(&mut self, area: Rect, axis: Axis, x: f32, y: f32) -> bool {
         let Some(grab) = self.grab else {
@@ -211,9 +246,18 @@ impl Splitter {
             return false;
         }
         let before = (self.collapsed, self.position(len));
-        self.collapsed = if self.snap_a && want < clean(self.min_a) / 2.0 {
+        // Half way between the least size and the closed size: with no strip that is half the
+        // least size, as it always was. A strip also holds the pane closed until the pointer
+        // has left it, which matters for a strip as long as the least size or longer.
+        let strip_a = self.collapsed_size(Side::A);
+        let strip_b = self.collapsed_size(Side::B);
+        let half_a = (clean(self.min_a) + strip_a) / 2.0;
+        let half_b = (clean(self.min_b) + strip_b) / 2.0;
+        let in_a = want < half_a || (strip_a > 0.0 && want <= strip_a);
+        let in_b = want > len - half_b || (strip_b > 0.0 && want >= len - strip_b);
+        self.collapsed = if self.snap_a && in_a {
             Some(Side::A)
-        } else if self.snap_b && want > len - clean(self.min_b) / 2.0 {
+        } else if self.snap_b && in_b {
             Some(Side::B)
         } else {
             None
@@ -248,7 +292,8 @@ impl Splitter {
     }
 
     /// Closes `side` if it is open and opens it if it is closed, at the size it had: the
-    /// button and the shortcut that show and hide a sidebar. Closing one pane opens the other
+    /// button and the shortcut that show and hide a sidebar, or fold it to the strip
+    /// [`collapses_to`](Self::collapses_to) named. Closing one pane opens the other
     /// if that was the closed one.
     pub fn toggle_collapse(&mut self, side: Side) {
         self.collapsed = if self.collapsed == Some(side) {
@@ -318,7 +363,8 @@ fn clean(v: f32) -> f32 {
 /// cut, or the accent three device px wide when `hot` (the pointer is on it or it is in hand).
 /// Side by side this is [`pane::draw_splitter`](crate::pane::draw_splitter) on pane A's inner
 /// edge, pixel for pixel; stacked, it is the same look turned on its side. Nothing is drawn for
-/// a handle at the very edge of the area with its pane closed and not `hot`.
+/// a handle at the very edge of the area with its pane closed and not `hot`; a pane closed to
+/// a strip ([`Splitter::collapses_to`]) has its line as an open one has.
 pub fn draw(p: &mut Painter, pal: &Palette, rects: (Rect, Rect, Rect), axis: Axis, hot: bool) {
     let (a, _, b) = rects;
     if !hot && (a.w <= 0.0 || a.h <= 0.0 || b.w <= 0.0 || b.h <= 0.0) {
@@ -490,6 +536,156 @@ mod tests {
         assert!(shut.press(AREA, H, 101.0, 300.0));
         assert!(shut.drag(AREA, H, 301.0, 300.0));
         assert_eq!((shut.collapsed(), shut.hold()), (None, Hold::A(200.0)));
+    }
+
+    #[test]
+    fn a_pane_that_collapses_to_a_strip_keeps_it_and_opens_when_dragged_out_of_it() {
+        // Without the builder nothing changes: a closed pane is 0 px.
+        let plain = Splitter::new(Hold::A(240.0));
+        assert_eq!(
+            (plain.collapsed_size(Side::A), plain.collapsed_size(Side::B)),
+            (0.0, 0.0)
+        );
+        let mut s = Splitter::new(Hold::A(240.0))
+            .min(160.0, 200.0)
+            .snaps(Side::A)
+            .collapses_to(Side::A, 48.0);
+        assert_eq!(s.collapsed_size(Side::A), 48.0);
+        assert_eq!(s.rects(AREA, H).0.w, 240.0, "open, the strip says nothing");
+        // The button folds it to the strip and opens it at the size it had.
+        s.toggle_collapse(Side::A);
+        let (a, handle, b) = s.rects(AREA, H);
+        assert_eq!(a, Rect::new(100.0, 50.0, 48.0, 600.0));
+        assert_eq!(b, Rect::new(148.0, 50.0, 952.0, 600.0));
+        assert_eq!(handle.x, 145.0, "the handle is over the strip's inner edge");
+        assert_eq!(s.position(1000.0), 48.0);
+        assert!(s.hit(AREA, H, 148.0, 300.0) && !s.hit(AREA, H, 101.0, 300.0));
+        assert_eq!(
+            s.to_setting(),
+            "a:240;a",
+            "the line does not carry the strip"
+        );
+        // Taken at the strip's edge: along the handle nothing changes, and a little way out
+        // it is still the strip. Half way to the least size (104) it opens, at the least size.
+        assert!(!s.press(AREA, H, 101.0, 300.0), "the area's edge is not it");
+        assert!(s.press(AREA, H, 149.0, 300.0));
+        assert!(!s.drag(AREA, H, 149.0, 400.0));
+        assert!(!s.drag(AREA, H, 200.0, 300.0));
+        assert_eq!(s.collapsed(), Some(Side::A));
+        assert!(
+            !s.drag(AREA, H, 20.0, 300.0),
+            "into the strip: still the strip"
+        );
+        assert!(s.drag(AREA, H, 206.0, 300.0));
+        assert_eq!((s.collapsed(), s.rects(AREA, H).0.w), (None, 160.0));
+        assert!(s.drag(AREA, H, 401.0, 300.0));
+        assert_eq!((s.collapsed(), s.hold()), (None, Hold::A(300.0)));
+        // And shut again under the same drag, back to the strip, not to nothing.
+        assert!(s.drag(AREA, H, 204.0, 300.0));
+        assert_eq!((s.collapsed(), s.rects(AREA, H).0.w), (Some(Side::A), 48.0));
+        assert!(s.release());
+        assert_eq!(s.hold(), Hold::A(300.0), "the size it opens at is kept");
+        s.toggle_collapse(Side::A);
+        assert_eq!(s.rects(AREA, H).0.w, 300.0);
+
+        // The other side, stacked: a terminal that folds to its title bar.
+        let mut t = Splitter::new(Hold::B(200.0))
+            .snaps(Side::B)
+            .collapses_to(Side::B, 30.0);
+        t.toggle_collapse(Side::B);
+        let (a, handle, b) = t.rects(AREA, V);
+        assert_eq!((a.h, b.y, b.h), (570.0, 620.0, 30.0));
+        assert_eq!(handle.y, 617.0);
+        assert!(t.press(AREA, V, 300.0, 620.0));
+        assert!(!t.drag(AREA, V, 300.0, 640.0), "into the strip");
+        assert!(!t.drag(AREA, V, 300.0, 600.0), "not half way out yet");
+        assert!(t.drag(AREA, V, 300.0, 590.0));
+        assert_eq!((t.collapsed(), t.rects(AREA, V).2.h), (None, 80.0));
+        assert!(t.drag(AREA, V, 300.0, 400.0));
+        assert_eq!(t.hold(), Hold::B(250.0));
+        assert!(t.drag(AREA, V, 300.0, 5000.0));
+        assert_eq!((t.collapsed(), t.rects(AREA, V).2.h), (Some(Side::B), 30.0));
+        t.release();
+
+        // A strip as long as the least size or longer: closed until the pointer leaves it.
+        let mut wide = Splitter::new(Hold::A(240.0))
+            .min(40.0, 40.0)
+            .snaps(Side::A)
+            .collapses_to(Side::A, 60.0);
+        wide.toggle_collapse(Side::A);
+        assert!(wide.press(AREA, H, 160.0, 300.0));
+        assert!(!wide.drag(AREA, H, 160.0, 350.0), "along the handle");
+        assert!(wide.drag(AREA, H, 161.0, 300.0));
+        assert_eq!((wide.collapsed(), wide.hold()), (None, Hold::A(61.0)));
+        assert!(wide.drag(AREA, H, 160.0, 300.0));
+        assert_eq!(wide.collapsed(), Some(Side::A));
+        wide.release();
+        // A pane that does not snap is still folded by the button, and a drag opens it.
+        let mut fixed = Splitter::new(Hold::A(240.0)).collapses_to(Side::A, 48.0);
+        fixed.toggle_collapse(Side::A);
+        assert!(fixed.press(AREA, H, 148.0, 300.0));
+        assert!(fixed.drag(AREA, H, 150.0, 300.0));
+        assert_eq!((fixed.collapsed(), fixed.hold()), (None, Hold::A(80.0)));
+
+        // Nonsense: a strip that is not a number is none, and one longer than the area is
+        // the area.
+        for junk in [f32::NAN, f32::INFINITY, -20.0] {
+            let mut odd = Splitter::new(Hold::A(240.0)).collapses_to(Side::A, junk);
+            odd.toggle_collapse(Side::A);
+            assert_eq!(odd.collapsed_size(Side::A), 0.0, "{junk}");
+            assert_eq!(odd.rects(AREA, H).2, AREA, "{junk}");
+        }
+        let mut long = Splitter::new(Hold::A(240.0))
+            .collapses_to(Side::A, 5000.0)
+            .collapses_to(Side::B, 5000.0);
+        long.toggle_collapse(Side::A);
+        assert_eq!(long.rects(AREA, H).0, AREA);
+        long.toggle_collapse(Side::B);
+        assert_eq!(long.rects(AREA, H).2, AREA);
+        let none = Rect::new(0.0, 0.0, 0.0, 0.0);
+        assert_eq!(long.rects(none, V).2.h, 0.0);
+    }
+
+    #[test]
+    fn a_strip_of_nothing_is_the_splitter_as_it_was() {
+        // Against a copy of the old rule (closed below half the least size, the cut at the
+        // area's end), under pseudo-random drags.
+        let mut seed = 0x2545_f491u32;
+        let mut next = move || {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 8) as f32 / (1u32 << 24) as f32
+        };
+        for round in 0..40 {
+            let (min_a, min_b) = ((next() * 300.0).floor(), (next() * 300.0).floor());
+            let old = Splitter::new(Hold::A(240.0))
+                .min(min_a, min_b)
+                .snaps(Side::A)
+                .snaps(Side::B);
+            // Made without the builder and with a strip of nothing: the same splitter.
+            for mut s in [
+                old,
+                old.collapses_to(Side::A, 0.0).collapses_to(Side::B, 0.0),
+            ] {
+                let at = s.position(1000.0);
+                assert!(s.press(AREA, H, 100.0 + at, 300.0));
+                for _ in 0..50 {
+                    let want = (next() * 1200.0 - 100.0).round();
+                    s.drag(AREA, H, 100.0 + want, 300.0);
+                    let as_it_was = if want < min_a / 2.0 {
+                        (Some(Side::A), 0.0)
+                    } else if want > 1000.0 - min_b / 2.0 {
+                        (Some(Side::B), 1000.0)
+                    } else {
+                        (None, s.clamp(want, 1000.0))
+                    };
+                    assert_eq!(
+                        (s.collapsed(), s.position(1000.0)),
+                        as_it_was,
+                        "round {round}, want {want}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
