@@ -5507,10 +5507,9 @@ mod tests {
         std::fs::create_dir_all(&library).expect("the library");
         let runs = library.join(RUNS_DIR);
         std::fs::create_dir_all(&runs).expect("the runs folder");
-        // A folder where the record's temporary name will be: the record can be made, and not
-        // written again.
-        std::fs::create_dir_all(runs.join("2026-11-21T14-03-11Z-split.json.tmp"))
-            .expect("a folder in the way");
+        // The record can be made, and not written again.
+        let _refused =
+            crate::settings::refused::writes_to(&runs.join("2026-11-21T14-03-11Z-split.json"));
         let source = source(&dir);
         let req = plan(&library, &source, &[("One", "# One\n", &[])]);
         let mut gate = TestGate::new();

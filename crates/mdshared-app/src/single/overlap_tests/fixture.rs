@@ -193,13 +193,20 @@ fn a_nonempty_selection_of_only_unframeable_paths_is_refused() {
     let rx = listen_unresolved_requests_waking(APP, &settings, || {}).unwrap();
     let one = path.join("one.md");
     let two = path.join("two.md");
-    let bad = [
-        path.join("line\nbreak.md"),
-        path.join("x".repeat(64 * 1024)),
+    // A line feed no longer makes a path unframeable: it goes as a `?raw=` line (review minor
+    // 13). A NUL, which no file name can hold, and a line past the limit still do.
+    let feed = path.join("line\nbreak.md");
+    let bad = [path.join("nul\0.md"), path.join("x".repeat(64 * 1024))];
+    let selection = [
+        one.clone(),
+        bad[0].clone(),
+        feed.clone(),
+        bad[1].clone(),
+        two.clone(),
     ];
-    let selection = [one.clone(), bad[0].clone(), bad[1].clone(), two.clone()];
     assert!(forward(APP, &settings, &selection));
     assert_eq!(rx.recv_timeout(READ_DEADLINE).unwrap().path, one);
+    assert_eq!(rx.recv_timeout(READ_DEADLINE).unwrap().path, feed);
     assert_eq!(rx.recv_timeout(READ_DEADLINE).unwrap().path, two);
     assert!(!forward(APP, &settings, &bad));
     assert!(forward(APP, &settings, &[]));

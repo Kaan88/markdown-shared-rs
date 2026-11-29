@@ -177,7 +177,13 @@ mod net {
 
     fn get(url: &str, cfg: &Config) -> Result<Downloaded, Error> {
         let session = Session::new("mdshared").unwrap();
-        download(&session, &Url::parse(url).unwrap(), None, cfg)
+        download(
+            &session,
+            &Url::parse(url).unwrap(),
+            None,
+            cfg,
+            cfg.allow_private,
+        )
     }
 
     fn raw_get(url: &str, max: usize) -> Result<Response, Error> {
@@ -187,7 +193,106 @@ mod net {
             &[],
             Instant::now() + Duration::from_secs(5),
             max,
+            true,
         )
+    }
+
+    /// The real limits, with the private-address rule off: the test server is on loopback.
+    fn local() -> Config {
+        Config {
+            allow_private: true,
+            ..Config::default()
+        }
+    }
+
+    /// Review minor 5: by default a document's image cannot reach this machine, by address or by
+    /// name; nothing connects to the server. Allowing private addresses lets it through.
+    #[test]
+    fn a_document_cannot_reach_this_machine_unless_private_addresses_are_allowed() {
+        let server = Server::start(|_, _, s| respond(s, "200 OK", &[], b"img"));
+        let (f, rx, _) = fetcher(None, Config::default());
+        let by_address = server.url("/a.png");
+        let by_name = format!("http://localhost:{}/b.png", server.port);
+        for url in [&by_address, &by_name] {
+            assert_eq!(f.request(url), State::Pending);
+            assert_eq!(completed(&f, &rx), vec![url.clone()]);
+            assert_eq!(f.request(url), State::Failed);
+        }
+        assert_eq!(server.connections(), 0, "nothing reached the server");
+        let blocked = Config::default();
+        let url = Url::parse(&by_address).unwrap();
+        let session = Session::new("mdshared").unwrap();
+        assert_eq!(
+            download(&session, &url, None, &blocked, false).err(),
+            Some(Error::Private)
+        );
+        f.allow_private_addresses(true);
+        f.retry_failed();
+        assert_eq!(f.request(&by_address), State::Pending);
+        assert_eq!(completed(&f, &rx), vec![by_address.clone()]);
+        assert_eq!(f.request(&by_address), State::Ready(b"img".to_vec().into()));
+        assert_eq!(server.connections(), 1);
+        // And off again: a new URL is refused.
+        f.allow_private_addresses(false);
+        let other = server.url("/c.png");
+        assert_eq!(f.request(&other), State::Pending);
+        assert_eq!(completed(&f, &rx), vec![other.clone()]);
+        assert_eq!(f.request(&other), State::Failed);
+        assert_eq!(server.connections(), 1);
+    }
+
+    /// The update download is not a document's: no rule.
+    #[test]
+    fn the_update_download_has_no_private_address_rule() {
+        let server = Server::start(|_, _, s| respond(s, "200 OK", &[], b"manifest"));
+        // `fetch_file` takes https only; its transport call is the one tested here.
+        let session = Session::new("mdshared").unwrap();
+        let url = Url::parse(&server.url("/m")).unwrap();
+        assert!(matches!(
+            download(&session, &url, None, &Config::default(), true),
+            Ok(Downloaded::Body(_))
+        ));
+    }
+
+    /// WinHTTP connects to the address it is pinned to, not to what the name resolves to: a name
+    /// that cannot resolve at all reaches the server through the pin.
+    #[cfg(windows)]
+    #[test]
+    fn winhttp_connects_to_the_pinned_address_and_keeps_the_name() {
+        let server = Server::start(|_, _, s| respond(s, "200 OK", &[], b"pinned"));
+        let session = Session::new("mdshared").unwrap();
+        let url = Url::parse(&format!("http://pinned.invalid:{}/p", server.port)).unwrap();
+        let response = session
+            .get_via(
+                &url,
+                &[],
+                Instant::now() + Duration::from_secs(5),
+                1024,
+                Some("127.0.0.1".parse().unwrap()),
+            )
+            .expect("the pin is honoured");
+        assert_eq!(response.status, 200);
+        assert_eq!(response.body, b"pinned");
+        let head = server.last_head().to_ascii_lowercase();
+        assert!(head.contains("\r\nhost: pinned.invalid:"), "{head}");
+    }
+
+    /// A first address that never answers (TEST-NET-1) leaves time for the next one. WinHTTP
+    /// takes about 4 s over its 3 s share; without a share it would take the whole deadline.
+    #[cfg(windows)]
+    #[test]
+    fn a_dead_first_address_leaves_time_for_the_next() {
+        let server = Server::start(|_, _, s| respond(s, "200 OK", &[], b"second"));
+        let session = Session::new("mdshared").unwrap();
+        let url = Url::parse(&format!("http://pinned.invalid:{}/p", server.port)).unwrap();
+        let addresses = ["192.0.2.1".parse().unwrap(), "127.0.0.1".parse().unwrap()];
+        let soon = |s| Instant::now() + Duration::from_secs(s);
+        let response = session
+            .get_pinned(&url, &[], soon(6), 1024, &addresses)
+            .expect("the second address is reached");
+        assert_eq!(response.body, b"second");
+        let none = session.get_pinned(&url, &[], soon(1), 1024, &[]);
+        assert_eq!(none.err(), Some(Error::Resolve));
     }
 
     /// The transport itself: a redirect is reported, not followed; a non-200 body is not read; the
@@ -254,7 +359,7 @@ mod net {
         let b = body.clone();
         let server =
             Server::start(move |_, _, s| respond(s, "200 OK", &["Content-Type: image/png"], &b));
-        let (f, rx, wakes) = fetcher(None, Config::default());
+        let (f, rx, wakes) = fetcher(None, local());
         let url = server.url("/a.png");
         assert_eq!(f.request(&url), State::Pending);
         assert_eq!(completed(&f, &rx), vec![url.clone()]);
@@ -278,7 +383,7 @@ mod net {
     #[test]
     fn not_found_fails_and_is_not_hammered_until_retry() {
         let server = Server::start(|_, _, s| respond(s, "404 Not Found", &[], b"no"));
-        let (f, rx, _) = fetcher(None, Config::default());
+        let (f, rx, _) = fetcher(None, local());
         let url = server.url("/missing.png");
         assert_eq!(f.request(&url), State::Pending);
         assert_eq!(completed(&f, &rx), vec![url.clone()]);
@@ -297,7 +402,7 @@ mod net {
         let server = Server::start(|_, _, s| respond(s, "500 Oops", &[], b""));
         let cfg = Config {
             retry_after: Duration::from_millis(200),
-            ..Config::default()
+            ..local()
         };
         let (f, rx, _) = fetcher(None, cfg);
         let url = server.url("/x.png");
@@ -343,7 +448,7 @@ mod net {
     #[test]
     fn follows_up_to_five_redirects() {
         let server = redirect_server();
-        let cfg = Config::default();
+        let cfg = local();
         match get(&server.url("/r/5"), &cfg) {
             Ok(Downloaded::Body(e)) => assert_eq!(e.body, b"img"),
             _ => panic!("five redirects should be followed"),
@@ -370,11 +475,11 @@ mod net {
             _ => respond(s, "302 Found", &[&format!("Location: {to}")], b""),
         });
         let session = Session::new("mdshared").unwrap();
-        let cfg = Config::default();
+        let cfg = local();
         let validators = Some(("\"v1\"", "Wed, 21 Oct 2015 07:28:00 GMT"));
         let url = Url::parse(&origin.url("/away")).unwrap();
         assert!(matches!(
-            download(&session, &url, validators, &cfg),
+            download(&session, &url, validators, &cfg, true),
             Ok(Downloaded::Body(_))
         ));
         assert!(origin.last_head().contains("If-None-Match: \"v1\""));
@@ -383,7 +488,7 @@ mod net {
         assert!(!head.contains("if-modified-since"), "{head}");
         let url = Url::parse(&origin.url("/here")).unwrap();
         assert!(matches!(
-            download(&session, &url, validators, &cfg),
+            download(&session, &url, validators, &cfg, true),
             Ok(Downloaded::Body(_))
         ));
         assert!(origin.last_head().contains("If-Modified-Since: Wed"));
@@ -392,7 +497,7 @@ mod net {
     #[test]
     fn redirects_to_other_schemes_fail() {
         let server = redirect_server();
-        let cfg = Config::default();
+        let cfg = local();
         assert!(matches!(
             get(&server.url("/file"), &cfg),
             Err(Error::BadRedirect)
@@ -406,7 +511,7 @@ mod net {
             Err(Error::BadRedirect)
         ));
         assert_eq!(server.connections(), 3);
-        let (f, rx, _) = fetcher(None, Config::default());
+        let (f, rx, _) = fetcher(None, local());
         let url = server.url("/file");
         assert_eq!(f.request(&url), State::Pending);
         completed(&f, &rx);
@@ -430,7 +535,7 @@ mod net {
         });
         let cfg = Config {
             max_bytes: 1000,
-            ..Config::default()
+            ..local()
         };
         assert!(matches!(
             get(&server.url("/declared"), &cfg),
@@ -442,7 +547,7 @@ mod net {
         ));
         let roomy = Config {
             max_bytes: 5000,
-            ..Config::default()
+            ..local()
         };
         assert!(matches!(
             get(&server.url("/declared"), &roomy),
@@ -473,7 +578,7 @@ mod net {
         });
         let cfg = Config {
             deadline: Duration::from_millis(400),
-            ..Config::default()
+            ..local()
         };
         for path in ["/silent", "/drip"] {
             let start = Instant::now();
@@ -490,7 +595,7 @@ mod net {
             std::thread::sleep(Duration::from_millis(300));
             respond(s, "200 OK", &[], b"shared");
         });
-        let (f, rx, _) = fetcher(None, Config::default());
+        let (f, rx, _) = fetcher(None, local());
         let f = Arc::new(f);
         let url = server.url("/same.png");
         let threads: Vec<_> = (0..4)
@@ -512,7 +617,7 @@ mod net {
         let server = Server::start(|_, _, s| respond(s, "200 OK", &[], b"i"));
         let cfg = Config {
             idle_exit: Duration::from_millis(200),
-            ..Config::default()
+            ..local()
         };
         let (f, rx, _) = fetcher(None, cfg);
         for i in 0..6 {
@@ -536,11 +641,11 @@ mod net {
         let server = Server::start(|_, _, s| respond(s, "200 OK", &[], b"cached-bytes"));
         let url = server.url("/c.png");
         {
-            let (f, rx, _) = fetcher(Some(dir.clone()), Config::default());
+            let (f, rx, _) = fetcher(Some(dir.clone()), local());
             f.request(&url);
             completed(&f, &rx);
         }
-        let (f, _rx, wakes) = fetcher(Some(dir.clone()), Config::default());
+        let (f, _rx, wakes) = fetcher(Some(dir.clone()), local());
         assert_eq!(
             f.request(&url),
             State::Ready(Arc::from(&b"cached-bytes"[..]))
@@ -572,7 +677,7 @@ mod net {
             .map(|p| server.url(p))
             .collect();
         let entry_size = {
-            let (f, rx, _) = fetcher(Some(dir.clone()), Config::default());
+            let (f, rx, _) = fetcher(Some(dir.clone()), local());
             f.request(&urls[0]);
             completed(&f, &rx);
             let cache = f.inner.cache.as_ref().unwrap();
@@ -583,7 +688,7 @@ mod net {
         // Room for three entries.
         let cfg = || Config {
             cache_cap: entry_size * 3 + entry_size / 2,
-            ..Config::default()
+            ..local()
         };
         let (f, rx, _) = fetcher(Some(dir.clone()), cfg());
         for url in &urls[1..3] {
@@ -623,7 +728,7 @@ mod net {
         let server = Server::start(|_, _, s| respond(s, "200 OK", &[], b"good-bytes"));
         let url = server.url("/x.png");
         let path = {
-            let (f, rx, _) = fetcher(Some(dir.clone()), Config::default());
+            let (f, rx, _) = fetcher(Some(dir.clone()), local());
             f.request(&url);
             completed(&f, &rx);
             f.inner
@@ -637,7 +742,7 @@ mod net {
         let at = data.len() - 9;
         data[at] ^= 0xff;
         std::fs::write(&path, &data).unwrap();
-        let (f, rx, _) = fetcher(Some(dir.clone()), Config::default());
+        let (f, rx, _) = fetcher(Some(dir.clone()), local());
         assert_eq!(f.request(&url), State::Pending);
         completed(&f, &rx);
         assert_eq!(f.request(&url), State::Ready(Arc::from(&b"good-bytes"[..])));
@@ -645,7 +750,7 @@ mod net {
         // A truncated entry, as a crash without the rename would leave, is ignored the same way.
         let data = std::fs::read(&path).unwrap();
         std::fs::write(&path, &data[..data.len() / 2]).unwrap();
-        let (f, rx, _) = fetcher(Some(dir.clone()), Config::default());
+        let (f, rx, _) = fetcher(Some(dir.clone()), local());
         assert_eq!(f.request(&url), State::Pending);
         completed(&f, &rx);
         assert_eq!(server.connections(), 3);
@@ -680,7 +785,7 @@ mod net {
         });
         let stale = || Config {
             fresh_for: Duration::ZERO,
-            ..Config::default()
+            ..local()
         };
         for path in ["/etag", "/date"] {
             let url = server.url(path);
@@ -721,11 +826,11 @@ mod net {
         let dir = temp_dir("fresh");
         let server = Server::start(|_, _, s| respond(s, "200 OK", &["ETag: \"v\""], b"f"));
         let url = server.url("/f.png");
-        let (f, rx, _) = fetcher(Some(dir.clone()), Config::default());
+        let (f, rx, _) = fetcher(Some(dir.clone()), local());
         f.request(&url);
         completed(&f, &rx);
         drop(f);
-        let (f, _, _) = fetcher(Some(dir.clone()), Config::default());
+        let (f, _, _) = fetcher(Some(dir.clone()), local());
         assert!(matches!(f.request(&url), State::Ready(_)));
         assert_eq!(server.connections(), 1);
         let _ = std::fs::remove_dir_all(&dir);
@@ -735,7 +840,7 @@ mod net {
     #[test]
     #[ignore]
     fn live_https_badge() {
-        let (f, rx, _) = fetcher(None, Config::default());
+        let (f, rx, _) = fetcher(None, local());
         let url = "https://img.shields.io/badge/mdview-ok-green";
         assert_eq!(f.request(url), State::Pending);
         assert_eq!(completed(&f, &rx), vec![url.to_string()]);

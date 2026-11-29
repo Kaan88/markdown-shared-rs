@@ -3,7 +3,7 @@
 //! so a listener cannot echo a sender's proof or reuse one from an earlier connection.
 
 use super::record::random;
-use crate::sister::{MAX_TEXT, Request, doc_id};
+use crate::sister::{MAX_TEXT, Request, doc_id, raw};
 use crate::update::Sha256;
 use std::io::{self, BufRead, Read, Write};
 use std::path::{Path, PathBuf};
@@ -85,10 +85,47 @@ const MAX_FIELDS: usize = 256;
 // An older authenticated reader rejects this first line before it can queue any paths.
 const SELECTION: &str = "\0mdshared paths 1";
 
+/// The line that carries `path`, its LF included, and whether it is a `?raw=` line; `None` for a
+/// path the wire cannot represent (one with no absolute form, one with a NUL, which no file can
+/// have, or one whose line passes the line limit). A path that is valid Unicode without a line
+/// feed goes as itself, as it always has, ending in CRLF when it ends in CR so that byte is not
+/// taken for the terminator; any other goes as `?raw=<escaped bytes>` (`sister::raw`).
+pub(super) fn path_line(path: &Path) -> Option<(String, bool)> {
+    let absolute = std::path::absolute(path).ok()?;
+    if !absolute.is_absolute() || absolute.as_os_str().as_encoded_bytes().contains(&0) {
+        return None;
+    }
+    let (mut line, raw) = match raw::plain(&absolute) {
+        Some(plain) => (plain.to_owned(), false),
+        None => (format!("?{}={}", raw::KEY, raw::escape(&absolute)), true),
+    };
+    line.push_str(if line.ends_with('\r') { "\r\n" } else { "\n" });
+    (line.len() <= MAX_LINE).then_some((line, raw))
+}
+
+/// The message that asks a receiver whether it reads `?raw=` lines without asking it anything
+/// else: a `?raw` line with no path. A receiver that reads them answers `ok raw` and queues
+/// nothing; one that predates them skips the line as an unknown option and answers `ok` to
+/// what is then an empty launch, a no-op either way.
+pub(super) fn raw_probe(app: &str) -> Vec<u8> {
+    format!("{app}\n?{}\n\n", raw::KEY).into_bytes()
+}
+
+/// Whether a message's lines hold a `?raw` line, with or without a path: the receiver then
+/// answers with ` raw` after its `ok`, so the sender knows the paths in them were read.
+pub(super) fn has_raw(fields: &[String]) -> bool {
+    fields.iter().any(|field| {
+        field
+            .strip_prefix('?')
+            .and_then(|option| option.strip_prefix(raw::KEY))
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('='))
+    })
+}
+
 /// Small selections keep the ordinary header. A large one begins with a selection
 /// marker, then sends ordinary path batches and an empty line to commit the selection.
-/// Skip paths the wire cannot represent. Refuse a nonempty selection if none can
-/// be sent. Check the total before sending any batch and return the sent count.
+/// Skip paths the wire cannot represent ([`path_line`]). Refuse a nonempty selection if none
+/// can be sent. Check the total before sending any batch and return the sent count.
 pub(super) fn write_paths(
     app: &str,
     paths: &[PathBuf],
@@ -103,17 +140,10 @@ pub(super) fn write_paths(
     let mut fields = 0;
     let mut count = 0;
     for path in paths {
-        let Ok(absolute) = std::path::absolute(path) else {
+        let Some((line, _)) = path_line(path) else {
             continue;
         };
-        let line = absolute.to_string_lossy();
-        // The reader strips one CR directly before LF. Use CRLF when the path
-        // itself ends in CR so that byte is not mistaken for the terminator.
-        let end = if line.ends_with('\r') { "\r\n" } else { "\n" };
-        let len = line.len() + end.len();
-        if len > MAX_LINE || line.contains(['\n', '\0']) || !absolute.is_absolute() {
-            continue;
-        }
+        let len = line.len();
         if fields == MAX_FIELDS || message.len() - batch_start + len + 1 > MAX_HEADER {
             message.push(b'\n');
             batch_start = message.len();
@@ -129,7 +159,6 @@ pub(super) fn write_paths(
             return Err(io::ErrorKind::InvalidInput.into());
         }
         message.extend_from_slice(line.as_bytes());
-        message.extend_from_slice(end.as_bytes());
         fields += 1;
         count += 1;
     }
@@ -160,7 +189,8 @@ fn line(r: &mut impl BufRead, limit: usize) -> Option<String> {
 
 pub(super) enum Header {
     Message(Vec<String>),
-    Selection(Vec<Request>),
+    /// The paths of a large selection, and whether any came on a `?raw=` line.
+    Selection(Vec<Request>, bool),
 }
 
 pub(super) fn read_header(r: &mut impl BufRead, app: &str) -> Option<Header> {
@@ -169,14 +199,15 @@ pub(super) fn read_header(r: &mut impl BufRead, app: &str) -> Option<Header> {
     if first == SELECTION {
         // Stage only path bytes until commit. A fresh cap for each batch sits
         // inside the complete selection's byte limit and the same read deadline.
-        let mut paths = String::new();
+        let mut paths = Vec::new();
         let mut batches = 0;
+        let mut any_raw = false;
         loop {
             let mut batch = (&mut selection).take(MAX_HEADER as u64);
             let next = line(&mut batch, MAX_LINE)?;
             if next.is_empty() {
                 return (batches >= 2).then(|| {
-                    Header::Selection(paths.split_terminator('\n').map(Request::new).collect())
+                    Header::Selection(paths.into_iter().map(Request::new).collect(), any_raw)
                 });
             }
             if next != app {
@@ -186,12 +217,20 @@ pub(super) fn read_header(r: &mut impl BufRead, app: &str) -> Option<Header> {
             if batch.is_empty() {
                 return None;
             }
-            for path in batch {
-                if !Path::new(&path).is_absolute() {
+            for field in batch {
+                let escaped = field
+                    .strip_prefix('?')
+                    .and_then(|option| option.strip_prefix(raw::KEY))
+                    .and_then(|rest| rest.strip_prefix('='));
+                let path = match escaped {
+                    Some(value) => raw::unescape(value)?,
+                    None => PathBuf::from(&field),
+                };
+                if !path.is_absolute() {
                     return None;
                 }
-                paths.push_str(&path);
-                paths.push('\n');
+                any_raw |= escaped.is_some();
+                paths.push(path);
             }
             batches += 1;
         }
@@ -205,7 +244,7 @@ pub(super) fn read_header(r: &mut impl BufRead, app: &str) -> Option<Header> {
 pub(super) fn header(r: &mut impl BufRead, app: &str) -> Option<Vec<String>> {
     match read_header(r, app)? {
         Header::Message(fields) => Some(fields),
-        Header::Selection(_) => None,
+        Header::Selection(..) => None,
     }
 }
 
@@ -255,7 +294,7 @@ pub(super) fn bounded_destinations(body: &[String]) -> Option<usize> {
         let path = if let Some(option) = field.strip_prefix('?') {
             let (key, value) = option.split_once('=').unwrap_or((option, ""));
             match key {
-                "path" => Some(value),
+                "path" | raw::KEY => Some(value),
                 "doc" => {
                     doc = doc_id(value).map_or(0, str::len);
                     None
@@ -296,7 +335,7 @@ mod tests {
         assert_eq!(write_paths("app", &paths, &mut bytes).unwrap(), paths.len());
         assert!(matches!(
             read_header(&mut Cursor::new(&bytes), "app"),
-            Some(Header::Selection(requests)) if requests.len() == paths.len()
+            Some(Header::Selection(requests, false)) if requests.len() == paths.len()
         ));
         assert_eq!(bytes.pop(), Some(b'\n'));
         assert!(read_header(&mut Cursor::new(&bytes), "app").is_none());
@@ -314,7 +353,7 @@ mod tests {
             let input = format!("{marker}{}\n", batch.repeat(count));
             assert!(matches!(
                 read_header(&mut input.as_bytes(), "app"),
-                Some(Header::Selection(paths)) if paths.len() == 15 * count
+                Some(Header::Selection(paths, false)) if paths.len() == 15 * count
             ));
         }
         let too_big = format!("{marker}{}\n", batch.repeat(9));
