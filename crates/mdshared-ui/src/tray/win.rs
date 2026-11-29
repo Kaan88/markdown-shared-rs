@@ -44,7 +44,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CREATESTRUCTW, ChangeWindowMessageFilterEx, CopyIcon, CreateIconIndirect,
     CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyMenu, DestroyWindow,
     DispatchMessageW, GWLP_USERDATA, GetCursorPos, GetMessageW, GetSystemMetrics,
-    GetWindowLongPtrW, HICON, ICONINFO, MF_CHECKED, MF_GRAYED, MF_SEPARATOR, MF_STRING, MSG,
+    GetWindowLongPtrW, HICON, HMENU, ICONINFO, MF_CHECKED, MF_GRAYED, MF_SEPARATOR, MF_STRING, MSG,
     MSGFLT_ALLOW, PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW,
     SM_CXSMICON, SetForegroundWindow, SetWindowLongPtrW, TPM_NONOTIFY, TPM_RETURNCMD,
     TPM_RIGHTBUTTON, TrackPopupMenuEx, TranslateMessage, WM_APP, WM_CONTEXTMENU, WM_DESTROY,
@@ -143,8 +143,11 @@ fn wide(s: &str) -> Vec<u16> {
 
 impl Icon {
     /// Makes the window and its thread and adds the icon. With a `timeout`, waits that long for
-    /// the shell at most: past it, `TimedOut`, and the thread, when the shell answers at last,
-    /// takes its icon away again and ends.
+    /// the shell at most: past it, `TimedOut`. The thread is left to itself then: if the shell
+    /// answers at last, it takes its icon away again (and no longer wakes the application) and
+    /// ends; if the shell never answers, it stays blocked with its window for the life of the
+    /// process, and an icon added just before the process ends may stay on the taskbar until
+    /// the pointer passes over it.
     pub(super) fn open(
         identity: &Identity,
         icon: Picture,
@@ -375,8 +378,13 @@ fn run(state: State, tx: Deliver<io::Result<isize>>) {
     }
     if tx.deliver(Ok(hwnd as isize)).is_err() {
         // Nobody holds the window: its loop deletes the icon at QUIT, destroys it, and ends.
-        // SAFETY: the window is ours and alive.
-        unsafe { PostMessageW(hwnd, QUIT, 0, 0) };
+        // Until then nothing it hears (a TaskbarCreated, say) wakes the application, which
+        // never got this tray.
+        // SAFETY: the state is alive until WM_DESTROY, and the window is ours and alive.
+        unsafe {
+            (*state).inbox.mute();
+            PostMessageW(hwnd, QUIT, 0, 0);
+        }
     }
     // SAFETY: an ordinary message loop on the window's own thread.
     unsafe {
@@ -410,6 +418,17 @@ fn data(hwnd: HWND, state: &State) -> NOTIFYICONDATAW {
     d
 }
 
+/// The least data that names the icon, enough for `NIM_DELETE`. It reads no state and takes
+/// no lock, so it is safe to use after a panic.
+fn bare(hwnd: HWND) -> NOTIFYICONDATAW {
+    // SAFETY: an all-zero NOTIFYICONDATAW is valid; the fields that name the icon are set.
+    let mut d: NOTIFYICONDATAW = unsafe { std::mem::zeroed() };
+    d.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
+    d.hWnd = hwnd;
+    d.uID = 1;
+    d
+}
+
 /// Makes the icon's picture anew from what the application set, if it set one.
 fn refresh_icon(state: &mut State) {
     let image = state
@@ -425,7 +444,8 @@ fn refresh_icon(state: &mut State) {
         };
         if !new.is_null() {
             if !state.hicon.is_null() {
-                // SAFETY: made by `hicon` and no longer given to the shell after this.
+                // SAFETY: the tray's own (made by `hicon`, or a `CopyIcon` copy) and no
+                // longer given to the shell after this.
                 unsafe { DestroyIcon(state.hicon) };
             }
             state.hicon = new;
@@ -488,7 +508,8 @@ unsafe fn restore(hwnd: HWND, state: &mut State) {
         // SAFETY: as above.
         || unsafe { Shell_NotifyIconW(NIM_MODIFY, &d) } != 0,
     );
-    if back == Back::Added {
+    if back != Back::Lost {
+        // Asked after a change too: the shell that kept the icon may not keep its version.
         d.Anonymous.uVersion = NOTIFYICON_VERSION_4;
         // SAFETY: as above.
         unsafe { Shell_NotifyIconW(NIM_SETVERSION, &d) };
@@ -583,6 +604,8 @@ unsafe fn show_menu(hwnd: HWND, menu: &[Entry], x: i32, y: i32) -> Option<u32> {
         if hmenu.is_null() {
             return None;
         }
+        // Destroyed on every way out, a panic's unwinding included.
+        let _menu = MenuGuard(hmenu);
         let mut ids = Vec::new();
         for entry in menu {
             match entry {
@@ -627,11 +650,20 @@ unsafe fn show_menu(hwnd: HWND, menu: &[Entry], x: i32, y: i32) -> Option<u32> {
         );
         // The documented nudge so the next opening works.
         PostMessageW(hwnd, WM_NULL, 0, 0);
-        DestroyMenu(hmenu);
         usize::try_from(chosen)
             .ok()
             .and_then(|c| c.checked_sub(1))
             .and_then(|i| ids.get(i).copied())
+    }
+}
+
+/// A popup menu destroyed when this is dropped.
+struct MenuGuard(HMENU);
+
+impl Drop for MenuGuard {
+    fn drop(&mut self) {
+        // SAFETY: the menu was made by `show_menu` and is destroyed once, here.
+        unsafe { DestroyMenu(self.0) };
     }
 }
 
@@ -653,12 +685,14 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
     if let Some(r) = guarded(|| unsafe { handle(hwnd, msg, wparam, lparam) }) {
         return r;
     }
-    // The message panicked: it is dropped. The window is still taken down when it was going,
-    // so the loop ends and dropping the tray does not wait forever.
-    // SAFETY: the window is ours, on its thread.
+    // The message panicked: it is dropped. The window is still taken down when it was going
+    // (with its icon, which a failed delete leaves as it was), so the loop ends and dropping
+    // the tray does not wait forever.
+    // SAFETY: the window is ours, on its thread; `bare` names its icon.
     unsafe {
         match msg {
             QUIT => {
+                Shell_NotifyIconW(NIM_DELETE, &bare(hwnd));
                 DestroyWindow(hwnd);
                 0
             }
@@ -731,8 +765,7 @@ unsafe fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESUL
             }
             QUIT => {
                 if s.added {
-                    let d = data(hwnd, s);
-                    Shell_NotifyIconW(NIM_DELETE, &d);
+                    Shell_NotifyIconW(NIM_DELETE, &bare(hwnd));
                     s.added = false;
                 }
                 DestroyWindow(hwnd);
@@ -777,6 +810,31 @@ mod tests {
         assert!(!icon.is_null());
         // SAFETY: made just above and not given to anyone.
         unsafe { DestroyIcon(icon) };
+    }
+
+    #[test]
+    fn a_menu_is_destroyed_when_a_panic_unwinds_past_it() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::IsMenu;
+        // SAFETY: a menu made for the test, destroyed by the guard.
+        let hmenu = unsafe { CreatePopupMenu() };
+        assert!(!hmenu.is_null());
+        assert_eq!(
+            guarded(|| {
+                let _menu = MenuGuard(hmenu);
+                panic!("a test's panic");
+            }),
+            None
+        );
+        // SAFETY: IsMenu only asks whether the handle is still a menu.
+        assert_eq!(unsafe { IsMenu(hmenu) }, 0);
+    }
+
+    #[test]
+    fn the_bare_data_names_the_icon_and_nothing_else() {
+        let d = bare(std::ptr::null_mut());
+        assert_eq!(d.cbSize as usize, std::mem::size_of::<NOTIFYICONDATAW>());
+        assert_eq!((d.uID, d.uFlags), (1, 0));
+        assert!(d.hIcon.is_null());
     }
 
     #[test]

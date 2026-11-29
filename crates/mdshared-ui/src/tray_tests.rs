@@ -124,6 +124,21 @@ fn a_lost_icon_is_reported_once_per_turn_and_wakes_the_application() {
     assert!(inbox.take().is_empty(), "a turn is not an event");
 }
 
+#[test]
+fn a_muted_inbox_never_wakes_the_application() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let calls = Arc::new(AtomicUsize::new(0));
+    let seen = calls.clone();
+    let inbox = Inbox::new(Box::new(move || {
+        seen.fetch_add(1, Ordering::SeqCst);
+    }));
+    inbox.mute();
+    inbox.set_shown(false);
+    inbox.push(Event::Clicked);
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    assert!(!inbox.shown());
+}
+
 #[cfg(windows)]
 #[test]
 fn a_null_icon_handle_makes_no_tray() {

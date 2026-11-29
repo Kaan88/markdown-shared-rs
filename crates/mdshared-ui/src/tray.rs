@@ -82,6 +82,8 @@ pub(crate) struct Inbox {
     /// Whether the system shows the icon; true from the start, since a [`Tray`] exists only
     /// once its icon was taken.
     shown: AtomicBool,
+    /// No [`Tray`] holds this inbox (the caller stopped waiting): `wake` is not called.
+    muted: AtomicBool,
     #[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
     wake: Box<dyn Fn() + Send + Sync>,
 }
@@ -91,6 +93,7 @@ impl Inbox {
         Arc::new(Inbox {
             events: Mutex::new(Vec::new()),
             shown: AtomicBool::new(true),
+            muted: AtomicBool::new(false),
             wake,
         })
     }
@@ -112,6 +115,12 @@ impl Inbox {
         }
     }
 
+    /// Stops calling `wake`, for a backend whose caller stopped waiting for it.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub(crate) fn mute(&self) {
+        self.muted.store(true, Ordering::SeqCst);
+    }
+
     fn shown(&self) -> bool {
         self.shown.load(Ordering::SeqCst)
     }
@@ -121,6 +130,9 @@ impl Inbox {
     /// process), so that wake is lost and what it announced stays queued.
     #[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
     fn wake(&self) {
+        if self.muted.load(Ordering::SeqCst) {
+            return;
+        }
         _ = catch_unwind(AssertUnwindSafe(|| (self.wake)()));
     }
 
@@ -159,8 +171,13 @@ impl Tray {
     }
 
     /// [`Tray::new`], waiting at most `timeout` for the shell to take the icon: past it, an
-    /// error of kind `TimedOut`, and the icon, when the shell takes it at last, is taken away
-    /// again by the tray's own thread (nothing is left behind). A zero timeout still takes an
+    /// error of kind `TimedOut`. The tray's own thread is then left to finish alone: if the
+    /// shell takes the icon at last, the thread takes it away again and ends, and it never
+    /// calls `wake` for the tray the application did not get. If the shell never answers,
+    /// that thread and its hidden window stay blocked until the process ends, so a loop that
+    /// retries during a hang leaves one of each per try; and if the process ends just after
+    /// a late add, the icon may stay on the taskbar until the pointer passes over it (as for
+    /// any program that ends without removing its icon). A zero timeout still takes an
     /// answer that is already there. On Linux the bus calls keep their own limit (five
     /// seconds each) and `timeout` adds none.
     pub fn new_within(
