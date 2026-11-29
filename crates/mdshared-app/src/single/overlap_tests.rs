@@ -176,11 +176,18 @@ fn legacy_first_is_detected_without_payload_and_registration_waits_for_exit() {
     remove(path);
 }
 
+/// A clock whose first pause on the deferred worker waits for `release`. Pauses on the
+/// thread that made it are the claim's retries while `serve` runs: they wait for real, as
+/// the system clock would, and leave the gate to the worker. On Unix a lock briefly shared
+/// with a process another test is starting can make the claim retry.
 fn pause_legacy() -> (impl Clock, std::sync::mpsc::Sender<()>) {
     let (release, gate) = channel();
     let gate = std::sync::Mutex::new(Some(gate));
+    let caller = std::thread::current().id();
     let waiting = ManualClock::new().with_pause(move |clock, delay| {
-        if let Some(gate) = gate.lock().unwrap().take() {
+        if std::thread::current().id() == caller {
+            std::thread::sleep(delay);
+        } else if let Some(gate) = gate.lock().unwrap().take() {
             gate.recv_timeout(READ_DEADLINE).unwrap();
         }
         clock.advance(delay);
