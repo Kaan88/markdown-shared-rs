@@ -138,6 +138,14 @@ impl CellFont {
         self.engine.set_subpixel(subpixel);
     }
 
+    /// Switches the text-sharpness comparison sheet's rendering candidates for the grid
+    /// (`examples/text_sheet.rs`). Not part of the supported API: see
+    /// [`mdshared_text::text::Experiment`].
+    #[doc(hidden)]
+    pub fn set_text_experiment(&mut self, experiment: mdshared_text::text::Experiment) {
+        self.engine.set_experiment(experiment);
+    }
+
     /// The cells for text of `font_size` logical px on a display of `scale`, measured from the
     /// font: as wide as the advance of a digit zero, rounded to the device pixel, and as tall as
     /// the font's line (its ascent, descent and line gap), rounded up, with the baseline where

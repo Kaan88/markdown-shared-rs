@@ -271,6 +271,14 @@ impl Gfx {
         layout
     }
 
+    /// Switches the text-sharpness comparison sheet's rendering candidates for this window's
+    /// text (`examples/text_sheet.rs`). Not part of the supported API: see
+    /// [`mdshared_text::text::Experiment`].
+    #[doc(hidden)]
+    pub fn set_text_experiment(&mut self, experiment: mdshared_text::text::Experiment) {
+        self.engine.set_experiment(experiment);
+    }
+
     /// How many laid-out labels the cache holds, for tests that check two calls share one.
     #[cfg(test)]
     pub(crate) fn cached_layouts(&self) -> usize {

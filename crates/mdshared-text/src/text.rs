@@ -13,7 +13,11 @@ use swash::scale::{Render, ScaleContext, Source, StrikeWith};
 use swash::zeno::{Format, Vector};
 use swash::{CacheKey, FontRef};
 
+mod experiment;
 mod vertical;
+#[doc(hidden)]
+pub use experiment::Experiment;
+use experiment::sane_blend;
 use vertical::{Vertical, can_hint_at_size};
 
 pub type Brush = [u8; 4];
@@ -70,12 +74,23 @@ struct Lut(Box<[[u8; 256]; 8]>);
 impl Lut {
     /// The gamma and contrast the text spike settled on.
     fn new(gamma: f32, contrast: f32) -> Self {
+        Lut::build(gamma, contrast, true)
+    }
+
+    /// [`Lut::new`], with the contrast boost scaled by how dark the text is (`follow_ground`,
+    /// today's table, where light text gets none) or the same for every colour (the separate
+    /// light-text table of [`Experiment::light_blend`]).
+    fn build(gamma: f32, contrast: f32, follow_ground: bool) -> Self {
         let mut table = Box::new([[0u8; 256]; 8]);
         for (bucket, tab) in table.iter_mut().enumerate() {
             let src = bucket as f32 / 7.0;
             let dst = 1.0 - src;
             let (ls, ld) = (src.powf(gamma), dst.powf(gamma));
-            let adj = contrast * ld;
+            let adj = if follow_ground {
+                contrast * ld
+            } else {
+                contrast
+            };
             for (i, v) in tab.iter_mut().enumerate() {
                 let raw = i as f32 / 255.0;
                 let a = raw + (1.0 - raw) * adj * raw;
@@ -201,6 +216,9 @@ pub struct TextEngine {
     pub stats: CacheStats,
     lut: Lut,
     subpixel: Subpixel,
+    experiment: Experiment,
+    /// The blend table of small light text under [`Experiment::light_blend`].
+    light_lut: Option<Lut>,
 }
 
 impl TextEngine {
@@ -217,7 +235,38 @@ impl TextEngine {
             stats: CacheStats::default(),
             lut: Lut::new(1.4, 0.5),
             subpixel: Subpixel::default(),
+            experiment: Experiment::default(),
+            light_lut: None,
         }
+    }
+
+    /// The comparison sheet's switches in force (see [`Experiment`]); the default is today's.
+    #[doc(hidden)]
+    pub fn experiment(&self) -> Experiment {
+        self.experiment
+    }
+
+    /// Switches the comparison sheet's rendering candidates for glyphs drawn from now on. Not
+    /// part of the supported API (see [`Experiment`]). A change empties the glyph cache, as
+    /// [`set_subpixel`](Self::set_subpixel) does; nonsense values fall back to today's.
+    #[doc(hidden)]
+    pub fn set_experiment(&mut self, experiment: Experiment) {
+        if let Some(subpixel) = experiment.subpixel {
+            self.set_subpixel(subpixel);
+        }
+        if experiment == self.experiment {
+            return;
+        }
+        let (gamma, contrast) = experiment.blend.map_or((1.4, 0.5), sane_blend);
+        self.lut = Lut::new(gamma, contrast);
+        self.light_lut = experiment.light_blend.map(|b| {
+            let (gamma, contrast) = sane_blend(b);
+            Lut::build(gamma, contrast, false)
+        });
+        self.experiment = experiment;
+        self.map.clear();
+        self.stats.bytes = 0;
+        self.stats.entries = 0;
     }
 
     pub fn subpixel(&self) -> Subpixel {
@@ -262,7 +311,12 @@ impl TextEngine {
             .normalized_coords(coords.clone())
             .build();
         let format = self.subpixel.format();
-        let offset = Vector::new(key.sub as f32 / 4.0, 0.0);
+        let offset = Vector::new((key.sub & 3) as f32 / 4.0, 0.0);
+        let darken = if key.sub & 4 != 0 {
+            self.experiment.darken_px()
+        } else {
+            0.0
+        };
         // Keep colour sources as they were. Only the monochrome fallback uses fitted outlines.
         let color = Render::new(&[
             Source::ColorOutline(0),
@@ -283,7 +337,13 @@ impl TextEngine {
             } else {
                 None
             };
-            fitted.or_else(|| self.vertical.render(format, offset))
+            if darken > 0.0 {
+                // After a successful fit `linear` holds the fitted outline: widen that one.
+                self.vertical.darken(darken);
+                self.vertical.render(format, offset)
+            } else {
+                fitted.or_else(|| self.vertical.render(format, offset))
+            }
         } else {
             None
         };
@@ -313,8 +373,17 @@ impl TextEngine {
             }
             Content::SubpixelMask => {
                 let mut data = Vec::with_capacity((w * h * 3) as usize);
+                let level = self.experiment.level();
                 for pixel in image.data.as_chunks::<4>().0 {
-                    data.extend_from_slice(&pixel[..3]);
+                    if level < 1.0 {
+                        let mean = (u32::from(pixel[0]) + u32::from(pixel[1]) + u32::from(pixel[2]))
+                            as f32
+                            / 3.0;
+                        let mix = |c: u8| (c as f32 * level + mean * (1.0 - level)).round() as u8;
+                        data.extend_from_slice(&[mix(pixel[0]), mix(pixel[1]), mix(pixel[2])]);
+                    } else {
+                        data.extend_from_slice(&pixel[..3]);
+                    }
                 }
                 (GlyphPixels::Mask, data.into_boxed_slice())
             }
@@ -462,10 +531,18 @@ impl TextEngine {
                 let own = glyph_run.style().brush;
                 let brush = tint.map_or(own, |c| [c[0], c[1], c[2], own[3]]);
                 let shift = baseline_shift(brush, size);
+                let whole = size < self.experiment.whole_pixel_below;
+                let light = self.experiment.is_light_small(size, brush);
+                let dark_bit = if light && self.experiment.darken_px() > 0.0 {
+                    4
+                } else {
+                    0
+                };
                 for glyph in glyph_run.positioned_glyphs() {
                     let (x, y) = (ox + glyph.x, (oy + glyph.y).round() + shift);
+                    let x = if whole { x.round() } else { x };
                     let floor_x = x.floor();
-                    let sub = (((x - floor_x) * 4.0) as u8).min(3);
+                    let sub = (((x - floor_x) * 4.0) as u8).min(3) | dark_bit;
                     let key = Key {
                         font: font.data.id(),
                         index: font.index,
@@ -479,13 +556,17 @@ impl TextEngine {
                     if let Some(entry) = self.map.get_mut(&key) {
                         entry.last_used = tick;
                         self.stats.hits += 1;
+                        let lut = match (&self.light_lut, light) {
+                            (Some(light_lut), true) => light_lut,
+                            _ => &self.lut,
+                        };
                         blit(
                             fb,
                             clip,
                             entry,
                             (floor_x as i32, y as i32),
                             brush,
-                            &self.lut,
+                            lut,
                             premultiplied,
                         );
                         continue;
@@ -500,13 +581,17 @@ impl TextEngine {
                     let Some(entry) = self.map.get(&key) else {
                         continue;
                     };
+                    let lut = match (&self.light_lut, light) {
+                        (Some(light_lut), true) => light_lut,
+                        _ => &self.lut,
+                    };
                     blit(
                         fb,
                         clip,
                         entry,
                         (floor_x as i32, y as i32),
                         brush,
-                        &self.lut,
+                        lut,
                         premultiplied,
                     );
                 }
