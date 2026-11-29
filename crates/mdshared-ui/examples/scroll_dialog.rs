@@ -304,7 +304,8 @@ fn main() {
     let config = Config::new("mdshared-ui scroll area")
         .size(760.0, 560.0)
         .min_size(520.0, 360.0)
-        .app_id("mdshared-scrollarea");
+        .app_id("mdshared-scrollarea")
+        .background_from_env();
     let started = Instant::now();
     if let Err(e) = host::run(config, demo) {
         eprintln!("host: {e}");

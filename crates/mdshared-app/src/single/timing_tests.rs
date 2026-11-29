@@ -109,7 +109,7 @@ fn the_receiver_allows_slow_progress_in_both_the_header_and_text_phases() {
         clock.now() + READ_DEADLINE,
         &clock,
     ));
-    let requests = read_requests(&mut reader, "app").unwrap();
+    let (requests, _) = read_requests(&mut reader, "app").unwrap();
     assert_eq!(requests[0].text.as_deref(), Some("note"));
 }
 

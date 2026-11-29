@@ -27,6 +27,7 @@ requests adding different features do not touch the same lines.
 - [field-early-keys-and-blink.md](features/field-early-keys-and-blink.md): Input before a field's first draw, and the caret blink of a field drawn without `Cx`
 - [focus-pane-groups.md](features/focus-pane-groups.md): Pane groups: F6 between a window's panes (`focus`)
 - [highlight-vue-svelte.md](features/highlight-vue-svelte.md): Vue and Svelte highlighting
+- [host-background.md](features/host-background.md): A host window kept in the background (`host::Config::background`)
 - [html-md-rich-text-paste.md](features/html-md-rich-text-paste.md): Rich text pasted as Markdown (`html_md`, `clipboard_html`)
 - [i14-signed-run-records.md](features/i14-signed-run-records.md): Signed run records: undo acts only on a record this account wrote (`runs`, `moves`)
 - [k1-host-timers-hidden-window-damage.md](features/k1-host-timers-hidden-window-damage.md): Named timers, a hidden window and separate damage regions (`host`)
@@ -41,6 +42,7 @@ requests adding different features do not touch the same lines.
 - [k5-layout.md](features/k5-layout.md): A layout helper: rows and columns of boxes (`layout`)
 - [k7-rich-text.md](features/k7-rich-text.md): Rich text through the painter (`richtext`)
 - [k8-drag-and-drop.md](features/k8-drag-and-drop.md): Drag and drop inside a window (`dnd`, host file events)
+- [k9-textarea.md](features/k9-textarea.md): A multi-line plain text area with undo and find (`textarea`)
 - [l10-colour-row-picker.md](features/l10-colour-row-picker.md): A colour row with an in-form picker (`colour_picker`)
 - [l10-drag-number-rows.md](features/l10-drag-number-rows.md): Number rows dragged left and right (`settings::Form::make_draggable`)
 - [l10-paged-settings-motion.md](features/l10-paged-settings-motion.md): The paged settings form in motion
@@ -67,6 +69,7 @@ requests adding different features do not touch the same lines.
 - [parts-filing-note-parts.md](features/parts-filing-note-parts.md): File parts of a note into existing notes (`mdshared_app::parts`)
 - [pieces-for-the-next-applications.md](features/pieces-for-the-next-applications.md): Pieces for the next applications (2026-11-24)
 - [purge-fast-track-smaller-pieces.md](features/purge-fast-track-smaller-pieces.md): The Purge fast track's smaller pieces (W5b, X8, P1, P2, P3, P5, P6)
+- [r3-document-and-release-reach.md](features/r3-document-and-release-reach.md): What a document or a release build may reach: developer hooks, hand-over paths, settings saves, private addresses
 - [review-updater-textfields-plan-toggles.md](features/review-updater-textfields-plan-toggles.md): Independent review: updater, text fields, plan and task toggles
 - [r3-review-minors-36-38-45-51-52.md](features/r3-review-minors-36-38-45-51-52.md): Review minors the owner decided: close order, REP, local links, export images, engine limits
 - [rf3-image-scaled.md](features/rf3-image-scaled.md): `Image::scaled` without a full-size buffer

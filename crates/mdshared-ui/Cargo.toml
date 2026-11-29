@@ -10,6 +10,10 @@ mdshared-text = { path = "../mdshared-text" }
 parley = "=0.12.0"
 # The rasterizer swash already brings in; it strokes the icons.
 zeno = "=0.3.3"
+# Grapheme clusters for the text area's caret and deletes (`textarea`): a cluster of "e" and its
+# accent, a joined emoji or a flag is stepped over and deleted whole. Already in the lock (the
+# Markdown crates bring it in); no dependencies of its own.
+unicode-segmentation = "=1.13.3"
 # The Recycle Bin (`platform::recycle`, D-046), only for an application that turns on the feature
 # `recycle`. Without its default features: its date crate `jiff` is left out, and everything else
 # it needs is already in the lock at versions it accepts.
@@ -175,6 +179,10 @@ required-features = ["host"]
 
 [[example]]
 name = "webview_child"
+required-features = ["host"]
+
+[[example]]
+name = "textarea"
 required-features = ["host"]
 
 [[example]]

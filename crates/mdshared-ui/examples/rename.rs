@@ -297,7 +297,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     host::run(
         Config::new("Rename demo")
             .size(380.0, 320.0)
-            .min_size(300.0, 240.0),
+            .min_size(300.0, 240.0)
+            .background_from_env(),
         Demo {
             gfx: Gfx::new(),
             items: vec![

@@ -1912,6 +1912,7 @@ dependencies = [
 name = "mdshared-fetch"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "libloading 0.9.1",
  "windows-sys 0.59.0",
 ]
@@ -2019,6 +2020,7 @@ dependencies = [
  "rustix 1.1.6",
  "softbuffer",
  "trash",
+ "unicode-segmentation",
  "wayland-backend",
  "wayland-client",
  "wayland-protocols-plasma",

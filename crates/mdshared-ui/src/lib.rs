@@ -89,6 +89,7 @@ pub mod submenu;
 pub mod table;
 #[cfg(feature = "term")]
 pub mod termview;
+pub mod textarea;
 pub mod textfield;
 pub mod theme;
 pub mod thumbs;

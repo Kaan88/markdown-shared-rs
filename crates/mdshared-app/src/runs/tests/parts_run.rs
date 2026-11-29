@@ -606,9 +606,7 @@ fn a_failed_parts_outcome_save_leaves_the_record_and_source_alone() {
     let f = Filing::new();
     let (path, mut record) = f.start();
     let before = record.clone();
-    let mut tmp = path.as_os_str().to_owned();
-    tmp.push(".tmp");
-    std::fs::create_dir(PathBuf::from(tmp)).unwrap();
+    let refused = crate::settings::refused::writes_to(&path);
     assert!(
         record
             .save_parts_outcome(
@@ -619,6 +617,7 @@ fn a_failed_parts_outcome_save_leaves_the_record_and_source_alone() {
             )
             .is_err()
     );
+    drop(refused);
     assert_eq!(record, before);
     assert_eq!(load(&path, &f.library).unwrap(), before);
     assert_text(&f.source, &f.source.before);

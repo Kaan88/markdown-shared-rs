@@ -1,5 +1,6 @@
 //! The window host at work (roadmap W1):
-//! `cargo run -p mdshared-ui --features host --example host [-- --seconds N --wrapped-tip --dark]`,
+//! `cargo run -p mdshared-ui --features host --example host [-- --seconds N --wrapped-tip --dark
+//! --cycle]`,
 //! and with
 //! `--features host,a11y` on Windows its accessibility tree too.
 //!
@@ -13,7 +14,12 @@
 //! the rectangle it drew, and each thing the window does is printed, so a run with nobody
 //! looking still shows the damage, the wake-ups and the messages. `--seconds N` closes it after
 //! N seconds by a timer of the host. Use `--wrapped-tip` to see a longer tooltip on the button
-//! and `--dark` to draw the demo in the dark palette.
+//! and `--dark` to draw the demo in the dark palette. `--cycle` takes the window through the
+//! host's own state changes, one every 400 ms from half a second in: maximize, minimize,
+//! restore, restore, minimize and restore at normal size, maximize, restore by toggling, the
+//! title row's double click twice, hide and show; each step prints the state it left. With `MDSHARED_BACKGROUND=1` the window is kept in
+//! the background (`Config::background_from_env`), which is how a test run leaves the keyboard
+//! where it was.
 
 use std::time::{Duration, Instant};
 
@@ -72,7 +78,25 @@ struct Demo {
     frames: u32,
     until: Option<Instant>,
     seconds: Option<u64>,
+    /// `--cycle`: the window is taken through its states by named timers.
+    cycle: bool,
 }
+
+/// The steps of `--cycle`, in order.
+const CYCLE: [&str; 12] = [
+    "maximize",
+    "minimize",
+    "restore",
+    "restore",
+    "minimize",
+    "restore",
+    "toggle",
+    "toggle",
+    "double-click",
+    "double-click",
+    "hide",
+    "show",
+];
 
 fn title_row(w: f32) -> Rect {
     Rect::new(0.0, 0.0, w, chrome::TITLE_H)
@@ -227,8 +251,15 @@ impl App for Demo {
             self.until = Some(cx.now() + Duration::from_secs(s));
         }
         self.timers(cx);
+        if self.cycle {
+            for i in 0..CYCLE.len() {
+                let at = Duration::from_millis(500 + 400 * i as u64);
+                cx.timer_at(&format!("cycle {i}"), cx.now() + at);
+            }
+        }
         println!(
-            "start: scale {}, size {:?}, caret blink {:?}",
+            "start: background {}, scale {}, size {:?}, caret blink {:?}",
+            cx.background(),
             cx.scale(),
             cx.size(),
             self.blink
@@ -387,6 +418,28 @@ impl App for Demo {
     }
 
     fn timer_fired(&mut self, cx: &mut Cx<'_, Msg>, name: &str) {
+        if let Some(step) = name
+            .strip_prefix("cycle ")
+            .and_then(|i| i.parse::<usize>().ok())
+            .and_then(|i| CYCLE.get(i))
+        {
+            match *step {
+                "maximize" | "toggle" => cx.toggle_maximize(),
+                "minimize" => cx.minimize(),
+                "restore" => cx.restore(),
+                "double-click" => cx.title_double_click(),
+                "hide" => cx.hide_window(),
+                _ => cx.show_window(),
+            }
+            println!(
+                "cycle: {step}: maximized {}, minimized {:?}, focused {}, hidden {}",
+                cx.window().is_maximized(),
+                cx.window().is_minimized(),
+                cx.focused(),
+                cx.hidden()
+            );
+            return;
+        }
         if let Some(r) = search_rect(cx.size().0) {
             self.search.on_timer(cx, &mut self.search_input, r, name);
         }
@@ -559,11 +612,13 @@ fn main() {
     let mut seconds = None;
     let mut wrapped_tip = false;
     let mut pal = LIGHT;
+    let mut cycle = false;
     while let Some(a) = args.next() {
         match a.as_str() {
             "--seconds" => seconds = args.next().and_then(|s| s.parse().ok()),
             "--wrapped-tip" => wrapped_tip = true,
             "--dark" => pal = DARK,
+            "--cycle" => cycle = true,
             _ => {}
         }
     }
@@ -589,11 +644,13 @@ fn main() {
         frames: 0,
         until: None,
         seconds,
+        cycle,
     };
     let config = Config::new("mdshared-ui host")
         .size(720.0, 420.0)
         .min_size(480.0, 300.0)
-        .app_id("mdshared-host");
+        .app_id("mdshared-host")
+        .background_from_env();
     let started = Instant::now();
     if let Err(e) = host::run(config, demo) {
         eprintln!("host: {e}");

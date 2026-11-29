@@ -258,7 +258,7 @@ terminal's. The K ids are Barbican's and clash with nothing here.
 | BT3 | K1 (shrunk) | none | damage tests; the host example blinks a caret while a list scrolls, in two damage regions |
 | BT2 | K4 | BT1 | pixel tests and a sheet; seen by the owner |
 | BT4 | K3 | BT3 | two child windows placed by the layout in an example; a capture under a scrim; DPI across two monitors |
-| then | K8, K9 (form open: Barbican decides before its composer milestone), K10 | | |
+| then | K8, K9 (the owner chose the full form; done, [features/k9-textarea.md](features/k9-textarea.md)), K10 | | |
 | BT5, after Barbican's switch-over, no rush | K2; also K12, K6 | BT3 | a menu over a child window in the example; DPI across two monitors; no focus taken from the owner |
 
 | Id | What | Size | Risk | Builds on | Status |
@@ -271,7 +271,7 @@ terminal's. The K ids are Barbican's and clash with nothing here.
 | K7 | **Rich text through the painter.** A public way to draw a caller's parley layout with per-run brushes, a wavy underline as one path (spelling squiggles), mixed families per run | S | low | `Painter`'s layout drawing (`gfx.rs`) | done: `richtext` (`runs`, `RunBox`, `parley` re-exported), `Painter::rich_text`, `Painter::wavy_underline` (this branch), written by DeepSeek Flash (opencode), reviewed twice (the aligned-line skip, the ligature ranges and the right-to-left grouping among the fixes); a specimen sheet looked at by the agent, not seen in a window |
 | K3 | **Native child windows in the layout** (WebView2 through wry): rectangles laid out each frame given to child windows, bounds set before the present; shown and hidden by rule; keyboard focus handed back on a press elsewhere; scale changes; a capture of a child (PrintWindow) for frames when something covers it (a scrim, a page transition). More than one child, or one moved between places | M | medium-high | `host`; Barbican's `src/mailview.rs` and `src/capture.rs` as the source | done, merged in #91 (`15ee7d7`): [`child_window`](CATALOGUE.md#platform-mdshared-ui), Windows only. A real WebView2 in a layout slot runs in the example `webview_child`, merged in #103 (`1847337`; [features/k3-webview2-layout-slot.md](features/k3-webview2-layout-slot.md)), driven by the example itself. Still open: BT4's run across two monitors of different scales, and a real WebView2 used by a person (a click, Tab and typing, shortcuts while the page has focus, a covered or minimised window) |
 | K8 | **Drag and drop** (= L7): a threshold, a drag image, drop targets that light up, the insert position between rows, auto-scroll; files hovered and dropped from the system reduced to host events | M | medium | `rows`, `sections`, `select`, `anim`, `host` | done, merged in #107 (`30f3dcd`): `dnd` (`Drag`, `place`, `AutoScroll`, `FileHover`), `host::Event::{FileHovered, FileHoverCancelled, FileDropped}` (no drop position), `examples/dnd.rs`; not used by an application yet |
-| K9 | **A multi-line plain text area**: wrapping, scrolling, selection, undo, IME, find. Owner or Barbican decides its form first: this, a smaller M without find, or Barbican's own rich text editor in a plain mode and no K9 | M-L | medium | `textfield`, `viewport`, `seltext`; mdedit's editor as a source | open (form undecided) |
+| K9 | **A multi-line plain text area**: wrapping, scrolling, selection, undo, IME, find. Owner or Barbican decides its form first: this, a smaller M without find, or Barbican's own rich text editor in a plain mode and no K9 | M-L | medium | `textfield`, `viewport`, `seltext`; mdedit's editor as a source | done on `feat/k9-textarea`: `textarea`, the full form the owner chose (wrapping, selection, undo, IME, find and replace), [features/k9-textarea.md](features/k9-textarea.md); not seen by a person in a window yet. Left: the UIA Text pattern (K12), bidi-aware visual caret movement, a find across line breaks |
 | K10 | **IME on Windows**: allowed while a text surface has focus, the candidate window at the caret (`set_ime_cursor_area`), preedit drawn in fields and in a caller's rich text; the emoji panel (Win+.) and dead keys must type | S | medium | `textfield::Preedit`, `host` | done, merged in #96 (`6c3f53f`): host-managed IME focus and preedit ([features/k10-ime.md](features/k10-ime.md)). Still to be checked in a real Windows session: Japanese, Chinese and Korean composition, Win+., dead keys, blur and editor switches during composition, and candidate placement across monitors |
 | K13 | **A time-grid model** (optional; Barbican may keep it): day and week columns, 15-minute snapping, overlapping events packed into lanes, move and resize by drag, an all-day strip, month cells | M | low | `grid`, K8 | open (optional) |
 | K2 | **Popups in owned surfaces** (after Barbican's switch-over): one kind of extra window, borderless, owned, never activated, no taskbar entry, its own bitmap and present; menus, cascades, flyouts, drop-down lists, tooltips and toasts drawn into it in screen coordinates, kept on the work area, with the DWM corners and shadow; closed when the owner moves, deactivates or minimises. Puts a menu above a WebView2 child | L | high | `host`, `menu`, `submenu`, `flyout`, `dropdown`, `overlay`, `anim::presence` | open (after the switch) |
@@ -341,7 +341,7 @@ Claude Switch also asked for CS16–CS18, the font settings below; the owner app
 | SZ1 | **Split files that were already over 1,000 lines on main**: `mdshared-app/src/runs.rs` (about 7,500 lines), and in `mdshared-ui` `settings.rs`, `menu.rs` and `palette.rs`. A pure move with no behaviour change, in its own PR | M | low | those files | open |
 | R1 | **Review fixes not done when toolkit work stopped on 2026-11-27**: important findings I16-I18 (pty, highlight) and I26-I27 (D-Bus calls, notification clicks), and the 64 minor findings, all in the full review of 7da7b22 | L | medium | several crates | done on `fix/r1-findings` for the important ones and part of the minor ones; the rest are R2-R5. Fixed: I16 and I17 (pty Unix reader on `poll` with a wake pipe: the forced end only once the master is quiet, the master closed on drop, slave close-on-exec; tests for CI's Linux and macOS runners: compiled, not run), I18 (`invalidate_from` at the frontier), I26 (5 s method timeout on the notification and tray connections), I27 (one listener thread on one match rule; a close is ordered against the `Notify` reply by the server's serials, so a late close of a replaced notification keeps its replacement); minor 4, 7, 8 (pty and fetch pins), 9, 14, 16, 17 (also the recycle bin's and the macOS Applications search's `HOME`), 27, 28, 29, 30, 33, 35, 37, 40 (docs and the dead alias arms), 48, 53 (scroll bars, `elide`, `table` minimum, tooltip and meter `Duration::MAX`, waveform cache, `underline_range`), 56, 57, 58, 60, 63 (notification ids forgotten on every close, body escaped for markup servers) and the code-doc defects of 64; docs for 5, 11, 12, 15, 19. I19 no longer applies (Paste works in a secret field on main). Per-finding list in the worker's report |
 | R2 | **Review minors in `mdshared-text`**, left while that crate was being reworked: `Bitmap::rrect` with a NaN size (53), debug-build overflow in `text.rs` and `bitmap.rs` (54), `Image::scaled(u32::MAX, 1)` (55), `expect("font")` in the draw path (62). Fixes only | S | low | `mdshared-text` | open |
-| R3 | **Review minors that change what an application sees; the owner decides each**: `manifest_env` and `MDV_ENGINE` honoured in release builds (10); paths sent through `display()` over the line-framed hand-over (13); `settings::write_atomic`'s one shared `<name>.tmp` (18; the doc names it and a runs test depends on it); ConPTY closed before the program is terminated (36); REP not capped by the grid (38; a cap moves the cursor and the scrollback); a drive-letter link skips its fragment and percent-decoding, `file:notes.md` resolves against the working folder (45); HTML export embeds any local image (51); the engine's `MDV_ENGINE_STALL` hook and no memory limit (52); no private-address rule for image downloads (5, documented only) | M | medium | `mdshared-app`, `mdshared-pty`, `mdshared-term`, `mdshared-md-core`, `mdshared-md-render`, `mdshared-md-engine`, `mdshared-fetch` | 36, 38, 45, 51 and 52 fixed on `fix/r3-term-docs` (see [features/r3-review-minors-36-38-45-51-52.md](features/r3-review-minors-36-38-45-51-52.md)); the rest open, owner decides |
+| R3 | **Review minors that change what an application sees; the owner decides each**: `manifest_env` and `MDV_ENGINE` honoured in release builds (10); paths sent through `display()` over the line-framed hand-over (13); `settings::write_atomic`'s one shared `<name>.tmp` (18; the doc names it and a runs test depends on it); ConPTY closed before the program is terminated (36); REP not capped by the grid (38; a cap moves the cursor and the scrollback); a drive-letter link skips its fragment and percent-decoding, `file:notes.md` resolves against the working folder (45); HTML export embeds any local image (51); the engine's `MDV_ENGINE_STALL` hook and no memory limit (52); no private-address rule for image downloads (5, documented only) | M | medium | `mdshared-app`, `mdshared-pty`, `mdshared-term`, `mdshared-md-core`, `mdshared-md-render`, `mdshared-md-engine`, `mdshared-fetch` | all nine fixed (owner's decision: a document or a release build does not reach outside its folder or the machine, or honour a developer hook, without saying so): 36, 38, 45, 51 and 52 on `fix/r3-term-docs` ([features/r3-review-minors-36-38-45-51-52.md](features/r3-review-minors-36-38-45-51-52.md)); 5, 10, 13 and 18 on `fix/r3-app` ([features/r3-document-and-release-reach.md](features/r3-document-and-release-reach.md)) |
 | R4 | **Review minors left open, fixes only**: fetch 1 (WinHTTP watchdog across a closure of calls), 2 (`ready` unbounded), 3 (failure entries), 6 (cache file permissions); app 20 (`ReadDir` error loop), 21 (pool burst), 22-26, 31, 32, 34 (library, notes and runs); highlight 39 (`Instant::now` in the model); md 41, 42 (the fix breaks I1's guard test, which builds its decoy on this bug: change both together), 43, 44, 47, 49, 50 (46 is covered by I5's fix and the existing NaN guards); ui 53 (`shadow/client`, `corners`), 54, 55, 59, 61, 62 (`thumbs`, `plan`) and the rest of 63 (tray, media session, KWin script, portal threads, `open_url`, `blur/wl`, `desktop_entry`, `shadow` doc, `a11y` scale) | L | medium | several crates | open |
 | R5 | **Rules and docs from the review (64)**: AGENTS.md's `unsafe` list (add `mdshared-pty`, `tray/win`, `notify/toast`, `media_session/smtc`, `window_state`; `desktop_entry` has none) and its crate table (the five `mdshared-md-*` crates); missing `SAFETY` lines (`platform.rs:790`, `place.rs:49, 327`, `window_state.rs:392`, `snap.rs:597`, `shadow/wl.rs:130`; `platform.rs:226-230` above the wrong line); \"Deliberately not here\" sections; closures other than a wake (`single::deliver`, `updater` `post`, `foldersearch`, `tree`); ranges not pinned exactly; CI actions named by tag. Files over 1,000 lines are SZ1 | M | low | AGENTS.md, several crates, `ci.yml` | open |
 | TK1 | **Draw with a fixed list of font files.** Purge's TK-1 (`docs/TOOLKIT_REQUESTS.md` in Purge; review B1 of its consent dialog): the broker's elevated consent dialog must draw every glyph from three named files in the system's font folder, never from the system's collection, where a per-user font can take a family name. A text engine with a fixed list, a test of which characters it can draw, a `Gfx` and a host window that use it | M | medium | `mdshared-text` fonts, `gfx`, `host` | done on `feat/tk1-font-files`: `mdshared_text::{fixed_fonts, FixedFonts, FixedFontsError}`, `FixedFonts::undrawn` and `has_glyph`, `MAX_FONT_FILE`, `Gfx::with_fonts`, `Face::weight`, `host::Config::fonts`, `examples/fixed_fonts.rs` ([features/tk1-fixed-font-files.md](features/tk1-fixed-font-files.md)); written by Claude Opus 5.5, 2026-11-28. Tested with generated test fonts; not run with Windows' own Segoe files; not run on Linux or macOS here; not seen by a person |
@@ -391,3 +391,65 @@ F7 = L5, F8 = F7 (deferred); T1 = T1, T3 = T2, T6 = row damage, part of T1, T7 =
 
 - Menu radio marks in the check column (`menu` and `submenu`): implemented, merged in #94
   (`f56b237`). See [the radio mark feature](features/menu-radio-marks.md).
+
+## Caustica parity (maybe, owner 2026-11-29)
+
+Caustica is a path tracer in Rust whose UI is egui 0.37, drawn over a D3D12/Vulkan swapchain the
+renderer owns. It has about 20k lines of egui UI: six tabs of settings, an outliner, a timeline,
+floating windows (Statistics, Graph, Console, Assets), material thumbnails, and a gizmo and
+overlays drawn over the 3D viewport. The owner asked what this toolkit would need to match egui,
+or do better, for an app like it. **Every row is a maybe:** nothing is committed or ordered, and
+the owner has not decided to switch. Linux parity is needed for all of it (Caustica ships Windows
+and Linux builds), with no new system dependencies beyond what winit already needs.
+
+A throwaway spike drew Caustica's Render tab with this toolkit at `8f0c57a`, without `host`, and
+measured full repaints:
+
+| Scale | Panel size (px) | Mean | p95 | Upload |
+|---|---|---|---|---|
+| 1.0 | 340×1152 | 0.38 ms | 0.46 ms | 1.6 MB |
+| 1.5 | 510×1728 | 0.83 ms | 1.28 ms | 3.5 MB |
+| 2.0 | 680×2304 | 1.41 ms | 1.68 ms | 6.3 MB |
+
+The first frame took 16–18 ms, cold. A cleared 2560×1440 layer plus the panel took 2.1–2.6 ms
+(mean) and 14.8 MB per frame. The look was judged good; the gaps are below.
+
+**A. Embedding.** Without these the toolkit cannot be used in Caustica at all.
+
+| Id | What | Size | Risk | Builds on | Status |
+|---|---|---|---|---|---|
+| CA1 | **Draw into a caller-owned surface without `host`.** The app supplies events, a size and a scale, and gets back a premultiplied, sRGB-encoded RGBA bitmap, transparent where nothing was drawn, ready to upload as a texture and blend over a 3D image. Today's `Bitmap` is opaque BGRA | L | high | `gfx`, `Painter`, D3 (a fade that keeps frost's alpha mark) | maybe |
+| CA2 | **Damage rectangles out.** Each frame returns the changed regions, or none, so the app uploads only those; an idle frame costs nothing. Target: a slider drag redraws and uploads well under 0.2 ms at 1.5 scale | M | medium | K1's damage regions, CA1 | maybe |
+| CA3 | **Separately cached layers,** one per panel, popup or overlay, each repainting on its own and composited by the app in z-order | M | medium | CA1, CA2 | maybe |
+| CA4 | **An input adapter without `host`:** winit 0.30 events turned into the toolkit's events, reporting "wants pointer" and "wants keyboard" per event as egui does (so unused input reaches the 3D viewport), with the cursor shape, IME rectangle and clipboard requests handed back to the app | M | medium | `host`'s event reduction, `cursor`, K10's IME, `platform` clipboard | maybe |
+| CA5 | **Per-frame scale changes** (per-monitor DPI) with the caches staying valid | S | medium | CA1, glyph and layout caches | maybe |
+
+**B. Widgets egui has that Caustica uses.**
+
+| Id | What | Size | Risk | Builds on | Status |
+|---|---|---|---|---|---|
+| CA6 | **A number field like egui's DragValue:** drag to scrub, click to type, range clamping, logarithmic scale, decimals, a unit suffix, Shift and Ctrl for fine and coarse steps; and a slider paired with an editable value box | M | low | `textfield`, `slider`, `controls` | maybe |
+| CA7 | **Floating windows inside one native window:** movable, resizable, collapsible, a title bar with close, z-order and bring to front, clamped to the area, size and position saved. Docking would beat egui but is not required | L | medium | `focus` scopes, `splitter`, CA3 | maybe |
+| CA8 | **A multi-line text area** for the console, an AI chat panel and the script field | — | — | K9 `textarea` (#111) | covered by K9 |
+| CA9 | **A plot:** line series with axes, a hover readout, zoom and pan (egui_plot's job), for frame-time graphs and histograms | M | low | `viewport`, `Painter` paths | maybe |
+| CA10 | **The colour picker with HDR linear values:** intensity above 1, a Kelvin row, hex and RGB fields | M | low | `colour_picker` | maybe |
+| CA11 | **Images the app updates every frame** without preparing them again (material-ball thumbnails, a video preview): `Picture` with a cheap pixel update | S | low | K14 pictures | maybe |
+| CA12 | **Context menus on any region, submenus, and tooltips that hold widgets,** not only text | S | low | `menu`, `submenu` (L1), `tooltip`, `flyout` | maybe (menus and submenus exist) |
+| CA13 | **A tree with drag reordering and reparenting** for the outliner, with Ctrl and Shift multi-select | M | low | `outline` (#104), `dnd` (K8), `select` | maybe |
+| CA14 | **Modal dialogs over the app area,** with focus trapped inside them | S | low | `overlay`, `focus` scopes | maybe (scopes exist) |
+
+**C. Porting cost.** The biggest factor in whether a switch happens.
+
+| Id | What | Size | Risk | Builds on | Status |
+|---|---|---|---|---|---|
+| CA15 | **A thin immediate-mode layer over the retained models**, such as `ui.slider("Bounces", &mut v, 1..=32)`, `ui.checkbox`, `ui.combo`, `ui.collapsing`, with automatic ids and row/column auto-layout; the layer keeps widget state under the hood. With it, porting 20k lines of egui is mostly mechanical; without it, it is a rewrite | L | high | `layout` (K5), every widget model | maybe |
+| CA16 | **A widget gallery example and a contact sheet** covering every item above, as `controls_specimen` does now | S | low | everything above | maybe |
+
+**D. Where it could beat egui** (worth keeping in mind, not required):
+
+- The text is already crisper than egui's greyscale text; on Windows TS6 renders glyphs with
+  DirectWrite.
+- Motion and accessibility (AccessKit) are already better.
+- The Fluent palette and tokens.
+- If CA1–CA3 are done well, the idle cost of a damage-tracked UI is lower than egui's
+  re-tessellation every frame.

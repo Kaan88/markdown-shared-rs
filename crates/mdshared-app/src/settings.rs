@@ -93,24 +93,35 @@ pub fn read_patiently(path: &Path) -> io::Result<Option<String>> {
 /// The temporary file is on the disk before the rename, so a power cut just after cannot leave
 /// the new name on an empty or older file (files listed in it may already be gone by then).
 ///
-/// This is the write for the app's own files (its settings, session, macros, a run's record):
-/// the temporary is `<name>.tmp`, made over whatever has that name. A file of the owner's is
-/// written with [`crate::files::replace`], whose temporary can never be one of the owner's.
+/// This is the write for the app's own files (its settings, session, macros, a run's record,
+/// the thumbnail cache): the temporary is `<name>.<process id>.<number>.tmp` in the same folder,
+/// made new, never over a file that has that name (the next number is tried instead). So two
+/// writers of one file, in one process or in two, each write a temporary of their own, and the
+/// last rename wins whole. A successful save then removes old temporaries of this file that a
+/// crash left behind ([`write_atomic_bytes`] says which). A file of the owner's is written with [`crate::files::replace`],
+/// whose temporary can never be one of the owner's.
 pub fn write_atomic(path: &Path, text: &str) -> io::Result<()> {
     write_atomic_bytes(path, text.as_bytes())
 }
 
 /// [`write_atomic`] with the bytes as given. A write that fails after the temporary file was
-/// made removes it, so no `<name>.tmp` is left behind.
+/// made removes it, so no temporary is left behind. Only a crash or a power cut between the
+/// temporary's creation and its rename leaves one (`<name>.<pid>.<n>.tmp`).
+///
+/// A later successful save of the same file removes such leftovers: the files in its folder
+/// named `<name>.<digits>.<digits>.tmp` whose last change is more than 24 hours old, at most 32
+/// a save. A younger one may belong to a save still running and is kept. What cannot be listed or
+/// removed is left, without an error.
 pub fn write_atomic_bytes(path: &Path, bytes: &[u8]) -> io::Result<()> {
     use std::io::Write;
+    #[cfg(test)]
+    if refused::is(path) {
+        return Err(io::Error::other("a write this test refuses"));
+    }
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    let mut tmp = path.as_os_str().to_owned();
-    tmp.push(".tmp");
-    let tmp = PathBuf::from(tmp);
-    let mut file = std::fs::File::create(&tmp)?;
+    let (tmp, mut file) = create_temporary(path)?;
     let written = file.write_all(bytes).and_then(|()| file.sync_all());
     drop(file);
     if let Err(e) = written.and_then(|()| std::fs::rename(&tmp, path)) {
@@ -124,7 +135,124 @@ pub fn write_atomic_bytes(path: &Path, bytes: &[u8]) -> io::Result<()> {
     {
         let _ = d.sync_all();
     }
+    sweep_temporaries(path, std::time::SystemTime::now());
     Ok(())
+}
+
+/// How old a temporary must be to count as a leftover.
+const LEFTOVER_AGE: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
+/// The most leftovers one save removes.
+const SWEEP_LIMIT: usize = 32;
+
+/// Whether `name` is a temporary of the file `of`: `<of>.<digits>.<digits>.tmp`.
+fn is_temporary_of(name: &std::ffi::OsStr, of: &std::ffi::OsStr) -> bool {
+    let digits = |part: &[u8]| !part.is_empty() && part.iter().all(u8::is_ascii_digit);
+    let Some(rest) = name
+        .as_encoded_bytes()
+        .strip_prefix(of.as_encoded_bytes())
+        .and_then(|rest| rest.strip_prefix(b"."))
+        .and_then(|rest| rest.strip_suffix(b".tmp"))
+    else {
+        return false;
+    };
+    let mut parts = rest.split(|&b| b == b'.');
+    parts.next().is_some_and(digits) && parts.next().is_some_and(digits) && parts.next().is_none()
+}
+
+/// Removes the temporaries of `path` last changed more than [`LEFTOVER_AGE`] before `now`, up to
+/// [`SWEEP_LIMIT`] of them. Every error is ignored: the save has already succeeded.
+fn sweep_temporaries(path: &Path, now: std::time::SystemTime) {
+    let Some(name) = path.file_name() else {
+        return;
+    };
+    let dir = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    entries
+        .flatten()
+        .filter(|entry| is_temporary_of(&entry.file_name(), name))
+        .filter(|entry| {
+            // The entry's own metadata: a link or a folder with such a name is not ours.
+            entry.metadata().is_ok_and(|m| {
+                m.is_file()
+                    && m.modified()
+                        .ok()
+                        .and_then(|changed| now.duration_since(changed).ok())
+                        .is_some_and(|age| age > LEFTOVER_AGE)
+            })
+        })
+        .filter(|entry| std::fs::remove_file(entry.path()).is_ok())
+        .take(SWEEP_LIMIT)
+        .for_each(drop);
+}
+
+/// The temporaries made by this process so far, for their numbers.
+static TEMPORARIES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// `<name>.<pid>.<n>.tmp`: the temporary number `n` of `path` for process `pid`.
+fn temporary_name(path: &Path, pid: u32, n: u64) -> PathBuf {
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(format!(".{pid}.{n}.tmp"));
+    PathBuf::from(tmp)
+}
+
+/// Creates a temporary for `path` beside it, one that did not exist before. A name that is taken
+/// (a leftover of a crashed process that had this id, or anything else) is left alone and the
+/// next number is tried, up to 64 times; any other error is returned at once.
+fn create_temporary(path: &Path) -> io::Result<(PathBuf, std::fs::File)> {
+    let pid = std::process::id();
+    let mut last = None;
+    for _ in 0..64 {
+        let n = TEMPORARIES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let tmp = temporary_name(path, pid, n);
+        match std::fs::File::create_new(&tmp) {
+            Ok(file) => return Ok((tmp, file)),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => last = Some(e),
+            Err(e) => return Err(e),
+        }
+    }
+    Err(last.unwrap_or_else(|| io::Error::other("no free temporary name")))
+}
+
+/// For tests that need a save to fail: the paths whose [`write_atomic`] is refused on this
+/// thread while a guard lives. (A folder in the way of the temporary did this while there was one
+/// name for it.)
+#[cfg(test)]
+pub(crate) mod refused {
+    use std::cell::RefCell;
+    use std::path::{Path, PathBuf};
+
+    thread_local! {
+        static PATHS: RefCell<Vec<PathBuf>> = const { RefCell::new(Vec::new()) };
+    }
+
+    /// Refuses every write to `path` on this thread until the guard is dropped.
+    #[must_use]
+    pub(crate) fn writes_to(path: &Path) -> Guard {
+        PATHS.with(|p| p.borrow_mut().push(path.to_path_buf()));
+        Guard(path.to_path_buf())
+    }
+
+    pub(crate) fn is(path: &Path) -> bool {
+        PATHS.with(|p| p.borrow().iter().any(|q| q == path))
+    }
+
+    pub(crate) struct Guard(PathBuf);
+
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            PATHS.with(|p| {
+                let mut p = p.borrow_mut();
+                if let Some(i) = p.iter().position(|q| *q == self.0) {
+                    p.remove(i);
+                }
+            });
+        }
+    }
 }
 
 fn escape_bytes(bytes: &[u8]) -> String {
@@ -270,7 +398,153 @@ mod tests {
         write_atomic(&path, "a=1\n").unwrap();
         write_atomic(&path, "a=2\n").unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "a=2\n");
-        assert!(!path.with_extension("ini.tmp").exists());
+        assert_eq!(names(path.parent().unwrap()), ["settings.ini"]);
+        _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn names(dir: &Path) -> Vec<String> {
+        let mut names: Vec<_> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// Review minor 18: two writers of one file each write a temporary of their own, so neither
+    /// renames the other's half-written bytes into place, and every read sees one whole version.
+    #[test]
+    fn two_writers_of_one_file_never_publish_half_a_file() {
+        let dir =
+            std::env::temp_dir().join(format!("mdshared-settings-race-{}", std::process::id()));
+        let path = dir.join("shared.ini");
+        let a = "a".repeat(256 * 1024);
+        let b = "b".repeat(256 * 1024);
+        write_atomic(&path, &a).unwrap();
+        std::thread::scope(|s| {
+            for text in [&a, &b] {
+                let path = &path;
+                s.spawn(move || {
+                    for _ in 0..20 {
+                        // Windows can refuse a rename over a file another thread is renaming
+                        // over or reading: a failed save, never a torn one.
+                        _ = write_atomic(path, text);
+                    }
+                });
+            }
+            s.spawn(|| {
+                for _ in 0..200 {
+                    if let Ok(got) = std::fs::read_to_string(&path) {
+                        assert!(got == a || got == b, "a torn file of {} bytes", got.len());
+                    }
+                }
+            });
+        });
+        let got = std::fs::read_to_string(&path).unwrap();
+        assert!(got == a || got == b);
+        assert_eq!(names(&dir), ["shared.ini"], "no temporary is left");
+        _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A file that has a temporary's name is not written over or removed: the next name is used.
+    #[test]
+    fn a_file_with_the_temporary_s_name_is_left_alone() {
+        let dir =
+            std::env::temp_dir().join(format!("mdshared-settings-taken-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("app.ini");
+        let next = TEMPORARIES.load(std::sync::atomic::Ordering::Relaxed);
+        // The numbers the next writes in this process take, with room for other tests' writes.
+        let taken: Vec<_> = (next..next + 16)
+            .map(|n| temporary_name(&path, std::process::id(), n))
+            .collect();
+        for t in &taken {
+            std::fs::write(t, "someone else's\n").unwrap();
+        }
+        write_atomic(&path, "a=1\n").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "a=1\n");
+        for t in &taken {
+            assert_eq!(std::fs::read_to_string(t).unwrap(), "someone else's\n");
+        }
+        _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_refused_write_changes_nothing_and_ends_with_its_guard() {
+        let dir =
+            std::env::temp_dir().join(format!("mdshared-settings-refused-{}", std::process::id()));
+        let path = dir.join("r.ini");
+        write_atomic(&path, "a=1\n").unwrap();
+        {
+            let _refused = refused::writes_to(&path);
+            assert!(write_atomic(&path, "a=2\n").is_err());
+        }
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "a=1\n");
+        write_atomic(&path, "a=3\n").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "a=3\n");
+        _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A file at `path` whose last change was `hours` ago.
+    fn aged(path: &Path, hours: u64) {
+        let file = std::fs::File::create(path).unwrap();
+        let then = std::time::SystemTime::now() - std::time::Duration::from_secs(hours * 3600);
+        file.set_modified(then).unwrap();
+    }
+
+    #[test]
+    fn a_save_removes_old_temporaries_of_its_file_and_nothing_else() {
+        let dir =
+            std::env::temp_dir().join(format!("mdshared-settings-sweep-{}", std::process::id()));
+        _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("app.ini");
+        aged(&dir.join("app.ini.11.0.tmp"), 25);
+        aged(&dir.join("app.ini.4000000000.18.tmp"), 24 * 400);
+        let kept = [
+            "app.ini.12.0.tmp",   // young: perhaps a save still running
+            "app.ini.future.tmp", // not two numbers, as all the rest
+            "app.ini.1.tmp",
+            "app.ini.1.2.3.tmp",
+            "app.ini.1..tmp",
+            "app.ini.1.x.tmp",
+            "app.ini.tmp",
+            "app.ini.1.2.bak",
+            "other.ini.1.2.tmp",
+            "app.ini1.2.tmp",
+        ];
+        for name in kept {
+            aged(
+                &dir.join(name),
+                if name == "app.ini.12.0.tmp" { 23 } else { 48 },
+            );
+        }
+        std::fs::create_dir(dir.join("app.ini.13.0.tmp")).unwrap();
+        write_atomic(&path, "a=1\n").unwrap();
+        let mut expected: Vec<_> = kept.iter().map(|n| n.to_string()).collect();
+        expected.extend(["app.ini".to_string(), "app.ini.13.0.tmp".to_string()]);
+        expected.sort();
+        assert_eq!(names(&dir), expected);
+        _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn one_save_removes_at_most_thirty_two_leftovers() {
+        let dir =
+            std::env::temp_dir().join(format!("mdshared-settings-bound-{}", std::process::id()));
+        _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("app.ini");
+        for n in 0..40 {
+            aged(&dir.join(format!("app.ini.1.{n}.tmp")), 48);
+        }
+        write_atomic(&path, "a=1\n").unwrap();
+        assert_eq!(names(&dir).len(), 1 + 40 - SWEEP_LIMIT);
+        write_atomic(&path, "a=2\n").unwrap();
+        assert_eq!(names(&dir), ["app.ini"]);
+        // A path with no folder or no name is nothing to sweep, not a panic.
+        sweep_temporaries(Path::new(""), std::time::SystemTime::now());
+        sweep_temporaries(Path::new(".."), std::time::SystemTime::UNIX_EPOCH);
         _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -283,7 +557,7 @@ mod tests {
         // A folder where the file would go: the rename cannot put a file over it.
         std::fs::create_dir_all(path.join("inside")).unwrap();
         assert!(write_atomic(&path, "a=1\n").is_err());
-        assert!(!dir.join("taken.ini.tmp").exists());
+        assert_eq!(names(&dir), ["taken.ini"], "no temporary is left");
         assert!(path.join("inside").is_dir());
         _ = std::fs::remove_dir_all(&dir);
     }
