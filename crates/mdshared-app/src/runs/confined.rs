@@ -12,11 +12,13 @@
 //!   `O_NOFOLLOW`, and the file is created (`O_EXCL`), or written beside itself and renamed
 //!   over (`renameat`), relative to the last one. No path is looked up again, so nothing that
 //!   is done to the names afterwards changes where the bytes go.
-//! - **Windows:** each folder is opened as itself and not as what it links to
-//!   (`FILE_FLAG_OPEN_REPARSE_POINT`), checked not to be a link, and held open without
-//!   `FILE_SHARE_DELETE` until the write is done. A folder held so cannot be renamed, removed
-//!   or replaced by anyone, so the path from the library folder to the file stays what was
-//!   checked, and the file is written by that path. This takes no `unsafe`.
+//! - **Windows:** the same, with the calls Windows has for it: each folder is opened relative
+//!   to the handle of the one before (`NtCreateFile` with a root directory) as itself and not
+//!   as what it links to (`FILE_OPEN_REPARSE_POINT`), and checked not to be a link; the file
+//!   is created relative to the last folder's handle, or written beside itself and renamed by
+//!   its own handle. The folders are held besides, sharing reads only, so nobody can open one
+//!   to write to it (which turning an empty folder into a junction takes), rename it or
+//!   remove it; but nothing rests on that, since no path is looked up again.
 //!
 //! The last name is not followed either: a link under the file's name is refused, never written
 //! through. The library folder itself is taken as the application gave it.
@@ -158,8 +160,18 @@ pub(crate) mod tests {
     }
 
     /// A link at `link` to the folder `target`: a symbolic link, or a junction on Windows,
-    /// which needs no leave. False when none can be made here.
-    pub(crate) fn link_folder(target: &Path, link: &Path) -> bool {
+    /// which needs no leave, so one can always be made where these tests run. A test that
+    /// needs one fails when it gets none: it must not pass for having checked nothing.
+    pub(crate) fn must_link_folder(target: &Path, link: &Path) {
+        assert!(
+            link_folder(target, link),
+            "no link could be made at {} to {}: this test cannot check anything without one",
+            link.display(),
+            target.display()
+        );
+    }
+
+    fn link_folder(target: &Path, link: &Path) -> bool {
         #[cfg(unix)]
         let made = std::os::unix::fs::symlink(target, link).is_ok();
         #[cfg(windows)]
@@ -301,9 +313,7 @@ pub(crate) mod tests {
     #[test]
     fn a_link_out_of_the_library_is_not_written_through() {
         let w = world("link");
-        if !link_folder(&w.outside.join("Sub"), &w.library.join("Link")) {
-            return;
-        }
+        must_link_folder(&w.outside.join("Sub"), &w.library.join("Link"));
         let new = w.library.join("Link/Deep/new.md");
         assert!(create_new(&w.library, &new, b"x").is_err());
         let note = w.library.join("Link/Deep/note.md");
@@ -318,27 +328,24 @@ pub(crate) mod tests {
     fn a_folder_swapped_for_a_link_after_the_path_was_checked_is_not_written_through() {
         for deep in [false, true] {
             let w = world("swap");
+            // Each name joined by itself: `mklink` takes a `/` in a path for an option, which
+            // is how the two-levels case once made no link and checked nothing.
+            let sub = w.library.join("Sub");
             let (real, moved) = if deep {
-                (w.library.join("Sub/Deep"), w.library.join("Sub/Deep.moved"))
+                (sub.join("Deep"), sub.join("Deep.moved"))
             } else {
-                (w.library.join("Sub"), w.library.join("Sub.moved"))
+                (sub.clone(), w.library.join("Sub.moved"))
             };
             let target = if deep {
-                w.outside.join("Sub/Deep")
+                w.outside.join("Sub").join("Deep")
             } else {
                 w.outside.join("Sub")
             };
-            // Whether a link can be made here at all.
-            let probe = w.dir.join("probe");
-            if !link_folder(&target, &probe) {
-                return;
-            }
-            unlink_folder(&probe);
             let swap = {
                 let (real, moved, target) = (real.clone(), moved.clone(), target.clone());
                 move || {
                     std::fs::rename(&real, &moved).expect("moved away");
-                    assert!(link_folder(&target, &real), "the link");
+                    must_link_folder(&target, &real);
                 }
             };
             BEFORE_REACHING.with(|hook| *hook.borrow_mut() = Some(Box::new(swap.clone())));
@@ -396,8 +403,7 @@ pub(crate) mod tests {
         }
     }
 
-    /// On Windows the folders on the way are held: while they are, none can be renamed away,
-    /// which is what would let a link take its place.
+    /// On Windows the folders on the way are held: while they are, none can be renamed away.
     #[cfg(windows)]
     #[test]
     fn the_folders_on_the_way_cannot_be_renamed_while_they_are_held() {

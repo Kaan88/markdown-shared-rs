@@ -362,22 +362,7 @@ fn an_unsigned_record_does_not_reach_outside_the_library_through_a_link() {
     std::fs::create_dir_all(&library).expect("the library");
     std::fs::create_dir_all(&target).expect("the target");
     let link = library.join("Out");
-    #[cfg(unix)]
-    let made = std::os::unix::fs::symlink(&target, &link).is_ok();
-    #[cfg(windows)]
-    let made = std::process::Command::new("cmd")
-        .args(["/C", "mklink", "/J"])
-        .arg(&link)
-        .arg(&target)
-        .output()
-        .is_ok_and(|o| o.status.success());
-    #[cfg(not(any(unix, windows)))]
-    let made = false;
-    if !made || !link.join(".").is_dir() {
-        // No link can be made here (no leave, or no such thing): nothing to check.
-        let _ = std::fs::remove_dir_all(&dir);
-        return;
-    }
+    crate::runs::confined::tests::must_link_folder(&target, &link);
     let r = rewrite_at(dir, library, &link);
     assert_eq!(read(&target.join("notes.txt")), "ONE\n", "through the link");
     unsign(&r.path);
@@ -646,12 +631,6 @@ fn an_unsigned_undo_is_not_led_out_of_the_library_by_a_link_put_there_after_the_
     let moved = r.library.join("Notes.moved");
     let outside = r.dir.join("elsewhere");
     write_file(&outside.join("notes.txt"), "ONE\n");
-    // Whether a link can be made here at all.
-    let probe = r.dir.join("probe");
-    if !crate::runs::confined::tests::link_folder(&outside, &probe) {
-        return;
-    }
-    crate::runs::confined::tests::unlink_folder(&probe);
     unsign(&r.path);
     let loaded = read_later(&r.path, &r.library, &r.record);
     let plan = prepare(&loaded, &r.library);
@@ -661,7 +640,7 @@ fn an_unsigned_undo_is_not_led_out_of_the_library_by_a_link_put_there_after_the_
         let (notes, moved, outside) = (notes.clone(), moved.clone(), outside.clone());
         move || {
             std::fs::rename(&notes, &moved).expect("moved away");
-            assert!(crate::runs::confined::tests::link_folder(&outside, &notes));
+            crate::runs::confined::tests::must_link_folder(&outside, &notes);
         }
     };
     seal::AFTER_PLAN.with(|hook| *hook.borrow_mut() = Some(Box::new(swap)));
@@ -754,7 +733,8 @@ fn an_unsigned_record_does_not_have_undo_rewrite_a_library_file_that_leads_outsi
     #[cfg(not(any(unix, windows)))]
     let linked = false;
     if !linked {
-        // No leave to make a file link here (Windows without developer mode).
+        // Windows gives leave to link a file only to an administrator or in developer mode.
+        eprintln!("SKIPPED: no file link could be made here, so the link itself was not tried");
         return;
     }
     unsign(&r.record_path);
@@ -785,6 +765,7 @@ fn an_unsigned_undo_does_not_hand_the_gate_a_library_file_that_leads_outside_by_
     #[cfg(not(any(unix, windows)))]
     let can = false;
     if !can {
+        eprintln!("SKIPPED: no file link could be made here, so nothing was tried");
         return;
     }
     let _ = std::fs::remove_file(&probe);

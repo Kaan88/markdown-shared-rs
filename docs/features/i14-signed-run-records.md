@@ -172,17 +172,36 @@ it by name, never through a link, and the file is made or replaced in the folder
   relative to the last folder. No path is looked up a second time, so nothing done to the
   names afterwards changes where the bytes go. These three calls are the `unsafe`
   (`runs/confined/unix.rs`).
-- **Windows:** every folder is opened as itself and not as what it links to
-  (`FILE_FLAG_OPEN_REPARSE_POINT`), checked not to be a link, and held open without
-  `FILE_SHARE_DELETE` until the write is done. A folder held so cannot be renamed, removed or
-  replaced, so the path from the library to the file stays what was checked, and the file is
-  written by it. It is all the standard library's `OpenOptionsExt`: no `unsafe`.
+- **Windows:** the same, with the calls Windows has for it. Every folder below the library is
+  opened relative to the handle of the one before (`NtCreateFile` with a root directory), as
+  itself and not as what it links to (`FILE_OPEN_REPARSE_POINT`), and checked not to be a
+  link. The file is created relative to the last folder's handle, or written beside itself
+  and renamed by its own handle (`NtSetInformationFile`). These calls are the `unsafe`
+  (`runs/confined/windows.rs`); they need three more features of `windows-sys`, the crate
+  already used, and no new crate.
 
-A link under the file's own name is refused, never written through. This was chosen over
-asking where a file landed after opening it (`GetFinalPathNameByHandleW`, `F_GETPATH`,
-`/proc/self/fd`): that finds out afterwards, has to remove what it made, and for a file that
-is replaced by a rename there is no handle to ask before the bytes are in place. A signed
-record is written exactly as before (`files::replace`, a plain create).
+A link under the file's own name is refused, never written through. A signed record is
+written exactly as before (`files::replace`, a plain create).
+
+**What the first fix on Windows got wrong** (the second review's finding 1). It held each
+folder open and then wrote by path, on the reasoning that a held folder cannot be replaced.
+It shared writing, so another program could open an empty held folder and turn it into a
+junction. Sharing reads only stops that as the reviewer's script did it (the open fails with
+a sharing violation), but not altogether: an open that asks for `FILE_WRITE_ATTRIBUTES` alone
+takes no part in sharing, and on Windows 11 it is enough to set the reparse point. A test
+does exactly that to a held folder and succeeds. So holding was never the guarantee, and a
+check of where the file landed afterwards (`GetFinalPathNameByHandleW`) would only have found
+out once the file was outside. The fix is that nothing goes by path any more: with the folder
+turned into a junction under it, the create by handle fails (the folder that was opened
+refuses the name) and nothing appears where the junction leads. The folders are still held,
+sharing reads only, as a second line.
+
+Two things the tests turned up on the way. `SetFileInformationByHandle` takes a bare new name
+as relative to the process's current directory, and moved the file there; the native call is
+used instead, for which a bare name means the file's own folder, and a test checks that
+nothing lands in the current directory. And while a folder is held sharing reads only, other
+programs cannot rename or create files in it: for the milliseconds of one write they get a
+sharing violation, in the library's folders that are on the way to the file.
 
 **Why a move is refused whole.** A move is undone by the application's own file mover
 (`moves::Files`), which this crate hands paths: it makes the folders and renames the files
@@ -263,8 +282,9 @@ file's and not the record's.
   `CryptUnprotectData`; `crates/mdshared-app/src/runs/key/unix.rs`: `geteuid`. Both use
   `unsafe` and are listed in `.github/unsafe-allowed.txt`.
 - `crates/mdshared-app/src/runs/confined.rs`, with `confined/unix.rs` (`openat`, `renameat`,
-  `unlinkat`; `unsafe`, listed) and `confined/windows.rs` (no `unsafe`): the writes of an
-  unsigned record's undo.
+  `unlinkat`) and `confined/windows.rs` (`NtCreateFile`, `NtSetInformationFile`,
+  `GetFileInformationByHandleEx`, `SetFileInformationByHandle`), both `unsafe` and listed: the
+  writes of an unsigned record's undo.
 - `runs.rs`: `create` and `close` sign, the reader reports what it read, `plan_of` asks first.
   `moves.rs`: `plan_undo` asks first.
 
