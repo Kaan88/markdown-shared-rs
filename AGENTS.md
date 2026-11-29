@@ -133,8 +133,9 @@ is linked or run that way; say so when you report it.
   `menu_bar`, `open_documents`, `desktop_entry`, `blur/wl`, `shadow/wl`, `mdshared-app/crash`,
   `mdshared-app/runs/file_id_windows`, `mdshared-app/single_mutex`,
   `mdshared-app/single/private_unix` and `private_windows`, `mdshared-app/appimage` (and
-  `appimage/runtime`), `mdshared-fetch/winhttp` and `curl`, and the native example's
-  `examples/child_windows/platform.rs`. Every block has a `// SAFETY:` line.
+  `appimage/runtime`), `mdshared-fetch/winhttp` and `curl`, and the native examples'
+  `examples/child_windows/platform.rs` and `examples/webview_child/platform.rs`. Every block
+  has a `// SAFETY:` line.
   A model, a widget or a parser has none.
 - Logical pixels in every public API; the painter multiplies by the scale and snaps to device
   pixels. Functions that take device pixels say so in their name or doc (`fill_dev`, `blit`).
