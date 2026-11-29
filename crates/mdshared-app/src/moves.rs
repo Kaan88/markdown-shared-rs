@@ -2955,8 +2955,10 @@ fn plan_undo(record: &Record, library: &Path) -> (UndoPlan, Option<Moved>) {
         plan.refusal = Some("This is not a move.".to_string());
         return (plan, None);
     }
-    // A record whose signature is not this account's is not acted on (`runs/seal.rs`).
-    if let Some(why) = runs::unsigned_refusal(record, library, None) {
+    // A record whose signature is not this account's is not acted on, and neither is one with
+    // no signature: the files go back through the application's own mover, by paths this crate
+    // cannot hold inside the library folder (`runs/seal.rs`).
+    if let Some(why) = runs::move_refusal(record) {
         plan.refusal = Some(why);
         return (plan, None);
     }
@@ -2967,20 +2969,6 @@ fn plan_undo(record: &Record, library: &Path) -> (UndoPlan, Option<Moved>) {
             return (plan, None);
         }
     };
-    // One with no signature is acted on only while every file goes back to a place inside the
-    // library folder: not to the folder a library move left, whose library files undo would
-    // rewrite too.
-    let back =
-        m.library_from
-            .iter()
-            .map(PathBuf::as_path)
-            .chain(m.files.iter().enumerate().filter_map(|(i, file)| {
-                (file.done && !stay.contains(&i)).then_some(file.from.as_path())
-            }));
-    if let Some(why) = runs::unsigned_refusal(record, library, back) {
-        plan.refusal = Some(why);
-        return (plan, None);
-    }
     // Every library file as it is now, from the files: the lines that name a file where it is.
     let mut listings = vec![runs::list_library(library)];
     if let Some(from) = &m.library_from {

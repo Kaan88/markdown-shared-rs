@@ -634,3 +634,67 @@ fn a_signed_record_is_never_longer_than_a_version_from_before_signing_reads() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The reviewer's race, through undo itself: the record has no signature, its file is inside
+/// the library when undo plans, and its folder is a link out of the library by the time undo
+/// writes. The file outside holds what the run wrote, so every check of its bytes passes; it
+/// is not written all the same.
+#[test]
+fn an_unsigned_undo_is_not_led_out_of_the_library_by_a_link_put_there_after_the_plan() {
+    let r = rewrite("unsigned-swap", true);
+    let notes = r.library.join("Notes");
+    let moved = r.library.join("Notes.moved");
+    let outside = r.dir.join("elsewhere");
+    write_file(&outside.join("notes.txt"), "ONE\n");
+    // Whether a link can be made here at all.
+    let probe = r.dir.join("probe");
+    if !crate::runs::confined::tests::link_folder(&outside, &probe) {
+        return;
+    }
+    crate::runs::confined::tests::unlink_folder(&probe);
+    unsign(&r.path);
+    let loaded = read_later(&r.path, &r.library, &r.record);
+    let plan = prepare(&loaded, &r.library);
+    assert_eq!(plan.refusal, None);
+    assert_eq!(plan.restore, vec![r.file.clone()]);
+    let swap = {
+        let (notes, moved, outside) = (notes.clone(), moved.clone(), outside.clone());
+        move || {
+            std::fs::rename(&notes, &moved).expect("moved away");
+            assert!(crate::runs::confined::tests::link_folder(&outside, &notes));
+        }
+    };
+    seal::AFTER_PLAN.with(|hook| *hook.borrow_mut() = Some(Box::new(swap)));
+    let report = undo(&r.path, &loaded, &r.library, &mut TestGate::new());
+    assert_eq!(read(&outside.join("notes.txt")), "ONE\n", "{report:?}");
+    assert!(report.restored.is_empty(), "{report:?}");
+    assert_eq!(report.failures.len(), 1, "{report:?}");
+    assert!(
+        report.failures[0].why.contains("not inside the library"),
+        "{report:?}"
+    );
+    // The run's own file, moved away by the swap, is as the run left it, and the record says
+    // the undo is still to be done.
+    assert_eq!(read(&moved.join("notes.txt")), "ONE\n");
+    assert_eq!(
+        load(&r.path, &r.library).map(|after| after.state),
+        Some(State::UndoPending)
+    );
+    crate::runs::confined::tests::unlink_folder(&notes);
+    std::fs::rename(&moved, &notes).expect("moved back");
+    // With the folder its own again the same undo goes through.
+    let again = load(&r.path, &r.library).expect("a record");
+    let report = undo(&r.path, &again, &r.library, &mut TestGate::new());
+    assert_eq!(read(&r.file), "one\n", "{report:?}");
+
+    // A signed record is written as it always was: the hook changes nothing for it.
+    let signed = rewrite("signed-swap", true);
+    seal::AFTER_PLAN.with(|hook| *hook.borrow_mut() = Some(Box::new(|| {})));
+    let report = undo(
+        &signed.path,
+        &signed.record,
+        &signed.library,
+        &mut TestGate::new(),
+    );
+    assert_eq!(read(&signed.file), "one\n", "{report:?}");
+}

@@ -127,15 +127,46 @@ genuine file swapped in between the read and the write does not help.
 A genuine record written before this change has no signature, and neither has a hand-made one;
 nothing tells them apart. The rule chosen keeps old undo working wherever it is provably safe:
 
-> An unsigned record is undone only when every file undo would create, replace or move back is
-> inside the library folder, with every link on the way resolved. Otherwise undo refuses the
-> whole run and names the first such path.
+> An unsigned record is undone only when every file undo would create or replace is inside the
+> library folder, with every link on the way resolved, and each of those files is then written
+> without crossing a link. Otherwise undo refuses the whole run and names the first such path.
+> A move with no signature is not undone at all.
 
 Why that is safe: the record lies in `<library>/.runs`, so whoever could plant it can write the
 library folder already. Undo confined to that folder gives them nothing they did not have. A
 path is inside when it is absolute, has no `..`, and lies below the library once the disk has
 resolved both (the rule `runs` already used for what it removes), so a folder in the library
 that is a symbolic link or a junction to somewhere else is outside.
+
+**The check and the write are not one moment.** Undo plans, then writes; a program running
+beside it could put a junction or a symbolic link where one of the library's folders was in
+between, and a write by path would follow it. So for an unsigned record the file is not
+reached by its path (`runs/confined.rs`). The library folder is opened, then each folder below
+it by name, never through a link, and the file is made or replaced in the folder reached:
+
+- **Unix:** every step is `openat` with `O_NOFOLLOW` relative to the folder before, the file
+  is created with `O_EXCL` or written beside itself and renamed over with `renameat`, all
+  relative to the last folder. No path is looked up a second time, so nothing done to the
+  names afterwards changes where the bytes go. These three calls are the `unsafe`
+  (`runs/confined/unix.rs`).
+- **Windows:** every folder is opened as itself and not as what it links to
+  (`FILE_FLAG_OPEN_REPARSE_POINT`), checked not to be a link, and held open without
+  `FILE_SHARE_DELETE` until the write is done. A folder held so cannot be renamed, removed or
+  replaced, so the path from the library to the file stays what was checked, and the file is
+  written by it. It is all the standard library's `OpenOptionsExt`: no `unsafe`.
+
+A link under the file's own name is refused, never written through. This was chosen over
+asking where a file landed after opening it (`GetFinalPathNameByHandleW`, `F_GETPATH`,
+`/proc/self/fd`): that finds out afterwards, has to remove what it made, and for a file that
+is replaced by a rename there is no handle to ask before the bytes are in place. A signed
+record is written exactly as before (`files::replace`, a plain create).
+
+**Why a move is refused whole.** A move is undone by the application's own file mover
+(`moves::Files`), which this crate hands paths: it makes the folders and renames the files
+where those paths lead at that moment. The crate cannot hold those inside the library as it
+holds its own writes, so a move with no signature is not undone (`runs::UNSIGNED_MOVE`). The
+first version of this change undid such a move when its files went back inside the library;
+the review's race (finding 2) applies to it, and it is gone.
 
 What that means for each kind of run without a signature:
 
@@ -144,8 +175,7 @@ What that means for each kind of run without a signature:
 | Split, Markdown, Write notes, File them, Copy them in | As before. These remove what the run made and take lines out of the library's own files, inside the reach undo already checks; they write nowhere else |
 | Move them in | Refused when an original was outside the library, which is the usual case and is I14 itself. The copies stay in the library; the files can be moved back by hand |
 | Rewrite, filing a note's parts | As before for files inside the library folder; refused when a file is outside it |
-| Move (a group's notes) | As before when the files go back to places inside the library folder |
-| Move (the whole library) | Refused: the files and the library files would go back to the folder the record names |
+| Move (a group's notes, or the whole library) | Refused: the files go back by paths the application's own mover follows |
 
 The other option, showing every unsigned record as "cannot be undone safely", was simpler and
 would have taken undo from every run made before the update, most of which never write outside
@@ -163,7 +193,8 @@ age out.
 - **Cannot** turn an unsigned or changed record into a signed one through Finish, Undo or any
   other write of the record.
 - **Can** take the signature off, or plant a record without one. Undo then writes only inside
-  the library folder, which they can write themselves.
+  the library folder, which they can write themselves, and a link put in the way while undo
+  runs does not lead a write out of it. A move is then not undone at all.
 - **Can** put a genuine signed record back (an older state of the same run, or the record of
   another run of the same account in the same library). Undo then does what that genuine undo
   does, with every check against the disk it always made: nothing they chose.
@@ -184,6 +215,7 @@ this change it would have run.
 pub enum Standing { Signed, Unsigned, Refused }
 pub fn standing(record: &Record) -> Standing;
 pub const RECORD_NOT_CHECKED: &str;
+pub const UNSIGNED_MOVE: &str;
 ```
 
 `standing` reads no file: it says what this process knows of a record it loaded or made, so a
@@ -200,6 +232,9 @@ file's and not the record's.
 - `crates/mdshared-app/src/runs/key/windows.rs`: `ProcessPrng`, `CryptProtectData`,
   `CryptUnprotectData`; `crates/mdshared-app/src/runs/key/unix.rs`: `geteuid`. Both use
   `unsafe` and are listed in `.github/unsafe-allowed.txt`.
+- `crates/mdshared-app/src/runs/confined.rs`, with `confined/unix.rs` (`openat`, `renameat`,
+  `unlinkat`; `unsafe`, listed) and `confined/windows.rs` (no `unsafe`): the writes of an
+  unsigned record's undo.
 - `runs.rs`: `create` and `close` sign, the reader reports what it read, `plan_of` asks first.
   `moves.rs`: `plan_undo` asks first.
 

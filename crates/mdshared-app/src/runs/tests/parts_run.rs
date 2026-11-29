@@ -747,7 +747,14 @@ fn a_source_changed_to_the_written_bytes_after_planning_blocks_parts_undo() {
     assert_eq!(plan.restore.len(), 3);
     Filing::write_after(&f.source);
 
-    let report = undo_parts(&path, &record, &f.library, plan, UndoReport::default());
+    let report = undo_parts(
+        &path,
+        &record,
+        &f.library,
+        plan,
+        UndoReport::default(),
+        &seal::Writes::of(&record, &f.library),
+    );
     assert!(
         report
             .refusal

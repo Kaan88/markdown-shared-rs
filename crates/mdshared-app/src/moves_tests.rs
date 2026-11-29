@@ -1193,33 +1193,27 @@ fn read_later(path: &Path, library: &Path, unsign: bool) -> Record {
 }
 
 #[test]
-fn a_move_is_signed_and_one_from_before_signing_is_undone_inside_the_library() {
+fn a_move_is_signed_and_one_from_before_signing_is_not_undone() {
     let w = world("unsigned");
     let report = do_write(&group_plan(&w).request(), &mut gate(), &mut flaky());
     let path = report.record_path.expect("record");
     assert!(text(&path).contains("\"signature\": \"hmac-sha256-v1:"));
     let signed = read_later(&path, &w.library, false);
     assert_eq!(runs::standing(&signed), runs::Standing::Signed);
-    // Its files go back from the group's folder to the library's own: nothing is written
-    // outside the library folder, so it is undone as it always was.
+    assert!(prepare(&signed, &w.library).acts());
+    // Without its signature nothing goes back: the files would be moved by their paths, which
+    // nothing holds inside the library folder while it is done.
     let record = read_later(&path, &w.library, true);
     assert_eq!(runs::standing(&record), runs::Standing::Unsigned);
-    assert!(prepare(&record, &w.library).acts());
+    let plan = prepare(&record, &w.library);
+    assert_eq!(plan.refusal.as_deref(), Some(runs::UNSIGNED_MOVE));
+    assert!(!plan.acts());
+    let unsigned = text(&path);
     let back = undo(&path, &record, &w.library, &mut gate(), &mut flaky());
-    assert_eq!(back.start_error, None, "{back:?}");
-    assert_eq!(
-        text(&w.library.join("Work/Tokyo/a.md")),
-        "# A
-"
-    );
-    assert_eq!(
-        text(&w.library.join("Work/b.md")),
-        "# B
-"
-    );
-    assert_eq!(text(&w.file), w.original);
-    // Undo does not sign what was not signed.
-    assert!(!text(&path).contains("\"signature\""));
+    assert_eq!(back.start_error.as_deref(), Some(runs::UNSIGNED_MOVE));
+    assert!(back.moved.is_empty() && !back.closed, "{back:?}");
+    assert!(!w.library.join("Work/Tokyo/a.md").exists() && !w.library.join("Work/b.md").exists());
+    assert_eq!(text(&path), unsigned, "the record is as it was");
     let _ = std::fs::remove_dir_all(&w.dir);
 }
 
@@ -1234,14 +1228,10 @@ fn a_library_move_from_before_signing_is_not_undone_into_the_folder_its_record_n
     let path = report.record_path.expect("record");
     let record = read_later(&path, &new, true);
     let plan = prepare(&record, &new);
-    let why = plan.refusal.clone().expect("refused");
-    assert!(
-        why.contains("not signed") && why.contains(&old.display().to_string()),
-        "{why}"
-    );
+    assert_eq!(plan.refusal.as_deref(), Some(runs::UNSIGNED_MOVE));
     assert!(!plan.acts());
     let back = undo(&path, &record, &new, &mut gate(), &mut flaky());
-    assert_eq!(back.start_error, Some(why));
+    assert_eq!(back.start_error.as_deref(), Some(runs::UNSIGNED_MOVE));
     assert!(back.moved.is_empty() && !back.closed, "{back:?}");
     assert!(new.join("Work.md").is_file() && new.join("Work/a.md").is_file());
     assert!(!old.join("Work.md").exists() && !old.join("Work/a.md").exists());
@@ -1355,6 +1345,9 @@ fn undo_keeps_a_note_when_something_is_at_its_old_place_or_its_folder_is_gone() 
     if let Some(m) = changed.moved.as_mut() {
         m.emptied.clear();
     }
+    // Saved as the run's own record: one only changed in memory has no signature, and a move
+    // with none is not undone at all (ROADMAP I14).
+    changed.close(&path, &w.library).expect("saved");
     std::fs::remove_dir_all(w.library.join("Work")).expect("removed");
     let question = prepare(&changed, &w.library);
     assert!(

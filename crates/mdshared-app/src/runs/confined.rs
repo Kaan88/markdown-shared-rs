@@ -1,0 +1,422 @@
+//! Writing a file inside the library folder so that it cannot land anywhere else, for undo of a
+//! record with no signature (ROADMAP I14, `runs/seal.rs`).
+//!
+//! Undo plans first and writes afterwards, and a path that was inside the library when it was
+//! planned need not be when it is written: another program can put a link (a symbolic link, a
+//! Windows junction) where one of its folders was in between. A check of the path, however
+//! late, leaves a moment after it. So the file is not reached by its path. The library folder
+//! is opened, then each folder below it in turn, by name, never through a link, and the file
+//! is made or replaced in the folder that was reached:
+//!
+//! - **Unix:** each folder is opened relative to the one before it with `openat` and
+//!   `O_NOFOLLOW`, and the file is created (`O_EXCL`), or written beside itself and renamed
+//!   over (`renameat`), relative to the last one. No path is looked up again, so nothing that
+//!   is done to the names afterwards changes where the bytes go.
+//! - **Windows:** each folder is opened as itself and not as what it links to
+//!   (`FILE_FLAG_OPEN_REPARSE_POINT`), checked not to be a link, and held open without
+//!   `FILE_SHARE_DELETE` until the write is done. A folder held so cannot be renamed, removed
+//!   or replaced by anyone, so the path from the library folder to the file stays what was
+//!   checked, and the file is written by that path. This takes no `unsafe`.
+//!
+//! The last name is not followed either: a link under the file's name is refused, never written
+//! through. The library folder itself is taken as the application gave it.
+//!
+//! Deliberately not here: whether a record may be acted on at all (`seal`), the checks of what
+//! a file holds (undo's own), and the writes of a signed record, which go as they always did.
+
+use std::ffi::OsString;
+use std::io;
+use std::path::{Component, Path, PathBuf};
+
+#[cfg(unix)]
+mod unix;
+#[cfg(unix)]
+use unix::Folder;
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+use windows::Folder;
+
+#[cfg(test)]
+thread_local! {
+    /// A test's moment between working out where a file is and reaching it: what another
+    /// program might do just then.
+    pub(super) static BEFORE_REACHING: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Makes the file `path` with `bytes`, only inside `library` and only when nothing has its
+/// name. A folder that is missing is not made.
+pub(super) fn create_new(library: &Path, path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let (folder, name) = reach(library, path)?;
+    folder.create_new(&name, bytes)
+}
+
+/// Writes `bytes` over the file `path`, only inside `library`: a plain file that is there, not
+/// read-only, and not a link.
+pub(super) fn replace(library: &Path, path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let (folder, name) = reach(library, path)?;
+    folder.replace(&name, bytes)
+}
+
+/// What is said when a path leads out of the library folder or crosses a link on the way.
+pub(super) fn outside(path: &Path) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::PermissionDenied,
+        format!(
+            "{} is not inside the library folder, or a link is on the way to it: nothing was \
+             written",
+            path.display()
+        ),
+    )
+}
+
+/// The folder `path` lies in, reached from `library` without crossing a link, and its name.
+fn reach(library: &Path, path: &Path) -> io::Result<(Folder, OsString)> {
+    let (root, steps, name) = steps(library, path)?;
+    #[cfg(test)]
+    if let Some(now) = BEFORE_REACHING.with(|hook| hook.borrow_mut().take()) {
+        now();
+    }
+    let folder = Folder::open(&root, &steps).map_err(|e| match e.kind() {
+        io::ErrorKind::NotFound => e,
+        _ => outside(path),
+    })?;
+    Ok((folder, name))
+}
+
+/// The library folder as the disk spells it, the names of the folders from it down to the one
+/// `path` lies in, and the file's own name. The names come from asking the disk where the
+/// folder is now, so a folder of the library that is a link to another place inside it is
+/// reached at that place; one that leads out is refused here, and one that is changed after
+/// this is refused when the names are walked.
+fn steps(library: &Path, path: &Path) -> io::Result<(PathBuf, Vec<OsString>, OsString)> {
+    let plain = path.is_absolute()
+        && library.is_absolute()
+        && !path.components().any(|c| matches!(c, Component::ParentDir));
+    let (Some(name), Some(parent), true) = (path.file_name(), path.parent(), plain) else {
+        return Err(outside(path));
+    };
+    let root = std::fs::canonicalize(library)?;
+    let parent = std::fs::canonicalize(parent)?;
+    let below = parent.strip_prefix(&root).map_err(|_| outside(path))?;
+    let mut steps = Vec::new();
+    for part in below.components() {
+        match part {
+            Component::Normal(step) => steps.push(step.to_os_string()),
+            _ => return Err(outside(path)),
+        }
+    }
+    Ok((root, steps, name.to_os_string()))
+}
+
+/// A name beside `name` for the bytes on their way to it.
+fn temporary(name: &std::ffi::OsStr, attempt: u32) -> OsString {
+    let mut temp = name.to_os_string();
+    temp.push(format!(".{}.{attempt}.undo", std::process::id()));
+    temp
+}
+
+/// The tries at a temporary name before giving up.
+const TEMP_TRIES: u32 = 16;
+
+#[cfg(not(any(unix, windows)))]
+struct Folder;
+
+#[cfg(not(any(unix, windows)))]
+impl Folder {
+    fn open(_root: &Path, _steps: &[OsString]) -> io::Result<Folder> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+    fn create_new(&self, _name: &std::ffi::OsStr, _bytes: &[u8]) -> io::Result<()> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+    fn replace(&self, _name: &std::ffi::OsStr, _bytes: &[u8]) -> io::Result<()> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+
+    fn scratch(tag: &str) -> PathBuf {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "mdshared-runs-confined-{tag}-{}-{n}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("a scratch folder");
+        crate::paths::canonical_or_absolute(&dir)
+    }
+
+    fn read(path: &Path) -> String {
+        std::fs::read_to_string(path).unwrap_or_default()
+    }
+
+    /// A link at `link` to the folder `target`: a symbolic link, or a junction on Windows,
+    /// which needs no leave. False when none can be made here.
+    pub(crate) fn link_folder(target: &Path, link: &Path) -> bool {
+        #[cfg(unix)]
+        let made = std::os::unix::fs::symlink(target, link).is_ok();
+        #[cfg(windows)]
+        let made = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(link)
+            .arg(target)
+            .output()
+            .is_ok_and(|o| o.status.success());
+        #[cfg(not(any(unix, windows)))]
+        let made = false;
+        made && link.join(".").is_dir()
+    }
+
+    /// Takes a folder link away without touching what it leads to.
+    pub(crate) fn unlink_folder(link: &Path) {
+        if std::fs::remove_dir(link).is_err() {
+            let _ = std::fs::remove_file(link);
+        }
+    }
+
+    struct World {
+        dir: PathBuf,
+        library: PathBuf,
+        outside: PathBuf,
+    }
+
+    impl Drop for World {
+        fn drop(&mut self) {
+            unlink_folder(&self.library.join("Sub"));
+            unlink_folder(&self.library.join("Link"));
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    /// A library with `Sub/Deep/note.md`, and a folder beside the library with the same.
+    fn world(tag: &str) -> World {
+        let dir = scratch(tag);
+        let (library, outside) = (dir.join("library"), dir.join("outside"));
+        for root in [&library, &outside] {
+            std::fs::create_dir_all(root.join("Sub/Deep")).expect("folders");
+            std::fs::write(root.join("Sub/Deep/note.md"), "old\n").expect("a note");
+        }
+        World {
+            dir,
+            library,
+            outside,
+        }
+    }
+
+    #[test]
+    fn a_file_is_made_and_replaced_inside_the_library_and_nowhere_it_is_taken() {
+        let w = world("inside");
+        let new = w.library.join("Sub/Deep/new.md");
+        create_new(&w.library, &new, b"made\n").expect("made");
+        assert_eq!(read(&new), "made\n");
+        // A name that is taken is refused and the file is as it was.
+        let taken = create_new(&w.library, &new, b"again\n").expect_err("taken");
+        assert_eq!(taken.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(read(&new), "made\n");
+        let note = w.library.join("Sub/Deep/note.md");
+        replace(&w.library, &note, b"new\n").expect("replaced");
+        assert_eq!(read(&note), "new\n");
+        // Directly in the library folder too, and with nothing written.
+        let top = w.library.join("top.md");
+        create_new(&w.library, &top, b"").expect("made");
+        replace(&w.library, &top, b"top\n").expect("replaced");
+        assert_eq!(read(&top), "top\n");
+        // No temporary is left, and nothing outside was touched.
+        let names: Vec<String> = std::fs::read_dir(w.library.join("Sub/Deep"))
+            .expect("the folder")
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names.len(), 2, "{names:?}");
+        assert_eq!(read(&w.outside.join("Sub/Deep/note.md")), "old\n");
+    }
+
+    #[test]
+    fn a_file_that_is_missing_read_only_or_not_a_file_is_not_replaced() {
+        let w = world("refused");
+        let missing = w.library.join("Sub/Deep/missing.md");
+        assert!(replace(&w.library, &missing, b"x").is_err());
+        assert!(!missing.exists());
+        assert!(replace(&w.library, &w.library.join("Sub/Deep"), b"x").is_err());
+        assert!(w.library.join("Sub/Deep/note.md").is_file());
+        let note = w.library.join("Sub/Deep/note.md");
+        let mut locked = std::fs::metadata(&note).expect("there").permissions();
+        locked.set_readonly(true);
+        std::fs::set_permissions(&note, locked).expect("read-only");
+        let refused = replace(&w.library, &note, b"x").expect_err("read-only");
+        assert_eq!(refused.kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(read(&note), "old\n");
+        let mut open = std::fs::metadata(&note).expect("there").permissions();
+        #[allow(clippy::permissions_set_readonly_false)]
+        open.set_readonly(false);
+        std::fs::set_permissions(&note, open).expect("writable again");
+        // A folder that is not there is not made.
+        let deep = w.library.join("Sub/Nowhere/new.md");
+        assert!(create_new(&w.library, &deep, b"x").is_err());
+        assert!(!w.library.join("Sub/Nowhere").exists());
+    }
+
+    #[test]
+    fn a_path_outside_the_library_is_refused_however_it_is_spelled() {
+        let w = world("outside");
+        let other = w.outside.join("Sub/Deep/new.md");
+        let dotted = w.library.join("..").join("outside/Sub/Deep/new.md");
+        for path in [
+            other.as_path(),
+            dotted.as_path(),
+            w.library.as_path(),
+            w.dir.as_path(),
+            Path::new("relative/new.md"),
+            Path::new(""),
+            Path::new("/"),
+        ] {
+            assert!(
+                create_new(&w.library, path, b"x").is_err(),
+                "{}",
+                path.display()
+            );
+            assert!(
+                replace(&w.library, path, b"x").is_err(),
+                "{}",
+                path.display()
+            );
+        }
+        // A library folder that is relative, empty or not there reaches nothing.
+        let inside = w.library.join("Sub/Deep/new.md");
+        for library in [Path::new(""), Path::new("library"), &w.dir.join("none")] {
+            assert!(create_new(library, &inside, b"x").is_err());
+        }
+        assert!(!other.exists() && !inside.exists());
+        assert_eq!(read(&w.outside.join("Sub/Deep/note.md")), "old\n");
+    }
+
+    /// A folder of the library that is a link out of it, there from the start.
+    #[test]
+    fn a_link_out_of_the_library_is_not_written_through() {
+        let w = world("link");
+        if !link_folder(&w.outside.join("Sub"), &w.library.join("Link")) {
+            return;
+        }
+        let new = w.library.join("Link/Deep/new.md");
+        assert!(create_new(&w.library, &new, b"x").is_err());
+        let note = w.library.join("Link/Deep/note.md");
+        assert!(replace(&w.library, &note, b"x").is_err());
+        assert!(!w.outside.join("Sub/Deep/new.md").exists());
+        assert_eq!(read(&w.outside.join("Sub/Deep/note.md")), "old\n");
+    }
+
+    /// The reviewer's race: the folder is the library's own when the path is worked out, and
+    /// a link out of the library when the file is reached. Nothing is written through it.
+    #[test]
+    fn a_folder_swapped_for_a_link_after_the_path_was_checked_is_not_written_through() {
+        for deep in [false, true] {
+            let w = world("swap");
+            let (real, moved) = if deep {
+                (w.library.join("Sub/Deep"), w.library.join("Sub/Deep.moved"))
+            } else {
+                (w.library.join("Sub"), w.library.join("Sub.moved"))
+            };
+            let target = if deep {
+                w.outside.join("Sub/Deep")
+            } else {
+                w.outside.join("Sub")
+            };
+            // Whether a link can be made here at all.
+            let probe = w.dir.join("probe");
+            if !link_folder(&target, &probe) {
+                return;
+            }
+            unlink_folder(&probe);
+            let swap = {
+                let (real, moved, target) = (real.clone(), moved.clone(), target.clone());
+                move || {
+                    std::fs::rename(&real, &moved).expect("moved away");
+                    assert!(link_folder(&target, &real), "the link");
+                }
+            };
+            BEFORE_REACHING.with(|hook| *hook.borrow_mut() = Some(Box::new(swap.clone())));
+            let new = w.library.join("Sub/Deep/new.md");
+            let refused = create_new(&w.library, &new, b"planted\n").expect_err("a link");
+            assert_eq!(refused.kind(), io::ErrorKind::PermissionDenied, "{refused}");
+            assert!(!w.outside.join("Sub/Deep/new.md").exists(), "deep: {deep}");
+            // Put back as it was, and the same for a file that is replaced.
+            unlink_folder(&real);
+            std::fs::rename(&moved, &real).expect("moved back");
+            BEFORE_REACHING.with(|hook| *hook.borrow_mut() = Some(Box::new(swap)));
+            let note = w.library.join("Sub/Deep/note.md");
+            assert!(replace(&w.library, &note, b"planted\n").is_err());
+            assert_eq!(read(&w.outside.join("Sub/Deep/note.md")), "old\n");
+            assert_eq!(
+                read(&moved.join(if deep { "note.md" } else { "Deep/note.md" })),
+                "old\n"
+            );
+            unlink_folder(&real);
+            std::fs::rename(&moved, &real).expect("moved back");
+        }
+    }
+
+    /// A link under the file's own name is not written through, and a new file is not made
+    /// through one that leads nowhere.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_under_the_files_own_name_is_refused() {
+        let w = world("final");
+        let victim = w.outside.join("Sub/Deep/note.md");
+        let link = w.library.join("Sub/Deep/linked.md");
+        std::os::unix::fs::symlink(&victim, &link).expect("a link");
+        assert!(replace(&w.library, &link, b"planted\n").is_err());
+        assert_eq!(read(&victim), "old\n");
+        let nowhere = w.outside.join("Sub/Deep/made.md");
+        let dangling = w.library.join("Sub/Deep/dangling.md");
+        std::os::unix::fs::symlink(&nowhere, &dangling).expect("a link");
+        assert!(create_new(&w.library, &dangling, b"planted\n").is_err());
+        assert!(!nowhere.exists());
+    }
+
+    /// On Unix a replaced file keeps its mode.
+    #[cfg(unix)]
+    #[test]
+    fn a_replaced_file_keeps_its_mode() {
+        use std::os::unix::fs::PermissionsExt;
+        let w = world("mode");
+        let note = w.library.join("Sub/Deep/note.md");
+        for mode in [0o600, 0o640, 0o755] {
+            std::fs::set_permissions(&note, std::fs::Permissions::from_mode(mode)).unwrap();
+            replace(&w.library, &note, b"new\n").expect("replaced");
+            let now = std::fs::metadata(&note).unwrap().permissions().mode() & 0o777;
+            assert_eq!(now, mode);
+            assert_eq!(read(&note), "new\n");
+        }
+    }
+
+    /// On Windows the folders on the way are held: while they are, none can be renamed away,
+    /// which is what would let a link take its place.
+    #[cfg(windows)]
+    #[test]
+    fn the_folders_on_the_way_cannot_be_renamed_while_they_are_held() {
+        let w = world("held");
+        let (root, steps, _) = steps(&w.library, &w.library.join("Sub/Deep/new.md")).unwrap();
+        let held = Folder::open(&root, &steps).expect("reached");
+        for folder in ["Sub", "Sub/Deep"] {
+            let from = w.library.join(folder);
+            assert!(
+                std::fs::rename(&from, w.library.join("Renamed")).is_err(),
+                "{folder}"
+            );
+        }
+        assert!(std::fs::rename(&w.library, w.dir.join("renamed")).is_err());
+        // Files in them are written all the same, and once let go the folders move again.
+        held.create_new(std::ffi::OsStr::new("new.md"), b"x")
+            .expect("made");
+        drop(held);
+        std::fs::rename(w.library.join("Sub"), w.library.join("Renamed")).expect("free again");
+        assert_eq!(read(&w.library.join("Renamed/Deep/new.md")), "x");
+    }
+}

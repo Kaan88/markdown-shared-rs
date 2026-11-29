@@ -24,9 +24,12 @@
 //!   there was no key just then is not this: the record is unsigned until it is read again.
 //! - [`Standing::Unsigned`]: no signature: a record from before signing, one an older version
 //!   wrote again, or a [`Record`] the application built and never saved. Undo acts only when
-//!   every file it would create, replace or move back is inside the library folder, with every
-//!   link on the way resolved. Whoever can write a record there can write those files already,
-//!   so undo gives them nothing they did not have. Anything else is refused, with the path.
+//!   every file it would create or replace is inside the library folder, with every link on
+//!   the way resolved, and then writes each one without crossing a link ([`super::confined`]),
+//!   so a link put in the way after the check changes nothing. Whoever can write a record
+//!   there can write those files already, so undo gives them nothing they did not have.
+//!   Anything else is refused, with the path. A move with no signature is not undone at all
+//!   ([`move_refusal`]).
 //!
 //! **Staying unsigned.** A record is signed when it is created, and when it is written again
 //! over a file that is itself genuine. Written over anything else it stays unsigned, so finishing
@@ -102,9 +105,9 @@ pub fn standing(record: &Record) -> Standing {
 }
 
 /// Why undo does not act on `record` at all, when it does not: its signature is not ours, or it
-/// has none and one of the files `writes` names (the ones undo would create, replace or move
-/// to) is outside the library folder.
-pub(crate) fn refusal<'a>(
+/// has none and one of the files `writes` names (the ones undo would create or replace) is
+/// outside the library folder.
+fn refusal<'a>(
     record: &Record,
     library: &Path,
     writes: impl IntoIterator<Item = &'a Path>,
@@ -137,6 +140,79 @@ pub(super) fn refusal_of(record: &Record, library: &Path) -> Option<String> {
         // These remove what the run made and take lines out of the library's own files, all
         // inside the reach undo checks for itself; they write nowhere else.
         _ => refusal(record, library, None),
+    }
+}
+
+/// Why the undo of a move does not act on `record`: its signature is not ours, or it has none.
+///
+/// A move is undone by the application's own file mover ([`crate::moves::Files`]), which takes
+/// paths: it makes folders and renames files where the paths lead when it is called, and this
+/// crate cannot hold those inside the library folder as it holds its own writes
+/// ([`super::confined`]). So a move with no signature is not undone at all, wherever its files
+/// would go.
+pub(crate) fn move_refusal(record: &Record) -> Option<String> {
+    match standing(record) {
+        Standing::Signed => None,
+        Standing::Refused => Some(RECORD_NOT_CHECKED.to_string()),
+        Standing::Unsigned => Some(UNSIGNED_MOVE.to_string()),
+    }
+}
+
+/// What undo says of a move whose record has no signature.
+pub const UNSIGNED_MOVE: &str = "This move's record is not signed: it was written before \
+    records were signed, or by an older version. Undoing a move puts files and folders back \
+    by their paths, which cannot be kept inside the library folder while it is done, so a move \
+    with no signature is not undone. Nothing was moved; the files can be moved back by hand.";
+
+/// How undo writes the files of one record: as it always did for a signed record, and for one
+/// with no signature only through [`super::confined`], which cannot be led out of the library
+/// folder by a link put in the way after the plan was made.
+pub(super) struct Writes<'a> {
+    /// The library folder the writes are held inside; `None` for a signed record.
+    confined_to: Option<&'a Path>,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// A test's moment between undo's plan and its first write.
+    pub(super) static AFTER_PLAN: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+impl<'a> Writes<'a> {
+    /// The way to write for `record`, asked once the plan is made and before the first write.
+    pub(super) fn of(record: &Record, library: &'a Path) -> Writes<'a> {
+        #[cfg(test)]
+        if let Some(now) = AFTER_PLAN.with(|hook| hook.borrow_mut().take()) {
+            now();
+        }
+        Writes {
+            confined_to: (standing(record) != Standing::Signed).then_some(library),
+        }
+    }
+
+    /// Makes `path` with `bytes` when nothing has its name: never over a file.
+    pub(super) fn create_new(&self, path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+        use std::io::Write;
+        match self.confined_to {
+            Some(library) => super::confined::create_new(library, path, bytes),
+            None => std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(path)
+                .and_then(|mut file| {
+                    file.write_all(bytes)?;
+                    file.sync_all()
+                }),
+        }
+    }
+
+    /// Writes `bytes` over the file at `path` ([`crate::files::replace`] for a signed record).
+    pub(super) fn replace(&self, path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+        match self.confined_to {
+            Some(library) => super::confined::replace(library, path, bytes),
+            None => crate::files::replace(path, bytes),
+        }
     }
 }
 

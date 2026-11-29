@@ -26,13 +26,14 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+mod confined;
 #[cfg(windows)]
 mod file_id_windows;
 mod key;
 mod seal;
 
-pub(crate) use seal::refusal as unsigned_refusal;
-pub use seal::{RECORD_NOT_CHECKED, Standing, standing};
+pub(crate) use seal::move_refusal;
+pub use seal::{RECORD_NOT_CHECKED, Standing, UNSIGNED_MOVE, standing};
 #[cfg(test)]
 pub(crate) use seal::{forget, without_signature};
 
@@ -4134,11 +4135,14 @@ pub fn undo_with(
         report.plan = Some(plan);
         return report;
     }
+    // A record with no signature is written only inside the library folder, by a way no link
+    // put there since the plan can lead out of (`runs/confined.rs`).
+    let writes = seal::Writes::of(record, library);
     if record.kind == Kind::Rewrite {
-        return undo_rewrite(path, record, library, plan, report);
+        return undo_rewrite(path, record, library, plan, report, &writes);
     }
     if record.kind == Kind::Parts {
-        return undo_parts(path, record, library, plan, report);
+        return undo_parts(path, record, library, plan, report, &writes);
     }
     let Some(reach) = reach else {
         report.refusal = plan.refusal.clone();
@@ -4148,7 +4152,7 @@ pub fn undo_with(
     // 1b. A move's originals back where they were, and the notes it rewrote, before anything of
     //     the copies goes: a copy goes only while its original is there again (D-210).
     if record.kind == Kind::Copies {
-        put_back(record, &plan, &mut report, bin);
+        put_back(record, &plan, &mut report, bin, &writes);
     }
     // A note the move rewrote and undo kept (changed since, open with changes not saved, or its
     // original not back) still leads to the copies: those stay with it.
@@ -4400,6 +4404,7 @@ fn undo_parts(
     library: &Path,
     plan: UndoPlan,
     mut report: UndoReport,
+    writes: &seal::Writes,
 ) -> UndoReport {
     let Some((source, notes)) = parts_originals(record) else {
         report.refusal = Some(parts_refusal(
@@ -4419,7 +4424,7 @@ fn undo_parts(
         {
             let result = checked_original(source)
                 .ok_or_else(|| io::Error::other("The record does not hold the original text."))
-                .and_then(|bytes| crate::files::replace(&source.path, &bytes));
+                .and_then(|bytes| writes.replace(&source.path, &bytes));
             if let Err(error) = result {
                 report
                     .failures
@@ -4455,7 +4460,7 @@ fn undo_parts(
     }
     for note in notes {
         if plan.restore.iter().any(|p| same_path(p, &note.path)) {
-            restore_original(note, note, &mut report);
+            restore_original(note, note, &mut report, writes);
         }
     }
     close_restore(path, record, library, plan, report)
@@ -4470,18 +4475,24 @@ fn undo_rewrite(
     library: &Path,
     plan: UndoPlan,
     mut report: UndoReport,
+    writes: &seal::Writes,
 ) -> UndoReport {
     report.kept.extend(plan.restore_kept.iter().cloned());
     report.restore_kept = plan.restore_kept.clone();
     for (first, last) in rewrite_chains(record) {
         if plan.restore.iter().any(|p| same_path(p, &first.path)) {
-            restore_original(first, last, &mut report);
+            restore_original(first, last, &mut report, writes);
         }
     }
     close_restore(path, record, library, plan, report)
 }
 
-fn restore_original(first: &Original, last: &Original, report: &mut UndoReport) {
+fn restore_original(
+    first: &Original,
+    last: &Original,
+    report: &mut UndoReport,
+    writes: &seal::Writes,
+) {
     // Read again just before writing: the file may have changed since the plan was made.
     if !digest_of(&first.path).is_some_and(|d| d.eq_ignore_ascii_case(&last.written)) {
         report.restore_kept.push(first.path.clone());
@@ -4489,7 +4500,7 @@ fn restore_original(first: &Original, last: &Original, report: &mut UndoReport) 
         return;
     }
     let bytes = encoded(&first.text, first.bom);
-    match crate::files::replace(&first.path, &bytes) {
+    match writes.replace(&first.path, &bytes) {
         Ok(()) => report.restored.push(first.path.clone()),
         Err(e) => report
             .failures
@@ -4655,7 +4666,13 @@ fn put_back_plan(record: &Record, plan: &mut UndoPlan) {
 /// Puts back what [`put_back_plan`] said, each read again just before: the originals first,
 /// each made new where it was (never over a file), then the notes, each only while it holds what
 /// the run wrote.
-fn put_back(record: &Record, plan: &UndoPlan, report: &mut UndoReport, bin: &mut dyn Bin) {
+fn put_back(
+    record: &Record,
+    plan: &UndoPlan,
+    report: &mut UndoReport,
+    bin: &mut dyn Bin,
+    writes: &seal::Writes,
+) {
     let planned = |p: &Path| plan.put_back.iter().any(|r| same_path(r, p));
     for r in record.removed.iter().filter(|r| planned(&r.path)) {
         let Some(bytes) = removed_bytes(record, r) else {
@@ -4663,16 +4680,7 @@ fn put_back(record: &Record, plan: &UndoPlan, report: &mut UndoReport, bin: &mut
             report.kept.push(r.path.clone());
             continue;
         };
-        let made = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&r.path)
-            .and_then(|mut f| {
-                use std::io::Write;
-                f.write_all(&bytes)?;
-                f.sync_all()
-            });
-        match made {
+        match writes.create_new(&r.path, &bytes) {
             Ok(()) => report.restored.push(r.path.clone()),
             Err(e) => report.failures.push(Failure::new(&r.path, e.to_string())),
         }
@@ -4700,7 +4708,7 @@ fn put_back(record: &Record, plan: &UndoPlan, report: &mut UndoReport, bin: &mut
             report.kept.push(o.path.clone());
             continue;
         }
-        match crate::files::replace(&o.path, &encoded(&o.text, o.bom)) {
+        match writes.replace(&o.path, &encoded(&o.text, o.bom)) {
             Ok(()) => report.restored.push(o.path.clone()),
             Err(e) => report.failures.push(Failure::new(&o.path, e.to_string())),
         }
