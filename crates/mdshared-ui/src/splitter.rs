@@ -175,7 +175,7 @@ impl Splitter {
         let len = clean(len);
         match self.collapsed {
             Some(Side::A) => self.collapsed_size(Side::A).min(len).round(),
-            Some(Side::B) => (len - self.collapsed_size(Side::B).min(len)).round(),
+            Some(Side::B) => len - self.collapsed_size(Side::B).min(len).round(),
             None => {
                 let at = match self.hold {
                     Hold::Ratio(r) => len * clean(r).min(1.0),
