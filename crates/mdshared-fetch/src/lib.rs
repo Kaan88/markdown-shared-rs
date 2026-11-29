@@ -59,6 +59,8 @@
 
 mod address;
 mod cache;
+#[cfg(any(not(windows), test))]
+mod proxy;
 mod requests;
 mod url;
 
@@ -333,6 +335,14 @@ impl Fetcher {
     /// then make the viewer GET any such address. It applies to downloads that start after the
     /// call. A URL that failed under the rule stays failed until the retry delay passes, so call
     /// [`retry_failed`](Self::retry_failed) after allowing them, to try it again at once.
+    ///
+    /// A proxy is the user's own choice, so the rule does not keep a download from it: on the
+    /// libcurl platforms the connection to the proxy the environment names (`http_proxy`,
+    /// `https_proxy`, `all_proxy`, unless `no_proxy` names the host) is let through even when the
+    /// proxy is on this machine or the local network. Where the proxy then connects cannot be
+    /// judged: a name that resolves to a private address on the proxy's side is fetched. Through
+    /// such a local proxy a URL that itself says it is local (a blocked literal address, a
+    /// `localhost` name) is still refused.
     pub fn allow_private_addresses(&self, allowed: bool) {
         self.inner.allow_private.store(allowed, Ordering::Relaxed);
     }

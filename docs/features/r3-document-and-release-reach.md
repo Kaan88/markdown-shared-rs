@@ -153,9 +153,16 @@ Where the check sits, per transport (`address.rs`, `curl.rs`, `winhttp.rs`):
   checked on the crate's own resolution only, and WinHTTP's own lookup a moment later could give
   another answer. No sound check is possible there in synchronous WinHTTP, which reports where it
   connected only after the request was sent.
-- **Proxies.** Through libcurl's environment proxy, the socket is the proxy's: a proxy on a
-  blocked address is refused, and a public one reaches the target by name where the crate cannot
-  see it. WinHTTP's own proxy setting (`netsh winhttp`) likewise reaches the target itself; the
+- **Proxies.** Through libcurl's environment proxy, the socket is the proxy's, and the proxy
+  reaches the target by name where the crate cannot see it. A proxy on a blocked address (a local
+  one such as `http://127.0.0.1:7890` is common) is let through: `proxy.rs` reads the variables
+  libcurl reads (`http_proxy`, `https_proxy`, `all_proxy`, `no_proxy`; the crate sets no proxy of
+  its own), resolves the proxy's host once per transfer, and the socket callback allows exactly
+  those addresses on the proxy's port. For such a transfer the crate also sets `CURLOPT_PROXY` and
+  an empty `CURLOPT_NOPROXY`, so libcurl cannot go direct and use the exemption to reach the
+  proxy's port for a document. The target behind the proxy cannot be judged. A URL that itself says
+  it is local (a blocked literal address, a `localhost` name) gets no exemption and so still fails.
+  WinHTTP's own proxy setting (`netsh winhttp`) likewise reaches the target itself; the
   check is then on the crate's resolution of the name. A network where only the proxy can resolve
   names gets no document images on Windows unless the application allows private addresses.
 
@@ -173,7 +180,9 @@ loads once allowed and fails again once disallowed; the update download has no r
 (Windows) WinHTTP pinned to 127.0.0.1 reaches the server for the unresolvable `pinned.invalid`,
 which shows the pin is honoured, and keeps the name in `Host`. Not run: the libcurl transport
 (it was only compiled here; CI's Linux and macOS runners run the same tests), https through the
-pin (no TLS server in the tests), a Windows build without the option, and any proxy.
+pin (no TLS server in the tests), a Windows build without the option, and any proxy. The proxy
+decisions are pure functions tested on Windows (`proxy.rs`); no transfer through a real proxy was
+made.
 
 ## Run and not run
 

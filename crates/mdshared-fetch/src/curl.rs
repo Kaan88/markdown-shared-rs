@@ -17,15 +17,23 @@
 //! `address::blocked` names, so libcurl cannot connect there, whatever the name resolved to and
 //! whenever. When every address was refused, the request fails with [`Error::Private`]; a name
 //! with both kinds of address can load from an allowed one, and the blocked ones are never
-//! contacted. Through a proxy (libcurl reads `http_proxy`, `https_proxy`, `all_proxy` and
-//! `no_proxy` from the environment) the socket is the proxy's: a proxy on a blocked address is
-//! refused like any other, and the target is then reached by the proxy, by name, where this
-//! module cannot see it.
+//! contacted.
+//!
+//! Through a proxy (libcurl reads `http_proxy`, `https_proxy`, `all_proxy` and `no_proxy` from
+//! the environment) the socket is the proxy's, and the target is reached by the proxy, by name,
+//! where this module cannot see it. A proxy on this machine or the local network is common and is
+//! the user's own choice, so its socket is let through: before each transfer the module reads the
+//! same variables (`proxy.rs`), resolves the proxy's host once, and when any of its addresses is
+//! one the rule blocks, lets exactly those addresses on the proxy's port through. It then also
+//! tells libcurl to use that proxy for the transfer whatever `no_proxy` says (`CURLOPT_PROXY`,
+//! and `CURLOPT_NOPROXY` empty), so the exemption can never serve a direct connection to the
+//! proxy's port that a document asked for. No exemption is made for a URL that itself says it is
+//! local (a blocked literal address, a `localhost` name).
 //!
 //! Every `unsafe` block of the crate on this platform is in this module.
 
 use std::ffi::{CStr, CString, c_char, c_int, c_long, c_uint, c_void};
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::ptr::null_mut;
 use std::sync::OnceLock;
 use std::time::Instant;
@@ -33,7 +41,7 @@ use std::time::Instant;
 use libloading::Library;
 
 use crate::url::Url;
-use crate::{Error, Response};
+use crate::{Error, Response, proxy};
 
 type Handle = *mut c_void;
 
@@ -42,6 +50,7 @@ type Handle = *mut c_void;
 const CURLOPT_WRITEDATA: c_int = 10001;
 const CURLOPT_URL: c_int = 10002;
 const CURLOPT_USERAGENT: c_int = 10018;
+const CURLOPT_PROXY: c_int = 10004;
 const CURLOPT_HTTPHEADER: c_int = 10023;
 const CURLOPT_HEADERDATA: c_int = 10029;
 const CURLOPT_WRITEFUNCTION: c_int = 20011;
@@ -63,6 +72,7 @@ const CURLOPT_REDIR_PROTOCOLS_STR: c_int = 10319;
 const CURLOPT_HTTPAUTH: c_int = 107;
 const CURLOPT_OPENSOCKETFUNCTION: c_int = 20163;
 const CURLOPT_OPENSOCKETDATA: c_int = 10164;
+const CURLOPT_NOPROXY: c_int = 10177;
 /// `CURLSOCKTYPE_IPCXN`: a socket for an outgoing connection, the only kind asked for here.
 const CURLSOCKTYPE_IPCXN: c_int = 0;
 const CURL_SOCKET_BAD: c_int = -1;
@@ -230,6 +240,8 @@ struct Transfer {
     skipped: bool,
     /// [`open_socket`] refused an address under the private-address rule.
     refused: bool,
+    /// The addresses of this transfer's proxy, which [`open_socket`] lets through.
+    proxy: Vec<SocketAddr>,
 }
 
 fn header_value(slot: &mut Option<String>, value: &str, stopped: &mut Option<Error>) {
@@ -276,26 +288,29 @@ fn receive(
 }
 
 /// libcurl's request for a socket to connect to `address`: none (`CURL_SOCKET_BAD`) for an address
-/// the private-address rule refuses, for one that is not IPv4 or IPv6, or for anything but an
-/// outgoing connection; otherwise a socket made as libcurl would make it, close-on-exec.
+/// the private-address rule refuses (unless it is the transfer's proxy), for one that is not IPv4
+/// or IPv6, or for anything but an outgoing connection; otherwise a socket made as libcurl would make it, close-on-exec.
 extern "C" fn open_socket(user: *mut c_void, purpose: c_int, address: *mut CurlSockaddr) -> c_int {
     std::panic::catch_unwind(|| {
         if user.is_null() || address.is_null() || purpose != CURLSOCKTYPE_IPCXN {
             return CURL_SOCKET_BAD;
         }
         // SAFETY: libcurl passes a valid `curl_sockaddr` whose `addr` holds `addrlen` bytes of
-        // the address, read through the raw pointer it gave (`peer_ip`), and the userdata
+        // the address, read through the raw pointer it gave (`peer_address`), and the userdata
         // installed by `get`, a live `Transfer` used only by this thread during the transfer.
-        let (ip, family, socktype, protocol, transfer) = unsafe {
+        let (peer, family, socktype, protocol, transfer) = unsafe {
             (
-                peer_ip(address),
+                peer_address(address),
                 (*address).family,
                 (*address).socktype,
                 (*address).protocol,
                 &mut *user.cast::<Transfer>(),
             )
         };
-        if ip.is_none_or(crate::address::blocked) {
+        let refused = peer.is_none_or(|peer| {
+            crate::address::blocked(peer.ip()) && !proxy::is_proxy(peer, &transfer.proxy)
+        });
+        if refused {
             transfer.refused = true;
             return CURL_SOCKET_BAD;
         }
@@ -304,11 +319,11 @@ extern "C" fn open_socket(user: *mut c_void, purpose: c_int, address: *mut CurlS
     .unwrap_or(CURL_SOCKET_BAD)
 }
 
-/// The IP address in a `curl_sockaddr`, or `None` for another family or a short length.
+/// The address and port in a `curl_sockaddr`, or `None` for another family or a short length.
 ///
 /// # Safety
 /// `address` must point to a valid `curl_sockaddr` whose `addr` holds `addrlen` readable bytes.
-unsafe fn peer_ip(address: *const CurlSockaddr) -> Option<IpAddr> {
+unsafe fn peer_address(address: *const CurlSockaddr) -> Option<SocketAddr> {
     // SAFETY: the caller's contract; the address bytes are read unaligned through a pointer
     // derived from `address`, never through a reference to the shorter `sockaddr` field.
     unsafe {
@@ -317,13 +332,13 @@ unsafe fn peer_ip(address: *const CurlSockaddr) -> Option<IpAddr> {
         match (*address).family {
             libc::AF_INET if len >= size_of::<libc::sockaddr_in>() => {
                 let sin = addr.cast::<libc::sockaddr_in>().read_unaligned();
-                Some(IpAddr::V4(Ipv4Addr::from(u32::from_be(
-                    sin.sin_addr.s_addr,
-                ))))
+                let ip = Ipv4Addr::from(u32::from_be(sin.sin_addr.s_addr));
+                Some(SocketAddr::new(IpAddr::V4(ip), u16::from_be(sin.sin_port)))
             }
             libc::AF_INET6 if len >= size_of::<libc::sockaddr_in6>() => {
                 let sin6 = addr.cast::<libc::sockaddr_in6>().read_unaligned();
-                Some(IpAddr::V6(Ipv6Addr::from(sin6.sin6_addr.s6_addr)))
+                let ip = IpAddr::V6(Ipv6Addr::from(sin6.sin6_addr.s6_addr));
+                Some(SocketAddr::new(ip, u16::from_be(sin6.sin6_port)))
             }
             _ => None,
         }
@@ -406,6 +421,21 @@ fn append_body(t: &mut Transfer, data: &[u8]) -> usize {
     len
 }
 
+/// The environment's proxy for `url` and its addresses, when it is on an address the
+/// private-address rule blocks and so needs to be let through (module documentation). `None`
+/// leaves libcurl's own proxy handling untouched. The proxy's name is resolved here, once.
+fn local_proxy(url: &Url, deadline: Instant) -> Option<(CString, Vec<SocketAddr>)> {
+    if proxy::plainly_private(url.connect_host()) {
+        return None;
+    }
+    let found = proxy::for_url(url, |name| std::env::var(name).ok())?;
+    let addresses = crate::address::find(&found.host, found.port, deadline).ok()?;
+    if !addresses.iter().any(|a| crate::address::blocked(a.ip())) {
+        return None;
+    }
+    Some((CString::new(found.value).ok()?, addresses))
+}
+
 /// A libcurl "session": just the settings every request shares; each request makes its own handle.
 pub struct Session {
     api: &'static Api,
@@ -451,8 +481,15 @@ impl Session {
         let ms = left.as_millis().clamp(1, i32::MAX as u128) as c_long;
         let mut easy = Easy::new(self.api)?;
         let target = CString::new(url.to_string()).map_err(|_| Error::BadResponse)?;
+        let local_proxy = (!allow_private)
+            .then(|| local_proxy(url, deadline))
+            .flatten();
         let mut transfer = Transfer {
             max_bytes,
+            proxy: local_proxy
+                .as_ref()
+                .map(|(_, addresses)| addresses.clone())
+                .unwrap_or_default(),
             ..Transfer::default()
         };
 
@@ -501,6 +538,11 @@ impl Session {
         let state: *mut c_void = (&mut transfer as *mut Transfer).cast();
         set(easy.ptr(CURLOPT_HEADERDATA, state));
         set(easy.ptr(CURLOPT_WRITEDATA, state));
+        if let Some((value, _)) = &local_proxy {
+            // Through this proxy for certain: libcurl copies both strings.
+            set(easy.text(CURLOPT_PROXY, value));
+            set(easy.text(CURLOPT_NOPROXY, c""));
+        }
         if !allow_private {
             set(easy.ptr(CURLOPT_OPENSOCKETDATA, state));
             // SAFETY: the callback has the signature libcurl documents for this option, passed as

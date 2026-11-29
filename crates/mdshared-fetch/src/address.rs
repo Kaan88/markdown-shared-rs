@@ -25,15 +25,13 @@
 //! is the application's own, or one the person gave on the command line.
 //!
 //! Deliberately not here: a rule on names (`localhost`, `*.local`), which resolution covers; and
-//! anything about where a proxy connects, which the crate cannot see (see `curl.rs`).
+//! anything about where a proxy connects, which the crate cannot see (see `curl.rs`, and
+//! `proxy.rs` for the connection to a local proxy itself).
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
-#[cfg(any(windows, test))]
 use std::net::{SocketAddr, ToSocketAddrs};
-#[cfg(windows)]
 use std::time::Instant;
 
-#[cfg(windows)]
 use crate::Error;
 
 /// Whether a document's download may not connect to `ip`: loopback (127.0.0.0/8, ::1), the
@@ -83,11 +81,17 @@ fn blocked_v6(ip: Ipv6Addr) -> bool {
 /// The addresses `host` (as the URL has it: an IPv6 literal without brackets) resolves to on
 /// `port`, all of them allowed, or why not: [`Error::Private`] when any is blocked, so that a
 /// name cannot pass with one public address and be connected on another, and [`Error::Resolve`]
-/// when it resolves to nothing. A literal address is not resolved. The system resolver blocks
-/// without a time limit of its own, so it runs on a thread of its own and is abandoned with
-/// [`Error::Timeout`] at `deadline` (the thread ends when the resolver returns).
+/// when it resolves to nothing. It looks the name up with [`find`].
 #[cfg(windows)]
 pub(crate) fn resolve(host: &str, port: u16, deadline: Instant) -> Result<Vec<SocketAddr>, Error> {
+    allowed(find(host, port, deadline)?)
+}
+
+/// The addresses `host` resolves to on `port`, whatever they are, empty when it has none. A literal
+/// address is not resolved. The system resolver blocks without a time limit of its own, so it runs
+/// on a thread of its own and is abandoned with [`Error::Timeout`] at `deadline` (the thread ends
+/// when the resolver returns).
+pub(crate) fn find(host: &str, port: u16, deadline: Instant) -> Result<Vec<SocketAddr>, Error> {
     let found = match host.parse::<IpAddr>() {
         Ok(ip) => vec![SocketAddr::new(ip, port)],
         Err(_) => {
@@ -110,11 +114,10 @@ pub(crate) fn resolve(host: &str, port: u16, deadline: Instant) -> Result<Vec<So
             }
         }
     };
-    allowed(found)
+    Ok(found)
 }
 
 /// The system resolver's answer for `name`, empty when it has none.
-#[cfg(any(windows, test))]
 fn lookup(name: &str, port: u16) -> Vec<SocketAddr> {
     (name, port)
         .to_socket_addrs()
