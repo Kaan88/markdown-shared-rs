@@ -248,6 +248,11 @@ impl TextArea {
     /// Replaces the selected match with `with` and selects the next match, as Replace in a
     /// find bar does; when the selection is not on a match, only selects the next one. The
     /// replacement is one undo step. True when the text changed (never in a read-only area).
+    ///
+    /// A replacement that would take the text past the maximum length
+    /// ([`set_max_chars`](Self::set_max_chars)) is refused, not cut: nothing changes, the match
+    /// stays selected and the answer is false. In a text already longer than the maximum, a
+    /// replacement that does not make it longer is made.
     pub fn replace(&mut self, with: &str) -> bool {
         if self.read_only {
             return false;
@@ -256,6 +261,10 @@ impl TextArea {
             Some(i) => {
                 let r = self.finder.matches[i].clone();
                 let clean = buffer::clean(with);
+                let removed = self.buf.text()[r.clone()].chars().count();
+                if self.grows_past_max(removed, clean.chars().count()) {
+                    return false;
+                }
                 let end = r.start + clean.len();
                 let edit = Edit {
                     at: r.start,
@@ -273,12 +282,25 @@ impl TextArea {
     /// Replaces every match with `with`, in one pass over the text and as one undo step, and
     /// leaves the caret after the last replacement. Returns how many were replaced (0 in a
     /// read-only area, and when nothing matched).
+    ///
+    /// All or none: when the text with every match replaced would be past the maximum length
+    /// and longer than it is, none is replaced and the answer is 0 (as
+    /// [`replace`](Self::replace) refuses one).
     pub fn replace_all(&mut self, with: &str) -> usize {
         if self.read_only || self.finder.matches.is_empty() {
             return 0;
         }
         let clean = buffer::clean(with);
         let text = self.buf.text();
+        let matches = &self.finder.matches;
+        let removed = matches
+            .iter()
+            .map(|r| text[r.clone()].chars().count())
+            .sum();
+        let added = clean.chars().count().saturating_mul(matches.len());
+        if self.grows_past_max(removed, added) {
+            return 0;
+        }
         let edits: Vec<Edit> = self
             .finder
             .matches
@@ -299,5 +321,13 @@ impl TextArea {
         let end = (last.at as isize + shift) as usize + clean.len();
         self.apply(edits, (end, end), Kind::Other);
         n
+    }
+
+    /// Whether taking `removed` chars out of the text and putting `added` in would make it
+    /// longer and leave it past the maximum length.
+    fn grows_past_max(&self, removed: usize, added: usize) -> bool {
+        self.max_chars.is_some_and(|max| {
+            added > removed && (self.buf.chars() - removed).saturating_add(added) > max
+        })
     }
 }
