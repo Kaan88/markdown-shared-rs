@@ -71,10 +71,36 @@ fn remove_at(dir: &OwnedFd, name: &OsStr, folder: bool) -> io::Result<()> {
     // call, which keeps neither.
     let done = unsafe { libc::unlinkat(dir.as_raw_fd(), name.as_ptr(), flags) };
     if done == 0 {
-        Ok(())
-    } else {
-        Err(io::Error::last_os_error())
+        return Ok(());
     }
+    let error = io::Error::last_os_error();
+    // A link to a folder, asked for as a folder, is removed as the link it is (as on Windows,
+    // where a folder link goes the way a folder does); what it leads to is not touched.
+    if folder && error.raw_os_error() == Some(libc::ENOTDIR) && is_link_at(dir, &name) {
+        // SAFETY: as above.
+        if unsafe { libc::unlinkat(dir.as_raw_fd(), name.as_ptr(), 0) } == 0 {
+            return Ok(());
+        }
+        return Err(io::Error::last_os_error());
+    }
+    Err(error)
+}
+
+/// Whether `name` in `dir` is a symbolic link itself, not followed.
+fn is_link_at(dir: &OwnedFd, name: &CString) -> bool {
+    let mut st = std::mem::MaybeUninit::<libc::stat>::uninit();
+    // SAFETY: `dir` is an open descriptor, `name` a NUL-terminated string and `st` room for one
+    // `stat`, all through the call, which keeps none of them.
+    let done = unsafe {
+        libc::fstatat(
+            dir.as_raw_fd(),
+            name.as_ptr(),
+            st.as_mut_ptr(),
+            libc::AT_SYMLINK_NOFOLLOW,
+        )
+    };
+    // SAFETY: a call that succeeded filled `st`.
+    done == 0 && unsafe { st.assume_init() }.st_mode & libc::S_IFMT == libc::S_IFLNK
 }
 
 impl Folder {
