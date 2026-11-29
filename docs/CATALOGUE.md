@@ -442,7 +442,9 @@ The app pins are separate: mdmix's `g6-gui` pins `48eedb8` (since `27c7d36` on `
 mdmix#9), Purge's UI pins `48eedb8` (since `342b66a`, purge#11), and Claude Switch's UI pins
 `48eedb8` (at `deefd9d`). None of those pins is inherited by the libraries in the table, which those two moves
 did not change. [Barbican](https://github.com/Kaan88/barbican) has no separate Rust library or
-toolkit pin on the `main` surveyed. [mdplay](https://github.com/Kaan88/mdplay) pins `01d2213`
+toolkit pin on the `main` surveyed. [Sözlük](https://github.com/Kaan88/tdk-sozluk-rs), an app with
+no reusable crate, pins `c323535` (since `a38ebda`, released in 0.7.0 at `bd2770e`); its text fields
+are still wired with `textfield::Pointer`, not `FieldInput`. [mdplay](https://github.com/Kaan88/mdplay) pins `01d2213`
 (since `7ba4db6`), in `ui-rs` and `mockup`, but `ui-rs` builds a static library for the
 foobar2000 C++ shim, not a Rust library for another toolkit app. It has moved its palette to the
 pointer routes (with the edit menu on the query box), its playlist rename field to `FieldInput`,
