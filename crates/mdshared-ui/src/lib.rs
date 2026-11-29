@@ -35,6 +35,7 @@ pub mod corners;
 pub mod cover;
 pub mod cursor;
 pub mod desktop_entry;
+pub mod dnd;
 pub mod dropdown;
 pub mod expander;
 pub mod flyout;

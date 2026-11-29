@@ -910,8 +910,18 @@ impl<A: App> Host<A> {
                 event.repeat,
             ),
             WindowEvent::Ime(ime) => return self.st.ime.event(ime),
-            _ => return None,
+            event => return file_event(event),
         })
+    }
+}
+
+/// A file dragged from the system as the toolkit's event; `None` for every other event.
+pub(super) fn file_event(event: WindowEvent) -> Option<Event> {
+    match event {
+        WindowEvent::HoveredFile(path) => Some(Event::FileHovered(path)),
+        WindowEvent::HoveredFileCancelled => Some(Event::FileHoverCancelled),
+        WindowEvent::DroppedFile(path) => Some(Event::FileDropped(path)),
+        _ => None,
     }
 }
 
