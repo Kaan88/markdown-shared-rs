@@ -20,3 +20,21 @@ ratex-parser = "=0.1.15"
 ratex-svg = { version = "=0.1.15", features = ["embed-fonts"] }
 ratex-types = "=0.1.16"
 merman.workspace = true
+
+# The engine limits its own memory at startup: a job object on Windows, setrlimit on Unix. Both
+# bindings are in the lock already (mdshared-pty uses the same versions).
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "=0.59.0", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_JobObjects",
+    "Win32_System_Threading",
+] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "=0.2.191"
+
+[features]
+# Test hooks for the engine's own tests and the renderer's ignored deadline test: with it,
+# MDV_ENGINE_STALL makes every job hang. Never turned on in a build that ships.
+test-hooks = []

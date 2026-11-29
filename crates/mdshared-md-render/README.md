@@ -64,6 +64,18 @@ tests may search parent directories; engine-dependent integration tests set the 
 absolute path from the Cargo profile directory. If testing only the renderer, build the
 engine first in that target directory and profile.
 
+Each engine limits its own memory to 1 GiB (a job object on Windows, `RLIMIT_DATA` on
+Linux; macOS accepts the setting but it bounds nothing there). A job beyond it is a
+placeholder. `set_engine_memory_limit(bytes)` changes the limit for engines started after the
+call. An engine older than this ignores the argument and runs without a limit. When the limit is
+not in force the engine writes a line to its stderr, which the renderer discards: an application
+cannot ask whether the limit holds.
+
+The ignored deadline test (`a_stalled_engine_is_killed_and_the_next_job_starts_fresh`) needs an
+engine built with the `test-hooks` feature (`cargo build --release -p mdshared-md-engine
+--features test-hooks`), which hangs every job when `MDV_ENGINE_STALL` is set. Never ship that
+build; a plain build has no such hook.
+
 ## Release settings
 
 Profiles belong in the application's workspace root. The source app used the following

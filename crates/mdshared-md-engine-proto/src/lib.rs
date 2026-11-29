@@ -35,6 +35,33 @@ pub const MAX_REQUEST: u32 = 16 * 1024 * 1024;
 /// The renderer's image cap: 24 M pixels at four bytes.
 pub const MAX_REPLY: u64 = 24_000_000 * 4;
 
+/// The engine's default limit on its own private (committed) memory: 1 GiB. Measured on Windows
+/// 11, a 43 KB document of every fixture (dozens of diagrams and formulas) peaked at 96 MB drawn
+/// at scale 2, and the largest raster the engine allows (24 M pixels, blurred) at 359 MB.
+pub const DEFAULT_MEMORY_LIMIT: u64 = 1 << 30;
+/// The least limit the engine takes; a smaller one given is raised to this.
+pub const MIN_MEMORY_LIMIT: u64 = 64 << 20;
+/// The engine's command-line argument that sets its memory limit in bytes:
+/// `--memory-limit=<bytes>`.
+pub const MEMORY_LIMIT_ARG: &str = "--memory-limit=";
+
+/// The memory limit the engine's arguments ask for: the last `--memory-limit=<bytes>` whose
+/// value is a whole number, raised to [`MIN_MEMORY_LIMIT`]; [`DEFAULT_MEMORY_LIMIT`] when there
+/// is none. Other arguments, and values that are not numbers, are ignored.
+pub fn memory_limit_from_args<I, S>(args: I) -> u64
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<std::ffi::OsStr>,
+{
+    args.into_iter()
+        .filter_map(|arg| {
+            let arg = arg.as_ref().to_str()?;
+            arg.strip_prefix(MEMORY_LIMIT_ARG)?.parse::<u64>().ok()
+        })
+        .last()
+        .map_or(DEFAULT_MEMORY_LIMIT, |bytes| bytes.max(MIN_MEMORY_LIMIT))
+}
+
 /// The fixed part of a `KIND_MATH` payload: font size in device pixels per em, a display flag, and
 /// the RGB text colour. The TeX source is the rest.
 pub const MATH_HEADER: usize = 4 + 1 + 3;
@@ -278,6 +305,32 @@ fn read_frame_start(r: &mut impl Read, header: &mut [u8]) -> io::Result<usize> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_memory_limit_is_the_last_good_argument_and_never_below_the_least() {
+        use super::*;
+        assert_eq!(memory_limit_from_args::<_, &str>([]), DEFAULT_MEMORY_LIMIT);
+        assert_eq!(
+            memory_limit_from_args(["x", "--memory-limit=536870912"]),
+            512 << 20
+        );
+        assert_eq!(
+            memory_limit_from_args(["--memory-limit=536870912", "--memory-limit=nonsense"]),
+            512 << 20
+        );
+        assert_eq!(
+            memory_limit_from_args(["--memory-limit=1", "--memory-limit="]),
+            MIN_MEMORY_LIMIT
+        );
+        assert_eq!(
+            memory_limit_from_args(["--memory-limit=-5", "--memory-limit=1e9"]),
+            DEFAULT_MEMORY_LIMIT
+        );
+        assert_eq!(
+            memory_limit_from_args([format!("--memory-limit={}", u64::MAX)]),
+            u64::MAX
+        );
+    }
+
     use super::*;
     use std::io::Cursor;
 

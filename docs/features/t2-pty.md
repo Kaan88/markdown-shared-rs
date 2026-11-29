@@ -23,9 +23,11 @@ Decisions:
   what ends the output pipe, and it ends anything else still attached to the console. The
   standard handles are passed as "none" on purpose: without that a caller whose own output is
   redirected (a test runner) hands its redirected handles to the program.
-- **Dropping the `Pty` ends the program.** On Windows the console is closed and then the
-  program is terminated: closing alone was measured to leave `cmd.exe` in `pause` alive for
-  more than 30 seconds. On Unix the program gets `SIGHUP`.
+- **Dropping the `Pty` ends the program.** On Windows the program is terminated and then the
+  waiting thread closes the console on whatever else is attached (closing alone was measured
+  to leave `cmd.exe` in `pause` alive for more than 30 seconds; the order was the other way
+  round until review item 36, see `r3-review-minors-36-38-45-51-52.md`). On Unix the program
+  gets `SIGHUP`.
 - **The command line is built here.** Arguments are quoted by the C runtime's rules; the
   program is looked for on the `PATH` the program will get (`.exe`, `.com`, `.cmd`, `.bat`);
   a `.cmd` or `.bat` runs through `cmd.exe /d /s /c`, and an argument with a quote, a percent
@@ -58,7 +60,8 @@ from Windows for `x86_64-unknown-linux-gnu`, `aarch64-apple-darwin` and `aarch64
 code, all output after an end at `HIGH_WATER`, a background child that keeps writing, a drop
 that ends a program ignoring `SIGHUP`, kill), written for CI's Linux and macOS runners:
 compiled, not run until the branch has been through CI.
-Windows before 11 was not tried (ConPTY needs Windows 10 1809; before 11 22H2 closing the
-console waits for the output to be read, which the reading thread does, untested). No
+Windows before 11 was not tried (ConPTY needs Windows 10 1809; before 11 24H2 closing the
+console waits for the console to finish, untested; since review item 36 no close is made on
+the caller's thread while the program runs). No
 full-screen program (an editor, a pager) was driven through it by the tests, and nothing has
 been seen in a window: that needs the grid drawing (roadmap T1) and an application.

@@ -6,7 +6,9 @@ use crate::anim::pop;
 use crate::gfx::{Face, LIGHT_SHADOW, Painter, Rect, Shade, mix};
 use crate::theme::Palette;
 
+mod side;
 mod tip;
+pub use side::{Beside, Side, beside};
 pub use tip::WrappedTip;
 use tip::draw_tip_frame;
 

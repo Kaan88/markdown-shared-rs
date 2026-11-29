@@ -8,8 +8,10 @@
 //!
 //! - **Images.** A local image is embedded as a `data:` URI when it is at most [`MAX_EMBED`] and
 //!   the file stays under [`MAX_TOTAL`]; a larger one is linked by its `file://` address, which
-//!   works on this machine only. A remote image is linked when the caller says the reader loaded
-//!   it, and is its alt text otherwise. Nothing is downloaded here.
+//!   works on this machine only. Only images inside the base folder are taken, after symbolic
+//!   links and `..` are resolved; one outside it is its alt text, unless the caller opts in with
+//!   [`export_html_with_images`] and [`LocalImages::Anywhere`]. A remote image is linked when the
+//!   caller says the reader loaded it, and is its alt text otherwise. Nothing is downloaded here.
 //! - **Code** keeps the page's highlight colours as inline styles.
 //! - **Formulas and diagrams** are drawn by the engine process, as the page does, and embedded as
 //!   PNG pictures at twice their size (so they stay sharp), with the source as their alt text.
@@ -32,9 +34,7 @@ use mdshared_md_core::model::{
 use mdshared_md_core::rich::SpanChildren;
 use std::collections::HashMap;
 use std::fmt::Write as _;
-use std::path::Path;
-#[cfg(test)]
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// The largest local image that is embedded in the file.
 pub const MAX_EMBED: u64 = 4 * 1024 * 1024;
@@ -55,8 +55,40 @@ pub struct ExportOptions<'a> {
     pub print: bool,
 }
 
-/// The whole document as an HTML page.
+/// Which local images an export may take into the file (embedded, or linked when too large).
+///
+/// A document can name any path on the disk (`![x](../../.ssh/id.png)`, an absolute path, a
+/// symbolic link inside its folder that points out of it). Exporting a document received from
+/// someone else and sending the result back would then carry that file out, so by default only
+/// images inside the base folder are taken.
+///
+/// Out of scope: someone writing inside the document's folder while the export runs. A part of a
+/// path swapped for a link between the check and the open is not noticed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum LocalImages {
+    /// Only images whose real path (symbolic links and `..` resolved) is inside the real path of
+    /// [`ExportOptions::base_dir`]. With no base folder, no local image. One outside is its alt
+    /// text, as a missing image is: no `file://` address of it is written either. A hard link
+    /// inside the folder counts as inside: it cannot be told from the file itself.
+    #[default]
+    InsideBaseDir,
+    /// Any local image the document names, wherever it is: what every export did before review
+    /// item 51. For a caller that knows the document is the user's own.
+    Anywhere,
+}
+
+/// The whole document as an HTML page. Local images are taken only from inside the base folder
+/// ([`LocalImages::InsideBaseDir`]); [`export_html_with_images`] chooses otherwise.
 pub fn export_html(doc: &Document, opts: &ExportOptions) -> String {
+    export_html_with_images(doc, opts, LocalImages::InsideBaseDir)
+}
+
+/// [`export_html`] with the choice of which local images may be taken.
+pub fn export_html_with_images(
+    doc: &Document,
+    opts: &ExportOptions,
+    local_images: LocalImages,
+) -> String {
     let mut w = Writer {
         doc,
         opts,
@@ -64,6 +96,8 @@ pub fn export_html(doc: &Document, opts: &ExportOptions) -> String {
         embedded: 0,
         pictures: HashMap::new(),
         anchors: HashMap::new(),
+        local_images,
+        real_base: None,
     };
     for a in &doc.anchors {
         w.anchors.entry(a.block).or_default().push(doc.str(a.name));
@@ -111,6 +145,10 @@ struct Writer<'a> {
     pictures: HashMap<(u8, String), Option<Picture>>,
     /// Explicit anchors by block.
     anchors: HashMap<u32, Vec<&'a str>>,
+    local_images: LocalImages,
+    /// The base folder's real path, looked up at the first local image; `Some(None)` when there
+    /// is none (no base folder, or it cannot be resolved).
+    real_base: Option<Option<PathBuf>>,
 }
 
 #[derive(Clone)]
@@ -752,8 +790,10 @@ impl<'a> Writer<'a> {
         if lower.starts_with("data:image/") {
             return Some(src.to_string());
         }
-        let (path, bytes) = image::local_paths(src, self.opts.base_dir)
-            .find_map(|path| image::read(&path).map(|bytes| (path, bytes)))?;
+        let (path, bytes) = image::local_paths(src, self.opts.base_dir).find_map(|path| {
+            let path = self.allowed(path)?;
+            image::read(&path).map(|bytes| (path, bytes))
+        })?;
         let mime = image_mime(&bytes)?;
         let len = bytes.len() as u64;
         if len <= MAX_EMBED && self.embedded + len <= MAX_TOTAL {
@@ -761,6 +801,22 @@ impl<'a> Writer<'a> {
             return Some(format!("data:{mime};base64,{}", base64(&bytes)));
         }
         Some(file_url(&path))
+    }
+
+    /// The path to read for a local image, or `None` when it may not be taken. Inside the base
+    /// folder only, this is the image's real path, so that what is read is what was checked.
+    fn allowed(&mut self, path: PathBuf) -> Option<PathBuf> {
+        if self.local_images == LocalImages::Anywhere {
+            return Some(path);
+        }
+        // `local_paths` gave a path, so the base folder has passed its checks (no host).
+        let base = self.opts.base_dir;
+        let root = self
+            .real_base
+            .get_or_insert_with(|| base.and_then(|b| std::fs::canonicalize(b).ok()))
+            .as_ref()?;
+        let real = image::real_path(&path)?;
+        real.starts_with(root).then_some(real)
     }
 
     // ---- footnotes -------------------------------------------------------------------------
