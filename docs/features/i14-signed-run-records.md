@@ -33,12 +33,21 @@ relative path counts as not set, as in `settings::data_dir`.
 the SHA-256 the crate already has in `update`; `Cargo.lock` has `sha2` only as a dependency of
 other crates' dependencies, and the house style is to write a bounded job here.
 
-**A lost or corrupt key.** A key file that is there and holds no key (cut short, edited,
-protected by another account) is moved to `runs.key.bad` and a new key is made. The records
-signed with the lost key are no longer undone (they read as "does not carry a signature this
-account can check"); new runs are signed with the new key. A file that cannot be read at all
-(the disk refuses, or a folder or a link has the key's name) is left alone and there is no key
-for now, so a passing fault never replaces a good key.
+**A lost or corrupt key.** A key file that is there and plainly holds no key is moved to
+`runs.key.bad-<seconds>` and a new key is made. The records signed with the lost key are no
+longer undone (they read as "does not carry a signature this account can check"); new runs are
+signed with the new key. Nothing set aside is ever replaced or removed, so a key this program
+was wrong about can be put back by hand.
+
+"Plainly no key" is narrow on purpose. On Windows it is bytes that do not begin as a Data
+Protection blob does (its version and provider identifier), or a blob the API calls bad data
+(`ERROR_INVALID_DATA`, `NTE_BAD_DATA`), or one that holds something other than 32 bytes.
+Every other failure of `CryptUnprotectData` says nothing about the bytes: the blob is another
+account's (`runas /env` shares `%LOCALAPPDATA%`), or the account's master key is not to be had
+just now (`NTE_BAD_KEY_STATE` after a password change). The file is then left exactly as it
+is, there is no key for that session, and records are written unsigned. The same holds for a
+file that cannot be read (the disk refuses, or a folder or a link has the key's name). On Unix
+"plainly no key" is anything but 64 hex digits.
 
 **No key at all** (no account folder, no random bytes, a disk that refuses): nothing fails.
 Records are written without a signature. A run can still be undone in the session that made it,

@@ -21,11 +21,14 @@
 //! Everything fails soft: with no folder, no random bytes or a disk that refuses, there is no
 //! key, records are written without a signature, and [`super::seal`] says what undo does then.
 //!
-//! A key file that is there and does not hold a key (cut short, edited, protected by another
-//! account) is set aside as `runs.key.bad` and a new key is made: the records signed with the
-//! lost key are no longer undone, and new runs are signed with the new one. A file that cannot
-//! be read at all (the disk refuses) is left alone and there is no key for now, so a passing
-//! fault never replaces a good key.
+//! A key file that is there and plainly does not hold a key (cut short, edited, not a key at
+//! all) is set aside as `runs.key.bad-<seconds>` and a new key is made: the records signed with
+//! the lost key are no longer undone, and new runs are signed with the new one. Nothing set
+//! aside is ever replaced or removed. A file that cannot be read (the disk refuses), or that
+//! the system cannot give back for a reason that is not the bytes (on Windows every failure of
+//! the Data Protection API but "the data is bad": another account, a master key that is not
+//! there just now), is left alone and there is no key for now, so a passing fault never
+//! replaces a good key.
 //!
 //! Deliberately not here: what is signed and how (`seal`), and any way to export, rotate or
 //! share the key between computers.
@@ -43,7 +46,8 @@ pub(super) type Key = [u8; 32];
 /// The folder of the key, in the account's own folder for settings.
 const FOLDER: &str = "mdshared";
 const FILE: &str = "runs.key";
-/// Where a key file that held no key is put, so that nothing is deleted for good.
+/// How the name of a key file that held no key begins once it is set aside ([`free_aside`]), so
+/// that nothing is deleted for good.
 const SET_ASIDE: &str = "runs.key.bad";
 /// A key file of more than this is not one of ours.
 const FILE_MAX: u64 = 4096;
@@ -57,6 +61,13 @@ thread_local! {
     /// that no test reads or writes the key of whoever runs the tests. `None` asks the disk.
     pub(super) static FORCED: std::cell::Cell<Option<Option<Key>>> =
         const { std::cell::Cell::new(Some(Some([0x4B; 32]))) };
+}
+
+#[cfg(test)]
+thread_local! {
+    /// A test's stand-in for the system failing to give a stored key back for a reason that is
+    /// not the stored bytes (on Windows, the account's master key not being there to be had).
+    static UNWRAP_FAILS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// The account's key, read or made on first use; `None` when there is none to be had now.
@@ -102,11 +113,7 @@ pub(super) fn load_or_create(dir: &Path) -> io::Result<Key> {
     let path = dir.join(FILE);
     match read(&path)? {
         Stored::Key(key) => return Ok(key),
-        Stored::Corrupt => {
-            let aside = dir.join(SET_ASIDE);
-            let _ = std::fs::remove_file(&aside);
-            std::fs::rename(&path, &aside)?;
-        }
+        Stored::Corrupt => std::fs::rename(&path, free_aside(dir)?)?,
         Stored::Absent => {}
     }
     make_folder(dir)?;
@@ -128,6 +135,22 @@ pub(super) fn load_or_create(dir: &Path) -> io::Result<Key> {
     }
 }
 
+/// A name for a key file that is set aside, which no file has: `runs.key.bad-<seconds>`, with a
+/// number after it when that is taken. A file set aside earlier is never replaced or removed:
+/// if this program was wrong to call a key corrupt, the key is still there to be put back.
+fn free_aside(dir: &Path) -> io::Result<PathBuf> {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    (0..1000)
+        .map(|n| match n {
+            0 => dir.join(format!("{SET_ASIDE}-{secs}")),
+            n => dir.join(format!("{SET_ASIDE}-{secs}-{n}")),
+        })
+        .find(|name| std::fs::symlink_metadata(name).is_err())
+        .ok_or_else(|| io::Error::other("no name is free to set the key's file aside"))
+}
+
 fn read(path: &Path) -> io::Result<Stored> {
     let meta = match std::fs::symlink_metadata(path) {
         Ok(meta) => meta,
@@ -143,7 +166,9 @@ fn read(path: &Path) -> io::Result<Stored> {
     }
     let bytes = std::fs::read(path)?;
     keep_private(path, &meta);
-    Ok(unwrap(&bytes)
+    // `Err` here is the system not giving the key back for a reason that is not the bytes: the
+    // file is left as it is, and there is no key for now.
+    Ok(unwrap(&bytes)?
         .filter(|key| key != &[0u8; 32])
         .map_or(Stored::Corrupt, Stored::Key))
 }
@@ -213,9 +238,18 @@ fn wrap(key: &Key) -> io::Result<Vec<u8>> {
     windows::protect(key)
 }
 
+/// The key a file's bytes hold; `Ok(None)` when they are plainly not a key; `Err` when the
+/// system could not say.
 #[cfg(windows)]
-fn unwrap(bytes: &[u8]) -> Option<Key> {
-    windows::unprotect(bytes)?.try_into().ok()
+fn unwrap(bytes: &[u8]) -> io::Result<Option<Key>> {
+    #[cfg(test)]
+    if UNWRAP_FAILS.with(std::cell::Cell::get) {
+        return Err(io::Error::from_raw_os_error(0x8009_000B_u32 as i32));
+    }
+    Ok(match windows::unprotect(bytes)? {
+        windows::Unprotected::Plain(plain) => plain.try_into().ok(),
+        windows::Unprotected::Malformed => None,
+    })
 }
 
 /// The kernel's generator, as a file: no call that needs `libc`.
@@ -230,9 +264,17 @@ fn wrap(key: &Key) -> io::Result<Vec<u8>> {
     Ok(format!("{}\n", super::seal::hex(key)).into_bytes())
 }
 
+/// The key a file's bytes hold; `Ok(None)` when they are not 64 hex digits. The `Err` is
+/// Windows's, where the system may fail to give a key back; here only a test makes one.
 #[cfg(not(windows))]
-fn unwrap(bytes: &[u8]) -> Option<Key> {
-    super::seal::unhex(std::str::from_utf8(bytes).ok()?.trim_end())
+fn unwrap(bytes: &[u8]) -> io::Result<Option<Key>> {
+    #[cfg(test)]
+    if UNWRAP_FAILS.with(std::cell::Cell::get) {
+        return Err(io::Error::other("the system could not say"));
+    }
+    Ok(std::str::from_utf8(bytes)
+        .ok()
+        .and_then(|text| super::seal::unhex(text.trim_end())))
 }
 
 #[cfg(test)]
@@ -317,14 +359,63 @@ mod tests {
             std::fs::write(dir.join(FILE), nonsense).unwrap();
             let key = load_or_create(&dir).unwrap_or_else(|e| panic!("case {i}: {e}"));
             assert_ne!(key, [0u8; 32], "case {i}");
-            assert_eq!(std::fs::read(dir.join(SET_ASIDE)).unwrap(), nonsense);
+            assert_eq!(set_aside(&dir), vec![nonsense.to_vec()], "case {i}");
             assert_eq!(load_or_create(&dir).expect("the same key"), key, "case {i}");
-            // A second bad file takes the place of the first one set aside.
+            // A second bad file is set aside beside the first, which stays.
             std::fs::write(dir.join(FILE), b"again").unwrap();
             assert_ne!(load_or_create(&dir).expect("a third key"), key, "case {i}");
-            assert_eq!(std::fs::read(dir.join(SET_ASIDE)).unwrap(), b"again");
+            let mut expected = vec![nonsense.to_vec(), b"again".to_vec()];
+            expected.sort();
+            assert_eq!(set_aside(&dir), expected, "case {i}");
             let _ = std::fs::remove_dir_all(dir);
         }
+    }
+
+    /// What the files set aside in `dir` hold, sorted.
+    fn set_aside(dir: &Path) -> Vec<Vec<u8>> {
+        let mut held: Vec<Vec<u8>> = std::fs::read_dir(dir)
+            .expect("the folder")
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().starts_with(SET_ASIDE))
+            .map(|e| std::fs::read(e.path()).expect("a file set aside"))
+            .collect();
+        held.sort();
+        held
+    }
+
+    /// The reviewer's case: the system cannot give the key back just now (another account
+    /// started with this one's folders, a password changed). The key's file is not corrupt: it
+    /// is left exactly as it is, however often that happens, and is the key again afterwards.
+    #[test]
+    fn a_key_the_system_cannot_give_back_now_is_left_alone_and_is_the_key_again_later() {
+        let dir = scratch("unreadable-now");
+        let key = load_or_create(&dir).expect("a key");
+        let held = std::fs::read(dir.join(FILE)).expect("the key's file");
+        UNWRAP_FAILS.with(|f| f.set(true));
+        for _ in 0..3 {
+            assert!(load_or_create(&dir).is_err());
+            assert_eq!(std::fs::read(dir.join(FILE)).expect("still there"), held);
+            assert!(set_aside(&dir).is_empty());
+        }
+        UNWRAP_FAILS.with(|f| f.set(false));
+        assert_eq!(load_or_create(&dir).expect("the key"), key);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Whatever was set aside before stays: ten bad files in a row are ten files set aside.
+    #[test]
+    fn a_file_set_aside_is_never_replaced_or_removed() {
+        let dir = scratch("aside");
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut expected = Vec::new();
+        for n in 0..10u8 {
+            let bad = vec![b'x'; usize::from(n) + 1];
+            std::fs::write(dir.join(FILE), &bad).unwrap();
+            load_or_create(&dir).expect("a new key");
+            expected.push(bad);
+        }
+        assert_eq!(set_aside(&dir), expected);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -333,7 +424,7 @@ mod tests {
         std::fs::create_dir_all(dir.join(FILE).join("kept")).unwrap();
         assert!(load_or_create(&dir).is_err());
         assert!(dir.join(FILE).join("kept").is_dir());
-        assert!(!dir.join(SET_ASIDE).exists());
+        assert!(set_aside(&dir).is_empty());
         // A folder that cannot be made (a file is in the way) gives none either.
         let blocked = scratch("blocked");
         std::fs::write(&blocked, b"a file").unwrap();
