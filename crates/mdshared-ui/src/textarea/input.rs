@@ -313,7 +313,7 @@ impl TextArea {
             self.set_selection(hit, hit);
             self.affinity = affinity;
         }
-        self.preedit = None;
+        self.set_preedit(None);
         self.open_menu_with(at, clip);
         Outcome::Focus
     }

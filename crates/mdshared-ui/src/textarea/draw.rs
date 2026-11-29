@@ -11,7 +11,7 @@ use crate::theme::Palette;
 impl TextArea {
     /// Draws the text in `area` (clipped to it): every match of the find query behind the text
     /// in [`AreaColors::found`] (the selected one in `found_current`), the selection when
-    /// `focused`, the text, a preedit underlined at the caret, and the caret when `focused` and
+    /// `focused` (also while an input method composes: it is what a commit replaces), the text, a preedit underlined at the caret, and the caret when `focused` and
     /// `caret_on`. The placeholder is drawn while the text is empty. Brings the caret into view
     /// first when an edit or a move asked for it. The painter's scale is used, whatever
     /// `area.scale` says.
@@ -64,7 +64,7 @@ impl TextArea {
                 } else {
                     colors.found
                 };
-                let (a, b) = (s.display(m.start), s.display(m.end));
+                let (a, b) = (s.display_from(m.start), s.display(m.end));
                 for l in &s.lines {
                     l.cells.spans(a..b, |sp| {
                         p.fill(
@@ -75,10 +75,10 @@ impl TextArea {
                 }
             }
             // The selection, with a sliver for a selected line break.
-            if focused && !composing && !sel.is_empty() {
+            if focused && !sel.is_empty() {
                 let (a, b) = (sel.start.max(range.start), sel.end.min(range.end));
                 if a < b {
-                    let (da, db) = (s.display(a), s.display(b));
+                    let (da, db) = (s.display_from(a), s.display(b));
                     for l in &s.lines {
                         l.cells.spans(da..db, |sp| {
                             p.fill_a(

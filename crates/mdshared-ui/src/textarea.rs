@@ -93,7 +93,8 @@
 //!
 //! [`TextArea::set_preedit`] shows what an input method composes, drawn inline at the caret and
 //! underlined, the input method's clause marked; [`TextArea::draw`] returns the caret's rectangle
-//! (the input method's caret while composing) for [`Cx::set_ime_focus`](crate::host::Cx::set_ime_focus).
+//! (the input method's caret while composing; a selection stays marked, as what a commit
+//! replaces) for [`Cx::set_ime_focus`](crate::host::Cx::set_ime_focus).
 //! A commit ([`TextArea::commit_ime`]) inserts as typing does; the hosted route drops the preedit
 //! on [`Event::ImeDisabled`](crate::host::Event::ImeDisabled), when the area loses the keyboard,
 //! and when the menu opens.
@@ -490,6 +491,9 @@ impl TextArea {
             .filter(|_| !self.read_only);
         let changed = self.preedit != preedit;
         self.restart |= changed;
+        if changed {
+            self.measure.forget_composed();
+        }
         self.preedit = preedit;
         changed
     }

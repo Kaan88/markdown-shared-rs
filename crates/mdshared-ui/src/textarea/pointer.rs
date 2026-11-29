@@ -161,7 +161,7 @@ impl TextArea {
         if mods.shift {
             self.pointer.clicks.reset();
         }
-        self.preedit = None;
+        self.set_preedit(None);
         let (hit, affinity) = self.hit_point(gfx, &geo, at);
         let base = if mods.shift || count == 1 {
             self.caret = hit;
