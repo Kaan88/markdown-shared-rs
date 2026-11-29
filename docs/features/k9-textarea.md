@@ -66,6 +66,11 @@ right-click menu. The application owns the focus, the frame, the find bar and th
   clipboard text, as the field refuses one past its 64 KiB. It is plain text, cleaned as typed
   text is. The maximum length (in chars, kept as a running count) cuts typing and pasting on a
   cluster boundary. A text set longer than the maximum stays as it is and can only get shorter.
+  What fits in part replaces the selection; when nothing fits, nothing changes and the
+  selection stays. A clipboard with nothing to paste (none, empty, only control characters)
+  changes nothing either, and Ctrl+V is then left to the caller (`Outcome::Unused`).
+  On Linux a clipboard that holds no text at all cannot be told from one too long to read, so
+  there Ctrl+V answers `Taken`; nothing changes either way.
   Replace and replace all are not cut: one that would make the text longer than the maximum is
   refused whole (replace all replaces all or none), because a cut one would leave a word half
   written. `replace_range` is not limited.
@@ -146,7 +151,7 @@ fewer than 40 paragraphs, a keystroke at most 2, Ctrl+End fewer than 120 in all,
 
 ## What was run and what was not
 
-- Tests: 75 in `textarea` (buffer, edits and undo, find, keys, pointer, drawing by pixels, the
+- Tests: 77 in `textarea` (buffer, edits and undo, find, keys, pointer, drawing by pixels, the
   host route and the shaping count), plus the `a11y` node's test. Pseudo-random checks: the
   paragraph index against a count, undo-all and redo-all after 300 random edits, and find's
   matches against a whole new search after 600 random edits, and 300 seeds of 60 mixed edits,

@@ -279,3 +279,69 @@ fn an_empty_or_control_only_commit_keeps_the_selection() {
     assert!(a.insert(""));
     assert_eq!(a.text(), " world");
 }
+
+#[test]
+fn a_paste_of_nothing_keeps_the_selection_by_key_and_by_menu() {
+    for clipboard in [None, Some(""), Some("\u{1b}\u{7}")] {
+        let mut r = Rig::new("hello world");
+        r.a.select_range(0..5);
+        r.clip.text = clipboard.map(str::to_owned);
+        assert_eq!(
+            r.key(KeyName::Char('v'), ctrl()),
+            Outcome::Unused,
+            "{clipboard:?}"
+        );
+        assert_eq!(r.a.text(), "hello world", "{clipboard:?}");
+        assert_eq!(r.a.selection(), 0..5);
+        assert_eq!(r.a.undo_steps(), 0);
+    }
+    // The menu's Paste is the third of its enabled items here. With text it pastes; with a
+    // clipboard that cleans to nothing it only closes the menu.
+    let cases = [
+        ("Z", "Z world"),
+        ("\u{1b}", "hello world"),
+        ("", "hello world"),
+    ];
+    for (clipboard, left) in cases {
+        let mut r = Rig::new("hello world");
+        r.a.select_range(0..5);
+        r.clip.text = Some(clipboard.to_owned());
+        r.a.secondary_press_with(&mut r.gfx, r.area, (10.0, 8.0), &mut r.clip);
+        for _ in 0..3 {
+            r.key(KeyName::Down, none());
+        }
+        r.key(KeyName::Enter, none());
+        assert!(!r.a.menu_open());
+        assert_eq!(r.a.text(), left, "{clipboard:?}");
+    }
+}
+
+#[test]
+fn text_that_cannot_fit_at_all_leaves_the_selection() {
+    let family = "👨\u{200d}👩\u{200d}👧";
+    // A full area whose one selected char cannot make room for a five-char cluster, and a text
+    // already past its maximum.
+    for (max, selected) in [(11, 0..1), (3, 0..5)] {
+        let mut r = Rig::new("hello world");
+        r.a.set_max_chars(Some(max));
+        r.a.select_range(selected.clone());
+        assert_eq!(r.typed(family), Outcome::Taken, "{max}");
+        assert!(!r.a.commit_ime(family));
+        assert_eq!(r.a.text_input(family), Outcome::Taken);
+        assert!(!r.a.insert(family));
+        r.clip.text = Some(family.to_owned());
+        assert_eq!(r.key(KeyName::Char('v'), ctrl()), Outcome::Taken);
+        assert_eq!(r.a.text(), "hello world", "{max}");
+        assert_eq!(r.a.selection(), selected);
+        assert_eq!(r.a.undo_steps(), 0);
+    }
+    // What fits in part still goes in, and the empty `insert` still deletes.
+    let mut a = TextArea::with_text("hello world").max_chars(11);
+    a.select_range(0..1);
+    assert!(a.insert("JK"));
+    assert_eq!(a.text(), "Jello world");
+    a.set_max_chars(Some(0));
+    a.select_range(0..5);
+    assert!(a.insert(""));
+    assert_eq!(a.text(), " world");
+}

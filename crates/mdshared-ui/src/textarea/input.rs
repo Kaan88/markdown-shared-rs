@@ -152,7 +152,7 @@ impl TextArea {
                     Outcome::Taken
                 }
                 'x' => edited(self.cut_to(clip)),
-                'v' => edited(self.paste_from(clip)),
+                'v' => self.paste_outcome(clip),
                 'z' if shift => edited(self.redo()),
                 'z' => edited(self.undo()),
                 'y' if !shift => edited(self.redo()),
@@ -217,7 +217,8 @@ impl TextArea {
 
     /// Inserts the clipboard's text, read up to [`MAX_PASTE_BYTES`] (a longer one is not
     /// pasted) and cleaned, replacing the selection, as one undo step. True when the text
-    /// changed.
+    /// changed. A clipboard with nothing to paste (none, empty, or only control characters)
+    /// leaves the text and the selection alone, and Ctrl+V then answers [`Outcome::Unused`].
     pub fn paste(&mut self) -> bool {
         self.paste_from(&mut SystemClipboard)
     }
@@ -231,12 +232,25 @@ impl TextArea {
     }
 
     fn paste_from(&mut self, clip: &mut impl Clipboard) -> bool {
+        self.paste_outcome(clip) == Outcome::Edited
+    }
+
+    /// What Ctrl+V does and answers. [`Outcome::Unused`] when there is nothing to paste;
+    /// [`Outcome::Taken`] when there is and it is not put in (a read-only area, a text past the
+    /// limit or that cannot be read, none of it fitting).
+    fn paste_outcome(&mut self, clip: &mut impl Clipboard) -> Outcome {
         if self.read_only {
-            return false;
+            return Outcome::Taken;
         }
-        match clip.read(MAX_PASTE_BYTES) {
-            Some(text) if text.len() <= MAX_PASTE_BYTES => self.insert(&text),
-            _ => false,
+        match clip
+            .read(MAX_PASTE_BYTES)
+            .filter(|t| t.len() <= MAX_PASTE_BYTES)
+        {
+            Some(text) if super::buffer::clean(&text).is_empty() => Outcome::Unused,
+            Some(text) if self.insert(&text) => Outcome::Edited,
+            Some(_) => Outcome::Taken,
+            None if clip.may_have_text() => Outcome::Taken,
+            None => Outcome::Unused,
         }
     }
 

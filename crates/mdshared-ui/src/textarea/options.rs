@@ -81,8 +81,9 @@ impl TextArea {
     }
 
     /// Holds the text to at most `chars` chars (`None`: no limit). Typing and pasting past it
-    /// are cut to fit, on a cluster boundary; a text already longer stays as it is, and only
-    /// gets shorter. [`replace`](Self::replace) and [`replace_all`](Self::replace_all) refuse a
+    /// are cut to fit, on a cluster boundary, and what fits replaces the selection; when nothing
+    /// of them fits, nothing changes and the selection stays. A text already longer stays as it
+    /// is, and only gets shorter. [`replace`](Self::replace) and [`replace_all`](Self::replace_all) refuse a
     /// replacement that does not fit rather than cut it. [`set_text`](Self::set_text) and
     /// [`replace_range`](Self::replace_range) are not cut.
     pub fn set_max_chars(&mut self, chars: Option<usize>) {

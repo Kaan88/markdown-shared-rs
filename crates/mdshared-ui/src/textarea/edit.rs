@@ -12,7 +12,11 @@ impl TextArea {
     /// Inserts `text` at the caret, replacing the selection, as a paste does: cleaned (see the
     /// [module](super)), cut to the maximum length, one undo step of its own. True when the text
     /// changed; false in a read-only area, for text that cleans to nothing with no selection, and
-    /// when the area is full.
+    /// when none of it fits.
+    ///
+    /// Under a maximum length, text that fits in part replaces the selection with what fits.
+    /// Text of which nothing fits (not even its first cluster) changes nothing: the selection
+    /// stays, it is not deleted.
     ///
     /// This is the explicit call: with a selection, an empty `text` (or one that cleans to
     /// nothing) still replaces it, so the selection is deleted as one undo step. Typed and
@@ -51,7 +55,8 @@ impl TextArea {
             }
             None => clean,
         };
-        if text.is_empty() && range.is_empty() {
+        // Nothing to put in and nothing selected, or none of the text fits.
+        if text.is_empty() && (range.is_empty() || !clean.is_empty()) {
             return false;
         }
         let edit = Edit {
