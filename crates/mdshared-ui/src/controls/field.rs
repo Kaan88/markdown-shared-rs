@@ -200,8 +200,9 @@ impl FramedField {
     /// At rest the frame is the palette's `line` all round, and the 3:1 contrast that WCAG 1.4.11
     /// asks of a control's edge is carried by a 1 px line along the bottom in the mix of the line
     /// and the text that the default frame uses all round. Focused, the sides and top stay the
-    /// `line` and only the bottom turns the accent, three pixels deep (the frame's pixel and the
-    /// line inside it, as the default look's bottom line). An error, a disabled field and a
+    /// `line` and only the bottom turns the accent: the frame's device pixel and 2 logical px
+    /// inside it,
+    /// as deep as the default look's bottom line. An error, a disabled field and a
     /// high-contrast palette draw exactly as without it.
     pub fn with_underline_edge(mut self) -> FramedField {
         self.underline_edge = true;
@@ -690,7 +691,8 @@ impl Damage {
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub struct Look {
     /// The keyboard is on it: the frame turns the accent colour and a thicker line runs along
-    /// the bottom edge. A disabled field shows nothing of it.
+    /// the bottom edge (only the bottom, with [`FramedField::with_underline_edge`]). A disabled
+    /// field shows nothing of it.
     pub focused: bool,
     /// It cannot be used: the frame is the palette's line, the text and icon are faint, and the
     /// clear button is not drawn.

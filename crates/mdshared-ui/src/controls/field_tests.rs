@@ -1025,6 +1025,15 @@ fn errors_disabled_fields_and_high_contrast_ignore_the_underline_edge() {
                 high_contrast: true,
                 ..Look::default()
             },
+            Look {
+                focused: true,
+                ..Look::default()
+            },
+            Look {
+                focused: true,
+                disabled: true,
+                ..Look::default()
+            },
         ] {
             let mut plain = filled("abc");
             let mut asked = filled("abc").with_underline_edge();
