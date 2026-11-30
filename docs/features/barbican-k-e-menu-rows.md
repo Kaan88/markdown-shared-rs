@@ -30,10 +30,10 @@ The code is in `menu_rows.rs` (`menu.rs` was past a thousand lines already).
 Deliberately not here: multi-check rows in a `submenu::Cascade` (a `MarkedNode` draws them,
 but the cascade chooses with `chosen`, so they do not turn over); a photo as a lead; a danger row with its own highlight colour.
 
-Run on Windows: `cargo test -p mdshared-ui --lib menu` (ten new tests: plain marked items are
+Run on Windows: `cargo test -p mdshared-ui --lib menu` (thirteen new tests: plain marked items are
 pixel for pixel a plain menu, row heights against a second sum, headings never lit or chosen and
 skipped by the arrows, heading text muted from the menu's side, danger ink lit and unlit, two-line
 leads and lines, width from the longer line, multi-check by click and key, nonsense indices and
-areas, a tall mixed menu scrolling the lit row into view) and the sheet `cargo test -p
+areas, a tall mixed menu scrolling the lit row into view, a checked two-line row clear of its mark, high contrast on a lit danger row, an access key then `activate`) and the sheet `cargo test -p
 mdshared-ui menu_rows_sheet -- --ignored` (light and dark, scale 1 and 1.5; looked at by the
 agent, not seen by a person). The CI commands are in the commit.
