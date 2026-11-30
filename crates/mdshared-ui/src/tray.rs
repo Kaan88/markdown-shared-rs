@@ -74,7 +74,7 @@ mod mac;
 #[cfg(target_os = "linux")]
 mod sni;
 #[cfg(windows)]
-mod win;
+pub(crate) mod win;
 
 /// What the person did with the icon.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

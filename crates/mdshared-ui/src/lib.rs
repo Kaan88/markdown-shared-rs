@@ -26,6 +26,9 @@ pub mod cf_html;
 pub mod check;
 #[cfg(feature = "host")]
 pub use host::child_window;
+/// The picture type the tray, the taskbar overlay, `picture` and the controls take, so an
+/// application need not depend on `mdshared-text` to name it.
+pub use mdshared_text::image::Image;
 pub mod chrome;
 pub mod clicks;
 pub mod colour_picker;
@@ -88,6 +91,7 @@ pub mod splitter;
 pub mod stale;
 pub mod submenu;
 pub mod table;
+pub mod taskbar;
 #[cfg(feature = "term")]
 pub mod termview;
 pub mod textarea;
