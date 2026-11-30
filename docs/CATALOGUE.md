@@ -369,7 +369,7 @@ library does not pull in the toolkit, even if its app does.
 
 [markdown-viewer-rs](https://github.com/Kaan88/markdown-viewer-rs) has no reusable crates of
 its own any more: all five moved into this toolkit as the `mdshared-md-*` packages above
-([ROADMAP X13](ROADMAP.md#left-over-from-what-exists)), and mdview itself, at `10f0fbc` (1.2.2), uses
+([ROADMAP X13](ROADMAP.md#left-over-from-what-exists)), and mdview itself, at `d3be860` (1.3.0), uses
 them from toolkit `7613c96` (mdview#12, `6fabc5e`), one copy of each toolkit crate in its
 lockfile. Since that pin the toolkit refuses a document's image on this PC or the local network
 unless the app allows it, so mdview has a setting for it, "Load local network images", off by
@@ -411,7 +411,7 @@ For example, [Claude Switch](https://github.com/Kaan88/claude-switch) at `deefd9
 `mdshared-text`, `mdshared-highlight` and `mdshared-app` (`48eb3ce` and `48eedb8`); it gives
 `Painter::image` RGBA bytes rather than handing it the renderer's `Bitmap`.
 
-[mdedit](https://github.com/Kaan88/markdown-editor-rs) at `93dfe68` (1.7.0) no longer uses mdview:
+[mdedit](https://github.com/Kaan88/markdown-editor-rs) at `d920b9d` (1.7.1) no longer uses mdview:
 its preview is this toolkit's `mdshared-md-preview` at `7613c96`, the revision the rest of the
 editor pins (mdedit#20, which also calls `allow_engine_env` and `allow_manifest_env` first thing in
 `main`), so its lockfile has one copy of each toolkit crate. The exception is deliberate: a
@@ -422,7 +422,7 @@ manifest test reads the update manifest as mdedit 1.0.6 does. It is not a pin to
 
 | Repository (`git`) | Repository `rev` |
 |---|---|
-| [markdown-editor-rs](https://github.com/Kaan88/markdown-editor-rs) | `93dfe68524cb129414d3b15dc2ca4ad32211ffb6` |
+| [markdown-editor-rs](https://github.com/Kaan88/markdown-editor-rs) | `d920b9d12e6b61cfed148303b40c9696ad7a5dc5` |
 | [mdmix](https://github.com/Kaan88/mdmix) (Rust port on `f/g0-proto`, not `main`) | `adb10855c95a5f2b39c10da05f214827da6f5a29` |
 | [purge](https://github.com/Kaan88/purge) | `7022fde4771ab6762a3f7111fae6e94c83aff0df` |
 | [claude-switch](https://github.com/Kaan88/claude-switch) | `deefd9df0761cf819b73758157608b34b7feac23` |
@@ -459,7 +459,7 @@ pointer routes (with the edit menu on the query box), its playlist rename field 
 and its Look dialog to the settings form's `pointer_press` route, so #71's colour hex field
 reaches it. It runs its own window loop rather than the toolkit's host, so a lost capture
 (`WM_CAPTURECHANGED`) calls each widget's `cancel` in place of `Event::PressLost`. mdedit
-(1.7.0) and mdview (1.2.2) pin `7613c96`; both have moved their palettes (and mdedit
+(1.7.1) and mdview (1.3.0) pin `7613c96`; both have moved their palettes (and mdedit
 its plan screen) to the pointer routes, and mdedit puts the palette's and its parts review's edit
 menus in its damage by `edit_menu_bounds`; they call each widget's `cancel` on `Focus(false)`, and keep Settings on its old
 `press` route, so #71's colour hex field does not reach them.
