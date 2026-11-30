@@ -427,19 +427,57 @@ fn is_delimiter_row(line: &str) -> bool {
 /// heading (with a setext underline), each table and each paragraph. Blank lines outside a fence
 /// are in none.
 fn blocks(doc: &dyn Lines, total: usize, heads: &[usize]) -> Vec<Block> {
-    blocks_with_opaque(doc, total, heads, &[])
+    blocks_with_opaque(doc, total, heads, &[], false)
 }
 
+/// The column of a list item's marker (`-`, `*`, `+`, or one to nine digits and `.` or `)`,
+/// followed by a space, a tab or the end of the line), counting a tab as four columns. Not a
+/// thematic break such as `- - -` or `* * *`.
+pub(crate) fn list_item_column(line: &str) -> Option<usize> {
+    let mut column = 0usize;
+    let mut rest = line;
+    while let Some(c) = rest.chars().next() {
+        match c {
+            ' ' => column += 1,
+            '\t' => column += 4 - column % 4,
+            _ => break,
+        }
+        rest = &rest[1..];
+    }
+    let marker = rest.bytes().take_while(u8::is_ascii_digit).count();
+    let after = match rest.as_bytes().get(marker) {
+        Some(b'.' | b')') if (1..=9).contains(&marker) => &rest[marker + 1..],
+        Some(b'-' | b'*' | b'+') if marker == 0 => {
+            let bullet = rest.as_bytes()[0];
+            let only = rest.bytes().filter(|b| *b != b' ' && *b != b'\t');
+            if rest.bytes().filter(|b| *b == bullet).count() >= 3
+                && only.clone().all(|b| b == bullet)
+            {
+                return None;
+            }
+            &rest[1..]
+        }
+        _ => return None,
+    };
+    (after.is_empty() || after.starts_with([' ', '\t'])).then_some(column)
+}
+
+/// With `items`, a list item whose marker is no deeper than the first item of the run it is in
+/// (or indented at most three columns, after a paragraph) starts a block of its own, so a tight list is one block per item (with its continuation lines
+/// and deeper items) rather than one paragraph. The filing task asks for that; the split does not.
 fn blocks_with_opaque(
     doc: &dyn Lines,
     total: usize,
     heads: &[usize],
     opaque: &[Range<usize>],
+    items: bool,
 ) -> Vec<Block> {
     let mut out: Vec<Block> = Vec::new();
     let mut fence = Fence::default();
     let mut body = String::new();
     let mut run: Option<(usize, bool)> = None;
+    // The marker column of the run's first line, when it is a list item.
+    let mut run_item: Option<usize> = None;
     let close = |run: &mut Option<(usize, bool)>, end: usize, out: &mut Vec<Block>| {
         if let Some((start, table)) = run.take() {
             out.push(Block {
@@ -493,11 +531,20 @@ fn blocks_with_opaque(
         } else if is_blank(&body) {
             close(&mut run, line, &mut out);
         } else {
+            let item = if items { list_item_column(&body) } else { None };
             match run.as_mut() {
-                None => run = Some((line, false)),
+                None => {
+                    run = Some((line, false));
+                    run_item = item;
+                }
                 Some((start, table)) => {
                     if line == start.saturating_add(1) && is_delimiter_row(&body) {
                         *table = true;
+                    } else if !*table && item.is_some_and(|column| column <= run_item.unwrap_or(3))
+                    {
+                        close(&mut run, line, &mut out);
+                        run = Some((line, false));
+                        run_item = item;
                     }
                 }
             }
@@ -624,22 +671,24 @@ pub fn check_ranges(
     headings: &[Heading],
     ranges: &[(Option<f64>, Option<f64>)],
 ) -> Vec<RangeCheck> {
-    check_ranges_with_opaque(doc, headings, ranges, &[])
+    check_ranges_with_opaque(doc, headings, ranges, &[], false)
 }
 
 /// The filing task can reserve sorted, non-overlapping blocks before the split scans.
 /// They end adjacent paragraphs and their contents cannot be mistaken for headings or fences.
+/// With `items`, each list item is a block of its own (see [`blocks_with_opaque`]).
 pub(crate) fn check_ranges_with_opaque(
     doc: &dyn Lines,
     headings: &[Heading],
     ranges: &[(Option<f64>, Option<f64>)],
     opaque: &[Range<usize>],
+    items: bool,
 ) -> Vec<RangeCheck> {
     let total = line_count(doc);
     let mut heads: Vec<_> = headings.iter().map(|h| h.line).collect();
     heads.sort_unstable();
     heads.dedup();
-    let blocks = blocks_with_opaque(doc, total, &heads, opaque);
+    let blocks = blocks_with_opaque(doc, total, &heads, opaque, items);
     let mut out = vec![RangeCheck::Invalid; ranges.len()];
     let mut cuts = Vec::new();
     for (index, &ends) in ranges.iter().enumerate() {
