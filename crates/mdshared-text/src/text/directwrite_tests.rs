@@ -427,3 +427,19 @@ fn refused_faces_do_not_count_as_faces_and_are_not_asked_for_again() {
         assert!(native.refused.len() <= MAX_REFUSED);
     }
 }
+
+#[test]
+fn a_texture_extent_that_would_overflow_or_is_too_large_is_refused() {
+    assert_eq!(texture_extent(0, 0, 10, 4), Some((10, 4, 0)));
+    assert_eq!(texture_extent(-3, -5, 7, 2), Some((10, 7, 5)));
+    // Empty and inverted.
+    assert_eq!(texture_extent(5, 0, 5, 4), None);
+    assert_eq!(texture_extent(0, 9, 4, 3), None);
+    // Over the pixel cap.
+    assert_eq!(texture_extent(0, 0, 4096, 1025), None);
+    assert!(texture_extent(0, 0, 2048, 2048).is_some());
+    // Edges whose differences are near 2^32: the product does not fit an i64.
+    assert_eq!(texture_extent(i32::MIN, i32::MIN, i32::MAX, i32::MAX), None);
+    // A top of i32::MIN has no negation.
+    assert_eq!(texture_extent(0, i32::MIN, 1, i32::MIN + 1), None);
+}

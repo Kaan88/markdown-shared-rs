@@ -5,6 +5,7 @@
 //! `IDWriteFactory::CreateRenderingParams` reads them). Also the system's settings that TS5
 //! follows. Windows only; nothing of this is in the library.
 
+use windows::Win32::Foundation::E_INVALIDARG;
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_ALPHA_MODE_IGNORE, D2D1_COLOR_F, D2D1_PIXEL_FORMAT,
 };
@@ -24,7 +25,7 @@ use windows::Win32::Graphics::Imaging::{
     CLSID_WICImagingFactory, GUID_WICPixelFormat32bppBGR, IWICImagingFactory,
 };
 use windows::Win32::System::Com::{
-    CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
+    CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize,
 };
 use windows::core::{BOOL, HSTRING, w};
 use windows_numerics::Vector2;
@@ -146,6 +147,75 @@ pub fn system() -> System {
     s
 }
 
+/// The part of a bitmap `draw` works on, with every size checked: the rectangle lies inside the
+/// bitmap, and its byte counts fit the `u32` and `usize` they are used as.
+struct Region {
+    /// Bytes in a row of the rectangle, and in all of it.
+    stride: usize,
+    bytes: usize,
+    rows: usize,
+    /// Byte offset of the rectangle's first pixel in the bitmap, and its row length there.
+    first: usize,
+    bitmap_stride: usize,
+    /// Bytes the whole bitmap needs.
+    bitmap_len: usize,
+}
+
+impl Region {
+    /// `None` for an empty rectangle, one not inside a bitmap of `(width, height)`, or one whose
+    /// stride does not fit a `u32` or whose size overflows.
+    fn new((bw, bh): (u32, u32), (x0, y0, w, h): (i32, i32, u32, u32)) -> Option<Region> {
+        let (x0, y0) = (u32::try_from(x0).ok()?, u32::try_from(y0).ok()?);
+        if w == 0 || h == 0 || x0.checked_add(w)? > bw || y0.checked_add(h)? > bh {
+            return None;
+        }
+        let stride = usize::try_from(w).ok()?.checked_mul(4)?;
+        u32::try_from(stride).ok()?;
+        let bitmap_stride = usize::try_from(bw).ok()?.checked_mul(4)?;
+        let (rows, y0, x0) = (
+            usize::try_from(h).ok()?,
+            usize::try_from(y0).ok()?,
+            usize::try_from(x0).ok()?,
+        );
+        Some(Region {
+            stride,
+            bytes: stride.checked_mul(rows)?,
+            rows,
+            first: y0
+                .checked_mul(bitmap_stride)?
+                .checked_add(x0.checked_mul(4)?)?,
+            bitmap_stride,
+            bitmap_len: usize::try_from(bh).ok()?.checked_mul(bitmap_stride)?,
+        })
+    }
+
+    /// The byte offset in the bitmap of the rectangle's row `row`.
+    fn offset(&self, row: usize) -> usize {
+        self.first + row * self.bitmap_stride
+    }
+}
+
+/// COM initialised on this thread for as long as the guard lives. `CoInitializeEx` counts its
+/// calls, so each one that succeeded (`S_OK` or `S_FALSE`) is balanced by a `CoUninitialize`;
+/// one that failed (a thread already set up for the other apartment model) is not.
+struct ComGuard(bool);
+
+impl ComGuard {
+    fn new() -> ComGuard {
+        // SAFETY: a plain call; its result says whether it must be balanced.
+        ComGuard(unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok())
+    }
+}
+
+impl Drop for ComGuard {
+    fn drop(&mut self) {
+        if self.0 {
+            // SAFETY: balances the successful `CoInitializeEx` of `new` on this same thread.
+            unsafe { CoUninitialize() };
+        }
+    }
+}
+
 /// Draws `ops` into the device rectangle `(x0, y0, w, h)` of `bmp` over the pixels already
 /// there, which must be opaque (ClearType needs to know its background). `scale` is the
 /// sheet's: the render target's DPI is 96 times it, so a size in DIPs is the logical size.
@@ -156,21 +226,30 @@ pub fn draw(
     ops: &[Op],
     system: &System,
 ) -> windows::core::Result<()> {
-    let stride = w * 4;
-    let mut buf = vec![0u8; (stride * h) as usize];
-    for row in 0..h as i32 {
-        let from = ((y0 + row) as usize * bmp.width as usize + x0 as usize) * 4;
-        let to = row as usize * stride as usize;
-        buf[to..to + stride as usize].copy_from_slice(&bmp.pixels[from..from + stride as usize]);
+    let Some(region) = Region::new((bmp.width, bmp.height), (x0, y0, w, h)) else {
+        return Err(windows::core::Error::from(E_INVALIDARG));
+    };
+    if bmp.pixels.len() < region.bitmap_len {
+        return Err(windows::core::Error::from(E_INVALIDARG));
     }
+    let (stride, bytes) = (region.stride, region.bytes);
+    let mut buf = vec![0u8; bytes];
+    for row in 0..region.rows {
+        let from = region.offset(row);
+        let to = row * stride;
+        buf[to..to + stride].copy_from_slice(&bmp.pixels[from..from + stride]);
+    }
+    // The stride and size WIC takes are u32; `Region` has checked that they fit.
+    let stride32 = stride as u32;
     // SAFETY: COM and the factories are used on this thread only, through the windows crate's
-    // counted interfaces; every pointer passed is to a live local.
+    // counted interfaces; every pointer passed is to a live local. `_com` is declared before
+    // every COM object, so it is dropped after them, and balances the initialisation.
     unsafe {
-        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let _com = ComGuard::new();
         let wic: IWICImagingFactory =
             CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
         let bitmap =
-            wic.CreateBitmapFromMemory(w, h, &GUID_WICPixelFormat32bppBGR, stride, &buf)?;
+            wic.CreateBitmapFromMemory(w, h, &GUID_WICPixelFormat32bppBGR, stride32, &buf)?;
         let d2d: ID2D1Factory = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
         let props = D2D1_RENDER_TARGET_PROPERTIES {
             r#type: D2D1_RENDER_TARGET_TYPE_SOFTWARE,
@@ -233,16 +312,48 @@ pub fn draw(
         }
         target.EndDraw(None, None)?;
         drop(target);
-        bitmap.CopyPixels(std::ptr::null(), stride, &mut buf)?;
+        bitmap.CopyPixels(std::ptr::null(), stride32, &mut buf)?;
     }
-    for row in 0..h as i32 {
-        let to = ((y0 + row) as usize * bmp.width as usize + x0 as usize) * 4;
-        let from = row as usize * stride as usize;
-        let dst = &mut bmp.pixels[to..to + stride as usize];
-        dst.copy_from_slice(&buf[from..from + stride as usize]);
+    for row in 0..region.rows {
+        let to = region.offset(row);
+        let from = row * stride;
+        let dst = &mut bmp.pixels[to..to + stride];
+        dst.copy_from_slice(&buf[from..from + stride]);
         for px in dst.as_chunks_mut::<4>().0 {
             px[3] = 255;
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_region_outside_the_bitmap_or_too_wide_for_a_stride_is_refused() {
+        assert!(Region::new((100, 50), (10, 5, 20, 10)).is_some());
+        assert!(Region::new((100, 50), (80, 5, 21, 10)).is_none());
+        assert!(Region::new((100, 50), (-1, 5, 20, 10)).is_none());
+        assert!(Region::new((100, 50), (0, 45, 10, 6)).is_none());
+        assert!(Region::new((100, 50), (0, 0, 0, 10)).is_none());
+        // A width whose stride wraps a u32 (w * 4), though the width itself is a u32.
+        assert!(Region::new((u32::MAX, 4), (0, 0, 1 << 30, 1)).is_none());
+        assert!(Region::new((u32::MAX, 4), (i32::MAX, 0, u32::MAX, 1)).is_none());
+    }
+
+    #[test]
+    fn a_regions_rows_sit_where_the_painters_do() {
+        let r = Region::new((100, 50), (10, 5, 20, 10)).unwrap();
+        assert_eq!((r.stride, r.bytes, r.rows), (80, 800, 10));
+        assert_eq!(r.offset(0), (5 * 100 + 10) * 4);
+        assert_eq!(r.offset(3), (8 * 100 + 10) * 4);
+    }
+
+    #[test]
+    fn the_com_guard_balances_its_initialisation() {
+        // A second guard on the same thread is S_FALSE, which also counts and is balanced.
+        let (a, b) = (ComGuard::new(), ComGuard::new());
+        assert!(a.0 && b.0);
+    }
 }
