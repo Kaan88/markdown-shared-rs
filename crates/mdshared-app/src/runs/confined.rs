@@ -68,7 +68,8 @@ pub(super) fn remove_file(root: &Path, path: &Path) -> io::Result<()> {
     folder.remove(&name, false)
 }
 
-/// Removes the folder `path`, only inside `root` and only while it is empty.
+/// Removes the folder `path`, only inside `root` and only while it is empty. On Unix a link
+/// or a file under the name is refused, not removed.
 pub(super) fn remove_dir(root: &Path, path: &Path) -> io::Result<()> {
     let (folder, name) = reach(root, path)?;
     folder.remove(&name, true)
@@ -468,11 +469,28 @@ pub(crate) mod tests {
         assert!(target.join("Deep").is_dir());
         unlink_folder(&real);
         std::fs::rename(&moved, &real).expect("moved back");
-        // The link itself, asked for by its own name, is what goes: its target stays.
+        // The link itself, asked for by its own name as a folder: on Windows it goes, by the
+        // handle that was checked; on Unix it is refused, since nothing removes a name only
+        // while it is a link, and a plain file put there in between would go instead (A1).
+        // Its target stays either way.
         let link = w.library.join("Link");
         must_link_folder(&target, &link);
-        remove_dir(&w.library, &link).expect("the link is removed");
-        assert!(!link.exists() && target.join("Deep").is_dir());
+        #[cfg(windows)]
+        {
+            remove_dir(&w.library, &link).expect("the link is removed");
+            assert!(!link.exists());
+        }
+        #[cfg(unix)]
+        {
+            assert!(remove_dir(&w.library, &link).is_err());
+            assert!(std::fs::symlink_metadata(&link).is_ok(), "the link stays");
+            // A plain file under a folder's name is refused too, and stays.
+            let file = w.library.join("Plain");
+            std::fs::write(&file, "kept\n").expect("written");
+            assert!(remove_dir(&w.library, &file).is_err());
+            assert_eq!(read(&file), "kept\n");
+        }
+        assert!(target.join("Deep").is_dir());
     }
 
     /// A link under the file's own name is not written through, and a new file is not made
