@@ -19,6 +19,9 @@
 //! holding a hex colour can be shown as a swatch with a picker in a popover
 //! ([`Form::show_as_colour`], see `settings/colour_row.rs`).
 //!
+//! A form can also be drawn inline, as a page of the window with its groups in cards and no
+//! dialog around it ([`Form::inline`], see `settings/inline.rs`).
+//!
 //! All coordinates are logical px. No callbacks, no threads: every event returns an [`Outcome`].
 
 use crate::gfx::{Face, Painter, Rect, mix};
@@ -35,10 +38,16 @@ use crate::theme::Palette as Colors;
 
 mod colour_row;
 mod drag_number;
+mod inline;
 mod motion;
 pub mod pages;
 mod slider_row;
 mod text_edit;
+
+pub use inline::{
+    CHILD_INDENT, INLINE_CARD_RADIUS, INLINE_COLUMN_W, INLINE_GROUP_GAP, INLINE_HEADING_GAP,
+    INLINE_ROW_PAD_X, INLINE_ROW_PAD_Y,
+};
 
 #[cfg(test)]
 #[path = "settings/colour_tests.rs"]
@@ -51,6 +60,9 @@ mod colour_text_tests;
 mod drag_number_tests;
 #[cfg(test)]
 mod frozen;
+#[cfg(test)]
+#[path = "settings/inline_tests.rs"]
+mod inline_tests;
 #[cfg(test)]
 #[path = "settings/motion_tests.rs"]
 mod motion_tests;
@@ -435,6 +447,12 @@ pub struct Form {
     colours: colour_row::Colours,
     /// The ids of the number rows whose value is dragged ([`Form::make_draggable`]).
     draggable: Vec<u32>,
+    /// Drawn inline in a column this wide ([`Form::inline`]); `None` the dialog.
+    inline: Option<f32>,
+    /// The ids of the rows drawn as children ([`Form::show_as_child`]).
+    children: Vec<u32>,
+    /// The groups' descriptions, by heading ([`Form::describe_group`]).
+    group_help: Vec<(String, String)>,
 
     // The last layout.
     laid: bool,
@@ -450,6 +468,9 @@ pub struct Form {
     looks: Vec<Look>,
     stops: Vec<Vec<f32>>,
     stops_text: Vec<String>,
+    /// Inline: the column, and each card's first and last row.
+    column: Rect,
+    inline_cards: Vec<(usize, usize)>,
 }
 
 impl Form {
@@ -477,6 +498,9 @@ impl Form {
             sliders: Vec::new(),
             colours: colour_row::Colours::default(),
             draggable: Vec::new(),
+            inline: None,
+            children: Vec::new(),
+            group_help: Vec::new(),
             laid: false,
             window: Rect::default(),
             card: Rect::default(),
@@ -489,6 +513,8 @@ impl Form {
             looks: Vec::new(),
             stops: Vec::new(),
             stops_text: Vec::new(),
+            column: Rect::default(),
+            inline_cards: Vec::new(),
         };
         f.set_rows(rows);
         f.focus = f.rows.iter().position(Row::focusable);
@@ -685,7 +711,9 @@ impl Form {
     }
 
     /// Places the card in `window` (the whole window, logical px) and every row in the card, and
-    /// returns the card. Called by [`draw`](Self::draw); events use the last placement.
+    /// returns the card. Called by [`draw`](Self::draw); events use the last placement. An
+    /// inline form ([`inline`](Self::inline)) takes `window` as its page instead, places the rows
+    /// in its column, and returns `window`.
     pub fn layout(&mut self, p: &mut Painter, window: Rect) -> Rect {
         self.window = window;
         // Rows and their controls' widths.
@@ -708,6 +736,9 @@ impl Form {
             }
         }
 
+        if self.inline.is_some() {
+            return self.layout_inline(window);
+        }
         let groups = self.header_rows().len();
         let want_w = if groups > 1 && !self.single_page {
             780.0
@@ -811,6 +842,9 @@ impl Form {
     }
 
     fn row_rect(&self, i: usize) -> Rect {
+        if self.inline.is_some() {
+            return self.inline_row_rect(i);
+        }
         let (y, h) = self.offs.get(i).copied().unwrap_or_default();
         Rect::new(
             self.body.x + 4.0,
@@ -1103,7 +1137,9 @@ impl Form {
         let mut v: Vec<usize> = (0..self.rows.len())
             .filter(|&i| self.rows[i].focusable())
             .collect();
-        v.push(self.rows.len());
+        if self.inline.is_none() {
+            v.push(self.rows.len());
+        }
         v
     }
 
@@ -1185,6 +1221,9 @@ impl Form {
         }
         let was_visible = std::mem::replace(&mut self.focus_visible, true);
         if *key == KeyName::Escape {
+            if self.inline.is_some() {
+                return Outcome::Unused;
+            }
             return Outcome::Closed;
         }
         let Some(f) = self.focus else {
@@ -1362,6 +1401,9 @@ impl Form {
             return Outcome::Redraw;
         }
         if !self.card.contains(x, y) {
+            if self.inline.is_some() {
+                return Outcome::None;
+            }
             return Outcome::Closed;
         }
         if let Some((track, thumb)) = self.bar()
@@ -1592,6 +1634,21 @@ impl Form {
         mut fx: Option<&mut motion::Fx<'_>>,
     ) {
         self.layout(p, window);
+        if self.inline.is_some() {
+            let old = p.clip(self.body);
+            self.draw_inline_cards(p, pal);
+            for i in 0..self.rows.len() {
+                let row = self.row_rect(i);
+                if row.bottom() < self.body.y || row.y > self.body.bottom() {
+                    continue;
+                }
+                self.draw_row(p, pal, i, row, caret_on, fx.as_deref_mut());
+            }
+            p.restore(old);
+            self.draw_bar(p, pal, fx.as_deref_mut());
+            self.draw_popups(p, pal, window, caret_on, fx);
+            return;
+        }
         let dim = self.style.backdrop;
         if dim.is_nan() || dim >= 1.0 {
             draw_backdrop(p, pal, window.w, window.h);
@@ -1658,13 +1715,7 @@ impl Form {
             self.draw_row(p, pal, i, row, caret_on, fx.as_deref_mut());
         }
         p.restore(old);
-        if let Some((track, thumb)) = self.bar() {
-            let active = self.bar_hover || matches!(self.drag, Drag::Bar(_));
-            match fx.as_deref_mut() {
-                Some(fx) => fx.scrollbar(p, pal, track, thumb, active),
-                None => scroll::draw_scrollbar(p, pal, track, thumb, active),
-            }
-        }
+        self.draw_bar(p, pal, fx.as_deref_mut());
 
         // The footer's Close button, primary as in the other dialogs.
         let close_focus = self.focus_visible && self.focus == Some(self.rows.len());
@@ -1681,7 +1732,28 @@ impl Form {
             self.pressed == Some(Target::Close),
         );
 
-        // An open dropdown, over everything.
+        self.draw_popups(p, pal, window, caret_on, fx);
+    }
+
+    fn draw_bar(&self, p: &mut Painter, pal: &Colors, fx: Option<&mut motion::Fx<'_>>) {
+        if let Some((track, thumb)) = self.bar() {
+            let active = self.bar_hover || matches!(self.drag, Drag::Bar(_));
+            match fx {
+                Some(fx) => fx.scrollbar(p, pal, track, thumb, active),
+                None => scroll::draw_scrollbar(p, pal, track, thumb, active),
+            }
+        }
+    }
+
+    /// An open dropdown, over everything, then an open colour picker.
+    fn draw_popups(
+        &mut self,
+        p: &mut Painter,
+        pal: &Colors,
+        window: Rect,
+        caret_on: bool,
+        fx: Option<&mut motion::Fx<'_>>,
+    ) {
         if let Some((row, menu)) = &mut self.menu {
             match fx {
                 Some(fx) => fx.menu(p, pal, window, *row, menu),
@@ -1700,13 +1772,21 @@ impl Form {
         caret_on: bool,
         mut fx: Option<&mut motion::Fx<'_>>,
     ) {
+        let inline = self.inline.is_some();
+        let card = inline::card_fill(pal);
         let row_bg = |hover: bool| {
-            if hover {
+            if inline {
+                card
+            } else if hover {
                 mix(pal.popup, pal.text, 0.035)
             } else {
                 pal.popup
             }
         };
+        if inline && matches!(self.rows[i], Row::Header(_)) {
+            self.draw_inline_heading(p, pal, i, row);
+            return;
+        }
         if let Row::Header(text) = &self.rows[i] {
             let cy = row.cy() + if i == 0 { 0.0 } else { 6.0 };
             if self.style.caps_headings {
@@ -1739,6 +1819,8 @@ impl Form {
             Some(fx) => fx.row(i, self.rows[i].id(), hovered),
             None => f32::from(u8::from(hovered)),
         };
+        // Inline the rows have no hover fill and their lines are the cards'.
+        let fade = if inline { 0.0 } else { fade };
         if fade >= 1.0 {
             p.rbox(row, 6.0, row_bg(true));
         } else if fade > 0.0 {
@@ -1746,7 +1828,7 @@ impl Form {
         }
         // A hairline under the row, unless a header follows or it is the last.
         let last = i + 1 >= self.rows.len() || matches!(self.rows[i + 1], Row::Header(_));
-        if !last && fade < 1.0 {
+        if !last && fade < 1.0 && !inline {
             let px = p.px().max(1.0);
             p.fill_a(
                 Rect::new(row.x + 12.0, row.bottom() - px, row.w - 24.0, px),
@@ -1755,13 +1837,18 @@ impl Form {
             );
         }
         let ctrl = self.control_rect(i);
-        let label_w = (ctrl.x - row.x - 12.0 - 16.0).max(40.0);
+        let (label_x, label_w) = if inline {
+            let x = self.inline_label_x(i, row);
+            (x, (ctrl.x - x - 12.0).max(40.0))
+        } else {
+            (row.x + 12.0, (ctrl.x - row.x - 12.0 - 16.0).max(40.0))
+        };
         let help = self.rows[i].help_text();
         let cy = row.cy() - if help.is_empty() { 0.0 } else { 7.5 };
         p.text(
             Face::Ui,
             13.5,
-            row.x + 12.0,
+            label_x,
             cy,
             self.rows[i].label(),
             pal.text,
@@ -1771,7 +1858,7 @@ impl Form {
             p.text(
                 Face::Ui,
                 11.5,
-                row.x + 12.0,
+                label_x,
                 row.cy() + 9.0,
                 help,
                 pal.muted,
