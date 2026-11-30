@@ -9,21 +9,23 @@ use crate::theme::Palette;
 
 /// The width of a check box column: the box and room on each side.
 pub const CHECK_COLUMN_W: f32 = 36.0;
-/// How far the selected mark stays from the top and bottom of a row, at most a quarter of its
-/// height.
+/// How far the selected mark stays from the top and bottom of a row (see [`mark_rect`]).
 pub const MARK_INSET: f32 = 7.0;
 /// The width of the selected mark at a row's left edge.
 pub const MARK_W: f32 = 3.0;
 
 /// How a selected row is drawn.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+#[non_exhaustive]
 pub enum Selection {
     /// The palette's `selection`, the text-selection colour, over the whole row.
     #[default]
     Fill,
     /// The selected row's fill (`on`) with a [`MARK_W`] accent mark at the left edge, as the
-    /// rows of a pane ([`crate::pane::draw_row_fill`]) and the kit's lists draw it. Under high
-    /// contrast the fill is the accent and the mark `on_accent` ([`crate::tokens::selected`]).
+    /// rows of a pane ([`crate::pane::draw_row_fill`]) and the kit's lists draw it, but square
+    /// (fill and mark), as table rows sit flush. Under high contrast the fill is the accent and
+    /// the mark `on_accent` ([`crate::tokens::selected`]); draw the row's text in that pair's
+    /// text colour then, and its check with [`draw_check_in_row`].
     Marked,
 }
 
@@ -59,8 +61,11 @@ pub fn draw_row_fill(
             Selection::Fill => p.fill(row, pal.selection),
             Selection::Marked => {
                 let (fill, ink) = crate::tokens::selected(pal, state.high_contrast);
-                // Under high contrast the fill is the accent, so the mark takes its text colour.
-                let mark = if fill == pal.accent { ink } else { pal.accent };
+                let mark = if on_accent(pal, state) {
+                    ink
+                } else {
+                    pal.accent
+                };
                 p.fill(row, fill);
                 p.fill(mark_rect(row), mark);
             }
@@ -94,8 +99,7 @@ pub fn check_column(id: u32) -> Column {
 }
 
 /// The box of a check in `cell` (a row's or the header's cell of a check column, from
-/// [`super::Table::cell`]): [`check::TICK`] square, centred, and whole pixels from the cell's
-/// origin. The whole cell is the click target ([`check_hit`]); this is only where it is drawn.
+/// [`super::Table::cell`]): [`check::TICK`] square, centred, on whole logical pixels. The whole cell is the click target ([`check_hit`]); this is only where it is drawn.
 pub fn check_box(cell: Rect) -> Rect {
     let x = (cell.x + (cell.w - check::TICK) / 2.0).round();
     let y = (cell.y + (cell.h - check::TICK) / 2.0).round();
@@ -103,7 +107,8 @@ pub fn check_box(cell: Rect) -> Rect {
 }
 
 /// Whether a press at `(x, y)` is on the check of `cell`: anywhere in the cell, so a row's
-/// check is easy to hit. NaN is never on it.
+/// check is easy to hit. NaN is never on it. In the header, call `Table::press` first and
+/// ignore this when it is on an edge: a column's resize grip reaches into its neighbour.
 pub fn check_hit(cell: Rect, x: f32, y: f32) -> bool {
     sane(cell) && cell.contains(x, y)
 }
@@ -115,6 +120,37 @@ pub fn draw_check(p: &mut Painter, pal: &Palette, cell: Rect, tick: Tick) {
     if sane(cell) {
         check::draw_tick(p, pal, check_box(cell), tick);
     }
+}
+
+/// [`draw_check`] for a check in a row drawn with [`draw_row_fill`]: on a
+/// [`Selection::Marked`] row that is selected under high contrast (filled with the accent)
+/// the box takes `on_accent` where it would take the accent, so it still shows; elsewhere it
+/// is [`draw_check`].
+pub fn draw_check_in_row(
+    p: &mut Painter,
+    pal: &Palette,
+    cell: Rect,
+    tick: Tick,
+    state: RowState,
+    selection: Selection,
+) {
+    if state.selected && selection == Selection::Marked && on_accent(pal, state) {
+        let swapped = Palette {
+            accent: pal.on_accent,
+            on_accent: pal.accent,
+            ..*pal
+        };
+        draw_check(p, &swapped, cell, tick);
+    } else {
+        draw_check(p, pal, cell, tick);
+    }
+}
+
+/// Whether a selected marked row is filled with the accent: [`crate::tokens::selected`]'s
+/// own test for high contrast.
+fn on_accent(pal: &Palette, state: RowState) -> bool {
+    use crate::tokens::{HIGH_CONTRAST_DARK, HIGH_CONTRAST_LIGHT};
+    state.high_contrast || *pal == HIGH_CONTRAST_LIGHT || *pal == HIGH_CONTRAST_DARK
 }
 
 fn sane(r: Rect) -> bool {
@@ -162,7 +198,13 @@ mod tests {
                 assert_eq!(pixel(&marked, s(100.0), s(26.0)), pal.on);
                 assert_eq!(pixel(&marked, s(11.0), s(26.0)), pal.accent);
                 assert_eq!(pixel(&marked, s(11.0), s(12.0)), pal.on, "clear of the top");
+                assert_eq!(pixel(&marked, s(12.0), s(26.0)), pal.accent);
                 assert_eq!(pixel(&marked, s(14.0), s(26.0)), pal.on, "3 px wide");
+                assert_eq!(
+                    pixel(&marked, s(11.0), s(40.0)),
+                    pal.on,
+                    "clear of the bottom"
+                );
                 assert_eq!(pixel(&marked, s(5.0), s(26.0)), pal.page);
                 let fill = render(&pal, SELECTED, Selection::Fill, scale);
                 for x in [11.0, 100.0] {
@@ -184,6 +226,42 @@ mod tests {
             let bmp = render(&pal, state, Selection::Marked, 1.0);
             assert_eq!(pixel(&bmp, 100, 26), pal.accent);
             assert_eq!(pixel(&bmp, 11, 26), pal.on_accent);
+            // The check in such a row swaps accent and on_accent; elsewhere it is draw_check.
+            let cell = Rect::new(4.0, 4.0, CHECK_COLUMN_W, 30.0);
+            let tick = Tick::new(true);
+            let mut gfx = Gfx::new();
+            let (mut a, mut b) = (Bitmap::new(50, 40), Bitmap::new(50, 40));
+            let swapped = Palette {
+                accent: pal.on_accent,
+                on_accent: pal.accent,
+                ..pal
+            };
+            draw_check_in_row(
+                &mut Painter::new(&mut a, &mut gfx, 1.0),
+                &pal,
+                cell,
+                tick,
+                state,
+                Selection::Marked,
+            );
+            draw_check(
+                &mut Painter::new(&mut b, &mut gfx, 1.0),
+                &swapped,
+                cell,
+                tick,
+            );
+            assert_eq!(a.pixels, b.pixels);
+            let (mut c, mut d) = (Bitmap::new(50, 40), Bitmap::new(50, 40));
+            draw_check_in_row(
+                &mut Painter::new(&mut c, &mut gfx, 1.0),
+                &pal,
+                cell,
+                tick,
+                state,
+                Selection::Fill,
+            );
+            draw_check(&mut Painter::new(&mut d, &mut gfx, 1.0), &pal, cell, tick);
+            assert_eq!(c.pixels, d.pixels);
         }
     }
 
@@ -302,7 +380,7 @@ mod tests {
     }
 
     /// The sheet: a header with a check column and rows at rest, hovered, ticked and selected in
-    /// both looks, light above dark, at scale 1 and 1.5. Writes `target/specimen/table-rows.png`
+    /// both looks, light, dark and high-contrast dark, at scale 1 and 1.5. Writes `target/specimen/table-rows.png`
     /// and `table-rows-150.png`. Run with `cargo test -p mdshared-ui table_rows_sheet --
     /// --ignored`.
     #[test]
@@ -315,7 +393,7 @@ mod tests {
             ..RowState::default()
         };
         for (scale, file) in [(1.0, "table-rows.png"), (1.5, "table-rows-150.png")] {
-            let (w, h) = (440.0, 480.0);
+            let (w, h) = (440.0, 720.0);
             let mut bmp = Bitmap::new((w * scale) as u32, (h * scale) as u32);
             let mut gfx = Gfx::new();
             let mut p = Painter::new(&mut bmp, &mut gfx, scale);
@@ -325,9 +403,9 @@ mod tests {
                 Column::new(2, "Subject", 160.0),
             ]);
             t.layout(w - 24.0);
-            for (k, pal) in [&LIGHT, &DARK].into_iter().enumerate() {
-                let oy = k as f32 * h / 2.0;
-                p.fill(Rect::new(0.0, oy, w, h / 2.0), pal.page);
+            for (k, pal) in [&LIGHT, &DARK, &HIGH_CONTRAST_DARK].into_iter().enumerate() {
+                let oy = k as f32 * h / 3.0;
+                p.fill(Rect::new(0.0, oy, w, h / 3.0), pal.page);
                 let header = Rect::new(12.0, oy + 12.0, w - 24.0, HEADER_H);
                 draw_header(&mut p, pal, &t, header, None, false);
                 draw_check(&mut p, pal, t.cell(header, 0), Tick::new(false));
@@ -351,8 +429,16 @@ mod tests {
                 for (i, (from, subject, state, sel)) in rows.into_iter().enumerate() {
                     let row = Rect::new(12.0, header.bottom() + i as f32 * 32.0, w - 24.0, 32.0);
                     draw_row_fill(&mut p, pal, row, state, sel);
-                    draw_check(&mut p, pal, t.cell(row, 0), Tick::new(state.selected));
-                    let ink = if sel == Selection::Fill && state.selected {
+                    draw_check_in_row(
+                        &mut p,
+                        pal,
+                        t.cell(row, 0),
+                        Tick::new(state.selected),
+                        state,
+                        sel,
+                    );
+                    let ink = if state.selected && (sel == Selection::Fill || on_accent(pal, state))
+                    {
                         pal.on_accent
                     } else {
                         pal.text

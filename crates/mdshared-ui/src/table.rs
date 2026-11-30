@@ -18,8 +18,8 @@
 //! the header draws as it did, and which rows are selected or ticked is the caller's.
 //!
 //! Deliberately not here: a mixed (some rows ticked) mark for the header's box, the selection
-//! itself (which rows, Shift and Ctrl clicks), columns that can be hidden or put in another order, a column that
-//! shrinks below its minimum, cells that span columns, and a header taller than one line. A
+//! itself (which rows, Shift and Ctrl clicks), columns that can be hidden or put in another
+//! order, a column that shrinks below its minimum, cells that span columns, and a header taller than one line. A
 //! table too wide for its view is wider than its view: the caller scrolls it sideways (it gives
 //! the header and the rows a rectangle whose left edge is moved by the scroll) or clips it.
 
@@ -27,7 +27,7 @@ mod rows;
 
 pub use rows::{
     CHECK_COLUMN_W, MARK_INSET, MARK_W, RowState, Selection, check_box, check_column, check_hit,
-    draw_check, draw_row_fill, mark_rect,
+    draw_check, draw_check_in_row, draw_row_fill, mark_rect,
 };
 
 use crate::gfx::{Face, Painter, Rect, mix};

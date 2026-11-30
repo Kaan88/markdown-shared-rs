@@ -15,12 +15,14 @@ application fills its rows with today.
 - **The selected look is the caller's choice per call:** `Selection::Fill` (the default, the
   palette's `selection` over the row, what an application drawing rows by hand used) or
   `Selection::Marked` (`on`, and a `MARK_W` accent mark `MARK_INSET` clear of the top and
-  bottom, as `pane::draw_row_fill` draws it but with square corners, since table rows sit
-  flush). Under high contrast the marked fill is `tokens::selected`'s pair: the accent, with the
-  mark in `on_accent`.
+  bottom, as `pane::draw_row_fill` draws it but square, fill and mark, since table rows
+  sit flush). Under high contrast the marked fill is `tokens::selected`'s pair: the accent, with the
+  mark in `on_accent`; the row's text then takes `on_accent`, and `draw_check_in_row` draws
+  its check with accent and `on_accent` swapped so a ticked box still shows.
 - **The check column** is an ordinary `Column` (`check_column(id)`: no title, 36 px, fixed, not
-  sortable, centred). `check_box(cell)` places a `check::TICK` box centred on whole pixels,
-  `check_hit(cell, x, y)` takes the whole cell as the target, and `draw_check` draws it with
+  sortable, centred). `check_box(cell)` places a `check::TICK` box centred on whole logical pixels,
+  `check_hit(cell, x, y)` takes the whole cell as the target (in the header, give `Table::press`
+  first refusal, since a neighbour's resize grip reaches into the cell), and `draw_check` draws it with
   `check::draw_tick`, also for the header's "all rows" box in the header's cell. Which rows are
   ticked is the caller's.
 
@@ -28,7 +30,7 @@ application fills its rows with today.
 
 `draw_row_fill(p, pal, row, RowState, Selection)`, `RowState { selected, hovered, pressed,
 high_contrast }`, `Selection::{Fill, Marked}`, `mark_rect`, `check_column`, `check_box`,
-`check_hit`, `draw_check`; `CHECK_COLUMN_W`, `MARK_W`, `MARK_INSET`. All re-exported from
+`check_hit`, `draw_check`, `draw_check_in_row`; `CHECK_COLUMN_W`, `MARK_W`, `MARK_INSET`. All re-exported from
 `table`.
 
 ## Deliberately not here
