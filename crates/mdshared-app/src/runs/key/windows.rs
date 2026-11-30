@@ -11,7 +11,7 @@ use std::path::Path;
 use std::ptr::{null, null_mut};
 use windows_sys::Win32::Foundation::{ERROR_INVALID_DATA, ERROR_SUCCESS, LocalFree, NTE_BAD_DATA};
 use windows_sys::Win32::Security::Authorization::{
-    GetNamedSecurityInfoW, SE_FILE_OBJECT, SetNamedSecurityInfoW,
+    GetSecurityInfo, SE_FILE_OBJECT, SetNamedSecurityInfoW,
 };
 use windows_sys::Win32::Security::Cryptography::{
     CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData, CryptUnprotectData,
@@ -135,26 +135,41 @@ fn wide(path: &Path) -> io::Result<Vec<u16>> {
     Ok(wide)
 }
 
-/// Gives `ask` the identifier of the owner of the file `path`, and says what it answers (a
-/// `bool`, so that the identifier, good only inside the call, cannot escape).
-fn with_owner(path: &Path, ask: impl FnOnce(PSID) -> bool) -> io::Result<bool> {
-    let name = wide(path)?;
+/// Gives `ask` the identifier of the owner of the open file `file` (that very file, not whatever
+/// its name has come to mean since it was opened), and says what it answers (a `bool`, so that
+/// the identifier, good only inside the call, cannot escape).
+fn with_owner_of_open(file: &std::fs::File, ask: impl FnOnce(PSID) -> bool) -> io::Result<bool> {
+    with_owner_by(
+        |owner, descriptor| {
+            // SAFETY: the handle is live (borrowed from `file`) and was opened with read access,
+            // which includes reading the owner; `owner` and `descriptor` are live and written by
+            // the call; what is not asked for may be null.
+            unsafe {
+                GetSecurityInfo(
+                    file.as_raw_handle(),
+                    SE_FILE_OBJECT,
+                    OWNER_SECURITY_INFORMATION,
+                    owner,
+                    null_mut(),
+                    null_mut(),
+                    null_mut(),
+                    descriptor,
+                )
+            }
+        },
+        ask,
+    )
+}
+
+/// Runs `get`, a call that writes the owner's identifier and the block that holds it and
+/// returns an error code, then gives the identifier to `ask` and frees the block.
+fn with_owner_by(
+    get: impl FnOnce(*mut PSID, *mut *mut core::ffi::c_void) -> u32,
+    ask: impl FnOnce(PSID) -> bool,
+) -> io::Result<bool> {
     let mut owner: PSID = null_mut();
     let mut descriptor = null_mut();
-    // SAFETY: `name` ends with a zero and lives through the call; `owner` and `descriptor` are
-    // live and written by it; what is not asked for may be null.
-    let code = unsafe {
-        GetNamedSecurityInfoW(
-            name.as_ptr(),
-            SE_FILE_OBJECT,
-            OWNER_SECURITY_INFORMATION,
-            &mut owner,
-            null_mut(),
-            null_mut(),
-            null_mut(),
-            &mut descriptor,
-        )
-    };
+    let code = get(&mut owner, &mut descriptor);
     if code != ERROR_SUCCESS {
         return Err(io::Error::from_raw_os_error(code as i32));
     }
@@ -201,15 +216,16 @@ fn is_in_token(owner: PSID) -> bool {
     ok != 0 && member != 0
 }
 
-/// Whether the file `path` is another account's: its owner resolves to a user account, which
+/// Whether the open file `file` is another account's: its owner resolves to a user account, which
 /// is not the user this process acts as and is not among the token's groups. Everything else
 /// is not told to be another's, so it is counted as any unreadable key: the system and its
 /// installer (the owner of a file an elevated process wrote), a group such as the
 /// Administrators, an identifier that no longer resolves (the user's own from before a
 /// reinstall) and one in the token's SID history. Otherwise such a key would never be set
-/// aside and the account would stay unsigned for good.
-pub(super) fn another_accounts(path: &Path) -> io::Result<bool> {
-    with_owner(path, |owner| {
+/// aside and the account would stay unsigned for good. An error is the system not saying who
+/// owns it, which is not an answer either way.
+pub(super) fn another_accounts(file: &std::fs::File) -> io::Result<bool> {
+    with_owner_of_open(file, |owner| {
         let is_user = with_user(|user| {
             // SAFETY: both identifiers are valid for the length of the call, which only reads them.
             unsafe { EqualSid(owner, user) != 0 }
@@ -381,14 +397,15 @@ mod tests {
 
     /// A file made the user's own is the user's; the system's own programs, which belong to the
     /// system's installer (not a user account), are not told to be another account's; a file
-    /// that is not there is an error, which the caller counts as not another's.
+    /// that is not there cannot be opened.
     #[test]
     fn a_file_is_told_from_another_accounts_by_its_owner() {
         let path =
             std::env::temp_dir().join(format!("mdshared-runs-key-owner-{}", std::process::id()));
         std::fs::write(&path, "x").expect("written");
         own(&path).expect("owned");
-        let user_is_owner = with_owner(&path, |owner| {
+        let open = |p: &Path| std::fs::File::open(p).expect("opened");
+        let user_is_owner = with_owner_of_open(&open(&path), |owner| {
             // SAFETY: both identifiers are valid for the length of the call.
             matches!(
                 with_user(|user| unsafe { EqualSid(owner, user) != 0 }),
@@ -396,14 +413,12 @@ mod tests {
             )
         });
         assert!(user_is_owner.expect("asked"));
-        assert!(!another_accounts(&path).expect("asked"));
+        assert!(!another_accounts(&open(&path)).expect("asked"));
         let system = std::env::var_os("SystemRoot").expect("the system's folder");
         let notepad = Path::new(&system).join("System32").join("notepad.exe");
-        assert!(!another_accounts(&notepad).expect("asked"));
+        assert!(!another_accounts(&open(&notepad)).expect("asked"));
         std::fs::remove_file(&path).expect("removed");
-        assert!(another_accounts(&path).is_err());
         assert!(own(&path).is_err());
-        assert!(another_accounts(Path::new("a\0b")).is_err());
     }
 
     /// The user's own account is a user, and is in its own token; the Administrators are not a
