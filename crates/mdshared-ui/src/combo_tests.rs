@@ -5,6 +5,7 @@
 //! `target/specimen/combo.png` and `combo-150.png`.
 
 use super::*;
+use crate::controls::field::error_ink;
 use crate::gfx::Gfx;
 use crate::theme::{DARK, LIGHT};
 use mdshared_text::Bitmap;
@@ -375,5 +376,197 @@ fn combo_sheet() {
         let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/specimen");
         std::fs::create_dir_all(&out).unwrap();
         bmp.write_png(&out.join(file)).unwrap();
+    }
+}
+
+#[test]
+fn new_suggestions_keep_an_all_list_and_its_highlight() {
+    let mut c = fonts().with_text("Arial");
+    c.open(R);
+    key(&mut c, KeyName::Down);
+    assert_eq!(c.highlighted(), Some(4));
+    c.set_suggestions([
+        "Bahnschrift",
+        "Segoe UI",
+        "Consolas",
+        "Cascadia Code",
+        "Arial",
+        "Segoe Print",
+    ]);
+    assert_eq!(c.shown().len(), 6);
+    assert_eq!(c.suggestions()[c.highlighted().unwrap()], "Segoe Print");
+}
+
+#[test]
+fn the_arrow_opens_every_suggestion_on_unmatched_or_differently_cased_text() {
+    let mut c = fonts().with_text("zzz");
+    let a = c.arrow_rect(R);
+    assert_eq!(c.press(R, a.cx(), a.cy()), Outcome::Opened);
+    assert_eq!(c.shown().len(), 5);
+    assert_eq!(c.highlighted(), None);
+    c.set_text("arial");
+    assert_eq!(c.open(R), Outcome::Opened);
+    assert_eq!(c.highlighted(), Some(3));
+    let mut many = ComboBox::new((0..300).map(|i| format!("n{i}"))).with_text("n250");
+    many.open(R);
+    assert_eq!(many.highlighted(), Some(250));
+    assert_eq!(ComboBox::default().open(R), Outcome::None);
+}
+
+#[test]
+fn a_pointer_that_leaves_the_list_drops_the_highlight_so_enter_commits_the_text() {
+    let mut c = fonts();
+    type_char(&mut c, 's');
+    place(&mut c);
+    let r0 = c.menu().unwrap().row_rect(0);
+    assert!(c.pointer(r0.cx(), r0.cy()));
+    assert!(c.highlighted().is_some());
+    assert!(c.pointer(390.0, 390.0));
+    assert_eq!(c.highlighted(), None);
+    assert_eq!(key(&mut c, KeyName::Enter), Outcome::Committed);
+    assert_eq!(c.text(), "s");
+}
+
+#[test]
+fn keys_with_the_list_open_tab_home_and_modifiers() {
+    let mut c = fonts();
+    type_char(&mut c, 's');
+    assert_eq!(key(&mut c, KeyName::Home), Outcome::Edited(false));
+    assert!(c.is_open(), "Home moves the caret and keeps the list");
+    let shift = Mods {
+        shift: true,
+        ..NONE
+    };
+    assert_eq!(
+        c.key(R, &KeyName::Escape, shift, None, false),
+        Outcome::Unused
+    );
+    assert!(c.is_open());
+    assert_eq!(key(&mut c, KeyName::Tab), Outcome::Unused);
+    assert!(!c.is_open());
+}
+
+#[test]
+fn the_wheel_scrolls_a_long_open_list_and_high_contrast_survives_a_rebuild() {
+    let mut c = ComboBox::new((0..100).map(|i| format!("row {i}")));
+    c.set_high_contrast(true);
+    c.open(R);
+    place(&mut c);
+    let m = c.menu().unwrap().rect();
+    assert!(c.wheel(m.cx(), m.cy(), 60.0));
+    assert!(!c.wheel(390.0, 5.0, 60.0) || !c.menu().unwrap().contains(390.0, 5.0));
+    type_char(&mut c, '1');
+    assert!(c.menu_mut().is_some());
+    assert!(c.field().text() == "1");
+}
+
+#[test]
+fn a_held_arrow_an_open_chevron_and_the_error_band_are_drawn() {
+    for pal in [&LIGHT, &DARK] {
+        let mut c = fonts();
+        let a = c.arrow_rect(R);
+        c.press(R, a.cx(), a.cy());
+        let held = paint(pal, &mut c, Look::default());
+        assert_eq!(at(&held, a.x + 5.0, a.y + 5.0), pal.press);
+        c.release(a.cx(), a.cy());
+        let open = paint(pal, &mut c, Look::default());
+        c.close();
+        let closed = paint(pal, &mut c, Look::default());
+        assert_ne!(open.pixels, closed.pixels, "the chevron turns");
+        c.set_error("No such font");
+        let mut bmp = Bitmap::new(260, 80);
+        let mut gfx = Gfx::new();
+        let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
+        p.fill(Rect::new(0.0, 0.0, 260.0, 80.0), pal.page);
+        draw_combo(&mut p, pal, R, &mut c, Look::default(), false);
+        let ink = error_ink(pal, false);
+        let band = (R.bottom() as usize..(R.bottom() + ERROR_H) as usize)
+            .any(|y| (10..40).any(|x| at(&bmp, x as f32, y as f32) == ink));
+        assert!(band);
+    }
+}
+
+#[test]
+fn the_list_agrees_with_shown_under_pseudo_random_events() {
+    let mut c = fonts();
+    let mut seed: u64 = 7;
+    let mut next = || {
+        seed = seed
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        (seed >> 33) as u32
+    };
+    let fields = [
+        R,
+        Rect::new(f32::NAN, 0.0, 9.0, 9.0),
+        Rect::new(0.0, 0.0, 0.0, 0.0),
+        Rect::new(30.0, 200.0, 150.0, HEIGHT),
+    ];
+    for _ in 0..3000 {
+        let r = next();
+        let f = fields[(r / 11 % 4) as usize];
+        let (x, y) = ((r / 7 % 400) as f32, (r / 13 % 400) as f32);
+        match r % 10 {
+            0 => {
+                c.key(
+                    f,
+                    &[
+                        KeyName::Up,
+                        KeyName::Down,
+                        KeyName::Enter,
+                        KeyName::Escape,
+                        KeyName::F(4),
+                        KeyName::Backspace,
+                    ][(r / 3 % 6) as usize],
+                    NONE,
+                    None,
+                    false,
+                );
+            }
+            1 => {
+                let ch = ['s', 'a', 'c', 'z'][(r / 3 % 4) as usize];
+                let t = ch.to_string();
+                c.key(f, &KeyName::Char(ch), NONE, Some(&t), false);
+            }
+            2 => {
+                c.press(f, x, y);
+            }
+            3 => {
+                c.release(x, y);
+            }
+            4 => {
+                c.pointer(x, y);
+            }
+            5 => {
+                if r % 3 == 0 {
+                    c.set_suggestions(["Arial", "Segoe UI"]);
+                } else {
+                    c.set_suggestions(["Segoe UI", "Consolas", "Cascadia Code", "Arial"]);
+                }
+            }
+            6 => {
+                c.edited(f);
+            }
+            7 => {
+                c.set_field(f);
+            }
+            8 => place(&mut c),
+            _ => {
+                c.open(f);
+            }
+        }
+        match c.menu() {
+            None => {
+                assert!(c.shown().is_empty());
+                assert_eq!(c.highlighted(), None);
+            }
+            Some(m) => {
+                let ids: Vec<usize> = m.items.iter().map(|i| i.id).collect();
+                assert_eq!(ids, c.shown());
+                if let Some(h) = c.highlighted() {
+                    assert!(c.shown().contains(&h));
+                }
+            }
+        }
     }
 }

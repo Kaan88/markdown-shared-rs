@@ -19,6 +19,8 @@ Decisions worth keeping:
 - A press on the text keeps the list open and is the caller's, for `FieldInput`; after an
   edit through it the caller calls `edited(field)` so the list follows.
 
+Not done: a pixel comparison with `controls::field::draw` (the frame code is a copy).
+
 Deliberately not here: inline autocomplete, fuzzy ranking, reading the file system,
 remembering recents, font previews, motion, and the accessible node.
 

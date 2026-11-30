@@ -21,11 +21,11 @@
 //! - **Escape closes** the open list with the text as it is; with the list closed it is the
 //!   caller's. Tab closes the list and is the caller's.
 //! - The pointer: a press on the arrow button opens or closes the list; a click on a row (press
-//!   and release on the same row) commits it; a press anywhere else closes the list and,
-//!   on the text, is the caller's to give to [`crate::textfield::FieldInput`]
+//!   and release on the same row) commits it; a press on the text keeps the list open and is
+//!   the caller's to give to [`crate::textfield::FieldInput`]
 //!   ([`ComboBox::input_area`], [`ComboBox::field_mut`]), so the caret still goes where it
-//!   was clicked. After an edit through the input, call [`ComboBox::edited`] so that the list
-//!   follows the text.
+//!   was clicked; a press anywhere else closes the list. After an edit through the input,
+//!   call [`ComboBox::edited`] so that the list follows the text.
 //! - When the field loses the keyboard, [`ComboBox::focus_lost`] closes the list. Whether the
 //!   text is committed then is the caller's call.
 //!
@@ -106,6 +106,10 @@ pub struct ComboBox {
     arrow_held: bool,
     /// The row a press in the open list went down on.
     menu_pressed: Option<usize>,
+    /// The open list shows every suggestion, not the matches ([`ComboBox::open`]).
+    all: bool,
+    /// The list's rows are drawn in high contrast ([`ComboBox::set_high_contrast`]).
+    high_contrast: bool,
 }
 
 impl Default for ComboBox {
@@ -127,6 +131,8 @@ impl ComboBox {
             menu: None,
             arrow_held: false,
             menu_pressed: None,
+            all: false,
+            high_contrast: false,
         };
         c.suggestions = clean(suggestions);
         c
@@ -164,9 +170,20 @@ impl ComboBox {
     /// Empty strings are left out. An open list is filtered again by the text; it closes when
     /// nothing matches.
     pub fn set_suggestions<S: Into<String>>(&mut self, suggestions: impl IntoIterator<Item = S>) {
+        let kept = self.highlighted().map(|i| self.suggestions[i].clone());
         self.suggestions = clean(suggestions);
         if let Some(field) = self.menu_field() {
-            self.open_matching(field, None);
+            if self.all {
+                self.show_all(field, None);
+            } else {
+                self.open_matching(field, None);
+            }
+            if let Some(text) = kept
+                && let Some(row) = self.shown.iter().position(|&k| self.suggestions[k] == text)
+                && let Some(menu) = self.menu.as_mut()
+            {
+                menu.highlight(row);
+            }
         }
     }
 
@@ -268,23 +285,37 @@ impl ComboBox {
         self.menu.as_mut()
     }
 
-    /// Opens the list under `field` on the suggestions that match the text (all of them when
-    /// the text is one of them, with it highlighted). [`Outcome::Opened`]; [`Outcome::None`]
-    /// when nothing matches or `field` cannot be used.
+    /// Opens the list under `field` on the suggestions that match the text; all of them when
+    /// the text is one of them (ignoring case; it is highlighted) or matches none, as Windows'
+    /// drop button always shows the list. [`Outcome::Opened`], [`Outcome::Redraw`] when it was
+    /// open, [`Outcome::Closed`] when an open list could not be placed by `field`, and
+    /// [`Outcome::None`] with no suggestions or a `field` that cannot be used.
     pub fn open(&mut self, field: Rect) -> Outcome {
-        let exact = self.suggestions.iter().position(|s| s == self.field.text());
         let was_open = self.is_open();
-        match exact {
-            Some(i) => {
-                self.shown = (0..self.suggestions.len().min(MAX_ROWS)).collect();
-                self.build(field, self.shown.iter().position(|&k| k == i));
-            }
-            None => self.open_matching(field, None),
+        let text = self.field.text().to_lowercase();
+        let exact = self
+            .suggestions
+            .iter()
+            .position(|s| s.to_lowercase() == text);
+        if exact.is_some() || self.matches(self.field.text()).is_empty() {
+            self.show_all(field, exact);
+        } else {
+            self.open_matching(field, None);
         }
         match (was_open, self.is_open()) {
             (false, true) => Outcome::Opened,
             (true, true) => Outcome::Redraw,
-            _ => Outcome::None,
+            (true, false) => Outcome::Closed,
+            (false, false) => Outcome::None,
+        }
+    }
+
+    /// Turns the high-contrast look of the list's rows on or off ([`Menu::set_high_contrast`]);
+    /// kept across every rebuild of the list.
+    pub fn set_high_contrast(&mut self, on: bool) {
+        self.high_contrast = on;
+        if let Some(menu) = self.menu.as_mut() {
+            menu.set_high_contrast(on);
         }
     }
 
@@ -292,6 +323,7 @@ impl ComboBox {
     pub fn close(&mut self) -> bool {
         self.menu_pressed = None;
         self.shown.clear();
+        self.all = false;
         self.menu.take().is_some()
     }
 
@@ -442,12 +474,12 @@ impl ComboBox {
         )
     }
 
-    /// The pointer moved: an open list's highlight follows it. `true` when it changed.
+    /// The pointer moved: an open list's highlight follows it, and is dropped off the list (so
+    /// Enter then commits the typed text), as [`Menu::route_pointer`] does. `true` when it
+    /// changed.
     pub fn pointer(&mut self, x: f32, y: f32) -> bool {
         match &mut self.menu {
-            Some(menu) if x.is_finite() && y.is_finite() && menu.contains(x, y) => {
-                menu.pointer(x, y)
-            }
+            Some(menu) if x.is_finite() && y.is_finite() => menu.pointer(x, y),
             _ => false,
         }
     }
@@ -565,8 +597,20 @@ impl ComboBox {
         }
     }
 
+    /// Opens (or rebuilds) the list on every suggestion, `exact` highlighted.
+    fn show_all(&mut self, field: Rect, exact: Option<usize>) {
+        let n = self.suggestions.len();
+        // Keep the exact one in the list even past MAX_ROWS.
+        let start = exact.map_or(0, |e| e.saturating_sub(MAX_ROWS - 1));
+        self.shown = (start..n.min(start + MAX_ROWS)).collect();
+        let row = exact.and_then(|e| self.shown.iter().position(|&k| k == e));
+        self.build(field, row);
+        self.all = self.menu.is_some();
+    }
+
     /// Opens (or rebuilds) the list on the matches of the text, or closes it when none match.
     fn open_matching(&mut self, field: Rect, highlight: Option<usize>) {
+        self.all = false;
         self.shown = self.matches(self.field.text());
         if self.shown.is_empty() {
             self.close();
@@ -587,6 +631,7 @@ impl ComboBox {
             .collect();
         let mut menu = Menu::new(items, field.x, field.bottom(), false).min_width(field.w);
         menu.set_around(Around::Clear(anchor(field)));
+        menu.set_high_contrast(self.high_contrast);
         if let Some(row) = highlight {
             menu.highlight(row);
         }
