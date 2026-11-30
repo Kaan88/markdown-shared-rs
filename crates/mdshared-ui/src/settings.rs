@@ -41,12 +41,17 @@ mod drag_number;
 mod inline;
 mod motion;
 pub mod pages;
+mod pickers;
 mod slider_row;
 mod text_edit;
 
 pub use inline::{
     CHILD_INDENT, INLINE_CARD_RADIUS, INLINE_COLUMN_W, INLINE_GROUP_GAP, INLINE_HEADING_GAP,
     INLINE_ROW_PAD_X, INLINE_ROW_PAD_Y,
+};
+pub use pickers::{
+    LAYOUT_PREVIEW_H, LayoutPreview, PICKER_GAP, SWATCH, SWATCH_GAP, THEME_CARD_H, THEME_CARD_W,
+    ThemeCard, ThemePreview,
 };
 
 #[cfg(test)]
@@ -350,6 +355,8 @@ enum Look {
     Button(f32),
     /// The width of the value's text before the track.
     Slider(f32),
+    /// Pictures inline (`settings/pickers.rs`).
+    Picker,
 }
 
 /// How a form is drawn: its card's corners and shadow, the chosen segment of a segmented
@@ -453,6 +460,10 @@ pub struct Form {
     children: Vec<u32>,
     /// The groups' descriptions, by heading ([`Form::describe_group`]).
     group_help: Vec<(String, String)>,
+    /// The choice rows drawn as pictures inline ([`Form::show_as_theme_cards`] and the rest).
+    pickers: Vec<(u32, pickers::Picker)>,
+    /// The action rows' icons ([`Form::button_icon`]).
+    button_icons: Vec<(u32, &'static str)>,
 
     // The last layout.
     laid: bool,
@@ -501,6 +512,8 @@ impl Form {
             inline: None,
             children: Vec::new(),
             group_help: Vec::new(),
+            pickers: Vec::new(),
+            button_icons: Vec::new(),
             laid: false,
             window: Rect::default(),
             card: Rect::default(),
@@ -794,6 +807,9 @@ impl Form {
     }
 
     fn look(&self, p: &mut Painter, i: usize) -> Look {
+        if self.picker(i).is_some() {
+            return Look::Picker;
+        }
         match &self.rows[i] {
             Row::Choice { options, .. } => {
                 let widths: Vec<f32> = options
@@ -835,7 +851,12 @@ impl Form {
                 Look::Stepper((widest + 24.0).ceil().max(64.0))
             }
             Row::Action { button, .. } => {
-                Look::Button((p.measure(Face::Ui, 13.0, button) + 32.0).ceil().max(80.0))
+                let icon = if self.icon_of(i).is_some() { 20.0 } else { 0.0 };
+                Look::Button(
+                    (p.measure(Face::Ui, 13.0, button) + 32.0 + icon)
+                        .ceil()
+                        .max(80.0),
+                )
             }
             _ => Look::None,
         }
@@ -873,6 +894,10 @@ impl Form {
                 (ws.iter().sum::<f32>() + 4.0, CONTROL_H)
             }
             (Row::Choice { .. }, Some(Look::Dropdown(w))) => (*w, CONTROL_H),
+            (Row::Choice { .. }, Some(Look::Picker)) => return self.picker_control(i, r),
+            (Row::Number { .. }, Some(Look::Slider(_))) if self.inline.is_some() => {
+                (pickers::INLINE_SLIDER_W, CONTROL_H)
+            }
             (Row::Number { .. }, Some(Look::Slider(vw))) => {
                 (vw + slider_row::GAP + slider_row::TRACK_W, CONTROL_H)
             }
@@ -981,6 +1006,7 @@ impl Form {
             return Some(match &self.rows[i] {
                 Row::Header(_) => Target::Row(i),
                 Row::Toggle { .. } if self.control_rect(i).contains(x, y) => Target::Toggle(i),
+                Row::Choice { .. } if self.picker(i).is_some() => self.picker_target(i, x, y),
                 Row::Choice { .. } if self.control_rect(i).contains(x, y) => {
                     match self.looks.get(i) {
                         Some(Look::Segmented(ws)) => (0..ws.len())
@@ -1122,6 +1148,7 @@ impl Form {
         match &self.rows[i] {
             Row::Toggle { .. } => self.toggle(i, None),
             Row::Choice { .. } if self.is_segmented(i) => self.pick_by(i, 1, true),
+            Row::Choice { .. } if self.picker(i).is_some() => self.picker_activate(i),
             Row::Choice { .. } => {
                 self.open_menu(i);
                 Outcome::Redraw
@@ -1773,7 +1800,7 @@ impl Form {
         mut fx: Option<&mut motion::Fx<'_>>,
     ) {
         let inline = self.inline.is_some();
-        let card = inline::card_fill(pal);
+        let card = self.card_colour(pal);
         let row_bg = |hover: bool| {
             if inline {
                 card
@@ -1843,17 +1870,21 @@ impl Form {
         } else {
             (row.x + 12.0, (ctrl.x - row.x - 12.0 - 16.0).max(40.0))
         };
-        let help = self.rows[i].help_text();
+        // A picture as wide as the row has no label: its group's heading names it.
+        let wide = self.is_wide_picker(i);
+        let help = if wide { "" } else { self.rows[i].help_text() };
         let cy = row.cy() - if help.is_empty() { 0.0 } else { 7.5 };
-        p.text(
-            Face::Ui,
-            13.5,
-            label_x,
-            cy,
-            self.rows[i].label(),
-            pal.text,
-            label_w,
-        );
+        if !wide {
+            p.text(
+                Face::Ui,
+                13.5,
+                label_x,
+                cy,
+                self.rows[i].label(),
+                pal.text,
+                label_w,
+            );
+        }
         if !help.is_empty() {
             p.text(
                 Face::Ui,
@@ -1883,6 +1914,9 @@ impl Form {
                     Some(fx) => fx.toggle(p, pal, (i, *id), ctrl, *value, hov, pressed),
                     None => draw_toggle(p, pal, ctrl, *value, hov, pressed),
                 }
+            }
+            Row::Choice { .. } if matches!(self.looks[i], Look::Picker) => {
+                self.draw_picker(p, pal, i, ring_on)
             }
             Row::Choice { options, value, .. } => match &self.looks[i] {
                 Look::Segmented(_) if self.style.neutral_segments => {
@@ -2033,15 +2067,23 @@ impl Form {
                     ring(p, pal, ctrl, 6.0, bg);
                 }
                 let hov = self.hover == Some(Target::Button(i));
+                let icon = self.icon_of(i);
                 draw_dialog_button(
                     p,
                     pal,
                     ctrl,
-                    button,
+                    if icon.is_some() { "" } else { button },
                     false,
                     hov,
                     self.pressed == Some(Target::Button(i)),
                 );
+                if let Some(glyph) = icon {
+                    // The icon and the word, centred together.
+                    let tw = p.measure(Face::Ui, 13.0, button);
+                    let x = (ctrl.cx() - (14.0 + 6.0 + tw) / 2.0).round();
+                    p.icon(glyph, 14.0, x + 7.0, ctrl.cy(), pal.text);
+                    p.text(Face::Ui, 13.0, x + 20.0, ctrl.cy(), button, pal.text, tw + 1.0);
+                }
             }
             Row::Header(_) => {}
         }

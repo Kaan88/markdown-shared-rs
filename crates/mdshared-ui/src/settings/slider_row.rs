@@ -130,6 +130,11 @@ impl Form {
             return Rect::default();
         }
         let c = self.control_rect(i);
+        if self.inline.is_some() {
+            // Inline the value is after the track, as the kit draws it.
+            let w = (c.w - super::pickers::INLINE_SLIDER_VALUE_W - 8.0).max(0.0);
+            return Rect::new(c.x, c.y, w, c.h);
+        }
         let w = TRACK_W.min(c.w).max(0.0);
         Rect::new(c.right() - w, c.y, w, c.h)
     }
@@ -285,7 +290,16 @@ impl Form {
             return;
         };
         let track = self.slider_rect(i);
-        if let Some(Look::Slider(_)) = self.looks.get(i) {
+        if self.inline.is_some() {
+            p.text_right(
+                Face::Ui,
+                12.0,
+                self.control_rect(i).right(),
+                track.cy(),
+                &number_text(*value, unit),
+                pal.muted,
+            );
+        } else if let Some(Look::Slider(_)) = self.looks.get(i) {
             p.text_right(
                 Face::Ui,
                 13.0,

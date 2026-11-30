@@ -57,11 +57,17 @@ const LABEL_HELP_LINES: f32 = 34.0;
 
 /// The fill of a group's card: the field colour on a light palette, the bar colour on a dark one
 /// (the kit's `--card-fill`).
-pub(super) fn card_fill(pal: &Colors) -> Rgb {
+fn card_fill(pal: &Colors) -> Rgb {
     if pal.dark { pal.bar } else { pal.field }
 }
 
 impl Form {
+    /// The fill of the cards: the style's [`card_fill`](super::Style::card_fill), else the
+    /// kit's.
+    pub(super) fn card_colour(&self, pal: &Colors) -> Rgb {
+        self.style.card_fill.unwrap_or_else(|| card_fill(pal))
+    }
+
     /// Makes this form a page drawn inline (see the [module](self)) in a column `column_w`
     /// logical px wide; [`INLINE_COLUMN_W`] when it is not a finite number above zero. The
     /// column is held to the rectangle given to [`draw`](Self::draw), so a narrow window gets a
@@ -256,7 +262,7 @@ impl Form {
 
     /// Draws the cards behind the rows, then the headings; the rows are drawn by the caller.
     pub(super) fn draw_inline_cards(&self, p: &mut Painter, pal: &Colors) {
-        let fill = card_fill(pal);
+        let fill = self.card_colour(pal);
         for k in &self.inline_cards {
             let r = self.card_rect(k);
             if r.bottom() < self.body.y || r.y > self.body.bottom() {
