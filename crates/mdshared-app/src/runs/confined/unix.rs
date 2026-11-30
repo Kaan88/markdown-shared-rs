@@ -88,13 +88,18 @@ fn remove_at(dir: &OwnedFd, name: &OsStr, folder: bool) -> io::Result<()> {
 }
 
 impl Folder {
-    /// The folder `steps` below `root`, each step a folder's name, none of them a link.
-    pub(super) fn open(root: &Path, steps: &[OsString]) -> io::Result<Folder> {
-        let root = File::open(root)?;
+    /// The folder at `path`, opened once to be the root of every later [`Folder::open`].
+    pub(super) fn root(path: &Path) -> io::Result<File> {
+        let root = File::open(path)?;
         if !root.metadata()?.is_dir() {
             return Err(io::Error::other("not a folder"));
         }
-        let mut dir = OwnedFd::from(root);
+        Ok(root)
+    }
+
+    /// The folder `steps` below `root`, each step a folder's name, none of them a link.
+    pub(super) fn open(root: &File, steps: &[OsString]) -> io::Result<Folder> {
+        let mut dir = OwnedFd::from(root.try_clone()?);
         for step in steps {
             dir = open_at(&dir, step, libc::O_RDONLY | libc::O_DIRECTORY, 0)?;
         }

@@ -34,7 +34,7 @@ requests adding different features do not touch the same lines.
 - [host-release-when-hidden.md](features/host-release-when-hidden.md): Giving back buffers and caches while a window is minimized or hidden (`host`)
 - [html-md-rich-text-paste.md](features/html-md-rich-text-paste.md): Rich text pasted as Markdown (`html_md`, `clipboard_html`)
 - [i14-signed-run-records.md](features/i14-signed-run-records.md): Signed run records: undo acts only on a record this account wrote (`runs`, `moves`)
-- [i14-undo-folder-link-refused.md](features/i14-undo-folder-link-refused.md): Undo on Unix refuses a link or a file under a folder's name (review A1)
+- [i14-undo-folder-link-refused.md](features/i14-undo-folder-link-refused.md): Undo of an unsigned run holds the library folder from before its plan, and on Unix refuses a link under a folder's name (review A1, A2)
 - [k1-host-timers-hidden-window-damage.md](features/k1-host-timers-hidden-window-damage.md): Named timers, a hidden window and separate damage regions (`host`)
 - [k10-ime.md](features/k10-ime.md): Input-method focus and preedit
 - [k11-scroll-area.md](features/k11-scroll-area.md): A scroll area, and a dialog whose body scrolls (`scrollarea`)
