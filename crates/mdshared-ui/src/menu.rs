@@ -21,6 +21,10 @@ use std::ops::Range;
 mod join;
 pub use join::{FILLET, join_over, join_under, joins};
 
+#[path = "menu_rows.rs"]
+mod rows;
+pub use rows::{DETAIL_TEXT, HEADING_H, HEADING_PAD, HEADING_TEXT, LEAD_SIZE, Lead, TWO_LINE_H};
+
 #[derive(Clone, Debug)]
 pub struct Item<T> {
     pub id: T,
@@ -81,6 +85,7 @@ impl<T> Item<T> {
         MarkedItem {
             item: self.checked(on),
             radio: true,
+            rich: rows::Rich::default(),
         }
     }
 }
@@ -92,11 +97,17 @@ impl<T> Item<T> {
 pub struct MarkedItem<T> {
     item: Item<T>,
     radio: bool,
+    /// A danger, heading, multi-check or two-line row ([`rows`]); the default is a plain one.
+    rich: rows::Rich,
 }
 
 impl<T> From<Item<T>> for MarkedItem<T> {
     fn from(item: Item<T>) -> Self {
-        Self { item, radio: false }
+        Self {
+            item,
+            radio: false,
+            rich: rows::Rich::default(),
+        }
     }
 }
 
@@ -354,6 +365,9 @@ pub struct Menu<T> {
     pub items: Vec<Item<T>>,
     /// Radio marks keyed by row, like `branches`; an absent entry is an ordinary row.
     radio_rows: Vec<bool>,
+    /// Danger, heading, multi-check and two-line rows ([`rows`]), keyed by row; empty in a
+    /// menu of plain rows.
+    rich: Vec<rows::Rich>,
     /// Where the menu hangs from: its top-left corner, or its top-right when `align_right`.
     anchor: (f32, f32),
     align_right: bool,
@@ -426,6 +440,7 @@ impl<T: Clone> Menu<T> {
         Menu {
             items,
             radio_rows: Vec::new(),
+            rich: Vec::new(),
             anchor: (x, y),
             align_right,
             above: false,
@@ -459,6 +474,7 @@ impl<T: Clone> Menu<T> {
         align_right: bool,
     ) -> Self {
         let mut radio_rows = Vec::new();
+        let mut rich = Vec::new();
         let items = items
             .into_iter()
             .enumerate()
@@ -467,11 +483,16 @@ impl<T: Clone> Menu<T> {
                     radio_rows.resize(i + 1, false);
                     radio_rows[i] = true;
                 }
+                if marked.rich != rows::Rich::default() {
+                    rich.resize(i + 1, rows::Rich::default());
+                    rich[i] = marked.rich;
+                }
                 marked.item
             })
             .collect();
         let mut menu = Self::new(items, x, y, align_right);
         menu.radio_rows = radio_rows;
+        menu.rich = rich;
         menu
     }
 
@@ -669,6 +690,10 @@ impl<T: Clone> Menu<T> {
             } else {
                 p.measure(Face::Ui, 12.0, &item.hint) + 28.0
             };
+            if let Some(rich) = self.rich_width(p, i, hint) {
+                w = w.max(rich);
+                continue;
+            }
             let (label, _) = self.shown(&item.label);
             w = w.max(lead + p.measure(Face::Ui, look.text, &label) + hint + 16.0);
         }
@@ -677,8 +702,9 @@ impl<T: Clone> Menu<T> {
             + self
                 .items
                 .iter()
-                .map(|i| {
-                    look.row
+                .enumerate()
+                .map(|(n, i)| {
+                    self.row_h(n, &look)
                         + if i.separator_before {
                             look.separator
                         } else {
@@ -743,7 +769,7 @@ impl<T: Clone> Menu<T> {
         self.content = h;
         let max = (h - shown).max(0.0);
         if let Some(i) = self.reveal.take() {
-            let (off, row) = row_span_with(&self.items, i, &look);
+            let (off, row) = self.span(i, &look);
             if off - look.pad < self.scroll {
                 self.scroll = off - look.pad;
             } else if off + row + look.pad > self.scroll + shown {
@@ -753,17 +779,18 @@ impl<T: Clone> Menu<T> {
         self.scroll = self.scroll.clamp(0.0, max).round().min(max);
         self.rows.clear();
         let mut ry = self.rect.y + look.pad - self.scroll;
-        for item in &self.items {
+        for (i, item) in self.items.iter().enumerate() {
             if item.separator_before {
                 ry += look.separator;
             }
+            let row = self.row_h(i, &look);
             self.rows.push(Rect::new(
                 self.rect.x + look.inset,
                 ry,
                 (self.rect.w - 2.0 * look.inset).max(0.0),
-                look.row,
+                row,
             ));
-            ry += look.row;
+            ry += row;
         }
     }
 
@@ -821,9 +848,12 @@ impl<T: Clone> Menu<T> {
                     }
                 }
             }
+            if self.draw_rich(p, pal, i, r, strong) {
+                continue;
+            }
             // Under high contrast everything on the highlighted row reads on Highlight.
             let ink = |c| if strong { pal.on_accent } else { c };
-            let color = ink(if item.enabled { pal.text } else { pal.faint });
+            let color = ink(self.rich_ink(pal, i, if item.enabled { pal.text } else { pal.faint }));
             let mut x = r.x + 9.0;
             if look.one_lead {
                 // One column for both, the label after it: the mark when the item is checked,
@@ -832,7 +862,11 @@ impl<T: Clone> Menu<T> {
                 if item.checked {
                     draw_mark(p, self.is_radio(i), col, r.cy(), ink(pal.accent));
                 } else if !item.icon.is_empty() {
-                    let c = ink(if item.enabled { pal.muted } else { pal.faint });
+                    let c = ink(self.rich_ink(
+                        pal,
+                        i,
+                        if item.enabled { pal.muted } else { pal.faint },
+                    ));
                     p.icon(item.icon, 14.0, col, r.cy(), c);
                 }
                 x = r.x + if marks || icons { ONE_LEAD } else { NO_LEAD };
@@ -848,7 +882,11 @@ impl<T: Clone> Menu<T> {
                     col += MARK;
                 }
                 if icons && !item.icon.is_empty() {
-                    let c = ink(if item.enabled { pal.muted } else { pal.faint });
+                    let c = ink(self.rich_ink(
+                        pal,
+                        i,
+                        if item.enabled { pal.muted } else { pal.faint },
+                    ));
                     p.icon(item.icon, 14.0, col, r.cy(), c);
                 }
                 x = col + 18.0;
