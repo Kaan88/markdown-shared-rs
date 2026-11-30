@@ -1119,3 +1119,37 @@ fn list_item_columns() {
     assert_eq!(col("1234567890. a"), None);
     assert_eq!(col("text"), None);
 }
+
+/// A list item that would start a new list must be able to interrupt a paragraph: an ordered one
+/// numbered other than 1, or one with no text, is a continuation line, as CommonMark reads it.
+/// Another bullet, or an ordered item numbered 1, still starts a block.
+#[test]
+fn an_item_that_cannot_interrupt_a_paragraph_stays_in_it() {
+    let doc = Text::new(
+        "born in
+1984. He left
+
+- a
+1984. lazy
+- b
+1. c
+2) d
+-
+",
+    );
+    let r = |a: f64, b: f64| (Some(a), Some(b));
+    let ranges: Vec<_> = answer::check_ranges_with_opaque(
+        &doc,
+        &[],
+        &[r(1.0, 1.0), r(4.0, 4.0), r(6.0, 6.0), r(7.0, 8.0)],
+        &[],
+        true,
+    )
+    .into_iter()
+    .map(|check| match check {
+        answer::RangeCheck::Kept { range, .. } => range,
+        other => panic!("every range is kept: {other:?}"),
+    })
+    .collect();
+    assert_eq!(ranges, [0..2, 3..5, 5..6, 6..9]);
+}

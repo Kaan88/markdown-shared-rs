@@ -462,9 +462,28 @@ pub(crate) fn list_item_column(line: &str) -> Option<usize> {
     (after.is_empty() || after.starts_with([' ', '\t'])).then_some(column)
 }
 
+/// A list item line's marker, for a line [`list_item_column`] takes: the bullet (`-`, `*`, `+`)
+/// or the ordered delimiter (`.`, `)`), and whether the item could start a list in the middle of
+/// a paragraph. CommonMark lets it only when it has text after the marker and, if ordered, is
+/// numbered 1: "born in" over "1984. He" is one paragraph, and so is "a" over "*".
+fn item_marker(line: &str) -> (u8, bool) {
+    let rest = line.trim_start_matches([' ', '\t']);
+    let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+    let kind = rest.as_bytes().get(digits).copied().unwrap_or(0);
+    let one = digits == 0 || rest[..digits].trim_start_matches('0') == "1";
+    let text = rest
+        .get(digits.saturating_add(1)..)
+        .is_some_and(|after| !is_blank(after));
+    (kind, one && text)
+}
+
 /// With `items`, a list item whose marker is no deeper than the first item of the run it is in
-/// (or indented at most three columns, after a paragraph) starts a block of its own, so a tight list is one block per item (with its continuation lines
-/// and deeper items) rather than one paragraph. The filing task asks for that; the split does not.
+/// (or indented at most three columns, after a paragraph) starts a block of its own, so a tight
+/// list is one block per item (with its continuation lines and deeper items) rather than one
+/// paragraph. An item that would start a new list (after a paragraph, or with another bullet or
+/// delimiter than the run's first item) must also be able to interrupt a paragraph (see
+/// [`item_marker`]); otherwise it is a continuation line. The filing task asks for this; the
+/// split does not.
 fn blocks_with_opaque(
     doc: &dyn Lines,
     total: usize,
@@ -476,8 +495,8 @@ fn blocks_with_opaque(
     let mut fence = Fence::default();
     let mut body = String::new();
     let mut run: Option<(usize, bool)> = None;
-    // The marker column of the run's first line, when it is a list item.
-    let mut run_item: Option<usize> = None;
+    // The marker column and kind of the run's first line, when it is a list item.
+    let mut run_item: Option<(usize, u8)> = None;
     let close = |run: &mut Option<(usize, bool)>, end: usize, out: &mut Vec<Block>| {
         if let Some((start, table)) = run.take() {
             out.push(Block {
@@ -531,20 +550,29 @@ fn blocks_with_opaque(
         } else if is_blank(&body) {
             close(&mut run, line, &mut out);
         } else {
-            let item = if items { list_item_column(&body) } else { None };
+            let item = items
+                .then(|| list_item_column(&body))
+                .flatten()
+                .map(|column| (column, item_marker(&body)));
             match run.as_mut() {
                 None => {
                     run = Some((line, false));
-                    run_item = item;
+                    run_item = item.map(|(column, (kind, _))| (column, kind));
                 }
                 Some((start, table)) => {
                     if line == start.saturating_add(1) && is_delimiter_row(&body) {
                         *table = true;
-                    } else if !*table && item.is_some_and(|column| column <= run_item.unwrap_or(3))
+                    } else if !*table
+                        && item.is_some_and(|(column, (kind, interrupts))| match run_item {
+                            Some((first, first_kind)) => {
+                                column <= first && (kind == first_kind || interrupts)
+                            }
+                            None => column <= 3 && interrupts,
+                        })
                     {
                         close(&mut run, line, &mut out);
                         run = Some((line, false));
-                        run_item = item;
+                        run_item = item.map(|(column, (kind, _))| (column, kind));
                     }
                 }
             }
