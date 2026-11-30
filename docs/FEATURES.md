@@ -21,6 +21,7 @@ requests adding different features do not touch the same lines.
 - [controls-small-badge.md](features/controls-small-badge.md): A small badge for an icon's corner (`controls::display::BadgeSize`)
 - [cs1-translucent-terminal-background.md](features/cs1-translucent-terminal-background.md): A translucent terminal background (`termview`)
 - [cs2-terminal-cursor-style.md](features/cs2-terminal-cursor-style.md): A cursor style the application chooses (`termview`)
+- [cs9-propgrid.md](features/cs9-propgrid.md): A label and value grid (`propgrid`)
 - [d4-title-row-hover-flash.md](features/d4-title-row-hover-flash.md): No one-frame hover flash on the title row (`chrome`)
 - [dropdown-and-toggle.md](features/dropdown-and-toggle.md): A drop-down list and a toggle switch on their own (`dropdown`, `toggle`)
 - [f1-dir-listing.md](features/f1-dir-listing.md): A folder's entries as a file manager's list (`dirlist`)
@@ -63,6 +64,7 @@ requests adding different features do not touch the same lines.
 - [menu-access-keys.md](features/menu-access-keys.md): Access keys in menus
 - [menu-radio-marks.md](features/menu-radio-marks.md): Radio marks for menu choices
 - [mu1-macos-update-safety.md](features/mu1-macos-update-safety.md): Safe self-update of a macOS bundle (`bundle`, `updater`)
+- [number-field.md](features/number-field.md): A number field with step buttons (`controls::number`)
 - [outline-tree.md](features/outline-tree.md): A tree of the caller's own nodes (`outline`)
 - [overlay-tip-beside.md](features/overlay-tip-beside.md): A tooltip beside its anchor (`overlay::beside`, `Bubble::tip_beside`)
 - [overlay-wrapped-tooltips.md](features/overlay-wrapped-tooltips.md): Wrapped tooltips (`overlay`)
@@ -88,6 +90,7 @@ requests adding different features do not touch the same lines.
 - [t1-terminal-grid.md](features/t1-terminal-grid.md): Terminal grid (`termview`)
 - [t2-pty.md](features/t2-pty.md): A pseudo-terminal (`mdshared-pty`)
 - [t6-selection-follows-text.md](features/t6-selection-follows-text.md): A selection that follows its text, and words across a soft wrap (`mdshared_term::select`)
+- [taskbar-count-badge.md](features/taskbar-count-badge.md): A count on the taskbar button (`taskbar`)
 - [text-vertical-hinting.md](features/text-vertical-hinting.md): Vertical-only text hinting (`mdshared_text::text`)
 - [textfield-mouse-editing.md](features/textfield-mouse-editing.md): Mouse editing in a single-line field (`textfield`)
 - [tk1-fixed-font-files.md](features/tk1-fixed-font-files.md): A fixed list of font files (`fixed_fonts`, `Gfx::with_fonts`)
