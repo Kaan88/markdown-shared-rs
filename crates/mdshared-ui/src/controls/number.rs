@@ -99,23 +99,49 @@ pub struct NumberField {
     page: u32,
     decimals: u8,
     value: f64,
+    /// The value `new` was given, for `decimals` to round afresh; dropped by any later change.
+    asked: Option<f64>,
     error: Option<String>,
     held: Hit,
 }
 
+impl std::fmt::Debug for NumberField {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NumberField")
+            .field("text", &self.field.text())
+            .field("min", &self.min)
+            .field("max", &self.max)
+            .field("step", &self.step)
+            .field("decimals", &self.decimals)
+            .field("value", &self.value)
+            .field("error", &self.error)
+            .finish()
+    }
+}
+
 impl NumberField {
     /// A field from `min` to `max` stepped by `step`, showing `value`. Nonsense is made sane: a
-    /// least that is not finite is 0, a greatest that is not finite is the least, the two are
-    /// swapped when the greatest is the smaller, a step that is not a positive finite number is
-    /// 1, and a value that is not finite is the least. The decimals shown are the step's own (0
-    /// for a whole step, 2 for 0.25, at most [`MAX_DECIMALS`]); [`NumberField::decimals`]
-    /// changes them. The value is clamped and rounded to them.
+    /// least of NaN is 0, an infinite end is the greatest finite number of its sign (a field
+    /// with no upper limit is `new(0.0, f64::INFINITY, ..)`), a greatest of NaN is the least,
+    /// the two are swapped when the greatest is the smaller, a step that is not a positive
+    /// finite number is 1 and one finer than [`MAX_DECIMALS`] allow is `10^-MAX_DECIMALS`, and
+    /// a value that is not finite is the least. The decimals shown are as many as the step and
+    /// the least need (0 for whole numbers, 2 for a step of 0.25), so every step can be shown;
+    /// [`NumberField::decimals`] may add more. The value is clamped and rounded to them.
     pub fn new(min: f64, max: f64, step: f64, value: f64) -> NumberField {
-        let min = if min.is_finite() { min } else { 0.0 };
-        let max = if max.is_finite() { max } else { min };
+        let wide = |v: f64| {
+            if v.is_infinite() {
+                f64::MAX.copysign(v)
+            } else {
+                v
+            }
+        };
+        let min = if min.is_nan() { 0.0 } else { wide(min) };
+        let max = if max.is_nan() { min } else { wide(max) };
         let (min, max) = if max < min { (max, min) } else { (min, max) };
+        let finest = 10f64.powi(-(MAX_DECIMALS as i32));
         let step = if step.is_finite() && step > 0.0 {
-            step
+            step.max(finest)
         } else {
             1.0
         };
@@ -125,21 +151,28 @@ impl NumberField {
             max,
             step,
             page: 10,
-            decimals: decimals_of(step),
+            decimals: decimals_of(step).max(decimals_of(min)),
             value: min,
+            asked: None,
             error: None,
             held: Hit::Outside,
         };
-        f.value = f.fit(if value.is_finite() { value } else { min });
+        let value = if value.is_finite() { value } else { min };
+        f.asked = Some(value);
+        f.value = f.fit(value);
         f.show();
         f
     }
 
-    /// The same field showing `n` decimals (at most [`MAX_DECIMALS`]); 0 makes it a whole-number
-    /// field. The value is rounded to them.
+    /// The same field showing `n` decimals (at most [`MAX_DECIMALS`], and never fewer than the
+    /// step and the least need, so a step always shows). The value given to
+    /// [`NumberField::new`] is rounded to them afresh, so `new(0, 100, 1, 37.5).decimals(1)`
+    /// shows 37.5.
     pub fn decimals(mut self, n: u8) -> NumberField {
-        self.decimals = n.min(MAX_DECIMALS);
-        self.value = self.fit(self.value);
+        self.decimals = n
+            .min(MAX_DECIMALS)
+            .max(decimals_of(self.step).max(decimals_of(self.min)));
+        self.value = self.fit(self.asked.unwrap_or(self.value));
         self.show();
         self
     }
@@ -182,6 +215,7 @@ impl NumberField {
             return false;
         }
         self.value = self.fit(value);
+        self.asked = None;
         self.show();
         true
     }
@@ -305,9 +339,10 @@ impl NumberField {
     /// A key while the field has the keyboard; `typed` is the text the key event produced and
     /// `clipboard` lets Ctrl+C, X and V use the clipboard. Up and Down step, PageUp and
     /// PageDown step a page (with no Ctrl, Alt or the Mac's Control: those are the caller's);
-    /// Enter commits; Escape reverts typed text and is [`Outcome::Unused`] when there is none,
+    /// Enter commits typed text and, with nothing typed (or held), is [`Outcome::Unused`] so a
+    /// dialog's default button still fires; Escape reverts typed text and is [`Outcome::Unused`] when there is none,
     /// so a dialog's Escape still works; the editing keys go to the text. `repeat` is the
-    /// event's repeat flag: a held arrow keeps stepping, a held Enter or Escape acts once.
+    /// event's repeat flag: a held arrow keeps stepping, a held Enter or Escape does not act.
     /// Everything else (Tab, shortcuts) is [`Outcome::Unused`].
     pub fn key(
         &mut self,
@@ -325,7 +360,11 @@ impl NumberField {
                 KeyName::PageUp => return self.step_by(Step::PageMore),
                 KeyName::PageDown => return self.step_by(Step::PageLess),
                 KeyName::Enter if !mods.shift => {
-                    return if repeat { Outcome::Same } else { self.commit() };
+                    return if repeat || self.is_committed() {
+                        Outcome::Unused
+                    } else {
+                        self.commit()
+                    };
                 }
                 KeyName::Escape if !mods.shift => {
                     return if repeat || self.is_committed() {
@@ -458,18 +497,25 @@ impl NumberField {
     /// first step goes to the nearest grid point in that direction.
     fn grid(&self, from: f64, n: i64) -> f64 {
         let k = (from - self.min) / self.step;
-        // A tolerance so that a value that is on the grid but for float noise counts as on it.
-        let eps = 1e-9;
-        let base = if n > 0 {
-            (k + eps).floor()
+        // Past 2^52 steps from the least, `min + k × step` cannot hold `from`: step from it.
+        if !k.is_finite() || k.abs() > 4.5e15 {
+            return from + n as f64 * self.step;
+        }
+        // On the grid but for float noise (which grows with k): judged in shown values.
+        let near = k.round();
+        let base = if self.fit(self.min + near * self.step) == self.fit(from) {
+            near
+        } else if n > 0 {
+            k.floor()
         } else {
-            (k - eps).ceil()
+            k.ceil()
         };
         self.min + (base + n as f64) * self.step
     }
 
     fn land(&mut self, v: f64) -> Outcome {
         let v = self.fit(v);
+        self.asked = None;
         let changed = v != self.value;
         self.value = v;
         self.show();
@@ -490,6 +536,10 @@ impl NumberField {
 
 /// The decimals a step needs to be shown exactly, at most [`MAX_DECIMALS`].
 fn decimals_of(step: f64) -> u8 {
+    let step = step.abs();
+    if step == 0.0 {
+        return 0;
+    }
     (0..MAX_DECIMALS)
         .find(|&d| {
             let s = step * 10f64.powi(d as i32);
@@ -511,7 +561,11 @@ fn parse_number(text: &str) -> Option<f64> {
     } else {
         t.replacen(',', ".", 1)
     };
-    let t = t.strip_prefix('+').unwrap_or(&t);
+    let t = match t.strip_prefix('+') {
+        Some(rest) if rest.starts_with(['+', '-']) => return None,
+        Some(rest) => rest,
+        None => &t,
+    };
     // Rust also reads "inf", "NaN" and "infinity"; a number field does not.
     if t.is_empty() || t.chars().any(|c| c.is_alphabetic() && c != 'e' && c != 'E') {
         return None;

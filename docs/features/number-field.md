@@ -4,14 +4,16 @@
 draws its frame (the accent edge and bottom line when focused, the error ink with a message
 under the box, the line when disabled), with an up and a down button sharing a column at its
 right. It holds a least, a greatest, a step and the committed value as `f64`, with whole
-numbers or a fixed number of decimals (by default the step's own: 0.25 shows two).
+numbers or a fixed number of decimals (never fewer than the step and the least need, so every
+step shows: 0.25 shows two). An infinite end is open (the greatest finite number).
 
 Decisions worth keeping:
 
 - **Typed text is free until it is committed.** Enter and a lost focus (`commit`, the
   caller's call on blur) read it; a number is clamped to the range and rounded to the
   decimals, anything else reverts to the value. Escape puts typed text back and is the
-  caller's when there is none, so a dialog still closes. Typed values are not snapped to the
+  caller's when there is none, so a dialog still closes; Enter with nothing typed is the
+  caller's too, so a default button still fires. Typed values are not snapped to the
   step, as WinUI's `NumberBox` does not.
 - **Steps land on the grid `least + n × step`** and start from the typed text when it reads as
   a number, so 7 in a field stepped by 5 goes up to 10 and down to 5. Up/Down step,

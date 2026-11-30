@@ -33,7 +33,7 @@ fn nonsense_in_the_constructor_is_made_sane() {
     let f = NumberField::new(f64::NAN, f64::INFINITY, -1.0, f64::NAN);
     assert_eq!(
         (f.min(), f.max(), f.step(), f.value()),
-        (0.0, 0.0, 1.0, 0.0)
+        (0.0, f64::MAX, 1.0, 0.0)
     );
     let f = NumberField::new(10.0, 0.0, 0.0, 50.0);
     assert_eq!(
@@ -44,8 +44,14 @@ fn nonsense_in_the_constructor_is_made_sane() {
     let f = NumberField::new(0.0, 1.0, 0.25, 0.3);
     assert_eq!(f.decimal_places(), 2);
     assert_eq!(f.text(), "0.30");
-    let f = NumberField::new(0.0, 1.0, 1e-9, 0.5);
+    let mut f = NumberField::new(0.0, 1.0, 1e-9, 0.0);
     assert_eq!(f.decimal_places(), MAX_DECIMALS);
+    assert_eq!(
+        f.step_by(Step::More),
+        Outcome::Changed(1e-6),
+        "the finest step shows"
+    );
+    assert_eq!(f.field().text(), "0.000001");
     let f = NumberField::new(-5.0, 5.0, 1.0, -0.2);
     assert_eq!(f.text(), "0", "no minus before a rounded zero");
     let f = NumberField::new(0.0, 10.0, 1.0, 3.0)
@@ -80,7 +86,7 @@ fn typed_text_is_read_with_signs_spaces_and_a_comma_point() {
     assert_eq!(f.parse("1e1"), Some(10.0));
     assert_eq!(f.parse("1e9"), Some(100.0), "clamped");
     for bad in [
-        "", " ", "abc", "1.2.3", "inf", "NaN", "infinity", "-", "1,000.5x", "1e999",
+        "+-5", "++5", "", " ", "abc", "1.2.3", "inf", "NaN", "infinity", "-", "1,000.5x", "1e999",
     ] {
         assert_eq!(f.parse(bad), None, "{bad:?}");
     }
@@ -234,8 +240,14 @@ fn editing_keys_go_to_the_text_and_wait_for_a_commit() {
     assert!(f.is_committed());
     assert_eq!(
         f.key(&KeyName::Enter, NONE, None, false, true),
-        Outcome::Same,
-        "a held Enter acts once"
+        Outcome::Unused,
+        "nothing typed: Enter is the caller's"
+    );
+    f.field_mut().set_text("9");
+    assert_eq!(
+        f.key(&KeyName::Enter, NONE, None, false, true),
+        Outcome::Unused,
+        "a held Enter does not act"
     );
 }
 
@@ -509,5 +521,52 @@ fn number_sheet() {
         let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/specimen");
         std::fs::create_dir_all(&out).unwrap();
         bmp.write_png(&out.join(file)).unwrap();
+    }
+}
+
+#[test]
+fn decimals_never_hide_a_step_and_round_the_asked_value_afresh() {
+    let mut f = NumberField::new(0.0, 10.0, 0.5, 2.0).decimals(0);
+    assert_eq!(f.decimal_places(), 1);
+    assert_eq!(f.step_by(Step::Less), Outcome::Changed(1.5));
+    let mut g = NumberField::new(0.0, 10.0, 0.25, 0.0).decimals(0);
+    assert_eq!(g.step_by(Step::More), Outcome::Changed(0.25));
+    let mut h = NumberField::new(0.5, 10.0, 1.0, 3.0);
+    assert_eq!(h.decimal_places(), 1);
+    assert_eq!(h.step_by(Step::Less), Outcome::Changed(2.5));
+    let k = NumberField::new(0.0, 100.0, 1.0, 37.5).decimals(1);
+    assert_eq!(k.text(), "37.5");
+}
+
+#[test]
+fn large_values_still_step_and_an_open_end_has_no_limit() {
+    let mut f = NumberField::new(0.0, 1e10, 0.01, 4999996.85);
+    assert_eq!(f.step_by(Step::More), Outcome::Changed(4999996.86));
+    f.set_value(9999993.7);
+    assert_eq!(f.step_by(Step::More), Outcome::Changed(9999993.71));
+    let mut g = NumberField::new(0.0, f64::INFINITY, 1.0, 5.0);
+    assert_eq!(g.max(), f64::MAX);
+    assert_eq!(g.step_by(Step::More), Outcome::Changed(6.0));
+    let mut h = NumberField::new(f64::MIN, f64::MAX, 1.0, 5.0);
+    assert_eq!(h.step_by(Step::More), Outcome::Changed(6.0));
+    assert_eq!(h.step_by(Step::Less), Outcome::Changed(5.0));
+    assert!(format!("{h:?}").contains("value: 5.0"));
+}
+
+#[test]
+fn high_contrast_draws_the_resting_edge_in_the_line() {
+    let mut f = NumberField::new(0.0, 10.0, 1.0, 5.0);
+    for pal in [&LIGHT, &DARK] {
+        let look = Look {
+            high_contrast: true,
+            ..Look::default()
+        };
+        let bmp = paint(pal, &mut f, look, 1.0);
+        assert!(has(
+            &bmp,
+            pal.line,
+            Rect::new(R.x + 20.0, R.y, 40.0, 2.0),
+            1.0
+        ));
     }
 }
