@@ -5,7 +5,7 @@
 //! lists and toggle switches ([`dropdown`], [`toggle`]), a colour picker ([`colour_picker`]),
 //! everyday controls ([`controls`]: push, icon, menu and split buttons, framed text fields,
 //! check boxes, radio groups, removable chips, badges, cards, dividers and avatars),
-//! expanders, anchored flyouts, table
+//! expanders, anchored flyouts, a label and value grid ([`propgrid`]), table
 //! columns and splitters, link buttons, the cursors the widgets ask for, the models
 //! of lists, grids and selections, a scroll area ([`scrollarea`]), the keyboard focus over the
 //! widgets a frame declares
@@ -72,6 +72,7 @@ pub mod place;
 pub mod plan;
 pub mod platform;
 pub mod popup;
+pub mod propgrid;
 pub mod rename;
 pub mod richtext;
 pub mod rows;
