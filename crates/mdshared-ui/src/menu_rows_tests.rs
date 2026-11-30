@@ -328,3 +328,54 @@ fn menu_rows_sheet() {
         }
     }
 }
+
+#[test]
+fn a_checked_two_line_row_keeps_its_mark_clear_of_its_text() {
+    let long = "a.very.long.address.that.must.be.cut@example.org";
+    for detail in ["robin@example.com", long] {
+        let mut menu = placed(vec![
+            Item::new(0, "Robin Ashgrove")
+                .checked(true)
+                .two_line(detail),
+        ]);
+        let b = draw(&mut menu, &LIGHT);
+        let r = menu.row_rect(0);
+        let mark = Rect::new(r.right() - 24.0, r.y, 24.0, r.h);
+        assert!(count(&b, mark, |c| c != LIGHT.popup) > 3, "no mark");
+        // Unchecked, the same menu draws nothing in the mark's room: no text reaches it.
+        menu.items[0].checked = false;
+        let bare = draw(&mut menu, &LIGHT);
+        assert_eq!(
+            count(&bare, mark, |c| c != LIGHT.popup),
+            0,
+            "text in the mark's room"
+        );
+    }
+}
+
+#[test]
+fn under_high_contrast_a_lit_danger_row_reads_on_the_accent() {
+    let mut menu = placed(rich_items());
+    menu.set_high_contrast(true);
+    menu.hover = Some(7);
+    let b = draw(&mut menu, &LIGHT);
+    let r = menu.row_rect(7);
+    assert!(count(&b, r, |c| c == LIGHT.accent) > 100);
+    let ink = crate::controls::field::error_ink(&LIGHT, true);
+    assert_eq!(count(&b, r, |c| c == ink), 0);
+}
+
+#[test]
+fn an_access_key_lights_a_multi_check_row_and_activate_turns_it() {
+    let mut menu = Menu::new_marked(
+        vec![Item::new(0u8, "&Work").multi_check(false)],
+        0.0,
+        0.0,
+        false,
+    )
+    .access_keys(true);
+    assert_eq!(menu.access_key('w'), Some(0));
+    assert!(!menu.items[0].checked);
+    assert_eq!(menu.activate(), Some((0, true)));
+    assert!(menu.items[0].checked);
+}

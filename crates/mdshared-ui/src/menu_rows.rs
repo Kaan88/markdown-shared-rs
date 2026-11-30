@@ -12,9 +12,11 @@
 //!   chosen, and a menu that stays open ([`Menu::activate`], [`Menu::keeps_open`]), for tagging
 //!   with several tags in one visit.
 //!
-//! Deliberately not here: these rows in a [`Cascade`](crate::submenu::Cascade) (its nodes are
-//! plain [`Item`]s and its submenus anchor on [`row_span_with`], which knows the plain row
-//! height only); a photo in a two-line row's lead (initials or a glyph only; draw a photo over
+//! Deliberately not here: multi-check rows in a [`Cascade`](crate::submenu::Cascade). A
+//! `MarkedNode` takes these rows and draws them, but the cascade chooses with `chosen`, so a
+//! multi-check row there does not turn over and has no `keeps_open`; use a plain [`Menu`] for
+//! one. [`row_span_with`] knows the plain row height only: use [`Menu::row_rect`] for a menu
+//! with headings or two-line rows. Also not here: a photo in a two-line row's lead (initials or a glyph only; draw a photo over
 //! [`Menu::row_rect`] if needed); a heading's own separator (use [`Item::sep`] before it); a
 //! danger row's own highlight colour (it is lit as any row, with the hover fill).
 
@@ -36,6 +38,8 @@ pub const LEAD_SIZE: f32 = 32.0;
 pub const DETAIL_TEXT: f32 = 12.0;
 /// The room before a two-line row's lead, and between the lead and the text, in logical px.
 const LEAD_GAP: f32 = 10.0;
+/// The room a two-line row's check mark takes at its right, before the hint.
+const MARK_W: f32 = 24.0;
 
 /// What a two-line row shows before its text ([`MarkedItem::lead`]).
 #[derive(Clone, Debug, PartialEq)]
@@ -159,7 +163,8 @@ impl<T: Clone> Menu<T> {
         self.hover.is_some_and(|i| self.stays_open(i))
     }
 
-    /// Chooses the lit row, for Enter, Space or an access key: its id and whether the menu
+    /// Chooses the lit row, for Enter, Space, or after [`access_key`](Self::access_key) lit a
+    /// row (which returns the id but turns nothing over): its id and whether the menu
     /// stays open. A multi-check row ([`Item::multi_check`]) turns its mark over first, so
     /// `items[i].checked` is the new state. `None` with no lit row, or a disabled one (a
     /// heading included). [`click`](Self::click) does the same for a pointer.
@@ -206,7 +211,8 @@ impl<T: Clone> Menu<T> {
         let r = self.rich(index)?;
         let item = &self.items[index];
         if r.heading {
-            return Some(2.0 * HEADING_PAD + p.measure(Face::Semibold, HEADING_TEXT, &item.label));
+            let (label, _) = self.shown(&item.label);
+            return Some(2.0 * HEADING_PAD + p.measure(Face::Semibold, HEADING_TEXT, &label));
         }
         let detail = r.detail.as_ref()?;
         let (label, _) = self.shown(&item.label);
@@ -215,8 +221,10 @@ impl<T: Clone> Menu<T> {
             DETAIL_TEXT,
             detail,
         ));
-        // The row is inset from the menu's sides; the text keeps 8 px before the hint or edge, and 8 to spare.
-        Some(2.0 * self.look.inset + LEAD_GAP + LEAD_SIZE + LEAD_GAP + text + hint + 16.0)
+        // The row is inset from the menu's sides; the text keeps 8 px before the hint or edge,
+        // and 8 to spare, and a checkable row keeps the mark's room.
+        let mark = if item.checkable { MARK_W } else { 0.0 };
+        Some(2.0 * self.look.inset + LEAD_GAP + LEAD_SIZE + LEAD_GAP + text + hint + mark + 16.0)
     }
 
     /// The ink of row `index`'s label and icon: the error ink on a danger row.
@@ -245,12 +253,13 @@ impl<T: Clone> Menu<T> {
         if rich.heading {
             let x = self.rect.x + HEADING_PAD;
             let room = self.rect.right() - HEADING_PAD - x;
+            let (label, _) = self.shown(&item.label);
             p.text(
                 Face::Semibold,
                 HEADING_TEXT,
                 x,
                 r.cy(),
-                &item.label,
+                &label,
                 pal.muted,
                 room,
             );
@@ -269,7 +278,11 @@ impl<T: Clone> Menu<T> {
         if let Some(l) = &rich.lead {
             draw_lead(p, lead, l, item.enabled);
         }
-        let hint_w = if item.hint.is_empty() {
+        let hint_w = if self.opens_submenu(index) {
+            let c = ink(if item.enabled { pal.muted } else { pal.faint });
+            p.icon(crate::glyph::RIGHT, 12.0, r.right() - 12.0, r.cy(), c);
+            super::ARROW - 2.0
+        } else if item.hint.is_empty() {
             0.0
         } else {
             p.text_right(
@@ -282,9 +295,10 @@ impl<T: Clone> Menu<T> {
             ) + 18.0
         };
         let x = lead.right() + LEAD_GAP;
-        let room = r.right() - x - hint_w - 8.0;
+        let mark_w = if item.checkable { MARK_W } else { 0.0 };
+        let room = r.right() - x - hint_w - mark_w - 8.0;
         let main = ink(self.rich_ink(pal, index, if item.enabled { pal.text } else { pal.faint }));
-        let (label, _) = self.shown(&item.label);
+        let (label, key) = self.shown(&item.label);
         p.text(
             Face::Ui,
             self.look.text,
@@ -294,13 +308,18 @@ impl<T: Clone> Menu<T> {
             main,
             room,
         );
+        if let Some(key) = key.filter(|_| self.access_visible)
+            && p.measure(Face::Ui, self.look.text, &label) <= room
+        {
+            p.underline_range(Face::Ui, self.look.text, x, r.cy() - 9.0, &label, key, main);
+        }
         let quiet = ink(if item.enabled { pal.muted } else { pal.faint });
         p.text(Face::Ui, DETAIL_TEXT, x, r.cy() + 9.0, detail, quiet, room);
         if item.checked {
             super::draw_mark(
                 p,
                 self.is_radio(index),
-                r.right() - 14.0 - hint_w,
+                r.right() - hint_w - MARK_W / 2.0,
                 r.cy(),
                 ink(pal.accent),
             );

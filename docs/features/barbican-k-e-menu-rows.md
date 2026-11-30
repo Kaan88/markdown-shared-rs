@@ -20,15 +20,15 @@ The code is in `menu_rows.rs` (`menu.rs` was past a thousand lines already).
   the label over a `DETAIL_TEXT` 12 px muted line; a hint at the right, a check mark before it.
   The menu widens to the longer line.
 - **`Item::multi_check(on)`**: a check row that keeps the menu open. `Menu::click` turns its mark
-  over before answering `Chosen(id)`; `Menu::activate()` does the same for Enter, Space or an
-  access key and returns `(id, stays_open)`; `Menu::keeps_open()` tells the application not to
+  over before answering `Chosen(id)`; `Menu::activate()` does the same for Enter, Space, or after
+  `access_key` (which only lights the row) and returns `(id, stays_open)`; `Menu::keeps_open()` tells the application not to
   close. Ordinary rows are chosen as before.
 - Rows of different heights: `place_in` lays out each row's own height, and the keyboard's
   scroll-into-view uses the same offsets. `row_span` / `row_span_with` still describe plain rows
   only.
 
-Deliberately not here: these rows in a `submenu::Cascade` (its nodes are plain items and it
-anchors on `row_span_with`); a photo as a lead; a danger row with its own highlight colour.
+Deliberately not here: multi-check rows in a `submenu::Cascade` (a `MarkedNode` draws them,
+but the cascade chooses with `chosen`, so they do not turn over); a photo as a lead; a danger row with its own highlight colour.
 
 Run on Windows: `cargo test -p mdshared-ui --lib menu` (ten new tests: plain marked items are
 pixel for pixel a plain menu, row heights against a second sum, headings never lit or chosen and

@@ -645,6 +645,8 @@ impl<T: Clone> Menu<T> {
     /// (case-insensitively, by Unicode lower case) gets the highlight, and its id is returned for
     /// the application to act on as it does for Enter. `None` when no item has the key or the menu
     /// does not read access keys; the application then handles the key as before.
+    /// It turns no mark over: for a multi-check row ([`Item::multi_check`]) call
+    /// [`activate`](Self::activate) after it, as for Enter.
     pub fn access_key(&mut self, typed: char) -> Option<T> {
         if !self.access {
             return None;
@@ -1164,6 +1166,8 @@ impl<T: Clone> Menu<T> {
 /// anchors on this, so no app needs to know the menu's padding, row height or separator gap.
 /// An index past the last item gives the offset a row would have there. This is the rounded
 /// look's layout; a menu drawn in another is [`row_span_with`].
+/// A menu with headings or two-line rows ([`Item::heading`], [`Item::two_line`]) has rows of
+/// its own heights: ask it [`Menu::row_rect`].
 pub fn row_span<T>(items: &[Item<T>], index: usize) -> (f32, f32) {
     row_span_with(items, index, &Look::ROUNDED)
 }
