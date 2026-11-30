@@ -35,12 +35,12 @@ use std::io;
 use std::mem::ManuallyDrop;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
 use mdshared_text::image::Image;
-use windows_sys::Win32::Foundation::GetLastError;
+use windows_sys::Win32::Foundation::ERROR_CLASS_ALREADY_EXISTS;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateBitmap, CreateDIBSection, DIB_RGB_COLORS,
@@ -53,13 +53,13 @@ use windows_sys::Win32::UI::Shell::{
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CREATESTRUCTW, ChangeWindowMessageFilterEx, CopyIcon, CreateIconIndirect,
     CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyMenu, DestroyWindow,
-    DispatchMessageW, EndMenu, GWLP_USERDATA, GetCursorPos, GetMessageW, GetSystemMetrics,
-    GetWindowLongPtrW, HICON, HMENU, ICONINFO, MF_CHECKED, MF_GRAYED, MF_SEPARATOR, MF_STRING, MSG,
-    MSGFLT_ALLOW, PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW,
-    SM_CXSMICON, SetForegroundWindow, SetWindowLongPtrW, TPM_NONOTIFY, TPM_RETURNCMD,
-    TPM_RIGHTBUTTON, TrackPopupMenuEx, TranslateMessage, WM_APP, WM_CLOSE, WM_CONTEXTMENU,
-    WM_DESTROY, WM_LBUTTONUP, WM_MBUTTONUP, WM_NCCREATE, WM_NULL, WM_RBUTTONUP, WNDCLASSW,
-    WS_OVERLAPPED,
+    DispatchMessageW, EndMenu, GWLP_USERDATA, GetClassInfoExW, GetCursorPos, GetMessageW,
+    GetSystemMetrics, GetWindowLongPtrW, HICON, HMENU, ICONINFO, IsWindow, MF_CHECKED, MF_GRAYED,
+    MF_SEPARATOR, MF_STRING, MSG, MSGFLT_ALLOW, PostMessageW, PostQuitMessage, RegisterClassW,
+    RegisterWindowMessageW, SM_CXSMICON, SetForegroundWindow, SetWindowLongPtrW, TPM_NONOTIFY,
+    TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenuEx, TranslateMessage, WM_APP, WM_CLOSE,
+    WM_CONTEXTMENU, WM_DESTROY, WM_LBUTTONUP, WM_MBUTTONUP, WM_NCCREATE, WM_NULL, WM_RBUTTONUP,
+    WNDCLASSEXW, WNDCLASSW, WS_OVERLAPPED,
 };
 
 use super::{Entry, Event, Identity, Inbox, marked, tooltip_units};
@@ -424,25 +424,51 @@ impl<T> Await<T> {
 /// error. The name holds the address of this copy's window procedure, so another copy of the
 /// toolkit in the same process (another version linked in) registers a class of its own, and
 /// its windows never hand their state to this copy's procedure, nor this copy's to its. A class
-/// of that name already there was not registered by this copy and is refused.
+/// of that name already there is used only when its procedure is this copy's `proc_` (this
+/// copy, unloaded and loaded again at the same address); otherwise it is refused. A failure is
+/// not kept: the next tray tries again.
 fn class() -> io::Result<u16> {
-    static CLASS: OnceLock<Result<u16, i32>> = OnceLock::new();
-    let atom = CLASS.get_or_init(|| {
-        let name = wide(&class_name(proc_ as *const () as usize));
-        let wc = WNDCLASSW {
-            lpfnWndProc: Some(proc_),
-            lpszClassName: name.as_ptr(),
-            // SAFETY: an all-zero WNDCLASSW is valid for the fields not set.
-            ..unsafe { std::mem::zeroed() }
-        };
-        // SAFETY: `wc` and the name outlive the call; the system copies the name.
-        match unsafe { RegisterClassW(&wc) } {
-            // SAFETY: reads the calling thread's last error, just set by the call above.
-            0 => Err(unsafe { GetLastError() } as i32),
-            atom => Ok(atom),
-        }
-    });
-    atom.map_err(io::Error::from_raw_os_error)
+    static CLASS: Mutex<u16> = Mutex::new(0);
+    let mut atom = CLASS.lock().unwrap_or_else(PoisonError::into_inner);
+    if *atom != 0 {
+        return Ok(*atom);
+    }
+    let name = wide(&class_name(proc_ as *const () as usize));
+    let wc = WNDCLASSW {
+        lpfnWndProc: Some(proc_),
+        lpszClassName: name.as_ptr(),
+        // SAFETY: an all-zero WNDCLASSW is valid for the fields not set.
+        ..unsafe { std::mem::zeroed() }
+    };
+    // SAFETY: `wc` and the name outlive the call; the system copies the name.
+    let made = unsafe { RegisterClassW(&wc) };
+    if made != 0 {
+        *atom = made;
+        return Ok(made);
+    }
+    let e = io::Error::last_os_error();
+    if e.raw_os_error() != Some(ERROR_CLASS_ALREADY_EXISTS as i32) {
+        return Err(e);
+    }
+    // SAFETY: an all-zero WNDCLASSEXW is valid as the answer's place; its size is set, and the
+    // name outlives the call.
+    let (found, info) = unsafe {
+        let mut info: WNDCLASSEXW = std::mem::zeroed();
+        info.cbSize = std::mem::size_of::<WNDCLASSEXW>() as u32;
+        (
+            GetClassInfoExW(std::ptr::null_mut(), name.as_ptr(), &mut info),
+            info,
+        )
+    };
+    let ours =
+        info.lpfnWndProc.map(|p| p as *const () as usize) == Some(proc_ as *const () as usize);
+    if found == 0 || !ours {
+        return Err(io::Error::other(
+            "the tray's window class is taken by another procedure",
+        ));
+    }
+    *atom = found as u16;
+    Ok(*atom)
 }
 
 /// The class name for a window procedure at `address`.
@@ -499,9 +525,18 @@ fn run(state: State, tx: Deliver<io::Result<isize>>) {
         }
     };
     serve(hwnd, state, tx);
+    // The loop can end on a WM_QUIT the window did not post (another thread's, or a failed
+    // GetMessageW): the window is taken down now, so WM_DESTROY deletes a shown icon and
+    // clears the window's pointer to the state before the state goes.
+    // SAFETY: the window is ours, on this thread, and no call of its procedure is inside.
+    unsafe {
+        if IsWindow(hwnd) != 0 {
+            DestroyWindow(hwnd);
+        }
+    }
     // SAFETY: the loop has ended (or never ran), so no call of the window's procedure is inside
-    // the state, and the window is destroyed, so none is to come: WM_DESTROY cleared its
-    // pointer to it.
+    // the state, and the window is destroyed (just above, if not before), so none is to come:
+    // WM_DESTROY cleared its pointer to it.
     drop(unsafe { Box::from_raw(state) });
 }
 
@@ -911,8 +946,8 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
 unsafe fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     // SAFETY (whole function): the state pointer is set at WM_NCCREATE from the Box made in
     // `make_window`, used only on this thread, cleared at WM_DESTROY, and freed by `run` only
-    // after the window's loop has ended, when no call of the procedure is inside it. Below, the state is only borrowed shared and
-    // under a `Frame`, so a call entered again (from the menu's loop, or from a message sent
+    // after the window's loop has ended, when no call of the procedure is inside it. Below, the
+    // state is only borrowed shared and under a `Frame`, so a call entered again (from the menu's loop, or from a message sent
     // while the shell is asked) makes another shared borrow, never a second `&mut`, and cannot
     // free the state under the outer one.
     unsafe {
