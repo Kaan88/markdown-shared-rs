@@ -306,7 +306,7 @@ Claude Switch also asked for CS16–CS18, the font settings below; the owner app
 | CS6 | **The selection's colours in `termview`** [14]. `draw::look` replaces a selected cell's background after `Scheme::cell_colors`; with `selection_text: None`, explicit backgrounds and inverse glyphs can lose contrast against the fill, and a full-block glyph can cover it | S | medium | `termview` | open |
 | CS7 | **A local line in `mdshared_term::Screen`** [12]: text the application adds (an end-of-program notice) without feeding escape sequences | S | low | `mdshared_term::screen` | open |
 | CS8 | **A colour swatch on drop-down and menu items** [1] | S | low | `menu`, `dropdown` | open |
-| CS9 | **A label and value grid** [4] (the badge is K4) | S | low | `layout`, `table` | open |
+| CS9 | **A label and value grid** [4] (the badge is K4) | S | low | `layout`, `table` | done: `propgrid` ([features/cs9-propgrid.md](features/cs9-propgrid.md)) |
 | CS10 | **Relative time and the local offset in `fmt`** [5]: "3 h ago", and the local time-zone offset | S | medium | `fmt` | open |
 | CS11 | **Models for a confirm dialog and a text prompt** [6] | S | low | `overlay`, `textfield`, K4 | open |
 | CS12 | **`InfoBar::hit` and `parts` without a `Painter`** [7] | S | low | `infobar` | open |

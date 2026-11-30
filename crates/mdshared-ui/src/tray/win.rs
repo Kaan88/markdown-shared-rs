@@ -612,7 +612,7 @@ unsafe fn restore(hwnd: HWND, state: &State) {
 
 /// An icon from RGBA pixels, at the size of a small icon: a 32-bit colour bitmap with its
 /// alpha and an empty mask. Null when the system refuses.
-fn hicon(image: &Image) -> HICON {
+pub(crate) fn hicon(image: &Image) -> HICON {
     // SAFETY: a plain metric.
     let size = unsafe { GetSystemMetrics(SM_CXSMICON) }.clamp(16, 256) as u32;
     let scaled;

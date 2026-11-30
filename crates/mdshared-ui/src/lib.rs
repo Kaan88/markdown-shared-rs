@@ -5,7 +5,8 @@
 //! lists and toggle switches ([`dropdown`], [`toggle`]), a colour picker ([`colour_picker`]),
 //! everyday controls ([`controls`]: push, icon, menu and split buttons, framed text fields,
 //! check boxes, radio groups, removable chips, badges, cards, dividers and avatars),
-//! expanders, anchored flyouts, a date picker ([`datepicker`]), table
+//! expanders, anchored flyouts, a date picker ([`datepicker`]), a label and value grid
+//! ([`propgrid`]), table
 //! columns and splitters, link buttons, the cursors the widgets ask for, the models
 //! of lists, grids and selections, a scroll area ([`scrollarea`]), the keyboard focus over the
 //! widgets a frame declares
@@ -26,6 +27,9 @@ pub mod cf_html;
 pub mod check;
 #[cfg(feature = "host")]
 pub use host::child_window;
+/// The picture type the tray, the taskbar overlay, `picture` and the controls take, so an
+/// application need not depend on `mdshared-text` to name it.
+pub use mdshared_text::image::Image;
 pub mod chrome;
 pub mod clicks;
 pub mod colour_picker;
@@ -70,6 +74,7 @@ pub mod place;
 pub mod plan;
 pub mod platform;
 pub mod popup;
+pub mod propgrid;
 pub mod rename;
 pub mod richtext;
 pub mod rows;
@@ -89,6 +94,7 @@ pub mod splitter;
 pub mod stale;
 pub mod submenu;
 pub mod table;
+pub mod taskbar;
 #[cfg(feature = "term")]
 pub mod termview;
 pub mod textarea;
