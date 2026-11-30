@@ -25,7 +25,9 @@ use std::sync::{Mutex, PoisonError};
 
 /// Calls `open` with the files each time the system asks this application to open some. Call it
 /// once, after the event loop is made and before it runs; `open` runs on the main thread, so it
-/// should hand the paths to the loop (an `EventLoopProxy`) rather than open them itself.
+/// should hand the paths to the loop (an `EventLoopProxy`) rather than open them itself. A
+/// second call replaces the closure. Files asked for while `open` runs (it ran a modal loop,
+/// say) are given to it once it returns.
 pub fn on_open(open: impl Fn(Vec<PathBuf>) + Send + 'static) {
     imp::install(Box::new(open));
 }
@@ -35,7 +37,8 @@ pub fn on_open(open: impl Fn(Vec<PathBuf>) + Send + 'static) {
 /// while it runs. `reopen` runs on the main thread and takes the place of AppKit's own answer, so
 /// it should hand the request to the loop (an `EventLoopProxy`), which then shows its window,
 /// takes it out of the minimised state and focuses it, whether it was hidden, minimised or only
-/// behind others. A second call replaces the closure of the first. The event comes only to an
+/// behind others. A second call replaces the closure of the first, also from inside `reopen`. A
+/// reopen asked for while `reopen` runs is not passed on: one is being answered. The event comes only to an
 /// application that LaunchServices knows, a bundle; a program started by its path in a
 /// terminal is not sent it. Elsewhere this does nothing and `reopen` is dropped unused.
 pub fn on_reopen(reopen: impl Fn() + Send + 'static) {
@@ -47,17 +50,19 @@ pub fn on_reopen(reopen: impl Fn() + Send + 'static) {
 /// call and put back after, unless a new one was set meanwhile, which then stays. A panic in it
 /// stops here (it is called from an Objective-C method, which a panic must not leave), and the
 /// closure is kept. While it runs the slot is empty, so the same event arriving inside the call
-/// (from a nested run loop) is not passed on.
+/// (from a nested run loop) finds none: `false` is answered then, and the caller keeps what the
+/// event carried for later (files) or lets it go (a reopen, already being answered).
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-fn call_unlocked<F: ?Sized>(slot: &Mutex<Option<Box<F>>>, call: impl FnOnce(&F)) {
+fn call_unlocked<F: ?Sized>(slot: &Mutex<Option<Box<F>>>, call: impl FnOnce(&F)) -> bool {
     let Some(f) = slot.lock().unwrap_or_else(PoisonError::into_inner).take() else {
-        return;
+        return false;
     };
     _ = catch_unwind(AssertUnwindSafe(|| call(&f)));
     let mut held = slot.lock().unwrap_or_else(PoisonError::into_inner);
     if held.is_none() {
         *held = Some(f);
     }
+    true
 }
 
 #[cfg(target_os = "macos")]
@@ -71,6 +76,11 @@ mod imp {
 
     type Open = Box<dyn Fn(Vec<PathBuf>) + Send>;
     static OPEN: Mutex<Option<Open>> = Mutex::new(None);
+    /// Files of an open event that came while `open` ran.
+    static PENDING: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+    /// Whether the open handler is in place: set by the first `install`.
+    static OPEN_INSTALLED: std::sync::atomic::AtomicBool =
+        std::sync::atomic::AtomicBool::new(false);
 
     /// `'aevt'`, `'odoc'` and `'----'` (the direct object: the list of files).
     const CORE_EVENT_CLASS: u32 = u32::from_be_bytes(*b"aevt");
@@ -94,7 +104,18 @@ mod imp {
                 if paths.is_empty() {
                     return;
                 }
-                super::call_unlocked(&OPEN, |open| open(paths));
+                // Files that come while `open` runs (from a nested run loop) are kept and given
+                // to it once it returns.
+                if !super::call_unlocked(&OPEN, |open| open(paths.clone())) {
+                    PENDING.lock().unwrap_or_else(|e| e.into_inner()).extend(paths);
+                    return;
+                }
+                loop {
+                    let more = std::mem::take(&mut *PENDING.lock().unwrap_or_else(|e| e.into_inner()));
+                    if more.is_empty() || !super::call_unlocked(&OPEN, |open| open(more.clone())) {
+                        return;
+                    }
+                }
             }
         }
     );
@@ -137,6 +158,9 @@ mod imp {
     pub(super) fn install(open: Open) {
         use objc2_foundation::{NSNotificationCenter, NSString};
         *OPEN.lock().unwrap_or_else(|e| e.into_inner()) = Some(open);
+        if OPEN_INSTALLED.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            return;
+        }
         // SAFETY: a plain NSObject subclass without instance variables, made with `init`; the
         // event manager and the notification centre do not retain it, so it is never released.
         let handler: Retained<Handler> = unsafe { msg_send![Handler::alloc(), init] };
@@ -279,6 +303,6 @@ mod tests {
         call_unlocked(&slot, |f| f());
         assert!(slot.lock().unwrap().is_some());
         let empty: Mutex<Option<Box<dyn Fn() + Send>>> = Mutex::new(None);
-        call_unlocked(&empty, |f| f());
+        assert!(!call_unlocked(&empty, |f| f()));
     }
 }
