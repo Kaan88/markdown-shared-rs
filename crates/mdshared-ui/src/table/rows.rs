@@ -1,0 +1,367 @@
+//! A table's rows: the fill behind a row (hovered, pressed or selected, in one of two selected
+//! looks) and a column of check boxes for picking rows. Both are opt-in helpers beside the
+//! header; a table that does not call them draws exactly what it drew before.
+
+use super::{Align, Column};
+use crate::check::{self, Tick};
+use crate::gfx::{Painter, Rect};
+use crate::theme::Palette;
+
+/// The width of a check box column: the box and room on each side.
+pub const CHECK_COLUMN_W: f32 = 36.0;
+/// How far the selected mark stays from the top and bottom of a row, at most a quarter of its
+/// height.
+pub const MARK_INSET: f32 = 7.0;
+/// The width of the selected mark at a row's left edge.
+pub const MARK_W: f32 = 3.0;
+
+/// How a selected row is drawn.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+pub enum Selection {
+    /// The palette's `selection`, the text-selection colour, over the whole row.
+    #[default]
+    Fill,
+    /// The selected row's fill (`on`) with a [`MARK_W`] accent mark at the left edge, as the
+    /// rows of a pane ([`crate::pane::draw_row_fill`]) and the kit's lists draw it. Under high
+    /// contrast the fill is the accent and the mark `on_accent` ([`crate::tokens::selected`]).
+    Marked,
+}
+
+/// The state of a row, from the caller's own: the pointer and the selection.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct RowState {
+    /// The row is in the selection.
+    pub selected: bool,
+    /// The pointer is over it.
+    pub hovered: bool,
+    /// A press on it is held (drawn only while it is also hovered).
+    pub pressed: bool,
+    /// The palette is a high-contrast one; see [`crate::tokens::selected`].
+    pub high_contrast: bool,
+}
+
+/// Draws the background of one row in `row`: when selected, the look `selection` names;
+/// otherwise the hover fill (`hover`, `press` while pressed) when hovered, or nothing. The
+/// corners are square, as table rows sit flush. Draws nothing in a rectangle that is not
+/// finite or has no area, and changes no state.
+pub fn draw_row_fill(
+    p: &mut Painter,
+    pal: &Palette,
+    row: Rect,
+    state: RowState,
+    selection: Selection,
+) {
+    if !sane(row) {
+        return;
+    }
+    if state.selected {
+        match selection {
+            Selection::Fill => p.fill(row, pal.selection),
+            Selection::Marked => {
+                let (fill, ink) = crate::tokens::selected(pal, state.high_contrast);
+                // Under high contrast the fill is the accent, so the mark takes its text colour.
+                let mark = if fill == pal.accent { ink } else { pal.accent };
+                p.fill(row, fill);
+                p.fill(mark_rect(row), mark);
+            }
+        }
+    } else if state.hovered {
+        p.fill(row, if state.pressed { pal.press } else { pal.hover });
+    }
+}
+
+/// The accent mark of a [`Selection::Marked`] row: [`MARK_W`] wide (no wider than the row) at
+/// its left edge, [`MARK_INSET`] clear of its top and bottom (a quarter of the height in a low
+/// row).
+pub fn mark_rect(row: Rect) -> Rect {
+    let inset = MARK_INSET.min(row.h / 4.0).max(0.0);
+    Rect::new(
+        row.x,
+        row.y + inset,
+        MARK_W.min(row.w).max(0.0),
+        (row.h - 2.0 * inset).max(0.0),
+    )
+}
+
+/// A column for check boxes: `id`, no title, [`CHECK_COLUMN_W`] wide, fixed (no flex, no
+/// drag of its edge), not sortable, its content centred.
+pub fn check_column(id: u32) -> Column {
+    Column::new(id, "", CHECK_COLUMN_W)
+        .min(CHECK_COLUMN_W)
+        .fixed()
+        .unsortable()
+        .align(Align::Center)
+}
+
+/// The box of a check in `cell` (a row's or the header's cell of a check column, from
+/// [`super::Table::cell`]): [`check::TICK`] square, centred, and whole pixels from the cell's
+/// origin. The whole cell is the click target ([`check_hit`]); this is only where it is drawn.
+pub fn check_box(cell: Rect) -> Rect {
+    let x = (cell.x + (cell.w - check::TICK) / 2.0).round();
+    let y = (cell.y + (cell.h - check::TICK) / 2.0).round();
+    Rect::new(x, y, check::TICK, check::TICK)
+}
+
+/// Whether a press at `(x, y)` is on the check of `cell`: anywhere in the cell, so a row's
+/// check is easy to hit. NaN is never on it.
+pub fn check_hit(cell: Rect, x: f32, y: f32) -> bool {
+    sane(cell) && cell.contains(x, y)
+}
+
+/// Draws a check box in `cell` with [`check::draw_tick`], at [`check_box`]. For the header's
+/// "all rows" box, give it the header's cell of the same column, after
+/// [`super::draw_header`]. Draws nothing in a cell that is not finite or has no area.
+pub fn draw_check(p: &mut Painter, pal: &Palette, cell: Rect, tick: Tick) {
+    if sane(cell) {
+        check::draw_tick(p, pal, check_box(cell), tick);
+    }
+}
+
+fn sane(r: Rect) -> bool {
+    [r.x, r.y, r.w, r.h].iter().all(|v| v.is_finite()) && r.w > 0.0 && r.h > 0.0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::gfx::{Gfx, Rgb};
+    use crate::table::{HEADER_H, Table, draw_header};
+    use crate::theme::{DARK, LIGHT};
+    use crate::tokens::{HIGH_CONTRAST_DARK, HIGH_CONTRAST_LIGHT};
+    use mdshared_text::Bitmap;
+
+    const ROW: Rect = Rect::new(10.0, 10.0, 200.0, 32.0);
+
+    fn pixel(bmp: &Bitmap, x: usize, y: usize) -> Rgb {
+        let i = 4 * (y * bmp.width as usize + x);
+        [bmp.pixels[i + 2], bmp.pixels[i + 1], bmp.pixels[i]]
+    }
+
+    fn render(pal: &Palette, state: RowState, selection: Selection, scale: f32) -> Bitmap {
+        let mut gfx = Gfx::new();
+        let mut bmp = Bitmap::new((220.0 * scale) as u32, (52.0 * scale) as u32);
+        bmp.clear(pal.page);
+        let mut p = Painter::new(&mut bmp, &mut gfx, scale);
+        draw_row_fill(&mut p, pal, ROW, state, selection);
+        bmp
+    }
+
+    const SELECTED: RowState = RowState {
+        selected: true,
+        hovered: false,
+        pressed: false,
+        high_contrast: false,
+    };
+
+    #[test]
+    fn a_marked_row_is_the_on_fill_with_an_accent_mark_and_a_plain_one_the_selection_colour() {
+        for pal in [LIGHT, DARK] {
+            for scale in [1.0, 1.5] {
+                let s = |v: f32| (v * scale) as usize;
+                let marked = render(&pal, SELECTED, Selection::Marked, scale);
+                assert_eq!(pixel(&marked, s(100.0), s(26.0)), pal.on);
+                assert_eq!(pixel(&marked, s(11.0), s(26.0)), pal.accent);
+                assert_eq!(pixel(&marked, s(11.0), s(12.0)), pal.on, "clear of the top");
+                assert_eq!(pixel(&marked, s(14.0), s(26.0)), pal.on, "3 px wide");
+                assert_eq!(pixel(&marked, s(5.0), s(26.0)), pal.page);
+                let fill = render(&pal, SELECTED, Selection::Fill, scale);
+                for x in [11.0, 100.0] {
+                    assert_eq!(pixel(&fill, s(x), s(26.0)), pal.selection);
+                }
+                assert_eq!(Selection::default(), Selection::Fill);
+            }
+        }
+        // Under high contrast the fill is the accent and the mark the text on it.
+        for (pal, hc) in [
+            (HIGH_CONTRAST_LIGHT, false),
+            (HIGH_CONTRAST_DARK, false),
+            (DARK, true),
+        ] {
+            let state = RowState {
+                high_contrast: hc,
+                ..SELECTED
+            };
+            let bmp = render(&pal, state, Selection::Marked, 1.0);
+            assert_eq!(pixel(&bmp, 100, 26), pal.accent);
+            assert_eq!(pixel(&bmp, 11, 26), pal.on_accent);
+        }
+    }
+
+    #[test]
+    fn an_unselected_row_takes_the_hover_or_press_fill_or_nothing() {
+        for pal in [LIGHT, DARK, HIGH_CONTRAST_LIGHT] {
+            for selection in [Selection::Fill, Selection::Marked] {
+                let hover = RowState {
+                    hovered: true,
+                    ..RowState::default()
+                };
+                assert_eq!(
+                    pixel(&render(&pal, hover, selection, 1.0), 11, 26),
+                    pal.hover
+                );
+                let press = RowState {
+                    pressed: true,
+                    ..hover
+                };
+                assert_eq!(
+                    pixel(&render(&pal, press, selection, 1.0), 11, 26),
+                    pal.press
+                );
+                let rest = render(&pal, RowState::default(), selection, 1.0);
+                assert!(
+                    rest.pixels
+                        .chunks(4)
+                        .all(|c| [c[2], c[1], c[0]] == pal.page)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_mark_fits_low_and_empty_rows_and_nonsense_draws_nothing() {
+        assert_eq!(mark_rect(ROW), Rect::new(10.0, 17.0, 3.0, 18.0));
+        assert_eq!(
+            mark_rect(Rect::new(0.0, 0.0, 2.0, 12.0)),
+            Rect::new(0.0, 3.0, 2.0, 6.0)
+        );
+        let r = mark_rect(Rect::new(0.0, 0.0, -4.0, -4.0));
+        assert!(r.w == 0.0 && r.h == 0.0);
+        let mut gfx = Gfx::new();
+        let mut bmp = Bitmap::new(40, 40);
+        bmp.clear(LIGHT.page);
+        let before = bmp.pixels.clone();
+        let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
+        for r in [
+            Rect::new(f32::NAN, 0.0, 10.0, 10.0),
+            Rect::new(0.0, 0.0, 0.0, 10.0),
+            Rect::new(0.0, 0.0, f32::INFINITY, 10.0),
+        ] {
+            draw_row_fill(&mut p, &LIGHT, r, SELECTED, Selection::Marked);
+            draw_check(&mut p, &LIGHT, r, Tick::new(true));
+            assert!(!check_hit(r, 1.0, 1.0));
+        }
+        assert_eq!(bmp.pixels, before);
+    }
+
+    #[test]
+    fn a_check_column_is_fixed_and_its_box_is_centred_in_whole_pixels() {
+        let c = check_column(9);
+        assert_eq!(
+            (c.id, c.title.as_str(), c.width, c.min),
+            (9, "", CHECK_COLUMN_W, CHECK_COLUMN_W)
+        );
+        assert!(!c.sortable && !c.resizable && c.flex == 0.0 && c.align == Align::Center);
+        let mut t = Table::new(vec![
+            check_column(9),
+            Column::new(1, "Name", 100.0).flex(1.0),
+        ]);
+        t.layout(400.0);
+        let cell = t.cell(ROW, 0);
+        assert_eq!(cell.w, CHECK_COLUMN_W);
+        let b = check_box(cell);
+        assert_eq!(b, Rect::new(20.0, 18.0, check::TICK, check::TICK));
+        // Against a second way: the centre of the box is the centre of the cell, to a half pixel.
+        assert!((b.cx() - cell.cx()).abs() <= 0.5 && (b.cy() - cell.cy()).abs() <= 0.5);
+        assert!(check_hit(cell, cell.x + 1.0, cell.y + 1.0));
+        assert!(!check_hit(cell, cell.right() + 1.0, cell.cy()));
+        assert!(!check_hit(cell, f32::NAN, cell.cy()));
+        // A press on its edge does not take hold of it.
+        let header = Rect::new(ROW.x, 0.0, 400.0, HEADER_H);
+        let edge = t.cell(header, 0).right();
+        assert_ne!(
+            t.hit(header, edge, 10.0),
+            Some(crate::table::HeaderHit::Edge(0))
+        );
+    }
+
+    #[test]
+    fn draw_check_is_draw_tick_at_the_box() {
+        let cell = Rect::new(4.0, 4.0, CHECK_COLUMN_W, 30.0);
+        for pal in [LIGHT, DARK] {
+            for tick in [
+                Tick::new(true),
+                Tick::new(false),
+                Tick::disabled(true),
+                Tick::new(true).with_focus(),
+            ] {
+                let mut gfx = Gfx::new();
+                let mut a = Bitmap::new(50, 40);
+                let mut b = Bitmap::new(50, 40);
+                a.clear(pal.page);
+                b.clear(pal.page);
+                draw_check(&mut Painter::new(&mut a, &mut gfx, 1.0), &pal, cell, tick);
+                check::draw_tick(
+                    &mut Painter::new(&mut b, &mut gfx, 1.0),
+                    &pal,
+                    check_box(cell),
+                    tick,
+                );
+                assert_eq!(a.pixels, b.pixels);
+            }
+        }
+    }
+
+    /// The sheet: a header with a check column and rows at rest, hovered, ticked and selected in
+    /// both looks, light above dark, at scale 1 and 1.5. Writes `target/specimen/table-rows.png`
+    /// and `table-rows-150.png`. Run with `cargo test -p mdshared-ui table_rows_sheet --
+    /// --ignored`.
+    #[test]
+    #[ignore]
+    fn table_rows_sheet() {
+        let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/specimen");
+        std::fs::create_dir_all(&out).unwrap();
+        let hovered = RowState {
+            hovered: true,
+            ..RowState::default()
+        };
+        for (scale, file) in [(1.0, "table-rows.png"), (1.5, "table-rows-150.png")] {
+            let (w, h) = (440.0, 480.0);
+            let mut bmp = Bitmap::new((w * scale) as u32, (h * scale) as u32);
+            let mut gfx = Gfx::new();
+            let mut p = Painter::new(&mut bmp, &mut gfx, scale);
+            let mut t = Table::new(vec![
+                check_column(0),
+                Column::new(1, "From", 120.0).flex(1.0),
+                Column::new(2, "Subject", 160.0),
+            ]);
+            t.layout(w - 24.0);
+            for (k, pal) in [&LIGHT, &DARK].into_iter().enumerate() {
+                let oy = k as f32 * h / 2.0;
+                p.fill(Rect::new(0.0, oy, w, h / 2.0), pal.page);
+                let header = Rect::new(12.0, oy + 12.0, w - 24.0, HEADER_H);
+                draw_header(&mut p, pal, &t, header, None, false);
+                draw_check(&mut p, pal, t.cell(header, 0), Tick::new(false));
+                let rows = [
+                    (
+                        "Ivo Petrak",
+                        "Lunch on Wednesday",
+                        RowState::default(),
+                        Selection::Marked,
+                    ),
+                    ("Ada Fernwood", "The agenda", hovered, Selection::Marked),
+                    ("Hana Ito", "Venue quotes", SELECTED, Selection::Marked),
+                    ("Delia Marsh", "Hiring plan", SELECTED, Selection::Marked),
+                    (
+                        "Robin Ashgrove",
+                        "Old look: selection fill",
+                        SELECTED,
+                        Selection::Fill,
+                    ),
+                ];
+                for (i, (from, subject, state, sel)) in rows.into_iter().enumerate() {
+                    let row = Rect::new(12.0, header.bottom() + i as f32 * 32.0, w - 24.0, 32.0);
+                    draw_row_fill(&mut p, pal, row, state, sel);
+                    draw_check(&mut p, pal, t.cell(row, 0), Tick::new(state.selected));
+                    let ink = if sel == Selection::Fill && state.selected {
+                        pal.on_accent
+                    } else {
+                        pal.text
+                    };
+                    crate::table::draw_cell_text(&mut p, t.cell(row, 1), Align::Left, from, ink);
+                    crate::table::draw_cell_text(&mut p, t.cell(row, 2), Align::Left, subject, ink);
+                }
+            }
+            bmp.write_png(&out.join(file)).unwrap();
+        }
+    }
+}
