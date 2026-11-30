@@ -247,9 +247,7 @@ impl Form {
                 let lines = n.div_ceil(self.cards_per_line()).max(1) as f32;
                 Some(lines * THEME_CARD_H + (lines - 1.0) * PICKER_GAP)
             }
-            Picker::Layouts(_) => {
-                Some(2.0 * LAYOUT_PAD_Y + LAYOUT_PREVIEW_H + 6.0 + LAYOUT_LABEL)
-            }
+            Picker::Layouts(_) => Some(2.0 * LAYOUT_PAD_Y + LAYOUT_PREVIEW_H + 6.0 + LAYOUT_LABEL),
             Picker::Swatches(_) => None,
         }
     }
@@ -288,12 +286,9 @@ impl Form {
         }
         let c = self.control_rect(i);
         match self.picker(i) {
-            Some(Picker::Swatches(_)) => Rect::new(
-                c.x + k as f32 * (SWATCH + SWATCH_GAP),
-                c.y,
-                SWATCH,
-                SWATCH,
-            ),
+            Some(Picker::Swatches(_)) => {
+                Rect::new(c.x + k as f32 * (SWATCH + SWATCH_GAP), c.y, SWATCH, SWATCH)
+            }
             Some(Picker::Themes(_)) => {
                 let per = self.cards_per_line();
                 let (line, col) = ((k / per) as f32, (k % per) as f32);
@@ -419,12 +414,7 @@ fn draw_preview(p: &mut Painter, tv: Rect, c: &ThemePreview) {
     p.rbox(below, 4.0, c.ground);
     p.fill(Rect::new(below.x, below.y, below.w, 6.0), c.ground);
     let left = (inner.w * 0.22).round();
-    let pane = Rect::new(
-        inner.x + left,
-        below.y + 4.0,
-        inner.w - left,
-        below.h - 4.0,
-    );
+    let pane = Rect::new(inner.x + left, below.y + 4.0, inner.w - left, below.h - 4.0);
     p.rbox(pane, 4.0, c.content);
     let lines = [
         (c.accent, 0.4),
@@ -435,7 +425,11 @@ fn draw_preview(p: &mut Painter, tv: Rect, c: &ThemePreview) {
     let w = pane.w - 12.0;
     for (n, (colour, part)) in lines.into_iter().enumerate() {
         let y = pane.y + 6.0 + n as f32 * 9.0;
-        p.rbox(Rect::new(pane.x + 6.0, y, (w * part).round(), 5.0), 2.5, colour);
+        p.rbox(
+            Rect::new(pane.x + 6.0, y, (w * part).round(), 5.0),
+            2.5,
+            colour,
+        );
     }
 }
 
@@ -476,7 +470,11 @@ fn draw_layout(
         } else {
             pal.pane
         };
-        p.rbox(Rect::new(x.round(), inner.y, cw.round(), inner.h), 2.0, colour);
+        p.rbox(
+            Rect::new(x.round(), inner.y, cw.round(), inner.h),
+            2.0,
+            colour,
+        );
         x += cw + 3.0;
     }
     let label = Rect::new(r.x, lv.bottom() + 6.0, r.w, LAYOUT_LABEL);

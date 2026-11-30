@@ -134,7 +134,12 @@ impl Form {
         };
         self.inline_cards
             .iter()
-            .find(|k| k.0 == h + 1)
+            .find(|k| {
+                k.0 > h
+                    && !self.rows[h + 1..k.0]
+                        .iter()
+                        .any(|r| matches!(r, Row::Header(_)))
+            })
             .map_or(Rect::default(), |k| self.card_rect(k))
     }
 
@@ -172,6 +177,9 @@ impl Form {
     /// around them, at least the dialog's row height.
     fn inline_height(&self, i: usize) -> f32 {
         let row = &self.rows[i];
+        if let Some(h) = self.picker_height(i) {
+            return h;
+        }
         if let Row::Header(_) = row {
             let d = if self.description(i).is_empty() {
                 0.0
@@ -212,20 +220,33 @@ impl Form {
         let mut y = 0.0;
         // The first row of the card that is open, if one is.
         let mut open: Option<usize> = None;
+        // The row before stood on the page outside a card (theme cards).
+        let mut after_bare = false;
         for i in 0..self.rows.len() {
             let h = self.inline_height(i);
-            if matches!(self.rows[i], Row::Header(_)) {
+            let header = matches!(self.rows[i], Row::Header(_));
+            let bare = self.is_bare(i);
+            if header || bare {
                 if let Some(first) = open.take() {
                     self.inline_cards.push((first, i - 1));
                     y += 1.0;
+                    if bare {
+                        y += super::PICKER_GAP;
+                    }
+                } else if bare && after_bare {
+                    y += super::PICKER_GAP;
                 }
-                if i > 0 {
+                if header && i > 0 {
                     y += INLINE_GROUP_GAP;
                 }
             } else if open.is_none() {
                 open = Some(i);
+                if after_bare {
+                    y += super::PICKER_GAP;
+                }
                 y += 1.0;
             }
+            after_bare = bare;
             self.offs.push((y, h));
             y += h;
         }
@@ -248,6 +269,7 @@ impl Form {
         let y = self.body.y + y - self.scroll;
         match self.rows.get(i) {
             Some(Row::Header(_)) => Rect::new(self.column.x, y, self.column.w, h),
+            _ if self.is_bare(i) => Rect::new(self.column.x, y, self.column.w, h),
             _ => Rect::new(self.column.x + 1.0, y, (self.column.w - 2.0).max(0.0), h),
         }
     }

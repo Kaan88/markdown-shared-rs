@@ -72,6 +72,9 @@ mod inline_tests;
 #[path = "settings/motion_tests.rs"]
 mod motion_tests;
 #[cfg(test)]
+#[path = "settings/pickers_tests.rs"]
+mod pickers_tests;
+#[cfg(test)]
 #[path = "settings/style_tests.rs"]
 mod style_tests;
 #[cfg(test)]
@@ -390,6 +393,13 @@ pub struct Style {
     /// ([`draw_backdrop`]), 0 none, so what the form changes stays in view. Held to 0..=1; not
     /// a number is 1.
     pub backdrop: f32,
+    /// With [`neutral_segments`](Self::neutral_segments), the chosen segment's pill in the
+    /// palette's `on` colour (the kit's `.seg.neutral .on`) instead of the raised grey or
+    /// white (K-seg).
+    pub on_pill: bool,
+    /// The fill of the inline page's cards ([`Form::inline`]) and its theme cards and swatch
+    /// rings: `None` the kit's (the palette's field on light, bar on dark).
+    pub card_fill: Option<crate::gfx::Rgb>,
 }
 
 impl Style {
@@ -401,6 +411,8 @@ impl Style {
         neutral_segments: false,
         caps_headings: false,
         backdrop: 1.0,
+        on_pill: false,
+        card_fill: None,
     };
 
     /// The card's corners as drawn: the radius, or the classic one when it is out of reason.
@@ -1961,7 +1973,16 @@ impl Form {
                         let to = self.segment_rect(i, *value);
                         fx.pill(i, self.rows[i].id(), ctrl, to)
                     });
-                    draw_neutral_segments(p, pal, ctrl, &segments, *value, hovered, pill);
+                    draw_neutral_segments(
+                        p,
+                        pal,
+                        ctrl,
+                        &segments,
+                        *value,
+                        hovered,
+                        pill,
+                        self.style.on_pill,
+                    );
                 }
                 Look::Segmented(_) => {
                     if ring_on {
@@ -2107,7 +2128,15 @@ impl Form {
                     let tw = p.measure(Face::Ui, 13.0, button);
                     let x = (ctrl.cx() - (14.0 + 6.0 + tw) / 2.0).round();
                     p.icon(glyph, 14.0, x + 7.0, ctrl.cy(), pal.text);
-                    p.text(Face::Ui, 13.0, x + 20.0, ctrl.cy(), button, pal.text, tw + 1.0);
+                    p.text(
+                        Face::Ui,
+                        13.0,
+                        x + 20.0,
+                        ctrl.cy(),
+                        button,
+                        pal.text,
+                        tw + 1.0,
+                    );
                 }
             }
             Row::Header(_) => {}
@@ -2161,6 +2190,7 @@ fn ring(p: &mut Painter, pal: &Colors, r: Rect, radius: f32, bg: crate::gfx::Rgb
 /// chosen label brightest and the others a little dimmer. `segments` are the segments'
 /// rectangles and labels. `pill` is where the chosen segment's pill is on its way to it, in
 /// motion; `None` draws it on the chosen segment.
+#[allow(clippy::too_many_arguments)]
 fn draw_neutral_segments(
     p: &mut Painter,
     pal: &Colors,
@@ -2169,10 +2199,13 @@ fn draw_neutral_segments(
     chosen: usize,
     hovered: Option<usize>,
     pill: Option<Rect>,
+    on_pill: bool,
 ) {
     let shade = |t: f32| mix(pal.popup, pal.text, t);
     let raised = |p: &mut Painter, s: Rect| {
-        if pal.dark {
+        if on_pill {
+            p.rbox(s, 4.0, pal.on);
+        } else if pal.dark {
             p.rbox(s, 4.0, shade(0.2));
         } else {
             p.frame(s, 4.0, [255, 255, 255], shade(0.14));
