@@ -29,6 +29,7 @@ pub use host::child_window;
 pub mod chrome;
 pub mod clicks;
 pub mod colour_picker;
+pub mod combo;
 pub mod commands;
 pub mod controls;
 pub mod corners;
