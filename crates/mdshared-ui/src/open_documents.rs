@@ -19,7 +19,9 @@
 //! told does that itself. An application that does not call it keeps AppKit's handling, whether
 //! or not it calls [`on_open`]. Elsewhere [`on_reopen`] does nothing.
 
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
+use std::sync::{Mutex, PoisonError};
 
 /// Calls `open` with the files each time the system asks this application to open some. Call it
 /// once, after the event loop is made and before it runs; `open` runs on the main thread, so it
@@ -38,6 +40,24 @@ pub fn on_open(open: impl Fn(Vec<PathBuf>) + Send + 'static) {
 /// terminal is not sent it. Elsewhere this does nothing and `reopen` is dropped unused.
 pub fn on_reopen(reopen: impl Fn() + Send + 'static) {
     imp::install_reopen(Box::new(reopen));
+}
+
+/// Calls the closure kept in `slot` with the lock released, so the closure may set a new one
+/// (`on_reopen` again) without waiting on the lock it is called under. It is taken out for the
+/// call and put back after, unless a new one was set meanwhile, which then stays. A panic in it
+/// stops here (it is called from an Objective-C method, which a panic must not leave), and the
+/// closure is kept. While it runs the slot is empty, so the same event arriving inside the call
+/// (from a nested run loop) is not passed on.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn call_unlocked<F: ?Sized>(slot: &Mutex<Option<Box<F>>>, call: impl FnOnce(&F)) {
+    let Some(f) = slot.lock().unwrap_or_else(PoisonError::into_inner).take() else {
+        return;
+    };
+    _ = catch_unwind(AssertUnwindSafe(|| call(&f)));
+    let mut held = slot.lock().unwrap_or_else(PoisonError::into_inner);
+    if held.is_none() {
+        *held = Some(f);
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -74,9 +94,7 @@ mod imp {
                 if paths.is_empty() {
                     return;
                 }
-                if let Some(open) = OPEN.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
-                    open(paths);
-                }
+                super::call_unlocked(&OPEN, |open| open(paths));
             }
         }
     );
@@ -140,6 +158,9 @@ mod imp {
 
     type Reopen = Box<dyn Fn() + Send>;
     static REOPEN: Mutex<Option<Reopen>> = Mutex::new(None);
+    /// Whether the reopen handler is in place: set by the first `install_reopen`.
+    static REOPEN_INSTALLED: std::sync::atomic::AtomicBool =
+        std::sync::atomic::AtomicBool::new(false);
 
     /// `'rapp'`, in the class `'aevt'`.
     const REOPEN_APPLICATION: u32 = u32::from_be_bytes(*b"rapp");
@@ -159,9 +180,7 @@ mod imp {
 
             #[unsafe(method(handleReopen:withReply:))]
             fn handle_reopen(&self, _event: &NSAppleEventDescriptor, _reply: &NSAppleEventDescriptor) {
-                if let Some(reopen) = REOPEN.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
-                    reopen();
-                }
+                super::call_unlocked(&REOPEN, |reopen| reopen());
             }
         }
     );
@@ -183,12 +202,9 @@ mod imp {
 
     pub(super) fn install_reopen(reopen: Reopen) {
         use objc2_foundation::{NSNotificationCenter, NSString};
-        let first = REOPEN
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .replace(reopen)
-            .is_none();
-        if !first {
+        *REOPEN.lock().unwrap_or_else(|e| e.into_inner()) = Some(reopen);
+        // Not by the slot being empty before: it is empty while the closure runs.
+        if REOPEN_INSTALLED.swap(true, std::sync::atomic::Ordering::SeqCst) {
             return;
         }
         // SAFETY: a plain NSObject subclass without instance variables, made with `init`; the
@@ -236,5 +252,33 @@ mod tests {
             });
         }
         assert_eq!(calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn the_closure_is_called_unlocked_and_may_replace_itself() {
+        type Slot = Mutex<Option<Box<dyn Fn() + Send>>>;
+        static SLOT: Slot = Mutex::new(None);
+        static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        fn second() {
+            CALLS.fetch_add(10, std::sync::atomic::Ordering::SeqCst);
+        }
+        *SLOT.lock().unwrap() = Some(Box::new(|| {
+            CALLS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            // As `on_reopen` from inside the handler: this lock would deadlock under the old call.
+            *SLOT.lock().unwrap() = Some(Box::new(second));
+        }));
+        call_unlocked(&SLOT, |f| f());
+        call_unlocked(&SLOT, |f| f());
+        assert_eq!(CALLS.load(std::sync::atomic::Ordering::SeqCst), 11);
+    }
+
+    #[test]
+    fn a_panicking_closure_stops_there_and_is_kept() {
+        let slot: Mutex<Option<Box<dyn Fn() + Send>>> =
+            Mutex::new(Some(Box::new(|| panic!("a test's panic"))));
+        call_unlocked(&slot, |f| f());
+        assert!(slot.lock().unwrap().is_some());
+        let empty: Mutex<Option<Box<dyn Fn() + Send>>> = Mutex::new(None);
+        call_unlocked(&empty, |f| f());
     }
 }
