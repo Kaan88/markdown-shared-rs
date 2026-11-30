@@ -454,11 +454,13 @@ mod tests {
         set_engine_memory_limit(0);
         reset_engine();
         eprintln!("engine: the huge job under 128 MiB gave up after {took:?}");
-        assert!(
-            took < DEADLINE,
-            "the limit should end the job before the deadline"
-        );
+        // macOS does not enforce the limit, so there the job runs to the end and may take longer
+        // than the deadline on a slow machine; only the other systems are held to both.
         if !cfg!(target_os = "macos") {
+            assert!(
+                took < DEADLINE,
+                "the limit should end the job before the deadline"
+            );
             assert!(limited.is_none(), "drawn beyond the limit");
         }
         assert!(
