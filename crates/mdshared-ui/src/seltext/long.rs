@@ -598,11 +598,15 @@ impl LongText {
         Some(Rect::new(x, line.y, 1.0 / p.scale, line.height))
     }
 
-    /// The lines of paragraph `para` and its neighbours. The paragraph's own top is by the
-    /// heights as they stand before any of the three is shaped, and the neighbours are placed
-    /// against it, so shaping one does not move the point asked about.
+    /// The lines of paragraph `para` and its neighbours. The paragraph before it is measured
+    /// first, because its height is part of where `para` starts: its top is then by the heights
+    /// as they stand once that is known, and shaping the other two (which do not lie above
+    /// `para`) cannot move it. So two asks in a row, with nothing changed between, agree; with
+    /// the top taken before the predecessor was measured, the first would place everything by
+    /// an estimate and the second by the measure.
     fn around(&mut self, p: &mut Painter, model: &SelectableText, para: usize) -> Vec<Line> {
         let scale = f64::from(p.scale);
+        let before = (para > 0).then(|| self.shape(p, model, para - 1));
         let y = self.para_y(para);
         let mut out = Vec::new();
         let here = self.shape(p, model, para);
@@ -614,8 +618,7 @@ impl LongText {
                 l
             }));
         };
-        if para > 0 {
-            let before = self.shape(p, model, para - 1);
+        if let Some(before) = before {
             push(&mut out, before.lines, y - before.height);
         }
         push(&mut out, here.lines, y);
