@@ -213,3 +213,5 @@ required-features = ["host", "term"]
 [[example]]
 name = "text_sheet"
 required-features = ["term"]
+# Its DirectWrite column has unit tests (the sizes it hands to WIC, its COM guard).
+test = true

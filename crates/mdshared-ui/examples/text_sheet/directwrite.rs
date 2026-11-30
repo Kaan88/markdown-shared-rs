@@ -179,7 +179,8 @@ impl Region {
         );
         Some(Region {
             stride,
-            bytes: stride.checked_mul(rows)?,
+            // WIC takes the buffer's length as a u32 too.
+            bytes: u32::try_from(stride.checked_mul(rows)?).ok()? as usize,
             rows,
             first: y0
                 .checked_mul(bitmap_stride)?
@@ -339,6 +340,8 @@ mod tests {
         assert!(Region::new((100, 50), (0, 0, 0, 10)).is_none());
         // A width whose stride wraps a u32 (w * 4), though the width itself is a u32.
         assert!(Region::new((u32::MAX, 4), (0, 0, 1 << 30, 1)).is_none());
+        // Each stride fits, the whole buffer (4 GiB and more) does not.
+        assert!(Region::new((1 << 20, 2000), (0, 0, 1 << 20, 1100)).is_none());
         assert!(Region::new((u32::MAX, 4), (i32::MAX, 0, u32::MAX, 1)).is_none());
     }
 
@@ -355,5 +358,13 @@ mod tests {
         // A second guard on the same thread is S_FALSE, which also counts and is balanced.
         let (a, b) = (ComGuard::new(), ComGuard::new());
         assert!(a.0 && b.0);
+        drop((a, b));
+        // Both are balanced: the thread's count is back to 0, so this one is S_OK, not S_FALSE.
+        // SAFETY: plain calls on this thread; the one that succeeded is balanced.
+        unsafe {
+            let hr = CoInitializeEx(None, COINIT_MULTITHREADED);
+            assert_eq!(hr, windows::Win32::Foundation::S_OK);
+            CoUninitialize();
+        }
     }
 }
