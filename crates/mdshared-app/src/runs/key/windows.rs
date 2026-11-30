@@ -9,7 +9,9 @@ use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::Path;
 use std::ptr::{null, null_mut};
-use windows_sys::Win32::Foundation::{ERROR_INVALID_DATA, ERROR_SUCCESS, LocalFree, NTE_BAD_DATA};
+use windows_sys::Win32::Foundation::{
+    ERROR_INVALID_DATA, ERROR_NONE_MAPPED, ERROR_SUCCESS, GetLastError, LocalFree, NTE_BAD_DATA,
+};
 use windows_sys::Win32::Security::Authorization::{
     GetSecurityInfo, SE_FILE_OBJECT, SetNamedSecurityInfoW,
 };
@@ -185,8 +187,9 @@ fn with_owner_by(
 }
 
 /// Whether `owner` is a user account (not a group, the system, a service, an alias or an
-/// identifier that resolves to nothing).
-fn is_a_user(owner: PSID) -> bool {
+/// identifier that resolves to nothing). `Err` when the lookup failed for a reason that says
+/// nothing about the identifier.
+fn is_a_user(owner: PSID) -> io::Result<bool> {
     // Names are at most 256 characters (a domain's, 255); the buffers hold them whole.
     let (mut name, mut domain) = ([0u16; 512], [0u16; 512]);
     let (mut name_len, mut domain_len, mut kind) = (name.len() as u32, domain.len() as u32, 0);
@@ -203,7 +206,18 @@ fn is_a_user(owner: PSID) -> bool {
             &mut kind,
         )
     };
-    ok != 0 && kind == SidTypeUser
+    if ok != 0 {
+        return Ok(kind == SidTypeUser);
+    }
+    // SAFETY: reads the calling thread's last error, with no argument.
+    match unsafe { GetLastError() } {
+        // The identifier is nobody's: no account of that name exists (the user's own from
+        // before a reinstall), which is an answer.
+        ERROR_NONE_MAPPED => Ok(false),
+        // Anything else (a domain controller that cannot be reached, a refused call) is the
+        // system not saying, which is not "not a user".
+        code => Err(io::Error::from_raw_os_error(code as i32)),
+    }
 }
 
 /// Whether the token this process acts as holds `owner` among its groups (its SID history, the
@@ -225,13 +239,19 @@ fn is_in_token(owner: PSID) -> bool {
 /// aside and the account would stay unsigned for good. An error is the system not saying who
 /// owns it, which is not an answer either way.
 pub(super) fn another_accounts(file: &std::fs::File) -> io::Result<bool> {
-    with_owner_of_open(file, |owner| {
+    let mut lookup = Ok(false);
+    let another = with_owner_of_open(file, |owner| {
         let is_user = with_user(|user| {
             // SAFETY: both identifiers are valid for the length of the call, which only reads them.
             unsafe { EqualSid(owner, user) != 0 }
         });
-        matches!(is_user, Ok(false)) && is_a_user(owner) && !is_in_token(owner)
-    })
+        if !matches!(is_user, Ok(false)) {
+            return false;
+        }
+        lookup = is_a_user(owner);
+        matches!(lookup, Ok(true)) && !is_in_token(owner)
+    })?;
+    lookup.map(|_| another)
 }
 
 /// Makes the user this process acts as the owner of the file `path`. An elevated process's
@@ -425,17 +445,17 @@ mod tests {
     /// user; an identifier that is nobody's resolves to nothing.
     #[test]
     fn only_a_user_account_outside_the_token_counts_as_another() {
-        let own_is_a_user = with_user(is_a_user).expect("asked");
+        let own_is_a_user = with_user(|u| is_a_user(u).expect("asked")).expect("asked");
         assert!(own_is_a_user);
         assert!(with_user(is_in_token).expect("asked"));
         // S-1-5-32-544, the Administrators: a group.
         let admins = sid_of(&[1, 5, 0, 0, 0, 0, 0, 5, 32, 0, 0, 0, 32, 2, 0, 0]);
-        assert!(!is_a_user(admins.as_ptr() as PSID));
+        assert!(!is_a_user(admins.as_ptr() as PSID).expect("asked"));
         // S-1-5-21-1-2-3-999999: a domain user identifier that no machine knows.
         let nobody = sid_of(&[
             1, 5, 0, 0, 0, 0, 0, 5, 21, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0, 63, 66, 15, 0,
         ]);
-        assert!(!is_a_user(nobody.as_ptr() as PSID));
+        assert!(!is_a_user(nobody.as_ptr() as PSID).expect("nobody's is an answer"));
     }
 
     /// A security identifier from its bytes, aligned for the system.
