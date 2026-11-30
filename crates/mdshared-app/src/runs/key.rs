@@ -216,10 +216,12 @@ enum Owner {
     /// This account's, or one that is not a reason to leave the key alone.
     NotAnother,
     /// Another account's: its failures to read are not this one's to act on.
+    #[cfg_attr(not(windows), allow(dead_code))]
     Another,
     /// The system could not say (a domain controller away, the query refused). It is neither
     /// of the others: the key may well be another account's, so nothing is counted or set
     /// aside while it lasts.
+    #[cfg_attr(not(windows), allow(dead_code))]
     Unknown,
 }
 
