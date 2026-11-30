@@ -20,7 +20,7 @@ path = "examples/crash.rs"
 required-features = ["full"]
 
 [dependencies]
-notify = { version = "=8.2.1", default-features = false, optional = true }
+notify = { version = "=9.0.0", default-features = false, optional = true }
 
 # Use the workspace's existing libc version for Unix file flags and handle operations.
 [target.'cfg(unix)'.dependencies]
