@@ -41,8 +41,8 @@ pub const INLINE_CARD_RADIUS: f32 = 8.0;
 pub const INLINE_GROUP_GAP: f32 = 16.0;
 /// The room between a heading (or its description) and its card.
 pub const INLINE_HEADING_GAP: f32 = 6.0;
-/// How far a child row's label is from the card's edge ([`Form::show_as_child`]).
-pub const CHILD_INDENT: f32 = 30.0;
+/// How far a child row's label is from the card's inner edge ([`Form::show_as_child`]).
+pub const INLINE_CHILD_INDENT: f32 = 30.0;
 /// The room at each side of a row, inside its card.
 pub const INLINE_ROW_PAD_X: f32 = 14.0;
 /// The room above and below a row's label (or its control, if that is taller).
@@ -98,13 +98,15 @@ impl Form {
         if !text.is_empty() {
             self.group_help.push((heading.to_string(), text));
         }
-        self.laid = false;
+        if self.inline.is_some() {
+            self.laid = false;
+        }
         self.rows
             .iter()
             .any(|r| matches!(r, Row::Header(h) if h == heading))
     }
 
-    /// Draws the row `id` as a child of the row above it: its label [`CHILD_INDENT`] in, drawn
+    /// Draws the row `id` as a child of the row above it: its label [`INLINE_CHILD_INDENT`] in, drawn
     /// only inline. Kept by id through [`set_rows`](Self::set_rows). Returns whether the form
     /// has a row with that id now.
     pub fn show_as_child(&mut self, id: u32) -> bool {
@@ -248,7 +250,7 @@ impl Form {
     pub(super) fn inline_label_x(&self, i: usize, row: Rect) -> f32 {
         row.x
             + if self.is_child(i) {
-                CHILD_INDENT
+                INLINE_CHILD_INDENT
             } else {
                 INLINE_ROW_PAD_X
             }
