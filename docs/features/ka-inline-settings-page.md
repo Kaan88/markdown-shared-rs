@@ -10,7 +10,7 @@ body fell on the column and clipped the rest away. `Form::inline(column_w)` draw
   the dialog's frozen tests (`settings::unchanged`, `settings::style_tests`) pass unchanged.
 - **The page.** The rectangle given to `draw` (or `layout`) is the viewport: the column is its
   left part, `column_w` wide (820 for Barbican; `INLINE_COLUMN_W` when the width is not a
-  positive number) and held to the rectangle. No card, backdrop, title, Close button or footer;
+  finite number above zero) and held to the rectangle. No card, backdrop, title, Close button or footer;
   no height cap, the column scrolls in the rectangle with the scrollbar at its right edge. An
   open dropdown is placed in the whole rectangle, so it may leave the column. The form draws no
   background: the caller fills the page and draws its title above the rectangle.
@@ -32,7 +32,7 @@ body fell on the column and clipped the rest away. `Form::inline(column_w)` draw
 
 API added: `Form::inline`, `is_inline`, `column_rect`, `describe_group`, `show_as_child`,
 `group_rect`; constants `INLINE_COLUMN_W`, `INLINE_CARD_RADIUS`, `INLINE_GROUP_GAP`,
-`INLINE_HEADING_GAP`, `INLINE_ROW_PAD_X`, `INLINE_ROW_PAD_Y`, `CHILD_INDENT`.
+`INLINE_HEADING_GAP`, `INLINE_ROW_PAD_X`, `INLINE_ROW_PAD_Y`, `INLINE_CHILD_INDENT`.
 
 Deliberately not here: a hover fill on rows, the category list (an application with a page has
 its own), a width chosen by the form, bottom padding (the caller's rectangle), and the paged

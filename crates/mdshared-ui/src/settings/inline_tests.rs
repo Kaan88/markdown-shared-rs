@@ -6,7 +6,8 @@
 //! target/specimen/settings-inline.png and settings-inline-150.png.
 
 use super::{
-    CHILD_INDENT, Form, INLINE_COLUMN_W, INLINE_GROUP_GAP, INLINE_HEADING_GAP, Outcome, Row, Value,
+    Form, INLINE_CHILD_INDENT, INLINE_COLUMN_W, INLINE_GROUP_GAP, INLINE_HEADING_GAP, Outcome, Row,
+    Value,
 };
 use crate::gfx::{Gfx, Painter, Rect, Rgb};
 use crate::keys::{KeyName, Mods};
@@ -181,13 +182,24 @@ fn escape_and_a_press_outside_close_nothing_and_tab_never_stops_on_a_close_butto
     );
     assert_eq!(f.press(5.0, 5.0, Mods::default(), 1), Outcome::None);
     assert_eq!(f.release(5.0, 5.0), Outcome::None);
+    // Tab walks the controls and, past the last, leaves the page; Shift+Tab before the first.
     let mut seen = Vec::new();
-    for _ in 0..12 {
-        f.key(&KeyName::Tab, Mods::default(), None);
+    loop {
+        let o = f.key(&KeyName::Tab, Mods::default(), None);
         assert!(!f.focus_on_close());
+        if o == Outcome::Unused {
+            break;
+        }
         seen.push(f.focus_id());
+        assert!(seen.len() < 20);
     }
-    assert!(seen.iter().all(Option::is_some));
+    assert_eq!(f.focus_id(), Some(6));
+    let shift = Mods {
+        shift: true,
+        ..Mods::default()
+    };
+    while f.key(&KeyName::Tab, shift, None) != Outcome::Unused {}
+    assert_eq!(f.focus_id(), Some(1));
     // An open dropdown still closes on Escape first.
     let c = f.control_rect(3);
     f.press(c.cx(), c.cy(), Mods::default(), 1);
@@ -198,6 +210,16 @@ fn escape_and_a_press_outside_close_nothing_and_tab_never_stops_on_a_close_butto
         Outcome::Redraw
     );
     assert!(!f.popup_open());
+}
+
+#[test]
+fn the_page_beside_the_column_has_no_hover() {
+    let mut f = page();
+    laid(&mut f, PAGE);
+    let r = f.rect_of_row(2);
+    assert!(f.pointer_move(r.x + 10.0, r.cy()));
+    assert!(f.pointer_move(f.column_rect().right() + 50.0, r.cy()));
+    assert!(!f.pointer_move(f.column_rect().right() + 60.0, r.cy()));
 }
 
 #[test]
@@ -283,7 +305,7 @@ fn a_childs_label_starts_further_in_than_its_parents() {
     let column = f.column_rect().x;
     assert!((parent - column - 15.0).abs() <= 2.0, "{parent}");
     assert!(
-        (child - column - CHILD_INDENT - 1.0).abs() <= 2.0,
+        (child - column - INLINE_CHILD_INDENT - 1.0).abs() <= 2.0,
         "{child}"
     );
 }
@@ -306,6 +328,24 @@ fn nonsense_sizes_draw_nothing_and_do_not_panic() {
     }
     let mut empty = Form::new("", vec![]).inline(500.0);
     laid(&mut empty, PAGE);
+    let mut heads = Form::new("", vec![Row::header("A"), Row::header("B")]).inline(500.0);
+    laid(&mut heads, PAGE);
+    for f in [&mut empty, &mut heads] {
+        for (k, shift) in [
+            (KeyName::Tab, false),
+            (KeyName::Tab, true),
+            (KeyName::Up, false),
+            (KeyName::Down, false),
+        ] {
+            let mods = Mods {
+                shift,
+                ..Mods::default()
+            };
+            f.key(&k, mods, None);
+            f.key(&k, mods, None);
+        }
+        assert_eq!(f.focus_id(), None);
+    }
     assert_eq!(empty.group_rect(0), Rect::default());
 }
 

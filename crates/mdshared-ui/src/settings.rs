@@ -46,7 +46,7 @@ mod slider_row;
 mod text_edit;
 
 pub use inline::{
-    CHILD_INDENT, INLINE_CARD_RADIUS, INLINE_COLUMN_W, INLINE_GROUP_GAP, INLINE_HEADING_GAP,
+    INLINE_CARD_RADIUS, INLINE_CHILD_INDENT, INLINE_COLUMN_W, INLINE_GROUP_GAP, INLINE_HEADING_GAP,
     INLINE_ROW_PAD_X, INLINE_ROW_PAD_Y,
 };
 pub use pickers::{
@@ -919,7 +919,7 @@ impl Form {
         self.close
     }
 
-    /// The card as last laid out.
+    /// The card as last laid out (inline: the page given).
     pub fn rect(&self) -> Rect {
         self.card
     }
@@ -996,6 +996,10 @@ impl Form {
             return (c < self.header_rows().len()).then_some(Target::Category(c));
         }
         if !self.body.contains(x, y) {
+            return None;
+        }
+        if self.inline.is_some() && !self.column.contains(x, y) {
+            // The page beside the column.
             return None;
         }
         for i in 0..self.rows.len() {
@@ -1172,6 +1176,10 @@ impl Form {
 
     fn move_focus(&mut self, forward: bool) {
         let stops = self.stops_list();
+        if stops.is_empty() {
+            // An inline form with no controls has nowhere to put the focus.
+            return;
+        }
         let at = self.focus.and_then(|f| stops.iter().position(|&s| s == f));
         let next = match (at, forward) {
             (None, true) => 0,
@@ -1207,7 +1215,8 @@ impl Form {
 
     // ---- keyboard ----------------------------------------------------------------------------
 
-    /// A key press; `typed` is the text the event produced. Escape closes (it closes an open
+    /// A key press; `typed` is the text the event produced. (Inline, [`Form::inline`]: Escape
+    /// and Tab past either end are [`Outcome::Unused`], and there is no Close button.) Escape closes (it closes an open
     /// dropdown first). Tab and Shift+Tab (and Up and Down) move the focus over the controls and
     /// the Close button; Space and Enter toggle, open or press; Left and Right change a choice, a
     /// number or a slider (Ctrl takes bigger steps), Home and End go to the ends, Page Up and
@@ -1246,11 +1255,12 @@ impl Form {
                 _ => Outcome::None,
             };
         }
+        if *key == KeyName::Escape && self.inline.is_some() {
+            // The page's application owns Escape; the focus ring is not switched on.
+            return Outcome::Unused;
+        }
         let was_visible = std::mem::replace(&mut self.focus_visible, true);
         if *key == KeyName::Escape {
-            if self.inline.is_some() {
-                return Outcome::Unused;
-            }
             return Outcome::Closed;
         }
         let Some(f) = self.focus else {
@@ -1263,6 +1273,19 @@ impl Form {
             };
         };
         if *key == KeyName::Tab {
+            // Inline, Tab past the last control (Shift+Tab before the first) leaves the page to
+            // the application's other focus areas: no wrapping round.
+            if was_visible && self.inline.is_some() {
+                let stops = self.stops_list();
+                let end = if mods.shift {
+                    stops.first()
+                } else {
+                    stops.last()
+                };
+                if end == Some(&f) {
+                    return Outcome::Unused;
+                }
+            }
             // The first Tab shows where the focus already is.
             if was_visible {
                 self.move_focus(!mods.shift);
@@ -1405,7 +1428,7 @@ impl Form {
     /// button comes up over the same control ([`release`](Self::release)); a text box places its
     /// caret at once; the scrollbar is grabbed; a slider row takes hold of its thumb and a press
     /// on its track moves the value there at once ([`Outcome::Changed`]); a press outside the
-    /// card closes the dialog (and, with a dropdown open, only the dropdown).
+    /// card (inline: outside the page, which is [`Outcome::None`]) closes the dialog (and, with a dropdown open, only the dropdown).
     // The old click-only field route, kept as it was until this widget moves to `FieldInput`
     // (roadmap L15); its callers see no change.
     #[allow(deprecated)]
@@ -1644,7 +1667,9 @@ impl Form {
 
     // ---- drawing -----------------------------------------------------------------------------
 
-    /// Lays the dialog out in `window` and draws it over a dimmed window. `caret_on` is the blink
+    /// Lays the dialog out in `window` and draws it over a dimmed window (inline,
+    /// [`Form::inline`]: draws the page in `window`, with no backdrop and no background; the
+    /// style's radius, caps headings and backdrop do not apply there). `caret_on` is the blink
     /// phase of a focused text box.
     pub fn draw(&mut self, p: &mut Painter, pal: &Colors, window: Rect, caret_on: bool) {
         self.draw_with(p, pal, window, caret_on, None);
@@ -1843,11 +1868,11 @@ impl Form {
         let hovered = self.hover_in_row(i);
         // How far the row's hover fill has come in: 0 or 1 but in motion.
         let fade = match fx.as_deref_mut() {
+            _ if inline => 0.0,
             Some(fx) => fx.row(i, self.rows[i].id(), hovered),
             None => f32::from(u8::from(hovered)),
         };
         // Inline the rows have no hover fill and their lines are the cards'.
-        let fade = if inline { 0.0 } else { fade };
         if fade >= 1.0 {
             p.rbox(row, 6.0, row_bg(true));
         } else if fade > 0.0 {
