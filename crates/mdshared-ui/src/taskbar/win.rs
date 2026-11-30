@@ -3,6 +3,7 @@
 
 use std::ffi::c_void;
 use std::io;
+use std::ptr::NonNull;
 
 use mdshared_text::image::Image;
 use windows_sys::Win32::Foundation::{HWND, RPC_E_CHANGED_MODE};
@@ -33,9 +34,25 @@ struct Vtbl {
 }
 
 pub(super) struct TaskbarList {
-    this: *mut c_void,
-    /// Whether this made COM ready on the thread and so undoes it when dropped.
+    /// Never null: made only from an interface pointer that was checked.
+    this: NonNull<c_void>,
+    /// Dropped after `this` is released, as fields drop after `Drop::drop`.
+    _com: Com,
+}
+
+/// COM made ready on this thread, undone when dropped if this was what made it ready.
+struct Com {
     uninit: bool,
+}
+
+impl Drop for Com {
+    fn drop(&mut self) {
+        if self.uninit {
+            // SAFETY: pairs the CoInitializeEx in `TaskbarList::new` that succeeded, on the
+            // same thread (`Overlay` is not Send).
+            unsafe { CoUninitialize() };
+        }
+    }
 }
 
 /// The side of a small icon, the overlay's size, in pixels.
@@ -57,7 +74,7 @@ impl TaskbarList {
         // SAFETY: COM is made ready on this thread; a thread already in another apartment
         // (RPC_E_CHANGED_MODE) can still make the object, and then nothing is undone.
         let hr = unsafe { CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED as u32) };
-        let uninit = hr >= 0;
+        let com = Com { uninit: hr >= 0 };
         if hr < 0 && hr != RPC_E_CHANGED_MODE {
             return Err(io::Error::from_raw_os_error(hr));
         }
@@ -72,19 +89,19 @@ impl TaskbarList {
                 &mut this,
             )
         };
-        let list = TaskbarList { this, uninit };
         check(hr)?;
-        if list.this.is_null() {
+        let Some(this) = NonNull::new(this) else {
             return Err(io::Error::other("the taskbar list was not made"));
-        }
+        };
+        let list = TaskbarList { this, _com: com };
         // SAFETY: a live ITaskbarList3; HrInit is called once before the other methods.
-        check(unsafe { (list.vtbl().hr_init)(list.this) })?;
+        check(unsafe { (list.vtbl().hr_init)(list.this.as_ptr()) })?;
         Ok(list)
     }
 
     fn vtbl(&self) -> &Vtbl {
         // SAFETY: a COM object starts with a pointer to its table, which lives as long as it.
-        unsafe { &**self.this.cast::<*const Vtbl>() }
+        unsafe { &**self.this.as_ptr().cast::<*const Vtbl>() }
     }
 
     pub(super) fn set_overlay(
@@ -109,7 +126,9 @@ impl TaskbarList {
             .chain(Some(0))
             .collect();
         // SAFETY: a live ITaskbarList3; the shell copies the icon, so it is destroyed after.
-        let hr = unsafe { (self.vtbl().set_overlay_icon)(self.this, hwnd, handle, wide.as_ptr()) };
+        let hr = unsafe {
+            (self.vtbl().set_overlay_icon)(self.this.as_ptr(), hwnd, handle, wide.as_ptr())
+        };
         if !handle.is_null() {
             // SAFETY: made above and not used again.
             unsafe { DestroyIcon(handle) };
@@ -120,14 +139,7 @@ impl TaskbarList {
 
 impl Drop for TaskbarList {
     fn drop(&mut self) {
-        if !self.this.is_null() {
-            // SAFETY: the reference CoCreateInstance gave, released once.
-            unsafe { (self.vtbl().release)(self.this) };
-        }
-        if self.uninit {
-            // SAFETY: pairs the CoInitializeEx in `new` that succeeded, on the same thread
-            // (`Overlay` is not Send).
-            unsafe { CoUninitialize() };
-        }
+        // SAFETY: the reference CoCreateInstance gave, released once; `_com` drops after.
+        unsafe { (self.vtbl().release)(self.this.as_ptr()) };
     }
 }
