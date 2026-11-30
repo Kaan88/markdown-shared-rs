@@ -203,11 +203,13 @@ impl Calendar {
     /// on that day.
     pub fn new(selected: Option<Date>, today: Date) -> Calendar {
         let at = selected.unwrap_or(today);
-        Calendar {
+        let mut c = Calendar {
             shown: at.first_of_month(),
             cursor: at,
             selected,
-        }
+        };
+        c.move_to(at);
+        c
     }
 
     /// The first day of the month shown.
@@ -236,8 +238,13 @@ impl Calendar {
         std::array::from_fn(|i| top.add_days(i as i64))
     }
 
-    /// Moves the cursor to `day` and shows its month.
+    /// Moves the cursor to `day` and shows its month. The calendar stays between February of
+    /// year 1 and November of year 9999, so its six weeks never run off the range of [`Date`]; a
+    /// day beyond is taken as the nearest end of that span.
     pub fn move_to(&mut self, day: Date) {
+        let lo = Date::new(1, 2, 1).unwrap_or(day);
+        let hi = Date::new(9999, 11, 30).unwrap_or(day);
+        let day = day.clamp(lo, hi);
         self.cursor = day;
         self.shown = day.first_of_month();
     }
@@ -434,7 +441,7 @@ impl DatePicker {
     /// Sets the date from the application, closing the calendar.
     pub fn set_date(&mut self, date: Option<Date>) {
         self.date = date;
-        self.popup = None;
+        self.close();
     }
 
     /// The time, when the picker has a time field.
@@ -486,6 +493,7 @@ impl DatePicker {
     /// month of the date or of `today`.
     pub fn open(&mut self, r: Rect, area: Rect, today: Date) {
         let (anchor, _) = self.parts(r);
+        self.field.cancel_press();
         let mut f = Flyout::new(anchor, CALENDAR_SIZE).padding(8.0);
         f.place_in(area);
         self.popup = Some((f, Calendar::new(self.date, today)));
@@ -494,6 +502,16 @@ impl DatePicker {
     /// Closes the calendar with nothing changed.
     pub fn close(&mut self) {
         self.popup = None;
+        self.field.cancel_press();
+    }
+
+    /// Lets go of everything a lost press or a lost keyboard leaves behind: a held clear button
+    /// and a first digit typed into the time field. Call it when the window loses the pointer
+    /// or the focus, and when the time field loses the keyboard. Returns whether anything the
+    /// picker draws changed.
+    pub fn cancel(&mut self) -> bool {
+        self.typed = None;
+        self.field.cancel_press()
     }
 
     /// The open calendar's layout, in its flyout's content rectangle.
@@ -600,7 +618,8 @@ impl DatePicker {
 
     /// A key while the date field has the keyboard. Open, the calendar takes it (Escape closes,
     /// Enter or Space picks); closed, Enter, Space and Alt+Down open the calendar under `r` in
-    /// `area`. Everything else, Tab included, is [`Outcome::Unused`].
+    /// `area`. Tab closes an open calendar and is still [`Outcome::Unused`], so the caller moves
+    /// the focus (and redraws); everything else unused is [`Outcome::Unused`].
     pub fn key(
         &mut self,
         key: &KeyName,
@@ -611,6 +630,11 @@ impl DatePicker {
         labels: &Labels,
     ) -> Outcome {
         if let Some((f, cal)) = self.popup.as_mut() {
+            if *key == KeyName::Tab {
+                // The focus moves on: the calendar closes, and the Tab is the caller's.
+                self.close();
+                return Outcome::Unused;
+            }
             if f.key(key) == flyout::Outcome::Close {
                 self.popup = None;
                 return Outcome::Closed;

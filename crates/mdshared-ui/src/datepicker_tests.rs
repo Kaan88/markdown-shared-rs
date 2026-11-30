@@ -443,3 +443,38 @@ fn datepicker_sheet() {
         bmp.write_png(&out.join(file)).unwrap();
     }
 }
+
+#[test]
+fn tab_closes_the_calendar_and_cancel_lets_go_of_a_held_clear_button() {
+    let labels = Labels::english();
+    let mut picker = DatePicker::new(Some(d(2026, 11, 15)));
+    picker.open(R, AREA, today());
+    assert_eq!(
+        picker.key(&KeyName::Tab, Mods::default(), R, AREA, today(), &labels),
+        Outcome::Unused
+    );
+    assert!(!picker.is_open());
+    picker.sync_field(&labels);
+    let c = picker.field.clear_rect(R).unwrap();
+    picker.press(R, AREA, c.cx(), c.cy(), today(), &labels);
+    assert!(picker.cancel());
+    assert_eq!(picker.release(R, c.cx(), c.cy()), Outcome::Unused);
+    assert_eq!(picker.date(), Some(d(2026, 11, 15)));
+}
+
+#[test]
+fn the_calendar_stays_inside_the_range_of_dates_at_both_ends() {
+    for at in [d(9999, 12, 31), d(1, 1, 1)] {
+        let mut cal = Calendar::new(Some(at), today());
+        for first in 0..7 {
+            let days = cal.days(first);
+            for w in days.windows(2) {
+                assert_eq!(w[1].days() - w[0].days(), 1, "{at:?} first {first}");
+            }
+            assert_eq!(days[0].weekday(), first);
+        }
+        cal.key(&KeyName::PageDown, shift(), 0);
+        cal.key(&KeyName::PageUp, shift(), 0);
+        assert!(cal.days(6).windows(2).all(|w| w[1] > w[0]));
+    }
+}
