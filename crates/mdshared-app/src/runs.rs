@@ -4131,7 +4131,7 @@ pub fn undo(path: &Path, record: &Record, library: &Path, gate: &mut dyn Gate) -
     }
     let mut bin = seal::ConfinedDelete {
         library,
-        root: seal::pin(record, library).and_then(Result::ok),
+        root: confined::Root::pin(library),
         home: declared_home(&record.group.file, library),
     };
     undo_with(path, record, library, gate, &mut bin)

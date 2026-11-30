@@ -21,7 +21,8 @@ Every write starts from that handle, and works out the folders below it from the
 had when it was pinned. If the library path now resolves somewhere else, the write is refused as
 outside. If the folder was renamed away and another put in its place, the writes still go to the
 folder that was planned against. On Windows the held root is shared for reads and writes but not
-for deletion, so it cannot be renamed or removed while undo runs.
+for deletion, so it cannot be renamed or removed while undo runs. If the folder cannot be
+opened before the plan, every write fails, giving that reason.
 
 **Not covered:**
 
@@ -37,6 +38,9 @@ for deletion, so it cannot be renamed or removed while undo runs.
 - `a_library_folder_swapped_for_a_link_after_it_was_pinned_is_not_written_through` (A2) fails
   on Unix without the fix, because the write goes through the link. On Windows it checks that
   the held library cannot be renamed.
+- `a_library_folder_swapped_just_before_the_walk_is_written_where_it_was_pinned` (Unix only) swaps
+  the library after the names are worked out. It shows that the walk starts from the held handle,
+  not from the path.
 - The Unix branch of `a_folder_swapped_for_a_link_is_not_removed_through` (A1) fails without the
   fix in its link case. Its plain-file case passed before too and only guards the behaviour.
 

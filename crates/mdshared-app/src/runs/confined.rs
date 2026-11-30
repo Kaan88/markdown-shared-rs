@@ -603,6 +603,30 @@ pub(crate) mod tests {
         }
     }
 
+    /// The library folder swapped for a link at the last moment, after the names were worked
+    /// out and before the walk: the walk starts from the folder that was pinned, so the file is
+    /// made there and nothing goes through the link. Unix only: Windows refuses the rename.
+    #[cfg(unix)]
+    #[test]
+    fn a_library_folder_swapped_just_before_the_walk_is_written_where_it_was_pinned() {
+        let w = world("root-late");
+        let root = pin(&w.library);
+        let moved = w.dir.join("library.moved");
+        let swap = {
+            let (library, moved, outside) = (w.library.clone(), moved.clone(), w.outside.clone());
+            move || {
+                std::fs::rename(&library, &moved).expect("moved away");
+                must_link_folder(&outside, &library);
+            }
+        };
+        BEFORE_REACHING.with(|hook| *hook.borrow_mut() = Some(Box::new(swap)));
+        super::create_new(&root, &w.library.join("Sub/Deep/new.md"), b"new\n").expect("made");
+        assert!(!w.outside.join("Sub/Deep/new.md").exists());
+        assert_eq!(read(&moved.join("Sub/Deep/new.md")), "new\n");
+        unlink_folder(&w.library);
+        std::fs::rename(&moved, &w.library).expect("moved back");
+    }
+
     /// On Windows the folders on the way are held: while they are, none can be renamed away.
     #[cfg(windows)]
     #[test]

@@ -182,9 +182,9 @@ pub const UNSIGNED_MOVE: &str = "This move's record is not signed: it was writte
 pub(super) struct Writes<'a> {
     /// The library folder the writes are held inside; `None` for a signed record.
     confined_to: Option<&'a Path>,
-    /// That folder, opened before the plan was made (`None` when it could not be: every write
-    /// is then refused).
-    root: Option<super::confined::Root>,
+    /// That folder, opened before the plan was made, or why it could not be (every write is
+    /// then refused with that reason).
+    root: Option<std::io::Result<super::confined::Root>>,
 }
 
 /// The library folder, opened for an unsigned record's writes before undo makes its plan, so
@@ -217,18 +217,17 @@ impl<'a> Writes<'a> {
             now();
         }
         let confined_to = (standing(record) != Standing::Signed).then_some(library);
-        let root = match pinned {
-            Some(pinned) => pinned.ok(),
-            None => confined_to.and_then(|library| super::confined::Root::pin(library).ok()),
-        };
+        let root = pinned.or_else(|| confined_to.map(super::confined::Root::pin));
         Writes { confined_to, root }
     }
 
     /// The pinned library folder, or why nothing can be written.
     fn root(&self, path: &Path) -> std::io::Result<&super::confined::Root> {
-        self.root
-            .as_ref()
-            .ok_or_else(|| super::confined::outside(path))
+        match &self.root {
+            Some(Ok(root)) => Ok(root),
+            Some(Err(e)) => Err(unpinned(e)),
+            None => Err(super::confined::outside(path)),
+        }
     }
 
     /// Whether the library file `file` may be handed to the application's gate to be rewritten
@@ -311,8 +310,8 @@ fn root_of<'a>(library: &'a Path, home: Option<&'a Path>, path: &Path) -> Option
 /// own ([`super::undo_with`]: the Recycle Bin) removes by path, as it always did.
 pub(super) struct ConfinedDelete<'a> {
     pub(super) library: &'a Path,
-    /// The library folder, opened before undo's plan ([`pin`]); `None` refuses its removals.
-    pub(super) root: Option<super::confined::Root>,
+    /// The library folder, opened before undo's plan ([`pin`]), or why it could not be.
+    pub(super) root: std::io::Result<super::confined::Root>,
     pub(super) home: Option<std::path::PathBuf>,
 }
 
@@ -320,8 +319,8 @@ impl super::Bin for ConfinedDelete<'_> {
     fn recycle(&mut self, path: &Path) -> Result<(), String> {
         let removed = match root_of(self.library, self.home.as_deref(), path) {
             Some(root) if root == self.library => match &self.root {
-                Some(pinned) => super::confined::remove_file(pinned, path),
-                None => Err(super::confined::outside(path)),
+                Ok(pinned) => super::confined::remove_file(pinned, path),
+                Err(e) => Err(unpinned(e)),
             },
             // The group's folder is opened now: it is not known before the plan.
             Some(root) => super::confined::Root::pin(root)
@@ -330,6 +329,14 @@ impl super::Bin for ConfinedDelete<'_> {
         };
         removed.map_err(|e| e.to_string())
     }
+}
+
+/// Why nothing is written when the library folder could not be opened before the plan.
+fn unpinned(e: &std::io::Error) -> std::io::Error {
+    std::io::Error::new(
+        e.kind(),
+        format!("the library folder could not be opened: {e}; nothing was written"),
+    )
 }
 
 /// What undo says of an unsigned record that would write `path`.
