@@ -320,7 +320,7 @@ fn a_change_of_height_alone_keeps_the_lines_and_cuts_nothing() {
     let mut s = fed(12, 4, "one\r\ntwo that is long\r\nthree");
     s.feed(b"\x1b[1;1H");
     s.resize_reflow(12, 6);
-    assert_eq!(grid(&s), "one\ntwo that is \nlong\nthree\n\n");
+    assert_eq!(grid(&s), "one\ntwo that is\nlong\nthree\n\n");
     assert_eq!(s.scrollback_len(), 0);
     assert_eq!(s.cursor().row, 0);
     check(&s);
@@ -770,7 +770,11 @@ fn decaln_fills_the_rows_with_text() {
     // Each row of the pattern is a hard row of its own: wrapping one of them makes two rows and
     // leaves the next pattern row where it was, so the lines of text are still four wide.
     assert_eq!(logical(&s), ["EEEE", "EEEE", "EEEE"]);
-    assert_eq!(s.scrollback_len(), 3, "the top half of each row, in history");
+    assert_eq!(
+        s.scrollback_len(),
+        3,
+        "the top half of each row, in history"
+    );
     for r in 0..3 {
         assert!(!s.row_text(r).is_empty(), "row {r} is filled, not blank");
         assert!(s.row_text(r).chars().all(|c| c == 'E'), "row {r}");
