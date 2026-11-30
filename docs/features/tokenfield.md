@@ -44,7 +44,7 @@ helpers (`REMOVE_W`, `Chip::held`); nothing public changed.
 
 ## Deliberately not here
 
-A suggestion list (the editable combo, PR #139, was not merged when this was written; open a
+A suggestion list (`combo::ComboBox` owns its own text, so it cannot be the text here; open a
 `dropdown` or `menu::Menu` under `Layout::text` and give it Up, Down and Enter first);
 splitting typed or pasted text on commas; validating addresses; avatars, the kit's warning
 look for an outside address, or other per-token looks; dragging tokens; selecting several

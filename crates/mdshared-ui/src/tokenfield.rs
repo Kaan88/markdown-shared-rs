@@ -46,8 +46,9 @@
 //! rectangle, so nothing is remembered across a resize, and the same value answers hits and
 //! draws.
 //!
-//! Deliberately not here: the suggestion list (open a [`crate::dropdown`] or
-//! [`crate::menu::Menu`] under [`Layout::text`] while there is text, and give it Up, Down and
+//! Deliberately not here: the suggestion list ([`crate::combo::ComboBox`] owns a text of its own,
+//! so it does not wrap this field; open a [`crate::dropdown`] or [`crate::menu::Menu`] under
+//! [`Layout::text`] while there is text, and give it Up, Down and
 //! Enter before this field); splitting pasted or typed text on commas (the caller can look at
 //! [`TokenField::text`] after each edit and commit); checking that a token is a valid address;
 //! avatars, warning colours or other per-token looks; dragging tokens; selecting several
