@@ -17,6 +17,7 @@ requests adding different features do not touch the same lines.
 - [colour-picker-explicit-apply.md](features/colour-picker-explicit-apply.md): An explicit Apply told apart from a dismissal
 - [colour-picker-focus.md](features/colour-picker-focus.md): The colour picker's focus for the application, and an outside press that changes nothing
 - [colour-picker-while-open.md](features/colour-picker-while-open.md): While a colour picker is open (`settings::Form`)
+- [combo-box.md](features/combo-box.md): An editable combo box (`combo`)
 - [controls-small-badge.md](features/controls-small-badge.md): A small badge for an icon's corner (`controls::display::BadgeSize`)
 - [cs1-translucent-terminal-background.md](features/cs1-translucent-terminal-background.md): A translucent terminal background (`termview`)
 - [cs2-terminal-cursor-style.md](features/cs2-terminal-cursor-style.md): A cursor style the application chooses (`termview`)

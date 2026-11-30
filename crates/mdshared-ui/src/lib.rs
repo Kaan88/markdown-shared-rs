@@ -33,6 +33,7 @@ pub use mdshared_text::image::Image;
 pub mod chrome;
 pub mod clicks;
 pub mod colour_picker;
+pub mod combo;
 pub mod commands;
 pub mod controls;
 pub mod corners;
