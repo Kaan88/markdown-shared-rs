@@ -12,6 +12,7 @@ not at the end. Do not append sections to this file: it is only the index, so th
 requests adding different features do not touch the same lines.
 
 - [animation.md](features/animation.md): Animation (`anim`), and the review's fixes
+- [barbican-k-c-infobar-layout.md](features/barbican-k-c-infobar-layout.md): InfoBar actions on the title row, action kinds, a meta line and a slot (`infobar`)
 - [blur-kde-plasma-backdrop.md](features/blur-kde-plasma-backdrop.md): Window backdrop on KDE Plasma (Wayland) (`blur`)
 - [colour-picker-apply-cancel.md](features/colour-picker-apply-cancel.md): Apply and Cancel in a colour picker popup
 - [colour-picker-explicit-apply.md](features/colour-picker-explicit-apply.md): An explicit Apply told apart from a dismissal

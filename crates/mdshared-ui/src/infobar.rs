@@ -12,6 +12,14 @@
 //! same layout that drawing and hits use. The height depends on the width because the message
 //! wraps, so it is asked for with [`InfoBar::height`] and the same painter that draws.
 //!
+//! Opt in, for a bar that needs more (Barbican's invitation and blocked-images bars):
+//! [`InfoBar::action_with`] gives each action its [`ActionKind`] and allows up to
+//! [`MAX_KIND_ACTIONS`], wrapping them into rows; [`InfoBar::inline_actions`] puts them on the
+//! title row when they fit; [`InfoBar::meta`] adds a muted line and [`InfoBar::slot`] a band
+//! the caller draws in (chips). A bar that uses none of them lays out and draws as before.
+//! Not here for those either: chips themselves (the caller's, in the slot), and actions that
+//! shrink or turn into an overflow menu when the bar is narrow.
+//!
 //! Deliberately not here: the pointer or keyboard state (the caller keeps it, and decides the
 //! order focus moves in), dismissing a bar or storing a list of bars (the caller owns both),
 //! motion (there is none, so an idle window stays idle), and the accessibility tree. The `a11y`
@@ -41,6 +49,18 @@ use crate::tokens::{HIGH_CONTRAST_DARK, HIGH_CONTRAST_LIGHT};
 
 /// The most action buttons a bar carries; [`InfoBar::action`] ignores any past this.
 pub const MAX_ACTIONS: usize = 2;
+/// The most action buttons a bar carries when they are added with
+/// [`InfoBar::action_with`], which ignores any past this.
+pub const MAX_KIND_ACTIONS: usize = 6;
+/// The size of the meta line's text ([`InfoBar::meta`]).
+pub const META_TEXT: f32 = 12.0;
+/// The height of the meta line.
+pub const META_H: f32 = 16.0;
+/// The least width the title and message keep beside actions on the title row
+/// ([`InfoBar::inline_actions`]); with less, the actions go below.
+pub const MIN_INLINE_TEXT: f32 = 160.0;
+/// The tallest slot a bar reserves ([`InfoBar::slot`]).
+pub const MAX_SLOT: f32 = 400.0;
 /// The padding inside a bar, at every side.
 pub const PAD: f32 = 12.0;
 /// The gap between the message and the row of action buttons, and between two of them.
@@ -122,6 +142,19 @@ impl Action {
     }
 }
 
+/// How an action added with [`InfoBar::action_with`] is drawn.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+#[non_exhaustive]
+pub enum ActionKind {
+    /// Filled with the accent: the first action of a bar made with [`InfoBar::action`].
+    Accent,
+    /// A quiet button, a little darker or lighter than the bar: the second action of a bar
+    /// made with [`InfoBar::action`].
+    Secondary,
+    /// No fill until the pointer is over it, the text alone on the card.
+    Subtle,
+}
+
 /// What a point of a bar belongs to.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub enum Hit {
@@ -172,6 +205,16 @@ pub struct InfoBar {
     message: String,
     actions: Vec<Action>,
     closable: bool,
+    /// Each action's kind, once one was added with [`InfoBar::action_with`]; empty before, when
+    /// the first action is the accent and the second quiet.
+    kinds: Vec<ActionKind>,
+    /// The actions go on the title row when they fit ([`InfoBar::inline_actions`]).
+    inline: bool,
+    /// A muted line under the message ([`InfoBar::meta`]).
+    meta: String,
+    /// The height of the caller's slot under the message, in whole logical px
+    /// ([`InfoBar::slot`]).
+    slot: u32,
 }
 
 impl InfoBar {
@@ -189,6 +232,10 @@ impl InfoBar {
             message: message.into(),
             actions: Vec::new(),
             closable: true,
+            kinds: Vec::new(),
+            inline: false,
+            meta: String::new(),
+            slot: 0,
         }
     }
 
@@ -196,9 +243,81 @@ impl InfoBar {
     /// has room for two.
     pub fn action(mut self, id: u32, label: impl Into<String>) -> InfoBar {
         if self.actions.len() < MAX_ACTIONS {
+            if !self.kinds.is_empty() {
+                self.kinds.push(legacy_kind(self.actions.len()));
+            }
             self.actions.push(Action::new(id, label));
         }
         self
+    }
+
+    /// Adds an action button with `id`, `label` and its own `kind`, so that no action is the
+    /// accent unless asked. Up to [`MAX_KIND_ACTIONS`]; a call past that adds nothing. Actions
+    /// added before with [`InfoBar::action`] keep their look (the first the accent, the second
+    /// quiet). Below the text, actions that do not fit across the bar in one row wrap onto more
+    /// rows, right-aligned.
+    pub fn action_with(mut self, id: u32, label: impl Into<String>, kind: ActionKind) -> InfoBar {
+        if self.actions.len() < MAX_KIND_ACTIONS {
+            if self.kinds.is_empty() {
+                self.kinds = (0..self.actions.len()).map(legacy_kind).collect();
+            }
+            self.kinds.push(kind);
+            self.actions.push(Action::new(id, label));
+        }
+        self
+    }
+
+    /// The kind action `index` is drawn as, or `None` past the last action.
+    pub fn action_kind(&self, index: usize) -> Option<ActionKind> {
+        (index < self.actions.len())
+            .then(|| self.kinds.get(index).copied().unwrap_or(legacy_kind(index)))
+    }
+
+    /// Puts the actions on the title row, at the right (left of the close button), when they
+    /// leave the title and the message at least [`MIN_INLINE_TEXT`] px and the title's whole
+    /// width; otherwise they go below as usual. Off by default. The title, the message, the
+    /// meta line and the slot then wrap in the narrower column beside the actions.
+    pub fn inline_actions(mut self, on: bool) -> InfoBar {
+        self.inline = on;
+        self
+    }
+
+    /// A line of muted text under the message (who sent an invitation, when, where), one line
+    /// cut with an ellipsis. Empty, the default, is no line.
+    pub fn meta(mut self, text: impl Into<String>) -> InfoBar {
+        self.meta = text.into();
+        self
+    }
+
+    /// Reserves a band `height` logical px high under the message and the meta line, as wide as
+    /// the text, for the caller to draw in (a row of chips): [`InfoBar::slot_rect`] says where.
+    /// Rounded to whole px and held to 0..=[`MAX_SLOT`]; a number that is not finite is 0, no
+    /// slot.
+    pub fn slot(mut self, height: f32) -> InfoBar {
+        self.slot = if height.is_finite() {
+            height.round().clamp(0.0, MAX_SLOT) as u32
+        } else {
+            0
+        };
+        self
+    }
+
+    /// The meta line's text, empty for none.
+    pub fn meta_text(&self) -> &str {
+        &self.meta
+    }
+
+    /// Where the caller's slot ([`InfoBar::slot`]) is when the bar is drawn in `rect`, or
+    /// `None` when the bar has none. [`draw_infobar`] draws nothing there but the card.
+    pub fn slot_rect(&self, p: &mut Painter, rect: Rect) -> Option<Rect> {
+        self.layout(p, rect).slot
+    }
+
+    /// Whether the actions are on the title row when the bar is drawn in `rect`
+    /// ([`InfoBar::inline_actions`]): false for a bar that did not ask, has no actions, or
+    /// where they do not fit.
+    pub fn actions_inline(&self, p: &mut Painter, rect: Rect) -> bool {
+        self.layout(p, rect).inline
     }
 
     /// Sets whether the bar has a close button. It has one unless this says otherwise.
@@ -222,7 +341,8 @@ impl InfoBar {
         &self.message
     }
 
-    /// The actions in the order they are drawn, at most [`MAX_ACTIONS`] of them.
+    /// The actions in the order they are drawn, at most [`MAX_ACTIONS`] of them, or
+    /// [`MAX_KIND_ACTIONS`] with [`InfoBar::action_with`].
     pub fn actions(&self) -> &[Action] {
         &self.actions
     }
@@ -286,36 +406,86 @@ impl InfoBar {
             0.0
         };
         let text_x = rect.x + PAD + ICON + GAP;
-        let text_w = (rect.right() - PAD - reserved - text_x).max(0.0);
-        let title_h = if self.title.is_empty() { 0.0 } else { TITLE_H };
-        let title = Rect::new(text_x, rect.y + PAD, text_w, title_h);
-        let message_top = rect.y + PAD + title_h + if title_h > 0.0 { TITLE_GAP } else { 0.0 };
-        let message_h = p.paragraph_height(Face::Ui, MESSAGE_TEXT, text_w, &self.message);
-        let message = Rect::new(text_x, message_top, text_w, message_h);
-        let mut actions_top =
-            message_top + message_h + if self.actions.is_empty() { 0.0 } else { GAP };
-        if close.is_some() {
-            // The actions are right-aligned under the close button; under a short title and
-            // message they would reach up into it.
-            actions_top = actions_top.max(rect.y + PAD + CLOSE_SIZE + GAP);
-        }
+        let full_w = (rect.right() - PAD - reserved - text_x).max(0.0);
         let widths: Vec<f32> = self
             .actions
             .iter()
             .map(|a| bar_button_w(p, &a.label))
             .collect();
         let total = widths.iter().sum::<f32>() + GAP * widths.len().saturating_sub(1) as f32;
-        let mut x = (rect.right() - PAD - total).max(rect.x + PAD);
+        // On the title row when asked, there are actions, and the text keeps its room.
+        let inline_w = full_w - total - GAP;
+        let inline = self.inline
+            && !self.actions.is_empty()
+            && inline_w >= MIN_INLINE_TEXT
+            && inline_w >= p.measure(Face::Semibold, TITLE_TEXT, &self.title);
+        let text_w = if inline { inline_w } else { full_w };
+        let title_h = if self.title.is_empty() { 0.0 } else { TITLE_H };
+        let title = Rect::new(text_x, rect.y + PAD, text_w, title_h);
+        let message_top = rect.y + PAD + title_h + if title_h > 0.0 { TITLE_GAP } else { 0.0 };
+        let message_h = p.paragraph_height(Face::Ui, MESSAGE_TEXT, text_w, &self.message);
+        let message = Rect::new(text_x, message_top, text_w, message_h);
+        let mut text_bottom = message_top + message_h;
+        let meta = (!self.meta.is_empty()).then(|| {
+            let r = Rect::new(text_x, text_bottom + TITLE_GAP, text_w, META_H);
+            text_bottom = r.bottom();
+            r
+        });
+        let slot = (self.slot > 0).then(|| {
+            let r = Rect::new(text_x, text_bottom + GAP, text_w, self.slot as f32);
+            text_bottom = r.bottom();
+            r
+        });
         let mut actions = Vec::with_capacity(self.actions.len());
-        for (action, w) in self.actions.iter().zip(&widths) {
-            actions.push((action.id, Rect::new(x, actions_top, *w, ACTION_H)));
-            x += w + GAP;
-        }
-        // From the top edge: the padding, the title's line and the message, then the actions.
-        let content = if self.actions.is_empty() {
-            (message_top - rect.y) + message_h
+        let content = if inline {
+            // Right-aligned before the close button, level with it.
+            let mut x = text_x + text_w + GAP;
+            for (action, w) in self.actions.iter().zip(&widths) {
+                actions.push((action.id, Rect::new(x, rect.y + PAD, *w, ACTION_H)));
+                x += w + GAP;
+            }
+            (text_bottom - rect.y).max(PAD + ACTION_H)
         } else {
-            (actions_top - rect.y) + ACTION_H
+            let mut actions_top = text_bottom + if self.actions.is_empty() { 0.0 } else { GAP };
+            if close.is_some() {
+                // The actions are right-aligned under the close button; under a short title and
+                // message they would reach up into it.
+                actions_top = actions_top.max(rect.y + PAD + CLOSE_SIZE + GAP);
+            }
+            // Rows of actions, right-aligned, as many as fit across the bar in each (at least
+            // one). Actions from `action` alone stay in the one row they always had.
+            let room = (rect.w - 2.0 * PAD).max(0.0);
+            let mut rows: Vec<(usize, usize, f32)> = Vec::new();
+            let mut first = 0;
+            while first < widths.len() {
+                let (mut end, mut w) = (first + 1, widths[first]);
+                if self.kinds.is_empty() {
+                    (end, w) = (widths.len(), total);
+                }
+                while end < widths.len() && w + GAP + widths[end] <= room {
+                    w += GAP + widths[end];
+                    end += 1;
+                }
+                rows.push((first, end, w));
+                first = end;
+            }
+            let mut y = actions_top;
+            for (n, &(from, to, w)) in rows.iter().enumerate() {
+                if n > 0 {
+                    y += ACTION_H + GAP;
+                }
+                let mut x = (rect.right() - PAD - w).max(rect.x + PAD);
+                for (action, w) in self.actions[from..to].iter().zip(&widths[from..to]) {
+                    actions.push((action.id, Rect::new(x, y, *w, ACTION_H)));
+                    x += w + GAP;
+                }
+            }
+            // From the top edge: the padding, the title's line and the message, then the actions.
+            if self.actions.is_empty() {
+                text_bottom - rect.y
+            } else {
+                (y - rect.y) + ACTION_H
+            }
         };
         // A close button is the tallest thing a short bar may otherwise be too short for.
         let lowest = content.max(PAD + if self.closable { CLOSE_SIZE } else { 0.0 });
@@ -329,9 +499,22 @@ impl InfoBar {
             ),
             title,
             message,
+            meta,
+            slot,
+            inline,
             actions,
             close,
         }
+    }
+}
+
+/// The kind of action `index` of a bar whose actions came from [`InfoBar::action`]: the first
+/// the accent, the rest quiet.
+fn legacy_kind(index: usize) -> ActionKind {
+    if index == 0 {
+        ActionKind::Accent
+    } else {
+        ActionKind::Secondary
     }
 }
 
@@ -342,6 +525,12 @@ struct Layout {
     icon: Rect,
     title: Rect,
     message: Rect,
+    /// The meta line, when the bar has one.
+    meta: Option<Rect>,
+    /// The caller's slot, when the bar has one.
+    slot: Option<Rect>,
+    /// The actions are on the title row.
+    inline: bool,
     actions: Vec<(u32, Rect)>,
     close: Option<Rect>,
 }
@@ -494,21 +683,44 @@ pub fn draw_infobar_with(p: &mut Painter, pal: &Palette, rect: Rect, bar: &InfoB
             pal.text,
         );
     }
+    if let Some(meta) = l.meta {
+        p.text(
+            Face::Ui,
+            META_TEXT,
+            meta.x,
+            meta.cy(),
+            &bar.meta,
+            pal.muted,
+            meta.w,
+        );
+    }
     for (k, (action, (_, button))) in bar.actions.iter().zip(&l.actions).enumerate() {
         let id = Some(Hit::Action(action.id));
         if look.focused == id {
             draw_ring(p, pal, *button, BUTTON_RADIUS);
         }
-        bar_button(
-            p,
-            pal,
-            button.x,
-            button.cy(),
-            &action.label,
-            k == 0,
-            look.hover == id,
-            look.pressed == id,
-        );
+        let (hovered, pressed) = (look.hover == id, look.pressed == id);
+        match bar.action_kind(k) {
+            Some(ActionKind::Subtle) => {
+                if hovered {
+                    let lift = if pressed { CLOSE_PRESS } else { CLOSE_HOVER };
+                    p.rbox(*button, BUTTON_RADIUS, mix(colors.fill, pal.text, lift));
+                }
+                p.text_center(Face::Ui, 12.5, *button, &action.label, pal.text);
+            }
+            kind => {
+                bar_button(
+                    p,
+                    pal,
+                    button.x,
+                    button.cy(),
+                    &action.label,
+                    kind == Some(ActionKind::Accent),
+                    hovered,
+                    pressed,
+                );
+            }
+        }
     }
     if let Some(close) = l.close {
         if look.focused == Some(Hit::Close) {
