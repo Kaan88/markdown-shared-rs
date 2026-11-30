@@ -164,6 +164,8 @@ pub enum Outcome {
 pub struct FramedField {
     field: TextField,
     icon: Option<&'static str>,
+    /// The face the text is drawn and measured in; `None` is [`Face::Ui`].
+    face: Option<Face>,
     placeholder: String,
     error: Option<String>,
     escape_clears: bool,
@@ -181,6 +183,20 @@ impl FramedField {
     pub fn with_icon(mut self, icon: &'static str) -> FramedField {
         self.icon = Some(icon);
         self
+    }
+
+    /// The same field with its text and placeholder drawn in `face` (for a Subject line,
+    /// [`Face::Semibold`]) instead of [`Face::Ui`]. The size does not change, so the field's
+    /// height does not either. Opt-in: a field that never calls this draws as it always did.
+    pub fn with_face(mut self, face: Face) -> FramedField {
+        self.face = Some(face);
+        self
+    }
+
+    /// The face the text is drawn in: [`Face::Ui`] unless [`with_face`](Self::with_face) said
+    /// otherwise.
+    pub fn face(&self) -> Face {
+        self.face.unwrap_or(Face::Ui)
     }
 
     /// The same field with `text` drawn, in the placeholder colour, while the text is empty.
@@ -297,7 +313,7 @@ impl FramedField {
             r,
             FieldHit {
                 area: self.text_rect(r),
-                face: Face::Ui,
+                face: self.face(),
                 size: TEXT,
                 scale,
             },
@@ -772,21 +788,13 @@ pub fn draw(
     };
     let area = field.text_rect(r);
     let focused = look.focused && !look.disabled;
+    let face = field.face();
     let FramedField {
         field: tf,
         placeholder,
         ..
     } = &mut *field;
-    tf.draw(
-        p,
-        area,
-        Face::Ui,
-        TEXT,
-        &colors,
-        placeholder,
-        focused,
-        caret_on,
-    );
+    tf.draw(p, area, face, TEXT, &colors, placeholder, focused, caret_on);
     if let Some(message) = field.error.as_deref() {
         let cy = r.bottom() + ERROR_H / 2.0;
         p.icon(glyph::WARN, 12.0, r.x + 7.0, cy, ink);

@@ -33,6 +33,30 @@ impl TextArea {
         self
     }
 
+    /// The same area with lines `multiple` times the size tall (the default is 1.45). A
+    /// `multiple` outside 1.0 to 3.0 is held to that, and one that is not a number gives the
+    /// default. Opt-in: an area that never calls this draws as it always did.
+    pub fn line_height(mut self, multiple: f32) -> TextArea {
+        self.set_line_height(multiple);
+        self
+    }
+
+    /// Sets the line height, as [`line_height`](Self::line_height) does. The heights kept are
+    /// forgotten at the next call that knows the geometry, and the view keeps the text that is
+    /// at its top.
+    pub fn set_line_height(&mut self, multiple: f32) {
+        self.line = if multiple.is_finite() {
+            multiple.clamp(super::layout::LINE_RANGE.0, super::layout::LINE_RANGE.1)
+        } else {
+            super::layout::LINE
+        };
+    }
+
+    /// The line height as a multiple of the size.
+    pub fn line_height_multiple(&self) -> f32 {
+        self.line
+    }
+
     /// The same area with Tab doing `key` ([`TabKey`]; the default inserts a tab).
     pub fn tab_key(mut self, key: TabKey) -> TextArea {
         self.tab_key = key;

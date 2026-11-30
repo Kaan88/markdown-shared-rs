@@ -29,13 +29,34 @@ impl Gfx {
         wrap: Option<f32>,
         text: &str,
     ) -> Rc<Layout<Brush>> {
+        self.area_layout_lined(face, size, scale, wrap, text, super::PARAGRAPH_LINE)
+    }
+
+    /// [`Gfx::area_layout`] with the line height `line` times the size instead of 1.45.
+    pub(crate) fn area_layout_lined(
+        &mut self,
+        face: Face,
+        size: f32,
+        scale: f32,
+        wrap: Option<f32>,
+        text: &str,
+        line: f32,
+    ) -> Rc<Layout<Brush>> {
         // A very wide column gives the paragraph line height with no break: `layout_wrapped`
         // sets that height only for a wrapped layout.
         let width = match wrap {
             Some(w) => (w * scale).max(1.0),
             None => 1.0e9,
         };
-        self.layout_wrapped(face, size * scale, [0; 3], width, text, Wrap::Anywhere)
+        self.layout_lined(
+            face,
+            size * scale,
+            [0; 3],
+            width,
+            text,
+            Wrap::Anywhere,
+            line,
+        )
     }
 
     /// The layout [`Painter::paragraph_wrapped`] draws: `size` and `width` in device px, in
