@@ -59,6 +59,14 @@ fn at(b: &Bitmap, x: f32, y: f32) -> [u8; 3] {
     [b.pixels[o + 2], b.pixels[o + 1], b.pixels[o]]
 }
 
+/// Within a little of `want`: text is blended, and its exact pixels differ by system.
+fn near(c: [u8; 3], want: [u8; 3]) -> bool {
+    (0..3)
+        .map(|i| (c[i] as i32 - want[i] as i32).abs())
+        .sum::<i32>()
+        < 40
+}
+
 fn count(b: &Bitmap, area: Rect, f: impl Fn([u8; 3]) -> bool) -> usize {
     let mut n = 0;
     for y in area.y as usize..area.bottom() as usize {
@@ -167,14 +175,14 @@ fn a_danger_row_draws_its_label_and_icon_in_the_error_ink() {
         assert!(menu.is_danger(7) && !menu.is_danger(6));
         let b = draw(&mut menu, pal);
         let r = menu.row_rect(7);
-        assert!(count(&b, r, |c| c == ink) > 10, "no error ink");
+        assert!(count(&b, r, |c| near(c, ink)) > 10, "no error ink");
         let open = menu.row_rect(6);
-        assert_eq!(count(&b, open, |c| c == ink), 0);
+        assert_eq!(count(&b, open, |c| near(c, ink)), 0);
         // Lit, it keeps its ink on the hover fill.
         menu.hover = Some(7);
         let lit = draw(&mut menu, pal);
         assert!(count(&lit, r, |c| c == pal.hover) > 100);
-        assert!(count(&lit, r, |c| c == ink) > 10);
+        assert!(count(&lit, r, |c| near(c, ink)) > 10);
     }
 }
 
@@ -362,7 +370,7 @@ fn under_high_contrast_a_lit_danger_row_reads_on_the_accent() {
     let r = menu.row_rect(7);
     assert!(count(&b, r, |c| c == LIGHT.accent) > 100);
     let ink = crate::controls::field::error_ink(&LIGHT, true);
-    assert_eq!(count(&b, r, |c| c == ink), 0);
+    assert_eq!(count(&b, r, |c| near(c, ink)), 0);
 }
 
 #[test]
