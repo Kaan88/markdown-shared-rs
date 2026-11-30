@@ -111,7 +111,7 @@ webview2-com = "=0.39.1"
 # examples/text_sheet.rs also draws its TS6 column with DirectWrite through Direct2D into a WIC
 # bitmap, and names the windows-numerics that windows 0.62 already brings in (Direct2D's points).
 windows = { version = "=0.62.2", features = ["Win32_Foundation", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_Graphics_Direct2D", "Win32_Graphics_Direct2D_Common", "Win32_Graphics_DirectWrite", "Win32_Graphics_Dxgi_Common", "Win32_Graphics_Imaging"] }
-windows-numerics = "=0.3.1"
+windows-numerics = "=0.100.0"
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 softbuffer = { version = "=0.4.8", default-features = false, features = ["x11", "wayland", "wayland-dlopen"] }
