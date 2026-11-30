@@ -30,6 +30,7 @@
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::net::{SocketAddr, ToSocketAddrs};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
 use crate::Error;
@@ -96,11 +97,54 @@ pub(crate) fn resolve(host: &str, port: u16, deadline: Instant) -> Result<Vec<So
     allowed(find(host, port, deadline)?)
 }
 
+/// The most resolver threads that may be running at once, abandoned ones included.
+const MAX_RESOLVERS: usize = 8;
+
+/// How many resolver threads are running: started by [`find`], not yet returned from the system
+/// resolver. A thread whose caller gave up at its deadline still counts until it ends.
+static RESOLVING: AtomicUsize = AtomicUsize::new(0);
+
+/// A place in `counter`, given back when it is dropped (by the resolver thread, when its lookup
+/// returns, whether or not anyone still waits for the answer).
+struct Place<'a>(&'a AtomicUsize);
+
+impl<'a> Place<'a> {
+    /// A place, or `None` when `limit` are taken.
+    fn take(counter: &'a AtomicUsize, limit: usize) -> Option<Self> {
+        counter
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+                (n < limit).then_some(n + 1)
+            })
+            .ok()
+            .map(|_| Self(counter))
+    }
+}
+
+impl Drop for Place<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
 /// The addresses `host` resolves to on `port`, whatever they are, empty when it has none. A literal
 /// address is not resolved. The system resolver blocks without a time limit of its own, so it runs
 /// on a thread of its own and is abandoned with [`Error::Timeout`] at `deadline` (the thread ends
-/// when the resolver returns).
+/// when the resolver returns). Abandoned threads are bounded: at most [`MAX_RESOLVERS`] run at
+/// once, and a name asked for while that many are stuck (a DNS outage) is [`Error::Timeout`] at
+/// once, without a new thread, so repeated fetches cannot pile threads up.
 pub(crate) fn find(host: &str, port: u16, deadline: Instant) -> Result<Vec<SocketAddr>, Error> {
+    find_with(host, port, deadline, &RESOLVING, MAX_RESOLVERS, lookup)
+}
+
+/// [`find`] with its resolver, thread counter and limit given, so that a test can use its own.
+fn find_with(
+    host: &str,
+    port: u16,
+    deadline: Instant,
+    counter: &'static AtomicUsize,
+    limit: usize,
+    resolver: fn(&str, u16) -> Vec<SocketAddr>,
+) -> Result<Vec<SocketAddr>, Error> {
     let found = match host.parse::<IpAddr>() {
         Ok(ip) => vec![SocketAddr::new(ip, port)],
         Err(_) => {
@@ -108,13 +152,15 @@ pub(crate) fn find(host: &str, port: u16, deadline: Instant) -> Result<Vec<Socke
             if left.is_zero() {
                 return Err(Error::Timeout);
             }
+            let place = Place::take(counter, limit).ok_or(Error::Timeout)?;
             let (tx, rx) = std::sync::mpsc::channel();
             let name = host.to_string();
             std::thread::Builder::new()
                 .name("mdshared-fetch-resolve".into())
                 .stack_size(256 * 1024)
                 .spawn(move || {
-                    let _ = tx.send(lookup(&name, port));
+                    let _place = place;
+                    let _ = tx.send(resolver(&name, port));
                 })
                 .map_err(|_| Error::Unsupported)?;
             match rx.recv_timeout(left) {
@@ -152,6 +198,54 @@ mod tests {
 
     fn v4(s: &str) -> bool {
         blocked(s.parse().unwrap())
+    }
+
+    static STUCK: AtomicUsize = AtomicUsize::new(0);
+    static STARTED: AtomicUsize = AtomicUsize::new(0);
+    static OPEN: std::sync::Mutex<bool> = std::sync::Mutex::new(false);
+
+    fn stuck_resolver(_: &str, _: u16) -> Vec<SocketAddr> {
+        STARTED.fetch_add(1, Ordering::SeqCst);
+        // Held until the test lets go; the lock is the gate.
+        while !*OPEN.lock().unwrap() {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        Vec::new()
+    }
+
+    /// A resolver that never answers (a DNS outage) leaves its thread running after the caller's
+    /// deadline; but no more than the limit of them are ever started, and a place is given back
+    /// when the resolver returns.
+    #[test]
+    fn stuck_resolvers_are_bounded_and_a_finished_one_gives_its_place_back() {
+        const LIMIT: usize = 3;
+        let soon = || Instant::now() + std::time::Duration::from_millis(30);
+        for _ in 0..LIMIT + 5 {
+            let r = find_with("stuck.invalid", 80, soon(), &STUCK, LIMIT, stuck_resolver);
+            assert!(matches!(r, Err(Error::Timeout)));
+        }
+        assert_eq!(STUCK.load(Ordering::SeqCst), LIMIT);
+        assert_eq!(
+            STARTED.load(Ordering::SeqCst),
+            LIMIT,
+            "no thread past the limit"
+        );
+        // The outage ends: the threads return and the places come back.
+        *OPEN.lock().unwrap() = true;
+        let end = Instant::now() + std::time::Duration::from_secs(10);
+        while STUCK.load(Ordering::SeqCst) != 0 {
+            assert!(Instant::now() < end, "the stuck threads did not end");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let r = find_with(
+            "ok.invalid",
+            80,
+            Instant::now() + std::time::Duration::from_secs(5),
+            &STUCK,
+            LIMIT,
+            stuck_resolver,
+        );
+        assert_eq!(r.expect("resolved"), Vec::new());
     }
 
     #[test]
