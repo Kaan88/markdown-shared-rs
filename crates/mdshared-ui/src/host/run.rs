@@ -1042,7 +1042,13 @@ impl<A: App> ApplicationHandler<Wake<A::Message>> for Host<A> {
         if self.st.background
             && let Some(h) = hwnd(&window)
         {
-            platform::background::keep(h);
+            // A window that could not be kept would be activated by its first show: refuse
+            // to open it rather than take the keyboard in a background run.
+            if !platform::background::keep(h) {
+                eprintln!("mdshared-ui host: the window could not be kept in the background");
+                el.exit();
+                return;
+            }
         }
         // Before the window is shown: AccessKit panics on a visible one.
         #[cfg(all(feature = "a11y", windows))]
