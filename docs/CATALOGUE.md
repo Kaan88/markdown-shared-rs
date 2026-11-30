@@ -369,8 +369,12 @@ library does not pull in the toolkit, even if its app does.
 
 [markdown-viewer-rs](https://github.com/Kaan88/markdown-viewer-rs) has no reusable crates of
 its own any more: all five moved into this toolkit as the `mdshared-md-*` packages above
-([ROADMAP X13](ROADMAP.md#left-over-from-what-exists)), and mdview itself, at `cf22524` (1.2.2), uses
-them from toolkit `84c0fc8`, one copy of each toolkit crate in its lockfile. For a new
+([ROADMAP X13](ROADMAP.md#left-over-from-what-exists)), and mdview itself, at `10f0fbc` (1.2.2), uses
+them from toolkit `7613c96` (mdview#12, `6fabc5e`), one copy of each toolkit crate in its
+lockfile. Since that pin the toolkit refuses a document's image on this PC or the local network
+unless the app allows it, so mdview has a setting for it, "Load local network images", off by
+default (mdview#13, `ae68d2d`, labelled by #14, `10f0fbc`); an app that embeds the renderer decides
+the same for its own fetcher. For a new
 dependency, use those packages, pinned to the same toolkit commit as your other toolkit crates.
 The table below is the last mdview revision with crates of its own,
 `https://github.com/Kaan88/markdown-viewer-rs` · `rev = "01f67b2aba1a89e0e1ccfba5f423b1b8085a6b99"`,
@@ -407,9 +411,10 @@ For example, [Claude Switch](https://github.com/Kaan88/claude-switch) at `deefd9
 `mdshared-text`, `mdshared-highlight` and `mdshared-app` (`48eb3ce` and `48eedb8`); it gives
 `Painter::image` RGBA bytes rather than handing it the renderer's `Bitmap`.
 
-[mdedit](https://github.com/Kaan88/markdown-editor-rs) at `f405725` (1.7.0) no longer uses mdview:
-its preview is this toolkit's `mdshared-md-preview` at `e7342ff`, the revision the rest of the
-editor pins, so its lockfile has one copy of each toolkit crate. The exception is deliberate: a
+[mdedit](https://github.com/Kaan88/markdown-editor-rs) at `93dfe68` (1.7.0) no longer uses mdview:
+its preview is this toolkit's `mdshared-md-preview` at `7613c96`, the revision the rest of the
+editor pins (mdedit#20, which also calls `allow_engine_env` and `allow_manifest_env` first thing in
+`main`), so its lockfile has one copy of each toolkit crate. The exception is deliberate: a
 dev-dependency, `mdshared-app-106` (`mdshared-app` at `49de4ec`), with which the release
 manifest test reads the update manifest as mdedit 1.0.6 does. It is not a pin to move.
 
@@ -417,7 +422,7 @@ manifest test reads the update manifest as mdedit 1.0.6 does. It is not a pin to
 
 | Repository (`git`) | Repository `rev` |
 |---|---|
-| [markdown-editor-rs](https://github.com/Kaan88/markdown-editor-rs) | `f40572596031bfa576fc396789ad63d5b9665528` |
+| [markdown-editor-rs](https://github.com/Kaan88/markdown-editor-rs) | `93dfe68524cb129414d3b15dc2ca4ad32211ffb6` |
 | [mdmix](https://github.com/Kaan88/mdmix) (Rust port on `f/g0-proto`, not `main`) | `adb10855c95a5f2b39c10da05f214827da6f5a29` |
 | [purge](https://github.com/Kaan88/purge) | `7022fde4771ab6762a3f7111fae6e94c83aff0df` |
 | [claude-switch](https://github.com/Kaan88/claude-switch) | `deefd9df0761cf819b73758157608b34b7feac23` |
@@ -425,8 +430,8 @@ manifest test reads the update manifest as mdedit 1.0.6 does. It is not a pin to
 
 | Repository | Crate | Path | For | Toolkit pin |
 |---|---|---|---|---|
-| mdedit | `mdedit-core` | `crates/mdedit-core` | Headless editor: text buffer, editing and search | `e7342ff` (`mdshared-app`) |
-| mdedit | `mdedit-highlight` | `crates/mdedit-highlight` | Background syntax highlighting over rope snapshots | `e7342ff` (`mdshared-highlight`) |
+| mdedit | `mdedit-core` | `crates/mdedit-core` | Headless editor: text buffer, editing and search | `7613c96` (`mdshared-app`) |
+| mdedit | `mdedit-highlight` | `crates/mdedit-highlight` | Background syntax highlighting over rope snapshots | `7613c96` (`mdshared-highlight`) |
 | mdedit | `mdedit-outline` | `crates/mdedit-outline` | Find headings, functions and types for an outline | None |
 | mdmix | `g6-proto` | `rust/g6-proto` | Sound BlasterX G6 packet builders and status parsers, without I/O | None |
 | mdmix | `g6-device` | `rust/g6-device` | G6 device access over HID | None |
@@ -441,9 +446,12 @@ manifest test reads the update manifest as mdedit 1.0.6 does. It is not a pin to
 The app pins are separate: mdmix's `g6-gui` pins `48eedb8` (since `27c7d36` on `f/g0-proto`,
 mdmix#9), Purge's UI pins `48eedb8` (since `342b66a`, purge#11), and Claude Switch's UI pins
 `48eedb8` (at `deefd9d`). None of those pins is inherited by the libraries in the table, which those two moves
-did not change. [Barbican](https://github.com/Kaan88/barbican) has no separate Rust library or
+did not change. Bumps of mdhub, Claude Switch and mdmix to `7613c96` are open (mdhub#13,
+claude-switch#6, mdmix#10); their rows above stay as they are until those merge. [Barbican](https://github.com/Kaan88/barbican) has no separate Rust library or
 toolkit pin on the `main` surveyed. [Sözlük](https://github.com/Kaan88/tdk-sozluk-rs), an app with
-no reusable crate, pins `c323535` (since `a38ebda`, released in 0.7.0 at `bd2770e`); its text fields
+no reusable crate, pins `c323535`, which contains `7613c96` (since `a38ebda`, released in 0.7.0 at `bd2770e`, its `main`
+`bd2770eb00bdd50f650361fc426f7e4ae49bdaee`; sozluk#21, a bump to `7613c96`, was closed as superseded);
+its text fields
 are still wired with `textfield::Pointer`, not `FieldInput`. [mdplay](https://github.com/Kaan88/mdplay) pins `01d2213`
 (since `7ba4db6`), in `ui-rs` and `mockup`, but `ui-rs` builds a static library for the
 foobar2000 C++ shim, not a Rust library for another toolkit app. It has moved its palette to the
@@ -451,7 +459,7 @@ pointer routes (with the edit menu on the query box), its playlist rename field 
 and its Look dialog to the settings form's `pointer_press` route, so #71's colour hex field
 reaches it. It runs its own window loop rather than the toolkit's host, so a lost capture
 (`WM_CAPTURECHANGED`) calls each widget's `cancel` in place of `Event::PressLost`. mdedit
-pins `e7342ff` (1.7.0) and mdview `84c0fc8` (1.2.2); both have moved their palettes (and mdedit
+(1.7.0) and mdview (1.2.2) pin `7613c96`; both have moved their palettes (and mdedit
 its plan screen) to the pointer routes, and mdedit puts the palette's and its parts review's edit
 menus in its damage by `edit_menu_bounds`; they call each widget's `cancel` on `Focus(false)`, and keep Settings on its old
 `press` route, so #71's colour hex field does not reach them.
