@@ -40,3 +40,17 @@ fn the_overlay_is_windows_only() {
         Some(io::ErrorKind::Unsupported)
     );
 }
+
+#[cfg(windows)]
+#[test]
+fn the_overlay_takes_any_window_without_harm() {
+    // The shell answers success even for a window that is not there (it checks nothing), so
+    // this only shows that the table's slot is called and the icon is made and freed. With no
+    // taskbar (a service session) `new` is an error, which is fine too.
+    if let Ok(mut overlay) = Overlay::new() {
+        let badge = count_badge(2, &LIGHT, 16);
+        let _ = overlay.set(std::ptr::null_mut(), badge.as_ref(), "2");
+        let _ = overlay.set(std::ptr::null_mut(), None, "");
+        let _ = overlay.set_count(std::ptr::null_mut(), 0, &LIGHT, "");
+    }
+}

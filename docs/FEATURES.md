@@ -87,6 +87,7 @@ requests adding different features do not touch the same lines.
 - [t1-terminal-grid.md](features/t1-terminal-grid.md): Terminal grid (`termview`)
 - [t2-pty.md](features/t2-pty.md): A pseudo-terminal (`mdshared-pty`)
 - [t6-selection-follows-text.md](features/t6-selection-follows-text.md): A selection that follows its text, and words across a soft wrap (`mdshared_term::select`)
+- [taskbar-count-badge.md](features/taskbar-count-badge.md): A count on the taskbar button (`taskbar`)
 - [text-vertical-hinting.md](features/text-vertical-hinting.md): Vertical-only text hinting (`mdshared_text::text`)
 - [textfield-mouse-editing.md](features/textfield-mouse-editing.md): Mouse editing in a single-line field (`textfield`)
 - [tk1-fixed-font-files.md](features/tk1-fixed-font-files.md): A fixed list of font files (`fixed_fonts`, `Gfx::with_fonts`)

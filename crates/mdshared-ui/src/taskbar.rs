@@ -2,6 +2,11 @@
 //! button, such as a count of unread items. On Windows this is `ITaskbarList3::SetOverlayIcon`;
 //! elsewhere [`Overlay::new`] answers `Unsupported`, and [`count_badge`] still draws the picture.
 //!
+//! Windows does not keep an overlay when Explorer restarts: the application sets it again when
+//! its window gets the registered `TaskbarButtonCreated` message, or at its next change.
+//!
+//! Deliberately not here: the taskbar's progress bar, thumbnail buttons and jump lists.
+//!
 //! ```no_run
 //! # #[cfg(windows)] fn f(hwnd: windows_sys::Win32::Foundation::HWND) -> std::io::Result<()> {
 //! use mdshared_ui::{taskbar, theme::LIGHT};
@@ -111,8 +116,10 @@ impl Overlay {
 
     /// Puts `icon` over the corner of `hwnd`'s taskbar button, with `label` for screen readers,
     /// or takes the overlay away when `icon` is `None`. The picture is scaled to a small icon.
-    /// An error until Windows has made the window's button (its `TaskbarButtonCreated`
-    /// message), and when the shell refuses; the application may try again later.
+    /// Windows shows nothing until it has made the window's button (its `TaskbarButtonCreated`
+    /// message), yet answers success, so set the overlay again on that message or at the next
+    /// change. An error only when the shell refuses outright. With small taskbar buttons
+    /// (Windows 10) the shell takes the call and shows nothing.
     #[cfg(windows)]
     pub fn set(
         &mut self,
