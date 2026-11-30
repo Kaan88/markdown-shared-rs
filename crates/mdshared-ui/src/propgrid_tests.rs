@@ -331,3 +331,23 @@ fn propgrid_sheet() {
         bmp.write_png(&out.join(file)).unwrap();
     }
 }
+
+#[test]
+fn a_layout_with_places_dropped_still_routes_by_entry_and_ellipsis_refuses_arrows() {
+    let mut g = sample().with_overflow(Overflow::Ellipsis);
+    let mut l = plain_layout(&g, 300.0);
+    l.places.retain(|p| p.entry == 4);
+    let r = l.place(4).unwrap().label;
+    assert!(g.press(&l, &[], r.x, r.cy(), Mods::default(), 1));
+    let shift = Mods {
+        shift: true,
+        ..Mods::default()
+    };
+    assert_eq!(g.key(&KeyName::Left, shift), None);
+    assert_eq!(g.selected_text(), g.value(4));
+    g.set_lines(4, &[]);
+    g.set_lines(0, &[]);
+    g.clear_selection();
+    assert_eq!(g.active(), None);
+    assert!(!g.press(&l, &[], f32::NAN, f32::INFINITY, Mods::default(), 1));
+}

@@ -112,9 +112,10 @@ impl Layout {
             .map(|p| p.entry)
     }
 
-    /// The place of `entry`, or `None` past the end.
+    /// The place of `entry`, found by its [`Place::entry`] (so a caller may drop places it
+    /// does not show), or `None` when there is none.
     pub fn place(&self, entry: usize) -> Option<&Place> {
-        self.places.get(entry)
+        self.places.iter().find(|p| p.entry == entry)
     }
 }
 
@@ -202,6 +203,14 @@ impl PropGrid {
             .map(|e| &e.value)
     }
 
+    /// Gives a row's value its wrapped lines again ([`value_lines`]) after a resize, so its keys
+    /// move over the new wrapping. A heading or an index past the end is left alone.
+    pub fn set_lines(&mut self, entry: usize, lines: &[Line]) {
+        if let Some(e) = self.entries.get_mut(entry).filter(|e| !e.heading) {
+            e.value.set_lines(lines);
+        }
+    }
+
     /// The row the last press went to, whose value takes the keys; `None` before any.
     pub fn active(&self) -> Option<usize> {
         self.active
@@ -230,7 +239,7 @@ impl PropGrid {
     /// value, and never less than one line.
     ///
     /// The label column is the widest label, but no more than [`MAX_LABEL_SHARE`] of `width`.
-    /// A zero, negative or NaN width gives zero-width cells, never a panic.
+    /// A zero, negative, infinite or NaN width gives zero-width cells, never a panic.
     pub fn layout(
         &self,
         x: f32,
@@ -293,10 +302,10 @@ impl PropGrid {
     /// A pointer press at `(x, y)`. `lines` are the [`value_lines`] of the row
     /// [`Layout::hit`] gives for the same point (ignored when the values are ellipsized or the
     /// press is on a label). A press on a value goes to its [`SelectableText`] with `mods` and
-    /// `clicks`; a press on a label or an ellipsized value selects the whole value. The
+    /// `clicks`; a press anywhere else in the row's band (the label, the gap, the label column
+    /// beside a tall value) or on an ellipsized value selects the whole value. The
     /// selection of any other value is dropped. A press outside every row, or on a heading,
     /// drops the selection and returns `false`; otherwise `true`.
-    #[allow(clippy::too_many_arguments)] // a pointer event: place, lines, point, mods, clicks
     pub fn press(
         &mut self,
         layout: &Layout,
@@ -310,16 +319,22 @@ impl PropGrid {
             .hit(x, y)
             .filter(|&i| !self.is_heading(i) && i < self.entries.len());
         if hit != self.active {
+            if let Some(e) = self.active.and_then(|i| self.entries.get_mut(i)) {
+                e.value.release();
+            }
             self.clear_selection();
         }
         let Some(i) = hit else {
             return false;
         };
-        let place = layout.places[i];
+        let Some(&place) = layout.place(i) else {
+            return false;
+        };
         self.active = Some(i);
         let whole = self.overflow == Overflow::Ellipsis || !place.value.contains(x, y);
         let value = &mut self.entries[i].value;
         if whole {
+            value.set_lines(lines);
             value.select_all();
         } else {
             value.press(lines, x - place.value.x, y - place.value.y, mods, clicks);
@@ -350,8 +365,15 @@ impl PropGrid {
     /// A key for the grid while it has the keyboard, given to the active value (see
     /// [`SelectableText::key`]): Ctrl+C gives [`Action::Copy`] of its selection, Ctrl+A selects
     /// all of it, the arrows move its caret. With no active value every key is `None`.
+    /// With ellipsized values only Ctrl+C and Ctrl+A are taken: the caret cannot be shown in a
+    /// cut text, so the arrows would pick out a part no one sees.
     pub fn key(&mut self, key: &KeyName, mods: Mods) -> Option<Action> {
         let i = self.active?;
+        if self.overflow == Overflow::Ellipsis
+            && !(mods.ctrl && matches!(key, KeyName::Char('a' | 'c')))
+        {
+            return None;
+        }
         self.entries.get_mut(i)?.value.key(key, mods)
     }
 }
@@ -433,13 +455,15 @@ pub fn draw(p: &mut Painter, pal: &Palette, grid: &PropGrid, layout: &Layout, fo
             );
             continue;
         }
-        p.text(Face::Ui, TEXT, r.x, r.cy(), &e.label, pal.muted, r.w);
+        let label = e.label.lines().next().unwrap_or("");
+        p.text(Face::Ui, TEXT, r.x, r.cy(), label, pal.muted, r.w);
         let v = place.value;
         let shows = focused && grid.active == Some(place.entry);
         match grid.overflow {
             Overflow::Wrap => seltext::draw(p, pal, v, Face::Ui, TEXT, &e.value, shows),
             Overflow::Ellipsis => {
-                let text = p.elide(Face::Ui, TEXT, e.value.text(), v.w);
+                let first = e.value.text().lines().next().unwrap_or("");
+                let text = p.elide(Face::Ui, TEXT, first, v.w);
                 if shows && e.value.has_selection() {
                     let w = p.measure(Face::Ui, TEXT, &text).min(v.w);
                     p.fill_a(Rect::new(v.x, v.y, w, v.h), pal.selection, 0.35);
