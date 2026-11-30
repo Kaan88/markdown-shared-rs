@@ -29,6 +29,8 @@
 //! - the kit's diagonal split of the System card: [`ThemeCard::split`] splits it down the
 //!   middle;
 //! - an "add a colour" swatch: a custom colour is a colour row ([`Form::show_as_colour`]);
+//! - room for what does not fit: a column narrower than a theme card, or more swatches than
+//!   the row holds, overflow it (and the part outside the column takes no clicks);
 //! - colours of the application's own schemes: the caller describes each card
 //!   ([`ThemePreview::new`], or [`ThemePreview::of`] a palette).
 
@@ -37,16 +39,18 @@ use crate::gfx::{Face, Painter, Rect, Rgb, mix};
 use crate::glyph;
 use crate::theme::Palette as Colors;
 
-/// A theme card's width and height.
+/// A theme card's width.
 pub const THEME_CARD_W: f32 = 154.0;
+/// A theme card's height.
 pub const THEME_CARD_H: f32 = 120.0;
 /// The room between two theme cards, two layout previews, and between a row standing on the
 /// page and a card under it.
 pub const PICKER_GAP: f32 = 12.0;
-/// A colour swatch's diameter, and the room between two.
+/// A colour swatch's diameter.
 pub const SWATCH: f32 = 26.0;
+/// The room between two swatches.
 pub const SWATCH_GAP: f32 = 8.0;
-/// A layout preview's picture's height, and the row's room above and below.
+/// A layout preview's picture's height.
 pub const LAYOUT_PREVIEW_H: f32 = 60.0;
 const LAYOUT_PAD_Y: f32 = 12.0;
 const LAYOUT_LABEL: f32 = 16.0;
@@ -206,13 +210,26 @@ impl Form {
             .map(|(_, g)| *g)
     }
 
-    /// Row `i`'s picker, when it is a choice drawn inline as one.
+    /// Row `i`'s picker, when it is a choice drawn inline as one. A mark with no pictures (or
+    /// a row with no options) is none: the row keeps its segments or dropdown.
     pub(super) fn picker(&self, i: usize) -> Option<&Picker> {
         self.inline?;
-        let Some(Row::Choice { id, .. }) = self.rows.get(i) else {
+        let Some(Row::Choice { id, options, .. }) = self.rows.get(i) else {
             return None;
         };
-        self.pickers.iter().find(|(k, _)| k == id).map(|(_, p)| p)
+        self.pickers
+            .iter()
+            .find(|(k, _)| k == id)
+            .map(|(_, p)| p)
+            .filter(|p| p.len() > 0 && !options.is_empty())
+    }
+
+    /// How many options of choice row `i` the keys can reach: the pictures drawn, or all.
+    pub(super) fn choice_len(&self, i: usize) -> usize {
+        match self.picker(i) {
+            Some(_) => self.picker_count(i),
+            None => usize::MAX,
+        }
     }
 
     /// How many options row `i`'s picker draws.
@@ -363,13 +380,17 @@ fn draw_theme_card(
     hovered: bool,
     ring_on: bool,
 ) {
-    if ring_on {
-        focus_ring(p, pal, r, 8.0, pal.page);
-    }
-    // The edge: the accent, two px of it, when chosen.
+    // The edge: the accent, two px of it, when chosen; for the keyboard a third px and a line
+    // of the text colour inside it, all inside the card (a ring outside it would be cut off at
+    // the column's edge).
     if on {
         p.rbox(r, 8.0, pal.accent);
-        p.rbox(r.inset(2.0), 6.0, fill);
+        if ring_on {
+            p.rbox(r.inset(3.0), 5.0, pal.text);
+            p.rbox(r.inset(4.0), 4.0, fill);
+        } else {
+            p.rbox(r.inset(2.0), 6.0, fill);
+        }
     } else {
         let edge = if hovered {
             mix(pal.line, pal.text, 0.3)

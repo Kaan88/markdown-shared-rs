@@ -122,8 +122,8 @@ impl Form {
         self.rows.iter().any(|r| r.id() == Some(id))
     }
 
-    /// The card of group `c` (the `c`th [`Row::Header`]; rows before the first heading are not a
-    /// group here) as last laid out, scrolling included. Empty for a dialog, a group with no
+    /// The (first) card of group `c` (the `c`th [`Row::Header`]; rows before the first heading
+    /// are not a group here; a group cut by theme cards has a card before and after them) as last laid out, scrolling included. Empty for a dialog, a group with no
     /// rows, or no such group.
     pub fn group_rect(&self, c: usize) -> Rect {
         if self.inline.is_none() || !self.geometry_ready() {

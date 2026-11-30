@@ -318,6 +318,14 @@ fn marks_on_rows_of_other_kinds_or_with_too_few_pictures_draw_what_there_is() {
     assert_eq!(f.option_rect(a, 1), Rect::default());
     let t = row_of(&f, THEMES);
     assert_eq!(f.option_rect(t, 0), Rect::default());
+    // The keys reach only the pictures drawn: one swatch, so End and Enter stay on it.
+    f.focus_row(ACCENT);
+    assert_eq!(f.key(&KeyName::End, Mods::default(), None), Outcome::None);
+    assert_eq!(f.key(&KeyName::Right, Mods::default(), None), Outcome::None);
+    assert_eq!(f.key(&KeyName::Enter, Mods::default(), None), Outcome::None);
+    assert_eq!(f.value(ACCENT), Some(Value::Choice(0)));
+    // No theme cards: the row is its segments or dropdown again, with its label's height.
+    assert!(f.rect_of_row(t).h < THEME_CARD_H);
     f.set_rows(rows());
     drawn(&mut f, &DARK, [0; 3], 1.0, PAGE);
     assert_ne!(

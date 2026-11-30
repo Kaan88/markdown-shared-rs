@@ -893,7 +893,8 @@ impl Form {
     }
 
     /// The control of row `i`: its toggle, segmented control, dropdown, stepper, slider (the
-    /// value and the track), text box or button, at the right of the row. Empty for a header.
+    /// value and the track), text box or button, at the right of the row; inline, a row of
+    /// theme cards or layout previews is the whole row inside its padding. Empty for a header.
     pub fn control_rect(&self, i: usize) -> Rect {
         let r = self.row_rect(i);
         let Some(row) = self.rows.get(i) else {
@@ -1092,7 +1093,8 @@ impl Form {
         let Row::Choice { value, options, .. } = &self.rows[i] else {
             return Outcome::None;
         };
-        let n = options.len() as i32;
+        // A row drawn as pictures stops at its last picture.
+        let n = self.choice_len(i).min(options.len()) as i32;
         if n == 0 {
             return Outcome::None;
         }
@@ -1364,7 +1366,7 @@ impl Form {
             KeyName::End => match &self.rows[f] {
                 Row::Number { .. } => self.number_to(f, true),
                 Row::Choice { options, .. } => {
-                    let last = options.len().saturating_sub(1);
+                    let last = self.choice_len(f).min(options.len()).saturating_sub(1);
                     self.pick(f, last)
                 }
                 _ => Outcome::Unused,
