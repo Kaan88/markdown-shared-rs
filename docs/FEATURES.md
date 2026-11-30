@@ -2051,7 +2051,7 @@ explorer_tests` (exit 0; mdshared-ui 1129 passed, 33 ignored; doctests pass). No
 release commands, the `recycle`, `media-session`, `notify`, `host`, `host,a11y` and `term`
 feature clippy/test lines, Linux and macOS. Not seen by a person in a window.
 
-## Lines re-wrapped when the width changes (`Screen::resize_reflow`, 2026-11-26, `feat/t3-reflow`, roadmap T3)
+## Lines re-wrapped when the width changes (`Screen::resize_reflow`, 2026-11-26/30, `feat/t3-reflow`, roadmap T3)
 
 `Screen::resize` cut a line longer than the new width at it, and the cells were gone: a shell's
 history narrowed and widened again came back chopped, and a `vim` on the primary screen lost the
@@ -2059,44 +2059,62 @@ middles of its lines. Lines already carried the `wrapped` flag, set when the tex
 right edge and went on in the line below, so the screen knew which rows were one line of text.
 `Screen::resize_reflow(cols, rows)` uses it: when the width changes it joins every run of wrapped
 rows back into the line of text they were, wraps each again at the new width, and puts the result
-back. It is the behaviour of VTE and kitty (xterm has none); `Screen::resize` is the same call
-without it, so an application that wants the old cut keeps calling `resize`.
+back. It is the behaviour of VTE and kitty (xterm does not reflow); `Screen::resize` is the same
+call without it, so an application that wants the old cut keeps calling `resize`.
 
 The rules:
 
-- A row whose `wrapped` is false ends a line of text, so a hard line break stays where it is;
-  the rows on either side of it are wrapped apart.
+- A row whose `wrapped` is false ends a line of text, so a hard line break stays where it is; the
+  rows on either side of it are wrapped apart. A row that `resize` cut ends its line of text too:
+  the cells that came between went with the cut, and joining the two sides would invent a line
+  nobody wrote (`Line::resize` clears `wrapped` when it takes cells away, which leaves `resize`'s
+  visible grid exactly as it was).
 - Only the cells a line holds text in are text. `Line` records how many there are,
   `Line::text_len`, and every call that writes, inserts, deletes, erases or cuts keeps it in
   step: `print` (what was written is text up to there, a space included), `erase` (erasing the
   tail takes the text with it, erasing inside it does not, which is where `ECH`, `EL` and `ED`
   all come out), `insert_blanks` (`ICH` and the insert mode: the text moves right with its
-  cells, as far as the row holds it), `DCH` (the text loses the cells deleted out of it) and
-  `Line::resize` (a cut row's text is cut too). So the padding of a row is not text, whatever
-  its colour, while a space written where the line broke off, and the spaces up to the cursor,
-  are; a wrap that fell on a space does not grow or lose one, and the empty cell a wide
-  character was moved out of is not text.
+  cells, as far as the row holds it) and `DCH` (the text loses the cells deleted out of it, and
+  the row still goes on in the next one: a delete in a wrapped readline command line is a hole in
+  the line of text, not its end). So the padding of a row is not text, whatever its colour, while
+  a space written where the line broke off, and the spaces up to the cursor, are; a wrap that
+  fell on a space does not grow or lose one, and the empty cell a wide character was moved out of
+  is not text. `DECALN` fills its rows with characters to the last column, so they are text to
+  the edge. The scrollback keeps that distinction in reverse: it drops plain blank cells from the
+  end of a line that does not wrap (as it always did) and keeps every other cell, so a coloured
+  fill, a coloured blank row from `scroll_up` and a DECALN row stay whole in the history even
+  though a reflow of the same screen treats their padding as padding.
 - A character two cells wide is never cut: when it does not fit in the last column of the row
   being built, that column stays empty and the character goes in the row below, exactly as
   writing it at the right edge does. A screen one column wide has no room for any of them, so it
   keeps one cell, as `print` does.
 - The cursor stays on the same character of the same line of text: its place is carried as a
   cell offset into the joined line of text, not as a screen position, and put back at the same
-  offset of the new wrapping. A cursor on the second cell of a wide character counts as after
-  it. A cursor past the end of the text (a prompt) keeps its column as far as the new width has
+  offset of the new wrapping. A cursor on the second cell of a wide character counts as after it.
+  A cursor past the end of the text (a prompt) keeps its column as far as the new width has
   columns for it, and a cursor that hangs past a full row keeps its pending wrap, which is why
-  `Screen::pending()` is public. The saved cursor of `ESC 7`, `CSI s` and mode 1048 is carried
-  the same way, so `ESC 8` and leaving the alternate screen give the same character back.
+  `Screen::pending()` is public. The saved cursor of `ESC 7`, `CSI s` and mode 1048 is carried the
+  same way, so `ESC 8` and leaving the alternate screen give the same character back.
 - The grid holds the bottom of the content, as kitty's does: the empty rows below the last line
   of text (or below the cursor, whichever is lower) are dropped, the rows the new wrapping added
   above them go into the scrollback, up to the scrollback's limit (the oldest are dropped by the
-  ring, as always), and nothing below is thrown away. The cursor's line keeps its row when the
-  text between it and the bottom of the content fits the screen; when that text is taller than
-  the screen it goes into the history and the cursor's row is the top one, which keeps every
-  line. A change of height alone is `resize`'s, which still drops the rows below the cursor.
+  ring, as always), and nothing below is thrown away. Where the content is shorter than the screen
+  the grid starts at the line its old top row showed, so a screen cleared with Ctrl-L keeps its
+  prompt on the first row instead of pulling the history it left behind back onto it.
+- The cursor's row is the row of its line of text whenever that line is one of the last `rows`
+  rows of the content. When the text below the cursor is taller than the screen the reflow cannot
+  have both and it keeps the text: the cursor is reported on the top row, the line it is really on
+  is in the scrollback, and the program's next writes land on a row that is not part of its line.
+  Nothing is lost, but that is not a screen a program can go on drawing into.
+- A change of height alone goes through the same path, so the rows below the cursor are kept as
+  they are when the width changes: nothing is cut.
 - The alternate screen is not reflowed: it is a picture the program drew cell by cell, and it is
   cut and padded exactly as `resize` does. The primary screen behind it is a text, though, and is
-  joined, wrapped and renumbered as if it were shown, its cursor and saved places included.
+  joined, wrapped and renumbered as if it were shown, its cursor and saved places included. For
+  modes 47 and 1047, which save no cursor of their own, the main screen comes back to the cursor
+  it had when the alternate screen was entered (kept in `main_col` and `main_pending` beside
+  `main_row`), not to the alternate screen's and not to a stale `ESC 7`; mode 1049 restores its
+  saved place, which the re-wrap carried.
 - The scroll region becomes the whole screen, the tab stops reach the new columns, and every row
   is marked changed.
 - A selection cannot survive it: its line numbers and columns point into a buffer that was
@@ -2107,18 +2125,30 @@ The rules:
   remapping is offered.
 - A caller that was scrolled back keeps its place by asking: `resize_reflow_anchored(cols, rows,
   Some(line))` is the same call and returns where the content that was at that absolute line is
-  now (`None` when the ring dropped it), and `termview::View::at_line(screen, line)` puts the
-  view back on it. `termview`'s module example shows the pair.
+  now - the number it had before the re-wrap, read from the ring's count before the re-wrap - and
+  `None` when the ring let the line go, when the anchor is past the end of the buffer, and when
+  the re-wrap pushed it out of the history. It never clamps an answer onto another line.
+  `termview::View::at_line(screen, line)` puts the view back on it, and `View::top_line` is the
+  line to ask about; the termview example anchors only when the view is scrolled back, so a live
+  view stays pinned to the bottom.
+
+Resizing while a window is dragged. Each reflow joins and wraps the whole scrollback again, and a
+scrollback that grows past its limit at an intermediate width loses its oldest lines for good, so
+the doc on `resize_reflow_anchored` and the termview example say: leave the screen and the
+pseudo-terminal at the size they had during the drag and reflow once when it settles (or reflow at
+every step, telling both the same size each time). Never mix `resize` and `resize_reflow` - a cut
+row no longer splices, but it still lost the cells the cut took.
 
 The new private module `reflow` holds the joining and wrapping as a pure function
 (`reflow::reflow(lines, spots, cols)`), so the rules are tested without a `Screen`: it takes the
-lines and the places to carry (the cursor, the saved cursor, the caller's anchor) and returns the
-new lines and where each place landed. `Line` gained `text_len`, `from_cells`, `take_cells` and
-crate-visible fields; `Screen` gained `resize_reflow`, `resize_reflow_anchored`, `pending` and
-the crate-visible `reflows`; `termview::View` gained `at_line`. No public signature changed and
-no dependency was added. `screen.rs` was split on the way into `line.rs` (`Color`, `Attrs`,
-`Cell`, `Line`), `screen/size.rs` and `screen/dispatch.rs`, every file under a thousand lines,
-with the public paths re-exported unchanged.
+lines and the places to carry (the cursor, the saved cursor, the caller's anchor and the screen's
+old top row) and returns the new lines and where each place landed. `Line` gained `text_len`,
+`from_cells`, `take_cells` and crate-visible fields; `Screen` gained `resize_reflow`,
+`resize_reflow_anchored`, `pending` and the crate-visible `reflows`; `termview::View` gained
+`at_line` and `top_line`. No public signature changed and no dependency was added. `screen.rs` was
+split into `line.rs` (`Color`, `Attrs`, `Cell`, `Line`), `screen/mod.rs`, `screen/size.rs` and
+`screen/dispatch.rs`, every file under a thousand lines, with the public paths re-exported
+unchanged.
 
 Tests. In `reflow::tests`, against the pure function: `a_wrap_is_joined_and_wrapped_again_at_the_new_width`,
 `a_hard_break_ends_a_run_and_the_blank_cells_at_an_end_are_not_text`,
@@ -2126,69 +2156,88 @@ Tests. In `reflow::tests`, against the pure function: `a_wrap_is_joined_and_wrap
 `a_wide_character_at_the_edge_moves_down_and_is_never_cut` and
 `a_cursor_past_the_end_of_a_full_row_keeps_its_pending_wrap`. In `reflow_tests`, against a
 `Screen`: `narrowing_and_widening_again_gives_back_the_same_lines`,
-`the_cursor_stays_on_the_same_character_of_the_same_line`, `a_hard_break_stays_where_it_is`,
+`the_cursor_stays_on_the_same_character_of_the_same_line`,
+`a_hard_break_stays_where_it_is`,
 `a_wide_character_at_the_edge_is_padded_off_and_never_cut`,
 `the_scrollback_is_reflowed_and_the_ring_keeps_its_limit`,
 `the_alternate_screen_is_cut_and_the_main_screen_behind_it_is_reflowed`,
-`a_change_of_height_alone_is_what_it_was`, the four cases the review found
+`a_change_of_height_alone_keeps_the_lines_and_cuts_nothing`, the review's cases
 (`a_character_inserted_at_the_start_of_a_wrapped_row_survives_a_reflow`,
 `inserting_at_the_start_of_a_row_does_not_split_a_wide_character`,
 `a_narrowing_behind_the_alternate_screen_keeps_the_whole_line`,
-`a_widening_behind_the_alternate_screen_does_not_grow_spaces`), the saved cursor's two
-(`the_saved_cursor_follows_its_text_through_a_reflow`,
-`the_main_screen_behind_the_alternate_one_is_reflowed_with_its_saved_cursor`), the anchoring
-three (`the_text_below_the_cursor_is_kept_and_the_overflow_goes_into_the_scrollback`,
-`an_anchor_line_is_reported_where_its_text_went`,
-`an_anchor_line_the_ring_dropped_is_not_reported`), a script of the operations the review named
-with a resize after each (`ich_irm_ech_and_cursor_moves_keep_the_text_through_resizes`, which
-walks ICH, DCH, the insert mode, ECH, a cursor move and EL and asserts the exact text), and the
-random one: `the_text_the_test_wrote_survives_a_random_sequence_of_resizes` writes its own lines
-(`a` to `z`, spaces, wide characters, some in a red background), moves the cursor into the middle
-of the content now and then, enters and leaves the alternate screen, resizes the width two to
-three times on a twenty-row ring limit, and compares the screen with the text it wrote - not with
-anything read from the screen - allowing only that the ring may have dropped whole rows from the
-front, and, when nothing was dropped, that coming back to the first width gives every line
-character for character, spaces included. In `select::tests`,
+`a_widening_behind_the_alternate_screen_does_not_grow_spaces`, and from the second review
+`a_coloured_fill_stays_in_the_scrollback_with_no_resize`,
+`a_cut_row_is_no_longer_one_line_of_text`, `the_anchor_is_the_number_the_line_had_when_the_ring_overflowed`,
+`an_anchor_line_the_ring_lets_go_is_not_reported`,
+`a_cleared_screen_keeps_its_prompt_on_the_top_row`,
+`a_height_change_keeps_the_rows_below_the_cursor`,
+`a_delete_in_a_wrapped_row_leaves_it_one_line_of_text`,
+`decaln_fills_the_rows_with_text`,
+`mode_1047_without_a_saved_place_keeps_the_main_screens_own_cursor`), the saved cursor's two, the
+anchoring two, a script of the operations (`ich_irm_ech_and_cursor_moves_keep_the_text_through_resizes`,
+which walks ICH, DCH, the insert mode, ECH, a cursor move and EL with a resize after each and
+asserts the exact text), and two random ones:
+`the_text_the_test_wrote_survives_a_random_sequence_of_resizes` writes its own lines (`a` to `z`,
+spaces, wide characters, some in a red background), moves the cursor into the middle of the content
+and saves a place now and then, enters and leaves the alternate screen, resizes the width two to
+three times (a quarter of the rounds with a roomy ring limit, the rest at twenty rows), and
+compares the screen with the text it wrote - not with anything read from the screen - allowing
+only that the ring may have dropped whole rows from the front, that a line that ends keeps no
+trailing blanks (which the history has always dropped), and that the character under the cursor is
+compared while the whole text fits the screen and the cursor is not pending; when nothing was
+dropped, coming back to the first width gives every line character for character.
+`every_edit_the_test_makes_leaves_the_line_it_expects` makes one random edit a round (ICH, DCH,
+ECH, IRM, EL in a colour, a plain write) on a fresh line, models it with a plain `Vec<char>`, and
+compares the exact line at its own width, at a narrow one and back. In `select::tests`,
 `a_reflow_of_the_width_drops_a_selection_and_a_change_of_height_does_not`. In `mdshared-ui`,
 `termview::tests::a_scrolled_back_view_stays_on_its_text_through_a_reflow`.
 
-Fail-before evidence, each fix with the test that fails without it: with `resize_reflow`'s body
-replaced by `self.resize(cols, rows)`, the seven tests that assert the new behaviour failed and
-the two "unchanged" ones passed; with the reflow count taken out of `is_intact`, the selection
-test failed on `assert!(!sel.follow(&s))`; at the branch's first commit (in a worktree, with the
-tests copied in), the four review cases failed with the symptoms the review reported
-(`" ab漢"` for `" abc漢"`, `('漢', false)` for `('漢', true)`, `"ab漢"` for `"abc漢"`,
-`"abcd    ef"` for `"abcdefgh"`), and they failed again here when the `ICH` bookkeeping and the
-`Line::resize` bookkeeping were removed one at a time; with the saved place left where it was,
-the two saved-cursor tests failed (the cursor on the prompt's first row, column 5); with the
-alternate screen sent back through `resize`, the two main-screen tests failed,
-`["main linng", "second"]` for `["main line that is long", "second"]`; with the grid put where
-the cursor is rather than at the bottom of the content, the anchoring test failed with
-`["aaaaaaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbbbbbb", "cccccccccc"]` of six lines.
+Fail-before evidence, each fix with the test that fails without it. Replacing `resize_reflow`'s
+body with `self.resize(cols, rows)` failed seven tests (the two "unchanged" ones passed); taking
+the reflow count out of `is_intact` failed the selection test on `assert!(!sel.follow(&s))`; at
+the branch's first commit the four review cases failed with the symptoms reported (`" ab漢"` for
+`" abc漢"`, `('漢', false)` for `('漢', true)`, `"ab漢"` for `"abc漢"`, `"abcd    ef"` for
+`"abcdefgh"`); leaving the saved place where it was failed both saved-cursor tests; sending the
+alternate screen back through `resize` failed both main-screen tests (`["main linng", "second"]`);
+putting the grid where the cursor is rather than at the bottom of the content failed the anchoring
+test (`["aaaaaaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbbbbbb", "cccccccccc"]` of six lines). From the
+second review, one fix reverted at a time: `push_scrollback` cutting at `text_len` failed
+`a_coloured_fill_stays_in_the_scrollback_with_no_resize` (`left: 2, right: 10` cells); reading
+`self.dropped` after the re-wrap failed the anchor test (`left: None` for `Some("cccc")`); a
+`Line::resize` that keeps `wrapped` failed the cut-row test (`["abcdefghijuvwxyz"]` for
+`["abcdefghij", "uvwxyz"]`); dropping the old top line from the grid's start failed the Ctrl-L test
+(`"one"` on row 0 for `"$"`); DECALN built with `Line::blank` failed its test (`[]` for
+`["EEEE", "EEEE", "EEEE"]`); modes 47/1047 without the main cursor failed theirs ((1,5) for (1,2));
+a `DCH` that clears `wrapped` failed the readline test; and routing a height-only change back
+through `resize` failed `a_height_change_keeps_the_rows_below_the_cursor` (`["one", "two",
+"three"]` for `["one", "two", "three", "four"]`).
 
-Run on Windows, debug: `cargo fmt --all --check` (exit 0); `cargo clippy --workspace
---all-targets --features mdshared-ui/host,mdshared-ui/a11y -- -D warnings` (exit 0); `cargo
-clippy -p mdshared-ui --all-targets --features term -- -D warnings` (exit 0); `cargo test
---workspace --features mdshared-ui/host,mdshared-ui/a11y --no-fail-fast -- --skip
-explorer_tests` (exit 0; mdshared-term 74 passed and its doctest, mdshared-ui 1148 passed, 34
-ignored, 4 filtered); `cargo test -p mdshared-ui --features term termview` (exit 0). Not run: the
-release commands, the `recycle`, `media-session`, `notify`, `host` and `host,a11y` feature lines,
-Linux and macOS. Not driven by an application: no window calls `resize_reflow` yet, so it is not
-seen by a person.
+Run on Windows, debug: `cargo fmt --all --check` (exit 0); `cargo clippy --workspace --all-targets
+--features mdshared-ui/host,mdshared-ui/a11y -- -D warnings` (exit 0, after the one-line test fix
+in `sections_tests.rs` that the toolchain's newer clippy asked for); `cargo clippy -p mdshared-ui
+--all-targets --features term -- -D warnings` (exit 0); `cargo test -p mdshared-term --lib` (86
+passed) and `cargo test -p mdshared-ui --features term termview` (43 passed, 2 ignored). The
+workspace test run passed every target except one: `mdshared-app`'s
+`updater::tests::a_cargo_build_does_not_update_itself` fails on this machine, in both the custom
+and the default target directory, with the same commit as before this round began, reporting the
+app's path under `target/debug/build/mdshared-app/<hash>/out/` where `installed_files` looks for
+`debug`, `deps` or `release`; nothing under `crates/mdshared-app` changed on this branch, and the
+run passed this morning before the machine's toolchain became rustc 1.100.0 (CI pins 1.99.1), which
+is the likeliest cause and is not fixed here. Not run: the release commands, the `recycle`,
+`media-session`, `notify`, `host` and `host,a11y` feature lines, Linux and macOS. Not driven by an
+application: no window calls `resize_reflow` yet, so it is not seen by a person.
 
 Known limits, for later:
 
-- **The scrollback's limit counts rows, not lines of text.** A window dragged narrower step by
-  step re-wraps the whole history at every step, and at a narrow width the rows can pass the
-  limit, which drops the oldest lines for good: coming back to the wide width cannot bring them
-  back. Callers should use `resize` while the drag is going on and `resize_reflow_anchored` once
-  when it settles, which the method's doc and `termview`'s example say; keeping the history as
-  lines of text rather than rows would fix it for good.
-- **A height-only resize still drops the rows below the cursor.** That is `resize`'s behaviour,
-  kept as it was; only a change of width goes through the reflow, which keeps them.
-- **A screen one column wide keeps a wide character in one cell**, as writing it there does, so
-  going through one column and back loses its width.
-- **The cursor's row when the text below it is taller than the screen.** Every line is kept, but
-  the cursor's line goes above the grid and its row is reported as the top one.
+- **The scrollback's limit counts rows, not lines of text.** A window reflowed at every step of a
+  drag re-wraps the whole history at every step, and at a narrow width the rows can pass the limit,
+  which drops the oldest lines for good. Callers should resize once the drag settles (or keep the
+  pseudo-terminal in step, so what is on the screen is what the program drew); keeping the history
+  as lines of text rather than rows would fix it for good.
+- **A cursor more than a screen above the bottom of the content.** The text is kept and the cursor
+  is reported on the top row, off its own line, as described above.
+- **A screen one column wide keeps a wide character in one cell**, as writing it there does.
 - **A selection is dropped, not remapped**, and the place a view scrolled back holds has to be
   asked for with an anchor: `Screen` keeps no view of its own.
+- **Mixing `resize` and `resize_reflow`** loses the cells the cut took, though it no longer
+  splices what is left into one line.
