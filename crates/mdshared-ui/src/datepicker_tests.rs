@@ -478,3 +478,14 @@ fn the_calendar_stays_inside_the_range_of_dates_at_both_ends() {
         assert!(cal.days(6).windows(2).all(|w| w[1] > w[0]));
     }
 }
+
+#[test]
+fn hours_twenty_to_twenty_three_take_two_digits() {
+    for (second, hour) in [('0', 20), ('1', 21), ('2', 22), ('3', 23)] {
+        let mut picker = DatePicker::new(None).with_time(Time::new(8, 30).unwrap());
+        picker.time_key(&KeyName::Char('2'), Mods::default());
+        picker.time_key(&KeyName::Char(second), Mods::default());
+        assert_eq!(picker.time(), Time::new(hour, 30));
+        assert_eq!(picker.time_part(), TimePart::Minute);
+    }
+}
