@@ -102,6 +102,7 @@ pub mod textfield;
 pub mod theme;
 pub mod thumbs;
 pub mod toggle;
+pub mod tokenfield;
 pub mod tokens;
 pub mod tooltip;
 pub mod tray;
