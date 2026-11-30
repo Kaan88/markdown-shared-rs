@@ -76,9 +76,17 @@ impl Toast {
         &self.text
     }
 
+    /// Whether the toast is text alone, placed and drawn as [`Bubble::toast`] is.
+    fn plain(&self) -> bool {
+        self.glyph.is_none() && self.action.is_none() && self.countdown.is_none() && !self.closable
+    }
+
     /// The toast placed with its bottom edge at `bottom`, centred on `cx`, at most `max_w`
-    /// wide: the text is cut first when it does not fit. A width that is not finite is taken
-    /// as zero, which leaves the least toast.
+    /// wide: the text is cut first when it does not fit. When even the parts other than the text
+    /// do not fit, the card is as wide as they need, past `max_w`, so no part leaves it. A
+    /// countdown keeps the room of two digits at least, so the card does not jump sideways as
+    /// it counts down from 10 to 9. A toast of text alone is placed as [`Bubble::toast`] places
+    /// one. A width that is not finite is taken as zero; so are `cx` and `bottom`.
     pub fn place(&self, p: &mut Painter, cx: f32, bottom: f32, max_w: f32) -> RichToast {
         let max_w = if max_w.is_finite() {
             max_w.max(0.0)
@@ -86,25 +94,63 @@ impl Toast {
             0.0
         };
         let (cx, bottom) = (finite(cx), finite(bottom));
-        let glyph_w = if self.glyph.is_some() {
-            16.0 + TOAST_GAP
+        let measured = p.measure(Face::Ui, 13.0, &self.text);
+        if self.plain() {
+            let w = (measured + 2.0 * TOAST_PAD).min(max_w).max(80.0);
+            let rect = Rect::new(
+                (cx - w / 2.0).round(),
+                (bottom - TOAST_H).round(),
+                w.round(),
+                TOAST_H,
+            );
+            return RichToast {
+                toast: self.clone(),
+                rect,
+                glyph: None,
+                text: rect.inset(10.0),
+                action: None,
+                countdown: None,
+                close: None,
+            };
+        }
+        let action_w = self
+            .action
+            .as_deref()
+            .map_or(0.0, |a| p.measure(Face::Semibold, 13.0, a).ceil());
+        let count = self.countdown.map(|s| format!("{s} s"));
+        let count_w = self.countdown.map_or(0.0, |s| {
+            let digits = s.to_string().len().max(2);
+            let wide = format!("{} s", "8".repeat(digits));
+            let real = format!("{s} s");
+            p.measure(Face::Ui, 12.0, &wide)
+                .max(p.measure(Face::Ui, 12.0, &real))
+                .ceil()
+        });
+        let close_w = if self.closable {
+            CLOSE - 8.0 + TOAST_GAP
         } else {
             0.0
         };
-        let action_w = self.action.as_deref().map_or(0.0, |a| {
-            p.measure(Face::Semibold, 13.0, a).ceil() + TOAST_GAP
-        });
-        let count = self.countdown.map(|s| format!("{s} s"));
-        let count_w = count
-            .as_deref()
-            .map_or(0.0, |c| p.measure(Face::Ui, 12.0, c).ceil() + TOAST_GAP);
-        let close_w = if self.closable { CLOSE + 8.0 } else { 0.0 };
-        let fixed = 2.0 * TOAST_PAD + glyph_w + action_w + count_w + close_w;
-        let text_w = p
-            .measure(Face::Ui, 13.0, &self.text)
-            .ceil()
-            .min((max_w - fixed).max(0.0));
-        let w = (fixed + text_w).max(80.0).min(max_w.max(80.0)).round();
+        // The parts in a row with a gap between each two: the glyph, the text, the action and
+        // the countdown; then the close button, whose square reaches 8 px into the padding.
+        let parts = [
+            self.glyph.map(|_| 16.0),
+            self.action.as_ref().map(|_| action_w),
+            self.countdown.map(|_| count_w),
+        ];
+        let others: f32 = parts.iter().flatten().sum();
+        let n = parts.iter().flatten().count();
+        let has_text = !self.text.is_empty();
+        let gaps = |text: bool| (n + text as usize).saturating_sub(1) as f32 * TOAST_GAP;
+        let fixed = 2.0 * TOAST_PAD + others + close_w;
+        let text_w = if has_text {
+            measured.ceil().min((max_w - fixed - gaps(true)).max(0.0))
+        } else {
+            0.0
+        };
+        let show_text = has_text && text_w > 0.0;
+        let need = fixed + gaps(show_text) + text_w;
+        let w = need.max(80.0).min(max_w.max(80.0)).max(need).round();
         let rect = Rect::new(
             (cx - w / 2.0).round(),
             (bottom - TOAST_H).round(),
@@ -113,22 +159,37 @@ impl Toast {
         );
         let mut x = rect.x + TOAST_PAD;
         let cy = rect.cy();
-        let glyph = self.glyph.map(|_| {
-            let r = Rect::new(x, cy - 8.0, 16.0, 16.0);
-            x += glyph_w;
-            r
-        });
-        let text = Rect::new(x, rect.y, text_w, TOAST_H);
-        x += text_w + if text_w > 0.0 { TOAST_GAP } else { 0.0 };
+        let mut first = true;
+        let mut step = |x: &mut f32, w: f32| {
+            if !first {
+                *x += TOAST_GAP;
+            }
+            first = false;
+            let at = *x;
+            *x += w;
+            at
+        };
+        let glyph = self
+            .glyph
+            .map(|_| Rect::new(step(&mut x, 16.0), cy - 8.0, 16.0, 16.0));
+        let text = if show_text {
+            Rect::new(step(&mut x, text_w), rect.y, text_w, TOAST_H)
+        } else {
+            Rect::new(x, rect.y, 0.0, TOAST_H)
+        };
         let action = self.action.as_ref().map(|_| {
-            let r = Rect::new(x - 4.0, cy - 12.0, action_w - TOAST_GAP + 8.0, 24.0);
-            x += action_w;
-            r
+            Rect::new(
+                step(&mut x, action_w) - 4.0,
+                cy - 12.0,
+                action_w + 8.0,
+                24.0,
+            )
         });
         let countdown = count.map(|c| {
-            let r = Rect::new(x, rect.y, count_w - TOAST_GAP, TOAST_H);
-            x += count_w;
-            (r, c)
+            (
+                Rect::new(step(&mut x, count_w), rect.y, count_w, TOAST_H),
+                c,
+            )
         });
         let close = self.closable.then(|| {
             Rect::new(
@@ -228,6 +289,12 @@ impl RichToast {
         if !(r.w > 0.0 && r.x.is_finite() && r.y.is_finite()) {
             return;
         }
+        if self.toast.plain() {
+            // Text alone: the plain toast, pixel for pixel.
+            let mut b = self.bubble();
+            b.text = self.toast.text.clone();
+            return b.draw(p, pal);
+        }
         self.bubble().draw(p, pal);
         let cy = r.cy();
         if let (Some(g), Some(glyph)) = (self.glyph, self.toast.glyph) {
@@ -296,9 +363,10 @@ impl Bubble {
 }
 
 /// A [`Stack`] for [`toast_stack`]: at most [`STACK_MAX`] shown, entering and leaving by the
-/// stack's own motions ([`crate::anim::fluent`]'s enter and exit).
+/// stack's own motions ([`crate::anim::fluent`]'s enter and exit), a new toast entering once
+/// the ones above have lifted ([`Stack::with_wait_for_lift`]).
 pub fn toast_stack_new() -> Stack<Toast> {
-    Stack::new().with_max(STACK_MAX)
+    Stack::new().with_max(STACK_MAX).with_wait_for_lift()
 }
 
 /// Lays out and draws the toasts of `stack` at the bottom centre of `page`, the newest at the
@@ -320,6 +388,7 @@ pub fn toast_stack(
     hover: Option<(u64, ToastHit)>,
 ) -> Vec<(u64, RichToast)> {
     let mut out = Vec::new();
+    let mut ts = Vec::new();
     for shown in stack.frame(anim, id, |_| TOAST_H, STACK_GAP) {
         let placed = shown.item.place(
             p,
@@ -327,9 +396,13 @@ pub fn toast_stack(
             page.bottom() - BOTTOM - shown.lift,
             page.w - 32.0,
         );
-        let h = hover.filter(|(k, _)| *k == shown.key).map(|(_, h)| h);
-        placed.draw_presence(p, pal, shown.t, h);
+        ts.push(shown.t);
         out.push((shown.key, placed));
+    }
+    // From the top down, so that each toast's shadow falls behind the one below it, not on it.
+    for ((key, placed), t) in out.iter().zip(&ts).rev() {
+        let h = hover.filter(|(k, _)| k == key).map(|(_, h)| h);
+        placed.draw_presence(p, pal, *t, h);
     }
     out
 }
