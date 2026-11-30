@@ -98,7 +98,7 @@ pub(crate) fn resolve(host: &str, port: u16, deadline: Instant) -> Result<Vec<So
 }
 
 /// The most resolver threads that may be running at once, abandoned ones included.
-const MAX_RESOLVERS: usize = 8;
+const MAX_RESOLVERS: usize = 32;
 
 /// How many resolver threads are running: started by [`find`], not yet returned from the system
 /// resolver. A thread whose caller gave up at its deadline still counts until it ends.
@@ -225,11 +225,6 @@ mod tests {
             assert!(matches!(r, Err(Error::Timeout)));
         }
         assert_eq!(STUCK.load(Ordering::SeqCst), LIMIT);
-        assert_eq!(
-            STARTED.load(Ordering::SeqCst),
-            LIMIT,
-            "no thread past the limit"
-        );
         // The outage ends: the threads return and the places come back.
         *OPEN.lock().unwrap() = true;
         let end = Instant::now() + std::time::Duration::from_secs(10);
@@ -237,6 +232,12 @@ mod tests {
             assert!(Instant::now() < end, "the stuck threads did not end");
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
+        // Read here: a place is given back only after its resolver ran, so this is exact.
+        assert_eq!(
+            STARTED.load(Ordering::SeqCst),
+            LIMIT,
+            "no thread past the limit"
+        );
         let r = find_with(
             "ok.invalid",
             80,
