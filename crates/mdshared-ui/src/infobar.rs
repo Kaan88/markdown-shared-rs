@@ -1,5 +1,6 @@
 //! An InfoBar in WinUI's sense: a tinted card that says something at one of four severities,
-//! with a semibold title, a message that wraps, up to two action buttons and a close button.
+//! with a semibold title, a message that wraps, up to two action buttons (more, of chosen kinds,
+//! opt in) and a close button.
 //! Several of them stack one under the other inside any rectangle, so they can sit in a page as
 //! well as across the top of a window.
 //!
@@ -63,7 +64,8 @@ pub const MIN_INLINE_TEXT: f32 = 160.0;
 pub const MAX_SLOT: f32 = 400.0;
 /// The padding inside a bar, at every side.
 pub const PAD: f32 = 12.0;
-/// The gap between the message and the row of action buttons, and between two of them.
+/// The gap between the message and the row of action buttons, between two of them, between
+/// two rows of them, and above a slot.
 pub const GAP: f32 = 8.0;
 /// The gap [`stack_layout`] leaves between one bar and the next.
 pub const STACK_GAP: f32 = 8.0;
@@ -196,7 +198,8 @@ pub struct Look {
     pub high_contrast: bool,
 }
 
-/// An InfoBar's data:its severity, a title, a message, up to [`MAX_ACTIONS`] actions and
+/// An InfoBar's data: its severity, a title, a message, up to [`MAX_ACTIONS`] actions (or
+/// [`MAX_KIND_ACTIONS`] with [`InfoBar::action_with`]) and
 /// whether it can be closed.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct InfoBar {
@@ -239,8 +242,8 @@ impl InfoBar {
         }
     }
 
-    /// Adds an action button with `id` and `label`. A third and later call adds nothing: a bar
-    /// has room for two.
+    /// Adds an action button with `id` and `label`. It adds nothing once the bar has two actions
+    /// of any kind: a bar built this way has room for two.
     pub fn action(mut self, id: u32, label: impl Into<String>) -> InfoBar {
         if self.actions.len() < MAX_ACTIONS {
             if !self.kinds.is_empty() {
@@ -621,7 +624,9 @@ pub fn severity_colors_in(
 ///
 /// The card is filled and framed in the severity's colours, the glyph is drawn at the left, the
 /// title in the semibold face, the message wrapped below it and the actions right-aligned under
-/// it; the first action is filled with the accent and the second is quiet. With `closable`, a
+/// it; the first action is filled with the accent and the second is quiet. A bar that opted in
+/// draws its actions by their [`ActionKind`], on the title row when [`InfoBar::inline_actions`]
+/// fits them, and its meta line in the muted colour under the message. With `closable`, a
 /// cross sits at the top right and takes the close hover. Everything is clipped to `rect`, so a
 /// bar squeezed shorter than its content loses the bottom rather than drawing over what is
 /// below it.

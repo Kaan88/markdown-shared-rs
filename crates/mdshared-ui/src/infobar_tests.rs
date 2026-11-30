@@ -1113,3 +1113,108 @@ fn infobar_layout_sheet() {
         }
     }
 }
+
+/// The layout before the opt-in options, copied: the height and the action rectangles.
+fn old_layout(bar: &InfoBar, p: &mut Painter, rect: Rect) -> (f32, Vec<Rect>, Option<Rect>) {
+    let closable = bar.is_closable();
+    let close = closable.then(|| {
+        Rect::new(
+            rect.right() - PAD - CLOSE_SIZE,
+            rect.y + PAD,
+            CLOSE_SIZE,
+            CLOSE_SIZE,
+        )
+    });
+    let reserved = if close.is_some() {
+        CLOSE_SIZE + 4.0
+    } else {
+        0.0
+    };
+    let text_x = rect.x + PAD + ICON + GAP;
+    let text_w = (rect.right() - PAD - reserved - text_x).max(0.0);
+    let title_h = if bar.title().is_empty() { 0.0 } else { 18.0 };
+    let message_top = rect.y + PAD + title_h + if title_h > 0.0 { 2.0 } else { 0.0 };
+    let message_h = p.paragraph_height(Face::Ui, 12.5, text_w, bar.message());
+    let mut actions_top =
+        message_top + message_h + if bar.actions().is_empty() { 0.0 } else { GAP };
+    if close.is_some() {
+        actions_top = actions_top.max(rect.y + PAD + CLOSE_SIZE + GAP);
+    }
+    let widths: Vec<f32> = bar
+        .actions()
+        .iter()
+        .map(|a| bar_button_w(p, &a.label))
+        .collect();
+    let total = widths.iter().sum::<f32>() + GAP * widths.len().saturating_sub(1) as f32;
+    let mut x = (rect.right() - PAD - total).max(rect.x + PAD);
+    let mut actions = Vec::new();
+    for w in &widths {
+        actions.push(Rect::new(x, actions_top, *w, ACTION_H));
+        x += w + GAP;
+    }
+    let content = if bar.actions().is_empty() {
+        (message_top - rect.y) + message_h
+    } else {
+        (actions_top - rect.y) + ACTION_H
+    };
+    let lowest = content.max(PAD + if closable { CLOSE_SIZE } else { 0.0 });
+    (lowest + PAD, actions, close)
+}
+
+#[test]
+fn a_bar_without_the_new_options_lays_out_as_the_old_code_did() {
+    let (mut bmp, mut gfx) = scratch();
+    let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
+    let bars = [
+        sample(),
+        sample().action(1, "Install"),
+        sample()
+            .action(1, "Install now")
+            .action(2, "Later, when it closes"),
+        sample()
+            .closable(false)
+            .action(1, "Install")
+            .action(2, "Later"),
+        InfoBar::new(Severity::Error, "", "").action(1, "Retry"),
+        InfoBar::new(Severity::Warning, "Title only", ""),
+    ];
+    for bar in &bars {
+        for w in [0.0, 40.0, 60.0, 120.0, 180.0, 260.0, 420.0, 900.0] {
+            let h = bar.height(&mut p, w);
+            let r = Rect::new(3.0, 5.0, w, h);
+            let (oh, actions, close) = old_layout(bar, &mut p, r);
+            assert_eq!(h, oh, "height at {w}");
+            let parts = bar.parts(&mut p, r);
+            let now: Vec<Rect> = parts.actions.iter().map(|(_, a)| *a).collect();
+            assert_eq!(now, actions, "actions at {w}");
+            assert_eq!(parts.close, close);
+        }
+    }
+}
+
+#[test]
+fn a_title_wider_than_the_column_beside_the_actions_puts_them_below() {
+    let (mut bmp, mut gfx) = scratch();
+    let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
+    let wide_title = InfoBar::new(
+        Severity::Info,
+        "A title long enough to need the whole width of the bar on its own line and then some more words",
+        "Short.",
+    )
+    .inline_actions(true)
+    .action_with(1, "Open", ActionKind::Secondary);
+    let w = 560.0;
+    let r = Rect::new(0.0, 0.0, w, wide_title.height(&mut p, w));
+    assert!(!wide_title.actions_inline(&mut p, r));
+    // With meta and a slot, inline actions keep the narrower column for all the text.
+    let bar = invitation()
+        .inline_actions(true)
+        .meta("Thursday")
+        .slot(20.0);
+    let r = Rect::new(0.0, 0.0, 720.0, bar.height(&mut p, 720.0));
+    assert!(bar.actions_inline(&mut p, r));
+    let s = bar.slot_rect(&mut p, r).unwrap();
+    let first = bar.parts(&mut p, r).actions[0].1;
+    assert!(s.right() + GAP <= first.x + 0.01);
+    assert_eq!(s.bottom(), r.bottom() - PAD);
+}
