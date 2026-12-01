@@ -427,19 +427,76 @@ fn is_delimiter_row(line: &str) -> bool {
 /// heading (with a setext underline), each table and each paragraph. Blank lines outside a fence
 /// are in none.
 fn blocks(doc: &dyn Lines, total: usize, heads: &[usize]) -> Vec<Block> {
-    blocks_with_opaque(doc, total, heads, &[])
+    blocks_with_opaque(doc, total, heads, &[], false)
 }
 
+/// The column of a list item's marker (`-`, `*`, `+`, or one to nine digits and `.` or `)`,
+/// followed by a space, a tab or the end of the line), counting a tab as four columns. Not a
+/// thematic break such as `- - -` or `* * *`.
+pub(crate) fn list_item_column(line: &str) -> Option<usize> {
+    let mut column = 0usize;
+    let mut rest = line;
+    while let Some(c) = rest.chars().next() {
+        match c {
+            ' ' => column += 1,
+            '\t' => column += 4 - column % 4,
+            _ => break,
+        }
+        rest = &rest[1..];
+    }
+    let marker = rest.bytes().take_while(u8::is_ascii_digit).count();
+    let after = match rest.as_bytes().get(marker) {
+        Some(b'.' | b')') if (1..=9).contains(&marker) => &rest[marker + 1..],
+        Some(b'-' | b'*' | b'+') if marker == 0 => {
+            let bullet = rest.as_bytes()[0];
+            let only = rest.bytes().filter(|b| *b != b' ' && *b != b'\t');
+            if rest.bytes().filter(|b| *b == bullet).count() >= 3
+                && only.clone().all(|b| b == bullet)
+            {
+                return None;
+            }
+            &rest[1..]
+        }
+        _ => return None,
+    };
+    (after.is_empty() || after.starts_with([' ', '\t'])).then_some(column)
+}
+
+/// A list item line's marker, for a line [`list_item_column`] takes: the bullet (`-`, `*`, `+`)
+/// or the ordered delimiter (`.`, `)`), and whether the item could start a list in the middle of
+/// a paragraph. CommonMark lets it only when it has text after the marker and, if ordered, is
+/// numbered 1: "born in" over "1984. He" is one paragraph, and so is "a" over "*".
+fn item_marker(line: &str) -> (u8, bool) {
+    let rest = line.trim_start_matches([' ', '\t']);
+    let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+    let kind = rest.as_bytes().get(digits).copied().unwrap_or(0);
+    let one = digits == 0 || rest[..digits].trim_start_matches('0') == "1";
+    let text = rest
+        .get(digits.saturating_add(1)..)
+        .is_some_and(|after| !is_blank(after));
+    (kind, one && text)
+}
+
+/// With `items`, a list item whose marker is no deeper than the first item of the run it is in
+/// (or indented at most three columns, after a paragraph) starts a block of its own, so a tight
+/// list is one block per item (with its continuation lines and deeper items) rather than one
+/// paragraph. An item that would start a new list (after a paragraph, or with another bullet or
+/// delimiter than the run's first item) must also be able to interrupt a paragraph (see
+/// [`item_marker`]); otherwise it is a continuation line. The filing task asks for this; the
+/// split does not.
 fn blocks_with_opaque(
     doc: &dyn Lines,
     total: usize,
     heads: &[usize],
     opaque: &[Range<usize>],
+    items: bool,
 ) -> Vec<Block> {
     let mut out: Vec<Block> = Vec::new();
     let mut fence = Fence::default();
     let mut body = String::new();
     let mut run: Option<(usize, bool)> = None;
+    // The marker column and kind of the run's first line, when it is a list item.
+    let mut run_item: Option<(usize, u8)> = None;
     let close = |run: &mut Option<(usize, bool)>, end: usize, out: &mut Vec<Block>| {
         if let Some((start, table)) = run.take() {
             out.push(Block {
@@ -493,11 +550,29 @@ fn blocks_with_opaque(
         } else if is_blank(&body) {
             close(&mut run, line, &mut out);
         } else {
+            let item = items
+                .then(|| list_item_column(&body))
+                .flatten()
+                .map(|column| (column, item_marker(&body)));
             match run.as_mut() {
-                None => run = Some((line, false)),
+                None => {
+                    run = Some((line, false));
+                    run_item = item.map(|(column, (kind, _))| (column, kind));
+                }
                 Some((start, table)) => {
                     if line == start.saturating_add(1) && is_delimiter_row(&body) {
                         *table = true;
+                    } else if !*table
+                        && item.is_some_and(|(column, (kind, interrupts))| match run_item {
+                            Some((first, first_kind)) => {
+                                column <= first && (kind == first_kind || interrupts)
+                            }
+                            None => column <= 3 && interrupts,
+                        })
+                    {
+                        close(&mut run, line, &mut out);
+                        run = Some((line, false));
+                        run_item = item.map(|(column, (kind, _))| (column, kind));
                     }
                 }
             }
@@ -624,22 +699,24 @@ pub fn check_ranges(
     headings: &[Heading],
     ranges: &[(Option<f64>, Option<f64>)],
 ) -> Vec<RangeCheck> {
-    check_ranges_with_opaque(doc, headings, ranges, &[])
+    check_ranges_with_opaque(doc, headings, ranges, &[], false)
 }
 
 /// The filing task can reserve sorted, non-overlapping blocks before the split scans.
 /// They end adjacent paragraphs and their contents cannot be mistaken for headings or fences.
+/// With `items`, each list item is a block of its own (see [`blocks_with_opaque`]).
 pub(crate) fn check_ranges_with_opaque(
     doc: &dyn Lines,
     headings: &[Heading],
     ranges: &[(Option<f64>, Option<f64>)],
     opaque: &[Range<usize>],
+    items: bool,
 ) -> Vec<RangeCheck> {
     let total = line_count(doc);
     let mut heads: Vec<_> = headings.iter().map(|h| h.line).collect();
     heads.sort_unstable();
     heads.dedup();
-    let blocks = blocks_with_opaque(doc, total, &heads, opaque);
+    let blocks = blocks_with_opaque(doc, total, &heads, opaque, items);
     let mut out = vec![RangeCheck::Invalid; ranges.len()];
     let mut cuts = Vec::new();
     for (index, &ends) in ranges.iter().enumerate() {

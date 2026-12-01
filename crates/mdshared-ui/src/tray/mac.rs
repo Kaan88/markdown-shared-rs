@@ -260,10 +260,14 @@ impl Icon {
     }
 
     pub(super) fn set_icon(&mut self, icon: &Image) -> io::Result<()> {
+        // Checked before the picture is made; `with_target` checks again.
+        main_thread()?;
         self.show(picture(bar::pictures(icon), false)?)
     }
 
     pub(super) fn set_template_icon(&mut self, sizes: &[Image]) -> io::Result<()> {
+        // Checked before the picture is made; `with_target` checks again.
+        main_thread()?;
         self.show(picture(bar::from_sizes(sizes), true)?)
     }
 

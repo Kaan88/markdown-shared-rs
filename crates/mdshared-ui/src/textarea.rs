@@ -327,6 +327,8 @@ pub struct TextArea {
     wrap: bool,
     tab_width: usize,
     tab_key: TabKey,
+    /// The line height as a multiple of the size; 1.45 unless set.
+    line: f32,
     placeholder: String,
     read_only: bool,
     max_chars: Option<usize>,
@@ -370,6 +372,7 @@ impl TextArea {
             wrap: true,
             tab_width: DEFAULT_TAB_WIDTH,
             tab_key: TabKey::Insert,
+            line: layout::LINE,
             placeholder: String::new(),
             read_only: false,
             max_chars: None,
@@ -582,6 +585,9 @@ mod fuzz_tests;
 #[cfg(all(test, feature = "host"))]
 #[path = "textarea/hosted_tests.rs"]
 mod hosted_tests;
+#[cfg(test)]
+#[path = "textarea/line_height_tests.rs"]
+mod line_height_tests;
 #[cfg(test)]
 #[path = "textarea/nav_tests.rs"]
 mod nav_tests;

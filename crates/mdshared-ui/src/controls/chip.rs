@@ -13,6 +13,8 @@ pub const HEIGHT: f32 = 28.0;
 const PAD: f32 = 10.0;
 const REMOVE: f32 = 24.0;
 const REMOVE_INSET: f32 = 2.0;
+/// The width a remove button adds to a chip, for pieces that lay chips out themselves.
+pub(crate) const REMOVE_W: f32 = REMOVE + REMOVE_INSET;
 const TEXT: f32 = 13.0;
 
 /// A label and an optional remove button, with no stored rectangle.
@@ -83,6 +85,11 @@ impl Chip {
             && self
                 .remove_rect(r)
                 .is_some_and(|remove| remove.contains(x, y))
+    }
+
+    /// Whether a press on the remove button is held, for pieces that draw chips themselves.
+    pub(crate) fn held(&self) -> bool {
+        self.held
     }
 
     /// Drops a held press without removing the chip, for example after the window loses focus.

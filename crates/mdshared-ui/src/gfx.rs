@@ -170,20 +170,48 @@ fn key(face: Face, size: f32, color: Rgb, wrap: f32, text: &str) -> u64 {
     h.finish()
 }
 
-/// The cache key of a layout that breaks by `mode`: [`key`] itself for [`Wrap::Words`], so the
-/// labels and paragraphs drawn before `Wrap` existed keep their keys, and a key that also hashes
-/// the mode otherwise, so the two layouts of one text never share an entry.
-fn layout_key(face: Face, size: f32, color: Rgb, wrap: f32, text: &str, mode: Wrap) -> u64 {
+/// The cache key of a layout that breaks by `mode` with line height `line` (a multiple of the
+/// size): [`key`] itself for [`Wrap::Words`], so the labels and paragraphs drawn before `Wrap`
+/// existed keep their keys; for [`Wrap::Anywhere`] a key that also hashes the mode, so the two
+/// layouts of one text never share an entry, and the line height only when it is not
+/// [`PARAGRAPH_LINE`], so a caller that never asks for another shares every entry it shared before.
+fn layout_key_lined(
+    face: Face,
+    size: f32,
+    color: Rgb,
+    wrap: f32,
+    text: &str,
+    mode: Wrap,
+    line: f32,
+) -> u64 {
     use std::hash::{Hash, Hasher};
     match mode {
+        // `layout_lined` is called with another line height only for `Wrap::Anywhere`.
         Wrap::Words => key(face, size, color, wrap, text),
-        Wrap::Anywhere => {
+        Wrap::Anywhere if line == PARAGRAPH_LINE => {
             let mut h = std::collections::hash_map::DefaultHasher::new();
             (face, size.to_bits(), color, wrap.to_bits(), text, mode).hash(&mut h);
             h.finish()
         }
+        Wrap::Anywhere => {
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            (
+                face,
+                size.to_bits(),
+                color,
+                wrap.to_bits(),
+                text,
+                mode,
+                line.to_bits(),
+            )
+                .hash(&mut h);
+            h.finish()
+        }
     }
 }
+
+/// The line height of a wrapped paragraph, as a multiple of the size.
+pub(crate) const PARAGRAPH_LINE: f32 = 1.45;
 
 impl Default for Gfx {
     fn default() -> Self {
@@ -243,7 +271,23 @@ impl Gfx {
         text: &str,
         mode: Wrap,
     ) -> Rc<Layout<Brush>> {
-        let k = layout_key(face, size, color, wrap, text, mode);
+        self.layout_lined(face, size, color, wrap, text, mode, PARAGRAPH_LINE)
+    }
+
+    /// [`layout_wrapped`](Self::layout_wrapped) with the line height of a wrapped layout given
+    /// as `line`, a multiple of the size. At [`PARAGRAPH_LINE`] it is `layout_wrapped` exactly.
+    #[allow(clippy::too_many_arguments)] // a layout's whole style
+    fn layout_lined(
+        &mut self,
+        face: Face,
+        size: f32,
+        color: Rgb,
+        wrap: f32,
+        text: &str,
+        mode: Wrap,
+        line: f32,
+    ) -> Rc<Layout<Brush>> {
+        let k = layout_key_lined(face, size, color, wrap, text, mode, line);
         if let Some(l) = self.cache.get(&k) {
             return l.clone();
         }
@@ -266,7 +310,7 @@ impl Gfx {
         b.push_default(StyleProperty::FontWeight(FontWeight::new(face.weight())));
         if wrap > 0.0 {
             b.push_default(StyleProperty::LineHeight(LineHeight::FontSizeRelative(
-                1.45,
+                line,
             )));
         }
         b.push_default(StyleProperty::Brush([color[0], color[1], color[2], 255]));

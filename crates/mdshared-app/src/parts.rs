@@ -497,8 +497,9 @@ pub fn parse(answer: &[u8], source: Note<'_>, notes: &[Note<'_>]) -> Result<Plan
         .into_iter()
         .chain(scan.html)
         .collect();
+    // Each list item is a block: a tight list of notes is filed item by item.
     let ranges =
-        answer::check_ranges_with_opaque(&source_doc.text, &scan.headings, &ranges, &opaque);
+        answer::check_ranges_with_opaque(&source_doc.text, &scan.headings, &ranges, &opaque, true);
     let mut plan = Plan {
         source: source_doc,
         source_open: scan.open,

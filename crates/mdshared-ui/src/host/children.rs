@@ -1,6 +1,7 @@
 //! The host's borrowed children: collect placement while painting, apply it once before present.
 
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use mdshared_text::image::Image;
 use winit::raw_window_handle::RawWindowHandle;
@@ -9,6 +10,11 @@ use winit::window::Window;
 use crate::child_window::{CaptureSource, Error, Frame, Id, Placement, SetBounds, Visibility};
 use crate::gfx::Rect;
 use crate::platform::child_window::NativeChild;
+
+/// The last id handed out by any host in this process. Ids are never reused, not even by
+/// another host or a later run of the host: an old [`Id`] then names nothing, rather than a
+/// child registered with a host that started after it.
+static LAST_ID: AtomicU64 = AtomicU64::new(0);
 
 struct Child {
     id: Id,
@@ -19,7 +25,6 @@ struct Child {
 
 pub(super) struct Children {
     enabled: bool,
-    next: u64,
     children: Vec<Child>,
 }
 
@@ -27,7 +32,6 @@ impl Children {
     pub(super) fn new(enabled: bool) -> Self {
         Self {
             enabled,
-            next: 0,
             children: Vec::new(),
         }
     }
@@ -42,8 +46,7 @@ impl Children {
         if self.children.iter().any(|c| c.native == native) {
             return Err(Error::AlreadyRegistered);
         }
-        self.next = self.next.checked_add(1).ok_or(Error::TooManyChildren)?;
-        let id = Id(self.next);
+        let id = self.issue()?;
         self.children.push(Child {
             id,
             native,
@@ -51,6 +54,16 @@ impl Children {
             frame: Frame::default(),
         });
         Ok(id)
+    }
+
+    /// The next id, unique in the process; [`Error::TooManyChildren`] when they have run out.
+    fn issue(&mut self) -> Result<Id, Error> {
+        LAST_ID
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |last| {
+                last.checked_add(1)
+            })
+            .map(|last| Id(last + 1))
+            .map_err(|_| Error::TooManyChildren)
     }
 
     pub(super) fn remove(&mut self, id: Id) -> bool {
@@ -132,6 +145,23 @@ mod tests {
     use winit::raw_window_handle::{HandleError, HasWindowHandle, Win32WindowHandle, WindowHandle};
 
     use super::*;
+
+    #[test]
+    fn ids_are_not_reused_by_another_host_or_after_one_is_removed() {
+        let (mut a, mut b) = (Children::new(false), Children::new(false));
+        let ids = [
+            a.issue(),
+            b.issue(),
+            a.issue(),
+            Children::new(false).issue(),
+        ]
+        .map(|id| id.expect("ids are left"));
+        for (i, x) in ids.iter().enumerate() {
+            for y in &ids[i + 1..] {
+                assert_ne!(x, y, "{ids:?}");
+            }
+        }
+    }
 
     #[test]
     fn no_live_window_is_needed_to_check_the_opt_in_or_unsupported_backend() {
