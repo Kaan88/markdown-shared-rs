@@ -254,8 +254,8 @@ fn an_anchor_brings_the_same_entry_back_to_the_top() {
     let mut s = library();
     s.scroll = 333.0;
     let a = s.anchor().unwrap();
-    for i in 1..6 {
-        s.heights[i] = 80.0;
+    for h in &mut s.heights[1..6] {
+        *h = 80.0;
     }
     s.laid = Fenwick::default();
     for i in 0..s.len() {

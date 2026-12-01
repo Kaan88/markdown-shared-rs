@@ -185,11 +185,7 @@ impl Files {
 pub fn installed_files(app: &App) -> Option<Files> {
     let exe = std::env::current_exe().ok()?;
     let dir = exe.parent()?;
-    let built = dir
-        .file_name()
-        .and_then(|n| n.to_str())
-        .is_some_and(|n| matches!(n, "release" | "debug" | "deps"));
-    if built {
+    if cargo_built(dir) {
         return None;
     }
     // A missing engine is still this copy's file to replace: an update from a version without
@@ -209,6 +205,24 @@ pub fn installed_files(app: &App) -> Option<Files> {
         engine,
         extras,
     })
+}
+
+/// Whether `dir` is where cargo put a binary: the old `release`, `debug` and `deps` folders, or
+/// any folder under a cargo target or build directory. Cargo 1.100's new layout keeps test and
+/// build binaries in `build/<package>/<hash>/out`, and `CARGO_TARGET_DIR` may name anything, so
+/// the folder names are not enough: cargo marks every directory it owns with a `CACHEDIR.TAG`
+/// that says it was created by cargo, and the walk looks for that one in each ancestor.
+#[cfg(any(windows, test))]
+fn cargo_built(dir: &std::path::Path) -> bool {
+    let named = dir
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| matches!(n, "release" | "debug" | "deps"));
+    named
+        || dir.ancestors().any(|d| {
+            std::fs::read_to_string(d.join("CACHEDIR.TAG"))
+                .is_ok_and(|tag| tag.contains("created by cargo"))
+        })
 }
 
 /// The AppImage this process runs from, when Linux can verify the runtime's open file and
