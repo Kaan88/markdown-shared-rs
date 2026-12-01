@@ -188,7 +188,7 @@ impl Form {
             };
             return HEADING_LINE + d + INLINE_HEADING_GAP;
         }
-        let help = !row.help_text().is_empty();
+        let help = !self.help_of(i).is_empty();
         let text = if help { LABEL_HELP_LINES } else { LABEL_LINE };
         let control = match row {
             Row::Toggle { .. } => super::TOGGLE_H,
@@ -199,7 +199,7 @@ impl Form {
         } else {
             super::ROW_H
         };
-        (2.0 * INLINE_ROW_PAD_Y + text.max(control)).max(least)
+        (2.0 * self.row_pad(help) + text.max(control)).max(least)
     }
 
     /// The inline form's layout: the page is `window`, the column its left part.
@@ -307,25 +307,26 @@ impl Form {
         let Some(Row::Header(text)) = self.rows.get(i) else {
             return;
         };
+        let inset = self.heading_inset();
         p.text(
             Face::Semibold,
             14.0,
-            row.x,
+            row.x + inset,
             row.y + HEADING_LINE / 2.0,
             text,
             pal.text,
-            row.w,
+            row.w - inset,
         );
         let d = self.description(i);
         if !d.is_empty() {
             p.text(
                 Face::Ui,
                 12.0,
-                row.x,
+                row.x + inset,
                 row.y + HEADING_LINE + DESCRIPTION_LINE / 2.0,
                 d,
                 pal.muted,
-                row.w,
+                row.w - inset,
             );
         }
     }

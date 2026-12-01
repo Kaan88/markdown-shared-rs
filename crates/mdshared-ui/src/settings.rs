@@ -39,11 +39,13 @@ use crate::theme::Palette as Colors;
 mod colour_row;
 mod drag_number;
 mod inline;
+mod kset;
 mod motion;
 pub mod pages;
 mod pickers;
 mod slider_row;
 mod text_edit;
+mod trailing;
 
 pub use inline::{
     INLINE_CARD_RADIUS, INLINE_CHILD_INDENT, INLINE_COLUMN_W, INLINE_GROUP_GAP, INLINE_HEADING_GAP,
@@ -53,6 +55,7 @@ pub use pickers::{
     LAYOUT_PREVIEW_H, LayoutPreview, PICKER_GAP, SWATCH, SWATCH_GAP, THEME_CARD_H, THEME_CARD_W,
     ThemeCard, ThemePreview,
 };
+pub use trailing::{ControlPress, RowControls, Slot, TRAILING_GAP, TRAILING_MORE_W};
 
 #[cfg(test)]
 #[path = "settings/colour_tests.rs"]
@@ -69,6 +72,9 @@ mod frozen;
 #[path = "settings/inline_tests.rs"]
 mod inline_tests;
 #[cfg(test)]
+#[path = "settings/kset_tests.rs"]
+mod kset_tests;
+#[cfg(test)]
 #[path = "settings/motion_tests.rs"]
 mod motion_tests;
 #[cfg(test)]
@@ -77,6 +83,9 @@ mod pickers_tests;
 #[cfg(test)]
 #[path = "settings/style_tests.rs"]
 mod style_tests;
+#[cfg(test)]
+#[path = "settings/trailing_tests.rs"]
+mod trailing_tests;
 #[cfg(test)]
 mod unchanged;
 
@@ -333,6 +342,8 @@ enum Target {
     Close,
     /// The track and thumb of a slider row.
     Slider(usize),
+    /// One of the trailing controls of a row ([`Form::show_with_controls`]).
+    Control(usize, Slot),
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -360,6 +371,9 @@ enum Look {
     Slider(f32),
     /// Pictures inline (`settings/pickers.rs`).
     Picker,
+    /// Trailing controls (`settings/trailing.rs`): the width of the label's text, of the pill
+    /// and of the button, 0 for a control the row lacks.
+    Trailing(f32, f32, f32),
 }
 
 /// How a form is drawn: its card's corners and shadow, the chosen segment of a segmented
@@ -400,6 +414,33 @@ pub struct Style {
     /// The fill of the inline page's cards ([`Form::inline`]) and its theme cards and swatch
     /// rings: `None` the kit's (the palette's field on light, bar on dark).
     pub card_fill: Option<crate::gfx::Rgb>,
+    /// The room above and below a plain inline row's label and control (a row with no help
+    /// line), in logical px: `None` the kit's 9 ([`INLINE_ROW_PAD_Y`]). A row is this much
+    /// twice plus its control (28 px), so 5.5 makes a row 39 px high. Held to 0..=32; not a
+    /// number is the default. Inline only (K-set).
+    pub row_pad_y: Option<f32>,
+    /// The same for an inline row with a help line (its text is 34 px): 10 makes it 54, 10.5
+    /// 55. `None` is 9 (K-set).
+    pub row_pad_y_help: Option<f32>,
+    /// How far in from the column's left edge an inline group's heading and its description
+    /// start, in logical px; 0 is the column's edge. Held to 0..=64; not a number is 0 (K-set).
+    pub heading_inset: f32,
+    /// The fill and the edge of the track of a segmented choice drawn with
+    /// [`neutral_segments`](Self::neutral_segments), instead of the shades of the palette's
+    /// popup colour. The caller picks them for the palette in use (and sets the style again when
+    /// the theme changes) (K-set).
+    pub segment_track: Option<(crate::gfx::Rgb, crate::gfx::Rgb)>,
+    /// The fill and the edge of a choice row's drop-down field, instead of the palette's field
+    /// and line colours. A hovered field or one with its menu open is these two mixed a little
+    /// towards the text colour, as the default is (K-set).
+    pub dropdown_colours: Option<(crate::gfx::Rgb, crate::gfx::Rgb)>,
+    /// A fixed width for a choice row's drop-down field, in logical px, instead of one that
+    /// fits its longest option (130 to 280). Held to 40..=600; not a number is the default
+    /// (K-set).
+    pub dropdown_width: Option<f32>,
+    /// The height of the label's line under a layout preview ([`Form::show_as_layouts`]),
+    /// default 16; the row grows or shrinks with it. Held to 8..=48 (K-set).
+    pub layout_label_h: Option<f32>,
 }
 
 impl Style {
@@ -413,6 +454,13 @@ impl Style {
         backdrop: 1.0,
         on_pill: false,
         card_fill: None,
+        row_pad_y: None,
+        row_pad_y_help: None,
+        heading_inset: 0.0,
+        segment_track: None,
+        dropdown_colours: None,
+        dropdown_width: None,
+        layout_label_h: None,
     };
 
     /// The card's corners as drawn: the radius, or the classic one when it is out of reason.
@@ -476,6 +524,16 @@ pub struct Form {
     pickers: Vec<(u32, pickers::Picker)>,
     /// The action rows' icons ([`Form::button_icon`]).
     button_icons: Vec<(u32, &'static str)>,
+    /// The choice rows forced to segments ([`Form::show_as_segments`]).
+    segmented: Vec<u32>,
+    /// The action rows' help lines ([`Form::describe_action`]).
+    action_help: Vec<(u32, String)>,
+    /// The action rows drawn with several trailing controls ([`Form::show_with_controls`]).
+    trailing: Vec<(u32, RowControls)>,
+    /// The trailing control the keyboard is on, in the focused row.
+    slot_focus: Option<(usize, Slot)>,
+    /// What the last activated trailing control was, until taken.
+    control_press: Option<ControlPress>,
 
     // The last layout.
     laid: bool,
@@ -526,6 +584,11 @@ impl Form {
             group_help: Vec::new(),
             pickers: Vec::new(),
             button_icons: Vec::new(),
+            segmented: Vec::new(),
+            action_help: Vec::new(),
+            trailing: Vec::new(),
+            slot_focus: None,
+            control_press: None,
             laid: false,
             window: Rect::default(),
             card: Rect::default(),
@@ -580,6 +643,8 @@ impl Form {
     /// when their text is unchanged.
     pub fn set_rows(&mut self, rows: Vec<Row>) {
         self.cancel_text_pointer();
+        self.slot_focus = None;
+        self.control_press = None;
         let old_ids: Vec<Option<u32>> = self.rows.iter().map(Row::id).collect();
         let mut old_fields = std::mem::take(&mut self.fields);
         let focus_id = self.focus.and_then(|f| self.rows.get(f)).and_then(Row::id);
@@ -730,7 +795,7 @@ impl Form {
                 (true, true) => SINGLE_HEADER_FIRST_H,
                 (true, false) => SINGLE_HEADER_H,
             },
-            r if r.help_text().is_empty() => ROW_H,
+            _ if self.help_of(i).is_empty() => ROW_H,
             _ => ROW_HELP_H,
         }
     }
@@ -829,11 +894,11 @@ impl Form {
                     .map(|o| (p.measure(Face::Ui, 13.0, o) + 26.0).ceil().max(54.0))
                     .collect();
                 let total: f32 = widths.iter().sum();
-                if options.len() <= 4 && total <= 330.0 {
+                if self.is_forced_segments(i) || (options.len() <= 4 && total <= 330.0) {
                     Look::Segmented(widths)
                 } else {
                     let w = widths.iter().copied().fold(0.0, f32::max) + 26.0;
-                    Look::Dropdown(w.clamp(130.0, 280.0))
+                    Look::Dropdown(self.dropdown_w(w.clamp(130.0, 280.0)))
                 }
             }
             Row::Number {
@@ -861,6 +926,9 @@ impl Form {
                     .map(|v| p.measure(Face::Ui, 13.0, &number_text(**v, unit)))
                     .fold(0.0, f32::max);
                 Look::Stepper((widest + 24.0).ceil().max(64.0))
+            }
+            Row::Action { label, .. } if self.controls_of(i).is_some() => {
+                self.look_trailing(p, i, label)
             }
             Row::Action { button, .. } => {
                 let icon = if self.icon_of(i).is_some() { 20.0 } else { 0.0 };
@@ -917,6 +985,7 @@ impl Form {
             (Row::Number { .. }, Some(Look::Stepper(vw))) => (STEP_W * 2.0 + vw + 8.0, CONTROL_H),
             (Row::Text { .. }, _) => (TEXT_W, CONTROL_H),
             (Row::Action { .. }, Some(Look::Button(w))) => (*w, CONTROL_H),
+            (Row::Action { .. }, Some(Look::Trailing(..))) => return self.trailing_control(i, r),
             _ => return Rect::default(),
         };
         Rect::new(
@@ -1050,6 +1119,7 @@ impl Form {
                     }
                 }
                 Row::Text { .. } if self.control_rect(i).contains(x, y) => Target::Text(i),
+                Row::Action { .. } if self.controls_of(i).is_some() => self.control_target(i, x, y),
                 Row::Action { .. } if self.control_rect(i).contains(x, y) => Target::Button(i),
                 _ => Target::Row(i),
             });
@@ -1171,6 +1241,10 @@ impl Form {
                 self.open_menu(i);
                 Outcome::Redraw
             }
+            Row::Action { .. } if self.controls_of(i).is_some() => match self.slot_at_focus(i) {
+                Some(slot) => self.activate_slot(i, slot, true),
+                None => Outcome::None,
+            },
             Row::Action { id, .. } => Outcome::Action(*id),
             _ => Outcome::None,
         }
@@ -1180,7 +1254,7 @@ impl Form {
 
     fn stops_list(&self) -> Vec<usize> {
         let mut v: Vec<usize> = (0..self.rows.len())
-            .filter(|&i| self.rows[i].focusable())
+            .filter(|&i| self.rows[i].focusable() && self.has_stop(i))
             .collect();
         if self.inline.is_none() {
             v.push(self.rows.len());
@@ -1202,6 +1276,14 @@ impl Form {
             (Some(a), false) => (a + stops.len() - 1) % stops.len(),
         };
         self.focus = Some(stops[next]);
+        // Into a row of several controls from the end that was left, at its first or its last.
+        self.slot_focus = if forward {
+            None
+        } else {
+            self.focusable_slots(stops[next])
+                .last()
+                .map(|&s| (stops[next], s))
+        };
         self.reveal_focus();
     }
 
@@ -1262,7 +1344,7 @@ impl Form {
                     let chosen = menu.chosen();
                     self.menu = None;
                     match chosen {
-                        Some(k) => self.pick(i, k).or_redraw(),
+                        Some(k) => self.menu_chosen(i, k),
                         None => Outcome::Redraw,
                     }
                 }
@@ -1289,6 +1371,10 @@ impl Form {
         if *key == KeyName::Tab {
             // Inline, Tab past the last control (Shift+Tab before the first) leaves the page to
             // the application's other focus areas: no wrapping round.
+            // A row of several controls keeps the Tab to itself until its last (or first) one.
+            if was_visible && self.step_slot(f, !mods.shift) {
+                return Outcome::Redraw;
+            }
             if was_visible && self.inline.is_some() {
                 let stops = self.stops_list();
                 let end = if mods.shift {
@@ -1514,13 +1600,20 @@ impl Form {
                 self.focus = Some(i);
                 Outcome::Redraw
             }
+            Some(Target::Control(i, slot)) => {
+                self.focus = Some(i);
+                self.slot_focus = Some((i, slot));
+                Outcome::Redraw
+            }
             Some(Target::Close) => {
                 self.focus = Some(self.rows.len());
                 Outcome::Redraw
             }
             Some(Target::Category(_)) => Outcome::Redraw,
             Some(Target::Slider(i)) => self.slider_press(i, x, y),
-            Some(Target::Row(i)) if self.control_rect(i).contains(x, y) => {
+            Some(Target::Row(i))
+                if self.controls_of(i).is_none() && self.control_rect(i).contains(x, y) =>
+            {
                 // The value of a stepper: not a button, but the row's control.
                 self.focus = Some(i);
                 self.drag_number_press(i, x, y, mods);
@@ -1552,7 +1645,7 @@ impl Form {
                 let k = menu.chosen();
                 self.menu = None;
                 if let Some(k) = k {
-                    return self.pick(i, k).or_redraw();
+                    return self.menu_chosen(i, k);
                 }
             }
             return Outcome::None;
@@ -1574,6 +1667,7 @@ impl Form {
                 Some(id) => Outcome::Action(id),
                 None => Outcome::None,
             },
+            Target::Control(i, slot) => self.activate_slot(i, slot, false),
             Target::Close => Outcome::Closed,
             Target::Category(c) => {
                 self.jump_to_category(c);
@@ -1909,9 +2003,11 @@ impl Form {
         } else {
             (row.x + 12.0, (ctrl.x - row.x - 12.0 - 16.0).max(40.0))
         };
+        // A pill after the label takes its room from the label's.
+        let label_w = (label_w - self.pill_room(i)).max(40.0);
         // A picture as wide as the row has no label: its group's heading names it.
         let wide = self.is_wide_picker(i);
-        let help = if wide { "" } else { self.rows[i].help_text() };
+        let help = if wide { "" } else { self.help_of(i) };
         let cy = row.cy() - if help.is_empty() { 0.0 } else { 7.5 };
         if !wide {
             p.text(
@@ -1984,6 +2080,7 @@ impl Form {
                         hovered,
                         pill,
                         self.style.on_pill,
+                        self.style.segment_track,
                     );
                 }
                 Look::Segmented(_) => {
@@ -2034,7 +2131,12 @@ impl Form {
                         || matches!(&self.menu, Some((k, _)) if *k == i);
                     let shown = options.get(*value).map_or("", String::as_str);
                     // The same field as the standalone drop-down's.
-                    crate::dropdown::field(p, pal, ctrl, shown, hov, false);
+                    match self.style.dropdown_colours {
+                        Some(colours) => {
+                            crate::dropdown::field_coloured(p, pal, ctrl, shown, colours, hov)
+                        }
+                        None => crate::dropdown::field(p, pal, ctrl, shown, hov, false),
+                    }
                 }
             },
             Row::Number { .. } if self.is_slider(i) => self.draw_slider_row(p, pal, i, ring_on, fx),
@@ -2110,6 +2212,9 @@ impl Form {
                     caret_on,
                 );
             }
+            Row::Action { .. } if self.controls_of(i).is_some() => {
+                self.draw_trailing(p, pal, i, bg, ring_on);
+            }
             Row::Action { button, .. } => {
                 if ring_on {
                     ring(p, pal, ctrl, 6.0, bg);
@@ -2156,7 +2261,8 @@ impl Form {
                 | Target::Plus(k)
                 | Target::Text(k)
                 | Target::Button(k)
-                | Target::Slider(k),
+                | Target::Slider(k)
+                | Target::Control(k, _),
             ) => k == i,
             _ => false,
         }
@@ -2202,6 +2308,7 @@ fn draw_neutral_segments(
     hovered: Option<usize>,
     pill: Option<Rect>,
     on_pill: bool,
+    track: Option<(crate::gfx::Rgb, crate::gfx::Rgb)>,
 ) {
     let shade = |t: f32| mix(pal.popup, pal.text, t);
     let raised = |p: &mut Painter, s: Rect| {
@@ -2213,7 +2320,10 @@ fn draw_neutral_segments(
             p.frame(s, 4.0, [255, 255, 255], shade(0.14));
         }
     };
-    p.frame(ctrl, 6.0, shade(0.04), shade(0.1));
+    match track {
+        Some((fill, edge)) => p.frame(ctrl, 6.0, fill, edge),
+        None => p.frame(ctrl, 6.0, shade(0.04), shade(0.1)),
+    }
     if let Some(pill) = pill {
         // In motion (`Form::draw_animated`): the hovered fill, then the pill on its way.
         for (k, (s, _)) in segments.iter().enumerate() {
