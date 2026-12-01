@@ -160,8 +160,20 @@ pub struct Gfx {
     layouts: LayoutContext<Brush>,
     engine: TextEngine,
     cache: HashMap<u64, Rc<Layout<Brush>>>,
+    /// The bytes of text the layouts in `cache` were made of: see [`MAX_CACHED_TEXT`].
+    cache_text: usize,
     icons: HashMap<u64, Rc<IconMask>>,
 }
+
+/// The most layouts the cache of laid-out labels holds before it is emptied.
+const MAX_CACHED_LAYOUTS: usize = 4000;
+
+/// The most text, in bytes, the cached layouts may be made of before the cache is emptied. A
+/// layout takes some fifty times its text in memory, and a text that changes at every key (a
+/// long paragraph being typed into) adds a whole new layout each time: counted by entries alone,
+/// four thousand of those are gigabytes. A megabyte of text keeps the cache to tens of megabytes
+/// and is far more than a window's labels come to.
+const MAX_CACHED_TEXT: usize = 1 << 20;
 
 fn key(face: Face, size: f32, color: Rgb, wrap: f32, text: &str) -> u64 {
     use std::hash::{Hash, Hasher};
@@ -230,6 +242,7 @@ impl Gfx {
             layouts: LayoutContext::new(),
             engine,
             cache: HashMap::new(),
+            cache_text: 0,
             icons: HashMap::new(),
         }
     }
@@ -242,6 +255,7 @@ impl Gfx {
     /// measuring, calls it itself.
     pub fn release_caches(&mut self) {
         self.cache = HashMap::new();
+        self.cache_text = 0;
         self.icons = HashMap::new();
         self.layouts = LayoutContext::new();
         self.engine.clear_cache();
@@ -291,8 +305,9 @@ impl Gfx {
         if let Some(l) = self.cache.get(&k) {
             return l.clone();
         }
-        if self.cache.len() > 4000 {
+        if self.cache.len() > MAX_CACHED_LAYOUTS || self.cache_text > MAX_CACHED_TEXT {
             self.cache.clear();
+            self.cache_text = 0;
         }
         let mut b = self
             .layouts
@@ -325,6 +340,7 @@ impl Gfx {
         layout.align(Alignment::Start, AlignmentOptions::default());
         let layout = Rc::new(layout);
         self.cache.insert(k, layout.clone());
+        self.cache_text = self.cache_text.saturating_add(text.len());
         layout
     }
 
@@ -1633,6 +1649,33 @@ mod tests {
             Wrap::Anywhere,
         );
         assert_eq!(gfx.cached_layouts(), before + 2, "one entry for each mode");
+    }
+
+    /// A long text that changes at every key adds a whole layout each time. The cache is
+    /// emptied by the text it holds, not only by its number of entries, so it stays small.
+    #[test]
+    fn the_layout_cache_is_bounded_by_the_text_it_holds() {
+        let mut gfx = Gfx::new();
+        let long = "lorem ipsum dolor sit amet ".repeat(MAX_CACHED_TEXT / 8 / 27);
+        let mut most = 0;
+        for i in 0..40 {
+            let text = format!("{long}{i}");
+            let first = gfx.layout(Face::Ui, 13.0, [0, 0, 0], 300.0, &text);
+            // The entry just made is there for the next call, which is the same layout.
+            let again = gfx.layout(Face::Ui, 13.0, [0, 0, 0], 300.0, &text);
+            assert!(Rc::ptr_eq(&first, &again));
+            most = most.max(gfx.cached_layouts());
+            assert!(gfx.cache_text <= MAX_CACHED_TEXT + text.len());
+        }
+        assert!(most <= 10, "{most} layouts of an eighth of the budget each");
+        // Short labels are still bounded by their number alone, as before.
+        let mut gfx = Gfx::new();
+        for i in 0..200 {
+            gfx.layout(Face::Ui, 13.0, [0, 0, 0], 0.0, &i.to_string());
+        }
+        assert_eq!(gfx.cached_layouts(), 200);
+        gfx.release_caches();
+        assert_eq!((gfx.cached_layouts(), gfx.cache_text), (0, 0));
     }
 
     #[test]

@@ -53,6 +53,7 @@ impl Gfx {
             layouts: LayoutContext::new(),
             engine,
             cache: HashMap::new(),
+            cache_text: 0,
             icons: HashMap::new(),
         }
     }
