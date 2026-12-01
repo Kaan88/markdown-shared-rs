@@ -9,7 +9,7 @@ use crate::{Command, Exit, Shared};
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString, c_void};
 use std::io;
-use std::os::windows::ffi::OsStrExt;
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
 use std::sync::{Arc, Mutex, mpsc};
@@ -399,13 +399,8 @@ fn command_line(
 ) -> io::Result<(PathBuf, Vec<u16>)> {
     let path = env.get("PATH").map(|(_, v)| v.clone()).unwrap_or_default();
     let found = resolve(&command.program, &path, command.cwd.as_deref())?;
-    let script = found
-        .extension()
-        .and_then(|e| e.to_str())
-        .is_some_and(|e| e.eq_ignore_ascii_case("cmd") || e.eq_ignore_ascii_case("bat"));
-
     let mut line: Vec<u16> = Vec::new();
-    if !script {
+    let Some(script) = script_name(&found) else {
         quote(&command.program, &mut line);
         for arg in &command.args {
             line.push(b' ' as u16);
@@ -419,7 +414,7 @@ fn command_line(
         }
         line.push(0);
         return Ok((found, line));
-    }
+    };
 
     // cmd.exe reads its line by rules of its own, which no quoting makes safe for every text.
     // What cannot be passed safely is refused, not guessed at.
@@ -442,7 +437,7 @@ fn command_line(
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "cmd.exe was not found"))?;
     line.extend("cmd.exe /d /s /c \"".encode_utf16());
     line.push(b'"' as u16);
-    line.extend(found.as_os_str().encode_wide());
+    line.extend(script.as_os_str().encode_wide());
     line.push(b'"' as u16);
     for arg in &command.args {
         line.push(b' ' as u16);
@@ -459,6 +454,24 @@ fn command_line(
     }
     line.push(0);
     Ok((shell, line))
+}
+
+/// `file` named as the system opens it, when it is a `.cmd` or `.bat`; `None` for any other
+/// file. Windows drops a name's trailing spaces and dots when it opens the file (`tool.cmd `
+/// and `tool.cmd.` are `tool.cmd`) and starts a batch file through `cmd.exe` whatever it was
+/// called, so the extension is read with them taken off. Read otherwise, such a name would get
+/// the C runtime's quoting, which `cmd.exe` does not follow, and an `&` in an argument would run
+/// a command of its own.
+fn script_name(file: &Path) -> Option<PathBuf> {
+    let name: Vec<u16> = file.file_name()?.encode_wide().collect();
+    let end = name
+        .iter()
+        .rposition(|&c| c != b'.' as u16 && c != b' ' as u16)
+        .map_or(0, |i| i + 1);
+    let name = OsString::from_wide(&name[..end]);
+    let extension = Path::new(&name).extension()?;
+    (extension.eq_ignore_ascii_case("cmd") || extension.eq_ignore_ascii_case("bat"))
+        .then(|| file.with_file_name(&name))
 }
 
 /// Finds the program's file. A name with a folder in it is taken as it is (relative to `cwd`
