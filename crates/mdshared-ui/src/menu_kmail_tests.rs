@@ -1221,29 +1221,28 @@ fn enter_after_the_pointer_leaves_a_key_lit_row_chooses_that_row_not_the_first()
 
 #[test]
 fn a_pill_hint_row_keeps_its_label_whole_at_the_widest() {
-    for pal in [&LIGHT, &DARK] {
-        let label = "A long folder name that sets the menu's width";
-        let mut m = Menu::new_marked(
-            vec![Item::new(0, label).hint("12 345 678").hint_pill()],
-            20.0,
-            10.0,
-            false,
-        );
+    // A pill row that sets the menu's width reserves the pill's own width, not a plain
+    // hint's: the menu grows by exactly the difference, whatever the platform's font.
+    let label = "A long folder name that sets the menu's width";
+    let hint = "12 345 678";
+    let width = |pill: bool, pal: &Palette| {
+        let items = if pill {
+            vec![Item::new(0, label).hint(hint).hint_pill()]
+        } else {
+            vec![MarkedItem::from(Item::new(0, label).hint(hint))]
+        };
+        let mut m = Menu::new_marked(items, 20.0, 10.0, false);
         m.min_w = 0.0;
-        // Fonts measure differently between platforms; lift the 420 px cap so the menu
-        // takes its natural width everywhere rather than eliding at the cap.
         m.set_max_width(2000.0);
         draw(&mut m, pal);
-        let r = m.row_rect(0);
-        let pill = measure(Face::Ui, 11.5, "12 345 678") + 14.0;
-        // The label starts 9 px in and leaves 8 px before the pill, which takes 18 more.
-        let room = r.w - 9.0 - (pill + 18.0) - 8.0;
-        // The label fits whole. Before the pill's own width was reserved, it was about
-        // 1-4 px short; the margin a plain hint row leaves depends on the font's measure,
-        // which differs between platforms, so it is not asked for here.
+        m.rect().w
+    };
+    for pal in [&LIGHT, &DARK] {
+        let grown = width(true, pal) - width(false, pal);
+        let want = (measure(Face::Ui, 11.5, hint) + 14.0) - measure(Face::Ui, 12.0, hint);
         assert!(
-            room >= measure(Face::Ui, m.look().text, label) + 0.5,
-            "room {room} for the label"
+            (grown - want).abs() <= 1.0,
+            "the pill row grew the menu by {grown}, the pill needs {want} more than a plain hint"
         );
     }
 }
