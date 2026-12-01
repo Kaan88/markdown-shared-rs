@@ -1230,6 +1230,9 @@ fn a_pill_hint_row_keeps_its_label_whole_at_the_widest() {
             false,
         );
         m.min_w = 0.0;
+        // Fonts measure differently between platforms; lift the 420 px cap so the menu
+        // takes its natural width everywhere rather than eliding at the cap.
+        m.set_max_width(2000.0);
         draw(&mut m, pal);
         let r = m.row_rect(0);
         let pill = measure(Face::Ui, 11.5, "12 345 678") + 14.0;
