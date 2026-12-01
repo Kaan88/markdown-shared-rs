@@ -80,7 +80,8 @@ fn on_this_thread(hwnd: HWND) -> bool {
 
 /// Keeps the window `hwnd` (the host's, still hidden) in the background from now on, as the
 /// module doc says. False, and nothing done, for a window that is not of this thread; false,
-/// without the style or the procedure, when the procedure cannot be replaced. A second
+/// without the style or the procedure, when the procedure cannot be replaced or the style
+/// cannot be written (the procedure is then put back). A second
 /// call for the same window does nothing more and answers true.
 pub(crate) fn keep(hwnd: isize) -> bool {
     let window = hwnd as HWND;
@@ -113,13 +114,39 @@ pub(crate) fn keep(hwnd: isize) -> bool {
     if !replaced {
         return false;
     }
+    if add_no_activate(window) {
+        return true;
+    }
+    // The style could not be written: put winit's procedure back, so that the window is not
+    // half kept. When even that fails the procedure stays (with its entry, which it needs) and
+    // the answer is still false.
+    // SAFETY: restores the procedure this function replaced, on a window of this thread.
+    let restored = unsafe {
+        SetLastError(0);
+        SetWindowLongPtrW(window, GWLP_WNDPROC, prev) != 0 || GetLastError() == 0
+    };
+    if restored {
+        ENTRIES.with(|e| e.borrow_mut().retain(|x| x.hwnd != hwnd));
+    }
+    false
+}
+
+/// Adds `WS_EX_NOACTIVATE` to the extended style of `window`, of this thread. False when the
+/// style could not be read or written: both calls answer 0 for failure and for a style that is
+/// 0, so the last error is cleared before each and read after it.
+fn add_no_activate(window: HWND) -> bool {
     // SAFETY: reads and writes the extended style of a window of this thread; the procedure in
     // place sees the write (`WM_STYLECHANGING`) and keeps the style it adds.
     unsafe {
+        SetLastError(0);
         let ex = GetWindowLongW(window, GWL_EXSTYLE) as u32;
-        SetWindowLongW(window, GWL_EXSTYLE, (ex | WS_EX_NOACTIVATE) as i32);
+        if ex == 0 && GetLastError() != 0 {
+            return false;
+        }
+        SetLastError(0);
+        let before = SetWindowLongW(window, GWL_EXSTYLE, (ex | WS_EX_NOACTIVATE) as i32);
+        !(before == 0 && GetLastError() != 0)
     }
-    true
 }
 
 /// Makes the entry of `hwnd` and then runs `swap`, which puts [`procedure`] in place and
@@ -273,7 +300,7 @@ unsafe extern "system" fn procedure(
 ) -> LRESULT {
     let Some(prev) = prev_of(hwnd as isize) else {
         // Cannot happen: the entry is made before the procedure is set and removed only after
-        // the window's last message.
+        // the procedure is gone (the window's last message, or the restore in `keep`).
         // SAFETY: the default procedure for the message received.
         return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
     };
@@ -383,6 +410,19 @@ mod tests {
         assert!(
             prev_of(hwnd as isize).is_none(),
             "the entry goes with the window"
+        );
+    }
+
+    #[test]
+    fn a_style_that_cannot_be_written_is_reported_and_a_good_one_is_set() {
+        let hwnd = window();
+        assert!(add_no_activate(hwnd));
+        assert!(ex_style(hwnd) & WS_EX_NOACTIVATE != 0);
+        // SAFETY: a window of this thread, destroyed once.
+        unsafe { DestroyWindow(hwnd) };
+        assert!(
+            !add_no_activate(hwnd),
+            "a destroyed window's style is not written"
         );
     }
 

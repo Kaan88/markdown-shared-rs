@@ -777,3 +777,45 @@ fn long_text_timings() {
         );
     }
 }
+
+/// The lines around the caret and its rectangle are placed by the paragraphs above them, the
+/// one before the caret's included. That one, never shaped, was once measured only after the
+/// caret's top was taken, so the first ask used an estimate and the second the measure.
+#[test]
+fn two_caret_queries_in_a_row_agree_though_the_paragraph_before_was_never_measured() {
+    let text = mixed();
+    let mut m = model(&text, Wrap::Words);
+    let mut r = Rig::new(1.0);
+    // The caret on a wrapping paragraph and on the paragraph after it, whose estimated height
+    // is not its measured one, deep in the text, with nothing shaped before.
+    let wraps: Vec<usize> = text
+        .match_indices("a paragraph long enough")
+        .map(|(i, _)| i)
+        .collect();
+    assert!(wraps.len() > 40);
+    let mut checked = 0;
+    for &w in wraps.iter().skip(20).step_by(7).take(4) {
+        let after = w + text[w..].find('\n').unwrap() + 1;
+        for at in [w + 5, after, after + 1] {
+            m.caret = at;
+            m.anchor = at;
+            let mut long = LongText::new();
+            let mut ask = |long: &mut LongText| {
+                let mut p = r.p();
+                let lines = long.lines_at_caret(&mut p, &LIGHT, VIEW.w, Face::Ui, SIZE, &m);
+                let rect = long.caret_rect(&mut p, &LIGHT, VIEW.w, Face::Ui, SIZE, &m);
+                let ys: Vec<(usize, usize, f32)> = lines
+                    .iter()
+                    .map(|l| (l.range.start, l.range.end, l.y))
+                    .collect();
+                (ys, rect)
+            };
+            let first = ask(&mut long);
+            let second = ask(&mut long);
+            assert!(!first.0.is_empty() && first.1.is_some());
+            assert_eq!(first, second, "caret at {at}");
+            checked += 1;
+        }
+    }
+    assert_eq!(checked, 12);
+}

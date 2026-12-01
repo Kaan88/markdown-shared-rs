@@ -1,5 +1,6 @@
 //! Number rows shown as sliders ([`Form::show_as_slider`]): a [`Row::Number`] whose id the form
-//! was given is drawn as its value and unit, then a track with a thumb (the
+//! was given is drawn as its value and unit, then a track with a thumb (inline, the track first
+//! and the value after it; the
 //! [`slider`](crate::slider) widget's), instead of a stepper. Nothing else about the row
 //! changes: it is built with [`Row::number`] (its `step` and `unit` too), its value comes and
 //! goes as [`Value::Number`](super::Value::Number), and every change is an
@@ -124,12 +125,21 @@ impl Form {
     }
 
     /// The track of slider row `i`: the right part of its [`control_rect`](Self::control_rect),
-    /// after the value's text. Empty for a row that is not shown as a slider.
+    /// after the value's text (inline, the left part, before it). Empty for a row that is not shown as a slider.
     pub fn slider_rect(&self, i: usize) -> Rect {
         if !self.is_slider(i) {
             return Rect::default();
         }
         let c = self.control_rect(i);
+        if self.inline.is_some() {
+            // Inline the value is after the track, as the kit draws it.
+            let value = match self.looks.get(i) {
+                Some(Look::Slider(vw)) => vw.max(super::pickers::INLINE_SLIDER_VALUE_W),
+                _ => super::pickers::INLINE_SLIDER_VALUE_W,
+            };
+            let w = (c.w - value - 8.0).max(0.0);
+            return Rect::new(c.x, c.y, w, c.h);
+        }
         let w = TRACK_W.min(c.w).max(0.0);
         Rect::new(c.right() - w, c.y, w, c.h)
     }
@@ -285,7 +295,16 @@ impl Form {
             return;
         };
         let track = self.slider_rect(i);
-        if let Some(Look::Slider(_)) = self.looks.get(i) {
+        if self.inline.is_some() {
+            p.text_right(
+                Face::Ui,
+                12.0,
+                self.control_rect(i).right(),
+                track.cy(),
+                &number_text(*value, unit),
+                pal.muted,
+            );
+        } else if let Some(Look::Slider(_)) = self.looks.get(i) {
             p.text_right(
                 Face::Ui,
                 13.0,

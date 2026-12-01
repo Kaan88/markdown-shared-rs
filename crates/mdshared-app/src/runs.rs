@@ -4131,6 +4131,7 @@ pub fn undo(path: &Path, record: &Record, library: &Path, gate: &mut dyn Gate) -
     }
     let mut bin = seal::ConfinedDelete {
         library,
+        root: confined::Root::pin(library),
         home: declared_home(&record.group.file, library),
     };
     undo_with(path, record, library, gate, &mut bin)
@@ -4147,6 +4148,9 @@ pub fn undo_with(
     bin: &mut dyn Bin,
 ) -> UndoReport {
     let mut report = UndoReport::default();
+    // The library folder is opened before the plan looks at it, and written through that
+    // handle after, so the folder written to is the one planned against (`runs/confined.rs`).
+    let pinned = seal::pin(record, library);
     let (plan, reach) = plan_of(record, library);
     if let Some(why) = &plan.refusal {
         report.refusal = Some(why.clone());
@@ -4155,7 +4159,7 @@ pub fn undo_with(
     }
     // A record with no signature is written only inside the library folder, by a way no link
     // put there since the plan can lead out of (`runs/confined.rs`).
-    let writes = seal::Writes::of(record, library);
+    let writes = seal::Writes::of(record, library, pinned);
     if record.kind == Kind::Rewrite {
         return undo_rewrite(path, record, library, plan, report, &writes);
     }

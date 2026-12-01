@@ -130,8 +130,8 @@ thread_local! {
     /// It fails for these stored bytes only, so a key made afterwards reads back.
     static UNWRAP_FAILS: std::cell::RefCell<Option<Vec<u8>>> =
         const { std::cell::RefCell::new(None) };
-    /// A test's stand-in for the key's file being another account's, which a test cannot make.
-    static ANOTHERS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// A test's stand-in for who owns the key's file, which a test cannot make another account.
+    static OWNER: std::cell::Cell<Option<Owner>> = const { std::cell::Cell::new(None) };
 }
 
 /// Whether the records this process writes are signed.
@@ -207,7 +207,22 @@ enum Stored {
     /// A file whose bytes may well be the key, which the system would not give back just now,
     /// and what it said. Not corrupt: left alone, until this has happened in enough sessions
     /// ([`Failures`]).
-    Unreadable(String),
+    Unreadable(String, Owner),
+}
+
+/// Whose a key's file is, as the system said when it was read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Owner {
+    /// This account's, or one that is not a reason to leave the key alone.
+    NotAnother,
+    /// Another account's: its failures to read are not this one's to act on.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    Another,
+    /// The system could not say (a domain controller away, the query refused). It is neither
+    /// of the others: the key may well be another account's, so nothing is counted or set
+    /// aside while it lasts.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    Unknown,
 }
 
 /// The key in `dir`, made when there is none. `Err` when the disk or the system refuses: the
@@ -266,14 +281,22 @@ fn load_or_create_at(
             return Ok(key);
         }
         (Stored::Corrupt, bytes) => set_aside(&bytes)?,
-        (Stored::Unreadable(why), bytes) => {
-            // Asked before anything is counted: an account that was never able to read this
-            // key says nothing about whether its owner can.
-            if another_accounts(&path) {
-                return Err(io::Error::other(format!(
-                    "the stored signing key belongs to another account, and the system would \
-                     not give it to this one ({why}); it is left as it is (remove or rename                      runs.key to make a new key)"
-                )));
+        (Stored::Unreadable(why, owner), bytes) => {
+            // Known before anything is counted: an account that was never able to read this
+            // key says nothing about whether its owner can. The owner was asked of the very
+            // file that was read.
+            match owner {
+                Owner::Another => {
+                    return Err(io::Error::other(format!(
+                        "the stored signing key belongs to another account, and the system                          would not give it to this one ({why}); it is left as it is (remove                          or rename runs.key to make a new key)"
+                    )));
+                }
+                Owner::Unknown => {
+                    return Err(io::Error::other(format!(
+                        "the system would not give the stored signing key back ({why}), and                          could not say whose the key's file is; it is left as it is and not                          counted (remove or rename runs.key to make a new key)"
+                    )));
+                }
+                Owner::NotAnother => {}
             }
             let failures = Failures::note(dir, &bytes, now, new_session());
             if !failures.enough(now) {
@@ -318,7 +341,7 @@ const FAILURES: &str = "runs.key.failures";
 /// The sessions that found the key's file unreadable though its bytes look like a key: the
 /// system would not give it back (on Windows, any failure of the Data Protection API but "bad
 /// data": a key protected under another profile and copied here, a master key that is gone).
-/// A key file that another account owns is not counted at all ([`another_accounts`]).
+/// A key file that another account owns is not counted at all ([`owner_of`]).
 ///
 /// Such a failure may pass, even after hours (a domain account away from its network), so the
 /// key is left alone, for a day at least. But while it lasts no record is
@@ -452,7 +475,9 @@ fn read(path: &Path) -> io::Result<(Stored, Vec<u8>)> {
         return Err(io::Error::other("the key's name is not a file"));
     }
     own_file(&meta)?;
-    let bytes = std::fs::read(path)?;
+    let mut file = std::fs::File::open(path)?;
+    let mut bytes = Vec::new();
+    std::io::Read::read_to_end(&mut file, &mut bytes)?;
     if bytes.len() as u64 > FILE_MAX {
         return Ok((Stored::Corrupt, bytes));
     }
@@ -462,7 +487,7 @@ fn read(path: &Path) -> io::Result<(Stored, Vec<u8>)> {
         Ok(key) => key
             .filter(|key| key != &[0u8; 32])
             .map_or(Stored::Corrupt, Stored::Key),
-        Err(e) => Stored::Unreadable(e.to_string()),
+        Err(e) => Stored::Unreadable(e.to_string(), owner_of(&file)),
     };
     Ok((stored, bytes))
 }
@@ -600,22 +625,27 @@ fn make_folder(dir: &Path) -> io::Result<()> {
     std::fs::create_dir_all(dir)
 }
 
-/// Whether the key's file is another account's, so that this one's failures to read it must not
+/// Whose the key's file is, asked of the open handle that read the key (not of its name, which
+/// may mean another file by now), so that this account's failures to read another's key do not
 /// set it aside: two accounts that share one `%LOCALAPPDATA%` (`runas /env`) would take the key
 /// from each other for ever. On Windows the file's owner says; elsewhere another user's file is
-/// not read in the first place ([`own_file`]). A question the system cannot answer is not a
-/// reason to leave the key for good: it is answered no, and the failure is counted.
-fn another_accounts(path: &Path) -> bool {
+/// not read in the first place ([`own_file`]). A question the system cannot answer is
+/// [`Owner::Unknown`], not "no": the key may be another's, so it is left alone.
+fn owner_of(file: &std::fs::File) -> Owner {
     #[cfg(test)]
-    if ANOTHERS.with(std::cell::Cell::get) {
-        return true;
+    if let Some(owner) = OWNER.with(std::cell::Cell::get) {
+        return owner;
     }
     #[cfg(windows)]
-    return windows::another_accounts(path).unwrap_or(false);
+    return match windows::another_accounts(file) {
+        Ok(true) => Owner::Another,
+        Ok(false) => Owner::NotAnother,
+        Err(_) => Owner::Unknown,
+    };
     #[cfg(not(windows))]
     {
-        let _ = path;
-        false
+        let _ = file;
+        Owner::NotAnother
     }
 }
 
@@ -1032,10 +1062,13 @@ mod tests {
         let dir = scratch("anothers");
         let key = load_or_create(&dir).expect("a key");
         // The key written here is the user's own.
-        assert!(!another_accounts(&dir.join(FILE)));
+        assert_eq!(
+            owner_of(&std::fs::File::open(dir.join(FILE)).expect("opened")),
+            Owner::NotAnother
+        );
         let held = std::fs::read(dir.join(FILE)).expect("the key's file");
         UNWRAP_FAILS.with(|f| *f.borrow_mut() = Some(held.clone()));
-        ANOTHERS.with(|f| f.set(true));
+        OWNER.with(|f| f.set(Some(Owner::Another)));
         for session in 0..6u64 {
             let now = 1_000 + session * 2 * GIVE_UP_SPAN;
             let why = load_or_create_at(&dir, Duration::ZERO, now, || {
@@ -1049,9 +1082,37 @@ mod tests {
         assert_eq!(std::fs::read(dir.join(FILE)).expect("still there"), held);
         assert!(set_aside(&dir).is_empty());
         // Its owner's own failures are counted as ever, and it reads the key once it can.
-        ANOTHERS.with(|f| f.set(false));
+        OWNER.with(|f| f.set(None));
         assert!(load_or_create_at(&dir, Duration::ZERO, 1_000, || true).is_err());
         assert_eq!(counted(&dir), "1 1000");
+        UNWRAP_FAILS.with(|f| *f.borrow_mut() = None);
+        assert_eq!(load_or_create(&dir).expect("the key"), key);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A key whose owner the system cannot name (a domain controller away) is not taken to be
+    /// the account's own: it is neither counted nor set aside, however many sessions fail over
+    /// however long, and it is read again once it can be.
+    #[test]
+    fn a_key_whose_owner_cannot_be_told_is_never_counted_against_or_set_aside() {
+        let dir = scratch("unknown-owner");
+        let key = load_or_create(&dir).expect("a key");
+        let held = std::fs::read(dir.join(FILE)).expect("the key's file");
+        UNWRAP_FAILS.with(|f| *f.borrow_mut() = Some(held.clone()));
+        OWNER.with(|f| f.set(Some(Owner::Unknown)));
+        for session in 0..6u64 {
+            let now = 1_000 + session * 2 * GIVE_UP_SPAN;
+            let why = load_or_create_at(&dir, Duration::ZERO, now, || {
+                panic!("not counted as a session")
+            })
+            .expect_err("left as it is")
+            .to_string();
+            assert!(why.contains("could not say whose"), "{why}");
+        }
+        assert!(!dir.join(FAILURES).exists());
+        assert_eq!(std::fs::read(dir.join(FILE)).expect("still there"), held);
+        assert!(set_aside(&dir).is_empty());
+        OWNER.with(|f| f.set(None));
         UNWRAP_FAILS.with(|f| *f.borrow_mut() = None);
         assert_eq!(load_or_create(&dir).expect("the key"), key);
         let _ = std::fs::remove_dir_all(dir);

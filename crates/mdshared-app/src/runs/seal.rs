@@ -182,6 +182,19 @@ pub const UNSIGNED_MOVE: &str = "This move's record is not signed: it was writte
 pub(super) struct Writes<'a> {
     /// The library folder the writes are held inside; `None` for a signed record.
     confined_to: Option<&'a Path>,
+    /// That folder, opened before the plan was made, or why it could not be (every write is
+    /// then refused with that reason).
+    root: Option<std::io::Result<super::confined::Root>>,
+}
+
+/// The library folder, opened for an unsigned record's writes before undo makes its plan, so
+/// that the folder the plan looked at is the one written to (review finding A2). `None` for a
+/// signed record, whose writes go by path as they always did.
+pub(super) fn pin(
+    record: &Record,
+    library: &Path,
+) -> Option<std::io::Result<super::confined::Root>> {
+    (standing(record) != Standing::Signed).then(|| super::confined::Root::pin(library))
 }
 
 #[cfg(test)]
@@ -193,13 +206,27 @@ thread_local! {
 
 impl<'a> Writes<'a> {
     /// The way to write for `record`, asked once the plan is made and before the first write.
-    pub(super) fn of(record: &Record, library: &'a Path) -> Writes<'a> {
+    /// `pinned` is what [`pin`] gave before the plan.
+    pub(super) fn of(
+        record: &Record,
+        library: &'a Path,
+        pinned: Option<std::io::Result<super::confined::Root>>,
+    ) -> Writes<'a> {
         #[cfg(test)]
         if let Some(now) = AFTER_PLAN.with(|hook| hook.borrow_mut().take()) {
             now();
         }
-        Writes {
-            confined_to: (standing(record) != Standing::Signed).then_some(library),
+        let confined_to = (standing(record) != Standing::Signed).then_some(library);
+        let root = pinned.or_else(|| confined_to.map(super::confined::Root::pin));
+        Writes { confined_to, root }
+    }
+
+    /// The pinned library folder, or why nothing can be written.
+    fn root(&self, path: &Path) -> std::io::Result<&super::confined::Root> {
+        match &self.root {
+            Some(Ok(root)) => Ok(root),
+            Some(Err(e)) => Err(unpinned(e)),
+            None => Err(super::confined::outside(path)),
         }
     }
 
@@ -220,7 +247,12 @@ impl<'a> Writes<'a> {
         match self.confined_to {
             None => std::fs::remove_file(path),
             Some(library) => match root_of(library, home, path) {
-                Some(root) => super::confined::remove_file(root, path),
+                Some(root) if root == library => {
+                    super::confined::remove_file(self.root(path)?, path)
+                }
+                Some(root) => {
+                    super::confined::remove_file(&super::confined::Root::pin(root)?, path)
+                }
                 None => Err(super::confined::outside(path)),
             },
         }
@@ -231,7 +263,10 @@ impl<'a> Writes<'a> {
         match self.confined_to {
             None => std::fs::remove_dir(path),
             Some(library) => match root_of(library, home, path) {
-                Some(root) => super::confined::remove_dir(root, path),
+                Some(root) if root == library => {
+                    super::confined::remove_dir(self.root(path)?, path)
+                }
+                Some(root) => super::confined::remove_dir(&super::confined::Root::pin(root)?, path),
                 None => Err(super::confined::outside(path)),
             },
         }
@@ -241,7 +276,7 @@ impl<'a> Writes<'a> {
     pub(super) fn create_new(&self, path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         use std::io::Write;
         match self.confined_to {
-            Some(library) => super::confined::create_new(library, path, bytes),
+            Some(_) => super::confined::create_new(self.root(path)?, path, bytes),
             None => std::fs::OpenOptions::new()
                 .write(true)
                 .create_new(true)
@@ -256,7 +291,7 @@ impl<'a> Writes<'a> {
     /// Writes `bytes` over the file at `path` ([`crate::files::replace`] for a signed record).
     pub(super) fn replace(&self, path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         match self.confined_to {
-            Some(library) => super::confined::replace(library, path, bytes),
+            Some(_) => super::confined::replace(self.root(path)?, path, bytes),
             None => crate::files::replace(path, bytes),
         }
     }
@@ -275,16 +310,33 @@ fn root_of<'a>(library: &'a Path, home: Option<&'a Path>, path: &Path) -> Option
 /// own ([`super::undo_with`]: the Recycle Bin) removes by path, as it always did.
 pub(super) struct ConfinedDelete<'a> {
     pub(super) library: &'a Path,
+    /// The library folder, opened before undo's plan ([`pin`]), or why it could not be.
+    pub(super) root: std::io::Result<super::confined::Root>,
     pub(super) home: Option<std::path::PathBuf>,
 }
 
 impl super::Bin for ConfinedDelete<'_> {
     fn recycle(&mut self, path: &Path) -> Result<(), String> {
-        match root_of(self.library, self.home.as_deref(), path) {
-            Some(root) => super::confined::remove_file(root, path).map_err(|e| e.to_string()),
-            None => Err(super::confined::outside(path).to_string()),
-        }
+        let removed = match root_of(self.library, self.home.as_deref(), path) {
+            Some(root) if root == self.library => match &self.root {
+                Ok(pinned) => super::confined::remove_file(pinned, path),
+                Err(e) => Err(unpinned(e)),
+            },
+            // The group's folder is opened now: it is not known before the plan.
+            Some(root) => super::confined::Root::pin(root)
+                .and_then(|pinned| super::confined::remove_file(&pinned, path)),
+            None => Err(super::confined::outside(path)),
+        };
+        removed.map_err(|e| e.to_string())
     }
+}
+
+/// Why nothing is written when the library folder could not be opened before the plan.
+fn unpinned(e: &std::io::Error) -> std::io::Error {
+    std::io::Error::new(
+        e.kind(),
+        format!("the library folder could not be opened: {e}; nothing was written"),
+    )
 }
 
 /// What undo says of an unsigned record that would write `path`.
