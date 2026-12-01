@@ -300,7 +300,7 @@ unsafe extern "system" fn procedure(
 ) -> LRESULT {
     let Some(prev) = prev_of(hwnd as isize) else {
         // Cannot happen: the entry is made before the procedure is set and removed only after
-        // the window's last message.
+        // the procedure is gone (the window's last message, or the restore in `keep`).
         // SAFETY: the default procedure for the message received.
         return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
     };
