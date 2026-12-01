@@ -13,6 +13,7 @@ requests adding different features do not touch the same lines.
 
 - [animation.md](features/animation.md): Animation (`anim`), and the review's fixes
 - [barbican-k-b-field-underline-edge.md](features/barbican-k-b-field-underline-edge.md): A framed field's underline edge (`FramedField::with_underline_edge`)
+- [barbican-k-c-infobar-layout.md](features/barbican-k-c-infobar-layout.md): InfoBar actions on the title row, action kinds, a meta line and a slot (`infobar`)
 - [barbican-k-e-menu-rows.md](features/barbican-k-e-menu-rows.md): Danger, heading, two-line and multi-check menu rows (`menu`)
 - [blur-kde-plasma-backdrop.md](features/blur-kde-plasma-backdrop.md): Window backdrop on KDE Plasma (Wayland) (`blur`)
 - [colour-picker-apply-cancel.md](features/colour-picker-apply-cancel.md): Apply and Cancel in a colour picker popup
@@ -86,6 +87,7 @@ requests adding different features do not touch the same lines.
 - [r3-private-url-behind-proxy.md](features/r3-private-url-behind-proxy.md): A local URL is refused before a proxy is chosen, on every hop (review A4)
 - [review-updater-textfields-plan-toggles.md](features/review-updater-textfields-plan-toggles.md): Independent review: updater, text fields, plan and task toggles
 - [r3-review-minors-36-38-45-51-52.md](features/r3-review-minors-36-38-45-51-52.md): Review minors the owner decided: close order, REP, local links, export images, engine limits
+- [review-updater-textfields-plan-toggles.md](features/review-updater-textfields-plan-toggles.md): Independent review: updater, text fields, plan and task toggles
 - [rf3-image-scaled.md](features/rf3-image-scaled.md): `Image::scaled` without a full-size buffer
 - [roadmap-foundations-and-music-player-pieces.md](features/roadmap-foundations-and-music-player-pieces.md): The roadmap's foundations and music-player pieces (2026-11-24)
 - [settings-edit-menu-labels.md](features/settings-edit-menu-labels.md): Edit menu words for a settings form (`settings::Form::set_edit_labels`)

@@ -884,3 +884,337 @@ fn infobar_sheets() {
         }
     }
 }
+
+fn invitation() -> InfoBar {
+    InfoBar::new(
+        Severity::Info,
+        "Invitation: design review",
+        "Robin invited you to a meeting.",
+    )
+    .action_with(1, "Accept", ActionKind::Secondary)
+    .action_with(2, "Tentative", ActionKind::Secondary)
+    .action_with(3, "Decline", ActionKind::Subtle)
+}
+
+#[test]
+fn kinds_that_match_the_old_pair_draw_the_old_pair() {
+    let old = sample().action(1, "Install").action(2, "Later");
+    let new = sample()
+        .action_with(1, "Install", ActionKind::Accent)
+        .action_with(2, "Later", ActionKind::Secondary);
+    let mixed = sample()
+        .action(1, "Install")
+        .action_with(2, "Later", ActionKind::Secondary);
+    assert_eq!(old.action_kind(0), Some(ActionKind::Accent));
+    assert_eq!(old.action_kind(1), Some(ActionKind::Secondary));
+    assert_eq!(old.action_kind(2), None);
+    assert_eq!(mixed.action_kind(0), Some(ActionKind::Accent));
+    let r = Rect::new(0.0, 0.0, 420.0, 140.0);
+    for pal in [&LIGHT, &DARK] {
+        let draw = |bar: &InfoBar| {
+            shot(pal, 420, 140, |p| {
+                draw_infobar(p, pal, r, bar, Some(Hit::Action(2)))
+            })
+        };
+        assert_eq!(draw(&old).pixels, draw(&new).pixels);
+        assert_eq!(draw(&old).pixels, draw(&mixed).pixels);
+    }
+}
+
+#[test]
+fn up_to_six_kinded_actions_wrap_into_right_aligned_rows_inside_the_bar() {
+    let mut bar = sample();
+    for id in 0..8 {
+        bar = bar.action_with(id, format!("Action {id}"), ActionKind::Subtle);
+    }
+    assert_eq!(bar.actions().len(), MAX_KIND_ACTIONS);
+    // The old builder still stops at two.
+    let two = sample().action(1, "a").action(2, "b").action(3, "c");
+    assert_eq!(two.actions().len(), 2);
+    let (mut bmp, mut gfx) = scratch();
+    let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
+    for w in [260.0, 420.0, 900.0] {
+        let h = bar.height(&mut p, w);
+        let rect = Rect::new(10.0, 20.0, w, h);
+        let parts = bar.parts(&mut p, rect);
+        assert_eq!(parts.actions.len(), MAX_KIND_ACTIONS);
+        for (i, (id, a)) in parts.actions.iter().enumerate() {
+            assert!(a.x >= rect.x + PAD - 0.01 && a.right() <= rect.right() - PAD + 0.01);
+            assert!(
+                a.bottom() <= rect.bottom() - PAD + 0.01,
+                "inside the card at {w}"
+            );
+            assert_eq!(
+                bar.hit(&mut p, rect, a.cx(), a.cy()),
+                Some(Hit::Action(*id))
+            );
+            for (_, b) in &parts.actions[i + 1..] {
+                let overlap =
+                    a.x < b.right() && b.x < a.right() && a.y < b.bottom() && b.y < a.bottom();
+                assert!(!overlap, "two actions overlap at {w}");
+            }
+        }
+        // Each row ends at the bar's right padding.
+        let rows: std::collections::BTreeSet<i32> =
+            parts.actions.iter().map(|(_, a)| a.y as i32).collect();
+        for y in &rows {
+            let right = parts
+                .actions
+                .iter()
+                .filter(|(_, a)| a.y as i32 == *y)
+                .map(|(_, a)| a.right())
+                .fold(f32::MIN, f32::max);
+            assert!((right - (rect.right() - PAD)).abs() < 0.01);
+        }
+        if w < 400.0 {
+            assert!(rows.len() > 1, "six actions in one row at {w}");
+        }
+    }
+}
+
+#[test]
+fn a_subtle_action_has_no_fill_until_the_pointer_is_over_it() {
+    for pal in [&LIGHT, &DARK] {
+        let bar = invitation();
+        let (mut bmp, mut gfx) = scratch();
+        let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
+        let r = Rect::new(0.0, 0.0, 460.0, bar.height(&mut p, 460.0));
+        let parts = bar.parts(&mut p, r);
+        let (accept, decline) = (parts.actions[0].1, parts.actions[2].1);
+        let fill = severity_colors(Severity::Info, pal).fill;
+        let rest = shot(pal, 460, 160, |p| draw_infobar(p, pal, r, &bar, None));
+        // At rest the subtle button is the card; a secondary one has its quiet fill.
+        assert_eq!(at(&rest, decline.x + 3.0, decline.y + 3.0), fill);
+        assert_ne!(at(&rest, accept.x + 3.0, accept.y + 3.0), fill);
+        let hover = shot(pal, 460, 160, |p| {
+            draw_infobar(p, pal, r, &bar, Some(Hit::Action(3)))
+        });
+        assert_ne!(at(&hover, decline.x + 3.0, decline.y + 3.0), fill);
+    }
+}
+
+#[test]
+fn inline_actions_sit_on_the_title_row_when_they_fit_and_below_when_not() {
+    let (mut bmp, mut gfx) = scratch();
+    let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
+    let below = invitation();
+    let inline = invitation().inline_actions(true);
+    let wide = Rect::new(0.0, 0.0, 720.0, inline.height(&mut p, 720.0));
+    assert!(inline.actions_inline(&mut p, wide));
+    assert!(!below.actions_inline(&mut p, wide));
+    let parts = inline.parts(&mut p, wide);
+    let close = parts.close.unwrap();
+    for (_, a) in &parts.actions {
+        assert_eq!(a.y, wide.y + PAD, "level with the close button");
+        assert!(a.right() <= close.x, "left of the close button");
+    }
+    assert!(inline.height(&mut p, 720.0) < below.height(&mut p, 720.0));
+    // Narrow: the text would keep less than its least width, so the actions go below.
+    let narrow = Rect::new(0.0, 0.0, 380.0, inline.height(&mut p, 380.0));
+    assert!(!inline.actions_inline(&mut p, narrow));
+    assert_eq!(inline.height(&mut p, 380.0), below.height(&mut p, 380.0));
+    assert_eq!(inline.parts(&mut p, narrow), below.parts(&mut p, narrow));
+    // No actions: nothing to put inline, and the bar is the plain one.
+    let bare = sample().inline_actions(true);
+    assert!(!bare.actions_inline(&mut p, wide));
+    assert_eq!(bare.height(&mut p, 720.0), sample().height(&mut p, 720.0));
+}
+
+#[test]
+fn a_meta_line_and_a_slot_go_under_the_message_and_grow_the_bar() {
+    let (mut bmp, mut gfx) = scratch();
+    let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
+    let plain = sample().closable(false);
+    let h0 = plain.height(&mut p, 400.0);
+    let meta = plain.clone().meta("Thursday 14:00, Room 2");
+    assert_eq!(meta.meta_text(), "Thursday 14:00, Room 2");
+    assert_eq!(meta.height(&mut p, 400.0), h0 + 2.0 + META_H);
+    let slotted = meta.clone().slot(28.4);
+    assert_eq!(
+        slotted.height(&mut p, 400.0),
+        h0 + 2.0 + META_H + GAP + 28.0
+    );
+    let r = Rect::new(5.0, 7.0, 400.0, slotted.height(&mut p, 400.0));
+    let s = slotted.slot_rect(&mut p, r).unwrap();
+    assert_eq!(s.h, 28.0);
+    assert_eq!(s.bottom(), r.bottom() - PAD);
+    assert_eq!(s.x, r.x + PAD + ICON + GAP);
+    assert!(plain.slot_rect(&mut p, r).is_none());
+    for bad in [f32::NAN, f32::INFINITY, -5.0, 0.2] {
+        assert!(
+            plain.clone().slot(bad).slot_rect(&mut p, r).is_none(),
+            "{bad}"
+        );
+    }
+    let tall = plain.clone().slot(1e9).slot_rect(&mut p, r).unwrap();
+    assert_eq!(tall.h, MAX_SLOT);
+    // The meta line is drawn in the muted colour, under the message.
+    for pal in [&LIGHT, &DARK] {
+        let bmp = shot(pal, 420, 200, |p| draw_infobar(p, pal, r, &meta, None));
+        let line = Rect::new(r.x + PAD + ICON + GAP, s.y - GAP - META_H, 200.0, META_H);
+        assert!(
+            count_in(&bmp, line, pal.muted, 24) > 10,
+            "no muted meta line"
+        );
+    }
+    // With actions below, the slot stays above them.
+    let both = slotted.action_with(1, "Open", ActionKind::Secondary);
+    let r = Rect::new(0.0, 0.0, 400.0, both.height(&mut p, 400.0));
+    let s = both.slot_rect(&mut p, r).unwrap();
+    let a = both.parts(&mut p, r).actions[0].1;
+    assert!(a.y >= s.bottom() + GAP - 0.01);
+}
+
+/// Kinded actions, inline actions, the meta line and a slot (drawn as a few chips), light and
+/// dark at scale 1 and 1.5: `cargo test -p mdshared-ui infobar_layout_sheet -- --ignored`, PNGs
+/// in `target/specimen/`.
+#[test]
+#[ignore]
+fn infobar_layout_sheet() {
+    let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/specimen");
+    let bars = [
+        invitation()
+            .inline_actions(true)
+            .meta("Thursday 14:00 to 15:00, Room 2"),
+        invitation()
+            .meta("Thursday 14:00 to 15:00, Room 2")
+            .slot(24.0)
+            .action_with(4, "Propose new time", ActionKind::Subtle),
+        InfoBar::new(Severity::Warning, "Images are blocked", "")
+            .inline_actions(true)
+            .action_with(1, "Show images", ActionKind::Secondary)
+            .action_with(2, "Always from this sender", ActionKind::Subtle),
+    ];
+    for (pal, theme) in [(&LIGHT, "light"), (&DARK, "dark")] {
+        for (scale, sfx) in [(1.0, ""), (1.5, "-150")] {
+            let mut bmp = Bitmap::new((560.0 * scale) as u32, (360.0 * scale) as u32);
+            let mut gfx = Gfx::new();
+            {
+                let mut p = Painter::new(&mut bmp, &mut gfx, scale);
+                p.fill(Rect::new(0.0, 0.0, 560.0, 360.0), pal.page);
+                let area = Rect::new(12.0, 12.0, 536.0, 340.0);
+                let rects = stack_layout(&mut p, area, &bars);
+                for (bar, r) in bars.iter().zip(rects) {
+                    draw_infobar(&mut p, pal, r, bar, None);
+                    if let Some(s) = bar.slot_rect(&mut p, r) {
+                        let mut x = s.x;
+                        for label in ["Robin", "Sam", "+3"] {
+                            let w = p.measure(Face::Ui, 12.0, label) + 16.0;
+                            let chip = Rect::new(x, s.y, w, s.h);
+                            p.rbox(chip, s.h / 2.0, pal.hover);
+                            p.text_center(Face::Ui, 12.0, chip, label, pal.text);
+                            x += w + 6.0;
+                        }
+                    }
+                }
+            }
+            bmp.write_png(&out.join(format!("infobar-layout-{theme}{sfx}.png")))
+                .unwrap();
+        }
+    }
+}
+
+/// The layout before the opt-in options, copied: the height and the action rectangles.
+fn old_layout(bar: &InfoBar, p: &mut Painter, rect: Rect) -> (f32, Vec<Rect>, Option<Rect>) {
+    let closable = bar.is_closable();
+    let close = closable.then(|| {
+        Rect::new(
+            rect.right() - PAD - CLOSE_SIZE,
+            rect.y + PAD,
+            CLOSE_SIZE,
+            CLOSE_SIZE,
+        )
+    });
+    let reserved = if close.is_some() {
+        CLOSE_SIZE + 4.0
+    } else {
+        0.0
+    };
+    let text_x = rect.x + PAD + ICON + GAP;
+    let text_w = (rect.right() - PAD - reserved - text_x).max(0.0);
+    let title_h = if bar.title().is_empty() { 0.0 } else { 18.0 };
+    let message_top = rect.y + PAD + title_h + if title_h > 0.0 { 2.0 } else { 0.0 };
+    let message_h = p.paragraph_height(Face::Ui, 12.5, text_w, bar.message());
+    let mut actions_top =
+        message_top + message_h + if bar.actions().is_empty() { 0.0 } else { GAP };
+    if close.is_some() {
+        actions_top = actions_top.max(rect.y + PAD + CLOSE_SIZE + GAP);
+    }
+    let widths: Vec<f32> = bar
+        .actions()
+        .iter()
+        .map(|a| bar_button_w(p, &a.label))
+        .collect();
+    let total = widths.iter().sum::<f32>() + GAP * widths.len().saturating_sub(1) as f32;
+    let mut x = (rect.right() - PAD - total).max(rect.x + PAD);
+    let mut actions = Vec::new();
+    for w in &widths {
+        actions.push(Rect::new(x, actions_top, *w, ACTION_H));
+        x += w + GAP;
+    }
+    let content = if bar.actions().is_empty() {
+        (message_top - rect.y) + message_h
+    } else {
+        (actions_top - rect.y) + ACTION_H
+    };
+    let lowest = content.max(PAD + if closable { CLOSE_SIZE } else { 0.0 });
+    (lowest + PAD, actions, close)
+}
+
+#[test]
+fn a_bar_without_the_new_options_lays_out_as_the_old_code_did() {
+    let (mut bmp, mut gfx) = scratch();
+    let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
+    let bars = [
+        sample(),
+        sample().action(1, "Install"),
+        sample()
+            .action(1, "Install now")
+            .action(2, "Later, when it closes"),
+        sample()
+            .closable(false)
+            .action(1, "Install")
+            .action(2, "Later"),
+        InfoBar::new(Severity::Error, "", "").action(1, "Retry"),
+        InfoBar::new(Severity::Warning, "Title only", ""),
+    ];
+    for bar in &bars {
+        for w in [0.0, 40.0, 60.0, 120.0, 180.0, 260.0, 420.0, 900.0] {
+            let h = bar.height(&mut p, w);
+            let r = Rect::new(3.0, 5.0, w, h);
+            let (oh, actions, close) = old_layout(bar, &mut p, r);
+            assert_eq!(h, oh, "height at {w}");
+            let parts = bar.parts(&mut p, r);
+            let now: Vec<Rect> = parts.actions.iter().map(|(_, a)| *a).collect();
+            assert_eq!(now, actions, "actions at {w}");
+            assert_eq!(parts.close, close);
+        }
+    }
+}
+
+#[test]
+fn a_title_wider_than_the_column_beside_the_actions_puts_them_below() {
+    let (mut bmp, mut gfx) = scratch();
+    let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
+    let wide_title = InfoBar::new(
+        Severity::Info,
+        "A title long enough to need the whole width of the bar on its own line and then some more words",
+        "Short.",
+    )
+    .inline_actions(true)
+    .action_with(1, "Open", ActionKind::Secondary);
+    let w = 560.0;
+    let r = Rect::new(0.0, 0.0, w, wide_title.height(&mut p, w));
+    assert!(!wide_title.actions_inline(&mut p, r));
+    // With meta and a slot, inline actions keep the narrower column for all the text.
+    let bar = invitation()
+        .inline_actions(true)
+        .meta("Thursday")
+        .slot(20.0);
+    let r = Rect::new(0.0, 0.0, 720.0, bar.height(&mut p, 720.0));
+    assert!(bar.actions_inline(&mut p, r));
+    let s = bar.slot_rect(&mut p, r).unwrap();
+    let first = bar.parts(&mut p, r).actions[0].1;
+    assert!(s.right() + GAP <= first.x + 0.01);
+    assert_eq!(s.bottom(), r.bottom() - PAD);
+}
