@@ -16,7 +16,7 @@ path = "src/main.rs"
 mdshared-md-engine-proto = { path = "../mdshared-md-engine-proto" }
 resvg = "=0.47.0"
 ratex-layout = "=0.1.15"
-ratex-parser = "=0.1.15"
+ratex-parser = "=0.1.16"
 ratex-svg = { version = "=0.1.15", features = ["embed-fonts"] }
 ratex-types = "=0.1.16"
 merman.workspace = true
