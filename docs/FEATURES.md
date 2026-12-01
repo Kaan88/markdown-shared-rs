@@ -42,6 +42,7 @@ requests adding different features do not touch the same lines.
 - [i14-undo-folder-link-refused.md](features/i14-undo-folder-link-refused.md): Undo of an unsigned run holds the library folder from before its plan, and on Unix refuses a link under a folder's name (review A1, A2)
 - [k-lh-face-ibtn-composer-options.md](features/k-lh-face-ibtn-composer-options.md): Opt-in line height for `TextArea`, a face for `FramedField`, a leading icon for `button::draw_with_icon`
 - [k1-host-timers-hidden-window-damage.md](features/k1-host-timers-hidden-window-damage.md): Named timers, a hidden window and separate damage regions (`host`)
+- [infobar-f-overflow-and-bottom-row.md](features/infobar-f-overflow-and-bottom-row.md): InfoBar F: primary action, "..." overflow menu, bottom row unless one line
 - [k10-ime.md](features/k10-ime.md): Input-method focus and preedit
 - [k11-scroll-area.md](features/k11-scroll-area.md): A scroll area, and a dialog whose body scrolls (`scrollarea`)
 - [k14-pictures.md](features/k14-pictures.md): Pictures kept at their drawn size (`picture`)
