@@ -8,9 +8,14 @@ use crate::theme::Palette;
 
 mod side;
 mod tip;
+mod toast;
 pub use side::{Beside, Side, beside};
 pub use tip::WrappedTip;
 use tip::draw_tip_frame;
+pub use toast::{
+    RichToast, STACK_GAP, STACK_MAX, TOAST_GAP, TOAST_PAD, Toast, ToastHit, toast_stack,
+    toast_stack_new,
+};
 
 // ---- toast, link hint, tooltip ---------------------------------------------------------------
 
