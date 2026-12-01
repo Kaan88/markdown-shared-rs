@@ -270,9 +270,10 @@ impl Calendar {
     }
 
     /// A key, with the labels' first day of the week for Home and End. See the module's
-    /// documentation for the keys; anything else, and any key with Ctrl or Alt, is unused.
+    /// documentation for the keys; anything else, and any key with Ctrl, Alt or the Mac's
+    /// Control key, is unused.
     pub fn key(&mut self, key: &KeyName, mods: Mods, first_weekday: u8) -> CalendarOutcome {
-        if mods.ctrl || mods.alt {
+        if mods.ctrl || mods.alt || mods.control {
             return CalendarOutcome::Unused;
         }
         let first = if first_weekday < 7 { first_weekday } else { 0 };
@@ -670,7 +671,7 @@ impl DatePicker {
         let Some(t) = self.time else {
             return Outcome::Unused;
         };
-        if mods.ctrl || mods.alt {
+        if mods.ctrl || mods.alt || mods.control {
             return Outcome::Unused;
         }
         let (h, m) = (t.hour(), t.minute());

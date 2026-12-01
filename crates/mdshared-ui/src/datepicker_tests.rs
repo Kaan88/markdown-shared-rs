@@ -489,3 +489,39 @@ fn hours_twenty_to_twenty_three_take_two_digits() {
         assert_eq!(picker.time_part(), TimePart::Minute);
     }
 }
+
+/// On a Mac the Control key is `Mods::control`, not the primary modifier: a key with it is the
+/// caller's, as one with Ctrl or Alt is, and moves nothing.
+#[test]
+fn a_key_with_the_macs_control_key_is_left_to_the_caller() {
+    let control = Mods {
+        control: true,
+        ..Mods::default()
+    };
+    let mut cal = Calendar::new(Some(d(2026, 11, 30)), today());
+    for key in [
+        KeyName::Left,
+        KeyName::Right,
+        KeyName::Up,
+        KeyName::Down,
+        KeyName::PageUp,
+        KeyName::PageDown,
+        KeyName::Home,
+        KeyName::End,
+        KeyName::Enter,
+    ] {
+        assert_eq!(
+            cal.key(&key, control, 0),
+            CalendarOutcome::Unused,
+            "{key:?}"
+        );
+    }
+    assert_eq!(cal.cursor(), d(2026, 11, 30));
+    let mut picker = DatePicker::new(None);
+    picker.set_time(Time::new(23, 58));
+    for key in [KeyName::Up, KeyName::Down, KeyName::Right, KeyName::Left] {
+        assert_eq!(picker.time_key(&key, control), Outcome::Unused, "{key:?}");
+    }
+    assert_eq!(picker.time(), Time::new(23, 58));
+    assert_eq!(picker.time_part(), TimePart::Hour);
+}

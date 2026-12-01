@@ -819,3 +819,72 @@ fn two_caret_queries_in_a_row_agree_though_the_paragraph_before_was_never_measur
     }
     assert_eq!(checked, 12);
 }
+
+/// A press is answered by the heights as they stood when the frame it came from was drawn, not
+/// by the measure of the paragraph before, which [`LongText::lines_at`] takes only afterwards:
+/// the line it gives at the pressed height is the one drawn there. That measure then moves the
+/// paragraph's top, and the next frame at the same offset moves the offset by as much, so the
+/// same place on the screen is the same line again.
+#[test]
+fn a_press_finds_the_line_drawn_there_though_the_paragraph_before_was_never_measured() {
+    // Short paragraphs whose estimates are off, each before one taller than three views, so a
+    // view deep inside a tall one leaves the short one before it unmeasured.
+    let text: String = (0..80)
+        .map(|i| {
+            format!(
+                "{i} {}\n{}\n",
+                "WWWW MMMM ".repeat(i % 13),
+                "word ".repeat(900)
+            )
+        })
+        .collect();
+    let m = model(&text, Wrap::Words);
+    let mut r = Rig::new(1.0);
+    let at = |lines: &[Line], y: f32| {
+        lines
+            .iter()
+            .find(|l| l.y <= y && y < l.y + l.height)
+            .cloned()
+            .expect("a line at the pressed height")
+    };
+    let mut checked = 0;
+    for part in [0.21, 0.33, 0.47, 0.58, 0.69, 0.83] {
+        let mut long = LongText::new();
+        let first = frame(&mut r, &mut long, &m, VIEW.w, 0.0);
+        let f = frame(&mut r, &mut long, &m, VIEW.w, first.height * part);
+        let y = f.top as f32 + 40.0;
+        let (para, _) = long.find(f64::from(y));
+        if para == 0 || !long.heights[para - 1].is_nan() {
+            continue;
+        }
+        let drawn_top = long.para_y(para);
+        let lines = near(&mut r, &mut long, &m, VIEW.w, y);
+        let line = at(&lines, y);
+        assert_eq!(long.para_of(line.range.start), para);
+        // The lines of the pressed paragraph start where the frame drew it.
+        let top = lines
+            .iter()
+            .find(|l| l.range.start == long.starts[para])
+            .unwrap();
+        assert!((f64::from(top.y) - drawn_top).abs() <= 0.51, "{part}");
+        assert!(!long.heights[para - 1].is_nan(), "the press measured it");
+        let moved = long.para_y(para) - drawn_top;
+        // The same offset again: the text stays, the offset follows the measure.
+        let on_screen = f64::from(line.y) - f.top;
+        let g = frame(&mut r, &mut long, &m, VIEW.w, f.top);
+        assert!((g.top - f.top - moved).abs() < 0.01, "{part}");
+        let y2 = g.top as f32 + 40.0;
+        let lines2 = near(&mut r, &mut long, &m, VIEW.w, y2);
+        let line2 = at(&lines2, y2);
+        assert_eq!(line2.range, line.range, "{part}");
+        assert!(
+            (f64::from(line2.y) - g.top - on_screen).abs() <= 1.01,
+            "{part}"
+        );
+        checked += usize::from(moved.abs() > 1.0);
+    }
+    assert!(
+        checked > 0,
+        "the test asks something: a measure moved a top"
+    );
+}
