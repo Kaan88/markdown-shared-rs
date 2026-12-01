@@ -1619,3 +1619,37 @@ fn the_hover_row_fades_and_is_the_plain_draw_at_rest() {
     );
     anim.end_frame();
 }
+
+#[test]
+fn a_menu_may_grow_past_420_px_only_when_asked() {
+    let long = vec![Item::new(0u8, "a very long sender address ".repeat(4))];
+    let area = Rect::new(0.0, 0.0, 1200.0, 400.0);
+    let capped = placed(long.clone(), (10.0, 10.0), area);
+    assert_eq!(capped.rect().w, MAX_WIDTH);
+    assert_eq!(capped.max_width_limit(), MAX_WIDTH);
+    let mut wide = Menu::new(long.clone(), 10.0, 10.0, true).max_width(440.0);
+    let mut bmp = Bitmap::new(100, 100);
+    let mut gfx = Gfx::new();
+    let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
+    wide.place_in(&mut p, area);
+    assert_eq!(wide.rect().w, 440.0);
+    // A short menu is not widened by the limit.
+    let mut short = Menu::new(many(2), 10.0, 10.0, true).max_width(440.0);
+    short.place_in(&mut p, area);
+    assert_eq!(short.rect().w, placed(many(2), (10.0, 10.0), area).rect().w);
+    // The area still narrows it; nonsense limits are the old one.
+    wide.place_in(&mut p, Rect::new(0.0, 0.0, 300.0, 400.0));
+    assert_eq!(wide.rect().w, 292.0);
+    for bad in [f32::NAN, f32::INFINITY, 0.0, -5.0, 50.0, 300.0] {
+        wide.set_max_width(bad);
+        assert_eq!(wide.max_width_limit(), MAX_WIDTH, "{bad}");
+    }
+    wide.set_max_width(1e9);
+    assert_eq!(wide.max_width_limit(), MAX_WIDTH_LIMIT);
+    // A least width over the limit is held to the limit.
+    let mut both = Menu::new(many(2), 10.0, 10.0, true)
+        .min_width(500.0)
+        .max_width(440.0);
+    both.place_in(&mut p, area);
+    assert_eq!(both.rect().w, 440.0);
+}
