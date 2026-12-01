@@ -107,6 +107,8 @@ const RESERVED: u64 = 1 << 32;
 const SPACER: u64 = 1 << 33;
 /// The longest ruby base (in characters) that is kept on one line.
 const RUBY_WHOLE_MAX: usize = 40;
+/// The most stretches of text with a style of their own in one layout: see `build_layout`.
+const MAX_STYLE_STRETCHES: usize = 65_000;
 
 fn brush(c: Color) -> Brush {
     [c[0], c[1], c[2], 255]
@@ -440,8 +442,21 @@ impl<'a, 'b> Pager<'a, 'b> {
         if self.break_words {
             builder.push_default(StyleProperty::OverflowWrap(OverflowWrap::Anywhere));
         }
+        // parley keeps one entry for each stretch of text with a style of its own and panics past
+        // 65,535 of them ("too many styles"). A range pushed adds at most two stretches (one
+        // when it starts where the last one ended, as the tokens of a code block do), so they
+        // are counted and the pushes stop at [`MAX_STYLE_STRETCHES`]: what comes after in a
+        // paragraph with that many styled runs is drawn in the paragraph's own style.
+        let (mut stretches, mut styled_to) = (1usize, 0usize);
         for (range, style) in &inline.runs {
             let range = range.clone();
+            // A run that starts where the last one ended adds one stretch, any other two.
+            let cost = if range.start == styled_to { 1 } else { 2 };
+            if stretches + cost > MAX_STYLE_STRETCHES {
+                break;
+            }
+            stretches += cost;
+            styled_to = range.end;
             if style.bold {
                 builder.push(StyleProperty::FontWeight(FontWeight::BOLD), range.clone());
             }
@@ -527,7 +542,11 @@ impl<'a, 'b> Pager<'a, 'b> {
             let Some((last, _)) = base.char_indices().next_back() else {
                 continue;
             };
-            if last > 0 && base.chars().count() <= RUBY_WHOLE_MAX {
+            if last > 0
+                && base.chars().count() <= RUBY_WHOLE_MAX
+                && stretches + 2 <= MAX_STYLE_STRETCHES
+            {
+                stretches += 2;
                 builder.push(
                     StyleProperty::TextWrapMode(TextWrapMode::NoWrap),
                     note.base.start..note.base.start + last,
@@ -535,7 +554,12 @@ impl<'a, 'b> Pager<'a, 'b> {
             }
         }
         // Last, so it wins over a code run's family: emoji sequences that need the colour font.
-        mdshared_text::push_emoji_runs(&mut builder, &inline.text, family);
+        mdshared_text::push_emoji_runs_up_to(
+            &mut builder,
+            &inline.text,
+            family,
+            (MAX_STYLE_STRETCHES - stretches) / 2,
+        );
         for (image, &(id, mut width, mut height, mut baseline)) in inline.boxes.iter().zip(&boxes) {
             if let Some(max) = txt.max
                 && width > max
