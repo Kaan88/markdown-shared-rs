@@ -218,6 +218,8 @@ pub struct InfoBar {
     /// The height of the caller's slot under the message, in whole logical px
     /// ([`InfoBar::slot`]).
     slot: u32,
+    /// The bar's own glyph in place of the severity's ([`InfoBar::icon`]).
+    icon: Option<&'static str>,
 }
 
 impl InfoBar {
@@ -239,6 +241,7 @@ impl InfoBar {
             inline: false,
             meta: String::new(),
             slot: 0,
+            icon: None,
         }
     }
 
@@ -303,6 +306,20 @@ impl InfoBar {
             0
         };
         self
+    }
+
+    /// Draws `glyph` (an icon path in [`crate::glyph`]'s form, such as `glyph::GLOBE` or
+    /// the application's own paper clip or spelling mark) in
+    /// place of the severity's own glyph, in the severity's ink and place. An empty path puts
+    /// the severity's glyph back. The severity still chooses the colours.
+    pub fn icon(mut self, glyph: &'static str) -> InfoBar {
+        self.icon = (!glyph.is_empty()).then_some(glyph);
+        self
+    }
+
+    /// The glyph the bar draws: its own ([`InfoBar::icon`]) or its severity's.
+    pub fn glyph(&self) -> &'static str {
+        self.icon.unwrap_or(self.severity.glyph())
     }
 
     /// The meta line's text, empty for none.
@@ -659,13 +676,7 @@ pub fn draw_infobar_with(p: &mut Painter, pal: &Palette, rect: Rect, bar: &InfoB
     let l = bar.layout(p, rect);
     let clip = p.clip(rect);
     p.frame(rect, RADIUS, colors.fill, colors.line);
-    p.icon(
-        bar.severity.glyph(),
-        ICON,
-        l.icon.cx(),
-        l.icon.cy(),
-        colors.ink,
-    );
+    p.icon(bar.glyph(), ICON, l.icon.cx(), l.icon.cy(), colors.ink);
     if !bar.title.is_empty() {
         p.text(
             Face::Semibold,
