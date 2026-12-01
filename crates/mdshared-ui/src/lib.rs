@@ -115,3 +115,5 @@ pub mod window_state;
 
 #[cfg(test)]
 mod specimen;
+#[cfg(test)]
+mod kmail_pin_tests;
