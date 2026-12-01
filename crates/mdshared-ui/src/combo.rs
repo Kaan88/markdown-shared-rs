@@ -735,7 +735,7 @@ pub fn draw_combo(
     };
     p.icon(icon, 12.0, a.cx(), a.cy(), chevron);
     if look.focused && !look.disabled {
-        crate::controls::field::focus_glow(p, r, edge);
+        crate::controls::field::focus_glow(p, r, edge, hc);
     }
     let colors = FieldColors {
         text: if look.disabled { pal.faint } else { pal.text },

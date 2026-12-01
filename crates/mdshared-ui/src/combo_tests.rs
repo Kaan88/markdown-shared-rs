@@ -580,7 +580,7 @@ fn the_list_agrees_with_shown_under_pseudo_random_events() {
     }
 }
 
-/// The frame, the focus line and the error under the box are the framed field's, pixel for
+/// The frame, the focus glow and the error under the box are the framed field's, pixel for
 /// pixel: the combo box's drawing was written beside `controls::field::draw`, not through it,
 /// so this holds the two together. Only the arrow's own square (its fill and chevron, 3 px
 /// inside the button) is left out.

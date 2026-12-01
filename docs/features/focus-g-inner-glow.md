@@ -28,6 +28,17 @@ Run on Windows: fmt, clippy and `cargo test --release -p mdshared-ui` as in AGEN
 Linux and macOS (CI only). The look matches the experiment's sheet (`focus2-EFGH-light.png`, G);
 not seen by a person beyond the owner's choice from that sheet.
 
-Open for the owner: under a high-contrast palette the glow is also a quarter of the accent, where
-the old bar was solid; and the colour picker's hex field and the settings pages' boxes still
-draw their own bottom accent bar (they are not among the controls this change names).
+Follow-ups on the same PR:
+
+- **High contrast**: under a high-contrast palette the 2 px are solid (alpha 1), so the mark is
+  as strong as the old bar was. `focus_glow(p, r, edge, high_contrast)`.
+- **Other boxes**: the colour picker's hex field and the paged settings form's text rows
+  (`settings::pages`) draw the same glow (`focus_glow_round`, 6 px corners) in place of their
+  clipped bottom accent underline.
+- **Left as it was**: the single-page settings form (`settings.rs`) and the frozen copies
+  (`settings/frozen.rs`, `settings/pages/frozen.rs`). AGENTS-style rule in their headers: nothing
+  in a frozen copy is edited, and `the_single_page_form_still_draws_what_it_drew` and the colour
+  row's `a_form_never_told_draws_and_answers_as_the_frozen_form_with_hex_rows` compare the live
+  single-page form with its frozen copy pixel for pixel, so a focused text row there keeps its
+  bottom underline until the owner retires the single-page form. The paged form's own frozen
+  comparison does not draw a focused text row, so it passes unchanged.

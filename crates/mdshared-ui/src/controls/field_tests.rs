@@ -493,8 +493,16 @@ fn the_focused_field_draws_the_accent_edge_and_an_inner_glow() {
             (R.bottom() - 2.0) as usize,
         );
         let glow = at(&focused, x, bottom);
-        assert_ne!(glow, pal.accent, "a bar along the bottom in {name}");
-        assert_ne!(glow, pal.field, "no glow in {name}");
+        if high_contrast(pal, false) {
+            // Under high contrast the 2 px are solid: as strong as the old bar.
+            assert_eq!(
+                glow, pal.accent,
+                "the high-contrast mark is not solid in {name}"
+            );
+        } else {
+            assert_ne!(glow, pal.accent, "a bar along the bottom in {name}");
+            assert_ne!(glow, pal.field, "no glow in {name}");
+        }
         assert_eq!(glow, at(&focused, x, top), "the glow is not even in {name}");
         assert_eq!(
             at(&focused, x, R.y as usize + 3),
@@ -1250,8 +1258,22 @@ fn the_bottom_edge_has_the_glow_and_no_accent_bar_in_every_framed_control() {
         for (i, b) in on.iter().enumerate() {
             let at_ = |x: f32, y: f32| at(b, x as usize, y as usize);
             let straight = at_(R.cx(), R.bottom() - 2.0);
-            assert_ne!(straight, pal.accent, "control {i} has a bar in {name}");
-            assert_ne!(straight, pal.field, "control {i} has no glow in {name}");
+            if high_contrast(pal, false) {
+                assert_eq!(straight, pal.accent, "control {i} is not solid in {name}");
+                assert_eq!(
+                    at_(R.x + 1.5, R.cy()),
+                    pal.accent,
+                    "control {i}: no solid side in {name}"
+                );
+            } else {
+                assert_ne!(straight, pal.accent, "control {i} has a bar in {name}");
+                assert_ne!(straight, pal.field, "control {i} has no glow in {name}");
+                assert_eq!(
+                    at_(R.x + 1.5, R.cy()),
+                    straight,
+                    "control {i}: uneven in {name}"
+                );
+            }
         }
     }
 }
@@ -1304,7 +1326,11 @@ fn focus_glow_sheet() {
         Ok(d) => std::path::PathBuf::from(d),
         Err(_) => std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/specimen"),
     };
-    for (pal, theme) in [(&LIGHT, "light"), (&DARK, "dark")] {
+    for (pal, theme) in [
+        (&LIGHT, "light"),
+        (&DARK, "dark"),
+        (&HIGH_CONTRAST_LIGHT, "hc-light"),
+    ] {
         for (scale, sfx) in [(1.0f32, "100"), (1.5, "150")] {
             let (w, h) = (332.0f32, 250.0f32);
             let mut bmp = Bitmap::new((w * scale) as u32, (h * scale) as u32);

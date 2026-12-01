@@ -670,7 +670,7 @@ pub fn draw(
         p.icon(icon, 12.0, b.cx(), b.cy(), c);
     }
     if look.focused && !look.disabled {
-        crate::controls::field::focus_glow(p, r, edge);
+        crate::controls::field::focus_glow(p, r, edge, hc);
     }
     let colors = FieldColors {
         text: if look.disabled { pal.faint } else { pal.text },

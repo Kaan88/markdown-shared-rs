@@ -913,9 +913,13 @@ pub fn draw_picker(
         }
         p.frame(hex, 6.0, pal.field, pal.line);
         if focused {
-            let o = p.clip(Rect::new(hex.x, hex.bottom() - 2.0, hex.w, 2.0));
-            p.rbox(hex, 6.0, pal.accent);
-            p.restore(o);
+            crate::controls::field::focus_glow_round(
+                p,
+                hex,
+                6.0,
+                pal.accent,
+                crate::controls::button::high_contrast(pal, false),
+            );
         }
         let shown = picker.field().display().into_owned();
         if cache.stops.0 != shown || cache.stops.1.is_empty() {

@@ -2097,10 +2097,14 @@ impl Form {
                 };
                 p.frame(ctrl, 6.0, pal.field, edge);
                 if focused {
-                    // The accent underline of the find bar's box, following the corners.
-                    let old = p.clip(Rect::new(ctrl.x, ctrl.bottom() - 2.0, ctrl.w, 2.0));
-                    p.rbox(ctrl, 6.0, pal.accent);
-                    p.restore(old);
+                    // The focus mark of a text box, as the framed field's (focus G).
+                    crate::controls::field::focus_glow_round(
+                        p,
+                        ctrl,
+                        6.0,
+                        pal.accent,
+                        crate::controls::button::high_contrast(pal, self.high_contrast),
+                    );
                 }
                 let colors = FieldColors {
                     text: if off { pal.faint } else { pal.text },

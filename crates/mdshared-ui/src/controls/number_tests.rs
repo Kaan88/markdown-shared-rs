@@ -426,7 +426,7 @@ fn the_buttons_show_hover_and_hold_and_go_faint_at_their_end() {
         assert!(!has(&end, pal.hover, probe, 1.0));
         let ink = |b: &Bitmap, c| has(b, c, up, 1.0);
         assert!(!ink(&end, pal.text) && !ink(&end, pal.muted));
-        // Disabled: no focus line, both chevrons faint.
+        // Disabled: no focus glow, both chevrons faint.
         f.set_value(5.0);
         let off = paint(
             pal,
@@ -574,7 +574,7 @@ fn high_contrast_draws_the_resting_edge_in_the_line() {
     }
 }
 
-/// The frame, the focus line and the error under the box are the framed field's, pixel for
+/// The frame, the focus glow and the error under the box are the framed field's, pixel for
 /// pixel: this drawing was written beside `controls::field::draw`, not through it, so this
 /// holds the two together. The button column inside the frame (the divider, the fills and the
 /// chevrons) is left out, and the text is empty in both.

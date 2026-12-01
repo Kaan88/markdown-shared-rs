@@ -741,17 +741,30 @@ pub(crate) fn error_ink(pal: &Palette, high_contrast: bool) -> Rgb {
 /// The focus mark of a framed box: a 2 px glow just inside the frame, in `edge` at a quarter of
 /// its strength, following the rounded corners. The caller draws the frame first (a focused box
 /// has the accent, or the error ink, for its 1 px edge) and calls this over it. Nothing is
-/// painted outside `r`. A box 4 px or less either way gets none.
-pub(crate) fn focus_glow(p: &mut Painter, r: Rect, edge: Rgb) {
+/// painted outside `r`. A box 4 px or less either way gets none. With `high_contrast` the 2 px
+/// are solid (full strength) so the mark is as strong as the old bottom bar was.
+pub(crate) fn focus_glow(p: &mut Painter, r: Rect, edge: Rgb, high_contrast: bool) {
+    focus_glow_round(p, r, RADIUS, edge, high_contrast);
+}
+
+/// [`focus_glow`] for a box whose corners have `radius` (the settings rows and the colour
+/// picker's hex field use 6 px).
+pub(crate) fn focus_glow_round(
+    p: &mut Painter,
+    r: Rect,
+    radius: f32,
+    edge: Rgb,
+    high_contrast: bool,
+) {
     let c = r.inset(GLOW);
     if !(c.w > 0.0 && c.h > 0.0) {
         return;
     }
     p.stroke_path(
-        &crate::focus::rounded_rect(c, RADIUS - GLOW),
+        &crate::focus::rounded_rect(c, (radius - GLOW).max(0.0)),
         GLOW,
         edge,
-        GLOW_ALPHA,
+        if high_contrast { 1.0 } else { GLOW_ALPHA },
     );
 }
 
@@ -817,7 +830,7 @@ pub fn draw(
         };
         p.frame(r, RADIUS, pal.field, edge);
         if look.focused && !look.disabled {
-            focus_glow(p, r, edge);
+            focus_glow(p, r, edge, hc);
         }
     }
     if let Some(icon) = field.icon

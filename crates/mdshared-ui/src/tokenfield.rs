@@ -581,7 +581,7 @@ pub fn draw(
         };
         p.frame(frame, field::RADIUS, pal.field, edge);
         if live {
-            field::focus_glow(p, frame, edge);
+            field::focus_glow(p, frame, edge, hc);
         }
     }
     let clip = p.clip(frame);
