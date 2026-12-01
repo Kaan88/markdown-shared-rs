@@ -8,7 +8,7 @@ rectangle. This changes the default look in every application that draws these c
 
 - **One helper**, `controls::field::focus_glow(p, r, edge)` (crate-private): a stroke 2 px wide
   along the rounded rectangle of `r` inset by 2 px (corner radius `RADIUS - 2`), in `edge` at 0.25
-  alpha, drawn over the frame, so it covers 1 to 3 px inside the box. A box under 6 px either way
+  alpha, drawn over the frame, so it covers 1 to 3 px inside the box. A box 4 px or less either way
   gets none. `focus::rounded_rect` became crate-visible for it.
 - **Where**: `FramedField` (`controls::field::draw`), `ComboBox` (`draw_combo`), `NumberField`
   (`controls::number::draw`), `TokenField` (`tokenfield::draw`) and the date field of
@@ -27,3 +27,7 @@ rectangle. This changes the default look in every application that draws these c
 Run on Windows: fmt, clippy and `cargo test --release -p mdshared-ui` as in AGENTS.md. Not run:
 Linux and macOS (CI only). The look matches the experiment's sheet (`focus2-EFGH-light.png`, G);
 not seen by a person beyond the owner's choice from that sheet.
+
+Open for the owner: under a high-contrast palette the glow is also a quarter of the accent, where
+the old bar was solid; and the colour picker's hex field and the settings pages' boxes still
+draw their own bottom accent bar (they are not among the controls this change names).

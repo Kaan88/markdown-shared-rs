@@ -741,7 +741,7 @@ pub(crate) fn error_ink(pal: &Palette, high_contrast: bool) -> Rgb {
 /// The focus mark of a framed box: a 2 px glow just inside the frame, in `edge` at a quarter of
 /// its strength, following the rounded corners. The caller draws the frame first (a focused box
 /// has the accent, or the error ink, for its 1 px edge) and calls this over it. Nothing is
-/// painted outside `r`. A box too small to hold the glow (under 6 px either way) gets none.
+/// painted outside `r`. A box 4 px or less either way gets none.
 pub(crate) fn focus_glow(p: &mut Painter, r: Rect, edge: Rgb) {
     let c = r.inset(GLOW);
     if !(c.w > 0.0 && c.h > 0.0) {
