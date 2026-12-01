@@ -185,6 +185,8 @@ required-features = ["host"]
 [[example]]
 name = "webview_child"
 required-features = ["host"]
+# Its platform edge has unit tests (the capture cap, the PNG stream read).
+test = true
 
 [[example]]
 name = "textarea"

@@ -120,7 +120,7 @@ pub(super) fn descendants(container: HWND) -> Vec<Descendant> {
     let mut found: Vec<HWND> = Vec::new();
     // SAFETY: The callback only pushes into `found`, which outlives the call.
     unsafe { EnumChildWindows(container, Some(each), &mut found as *mut _ as LPARAM) };
-    // SAFETY: A process id query that writes one u32.
+    // SAFETY: takes no argument and writes nothing; it answers this process's id.
     let me = unsafe { GetCurrentProcessId() };
     found
         .into_iter()
@@ -160,7 +160,10 @@ pub(super) struct FocusState {
 }
 
 pub(super) fn focus_state(parent: HWND, child: HWND) -> FocusState {
-    let inside = |h: HWND| !h.is_null() && (h == child || unsafe { IsChild(child, h) } != 0);
+    let inside = |h: HWND| {
+        // SAFETY: a handle-only query; a stale or foreign handle makes it answer 0.
+        !h.is_null() && (h == child || unsafe { IsChild(child, h) } != 0)
+    };
     // SAFETY: Handle-only queries and one GUITHREADINFO that lives for the call, with its
     // size set as the function requires.
     unsafe {
@@ -196,6 +199,25 @@ pub(super) fn post_click(parent: HWND, x: i32, y: i32) {
     }
 }
 
+/// The most pixels one capture may have: an 8K screen (7680 x 4320) fits, with room, and the
+/// two copies made of it (the DIB and the RGBA) stay near 270 MB.
+const MAX_CAPTURE_PIXELS: u64 = 1 << 25;
+/// The longest PNG read back from WebView2's stream.
+const MAX_PNG_BYTES: u64 = 64 << 20;
+/// What `SelectObject` answers for a region that fails, `(HGDIOBJ)-1`; windows-sys has no name for it.
+const HGDI_ERROR: isize = -1;
+
+/// The bytes of a 32-bit DIB of `width` x `height`, or `None` when a side is not positive or
+/// the picture is over [`MAX_CAPTURE_PIXELS`].
+fn dib_len(width: i32, height: i32) -> Option<usize> {
+    let (w, h) = (u64::try_from(width).ok()?, u64::try_from(height).ok()?);
+    let pixels = w.checked_mul(h)?;
+    if w == 0 || h == 0 || pixels > MAX_CAPTURE_PIXELS {
+        return None;
+    }
+    usize::try_from(pixels.checked_mul(4)?).ok()
+}
+
 fn client_size(hwnd: HWND) -> Option<(i32, i32)> {
     let mut rect = RECT {
         left: 0,
@@ -213,7 +235,7 @@ fn client_size(hwnd: HWND) -> Option<(i32, i32)> {
 /// Runs `fill` on a fresh 32-bit top-down DIB of `width` × `height`, then returns it as opaque
 /// RGBA. None when GDI refuses or `fill` reports failure.
 fn with_dib(width: i32, height: i32, fill: impl FnOnce(HDC) -> bool) -> Option<Image> {
-    let len = width as usize * height as usize * 4;
+    let len = dib_len(width, height)?;
     let info = BITMAPINFO {
         bmiHeader: BITMAPINFOHEADER {
             biSize: size_of::<BITMAPINFOHEADER>() as u32,
@@ -235,10 +257,13 @@ fn with_dib(width: i32, height: i32, fill: impl FnOnce(HDC) -> bool) -> Option<I
             rgbReserved: 0,
         }],
     };
-    let mut rgba = Vec::with_capacity(len);
-    // SAFETY: A local memory DC and DIB of the stated size; the pixels are zeroed before
-    // `fill`, GDI is flushed before they are read, and the slice never outlives the DIB. Both
-    // objects are restored and freed on every path.
+    let mut rgba = Vec::new();
+    // An allocation that fails is a refusal, not an abort.
+    rgba.try_reserve_exact(len).ok()?;
+    // SAFETY: A local memory DC and DIB of the stated size (`len`, checked by `dib_len`); the
+    // pixels are zeroed before `fill`, GDI is flushed before they are read, and the slice never
+    // outlives the DIB. The DIB is selected into the DC only when `SelectObject` accepted it,
+    // and then taken out again; the DC and the DIB are deleted on every path.
     let ok = unsafe {
         let dc = CreateCompatibleDC(null_mut());
         if dc.is_null() {
@@ -248,19 +273,23 @@ fn with_dib(width: i32, height: i32, fill: impl FnOnce(HDC) -> bool) -> Option<I
         let dib = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
         let mut ok = false;
         if let (false, Some(bits)) = (dib.is_null(), std::ptr::NonNull::new(bits.cast::<u8>())) {
+            // Null (or HGDI_ERROR) when the DIB could not be selected: `fill` would draw
+            // into the DC's 1x1 default bitmap, and what is read back would be zeros.
             let old = SelectObject(dc, dib);
-            bits.as_ptr().write_bytes(0, len);
-            ok = fill(dc);
-            GdiFlush();
-            if ok {
-                for p in std::slice::from_raw_parts(bits.as_ptr(), len)
-                    .as_chunks::<4>()
-                    .0
-                {
-                    rgba.extend_from_slice(&[p[2], p[1], p[0], 255]);
+            if !old.is_null() && old as isize != HGDI_ERROR {
+                bits.as_ptr().write_bytes(0, len);
+                ok = fill(dc);
+                GdiFlush();
+                if ok {
+                    for p in std::slice::from_raw_parts(bits.as_ptr(), len)
+                        .as_chunks::<4>()
+                        .0
+                    {
+                        rgba.extend_from_slice(&[p[2], p[1], p[0], 255]);
+                    }
                 }
+                SelectObject(dc, old);
             }
-            SelectObject(dc, old);
         }
         DeleteDC(dc);
         if !dib.is_null() {
@@ -281,7 +310,10 @@ pub(super) fn screen_grab(parent: HWND) -> Option<Image> {
     let (width, height) = client_size(parent)?;
     let mut origin = POINT { x: 0, y: 0 };
     // SAFETY: origin is writable for the call.
-    unsafe { ClientToScreen(parent, &mut origin) };
+    if unsafe { ClientToScreen(parent, &mut origin) } == 0 {
+        // Left at (0, 0) it would grab the top-left of the screen, not the window.
+        return None;
+    }
     with_dib(width, height, |dc| {
         // SAFETY: The screen DC is released on the same path; the destination DC is live.
         unsafe {
@@ -346,19 +378,31 @@ pub(super) fn capture_preview(
     .map_err(|e| e.to_string())
 }
 
+/// The whole of `stream` from its start, or an error when it is empty or over
+/// [`MAX_PNG_BYTES`], cannot be allocated, or is read short.
 fn read_stream(stream: &IStream) -> windows::core::Result<Vec<u8>> {
-    // SAFETY: COM calls on a live stream; `out` has `len` bytes of room and `read` is written.
+    use windows::Win32::Foundation::{E_FAIL, E_OUTOFMEMORY};
+    // SAFETY: COM calls on a live stream; `out` has `len` bytes of room, `len` fits the u32 the
+    // call takes (checked), and `read` is written.
     unsafe {
         let mut stat = Default::default();
         stream.Stat(&mut stat, STATFLAG_NONAME)?;
+        if stat.cbSize == 0 || stat.cbSize > MAX_PNG_BYTES {
+            return Err(E_FAIL.into());
+        }
         let len = stat.cbSize as usize;
         stream.Seek(0, STREAM_SEEK_SET, None)?;
-        let mut out = vec![0u8; len];
+        let mut out = Vec::new();
+        out.try_reserve_exact(len)
+            .map_err(|_| windows::core::Error::from(E_OUTOFMEMORY))?;
+        out.resize(len, 0u8);
         let mut read = 0u32;
         stream
             .Read(out.as_mut_ptr().cast(), len as u32, Some(&mut read))
             .ok()?;
-        out.truncate(read as usize);
+        if read as usize != len {
+            return Err(E_FAIL.into());
+        }
         Ok(out)
     }
 }
@@ -370,4 +414,32 @@ pub(super) fn controller_size(webview: &wry::WebView) -> Option<(i32, i32)> {
     // SAFETY: A COM query on the controller's own thread that writes one RECT.
     unsafe { webview.controller().Bounds(&mut rect) }.ok()?;
     Some((rect.right - rect.left, rect.bottom - rect.top))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_capture_over_the_cap_or_with_a_bad_side_is_refused() {
+        assert_eq!(dib_len(2, 3), Some(24));
+        assert!(dib_len(7680, 4320).is_some());
+        assert_eq!(dib_len(0, 5), None);
+        assert_eq!(dib_len(-4, 5), None);
+        assert_eq!(dib_len(i32::MAX, i32::MAX), None);
+        assert_eq!(dib_len(1 << 20, 1 << 20), None);
+    }
+
+    #[test]
+    fn a_stream_is_read_whole_and_a_short_or_empty_one_is_an_error() {
+        use windows::Win32::System::Com::{IStream, STREAM_SEEK_SET};
+        // SAFETY: a stream on a fresh movable block, written and read on this thread.
+        unsafe {
+            let stream: IStream = CreateStreamOnHGlobal(Default::default(), true).unwrap();
+            assert!(read_stream(&stream).is_err(), "empty");
+            stream.Write(b"abc".as_ptr().cast(), 3, None).ok().unwrap();
+            assert_eq!(read_stream(&stream).unwrap(), b"abc");
+            stream.Seek(0, STREAM_SEEK_SET, None).unwrap();
+        }
+    }
 }
