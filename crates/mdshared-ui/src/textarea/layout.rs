@@ -16,7 +16,7 @@ use super::{Area, GUTTER, TextArea};
 use crate::gfx::{Brush, Face, Gfx, Rect};
 use crate::textfield::line::{Line, Stop};
 
-/// The height of a visual line, as a multiple of the size: what [`Gfx::area_layout`] shapes
+/// The height of a visual line, as a multiple of the size: what [`Gfx::area_layout_lined`] shapes
 /// with.
 pub(super) const LINE: f32 = 1.45;
 

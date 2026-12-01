@@ -195,6 +195,31 @@ fn nonsense_rectangles_and_long_labels_draw_nothing_odd() {
         });
         assert_eq!(a.pixels, b.pixels, "{r:?}");
     }
+    // A button narrower than its icon keeps the icon inside it too.
+    let tiny = Rect::new(10.0, 10.0, 8.0, HEIGHT);
+    let cut = canvas(pal, 1.0, |p| {
+        draw_with_icon(
+            p,
+            pal,
+            tiny,
+            Some(crate::glyph::SEND),
+            "",
+            Kind::Secondary,
+            Look::default(),
+        )
+    });
+    let box_only = canvas(pal, 1.0, |p| {
+        draw(p, pal, tiny, "", Kind::Secondary, Look::default())
+    });
+    let w = cut.width as usize;
+    for y in 0..cut.height as usize {
+        for x in 0..w {
+            if (x as f32) >= tiny.right() {
+                let o = (y * w + x) * 4;
+                assert_eq!(cut.pixels[o..o + 4], box_only.pixels[o..o + 4], "{x},{y}");
+            }
+        }
+    }
     // A label far too wide stays inside the button.
     let narrow = Rect::new(10.0, 10.0, 60.0, HEIGHT);
     let plain = canvas(pal, 1.0, |_| {});
@@ -301,10 +326,7 @@ fn a_semibold_field_draws_its_text_and_its_placeholder_in_semibold() {
         let ui = field_drawn(pal, 1.0, None, "Quarterly report");
         let semi = field_drawn(pal, 1.0, Some(Face::Semibold), "Quarterly report");
         assert_ne!(ui.pixels, semi.pixels);
-        // The semibold text is the Painter's own semibold drawing of it, at the field's text
-        // rectangle: the field adds nothing of its own.
-        let mut f = FramedField::new().with_face(Face::Semibold);
-        f.field_mut().set_text("Quarterly report");
+        let f = FramedField::new().with_face(Face::Semibold);
         assert_eq!(f.face(), Face::Semibold);
     }
     let mut a = FramedField::new().with_placeholder("Subject");
@@ -401,7 +423,6 @@ fn leading_icon_sheet() {
                     false,
                 );
             }
-            drop(p);
             bmp.write_png(&out.join(format!("leading-icon-{name}{suffix}.png")))
                 .unwrap();
         }

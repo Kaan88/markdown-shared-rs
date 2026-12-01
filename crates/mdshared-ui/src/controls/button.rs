@@ -444,7 +444,8 @@ pub fn width_with_icon(p: &mut Painter, label: &str, kind: Kind) -> f32 {
 /// [`draw`] with `icon` (a path from [`crate::glyph`]) before the label, in the label's ink.
 /// With `None` it is [`draw`] exactly. The icon and the label are centred together as one
 /// group in `r`; the gap between them is [`LEADING_GAP`]. A label too wide for the rest of `r`
-/// is clipped at its right end, and the icon stays whole. Everything else, the box, the
+/// is cut short with an ellipsis (as [`Painter::text`] does) and the icon stays whole; in a
+/// rectangle narrower than the icon the drawing is clipped to `r`. Everything else, the box, the
 /// states, a disabled button's faint ink, is [`draw`]'s.
 pub fn draw_with_icon(
     p: &mut Painter,
@@ -475,12 +476,14 @@ pub fn draw_with_icon(
     let gap = if label.is_empty() { 0.0 } else { LEADING_GAP };
     let group = LEADING_ICON + gap + text_w;
     let left = r.x + ((r.w - group) / 2.0).max(0.0);
+    let old = p.clip(r);
     p.icon(icon, LEADING_ICON, left + LEADING_ICON / 2.0, r.cy(), ink);
     if !label.is_empty() {
         let x = left + LEADING_ICON + gap;
         let room = (r.right() - x).max(0.0);
         p.text(face, TEXT, x, r.cy(), label, ink, room);
     }
+    p.restore(old);
 }
 
 /// Whether a rectangle can be drawn at all: every number finite and both sides positive.

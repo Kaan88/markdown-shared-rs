@@ -170,16 +170,11 @@ fn key(face: Face, size: f32, color: Rgb, wrap: f32, text: &str) -> u64 {
     h.finish()
 }
 
-/// The cache key of a layout that breaks by `mode`: [`key`] itself for [`Wrap::Words`], so the
-/// labels and paragraphs drawn before `Wrap` existed keep their keys, and a key that also hashes
-/// the mode otherwise, so the two layouts of one text never share an entry.
-fn layout_key(face: Face, size: f32, color: Rgb, wrap: f32, text: &str, mode: Wrap) -> u64 {
-    layout_key_lined(face, size, color, wrap, text, mode, PARAGRAPH_LINE)
-}
-
-/// [`layout_key`] for a paragraph laid out with line height `line` (a multiple of the size).
-/// At [`PARAGRAPH_LINE`] it is `layout_key` itself, so a caller that never asks for another
-/// line height shares every entry it shared before.
+/// The cache key of a layout that breaks by `mode` with line height `line` (a multiple of the
+/// size): [`key`] itself for [`Wrap::Words`], so the labels and paragraphs drawn before `Wrap`
+/// existed keep their keys; for [`Wrap::Anywhere`] a key that also hashes the mode, so the two
+/// layouts of one text never share an entry, and the line height only when it is not
+/// [`PARAGRAPH_LINE`], so a caller that never asks for another shares every entry it shared before.
 fn layout_key_lined(
     face: Face,
     size: f32,
@@ -191,6 +186,7 @@ fn layout_key_lined(
 ) -> u64 {
     use std::hash::{Hash, Hasher};
     match mode {
+        // `layout_lined` is called with another line height only for `Wrap::Anywhere`.
         Wrap::Words => key(face, size, color, wrap, text),
         Wrap::Anywhere if line == PARAGRAPH_LINE => {
             let mut h = std::collections::hash_map::DefaultHasher::new();

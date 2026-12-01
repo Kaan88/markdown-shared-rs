@@ -16,23 +16,11 @@ impl Gfx {
         self.layout(face, size * scale, ink, 0.0, text)
     }
     /// The layout of one paragraph of [`crate::textarea`]: shaped at `size * scale` device px
-    /// with the paragraph line height (1.45 times the size, the same for every line, so a
+    /// with the paragraph line height (`line` times the size, 1.45 unless the area sets another, the same for every line, so a
     /// paragraph of `n` visual lines is `n` lines tall), broken at `wrap` logical px, words that
     /// do not fit broken between clusters ([`Wrap::Anywhere`]); `None` never breaks. Black
     /// brush: the caller draws it in its colour with [`Painter::draw_layout_tinted`]. It shares
     /// the cache of every other label, so a paragraph drawn twice is shaped once.
-    pub(crate) fn area_layout(
-        &mut self,
-        face: Face,
-        size: f32,
-        scale: f32,
-        wrap: Option<f32>,
-        text: &str,
-    ) -> Rc<Layout<Brush>> {
-        self.area_layout_lined(face, size, scale, wrap, text, super::PARAGRAPH_LINE)
-    }
-
-    /// [`Gfx::area_layout`] with the line height `line` times the size instead of 1.45.
     pub(crate) fn area_layout_lined(
         &mut self,
         face: Face,
@@ -160,7 +148,7 @@ impl Painter<'_> {
         )
     }
 
-    /// Draws a layout from [`Gfx::area_layout`] with its top left at `(x, y)` logical px, every
+    /// Draws a layout from [`Gfx::area_layout_lined`] with its top left at `(x, y)` logical px, every
     /// glyph in `rgb`, honouring the clip and the offset.
     pub(crate) fn draw_layout_tinted(&mut self, layout: &Layout<Brush>, x: f32, y: f32, rgb: Rgb) {
         if !x.is_finite() || !y.is_finite() {

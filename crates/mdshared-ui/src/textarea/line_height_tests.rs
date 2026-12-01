@@ -80,7 +80,10 @@ fn lines_are_the_set_multiple_of_the_size_apart_to_a_whole_pixel() {
         rig.a.set_caret(4);
         let third = rig.caret_rect();
         let step = multiple * SIZE;
-        assert!((second.y - first.y - step).abs() <= 0.5, "{multiple}: {first:?} {second:?} {step}");
+        assert!(
+            (second.y - first.y - step).abs() <= 0.5,
+            "{multiple}: {first:?} {second:?} {step}"
+        );
         assert!((third.y - second.y - step).abs() <= 0.5, "{multiple}");
         assert!((first.h - step).abs() <= 0.5, "{multiple}");
     }
@@ -100,7 +103,10 @@ fn a_wrapped_paragraph_is_as_tall_as_its_lines_at_the_set_multiple() {
     let (t, p) = (tall.caret_rect(), plain.caret_rect());
     let lines = (p.y / (1.45 * SIZE)).round();
     assert!(lines >= 3.0, "the paragraph wraps: {lines} lines");
-    assert!((t.y - lines * 1.6 * SIZE).abs() <= 0.5 * lines, "{t:?} {p:?} {lines}");
+    assert!(
+        (t.y - lines * 1.6 * SIZE).abs() <= 0.5 * lines,
+        "{t:?} {p:?} {lines}"
+    );
     assert!((p.y - lines * 1.45 * SIZE).abs() <= 0.5 * lines);
 }
 
