@@ -574,12 +574,12 @@ impl<T: Clone> Cascade<T> {
     /// The enabled row of the menu at `level` under the point.
     fn row_at(&self, level: usize, x: f32, y: f32) -> Option<usize> {
         let menu = &self.menus[level];
-        if !menu.contains(x, y) {
+        if !menu.body_contains(x, y) {
             return None;
         }
         (0..menu.items.len())
             .find(|&i| menu.row_rect(i).contains(x, y))
-            .filter(|&i| menu.items[i].enabled)
+            .filter(|&i| menu.items[i].enabled && !menu.hidden(i))
     }
 
     /// Whether row `row` of the menu at `level` opens a submenu now: it has children and is

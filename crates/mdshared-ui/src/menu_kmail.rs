@@ -13,8 +13,9 @@
 //!
 //! Deliberately not here: a caret that blinks (the field is drawn with its caret on), fuzzy
 //! matching (a row stays when its label has every word of the query, in any case), headings and
-//! separators while a query is typed (both go, so the matches sit together), and access keys
-//! while a filter is on (a typed letter goes to the field).
+//! separators while a query is typed (both go, so the matches sit together), and any rule about
+//! access keys with a filter on: [`Menu::access_key`] still works (on rows on show), so an
+//! application that wants typed letters in the field simply does not call it.
 
 use super::{ARROW, Face, Item, MarkedItem, Menu, Painter, Rect, Rgb};
 use crate::controls::field::{self, FramedField};
@@ -235,7 +236,7 @@ impl<T: Clone> Menu<T> {
 
     /// Whether the query hides row `index`: a heading while there is a query, and a row whose
     /// label lacks a word of it. False with no filter or an empty query.
-    pub(super) fn hidden(&self, index: usize) -> bool {
+    pub(crate) fn hidden(&self, index: usize) -> bool {
         let Some(f) = &self.filter else {
             return false;
         };
@@ -251,6 +252,12 @@ impl<T: Clone> Menu<T> {
         }
         let label = self.shown(&item.label).0.to_lowercase();
         !query.split_whitespace().all(|w| label.contains(w))
+    }
+
+    /// Whether a point is in the menu below its header: where a row can be hit.
+    pub(crate) fn body_contains(&self, x: f32, y: f32) -> bool {
+        let head = self.header_h();
+        self.rect.contains(x, y) && y >= self.rect.y + head
     }
 
     /// Whether a query hides rows, so separators go too.
@@ -301,7 +308,9 @@ impl<T: Clone> Menu<T> {
     /// * In the list, Up and Down move the lit row, Up from the first returning to the field;
     ///   text goes to the field and lets the row go; Space, Enter, Tab and the rest are `Unused`.
     /// * Escape empties a query ([`FilterKey::Cleared`]); with nothing to empty it is `Unused`,
-    ///   so the application closes the menu. A held Escape is taken once.
+    ///   so the application closes the menu. An Escape that repeats because the key is held is
+    ///   always swallowed (`Moved`), so a held key that emptied the query does not go on to close
+    ///   the menu; only a fresh press closes it.
     ///
     /// A menu with no filter answers `Unused` to everything.
     pub fn filter_key(

@@ -25,7 +25,7 @@ changed, no dependency was added. The new public enums (`ChipTone`, `FilterKey`)
 | 12 | `Lead::Dot(Rgb)` | A filled circle as wide as its lead's square up to 12 px. Use it with `inline_lead(Lead::Dot(c), 12.0)`. `Lead` was already `non_exhaustive`, so a variant is no break |
 
 Deliberately not here: a caret that blinks in the filter (it is drawn on), fuzzy matching, a photo in
-a lead, access keys on a menu that has a filter (a typed letter goes to the field), a chip or a pill
+a lead, a chip or a pill
 on a heading, and a gap in a cascade's menus other than those the application built with `row_gap`.
 
 Verified (Windows, release): the pin; geometry, keys, hits and pixels for each knob in light and dark,

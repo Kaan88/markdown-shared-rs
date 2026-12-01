@@ -827,6 +827,45 @@ fn the_header_stays_while_the_rows_scroll_under_it_and_a_lit_row_is_brought_into
 }
 
 #[test]
+fn the_pointer_over_the_header_lights_no_row_hidden_under_it() {
+    let items = (0..30)
+        .map(|i| Item::new(i as u8, format!("Row {i}")))
+        .collect();
+    let mut m = Menu::new(items, 20.0, 10.0, false).with_filter("Filter");
+    let area = Rect::new(0.0, 0.0, 420.0, 200.0);
+    let mut bmp = Bitmap::new(420, 200);
+    let mut gfx = Gfx::new();
+    let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
+    m.draw_in(&mut p, &LIGHT, area);
+    m.scroll_by(60.0);
+    m.draw_in(&mut p, &LIGHT, area);
+    let f = m.filter_rect();
+    assert!(m.row_rect(0).contains(f.cx(), f.cy()) || m.row_rect(1).contains(f.cx(), f.cy()));
+    assert!(!m.pointer(f.cx(), f.cy()));
+    assert_eq!(m.hover, None);
+    assert!(m.filter_focused());
+}
+
+#[test]
+fn a_pointer_does_not_light_a_row_the_query_just_hid_and_an_access_key_skips_hidden_twins() {
+    let mut m = tags();
+    place(&mut m);
+    let r1 = m.row_rect(1);
+    m.set_query("wor");
+    assert!(
+        !m.pointer(r1.cx(), r1.cy()),
+        "the old rectangles are not trusted"
+    );
+    assert_eq!(m.hover, None);
+    let items = vec![Item::new(0, "&Apple"), Item::new(1, "&Axe")];
+    let mut a = Menu::new(items, 0.0, 0.0, false)
+        .access_keys(true)
+        .with_filter("f");
+    a.set_query("axe");
+    assert_eq!(a.access_key('a'), Some(1));
+}
+
+#[test]
 fn the_filter_field_is_drawn_focused_until_a_row_is_lit_and_shows_its_placeholder() {
     for pal in [&LIGHT, &DARK] {
         let mut m = tags();

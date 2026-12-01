@@ -696,10 +696,11 @@ impl<T: Clone> Menu<T> {
         if !self.access {
             return None;
         }
-        let index = self.items.iter().position(|item| {
-            item.enabled && access_key_of(&item.label).is_some_and(|k| same_letter(k, typed))
-        });
-        let index = index.filter(|&i| !self.hidden(i))?;
+        let index = self.items.iter().enumerate().position(|(i, item)| {
+            item.enabled
+                && !self.hidden(i)
+                && access_key_of(&item.label).is_some_and(|k| same_letter(k, typed))
+        })?;
         self.hover = Some(index);
         self.reveal = Some(index);
         Some(self.items[index].id.clone())
@@ -815,7 +816,7 @@ impl<T: Clone> Menu<T> {
         let max = (h - shown).max(0.0);
         if let Some(i) = self.reveal.take() {
             let (off, row) = self.span(i, &look);
-            let view = shown - head;
+            let view = (shown - head).max(0.0);
             if off - look.pad < self.scroll {
                 self.scroll = off - look.pad;
             } else if off + row + look.pad > self.scroll + view {
@@ -861,7 +862,7 @@ impl<T: Clone> Menu<T> {
             self.rect.x,
             self.rect.y + head,
             self.rect.w,
-            self.rect.h - head,
+            (self.rect.h - head).max(0.0),
         );
         let old = p.clip(body);
         for (i, item) in self.items.iter().enumerate() {
@@ -1136,8 +1137,8 @@ impl<T: Clone> Menu<T> {
         let hit = self
             .rows
             .iter()
-            .position(|r| r.contains(x, y) && self.rect.contains(x, y))
-            .filter(|&i| self.items.get(i).is_some_and(|item| item.enabled));
+            .position(|r| r.contains(x, y) && self.body_contains(x, y))
+            .filter(|&i| self.items.get(i).is_some_and(|item| item.enabled) && !self.hidden(i));
         let changed = hit != self.hover;
         self.hover = hit;
         changed
