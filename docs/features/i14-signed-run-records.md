@@ -104,7 +104,10 @@ aside after a day and the account does not stay unsigned for good: the system an
 TrustedInstaller (the owners of files an elevated process or an installer wrote), a group such
 as the Administrators, an identifier that no longer resolves (the user's own from before a
 reinstall, restored with its ACLs). A question the system cannot answer (the owner cannot be
-read, the lookup fails) is answered no, and the failure is counted. A new key file is given
+read, a domain controller is away) is a third state, "owner unknown", which is not "no": the
+key may well be another account's, so nothing is counted and nothing is moved while it lasts,
+and `key_status` says so. That covers the owner's identifier not being readable and the name lookup (`LookupAccountSidW`) failing for any reason but "no such account" (`ERROR_NONE_MAPPED`, which stays an answer: not a user). Whether an unreachable domain controller gives `ERROR_NONE_MAPPED` or another code was not tried. The owner is asked of the very handle that read the key
+(`GetSecurityInfo`), not of its name, which may mean another file by then. A new key file is given
 its maker as owner (`SetNamedSecurityInfoW`), because an elevated process's files are the
 Administrators' otherwise. The other side: a key file restored with another user's owner kept
 (a profile copied with its security) is never replaced, and has to be removed by hand.
