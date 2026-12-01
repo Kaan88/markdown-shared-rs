@@ -4,6 +4,11 @@
 //! shadows) draws the pixels it drew before the batches. The scene has no text in it (every
 //! label and title is empty), so what it draws is shapes alone, the same on every system. The
 //! hashes were taken on d838cf6, the commit before the batches, light and dark, at 1 and 1.5.
+//!
+//! The module is not built on macOS: the scene draws slightly different pixels there (CI's
+//! macOS job got 0x6a3a654656405120 for light at 1), so the hashes, taken on Windows, hold for
+//! Windows and Linux. The knobs' own tests, which compare a knob left at its default with the
+//! old call, run on every system.
 
 use crate::controls::button::{self, Kind};
 use crate::controls::icon_button;
