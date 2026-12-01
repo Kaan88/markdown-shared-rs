@@ -16,9 +16,13 @@ use super::{Area, GUTTER, TextArea};
 use crate::gfx::{Brush, Face, Gfx, Rect};
 use crate::textfield::line::{Line, Stop};
 
-/// The height of a visual line, as a multiple of the size: what [`Gfx::area_layout`] shapes
+/// The height of a visual line, as a multiple of the size: what [`Gfx::area_layout_lined`] shapes
 /// with.
 pub(super) const LINE: f32 = 1.45;
+
+/// The least and the most a line height set by [`TextArea::line_height`] can be, as a multiple
+/// of the size.
+pub(super) const LINE_RANGE: (f32, f32) = (1.0, 3.0);
 
 /// The visual lines a paragraph of `bytes` bytes is guessed to wrap into at `width`, in the
 /// unit of `size`, before it is shaped: half the size per byte, and at least one line.
@@ -46,6 +50,7 @@ struct Key {
     scale: f32,
     wrap: Option<f32>,
     tab: usize,
+    line: f32,
 }
 
 /// The measured height and width of each paragraph, NaN where it was never shaped with the
@@ -102,13 +107,15 @@ pub(super) struct Geo {
     pub scale: f32,
     pub wrap: Option<f32>,
     pub tab: usize,
+    /// The line height as a multiple of the size.
+    pub line: f32,
     pub view: Rect,
 }
 
 impl Geo {
     /// The height of a visual line, logical px.
     pub(super) fn pitch(&self) -> f32 {
-        LINE * self.size
+        self.line * self.size
     }
 
     fn key(&self) -> Key {
@@ -118,6 +125,7 @@ impl Geo {
             scale: self.scale,
             wrap: self.wrap,
             tab: self.tab,
+            line: self.line,
         }
     }
 }
@@ -281,6 +289,7 @@ impl TextArea {
             scale: area.scale,
             wrap: self.wrap.then_some(view.w),
             tab: self.tab_width,
+            line: self.line,
             view,
         };
         let key = Some(geo.key());
@@ -346,7 +355,8 @@ impl TextArea {
                 cells: Line::empty(),
             });
         } else {
-            let layout = gfx.area_layout(geo.face, geo.size, geo.scale, geo.wrap, &display);
+            let layout =
+                gfx.area_layout_lined(geo.face, geo.size, geo.scale, geo.wrap, &display, geo.line);
             for line in layout.lines() {
                 let m = line.metrics();
                 let cells = Line::of(&line, geo.scale);

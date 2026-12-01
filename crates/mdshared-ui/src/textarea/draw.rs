@@ -41,9 +41,14 @@ impl TextArea {
         let ox = geo.view.x - self.scroll.x;
         if self.is_empty() && self.preedit.is_none() && !self.placeholder.is_empty() {
             let wrap = geo.wrap;
-            let layout = p
-                .gfx
-                .area_layout(geo.face, geo.size, geo.scale, wrap, &self.placeholder);
+            let layout = p.gfx.area_layout_lined(
+                geo.face,
+                geo.size,
+                geo.scale,
+                wrap,
+                &self.placeholder,
+                geo.line,
+            );
             p.draw_layout_tinted(&layout, geo.view.x, geo.view.y, colors.placeholder);
         }
         let sel = self.selection();
