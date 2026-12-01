@@ -57,11 +57,17 @@ const LABEL_HELP_LINES: f32 = 34.0;
 
 /// The fill of a group's card: the field colour on a light palette, the bar colour on a dark one
 /// (the kit's `--card-fill`).
-pub(super) fn card_fill(pal: &Colors) -> Rgb {
+fn card_fill(pal: &Colors) -> Rgb {
     if pal.dark { pal.bar } else { pal.field }
 }
 
 impl Form {
+    /// The fill of the cards: the style's [`card_fill`](super::Style::card_fill), else the
+    /// kit's.
+    pub(super) fn card_colour(&self, pal: &Colors) -> Rgb {
+        self.style.card_fill.unwrap_or_else(|| card_fill(pal))
+    }
+
     /// Makes this form a page drawn inline (see the [module](self)) in a column `column_w`
     /// logical px wide; [`INLINE_COLUMN_W`] when it is not a finite number above zero. The
     /// column is held to the rectangle given to [`draw`](Self::draw), so a narrow window gets a
@@ -116,8 +122,8 @@ impl Form {
         self.rows.iter().any(|r| r.id() == Some(id))
     }
 
-    /// The card of group `c` (the `c`th [`Row::Header`]; rows before the first heading are not a
-    /// group here) as last laid out, scrolling included. Empty for a dialog, a group with no
+    /// The (first) card of group `c` (the `c`th [`Row::Header`]; rows before the first heading
+    /// are not a group here; a group cut by theme cards has a card before and after them) as last laid out, scrolling included. Empty for a dialog, a group with no
     /// rows, or no such group.
     pub fn group_rect(&self, c: usize) -> Rect {
         if self.inline.is_none() || !self.geometry_ready() {
@@ -128,7 +134,12 @@ impl Form {
         };
         self.inline_cards
             .iter()
-            .find(|k| k.0 == h + 1)
+            .find(|k| {
+                k.0 > h
+                    && !self.rows[h + 1..k.0]
+                        .iter()
+                        .any(|r| matches!(r, Row::Header(_)))
+            })
             .map_or(Rect::default(), |k| self.card_rect(k))
     }
 
@@ -166,6 +177,9 @@ impl Form {
     /// around them, at least the dialog's row height.
     fn inline_height(&self, i: usize) -> f32 {
         let row = &self.rows[i];
+        if let Some(h) = self.picker_height(i) {
+            return h;
+        }
         if let Row::Header(_) = row {
             let d = if self.description(i).is_empty() {
                 0.0
@@ -206,20 +220,33 @@ impl Form {
         let mut y = 0.0;
         // The first row of the card that is open, if one is.
         let mut open: Option<usize> = None;
+        // The row before stood on the page outside a card (theme cards).
+        let mut after_bare = false;
         for i in 0..self.rows.len() {
             let h = self.inline_height(i);
-            if matches!(self.rows[i], Row::Header(_)) {
+            let header = matches!(self.rows[i], Row::Header(_));
+            let bare = self.is_bare(i);
+            if header || bare {
                 if let Some(first) = open.take() {
                     self.inline_cards.push((first, i - 1));
                     y += 1.0;
+                    if bare {
+                        y += super::PICKER_GAP;
+                    }
+                } else if bare && after_bare {
+                    y += super::PICKER_GAP;
                 }
-                if i > 0 {
+                if header && i > 0 {
                     y += INLINE_GROUP_GAP;
                 }
             } else if open.is_none() {
                 open = Some(i);
+                if after_bare {
+                    y += super::PICKER_GAP;
+                }
                 y += 1.0;
             }
+            after_bare = bare;
             self.offs.push((y, h));
             y += h;
         }
@@ -242,6 +269,7 @@ impl Form {
         let y = self.body.y + y - self.scroll;
         match self.rows.get(i) {
             Some(Row::Header(_)) => Rect::new(self.column.x, y, self.column.w, h),
+            _ if self.is_bare(i) => Rect::new(self.column.x, y, self.column.w, h),
             _ => Rect::new(self.column.x + 1.0, y, (self.column.w - 2.0).max(0.0), h),
         }
     }
@@ -258,7 +286,7 @@ impl Form {
 
     /// Draws the cards behind the rows, then the headings; the rows are drawn by the caller.
     pub(super) fn draw_inline_cards(&self, p: &mut Painter, pal: &Colors) {
-        let fill = card_fill(pal);
+        let fill = self.card_colour(pal);
         for k in &self.inline_cards {
             let r = self.card_rect(k);
             if r.bottom() < self.body.y || r.y > self.body.bottom() {

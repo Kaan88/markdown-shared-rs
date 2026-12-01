@@ -41,12 +41,17 @@ mod drag_number;
 mod inline;
 mod motion;
 pub mod pages;
+mod pickers;
 mod slider_row;
 mod text_edit;
 
 pub use inline::{
     INLINE_CARD_RADIUS, INLINE_CHILD_INDENT, INLINE_COLUMN_W, INLINE_GROUP_GAP, INLINE_HEADING_GAP,
     INLINE_ROW_PAD_X, INLINE_ROW_PAD_Y,
+};
+pub use pickers::{
+    LAYOUT_PREVIEW_H, LayoutPreview, PICKER_GAP, SWATCH, SWATCH_GAP, THEME_CARD_H, THEME_CARD_W,
+    ThemeCard, ThemePreview,
 };
 
 #[cfg(test)]
@@ -66,6 +71,9 @@ mod inline_tests;
 #[cfg(test)]
 #[path = "settings/motion_tests.rs"]
 mod motion_tests;
+#[cfg(test)]
+#[path = "settings/pickers_tests.rs"]
+mod pickers_tests;
 #[cfg(test)]
 #[path = "settings/style_tests.rs"]
 mod style_tests;
@@ -350,6 +358,8 @@ enum Look {
     Button(f32),
     /// The width of the value's text before the track.
     Slider(f32),
+    /// Pictures inline (`settings/pickers.rs`).
+    Picker,
 }
 
 /// How a form is drawn: its card's corners and shadow, the chosen segment of a segmented
@@ -383,6 +393,13 @@ pub struct Style {
     /// ([`draw_backdrop`]), 0 none, so what the form changes stays in view. Held to 0..=1; not
     /// a number is 1.
     pub backdrop: f32,
+    /// With [`neutral_segments`](Self::neutral_segments), the chosen segment's pill in the
+    /// palette's `on` colour (the kit's `.seg.neutral .on`) instead of the raised grey or
+    /// white (K-seg).
+    pub on_pill: bool,
+    /// The fill of the inline page's cards ([`Form::inline`]) and its theme cards and swatch
+    /// rings: `None` the kit's (the palette's field on light, bar on dark).
+    pub card_fill: Option<crate::gfx::Rgb>,
 }
 
 impl Style {
@@ -394,6 +411,8 @@ impl Style {
         neutral_segments: false,
         caps_headings: false,
         backdrop: 1.0,
+        on_pill: false,
+        card_fill: None,
     };
 
     /// The card's corners as drawn: the radius, or the classic one when it is out of reason.
@@ -453,6 +472,10 @@ pub struct Form {
     children: Vec<u32>,
     /// The groups' descriptions, by heading ([`Form::describe_group`]).
     group_help: Vec<(String, String)>,
+    /// The choice rows drawn as pictures inline ([`Form::show_as_theme_cards`] and the rest).
+    pickers: Vec<(u32, pickers::Picker)>,
+    /// The action rows' icons ([`Form::button_icon`]).
+    button_icons: Vec<(u32, &'static str)>,
 
     // The last layout.
     laid: bool,
@@ -501,6 +524,8 @@ impl Form {
             inline: None,
             children: Vec::new(),
             group_help: Vec::new(),
+            pickers: Vec::new(),
+            button_icons: Vec::new(),
             laid: false,
             window: Rect::default(),
             card: Rect::default(),
@@ -794,6 +819,9 @@ impl Form {
     }
 
     fn look(&self, p: &mut Painter, i: usize) -> Look {
+        if self.picker(i).is_some() {
+            return Look::Picker;
+        }
         match &self.rows[i] {
             Row::Choice { options, .. } => {
                 let widths: Vec<f32> = options
@@ -835,7 +863,12 @@ impl Form {
                 Look::Stepper((widest + 24.0).ceil().max(64.0))
             }
             Row::Action { button, .. } => {
-                Look::Button((p.measure(Face::Ui, 13.0, button) + 32.0).ceil().max(80.0))
+                let icon = if self.icon_of(i).is_some() { 20.0 } else { 0.0 };
+                Look::Button(
+                    (p.measure(Face::Ui, 13.0, button) + 32.0 + icon)
+                        .ceil()
+                        .max(80.0),
+                )
             }
             _ => Look::None,
         }
@@ -860,7 +893,8 @@ impl Form {
     }
 
     /// The control of row `i`: its toggle, segmented control, dropdown, stepper, slider (the
-    /// value and the track), text box or button, at the right of the row. Empty for a header.
+    /// value and the track), text box or button, at the right of the row; inline, a row of
+    /// theme cards or layout previews is the whole row inside its padding. Empty for a header.
     pub fn control_rect(&self, i: usize) -> Rect {
         let r = self.row_rect(i);
         let Some(row) = self.rows.get(i) else {
@@ -873,6 +907,10 @@ impl Form {
                 (ws.iter().sum::<f32>() + 4.0, CONTROL_H)
             }
             (Row::Choice { .. }, Some(Look::Dropdown(w))) => (*w, CONTROL_H),
+            (Row::Choice { .. }, Some(Look::Picker)) => return self.picker_control(i, r),
+            (Row::Number { .. }, Some(Look::Slider(_))) if self.inline.is_some() => {
+                (pickers::INLINE_SLIDER_W, CONTROL_H)
+            }
             (Row::Number { .. }, Some(Look::Slider(vw))) => {
                 (vw + slider_row::GAP + slider_row::TRACK_W, CONTROL_H)
             }
@@ -985,6 +1023,7 @@ impl Form {
             return Some(match &self.rows[i] {
                 Row::Header(_) => Target::Row(i),
                 Row::Toggle { .. } if self.control_rect(i).contains(x, y) => Target::Toggle(i),
+                Row::Choice { .. } if self.picker(i).is_some() => self.picker_target(i, x, y),
                 Row::Choice { .. } if self.control_rect(i).contains(x, y) => {
                     match self.looks.get(i) {
                         Some(Look::Segmented(ws)) => (0..ws.len())
@@ -1054,7 +1093,8 @@ impl Form {
         let Row::Choice { value, options, .. } = &self.rows[i] else {
             return Outcome::None;
         };
-        let n = options.len() as i32;
+        // A row drawn as pictures stops at its last picture.
+        let n = self.choice_len(i).min(options.len()) as i32;
         if n == 0 {
             return Outcome::None;
         }
@@ -1126,6 +1166,7 @@ impl Form {
         match &self.rows[i] {
             Row::Toggle { .. } => self.toggle(i, None),
             Row::Choice { .. } if self.is_segmented(i) => self.pick_by(i, 1, true),
+            Row::Choice { .. } if self.picker(i).is_some() => self.picker_activate(i),
             Row::Choice { .. } => {
                 self.open_menu(i);
                 Outcome::Redraw
@@ -1325,7 +1366,7 @@ impl Form {
             KeyName::End => match &self.rows[f] {
                 Row::Number { .. } => self.number_to(f, true),
                 Row::Choice { options, .. } => {
-                    let last = options.len().saturating_sub(1);
+                    let last = self.choice_len(f).min(options.len()).saturating_sub(1);
                     self.pick(f, last)
                 }
                 _ => Outcome::Unused,
@@ -1798,7 +1839,7 @@ impl Form {
         mut fx: Option<&mut motion::Fx<'_>>,
     ) {
         let inline = self.inline.is_some();
-        let card = inline::card_fill(pal);
+        let card = self.card_colour(pal);
         let row_bg = |hover: bool| {
             if inline {
                 card
@@ -1868,17 +1909,21 @@ impl Form {
         } else {
             (row.x + 12.0, (ctrl.x - row.x - 12.0 - 16.0).max(40.0))
         };
-        let help = self.rows[i].help_text();
+        // A picture as wide as the row has no label: its group's heading names it.
+        let wide = self.is_wide_picker(i);
+        let help = if wide { "" } else { self.rows[i].help_text() };
         let cy = row.cy() - if help.is_empty() { 0.0 } else { 7.5 };
-        p.text(
-            Face::Ui,
-            13.5,
-            label_x,
-            cy,
-            self.rows[i].label(),
-            pal.text,
-            label_w,
-        );
+        if !wide {
+            p.text(
+                Face::Ui,
+                13.5,
+                label_x,
+                cy,
+                self.rows[i].label(),
+                pal.text,
+                label_w,
+            );
+        }
         if !help.is_empty() {
             p.text(
                 Face::Ui,
@@ -1909,6 +1954,9 @@ impl Form {
                     None => draw_toggle(p, pal, ctrl, *value, hov, pressed),
                 }
             }
+            Row::Choice { .. } if matches!(self.looks[i], Look::Picker) => {
+                self.draw_picker(p, pal, i, ring_on)
+            }
             Row::Choice { options, value, .. } => match &self.looks[i] {
                 Look::Segmented(_) if self.style.neutral_segments => {
                     if ring_on {
@@ -1927,7 +1975,16 @@ impl Form {
                         let to = self.segment_rect(i, *value);
                         fx.pill(i, self.rows[i].id(), ctrl, to)
                     });
-                    draw_neutral_segments(p, pal, ctrl, &segments, *value, hovered, pill);
+                    draw_neutral_segments(
+                        p,
+                        pal,
+                        ctrl,
+                        &segments,
+                        *value,
+                        hovered,
+                        pill,
+                        self.style.on_pill,
+                    );
                 }
                 Look::Segmented(_) => {
                     if ring_on {
@@ -2058,15 +2115,31 @@ impl Form {
                     ring(p, pal, ctrl, 6.0, bg);
                 }
                 let hov = self.hover == Some(Target::Button(i));
+                let icon = self.icon_of(i);
                 draw_dialog_button(
                     p,
                     pal,
                     ctrl,
-                    button,
+                    if icon.is_some() { "" } else { button },
                     false,
                     hov,
                     self.pressed == Some(Target::Button(i)),
                 );
+                if let Some(glyph) = icon {
+                    // The icon and the word, centred together.
+                    let tw = p.measure(Face::Ui, 13.0, button);
+                    let x = (ctrl.cx() - (14.0 + 6.0 + tw) / 2.0).round();
+                    p.icon(glyph, 14.0, x + 7.0, ctrl.cy(), pal.text);
+                    p.text(
+                        Face::Ui,
+                        13.0,
+                        x + 20.0,
+                        ctrl.cy(),
+                        button,
+                        pal.text,
+                        tw + 1.0,
+                    );
+                }
             }
             Row::Header(_) => {}
         }
@@ -2119,6 +2192,7 @@ fn ring(p: &mut Painter, pal: &Colors, r: Rect, radius: f32, bg: crate::gfx::Rgb
 /// chosen label brightest and the others a little dimmer. `segments` are the segments'
 /// rectangles and labels. `pill` is where the chosen segment's pill is on its way to it, in
 /// motion; `None` draws it on the chosen segment.
+#[allow(clippy::too_many_arguments)]
 fn draw_neutral_segments(
     p: &mut Painter,
     pal: &Colors,
@@ -2127,10 +2201,13 @@ fn draw_neutral_segments(
     chosen: usize,
     hovered: Option<usize>,
     pill: Option<Rect>,
+    on_pill: bool,
 ) {
     let shade = |t: f32| mix(pal.popup, pal.text, t);
     let raised = |p: &mut Painter, s: Rect| {
-        if pal.dark {
+        if on_pill {
+            p.rbox(s, 4.0, pal.on);
+        } else if pal.dark {
             p.rbox(s, 4.0, shade(0.2));
         } else {
             p.frame(s, 4.0, [255, 255, 255], shade(0.14));

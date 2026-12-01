@@ -51,6 +51,7 @@ requests adding different features do not touch the same lines.
 - [k8-drag-and-drop.md](features/k8-drag-and-drop.md): Drag and drop inside a window (`dnd`, host file events)
 - [k9-textarea.md](features/k9-textarea.md): A multi-line plain text area with undo and find (`textarea`)
 - [ka-inline-settings-page.md](features/ka-inline-settings-page.md): The settings form drawn inline as a page (`settings::Form::inline`)
+- [ka-settings-pictures-and-row-kinds.md](features/ka-settings-pictures-and-row-kinds.md): Theme cards, layout previews, swatches, an icon button and `Style::on_pill` / `card_fill` for the inline settings page
 - [l10-colour-row-picker.md](features/l10-colour-row-picker.md): A colour row with an in-form picker (`colour_picker`)
 - [l10-drag-number-rows.md](features/l10-drag-number-rows.md): Number rows dragged left and right (`settings::Form::make_draggable`)
 - [l10-paged-settings-motion.md](features/l10-paged-settings-motion.md): The paged settings form in motion
