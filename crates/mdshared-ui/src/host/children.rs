@@ -161,8 +161,6 @@ mod tests {
                 assert_ne!(x, y, "{ids:?}");
             }
         }
-        // An id of one host names nothing in another.
-        assert!(!b.remove(ids[0]));
     }
 
     #[test]

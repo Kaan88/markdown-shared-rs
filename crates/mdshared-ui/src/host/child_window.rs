@@ -89,7 +89,7 @@ pub enum Error {
     InvalidWindow,
     /// This native window is already registered.
     AlreadyRegistered,
-    /// The host has exhausted the supply of child ids.
+    /// The process has exhausted the supply of child ids.
     TooManyChildren,
     /// The child is no longer registered, or the id does not belong to this host.
     UnknownChild,
