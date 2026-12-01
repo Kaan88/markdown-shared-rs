@@ -90,7 +90,10 @@
 //! Deliberately not here: a clock or a timer for the blink (above), the clipboard's contents
 //! (the field reads it when `clipboard` is true, as it always has), an input method's preedit
 //! (the field has it), the label or name above the box (the caller's), and the accessible nodes,
-//! which the caller builds with [`crate::a11y::text_input`] and [`crate::a11y::button`].
+//! which the caller builds with [`crate::a11y::text_input`] and [`crate::a11y::button`]. The
+//! opt-in underline edge ([`FramedField::with_underline_edge`]) has no hover edge and no
+//! animated underline: the frame is the same at rest and under the pointer, and the focus
+//! underline appears at once, as the default focus edge does.
 
 use crate::anim::{Animator, AsId};
 use crate::gfx::{Face, Painter, Rect, Rgb, mix};
@@ -171,6 +174,8 @@ pub struct FramedField {
     escape_clears: bool,
     /// A press that began on the clear button is held; its release decides.
     clear_held: bool,
+    /// The opt-in underline edge: see [`FramedField::with_underline_edge`].
+    underline_edge: bool,
 }
 
 impl FramedField {
@@ -203,6 +208,31 @@ impl FramedField {
     pub fn with_placeholder(mut self, text: impl Into<String>) -> FramedField {
         self.placeholder = text.into();
         self
+    }
+
+    /// The same field drawn with the underline edge (the Fluent text-box pattern), off by
+    /// default so a field that does not ask draws as it always did.
+    ///
+    /// At rest the frame is the palette's `line` all round, and the 3:1 contrast that WCAG 1.4.11
+    /// asks of a control's edge is carried by a 1 px line along the bottom in the mix of the line
+    /// and the text that the default frame uses all round. Focused, the sides and top stay the
+    /// `line` and only the bottom turns the accent: the frame's device pixel and 2 logical px
+    /// inside it,
+    /// as deep as the default look's bottom line. An error, a disabled field and a
+    /// high-contrast palette draw exactly as without it.
+    pub fn with_underline_edge(mut self) -> FramedField {
+        self.underline_edge = true;
+        self
+    }
+
+    /// Turns the underline edge of [`FramedField::with_underline_edge`] on or off.
+    pub fn set_underline_edge(&mut self, on: bool) {
+        self.underline_edge = on;
+    }
+
+    /// Whether the field is drawn with the underline edge.
+    pub fn underline_edge(&self) -> bool {
+        self.underline_edge
     }
 
     /// The text the field holds.
@@ -677,7 +707,8 @@ impl Damage {
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub struct Look {
     /// The keyboard is on it: the frame turns the accent colour and a thicker line runs along
-    /// the bottom edge. A disabled field shows nothing of it.
+    /// the bottom edge (only the bottom, with [`FramedField::with_underline_edge`]). A disabled
+    /// field shows nothing of it.
     pub focused: bool,
     /// It cannot be used: the frame is the palette's line, the text and icon are faint, and the
     /// clear button is not drawn.
@@ -718,7 +749,7 @@ pub(crate) fn error_ink(pal: &Palette, high_contrast: bool) -> Rgb {
 /// along the bottom are the accent;
 /// with an error, both are [`error_ink`] (an error shows whatever the focus). The text is the
 /// placeholder colour while empty. Nothing is drawn outside `r` except the error message under
-/// it.
+/// it. A field built [`FramedField::with_underline_edge`] draws its edge as that method says.
 pub fn draw(
     p: &mut Painter,
     pal: &Palette,
@@ -733,31 +764,49 @@ pub fn draw(
     let hc = crate::controls::button::high_contrast(pal, look.high_contrast);
     let error = field.error.is_some();
     let ink = error_ink(pal, hc);
-    let edge = if look.disabled {
-        pal.line
-    } else if error {
-        ink
-    } else if look.focused {
-        pal.accent
-    } else if hc {
-        pal.line
-    } else {
-        crate::tokens::legible(mix(pal.line, pal.text, 0.3), pal.field, 3.0)
-    };
-    p.frame(r, RADIUS, pal.field, edge);
-    if look.focused && !look.disabled {
-        // The line sits inside the frame's one device pixel.
-        let px = 2.0f32.min((r.h / 2.0).max(0.0));
+    let quiet = crate::tokens::legible(mix(pal.line, pal.text, 0.3), pal.field, 3.0);
+    if field.underline_edge && !look.disabled && !error && !hc {
+        // The underline edge: a calm `line` frame, the contrast carried by the bottom alone.
+        p.frame(r, RADIUS, pal.field, pal.line);
         let corner = RADIUS.min(r.w / 2.0);
+        let deep = if look.focused { 2.0 + p.px() } else { p.px() };
+        let deep = deep.min((r.h / 2.0).max(0.0));
         p.fill(
             Rect::new(
                 r.x + corner,
-                (r.bottom() - p.px() - px).max(r.y),
+                (r.bottom() - deep).max(r.y),
                 (r.w - 2.0 * corner).max(0.0),
-                px,
+                deep,
             ),
-            edge,
+            if look.focused { pal.accent } else { quiet },
         );
+    } else {
+        let edge = if look.disabled {
+            pal.line
+        } else if error {
+            ink
+        } else if look.focused {
+            pal.accent
+        } else if hc {
+            pal.line
+        } else {
+            quiet
+        };
+        p.frame(r, RADIUS, pal.field, edge);
+        if look.focused && !look.disabled {
+            // The line sits inside the frame's one device pixel.
+            let px = 2.0f32.min((r.h / 2.0).max(0.0));
+            let corner = RADIUS.min(r.w / 2.0);
+            p.fill(
+                Rect::new(
+                    r.x + corner,
+                    (r.bottom() - p.px() - px).max(r.y),
+                    (r.w - 2.0 * corner).max(0.0),
+                    px,
+                ),
+                edge,
+            );
+        }
     }
     if let Some(icon) = field.icon
         && let Some(ir) = field.icon_rect(r)
