@@ -51,6 +51,8 @@ requests adding different features do not touch the same lines.
 - [k7-rich-text.md](features/k7-rich-text.md): Rich text through the painter (`richtext`)
 - [k8-drag-and-drop.md](features/k8-drag-and-drop.md): Drag and drop inside a window (`dnd`, host file events)
 - [k9-textarea.md](features/k9-textarea.md): A multi-line plain text area with undo and find (`textarea`)
+- [ka-inline-settings-page.md](features/ka-inline-settings-page.md): The settings form drawn inline as a page (`settings::Form::inline`)
+- [ka-settings-pictures-and-row-kinds.md](features/ka-settings-pictures-and-row-kinds.md): Theme cards, layout previews, swatches, an icon button and `Style::on_pill` / `card_fill` for the inline settings page
 - [l10-colour-row-picker.md](features/l10-colour-row-picker.md): A colour row with an in-form picker (`colour_picker`)
 - [l10-drag-number-rows.md](features/l10-drag-number-rows.md): Number rows dragged left and right (`settings::Form::make_draggable`)
 - [l10-paged-settings-motion.md](features/l10-paged-settings-motion.md): The paged settings form in motion
@@ -96,6 +98,7 @@ requests adding different features do not touch the same lines.
 - [t1-terminal-grid.md](features/t1-terminal-grid.md): Terminal grid (`termview`)
 - [t2-pty.md](features/t2-pty.md): A pseudo-terminal (`mdshared-pty`)
 - [t6-selection-follows-text.md](features/t6-selection-follows-text.md): A selection that follows its text, and words across a soft wrap (`mdshared_term::select`)
+- [table-rows-and-check-column.md](features/table-rows-and-check-column.md): A table's row fill with a marked selection, and a check box column (`table`)
 - [taskbar-count-badge.md](features/taskbar-count-badge.md): A count on the taskbar button (`taskbar`)
 - [text-vertical-hinting.md](features/text-vertical-hinting.md): Vertical-only text hinting (`mdshared_text::text`)
 - [textfield-mouse-editing.md](features/textfield-mouse-editing.md): Mouse editing in a single-line field (`textfield`)

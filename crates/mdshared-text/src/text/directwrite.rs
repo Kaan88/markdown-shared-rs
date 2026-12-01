@@ -97,7 +97,12 @@ pub(super) fn rasterize(
         .try_with(|cell| {
             let mut state = cell.borrow_mut();
             let native = state.get(Native::open)?;
-            native.rasterize(font, coords, coords_key, glyph, size, x_offset, subpixel)
+            let glyph = native.rasterize(font, coords, coords_key, glyph, size, x_offset, subpixel);
+            if native.broken {
+                // Dropping it unregisters its loader; the next glyph opens a fresh cache.
+                *state = State::Unopened;
+            }
+            glyph
         })
         .ok()
         .flatten()
@@ -148,6 +153,9 @@ struct Native {
     /// refused it. The loader holds every file it made until it is released, so files are made
     /// once per blob and the loader is replaced when the caches start over.
     files: HashMap<u64, Option<File>>,
+    /// Set when the loader could not be replaced (see `start_over`): the thread drops this
+    /// cache and opens a new one.
+    broken: bool,
 }
 
 /// A font blob's id, a face index in it and a variable-font instance's key.
@@ -190,6 +198,7 @@ impl Native {
                 faces: HashMap::new(),
                 refused: HashSet::new(),
                 files: HashMap::new(),
+                broken: false,
             })
         }
     }
@@ -208,8 +217,9 @@ impl Native {
             return None;
         }
         // Files as well as faces: a refused face may have left its file behind.
-        if self.faces.len() >= MAX_FACES || self.files.len() >= MAX_FACES {
-            self.start_over();
+        if (self.faces.len() >= MAX_FACES || self.files.len() >= MAX_FACES) && !self.start_over() {
+            self.broken = true;
+            return None;
         }
         let face = self.load(font, coords);
         if let Some(face) = &face {
@@ -224,20 +234,26 @@ impl Native {
     }
 
     /// Empties the face and file caches and replaces the loader, which releases every font
-    /// file (and so every blob) DirectWrite was holding.
-    fn start_over(&mut self) {
+    /// file (and so every blob) DirectWrite was holding. `false` when no loader is left
+    /// registered with the factory (the old one was unregistered, no new one could be made, and
+    /// the old one could not be registered again): this `Native` can then load no font and must
+    /// be discarded.
+    fn start_over(&mut self) -> bool {
         self.faces.clear();
         self.files.clear();
         // SAFETY: plain calls on live counted interfaces. The old loader was registered with
-        // this factory; whichever loader is kept is registered again before it is used.
+        // this factory; it is unregistered only here, and `self.loader` is left naming a loader
+        // that is registered, or `false` is returned and the caller discards `self`.
         unsafe {
-            let _ = self.factory.UnregisterFontFileLoader(&self.loader);
+            let unregistered = self.factory.UnregisterFontFileLoader(&self.loader).is_ok();
             if let Ok(loader) = self.factory.CreateInMemoryFontFileLoader()
                 && self.factory.RegisterFontFileLoader(&loader).is_ok()
             {
                 self.loader = loader;
+                true
             } else {
-                let _ = self.factory.RegisterFontFileLoader(&self.loader);
+                // If the unregistering failed the old loader is still registered.
+                !unregistered || self.factory.RegisterFontFileLoader(&self.loader).is_ok()
             }
         }
     }
@@ -382,14 +398,8 @@ impl Native {
                 )
                 .ok()?;
             let bounds = analysis.GetAlphaTextureBounds(texture).ok()?;
-            let (w, h) = (
-                i64::from(bounds.right) - i64::from(bounds.left),
-                i64::from(bounds.bottom) - i64::from(bounds.top),
-            );
-            if w <= 0 || h <= 0 || w * h > MAX_PIXELS {
-                return None;
-            }
-            let mut alpha = vec![0u8; (w * h) as usize * bpp];
+            let (w, h, top) = texture_extent(bounds.left, bounds.top, bounds.right, bounds.bottom)?;
+            let mut alpha = vec![0u8; w as usize * h as usize * bpp];
             analysis
                 .CreateAlphaTexture(texture, &bounds, &mut alpha)
                 .ok()?;
@@ -415,14 +425,31 @@ impl Native {
             };
             Some(Glyph {
                 left: bounds.left,
-                top: -bounds.top,
-                w: w as u32,
-                h: h as u32,
+                top,
+                w,
+                h,
                 data,
                 blend,
             })
         }
     }
+}
+
+/// The width, height and (upward) top of a texture whose bounds are the given edges, or `None`
+/// when it is empty, inverted, larger than [`MAX_PIXELS`], or its numbers do not fit: the
+/// widths of two `i32` edges can be nearly 2^32 each, so the product is checked, and the top
+/// is negated with a check since `i32::MIN` has no negation.
+fn texture_extent(left: i32, top: i32, right: i32, bottom: i32) -> Option<(u32, u32, i32)> {
+    let w = i64::from(right) - i64::from(left);
+    let h = i64::from(bottom) - i64::from(top);
+    if w <= 0 || h <= 0 || w.checked_mul(h)? > MAX_PIXELS {
+        return None;
+    }
+    Some((
+        u32::try_from(w).ok()?,
+        u32::try_from(h).ok()?,
+        top.checked_neg()?,
+    ))
 }
 
 impl Drop for Native {

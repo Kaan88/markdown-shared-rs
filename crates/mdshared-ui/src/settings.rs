@@ -19,6 +19,9 @@
 //! holding a hex colour can be shown as a swatch with a picker in a popover
 //! ([`Form::show_as_colour`], see `settings/colour_row.rs`).
 //!
+//! A form can also be drawn inline, as a page of the window with its groups in cards and no
+//! dialog around it ([`Form::inline`], see `settings/inline.rs`).
+//!
 //! All coordinates are logical px. No callbacks, no threads: every event returns an [`Outcome`].
 
 use crate::gfx::{Face, Painter, Rect, mix};
@@ -35,10 +38,21 @@ use crate::theme::Palette as Colors;
 
 mod colour_row;
 mod drag_number;
+mod inline;
 mod motion;
 pub mod pages;
+mod pickers;
 mod slider_row;
 mod text_edit;
+
+pub use inline::{
+    INLINE_CARD_RADIUS, INLINE_CHILD_INDENT, INLINE_COLUMN_W, INLINE_GROUP_GAP, INLINE_HEADING_GAP,
+    INLINE_ROW_PAD_X, INLINE_ROW_PAD_Y,
+};
+pub use pickers::{
+    LAYOUT_PREVIEW_H, LayoutPreview, PICKER_GAP, SWATCH, SWATCH_GAP, THEME_CARD_H, THEME_CARD_W,
+    ThemeCard, ThemePreview,
+};
 
 #[cfg(test)]
 #[path = "settings/colour_tests.rs"]
@@ -52,8 +66,14 @@ mod drag_number_tests;
 #[cfg(test)]
 mod frozen;
 #[cfg(test)]
+#[path = "settings/inline_tests.rs"]
+mod inline_tests;
+#[cfg(test)]
 #[path = "settings/motion_tests.rs"]
 mod motion_tests;
+#[cfg(test)]
+#[path = "settings/pickers_tests.rs"]
+mod pickers_tests;
 #[cfg(test)]
 #[path = "settings/style_tests.rs"]
 mod style_tests;
@@ -338,6 +358,8 @@ enum Look {
     Button(f32),
     /// The width of the value's text before the track.
     Slider(f32),
+    /// Pictures inline (`settings/pickers.rs`).
+    Picker,
 }
 
 /// How a form is drawn: its card's corners and shadow, the chosen segment of a segmented
@@ -371,6 +393,13 @@ pub struct Style {
     /// ([`draw_backdrop`]), 0 none, so what the form changes stays in view. Held to 0..=1; not
     /// a number is 1.
     pub backdrop: f32,
+    /// With [`neutral_segments`](Self::neutral_segments), the chosen segment's pill in the
+    /// palette's `on` colour (the kit's `.seg.neutral .on`) instead of the raised grey or
+    /// white (K-seg).
+    pub on_pill: bool,
+    /// The fill of the inline page's cards ([`Form::inline`]) and its theme cards and swatch
+    /// rings: `None` the kit's (the palette's field on light, bar on dark).
+    pub card_fill: Option<crate::gfx::Rgb>,
 }
 
 impl Style {
@@ -382,6 +411,8 @@ impl Style {
         neutral_segments: false,
         caps_headings: false,
         backdrop: 1.0,
+        on_pill: false,
+        card_fill: None,
     };
 
     /// The card's corners as drawn: the radius, or the classic one when it is out of reason.
@@ -435,6 +466,16 @@ pub struct Form {
     colours: colour_row::Colours,
     /// The ids of the number rows whose value is dragged ([`Form::make_draggable`]).
     draggable: Vec<u32>,
+    /// Drawn inline in a column this wide ([`Form::inline`]); `None` the dialog.
+    inline: Option<f32>,
+    /// The ids of the rows drawn as children ([`Form::show_as_child`]).
+    children: Vec<u32>,
+    /// The groups' descriptions, by heading ([`Form::describe_group`]).
+    group_help: Vec<(String, String)>,
+    /// The choice rows drawn as pictures inline ([`Form::show_as_theme_cards`] and the rest).
+    pickers: Vec<(u32, pickers::Picker)>,
+    /// The action rows' icons ([`Form::button_icon`]).
+    button_icons: Vec<(u32, &'static str)>,
 
     // The last layout.
     laid: bool,
@@ -450,6 +491,9 @@ pub struct Form {
     looks: Vec<Look>,
     stops: Vec<Vec<f32>>,
     stops_text: Vec<String>,
+    /// Inline: the column, and each card's first and last row.
+    column: Rect,
+    inline_cards: Vec<(usize, usize)>,
 }
 
 impl Form {
@@ -477,6 +521,11 @@ impl Form {
             sliders: Vec::new(),
             colours: colour_row::Colours::default(),
             draggable: Vec::new(),
+            inline: None,
+            children: Vec::new(),
+            group_help: Vec::new(),
+            pickers: Vec::new(),
+            button_icons: Vec::new(),
             laid: false,
             window: Rect::default(),
             card: Rect::default(),
@@ -489,6 +538,8 @@ impl Form {
             looks: Vec::new(),
             stops: Vec::new(),
             stops_text: Vec::new(),
+            column: Rect::default(),
+            inline_cards: Vec::new(),
         };
         f.set_rows(rows);
         f.focus = f.rows.iter().position(Row::focusable);
@@ -685,7 +736,9 @@ impl Form {
     }
 
     /// Places the card in `window` (the whole window, logical px) and every row in the card, and
-    /// returns the card. Called by [`draw`](Self::draw); events use the last placement.
+    /// returns the card. Called by [`draw`](Self::draw); events use the last placement. An
+    /// inline form ([`inline`](Self::inline)) takes `window` as its page instead, places the rows
+    /// in its column, and returns `window`.
     pub fn layout(&mut self, p: &mut Painter, window: Rect) -> Rect {
         self.window = window;
         // Rows and their controls' widths.
@@ -708,6 +761,9 @@ impl Form {
             }
         }
 
+        if self.inline.is_some() {
+            return self.layout_inline(window);
+        }
         let groups = self.header_rows().len();
         let want_w = if groups > 1 && !self.single_page {
             780.0
@@ -763,6 +819,9 @@ impl Form {
     }
 
     fn look(&self, p: &mut Painter, i: usize) -> Look {
+        if self.picker(i).is_some() {
+            return Look::Picker;
+        }
         match &self.rows[i] {
             Row::Choice { options, .. } => {
                 let widths: Vec<f32> = options
@@ -804,13 +863,21 @@ impl Form {
                 Look::Stepper((widest + 24.0).ceil().max(64.0))
             }
             Row::Action { button, .. } => {
-                Look::Button((p.measure(Face::Ui, 13.0, button) + 32.0).ceil().max(80.0))
+                let icon = if self.icon_of(i).is_some() { 20.0 } else { 0.0 };
+                Look::Button(
+                    (p.measure(Face::Ui, 13.0, button) + 32.0 + icon)
+                        .ceil()
+                        .max(80.0),
+                )
             }
             _ => Look::None,
         }
     }
 
     fn row_rect(&self, i: usize) -> Rect {
+        if self.inline.is_some() {
+            return self.inline_row_rect(i);
+        }
         let (y, h) = self.offs.get(i).copied().unwrap_or_default();
         Rect::new(
             self.body.x + 4.0,
@@ -826,7 +893,8 @@ impl Form {
     }
 
     /// The control of row `i`: its toggle, segmented control, dropdown, stepper, slider (the
-    /// value and the track), text box or button, at the right of the row. Empty for a header.
+    /// value and the track), text box or button, at the right of the row; inline, a row of
+    /// theme cards or layout previews is the whole row inside its padding. Empty for a header.
     pub fn control_rect(&self, i: usize) -> Rect {
         let r = self.row_rect(i);
         let Some(row) = self.rows.get(i) else {
@@ -839,6 +907,10 @@ impl Form {
                 (ws.iter().sum::<f32>() + 4.0, CONTROL_H)
             }
             (Row::Choice { .. }, Some(Look::Dropdown(w))) => (*w, CONTROL_H),
+            (Row::Choice { .. }, Some(Look::Picker)) => return self.picker_control(i, r),
+            (Row::Number { .. }, Some(Look::Slider(_))) if self.inline.is_some() => {
+                (pickers::INLINE_SLIDER_W, CONTROL_H)
+            }
             (Row::Number { .. }, Some(Look::Slider(vw))) => {
                 (vw + slider_row::GAP + slider_row::TRACK_W, CONTROL_H)
             }
@@ -860,7 +932,7 @@ impl Form {
         self.close
     }
 
-    /// The card as last laid out.
+    /// The card as last laid out (inline: the page given).
     pub fn rect(&self) -> Rect {
         self.card
     }
@@ -939,6 +1011,10 @@ impl Form {
         if !self.body.contains(x, y) {
             return None;
         }
+        if self.inline.is_some() && !self.column.contains(x, y) {
+            // The page beside the column.
+            return None;
+        }
         for i in 0..self.rows.len() {
             let r = self.row_rect(i);
             if y < r.y || y >= r.bottom() {
@@ -947,6 +1023,7 @@ impl Form {
             return Some(match &self.rows[i] {
                 Row::Header(_) => Target::Row(i),
                 Row::Toggle { .. } if self.control_rect(i).contains(x, y) => Target::Toggle(i),
+                Row::Choice { .. } if self.picker(i).is_some() => self.picker_target(i, x, y),
                 Row::Choice { .. } if self.control_rect(i).contains(x, y) => {
                     match self.looks.get(i) {
                         Some(Look::Segmented(ws)) => (0..ws.len())
@@ -1016,7 +1093,8 @@ impl Form {
         let Row::Choice { value, options, .. } = &self.rows[i] else {
             return Outcome::None;
         };
-        let n = options.len() as i32;
+        // A row drawn as pictures stops at its last picture.
+        let n = self.choice_len(i).min(options.len()) as i32;
         if n == 0 {
             return Outcome::None;
         }
@@ -1088,6 +1166,7 @@ impl Form {
         match &self.rows[i] {
             Row::Toggle { .. } => self.toggle(i, None),
             Row::Choice { .. } if self.is_segmented(i) => self.pick_by(i, 1, true),
+            Row::Choice { .. } if self.picker(i).is_some() => self.picker_activate(i),
             Row::Choice { .. } => {
                 self.open_menu(i);
                 Outcome::Redraw
@@ -1103,12 +1182,18 @@ impl Form {
         let mut v: Vec<usize> = (0..self.rows.len())
             .filter(|&i| self.rows[i].focusable())
             .collect();
-        v.push(self.rows.len());
+        if self.inline.is_none() {
+            v.push(self.rows.len());
+        }
         v
     }
 
     fn move_focus(&mut self, forward: bool) {
         let stops = self.stops_list();
+        if stops.is_empty() {
+            // An inline form with no controls has nowhere to put the focus.
+            return;
+        }
         let at = self.focus.and_then(|f| stops.iter().position(|&s| s == f));
         let next = match (at, forward) {
             (None, true) => 0,
@@ -1144,7 +1229,8 @@ impl Form {
 
     // ---- keyboard ----------------------------------------------------------------------------
 
-    /// A key press; `typed` is the text the event produced. Escape closes (it closes an open
+    /// A key press; `typed` is the text the event produced. (Inline, [`Form::inline`]: Escape
+    /// and Tab past either end are [`Outcome::Unused`], and there is no Close button.) Escape closes (it closes an open
     /// dropdown first). Tab and Shift+Tab (and Up and Down) move the focus over the controls and
     /// the Close button; Space and Enter toggle, open or press; Left and Right change a choice, a
     /// number or a slider (Ctrl takes bigger steps), Home and End go to the ends, Page Up and
@@ -1183,6 +1269,10 @@ impl Form {
                 _ => Outcome::None,
             };
         }
+        if *key == KeyName::Escape && self.inline.is_some() {
+            // The page's application owns Escape; the focus ring is not switched on.
+            return Outcome::Unused;
+        }
         let was_visible = std::mem::replace(&mut self.focus_visible, true);
         if *key == KeyName::Escape {
             return Outcome::Closed;
@@ -1197,6 +1287,19 @@ impl Form {
             };
         };
         if *key == KeyName::Tab {
+            // Inline, Tab past the last control (Shift+Tab before the first) leaves the page to
+            // the application's other focus areas: no wrapping round.
+            if was_visible && self.inline.is_some() {
+                let stops = self.stops_list();
+                let end = if mods.shift {
+                    stops.first()
+                } else {
+                    stops.last()
+                };
+                if end == Some(&f) {
+                    return Outcome::Unused;
+                }
+            }
             // The first Tab shows where the focus already is.
             if was_visible {
                 self.move_focus(!mods.shift);
@@ -1263,7 +1366,7 @@ impl Form {
             KeyName::End => match &self.rows[f] {
                 Row::Number { .. } => self.number_to(f, true),
                 Row::Choice { options, .. } => {
-                    let last = options.len().saturating_sub(1);
+                    let last = self.choice_len(f).min(options.len()).saturating_sub(1);
                     self.pick(f, last)
                 }
                 _ => Outcome::Unused,
@@ -1339,7 +1442,7 @@ impl Form {
     /// button comes up over the same control ([`release`](Self::release)); a text box places its
     /// caret at once; the scrollbar is grabbed; a slider row takes hold of its thumb and a press
     /// on its track moves the value there at once ([`Outcome::Changed`]); a press outside the
-    /// card closes the dialog (and, with a dropdown open, only the dropdown).
+    /// card (inline: outside the page, which is [`Outcome::None`]) closes the dialog (and, with a dropdown open, only the dropdown).
     // The old click-only field route, kept as it was until this widget moves to `FieldInput`
     // (roadmap L15); its callers see no change.
     #[allow(deprecated)]
@@ -1362,6 +1465,9 @@ impl Form {
             return Outcome::Redraw;
         }
         if !self.card.contains(x, y) {
+            if self.inline.is_some() {
+                return Outcome::None;
+            }
             return Outcome::Closed;
         }
         if let Some((track, thumb)) = self.bar()
@@ -1575,7 +1681,9 @@ impl Form {
 
     // ---- drawing -----------------------------------------------------------------------------
 
-    /// Lays the dialog out in `window` and draws it over a dimmed window. `caret_on` is the blink
+    /// Lays the dialog out in `window` and draws it over a dimmed window (inline,
+    /// [`Form::inline`]: draws the page in `window`, with no backdrop and no background; the
+    /// style's radius, caps headings and backdrop do not apply there). `caret_on` is the blink
     /// phase of a focused text box.
     pub fn draw(&mut self, p: &mut Painter, pal: &Colors, window: Rect, caret_on: bool) {
         self.draw_with(p, pal, window, caret_on, None);
@@ -1592,6 +1700,21 @@ impl Form {
         mut fx: Option<&mut motion::Fx<'_>>,
     ) {
         self.layout(p, window);
+        if self.inline.is_some() {
+            let old = p.clip(self.body);
+            self.draw_inline_cards(p, pal);
+            for i in 0..self.rows.len() {
+                let row = self.row_rect(i);
+                if row.bottom() < self.body.y || row.y > self.body.bottom() {
+                    continue;
+                }
+                self.draw_row(p, pal, i, row, caret_on, fx.as_deref_mut());
+            }
+            p.restore(old);
+            self.draw_bar(p, pal, fx.as_deref_mut());
+            self.draw_popups(p, pal, window, caret_on, fx);
+            return;
+        }
         let dim = self.style.backdrop;
         if dim.is_nan() || dim >= 1.0 {
             draw_backdrop(p, pal, window.w, window.h);
@@ -1658,13 +1781,7 @@ impl Form {
             self.draw_row(p, pal, i, row, caret_on, fx.as_deref_mut());
         }
         p.restore(old);
-        if let Some((track, thumb)) = self.bar() {
-            let active = self.bar_hover || matches!(self.drag, Drag::Bar(_));
-            match fx.as_deref_mut() {
-                Some(fx) => fx.scrollbar(p, pal, track, thumb, active),
-                None => scroll::draw_scrollbar(p, pal, track, thumb, active),
-            }
-        }
+        self.draw_bar(p, pal, fx.as_deref_mut());
 
         // The footer's Close button, primary as in the other dialogs.
         let close_focus = self.focus_visible && self.focus == Some(self.rows.len());
@@ -1681,7 +1798,28 @@ impl Form {
             self.pressed == Some(Target::Close),
         );
 
-        // An open dropdown, over everything.
+        self.draw_popups(p, pal, window, caret_on, fx);
+    }
+
+    fn draw_bar(&self, p: &mut Painter, pal: &Colors, fx: Option<&mut motion::Fx<'_>>) {
+        if let Some((track, thumb)) = self.bar() {
+            let active = self.bar_hover || matches!(self.drag, Drag::Bar(_));
+            match fx {
+                Some(fx) => fx.scrollbar(p, pal, track, thumb, active),
+                None => scroll::draw_scrollbar(p, pal, track, thumb, active),
+            }
+        }
+    }
+
+    /// An open dropdown, over everything, then an open colour picker.
+    fn draw_popups(
+        &mut self,
+        p: &mut Painter,
+        pal: &Colors,
+        window: Rect,
+        caret_on: bool,
+        fx: Option<&mut motion::Fx<'_>>,
+    ) {
         if let Some((row, menu)) = &mut self.menu {
             match fx {
                 Some(fx) => fx.menu(p, pal, window, *row, menu),
@@ -1700,13 +1838,21 @@ impl Form {
         caret_on: bool,
         mut fx: Option<&mut motion::Fx<'_>>,
     ) {
+        let inline = self.inline.is_some();
+        let card = self.card_colour(pal);
         let row_bg = |hover: bool| {
-            if hover {
+            if inline {
+                card
+            } else if hover {
                 mix(pal.popup, pal.text, 0.035)
             } else {
                 pal.popup
             }
         };
+        if inline && matches!(self.rows[i], Row::Header(_)) {
+            self.draw_inline_heading(p, pal, i, row);
+            return;
+        }
         if let Row::Header(text) = &self.rows[i] {
             let cy = row.cy() + if i == 0 { 0.0 } else { 6.0 };
             if self.style.caps_headings {
@@ -1736,9 +1882,11 @@ impl Form {
         let hovered = self.hover_in_row(i);
         // How far the row's hover fill has come in: 0 or 1 but in motion.
         let fade = match fx.as_deref_mut() {
+            _ if inline => 0.0,
             Some(fx) => fx.row(i, self.rows[i].id(), hovered),
             None => f32::from(u8::from(hovered)),
         };
+        // Inline the rows have no hover fill and their lines are the cards'.
         if fade >= 1.0 {
             p.rbox(row, 6.0, row_bg(true));
         } else if fade > 0.0 {
@@ -1746,7 +1894,7 @@ impl Form {
         }
         // A hairline under the row, unless a header follows or it is the last.
         let last = i + 1 >= self.rows.len() || matches!(self.rows[i + 1], Row::Header(_));
-        if !last && fade < 1.0 {
+        if !last && fade < 1.0 && !inline {
             let px = p.px().max(1.0);
             p.fill_a(
                 Rect::new(row.x + 12.0, row.bottom() - px, row.w - 24.0, px),
@@ -1755,23 +1903,32 @@ impl Form {
             );
         }
         let ctrl = self.control_rect(i);
-        let label_w = (ctrl.x - row.x - 12.0 - 16.0).max(40.0);
-        let help = self.rows[i].help_text();
+        let (label_x, label_w) = if inline {
+            let x = self.inline_label_x(i, row);
+            (x, (ctrl.x - x - 12.0).max(40.0))
+        } else {
+            (row.x + 12.0, (ctrl.x - row.x - 12.0 - 16.0).max(40.0))
+        };
+        // A picture as wide as the row has no label: its group's heading names it.
+        let wide = self.is_wide_picker(i);
+        let help = if wide { "" } else { self.rows[i].help_text() };
         let cy = row.cy() - if help.is_empty() { 0.0 } else { 7.5 };
-        p.text(
-            Face::Ui,
-            13.5,
-            row.x + 12.0,
-            cy,
-            self.rows[i].label(),
-            pal.text,
-            label_w,
-        );
+        if !wide {
+            p.text(
+                Face::Ui,
+                13.5,
+                label_x,
+                cy,
+                self.rows[i].label(),
+                pal.text,
+                label_w,
+            );
+        }
         if !help.is_empty() {
             p.text(
                 Face::Ui,
                 11.5,
-                row.x + 12.0,
+                label_x,
                 row.cy() + 9.0,
                 help,
                 pal.muted,
@@ -1797,6 +1954,9 @@ impl Form {
                     None => draw_toggle(p, pal, ctrl, *value, hov, pressed),
                 }
             }
+            Row::Choice { .. } if matches!(self.looks[i], Look::Picker) => {
+                self.draw_picker(p, pal, i, ring_on)
+            }
             Row::Choice { options, value, .. } => match &self.looks[i] {
                 Look::Segmented(_) if self.style.neutral_segments => {
                     if ring_on {
@@ -1815,7 +1975,16 @@ impl Form {
                         let to = self.segment_rect(i, *value);
                         fx.pill(i, self.rows[i].id(), ctrl, to)
                     });
-                    draw_neutral_segments(p, pal, ctrl, &segments, *value, hovered, pill);
+                    draw_neutral_segments(
+                        p,
+                        pal,
+                        ctrl,
+                        &segments,
+                        *value,
+                        hovered,
+                        pill,
+                        self.style.on_pill,
+                    );
                 }
                 Look::Segmented(_) => {
                     if ring_on {
@@ -1946,15 +2115,31 @@ impl Form {
                     ring(p, pal, ctrl, 6.0, bg);
                 }
                 let hov = self.hover == Some(Target::Button(i));
+                let icon = self.icon_of(i);
                 draw_dialog_button(
                     p,
                     pal,
                     ctrl,
-                    button,
+                    if icon.is_some() { "" } else { button },
                     false,
                     hov,
                     self.pressed == Some(Target::Button(i)),
                 );
+                if let Some(glyph) = icon {
+                    // The icon and the word, centred together.
+                    let tw = p.measure(Face::Ui, 13.0, button);
+                    let x = (ctrl.cx() - (14.0 + 6.0 + tw) / 2.0).round();
+                    p.icon(glyph, 14.0, x + 7.0, ctrl.cy(), pal.text);
+                    p.text(
+                        Face::Ui,
+                        13.0,
+                        x + 20.0,
+                        ctrl.cy(),
+                        button,
+                        pal.text,
+                        tw + 1.0,
+                    );
+                }
             }
             Row::Header(_) => {}
         }
@@ -2007,6 +2192,7 @@ fn ring(p: &mut Painter, pal: &Colors, r: Rect, radius: f32, bg: crate::gfx::Rgb
 /// chosen label brightest and the others a little dimmer. `segments` are the segments'
 /// rectangles and labels. `pill` is where the chosen segment's pill is on its way to it, in
 /// motion; `None` draws it on the chosen segment.
+#[allow(clippy::too_many_arguments)]
 fn draw_neutral_segments(
     p: &mut Painter,
     pal: &Colors,
@@ -2015,10 +2201,13 @@ fn draw_neutral_segments(
     chosen: usize,
     hovered: Option<usize>,
     pill: Option<Rect>,
+    on_pill: bool,
 ) {
     let shade = |t: f32| mix(pal.popup, pal.text, t);
     let raised = |p: &mut Painter, s: Rect| {
-        if pal.dark {
+        if on_pill {
+            p.rbox(s, 4.0, pal.on);
+        } else if pal.dark {
             p.rbox(s, 4.0, shade(0.2));
         } else {
             p.frame(s, 4.0, [255, 255, 255], shade(0.14));

@@ -561,6 +561,8 @@ impl Config {
     ///   host adds `SWP_NOACTIVATE | SWP_NOZORDER` to the moves they make), and
     ///   [`Cx::minimize`] is `SW_SHOWMINNOACTIVE`. The first frame is drawn unfocused.
     ///   A person can still give it the keyboard on purpose (its taskbar button, Alt+Tab).
+    ///   If the style or the window procedure cannot be set, the host prints why and exits
+    ///   before showing the window, rather than let it be activated.
     /// - **macOS.** The event loop does not activate the application at launch
     ///   (`with_activate_ignoring_other_apps(false)`) and the window is made with
     ///   `with_active(false)`. Showing it is still winit's `makeKeyAndOrderFront`: it becomes
