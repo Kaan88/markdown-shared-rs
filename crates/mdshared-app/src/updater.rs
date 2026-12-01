@@ -212,7 +212,7 @@ pub fn installed_files(app: &App) -> Option<Files> {
 /// build binaries in `build/<package>/<hash>/out`, and `CARGO_TARGET_DIR` may name anything, so
 /// the folder names are not enough: cargo marks every directory it owns with a `CACHEDIR.TAG`
 /// that says it was created by cargo, and the walk looks for that one in each ancestor.
-#[cfg(any(windows, test))]
+#[cfg(windows)]
 fn cargo_built(dir: &std::path::Path) -> bool {
     let named = dir
         .file_name()
