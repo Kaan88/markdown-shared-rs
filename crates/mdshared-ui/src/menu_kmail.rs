@@ -77,6 +77,23 @@ pub(super) struct Filter {
     field: FramedField,
     /// Where the field was last placed.
     rect: Rect,
+    /// Whether the lit row was lit from the keyboard (Down, Up), not by the pointer.
+    key_lit: bool,
+    /// The keyboard-lit row the pointer left for no row; the next Enter chooses it again.
+    parked: Option<usize>,
+    /// The query as the field held it when last lowercased, and its lowercase form, so
+    /// [`Menu::hidden`] lowercases it once per change and not once per row per call.
+    lower: LowerCache,
+}
+
+/// [`Filter`]'s lowercase query cache; a copy of a menu starts it empty.
+#[derive(Default)]
+struct LowerCache(std::sync::Mutex<(String, String)>);
+
+impl Clone for LowerCache {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
 }
 
 impl<T> Item<T> {
@@ -189,6 +206,9 @@ impl<T: Clone> Menu<T> {
         self.filter = Some(Box::new(Filter {
             field,
             rect: Rect::default(),
+            key_lit: false,
+            parked: None,
+            lower: LowerCache::default(),
         }));
         self
     }
@@ -207,6 +227,8 @@ impl<T: Clone> Menu<T> {
     pub fn set_query(&mut self, text: &str) {
         if let Some(f) = self.filter.as_mut() {
             f.field.field_mut().set_text(text);
+            f.key_lit = false;
+            f.parked = None;
             self.hover = None;
         }
     }
@@ -240,8 +262,8 @@ impl<T: Clone> Menu<T> {
         let Some(f) = &self.filter else {
             return false;
         };
-        let query = f.field.text().to_lowercase();
-        if query.trim().is_empty() {
+        let raw = f.field.text();
+        if raw.trim().is_empty() {
             return false;
         }
         let Some(item) = self.items.get(index) else {
@@ -250,8 +272,12 @@ impl<T: Clone> Menu<T> {
         if self.is_heading(index) {
             return true;
         }
+        let mut cache = f.lower.0.lock().unwrap_or_else(|e| e.into_inner());
+        if cache.0 != raw {
+            *cache = (raw.to_string(), raw.to_lowercase());
+        }
         let label = self.shown(&item.label).0.to_lowercase();
-        !query.split_whitespace().all(|w| label.contains(w))
+        !cache.1.split_whitespace().all(|w| label.contains(w))
     }
 
     /// Whether a point is in the menu below its header: where a row can be hit.
@@ -337,22 +363,26 @@ impl<T: Clone> Menu<T> {
                 };
             }
             KeyName::Down if plain => {
-                return match self.hover {
+                let moved = match self.hover {
                     None => self.light(self.first_lightable()),
                     Some(_) => {
                         self.step(true);
                         FilterKey::Moved
                     }
                 };
+                self.mark_key_lit(true);
+                return moved;
             }
             KeyName::Up if plain => {
                 return match self.hover {
                     Some(i) if self.first_lightable() == Some(i) => {
                         self.hover = None;
+                        self.mark_key_lit(false);
                         FilterKey::Moved
                     }
                     Some(_) => {
                         self.step(false);
+                        self.mark_key_lit(true);
                         FilterKey::Moved
                     }
                     None => FilterKey::Unused,
@@ -360,7 +390,14 @@ impl<T: Clone> Menu<T> {
             }
             KeyName::Enter | KeyName::Tab if self.hover.is_none() => {
                 if *key == KeyName::Enter && plain {
-                    self.light(self.first_lightable());
+                    // A row the keyboard lit and the pointer then left for no row is still the
+                    // one Enter means; otherwise the first on show.
+                    let parked = self
+                        .filter
+                        .as_mut()
+                        .and_then(|f| f.parked.take())
+                        .filter(|&i| self.is_shown(i) && self.items[i].enabled);
+                    self.light(parked.or_else(|| self.first_lightable()));
                 }
                 return FilterKey::Unused;
             }
@@ -374,10 +411,37 @@ impl<T: Clone> Menu<T> {
         let Some(f) = self.filter.as_mut() else {
             return FilterKey::Unused;
         };
+        f.key_lit = false;
+        f.parked = None;
         match f.field.key(key, mods, typed, true, repeat) {
             field::Outcome::Used(true) | field::Outcome::Cleared => FilterKey::Edited,
             field::Outcome::Used(false) => FilterKey::Moved,
             _ => FilterKey::Unused,
+        }
+    }
+
+    /// Notes whether the row now lit was lit from the keyboard, and forgets a parked one.
+    fn mark_key_lit(&mut self, lit: bool) {
+        if let Some(f) = self.filter.as_mut() {
+            f.key_lit = lit;
+            f.parked = None;
+        }
+    }
+
+    /// The pointer moved from the lit row `before` to `after`. A row the keyboard lit and the
+    /// pointer left for no row is parked, so an Enter in the field still chooses it; a row the
+    /// pointer lit is not.
+    pub(super) fn pointer_moved(&mut self, before: Option<usize>, after: Option<usize>) {
+        let Some(f) = self.filter.as_mut() else {
+            return;
+        };
+        match (before, after) {
+            (Some(i), None) if f.key_lit => f.parked = Some(i),
+            (_, Some(_)) => {
+                f.key_lit = false;
+                f.parked = None;
+            }
+            _ => {}
         }
     }
 
@@ -447,6 +511,11 @@ impl<T: Clone> Menu<T> {
         );
     }
 
+    /// The width of a hint pill: its text and the room either side of it.
+    pub(super) fn pill_width(&self, p: &mut Painter, hint: &str) -> f32 {
+        p.measure(Face::Ui, PILL_TEXT, hint) + 2.0 * PILL_PAD
+    }
+
     /// Draws the arrow of a row that opens a submenu, or its hint (a pill when asked) at the
     /// right of `r`, and answers the room it takes. `strong` is the high-contrast highlight.
     pub(super) fn draw_trailing(
@@ -466,7 +535,7 @@ impl<T: Clone> Menu<T> {
         } else if item.hint.is_empty() {
             0.0
         } else if self.has_hint_pill(index) {
-            let w = p.measure(Face::Ui, PILL_TEXT, &item.hint) + 2.0 * PILL_PAD;
+            let w = self.pill_width(p, &item.hint);
             let pill = Rect::new(r.right() - 10.0 - w, r.cy() - PILL_H / 2.0, w, PILL_H);
             let (fill, text) = if strong {
                 (mix(pal.accent, pal.on_accent, 0.25), pal.on_accent)

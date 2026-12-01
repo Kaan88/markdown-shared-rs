@@ -1185,3 +1185,89 @@ fn tag_flyout(x: f32) -> Menu<u8> {
     m.hover = Some(0);
     m
 }
+
+#[test]
+fn enter_after_the_pointer_leaves_a_key_lit_row_chooses_that_row_not_the_first() {
+    let mut m = tags();
+    place(&mut m);
+    // Down, Down: row 1 is lit from the keyboard.
+    press(&mut m, KeyName::Down, None);
+    press(&mut m, KeyName::Down, None);
+    assert_eq!(m.hover, Some(1));
+    // The pointer moves to no row (the filter's own header).
+    assert!(m.pointer(m.rect().x + 4.0, m.rect().y + 4.0));
+    assert_eq!(m.hover, None);
+    assert_eq!(press(&mut m, KeyName::Enter, None), FilterKey::Unused);
+    assert_eq!(m.chosen(), Some(1), "the row the keyboard lit, not row 0");
+    // A row the pointer lit, then left, is not remembered: Enter takes the first.
+    let mut p = tags();
+    place(&mut p);
+    let r = p.row_rect(2);
+    p.pointer(r.cx(), r.cy());
+    assert_eq!(p.hover, Some(2));
+    p.pointer(p.rect().x + 4.0, p.rect().y + 4.0);
+    press(&mut p, KeyName::Enter, None);
+    assert_eq!(p.chosen(), Some(0));
+    // Typing lets the parked row go.
+    let mut q = tags();
+    place(&mut q);
+    press(&mut q, KeyName::Down, None);
+    press(&mut q, KeyName::Down, None);
+    q.pointer(q.rect().x + 4.0, q.rect().y + 4.0);
+    type_in(&mut q, "t");
+    press(&mut q, KeyName::Enter, None);
+    assert_eq!(q.chosen(), Some(2), "the first row with a t: Travel");
+}
+
+#[test]
+fn a_pill_hint_row_keeps_its_label_whole_at_the_widest() {
+    for pal in [&LIGHT, &DARK] {
+        let label = "A long folder name that sets the menu's width";
+        let mut m = Menu::new_marked(
+            vec![Item::new(0, label).hint("12 345 678").hint_pill()],
+            20.0,
+            10.0,
+            false,
+        );
+        m.min_w = 0.0;
+        draw(&mut m, pal);
+        let r = m.row_rect(0);
+        let pill = measure(Face::Ui, 11.5, "12 345 678") + 14.0;
+        // The label starts 9 px in and leaves 8 px before the pill, which takes 18 more.
+        let room = r.w - 9.0 - (pill + 18.0) - 8.0;
+        // The room is the label and the 13 px a plain hint row leaves, as before the pill.
+        assert!(
+            room >= measure(Face::Ui, m.look().text, label) + 12.0,
+            "room {room} for the label"
+        );
+    }
+}
+
+#[test]
+fn columns_with_a_wide_inset_keep_the_widest_label_whole() {
+    let label = "A long label that sets the menu's width, whole";
+    let mut look = Menu::<u8>::new(vec![], 0.0, 0.0, false).look();
+    look.inset = 14.0;
+    let mut m = Menu::new(vec![Item::new(0, label)], 20.0, 10.0, false)
+        .columns(18.0, 38.0, 56.0)
+        .with_look(look);
+    m.min_w = 0.0;
+    place(&mut m);
+    let r = m.row_rect(0);
+    let room = r.right() - (r.x + 56.0) - 8.0;
+    assert!(
+        room >= measure(Face::Ui, m.look().text, label),
+        "room {room}"
+    );
+}
+
+#[test]
+fn the_filter_lowercases_its_query_once_and_follows_a_change_of_it() {
+    let mut m = tags();
+    place(&mut m);
+    type_in(&mut m, "WOR");
+    assert!(!m.hidden(0) && m.hidden(1) && !m.hidden(3));
+    assert!(!m.hidden(0), "again, from the cache");
+    m.set_query("Fam");
+    assert!(m.hidden(0) && !m.hidden(1));
+}

@@ -667,3 +667,39 @@ fn a_pending_press_does_not_survive_new_rows() {
     t.f.set_rows(rows);
     assert_eq!(t.f.take_control_press(), None);
 }
+
+#[test]
+fn replacing_the_rows_keeps_the_control_the_keyboard_was_on_in_the_row_that_stays() {
+    let mut t = T::new();
+    t.f.focus_row(FULL);
+    t.tab(false);
+    t.tab(false);
+    assert_eq!(t.f.focus_slot(), Some((FULL, Slot::More)));
+    // An action ("Make primary") makes the application hand the rows back: the focus stays on
+    // the overflow button, and does not jump to the row's first control.
+    let rows = t.f.rows().to_vec();
+    t.f.set_rows(rows);
+    assert_eq!(t.f.focus_slot(), Some((FULL, Slot::More)));
+    // The row has moved down one place: the control goes with it, by id.
+    let mut rows = t.f.rows().to_vec();
+    rows.insert(1, Row::action(99, "new@example.com", ""));
+    t.f.set_rows(rows);
+    assert_eq!(t.f.focus_slot(), Some((FULL, Slot::More)));
+    // Gone rows leave no control behind.
+    let rows: Vec<Row> =
+        t.f.rows()
+            .iter()
+            .filter(|r| r.id() != Some(FULL))
+            .cloned()
+            .collect();
+    t.f.set_rows(rows);
+    assert_eq!(t.f.focus_slot(), None);
+}
+
+#[test]
+fn the_keyboard_does_not_open_the_overflow_menu_of_a_form_not_yet_laid_out() {
+    let mut f = page_with(560.0);
+    let i = f.rows().iter().position(|r| r.id() == Some(FULL)).unwrap();
+    assert_eq!(f.activate_slot(i, Slot::More, true), Outcome::None);
+    assert!(!f.popup_open(), "no menu hung at the corner of the window");
+}

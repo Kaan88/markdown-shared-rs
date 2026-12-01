@@ -643,6 +643,10 @@ impl Form {
     /// when their text is unchanged.
     pub fn set_rows(&mut self, rows: Vec<Row>) {
         self.cancel_text_pointer();
+        // The control the keyboard was on goes with its row, by id, if the row is still there.
+        let slot_focus = self
+            .slot_focus
+            .and_then(|(row, slot)| Some((self.rows.get(row)?.id()?, slot)));
         self.slot_focus = None;
         self.control_press = None;
         let old_ids: Vec<Option<u32>> = self.rows.iter().map(Row::id).collect();
@@ -684,6 +688,12 @@ impl Form {
         } else {
             focus_id.and_then(|id| self.rows.iter().position(|r| r.id() == Some(id)))
         };
+        // Kept only when the focus came back to that same row; a slot the row no longer has
+        // falls to its first control in `slot_at_focus`.
+        self.slot_focus = slot_focus.and_then(|(id, slot)| {
+            let at = self.rows.iter().position(|r| r.id() == Some(id))?;
+            (self.focus == Some(at)).then_some((at, slot))
+        });
         self.pin = None;
         self.laid = false;
         // A jump still waiting may name a category the new rows do not have.
@@ -2003,7 +2013,8 @@ impl Form {
         } else {
             (row.x + 12.0, (ctrl.x - row.x - 12.0 - 16.0).max(40.0))
         };
-        // A pill after the label takes its room from the label's.
+        // A pill after the label takes its room from the label's, not from the help line's.
+        let help_w = label_w;
         let label_w = (label_w - self.pill_room(i)).max(40.0);
         // A picture as wide as the row has no label: its group's heading names it.
         let wide = self.is_wide_picker(i);
@@ -2028,7 +2039,7 @@ impl Form {
                 row.cy() + 9.0,
                 help,
                 pal.muted,
-                label_w,
+                help_w,
             );
         }
         let focused = self.focus == Some(i);

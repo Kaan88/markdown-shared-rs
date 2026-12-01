@@ -270,7 +270,8 @@ pub fn draw_dialog_card_with(
 /// rectangle returned is `footer_h` high, so buttons centre in it at
 /// `footer.y + (footer.h - 32.0) / 2.0`. With [`DIALOG_FOOTER_H`] it is
 /// [`draw_dialog_card_with`], pixel for pixel. A height that is not finite is 71, and one is held
-/// to 1..=1000 px.
+/// to the card's corner radius plus 2 px at least (so the footer stays inside the rounded card)
+/// and 1000 px at most.
 pub fn draw_dialog_card_footer(
     p: &mut Painter,
     pal: &Palette,
@@ -279,15 +280,16 @@ pub fn draw_dialog_card_footer(
     soft: Option<f32>,
     footer_h: f32,
 ) -> Rect {
-    let footer_h = if footer_h.is_finite() {
-        footer_h.clamp(1.0, 1000.0)
-    } else {
-        DIALOG_FOOTER_H
-    };
     let radius = if radius.is_finite() && radius >= 0.0 {
         radius.min(MAX_CARD_RADIUS)
     } else {
         10.0
+    };
+    // A footer shorter than the corner's curve would be drawn outside the rounded card.
+    let footer_h = if footer_h.is_finite() {
+        footer_h.clamp((radius + 2.0).min(1000.0), 1000.0)
+    } else {
+        DIALOG_FOOTER_H
     };
     match soft {
         Some(k) => {
@@ -970,13 +972,14 @@ mod tests {
                 }
             }
         }
-        // Nonsense falls back to the default, and extremes are held.
+        // Nonsense falls back to the default, and extremes are held; a footer is never shorter
+        // than the corner's curve (radius 10 and 2 px), which would draw outside the card.
         let mut got = Vec::new();
         window(&LIGHT, 1.0, |p| {
             for h in [f32::NAN, f32::INFINITY, -4.0, 0.0, 1e9] {
                 got.push(draw_dialog_card_footer(p, &LIGHT, card, 10.0, None, h).h);
             }
         });
-        assert_eq!(got, [71.0, 71.0, 1.0, 1.0, 1000.0]);
+        assert_eq!(got, [71.0, 71.0, 12.0, 12.0, 1000.0]);
     }
 }

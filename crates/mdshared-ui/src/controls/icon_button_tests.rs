@@ -233,3 +233,35 @@ fn palettes() -> [(&'static str, &'static Palette); 4] {
         ("high-contrast dark", &HIGH_CONTRAST_DARK),
     ]
 }
+
+#[test]
+fn draw_is_draw_tinted_with_the_ink_pixel_for_pixel() {
+    use crate::controls::button::IconTint;
+    for pal in [&crate::theme::LIGHT, &crate::theme::DARK] {
+        for look in [
+            Look::default(),
+            Look {
+                disabled: true,
+                ..Look::default()
+            },
+        ] {
+            let mut bitmaps = Vec::new();
+            for tinted in [false, true] {
+                let mut bmp = mdshared_text::Bitmap::new(60, 60);
+                let mut gfx = crate::gfx::Gfx::new();
+                {
+                    let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
+                    p.fill(Rect::new(0.0, 0.0, 60.0, 60.0), pal.page);
+                    let r = rect(10.0, 10.0);
+                    if tinted {
+                        draw_tinted(&mut p, pal, r, crate::glyph::SEARCH, look, IconTint::Ink);
+                    } else {
+                        draw(&mut p, pal, r, crate::glyph::SEARCH, look);
+                    }
+                }
+                bitmaps.push(bmp.pixels);
+            }
+            assert_eq!(bitmaps[0], bitmaps[1]);
+        }
+    }
+}
