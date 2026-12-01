@@ -146,7 +146,9 @@ impl<T: Clone> Menu<T> {
     /// application closes it and, as Windows does, keeps the press from what is under it;
     /// [`Outcome::Changed`] or [`Outcome::Nothing`] for the rest of the menu (a disabled row,
     /// a separator, the padding), which takes the click and stays open. A point that is not a
-    /// number is [`Outcome::Nothing`].
+    /// number is [`Outcome::Nothing`]. A row made by [`Item::multi_check`](crate::menu::Item::multi_check)
+    /// turns its mark over before it is chosen; leave the menu open when
+    /// [`keeps_open`](Self::keeps_open) is true.
     pub fn click(&mut self, x: f32, y: f32) -> Outcome<T> {
         if !finite(x, y) {
             return Outcome::Nothing;
@@ -155,8 +157,9 @@ impl<T: Clone> Menu<T> {
         if !self.contains(x, y) {
             return Outcome::Outside;
         }
-        match self.chosen() {
-            Some(id) => Outcome::Chosen(id),
+        // A multi-check row turns its mark over; `keeps_open` then says to leave the menu open.
+        match self.activate() {
+            Some((id, _)) => Outcome::Chosen(id),
             None if changed => Outcome::Changed,
             None => Outcome::Nothing,
         }

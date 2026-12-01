@@ -47,8 +47,7 @@
 //! of what is behind it.
 //!
 //! Deliberately not here:
-//! - typing into the field (an editable combo box): that is a
-//!   [`textfield`](crate::textfield) with a menu of completions;
+//! - typing into the field (an editable combo box): that is [`combo`](crate::combo);
 //! - the label beside the field, which the caller draws;
 //! - the menu's closing fade: the menu is gone once the model lets it go;
 //! - a focus model: the caller passes [`Look::focused`] (see [`focus`](crate::focus));

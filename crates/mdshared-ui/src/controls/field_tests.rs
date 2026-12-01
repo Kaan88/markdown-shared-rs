@@ -934,3 +934,198 @@ fn a_field_drawn_without_cx_is_steady_or_dark_with_nothing_to_wake_for() {
     away.field.field_mut().select_all();
     assert_eq!(away.frame(10), (false, None));
 }
+
+#[test]
+fn the_underline_edge_is_off_by_default_and_draws_nothing_new_until_asked() {
+    for (name, pal) in palettes() {
+        let mut plain = filled("abc");
+        assert!(!plain.underline_edge());
+        let mut asked = filled("abc").with_underline_edge();
+        asked.set_underline_edge(false);
+        for focused in [false, true] {
+            let look = Look {
+                focused,
+                ..Look::default()
+            };
+            assert_eq!(
+                drawn(pal, &mut plain, look, false).pixels,
+                drawn(pal, &mut asked, look, false).pixels,
+                "turned off, the underline edge changed the field in {name}"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_underline_edge_rests_on_the_line_with_a_three_to_one_bottom_and_focuses_in_accent() {
+    for (name, pal) in [("light", &LIGHT), ("dark", &DARK)] {
+        let mut f = filled("abc").with_underline_edge();
+        assert!(f.underline_edge());
+        let quiet = crate::tokens::legible(mix(pal.line, pal.text, 0.3), pal.field, 3.0);
+        assert!(contrast(quiet, pal.field) >= 3.0 - 1e-3, "{name}");
+        let rest = drawn(pal, &mut f, Look::default(), false);
+        let (cx, bottom) = (R.cx() as usize, R.bottom() as usize);
+        assert_eq!(at(&rest, cx, R.y as usize), pal.line, "top in {name}");
+        assert_eq!(
+            at(&rest, R.x as usize, R.cy() as usize),
+            pal.line,
+            "side in {name}"
+        );
+        assert_eq!(at(&rest, cx, bottom - 1), quiet, "bottom edge in {name}");
+        assert_eq!(
+            at(&rest, cx, bottom - 2),
+            pal.field,
+            "a one-pixel bottom in {name}"
+        );
+        let focused = drawn(
+            pal,
+            &mut f,
+            Look {
+                focused: true,
+                ..Look::default()
+            },
+            false,
+        );
+        assert_eq!(
+            at(&focused, cx, R.y as usize),
+            pal.line,
+            "focused top in {name}"
+        );
+        assert_eq!(
+            at(&focused, R.x as usize, R.cy() as usize),
+            pal.line,
+            "focused side in {name}"
+        );
+        for dy in 1..=3 {
+            assert_eq!(
+                at(&focused, cx, bottom - dy),
+                pal.accent,
+                "underline in {name}"
+            );
+        }
+        assert_eq!(
+            at(&focused, cx, bottom - 4),
+            pal.field,
+            "three pixels deep in {name}"
+        );
+    }
+}
+
+#[test]
+fn errors_disabled_fields_and_high_contrast_ignore_the_underline_edge() {
+    for (name, pal) in palettes() {
+        for look in [
+            Look::default(),
+            Look {
+                disabled: true,
+                ..Look::default()
+            },
+            Look {
+                focused: true,
+                high_contrast: true,
+                ..Look::default()
+            },
+            Look {
+                focused: true,
+                ..Look::default()
+            },
+            Look {
+                focused: true,
+                disabled: true,
+                ..Look::default()
+            },
+        ] {
+            let mut plain = filled("abc");
+            let mut asked = filled("abc").with_underline_edge();
+            plain.set_error("bad");
+            asked.set_error("bad");
+            assert_eq!(
+                drawn(pal, &mut plain, look, false).pixels,
+                drawn(pal, &mut asked, look, false).pixels,
+                "an error with the underline edge in {name}"
+            );
+            plain.clear_error();
+            asked.clear_error();
+            if look.disabled || high_contrast(pal, look.high_contrast) {
+                assert_eq!(
+                    drawn(pal, &mut plain, look, false).pixels,
+                    drawn(pal, &mut asked, look, false).pixels,
+                    "{look:?} with the underline edge in {name}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn the_underline_edge_survives_tiny_and_broken_rectangles() {
+    let mut f = filled("abc").with_underline_edge();
+    for r in [
+        Rect::new(10.0, 10.0, 1.0, 1.0),
+        Rect::new(10.0, 10.0, 0.0, 20.0),
+        Rect::new(f32::NAN, 10.0, 50.0, 20.0),
+        Rect::new(10.0, 10.0, f32::INFINITY, 20.0),
+    ] {
+        let mut bmp = blank(&LIGHT);
+        let mut gfx = Gfx::new();
+        let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
+        for focused in [false, true] {
+            let look = Look {
+                focused,
+                ..Look::default()
+            };
+            draw(&mut p, &LIGHT, r, &mut f, look, true);
+        }
+    }
+}
+
+/// The underline edge at rest, hovered by nothing, focused, with an error and disabled, beside
+/// the default frame: `cargo test -p mdshared-ui underline_edge_sheet -- --ignored`, PNGs in
+/// `target/specimen/`.
+#[test]
+#[ignore]
+fn underline_edge_sheet() {
+    let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/specimen");
+    for (pal, theme) in [(&LIGHT, "light"), (&DARK, "dark")] {
+        for (scale, suffix) in [(1.0, ""), (1.5, "-150")] {
+            let mut bmp = Bitmap::new((520.0 * scale) as u32, (230.0 * scale) as u32);
+            bmp.clear(pal.page);
+            {
+                let mut gfx = Gfx::new();
+                let p = &mut Painter::new(&mut bmp, &mut gfx, scale);
+                for (col, under) in [false, true].into_iter().enumerate() {
+                    let x = 12.0 + 255.0 * col as f32;
+                    let rows: [(Look, Option<&str>); 4] = [
+                        (Look::default(), None),
+                        (
+                            Look {
+                                focused: true,
+                                ..Look::default()
+                            },
+                            None,
+                        ),
+                        (Look::default(), Some("Not an address")),
+                        (
+                            Look {
+                                disabled: true,
+                                ..Look::default()
+                            },
+                            None,
+                        ),
+                    ];
+                    for (i, (look, err)) in rows.into_iter().enumerate() {
+                        let mut f = filled("someone@example.org").with_placeholder("Address");
+                        f.set_underline_edge(under);
+                        if let Some(e) = err {
+                            f.set_error(e);
+                        }
+                        let r = Rect::new(x, 12.0 + 52.0 * i as f32, 240.0, 32.0);
+                        draw(p, pal, r, &mut f, look, true);
+                    }
+                }
+            }
+            bmp.write_png(&out.join(format!("underline-edge-{theme}{suffix}.png")))
+                .unwrap();
+        }
+    }
+}
