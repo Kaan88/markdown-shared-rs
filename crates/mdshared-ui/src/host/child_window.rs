@@ -8,8 +8,9 @@
 
 use crate::gfx::Rect;
 
-/// A child registered with the current host. The value is not a native handle and is not
-/// reused within that host.
+/// A child registered with a host. The value is not a native handle and is not reused in the
+/// process: not by another host, nor by a later run of the host, so an id that outlived its
+/// host names nothing anywhere.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Id(pub(crate) u64);
 
