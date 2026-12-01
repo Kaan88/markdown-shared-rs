@@ -241,8 +241,8 @@ impl<'a> Writes<'a> {
     }
 
     /// Removes the file `path`: [`std::fs::remove_file`] for a signed record, and for one with
-    /// no signature only inside the library folder or `home` (the folder the group's library
-    /// file names), reached without crossing a link.
+    /// no signature only inside the library folder, reached without crossing a link. One in
+    /// `home` (the folder the group's library file names) outside the library is kept (OH2).
     pub(super) fn remove_file(&self, path: &Path, home: Option<&Path>) -> std::io::Result<()> {
         match self.confined_to {
             None => std::fs::remove_file(path),
@@ -250,15 +250,16 @@ impl<'a> Writes<'a> {
                 Some(root) if root == library => {
                     super::confined::remove_file(self.root(path)?, path)
                 }
-                Some(root) => {
-                    super::confined::remove_file(&super::confined::Root::pin(root)?, path)
-                }
+                Some(_) => Err(unsigned_kept(path)),
                 None => Err(super::confined::outside(path)),
             },
         }
     }
 
-    /// Removes the empty folder `path`, as [`Writes::remove_file`] removes a file.
+    /// Removes the empty folder `path`: [`std::fs::remove_dir`] for a signed record, and for one
+    /// with no signature only inside the library folder, reached without crossing a link. A
+    /// folder in `home` outside the library is kept: an unsigned record removes nothing for good
+    /// outside the library (OH2).
     pub(super) fn remove_dir(&self, path: &Path, home: Option<&Path>) -> std::io::Result<()> {
         match self.confined_to {
             None => std::fs::remove_dir(path),
@@ -266,7 +267,7 @@ impl<'a> Writes<'a> {
                 Some(root) if root == library => {
                     super::confined::remove_dir(self.root(path)?, path)
                 }
-                Some(root) => super::confined::remove_dir(&super::confined::Root::pin(root)?, path),
+                Some(_) => Err(unsigned_kept(path)),
                 None => Err(super::confined::outside(path)),
             },
         }
@@ -305,13 +306,17 @@ fn root_of<'a>(library: &'a Path, home: Option<&'a Path>, path: &Path) -> Option
 }
 
 /// The bin [`super::undo`] hands the notes and pictures of a record with no signature to: it
-/// removes each one for good, as [`super::Delete`] does, but only inside the library folder or
-/// the group's folder, reached without crossing a link. An application that passes a bin of its
-/// own ([`super::undo_with`]: the Recycle Bin) removes by path, as it always did.
+/// removes each one for good, as [`super::Delete`] does, but only inside the library folder,
+/// reached without crossing a link. A file in the group's folder outside the library is kept,
+/// with the reason: that folder is read from a library file, which whoever could plant the
+/// record can write, and [`super::undo`] has no Recycle Bin to put the file in (OH2). An
+/// application that passes the system's bin to [`super::undo_with`] has it recycled instead.
 pub(super) struct ConfinedDelete<'a> {
     pub(super) library: &'a Path,
     /// The library folder, opened before undo's plan ([`pin`]), or why it could not be.
     pub(super) root: std::io::Result<super::confined::Root>,
+    /// The folder the group's library file names, when it names one: only to tell a file there
+    /// (kept, with [`unsigned_kept`]) from one outside both.
     pub(super) home: Option<std::path::PathBuf>,
 }
 
@@ -322,13 +327,54 @@ impl super::Bin for ConfinedDelete<'_> {
                 Ok(pinned) => super::confined::remove_file(pinned, path),
                 Err(e) => Err(unpinned(e)),
             },
-            // The group's folder is opened now: it is not known before the plan.
-            Some(root) => super::confined::Root::pin(root)
-                .and_then(|pinned| super::confined::remove_file(&pinned, path)),
+            Some(_) => Err(unsigned_kept(path)),
             None => Err(super::confined::outside(path)),
         };
         removed.map_err(|e| e.to_string())
     }
+
+    fn removes_for_good(&self) -> bool {
+        true
+    }
+}
+
+/// The bin [`super::undo_with`] puts in place of a bin that removes for good
+/// ([`super::Bin::removes_for_good`]) for a record with no signature: a file inside the library
+/// folder is removed by handle, as [`ConfinedDelete`] does, never by a path a link put there
+/// since could lead out; one outside it is kept (OH2). `inner` is still asked [`may_write`].
+///
+/// [`may_write`]: super::Bin::may_write
+pub(super) struct InsideOnly<'a> {
+    pub(super) confined: ConfinedDelete<'a>,
+    pub(super) inner: &'a mut dyn super::Bin,
+}
+
+impl super::Bin for InsideOnly<'_> {
+    fn recycle(&mut self, path: &Path) -> Result<(), String> {
+        self.confined.recycle(path)
+    }
+
+    fn may_write(&mut self, path: &Path) -> Result<(), String> {
+        self.inner.may_write(path)
+    }
+
+    fn removes_for_good(&self) -> bool {
+        true
+    }
+}
+
+/// Why undo keeps a file or folder of a record with no signature that lies outside the library
+/// folder: it would be removed for good, and nothing proves the run made it (OH2).
+fn unsigned_kept(path: &Path) -> std::io::Error {
+    std::io::Error::new(
+        std::io::ErrorKind::PermissionDenied,
+        format!(
+            "This run's record is not signed, and {} is outside the library folder: undo would \
+             remove it for good, so it was kept. It goes to the Recycle Bin when one is \
+             available.",
+            path.display()
+        ),
+    )
 }
 
 /// Why nothing is written when the library folder could not be opened before the plan.

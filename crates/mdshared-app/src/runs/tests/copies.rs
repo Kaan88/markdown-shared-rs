@@ -27,18 +27,33 @@ impl Drop for Run1 {
 /// A run that copies `trip.md` (with the picture it shows) into the group's folder, and links
 /// `kept.md`, a file already in the library, where it is.
 pub(super) fn run(tag: &str) -> Run1 {
+    run_homed(tag, false)
+}
+
+/// [`run`], with the group's folder outside the library when `outside`: the group's file then
+/// names it with a `home:` line.
+pub(super) fn run_homed(tag: &str, outside: bool) -> Run1 {
     let dir = scratch(tag);
     let dir = crate::paths::canonical_or_absolute(&dir);
     let library = dir.join("library");
     let group = library.join("trips.md");
-    write_file(&group, "# Trips\n");
+    let home = if outside {
+        dir.join("Trips")
+    } else {
+        library.join("Trips")
+    };
+    if outside {
+        let named = home.to_string_lossy().replace('\\', "/");
+        write_file(&group, &format!("# Trips\n\nhome: {named}\n"));
+    } else {
+        write_file(&group, "# Trips\n");
+    }
     let linked = library.join("Old").join("kept.md");
     write_file(&linked, "# Kept\n");
     let md = dir.join("desk").join("trip.md");
     write_file(&md, "# Trip\n\n![Beach](img/beach.png)\n");
     let original_picture = dir.join("desk").join("img").join("beach.png");
     write_file(&original_picture, "PNG beach");
-    let home = library.join("Trips");
     let wanted = [
         Wanted {
             from: md.clone(),

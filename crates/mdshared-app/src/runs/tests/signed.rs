@@ -2,7 +2,7 @@
 //! acted on, a genuine one is undone as before by a process started later, and one from before
 //! signing is undone only inside the library folder.
 
-use super::copies::{move_run, run};
+use super::copies::{move_run, run, run_homed};
 use super::*;
 
 struct Rewrite {
@@ -862,8 +862,9 @@ fn an_unsigned_undo_removes_nothing_through_a_link_put_there_after_the_plan() {
     assert!(outside.join("trip.md").is_file());
     crate::runs::confined::tests::unlink_folder(&home);
     std::fs::rename(&moved, &home).expect("moved back");
-    // A file outside the library and the group's folder is not the bin's to take; one in a
-    // group's folder outside the library is.
+    // A file outside the library is not the bin's to take, and neither is one in a group's
+    // folder outside the library: that folder is named by a library file, which whoever planted
+    // the record can write, and this bin removes for good (OH2).
     assert!(bin.recycle(&outside.join("trip.md")).is_err());
     assert!(outside.join("trip.md").is_file());
     let mut with_home = seal::ConfinedDelete {
@@ -871,10 +872,11 @@ fn an_unsigned_undo_removes_nothing_through_a_link_put_there_after_the_plan() {
         root: crate::runs::confined::Root::pin(&r.library),
         home: Some(outside.clone()),
     };
-    with_home
+    let kept = with_home
         .recycle(&outside.join("trip.md"))
-        .expect("removed");
-    assert!(!outside.join("trip.md").exists());
+        .expect_err("kept");
+    assert!(kept.contains("not signed"), "{kept}");
+    assert!(outside.join("trip.md").is_file());
     bin.recycle(&r.copy).expect("removed");
     assert!(!r.copy.exists());
 }
@@ -900,4 +902,126 @@ fn an_unsigned_undo_removes_what_the_run_made_as_before() {
         assert!(!folder.exists(), "{}", folder.display());
     }
     assert!(report.folders_kept.is_empty(), "{report:?}");
+}
+
+/// A bin that stands for the system's: it moves each file into a folder of its own, where it
+/// can be taken back from, or refuses every file with `refuse` (no bin on that drive).
+struct Recycling {
+    into: PathBuf,
+    refuse: Option<String>,
+    calls: Vec<PathBuf>,
+}
+
+impl Recycling {
+    fn new(dir: &Path) -> Recycling {
+        let into = dir.join("bin");
+        std::fs::create_dir_all(&into).expect("the bin");
+        Recycling {
+            into,
+            refuse: None,
+            calls: Vec::new(),
+        }
+    }
+}
+
+impl Bin for Recycling {
+    fn recycle(&mut self, path: &Path) -> Result<(), String> {
+        self.calls.push(path.to_path_buf());
+        if let Some(why) = &self.refuse {
+            return Err(why.clone());
+        }
+        let to = self.into.join(path.file_name().unwrap_or_default());
+        std::fs::rename(path, to).map_err(|e| e.to_string())
+    }
+}
+
+/// An unsigned run whose group's folder lies outside the library, as an older run's may and a
+/// planted one's would (OH2).
+fn unsigned_outside(tag: &str) -> (super::copies::Run1, Record) {
+    let r = run_homed(tag, true);
+    assert!(!r.copy.starts_with(&r.library), "{}", r.copy.display());
+    unsign(&r.record_path);
+    let loaded = read_later(&r.record_path, &r.library, &r.record);
+    assert_eq!(standing(&loaded), Standing::Unsigned);
+    assert_eq!(prepare(&loaded, &r.library).refusal, None);
+    (r, loaded)
+}
+
+/// OH2: undo of an unsigned record removes nothing for good outside the library, though the
+/// group's file names the folder and the files there are the bytes the record names. With no
+/// Recycle Bin to put them in, they are kept, and the report says why.
+#[test]
+fn an_unsigned_undo_with_no_bin_keeps_what_lies_outside_the_library() {
+    let (r, loaded) = unsigned_outside("oh2-no-bin");
+    let report = undo(&r.record_path, &loaded, &r.library, &mut TestGate::new());
+    assert!(r.copy.is_file() && r.picture.is_file(), "{report:?}");
+    assert!(report.removed_notes.is_empty(), "{report:?}");
+    assert!(report.removed_pictures.is_empty(), "{report:?}");
+    assert!(
+        report
+            .bin_failures
+            .iter()
+            .any(|f| f.why.contains("not signed")),
+        "{report:?}"
+    );
+    assert!(r.picture.parent().is_some_and(Path::is_dir));
+    // A bin that removes for good, handed to `undo_with`, is not handed them either.
+    let report = undo_with(
+        &r.record_path,
+        &loaded,
+        &r.library,
+        &mut TestGate::new(),
+        &mut Delete,
+    );
+    assert!(r.copy.is_file() && r.picture.is_file(), "{report:?}");
+    assert!(report.removed_notes.is_empty(), "{report:?}");
+    // Nor is a system bin that has no bin to offer there: the files stay.
+    let mut none = Recycling::new(&r.dir);
+    none.refuse = Some("this drive has no Recycle Bin".to_string());
+    let report = undo_with(
+        &r.record_path,
+        &loaded,
+        &r.library,
+        &mut TestGate::new(),
+        &mut none,
+    );
+    assert!(r.copy.is_file() && r.picture.is_file(), "{report:?}");
+    assert!(!report.bin_failures.is_empty(), "{report:?}");
+}
+
+/// OH2: the same run undone with the system's bin: the files outside the library go to the bin,
+/// where they can be taken back from, as an older genuine run's always could.
+#[test]
+fn an_unsigned_undo_puts_what_lies_outside_the_library_in_the_bin() {
+    let (r, loaded) = unsigned_outside("oh2-bin");
+    let mut bin = Recycling::new(&r.dir);
+    let report = undo_with(
+        &r.record_path,
+        &loaded,
+        &r.library,
+        &mut TestGate::new(),
+        &mut bin,
+    );
+    assert_eq!(report.removed_notes, vec![r.copy.clone()], "{report:?}");
+    assert_eq!(
+        report.removed_pictures,
+        vec![r.picture.clone()],
+        "{report:?}"
+    );
+    assert!(bin.into.join("trip.md").is_file());
+    assert!(bin.into.join("beach.png").is_file());
+    assert!(r.linked.exists() && r.original_picture.exists());
+}
+
+/// A signed run whose group's folder lies outside the library is undone as before: its files
+/// are removed for good.
+#[test]
+fn a_signed_undo_removes_what_lies_outside_the_library_as_before() {
+    let r = run_homed("oh2-signed", true);
+    let loaded = read_later(&r.record_path, &r.library, &r.record);
+    assert_eq!(standing(&loaded), Standing::Signed);
+    let report = undo(&r.record_path, &loaded, &r.library, &mut TestGate::new());
+    assert_eq!(report.removed_notes, vec![r.copy.clone()], "{report:?}");
+    assert!(!r.copy.exists() && !r.picture.exists(), "{report:?}");
+    assert!(report.bin_failures.is_empty(), "{report:?}");
 }
