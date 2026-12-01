@@ -1,7 +1,7 @@
 # A number field with step buttons (`mdshared_ui::controls::number`, 2026-11-30)
 
 `controls::number::NumberField` is a spin box: a framed field, drawn as `controls::field`
-draws its frame (the accent edge and bottom line when focused, the error ink with a message
+draws its frame (the accent edge and inner glow when focused, the error ink with a message
 under the box, the line when disabled), with an up and a down button sharing a column at its
 right. It holds a least, a greatest, a step and the committed value as `f64`, with whole
 numbers or a fixed number of decimals (never fewer than the step and the least need, so every

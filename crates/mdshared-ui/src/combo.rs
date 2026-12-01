@@ -668,7 +668,7 @@ fn usable(r: Rect) -> bool {
 /// How the combo box's field is drawn just now, from the caller's own state.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Look {
-    /// The keyboard is on it: the accent edge and bottom line, as the framed field draws them.
+    /// The keyboard is on it: the accent edge and the 2 px inner glow, as the framed field draws them.
     pub focused: bool,
     /// It cannot be used: the frame is the line, the text and arrow faint.
     pub disabled: bool,
@@ -735,17 +735,7 @@ pub fn draw_combo(
     };
     p.icon(icon, 12.0, a.cx(), a.cy(), chevron);
     if look.focused && !look.disabled {
-        let px = 2.0f32.min((r.h / 2.0).max(0.0));
-        let corner = RADIUS.min(r.w / 2.0);
-        p.fill(
-            Rect::new(
-                r.x + corner,
-                (r.bottom() - p.px() - px).max(r.y),
-                (r.w - 2.0 * corner).max(0.0),
-                px,
-            ),
-            edge,
-        );
+        crate::controls::field::focus_glow(p, r, edge, hc);
     }
     let colors = FieldColors {
         text: if look.disabled { pal.faint } else { pal.text },

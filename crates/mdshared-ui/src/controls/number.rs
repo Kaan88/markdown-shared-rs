@@ -576,7 +576,7 @@ fn parse_number(text: &str) -> Option<f64> {
 /// How a number field is drawn just now, from the caller's own state.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub struct Look {
-    /// The keyboard is on it: the accent edge and the line along the bottom, as the framed
+    /// The keyboard is on it: the accent edge and the 2 px inner glow, as the framed
     /// field draws them. Not drawn while disabled.
     pub focused: bool,
     /// It cannot be used: the frame is the line, the text and both buttons faint.
@@ -588,7 +588,7 @@ pub struct Look {
 }
 
 /// Draws the field in `r`: the frame as [`crate::controls::field::draw`] draws it (the accent
-/// edge and bottom line when focused, the error ink with an error, the line when disabled), the
+/// edge and inner glow when focused, the error ink with an error, the line when disabled), the
 /// text, the button column behind a divider with an up and a down chevron (hovered: the hover
 /// fill; held: the press fill; at the end it moves towards: faint), and the error message under
 /// the box. `caret_on` as for the framed field. Changes nothing but the text's scroll.
@@ -670,17 +670,7 @@ pub fn draw(
         p.icon(icon, 12.0, b.cx(), b.cy(), c);
     }
     if look.focused && !look.disabled {
-        let px = 2.0f32.min((r.h / 2.0).max(0.0));
-        let corner = RADIUS.min(r.w / 2.0);
-        p.fill(
-            Rect::new(
-                r.x + corner,
-                (r.bottom() - p.px() - px).max(r.y),
-                (r.w - 2.0 * corner).max(0.0),
-                px,
-            ),
-            edge,
-        );
+        crate::controls::field::focus_glow(p, r, edge, hc);
     }
     let colors = FieldColors {
         text: if look.disabled { pal.faint } else { pal.text },

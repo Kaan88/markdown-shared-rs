@@ -286,7 +286,16 @@ fn the_field_shows_focus_hover_and_disabled_in_light_and_dark() {
                 ..Look::default()
             },
         );
-        assert_eq!(at(&focus, R.cx(), R.bottom() - 2.0), pal.accent);
+        // The glow just inside the bottom edge is a quarter of the accent over the field: not
+        // the field, not the accent, and no straight bar of the full accent.
+        let glow = at(&focus, R.cx(), R.bottom() - 2.0);
+        assert_ne!(glow, pal.accent);
+        assert_ne!(glow, pal.field);
+        assert_eq!(
+            at(&focus, R.cx(), R.y),
+            pal.accent,
+            "the border is the accent"
+        );
         let a = c.arrow_rect(R);
         let hover = paint(
             pal,
@@ -571,7 +580,7 @@ fn the_list_agrees_with_shown_under_pseudo_random_events() {
     }
 }
 
-/// The frame, the focus line and the error under the box are the framed field's, pixel for
+/// The frame, the focus glow and the error under the box are the framed field's, pixel for
 /// pixel: the combo box's drawing was written beside `controls::field::draw`, not through it,
 /// so this holds the two together. Only the arrow's own square (its fill and chevron, 3 px
 /// inside the button) is left out.

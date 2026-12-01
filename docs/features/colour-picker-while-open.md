@@ -6,7 +6,8 @@ Two follow-ups to the colour row, from mdplay's Look dialog, whose picker card c
   open: the card may cover a draggable value, and a press there cancels the picker rather than
   starting a drag. It answers as before once the picker closes.
 - While a picker is open the keys go to it, so a focused text field draws no caret and no
-  selection; it keeps its accent underline. The selection stays in the field and shows again
+  selection; it keeps its focus mark (the glow in the paged form and the
+  hex field, the underline in the single-page form). The selection stays in the field and shows again
   when the picker closes.
 
 A form never given `show_as_colour` draws and answers as before. Tests (`settings::colour_tests`):

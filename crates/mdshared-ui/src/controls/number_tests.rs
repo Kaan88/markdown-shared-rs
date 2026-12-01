@@ -367,9 +367,12 @@ fn the_frame_shows_focus_error_and_rest_in_light_and_dark() {
                 },
                 scale,
             );
-            // The focus line along the bottom is the accent.
-            assert_eq!(at(&focus, R.cx(), R.bottom() - 2.0, scale), pal.accent);
-            assert_ne!(at(&rest, R.cx(), R.bottom() - 2.0, scale), pal.accent);
+            // The glow inside the bottom edge is a quarter of the accent: not the field, and
+            // not the accent either (the straight bar is gone).
+            let glow = at(&focus, R.cx(), R.bottom() - 2.0, scale);
+            assert_ne!(glow, pal.accent);
+            assert_ne!(glow, pal.field);
+            assert_eq!(at(&rest, R.cx(), R.bottom() - 2.0, scale), pal.field);
             f.set_error("Too many");
             let err = paint(pal, &mut f, Look::default(), scale);
             let ink = error_ink(pal, high_contrast(pal, false));
@@ -423,7 +426,7 @@ fn the_buttons_show_hover_and_hold_and_go_faint_at_their_end() {
         assert!(!has(&end, pal.hover, probe, 1.0));
         let ink = |b: &Bitmap, c| has(b, c, up, 1.0);
         assert!(!ink(&end, pal.text) && !ink(&end, pal.muted));
-        // Disabled: no focus line, both chevrons faint.
+        // Disabled: no focus glow, both chevrons faint.
         f.set_value(5.0);
         let off = paint(
             pal,
@@ -571,7 +574,7 @@ fn high_contrast_draws_the_resting_edge_in_the_line() {
     }
 }
 
-/// The frame, the focus line and the error under the box are the framed field's, pixel for
+/// The frame, the focus glow and the error under the box are the framed field's, pixel for
 /// pixel: this drawing was written beside `controls::field::draw`, not through it, so this
 /// holds the two together. The button column inside the frame (the divider, the fills and the
 /// chevrons) is left out, and the text is empty in both.

@@ -456,7 +456,7 @@ fn the_error_message_and_its_frame_read_on_every_palette() {
 }
 
 #[test]
-fn the_focused_field_draws_the_accent_edge_and_a_line_along_the_bottom() {
+fn the_focused_field_draws_the_accent_edge_and_an_inner_glow() {
     for (name, pal) in palettes() {
         let mut f = filled("abc");
         let rest = drawn(pal, &mut f, Look::default(), true);
@@ -485,11 +485,29 @@ fn the_focused_field_draws_the_accent_edge_and_a_line_along_the_bottom() {
             edge,
             "the resting frame is not the quiet edge in {name}"
         );
-        // The thicker bottom line sits inside the frame's one device pixel.
+        // The glow is a quarter of the accent over the field, the same just inside the top
+        // and the bottom edge: no straight bar along the bottom.
+        let (x, top, bottom) = (
+            R.cx() as usize,
+            R.y as usize + 1,
+            (R.bottom() - 2.0) as usize,
+        );
+        let glow = at(&focused, x, bottom);
+        if high_contrast(pal, false) {
+            // Under high contrast the 2 px are solid: as strong as the old bar.
+            assert_eq!(
+                glow, pal.accent,
+                "the high-contrast mark is not solid in {name}"
+            );
+        } else {
+            assert_ne!(glow, pal.accent, "a bar along the bottom in {name}");
+            assert_ne!(glow, pal.field, "no glow in {name}");
+        }
+        assert_eq!(glow, at(&focused, x, top), "the glow is not even in {name}");
         assert_eq!(
-            at(&focused, R.cx() as usize, (R.bottom() - 2.0) as usize),
-            pal.accent,
-            "no accent line along the bottom in {name}"
+            at(&focused, x, R.y as usize + 3),
+            pal.field,
+            "the glow is wider than 2 px in {name}"
         );
     }
 }
@@ -1125,6 +1143,243 @@ fn underline_edge_sheet() {
                 }
             }
             bmp.write_png(&out.join(format!("underline-edge-{theme}{suffix}.png")))
+                .unwrap();
+        }
+    }
+}
+
+/// Draws each of the four framed controls that carry the focus glow (the field, the combo box,
+/// the number field and the token field) into a page `margin` logical px larger than the box on
+/// every side, at `scale`, focused or not. Returns the bitmaps in that order.
+fn four_controls(pal: &Palette, scale: f32, focused: bool, disabled: bool) -> Vec<Bitmap> {
+    use crate::combo::{self, ComboBox};
+    use crate::controls::number::{self, NumberField};
+    use crate::tokenfield::{self, TokenField};
+    let (w, h) = (PAGE_W as f32, PAGE_H as f32);
+    let r = Rect::new(10.0, 10.0, 220.0, HEIGHT);
+    let page = || {
+        let mut bmp = Bitmap::new((w * scale) as u32, (h * scale) as u32);
+        let mut gfx = Gfx::new();
+        Painter::new(&mut bmp, &mut gfx, scale).fill(Rect::new(0.0, 0.0, w, h), pal.page);
+        bmp
+    };
+    let mut out = Vec::new();
+    let mut gfx = Gfx::new();
+    let mut bmp = page();
+    {
+        let mut p = Painter::new(&mut bmp, &mut gfx, scale);
+        let look = Look {
+            focused,
+            disabled,
+            ..Look::default()
+        };
+        draw(&mut p, pal, r, &mut filled("abc"), look, false);
+    }
+    out.push(bmp);
+    let mut bmp = page();
+    {
+        let mut p = Painter::new(&mut bmp, &mut gfx, scale);
+        let look = combo::Look {
+            focused,
+            disabled,
+            ..combo::Look::default()
+        };
+        let mut c = ComboBox::new(["One", "Two"]).with_text("One");
+        combo::draw_combo(&mut p, pal, r, &mut c, look, false);
+    }
+    out.push(bmp);
+    let mut bmp = page();
+    {
+        let mut p = Painter::new(&mut bmp, &mut gfx, scale);
+        let look = number::Look {
+            focused,
+            disabled,
+            ..number::Look::default()
+        };
+        let mut n = NumberField::new(0.0, 10.0, 1.0, 5.0);
+        number::draw(&mut p, pal, r, &mut n, look, false);
+    }
+    out.push(bmp);
+    let mut bmp = page();
+    {
+        let mut p = Painter::new(&mut bmp, &mut gfx, scale);
+        let look = tokenfield::Look {
+            focused,
+            disabled,
+            ..tokenfield::Look::default()
+        };
+        let mut t = TokenField::new();
+        t.push("one");
+        let l = t.layout(&mut p, r);
+        tokenfield::draw(&mut p, pal, r, &mut t, &l, look, false);
+    }
+    out.push(bmp);
+    out
+}
+
+#[test]
+fn the_focus_glow_stays_inside_the_rectangle_in_every_framed_control() {
+    for (name, pal) in palettes() {
+        for scale in [1.0f32, 1.5] {
+            let on = four_controls(pal, scale, true, false);
+            let off = four_controls(pal, scale, false, false);
+            for (i, (a, b)) in on.iter().zip(&off).enumerate() {
+                assert_ne!(a.pixels, b.pixels, "control {i} shows no focus in {name}");
+                let (w, h) = (a.width as usize, a.height as usize);
+                let (x0, y0) = ((R.x * scale) as usize, (R.y * scale) as usize);
+                let (x1, y1) = (
+                    ((R.right() * scale).ceil() as usize).min(w),
+                    ((R.bottom() * scale).ceil() as usize).min(h),
+                );
+                for y in 0..h {
+                    for x in 0..w {
+                        let inside = x >= x0 && x < x1 && y >= y0 && y < y1;
+                        if !inside {
+                            let o = (y * w + x) * 4;
+                            assert_eq!(
+                                a.pixels[o..o + 4],
+                                b.pixels[o..o + 4],
+                                "control {i} paints outside its rectangle at {x},{y} in {name} at {scale}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn the_bottom_edge_has_the_glow_and_no_accent_bar_in_every_framed_control() {
+    // At the bottom middle, just inside the border, the pixel is the glow and not the accent
+    // bar of before.
+    for (name, pal) in palettes() {
+        let on = four_controls(pal, 1.0, true, false);
+        for (i, b) in on.iter().enumerate() {
+            let at_ = |x: f32, y: f32| at(b, x as usize, y as usize);
+            let straight = at_(R.cx(), R.bottom() - 2.0);
+            if high_contrast(pal, false) {
+                assert_eq!(straight, pal.accent, "control {i} is not solid in {name}");
+                assert_eq!(
+                    at_(R.x + 1.5, R.cy()),
+                    pal.accent,
+                    "control {i}: no solid side in {name}"
+                );
+            } else {
+                assert_ne!(straight, pal.accent, "control {i} has a bar in {name}");
+                assert_ne!(straight, pal.field, "control {i} has no glow in {name}");
+                assert_eq!(
+                    at_(R.x + 1.5, R.cy()),
+                    straight,
+                    "control {i}: uneven in {name}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn unfocused_and_disabled_drawing_is_the_plain_frame_without_a_glow() {
+    // A focused-but-disabled box draws exactly as a disabled box, and an unfocused field is the
+    // frame the field has always had: the palette's field in the quiet edge, nothing more.
+    for (name, pal) in palettes() {
+        let a = four_controls(pal, 1.0, true, true);
+        let b = four_controls(pal, 1.0, false, true);
+        for (i, (x, y)) in a.iter().zip(&b).enumerate() {
+            assert_eq!(
+                x.pixels, y.pixels,
+                "a disabled control {i} shows focus in {name}"
+            );
+        }
+        let mut f = FramedField::new();
+        let rest = drawn(pal, &mut f, Look::default(), false);
+        let mut plain = blank(pal);
+        let mut gfx = Gfx::new();
+        {
+            let mut p = Painter::new(&mut plain, &mut gfx, 1.0);
+            let hc = high_contrast(pal, false);
+            let edge = if hc {
+                pal.line
+            } else {
+                crate::tokens::legible(mix(pal.line, pal.text, 0.3), pal.field, 3.0)
+            };
+            p.frame(R, RADIUS, pal.field, edge);
+        }
+        assert_eq!(
+            rest.pixels, plain.pixels,
+            "an unfocused field changed in {name}"
+        );
+    }
+}
+
+/// A sheet for a person to look at: a focused field, combo box, number field, token field and
+/// date picker, light and dark, at 100% and 150%. `cargo test --release -p mdshared-ui
+/// focus_glow_sheet -- --ignored`; PNGs in `$FOCUS_G_OUT` (default `target/specimen`).
+#[test]
+#[ignore]
+fn focus_glow_sheet() {
+    use crate::combo::{self, ComboBox};
+    use crate::controls::number::{self, NumberField};
+    use crate::datepicker::{self, DatePicker, Labels};
+    use crate::tokenfield::{self, TokenField};
+    let out = match std::env::var("FOCUS_G_OUT") {
+        Ok(d) => std::path::PathBuf::from(d),
+        Err(_) => std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/specimen"),
+    };
+    for (pal, theme) in [
+        (&LIGHT, "light"),
+        (&DARK, "dark"),
+        (&HIGH_CONTRAST_LIGHT, "hc-light"),
+    ] {
+        for (scale, sfx) in [(1.0f32, "100"), (1.5, "150")] {
+            let (w, h) = (332.0f32, 250.0f32);
+            let mut bmp = Bitmap::new((w * scale) as u32, (h * scale) as u32);
+            let mut gfx = Gfx::new();
+            {
+                let p = &mut Painter::new(&mut bmp, &mut gfx, scale);
+                p.fill(Rect::new(0.0, 0.0, w, h), pal.page);
+                let r = |n: f32| Rect::new(16.0, 14.0 + 46.0 * n, 296.0, 32.0);
+                let mut f = filled("someone@example.org");
+                draw(
+                    p,
+                    pal,
+                    r(0.0),
+                    &mut f,
+                    Look {
+                        focused: true,
+                        ..Look::default()
+                    },
+                    true,
+                );
+                let mut c = ComboBox::new(["Segoe UI", "Consolas"]).with_text("Segoe UI");
+                let look = combo::Look {
+                    focused: true,
+                    ..combo::Look::default()
+                };
+                combo::draw_combo(p, pal, r(1.0), &mut c, look, true);
+                let mut n = NumberField::new(0.0, 100.0, 1.0, 42.0);
+                let look = number::Look {
+                    focused: true,
+                    ..number::Look::default()
+                };
+                number::draw(p, pal, r(2.0), &mut n, look, true);
+                let mut t = TokenField::new();
+                t.push("anna");
+                t.push("ben");
+                let l = t.layout(p, r(3.0));
+                let look = tokenfield::Look {
+                    focused: true,
+                    ..tokenfield::Look::default()
+                };
+                tokenfield::draw(p, pal, r(3.0), &mut t, &l, look, true);
+                let mut d = DatePicker::new(crate::datepicker::Date::new(2026, 11, 15));
+                let look = datepicker::Look {
+                    date_focused: true,
+                    ..datepicker::Look::default()
+                };
+                datepicker::draw(p, pal, r(4.0), &mut d, &Labels::english(), look);
+            }
+            bmp.write_png(&out.join(format!("focus-{theme}-{sfx}.png")))
                 .unwrap();
         }
     }

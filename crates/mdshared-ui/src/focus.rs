@@ -634,7 +634,7 @@ pub fn draw_ring(p: &mut Painter, pal: &Palette, r: Rect, radius: f32) {
 /// A closed rounded rectangle through the corners of `r`, each corner a quarter circle of
 /// `radius` approximated by a cubic (with the constant that keeps it within a fraction of a
 /// pixel of a circle).
-fn rounded_rect(r: Rect, radius: f32) -> Path {
+pub(crate) fn rounded_rect(r: Rect, radius: f32) -> Path {
     const KAPPA: f32 = 0.552_284_8;
     let (x0, y0, x1, y1) = (r.x, r.y, r.right(), r.bottom());
     let radius = radius.min(r.w / 2.0).min(r.h / 2.0).max(0.0);
