@@ -10,7 +10,7 @@ use super::view::View;
 use crate::anim::{Animator, AsId};
 use crate::gfx::{Painter, Rect, Rgb};
 use mdshared_term::select::END;
-use mdshared_term::{Attrs, Cell, Color, CursorShape, Line, Screen, Selection};
+use mdshared_term::{Attrs, Cell, CursorShape, Line, Screen, Selection};
 use std::ops::Range;
 use std::time::Duration;
 
@@ -134,11 +134,14 @@ pub fn draw_screen(
 /// (including high contrast, loss of focus, Linux and macOS in `host`) this draws exactly like
 /// `draw_screen`. The terminal opacity is independent of the chrome's veil.
 ///
-/// Fully covered glyph pixels, explicit backgrounds, inverse cells, selection and cursor ink
-/// are opaque. Partial glyph coverage is blended over the translucent background.
-/// The renderer raises opacity as needed for 4.5:1 against any backdrop for text that meets
-/// that contrast with the original opaque background. Program colours that do not meet it
-/// stay unchanged on an opaque background. Opacity 1 gives the original pixels.
+/// Fully covered glyph pixels, inverse cells, selection and cursor ink are opaque. Every other
+/// default-background cell shares one alpha, so no run of text stands out; an explicit
+/// background shares it too unless its ink could not stay readable; block elements on one stay
+/// opaque, and block elements are never recoloured. Partial
+/// glyph coverage is blended over the translucent background. The renderer raises that alpha
+/// only as far as the scheme's foreground needs for 4.5:1 against any backdrop, and lifts
+/// other ink towards white or black instead: to 4.5:1 if it met that over the opaque
+/// background, otherwise to 3:1 at most (or as far as white or black allows). Opacity 1 gives the original pixels.
 ///
 /// The translucent pixels are ready to present (premultiplied, not chrome-keyed). Draw this
 /// after other blended painting in the area, or cover it with opaque fills before drawing
@@ -313,26 +316,33 @@ impl Background {
         let opacity = opacity.active(p)?;
         Some(Self {
             opacity,
-            normal: opacity.for_ink(s.background, s.foreground),
+            normal: opacity.for_screen(s.background, s.foreground),
         })
     }
 
+    /// One alpha for every default-background cell, whatever its ink, so no run stands out.
+    /// An explicit background shares it unless its ink could not stay readable there
+    /// ([`backdrop::explicit_alpha`]). Selection, inverse cells, a focused block cursor and
+    /// block elements on an explicit background stay opaque.
     fn alpha(self, scheme: &Scheme, cell: Cell, colors: CellColors, highlighted: bool) -> u8 {
-        if highlighted || cell.bg != Color::Default || cell.attrs.contains(Attrs::INVERSE) {
+        if highlighted || cell.attrs.contains(Attrs::INVERSE) {
             return 255;
         }
         match colors.glyph {
-            Some(ink)
-                if ink != scheme.foreground
-                    && (cell.ch != ' '
-                        || cell.attrs.contains(Attrs::UNDERLINE)
-                        || cell.attrs.contains(Attrs::STRIKE)) =>
-            {
-                self.opacity.for_ink(scheme.background, ink)
+            Some(_) if colors.back != scheme.background && is_block_element(cell.ch) => 255,
+            Some(ink) if colors.back != scheme.background => {
+                backdrop::explicit_alpha(colors.back, self.normal, ink)
             }
             _ => self.normal,
         }
     }
+}
+
+/// Block elements (U+2580 to U+259F) are drawn as fills: half blocks, quadrants and shades are
+/// the "pixels" of image viewers and TUIs, so their ink is never lifted, and on an explicit
+/// background their cells stay opaque.
+fn is_block_element(ch: char) -> bool {
+    ('\u{2580}'..='\u{259f}').contains(&ch)
 }
 
 fn paint_background_run(
@@ -455,9 +465,21 @@ impl Row<'_> {
             col = lead + cells;
             let cl = cell(lead);
             let c = look(scheme, &cl, lead, cells, span, focused_block);
-            let Some(fg) = c.glyph else {
+            let Some(mut fg) = c.glyph else {
                 continue;
             };
+            if let Some(b) = self.background {
+                let highlighted = focused_block == Some(lead)
+                    || (lead..lead + cells).any(|col| covers(span, col));
+                let alpha = b.alpha(scheme, cl, c, highlighted);
+                // The scheme's own pair is safe at the screen alpha by construction.
+                if alpha != 255
+                    && !is_block_element(cl.ch)
+                    && (c.back, fg) != (scheme.background, scheme.foreground)
+                {
+                    fg = backdrop::lift_ink(c.back, alpha, fg);
+                }
+            }
             let x = self.ax0 + (lead * cw as usize) as i32;
             let w = cw * cells as i32;
             if is_box_char(cl.ch) {
@@ -479,7 +501,7 @@ impl Row<'_> {
                 );
                 font.draw(
                     p.bmp,
-                    // Each span has its own contrast floor. Keeping ink inside it also lets a
+                    // Keeping ink inside its span lets a
                     // narrow repaint reproduce the full frame without visiting its neighbours.
                     if self.background.is_some() {
                         rect(x, x + w)

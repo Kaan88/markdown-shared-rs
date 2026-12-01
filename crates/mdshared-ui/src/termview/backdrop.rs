@@ -22,7 +22,8 @@ pub struct BackgroundOpacity {
 impl BackgroundOpacity {
     /// Requests an opacity from 0 (all backdrop) to 1 (the original opaque drawing). Finite
     /// values outside that range are clamped; non-finite values give the original drawing.
-    /// The renderer may raise the opacity to protect text contrast. Padding stays opaque.
+    /// The renderer may raise the opacity of the whole screen so the scheme's foreground keeps
+    /// 4.5:1, and lifts other ink rather than the background under it. Padding stays opaque.
     pub fn new(opacity: f32) -> Self {
         let requested = if opacity.is_finite() {
             (opacity.clamp(0.0, 1.0) * 255.0).round() as u8
@@ -46,29 +47,20 @@ impl BackgroundOpacity {
         (self.requested < 255 && p.frost_key().is_some()).then_some(self)
     }
 
-    pub(super) fn for_ink(self, background: Rgb, ink: Rgb) -> u8 {
-        let ink = luminance(ink);
-        // Black and white bound each channel and therefore the luminance of any desktop.
-        // Check the *nearer* end, not just contrast against white and black separately: if
-        // the interval contains the ink, some intermediate desktop can match it.
-        let safe = |a| {
-            let lo = background.map(|c| premul(c, a));
-            let hi = lo.map(|c| c + (255 - a));
-            let (lo, hi) = (luminance(lo), luminance(hi));
-            (ink + 0.05) >= (hi + 0.05) * 4.5 || (lo + 0.05) >= (ink + 0.05) * 4.5
-        };
-        if safe(self.requested) {
+    /// The one alpha for the default background and every explicit background near it: the requested value,
+    /// raised only as far as the scheme's own foreground needs to keep 4.5:1 over any desktop.
+    pub(super) fn for_screen(self, background: Rgb, foreground: Rgb) -> u8 {
+        if worst_contrast(background, self.requested, foreground) >= 4.5 {
             return self.requested;
         }
-        // Don't recolour program-supplied ink that already fails against the solid scheme.
-        // Keep its original background rather than making its contrast any less predictable.
-        if !safe(255) {
+        // A scheme whose foreground fails even when opaque keeps its original drawing.
+        if worst_contrast(background, 255, foreground) < 4.5 {
             return 255;
         }
         let (mut low, mut high) = (self.requested + 1, 255);
         while low < high {
             let mid = low + (high - low) / 2;
-            if safe(mid) {
+            if worst_contrast(background, mid, foreground) >= 4.5 {
                 high = mid;
             } else {
                 low = mid + 1;
@@ -76,6 +68,79 @@ impl BackgroundOpacity {
         }
         avoid_mark(low)
     }
+}
+
+/// The ink to draw over `background` kept at `alpha`. The backdrop stays even; the ink moves
+/// instead, towards white over a darker background or black over a lighter one, until its
+/// contrast against the least favourable desktop reaches its target. Ink that had 4.5:1 over
+/// the opaque background keeps 4.5:1. Dim ink, below 4.5:1 when opaque, is aimed at 3:1 (or its
+/// opaque contrast, if lower) so it stays dimmer than the foreground. Ink that cannot reach its
+/// target ends at white or black; [`explicit_alpha`] keeps that from happening on an explicit
+/// background.
+pub(super) fn lift_ink(background: Rgb, alpha: u8, ink: Rgb) -> Rgb {
+    let opaque = worst_contrast(background, 255, ink);
+    let target = if opaque >= 4.5 { 4.5 } else { opaque.min(DIM) };
+    if worst_contrast(background, alpha, ink) >= target {
+        return ink;
+    }
+    let end = if luminance(ink) >= luminance(background) {
+        255
+    } else {
+        0
+    };
+    let mix =
+        |t: u16| ink.map(|c| (i32::from(c) + (end - i32::from(c)) * i32::from(t) / 255) as u8);
+    let (mut low, mut high) = (1u16, 255u16);
+    while low < high {
+        let mid = (low + high) / 2;
+        if worst_contrast(background, alpha, mix(mid)) >= target {
+            high = mid;
+        } else {
+            low = mid + 1;
+        }
+    }
+    mix(low)
+}
+
+/// The alpha for an explicit `background` under `ink`: the screen's `alpha` when the ink,
+/// lifted all the way, can reach its target there, otherwise the least alpha at which it can
+/// (opaque if none). A bar close to the scheme's background stays even with the screen; a
+/// contrasting one (a light status bar under a dark scheme) rises instead of losing its text.
+pub(super) fn explicit_alpha(background: Rgb, alpha: u8, ink: Rgb) -> u8 {
+    let opaque = worst_contrast(background, 255, ink);
+    let target = if opaque >= 4.5 { 4.5 } else { opaque.min(DIM) };
+    let end = if luminance(ink) >= luminance(background) {
+        [255; 3]
+    } else {
+        [0; 3]
+    };
+    if worst_contrast(background, alpha, end) >= target {
+        return alpha;
+    }
+    let (mut low, mut high) = (alpha + 1, 255);
+    while low < high {
+        let mid = low + (high - low) / 2;
+        if worst_contrast(background, mid, end) >= target {
+            high = mid;
+        } else {
+            low = mid + 1;
+        }
+    }
+    avoid_mark(low)
+}
+
+/// The contrast dim ink is lifted to: WCAG's minimum for large text and interface parts.
+const DIM: f32 = 3.0;
+
+/// The contrast of `ink` against the least favourable desktop under `background` at `alpha`.
+/// Black and white bound each channel and therefore the luminance of any desktop. Check the
+/// nearer end: if the interval contains the ink, some intermediate desktop matches it.
+fn worst_contrast(background: Rgb, alpha: u8, ink: Rgb) -> f32 {
+    let ink = luminance(ink) + 0.05;
+    let lo = background.map(|c| premul(c, alpha));
+    let hi = lo.map(|c| c + (255 - alpha));
+    let (lo, hi) = (luminance(lo) + 0.05, luminance(hi) + 0.05);
+    (ink / hi).max(lo / ink).max(1.0)
 }
 
 fn premul(channel: u8, alpha: u8) -> u8 {

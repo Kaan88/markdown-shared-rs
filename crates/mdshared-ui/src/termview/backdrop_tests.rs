@@ -63,7 +63,7 @@ fn paint(
 }
 
 #[test]
-fn only_default_background_is_translucent_even_when_highlights_and_explicit_colours_match_it() {
+fn highlights_stay_opaque_and_explicit_backgrounds_share_the_screen_alpha() {
     let s = screen(" \x1b[48;2;10;20;30m \x1b[0mab\x1b[7m \x1b[0m\x1b[1;6H");
     let line = s.screen_start();
     let mut sel = Selection::start(&s, Point::new(line, 2), SelectionKind::Stream, 1);
@@ -83,7 +83,12 @@ fn only_default_background_is_translucent_even_when_highlights_and_explicit_colo
     );
     let opaque = [30, 20, 10, 255];
     assert_eq!(pixel(&bmp, W / 2, 4), [24, 16, 8, 204]);
-    for col in [1, 2, 5] {
+    assert_eq!(
+        pixel(&bmp, W + W / 2, 4),
+        [24, 16, 8, 204],
+        "explicit background"
+    );
+    for col in [2, 5] {
         assert_eq!(pixel(&bmp, col * W + W / 2, 4), opaque, "col {col}");
     }
     assert_eq!(pixel(&bmp, 4 * W + W / 2, 4)[3], 255, "inverse");
@@ -228,7 +233,7 @@ fn repainting_a_finished_translucent_row_replaces_coverage_instead_of_stacking_i
 }
 
 #[test]
-fn the_contrast_floor_bounds_the_composite_and_leaves_already_low_contrast_colours_opaque() {
+fn the_screen_floor_bounds_the_composite_and_low_contrast_ink_keeps_the_screen_alpha() {
     let s = screen("╳\x1b[38;2;123;123;123m╳\x1b[0m ");
     for (ground, ink) in [([120; 3], [0; 3]), ([112; 3], [255; 3])] {
         let mut scheme = Scheme::from_palette(&LIGHT);
@@ -254,7 +259,74 @@ fn the_contrast_floor_bounds_the_composite_and_leaves_already_low_contrast_colou
         }
         let weaker = ground.map(|c| ((u32::from(c) * u32::from(a - 1) + 127) / 255) as u8);
         assert!(contrast(weaker, a - 1, 0).min(contrast(weaker, a - 1, 255)) < 4.5);
-        assert!((0..H).all(|y| (W..2 * W).all(|x| pixel(&bmp, x, y)[3] == 255)));
+        assert_eq!(pixel(&bmp, W + W / 2, 1)[3], a, "dim ink cell");
+    }
+}
+
+#[test]
+fn adjacent_dim_and_normal_ink_keep_the_same_background_alpha() {
+    let s = screen("ab\x1b[38;5;244mcd\x1b[90mef\x1b[0mg");
+    for pal in [DARK, LIGHT] {
+        let scheme = Scheme::from_palette(&pal);
+        for opacity in [0.3, 0.6, 0.85] {
+            let bmp = paint(
+                &s,
+                &scheme,
+                Some(BackgroundOpacity::new(opacity)),
+                true,
+                None,
+                View::new().cursor_shown(false),
+            );
+            let first = pixel(&bmp, W / 2, 1);
+            assert!(first[3] < 254, "translucent at {opacity}");
+            for col in 1..7 {
+                assert_eq!(
+                    pixel(&bmp, col * W + W / 2, 1),
+                    first,
+                    "col {col} at {opacity}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn lifted_ink_keeps_its_opaque_contrast_up_to_four_and_a_half_over_any_desktop() {
+    use super::backdrop::lift_ink;
+    let worst = |ground: Rgb, alpha: u8, ink: Rgb| {
+        (0..=255u32)
+            .map(|d| {
+                let over = ground.map(|c| {
+                    ((u32::from(c) * u32::from(alpha) + d * u32::from(255 - alpha) + 127) / 255)
+                        as u8
+                });
+                crate::cover::contrast(ink, over)
+            })
+            .fold(f32::MAX, f32::min)
+    };
+    for (ground, ink) in [
+        ([30; 3], [128; 3]),
+        ([30; 3], [90; 3]),
+        ([30; 3], [220; 3]),
+        ([250; 3], [140; 3]),
+        ([250; 3], [40; 3]),
+    ] {
+        let opaque = crate::cover::contrast(ink, ground);
+        let target = if opaque >= 4.5 { 4.5 } else { opaque.min(3.0) };
+        for alpha in [217u8, 180, 150] {
+            let lifted = lift_ink(ground, alpha, ink);
+            let got = worst(ground, alpha, lifted);
+            let end = lifted == [0; 3] || lifted == [255; 3];
+            assert!(
+                got >= target - 0.02 || end,
+                "{ink:?} on {ground:?} at {alpha}: {got}"
+            );
+            // The ink moves only as far as it needs to, so dim ink stays dim.
+            assert!(
+                got <= target + 0.3 || lifted == ink,
+                "{ink:?} at {alpha}: {got}"
+            );
+        }
     }
 }
 
@@ -469,4 +541,123 @@ fn terminal_backdrop_sheet() {
         bmp.write_png(&out.join(format!("term-backdrop-{suffix}.png")))
             .unwrap();
     }
+}
+
+#[test]
+#[ignore = "writes a sheet for visual inspection"]
+fn terminal_dim_backdrop_sheet() {
+    let mut s = Screen::new(30, 5, 0);
+    s.feed(
+        "\x1b[48;5;237m> run the tests            \x1b[0m\r\n\
+         \x1b[38;5;244mShell cwd was reset to ~/app\x1b[0m\r\n\
+         ok \x1b[90m(12 tests, 0.4s)\x1b[0m done\r\n\
+         \x1b[2m  tool result: 3 files\x1b[0m\r\n\
+         normal text"
+            .as_bytes(),
+    );
+    let area = Rect::new(0.0, 0.0, 30.0 * W as f32, 5.0 * H as f32);
+    let out = std::path::Path::new("target/specimen");
+    std::fs::create_dir_all(out).unwrap();
+    for scale in [1.0, 1.5] {
+        let mut bmp = Bitmap::new(
+            (area.w * scale).round() as u32,
+            (area.h * 2.0 * scale).round() as u32,
+        );
+        let mut gfx = Gfx::new();
+        let mut font = CellFont::new();
+        let mut p = Painter::new(&mut bmp, &mut gfx, scale);
+        p.set_frost_key(Some(key()));
+        for (i, pal) in [DARK, LIGHT].iter().enumerate() {
+            draw_screen_with_background(
+                &mut p,
+                &mut font,
+                &Scheme::from_palette(pal),
+                &Metrics::fixed(18.0, scale, W as f32, H as f32),
+                Rect::new(0.0, i as f32 * area.h, area.w, area.h),
+                &s,
+                None,
+                View::new().cursor_shown(false),
+                BackgroundOpacity::new(0.6).with_padding(true),
+            );
+        }
+        // Stripes of white and deep blue stand in for the desktop.
+        for (i, px) in bmp.pixels.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            let x = i % bmp.width as usize;
+            let d = if (x / (40.0 * scale) as usize).is_multiple_of(2) {
+                [255u32, 255, 255]
+            } else {
+                [140, 60, 10]
+            };
+            let keep = 255 - u32::from(px[3]);
+            for ch in 0..3 {
+                px[ch] += ((keep * d[ch] + 127) / 255) as u8;
+            }
+            px[3] = 255;
+        }
+        let suffix = (scale * 100.0) as u32;
+        bmp.write_png(&out.join(format!("term-dim-backdrop-{suffix}.png")))
+            .unwrap();
+    }
+}
+
+#[test]
+fn explicit_backgrounds_keep_their_colour_and_rise_only_when_their_ink_needs_it() {
+    // A dark band near the scheme's background, a light bar under black ink, and a half block.
+    let s = screen("\x1b[48;2;40;40;40ma\x1b[30;48;2;0;200;0mb\x1b[0m\x1b[31;42m▀\x1b[0m");
+    let mut scheme = Scheme::from_palette(&DARK);
+    scheme.background = [30; 3];
+    scheme.foreground = [230; 3];
+    let bmp = paint(
+        &s,
+        &scheme,
+        Some(BackgroundOpacity::new(0.6)),
+        true,
+        None,
+        View::new().cursor_shown(false),
+    );
+    let screen_alpha = pixel(&bmp, 4 * W, 1)[3];
+    let band = pixel(&bmp, W / 2, 1);
+    assert_eq!(band[3], screen_alpha, "band shares the screen alpha");
+    assert_eq!(
+        band[0],
+        ((40 * u32::from(band[3]) + 127) / 255) as u8,
+        "band keeps its colour"
+    );
+    let [b, g, r, a] = pixel(&bmp, W + W / 2, 1);
+    assert!(a > screen_alpha && a < 254, "light bar rises: {a}");
+    for desktop in [0u32, 255] {
+        let over = [r, g, b].map(|c| c + ((u32::from(255 - a) * desktop + 127) / 255) as u8);
+        assert!(
+            crate::cover::contrast([0; 3], over) >= 4.45,
+            "{a} over {desktop}"
+        );
+    }
+    assert_eq!(
+        pixel(&bmp, 2 * W + W / 2, H - 2)[3],
+        255,
+        "half block stays opaque"
+    );
+}
+
+#[test]
+fn glyph_lines_and_underlines_carry_the_lifted_ink() {
+    let s = screen("\x1b[4;38;5;240mab\x1b[0m");
+    let scheme = Scheme::from_palette(&DARK);
+    let bmp = paint(
+        &s,
+        &scheme,
+        Some(BackgroundOpacity::new(0.6)),
+        true,
+        None,
+        View::new().cursor_shown(false),
+    );
+    let y = metrics().underline_y();
+    let [b, g, r, a] = pixel(&bmp, W / 2, y);
+    assert_eq!(a, 255, "underline is opaque ink");
+    let grey = 0x58; // xterm 240
+    assert!(
+        [r, g, b].iter().all(|&c| c > grey),
+        "lifted: {:?}",
+        [r, g, b]
+    );
 }
