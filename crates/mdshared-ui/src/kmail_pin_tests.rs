@@ -79,8 +79,19 @@ fn scene(pal: &Palette, scale: f32) -> Bitmap {
         };
         for (i, kind) in Kind::ALL.into_iter().enumerate() {
             let x = 10.0 + 110.0 * i as f32;
-            let look = if i == 1 { hover } else { button::Look::default() };
-            button::draw(&mut p, pal, Rect::new(x, 340.0, 100.0, 32.0), "", kind, look);
+            let look = if i == 1 {
+                hover
+            } else {
+                button::Look::default()
+            };
+            button::draw(
+                &mut p,
+                pal,
+                Rect::new(x, 340.0, 100.0, 32.0),
+                "",
+                kind,
+                look,
+            );
             button::draw_with_icon(
                 &mut p,
                 pal,
@@ -104,7 +115,13 @@ fn scene(pal: &Palette, scale: f32) -> Bitmap {
         }
         let card = Rect::new(460.0, 340.0, 240.0, 200.0);
         overlay::draw_dialog_card(&mut p, pal, card);
-        overlay::draw_dialog_card_with(&mut p, pal, Rect::new(20.0, 460.0, 200.0, 90.0), 14.0, Some(1.0));
+        overlay::draw_dialog_card_with(
+            &mut p,
+            pal,
+            Rect::new(20.0, 460.0, 200.0, 90.0),
+            14.0,
+            Some(1.0),
+        );
     }
     bmp
 }

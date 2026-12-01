@@ -650,3 +650,136 @@ fn a_list_grown_at_random_agrees_with_plain_sums() {
         is_consistent(&s);
     }
 }
+
+// ---- rows of their own heights (batch K-mail) ----------------------------------------------------
+
+/// A mail list: rows of 76 px, and of 78 with a chip line, every third.
+fn mail_heights() -> Vec<f32> {
+    (0..40)
+        .map(|i| if i % 3 == 0 { 78.0 } else { 76.0 })
+        .collect()
+}
+
+#[test]
+fn a_list_made_from_heights_counts_each_row_at_its_own() {
+    let heights = mail_heights();
+    let s = Sections::from_heights(300.0, heights.clone());
+    assert_eq!((s.len(), s.groups(), s.scroll), (40, 1, 0.0));
+    assert_eq!(
+        s.content(),
+        heights.iter().map(|&h| f64::from(h)).sum::<f64>()
+    );
+    for i in 0..40 {
+        let above: f64 = heights[..i].iter().map(|&h| f64::from(h)).sum();
+        assert_eq!(
+            (s.top(i), s.height(i), s.is_measured(i)),
+            (above, heights[i], true)
+        );
+        assert_eq!(s.rect(AREA, i).h, heights[i]);
+    }
+    // Nonsense heights are 0, and an empty list is an empty list.
+    let odd = Sections::from_heights(100.0, [f32::NAN, -5.0, f32::INFINITY, 40.0]);
+    assert_eq!((odd.len(), odd.content()), (4, 40.0));
+    assert!(Sections::from_heights(100.0, []).is_empty());
+}
+
+#[test]
+fn the_hit_test_the_viewport_and_the_scrollbar_follow_the_rows_heights() {
+    let heights = mail_heights();
+    let mut s = Sections::from_heights(200.0, heights.clone());
+    let tops: Vec<f32> = (0..40).map(|i| s.top(i) as f32).collect();
+    for scroll in [0.0, 1.0, 77.0, 78.0, 154.5, 700.25, 99_999.0] {
+        s.scroll = scroll;
+        let at = s.clamp_scroll(scroll) as f32;
+        for y in (0..200).map(|y| y as f32 + 0.5) {
+            // The plain way: the row whose span holds the offset under the pointer.
+            let off = y + at;
+            let plain = (0..40).find(|&i| tops[i] <= off && off < tops[i] + heights[i]);
+            let got = s.entry_at(Rect::new(0.0, 0.0, 300.0, 200.0), 5.0, y);
+            assert_eq!(got, plain, "scroll {scroll}, y {y}");
+        }
+        let shown: Vec<usize> = (0..40)
+            .filter(|&i| tops[i] < at + 200.0 && tops[i] + heights[i] > at)
+            .collect();
+        assert_eq!(s.visible(), shown, "scroll {scroll}");
+    }
+    assert_eq!(s.entry_at(AREA, 5.0, AREA.y - 1.0), None);
+    let (track, thumb) = s.thumb(AREA).unwrap();
+    assert!(thumb.h < track.h && thumb.h > 0.0);
+    // A list twice as long has a thumb half as long: the scrollbar counts the whole content.
+    let tall = Sections::from_heights(1000.0, mail_heights());
+    let twice = Sections::from_heights(1000.0, mail_heights().repeat(2));
+    let (_, one) = tall.thumb(AREA).unwrap();
+    let (_, half) = twice.thumb(AREA).unwrap();
+    assert!((half.h * 2.0 - one.h).abs() < 2.0, "{} {}", half.h, one.h);
+    assert!(
+        Sections::from_heights(5000.0, mail_heights())
+            .thumb(AREA)
+            .is_none()
+    );
+}
+
+#[test]
+fn the_keys_and_reveal_move_by_whole_rows_of_their_own_heights() {
+    let mut s = Sections::from_heights(200.0, mail_heights());
+    assert_eq!(s.nav(None, Nav::Down), Some(0));
+    assert_eq!(s.nav(Some(0), Nav::Down), Some(1));
+    assert_eq!(s.nav(Some(39), Nav::Down), Some(39));
+    assert_eq!(s.nav(Some(5), Nav::Home), Some(0));
+    assert_eq!(s.nav(Some(5), Nav::End), Some(39));
+    // A page of 200 px from row 0 lands on the row that holds offset 200: row 2 (152 to 228).
+    assert_eq!(s.nav(Some(0), Nav::PageDown), Some(2));
+    // Revealing a row below the view puts its bottom at the view's bottom, whatever its height.
+    let area = Rect::new(0.0, 0.0, 300.0, 200.0);
+    for i in [2, 3, 9, 20, 39] {
+        s.scroll = 0.0;
+        let to = s.reveal(i);
+        s.scroll = to;
+        let r = s.rect(area, i);
+        assert!(r.y >= -0.01 && r.bottom() <= 200.01, "row {i}: {r:?}");
+        assert_eq!(
+            s.reveal(i),
+            to,
+            "a row that is whole does not move the list"
+        );
+    }
+}
+
+#[test]
+fn rows_added_with_their_heights_keep_the_screen_and_index_after_moves_what_the_caller_keeps() {
+    let mut s = Sections::from_heights(200.0, mail_heights());
+    s.scroll = 400.0;
+    let kept_top = s.top(10);
+    let kept = s.anchor().unwrap();
+    // Two rows go in before row 3; they are measured at 78 and 76.
+    let new = s.insert_rows(0, 3, 2);
+    assert_eq!(new, 3..5);
+    s.set_height(3, 78.0);
+    s.set_height(4, 76.0);
+    assert_eq!(Sections::index_after(10, &new), 12);
+    assert_eq!(s.top(12), kept_top + 154.0, "row 10 is 154 px lower");
+    assert_eq!(s.height(12), mail_heights()[10]);
+    let still = s.anchor().unwrap();
+    assert_eq!(
+        (still.entry, still.offset),
+        (Sections::index_after(kept.entry, &new), kept.offset)
+    );
+    assert_eq!(s.scroll, 400.0 + 154.0, "the screen stays where it was");
+}
+
+#[test]
+fn heights_set_by_a_function_leave_the_headings_alone() {
+    let mut s = Sections::new(200.0, 20.0);
+    s.add_group(3, Some(24.0));
+    s.add_group(2, None);
+    s.set_heights_by(|i| 70.0 + i as f32);
+    let got: Vec<f32> = (0..s.len()).map(|i| s.height(i)).collect();
+    assert_eq!(got, [24.0, 71.0, 72.0, 73.0, 74.0, 75.0]);
+    // A row above the top that grows moves the offset with it, as set_height does.
+    s.scroll = 100.0;
+    s.set_heights_by(|_| 80.0);
+    assert!(s.scroll > 100.0);
+    s.clear();
+    s.set_heights_by(|_| 1.0);
+    assert!(s.is_empty());
+}

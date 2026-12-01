@@ -52,6 +52,9 @@ pub enum Lead {
     Round { text: String, fill: Rgb },
     /// A glyph from [`crate::glyph`] in white on a rounded square of `fill`.
     Icon { glyph: &'static str, fill: Rgb },
+    /// A filled circle of this colour, as a tag's dot, as wide as its lead's square up to
+    /// 12 px. It takes no text.
+    Dot(Rgb),
 }
 
 /// The kind of a row past its mark, kept beside the item so that [`Item`]'s fields stay as
@@ -63,6 +66,14 @@ pub(crate) struct Rich {
     pub(crate) stays_open: bool,
     pub(crate) detail: Option<String>,
     pub(crate) lead: Option<Lead>,
+    /// The side of a one-line row's lead ([`Item::inline_lead`]).
+    pub(crate) lead_size: Option<f32>,
+    /// The current row ([`Item::current`]).
+    pub(crate) current: bool,
+    /// The hint is drawn as a pill ([`Item::hint_pill`]).
+    pub(crate) hint_pill: bool,
+    /// A chip after the detail line ([`Item::chip`]).
+    pub(crate) chip: Option<(String, super::ChipTone)>,
 }
 
 impl<T> Item<T> {
@@ -132,7 +143,7 @@ impl<T> MarkedItem<T> {
 }
 
 impl<T: Clone> Menu<T> {
-    fn rich(&self, index: usize) -> Option<&Rich> {
+    pub(super) fn rich(&self, index: usize) -> Option<&Rich> {
         if index < self.items.len() {
             self.rich.get(index)
         } else {
@@ -180,6 +191,9 @@ impl<T: Clone> Menu<T> {
 
     /// The height of row `index` in `look`: a heading's, a two-line row's, or the look's row.
     pub(crate) fn row_h(&self, index: usize, look: &Look) -> f32 {
+        if self.hidden(index) {
+            return 0.0;
+        }
         match self.rich(index) {
             Some(r) if r.heading => HEADING_H,
             Some(r) if r.detail.is_some() => TWO_LINE_H.max(look.row),
@@ -190,14 +204,13 @@ impl<T: Clone> Menu<T> {
     /// Where row `index` sits below the menu's top and its height: [`row_span_with`] for a
     /// menu of plain rows, and the rows' own heights otherwise.
     pub(crate) fn span(&self, index: usize, look: &Look) -> (f32, f32) {
-        if self.rich.is_empty() {
+        if self.rich.is_empty() && self.row_gap == 0.0 && self.filter.is_none() {
             return row_span_with(&self.items, index, look);
         }
+        let first = self.first_shown();
         let mut y = look.pad;
-        for (i, item) in self.items.iter().enumerate() {
-            if item.separator_before {
-                y += look.separator;
-            }
+        for i in 0..self.items.len() {
+            y += self.before(i, look, first);
             if i == index {
                 return (y, self.row_h(i, look));
             }
@@ -216,11 +229,8 @@ impl<T: Clone> Menu<T> {
         }
         let detail = r.detail.as_ref()?;
         let (label, _) = self.shown(&item.label);
-        let text = p.measure(Face::Ui, self.look.text, &label).max(p.measure(
-            Face::Ui,
-            DETAIL_TEXT,
-            detail,
-        ));
+        let second = p.measure(Face::Ui, DETAIL_TEXT, detail) + self.chip_width(p, index, detail);
+        let text = p.measure(Face::Ui, self.look.text, &label).max(second);
         // The row is inset from the menu's sides; the text keeps 8 px before the hint or edge,
         // and 8 to spare, and a checkable row keeps the mark's room.
         let mark = if item.checkable { MARK_W } else { 0.0 };
@@ -278,22 +288,7 @@ impl<T: Clone> Menu<T> {
         if let Some(l) = &rich.lead {
             draw_lead(p, lead, l, item.enabled);
         }
-        let hint_w = if self.opens_submenu(index) {
-            let c = ink(if item.enabled { pal.muted } else { pal.faint });
-            p.icon(crate::glyph::RIGHT, 12.0, r.right() - 12.0, r.cy(), c);
-            super::ARROW - 2.0
-        } else if item.hint.is_empty() {
-            0.0
-        } else {
-            p.text_right(
-                Face::Ui,
-                12.0,
-                r.right() - 10.0,
-                r.cy(),
-                &item.hint,
-                ink(pal.faint),
-            ) + 18.0
-        };
+        let hint_w = self.draw_trailing(p, pal, index, r, strong);
         let x = lead.right() + LEAD_GAP;
         let mark_w = if item.checkable { MARK_W } else { 0.0 };
         let room = r.right() - x - hint_w - mark_w - 8.0;
@@ -315,7 +310,8 @@ impl<T: Clone> Menu<T> {
         }
         let quiet = ink(if item.enabled { pal.muted } else { pal.faint });
         p.text(Face::Ui, DETAIL_TEXT, x, r.cy() + 9.0, detail, quiet, room);
-        if item.checked {
+        self.draw_chip(p, pal, index, (x, r.cy() + 9.0, room), detail);
+        if item.checked && !rich.current {
             super::draw_mark(
                 p,
                 self.is_radio(index),
@@ -329,12 +325,17 @@ impl<T: Clone> Menu<T> {
 }
 
 /// Draws `lead` in the square `r`, faded to half for a disabled row.
-fn draw_lead(p: &mut Painter, r: Rect, lead: &Lead, enabled: bool) {
+pub(super) fn draw_lead(p: &mut Painter, r: Rect, lead: &Lead, enabled: bool) {
     const WHITE: Rgb = [255, 255, 255];
     let a = if enabled { 1.0 } else { 0.5 };
     let (radius, fill) = match lead {
         Lead::Tile { fill, .. } | Lead::Icon { fill, .. } => (r.w * 0.23, *fill),
         Lead::Round { fill, .. } => (r.w / 2.0, *fill),
+        Lead::Dot(fill) => {
+            let d = r.w.min(r.h).min(super::kmail::DOT_MAX);
+            let dot = Rect::new(r.cx() - d / 2.0, r.cy() - d / 2.0, d, d);
+            return p.rbox_a(dot, d / 2.0, *fill, a);
+        }
     };
     p.rbox_a(r, radius, fill, a);
     let ink = if enabled {
@@ -346,10 +347,11 @@ fn draw_lead(p: &mut Painter, r: Rect, lead: &Lead, enabled: bool) {
         Lead::Tile { text, .. } | Lead::Round { text, .. } => {
             let inside = r.inset(r.w * 0.1);
             let clip = p.clip(inside);
-            p.text_center(Face::Semibold, 15.0, inside, text, ink);
+            p.text_center(Face::Semibold, 15.0 * r.w / LEAD_SIZE, inside, text, ink);
             p.restore(clip);
         }
-        Lead::Icon { glyph, .. } => p.icon(glyph, 16.0, r.cx(), r.cy(), ink),
+        Lead::Icon { glyph, .. } => p.icon(glyph, 16.0 * r.w / LEAD_SIZE, r.cx(), r.cy(), ink),
+        Lead::Dot(_) => {}
     }
 }
 

@@ -25,6 +25,10 @@ pub use join::{FILLET, join_over, join_under, joins};
 mod rows;
 pub use rows::{DETAIL_TEXT, HEADING_H, HEADING_PAD, HEADING_TEXT, LEAD_SIZE, Lead, TWO_LINE_H};
 
+#[path = "menu_kmail.rs"]
+mod kmail;
+pub use kmail::{ChipTone, FILTER_H, FilterKey};
+
 #[derive(Clone, Debug)]
 pub struct Item<T> {
     pub id: T,
@@ -409,6 +413,12 @@ pub struct Menu<T> {
     high_contrast: bool,
     /// Each row's hover fill, while [`draw_in_animated`](Self::draw_in_animated) draws.
     fade: Option<Vec<f32>>,
+    /// The room between rows ([`row_gap`](Self::row_gap)); 0 for none.
+    row_gap: f32,
+    /// The columns of a one-line row ([`columns`](Self::columns)): check, lead, label.
+    cols: Option<(f32, f32, f32)>,
+    /// The filter field in the header ([`with_filter`](Self::with_filter)).
+    filter: Option<Box<kmail::Filter>>,
 }
 
 /// The width of the check-mark column in a menu that also has icons.
@@ -431,13 +441,13 @@ fn draw_mark(p: &mut Painter, radio: bool, x: f32, y: f32, ink: Rgb) {
 
 impl<T: Clone> Menu<T> {
     /// Whether the menu has a check-mark column and an icon column.
-    fn columns(&self) -> (bool, bool) {
+    fn mark_columns(&self) -> (bool, bool) {
         (
             self.items
                 .iter()
                 .enumerate()
                 .any(|(i, item)| item.checkable || self.is_radio(i)),
-            self.items.iter().any(|i| !i.icon.is_empty()),
+            self.items.iter().any(|i| !i.icon.is_empty()) || self.has_inline_leads(),
         )
     }
 
@@ -466,6 +476,9 @@ impl<T: Clone> Menu<T> {
             max_w: MAX_WIDTH,
             high_contrast: false,
             fade: None,
+            row_gap: 0.0,
+            cols: None,
+            filter: None,
         }
     }
 
@@ -685,7 +698,8 @@ impl<T: Clone> Menu<T> {
         }
         let index = self.items.iter().position(|item| {
             item.enabled && access_key_of(&item.label).is_some_and(|k| same_letter(k, typed))
-        })?;
+        });
+        let index = index.filter(|&i| !self.hidden(i))?;
         self.hover = Some(index);
         self.reveal = Some(index);
         Some(self.items[index].id.clone())
@@ -708,9 +722,15 @@ impl<T: Clone> Menu<T> {
     /// title row, say), with a margin of a few px. The menu never rises above the area; one
     /// taller than the area is as tall as fits and scrolls ([`scroll_by`](Self::scroll_by)).
     pub fn place_in(&mut self, p: &mut Painter, area: Rect) {
-        let (marks, icons) = self.columns();
+        let (marks, icons) = self.mark_columns();
         let look = self.look;
-        let lead = if look.one_lead {
+        if self.hover.is_some_and(|i| self.hidden(i)) {
+            self.hover = None;
+        }
+        let (head, first) = (self.header_h(), self.first_shown());
+        let lead = if let Some((_, _, label_x)) = self.cols {
+            label_x + 4.0
+        } else if look.one_lead {
             look.inset + if marks || icons { ONE_LEAD } else { NO_LEAD }
         } else {
             (if marks || icons { 40.0 } else { 14.0 }) + if marks && icons { MARK } else { 0.0 }
@@ -732,19 +752,10 @@ impl<T: Clone> Menu<T> {
             w = w.max(lead + p.measure(Face::Ui, look.text, &label) + hint + 16.0);
         }
         let w = w.max(self.min_w).min(self.max_w).min(area.w - 8.0);
-        let h: f32 = 2.0 * look.pad
-            + self
-                .items
-                .iter()
-                .enumerate()
-                .map(|(n, i)| {
-                    self.row_h(n, &look)
-                        + if i.separator_before {
-                            look.separator
-                        } else {
-                            0.0
-                        }
-                })
+        let h: f32 = head
+            + 2.0 * look.pad
+            + (0..self.items.len())
+                .map(|n| self.row_h(n, &look) + self.before(n, &look, first))
                 .sum::<f32>();
         // The top of a menu that stands on its anchor's top, kept as it is (not rounded again).
         let mut stands = None;
@@ -804,19 +815,18 @@ impl<T: Clone> Menu<T> {
         let max = (h - shown).max(0.0);
         if let Some(i) = self.reveal.take() {
             let (off, row) = self.span(i, &look);
+            let view = shown - head;
             if off - look.pad < self.scroll {
                 self.scroll = off - look.pad;
-            } else if off + row + look.pad > self.scroll + shown {
-                self.scroll = off + row + look.pad - shown;
+            } else if off + row + look.pad > self.scroll + view {
+                self.scroll = off + row + look.pad - view;
             }
         }
         self.scroll = self.scroll.clamp(0.0, max).round().min(max);
         self.rows.clear();
-        let mut ry = self.rect.y + look.pad - self.scroll;
-        for (i, item) in self.items.iter().enumerate() {
-            if item.separator_before {
-                ry += look.separator;
-            }
+        let mut ry = self.rect.y + head + look.pad - self.scroll;
+        for i in 0..self.items.len() {
+            ry += self.before(i, &look, first);
             let row = self.row_h(i, &look);
             self.rows.push(Rect::new(
                 self.rect.x + look.inset,
@@ -835,7 +845,7 @@ impl<T: Clone> Menu<T> {
     /// Places the menu inside `area` ([`place_in`](Self::place_in)) and draws it.
     pub fn draw_in(&mut self, p: &mut Painter, pal: &Palette, area: Rect) {
         self.place_in(p, area);
-        let (marks, icons) = self.columns();
+        let (marks, icons) = self.mark_columns();
         let look = self.look;
         if look.shadow {
             if look.soft_shadow {
@@ -846,10 +856,20 @@ impl<T: Clone> Menu<T> {
             }
         }
         p.frame(self.rect, look.radius, pal.popup, pal.popup_line);
-        let old = p.clip(self.rect);
+        let head = self.header_h();
+        let body = Rect::new(
+            self.rect.x,
+            self.rect.y + head,
+            self.rect.w,
+            self.rect.h - head,
+        );
+        let old = p.clip(body);
         for (i, item) in self.items.iter().enumerate() {
+            if self.hidden(i) {
+                continue;
+            }
             let r = self.rows[i];
-            if item.separator_before {
+            if item.separator_before && !self.filtering() {
                 let line = Rect::new(
                     self.rect.x + 1.0,
                     r.y - look.separator / 2.0 - 0.5,
@@ -882,20 +902,37 @@ impl<T: Clone> Menu<T> {
                     }
                 }
             }
+            self.draw_current(p, pal, i, r);
             if self.draw_rich(p, pal, i, r, strong) {
                 continue;
             }
+            let cur = self.is_current(i);
             // Under high contrast everything on the highlighted row reads on Highlight.
             let ink = |c| if strong { pal.on_accent } else { c };
             let color = ink(self.rich_ink(pal, i, if item.enabled { pal.text } else { pal.faint }));
             let mut x = r.x + 9.0;
-            if look.one_lead {
+            if let Some((check, lead, label)) = self.cols {
+                // The caller's columns: the mark, the icon or lead, and the label.
+                if item.checked && !cur {
+                    draw_mark(p, self.is_radio(i), r.x + check, r.cy(), ink(pal.accent));
+                }
+                // A lead takes the icon's place.
+                if !self.draw_inline_lead(p, i, r.x + lead, r.cy()) && !item.icon.is_empty() {
+                    let c = ink(self.rich_ink(
+                        pal,
+                        i,
+                        if item.enabled { pal.muted } else { pal.faint },
+                    ));
+                    p.icon(item.icon, 14.0, r.x + lead, r.cy(), c);
+                }
+                x = r.x + label;
+            } else if look.one_lead {
                 // One column for both, the label after it: the mark when the item is checked,
                 // else its icon.
                 let col = r.x + ONE_LEAD / 2.0;
-                if item.checked {
+                if item.checked && !cur {
                     draw_mark(p, self.is_radio(i), col, r.cy(), ink(pal.accent));
-                } else if !item.icon.is_empty() {
+                } else if !self.draw_inline_lead(p, i, col, r.cy()) && !item.icon.is_empty() {
                     let c = ink(self.rich_ink(
                         pal,
                         i,
@@ -909,13 +946,13 @@ impl<T: Clone> Menu<T> {
                 // what it is and whether it is on. A menu without icons has the mark where the
                 // icons would be.
                 let mut col = r.x + 18.0;
-                if item.checked {
+                if item.checked && !cur {
                     draw_mark(p, self.is_radio(i), col, r.cy(), ink(pal.accent));
                 }
                 if marks && icons {
                     col += MARK;
                 }
-                if icons && !item.icon.is_empty() {
+                if icons && !self.draw_inline_lead(p, i, col, r.cy()) && !item.icon.is_empty() {
                     let c = ink(self.rich_ink(
                         pal,
                         i,
@@ -925,22 +962,7 @@ impl<T: Clone> Menu<T> {
                 }
                 x = col + 18.0;
             }
-            let hint_w = if self.opens_submenu(i) {
-                let c = ink(if item.enabled { pal.muted } else { pal.faint });
-                p.icon(crate::glyph::RIGHT, 12.0, r.right() - 12.0, r.cy(), c);
-                ARROW - 2.0
-            } else if item.hint.is_empty() {
-                0.0
-            } else {
-                p.text_right(
-                    Face::Ui,
-                    12.0,
-                    r.right() - 10.0,
-                    r.cy(),
-                    &item.hint,
-                    ink(pal.faint),
-                ) + 18.0
-            };
+            let hint_w = self.draw_trailing(p, pal, i, r, strong);
             let (label, key) = self.shown(&item.label);
             let room = r.right() - x - hint_w - 8.0;
             p.text(Face::Ui, look.text, x, r.cy(), &label, color, room);
@@ -953,9 +975,14 @@ impl<T: Clone> Menu<T> {
         }
         p.restore(old);
         if let Some((track, thumb)) =
-            scroll::scrollbar(self.rect, self.content, self.rect.h, self.scroll)
+            scroll::scrollbar(body, self.content - head, body.h, self.scroll)
         {
             scroll::draw_scrollbar(p, pal, track, thumb, false);
+        }
+        if head > 0.0 {
+            let old = p.clip(self.rect);
+            self.draw_header(p, pal);
+            p.restore(old);
         }
     }
 
@@ -1129,7 +1156,7 @@ impl<T: Clone> Menu<T> {
             } else {
                 (i + n - 1) % n
             };
-            if self.items[i].enabled {
+            if self.items[i].enabled && !self.hidden(i) {
                 self.hover = Some(i);
                 self.reveal = Some(i);
                 return;
@@ -1141,7 +1168,7 @@ impl<T: Clone> Menu<T> {
     /// placement, as [`step`](Self::step) does for the next row. Returns false, and changes
     /// nothing, for an index past the last item or a disabled item.
     pub fn highlight(&mut self, index: usize) -> bool {
-        if !self.items.get(index).is_some_and(|i| i.enabled) {
+        if !self.items.get(index).is_some_and(|i| i.enabled) || self.hidden(index) {
             return false;
         }
         self.hover = Some(index);
@@ -1188,8 +1215,9 @@ impl<T: Clone> Menu<T> {
     /// The highlighted item's id, for a click or Enter. None when the highlight names no item:
     /// the items were replaced by fewer while the menu was open.
     pub fn chosen(&self) -> Option<T> {
-        let item = self.items.get(self.hover?)?;
-        item.enabled.then(|| item.id.clone())
+        let index = self.hover?;
+        let item = self.items.get(index)?;
+        (item.enabled && !self.hidden(index)).then(|| item.id.clone())
     }
 }
 
