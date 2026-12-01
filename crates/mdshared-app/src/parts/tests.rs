@@ -1065,3 +1065,91 @@ fn measure_two_hundred_parts_and_fifty_headings_on_a_two_hundred_kilobyte_source
         checks[50], checks[94], compose[50], compose[94]
     );
 }
+
+/// A tight list is one item per block, not one paragraph: a range on some of its items keeps
+/// to them, and a range ending inside an item's continuation lines or deeper items moves to the
+/// item's edge. The split's checker still takes the whole run as one paragraph.
+#[test]
+fn a_tight_list_is_filed_item_by_item() {
+    let source = "# dump
+
+intro line
+- one
+- two
+  more of two
+  - inner
+- three
+1. four
+2) five
+";
+    let entries = [
+        entry(4, 4, 1, ""),
+        entry(5, 6, 2, ""),
+        entry(8, 8, 1, ""),
+        entry(9, 10, 2, ""),
+    ];
+    let p = plan(note(source), &[note("# a"), note("# b")], &entries);
+    let ranges: Vec<_> = p.parts().iter().map(|part| part.range.clone()).collect();
+    assert_eq!(ranges, [3..4, 4..7, 7..8, 8..10]);
+    assert_eq!(p.counts().empty_range, 0);
+
+    let doc = Text::new(source);
+    let whole = answer::check_ranges(&doc, &[], &[(Some(3.0), Some(9.0))]);
+    assert!(
+        matches!(&whole[..], [answer::RangeCheck::Kept { range, .. }] if *range == (2..10)),
+        "the split keeps its paragraph rule: {whole:?}"
+    );
+}
+
+/// The marker rule: bullets and ordered markers with a space or nothing after them, not a
+/// thematic break, not a dash that starts a word.
+#[test]
+fn list_item_columns() {
+    use answer::list_item_column as col;
+    assert_eq!(col("- a"), Some(0));
+    assert_eq!(col("  * a"), Some(2));
+    assert_eq!(col("	+ a"), Some(4));
+    assert_eq!(col("12. a"), Some(0));
+    assert_eq!(col("3) a"), Some(0));
+    assert_eq!(col("-"), Some(0));
+    assert_eq!(col("* * *"), None);
+    assert_eq!(col("- - -"), None);
+    assert_eq!(col("---"), None);
+    assert_eq!(col("-a"), None);
+    assert_eq!(col("1234567890. a"), None);
+    assert_eq!(col("text"), None);
+}
+
+/// A list item that would start a new list must be able to interrupt a paragraph: an ordered one
+/// numbered other than 1, or one with no text, is a continuation line, as CommonMark reads it.
+/// Another bullet, or an ordered item numbered 1, still starts a block.
+#[test]
+fn an_item_that_cannot_interrupt_a_paragraph_stays_in_it() {
+    let doc = Text::new(
+        "born in
+1984. He left
+
+- a
+1984. lazy
+- b
+1. c
+2) d
+-
+",
+    );
+    let r = |a: f64, b: f64| (Some(a), Some(b));
+    let ranges: Vec<_> = answer::check_ranges_with_opaque(
+        &doc,
+        &[],
+        &[r(1.0, 1.0), r(4.0, 4.0), r(6.0, 6.0), r(7.0, 8.0)],
+        &[],
+        true,
+    )
+    .into_iter()
+    .map(|check| match check {
+        answer::RangeCheck::Kept { range, .. } => range,
+        other => panic!("every range is kept: {other:?}"),
+    })
+    .collect();
+    assert_eq!(ranges, [0..2, 3..5, 5..6, 6..9]);
+}

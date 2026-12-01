@@ -21,7 +21,12 @@
 //!   remove it; but nothing rests on that, since no path is looked up again.
 //!
 //! The last name is not followed either: a link under the file's name is refused, never written
-//! through. The library folder itself is taken as the application gave it.
+//! through. The library folder itself is opened once, as a [`Root`], before undo makes its plan,
+//! and every write starts from that handle (review finding A2). The library path is not opened
+//! again: if the folder is renamed away, or a link is put where it was, after the plan, the
+//! writes still land in the folder the plan was made against, or are refused. Each write
+//! works out the folders below the root again, from the path the folder was pinned at. A path
+//! that now resolves somewhere else is outside.
 //!
 //! Deliberately not here: whether a record may be acted on at all (`seal`), the checks of what
 //! a file holds (undo's own), and the writes of a signed record, which go as they always did.
@@ -47,29 +52,47 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
+/// A folder the writes are held inside (the library folder, or a group's folder), opened once.
+/// Every write through it starts from this handle; its path is never opened again.
+pub(super) struct Root {
+    /// The folder as the disk spelled it when it was opened.
+    path: PathBuf,
+    dir: std::fs::File,
+}
+
+impl Root {
+    /// Opens `folder`, following links in its path once, as the application gave it.
+    pub(super) fn pin(folder: &Path) -> io::Result<Root> {
+        let path = std::fs::canonicalize(folder)?;
+        let dir = Folder::root(&path)?;
+        Ok(Root { path, dir })
+    }
+}
+
 /// Makes the file `path` with `bytes`, only inside `library` and only when nothing has its
 /// name. A folder that is missing is not made.
-pub(super) fn create_new(library: &Path, path: &Path, bytes: &[u8]) -> io::Result<()> {
+pub(super) fn create_new(library: &Root, path: &Path, bytes: &[u8]) -> io::Result<()> {
     let (folder, name) = reach(library, path)?;
     folder.create_new(&name, bytes)
 }
 
 /// Writes `bytes` over the file `path`, only inside `library`: a plain file that is there, not
 /// read-only, and not a link.
-pub(super) fn replace(library: &Path, path: &Path, bytes: &[u8]) -> io::Result<()> {
+pub(super) fn replace(library: &Root, path: &Path, bytes: &[u8]) -> io::Result<()> {
     let (folder, name) = reach(library, path)?;
     folder.replace(&name, bytes)
 }
 
 /// Removes the file `path`, only inside `root` (the library folder, or the folder a group's
 /// library file names): the name itself goes, never what a link under it leads to.
-pub(super) fn remove_file(root: &Path, path: &Path) -> io::Result<()> {
+pub(super) fn remove_file(root: &Root, path: &Path) -> io::Result<()> {
     let (folder, name) = reach(root, path)?;
     folder.remove(&name, false)
 }
 
-/// Removes the folder `path`, only inside `root` and only while it is empty.
-pub(super) fn remove_dir(root: &Path, path: &Path) -> io::Result<()> {
+/// Removes the folder `path`, only inside `root` and only while it is empty. On Unix a link
+/// or a file under the name is refused, not removed.
+pub(super) fn remove_dir(root: &Root, path: &Path) -> io::Result<()> {
     let (folder, name) = reach(root, path)?;
     folder.remove(&name, true)
 }
@@ -77,7 +100,10 @@ pub(super) fn remove_dir(root: &Path, path: &Path) -> io::Result<()> {
 /// The first of `roots` that `path` lies below, as the disk has both now. The removal that
 /// follows works it out again for itself; this only picks which folder to start from.
 pub(super) fn root_of<'a>(roots: &[&'a Path], path: &Path) -> Option<&'a Path> {
-    roots.iter().copied().find(|root| steps(root, path).is_ok())
+    roots
+        .iter()
+        .copied()
+        .find(|root| std::fs::canonicalize(root).is_ok_and(|root| steps(&root, path).is_ok()))
 }
 
 /// What is said when a path leads out of the library folder or crosses a link on the way.
@@ -93,34 +119,33 @@ pub(super) fn outside(path: &Path) -> io::Error {
 }
 
 /// The folder `path` lies in, reached from `library` without crossing a link, and its name.
-fn reach(library: &Path, path: &Path) -> io::Result<(Folder, OsString)> {
-    let (root, steps, name) = steps(library, path)?;
+fn reach(library: &Root, path: &Path) -> io::Result<(Folder, OsString)> {
+    let (steps, name) = steps(&library.path, path)?;
     #[cfg(test)]
     if let Some(now) = BEFORE_REACHING.with(|hook| hook.borrow_mut().take()) {
         now();
     }
-    let folder = Folder::open(&root, &steps).map_err(|e| match e.kind() {
+    let folder = Folder::open(&library.dir, &steps).map_err(|e| match e.kind() {
         io::ErrorKind::NotFound => e,
         _ => outside(path),
     })?;
     Ok((folder, name))
 }
 
-/// The library folder as the disk spells it, the names of the folders from it down to the one
-/// `path` lies in, and the file's own name. The names come from asking the disk where the
-/// folder is now, so a folder of the library that is a link to another place inside it is
-/// reached at that place; one that leads out is refused here, and one that is changed after
-/// this is refused when the names are walked.
-fn steps(library: &Path, path: &Path) -> io::Result<(PathBuf, Vec<OsString>, OsString)> {
+/// The names of the folders from `root` (the library folder as the disk spelled it when it
+/// was pinned) down to the one `path` lies in, and the file's own name. The names come from
+/// asking the disk where the folder is now, so a folder of the library that is a link to
+/// another place inside it is reached at that place; one that leads out is refused here, and
+/// one that is changed after this is refused when the names are walked.
+fn steps(root: &Path, path: &Path) -> io::Result<(Vec<OsString>, OsString)> {
     let plain = path.is_absolute()
-        && library.is_absolute()
+        && root.is_absolute()
         && !path.components().any(|c| matches!(c, Component::ParentDir));
     let (Some(name), Some(parent), true) = (path.file_name(), path.parent(), plain) else {
         return Err(outside(path));
     };
-    let root = std::fs::canonicalize(library)?;
     let parent = std::fs::canonicalize(parent)?;
-    let below = parent.strip_prefix(&root).map_err(|_| outside(path))?;
+    let below = parent.strip_prefix(root).map_err(|_| outside(path))?;
     let mut steps = Vec::new();
     for part in below.components() {
         match part {
@@ -128,7 +153,7 @@ fn steps(library: &Path, path: &Path) -> io::Result<(PathBuf, Vec<OsString>, OsS
             _ => return Err(outside(path)),
         }
     }
-    Ok((root, steps, name.to_os_string()))
+    Ok((steps, name.to_os_string()))
 }
 
 /// A name beside `name` for the bytes on their way to it.
@@ -146,7 +171,10 @@ struct Folder;
 
 #[cfg(not(any(unix, windows)))]
 impl Folder {
-    fn open(_root: &Path, _steps: &[OsString]) -> io::Result<Folder> {
+    fn root(_path: &Path) -> io::Result<std::fs::File> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+    fn open(_root: &std::fs::File, _steps: &[OsString]) -> io::Result<Folder> {
         Err(io::ErrorKind::Unsupported.into())
     }
     fn create_new(&self, _name: &std::ffi::OsStr, _bytes: &[u8]) -> io::Result<()> {
@@ -163,6 +191,24 @@ impl Folder {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    // The tests name the library by its path: each call pins it just before, as undo does
+    // before its plan.
+    fn pin(library: &Path) -> Root {
+        Root::pin(library).expect("the library folder opens")
+    }
+    fn create_new(library: &Path, path: &Path, bytes: &[u8]) -> io::Result<()> {
+        super::create_new(&Root::pin(library)?, path, bytes)
+    }
+    fn replace(library: &Path, path: &Path, bytes: &[u8]) -> io::Result<()> {
+        super::replace(&Root::pin(library)?, path, bytes)
+    }
+    fn remove_file(root: &Path, path: &Path) -> io::Result<()> {
+        super::remove_file(&Root::pin(root)?, path)
+    }
+    fn remove_dir(root: &Path, path: &Path) -> io::Result<()> {
+        super::remove_dir(&Root::pin(root)?, path)
+    }
 
     fn scratch(tag: &str) -> PathBuf {
         use std::sync::atomic::{AtomicUsize, Ordering};
@@ -468,11 +514,28 @@ pub(crate) mod tests {
         assert!(target.join("Deep").is_dir());
         unlink_folder(&real);
         std::fs::rename(&moved, &real).expect("moved back");
-        // The link itself, asked for by its own name, is what goes: its target stays.
+        // The link itself, asked for by its own name as a folder: on Windows it goes, by the
+        // handle that was checked; on Unix it is refused, since nothing removes a name only
+        // while it is a link, and a plain file put there in between would go instead (A1).
+        // Its target stays either way.
         let link = w.library.join("Link");
         must_link_folder(&target, &link);
-        remove_dir(&w.library, &link).expect("the link is removed");
-        assert!(!link.exists() && target.join("Deep").is_dir());
+        #[cfg(windows)]
+        {
+            remove_dir(&w.library, &link).expect("the link is removed");
+            assert!(!link.exists());
+        }
+        #[cfg(unix)]
+        {
+            assert!(remove_dir(&w.library, &link).is_err());
+            assert!(std::fs::symlink_metadata(&link).is_ok(), "the link stays");
+            // A plain file under a folder's name is refused too, and stays.
+            let file = w.library.join("Plain");
+            std::fs::write(&file, "kept\n").expect("written");
+            assert!(remove_dir(&w.library, &file).is_err());
+            assert_eq!(read(&file), "kept\n");
+        }
+        assert!(target.join("Deep").is_dir());
     }
 
     /// A link under the file's own name is not written through, and a new file is not made
@@ -509,13 +572,70 @@ pub(crate) mod tests {
         }
     }
 
+    /// Review finding A2: the library folder itself is swapped for a link to another folder
+    /// after it was pinned (after undo's plan). Nothing is written there; on Windows the held
+    /// folder cannot even be renamed away.
+    #[test]
+    fn a_library_folder_swapped_for_a_link_after_it_was_pinned_is_not_written_through() {
+        let w = world("root-swap");
+        let root = pin(&w.library);
+        let moved = w.dir.join("library.moved");
+        let swapped = std::fs::rename(&w.library, &moved).is_ok();
+        assert!(
+            swapped || cfg!(windows),
+            "only Windows keeps a held folder from being renamed"
+        );
+        if swapped {
+            must_link_folder(&w.outside, &w.library);
+        }
+        let new = w.library.join("Sub/Deep/new.md");
+        let note = w.library.join("Sub/Deep/note.md");
+        let made = super::create_new(&root, &new, b"new\n");
+        let replaced = super::replace(&root, &note, b"new\n");
+        let removed = super::remove_file(&root, &note);
+        assert!(!w.outside.join("Sub/Deep/new.md").exists());
+        assert_eq!(read(&w.outside.join("Sub/Deep/note.md")), "old\n");
+        if swapped {
+            assert!(made.is_err() && replaced.is_err() && removed.is_err());
+            unlink_folder(&w.library);
+            std::fs::rename(&moved, &w.library).expect("moved back");
+            assert_eq!(read(&w.library.join("Sub/Deep/note.md")), "old\n");
+        }
+    }
+
+    /// The library folder swapped for a link at the last moment, after the names were worked
+    /// out and before the walk: the walk starts from the folder that was pinned, so the file is
+    /// made there and nothing goes through the link. Unix only: Windows refuses the rename.
+    #[cfg(unix)]
+    #[test]
+    fn a_library_folder_swapped_just_before_the_walk_is_written_where_it_was_pinned() {
+        let w = world("root-late");
+        let root = pin(&w.library);
+        let moved = w.dir.join("library.moved");
+        let swap = {
+            let (library, moved, outside) = (w.library.clone(), moved.clone(), w.outside.clone());
+            move || {
+                std::fs::rename(&library, &moved).expect("moved away");
+                must_link_folder(&outside, &library);
+            }
+        };
+        BEFORE_REACHING.with(|hook| *hook.borrow_mut() = Some(Box::new(swap)));
+        super::create_new(&root, &w.library.join("Sub/Deep/new.md"), b"new\n").expect("made");
+        assert!(!w.outside.join("Sub/Deep/new.md").exists());
+        assert_eq!(read(&moved.join("Sub/Deep/new.md")), "new\n");
+        unlink_folder(&w.library);
+        std::fs::rename(&moved, &w.library).expect("moved back");
+    }
+
     /// On Windows the folders on the way are held: while they are, none can be renamed away.
     #[cfg(windows)]
     #[test]
     fn the_folders_on_the_way_cannot_be_renamed_while_they_are_held() {
         let w = world("held");
-        let (root, steps, _) = steps(&w.library, &w.library.join("Sub/Deep/new.md")).unwrap();
-        let held = Folder::open(&root, &steps).expect("reached");
+        let root = pin(&w.library);
+        let (steps, _) = steps(&root.path, &w.library.join("Sub/Deep/new.md")).unwrap();
+        let held = Folder::open(&root.dir, &steps).expect("reached");
+        drop(root);
         for folder in ["Sub", "Sub/Deep"] {
             let from = w.library.join(folder);
             assert!(

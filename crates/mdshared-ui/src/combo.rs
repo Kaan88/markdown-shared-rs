@@ -1,0 +1,815 @@
+//! An editable combo box: a text field joined to a drop-down list of suggestions, for a font
+//! picker, a path with recent entries, or any value that is usually one of a list but may be
+//! typed. It is the typed sibling of [`crate::dropdown`].
+//!
+//! The model, [`ComboBox`], holds the text (a [`TextField`]), the suggestions, which of them
+//! match the text, and, while it is open, the [`Menu`] that lists them. The caller owns the
+//! field's rectangle (passed to every call that may open the list; after a scroll or a resize an
+//! open list follows [`ComboBox::set_field`]), the keyboard focus, the label, and what a commit
+//! means. Events go in and an [`Outcome`] comes back.
+//!
+//! - **Typing filters the list.** Every edit that changes the text keeps the suggestions that
+//!   contain it, ignoring case, those that begin with it first and otherwise in the order
+//!   given, and opens the list on them (it closes when none match). An empty text matches all.
+//!   Nothing is highlighted by typing, so Enter still commits what was typed.
+//! - **Arrows choose.** Closed, Down, Up, Alt+Down, Alt+Up and F4 open the list (all the
+//!   suggestions when the text is one of them, with it highlighted; else the matches). Open, Up
+//!   and Down move the highlight and stop at the ends, Home and End stay with the text's caret.
+//!   The highlighted suggestion is shown in the list only; the text changes when it is chosen.
+//! - **Enter commits**: the highlighted suggestion, put in the field, or with none highlighted
+//!   the typed text, and closes the list ([`Outcome::Committed`]; read [`ComboBox::text`]).
+//! - **Escape closes** the open list with the text as it is; with the list closed it is the
+//!   caller's. Tab closes the list and is the caller's.
+//! - The pointer: a press on the arrow button opens or closes the list; a click on a row (press
+//!   and release on the same row) commits it; a press on the text keeps the list open and is
+//!   the caller's to give to [`crate::textfield::FieldInput`]
+//!   ([`ComboBox::input_area`], [`ComboBox::field_mut`]), so the caret still goes where it
+//!   was clicked; a press anywhere else closes the list. After an edit through the input,
+//!   call [`ComboBox::edited`] so that the list follows the text.
+//! - When the field loses the keyboard, [`ComboBox::focus_lost`] closes the list. Whether the
+//!   text is committed then is the caller's call.
+//!
+//! While the list is open give it pointer events first, as for any popup
+//! ([`crate::popup`]): [`Menu::route_pointer`] and [`Menu::route_wheel`] through
+//! [`ComboBox::menu_mut`]. Draw the list last with [`draw_combo_menu`].
+//!
+//! Deliberately not here: completing the text inline as it is typed (the selected tail of
+//! Windows' autocomplete), fuzzy matching (`mdshared_app::fuzzy` ranks; give the ranked labels
+//! to [`ComboBox::set_suggestions`]), reading the file system for a path, remembering recent
+//! entries (`mdshared_app::recents`), a rendered preview of each font, motion, and the
+//! accessible node (`a11y::combo_box` from [`ComboBox::text`] and [`ComboBox::is_open`]).
+//! Not seen by a person.
+
+use crate::anim::{Animator, AsId};
+use crate::controls::field::{ERROR_H, ERROR_TEXT, PAD, RADIUS, TEXT, error_ink};
+use crate::gfx::{Face, Painter, Rect, mix};
+use crate::glyph;
+use crate::keys::{KeyName, Mods};
+use crate::menu::{Around, Item, Menu};
+use crate::textfield::{FieldArea, FieldColors, FieldHit, TextField};
+use crate::theme::Palette;
+use std::time::Duration;
+
+pub use crate::controls::field::HEIGHT;
+
+/// The width of the arrow button at the right of the field, in logical px.
+pub const ARROW_W: f32 = 28.0;
+
+/// The gap between the field and the list, in logical px, as [`crate::dropdown::MENU_GAP`].
+pub const MENU_GAP: f32 = 4.0;
+
+/// The most rows the list holds; matches past it are left out. The list scrolls within it.
+pub const MAX_ROWS: usize = 200;
+
+/// What an event did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    /// Not the combo box's: a key it does not use, a press elsewhere while closed, a press on
+    /// the text (give it to the field's input).
+    Unused,
+    /// Taken, nothing shows a change.
+    None,
+    /// Taken; redraw (the highlight moved, a button is held).
+    Redraw,
+    /// An editing key; `true` when the text changed (the list follows it).
+    Edited(bool),
+    /// The list opened.
+    Opened,
+    /// The list closed with nothing committed.
+    Closed,
+    /// The text is committed: a suggestion chosen, or Enter on typed text. The list is closed.
+    Committed,
+}
+
+/// What a point is over.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Hit {
+    /// Off the field.
+    #[default]
+    Outside,
+    /// The text.
+    Text,
+    /// The arrow button.
+    Arrow,
+}
+
+/// An editable combo box's text, suggestions and open list. See the module doc.
+pub struct ComboBox {
+    field: TextField,
+    placeholder: String,
+    error: Option<String>,
+    suggestions: Vec<String>,
+    /// The suggestions the list shows, as indices into `suggestions`, in the list's order.
+    shown: Vec<usize>,
+    menu: Option<Menu<usize>>,
+    /// A press on the arrow button is held.
+    arrow_held: bool,
+    /// The row a press in the open list went down on.
+    menu_pressed: Option<usize>,
+    /// The open list shows every suggestion, not the matches ([`ComboBox::open`]).
+    all: bool,
+    /// The list's rows are drawn in high contrast ([`ComboBox::set_high_contrast`]).
+    high_contrast: bool,
+}
+
+impl Default for ComboBox {
+    fn default() -> ComboBox {
+        ComboBox::new(Vec::<String>::new())
+    }
+}
+
+impl ComboBox {
+    /// An empty combo box offering `suggestions`, in the order given. Empty strings are left
+    /// out; duplicates are kept as given.
+    pub fn new<S: Into<String>>(suggestions: impl IntoIterator<Item = S>) -> ComboBox {
+        let mut c = ComboBox {
+            field: TextField::new(),
+            placeholder: String::new(),
+            error: None,
+            suggestions: Vec::new(),
+            shown: Vec::new(),
+            menu: None,
+            arrow_held: false,
+            menu_pressed: None,
+            all: false,
+            high_contrast: false,
+        };
+        c.suggestions = clean(suggestions);
+        c
+    }
+
+    /// The same combo box with `text` drawn while the text is empty.
+    pub fn with_placeholder(mut self, text: impl Into<String>) -> ComboBox {
+        self.placeholder = text.into();
+        self
+    }
+
+    /// The same combo box with `text` in the field, caret at the end.
+    pub fn with_text(mut self, text: &str) -> ComboBox {
+        self.field.set_text(text);
+        self
+    }
+
+    /// The text in the field.
+    pub fn text(&self) -> &str {
+        self.field.text()
+    }
+
+    /// Replaces the text from the application's side, caret at the end. An open list closes.
+    pub fn set_text(&mut self, text: &str) {
+        self.field.set_text(text);
+        self.close();
+    }
+
+    /// The suggestions, in the order given.
+    pub fn suggestions(&self) -> &[String] {
+        &self.suggestions
+    }
+
+    /// Replaces the suggestions (a new list of recent paths, the fonts once they are read).
+    /// Empty strings are left out. An open list is filtered again by the text; it closes when
+    /// nothing matches.
+    pub fn set_suggestions<S: Into<String>>(&mut self, suggestions: impl IntoIterator<Item = S>) {
+        let kept = self.highlighted().map(|i| self.suggestions[i].clone());
+        self.suggestions = clean(suggestions);
+        if let Some(field) = self.menu_field() {
+            if self.all {
+                self.show_all(field, None);
+            } else {
+                self.open_matching(field, None);
+            }
+            if let Some(text) = kept
+                && let Some(row) = self.shown.iter().position(|&k| self.suggestions[k] == text)
+                && let Some(menu) = self.menu.as_mut()
+            {
+                menu.highlight(row);
+            }
+        }
+    }
+
+    /// The suggestions that match `text`, as indices into [`ComboBox::suggestions`]: those that
+    /// contain it, ignoring case, those that begin with it first, otherwise in the given order;
+    /// all of them for an empty text; at most [`MAX_ROWS`].
+    pub fn matches(&self, text: &str) -> Vec<usize> {
+        let needle = text.to_lowercase();
+        let mut begins = Vec::new();
+        let mut within = Vec::new();
+        for (i, s) in self.suggestions.iter().enumerate() {
+            let hay = s.to_lowercase();
+            if hay.starts_with(&needle) {
+                begins.push(i);
+            } else if hay.contains(&needle) {
+                within.push(i);
+            }
+        }
+        begins.extend(within);
+        begins.truncate(MAX_ROWS);
+        begins
+    }
+
+    /// The suggestions the open list shows, as indices into [`ComboBox::suggestions`]; empty
+    /// while closed.
+    pub fn shown(&self) -> &[usize] {
+        if self.menu.is_some() {
+            &self.shown
+        } else {
+            &[]
+        }
+    }
+
+    /// The suggestion the list's highlight is on, as an index into
+    /// [`ComboBox::suggestions`], if the list is open and one is highlighted.
+    pub fn highlighted(&self) -> Option<usize> {
+        let row = self.menu.as_ref()?.hover?;
+        self.shown.get(row).copied()
+    }
+
+    /// The field the text is kept in.
+    pub fn field(&self) -> &TextField {
+        &self.field
+    }
+
+    /// The field, for [`crate::textfield::FieldInput`]. After an edit through it, call
+    /// [`ComboBox::edited`].
+    pub fn field_mut(&mut self) -> &mut TextField {
+        &mut self.field
+    }
+
+    /// The text was edited from outside the model (through
+    /// [`crate::textfield::FieldInput`] or `field_mut`): the list follows it, as it does a
+    /// typed key. `field` is where the field is now. [`Outcome::Opened`] when the list opened,
+    /// [`Outcome::Closed`] when it closed, [`Outcome::Redraw`] when it changed while open.
+    pub fn edited(&mut self, field: Rect) -> Outcome {
+        let was_open = self.is_open();
+        self.open_matching(field, None);
+        match (was_open, self.is_open()) {
+            (false, true) => Outcome::Opened,
+            (true, false) => Outcome::Closed,
+            (true, true) => Outcome::Redraw,
+            (false, false) => Outcome::None,
+        }
+    }
+
+    /// The error message under the box, if any.
+    pub fn error(&self) -> Option<&str> {
+        self.error.as_deref()
+    }
+
+    /// Sets the error message: the frame turns the danger ink and the message goes under it.
+    pub fn set_error(&mut self, message: impl Into<String>) {
+        self.error = Some(message.into());
+    }
+
+    /// Removes the error message and its band.
+    pub fn clear_error(&mut self) {
+        self.error = None;
+    }
+
+    /// The height the field wants: [`HEIGHT`], plus [`ERROR_H`] while there is an error.
+    pub fn height(&self) -> f32 {
+        HEIGHT + if self.error.is_some() { ERROR_H } else { 0.0 }
+    }
+
+    /// Whether the list is open.
+    pub fn is_open(&self) -> bool {
+        self.menu.is_some()
+    }
+
+    /// The open list, for its rectangle and for [`crate::popup`]'s routing.
+    pub fn menu(&self) -> Option<&Menu<usize>> {
+        self.menu.as_ref()
+    }
+
+    /// The open list, to route the pointer and the wheel ([`Menu::route_pointer`]).
+    pub fn menu_mut(&mut self) -> Option<&mut Menu<usize>> {
+        self.menu.as_mut()
+    }
+
+    /// Opens the list under `field` on the suggestions that match the text; all of them when
+    /// the text is one of them (ignoring case; it is highlighted) or matches none, as Windows'
+    /// drop button always shows the list. [`Outcome::Opened`], [`Outcome::Redraw`] when it was
+    /// open, [`Outcome::Closed`] when an open list could not be placed by `field`, and
+    /// [`Outcome::None`] with no suggestions or a `field` that cannot be used.
+    pub fn open(&mut self, field: Rect) -> Outcome {
+        let was_open = self.is_open();
+        let text = self.field.text().to_lowercase();
+        let exact = self
+            .suggestions
+            .iter()
+            .position(|s| s.to_lowercase() == text);
+        if exact.is_some() || self.matches(self.field.text()).is_empty() {
+            self.show_all(field, exact);
+        } else {
+            self.open_matching(field, None);
+        }
+        match (was_open, self.is_open()) {
+            (false, true) => Outcome::Opened,
+            (true, true) => Outcome::Redraw,
+            (true, false) => Outcome::Closed,
+            (false, false) => Outcome::None,
+        }
+    }
+
+    /// Turns the high-contrast look of the list's rows on or off ([`Menu::set_high_contrast`]);
+    /// kept across every rebuild of the list.
+    pub fn set_high_contrast(&mut self, on: bool) {
+        self.high_contrast = on;
+        if let Some(menu) = self.menu.as_mut() {
+            menu.set_high_contrast(on);
+        }
+    }
+
+    /// Closes the list with nothing committed. `true` when it was open.
+    pub fn close(&mut self) -> bool {
+        self.menu_pressed = None;
+        self.shown.clear();
+        self.all = false;
+        self.menu.take().is_some()
+    }
+
+    /// The field lost the keyboard: the list closes and a held press is let go. `true` when
+    /// anything changed.
+    pub fn focus_lost(&mut self) -> bool {
+        let held = std::mem::take(&mut self.arrow_held);
+        self.close() || held
+    }
+
+    /// Moves an open list to `field`, where the field now is (a scroll, a resize). A closed
+    /// list, or a `field` that cannot be used, is left alone.
+    pub fn set_field(&mut self, field: Rect) {
+        if !usable(field) {
+            return;
+        }
+        if let Some(menu) = self.menu.as_mut() {
+            let around = Around::Clear(anchor(field));
+            if menu.around == Some(around) && menu.min_w == field.w.max(0.0) {
+                return;
+            }
+            menu.set_around(around);
+            menu.set_min_width(field.w);
+            if let Some(row) = menu.hover {
+                menu.highlight(row);
+            }
+        }
+    }
+
+    /// A key while the keyboard is on the combo box; `typed` is the key event's text and
+    /// `clipboard` lets Ctrl+C, X and V use the clipboard. `field` is where the field is now.
+    /// See the module doc for the keys.
+    pub fn key(
+        &mut self,
+        field: Rect,
+        key: &KeyName,
+        mods: Mods,
+        typed: Option<&str>,
+        clipboard: bool,
+    ) -> Outcome {
+        let plain = !mods.ctrl && !mods.alt && !mods.control && !mods.shift;
+        let alt_arrow =
+            mods.alt && !mods.ctrl && !mods.control && matches!(key, KeyName::Up | KeyName::Down);
+        let f4 = *key == KeyName::F(4) && !mods.alt && !mods.ctrl && !mods.control;
+        if self.is_open() {
+            match key {
+                _ if alt_arrow || f4 => {
+                    return if self.highlighted().is_some() {
+                        self.commit_highlight()
+                    } else {
+                        self.close();
+                        Outcome::Closed
+                    };
+                }
+                KeyName::Escape if plain => {
+                    self.close();
+                    return Outcome::Closed;
+                }
+                KeyName::Tab => {
+                    self.close();
+                    return Outcome::Unused;
+                }
+                KeyName::Enter if plain => {
+                    if self.highlighted().is_some() {
+                        return self.commit_highlight();
+                    }
+                    self.close();
+                    return Outcome::Committed;
+                }
+                KeyName::Up | KeyName::Down if plain => {
+                    let n = self.shown.len();
+                    let Some(menu) = self.menu.as_mut() else {
+                        return Outcome::None;
+                    };
+                    let to = match (key, menu.hover) {
+                        (KeyName::Down, None) => 0,
+                        (KeyName::Down, Some(k)) => (k + 1).min(n.saturating_sub(1)),
+                        (_, None) => n.saturating_sub(1),
+                        (_, Some(k)) => k.saturating_sub(1),
+                    };
+                    return if menu.hover != Some(to) && menu.highlight(to) {
+                        Outcome::Redraw
+                    } else {
+                        Outcome::None
+                    };
+                }
+                KeyName::PageUp | KeyName::PageDown => return Outcome::None,
+                _ => {}
+            }
+        } else {
+            if alt_arrow || f4 || (plain && matches!(key, KeyName::Up | KeyName::Down)) {
+                return self.open(field);
+            }
+            if plain && *key == KeyName::Enter {
+                return Outcome::Committed;
+            }
+        }
+        match key {
+            KeyName::Enter | KeyName::Escape | KeyName::Tab | KeyName::Up | KeyName::Down => {
+                Outcome::Unused
+            }
+            _ => match self.field.handle_key(key, mods, typed, clipboard) {
+                Some(true) => {
+                    self.open_matching(field, None);
+                    Outcome::Edited(true)
+                }
+                Some(false) => Outcome::Edited(false),
+                None => Outcome::Unused,
+            },
+        }
+    }
+
+    /// Where the text is drawn: [`PAD`] in from the left, short of the arrow button.
+    pub fn text_rect(&self, r: Rect) -> Rect {
+        Rect::new(r.x + PAD, r.y, (r.w - PAD - ARROW_W).max(0.0), r.h)
+    }
+
+    /// The arrow button: [`ARROW_W`] wide at the right of `r` (narrower when `r` is).
+    pub fn arrow_rect(&self, r: Rect) -> Rect {
+        let w = ARROW_W.min(r.w.max(0.0));
+        Rect::new(r.right() - w, r.y, w, r.h.max(0.0))
+    }
+
+    /// What a point in `r` is over, changing nothing.
+    pub fn hit(&self, r: Rect, x: f32, y: f32) -> Hit {
+        if !usable(r) || !r.contains(x, y) {
+            Hit::Outside
+        } else if self.arrow_rect(r).contains(x, y) {
+            Hit::Arrow
+        } else {
+            Hit::Text
+        }
+    }
+
+    /// The frame and shaped text geometry for [`crate::textfield::FieldInput`], with `scale`
+    /// from the painter; the arrow button is left out.
+    pub fn input_area(&self, r: Rect, scale: f32) -> FieldArea {
+        let r = if usable(r) { r } else { Rect::default() };
+        let frame = Rect::new(r.x, r.y, (r.w - ARROW_W).max(0.0), r.h);
+        FieldArea::new(
+            frame,
+            FieldHit {
+                area: self.text_rect(r),
+                face: Face::Ui,
+                size: TEXT,
+                scale,
+            },
+        )
+    }
+
+    /// The pointer moved: an open list's highlight follows it, and is dropped off the list (so
+    /// Enter then commits the typed text), as [`Menu::route_pointer`] does. `true` when it
+    /// changed.
+    pub fn pointer(&mut self, x: f32, y: f32) -> bool {
+        match &mut self.menu {
+            Some(menu) if x.is_finite() && y.is_finite() => menu.pointer(x, y),
+            _ => false,
+        }
+    }
+
+    /// A primary press at `(x, y)`; `field` is where the field is. On an open list's row the
+    /// row is remembered for the release ([`Outcome::Redraw`]). On the arrow button the list
+    /// opens or closes ([`Outcome::Opened`], [`Outcome::Closed`]) and the button is held. On
+    /// the text, [`Outcome::Unused`] and the list stays: give the press to the field's input.
+    /// Anywhere else an open list closes ([`Outcome::Closed`]); a closed one answers
+    /// [`Outcome::Unused`].
+    pub fn press(&mut self, field: Rect, x: f32, y: f32) -> Outcome {
+        self.arrow_held = false;
+        self.menu_pressed = None;
+        if let Some(menu) = &mut self.menu
+            && x.is_finite()
+            && y.is_finite()
+            && menu.contains(x, y)
+        {
+            menu.pointer(x, y);
+            self.menu_pressed = menu.hover;
+            return Outcome::Redraw;
+        }
+        match self.hit(field, x, y) {
+            Hit::Arrow => {
+                self.arrow_held = true;
+                if self.close() {
+                    Outcome::Closed
+                } else {
+                    match self.open(field) {
+                        Outcome::Opened => Outcome::Opened,
+                        _ => Outcome::Redraw,
+                    }
+                }
+            }
+            Hit::Text => Outcome::Unused,
+            Hit::Outside => {
+                if self.close() {
+                    Outcome::Closed
+                } else {
+                    Outcome::Unused
+                }
+            }
+        }
+    }
+
+    /// The button-up at `(x, y)`. On the row the press went down on, that suggestion is
+    /// committed ([`Outcome::Committed`]). A held arrow button is let go
+    /// ([`Outcome::Redraw`]). Otherwise [`Outcome::Unused`].
+    pub fn release(&mut self, x: f32, y: f32) -> Outcome {
+        let pressed = self.menu_pressed.take();
+        if let Some(menu) = &mut self.menu
+            && pressed.is_some()
+        {
+            if x.is_finite() && y.is_finite() {
+                menu.pointer(x, y);
+            }
+            if menu.hover == pressed {
+                return self.commit_highlight();
+            }
+            return Outcome::None;
+        }
+        if std::mem::take(&mut self.arrow_held) {
+            return Outcome::Redraw;
+        }
+        Outcome::Unused
+    }
+
+    /// Whether a press on the arrow button is held: draw it pressed.
+    pub fn arrow_held(&self) -> bool {
+        self.arrow_held
+    }
+
+    /// The wheel turned by `dy` logical px over `(x, y)`: an open list under the pointer
+    /// scrolls. `true` when it moved.
+    pub fn wheel(&mut self, x: f32, y: f32, dy: f32) -> bool {
+        match &mut self.menu {
+            Some(menu) if dy.is_finite() && menu.contains(x, y) => menu.scroll_by(dy),
+            _ => false,
+        }
+    }
+
+    /// Drops a press under way (the window lost the pointer); the list stays open. `true` when
+    /// there was one.
+    pub fn cancel(&mut self) -> bool {
+        let had = self.arrow_held || self.menu_pressed.is_some();
+        self.arrow_held = false;
+        self.menu_pressed = None;
+        had
+    }
+
+    /// Everything [`draw_combo`] can paint for a field in `r`: the box and the error band (not
+    /// the list: [`Menu::drawn_bounds`]). `None` when `r` cannot be drawn.
+    pub fn damage_rect(&self, r: Rect) -> Option<Rect> {
+        if !usable(r) {
+            return None;
+        }
+        let band = if self.error.is_some() { ERROR_H } else { 0.0 };
+        Some(Rect::new(r.x, r.y, r.w, r.h + band))
+    }
+
+    fn commit_highlight(&mut self) -> Outcome {
+        if let Some(i) = self.highlighted() {
+            let text = self.suggestions[i].clone();
+            self.field.set_text(&text);
+        }
+        self.close();
+        Outcome::Committed
+    }
+
+    /// The field's rectangle an open list was placed by.
+    fn menu_field(&self) -> Option<Rect> {
+        match self.menu.as_ref()?.around? {
+            Around::Clear(a) => Some(Rect::new(a.x, a.y + MENU_GAP, a.w, a.h - 2.0 * MENU_GAP)),
+            _ => None,
+        }
+    }
+
+    /// Opens (or rebuilds) the list on every suggestion, `exact` highlighted.
+    fn show_all(&mut self, field: Rect, exact: Option<usize>) {
+        let n = self.suggestions.len();
+        // Keep the exact one in the list even past MAX_ROWS.
+        let start = exact.map_or(0, |e| e.saturating_sub(MAX_ROWS - 1));
+        self.shown = (start..n.min(start + MAX_ROWS)).collect();
+        let row = exact.and_then(|e| self.shown.iter().position(|&k| k == e));
+        self.build(field, row);
+        self.all = self.menu.is_some();
+    }
+
+    /// Opens (or rebuilds) the list on the matches of the text, or closes it when none match.
+    fn open_matching(&mut self, field: Rect, highlight: Option<usize>) {
+        self.all = false;
+        self.shown = self.matches(self.field.text());
+        if self.shown.is_empty() {
+            self.close();
+        } else {
+            self.build(field, highlight);
+        }
+    }
+
+    fn build(&mut self, field: Rect, highlight: Option<usize>) {
+        if self.shown.is_empty() || !usable(field) {
+            self.close();
+            return;
+        }
+        let items: Vec<Item<usize>> = self
+            .shown
+            .iter()
+            .map(|&k| Item::new(k, self.suggestions[k].clone()))
+            .collect();
+        let mut menu = Menu::new(items, field.x, field.bottom(), false).min_width(field.w);
+        menu.set_around(Around::Clear(anchor(field)));
+        menu.set_high_contrast(self.high_contrast);
+        if let Some(row) = highlight {
+            menu.highlight(row);
+        }
+        self.menu_pressed = None;
+        self.menu = Some(menu);
+    }
+}
+
+fn clean<S: Into<String>>(suggestions: impl IntoIterator<Item = S>) -> Vec<String> {
+    suggestions
+        .into_iter()
+        .map(Into::into)
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
+fn anchor(field: Rect) -> Rect {
+    Rect::new(
+        field.x,
+        field.y - MENU_GAP,
+        field.w,
+        field.h + 2.0 * MENU_GAP,
+    )
+}
+
+fn usable(r: Rect) -> bool {
+    r.w > 0.0
+        && r.h > 0.0
+        && [r.x, r.y, r.w, r.h, r.right(), r.bottom()]
+            .into_iter()
+            .all(f32::is_finite)
+}
+
+/// How the combo box's field is drawn just now, from the caller's own state.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Look {
+    /// The keyboard is on it: the accent edge and bottom line, as the framed field draws them.
+    pub focused: bool,
+    /// It cannot be used: the frame is the line, the text and arrow faint.
+    pub disabled: bool,
+    /// The pointer is over the arrow button: the hover fill.
+    pub hovered_arrow: bool,
+    /// The palette is a high-contrast one, as [`crate::controls::field::Look::high_contrast`].
+    pub high_contrast: bool,
+}
+
+/// Draws the field in `r`: the frame as [`crate::controls::field::draw`] draws it, the text
+/// (or the placeholder), the arrow button (hover and held fills; the chevron points up while
+/// the list is open), and the error message under the box. `caret_on` as for the framed field.
+/// The list is drawn separately, last, with [`draw_combo_menu`].
+pub fn draw_combo(
+    p: &mut Painter,
+    pal: &Palette,
+    r: Rect,
+    combo: &mut ComboBox,
+    look: Look,
+    caret_on: bool,
+) {
+    if !usable(r) {
+        return;
+    }
+    let hc = crate::controls::button::high_contrast(pal, look.high_contrast);
+    let ink = error_ink(pal, hc);
+    let edge = if look.disabled {
+        pal.line
+    } else if combo.error.is_some() {
+        ink
+    } else if look.focused {
+        pal.accent
+    } else if hc {
+        pal.line
+    } else {
+        crate::tokens::legible(mix(pal.line, pal.text, 0.3), pal.field, 3.0)
+    };
+    p.frame(r, RADIUS, pal.field, edge);
+    let a = combo.arrow_rect(r);
+    let fill = Rect::new(
+        a.x + 3.0,
+        a.y + 3.0,
+        (a.w - 6.0).max(0.0),
+        (a.h - 6.0).max(0.0),
+    );
+    if !look.disabled {
+        if combo.arrow_held {
+            p.rbox(fill, 3.0, pal.press);
+        } else if look.hovered_arrow {
+            p.rbox(fill, 3.0, pal.hover);
+        }
+    }
+    let chevron = if look.disabled {
+        pal.faint
+    } else if look.hovered_arrow || combo.arrow_held {
+        pal.text
+    } else {
+        pal.muted
+    };
+    let icon = if combo.is_open() {
+        glyph::UP
+    } else {
+        glyph::DOWN
+    };
+    p.icon(icon, 12.0, a.cx(), a.cy(), chevron);
+    if look.focused && !look.disabled {
+        let px = 2.0f32.min((r.h / 2.0).max(0.0));
+        let corner = RADIUS.min(r.w / 2.0);
+        p.fill(
+            Rect::new(
+                r.x + corner,
+                (r.bottom() - p.px() - px).max(r.y),
+                (r.w - 2.0 * corner).max(0.0),
+                px,
+            ),
+            edge,
+        );
+    }
+    let colors = FieldColors {
+        text: if look.disabled { pal.faint } else { pal.text },
+        placeholder: if look.disabled { pal.faint } else { pal.muted },
+        selection: pal.selection,
+        caret: if look.disabled { pal.faint } else { pal.text },
+    };
+    let area = combo.text_rect(r);
+    let focused = look.focused && !look.disabled;
+    let ComboBox {
+        field, placeholder, ..
+    } = &mut *combo;
+    field.draw(
+        p,
+        area,
+        Face::Ui,
+        TEXT,
+        &colors,
+        placeholder,
+        focused,
+        caret_on,
+    );
+    if let Some(message) = combo.error.as_deref() {
+        let cy = r.bottom() + ERROR_H / 2.0;
+        p.icon(glyph::WARN, 12.0, r.x + 7.0, cy, ink);
+        p.text(
+            Face::Ui,
+            ERROR_TEXT,
+            r.x + 17.0,
+            cy,
+            message,
+            ink,
+            (r.w - 17.0).max(0.0),
+        );
+    }
+}
+
+/// [`draw_combo`] with a caret that blinks at the system's rate, as
+/// [`crate::controls::field::draw_blinking`] does.
+#[allow(clippy::too_many_arguments)] // drawing call: a rectangle, the model and its style
+pub fn draw_combo_blinking(
+    p: &mut Painter,
+    pal: &Palette,
+    anim: &mut Animator,
+    id: impl AsId,
+    blink: Option<Duration>,
+    r: Rect,
+    combo: &mut ComboBox,
+    look: Look,
+) {
+    let caret_on = combo
+        .field
+        .blink_caret(anim, id, blink, look.focused && !look.disabled);
+    draw_combo(p, pal, r, combo, look, caret_on);
+}
+
+/// Draws the open list inside `area` (the window), over everything else: draw it last. Placing
+/// it sets its rectangle for the pointer. A closed combo box draws nothing.
+pub fn draw_combo_menu(p: &mut Painter, pal: &Palette, combo: &mut ComboBox, area: Rect) {
+    if let Some(menu) = &mut combo.menu {
+        menu.draw_in(p, pal, area);
+    }
+}
+
+#[cfg(test)]
+#[path = "combo_tests.rs"]
+mod tests;
