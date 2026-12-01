@@ -245,8 +245,15 @@ pub(super) fn another_accounts(file: &std::fs::File) -> io::Result<bool> {
             // SAFETY: both identifiers are valid for the length of the call, which only reads them.
             unsafe { EqualSid(owner, user) != 0 }
         });
-        if !matches!(is_user, Ok(false)) {
-            return false;
+        match is_user {
+            Ok(true) => return false,
+            Ok(false) => {}
+            // Who this process acts as could not be asked, so whether the owner is that user
+            // is not known: the system not saying, like a lookup that fails.
+            Err(e) => {
+                lookup = Err(e);
+                return false;
+            }
         }
         lookup = is_a_user(owner);
         matches!(lookup, Ok(true)) && !is_in_token(owner)
