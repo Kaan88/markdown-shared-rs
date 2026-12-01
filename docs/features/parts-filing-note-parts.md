@@ -7,6 +7,14 @@ supplies their headings, and keeps the source and numbered destinations in the s
 reading the answer. `split::answer::check_ranges` uses the split's block boundaries but returns
 strict range results per answer entry. The existing split plan still takes its original route.
 
+A range's ends snap to block edges, and for filing (not for the split or `check_ranges`) each
+list item is a block of its own: an item no deeper than the first item of its run starts a
+block, keeping its continuation lines and deeper items, so a tight list of notes is filed item
+by item instead of as one paragraph. An item that would start a new list must be able to
+interrupt a paragraph as in CommonMark (some text after the marker, and numbered 1 if
+ordered), so "born in" over "1984. He" stays one paragraph. Items inside block quotes are not
+seen, and a fence indented four columns or more inside a nested item is not a fence here.
+
 The plan has separate ticks for source ranges and new headings, whose words may be renamed.
 The preview and proof preserve every original destination byte, including trailing blank lines
 that follow an append. Only source lines, separating breaks, and the exact regenerated lines

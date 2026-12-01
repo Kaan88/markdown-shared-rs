@@ -9,9 +9,11 @@ use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::Path;
 use std::ptr::{null, null_mut};
-use windows_sys::Win32::Foundation::{ERROR_INVALID_DATA, ERROR_SUCCESS, LocalFree, NTE_BAD_DATA};
+use windows_sys::Win32::Foundation::{
+    ERROR_INVALID_DATA, ERROR_NONE_MAPPED, ERROR_SUCCESS, GetLastError, LocalFree, NTE_BAD_DATA,
+};
 use windows_sys::Win32::Security::Authorization::{
-    GetNamedSecurityInfoW, SE_FILE_OBJECT, SetNamedSecurityInfoW,
+    GetSecurityInfo, SE_FILE_OBJECT, SetNamedSecurityInfoW,
 };
 use windows_sys::Win32::Security::Cryptography::{
     CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData, CryptUnprotectData,
@@ -135,26 +137,41 @@ fn wide(path: &Path) -> io::Result<Vec<u16>> {
     Ok(wide)
 }
 
-/// Gives `ask` the identifier of the owner of the file `path`, and says what it answers (a
-/// `bool`, so that the identifier, good only inside the call, cannot escape).
-fn with_owner(path: &Path, ask: impl FnOnce(PSID) -> bool) -> io::Result<bool> {
-    let name = wide(path)?;
+/// Gives `ask` the identifier of the owner of the open file `file` (that very file, not whatever
+/// its name has come to mean since it was opened), and says what it answers (a `bool`, so that
+/// the identifier, good only inside the call, cannot escape).
+fn with_owner_of_open(file: &std::fs::File, ask: impl FnOnce(PSID) -> bool) -> io::Result<bool> {
+    with_owner_by(
+        |owner, descriptor| {
+            // SAFETY: the handle is live (borrowed from `file`) and was opened with read access,
+            // which includes reading the owner; `owner` and `descriptor` are live and written by
+            // the call; what is not asked for may be null.
+            unsafe {
+                GetSecurityInfo(
+                    file.as_raw_handle(),
+                    SE_FILE_OBJECT,
+                    OWNER_SECURITY_INFORMATION,
+                    owner,
+                    null_mut(),
+                    null_mut(),
+                    null_mut(),
+                    descriptor,
+                )
+            }
+        },
+        ask,
+    )
+}
+
+/// Runs `get`, a call that writes the owner's identifier and the block that holds it and
+/// returns an error code, then gives the identifier to `ask` and frees the block.
+fn with_owner_by(
+    get: impl FnOnce(*mut PSID, *mut *mut core::ffi::c_void) -> u32,
+    ask: impl FnOnce(PSID) -> bool,
+) -> io::Result<bool> {
     let mut owner: PSID = null_mut();
     let mut descriptor = null_mut();
-    // SAFETY: `name` ends with a zero and lives through the call; `owner` and `descriptor` are
-    // live and written by it; what is not asked for may be null.
-    let code = unsafe {
-        GetNamedSecurityInfoW(
-            name.as_ptr(),
-            SE_FILE_OBJECT,
-            OWNER_SECURITY_INFORMATION,
-            &mut owner,
-            null_mut(),
-            null_mut(),
-            null_mut(),
-            &mut descriptor,
-        )
-    };
+    let code = get(&mut owner, &mut descriptor);
     if code != ERROR_SUCCESS {
         return Err(io::Error::from_raw_os_error(code as i32));
     }
@@ -170,8 +187,9 @@ fn with_owner(path: &Path, ask: impl FnOnce(PSID) -> bool) -> io::Result<bool> {
 }
 
 /// Whether `owner` is a user account (not a group, the system, a service, an alias or an
-/// identifier that resolves to nothing).
-fn is_a_user(owner: PSID) -> bool {
+/// identifier that resolves to nothing). `Err` when the lookup failed for a reason that says
+/// nothing about the identifier.
+fn is_a_user(owner: PSID) -> io::Result<bool> {
     // Names are at most 256 characters (a domain's, 255); the buffers hold them whole.
     let (mut name, mut domain) = ([0u16; 512], [0u16; 512]);
     let (mut name_len, mut domain_len, mut kind) = (name.len() as u32, domain.len() as u32, 0);
@@ -188,7 +206,18 @@ fn is_a_user(owner: PSID) -> bool {
             &mut kind,
         )
     };
-    ok != 0 && kind == SidTypeUser
+    if ok != 0 {
+        return Ok(kind == SidTypeUser);
+    }
+    // SAFETY: reads the calling thread's last error, with no argument.
+    match unsafe { GetLastError() } {
+        // The identifier is nobody's: no account of that name exists (the user's own from
+        // before a reinstall), which is an answer.
+        ERROR_NONE_MAPPED => Ok(false),
+        // Anything else (a domain controller that cannot be reached, a refused call) is the
+        // system not saying, which is not "not a user".
+        code => Err(io::Error::from_raw_os_error(code as i32)),
+    }
 }
 
 /// Whether the token this process acts as holds `owner` among its groups (its SID history, the
@@ -201,21 +230,28 @@ fn is_in_token(owner: PSID) -> bool {
     ok != 0 && member != 0
 }
 
-/// Whether the file `path` is another account's: its owner resolves to a user account, which
+/// Whether the open file `file` is another account's: its owner resolves to a user account, which
 /// is not the user this process acts as and is not among the token's groups. Everything else
 /// is not told to be another's, so it is counted as any unreadable key: the system and its
 /// installer (the owner of a file an elevated process wrote), a group such as the
 /// Administrators, an identifier that no longer resolves (the user's own from before a
 /// reinstall) and one in the token's SID history. Otherwise such a key would never be set
-/// aside and the account would stay unsigned for good.
-pub(super) fn another_accounts(path: &Path) -> io::Result<bool> {
-    with_owner(path, |owner| {
+/// aside and the account would stay unsigned for good. An error is the system not saying who
+/// owns it, which is not an answer either way.
+pub(super) fn another_accounts(file: &std::fs::File) -> io::Result<bool> {
+    let mut lookup = Ok(false);
+    let another = with_owner_of_open(file, |owner| {
         let is_user = with_user(|user| {
             // SAFETY: both identifiers are valid for the length of the call, which only reads them.
             unsafe { EqualSid(owner, user) != 0 }
         });
-        matches!(is_user, Ok(false)) && is_a_user(owner) && !is_in_token(owner)
-    })
+        if !matches!(is_user, Ok(false)) {
+            return false;
+        }
+        lookup = is_a_user(owner);
+        matches!(lookup, Ok(true)) && !is_in_token(owner)
+    })?;
+    lookup.map(|_| another)
 }
 
 /// Makes the user this process acts as the owner of the file `path`. An elevated process's
@@ -381,14 +417,15 @@ mod tests {
 
     /// A file made the user's own is the user's; the system's own programs, which belong to the
     /// system's installer (not a user account), are not told to be another account's; a file
-    /// that is not there is an error, which the caller counts as not another's.
+    /// that is not there cannot be opened.
     #[test]
     fn a_file_is_told_from_another_accounts_by_its_owner() {
         let path =
             std::env::temp_dir().join(format!("mdshared-runs-key-owner-{}", std::process::id()));
         std::fs::write(&path, "x").expect("written");
         own(&path).expect("owned");
-        let user_is_owner = with_owner(&path, |owner| {
+        let open = |p: &Path| std::fs::File::open(p).expect("opened");
+        let user_is_owner = with_owner_of_open(&open(&path), |owner| {
             // SAFETY: both identifiers are valid for the length of the call.
             matches!(
                 with_user(|user| unsafe { EqualSid(owner, user) != 0 }),
@@ -396,31 +433,29 @@ mod tests {
             )
         });
         assert!(user_is_owner.expect("asked"));
-        assert!(!another_accounts(&path).expect("asked"));
+        assert!(!another_accounts(&open(&path)).expect("asked"));
         let system = std::env::var_os("SystemRoot").expect("the system's folder");
         let notepad = Path::new(&system).join("System32").join("notepad.exe");
-        assert!(!another_accounts(&notepad).expect("asked"));
+        assert!(!another_accounts(&open(&notepad)).expect("asked"));
         std::fs::remove_file(&path).expect("removed");
-        assert!(another_accounts(&path).is_err());
         assert!(own(&path).is_err());
-        assert!(another_accounts(Path::new("a\0b")).is_err());
     }
 
     /// The user's own account is a user, and is in its own token; the Administrators are not a
     /// user; an identifier that is nobody's resolves to nothing.
     #[test]
     fn only_a_user_account_outside_the_token_counts_as_another() {
-        let own_is_a_user = with_user(is_a_user).expect("asked");
+        let own_is_a_user = with_user(|u| is_a_user(u).expect("asked")).expect("asked");
         assert!(own_is_a_user);
         assert!(with_user(is_in_token).expect("asked"));
         // S-1-5-32-544, the Administrators: a group.
         let admins = sid_of(&[1, 5, 0, 0, 0, 0, 0, 5, 32, 0, 0, 0, 32, 2, 0, 0]);
-        assert!(!is_a_user(admins.as_ptr() as PSID));
+        assert!(!is_a_user(admins.as_ptr() as PSID).expect("asked"));
         // S-1-5-21-1-2-3-999999: a domain user identifier that no machine knows.
         let nobody = sid_of(&[
             1, 5, 0, 0, 0, 0, 0, 5, 21, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0, 63, 66, 15, 0,
         ]);
-        assert!(!is_a_user(nobody.as_ptr() as PSID));
+        assert!(!is_a_user(nobody.as_ptr() as PSID).expect("nobody's is an answer"));
     }
 
     /// A security identifier from its bytes, aligned for the system.

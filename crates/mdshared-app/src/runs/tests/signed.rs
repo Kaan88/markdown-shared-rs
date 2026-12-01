@@ -846,6 +846,7 @@ fn an_unsigned_undo_removes_nothing_through_a_link_put_there_after_the_plan() {
     // an unsigned record does not follow it.
     let mut bin = seal::ConfinedDelete {
         library: &r.library,
+        root: crate::runs::confined::Root::pin(&r.library),
         home: None,
     };
     let swap = {
@@ -867,6 +868,7 @@ fn an_unsigned_undo_removes_nothing_through_a_link_put_there_after_the_plan() {
     assert!(outside.join("trip.md").is_file());
     let mut with_home = seal::ConfinedDelete {
         library: &r.library,
+        root: crate::runs::confined::Root::pin(&r.library),
         home: Some(outside.clone()),
     };
     with_home

@@ -20,7 +20,7 @@ path = "examples/crash.rs"
 required-features = ["full"]
 
 [dependencies]
-notify = { version = "=8.2.1", default-features = false, optional = true }
+notify = { version = "=9.0.0", default-features = false, optional = true }
 
 # Use the workspace's existing libc version for Unix file flags and handle operations.
 [target.'cfg(unix)'.dependencies]
@@ -57,4 +57,4 @@ windows-sys = { version = "=0.59.0", features = ["Win32_Graphics_Gdi", "Win32_St
 
 # macOS: the FSEvents backend (Linux uses inotify, Windows ReadDirectoryChangesW, with no feature).
 [target.'cfg(target_os = "macos")'.dependencies]
-notify = { version = "=8.2.1", default-features = false, features = ["macos_fsevent"], optional = true }
+notify = { version = "=9.0.0", default-features = false, features = ["macos_fsevent"], optional = true }
