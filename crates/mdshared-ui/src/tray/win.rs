@@ -40,6 +40,7 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use mdshared_text::image::Image;
+use windows_sys::Win32::Foundation::ERROR_CLASS_ALREADY_EXISTS;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateBitmap, CreateDIBSection, DIB_RGB_COLORS,
@@ -52,12 +53,13 @@ use windows_sys::Win32::UI::Shell::{
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CREATESTRUCTW, ChangeWindowMessageFilterEx, CopyIcon, CreateIconIndirect,
     CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyMenu, DestroyWindow,
-    DispatchMessageW, EndMenu, GWLP_USERDATA, GetCursorPos, GetMessageW, GetSystemMetrics,
-    GetWindowLongPtrW, HICON, HMENU, ICONINFO, MF_CHECKED, MF_GRAYED, MF_SEPARATOR, MF_STRING, MSG,
-    MSGFLT_ALLOW, PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW,
-    SM_CXSMICON, SetForegroundWindow, SetWindowLongPtrW, TPM_NONOTIFY, TPM_RETURNCMD,
-    TPM_RIGHTBUTTON, TrackPopupMenuEx, TranslateMessage, WM_APP, WM_CONTEXTMENU, WM_DESTROY,
-    WM_MBUTTONUP, WM_NCCREATE, WM_NULL, WNDCLASSW, WS_OVERLAPPED,
+    DispatchMessageW, EndMenu, GWLP_USERDATA, GetClassInfoExW, GetCursorPos, GetMessageW,
+    GetSystemMetrics, GetWindowLongPtrW, HICON, HMENU, ICONINFO, IsWindow, MF_CHECKED, MF_GRAYED,
+    MF_SEPARATOR, MF_STRING, MSG, MSGFLT_ALLOW, PostMessageW, PostQuitMessage, RegisterClassW,
+    RegisterWindowMessageW, SM_CXSMICON, SetForegroundWindow, SetWindowLongPtrW, TPM_NONOTIFY,
+    TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenuEx, TranslateMessage, WM_APP, WM_CLOSE,
+    WM_CONTEXTMENU, WM_DESTROY, WM_LBUTTONUP, WM_MBUTTONUP, WM_NCCREATE, WM_NULL, WM_RBUTTONUP,
+    WNDCLASSEXW, WNDCLASSW, WS_OVERLAPPED,
 };
 
 use super::{Entry, Event, Identity, Inbox, marked, tooltip_units};
@@ -136,7 +138,21 @@ struct State {
     taskbar_created: u32,
     hicon: Cell<HICON>,
     added: Cell<bool>,
+    /// Whether the shell took `NOTIFYICON_VERSION_4`; when it refused, its callbacks come in
+    /// the old form and are read so ([`decode`]).
+    version4: Cell<bool>,
     reentry: Reentry,
+}
+
+impl Drop for State {
+    fn drop(&mut self) {
+        let icon = self.hicon.get();
+        if !icon.is_null() {
+            // SAFETY: the tray's own icon (made by `hicon`, or a `CopyIcon` copy); the state is
+            // dropped only by `run` after its loop, when the shell is no longer given it.
+            unsafe { DestroyIcon(icon) };
+        }
+    }
 }
 
 /// Who is inside the window's procedure, so the state is freed only when nobody is.
@@ -251,6 +267,7 @@ impl Icon {
             taskbar_created: 0,
             hicon: Cell::new(std::ptr::null_mut()),
             added: Cell::new(false),
+            version4: Cell::new(false),
             reentry: Reentry::default(),
         };
         let thread = std::thread::Builder::new()
@@ -403,27 +420,78 @@ impl<T> Await<T> {
     }
 }
 
-/// The window's thread: makes the window, adds the icon, answers `tx`, and runs the loop. When
-/// the caller stopped waiting, the loop runs only to take the icon away again and end.
-fn run(state: State, tx: Deliver<io::Result<isize>>) {
-    let class = wide("mdshared-tray");
+/// The tray's window class, registered once by this copy of the toolkit; its atom, or the
+/// error. The name holds the address of this copy's window procedure, so another copy of the
+/// toolkit in the same process (another version linked in) registers a class of its own, and
+/// its windows never hand their state to this copy's procedure, nor this copy's to its. A class
+/// of that name already there is used only when its procedure is this copy's `proc_` (this
+/// copy, unloaded and loaded again at the same address); otherwise it is refused. A failure is
+/// not kept: the next tray tries again.
+fn class() -> io::Result<u16> {
+    static CLASS: Mutex<u16> = Mutex::new(0);
+    let mut atom = CLASS.lock().unwrap_or_else(PoisonError::into_inner);
+    if *atom != 0 {
+        return Ok(*atom);
+    }
+    let name = wide(&class_name(proc_ as *const () as usize));
     let wc = WNDCLASSW {
         lpfnWndProc: Some(proc_),
-        lpszClassName: class.as_ptr(),
+        lpszClassName: name.as_ptr(),
         // SAFETY: an all-zero WNDCLASSW is valid for the fields not set.
         ..unsafe { std::mem::zeroed() }
     };
-    // SAFETY: `wc` and the class name outlive the call. A second tray finds the class there
-    // already; that failure is harmless and the window below is made all the same.
-    unsafe { RegisterClassW(&wc) };
+    // SAFETY: `wc` and the name outlive the call; the system copies the name.
+    let made = unsafe { RegisterClassW(&wc) };
+    if made != 0 {
+        *atom = made;
+        return Ok(made);
+    }
+    let e = io::Error::last_os_error();
+    if e.raw_os_error() != Some(ERROR_CLASS_ALREADY_EXISTS as i32) {
+        return Err(e);
+    }
+    // SAFETY: an all-zero WNDCLASSEXW is valid as the answer's place; its size is set, and the
+    // name outlives the call.
+    let (found, info) = unsafe {
+        let mut info: WNDCLASSEXW = std::mem::zeroed();
+        info.cbSize = std::mem::size_of::<WNDCLASSEXW>() as u32;
+        (
+            GetClassInfoExW(std::ptr::null_mut(), name.as_ptr(), &mut info),
+            info,
+        )
+    };
+    let ours =
+        info.lpfnWndProc.map(|p| p as *const () as usize) == Some(proc_ as *const () as usize);
+    if found == 0 || !ours {
+        return Err(io::Error::other(
+            "the tray's window class is taken by another procedure",
+        ));
+    }
+    *atom = found as u16;
+    Ok(*atom)
+}
+
+/// The class name for a window procedure at `address`.
+fn class_name(address: usize) -> String {
+    format!("mdshared-tray-{address:x}")
+}
+
+/// Makes the hidden window with `state`. The state is the caller's to free (with
+/// `Box::from_raw`), and only once no call of the window's procedure can be inside it: after the
+/// window's loop has ended, or when no loop ran. The window keeps a pointer to it in its user
+/// data until WM_DESTROY.
+fn make_window(state: State) -> io::Result<(HWND, *mut State)> {
+    let class = class()?;
     let title = wide("");
     let state = Box::into_raw(Box::new(state));
-    // SAFETY: the class is registered; `state` is handed to WM_NCCREATE, which keeps it in the
-    // window, and is freed at WM_DESTROY.
+    // SAFETY: the class is registered by this copy (`class`), so its procedure is `proc_`, which
+    // reads `state` as a `State`; `state` is handed to WM_NCCREATE, which keeps it in the
+    // window, and outlives the window (see above). An atom stands for the class name
+    // (MAKEINTATOM).
     let hwnd = unsafe {
         CreateWindowExW(
             0,
-            class.as_ptr(),
+            class as usize as *const u16,
             title.as_ptr(),
             WS_OVERLAPPED,
             0,
@@ -440,9 +508,40 @@ fn run(state: State, tx: Deliver<io::Result<isize>>) {
         let e = io::Error::last_os_error();
         // SAFETY: the window was not made, so nothing else holds `state`.
         drop(unsafe { Box::from_raw(state) });
-        _ = tx.deliver(Err(e));
-        return;
+        return Err(e);
     }
+    Ok((hwnd, state))
+}
+
+/// The window's thread: makes the window, adds the icon, answers `tx`, and runs the loop. When
+/// the caller stopped waiting, the loop runs only to take the icon away again and end. The
+/// state is freed here, after the loop: never inside a call of the window's procedure.
+fn run(state: State, tx: Deliver<io::Result<isize>>) {
+    let (hwnd, state) = match make_window(state) {
+        Ok(made) => made,
+        Err(e) => {
+            _ = tx.deliver(Err(e));
+            return;
+        }
+    };
+    serve(hwnd, state, tx);
+    // The loop can end on a WM_QUIT the window did not post (another thread's, or a failed
+    // GetMessageW): the window is taken down now, so WM_DESTROY deletes a shown icon and
+    // clears the window's pointer to the state before the state goes.
+    // SAFETY: the window is ours, on this thread, and no call of its procedure is inside.
+    unsafe {
+        if IsWindow(hwnd) != 0 {
+            DestroyWindow(hwnd);
+        }
+    }
+    // SAFETY: the loop has ended (or never ran), so no call of the window's procedure is inside
+    // the state, and the window is destroyed (just above, if not before), so none is to come:
+    // WM_DESTROY cleared its pointer to it.
+    drop(unsafe { Box::from_raw(state) });
+}
+
+/// `run` with its window made: returns once the window is destroyed and its loop ended.
+fn serve(hwnd: HWND, state: *mut State, tx: Deliver<io::Result<isize>>) {
     // SAFETY: the window is ours and the state is alive (WM_NCCREATE ran). Explorer's
     // TaskbarCreated is let through to an elevated process; a failure leaves the filter as it
     // was, which is harmless for a process that is not elevated.
@@ -463,7 +562,7 @@ fn run(state: State, tx: Deliver<io::Result<isize>>) {
         add(hwnd, s)
     };
     if let Err(e) = added {
-        // SAFETY: the window is ours; WM_DESTROY frees `state`.
+        // SAFETY: the window is ours, and no call of its procedure is inside.
         unsafe { DestroyWindow(hwnd) };
         _ = tx.deliver(Err(e));
         return;
@@ -472,7 +571,7 @@ fn run(state: State, tx: Deliver<io::Result<isize>>) {
         // Nobody holds the window: its loop deletes the icon at QUIT, destroys it, and ends.
         // Until then nothing it hears (a TaskbarCreated, say) wakes the application, which
         // never got this tray.
-        // SAFETY: the state is alive until WM_DESTROY, and the window is ours and alive.
+        // SAFETY: the state is alive until `run` frees it, and the window is ours and alive.
         unsafe {
             (*state).inbox.mute();
             PostMessageW(hwnd, QUIT, 0, 0);
@@ -558,7 +657,8 @@ unsafe fn add(hwnd: HWND, state: &State) -> io::Result<()> {
     }
     d.Anonymous.uVersion = NOTIFYICON_VERSION_4;
     // SAFETY: as above.
-    unsafe { Shell_NotifyIconW(NIM_SETVERSION, &d) };
+    let v4 = unsafe { Shell_NotifyIconW(NIM_SETVERSION, &d) } != 0;
+    state.version4.set(v4);
     state.added.set(true);
     Ok(())
 }
@@ -604,7 +704,8 @@ unsafe fn restore(hwnd: HWND, state: &State) {
         // Asked after a change too: the shell that kept the icon may not keep its version.
         d.Anonymous.uVersion = NOTIFYICON_VERSION_4;
         // SAFETY: as above.
-        unsafe { Shell_NotifyIconW(NIM_SETVERSION, &d) };
+        let v4 = unsafe { Shell_NotifyIconW(NIM_SETVERSION, &d) } != 0;
+        state.version4.set(v4);
     }
     state.added.set(back != Back::Lost);
     state.inbox.set_shown(back != Back::Lost);
@@ -767,12 +868,30 @@ fn split(wparam: WPARAM, lparam: LPARAM) -> (u32, i32, i32) {
     (event, x, y)
 }
 
+/// A callback's event and anchor, read in the form the shell sends: version 4's (see [`split`])
+/// when it took that version, else the old one, where `lParam` is the mouse message alone and
+/// there is no anchor (`(0, 0)`, so the menu opens at the pointer). The old form's left and
+/// right button releases are given as version 4's select and context menu, so they are heard
+/// the same either way.
+fn decode(version4: bool, wparam: WPARAM, lparam: LPARAM) -> (u32, i32, i32) {
+    if version4 {
+        return split(wparam, lparam);
+    }
+    let event = match lparam as u32 {
+        WM_LBUTTONUP => NIN_SELECT,
+        WM_RBUTTONUP => WM_CONTEXTMENU,
+        m => m,
+    };
+    (event, 0, 0)
+}
+
 /// Runs `f`, and `None` when it panicked: the panic stops here.
 fn guarded<T>(f: impl FnOnce() -> T) -> Option<T> {
     catch_unwind(AssertUnwindSafe(f)).ok()
 }
 
-/// The window's state, or null before WM_NCCREATE and from WM_DESTROY on.
+/// The window's state, or null before WM_NCCREATE and from WM_DESTROY on. It is owned by
+/// `run`, which frees it only after the window's loop has ended.
 ///
 /// # Safety
 /// `hwnd` is the tray's window, on its own thread.
@@ -787,8 +906,8 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
         // The message panicked: it is dropped. The window is still taken down when it was
         // going, so the loop ends and dropping the tray does not wait forever.
         // SAFETY: the window is ours, on its thread. The state, when there is one, is alive:
-        // it is freed only at WM_DESTROY with nobody inside (see `Reentry`), and the panicking
-        // call's frame was dropped by the unwinding.
+        // `run` frees it only after the loop has ended, and the panicking call's frame was
+        // dropped by the unwinding.
         unsafe {
             match msg {
                 QUIT => {
@@ -806,9 +925,8 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
             }
         }
     });
-    // SAFETY: as above; every borrow of the state made by this call has ended here, so when
-    // nobody is inside, nothing refers to the state while the window is destroyed (which
-    // frees it at WM_DESTROY).
+    // SAFETY: as above; the state stays alive through the destroy (`run` frees it after the
+    // loop), and the window is ours, on its thread.
     unsafe {
         let state = state_of(hwnd);
         if !state.is_null() && (*state).reentry.take_quit() {
@@ -827,9 +945,9 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
 /// Called only from [`proc_`], on the window's thread.
 unsafe fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     // SAFETY (whole function): the state pointer is set at WM_NCCREATE from the Box made in
-    // `run`, used only on this thread, and freed once, at WM_DESTROY, and only when no call of
-    // the procedure is inside it (`Reentry::busy`). Below, the state is only borrowed shared and
-    // under a `Frame`, so a call entered again (from the menu's loop, or from a message sent
+    // `make_window`, used only on this thread, cleared at WM_DESTROY, and freed by `run` only
+    // after the window's loop has ended, when no call of the procedure is inside it. Below, the
+    // state is only borrowed shared and under a `Frame`, so a call entered again (from the menu's loop, or from a message sent
     // while the shell is asked) makes another shared borrow, never a second `&mut`, and cannot
     // free the state under the outer one.
     unsafe {
@@ -844,18 +962,18 @@ unsafe fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESUL
         if state.is_null() {
             return DefWindowProcW(hwnd, msg, wparam, lparam);
         }
+        if msg == WM_CLOSE {
+            // Not DefWindowProc's destroy: the tray is taken down by `QUIT` alone, once nobody
+            // is inside (another program asking every window to close, say, is ignored).
+            return 0;
+        }
         if msg == WM_DESTROY {
-            // Before any borrow: this call holds none while the state is freed.
+            // The state stays alive for calls still inside; `run` frees it after the loop. The
+            // icon goes with the window, if it is still shown.
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
-            if !(*state).reentry.busy() {
-                let s = Box::from_raw(state.cast_mut());
-                let icon = s.hicon.get();
-                if !icon.is_null() {
-                    DestroyIcon(icon);
-                }
+            if (*state).added.replace(false) {
+                Shell_NotifyIconW(NIM_DELETE, &bare(hwnd));
             }
-            // Otherwise (a destroy the tray did not ask for, from inside a call) the state is
-            // left alive for the outer calls and leaked: better than freeing it under them.
             PostQuitMessage(0);
             return 0;
         }
@@ -863,7 +981,7 @@ unsafe fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESUL
         let _frame = s.reentry.enter();
         match msg {
             CALLBACK => {
-                let (event, x, y) = split(wparam, lparam);
+                let (event, x, y) = decode(s.version4.get(), wparam, lparam);
                 match event {
                     NIN_SELECT | NIN_KEYSELECT => s.inbox.push(Event::Clicked),
                     WM_MBUTTONUP => s.inbox.push(Event::MiddleClicked),
@@ -1100,5 +1218,76 @@ mod tests {
                 .map(|e| e.kind()),
             Some(io::ErrorKind::InvalidInput)
         );
+    }
+
+    #[test]
+    fn an_old_form_callback_is_heard_as_version_4s() {
+        // Version 4 refused: lParam is the mouse message, wParam the icon's id.
+        assert_eq!(decode(false, 1, WM_LBUTTONUP as LPARAM), (NIN_SELECT, 0, 0));
+        assert_eq!(
+            decode(false, 1, WM_RBUTTONUP as LPARAM),
+            (WM_CONTEXTMENU, 0, 0)
+        );
+        assert_eq!(
+            decode(false, 1, WM_MBUTTONUP as LPARAM),
+            (WM_MBUTTONUP, 0, 0)
+        );
+        // Version 4 taken: read as `split` reads it.
+        let lparam = ((1u32 << 16) | WM_CONTEXTMENU) as LPARAM;
+        let wparam = (300usize << 16) | 20;
+        assert_eq!(decode(true, wparam, lparam), (WM_CONTEXTMENU, 20, 300));
+    }
+
+    #[test]
+    fn the_class_is_this_copys_own_and_registered_once() {
+        let name = class_name(proc_ as *const () as usize);
+        assert!(name.starts_with("mdshared-tray-") && name.len() > "mdshared-tray-".len());
+        assert_ne!(name, class_name(proc_ as *const () as usize + 16));
+        let atom = class().unwrap();
+        assert_ne!(atom, 0);
+        assert_eq!(class().unwrap(), atom);
+    }
+
+    #[test]
+    fn a_close_is_ignored_and_the_state_outlives_the_window() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{IsWindow, SendMessageW};
+        // On a thread of its own: the window's quit message goes to its thread's queue.
+        std::thread::spawn(|| {
+            let inbox = Inbox::new(Box::new(|| {}));
+            let state = State {
+                shared: Arc::new(Mutex::new(Shared {
+                    icon: None,
+                    tooltip: String::new(),
+                    menu: Vec::new(),
+                })),
+                inbox: inbox.clone(),
+                taskbar_created: 0,
+                hicon: Cell::new(std::ptr::null_mut()),
+                added: Cell::new(false),
+                version4: Cell::new(false),
+                reentry: Reentry::default(),
+            };
+            let (hwnd, state) = make_window(state).unwrap();
+            // SAFETY: the window is this thread's; the state is freed once, after it is gone.
+            unsafe {
+                SendMessageW(hwnd, WM_CLOSE, 0, 0);
+                assert_ne!(
+                    IsWindow(hwnd),
+                    0,
+                    "a close does not destroy the tray's window"
+                );
+                SendMessageW(hwnd, QUIT, 0, 0);
+                assert_eq!(IsWindow(hwnd), 0, "a quit does");
+                assert_eq!(
+                    Arc::strong_count(&inbox),
+                    2,
+                    "the state is not freed by the window"
+                );
+                drop(Box::from_raw(state));
+            }
+            assert_eq!(Arc::strong_count(&inbox), 1);
+        })
+        .join()
+        .unwrap();
     }
 }

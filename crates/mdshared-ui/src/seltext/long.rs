@@ -543,7 +543,7 @@ impl LongText {
         }
         let y = if y.is_nan() { 0.0 } else { f64::from(y) };
         let (para, _) = self.find(y * f64::from(p.scale));
-        self.around(p, model, para)
+        self.around(p, model, para, false)
     }
 
     /// The lines around the caret, for [`SelectableText::set_lines`] before a key: those of
@@ -564,7 +564,7 @@ impl LongText {
             return super::lines(p, pal, width, face, size, model);
         }
         let para = self.para_of(model.caret);
-        self.around(p, model, para)
+        self.around(p, model, para, true)
     }
 
     /// Where the caret is, in logical px from the top left of the text: one device px wide and
@@ -598,11 +598,27 @@ impl LongText {
         Some(Rect::new(x, line.y, 1.0 / p.scale, line.height))
     }
 
-    /// The lines of paragraph `para` and its neighbours. The paragraph's own top is by the
-    /// heights as they stand before any of the three is shaped, and the neighbours are placed
-    /// against it, so shaping one does not move the point asked about.
-    fn around(&mut self, p: &mut Painter, model: &SelectableText, para: usize) -> Vec<Line> {
+    /// The lines of paragraph `para` and its neighbours. With `settled` the paragraph before it
+    /// is measured first, because its height is part of where `para` starts: the top is then by
+    /// the heights as they stand once that is known, and shaping the other two (which do not lie
+    /// above `para`) cannot move it, so two asks in a row with nothing changed agree. That is for
+    /// the caret, which is asked about again and again, and must not be placed by an estimate once
+    /// and by the measure next time. Without it (a press, [`lines_at`](Self::lines_at)) the top
+    /// is by the heights as they stand before any of the three is shaped, which is where
+    /// [`draw`](Self::draw) put the paragraph on the screen the press came from, so the lines are
+    /// where the person pressed.
+    fn around(
+        &mut self,
+        p: &mut Painter,
+        model: &SelectableText,
+        para: usize,
+        settled: bool,
+    ) -> Vec<Line> {
         let scale = f64::from(p.scale);
+        let mut before = None;
+        if settled && para > 0 {
+            before = Some(self.shape(p, model, para - 1));
+        }
         let y = self.para_y(para);
         let mut out = Vec::new();
         let here = self.shape(p, model, para);
@@ -615,7 +631,10 @@ impl LongText {
             }));
         };
         if para > 0 {
-            let before = self.shape(p, model, para - 1);
+            let before = match before {
+                Some(before) => before,
+                None => self.shape(p, model, para - 1),
+            };
             push(&mut out, before.lines, y - before.height);
         }
         push(&mut out, here.lines, y);

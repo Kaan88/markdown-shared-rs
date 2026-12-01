@@ -27,8 +27,13 @@
 //! one the rule blocks, lets exactly those addresses on the proxy's port through. It then also
 //! tells libcurl to use that proxy for the transfer whatever `no_proxy` says (`CURLOPT_PROXY`,
 //! and `CURLOPT_NOPROXY` empty), so the exemption can never serve a direct connection to the
-//! proxy's port that a document asked for. No exemption is made for a URL that itself says it is
-//! local (a blocked literal address in any spelling, a `localhost` name).
+//! proxy's port that a document asked for. A URL that itself says it is local (a blocked literal
+//! address in any spelling, a `localhost` name) is refused before any proxy is chosen, on every
+//! hop, so no proxy, on this machine or elsewhere, is asked to fetch it.
+//!
+//! What a proxy does with a name is beyond this module: a public name that the proxy's own DNS
+//! resolves to a private address of the proxy's network is fetched. Only a direct connection,
+//! or a proxy that applies its own policy, closes that.
 //!
 //! Every `unsafe` block of the crate on this platform is in this module.
 
@@ -474,6 +479,13 @@ impl Session {
         max_bytes: usize,
         allow_private: bool,
     ) -> Result<Response, Error> {
+        // A URL that says it is local is refused here, before any proxy is picked: through a
+        // proxy whose address is allowed, the socket check below would see only the proxy, and
+        // the proxy would fetch the local address for us (review finding A4). Each redirect
+        // comes back through here, so every hop is checked.
+        if !allow_private && proxy::plainly_private(url.connect_host()) {
+            return Err(Error::Private);
+        }
         let left = deadline.saturating_duration_since(Instant::now());
         if left.is_zero() {
             return Err(Error::Timeout);
@@ -607,6 +619,34 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Review finding A4: a URL that says it is local is refused before anything else, so
+    /// before a proxy could be picked, even with no time left; with private addresses allowed it
+    /// is not refused for that.
+    #[test]
+    fn a_plainly_private_url_is_refused_before_any_proxy_or_connection() {
+        let session = Session::new("mdshared").unwrap();
+        let past = Instant::now();
+        for url in [
+            "http://10.0.0.1/a.png",
+            "http://127.0.0.1:9/a.png",
+            "http://localhost/a.png",
+            "http://[::1]/a.png",
+            "http://2130706433/a.png",
+        ] {
+            let url = Url::parse(url).unwrap();
+            assert_eq!(
+                session.get(&url, &[], past, 1, false).err(),
+                Some(Error::Private),
+                "{url}"
+            );
+            assert_eq!(
+                session.get(&url, &[], past, 1, true).err(),
+                Some(Error::Timeout),
+                "{url}"
+            );
+        }
+    }
 
     #[test]
     fn arbitrary_header_bytes_preserve_the_response_and_oversize_values_stop_it() {
