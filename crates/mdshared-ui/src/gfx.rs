@@ -21,6 +21,8 @@ mod rounding;
 mod shapes;
 pub(crate) use painted::prepare_image;
 pub use shapes::{Along, Path};
+mod shadow_scale;
+pub use shadow_scale::{set_shadow_scale, shadow_scale};
 mod soft;
 mod turned;
 pub use soft::{LIGHT_SHADOW, Shade, soft_bounds};
@@ -696,7 +698,10 @@ impl<'a> Painter<'a> {
         }
         let steps = 10;
         let base: f32 = if dark { 0.024 } else { 0.010 };
-        let strength = base * k.min(4.0);
+        let strength = base * k.min(4.0) * Self::shadow_k();
+        if strength <= 0.0 {
+            return;
+        }
         for i in (1..=steps).rev() {
             let d = i as f32 * 1.4;
             let rr = Rect::new(r.x - d, r.y - d + 3.0, r.w + 2.0 * d, r.h + 2.0 * d);

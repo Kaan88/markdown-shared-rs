@@ -75,6 +75,52 @@ pub fn draw_row_fill(
     }
 }
 
+/// [`draw_row_fill`] with the row's fill rounded by `radius` logical px at its corners (the
+/// look of a file list whose rows are pills: 5). A `radius` of 0, or one that is negative or not
+/// a number, is [`draw_row_fill`] exactly, square. The radius is held to half the row's shorter
+/// side. The accent mark of [`Selection::Marked`] is the same square bar at the left, inset from
+/// the row's top and bottom by [`MARK_INSET`], so it stays inside the rounded fill for a radius
+/// up to that inset. Why a function and not a [`Selection`] variant: a variant holding a radius
+/// would take `Eq` and `Hash` from that enum. Draws nothing in a rectangle that is not finite
+/// or has no area.
+pub fn draw_row_fill_rounded(
+    p: &mut Painter,
+    pal: &Palette,
+    row: Rect,
+    state: RowState,
+    selection: Selection,
+    radius: f32,
+) {
+    if !radius.is_finite() || radius <= 0.0 {
+        return draw_row_fill(p, pal, row, state, selection);
+    }
+    if !sane(row) {
+        return;
+    }
+    let radius = radius.min(row.w / 2.0).min(row.h / 2.0);
+    if state.selected {
+        match selection {
+            Selection::Fill => p.rbox(row, radius, pal.selection),
+            Selection::Marked => {
+                let (fill, ink) = crate::tokens::selected(pal, state.high_contrast);
+                let mark = if on_accent(pal, state) {
+                    ink
+                } else {
+                    pal.accent
+                };
+                p.rbox(row, radius, fill);
+                p.fill(mark_rect(row), mark);
+            }
+        }
+    } else if state.hovered {
+        p.rbox(
+            row,
+            radius,
+            if state.pressed { pal.press } else { pal.hover },
+        );
+    }
+}
+
 /// The accent mark of a [`Selection::Marked`] row: [`MARK_W`] wide (no wider than the row) at
 /// its left edge, [`MARK_INSET`] clear of its top and bottom (a quarter of the height in a low
 /// row).

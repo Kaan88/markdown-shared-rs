@@ -317,7 +317,10 @@ impl Painter<'_> {
         if k.is_nan() || k <= 0.0 {
             return;
         }
-        let k = k.min(4.0);
+        let k = k.min(4.0) * Self::shadow_k();
+        if k <= 0.0 {
+            return;
+        }
         if ![r.x, r.y, r.w, r.h].iter().all(|v| v.is_finite()) {
             return;
         }
