@@ -994,11 +994,17 @@ fn a_subtle_action_has_no_fill_until_the_pointer_is_over_it() {
 }
 
 #[test]
-fn inline_actions_sit_on_the_title_row_when_they_fit_and_below_when_not() {
+fn inline_actions_sit_on_the_title_row_only_for_a_one_line_bar_that_fits() {
     let (mut bmp, mut gfx) = scratch();
     let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
-    let below = invitation();
-    let inline = invitation().inline_actions(true);
+    // A title and nothing else: the actions share its row when they fit.
+    let one_line = || {
+        InfoBar::new(Severity::Info, "Update available", "")
+            .action_with(1, "Install", ActionKind::Accent)
+            .action_with(2, "Later", ActionKind::Subtle)
+    };
+    let below = one_line();
+    let inline = one_line().inline_actions(true);
     let wide = Rect::new(0.0, 0.0, 720.0, inline.height(&mut p, 720.0));
     assert!(inline.actions_inline(&mut p, wide));
     assert!(!below.actions_inline(&mut p, wide));
@@ -1009,11 +1015,31 @@ fn inline_actions_sit_on_the_title_row_when_they_fit_and_below_when_not() {
         assert!(a.right() <= close.x, "left of the close button");
     }
     assert!(inline.height(&mut p, 720.0) < below.height(&mut p, 720.0));
-    // Narrow: the text would keep less than its least width, so the actions go below.
-    let narrow = Rect::new(0.0, 0.0, 380.0, inline.height(&mut p, 380.0));
+    // Narrow: the title would keep less than its least width, so the actions go below.
+    let narrow = Rect::new(0.0, 0.0, 250.0, inline.height(&mut p, 250.0));
     assert!(!inline.actions_inline(&mut p, narrow));
-    assert_eq!(inline.height(&mut p, 380.0), below.height(&mut p, 380.0));
+    assert_eq!(inline.height(&mut p, 250.0), below.height(&mut p, 250.0));
     assert_eq!(inline.parts(&mut p, narrow), below.parts(&mut p, narrow));
+    // A message, a meta line or a slot: a bottom row, right-aligned, as without the flag.
+    let with_message = invitation().inline_actions(true);
+    let with_meta = one_line().inline_actions(true).meta("Thursday");
+    let with_slot = one_line().inline_actions(true).slot(20.0);
+    for bar in [&with_message, &with_meta, &with_slot] {
+        let r = Rect::new(0.0, 0.0, 720.0, bar.height(&mut p, 720.0));
+        assert!(!bar.actions_inline(&mut p, r));
+        let parts = bar.parts(&mut p, r);
+        let last = parts.actions.last().unwrap().1;
+        assert_eq!(last.right(), r.right() - PAD, "right-aligned");
+        assert_eq!(last.bottom(), r.bottom() - PAD, "on the bottom row");
+        assert!(parts.actions.iter().all(|(_, a)| a.y > r.y + PAD + 1.0));
+    }
+    let plain_message = invitation();
+    let r = Rect::new(0.0, 0.0, 720.0, plain_message.height(&mut p, 720.0));
+    assert_eq!(
+        with_message.parts(&mut p, r),
+        plain_message.parts(&mut p, r),
+        "the flag changes nothing for a bar with a message"
+    );
     // No actions: nothing to put inline, and the bar is the plain one.
     let bare = sample().inline_actions(true);
     assert!(!bare.actions_inline(&mut p, wide));
@@ -1077,6 +1103,7 @@ fn infobar_layout_sheet() {
             .inline_actions(true)
             .meta("Thursday 14:00 to 15:00, Room 2"),
         invitation()
+            .inline_actions(true)
             .meta("Thursday 14:00 to 15:00, Room 2")
             .slot(24.0)
             .action_with(4, "Propose new time", ActionKind::Subtle),
@@ -1199,24 +1226,24 @@ fn a_title_wider_than_the_column_beside_the_actions_puts_them_below() {
     let wide_title = InfoBar::new(
         Severity::Info,
         "A title long enough to need the whole width of the bar on its own line and then some more words",
-        "Short.",
+        "",
     )
     .inline_actions(true)
     .action_with(1, "Open", ActionKind::Secondary);
     let w = 560.0;
     let r = Rect::new(0.0, 0.0, w, wide_title.height(&mut p, w));
     assert!(!wide_title.actions_inline(&mut p, r));
-    // With meta and a slot, inline actions keep the narrower column for all the text.
+    // With meta and a slot, the actions go on the bottom row under them, not beside the text.
     let bar = invitation()
         .inline_actions(true)
         .meta("Thursday")
         .slot(20.0);
     let r = Rect::new(0.0, 0.0, 720.0, bar.height(&mut p, 720.0));
-    assert!(bar.actions_inline(&mut p, r));
+    assert!(!bar.actions_inline(&mut p, r));
     let s = bar.slot_rect(&mut p, r).unwrap();
     let first = bar.parts(&mut p, r).actions[0].1;
-    assert!(s.right() + GAP <= first.x + 0.01);
-    assert_eq!(s.bottom(), r.bottom() - PAD);
+    assert!(first.y >= s.bottom() + GAP - 0.01);
+    assert_eq!(first.bottom(), r.bottom() - PAD);
 }
 
 #[test]
@@ -1243,5 +1270,312 @@ fn a_bar_may_draw_its_own_glyph_in_its_severitys_ink() {
         }
         let ink = severity_colors(Severity::Info, pal).ink;
         assert!(count_in(&b, icon, ink, 30) > 3);
+    }
+}
+
+/// An invitation whose first action is the primary one and whose actions past the second sit
+/// behind the "..." button.
+fn overflowing() -> InfoBar {
+    InfoBar::new(
+        Severity::Info,
+        "Invitation: design review",
+        "Robin invited you.",
+    )
+    .action_with(1, "Accept", ActionKind::Accent)
+    .action_with(2, "Tentative", ActionKind::Secondary)
+    .action_with(3, "Decline", ActionKind::Subtle)
+    .action_with(4, "Propose new time", ActionKind::Subtle)
+    .overflow_after(2)
+}
+
+#[test]
+fn overflow_after_keeps_the_first_actions_and_adds_one_dots_button_with_its_own_id() {
+    let (mut bmp, mut gfx) = scratch();
+    let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
+    let bar = overflowing();
+    let r = Rect::new(0.0, 0.0, 560.0, bar.height(&mut p, 560.0));
+    let parts = bar.parts(&mut p, r);
+    let ids: Vec<u32> = parts.actions.iter().map(|(id, _)| *id).collect();
+    assert_eq!(ids, [1, 2, OVERFLOW_ID]);
+    let dots = parts.actions[2].1;
+    assert_eq!((dots.w, dots.h), (OVERFLOW_W, ACTION_H));
+    assert_eq!(dots.right(), r.right() - PAD, "last, at the right");
+    assert!(parts.actions[1].1.right() < dots.x, "after the others");
+    assert_eq!(bar.overflowed().len(), 2);
+    assert_eq!(bar.overflowed()[0].id, 3);
+    assert_eq!(bar.overflowed()[1].id, 4);
+    // The dots button is hit as an action with the reserved id; a hidden action is not hit.
+    let c = (dots.cx(), dots.cy());
+    assert_eq!(bar.hit(&mut p, r, c.0, c.1), Some(Hit::Action(OVERFLOW_ID)));
+    // N or fewer actions: no button, and a bar with no ask is the plain one.
+    let few = overflowing().overflow_after(4);
+    assert!(few.overflowed().is_empty());
+    assert!(few.overflow_menu(&mut p, r).is_none());
+    let ids: Vec<u32> = few.parts(&mut p, r).actions.iter().map(|a| a.0).collect();
+    assert_eq!(ids, [1, 2, 3, 4]);
+    let plain = invitation();
+    let same = invitation();
+    assert_eq!(plain.parts(&mut p, r), same.parts(&mut p, r));
+    // At least one action stays a button.
+    let one = overflowing().overflow_after(0);
+    let ids: Vec<u32> = one.parts(&mut p, r).actions.iter().map(|a| a.0).collect();
+    assert_eq!(ids, [1, OVERFLOW_ID]);
+    assert_eq!(one.overflowed().len(), 3);
+}
+
+#[test]
+fn the_overflow_menu_lists_the_hidden_actions_and_chooses_the_ids_a_button_reports() {
+    let (mut bmp, mut gfx) = scratch();
+    let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
+    let bar = overflowing();
+    let r = Rect::new(0.0, 0.0, 560.0, bar.height(&mut p, 560.0));
+    let mut menu = bar.overflow_menu(&mut p, r).expect("something is hidden");
+    menu.place(&mut p, 560.0, 400.0);
+    let dots = bar.parts(&mut p, r).actions[2].1;
+    // It hangs from the dots button and holds one row for each hidden action.
+    assert!(menu.rect().y > dots.y, "under the button");
+    assert!(menu.rect().x < dots.right() && menu.rect().right() > dots.x - 1.0);
+    let first = menu.row_rect(0);
+    let second = menu.row_rect(1);
+    assert!(second.y > first.y);
+    let mr = menu.rect();
+    let mid = |row: Rect| (mr.x + mr.w / 2.0, row.cy());
+    let (x, y) = mid(first);
+    assert!(menu.pointer(x, y));
+    assert_eq!(menu.chosen(), Some(3), "Decline's own id");
+    let (x, y) = mid(second);
+    assert!(menu.pointer(x, y));
+    assert_eq!(menu.chosen(), Some(4), "Propose new time's own id");
+    // Nothing hidden: no menu.
+    assert!(invitation().overflow_menu(&mut p, r).is_none());
+}
+
+#[test]
+fn the_dots_button_draws_hover_press_and_focus_and_the_hidden_actions_are_not_drawn() {
+    let bar = overflowing();
+    let dots = {
+        let (mut bmp, mut gfx) = scratch();
+        let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
+        let r = Rect::new(0.0, 0.0, 560.0, bar.height(&mut p, 560.0));
+        bar.parts(&mut p, r).actions[2].1
+    };
+    for pal in [&LIGHT, &DARK] {
+        for scale in [1.0f32, 1.5] {
+            let paint = |look: Look| {
+                let mut bmp = Bitmap::new((560.0 * scale) as u32, (200.0 * scale) as u32);
+                let mut gfx = Gfx::new();
+                let mut p = Painter::new(&mut bmp, &mut gfx, scale);
+                let r = Rect::new(0.0, 0.0, 560.0, bar.height(&mut p, 560.0));
+                p.fill(Rect::new(0.0, 0.0, 560.0, 200.0), pal.page);
+                draw_infobar_with(&mut p, pal, r, &bar, look);
+                bmp
+            };
+            let at = |b: &Bitmap, x: f32, y: f32| {
+                let o = ((y * scale) as usize * b.width as usize + (x * scale) as usize) * 4;
+                [b.pixels[o + 2], b.pixels[o + 1], b.pixels[o]]
+            };
+            let rest = paint(Look::default());
+            let hover = paint(Look {
+                hover: Some(Hit::Action(OVERFLOW_ID)),
+                ..Look::default()
+            });
+            let press = paint(Look {
+                hover: Some(Hit::Action(OVERFLOW_ID)),
+                pressed: Some(Hit::Action(OVERFLOW_ID)),
+                ..Look::default()
+            });
+            let focus = paint(Look {
+                focused: Some(Hit::Action(OVERFLOW_ID)),
+                ..Look::default()
+            });
+            let (x, y) = (dots.x + 6.0, dots.y + 4.0);
+            let fill = at(&rest, x, y);
+            assert_ne!(
+                fill,
+                severity_colors(Severity::Info, pal).fill,
+                "a filled quiet button"
+            );
+            assert_ne!(at(&hover, x, y), fill, "hover");
+            assert_ne!(at(&press, x, y), at(&hover, x, y), "press");
+            // The ring is just outside the rectangle.
+            assert!(
+                (1..=4).any(|d| {
+                    let x = dots.x - d as f32;
+                    at(&focus, x, dots.cy()) != at(&rest, x, dots.cy())
+                }),
+                "no ring"
+            );
+            // Three dots in the text colour at the centre; none of Decline's label anywhere.
+            let ink = at(&rest, dots.cx(), dots.cy());
+            assert_ne!(ink, fill, "the dots");
+            let row = Rect::new(0.0, dots.y, dots.x - 140.0, dots.h);
+            let mut hidden_text = false;
+            let mut yy = row.y;
+            while yy < row.bottom() {
+                let mut xx = 0.0;
+                while xx < row.right() {
+                    if at(&rest, xx, yy) == pal.text {
+                        hidden_text = true;
+                    }
+                    xx += 1.0;
+                }
+                yy += 1.0;
+            }
+            assert!(!hidden_text, "no hidden action on the bar");
+        }
+    }
+}
+
+#[test]
+fn a_bar_without_overflow_after_draws_exactly_as_before() {
+    let (mut bmp, mut gfx) = scratch();
+    let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
+    let with = invitation().overflow_after(3);
+    let without = invitation();
+    let r = Rect::new(0.0, 0.0, 560.0, without.height(&mut p, 560.0));
+    assert_eq!(with.parts(&mut p, r), without.parts(&mut p, r));
+    assert_eq!(with.height(&mut p, 560.0), without.height(&mut p, 560.0));
+    let paint = |bar: &InfoBar| {
+        let (mut bmp, mut gfx) = scratch();
+        let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
+        draw_infobar(&mut p, &LIGHT, r, bar, None);
+        bmp.pixels.clone()
+    };
+    assert_eq!(paint(&with), paint(&without));
+}
+
+/// The bars of InfoBar F, light and dark at scale 1 and 1.5: a primary accent action, quiet
+/// ones, the "..." overflow and B's placement. The `overflow_after(2)` lines are what a
+/// before-sheet leaves out: `cargo test -p mdshared-ui infobar_f_sheet -- --ignored`, PNGs in
+/// `target/specimen/`.
+#[test]
+#[ignore]
+fn infobar_f_sheet() {
+    let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/specimen");
+    let invite = || {
+        InfoBar::new(
+            Severity::Info,
+            "Invitation: design review",
+            "Robin invited you to a meeting.",
+        )
+        .inline_actions(true)
+        .meta("Thursday 14:00 to 15:00, Room 2")
+        .action_with(1, "Accept", ActionKind::Accent)
+        .action_with(2, "Tentative", ActionKind::Secondary)
+        .action_with(3, "Decline", ActionKind::Subtle)
+        .overflow_after(2)
+    };
+    let bars = [
+        invite(),
+        invite()
+            .slot(24.0)
+            .action_with(4, "Propose new time", ActionKind::Subtle),
+        InfoBar::new(Severity::Warning, "Images are blocked", "")
+            .inline_actions(true)
+            .action_with(1, "Show images", ActionKind::Accent)
+            .action_with(2, "Always from this sender", ActionKind::Secondary)
+            .overflow_after(2),
+    ];
+    for (pal, theme) in [(&LIGHT, "light"), (&DARK, "dark")] {
+        for (scale, sfx) in [(1.0f32, ""), (1.5, "-150")] {
+            let (w, h) = (560.0f32, 370.0f32);
+            let mut bmp = Bitmap::new((w * scale) as u32, (h * scale) as u32);
+            let mut gfx = Gfx::new();
+            {
+                let mut p = Painter::new(&mut bmp, &mut gfx, scale);
+                p.fill(Rect::new(0.0, 0.0, w, h), pal.page);
+                let rects = stack_layout(&mut p, Rect::new(12.0, 12.0, 536.0, 346.0), &bars);
+                for (bar, r) in bars.iter().zip(rects) {
+                    draw_infobar(&mut p, pal, r, bar, None);
+                    if let Some(s) = bar.slot_rect(&mut p, r) {
+                        let mut x = s.x;
+                        for label in ["Robin", "Sam", "+3"] {
+                            let w = p.measure(Face::Ui, 12.0, label) + 16.0;
+                            let chip = Rect::new(x, s.y, w, s.h);
+                            p.rbox(chip, s.h / 2.0, pal.hover);
+                            p.text_center(Face::Ui, 12.0, chip, label, pal.text);
+                            x += w + 6.0;
+                        }
+                    }
+                }
+            }
+            bmp.write_png(&out.join(format!("infobar-f-{theme}{sfx}.png")))
+                .unwrap();
+        }
+    }
+}
+
+/// Hue in degrees of an Rgb, and its chroma (max minus min).
+fn hue_chroma(c: Rgb) -> (f32, f32) {
+    let [r, g, b] = c.map(|v| v as f32);
+    let (mx, mn) = (r.max(g).max(b), r.min(g).min(b));
+    let d = mx - mn;
+    if d == 0.0 {
+        return (0.0, 0.0);
+    }
+    let h = if mx == r {
+        ((g - b) / d).rem_euclid(6.0)
+    } else if mx == g {
+        (b - r) / d + 2.0
+    } else {
+        (r - g) / d + 4.0
+    };
+    (h * 60.0, d)
+}
+
+fn hue_gap(a: f32, b: f32) -> f32 {
+    let d = (a - b).abs();
+    d.min(360.0 - d)
+}
+
+#[test]
+fn the_default_palettes_keep_their_info_fill_and_every_other_severity() {
+    assert_eq!(severity_colors(Severity::Info, &LIGHT).fill, rgb(0xeef5fc));
+    assert_eq!(severity_colors(Severity::Info, &DARK).fill, rgb(0x1b2a33));
+    assert_eq!(severity_colors(Severity::Info, &LIGHT).ink, LIGHT.accent);
+    assert_eq!(
+        severity_colors(Severity::Info, &LIGHT).line,
+        mix(rgb(0xeef5fc), LIGHT.accent, 0.45)
+    );
+    // The other severities do not follow the accent.
+    for pal in [&LIGHT, &DARK] {
+        let mut other = *pal;
+        other.accent = rgb(0xaf553b);
+        for severity in [Severity::Success, Severity::Warning, Severity::Error] {
+            assert_eq!(
+                severity_colors(severity, pal),
+                severity_colors(severity, &other)
+            );
+        }
+    }
+}
+
+#[test]
+fn a_terracotta_accent_gives_an_info_bar_one_hue_family_for_border_glyph_and_fill() {
+    for (pal, accent) in [(&LIGHT, rgb(0xaf553b)), (&DARK, rgb(0xdc7b53))] {
+        let mut custom = *pal;
+        custom.accent = accent;
+        let c = severity_colors(Severity::Info, &custom);
+        assert_eq!(c.ink, accent);
+        let (ah, _) = hue_chroma(accent);
+        for (name, colour) in [("fill", c.fill), ("line", c.line)] {
+            let (h, chroma) = hue_chroma(colour);
+            assert!(chroma > 0.0, "{name} has a hue");
+            assert!(
+                hue_gap(h, ah) < 25.0,
+                "{name} hue {h} is not the accent's {ah} (dark: {})",
+                pal.dark
+            );
+        }
+        // Nowhere near the old blue fill, which sat 180 degrees from terracotta.
+        let (blue, _) = hue_chroma(severity_colors(Severity::Info, pal).fill);
+        assert!(hue_gap(hue_chroma(c.fill).0, blue) > 90.0);
+        // Still a light tint on light and a dark one on dark, so the text keeps its contrast.
+        let lum = |c: Rgb| c.iter().map(|&v| v as u32).sum::<u32>() / 3;
+        if pal.dark {
+            assert!(lum(c.fill) < 80);
+        } else {
+            assert!(lum(c.fill) > 200);
+        }
     }
 }

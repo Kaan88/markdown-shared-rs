@@ -15,8 +15,9 @@ widths, and the existing test compares the drawing with a copy of the old drawin
   when they do not fit across the bar.
 - **`inline_actions(true)`**: the actions sit level with the close button, at the right of the
   title row, when that leaves the text at least `MIN_INLINE_TEXT` (160) px and the title's whole
-  width; the text then wraps in the narrower column. Otherwise they go below, exactly as without
-  the flag. `actions_inline(p, rect)` says which.
+  width. Since 2026-12-01 (InfoBar F) that holds only for a one-line bar: a title and no message,
+  meta line or slot. Any other bar puts its actions on a bottom row at the right, exactly as
+  without the flag, as does one too narrow. `actions_inline(p, rect)` says which.
 - **`meta(text)`**: one muted 12 px line under the message (`META_H` 16 px, 2 px below it).
 - **`slot(height)`**: a band under the message and meta line, as wide as the text, for the
   caller's chips; `slot_rect(p, rect)`. Whole px, 0 to `MAX_SLOT`; NaN is none.

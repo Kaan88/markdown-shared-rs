@@ -15,11 +15,15 @@
 //!
 //! Opt in, for a bar that needs more (Barbican's invitation and blocked-images bars):
 //! [`InfoBar::action_with`] gives each action its [`ActionKind`] and allows up to
-//! [`MAX_KIND_ACTIONS`], wrapping them into rows; [`InfoBar::inline_actions`] puts them on the
-//! title row when they fit; [`InfoBar::meta`] adds a muted line and [`InfoBar::slot`] a band
+//! [`MAX_KIND_ACTIONS`], wrapping them into rows, the [`ActionKind::Accent`] one being the
+//! bar's primary action and the others quiet; [`InfoBar::inline_actions`] puts them on the
+//! title row of a one-line bar when they fit, and on a bottom row at the right for any other;
+//! [`InfoBar::overflow_after`] keeps the first few as buttons and puts the rest behind a "..."
+//! button, which the caller opens as the menu of [`InfoBar::overflow_menu`] (a choice is the
+//! same id a button reports); [`InfoBar::meta`] adds a muted line and [`InfoBar::slot`] a band
 //! the caller draws in (chips). A bar that uses none of them lays out and draws as before.
 //! Not here for those either: chips themselves (the caller's, in the slot), and actions that
-//! shrink or turn into an overflow menu when the bar is narrow.
+//! shrink or turn into an overflow on their own when the bar is narrow (the caller says where).
 //!
 //! Deliberately not here: the pointer or keyboard state (the caller keeps it, and decides the
 //! order focus moves in), dismissing a bar or storing a list of bars (the caller owns both),
@@ -44,6 +48,7 @@
 use crate::focus::draw_ring;
 use crate::gfx::{Face, Painter, Rect, Rgb, mix, rgb};
 use crate::glyph;
+use crate::menu::{Item as MenuItem, Menu};
 use crate::notice::{bar_button, bar_button_w};
 use crate::theme::Palette;
 use crate::tokens::{HIGH_CONTRAST_DARK, HIGH_CONTRAST_LIGHT};
@@ -75,6 +80,12 @@ pub const ICON: f32 = 16.0;
 pub const CLOSE_SIZE: f32 = 24.0;
 /// The height of an action button, as [`bar_button`] draws it.
 pub const ACTION_H: f32 = 24.0;
+
+/// The id [`Hit::Action`] carries for the "..." button of a bar that asked for
+/// [`InfoBar::overflow_after`], in [`Parts::actions`] too. A caller's own action must not use it.
+pub const OVERFLOW_ID: u32 = u32::MAX;
+/// The width of the "..." button ([`InfoBar::overflow_after`]); its height is [`ACTION_H`].
+pub const OVERFLOW_W: f32 = 30.0;
 
 /// An error's glyph and frame ink on a dark palette that is not high contrast: WinUI's
 /// critical foreground, about 7:1 on the dark page and 6:1 on the error card.
@@ -213,6 +224,9 @@ pub struct InfoBar {
     kinds: Vec<ActionKind>,
     /// The actions go on the title row when they fit ([`InfoBar::inline_actions`]).
     inline: bool,
+    /// How many actions show as buttons before the rest go behind a "..." button
+    /// ([`InfoBar::overflow_after`]); `None` shows them all.
+    overflow: Option<usize>,
     /// A muted line under the message ([`InfoBar::meta`]).
     meta: String,
     /// The height of the caller's slot under the message, in whole logical px
@@ -239,6 +253,7 @@ impl InfoBar {
             closable: true,
             kinds: Vec::new(),
             inline: false,
+            overflow: None,
             meta: String::new(),
             slot: 0,
             icon: None,
@@ -279,13 +294,58 @@ impl InfoBar {
             .then(|| self.kinds.get(index).copied().unwrap_or(legacy_kind(index)))
     }
 
-    /// Puts the actions on the title row, at the right (left of the close button), when they
-    /// leave the title and the message at least [`MIN_INLINE_TEXT`] px and the title's whole
-    /// width; otherwise they go below as usual. Off by default. The title, the message, the
-    /// meta line and the slot then wrap in the narrower column beside the actions.
+    /// Puts the actions on the title row, at the right (left of the close button), only when
+    /// the bar is a single line: a title and nothing else (no message, no meta line, no slot),
+    /// and the actions leave the title at least [`MIN_INLINE_TEXT`] px and its whole width. Any
+    /// other bar, and one too narrow, puts its actions on a bottom row, right-aligned, as a bar
+    /// that did not ask does. Off by default.
     pub fn inline_actions(mut self, on: bool) -> InfoBar {
         self.inline = on;
         self
+    }
+
+    /// Shows only the first `n` actions as buttons (at least one) and puts the rest behind a
+    /// "..." button after them, [`OVERFLOW_W`] wide, which the caller opens as a menu with
+    /// [`InfoBar::overflow_menu`]. Off by default; a bar with `n` actions or fewer has no such
+    /// button. The button is one more entry of [`Parts::actions`], with the id
+    /// [`OVERFLOW_ID`], so [`InfoBar::hit`], the hover, the press and the focus ring of
+    /// [`Look`] and the caller's walk through the buttons treat it as any other; the hidden
+    /// actions are not in [`Parts::actions`].
+    pub fn overflow_after(mut self, n: usize) -> InfoBar {
+        self.overflow = Some(n.max(1));
+        self
+    }
+
+    /// The actions behind the "..." button ([`InfoBar::overflow_after`]), in order: empty when
+    /// the bar did not ask or has no more actions than it shows.
+    pub fn overflowed(&self) -> &[Action] {
+        match self.overflow {
+            Some(n) if self.actions.len() > n.max(1) => &self.actions[n.max(1)..],
+            _ => &[],
+        }
+    }
+
+    /// A menu of the hidden actions ([`InfoBar::overflowed`]), hung from the "..." button when
+    /// the bar is drawn in `rect`, or `None` when nothing is hidden. Each item's id is the
+    /// action's own, so the menu's choice (`Menu::chosen`, `Menu::click`) is the same id a
+    /// button's [`Hit::Action`] reports. The caller shows and routes the menu as any other
+    /// ([`crate::popup`]) when [`InfoBar::hit`] answers `Hit::Action(OVERFLOW_ID)`.
+    pub fn overflow_menu(&self, p: &mut Painter, rect: Rect) -> Option<Menu<u32>> {
+        let hidden = self.overflowed();
+        if hidden.is_empty() {
+            return None;
+        }
+        let button = self
+            .layout(p, rect)
+            .actions
+            .iter()
+            .find(|(id, _)| *id == OVERFLOW_ID)?
+            .1;
+        let items = hidden
+            .iter()
+            .map(|a| MenuItem::new(a.id, a.label.clone()))
+            .collect();
+        Some(Menu::new(items, button.x, button.bottom(), false).around(button))
     }
 
     /// A line of muted text under the message (who sent an invitation, when, where), one line
@@ -427,16 +487,28 @@ impl InfoBar {
         };
         let text_x = rect.x + PAD + ICON + GAP;
         let full_w = (rect.right() - PAD - reserved - text_x).max(0.0);
-        let widths: Vec<f32> = self
-            .actions
+        // The buttons: the actions shown, and the "..." button after them when some are hidden.
+        let shown = match self.overflow {
+            Some(n) => n.max(1).min(self.actions.len()),
+            None => self.actions.len(),
+        };
+        let mut buttons: Vec<(u32, f32)> = self.actions[..shown]
             .iter()
-            .map(|a| bar_button_w(p, &a.label))
+            .map(|a| (a.id, bar_button_w(p, &a.label)))
             .collect();
+        if shown < self.actions.len() {
+            buttons.push((OVERFLOW_ID, OVERFLOW_W));
+        }
+        let widths: Vec<f32> = buttons.iter().map(|b| b.1).collect();
         let total = widths.iter().sum::<f32>() + GAP * widths.len().saturating_sub(1) as f32;
-        // On the title row when asked, there are actions, and the text keeps its room.
+        // On the title row when asked, there are actions, the bar is one line (a title and no
+        // message, meta line or slot), and the title keeps its room.
         let inline_w = full_w - total - GAP;
         let inline = self.inline
-            && !self.actions.is_empty()
+            && !buttons.is_empty()
+            && self.message.is_empty()
+            && self.meta.is_empty()
+            && self.slot == 0
             && inline_w >= MIN_INLINE_TEXT
             && inline_w >= p.measure(Face::Semibold, TITLE_TEXT, &self.title);
         let text_w = if inline { inline_w } else { full_w };
@@ -456,17 +528,17 @@ impl InfoBar {
             text_bottom = r.bottom();
             r
         });
-        let mut actions = Vec::with_capacity(self.actions.len());
+        let mut actions = Vec::with_capacity(buttons.len());
         let content = if inline {
             // Right-aligned before the close button, level with it.
             let mut x = text_x + text_w + GAP;
-            for (action, w) in self.actions.iter().zip(&widths) {
-                actions.push((action.id, Rect::new(x, rect.y + PAD, *w, ACTION_H)));
+            for &(id, w) in &buttons {
+                actions.push((id, Rect::new(x, rect.y + PAD, w, ACTION_H)));
                 x += w + GAP;
             }
             (text_bottom - rect.y).max(PAD + ACTION_H)
         } else {
-            let mut actions_top = text_bottom + if self.actions.is_empty() { 0.0 } else { GAP };
+            let mut actions_top = text_bottom + if buttons.is_empty() { 0.0 } else { GAP };
             if close.is_some() {
                 // The actions are right-aligned under the close button; under a short title and
                 // message they would reach up into it.
@@ -495,13 +567,13 @@ impl InfoBar {
                     y += ACTION_H + GAP;
                 }
                 let mut x = (rect.right() - PAD - w).max(rect.x + PAD);
-                for (action, w) in self.actions[from..to].iter().zip(&widths[from..to]) {
-                    actions.push((action.id, Rect::new(x, y, *w, ACTION_H)));
+                for &(id, w) in &buttons[from..to] {
+                    actions.push((id, Rect::new(x, y, w, ACTION_H)));
                     x += w + GAP;
                 }
             }
             // From the top edge: the padding, the title's line and the message, then the actions.
-            if self.actions.is_empty() {
+            if buttons.is_empty() {
                 text_bottom - rect.y
             } else {
                 (y - rect.y) + ACTION_H
@@ -574,8 +646,8 @@ pub struct SeverityColors {
 
 /// The colours of `severity` on `pal`, in one place for light, dark and the two high-contrast
 /// palettes. Info, warning and error take the palette's accent, warn and danger inks, so an
-/// application's own accent reaches them. Success has no palette entry, and the four fills and
-/// the frame are this module's own: they are light or dark by the palette's flag, and the high
+/// application's own accent reaches them. Success has no palette entry, and the fills and
+/// the frame are this module's own (an Info fill is a tint of the accent, [`info_fill`]): they are light or dark by the palette's flag, and the high
 /// contrast palettes (recognised by identity with [`HIGH_CONTRAST_LIGHT`] and
 /// [`HIGH_CONTRAST_DARK`]) keep the page as the fill and the ink as the frame. A palette built
 /// from one of those two, for example with another accent, is not recognised: see the module's
@@ -614,14 +686,14 @@ pub fn severity_colors_in(
         pal.page
     } else if pal.dark {
         match severity {
-            Info => rgb(0x1b2a33),
+            Info => info_fill(pal.accent, rgb(0x1b2a33), pal_default_accent(true), 0.12),
             Success => rgb(0x1d2b1d),
             Warning => rgb(0x332a1c),
             Error => rgb(0x34201e),
         }
     } else {
         match severity {
-            Info => rgb(0xeef5fc),
+            Info => info_fill(pal.accent, rgb(0xeef5fc), pal_default_accent(false), 0.10),
             Success => rgb(0xeffaef),
             Warning => rgb(0xfff7e6),
             Error => rgb(0xfdf1f0),
@@ -633,6 +705,30 @@ pub fn severity_colors_in(
         mix(fill, ink, 0.45)
     };
     SeverityColors { ink, fill, line }
+}
+
+/// The accent of the toolkit's own palette, [`crate::theme::DARK`] or [`crate::theme::LIGHT`]:
+/// the one the Info fill below was drawn for.
+fn pal_default_accent(dark: bool) -> Rgb {
+    if dark {
+        crate::theme::DARK.accent
+    } else {
+        crate::theme::LIGHT.accent
+    }
+}
+
+/// An Info bar's fill for `accent`: the toolkit's blue tint `base` moved by `t` of the way the
+/// accent is from the default accent `from`, so the fill is a tint of the accent's own hue. The
+/// border and glyph are the accent, so all three are one family (a terracotta accent no longer
+/// sits on a pale blue fill). For the default accent the shift is nothing and the fill is
+/// exactly `base`.
+fn info_fill(accent: Rgb, base: Rgb, from: Rgb, t: f32) -> Rgb {
+    let ch = |i: usize| {
+        (base[i] as f32 + t * (accent[i] as f32 - from[i] as f32))
+            .round()
+            .clamp(0.0, 255.0) as u8
+    };
+    [ch(0), ch(1), ch(2)]
 }
 
 /// Draws `bar` in `rect`, which is usually one of [`stack_layout`]'s rectangles. `hover` is the
@@ -710,7 +806,13 @@ pub fn draw_infobar_with(p: &mut Painter, pal: &Palette, rect: Rect, bar: &InfoB
             meta.w,
         );
     }
-    for (k, (action, (_, button))) in bar.actions.iter().zip(&l.actions).enumerate() {
+    for (k, (action, (_, button))) in bar
+        .actions
+        .iter()
+        .zip(&l.actions)
+        .enumerate()
+        .filter(|(_, (_, (id, _)))| *id != OVERFLOW_ID)
+    {
         let id = Some(Hit::Action(action.id));
         if look.focused == id {
             draw_ring(p, pal, *button, BUTTON_RADIUS);
@@ -737,6 +839,20 @@ pub fn draw_infobar_with(p: &mut Painter, pal: &Palette, rect: Rect, bar: &InfoB
                 );
             }
         }
+    }
+    if let Some(&(_, button)) = l.actions.iter().find(|(id, _)| *id == OVERFLOW_ID) {
+        let id = Some(Hit::Action(OVERFLOW_ID));
+        if look.focused == id {
+            draw_ring(p, pal, button, BUTTON_RADIUS);
+        }
+        // A quiet button, as `bar_button` draws one, with the dots in place of a label.
+        let lift = match (look.hover == id, look.pressed == id) {
+            (true, true) => 0.16,
+            (true, false) => 0.10,
+            _ => 0.05,
+        };
+        p.rbox(button, BUTTON_RADIUS, mix(pal.bar, pal.text, lift));
+        p.icon(glyph::MORE, 16.0, button.cx(), button.cy(), pal.text);
     }
     if let Some(close) = l.close {
         if look.focused == Some(Hit::Close) {
