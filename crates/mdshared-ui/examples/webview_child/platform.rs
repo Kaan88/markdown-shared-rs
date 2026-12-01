@@ -431,15 +431,14 @@ mod tests {
     }
 
     #[test]
-    fn a_stream_is_read_whole_and_a_short_or_empty_one_is_an_error() {
-        use windows::Win32::System::Com::{IStream, STREAM_SEEK_SET};
+    fn a_stream_is_read_whole_and_an_empty_one_is_an_error() {
+        use windows::Win32::System::Com::IStream;
         // SAFETY: a stream on a fresh movable block, written and read on this thread.
         unsafe {
             let stream: IStream = CreateStreamOnHGlobal(Default::default(), true).unwrap();
             assert!(read_stream(&stream).is_err(), "empty");
             stream.Write(b"abc".as_ptr().cast(), 3, None).ok().unwrap();
             assert_eq!(read_stream(&stream).unwrap(), b"abc");
-            stream.Seek(0, STREAM_SEEK_SET, None).unwrap();
         }
     }
 }
