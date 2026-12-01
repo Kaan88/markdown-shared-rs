@@ -806,7 +806,7 @@ fn an_updated_appimage_is_executable_and_the_leftovers_go() {
 
 #[test]
 fn a_cargo_build_does_not_update_itself() {
-    // The test binary runs from `target/release/deps`.
+    // The test binary runs from cargo's output: `target/release/deps`, or under the build folder.
     assert_eq!(installed_files(&APP), None);
     assert_eq!(installed_files(&ALONE), None);
 }
