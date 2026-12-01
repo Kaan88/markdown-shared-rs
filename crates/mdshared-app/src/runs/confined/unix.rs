@@ -63,7 +63,7 @@ fn unlink_at(dir: &OwnedFd, name: &OsStr) {
 }
 
 /// Removes `name` from the folder `dir`: a file, or with `folder` an empty folder. A link under
-/// the name is removed itself.
+/// a file's name is removed itself; one under a folder's name is refused.
 fn remove_at(dir: &OwnedFd, name: &OsStr, folder: bool) -> io::Result<()> {
     let name = c_name(name)?;
     let flags = if folder { libc::AT_REMOVEDIR } else { 0 };
@@ -74,43 +74,32 @@ fn remove_at(dir: &OwnedFd, name: &OsStr, folder: bool) -> io::Result<()> {
         return Ok(());
     }
     let error = io::Error::last_os_error();
-    // A link to a folder, asked for as a folder, is removed as the link it is (as on Windows,
-    // where a folder link goes the way a folder does); what it leads to is not touched.
-    if folder && error.raw_os_error() == Some(libc::ENOTDIR) && is_link_at(dir, &name) {
-        // SAFETY: as above.
-        if unsafe { libc::unlinkat(dir.as_raw_fd(), name.as_ptr(), 0) } == 0 {
-            return Ok(());
-        }
-        return Err(io::Error::last_os_error());
+    // A name asked for as a folder that is not one (a link to a folder, or a file) is refused,
+    // not removed as what it is now: asking what it is and then removing it are two calls, and
+    // the name can be replaced by a plain file in between, which `unlinkat` would then take
+    // (review finding A1). Windows removes a folder link by the handle it checked; Unix has no
+    // such call, so here the link stays and undo says so.
+    if folder && error.raw_os_error() == Some(libc::ENOTDIR) {
+        return Err(io::Error::other(
+            "not a folder: a link or a file has its name",
+        ));
     }
     Err(error)
 }
 
-/// Whether `name` in `dir` is a symbolic link itself, not followed.
-fn is_link_at(dir: &OwnedFd, name: &CString) -> bool {
-    let mut st = std::mem::MaybeUninit::<libc::stat>::uninit();
-    // SAFETY: `dir` is an open descriptor, `name` a NUL-terminated string and `st` room for one
-    // `stat`, all through the call, which keeps none of them.
-    let done = unsafe {
-        libc::fstatat(
-            dir.as_raw_fd(),
-            name.as_ptr(),
-            st.as_mut_ptr(),
-            libc::AT_SYMLINK_NOFOLLOW,
-        )
-    };
-    // SAFETY: a call that succeeded filled `st`.
-    done == 0 && unsafe { st.assume_init() }.st_mode & libc::S_IFMT == libc::S_IFLNK
-}
-
 impl Folder {
-    /// The folder `steps` below `root`, each step a folder's name, none of them a link.
-    pub(super) fn open(root: &Path, steps: &[OsString]) -> io::Result<Folder> {
-        let root = File::open(root)?;
+    /// The folder at `path`, opened once to be the root of every later [`Folder::open`].
+    pub(super) fn root(path: &Path) -> io::Result<File> {
+        let root = File::open(path)?;
         if !root.metadata()?.is_dir() {
             return Err(io::Error::other("not a folder"));
         }
-        let mut dir = OwnedFd::from(root);
+        Ok(root)
+    }
+
+    /// The folder `steps` below `root`, each step a folder's name, none of them a link.
+    pub(super) fn open(root: &File, steps: &[OsString]) -> io::Result<Folder> {
+        let mut dir = OwnedFd::from(root.try_clone()?);
         for step in steps {
             dir = open_at(&dir, step, libc::O_RDONLY | libc::O_DIRECTORY, 0)?;
         }
