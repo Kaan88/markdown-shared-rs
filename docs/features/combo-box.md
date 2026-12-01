@@ -2,7 +2,7 @@
 
 `combo::ComboBox` is a text field joined to a drop-down list of suggestions, the typed
 sibling of `dropdown`: for a font picker, or a path with its recent entries. The field is
-drawn as the framed field is (focus edge and line, error band, disabled), with an arrow
+drawn as the framed field is (focus edge and inner glow, error band, disabled), with an arrow
 button at the right; the list is a `menu::Menu` placed as the drop-down's (under the field,
 flipped above where there is no room, never over the field), drawn last.
 

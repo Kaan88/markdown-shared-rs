@@ -27,7 +27,7 @@ recipient is a chip in the field and the person moves between the chips with the
 - **Reuse.** Tokens are `controls::chip::Chip`s, so a field built `removable()` has the chip's
   remove button, its press and release and its rectangle. The token's look is the kit's
   `.token` (24 px, the hover fill, a line edge, 12 px text), not the chip's 28 px field-filled
-  pill, so the drawing is the field's own. The frame and its focus line are `controls::field`'s.
+  pill, so the drawing is the field's own. The frame and its focus glow are `controls::field`'s.
 - **Layout** is `layout_widths`, a pure function of the widths and the rectangle: tokens wrap,
   the text takes the rest of the last row or one of its own below `MIN_TEXT`, and the height
   grows by a row at a time from `controls::field::HEIGHT`. `TokenField::layout` measures the

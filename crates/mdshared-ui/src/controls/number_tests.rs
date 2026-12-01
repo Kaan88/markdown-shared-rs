@@ -367,9 +367,12 @@ fn the_frame_shows_focus_error_and_rest_in_light_and_dark() {
                 },
                 scale,
             );
-            // The focus line along the bottom is the accent.
-            assert_eq!(at(&focus, R.cx(), R.bottom() - 2.0, scale), pal.accent);
-            assert_ne!(at(&rest, R.cx(), R.bottom() - 2.0, scale), pal.accent);
+            // The glow inside the bottom edge is a quarter of the accent: not the field, and
+            // not the accent either (the straight bar is gone).
+            let glow = at(&focus, R.cx(), R.bottom() - 2.0, scale);
+            assert_ne!(glow, pal.accent);
+            assert_ne!(glow, pal.field);
+            assert_eq!(at(&rest, R.cx(), R.bottom() - 2.0, scale), pal.field);
             f.set_error("Too many");
             let err = paint(pal, &mut f, Look::default(), scale);
             let ink = error_ink(pal, high_contrast(pal, false));

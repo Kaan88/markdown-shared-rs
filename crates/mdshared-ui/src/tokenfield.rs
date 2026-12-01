@@ -581,17 +581,7 @@ pub fn draw(
         };
         p.frame(frame, field::RADIUS, pal.field, edge);
         if live {
-            let px = 2.0f32.min((frame.h / 2.0).max(0.0));
-            let corner = field::RADIUS.min(frame.w / 2.0);
-            p.fill(
-                Rect::new(
-                    frame.x + corner,
-                    (frame.bottom() - p.px() - px).max(frame.y),
-                    (frame.w - 2.0 * corner).max(0.0),
-                    px,
-                ),
-                edge,
-            );
+            field::focus_glow(p, frame, edge);
         }
     }
     let clip = p.clip(frame);

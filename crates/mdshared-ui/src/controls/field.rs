@@ -218,7 +218,7 @@ impl FramedField {
     /// and the text that the default frame uses all round. Focused, the sides and top stay the
     /// `line` and only the bottom turns the accent: the frame's device pixel and 2 logical px
     /// inside it,
-    /// as deep as the default look's bottom line. An error, a disabled field and a
+    /// as deep as the bottom line the default look drew before focus G. An error, a disabled field and a
     /// high-contrast palette draw exactly as without it.
     pub fn with_underline_edge(mut self) -> FramedField {
         self.underline_edge = true;
@@ -706,8 +706,8 @@ impl Damage {
 /// How a framed field is drawn just now, from the caller's own state.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub struct Look {
-    /// The keyboard is on it: the frame turns the accent colour and a thicker line runs along
-    /// the bottom edge (only the bottom, with [`FramedField::with_underline_edge`]). A disabled
+    /// The keyboard is on it: the frame turns the accent colour and a 2 px inner glow of it
+    /// follows the rounded corners (a thicker line along the bottom edge only, with [`FramedField::with_underline_edge`]). A disabled
     /// field shows nothing of it.
     pub focused: bool,
     /// It cannot be used: the frame is the palette's line, the text and icon are faint, and the
@@ -738,6 +738,28 @@ pub(crate) fn error_ink(pal: &Palette, high_contrast: bool) -> Rgb {
     }
 }
 
+/// The focus mark of a framed box: a 2 px glow just inside the frame, in `edge` at a quarter of
+/// its strength, following the rounded corners. The caller draws the frame first (a focused box
+/// has the accent, or the error ink, for its 1 px edge) and calls this over it. Nothing is
+/// painted outside `r`. A box too small to hold the glow (under 6 px either way) gets none.
+pub(crate) fn focus_glow(p: &mut Painter, r: Rect, edge: Rgb) {
+    let c = r.inset(GLOW);
+    if !(c.w > 0.0 && c.h > 0.0) {
+        return;
+    }
+    p.stroke_path(
+        &crate::focus::rounded_rect(c, RADIUS - GLOW),
+        GLOW,
+        edge,
+        GLOW_ALPHA,
+    );
+}
+
+/// How wide the focus glow is, in logical pixels.
+const GLOW: f32 = 2.0;
+/// The glow's strength against the box's own colour.
+const GLOW_ALPHA: f32 = 0.25;
+
 /// Draws the field's box in `r`, its icon, its text (or placeholder), the clear button while
 /// there is text, and the error message under the box in the band [`FramedField::height`] makes
 /// room for. `caret_on` is [`TextField::draw`]'s: the caret is drawn only when the field is
@@ -745,8 +767,9 @@ pub(crate) fn error_ink(pal: &Palette, high_contrast: bool) -> Rgb {
 /// its caret in view, as [`TextField::draw`] does.
 ///
 /// The frame is the palette's `field` with an edge mixed from the line and the text, kept at
-/// 3:1 against the field (the line itself under high contrast). Focused, the edge and a line
-/// along the bottom are the accent;
+/// 3:1 against the field (the line itself under high contrast). Focused, the edge is the accent
+/// with a 2 px inner glow of it at about a quarter strength, following the rounded corners
+/// (nothing along the bottom, nothing outside `r`);
 /// with an error, both are [`error_ink`] (an error shows whatever the focus). The text is the
 /// placeholder colour while empty. Nothing is drawn outside `r` except the error message under
 /// it. A field built [`FramedField::with_underline_edge`] draws its edge as that method says.
@@ -794,18 +817,7 @@ pub fn draw(
         };
         p.frame(r, RADIUS, pal.field, edge);
         if look.focused && !look.disabled {
-            // The line sits inside the frame's one device pixel.
-            let px = 2.0f32.min((r.h / 2.0).max(0.0));
-            let corner = RADIUS.min(r.w / 2.0);
-            p.fill(
-                Rect::new(
-                    r.x + corner,
-                    (r.bottom() - p.px() - px).max(r.y),
-                    (r.w - 2.0 * corner).max(0.0),
-                    px,
-                ),
-                edge,
-            );
+            focus_glow(p, r, edge);
         }
     }
     if let Some(icon) = field.icon

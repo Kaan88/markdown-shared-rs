@@ -49,8 +49,9 @@ Look decisions the owner should see:
   black on the light HC red — 3:1 or better on the fill by construction), the accent on the
   others.
 - The framed field always reserves the clear button's room at the right, so the text does not
-  shift when the first character is typed or the field is cleared. Focused, the frame and a
-  2 px line along the bottom are the accent; with an error, both are `danger`.
+  shift when the first character is typed or the field is cleared. Focused, the frame is the accent
+  with a 2 px inner glow of it (focus G, see `focus-g-inner-glow.md`; before it, a 2 px line along
+  the bottom); with an error, both are `danger`.
 - **Escape does not clear the field by default.** The brief asked for it "if that is the
   existing convention"; it is not — in this toolkit Escape closes dialogs (`settings`), popups
   (`dropdown`), the colour picker and the command palette. `set_escape_clears(true)` turns it
