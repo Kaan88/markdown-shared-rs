@@ -32,6 +32,10 @@ Decisions:
   program is looked for on the `PATH` the program will get (`.exe`, `.com`, `.cmd`, `.bat`);
   a `.cmd` or `.bat` runs through `cmd.exe /d /s /c`, and an argument with a quote, a percent
   sign or a line break is refused for it, since no quoting makes those safe for `cmd.exe`.
+  The extension is read as the system reads it, with the name's trailing spaces and dots
+  taken off (`tool.cmd ` is `tool.cmd` to Windows, which starts it through `cmd.exe` all the
+  same; read as it stood, its arguments got the C runtime's quoting and an `&` in one ran a
+  command: review OH1, 2026-12-01).
 - **Unix: the standard library starts the child** (it forks and executes safely from a program
   with threads); the only step added between the two is a new session with the slave as its
   controlling terminal. `TERM` is `xterm-256color` unless the command sets it. After the

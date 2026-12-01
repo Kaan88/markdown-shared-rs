@@ -339,6 +339,35 @@ mod on_windows {
     }
 
     #[test]
+    fn a_batch_file_named_with_trailing_spaces_or_dots_still_runs_through_the_shell() {
+        // Windows drops a name's trailing spaces and dots when it opens the file, and starts a
+        // batch file through `cmd.exe` whatever it was called: unless it is known for one here,
+        // its arguments get the C runtime's quoting, which `cmd.exe` does not read, and an `&`
+        // in one runs a command of its own.
+        let dir = std::env::temp_dir().join(format!("mds-pty-trail-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("t.cmd"), "@echo off\r\necho said [%1]\r\n").unwrap();
+        for name in ["t.cmd ", "t.cmd. .", "t.cmd."] {
+            let command = Command::new(dir.join(name)).arg("x&echo INJ_ECTED");
+            let (pty, wakes) = start(command);
+            let (text, exit) = finish(pty, wakes, |_, _| {});
+            assert!(
+                text.contains("said [\"x&echo INJ_ECTED\"]"),
+                "{name:?}: {text:?}"
+            );
+            assert_eq!(text.matches("INJ_ECTED").count(), 1, "{name:?}: {text:?}");
+            assert!(exit.success(), "{name:?}");
+            let e = Pty::spawn(&Command::new(dir.join(name)).arg("100%"), 80, 24, || {});
+            assert_eq!(
+                e.unwrap_err().kind(),
+                io::ErrorKind::InvalidInput,
+                "{name:?}"
+            );
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn a_nul_inside_an_argument_is_refused() {
         let e = Pty::spawn(&Command::new("cmd.exe").arg("a\0b"), 80, 24, || {}).unwrap_err();
         assert_eq!(e.kind(), io::ErrorKind::InvalidInput);
