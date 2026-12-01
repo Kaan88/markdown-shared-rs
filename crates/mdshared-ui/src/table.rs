@@ -27,7 +27,7 @@ mod rows;
 
 pub use rows::{
     CHECK_COLUMN_W, MARK_INSET, MARK_W, RowState, Selection, check_box, check_column, check_hit,
-    draw_check, draw_check_in_row, draw_row_fill, mark_rect,
+    draw_check, draw_check_in_row, draw_row_fill, draw_row_fill_rounded, mark_rect,
 };
 
 use crate::gfx::{Face, Painter, Rect, mix};
@@ -467,6 +467,60 @@ fn clean(v: f32) -> f32 {
     if v.is_finite() { v.max(0.0) } else { 0.0 }
 }
 
+/// How far a header's column hairlines reach.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+#[non_exhaustive]
+pub enum HeaderEdges {
+    /// A short hairline, 7 px clear of the header's top and bottom: what [`draw_header`] draws.
+    #[default]
+    Inset,
+    /// A hairline over the header's whole height, as a file list's header has.
+    Full,
+}
+
+/// What a header draws to mark the column the rows are sorted by.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+#[non_exhaustive]
+pub enum SortMark {
+    /// The [`glyph::SORT`] (ascending) and [`glyph::SORT_DESC`] glyphs: what [`draw_header`]
+    /// draws.
+    #[default]
+    Glyph,
+    /// A 12 px chevron, [`glyph::UP`] for ascending and [`glyph::DOWN`] for descending.
+    Chevron,
+}
+
+/// How [`draw_header_styled`] differs from [`draw_header`]. Every field is off by default, so
+/// `HeaderStyle::new()` draws what [`draw_header`] draws. It is built with [`new`](Self::new)
+/// and the methods below, so a field can be added later without breaking a caller.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+#[non_exhaustive]
+pub struct HeaderStyle {
+    /// How far the column hairlines reach.
+    pub edges: HeaderEdges,
+    /// The mark beside the sorted column's title.
+    pub sort_mark: SortMark,
+}
+
+impl HeaderStyle {
+    /// The style of [`draw_header`]: inset hairlines and the sort glyphs.
+    pub fn new() -> HeaderStyle {
+        HeaderStyle::default()
+    }
+
+    /// The same style with the column hairlines `edges` long.
+    pub fn edges(mut self, edges: HeaderEdges) -> HeaderStyle {
+        self.edges = edges;
+        self
+    }
+
+    /// The same style with `mark` beside the sorted column's title.
+    pub fn sort_mark(mut self, mark: SortMark) -> HeaderStyle {
+        self.sort_mark = mark;
+        self
+    }
+}
+
 /// Draws the header of `table` in `header` (`header.x` is the table's left edge, `header.w`
 /// the width to paint the bar over): the bar and the line under it, each title in its column
 /// by the column's alignment, the sort mark beside the title of the column the rows are sorted
@@ -474,6 +528,7 @@ fn clean(v: f32) -> f32 {
 /// edge, and the look of `hot`: a title under the pointer is filled quiet (darker while
 /// `pressed`), an edge under the pointer or in hand is drawn in the accent. It records no hit
 /// and changes no state; clip to the view first when the table is wider than it.
+/// [`draw_header_styled`] with [`HeaderStyle::new`] is this, pixel for pixel.
 pub fn draw_header(
     p: &mut Painter,
     pal: &Palette,
@@ -481,6 +536,23 @@ pub fn draw_header(
     header: Rect,
     hot: Option<HeaderHit>,
     pressed: bool,
+) {
+    draw_header_styled(p, pal, table, header, hot, pressed, HeaderStyle::new());
+}
+
+/// [`draw_header`] with the options of `style`: hairlines over the header's whole height
+/// ([`HeaderEdges::Full`]; the one under the pointer is still the accent) and a chevron for the
+/// sort mark ([`SortMark::Chevron`], 12 px like the glyphs, in the muted colour). With
+/// [`HeaderStyle::new`] it is [`draw_header`] exactly.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_header_styled(
+    p: &mut Painter,
+    pal: &Palette,
+    table: &Table,
+    header: Rect,
+    hot: Option<HeaderHit>,
+    pressed: bool,
+    style: HeaderStyle,
 ) {
     let px = p.px();
     p.fill(header, pal.bar);
@@ -507,23 +579,26 @@ pub fn draw_header(
         let colour = if mark.is_some() { pal.text } else { pal.muted };
         p.text(Face::Ui, TITLE_TEXT, x, cell.cy(), &c.title, colour, room);
         if let Some(s) = mark {
-            let icon = if s.descending {
-                glyph::SORT_DESC
-            } else {
-                glyph::SORT
+            let icon = match (style.sort_mark, s.descending) {
+                (SortMark::Chevron, true) => glyph::DOWN,
+                (SortMark::Chevron, false) => glyph::UP,
+                (_, true) => glyph::SORT_DESC,
+                (_, false) => glyph::SORT,
             };
             let at = x + text_w + 6.0 + SORT_ICON / 2.0;
             p.icon(icon, SORT_ICON, at, cell.cy(), pal.muted);
         }
         p.restore(old);
-        // The edge: a hairline clear of the top and bottom, or the accent over the whole
-        // height when it is the one that would move.
+        // The edge: a hairline clear of the top and bottom (or over the whole height), or the
+        // accent over the whole height when it is the one that would move.
         let edge = cell.right() - px;
         if hot == Some(HeaderHit::Edge(k)) {
             p.fill(
                 Rect::new(edge - px, header.y, 3.0 * px, header.h),
                 pal.accent,
             );
+        } else if style.edges == HeaderEdges::Full {
+            p.fill(Rect::new(edge, header.y, px, header.h), pal.line);
         } else {
             p.fill(
                 Rect::new(edge, header.y + 7.0, px, (header.h - 14.0).max(0.0)),

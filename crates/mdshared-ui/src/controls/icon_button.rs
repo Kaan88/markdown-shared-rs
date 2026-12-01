@@ -107,6 +107,25 @@ pub fn draw(p: &mut Painter, pal: &Palette, r: Rect, icon: &str, look: Look) {
     p.icon(icon, ICON, r.cx(), r.cy(), ink);
 }
 
+/// [`draw`] with the glyph tinted as `tint` says ([`button::IconTint::Muted`]: the palette's
+/// muted colour). With [`button::IconTint::Ink`] it is [`draw`] pixel for pixel; a disabled
+/// button keeps its faint glyph.
+pub fn draw_tinted(
+    p: &mut Painter,
+    pal: &Palette,
+    r: Rect,
+    icon: &str,
+    look: Look,
+    tint: button::IconTint,
+) {
+    let (_, ink) = button::draw_box(p, pal, r, Kind::Subtle, look);
+    if [r.x, r.y, r.w, r.h].iter().any(|v| !v.is_finite()) || r.w <= 0.0 || r.h <= 0.0 {
+        return;
+    }
+    let ink = button::icon_ink(pal, Kind::Subtle, look, tint, ink);
+    p.icon(icon, ICON, r.cx(), r.cy(), ink);
+}
+
 #[cfg(test)]
 #[path = "icon_button_tests.rs"]
 mod tests;

@@ -88,9 +88,11 @@ fn metrics(scale: f64) -> (u32, f64, f64) {
     ((EXTENT * scale).ceil() as u32, SIGMA * scale, DROP * scale)
 }
 
-/// The shadow's darkest alpha for a focus state.
+/// The shadow's darkest alpha for a focus state, times the toolkit's one shadow scale
+/// ([`crate::gfx::set_shadow_scale`]; 1, which changes nothing, unless it was set).
 fn peak(active: bool) -> f64 {
-    if active { PEAK_ACTIVE } else { PEAK_INACTIVE }
+    let peak = if active { PEAK_ACTIVE } else { PEAK_INACTIVE };
+    peak * f64::from(crate::gfx::shadow_scale())
 }
 
 /// Renders the eight tiles for a window scale factor. The shadow is the window's rectangle shifted
@@ -484,6 +486,30 @@ impl Shadow {
         look && self.painter.is_some() || moved
     }
 
+    /// Renders the shadow again with the current [`crate::gfx::shadow_scale`], after the
+    /// application changed it. Returns `true` when the app must redraw the whole window (the
+    /// client routes); the KWin route hands its compositor the new tiles and has nothing to
+    /// redraw. A window without a shadow drawn by the toolkit (Windows has the system's, which
+    /// has no scale) does nothing.
+    pub fn restyle(&mut self) -> bool {
+        match &mut self.route {
+            Route::Kwin(w) => {
+                w.set(self.scale, self.active);
+                false
+            }
+            #[cfg(feature = "client-margin")]
+            Route::ClientWayland | Route::ClientX11(_) => {
+                self.painter = Some(client::Painter::with_radius(
+                    self.scale,
+                    self.active,
+                    self.corners.px(self.scale),
+                ));
+                self.gate.invalidate();
+                true
+            }
+        }
+    }
+
     /// Which route this is, for logging: `"client"`, `"client-x11"` or `"kwin"`.
     pub fn kind(&self) -> &'static str {
         match self.route {
@@ -710,6 +736,9 @@ impl Shadow {
     pub fn update(&mut self, _window: &winit::window::Window, _scale: f64, _active: bool) -> bool {
         false
     }
+    pub fn restyle(&mut self) -> bool {
+        false
+    }
     pub fn kind(&self) -> &'static str {
         ""
     }
@@ -873,5 +902,30 @@ mod tests {
         assert_eq!(render(2.0, true).m, 72);
         assert_eq!(render(1.25, true).m, 45);
         assert_eq!(render(f64::NAN, true).m, 36);
+    }
+
+    #[test]
+    fn the_tiles_darken_by_the_shadow_scale_and_are_unchanged_at_one() {
+        let alpha = |t: &Tiles| -> Vec<u8> {
+            t.tiles
+                .iter()
+                .flat_map(|(_, _, d)| d.chunks(4).map(|p| p[3]))
+                .collect()
+        };
+        crate::gfx::set_shadow_scale(1.0);
+        let full = alpha(&render(1.0, true));
+        assert!(full.iter().any(|&a| a > 30), "the shadow shows at one");
+        crate::gfx::set_shadow_scale(0.5);
+        let half = alpha(&render(1.0, true));
+        assert!(
+            half.iter().zip(&full).all(|(h, f)| h.abs_diff(f / 2) <= 1),
+            "half as dark at 0.5"
+        );
+        crate::gfx::set_shadow_scale(0.0);
+        assert!(
+            alpha(&render(1.0, false)).iter().all(|&a| a == 0),
+            "none at zero"
+        );
+        crate::gfx::set_shadow_scale(1.0);
     }
 }

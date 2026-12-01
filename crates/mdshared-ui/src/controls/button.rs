@@ -554,6 +554,60 @@ pub fn draw_with_icon_corners(
     look: Look,
     corners: Corners,
 ) {
+    draw_icon_label(p, pal, r, icon, label, kind, look, corners, IconTint::Ink);
+}
+
+/// The colour of the icon of a button with a leading icon.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+#[non_exhaustive]
+pub enum IconTint {
+    /// The icon in the label's ink: what [`draw_with_icon`] draws.
+    #[default]
+    Ink,
+    /// The icon in the palette's muted colour and the label in its own ink (the text colour,
+    /// for a subtle button), as a file manager's toolbar draws a subtle button. Only a
+    /// [`Kind::Subtle`] button takes it: the other kinds have a fill the muted colour is not
+    /// made to read on, and a disabled button is the one faint drawing whatever the tint.
+    Muted,
+}
+
+/// [`draw_with_icon`] with the icon tinted as `tint` says. With [`IconTint::Ink`], or for any
+/// kind but [`Kind::Subtle`], it is [`draw_with_icon`] pixel for pixel.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_with_icon_tint(
+    p: &mut Painter,
+    pal: &Palette,
+    r: Rect,
+    icon: Option<&str>,
+    label: &str,
+    kind: Kind,
+    look: Look,
+    tint: IconTint,
+) {
+    draw_icon_label(p, pal, r, icon, label, kind, look, Corners::ALL, tint);
+}
+
+/// The icon's colour for `ink`, the label's.
+pub(crate) fn icon_ink(pal: &Palette, kind: Kind, look: Look, tint: IconTint, ink: Rgb) -> Rgb {
+    if tint == IconTint::Muted && kind == Kind::Subtle && !look.disabled {
+        pal.muted
+    } else {
+        ink
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_icon_label(
+    p: &mut Painter,
+    pal: &Palette,
+    r: Rect,
+    icon: Option<&str>,
+    label: &str,
+    kind: Kind,
+    look: Look,
+    corners: Corners,
+    tint: IconTint,
+) {
     let Some(icon) = icon else {
         return draw_corners(p, pal, r, label, kind, look, corners);
     };
@@ -575,7 +629,14 @@ pub fn draw_with_icon_corners(
     let group = LEADING_ICON + gap + text_w;
     let left = r.x + ((r.w - group) / 2.0).max(0.0);
     let old = p.clip(r);
-    p.icon(icon, LEADING_ICON, left + LEADING_ICON / 2.0, r.cy(), ink);
+    let icon_colour = icon_ink(pal, kind, look, tint, ink);
+    p.icon(
+        icon,
+        LEADING_ICON,
+        left + LEADING_ICON / 2.0,
+        r.cy(),
+        icon_colour,
+    );
     if !label.is_empty() {
         let x = left + LEADING_ICON + gap;
         let room = (r.right() - x).max(0.0);
