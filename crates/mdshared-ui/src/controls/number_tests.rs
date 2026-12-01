@@ -570,3 +570,93 @@ fn high_contrast_draws_the_resting_edge_in_the_line() {
         ));
     }
 }
+
+/// The frame, the focus line and the error under the box are the framed field's, pixel for
+/// pixel: this drawing was written beside `controls::field::draw`, not through it, so this
+/// holds the two together. The button column inside the frame (the divider, the fills and the
+/// chevrons) is left out, and the text is empty in both.
+#[test]
+fn the_frame_is_the_framed_fields_pixel_for_pixel() {
+    use crate::controls::field::{self, FramedField};
+    use crate::tokens::{HIGH_CONTRAST_DARK, HIGH_CONTRAST_LIGHT};
+    for pal in [LIGHT, DARK, HIGH_CONTRAST_LIGHT, HIGH_CONTRAST_DARK] {
+        for scale in [1.0f32, 1.5] {
+            for (focused, disabled, error, high_contrast) in [
+                (false, false, false, false),
+                (true, false, false, false),
+                (false, true, false, false),
+                (true, true, false, false),
+                (false, false, true, false),
+                (true, false, true, false),
+                (false, false, false, true),
+                (true, false, false, true),
+                (false, false, true, true),
+            ] {
+                let (w, h) = ((180.0 * scale) as u32, (80.0 * scale) as u32);
+                let mut gfx = Gfx::new();
+                let (mut a, mut b) = (Bitmap::new(w, h), Bitmap::new(w, h));
+                a.clear(pal.page);
+                b.clear(pal.page);
+                let mut number = NumberField::new(0.0, 10.0, 1.0, 5.0);
+                typed(&mut number, "");
+                let mut plain = FramedField::new();
+                if error {
+                    number.set_error("Out of range");
+                    plain.set_error("Out of range");
+                }
+                draw(
+                    &mut Painter::new(&mut a, &mut gfx, scale),
+                    &pal,
+                    R,
+                    &mut number,
+                    Look {
+                        focused,
+                        disabled,
+                        hovered: Hit::Outside,
+                        high_contrast,
+                    },
+                    false,
+                );
+                field::draw(
+                    &mut Painter::new(&mut b, &mut gfx, scale),
+                    &pal,
+                    R,
+                    &mut plain,
+                    field::Look {
+                        focused,
+                        disabled,
+                        high_contrast,
+                        ..field::Look::default()
+                    },
+                    false,
+                );
+                let col = number.buttons_rect(R);
+                let (x0, x1) = (
+                    (col.x * scale).floor() as u32,
+                    ((col.right() - 3.0) * scale).ceil() as u32,
+                );
+                let (y0, y1) = (
+                    ((col.y + 3.0) * scale).floor() as u32,
+                    ((col.bottom() - 3.0) * scale).ceil() as u32,
+                );
+                for y in 0..h {
+                    for x in 0..w {
+                        if (x0..x1).contains(&x) && (y0..y1).contains(&y) {
+                            continue;
+                        }
+                        let i = 4 * (y * w + x) as usize;
+                        assert_eq!(
+                            a.pixels[i..i + 4],
+                            b.pixels[i..i + 4],
+                            "({x}, {y}) at {scale}: focused {focused}, disabled {disabled}, \
+                             error {error}, high contrast {high_contrast}, dark {}",
+                            pal.dark
+                        );
+                    }
+                }
+                // The test asks something: the field drew its box.
+                assert!(b.pixels.chunks(4).any(|c| [c[2], c[1], c[0]] == pal.field));
+            }
+        }
+    }
+}
