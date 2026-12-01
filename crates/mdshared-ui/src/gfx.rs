@@ -160,8 +160,25 @@ pub struct Gfx {
     layouts: LayoutContext<Brush>,
     engine: TextEngine,
     cache: HashMap<u64, Rc<Layout<Brush>>>,
+    /// The bytes of text the layouts in `cache` were made of: see [`MAX_CACHED_TEXT`].
+    cache_text: usize,
+    /// What `cache` held when it last filled up. A layout asked for again moves back into
+    /// `cache`; the rest goes when `cache` fills up the next time. So a layout that is drawn
+    /// every frame is never made twice, however large it is and whatever else comes and goes.
+    cache_old: HashMap<u64, Rc<Layout<Brush>>>,
     icons: HashMap<u64, Rc<IconMask>>,
 }
+
+/// The most layouts the cache of laid-out labels takes in before it is turned over: what it
+/// holds is set aside, and of that only what is asked for again is kept (see `Gfx::cache_old`).
+const MAX_CACHED_LAYOUTS: usize = 4000;
+
+/// The most text, in bytes, the cached layouts may be made of before the cache is turned over. A
+/// layout takes some fifty times its text in memory, and a text that changes at every key (a
+/// long paragraph being typed into) adds a whole new layout each time: counted by entries alone,
+/// four thousand of those are gigabytes. A megabyte of text keeps the cache to tens of megabytes
+/// and is far more than a window's labels come to.
+const MAX_CACHED_TEXT: usize = 1 << 20;
 
 fn key(face: Face, size: f32, color: Rgb, wrap: f32, text: &str) -> u64 {
     use std::hash::{Hash, Hasher};
@@ -230,6 +247,8 @@ impl Gfx {
             layouts: LayoutContext::new(),
             engine,
             cache: HashMap::new(),
+            cache_text: 0,
+            cache_old: HashMap::new(),
             icons: HashMap::new(),
         }
     }
@@ -242,6 +261,8 @@ impl Gfx {
     /// measuring, calls it itself.
     pub fn release_caches(&mut self) {
         self.cache = HashMap::new();
+        self.cache_text = 0;
+        self.cache_old = HashMap::new();
         self.icons = HashMap::new();
         self.layouts = LayoutContext::new();
         self.engine.clear_cache();
@@ -291,8 +312,14 @@ impl Gfx {
         if let Some(l) = self.cache.get(&k) {
             return l.clone();
         }
-        if self.cache.len() > 4000 {
-            self.cache.clear();
+        if let Some(l) = self.cache_old.remove(&k) {
+            self.cache.insert(k, l.clone());
+            self.cache_text = self.cache_text.saturating_add(text.len());
+            return l;
+        }
+        if self.cache.len() > MAX_CACHED_LAYOUTS || self.cache_text > MAX_CACHED_TEXT {
+            self.cache_old = std::mem::take(&mut self.cache);
+            self.cache_text = 0;
         }
         let mut b = self
             .layouts
@@ -325,6 +352,7 @@ impl Gfx {
         layout.align(Alignment::Start, AlignmentOptions::default());
         let layout = Rc::new(layout);
         self.cache.insert(k, layout.clone());
+        self.cache_text = self.cache_text.saturating_add(text.len());
         layout
     }
 
@@ -355,7 +383,7 @@ impl Gfx {
     /// How many laid-out labels the cache holds, for tests that check two calls share one.
     #[cfg(test)]
     pub(crate) fn cached_layouts(&self) -> usize {
-        self.cache.len()
+        self.cache.len() + self.cache_old.len()
     }
 
     /// The mask of an icon `side` device px across. The chrome draws the same few icons every
@@ -1635,6 +1663,47 @@ mod tests {
         assert_eq!(gfx.cached_layouts(), before + 2, "one entry for each mode");
     }
 
+    /// A long text that changes at every key adds a whole layout each time. The cache is
+    /// emptied by the text it holds, not only by its number of entries, so it stays small.
+    #[test]
+    fn the_layout_cache_is_bounded_by_the_text_it_holds() {
+        let mut gfx = Gfx::new();
+        let long = "lorem ipsum dolor sit amet ".repeat(MAX_CACHED_TEXT / 8 / 27);
+        let mut most = 0;
+        for i in 0..40 {
+            let text = format!("{long}{i}");
+            let first = gfx.layout(Face::Ui, 13.0, [0, 0, 0], 300.0, &text);
+            // The entry just made is there for the next call, which is the same layout.
+            let again = gfx.layout(Face::Ui, 13.0, [0, 0, 0], 300.0, &text);
+            assert!(Rc::ptr_eq(&first, &again));
+            most = most.max(gfx.cached_layouts());
+            assert!(gfx.cache_text <= MAX_CACHED_TEXT + text.len());
+        }
+        assert!(most <= 20, "{most} layouts of an eighth of the budget each");
+        // One that is asked for at every frame is made once, although it is over the budget by
+        // itself and other texts come and go around it.
+        let mut gfx = Gfx::new();
+        let large = "lorem ipsum dolor sit amet ".repeat(MAX_CACHED_TEXT / 27 + 1);
+        let first = gfx.layout(Face::Ui, 13.0, [0, 0, 0], 300.0, &large);
+        for i in 0..20 {
+            gfx.layout(Face::Ui, 13.0, [0, 0, 0], 0.0, &format!("label {i}"));
+            let again = gfx.layout(Face::Ui, 13.0, [0, 0, 0], 300.0, &large);
+            assert!(Rc::ptr_eq(&first, &again), "made again at {i}");
+            assert!(
+                gfx.cached_layouts() <= 3,
+                "the labels before the last are gone"
+            );
+        }
+        // Short labels are still bounded by their number alone, as before.
+        let mut gfx = Gfx::new();
+        for i in 0..200 {
+            gfx.layout(Face::Ui, 13.0, [0, 0, 0], 0.0, &i.to_string());
+        }
+        assert_eq!(gfx.cached_layouts(), 200);
+        gfx.release_caches();
+        assert_eq!((gfx.cached_layouts(), gfx.cache_text), (0, 0));
+    }
+
     #[test]
     fn the_monospace_face_measures_every_character_alike_and_the_interface_face_does_not() {
         let mut bmp = Bitmap::new(8, 8);
@@ -1742,6 +1811,7 @@ mod tests {
         assert!(gfx.engine.stats.entries > 0);
         gfx.release_caches();
         assert_eq!((gfx.cache.capacity(), gfx.icons.capacity()), (0, 0));
+        assert_eq!(gfx.cache_old.capacity(), 0);
         assert_eq!((gfx.engine.stats.entries, gfx.engine.stats.bytes), (0, 0));
         assert!(draw(&mut gfx).pixels == first.pixels);
     }

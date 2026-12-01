@@ -214,6 +214,17 @@ fn the_damage_is_the_area_and_the_menu_before_and_after() {
         r.a.damage(area, None, true),
         Damage::Rects([Some(area), None, None])
     );
+    // An area of no size, or of nonsense, that changed asks for the whole window: a rectangle
+    // like that names nothing to draw again.
+    for odd in [
+        Rect::default(),
+        Rect::new(0.0, 0.0, f32::NAN, 10.0),
+        Rect::new(f32::INFINITY, 0.0, 10.0, 10.0),
+        Rect::new(0.0, 0.0, 10.0, -1.0),
+    ] {
+        assert_eq!(r.a.damage(odd, None, true), Damage::All);
+        assert_eq!(r.a.damage(odd, None, false), Damage::Nothing);
+    }
     r.a.key(
         &mut r.gfx,
         r.area,

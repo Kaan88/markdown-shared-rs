@@ -316,6 +316,36 @@ fn a_paste_of_nothing_keeps_the_selection_by_key_and_by_menu() {
     }
 }
 
+/// With the history full a new step pushes the oldest out, so the count of steps does not
+/// move, and a paste as long as the selection leaves the length alone too: the menu's Paste is
+/// an edit all the same (it answered `Redraw`, and an application missed the change).
+#[test]
+fn a_menu_paste_as_long_as_its_selection_is_an_edit_even_with_the_history_full() {
+    for steps in [10, MAX_UNDO_STEPS + 5] {
+        let mut r = Rig::new("");
+        for i in 0..steps {
+            r.a.insert(if i % 2 == 0 { "ab" } else { "\n" });
+        }
+        r.a.select_range(0..2);
+        r.clip.text = Some("XY".to_owned());
+        r.a.secondary_press_with(&mut r.gfx, r.area, (5.0, 5.0), &mut r.clip);
+        assert!(r.a.menu_open());
+        // Undo, Cut, Copy, Paste: Redo is off and is stepped over.
+        for _ in 0..4 {
+            r.key(KeyName::Down, none());
+        }
+        assert_eq!(r.key(KeyName::Enter, none()), Outcome::Edited, "{steps}");
+        assert!(r.a.text().starts_with("XY"));
+        // Copy and Select all are chosen the same way and edit nothing.
+        r.a.select_range(0..2);
+        r.a.secondary_press_with(&mut r.gfx, r.area, (5.0, 5.0), &mut r.clip);
+        for _ in 0..3 {
+            r.key(KeyName::Down, none());
+        }
+        assert_eq!(r.key(KeyName::Enter, none()), Outcome::Redraw, "Copy");
+    }
+}
+
 #[test]
 fn text_that_cannot_fit_at_all_leaves_the_selection() {
     let family = "👨\u{200d}👩\u{200d}👧";

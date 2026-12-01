@@ -483,10 +483,15 @@ impl TextArea {
         match outcome {
             MenuOutcome::Chosen(action) => {
                 self.menu = None;
-                let before = self.buf.len();
-                let steps = (self.history.steps(), self.can_redo());
-                self.apply_menu_with(action, clip);
-                if before != self.buf.len() || steps != (self.history.steps(), self.can_redo()) {
+                // What the action itself says, not a comparison of lengths and step counts:
+                // with the history full, a paste as long as the selection it replaces changes
+                // neither. Copy and Select all also answer true and edit nothing.
+                let changed = self.apply_menu_with(action, clip);
+                let edits = matches!(
+                    action,
+                    MenuAction::Undo | MenuAction::Redo | MenuAction::Cut | MenuAction::Paste
+                );
+                if changed && edits {
                     Outcome::Edited
                 } else {
                     Outcome::Redraw

@@ -194,6 +194,12 @@ impl TextArea {
         if !changed && before == after {
             return Damage::Nothing;
         }
+        // An area with no rectangle to name (not laid out yet, or nonsense) still took the
+        // edit: ask for the whole window, since a rectangle of no size asks for nothing.
+        let sized = [r.x, r.y, r.w, r.h].iter().all(|v| v.is_finite()) && r.w > 0.0 && r.h > 0.0;
+        if changed && !sized {
+            return Damage::All;
+        }
         Damage::Rects([Some(r), before, after])
     }
 }
