@@ -467,7 +467,7 @@ The app pins are separate: mdmix's `g6-gui` pins `48eedb8` (since `27c7d36` on `
 mdmix#9), Purge's UI pins `48eedb8` (since `342b66a`, purge#11), and Claude Switch's UI pins
 `48eedb8` (at `deefd9d`). None of those pins is inherited by the libraries in the table, which those two moves
 did not change. Bumps of mdhub, Claude Switch and mdmix to `7613c96` are open (mdhub#13,
-claude-switch#6, mdmix#10); their rows above stay as they are until those merge. [Barbican](https://github.com/Kaan88/barbican) has no separate Rust library or
+claude-switch#6, mdmix#10); their rows above stay as they are until those merge. Barbican, now [mdmail](https://github.com/Kaan88/mdmail), has no separate Rust library or
 toolkit pin on the `main` surveyed. [Sözlük](https://github.com/Kaan88/tdk-sozluk-rs), an app with
 no reusable crate, pins `c323535`, which contains `7613c96` (since `a38ebda`, released in 0.7.0 at `bd2770e`, its `main`
 `bd2770eb00bdd50f650361fc426f7e4ae49bdaee`; sozluk#21, a bump to `7613c96`, was closed as superseded);

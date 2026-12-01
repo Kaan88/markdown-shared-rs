@@ -241,6 +241,8 @@ New, fast-tracked:
 
 ## Barbican (fast track, 2026-11-25)
 
+Barbican is now **mdmail** (repository `Kaan88/mdmail`); the rows below keep the name they were written under, and the K ids are unchanged.
+
 Barbican (`Kaan88/barbican`), the mail, calendar and contacts client, drops Slint and moves its UI
 onto this toolkit. The analysis is Barbican's `docs/UI-TOOLKIT-EVAL.md` (on its main, e9f9bd6):
 section 4 has the K items with their reasons and sources, section 5.7 the milestones. The mockups
@@ -280,6 +282,27 @@ terminal's. The K ids are Barbican's and clash with nothing here.
 | K12 | **Accessibility past Purge's scope** (after the switch): text ranges for editors and fields, tree items, a grid, menus in their own surfaces (with K2), live regions for toasts; tried with Narrator | L | high | `a11y`, K2 | open (after the switch) |
 | K6 | **A whole skin as data** (optional, later, with themes): faces and families as run-time values, widgets reading sizes from `tokens::Sizes`, a `Look` for every widget, a replaceable icon table, one `Skin` passed to `_with(skin)` draws, opt-in | M-L | medium | `tokens`, `appearance`, every `draw_*` | open (optional) |
 
+### Barbican's later K pieces (2026-11-29 onwards)
+
+Every one is opt-in: what it did not touch draws as before, and the pull request says so with a pixel
+test. Each has a specimen sheet that the agent looked at; **no person has seen any of them in a
+window yet**.
+
+| Id | What | Status |
+|---|---|---|
+| K-a | **The settings form drawn inline as a page**: `settings::Form::inline` and its layout (part 1); theme cards, layout previews and swatches, an inline slider value, `button_icon` (part 2). With it K-seg (`Style::on_pill`) and `Style::card_fill` | done; part 1 merged in #145 (`de5d1b7`), part 2 in #154 (`02d07bb`) |
+| K-b | **A framed field's underline edge**: `FramedField::with_underline_edge`, off by default | done; merged in #140 (`37d33b5`) |
+| K-c | **InfoBar action kinds, title-row actions, a meta line and a slot** (`action_with`, `inline_actions`, `meta`, `slot`) | done; merged in #143 (`4846d49`); the inline rule was then changed in #170, see below |
+| K-d | **Rich toasts and a toast stack** (`Bubble::toast_with`, `toast_stack`) | done; merged in #144 (`201a373`) |
+| K-e | **Menu rows**: danger, heading, two-line with a lead, multi-check (`MarkedItem`, `Menu::new_marked`). Not supported in `submenu::Cascade` | done; merged in #141 (`577b2ae`) |
+| K-h | **A token field**: chips that take the keyboard inside a text field (`tokenfield`). Left: no suggestion list, because `combo::ComboBox` owns its own text and cannot wrap this field | done; merged in #153 (`7562e55`) |
+| K-i | **Table rows with a marked selection, and a check box column** (`table::draw_row_fill`, `check_column`) | done; merged in #155 (`d8c4e6d`) |
+| K-lh, K-face, K-ibtn | **The composer's options**: `TextArea::line_height`, `FramedField::with_face`, `button::draw_with_icon` (and `glyph::SEND`) | done; merged in #157 (`f38d402`) |
+| K-mw, K-ibi | **`Menu::max_width` and `InfoBar::icon`** | done; merged in #161 (`4c70007`) |
+| K-set, K-mail, K-files, K-shadow | Four further batches of mdmail's pieces | on `stage/mdmail-k`, awaiting the owner's ultrareview; **not on `main` yet** |
+| K-f | **Rich text in the text area** | open |
+| K-j | **Skin shape tokens** | open |
+
 Also wanted by Barbican, already rows here: L5 (rename in place), P8b (the hand-over reaching a
 winit window); L9 (images on the clipboard) after its switch. No longer wanted by Barbican: W9,
 X6, L4, and W1 beyond its damage regions.
@@ -298,7 +321,7 @@ Claude Switch also asked for CS16–CS18, the font settings below; the owner app
 
 | Id | What | Size | Risk | Builds on | Status |
 |---|---|---|---|---|---|
-| CS1 | **A translucent terminal background** [15]. `termview` draws the default background (and, if asked, the padding round the grid) at a chosen opacity over the window backdrop (Mica, Acrylic, frost), while glyphs, the selection and the cursor stay opaque; one even alpha for the screen, with ink lifted rather than its background, keeps text readable on any desktop colour | M | high | `termview`, `Painter::set_frost_key`, X11 | done on `feat/cs1-translucent-bg`: per-pixel alpha independent of the chrome veil; opaque fallback; Windows smoke and pixel tests, not visually inspected in a live window |
+| CS1 | **A translucent terminal background** [15]. `termview` draws the default background (and, if asked, the padding round the grid) at a chosen opacity over the window backdrop (Mica, Acrylic, frost), while glyphs, the selection and the cursor stay opaque; one even alpha for the screen, with ink lifted rather than its background, keeps text readable on any desktop colour | M | high | `termview`, `Painter::set_frost_key`, X11 | done on `feat/cs1-translucent-bg`: per-pixel alpha independent of the chrome veil; opaque fallback; Windows smoke and pixel tests, not visually inspected in a live window. Boxed grey runs under 100% opacity fixed in #162 (`4969c96`): one even alpha for the screen, dim ink lifted (`lift_ink`) instead of its background boxed, explicit backgrounds share the alpha unless their ink cannot stay readable, block elements stay opaque; sheet `terminal_dim_backdrop_sheet`, not seen in a live window |
 | CS2 | **A cursor shape the application chooses** [16]. A renderer-side override on `termview::View` (block, bar, underline; blink on or off), used while the program has not set a shape with DECSCUSR and giving way when it has; visibility and wide-character coverage stay right. No escape sequences fed into the grid | S | low | `termview`, `mdshared_term::Screen` | done (PR #46, 2d40e07) |
 | CS3 | **Insert and F13-F24 in `keys::KeyName`** [10]; `mdshared_term::input::Key` has them already. Added keys only (the enum's rules in AGENTS.md apply) | S | low | `keys`, `host` | open |
 | CS4 | **The wheel in lines** [13]. `Event::Wheel` gives pixels only, and Shift+wheel arrives as `dx`: say whether the system sent lines or pixels, and the lines | S | medium | `host`, W1 | open |
@@ -358,6 +381,37 @@ A20 = W5, A21 = W6 + W7, A22 = W8, A23 = W9; M1 = M3 (seek bar), M2 = M4 (knob, 
 M3 = M2, M4 = M5 (cover art), M5 = M1 (media session); F3 = L6, F4 = F3, F5 = F5, F6 = F4,
 F7 = L5, F8 = F7 (deferred); T1 = T1, T3 = T2, T6 = row damage, part of T1, T7 = T7; the
 `mdshared-term` gaps = T3 + T4 + T6.
+
+## Reviews and owner choices, 2026-11-29 to 2026-12-01
+
+Findings of the reviews of 2026-11-30 and 2026-12-01 (ids as the pull requests name them). The
+other pieces of this stretch are the K rows above.
+
+| Ids | What | Status |
+|---|---|---|
+| A1, A2 | `mdshared-app`: undo holds the library folder from before its plan; Unix refuses a link as a folder | fixed; merged in #146 (`4956cb8`) |
+| A3 | `mdshared-app`: a key whose owner cannot be told is left alone | fixed; merged in #149 (`00806a7`) |
+| A4 | `mdshared-fetch`: a plainly local URL is refused before any proxy is chosen | fixed; merged in #147 (`da16939`) |
+| A5 | `mdshared-fetch`: the resolver threads a DNS timeout leaves running are bounded | fixed; merged in #151 (`dd98f55`) |
+| A6 | `LongText` measures the paragraph before the caret before taking its top | fixed; merged in #152 (`d805ad0`) |
+| B1-B3 | `mdshared-text`: DirectWrite overflow checks, loader reset, `text_sheet` sizes and the COM guard | fixed; merged in #156 (`c21e1eb`) |
+| B4 | Background keep checks its style write; the host refuses an unkept window | fixed; merged in #158 (`bd6bda6`) |
+| B5-B7 | The `webview_child` example caps and checks its captures | fixed; merged in #159 (`a554abf`) |
+| B8 | Host child ids are unique in the process | fixed; merged in #160 (`7b44285`) |
+| B9, B10 | Reopen and open handlers are called unlocked; the macOS tray checks the main thread first | fixed; merged in #150 (`1d3793c`) |
+| B11-B13 | Windows tray: old callbacks, its own window class, `WM_CLOSE` | fixed; merged in #148 (`a3e40c7`) |
+| Fable review, slice a | `mdshared-app`: the key's two "left as it is" sentences; an unknown self is an unknown owner | fixed; merged in #163 (`38ed424`) |
+| Fable review, slice b | The layout cache is bounded by its text; the text area's menu paste is always an edit | fixed; merged in #165 (`1f5e956`) |
+| Fable review, slice c | The splitter strip and the date picker's Control key, with three tests | fixed; merged in #164 (`a131bae`) |
+| Fable review | `mdshared-md-render`: a paragraph with more styled runs than parley holds is drawn, not a panic | fixed; merged in #166 (`c499ab4`) |
+| Fable review | `mdshared-app`: a line of three backticks with a backtick after them opens no fence | fixed; merged in #167 (`f70174e`) |
+| OH1 | `mdshared-pty`: a batch file named with trailing spaces or dots still runs through `cmd.exe` with its quoting and guard (an argument `x&echo ...` ran a second command; the class of Rust's CVE-2024-43402). Unix untouched | fixed; merged in #171 (`488febb`) |
+| OH2 | `mdshared-app`: an unsigned undo removes nothing for good outside the library (the owner's option 2): `undo()` keeps it, `undo_with` with the system bin recycles it, a bin that removes for good (`Bin::removes_for_good`) falls back to a removal confined to the library. Signed records and removals inside the library unchanged | fixed; merged in #173 (`d3a46f4`); see [features/i14-signed-run-records.md](features/i14-signed-run-records.md) |
+| RU1 | **Rust 1.100.** The updater took a binary run from cargo 1.100's new `target/release/build/<package>/<hash>/out` layout for an installed copy (`cargo_built` now also looks for a cargo `CACHEDIR.TAG` in an ancestor); clippy's new `needless_range_loop` in `sections_tests.rs` | fixed; merged in #168 (`c0eb97d`). CI's toolchain pin is still 1.99.1 |
+| FG1 | **The default focus look of text fields is focus G** (the owner's choice): the 1 px accent border plus a 2 px inner glow of the accent at 25% alpha, no bottom bar, solid under high contrast (`controls::field::focus_glow`). It changes every application using `FramedField`, `ComboBox`, `NumberField`, `TokenField`, the date picker's date field, the colour picker's hex field and the paged settings form | done; merged in #169 (`a8d9b29`) |
+| FG2 | The single-page settings form (`settings.rs`) and its frozen copy (`settings/frozen.rs`) keep the old bottom underline on a focused text row, because two tests compare the live form with the frozen copy pixel for pixel; it goes when the single-page form is retired. The frozen copies are untouched on purpose (`settings/frozen.rs`; `settings/pages/frozen.rs` also exists): whether the colour picker's frozen copies keep the old bar was not checked here | open |
+| IB1 | **InfoBar F** (the owner's choice): the primary action is `ActionKind::Accent`; opt-in `overflow_after(n)` puts the rest behind a "..." button (`OVERFLOW_ID`, `overflowed`, `overflow_menu`); `inline_actions(true)` keeps actions on the title row only for a one-line bar, and other bars put them on a bottom row at the right (**a change for callers that used it on a bar with a message, meta line or slot**). An Info bar's fill and border now follow the accent, reported by mdmail; unchanged for the default accent | done; merged in #170 (`1b6cd82`) |
+| IB2 | The InfoBar's overflow menu has not been seen in a window; the specimens of F were chosen by the owner from rendered sheets | open |
 
 ## Single-instance review (2026-11-28)
 
