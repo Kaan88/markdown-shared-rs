@@ -1640,10 +1640,16 @@ fn a_menu_may_grow_past_420_px_only_when_asked() {
     // The area still narrows it; nonsense limits are the old one.
     wide.place_in(&mut p, Rect::new(0.0, 0.0, 300.0, 400.0));
     assert_eq!(wide.rect().w, 292.0);
-    for bad in [f32::NAN, f32::INFINITY, 0.0, -5.0] {
+    for bad in [f32::NAN, f32::INFINITY, 0.0, -5.0, 50.0, 300.0] {
         wide.set_max_width(bad);
         assert_eq!(wide.max_width_limit(), MAX_WIDTH, "{bad}");
     }
     wide.set_max_width(1e9);
     assert_eq!(wide.max_width_limit(), MAX_WIDTH_LIMIT);
+    // A least width over the limit is held to the limit.
+    let mut both = Menu::new(many(2), 10.0, 10.0, true)
+        .min_width(500.0)
+        .max_width(440.0);
+    both.place_in(&mut p, area);
+    assert_eq!(both.rect().w, 440.0);
 }

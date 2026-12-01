@@ -308,7 +308,8 @@ impl InfoBar {
         self
     }
 
-    /// Draws `glyph` (a path from [`crate::glyph`]: a globe, a paper clip, a spelling mark) in
+    /// Draws `glyph` (an icon path in [`crate::glyph`]'s form, such as `glyph::GLOBE` or
+    /// the application's own paper clip or spelling mark) in
     /// place of the severity's own glyph, in the severity's ink and place. An empty path puts
     /// the severity's glyph back. The severity still chooses the colours.
     pub fn icon(mut self, glyph: &'static str) -> InfoBar {

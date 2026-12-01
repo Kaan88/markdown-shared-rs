@@ -564,8 +564,9 @@ impl<T: Clone> Menu<T> {
 
     /// Lets the menu grow to `w` logical px for its widest row, in place of [`MAX_WIDTH`] (420),
     /// for a menu whose rows need more (a From menu of long addresses). The area it is placed in
-    /// still narrows it. A width that is not finite, or under 1, is taken as [`MAX_WIDTH`]; one
-    /// over [`MAX_WIDTH_LIMIT`] is held to it. A menu not given one is as wide as before.
+    /// still narrows it. It only widens: a width under [`MAX_WIDTH`], or not finite, is taken as
+    /// [`MAX_WIDTH`]; one over [`MAX_WIDTH_LIMIT`] is held to it. The menus a cascade, a
+    /// drop-down or a combo box make inside themselves keep [`MAX_WIDTH`]. A menu not given one is as wide as before.
     pub fn max_width(mut self, w: f32) -> Self {
         self.set_max_width(w);
         self
@@ -574,7 +575,7 @@ impl<T: Clone> Menu<T> {
     /// [`max_width`](Self::max_width) on a menu already made: the next placement uses it.
     pub fn set_max_width(&mut self, w: f32) {
         self.max_w = if w.is_finite() && w >= 1.0 {
-            w.min(MAX_WIDTH_LIMIT)
+            w.clamp(MAX_WIDTH, MAX_WIDTH_LIMIT)
         } else {
             MAX_WIDTH
         };
