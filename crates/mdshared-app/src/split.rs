@@ -1567,10 +1567,14 @@ impl Fence {
             }
             return true;
         }
+        // The text after an opening run of backticks holds no backtick (CommonMark 4.5): a line
+        // like "```ls``` lists files" is a paragraph with a code span, and reading it as an
+        // opening would take every line after it, headings included, for code.
         if cols < 4
-            && let Some(run) = fence_run(t)
+            && let Some((ch, n)) = fence_run(t)
+            && !(ch == b'`' && t.get(n..).is_some_and(|info| info.contains('`')))
         {
-            self.open = Some(run);
+            self.open = Some((ch, n));
             return true;
         }
         false
@@ -2281,6 +2285,30 @@ We walked along the Sumida and ate at a stall.
         assert_eq!(p.note(0).expect("a note").title(), "Trains and timetables");
         assert_eq!(p.note_text(0), before, "the document's words stay");
         assert_ok(&p);
+    }
+
+    #[test]
+    fn a_line_of_backticks_with_a_backtick_after_them_opens_no_fence() {
+        for line in ["```ls -la``` lists files.", "  ````a`b", "``` `x`"] {
+            let mut fence = Fence::default();
+            assert!(!fence.line(line), "{line:?}");
+            assert!(fence.open.is_none(), "{line:?}");
+        }
+        // The rule is for backticks only, and only for the opening line.
+        for line in ["```rust", "~~~ a`b", "````", "   ```"] {
+            let mut fence = Fence::default();
+            assert!(fence.line(line), "{line:?}");
+            assert!(fence.open.is_some(), "{line:?}");
+        }
+        let mut fence = Fence::default();
+        assert!(fence.line("```"));
+        assert!(fence.line("```ls``` is code here"));
+        assert!(
+            fence.open.is_some(),
+            "a line with text after the run closes nothing"
+        );
+        assert!(fence.line("```"));
+        assert!(fence.open.is_none());
     }
 
     #[test]

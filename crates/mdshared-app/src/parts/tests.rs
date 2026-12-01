@@ -363,6 +363,25 @@ fn an_open_fence_blocks_its_section_and_the_note_end_but_not_a_closed_section() 
     assert_eq!(p.compose_note(0).unwrap(), None);
 }
 
+/// "```ls -la``` lists files." is a paragraph with a code span (CommonMark 4.5: no backtick
+/// after an opening run of backticks), not a fence left open to the end of the note.
+#[test]
+fn a_code_span_of_three_backticks_at_the_start_of_a_line_opens_no_fence() {
+    let p = plan(
+        note("```ls -la``` lists files.\nmore"),
+        &[note("settled")],
+        &[entry(1, 2, 0, "")],
+    );
+    assert_eq!(p.parts()[0].checks, []);
+    assert!(p.compose_note(0).unwrap().is_some());
+    let p = plan(
+        note("part"),
+        &[note("```ls -la``` lists files.\nsettled")],
+        &[entry(1, 1, 0, "")],
+    );
+    assert_eq!(p.parts()[0].checks, []);
+}
+
 #[test]
 fn an_invalid_parent_cannot_silently_redirect_a_heading_proposal() {
     let mut p = plan(
