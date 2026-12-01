@@ -342,9 +342,9 @@ impl Fetcher {
     /// libcurl platforms the connection to the proxy the environment names (`http_proxy`,
     /// `https_proxy`, `all_proxy`, unless `no_proxy` names the host) is let through even when the
     /// proxy is on this machine or the local network. Where the proxy then connects cannot be
-    /// judged: a name that resolves to a private address on the proxy's side is fetched. Through
-    /// such a local proxy a URL that itself says it is local (a blocked literal address, a
-    /// `localhost` name) is still refused.
+    /// judged: a name that resolves to a private address on the proxy's side is fetched. A URL
+    /// that itself says it is local (a blocked literal address, a `localhost` name) is still
+    /// refused, through any proxy, on every redirect.
     pub fn allow_private_addresses(&self, allowed: bool) {
         self.inner.allow_private.store(allowed, Ordering::Relaxed);
     }

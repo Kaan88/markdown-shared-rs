@@ -752,7 +752,7 @@ fn a_source_changed_to_the_written_bytes_after_planning_blocks_parts_undo() {
         &f.library,
         plan,
         UndoReport::default(),
-        &seal::Writes::of(&record, &f.library),
+        &seal::Writes::of(&record, &f.library, None),
     );
     assert!(
         report
