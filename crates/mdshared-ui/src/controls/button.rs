@@ -372,11 +372,80 @@ pub(crate) fn draw_box(
     kind: Kind,
     look: Look,
 ) -> (Option<Rgb>, Rgb) {
+    draw_box_corners(p, pal, r, kind, look, Corners::ALL)
+}
+
+/// Which sides of a button's box are rounded, for two buttons that sit edge to edge as one
+/// control (a Send button and its caret): the outer corners are rounded and the corners that
+/// meet are square. [`Corners::ALL`] is every button's own box.
+///
+/// It is `non_exhaustive` so that a later side breaks no application; build one with
+/// [`Corners::new`] or take a constant.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Corners {
+    /// The two corners on the left are rounded.
+    pub left: bool,
+    /// The two corners on the right are rounded.
+    pub right: bool,
+}
+
+impl Corners {
+    /// Every corner rounded: [`draw`]'s box.
+    pub const ALL: Corners = Corners::new(true, true);
+    /// Only the left corners rounded: the left half of a pair.
+    pub const LEFT: Corners = Corners::new(true, false);
+    /// Only the right corners rounded: the right half of a pair.
+    pub const RIGHT: Corners = Corners::new(false, true);
+    /// No corner rounded.
+    pub const NONE: Corners = Corners::new(false, false);
+
+    /// Corners rounded on the `left` and on the `right`.
+    pub const fn new(left: bool, right: bool) -> Corners {
+        Corners { left, right }
+    }
+}
+
+/// Fills `r` with `fill` and, with a border, a one-device-pixel edge of it, rounded on the sides
+/// `corners` names. [`Corners::ALL`] is the frame or the rounded box [`draw`] always drew.
+fn corner_box(p: &mut Painter, r: Rect, fill: Rgb, border: Option<Rgb>, corners: Corners) {
+    if corners == Corners::ALL {
+        return match border {
+            Some(edge) => p.frame(r, RADIUS, fill, edge),
+            None => p.rbox(r, RADIUS, fill),
+        };
+    }
+    let shape = |p: &mut Painter, r: Rect, radius: f32, c: Rgb| match (corners.left, corners.right)
+    {
+        (true, false) => p.fill_path(&side(r, radius, false), c, 1.0),
+        (false, true) => p.fill_path(&side(r, radius, true), c, 1.0),
+        _ => p.fill(r, c),
+    };
+    match border {
+        Some(edge) => {
+            shape(p, r, RADIUS, edge);
+            let px = p.px();
+            shape(p, r.inset(px), (RADIUS - px).max(0.0), fill);
+        }
+        None => shape(p, r, RADIUS, fill),
+    }
+}
+
+/// [`draw_box`] with only the sides `corners` names rounded. The focus ring and the default mark
+/// keep the rounded outline of a whole button.
+pub(crate) fn draw_box_corners(
+    p: &mut Painter,
+    pal: &Palette,
+    r: Rect,
+    kind: Kind,
+    look: Look,
+    corners: Corners,
+) -> (Option<Rgb>, Rgb) {
     if !sane(r) {
         return (None, pal.faint);
     }
     if look.disabled {
-        p.frame(r, RADIUS, pal.field, pal.line);
+        corner_box(p, r, pal.field, Some(pal.line), corners);
         return (Some(pal.field), pal.faint);
     }
     if look.focused {
@@ -385,10 +454,7 @@ pub(crate) fn draw_box(
     let style = style(pal, kind, high_contrast(pal, look.high_contrast));
     let (fill, ink) = state(&style, look);
     if let Some(fill) = fill {
-        match style.border {
-            Some(border) => p.frame(r, RADIUS, fill, border),
-            None => p.rbox(r, RADIUS, fill),
-        }
+        corner_box(p, r, fill, style.border, corners);
     }
     if look.default {
         draw_default_mark(p, pal, r, look.focused);
@@ -414,7 +480,22 @@ pub(crate) fn draw_box(
 /// or one whose numbers are not finite, draws nothing at all. Only the focus and default
 /// outlines extend outside `r`.
 pub fn draw(p: &mut Painter, pal: &Palette, r: Rect, label: &str, kind: Kind, look: Look) {
-    let (_, ink) = draw_box(p, pal, r, kind, look);
+    draw_corners(p, pal, r, label, kind, look, Corners::ALL);
+}
+
+/// [`draw`] with only the sides `corners` names rounded ([`Corners`]); with [`Corners::ALL`] it
+/// is [`draw`], pixel for pixel. The focus ring and the default mark keep the rounded outline of
+/// a whole button, so give them to the one control the pair makes, not to each half.
+pub fn draw_corners(
+    p: &mut Painter,
+    pal: &Palette,
+    r: Rect,
+    label: &str,
+    kind: Kind,
+    look: Look,
+    corners: Corners,
+) {
+    let (_, ink) = draw_box_corners(p, pal, r, kind, look, corners);
     if !sane(r) {
         return;
     }
@@ -456,10 +537,27 @@ pub fn draw_with_icon(
     kind: Kind,
     look: Look,
 ) {
+    draw_with_icon_corners(p, pal, r, icon, label, kind, look, Corners::ALL);
+}
+
+/// [`draw_with_icon`] with only the sides `corners` names rounded ([`Corners`]): a Send button
+/// with its icon and label rounded on the left, and a caret button beside it rounded on the
+/// right. With [`Corners::ALL`] it is [`draw_with_icon`], pixel for pixel.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_with_icon_corners(
+    p: &mut Painter,
+    pal: &Palette,
+    r: Rect,
+    icon: Option<&str>,
+    label: &str,
+    kind: Kind,
+    look: Look,
+    corners: Corners,
+) {
     let Some(icon) = icon else {
-        return draw(p, pal, r, label, kind, look);
+        return draw_corners(p, pal, r, label, kind, look, corners);
     };
-    let (_, ink) = draw_box(p, pal, r, kind, look);
+    let (_, ink) = draw_box_corners(p, pal, r, kind, look, corners);
     if !sane(r) {
         return;
     }

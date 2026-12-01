@@ -169,6 +169,11 @@ pub const TOAST_H: f32 = 36.0;
 /// Padding inside a dialog card, and the height of its button footer.
 pub const DIALOG_PAD: f32 = 24.0;
 pub const DIALOG_FOOTER: f32 = 72.0;
+/// The footer rectangle [`draw_dialog_card`] returns: [`DIALOG_FOOTER`] less the card's own line
+/// at the bottom, 71 px.
+pub const DIALOG_FOOTER_H: f32 = DIALOG_FOOTER - 1.0;
+/// A footer rectangle 72 px high, for [`draw_dialog_card_footer`] (mdmail's mock).
+pub const DIALOG_FOOTER_TALL: f32 = 72.0;
 /// The roundest a dialog card's corners go. Its footer rounds with it up to here (the footer
 /// is 72 px; a card this round is mostly corner already).
 pub const MAX_CARD_RADIUS: f32 = (DIALOG_FOOTER - 1.0 + 12.0) / 2.0 + 1.0;
@@ -257,6 +262,28 @@ pub fn draw_dialog_card_with(
     radius: f32,
     soft: Option<f32>,
 ) -> Rect {
+    draw_dialog_card_footer(p, pal, r, radius, soft, DIALOG_FOOTER_H)
+}
+
+/// [`draw_dialog_card_with`] with a footer rectangle `footer_h` px high in place of
+/// [`DIALOG_FOOTER_H`] (71): the footer's top is that much above the card's bottom line, and the
+/// rectangle returned is `footer_h` high, so buttons centre in it at
+/// `footer.y + (footer.h - 32.0) / 2.0`. With [`DIALOG_FOOTER_H`] it is
+/// [`draw_dialog_card_with`], pixel for pixel. A height that is not finite is 71, and one is held
+/// to 1..=1000 px.
+pub fn draw_dialog_card_footer(
+    p: &mut Painter,
+    pal: &Palette,
+    r: Rect,
+    radius: f32,
+    soft: Option<f32>,
+    footer_h: f32,
+) -> Rect {
+    let footer_h = if footer_h.is_finite() {
+        footer_h.clamp(1.0, 1000.0)
+    } else {
+        DIALOG_FOOTER_H
+    };
     let radius = if radius.is_finite() && radius >= 0.0 {
         radius.min(MAX_CARD_RADIUS)
     } else {
@@ -280,9 +307,9 @@ pub fn draw_dialog_card_with(
     p.frame(r, radius, pal.popup, pal.popup_line);
     let footer = Rect::new(
         r.x + 1.0,
-        r.bottom() - DIALOG_FOOTER,
+        r.bottom() - (footer_h + 1.0),
         r.w - 2.0,
-        DIALOG_FOOTER - 1.0,
+        footer_h,
     );
     let old = p.clip(footer);
     // The fill's top corners sit above the footer, out of its clip: lifted by the radius (12 at
@@ -903,5 +930,53 @@ mod tests {
         let square = draw(&DARK, Some(0.6), 0.0);
         assert_eq!(at(&square, 60.0, 40.0), DARK.popup_line);
         assert_ne!(at(&dark, 60.0, 40.0), DARK.popup_line);
+    }
+
+    #[test]
+    fn a_footer_of_the_stated_height_is_that_high_and_the_default_is_unchanged() {
+        let card = Rect::new(60.0, 50.0, 300.0, 200.0);
+        for pal in [&LIGHT, &DARK] {
+            for scale in [1.0, 1.5] {
+                let mut footer = Rect::default();
+                let default = window(pal, scale, |p| {
+                    footer = draw_dialog_card_with(p, pal, card, 10.0, None);
+                });
+                let same = window(pal, scale, |p| {
+                    let f = draw_dialog_card_footer(p, pal, card, 10.0, None, DIALOG_FOOTER_H);
+                    assert_eq!(f, footer);
+                });
+                assert_eq!(default.pixels, same.pixels);
+                assert_eq!((footer.h, footer.bottom()), (71.0, card.bottom() - 1.0));
+                let mut tall = Rect::default();
+                let taller = window(pal, scale, |p| {
+                    tall = draw_dialog_card_footer(p, pal, card, 10.0, None, DIALOG_FOOTER_TALL);
+                });
+                assert_eq!(tall.h, 72.0);
+                assert_eq!(
+                    (tall.bottom(), tall.y),
+                    (card.bottom() - 1.0, card.bottom() - 73.0)
+                );
+                assert_ne!(default.pixels, taller.pixels);
+                // Its line is at its top, one pixel higher than the default footer's.
+                let at = |b: &Bitmap, x: f32, y: f32| {
+                    let o = ((y * scale) as usize * b.width as usize + (x * scale) as usize) * 4;
+                    [b.pixels[o + 2], b.pixels[o + 1], b.pixels[o]]
+                };
+                if scale == 1.0 {
+                    assert_eq!(at(&taller, 200.0, tall.y), pal.popup_line);
+                    assert_eq!(at(&taller, 200.0, tall.y - 1.0), pal.popup);
+                    assert_eq!(at(&default, 200.0, footer.y), pal.popup_line);
+                    assert_eq!(at(&default, 200.0, footer.y - 1.0), pal.popup);
+                }
+            }
+        }
+        // Nonsense falls back to the default, and extremes are held.
+        let mut got = Vec::new();
+        window(&LIGHT, 1.0, |p| {
+            for h in [f32::NAN, f32::INFINITY, -4.0, 0.0, 1e9] {
+                got.push(draw_dialog_card_footer(p, &LIGHT, card, 10.0, None, h).h);
+            }
+        });
+        assert_eq!(got, [71.0, 71.0, 1.0, 1.0, 1000.0]);
     }
 }
