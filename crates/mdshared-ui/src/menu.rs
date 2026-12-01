@@ -174,7 +174,10 @@ const ROW: f32 = 32.0;
 const SEP: f32 = 9.0;
 /// The padding above the first row and below the last, and at each side of the rows.
 pub(crate) const PAD: f32 = 5.0;
-const MAX_WIDTH: f32 = 420.0;
+/// The widest a menu grows by its rows, unless given another limit ([`Menu::max_width`]).
+pub const MAX_WIDTH: f32 = 420.0;
+/// The widest limit [`Menu::max_width`] takes.
+pub const MAX_WIDTH_LIMIT: f32 = 2000.0;
 
 /// How far from its place a menu starts when it is drawn by
 /// [`Menu::draw_in_presence`], in logical px.
@@ -399,6 +402,8 @@ pub struct Menu<T> {
     look: Look,
     /// The least width the menu is placed at ([`min_width`](Self::min_width)); zero for none.
     pub(crate) min_w: f32,
+    /// The widest the rows may make the menu ([`max_width`](Self::max_width)).
+    max_w: f32,
     /// The highlighted row is drawn in the palette's accent with `on_accent`
     /// ([`set_high_contrast`](Self::set_high_contrast)).
     high_contrast: bool,
@@ -458,6 +463,7 @@ impl<T: Clone> Menu<T> {
             branches: Vec::new(),
             look: Look::ROUNDED,
             min_w: 0.0,
+            max_w: MAX_WIDTH,
             high_contrast: false,
             fade: None,
         }
@@ -547,12 +553,37 @@ impl<T: Clone> Menu<T> {
     }
 
     /// Makes the menu at least `w` logical px wide, as a drop-down's list is at least as wide as
-    /// its field. The widest row still widens it, the menu's own limit of 420 px and the area it
+    /// its field. The widest row still widens it, the menu's own limit (420 px, or
+    /// [`max_width`](Self::max_width)) and the area it
     /// is placed in still narrow it, and a width that is not finite or not positive asks for
     /// nothing. A menu not given one is as wide as before.
     pub fn min_width(mut self, w: f32) -> Self {
         self.set_min_width(w);
         self
+    }
+
+    /// Lets the menu grow to `w` logical px for its widest row, in place of [`MAX_WIDTH`] (420),
+    /// for a menu whose rows need more (a From menu of long addresses). The area it is placed in
+    /// still narrows it. A width that is not finite, or under 1, is taken as [`MAX_WIDTH`]; one
+    /// over [`MAX_WIDTH_LIMIT`] is held to it. A menu not given one is as wide as before.
+    pub fn max_width(mut self, w: f32) -> Self {
+        self.set_max_width(w);
+        self
+    }
+
+    /// [`max_width`](Self::max_width) on a menu already made: the next placement uses it.
+    pub fn set_max_width(&mut self, w: f32) {
+        self.max_w = if w.is_finite() && w >= 1.0 {
+            w.min(MAX_WIDTH_LIMIT)
+        } else {
+            MAX_WIDTH
+        };
+    }
+
+    /// The widest the rows may make the menu: [`MAX_WIDTH`] unless
+    /// [`max_width`](Self::max_width) said otherwise.
+    pub fn max_width_limit(&self) -> f32 {
+        self.max_w
     }
 
     /// [`min_width`](Self::min_width) on a menu already made: the next placement uses it.
@@ -699,7 +730,7 @@ impl<T: Clone> Menu<T> {
             let (label, _) = self.shown(&item.label);
             w = w.max(lead + p.measure(Face::Ui, look.text, &label) + hint + 16.0);
         }
-        let w = w.max(self.min_w).min(MAX_WIDTH).min(area.w - 8.0);
+        let w = w.max(self.min_w).min(self.max_w).min(area.w - 8.0);
         let h: f32 = 2.0 * look.pad
             + self
                 .items

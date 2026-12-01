@@ -1218,3 +1218,30 @@ fn a_title_wider_than_the_column_beside_the_actions_puts_them_below() {
     assert!(s.right() + GAP <= first.x + 0.01);
     assert_eq!(s.bottom(), r.bottom() - PAD);
 }
+
+#[test]
+fn a_bar_may_draw_its_own_glyph_in_its_severitys_ink() {
+    let bar = sample();
+    assert_eq!(bar.glyph(), Severity::Info.glyph());
+    let own = sample().icon(crate::glyph::FOLDER);
+    assert_eq!(own.glyph(), crate::glyph::FOLDER);
+    assert_eq!(sample().icon("").glyph(), Severity::Info.glyph());
+    let r = Rect::new(0.0, 0.0, 400.0, 90.0);
+    for pal in [&LIGHT, &DARK] {
+        let a = shot(pal, 400, 90, |p| draw_infobar(p, pal, r, &bar, None));
+        let b = shot(pal, 400, 90, |p| draw_infobar(p, pal, r, &own, None));
+        assert_ne!(a.pixels, b.pixels);
+        // Only the glyph's square changes.
+        let icon = Rect::new(PAD - 1.0, PAD, ICON + 2.0, 18.0);
+        for y in 0..90usize {
+            for x in 0..400usize {
+                let o = (y * 400 + x) * 4;
+                if a.pixels[o..o + 4] != b.pixels[o..o + 4] {
+                    assert!(icon.contains(x as f32, y as f32), "{x},{y}");
+                }
+            }
+        }
+        let ink = severity_colors(Severity::Info, pal).ink;
+        assert!(count_in(&b, icon, ink, 30) > 3);
+    }
+}
