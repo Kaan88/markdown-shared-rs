@@ -170,12 +170,13 @@ impl Splitter {
     /// Where the cut is in an area `len` long: A's size, in whole px. A closed A puts it at 0,
     /// a closed B at `len`; a closed pane that [`collapses_to`](Self::collapses_to) a strip
     /// puts it that far from its end of the area, or at the other end in an area shorter than
-    /// the strip.
+    /// the strip (the strip is rounded to whole px before it is held to the area, so a closed
+    /// pane is never longer than the area and the other never less than nothing).
     pub fn position(&self, len: f32) -> f32 {
         let len = clean(len);
         match self.collapsed {
-            Some(Side::A) => self.collapsed_size(Side::A).min(len).round(),
-            Some(Side::B) => len - self.collapsed_size(Side::B).min(len).round(),
+            Some(Side::A) => self.collapsed_size(Side::A).round().min(len),
+            Some(Side::B) => len - self.collapsed_size(Side::B).round().min(len),
             None => {
                 let at = match self.hold {
                     Hold::Ratio(r) => len * clean(r).min(1.0),
@@ -644,6 +645,26 @@ mod tests {
         assert_eq!(long.rects(AREA, H).2, AREA);
         let none = Rect::new(0.0, 0.0, 0.0, 0.0);
         assert_eq!(long.rects(none, V).2.h, 0.0);
+    }
+
+    #[test]
+    fn a_strip_longer_than_an_area_of_a_fraction_of_a_px_is_the_area_and_no_pane_is_negative() {
+        // 47.6 px of room for a strip of 48: the cut was rounded after it was held to the
+        // area, to 48, which left the other pane -0.4 px wide.
+        for side in [Side::A, Side::B] {
+            let mut s = Splitter::new(Hold::A(240.0)).collapses_to(side, 48.0);
+            s.toggle_collapse(side);
+            for len in [47.6, 47.5, 12.7, 0.4] {
+                let (a, _, b) = s.rects(Rect::new(0.0, 0.0, len, 100.0), H);
+                assert!(a.w >= 0.0 && b.w >= 0.0, "{side:?} {len}: {} {}", a.w, b.w);
+                let (closed, open) = if side == Side::A { (a, b) } else { (b, a) };
+                assert_eq!((closed.w, open.w), (len, 0.0), "{side:?} {len}");
+            }
+            // In an area with room the strip is as it was, in whole px.
+            let (a, _, b) = s.rects(Rect::new(0.0, 0.0, 300.5, 100.0), H);
+            let closed = if side == Side::A { a } else { b };
+            assert_eq!(closed.w, 48.0);
+        }
     }
 
     #[test]
