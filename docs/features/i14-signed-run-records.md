@@ -203,7 +203,10 @@ nothing tells them apart. The rule chosen keeps old undo working wherever it is 
 > A move with no signature is not undone at all.
 
 Why that is safe: the record lies in `<library>/.runs`, so whoever could plant it can write the
-library folder already. Undo confined to that folder gives them nothing they did not have. A
+library folder already. Undo confined to that folder gives them nothing they did not have.
+What undo would remove outside the library, in the folder a group's library file names, is
+never removed for good for an unsigned record: it goes to the Recycle Bin or it stays (OH2,
+below). A
 path is inside when it is absolute, has no `..`, and lies below the library once the disk has
 resolved both (the rule `runs` already used for what it removes), so a folder in the library
 that is a symbolic link or a junction to somewhere else is outside.
@@ -276,10 +279,13 @@ reads only, other programs cannot rename or create files in it: for the millisec
 sharing violation, in the library's folders that are on the way to the file.
 
 **What undo removes goes the same way.** For an unsigned record the removals this crate makes
-itself are made like its writes, by handle from the library folder down, or from the folder
-the group's library file names when the file lies there: the group's library file when the
-run made it, the folders the run made (only while empty), and the notes and pictures when the
-application calls `undo`, which removes them for good. A link under the name is what goes,
+itself are made like its writes, by handle from the library folder down, and only inside the
+library folder: the group's library file when the run made it, the folders the run made (only
+while empty), and the notes and pictures when the application calls `undo`, which removes them
+for good. A file or an empty folder in the folder the group's library file names, outside the
+library, is kept, with the reason in `bin_failures` (or among the folders kept): that folder
+is read from a library file, which whoever planted the record can write, and a removal there
+would be for good (security review finding OH2). A link under the name is what goes,
 never what it leads to. On Windows a removal by handle is the one the standard library makes
 (`FileDispositionInfoEx` with POSIX semantics, ignoring the read-only attribute): a read-only
 file goes, and so does the name of a file a preview or a virus scanner has open, at once, so
@@ -288,7 +294,12 @@ its folder can be removed after it. Where that is not known (`ERROR_INVALID_PARA
 WinFsp or cloud filters) the old `FileDispositionInfo` is
 used, which refuses a read-only file and keeps an open one's name until it is closed. An
 application that calls `undo_with` with a bin of its own (the
-Recycle Bin) has its bin take the notes and pictures by path, as before; see the threat model.
+Recycle Bin) has its bin take the notes and pictures by path, as before, inside the library and
+in the group's folder outside it; see the threat model. A bin that removes for good
+(`Bin::removes_for_good`, `true` for `Delete`) is handed only the files inside the library for
+an unsigned record, and when the system's bin cannot take a file (no bin on that drive, or the
+application built without the feature `recycle` and so calling `undo`) the file stays: undo
+never falls back to removing it for good. Such a bin is removed from by handle, from the pinned library folder, as `undo`'s own is. The crate cannot see what an application's bin does: `removes_for_good` is `false` unless the bin says otherwise, so an application bin that deletes must say so, and a recycler that works by path can still be raced by a link (what it takes then goes to the bin, where it can be taken back).
 
 **Why a move is refused whole.** A move is undone by the application's own file mover
 (`moves::Files`), which this crate hands paths: it makes the folders and renames the files
@@ -334,10 +345,14 @@ age out.
   recorded bytes, and replaces a file only while it holds what the run wrote. So the most a
   replay does is bring a file the account once had back to where it once was, or take away a
   copy whose bytes the record names. Nothing in it is chosen by whoever replays it.
-- **Left as it was:** which files undo may remove. An unsigned record can still have undo
-  take away a note or a picture in the folder a group's library file names, only while the
-  file holds the exact bytes the record gives, has an extension a run writes, and no library
-  file lists it. The review found that rule sound; it was not the item.
+- **Cannot** have undo remove a file or a folder outside the library folder for good (OH2).
+  An unsigned record can still have undo take away a note or a picture in the folder a
+  group's library file names, only while the file holds the exact bytes the record gives, has
+  an extension a run writes, and no library file lists it, and then only into the system's
+  Recycle Bin, through `undo_with`, where the owner can take it back. With no bin (`undo`, a
+  bin that removes for good, or a drive with no Recycle Bin) the file is kept and the report
+  says why; the empty folders there are kept too. A genuine older run whose group lives
+  outside the library is still undone this way. A signed record removes as before.
 - **Only narrowed, for an unsigned record:** what goes through the application's own code.
   The application's gate rewrites library files by path, and the application's bin (the
   Recycle Bin, through `undo_with`) takes notes and pictures by path. Undo looks at each file

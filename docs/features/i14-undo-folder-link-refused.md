@@ -28,7 +28,9 @@ opened before the plan, every write fails, giving that reason.
 
 - The plan's own reads go by path. A swap and swap back between the pin and the end of the plan
   is not detected.
-- A group's folder outside the library (`home:`) is opened at the time of the removal, as before.
+- A group's folder outside the library (`home:`) is no longer removed from for an unsigned
+  record: its files go to the Recycle Bin through `undo_with`, or stay (OH2, in
+  [i14-signed-run-records.md](i14-signed-run-records.md)).
 - Removing or replacing a *file* still checks it first (digest, by path or by a descriptor) and
   then unlinks or renames by name. These are the same kind of check-then-act as A1, inside
   folders that are already held, and were not part of these findings.

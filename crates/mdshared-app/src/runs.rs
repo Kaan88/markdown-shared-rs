@@ -2924,6 +2924,14 @@ pub trait Bin {
         let _ = path;
         Ok(())
     }
+
+    /// Whether [`Bin::recycle`] removes the file for good, rather than putting it where it can
+    /// be taken back from. For a record with no signature, undo hands such a bin only files
+    /// inside the library folder and keeps the others (OH2). The default is `false`, as for the
+    /// system's bin; [`Delete`] says `true`.
+    fn removes_for_good(&self) -> bool {
+        false
+    }
 }
 
 /// The "bin" that removes the file: what undo did before the Recycle Bin was built (D-071), and
@@ -2933,6 +2941,10 @@ pub struct Delete;
 impl Bin for Delete {
     fn recycle(&mut self, path: &Path) -> Result<(), String> {
         std::fs::remove_file(path).map_err(|e| e.to_string())
+    }
+
+    fn removes_for_good(&self) -> bool {
+        true
     }
 }
 
@@ -4123,8 +4135,10 @@ fn without_new_trailing_blanks(old: &str, new: String) -> String {
 /// read again for that, so whatever kept a line (an edit, a move, a refusal) keeps its note.
 ///
 /// The notes and pictures are removed for good ([`Delete`]). For a record with no signature
-/// they are removed only inside the library folder or the group's folder, reached without
-/// crossing a link (`runs/confined.rs`).
+/// they are removed only inside the library folder, reached without crossing a link
+/// (`runs/confined.rs`); those in the group's folder outside the library are kept, with the
+/// reason in `bin_failures`, since there is no Recycle Bin here to put them in (OH2). Pass the
+/// system's bin to [`undo_with`] to have them recycled.
 pub fn undo(path: &Path, record: &Record, library: &Path, gate: &mut dyn Gate) -> UndoReport {
     if standing(record) == Standing::Signed {
         return undo_with(path, record, library, gate, &mut Delete);
@@ -4139,8 +4153,32 @@ pub fn undo(path: &Path, record: &Record, library: &Path, gate: &mut dyn Gate) -
 
 /// [`undo`], with the notes and the pictures it removes handed to `bin`: the Recycle Bin, once
 /// it is built (4.5, rule 3; D-071). A file the bin refuses is kept, and listed with the reason
-/// in `bin_failures`.
+/// in `bin_failures`. For a record with no signature, a bin that removes for good
+/// ([`Bin::removes_for_good`]) is handed only files inside the library folder, and the others
+/// are kept (OH2); its empty folders outside the library are kept whatever the bin.
 pub fn undo_with(
+    path: &Path,
+    record: &Record,
+    library: &Path,
+    gate: &mut dyn Gate,
+    bin: &mut dyn Bin,
+) -> UndoReport {
+    if standing(record) != Standing::Signed && bin.removes_for_good() {
+        let mut inside = seal::InsideOnly {
+            confined: seal::ConfinedDelete {
+                library,
+                root: confined::Root::pin(library),
+                home: declared_home(&record.group.file, library),
+            },
+            inner: bin,
+        };
+        return undo_checked(path, record, library, gate, &mut inside);
+    }
+    undo_checked(path, record, library, gate, bin)
+}
+
+/// [`undo_with`], once the bin is one the record may use.
+fn undo_checked(
     path: &Path,
     record: &Record,
     library: &Path,
