@@ -335,17 +335,24 @@ fn rename_in_place(file: &File, name: &OsStr) -> io::Result<()> {
 }
 
 impl Folder {
-    /// The folder `steps` below `root`, each step a folder's name, none of them a link.
-    /// `root` is the library folder as the disk spells it, opened by that path; every step
-    /// after it is opened relative to the folder before.
-    pub(super) fn open(root: &Path, steps: &[OsString]) -> io::Result<Folder> {
-        let mut dir = plain_folder(
+    /// The library folder as the disk spells it, opened by that path once, to be the root of
+    /// every later [`Folder::open`]. It is held for all of undo, so it is shared for reads and
+    /// writes (the application and undo itself keep changing what is in it), but not for
+    /// deletion: while it is held it cannot be renamed or removed.
+    pub(super) fn root(path: &Path) -> io::Result<File> {
+        plain_folder(
             OpenOptions::new()
                 .access_mode(FOLDER_ACCESS | SYNCHRONIZE)
-                .share_mode(FILE_SHARE_READ)
+                .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
                 .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | 0x0020_0000)
-                .open(root)?,
-        )?;
+                .open(path)?,
+        )
+    }
+
+    /// The folder `steps` below `root`, each step a folder's name, none of them a link; every
+    /// step is opened relative to the folder before.
+    pub(super) fn open(root: &File, steps: &[OsString]) -> io::Result<Folder> {
+        let mut dir = root.try_clone()?;
         let mut held = Vec::new();
         for step in steps {
             let next = plain_folder(open_at(
@@ -557,7 +564,7 @@ mod tests {
         std::fs::create_dir_all(library.join("Sub").join("Empty")).unwrap();
         std::fs::create_dir_all(&target).unwrap();
         let steps = [OsString::from("Sub"), OsString::from("Empty")];
-        let held = Folder::open(&library, &steps).expect("reached");
+        let held = Folder::open(&Folder::root(&library).expect("root"), &steps).expect("reached");
         let empty = library.join("Sub").join("Empty");
         // As the reviewer's script opened it: to write data and attributes.
         assert_eq!(
@@ -633,7 +640,7 @@ mod tests {
         let mut permissions = std::fs::metadata(&file).expect("there").permissions();
         permissions.set_readonly(true);
         std::fs::set_permissions(&file, permissions).expect("read-only");
-        let folder = Folder::open(&dir, &[]).expect("reached");
+        let folder = Folder::open(&Folder::root(&dir).expect("root"), &[]).expect("reached");
         folder
             .remove(OsStr::new("note.md"), false)
             .expect("removed");
@@ -651,13 +658,14 @@ mod tests {
         std::fs::create_dir_all(&sub).unwrap();
         std::fs::write(sub.join("note.md"), "x").unwrap();
         let reader = File::open(sub.join("note.md")).expect("opened");
-        let inside = Folder::open(&dir, &[OsString::from("Sub")]).expect("reached");
+        let inside = Folder::open(&Folder::root(&dir).expect("root"), &[OsString::from("Sub")])
+            .expect("reached");
         inside
             .remove(OsStr::new("note.md"), false)
             .expect("removed");
         assert_eq!(std::fs::read_dir(&sub).unwrap().count(), 0);
         drop(inside);
-        let top = Folder::open(&dir, &[]).expect("reached");
+        let top = Folder::open(&Folder::root(&dir).expect("root"), &[]).expect("reached");
         top.remove(OsStr::new("Sub"), true).expect("the folder");
         assert!(!sub.exists());
         drop(reader);
@@ -752,13 +760,23 @@ mod tests {
         }
         set_foreign_tag(&tagged, 0x0000_1234).expect("tagged");
         make_junction(&junction, &target, GENERIC_WRITE).expect("a junction");
-        let reached = Folder::open(&dir, &[OsString::from("Tagged")]).expect("reached");
+        let reached = Folder::open(
+            &Folder::root(&dir).expect("root"),
+            &[OsString::from("Tagged")],
+        )
+        .expect("reached");
         let (attributes, tag) = attributes_of(&reached.dir).expect("asked");
         assert_ne!(attributes & FILE_ATTRIBUTE_REPARSE_POINT, 0);
         assert_eq!(tag, 0x0000_1234);
         drop(reached);
-        assert!(Folder::open(&dir, &[OsString::from("Junction")]).is_err());
-        assert!(Folder::open(&dir, &[OsString::from("t")]).is_ok());
+        assert!(
+            Folder::open(
+                &Folder::root(&dir).expect("root"),
+                &[OsString::from("Junction")]
+            )
+            .is_err()
+        );
+        assert!(Folder::open(&Folder::root(&dir).expect("root"), &[OsString::from("t")]).is_ok());
         let _ = std::fs::remove_dir(&junction);
         let _ = std::fs::remove_dir(&tagged);
         let _ = std::fs::remove_dir_all(&dir);
@@ -769,7 +787,7 @@ mod tests {
         let dir = scratch("names");
         std::fs::create_dir_all(dir.join("Sub")).unwrap();
         std::fs::write(dir.join("Sub").join("note.md"), "old").unwrap();
-        let folder = Folder::open(&dir, &[]).expect("reached");
+        let folder = Folder::open(&Folder::root(&dir).expect("root"), &[]).expect("reached");
         for name in [
             "",
             ".",
@@ -785,7 +803,13 @@ mod tests {
             );
             assert!(folder.replace(OsStr::new(name), b"x").is_err(), "{name:?}");
         }
-        assert!(Folder::open(&dir, &[OsString::from("Sub\\..")]).is_err());
+        assert!(
+            Folder::open(
+                &Folder::root(&dir).expect("root"),
+                &[OsString::from("Sub\\..")]
+            )
+            .is_err()
+        );
         assert_eq!(std::fs::read_dir(dir.join("Sub")).unwrap().count(), 1);
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
         // A name in another case is the same file, as everywhere on Windows. The name is one
@@ -794,7 +818,8 @@ mod tests {
         drop(folder);
         let odd = format!("NOTE-{}.MD", std::process::id());
         std::fs::rename(dir.join("Sub").join("note.md"), dir.join("Sub").join(&odd)).unwrap();
-        let sub = Folder::open(&dir, &[OsString::from("SUB")]).expect("reached");
+        let sub = Folder::open(&Folder::root(&dir).expect("root"), &[OsString::from("SUB")])
+            .expect("reached");
         sub.replace(OsStr::new(&odd.to_lowercase()), b"new")
             .expect("replaced");
         let here = std::env::current_dir().expect("a current folder");
