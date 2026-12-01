@@ -592,6 +592,25 @@ pub(crate) fn field(p: &mut Painter, pal: &Palette, r: Rect, shown: &str, hot: b
     field_in(p, pal, r, shown, field_colours(pal, hot), off);
 }
 
+/// The settings form's drop-down field in a fill and an edge the caller chose
+/// ([`Style::dropdown_colours`](crate::settings::Style::dropdown_colours)); `hot` mixes both a
+/// little towards the text colour, as the default's hover look does.
+pub(crate) fn field_coloured(
+    p: &mut Painter,
+    pal: &Palette,
+    r: Rect,
+    shown: &str,
+    (fill, edge): (Rgb, Rgb),
+    hot: bool,
+) {
+    let colours = if hot {
+        (mix(fill, pal.text, 0.05), mix(edge, pal.text, 0.18))
+    } else {
+        (fill, edge)
+    };
+    field_in(p, pal, r, shown, colours, false);
+}
+
 fn field_in(
     p: &mut Painter,
     pal: &Palette,

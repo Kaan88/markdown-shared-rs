@@ -53,7 +53,7 @@ pub const SWATCH_GAP: f32 = 8.0;
 /// A layout preview's picture's height.
 pub const LAYOUT_PREVIEW_H: f32 = 60.0;
 const LAYOUT_PAD_Y: f32 = 12.0;
-const LAYOUT_LABEL: f32 = 16.0;
+pub(super) const LAYOUT_LABEL: f32 = 16.0;
 /// The width of an inline slider row's control, and of its value after the track.
 pub(super) const INLINE_SLIDER_W: f32 = 260.0;
 pub(super) const INLINE_SLIDER_VALUE_W: f32 = 40.0;
@@ -264,7 +264,9 @@ impl Form {
                 let lines = n.div_ceil(self.cards_per_line()).max(1) as f32;
                 Some(lines * THEME_CARD_H + (lines - 1.0) * PICKER_GAP)
             }
-            Picker::Layouts(_) => Some(2.0 * LAYOUT_PAD_Y + LAYOUT_PREVIEW_H + 6.0 + LAYOUT_LABEL),
+            Picker::Layouts(_) => {
+                Some(2.0 * LAYOUT_PAD_Y + LAYOUT_PREVIEW_H + 6.0 + self.layout_label())
+            }
             Picker::Swatches(_) => None,
         }
     }
@@ -351,9 +353,15 @@ impl Form {
                 Some(Picker::Themes(cards)) => {
                     draw_theme_card(p, pal, fill, r, &cards[k], on, hovered(k), on && ring_on)
                 }
-                Some(Picker::Layouts(v)) => {
-                    draw_layout(p, pal, fill, r, &v[k], on, hovered(k), on && ring_on)
-                }
+                Some(Picker::Layouts(v)) => draw_layout(
+                    p,
+                    pal,
+                    fill,
+                    r,
+                    &v[k],
+                    (on, hovered(k), on && ring_on),
+                    self.layout_label(),
+                ),
                 Some(Picker::Swatches(v)) => {
                     draw_swatch(p, pal, fill, r, v[k], on, hovered(k), on && ring_on)
                 }
@@ -461,9 +469,8 @@ fn draw_layout(
     fill: Rgb,
     r: Rect,
     preview: &LayoutPreview,
-    on: bool,
-    hovered: bool,
-    ring_on: bool,
+    (on, hovered, ring_on): (bool, bool, bool),
+    label_h: f32,
 ) {
     let lv = Rect::new(r.x, r.y, r.w, LAYOUT_PREVIEW_H);
     if ring_on {
@@ -498,7 +505,7 @@ fn draw_layout(
         );
         x += cw + 3.0;
     }
-    let label = Rect::new(r.x, lv.bottom() + 6.0, r.w, LAYOUT_LABEL);
+    let label = Rect::new(r.x, lv.bottom() + 6.0, r.w, label_h);
     p.text_center(
         Face::Ui,
         12.0,
