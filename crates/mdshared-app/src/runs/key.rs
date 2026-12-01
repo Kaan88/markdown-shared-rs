@@ -288,12 +288,16 @@ fn load_or_create_at(
             match owner {
                 Owner::Another => {
                     return Err(io::Error::other(format!(
-                        "the stored signing key belongs to another account, and the system                          would not give it to this one ({why}); it is left as it is (remove                          or rename runs.key to make a new key)"
+                        "the stored signing key belongs to another account, and the system \
+                         would not give it to this one ({why}); it is left as it is (remove \
+                         or rename runs.key to make a new key)"
                     )));
                 }
                 Owner::Unknown => {
                     return Err(io::Error::other(format!(
-                        "the system would not give the stored signing key back ({why}), and                          could not say whose the key's file is; it is left as it is and not                          counted (remove or rename runs.key to make a new key)"
+                        "the system would not give the stored signing key back ({why}), and \
+                         could not say whose the key's file is; it is left as it is and not \
+                         counted (remove or rename runs.key to make a new key)"
                     )));
                 }
                 Owner::NotAnother => {}
@@ -1077,6 +1081,8 @@ mod tests {
             .expect_err("another's")
             .to_string();
             assert!(why.contains("belongs to another account"), "{why}");
+            // The sentence is shown to a person: it has no run of spaces in it.
+            assert!(!why.contains("  "), "{why}");
         }
         assert!(!dir.join(FAILURES).exists());
         assert_eq!(std::fs::read(dir.join(FILE)).expect("still there"), held);
@@ -1108,6 +1114,7 @@ mod tests {
             .expect_err("left as it is")
             .to_string();
             assert!(why.contains("could not say whose"), "{why}");
+            assert!(!why.contains("  "), "{why}");
         }
         assert!(!dir.join(FAILURES).exists());
         assert_eq!(std::fs::read(dir.join(FILE)).expect("still there"), held);
