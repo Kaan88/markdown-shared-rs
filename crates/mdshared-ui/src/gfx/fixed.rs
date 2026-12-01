@@ -54,6 +54,7 @@ impl Gfx {
             engine,
             cache: HashMap::new(),
             cache_text: 0,
+            cache_old: HashMap::new(),
             icons: HashMap::new(),
         }
     }
