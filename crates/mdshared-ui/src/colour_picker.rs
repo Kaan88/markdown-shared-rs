@@ -911,7 +911,12 @@ pub fn draw_picker(
         if look.ring && focused {
             focus_ring(p, pal, hex, 6.0);
         }
-        p.frame(hex, 6.0, pal.field, pal.line);
+        p.frame(
+            hex,
+            6.0,
+            pal.field,
+            if focused { pal.accent } else { pal.line },
+        );
         if focused {
             crate::controls::field::focus_glow_round(
                 p,

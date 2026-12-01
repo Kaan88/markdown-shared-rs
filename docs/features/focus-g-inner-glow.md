@@ -42,3 +42,7 @@ Follow-ups on the same PR:
   single-page form with its frozen copy pixel for pixel, so a focused text row there keeps its
   bottom underline until the owner retires the single-page form. The paged form's own frozen
   comparison does not draw a focused text row, so it passes unchanged.
+
+The colour picker's hex field takes the high-contrast solid mark only under the toolkit's own
+high-contrast palettes: `colour_picker::Look` has no `high_contrast` field and adding one would
+break applications that build it with a literal.

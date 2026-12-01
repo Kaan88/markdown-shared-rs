@@ -2090,7 +2090,9 @@ impl Form {
             }
             Row::Text { placeholder, .. } => {
                 let focused = focus(Focus::Control(i));
-                let edge = if hov(Target::Text(i)) && !focused {
+                let edge = if focused {
+                    pal.accent
+                } else if hov(Target::Text(i)) {
                     mix(pal.line, pal.text, 0.18)
                 } else {
                     pal.line
