@@ -20,3 +20,14 @@ opts into none of these.
 
 Not verified: an application using the menu in a real window; the toolkit tests cover the model
 and pixels. Specimens before and after: `toolkit-specimens-2026-12-01/infobar-f`.
+
+## An Info bar's tone follows the accent (mdmail's report)
+
+`severity_colors_in` drew an Info bar's border and glyph in the palette accent on a fixed blue
+fill, so a terracotta accent (#AF553B light, #DC7B53 dark) gave a red-ish border on a pale blue
+fill that read like an error. The Info fill is now the toolkit's blue tint moved by 0.10 (light)
+or 0.12 (dark) of the way the accent is from the default accent, per channel. For the default
+accent the move is nothing, so the fill is exactly the old `#eef5fc` / `#1b2a33` and the border
+and glyph are unchanged (a test pins them); for another accent the fill is a tint of its hue and
+the border (the fill mixed 45% towards the accent) and glyph are the accent: one family. Success,
+warning and error are untouched, as are the high-contrast palettes.

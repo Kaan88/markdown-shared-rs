@@ -1504,3 +1504,78 @@ fn infobar_f_sheet() {
         }
     }
 }
+
+/// Hue in degrees of an Rgb, and its chroma (max minus min).
+fn hue_chroma(c: Rgb) -> (f32, f32) {
+    let [r, g, b] = c.map(|v| v as f32);
+    let (mx, mn) = (r.max(g).max(b), r.min(g).min(b));
+    let d = mx - mn;
+    if d == 0.0 {
+        return (0.0, 0.0);
+    }
+    let h = if mx == r {
+        ((g - b) / d).rem_euclid(6.0)
+    } else if mx == g {
+        (b - r) / d + 2.0
+    } else {
+        (r - g) / d + 4.0
+    };
+    (h * 60.0, d)
+}
+
+fn hue_gap(a: f32, b: f32) -> f32 {
+    let d = (a - b).abs();
+    d.min(360.0 - d)
+}
+
+#[test]
+fn the_default_palettes_keep_their_info_fill_and_every_other_severity() {
+    assert_eq!(severity_colors(Severity::Info, &LIGHT).fill, rgb(0xeef5fc));
+    assert_eq!(severity_colors(Severity::Info, &DARK).fill, rgb(0x1b2a33));
+    assert_eq!(severity_colors(Severity::Info, &LIGHT).ink, LIGHT.accent);
+    assert_eq!(
+        severity_colors(Severity::Info, &LIGHT).line,
+        mix(rgb(0xeef5fc), LIGHT.accent, 0.45)
+    );
+    // The other severities do not follow the accent.
+    for pal in [&LIGHT, &DARK] {
+        let mut other = *pal;
+        other.accent = rgb(0xaf553b);
+        for severity in [Severity::Success, Severity::Warning, Severity::Error] {
+            assert_eq!(
+                severity_colors(severity, pal),
+                severity_colors(severity, &other)
+            );
+        }
+    }
+}
+
+#[test]
+fn a_terracotta_accent_gives_an_info_bar_one_hue_family_for_border_glyph_and_fill() {
+    for (pal, accent) in [(&LIGHT, rgb(0xaf553b)), (&DARK, rgb(0xdc7b53))] {
+        let mut custom = *pal;
+        custom.accent = accent;
+        let c = severity_colors(Severity::Info, &custom);
+        assert_eq!(c.ink, accent);
+        let (ah, _) = hue_chroma(accent);
+        for (name, colour) in [("fill", c.fill), ("line", c.line)] {
+            let (h, chroma) = hue_chroma(colour);
+            assert!(chroma > 0.0, "{name} has a hue");
+            assert!(
+                hue_gap(h, ah) < 25.0,
+                "{name} hue {h} is not the accent's {ah} (dark: {})",
+                pal.dark
+            );
+        }
+        // Nowhere near the old blue fill, which sat 180 degrees from terracotta.
+        let (blue, _) = hue_chroma(severity_colors(Severity::Info, pal).fill);
+        assert!(hue_gap(hue_chroma(c.fill).0, blue) > 90.0);
+        // Still a light tint on light and a dark one on dark, so the text keeps its contrast.
+        let lum = |c: Rgb| c.iter().map(|&v| v as u32).sum::<u32>() / 3;
+        if pal.dark {
+            assert!(lum(c.fill) < 80);
+        } else {
+            assert!(lum(c.fill) > 200);
+        }
+    }
+}

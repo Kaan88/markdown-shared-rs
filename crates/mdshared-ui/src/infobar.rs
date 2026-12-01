@@ -646,8 +646,8 @@ pub struct SeverityColors {
 
 /// The colours of `severity` on `pal`, in one place for light, dark and the two high-contrast
 /// palettes. Info, warning and error take the palette's accent, warn and danger inks, so an
-/// application's own accent reaches them. Success has no palette entry, and the four fills and
-/// the frame are this module's own: they are light or dark by the palette's flag, and the high
+/// application's own accent reaches them. Success has no palette entry, and the fills and
+/// the frame are this module's own (an Info fill is a tint of the accent, [`info_fill`]): they are light or dark by the palette's flag, and the high
 /// contrast palettes (recognised by identity with [`HIGH_CONTRAST_LIGHT`] and
 /// [`HIGH_CONTRAST_DARK`]) keep the page as the fill and the ink as the frame. A palette built
 /// from one of those two, for example with another accent, is not recognised: see the module's
@@ -686,14 +686,14 @@ pub fn severity_colors_in(
         pal.page
     } else if pal.dark {
         match severity {
-            Info => rgb(0x1b2a33),
+            Info => info_fill(pal.accent, rgb(0x1b2a33), pal_default_accent(true), 0.12),
             Success => rgb(0x1d2b1d),
             Warning => rgb(0x332a1c),
             Error => rgb(0x34201e),
         }
     } else {
         match severity {
-            Info => rgb(0xeef5fc),
+            Info => info_fill(pal.accent, rgb(0xeef5fc), pal_default_accent(false), 0.10),
             Success => rgb(0xeffaef),
             Warning => rgb(0xfff7e6),
             Error => rgb(0xfdf1f0),
@@ -705,6 +705,30 @@ pub fn severity_colors_in(
         mix(fill, ink, 0.45)
     };
     SeverityColors { ink, fill, line }
+}
+
+/// The accent of the toolkit's own palette, [`crate::theme::DARK`] or [`crate::theme::LIGHT`]:
+/// the one the Info fill below was drawn for.
+fn pal_default_accent(dark: bool) -> Rgb {
+    if dark {
+        crate::theme::DARK.accent
+    } else {
+        crate::theme::LIGHT.accent
+    }
+}
+
+/// An Info bar's fill for `accent`: the toolkit's blue tint `base` moved by `t` of the way the
+/// accent is from the default accent `from`, so the fill is a tint of the accent's own hue. The
+/// border and glyph are the accent, so all three are one family (a terracotta accent no longer
+/// sits on a pale blue fill). For the default accent the shift is nothing and the fill is
+/// exactly `base`.
+fn info_fill(accent: Rgb, base: Rgb, from: Rgb, t: f32) -> Rgb {
+    let ch = |i: usize| {
+        (base[i] as f32 + t * (accent[i] as f32 - from[i] as f32))
+            .round()
+            .clamp(0.0, 255.0) as u8
+    };
+    [ch(0), ch(1), ch(2)]
 }
 
 /// Draws `bar` in `rect`, which is usually one of [`stack_layout`]'s rectangles. `hover` is the
