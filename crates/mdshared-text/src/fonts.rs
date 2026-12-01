@@ -233,21 +233,38 @@ pub fn emoji_presentation_runs(text: &str) -> Vec<std::ops::Range<usize>> {
     out
 }
 
+/// The most ranges [`push_emoji_runs`] pushes for one text. parley keeps one entry for each
+/// stretch of text with a style of its own, panics past 65,535 of them ("too many styles"), and
+/// each range pushed adds at most two. This leaves half of that to the caller's own ranges.
+pub const MAX_EMOJI_RUNS: usize = 16_000;
+
 /// Pushes the colour emoji families ([`EMOJI_FAMILIES`], then `base`, the style's own family
 /// string, so a system without them draws what it drew before) for every range of
 /// [`emoji_presentation_runs`]. Call it on a builder after the default and run styles are pushed,
-/// since a later push wins.
+/// since a later push wins. Only the first [`MAX_EMOJI_RUNS`] ranges are pushed: the emoji of a
+/// text with more than that are drawn as the base family draws them from there on.
 pub fn push_emoji_runs<B: parley::Brush>(
     builder: &mut parley::RangedBuilder<'_, B>,
     text: &str,
     base: &str,
 ) {
+    push_emoji_runs_up_to(builder, text, base, MAX_EMOJI_RUNS);
+}
+
+/// [`push_emoji_runs`] with the caller's own limit on the ranges pushed, for a caller that
+/// counts what it pushed itself against parley's limit.
+pub fn push_emoji_runs_up_to<B: parley::Brush>(
+    builder: &mut parley::RangedBuilder<'_, B>,
+    text: &str,
+    base: &str,
+    max: usize,
+) {
     let runs = emoji_presentation_runs(text);
-    if runs.is_empty() {
+    if runs.is_empty() || max == 0 {
         return;
     }
     let family = format!("{EMOJI_FAMILIES}, {base}");
-    for run in runs {
+    for run in runs.into_iter().take(max) {
         builder.push(
             parley::StyleProperty::FontFamily(parley::FontFamily::from(family.as_str())),
             run,
@@ -311,5 +328,24 @@ mod tests {
         assert!(runs("\u{2714} \u{2192} \u{A9} \u{2764}\u{FE0E}").is_empty());
         // The ZWJ of a conjunct is not an emoji sequence.
         assert!(runs("\u{0915}\u{094D}\u{200D}\u{0937}").is_empty());
+    }
+    /// parley panics ("too many styles") when a text has more than 65,535 stretches with a
+    /// style of their own, and every emoji run pushed makes two. A text with more runs than
+    /// [`MAX_EMOJI_RUNS`] is laid out all the same, the first of them in the emoji families.
+    #[test]
+    fn a_text_with_more_emoji_runs_than_parley_can_hold_is_laid_out() {
+        let text = "\u{2764}\u{FE0F}a".repeat(40_000);
+        // No runs on Windows, where the system's fallback picks the emoji font.
+        if !cfg!(windows) {
+            assert_eq!(emoji_presentation_runs(&text).len(), 40_000);
+        }
+        let mut fonts = shared_fonts();
+        let mut layouts = parley::LayoutContext::<[u8; 4]>::new();
+        let mut b = layouts.ranged_builder(&mut fonts, &text, 1.0, true);
+        b.push_default(parley::StyleProperty::FontSize(13.0));
+        push_emoji_runs(&mut b, &text, "sans-serif");
+        let mut layout = b.build(&text);
+        layout.break_all_lines(None);
+        assert!(!layout.is_empty());
     }
 }
