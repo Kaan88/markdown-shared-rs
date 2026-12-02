@@ -81,14 +81,15 @@ impl Bubble {
         let label_w = p.measure(Face::Ui, 12.0, label);
         let sc_w = p.measure(Face::Ui, 12.0, shortcut);
         let gap = if label.is_empty() { 0.0 } else { GAP };
-        let w = (label_w + gap + sc_w + 2.0 * PAD).min(win_w - 16.0);
+        // Whole px first, so the centring and the window's margins use the width drawn.
+        let w = (label_w + gap + sc_w + 2.0 * PAD).min(win_w - 16.0).ceil();
         let h = 26.0;
         let x = (anchor.cx() - w / 2.0).clamp(8.0, (win_w - w - 8.0).max(8.0));
         let mut y = anchor.bottom() + 6.0;
         if y + h > win_h - 4.0 {
             y = anchor.y - h - 6.0;
         }
-        let rect = Rect::new(x.round(), y.round(), w.ceil(), h);
+        let rect = Rect::new(x.round(), y.round(), w, h);
 
         // Everything inside the padding is the label, the gap and the shortcut. The shortcut
         // keeps its width and the label gives way.
