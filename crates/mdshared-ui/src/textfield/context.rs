@@ -3,6 +3,7 @@
 use std::borrow::Cow;
 
 use super::TextField;
+use crate::textarea::history::Kind;
 use crate::{menu::Item, platform};
 
 /// An item in the single-line field's right-click menu.
@@ -211,7 +212,9 @@ impl TextField {
     pub(super) fn paste_first_line(&mut self, clipboard: &mut impl Clipboard) -> bool {
         clipboard
             .read_first_line(MAX_PASTE_BYTES)
-            .is_some_and(|first| self.insert_clean(&super::clean_with(&first, !self.is_secret())))
+            .is_some_and(|first| {
+                self.insert_clean(&super::clean_with(&first, !self.is_secret()), Kind::Other)
+            })
     }
 
     fn paste_from_menu(&mut self, clipboard: &mut impl Clipboard) -> bool {
@@ -222,7 +225,7 @@ impl TextField {
             return false;
         };
         let clean = super::clean(&text);
-        !clean.is_empty() && self.insert_clean(&clean)
+        !clean.is_empty() && self.insert_clean(&clean, Kind::Other)
     }
 }
 

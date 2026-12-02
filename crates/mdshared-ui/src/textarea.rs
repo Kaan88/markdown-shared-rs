@@ -146,7 +146,7 @@ mod buffer;
 mod draw;
 mod edit;
 mod find;
-mod history;
+pub(crate) mod history;
 #[cfg(feature = "host")]
 mod hosted;
 mod input;

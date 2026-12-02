@@ -6,6 +6,11 @@
 //! [`TextField::context_menu`] supplies the items for a popup the application owns, for a
 //! caller that wires those pieces itself. No windowing code lives here.
 //!
+//! Undo and redo are opt in ([`TextField::set_undo`]), with the history of
+//! [`crate::textarea::TextArea`]; a field that did not ask leaves Ctrl+Z and Ctrl+Y to the
+//! application. The right-click menu has no Undo item: [`ContextAction`] is a closed enum that
+//! applications match on, so adding to it would break them.
+//!
 //! # The caret's blink
 //!
 //! [`TextField::draw`] is told whether the caret is on (`caret_on`) and keeps no time. For a
@@ -44,6 +49,7 @@
 use crate::anim::{Animator, AsId};
 use crate::gfx::{Face, Painter, Rect, Rgb};
 use crate::keys::{KeyName, Mods};
+use crate::textarea::history::{Edit, History, Kind, Step};
 use std::time::Duration;
 
 pub(crate) mod context;
@@ -114,6 +120,10 @@ pub struct TextField {
     /// Set by every call that edits, moves the caret or changes the selection; taken by
     /// [`TextField::blink_caret`], which starts the blink again. Nothing draws by it.
     restart: bool,
+    /// Undo and redo are on ([`TextField::set_undo`]).
+    undo_on: bool,
+    /// The steps to undo and redo, empty while undo is off.
+    history: History,
 }
 
 /// What a secret field draws for each char.
@@ -171,6 +181,117 @@ impl TextField {
         self.secret
     }
 
+    /// Turns undo and redo on or off. Off by default, so a field that did not ask keeps passing
+    /// Ctrl+Z and Ctrl+Y on to the application ([`TextField::handle_key`] answers `None`).
+    ///
+    /// On, the field keeps the history [`crate::textarea::TextArea`] keeps, joined the same way:
+    /// typing in one place is one step until the caret moves or a word starts after a space;
+    /// a run of Backspace or of Delete is one step; paste, cut and deleting a selection are a
+    /// step each. [`TextField::handle_key`] then takes Ctrl+Z (undo), Ctrl+Y and Ctrl+Shift+Z
+    /// (redo). [`TextField::set_text`] and [`TextField::clear`] forget the history, as the text
+    /// area's `set_text` does. A secret field records nothing, so no removed part of a secret is
+    /// kept. Turning undo off forgets the history.
+    pub fn set_undo(&mut self, on: bool) {
+        self.undo_on = on;
+        if !on {
+            self.history.clear();
+        }
+    }
+
+    /// Whether undo and redo are on ([`TextField::set_undo`]).
+    pub fn has_undo(&self) -> bool {
+        self.undo_on
+    }
+
+    /// Whether there is a step to undo: false while undo is off or nothing was recorded.
+    pub fn can_undo(&self) -> bool {
+        self.undo_on && self.history.can_undo()
+    }
+
+    /// Whether there is an undone step to redo.
+    pub fn can_redo(&self) -> bool {
+        self.undo_on && self.history.can_redo()
+    }
+
+    /// Undoes the last step: its text comes back and the caret and selection are as before it.
+    /// True when there was a step (never while undo is off).
+    pub fn undo(&mut self) -> bool {
+        if !self.undo_on {
+            return false;
+        }
+        let Some(step) = self.history.take_undo() else {
+            return false;
+        };
+        let back = step.inverse();
+        self.apply_edits(&back.edits, back.after);
+        self.history.undone(step);
+        true
+    }
+
+    /// Redoes the last undone step. True when there was one (never while undo is off).
+    pub fn redo(&mut self) -> bool {
+        if !self.undo_on {
+            return false;
+        }
+        let Some(step) = self.history.take_redo() else {
+            return false;
+        };
+        self.apply_edits(&step.edits, step.after);
+        self.history.redone(step);
+        true
+    }
+
+    /// Applies `edits` (sorted, each at its place in the text as the ones before it left it)
+    /// and puts the anchor and caret at `place`, held to char boundaries of the new text.
+    fn apply_edits(&mut self, edits: &[Edit], (anchor, caret): (usize, usize)) {
+        for e in edits {
+            let end = e.at + e.removed.len();
+            if end <= self.text.len()
+                && self.text.is_char_boundary(e.at)
+                && self.text.is_char_boundary(end)
+            {
+                self.text.replace_range(e.at..end, &e.inserted);
+            }
+        }
+        let floor = |i: usize| {
+            let mut i = i.min(self.text.len());
+            while !self.text.is_char_boundary(i) {
+                i -= 1;
+            }
+            i
+        };
+        (self.anchor, self.caret) = (floor(anchor), floor(caret));
+        self.restart = true;
+        self.affinity = None;
+        self.preedit = None;
+    }
+
+    /// Records one replacement just made: at byte `at`, `removed` went and `inserted` came,
+    /// with the anchor and caret `before` it. A step starts afresh when the caret was moved
+    /// since the last one. Nothing while undo is off or the field is secret.
+    fn record(
+        &mut self,
+        before: (usize, usize),
+        at: usize,
+        removed: String,
+        inserted: &str,
+        kind: Kind,
+    ) {
+        if !self.undo_on || self.secret {
+            return;
+        }
+        if self.history.last_after() != Some(before) {
+            self.history.seal();
+        }
+        let edit = Edit {
+            at,
+            removed,
+            inserted: inserted.to_owned(),
+        };
+        let step = Step::many(vec![edit], before, (self.anchor, self.caret));
+        self.history.record(step, kind);
+    }
+
     /// The text as it is drawn: the text itself, or one dot per char for a secret. Caret stops
     /// are measured on this.
     pub fn display(&self) -> std::borrow::Cow<'_, str> {
@@ -207,7 +328,7 @@ impl TextField {
             self.set_preedit(None);
             return false;
         }
-        self.insert_clean(&text)
+        self.insert_clean(&text, Kind::Typing)
     }
 
     /// Replaces the text, caret at the end, no selection.
@@ -219,6 +340,7 @@ impl TextField {
         self.anchor = self.caret;
         self.scroll = 0.0;
         self.preedit = None;
+        self.history.clear();
     }
 
     pub fn clear(&mut self) {
@@ -229,6 +351,7 @@ impl TextField {
         self.caret = 0;
         self.anchor = 0;
         self.scroll = 0.0;
+        self.history.clear();
     }
 
     pub fn select_all(&mut self) {
@@ -262,20 +385,29 @@ impl TextField {
     /// dropped; newlines and tabs become spaces. Returns true if the text changed.
     pub fn insert(&mut self, text: &str) -> bool {
         let clean = clean(text);
-        self.insert_clean(&clean)
+        self.insert_clean(&clean, Kind::Typing)
     }
 
-    fn insert_clean(&mut self, clean: &str) -> bool {
+    fn insert_clean(&mut self, clean: &str, kind: Kind) -> bool {
         self.restart = true;
         self.affinity = None;
         self.preedit = None;
         if clean.is_empty() && !self.has_selection() {
             return false;
         }
+        let before = (self.anchor, self.caret);
         let (a, b) = self.sel_range();
+        let removed = self.text[a..b].to_owned();
         self.text.replace_range(a..b, clean);
         self.caret = a + clean.len();
         self.anchor = self.caret;
+        // Text typed over a selection is a step of its own, as in the text area.
+        let kind = if removed.is_empty() {
+            kind
+        } else {
+            Kind::Other
+        };
+        self.record(before, a, removed, clean, kind);
         true
     }
 
@@ -286,10 +418,13 @@ impl TextField {
         }
         self.restart = true;
         self.affinity = None;
+        let before = (self.anchor, self.caret);
         let (a, b) = self.sel_range();
+        let removed = self.text[a..b].to_owned();
         self.text.replace_range(a..b, "");
         self.caret = a;
         self.anchor = a;
+        self.record(before, a, removed, "", Kind::Other);
         true
     }
 
@@ -355,10 +490,18 @@ impl TextField {
                 if to == self.caret {
                     return false;
                 }
+                let before = (self.anchor, self.caret);
                 let (a, b) = (to.min(self.caret), to.max(self.caret));
+                let removed = self.text[a..b].to_owned();
                 self.text.replace_range(a..b, "");
                 self.caret = a;
                 self.anchor = a;
+                let kind = if key == EditKey::Backspace {
+                    Kind::Back
+                } else {
+                    Kind::Forward
+                };
+                self.record(before, a, removed, "", kind);
                 true
             }
         }
@@ -414,6 +557,13 @@ impl TextField {
             }
             KeyName::Char('v') if mods.ctrl && !mods.alt => {
                 clipboard && self.paste_first_line(source)
+            }
+            KeyName::Char('z') if self.undo_on && mods.ctrl && !mods.alt && mods.shift => {
+                self.redo()
+            }
+            KeyName::Char('z') if self.undo_on && mods.ctrl && !mods.alt => self.undo(),
+            KeyName::Char('y') if self.undo_on && mods.ctrl && !mods.alt && !mods.shift => {
+                self.redo()
             }
             KeyName::Enter
             | KeyName::Escape
@@ -693,6 +843,10 @@ fn clean_with(text: &str, unicode_breaks: bool) -> String {
 #[allow(deprecated)]
 #[path = "textfield_tests.rs"]
 mod blink_tests;
+
+#[cfg(test)]
+#[path = "textfield/undo_tests.rs"]
+mod undo_tests;
 
 #[cfg(test)]
 #[allow(deprecated)] // These test the click-only methods as well.
