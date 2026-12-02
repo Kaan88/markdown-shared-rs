@@ -10,7 +10,10 @@
 //! before it is written and put right after; never a file the run found there), only inside the
 //! library folder or the home the group's library file declares now, only a regular file with the
 //! extension a run writes, only while it is byte for byte the one it wrote, and only when no
-//! library file lists it any more.
+//! library file lists it any more. When undo removes a file itself (not through the application's
+//! bin), the bytes are checked and the file removed through one handle, so a file saved over it
+//! in between is kept ([`Bin::removes_for_good`]); a file of a record with no signature outside
+//! the library folder goes only to a bin that can give it back ([`Bin::recoverable`]).
 //!
 //! The order is the one of 4.3, and every prefix of it is a state that can be lived with: the
 //! record first, then folders, pictures, notes, the read-back, the links, the closed record, and
@@ -2926,16 +2929,49 @@ pub trait Bin {
     }
 
     /// Whether [`Bin::recycle`] removes the file for good, rather than putting it where it can
-    /// be taken back from. For a record with no signature, undo hands such a bin only files
-    /// inside the library folder and keeps the others (OH2). The default is `false`, as for the
-    /// system's bin; [`Delete`] says `true`.
+    /// be taken back from. Undo hands such a bin no note and no picture: it asks
+    /// [`Bin::may_remove`], and then removes the file itself, through the handle it reads the
+    /// file by, so the file removed is the one whose bytes it checked and not one an editor
+    /// saved over it in between (review finding C8). For a record with no signature it does so
+    /// only inside the library folder, and keeps the others (OH2). The default is `false`;
+    /// [`Delete`] says `true`.
     fn removes_for_good(&self) -> bool {
         false
+    }
+
+    /// Whether every file [`Bin::recycle`] takes can be taken back from where it goes: the
+    /// system's Recycle Bin, which refuses a file where it has no bin rather than delete it.
+    /// For a record with no signature undo hands a file outside the library folder (in the
+    /// folder a group's library file names) only to a bin that says so; with any other bin the
+    /// file is kept, with the reason in `bin_failures` (review finding C10). Files inside the
+    /// library folder, and every file of a signed record, go to the bin as before, whatever
+    /// this says.
+    ///
+    /// The default is `false`, so a bin of an application that does not know of this method
+    /// is taken as one that may delete: a file of an unsigned record outside the library is
+    /// then kept where, before this method, it was handed to the bin. An application whose bin
+    /// is the system's Recycle Bin says `true` to have those files recycled again. [`Delete`]
+    /// says `false`.
+    fn recoverable(&self) -> bool {
+        false
+    }
+
+    /// Whether undo may remove the file at `path` in place of a bin that removes for good
+    /// ([`Bin::removes_for_good`]), which is not handed it: asked just before, and `Err` says
+    /// why not, and the file is then kept and listed with the reason in `bin_failures`. This is
+    /// where such a bin refuses a file it would have refused in [`Bin::recycle`] (review
+    /// finding C10). The default asks [`Bin::may_write`]: a file the application would not let
+    /// undo write again (one a tab holds with changes not saved) is not removed either.
+    fn may_remove(&mut self, path: &Path) -> Result<(), String> {
+        self.may_write(path)
     }
 }
 
 /// The "bin" that removes the file: what undo did before the Recycle Bin was built (D-071), and
-/// what [`undo`] still does.
+/// what [`undo`] still does. Undo never calls its `recycle`: it says it removes for good, so
+/// undo removes each file itself, by the handle it checked the file through
+/// ([`Bin::removes_for_good`]). Its `recycle` removes by path, as it always did, for a caller
+/// of its own.
 pub struct Delete;
 
 impl Bin for Delete {
@@ -4134,28 +4170,36 @@ fn without_new_trailing_blanks(old: &str, new: String) -> String {
 /// A note is removed only when, after the links step, no library file lists it: the library is
 /// read again for that, so whatever kept a line (an edit, a move, a refusal) keeps its note.
 ///
-/// The notes and pictures are removed for good ([`Delete`]). For a record with no signature
-/// they are removed only inside the library folder, reached without crossing a link
-/// (`runs/confined.rs`); those in the group's folder outside the library are kept, with the
-/// reason in `bin_failures`, since there is no Recycle Bin here to put them in (OH2). Pass the
-/// system's bin to [`undo_with`] to have them recycled.
+/// The notes and pictures are removed for good ([`Delete`]), each through the handle it was
+/// read by when its bytes were checked, so a file an editor saved over the note in between is
+/// kept, not removed (review finding C8). For a record with no signature they are removed only
+/// inside the library folder, reached without crossing a link (`runs/confined.rs`); those in
+/// the group's folder outside the library are kept, with the reason in `bin_failures`, since
+/// there is no Recycle Bin here to put them in (OH2). Pass the system's bin to [`undo_with`] to
+/// have them recycled.
+///
+/// The record is marked as a signed record always was, by path. For one with no signature it
+/// is written again only inside the library's runs folder, reached from the library folder
+/// opened before the plan; a runs folder that is a link by then is not written through
+/// (review finding C7), and the report says so in `mark_error`.
 pub fn undo(path: &Path, record: &Record, library: &Path, gate: &mut dyn Gate) -> UndoReport {
-    if standing(record) == Standing::Signed {
-        return undo_with(path, record, library, gate, &mut Delete);
-    }
-    let mut bin = seal::ConfinedDelete {
-        library,
-        root: confined::Root::pin(library),
-        home: declared_home(&record.group.file, library),
-    };
-    undo_with(path, record, library, gate, &mut bin)
+    undo_with(path, record, library, gate, &mut Delete)
 }
 
 /// [`undo`], with the notes and the pictures it removes handed to `bin`: the Recycle Bin, once
 /// it is built (4.5, rule 3; D-071). A file the bin refuses is kept, and listed with the reason
-/// in `bin_failures`. For a record with no signature, a bin that removes for good
-/// ([`Bin::removes_for_good`]) is handed only files inside the library folder, and the others
-/// are kept (OH2); its empty folders outside the library are kept whatever the bin.
+/// in `bin_failures`. Which files the bin is handed:
+///
+/// - A bin that removes for good ([`Bin::removes_for_good`], [`Delete`]) is handed none: undo
+///   asks its [`Bin::may_remove`] and removes each file itself, through the handle it checked
+///   the bytes through (C8); for a record with no signature only inside the library folder,
+///   and the others are kept (OH2).
+/// - For a record with no signature, a file outside the library folder goes only to a bin that
+///   says what it takes can be taken back ([`Bin::recoverable`]); with any other bin it is kept
+///   (C10). Its empty folders outside the library are kept whatever the bin.
+/// - Otherwise each file is handed to the bin by path, as before. The bytes are checked just
+///   before; a save in the instant between that check and the bin's own call is not seen, and
+///   what the bin takes then goes where the bin puts it.
 pub fn undo_with(
     path: &Path,
     record: &Record,
@@ -4163,27 +4207,18 @@ pub fn undo_with(
     gate: &mut dyn Gate,
     bin: &mut dyn Bin,
 ) -> UndoReport {
-    if standing(record) != Standing::Signed && bin.removes_for_good() {
-        let mut inside = seal::InsideOnly {
-            confined: seal::ConfinedDelete {
-                library,
-                root: confined::Root::pin(library),
-                home: declared_home(&record.group.file, library),
-            },
-            inner: bin,
-        };
-        return undo_checked(path, record, library, gate, &mut inside);
-    }
-    undo_checked(path, record, library, gate, bin)
+    let mut disposal = seal::Disposal::of(record, library, bin);
+    undo_checked(path, record, library, gate, bin, &mut disposal)
 }
 
-/// [`undo_with`], once the bin is one the record may use.
+/// [`undo_with`], once the way of disposing of the files is worked out.
 fn undo_checked(
     path: &Path,
     record: &Record,
     library: &Path,
     gate: &mut dyn Gate,
     bin: &mut dyn Bin,
+    disposal: &mut seal::Disposal,
 ) -> UndoReport {
     let mut report = UndoReport::default();
     // The library folder is opened before the plan looks at it, and written through that
@@ -4275,17 +4310,17 @@ fn undo_checked(
             report.kept.push(note.clone());
             continue;
         }
-        let matches = created_note(note).is_some_and(|n| {
+        let matches = created_note(note).filter(|n| {
             reach.allows(note)
                 && (record.kind == Kind::Copies || has_extension(note, &["md"]))
                 && copy_may_go(record, note, &[])
                 && digest_of(note).is_some_and(|d| d.eq_ignore_ascii_case(&n.sha256))
         });
-        if !matches {
+        let Some(n) = matches else {
             report.kept.push(note.clone());
             continue;
-        }
-        match bin.recycle(note) {
+        };
+        match disposal.dispose(bin, note, &n.sha256) {
             Ok(()) => report.removed_notes.push(note.clone()),
             Err(why) => {
                 report.bin_failures.push(Failure::new(note, why));
@@ -4310,17 +4345,17 @@ fn undo_checked(
             .pictures
             .iter()
             .find(|p| p.created && same_path(&p.path, picture))
-            .is_some_and(|p| {
+            .filter(|p| {
                 reach.allows(picture)
                     && has_extension(picture, &PICTURE_EXTENSIONS)
                     && original_there(p)
                     && digest_of(picture).is_some_and(|d| d.eq_ignore_ascii_case(&p.sha256))
             });
-        if !matches {
+        let Some(p) = matches else {
             report.kept.push(picture.clone());
             continue;
-        }
-        match bin.recycle(picture) {
+        };
+        match disposal.dispose(bin, picture, &p.sha256) {
             Ok(()) => report.removed_pictures.push(picture.clone()),
             Err(why) => {
                 report.bin_failures.push(Failure::new(picture, why));
@@ -4368,7 +4403,7 @@ fn undo_checked(
     } else {
         State::UndoPending
     };
-    match marked.close(path, library) {
+    match writes.close(&marked, path, library) {
         Ok(()) => report.marked = true,
         Err(e) => report.mark_error = Some(e.to_string()),
     }
@@ -4495,7 +4530,7 @@ fn undo_parts(
                     .failures
                     .push(Failure::new(&source.path, error.to_string()));
                 report.refusal = Some(parts_refusal(record, "could not be put back"));
-                return close_restore(path, record, library, plan, report);
+                return close_restore(path, record, library, plan, report, writes);
             }
             report.restored.push(source.path.clone());
         }
@@ -4528,7 +4563,7 @@ fn undo_parts(
             restore_original(note, note, &mut report, writes);
         }
     }
-    close_restore(path, record, library, plan, report)
+    close_restore(path, record, library, plan, report, writes)
 }
 
 /// Undo of a rewrite (5.6, D-074): puts each original back while the file still holds what the
@@ -4549,7 +4584,7 @@ fn undo_rewrite(
             restore_original(first, last, &mut report, writes);
         }
     }
-    close_restore(path, record, library, plan, report)
+    close_restore(path, record, library, plan, report, writes)
 }
 
 fn restore_original(
@@ -4579,6 +4614,7 @@ fn close_restore(
     library: &Path,
     plan: UndoPlan,
     mut report: UndoReport,
+    writes: &seal::Writes,
 ) -> UndoReport {
     let mut marked = record.clone();
     marked.state = if report.failures.is_empty() {
@@ -4586,7 +4622,7 @@ fn close_restore(
     } else {
         State::UndoPending
     };
-    match marked.close(path, library) {
+    match writes.close(&marked, path, library) {
         Ok(()) => report.marked = true,
         Err(e) => report.mark_error = Some(e.to_string()),
     }
@@ -4894,6 +4930,10 @@ pub struct FinishReport {
 /// Finishes a run that stopped before its links were written: every recorded note that is on
 /// disk with the right bytes is linked, and the record is closed. A note that is not there
 /// cannot be written again from the record (it holds ranges, not text), and is left out.
+///
+/// A record with no signature is written again as undo writes one: only inside the library's
+/// runs folder, reached from the library folder opened when Finish starts, never through a
+/// link put there since (review finding C7).
 pub fn finish(path: &Path, record: &Record, library: &Path, gate: &mut dyn Gate) -> FinishReport {
     let mut report = FinishReport::default();
     if !record.state.live() {
@@ -4920,6 +4960,7 @@ pub fn finish(path: &Path, record: &Record, library: &Path, gate: &mut dyn Gate)
         return report;
     }
     // Finish writes into the group's library file, so it reaches no further than undo does.
+    let pinned = seal::pin(record, library);
     if let Err(why) = Reach::of(record, library) {
         report.error = Some(why);
         return report;
@@ -4988,7 +5029,7 @@ pub fn finish(path: &Path, record: &Record, library: &Path, gate: &mut dyn Gate)
     } else {
         State::LinksPending
     };
-    match closed.close(path, library) {
+    match seal::Writes::of(record, library, pinned).close(&closed, path, library) {
         Ok(()) => report.state = Some(closed.state),
         Err(e) => report.error = Some(e.to_string()),
     }
@@ -5019,6 +5060,7 @@ mod tests {
     // In `runs/tests/`, where a module of this inline one is looked for: a `#[path]` that
     // climbs out of that directory with `..` resolves on Windows only, where it need not exist.
     mod copies;
+    mod disposal;
     mod notes;
     mod parts_run;
     mod signed;

@@ -10,16 +10,20 @@
 //! rename it or remove it. That is a second line. The first is that nothing here goes by path:
 //! a folder that became a link all the same would not lead the write anywhere, because the
 //! file is made in the folder that was opened and not in whatever its name means now.
+//!
+//! The library folder itself is opened by its path, once, and then asked where it is
+//! (`GetFinalPathNameByHandleW`): it must be the folder that path named a moment before, or a
+//! junction put on the way in between is refused (review finding C9).
 
-use super::{TEMP_TRIES, temporary};
+use super::{TEMP_TRIES, read_at_most, temporary};
 use std::ffi::{OsStr, OsString};
 use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
 use std::mem::{offset_of, size_of};
-use std::os::windows::ffi::OsStrExt;
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
 use windows_sys::Wdk::Foundation::OBJECT_ATTRIBUTES;
 use windows_sys::Wdk::Storage::FileSystem::{
@@ -36,9 +40,10 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_TAG_INFO, FILE_DISPOSITION_FLAG_DELETE,
     FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE, FILE_DISPOSITION_FLAG_POSIX_SEMANTICS,
     FILE_DISPOSITION_INFO, FILE_DISPOSITION_INFO_EX, FILE_FLAG_BACKUP_SEMANTICS,
-    FILE_GENERIC_WRITE, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE,
-    FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE, FileAttributeTagInfo, FileDispositionInfo,
-    FileDispositionInfoEx, GetFileInformationByHandleEx, SYNCHRONIZE, SetFileInformationByHandle,
+    FILE_GENERIC_WRITE, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_READ_DATA,
+    FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE, FileAttributeTagInfo,
+    FileDispositionInfo, FileDispositionInfoEx, GetFileInformationByHandleEx,
+    GetFinalPathNameByHandleW, SYNCHRONIZE, SetFileInformationByHandle,
 };
 use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
 
@@ -195,6 +200,33 @@ fn is_link(attributes: u32, tag: u32) -> bool {
     attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 && redirects(tag)
 }
 
+/// Where the open file or folder is, as the disk spells it: the call `std::fs::canonicalize`
+/// makes, with the same flags (the volume as a drive letter, the name as the disk has it), so
+/// for one folder the two give the same text.
+fn final_path(file: &File) -> io::Result<PathBuf> {
+    let mut buffer = vec![0u16; 512];
+    loop {
+        let room = u32::try_from(buffer.len()).unwrap_or(u32::MAX);
+        // SAFETY: `file`'s handle is live, and `buffer` is a live, writable buffer of `room`
+        // UTF-16 units, the length passed; the call writes at most that many and keeps nothing.
+        let wrote = unsafe {
+            GetFinalPathNameByHandleW(file.as_raw_handle(), buffer.as_mut_ptr(), room, 0)
+        } as usize;
+        if wrote == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        if wrote < buffer.len() {
+            buffer.truncate(wrote);
+            return Ok(PathBuf::from(OsString::from_wide(&buffer)));
+        }
+        // Too small: `wrote` is the room it needs, the closing zero counted.
+        if wrote > 32 * 1024 + 1 {
+            return Err(io::Error::other("the folder's path is too long"));
+        }
+        buffer.resize(wrote, 0);
+    }
+}
+
 /// Refuses an open folder that is a link, or not a folder.
 fn plain_folder(dir: File) -> io::Result<File> {
     let (attributes, tag) = attributes_of(&dir)?;
@@ -339,14 +371,91 @@ impl Folder {
     /// every later [`Folder::open`]. It is held for all of undo, so it is shared for reads and
     /// writes (the application and undo itself keep changing what is in it), but not for
     /// deletion: while it is held it cannot be renamed or removed.
+    ///
+    /// The open follows a junction on the way to the last name, as every open by path does;
+    /// so the folder opened is asked where it is, and must be at `path`, the folder as the
+    /// disk spelled it a moment before. Should a folder above the library have been swapped for
+    /// a junction in between, the handle would name another folder than `path`, and every
+    /// write would go there: that is refused (review finding C9).
     pub(super) fn root(path: &Path) -> io::Result<File> {
-        plain_folder(
+        let root = plain_folder(
             OpenOptions::new()
                 .access_mode(FOLDER_ACCESS | SYNCHRONIZE)
                 .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
                 .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | 0x0020_0000)
                 .open(path)?,
-        )
+        )?;
+        if final_path(&root)? != path {
+            return Err(io::Error::other(
+                "the folder opened is not the one its path named a moment before",
+            ));
+        }
+        Ok(root)
+    }
+
+    /// The folder at `path`, opened by that path as a removal by path would reach it (following
+    /// junctions and links on the way), for the removals of a signed record
+    /// ([`super::remove_checked_at`]). It is not held: it shares everything.
+    pub(super) fn at(path: &Path) -> io::Result<Folder> {
+        let dir = OpenOptions::new()
+            .access_mode(FOLDER_ACCESS | SYNCHRONIZE)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(path)?;
+        let (attributes, _) = attributes_of(&dir)?;
+        if attributes & FILE_ATTRIBUTE_DIRECTORY == 0 {
+            return Err(io::Error::other("not a folder"));
+        }
+        Ok(Folder {
+            dir,
+            _held: Vec::new(),
+        })
+    }
+
+    /// The file `name` in the folder, opened as itself with `access` and sharing `share`: a
+    /// file, not a folder, and not a link.
+    fn open_plain(&self, name: &OsStr, access: u32, share: u32) -> io::Result<File> {
+        let file = open_at(
+            &self.dir,
+            name,
+            access | FILE_READ_ATTRIBUTES,
+            share,
+            FILE_OPEN,
+            FILE_NON_DIRECTORY_FILE,
+        )?;
+        let (attributes, tag) = attributes_of(&file)?;
+        if is_link(attributes, tag) {
+            return Err(io::Error::other("not a plain file"));
+        }
+        Ok(file)
+    }
+
+    pub(super) fn read(&self, name: &OsStr, max: u64) -> io::Result<Vec<u8>> {
+        let shared = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+        read_at_most(&mut self.open_plain(name, FILE_READ_DATA, shared)?, max)
+    }
+
+    /// Removes the file `name` only while it holds bytes `accept` takes: it is opened once, to
+    /// read and to remove, sharing reads only, and removed by that handle (review finding C8).
+    /// While it is open nobody can write to it, rename it, or rename another file over it (that
+    /// takes opening it to remove it, which is not shared), so the bytes read are the bytes
+    /// removed. `Ok(false)` when `accept` refuses them, and the file is then where it was. A
+    /// file another program has open to write to or to remove cannot be opened this way: it
+    /// is kept, with the system's reason.
+    pub(super) fn remove_checked(
+        &self,
+        name: &OsStr,
+        max: u64,
+        accept: &dyn Fn(&[u8]) -> bool,
+    ) -> io::Result<bool> {
+        let mut file = self.open_plain(name, FILE_READ_DATA | DELETE, FILE_SHARE_READ)?;
+        let bytes = read_at_most(&mut file, max)?;
+        super::before_removing();
+        if !accept(&bytes) {
+            return Ok(false);
+        }
+        remove_on_close(&file)?;
+        Ok(true)
     }
 
     /// The folder `steps` below `root`, each step a folder's name, none of them a link; every

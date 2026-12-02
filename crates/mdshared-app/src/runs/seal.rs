@@ -273,6 +273,38 @@ impl<'a> Writes<'a> {
         }
     }
 
+    /// Writes `record` again over its own file `path`: [`Record::close`] for a signed record,
+    /// as always. For one with no signature the file is reached from the library folder pinned
+    /// before the plan, never by its path (review finding C7): it must lie directly in the
+    /// library's runs folder, reached without crossing a link, and be a run's record when it is
+    /// read there, through the same folders; it is then replaced by a file written beside it
+    /// and renamed over it in that folder. A runs folder swapped for a link to another folder
+    /// while undo ran does not lead the write there: it is refused, and the record stays as it
+    /// was. Whether the new text is signed is decided on the file read there ([`for_close`]).
+    pub(super) fn close(
+        &self,
+        record: &Record,
+        path: &Path,
+        library: &Path,
+    ) -> std::io::Result<()> {
+        if self.confined_to.is_none() {
+            return record.close(path, library);
+        }
+        let root = self.root(path)?;
+        let folders = super::confined::folders_to(root, path)?;
+        let placed = matches!(folders.as_slice(), [only] if is_runs_dir(only))
+            && super::has_extension(path, &["json"]);
+        let current = super::confined::read(root, path, RECORD_MAX)
+            .ok()
+            .and_then(|bytes| String::from_utf8(bytes).ok())
+            .filter(|text| Record::from_json(text, library).is_some());
+        let (true, Some(current)) = (placed, current) else {
+            return Err(not_a_record(path));
+        };
+        let text = for_close_over(record, path, library, record.to_json(library), &current);
+        super::confined::replace(root, path, text.as_bytes())
+    }
+
     /// Makes `path` with `bytes` when nothing has its name: never over a file.
     pub(super) fn create_new(&self, path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         use std::io::Write;
@@ -305,61 +337,124 @@ fn root_of<'a>(library: &'a Path, home: Option<&'a Path>, path: &Path) -> Option
     super::confined::root_of(&roots, path)
 }
 
-/// The bin [`super::undo`] hands the notes and pictures of a record with no signature to: it
-/// removes each one for good, as [`super::Delete`] does, but only inside the library folder,
-/// reached without crossing a link. A file in the group's folder outside the library is kept,
-/// with the reason: that folder is read from a library file, which whoever could plant the
-/// record can write, and [`super::undo`] has no Recycle Bin to put the file in (OH2). An
-/// application that passes the system's bin to [`super::undo_with`] has it recycled instead.
-pub(super) struct ConfinedDelete<'a> {
-    pub(super) library: &'a Path,
-    /// The library folder, opened before undo's plan ([`pin`]), or why it could not be.
-    pub(super) root: std::io::Result<super::confined::Root>,
-    /// The folder the group's library file names, when it names one: only to tell a file there
-    /// (kept, with [`unsigned_kept`]) from one outside both.
-    pub(super) home: Option<std::path::PathBuf>,
-}
-
-impl super::Bin for ConfinedDelete<'_> {
-    fn recycle(&mut self, path: &Path) -> Result<(), String> {
-        let removed = match root_of(self.library, self.home.as_deref(), path) {
-            Some(root) if root == self.library => match &self.root {
-                Ok(pinned) => super::confined::remove_file(pinned, path),
-                Err(e) => Err(unpinned(e)),
-            },
-            Some(_) => Err(unsigned_kept(path)),
-            None => Err(super::confined::outside(path)),
-        };
-        removed.map_err(|e| e.to_string())
-    }
-
-    fn removes_for_good(&self) -> bool {
-        true
-    }
-}
-
-/// The bin [`super::undo_with`] puts in place of a bin that removes for good
-/// ([`super::Bin::removes_for_good`]) for a record with no signature: a file inside the library
-/// folder is removed by handle, as [`ConfinedDelete`] does, never by a path a link put there
-/// since could lead out; one outside it is kept (OH2). `inner` is still asked [`may_write`].
+/// How undo gets rid of a note or a picture it found to be the run's own, holding the bytes the
+/// record names: worked out once per undo, before its plan, from the record's standing and what
+/// the application's bin says of itself (review findings OH2, C8 and C10).
 ///
-/// [`may_write`]: super::Bin::may_write
-pub(super) struct InsideOnly<'a> {
-    pub(super) confined: ConfinedDelete<'a>,
-    pub(super) inner: &'a mut dyn super::Bin,
+/// - A bin that removes for good ([`super::Bin::removes_for_good`], [`super::Delete`]) is not
+///   handed the file: undo asks the bin's [`may_remove`] and then removes the file itself, by
+///   the handle it reads it through, so what goes is the file whose bytes were checked
+///   ([`super::confined::remove_checked`], C8). For a record with no signature only inside the
+///   library folder, from the folder pinned before the plan; a file outside it is kept (OH2).
+/// - A bin that says what it takes can be taken back ([`super::Bin::recoverable`]: the system's
+///   Recycle Bin) is handed the file by path, as always, wherever the record's reach allows.
+/// - Any other bin is handed the file by path for a signed record, as always; for one with no
+///   signature only inside the library folder, and a file in the group's folder outside it is
+///   kept: nothing says the bin would not remove it for good (C10).
+///
+/// [`may_remove`]: super::Bin::may_remove
+pub(super) enum Disposal<'a> {
+    /// Handed to the bin by path.
+    Recycle,
+    /// Handed to the bin by path inside the library folder; kept outside it.
+    RecycleInside {
+        library: &'a Path,
+        /// The folder the group's library file names, when it names one: only to tell a file
+        /// there (kept, with the reason) from one outside both.
+        home: Option<PathBuf>,
+    },
+    /// Removed by undo itself, through the handle it read the file by, from the folder the
+    /// path leads to (a signed record).
+    Remove,
+    /// Removed by undo itself, through the handle it read the file by, only inside the library
+    /// folder, from the folder pinned before the plan (a record with no signature).
+    RemoveInside {
+        library: &'a Path,
+        /// The library folder, opened before undo's plan, or why it could not be.
+        root: std::io::Result<super::confined::Root>,
+        home: Option<PathBuf>,
+    },
 }
 
-impl super::Bin for InsideOnly<'_> {
-    fn recycle(&mut self, path: &Path) -> Result<(), String> {
-        self.confined.recycle(path)
+/// What a test does at [`BEFORE_DISPOSAL`], given the file about to be disposed of.
+#[cfg(test)]
+pub(super) type DisposalHook = Box<dyn FnOnce(&Path)>;
+
+#[cfg(test)]
+thread_local! {
+    /// A test's moment between undo's check of a note or a picture and its disposal.
+    pub(super) static BEFORE_DISPOSAL: std::cell::RefCell<Option<DisposalHook>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+impl<'a> Disposal<'a> {
+    /// The way undo of `record` disposes of what it removes, with the application's `bin`.
+    /// Asked before the plan: for a record with no signature that removes by handle, the
+    /// library folder is opened here.
+    pub(super) fn of(record: &Record, library: &'a Path, bin: &dyn super::Bin) -> Disposal<'a> {
+        let signed = standing(record) == Standing::Signed;
+        let home = || super::declared_home(&record.group.file, library);
+        match (bin.removes_for_good(), signed) {
+            (true, true) => Disposal::Remove,
+            (true, false) => Disposal::RemoveInside {
+                library,
+                root: super::confined::Root::pin(library),
+                home: home(),
+            },
+            (false, true) => Disposal::Recycle,
+            (false, false) if bin.recoverable() => Disposal::Recycle,
+            (false, false) => Disposal::RecycleInside {
+                library,
+                home: home(),
+            },
+        }
     }
 
-    fn may_write(&mut self, path: &Path) -> Result<(), String> {
-        self.inner.may_write(path)
-    }
-
-    fn removes_for_good(&self) -> bool {
-        true
+    /// Disposes of the file at `path`, which undo found holding the bytes whose SHA-256 is
+    /// `sha256` a moment ago; `bin` is the application's. `Err` says why the file is where it
+    /// was.
+    pub(super) fn dispose(
+        &mut self,
+        bin: &mut dyn super::Bin,
+        path: &Path,
+        sha256: &str,
+    ) -> Result<(), String> {
+        #[cfg(test)]
+        if let Some(now) = BEFORE_DISPOSAL.with(|hook| hook.borrow_mut().take()) {
+            now(path);
+        }
+        let accept = |bytes: &[u8]| crate::update::sha256_hex(bytes).eq_ignore_ascii_case(sha256);
+        let max = super::DIGEST_MAX_BYTES;
+        match self {
+            Disposal::Recycle => bin.recycle(path),
+            Disposal::RecycleInside { library, home } => {
+                match root_of(library, home.as_deref(), path) {
+                    Some(root) if root == *library => bin.recycle(path),
+                    Some(_) => Err(not_recoverable(path).to_string()),
+                    None => Err(super::confined::outside(path).to_string()),
+                }
+            }
+            Disposal::Remove => {
+                bin.may_remove(path)?;
+                super::confined::remove_checked_at(path, max, &accept).map_err(|e| e.to_string())
+            }
+            Disposal::RemoveInside {
+                library,
+                root,
+                home,
+            } => match root_of(library, home.as_deref(), path) {
+                Some(inside) if inside == *library => {
+                    bin.may_remove(path)?;
+                    let removed = match root {
+                        Ok(pinned) => super::confined::remove_checked(pinned, path, max, &accept),
+                        Err(e) => Err(unpinned(e)),
+                    };
+                    removed.map_err(|e| e.to_string())
+                }
+                Some(_) => Err(unsigned_kept(path).to_string()),
+                None => Err(super::confined::outside(path).to_string()),
+            },
+        }
     }
 }
 
@@ -375,6 +470,43 @@ fn unsigned_kept(path: &Path) -> std::io::Error {
             path.display()
         ),
     )
+}
+
+/// Why undo keeps a file of a record with no signature that lies outside the library folder when
+/// the application's bin does not say that what it takes can be taken back (C10).
+fn not_recoverable(path: &Path) -> std::io::Error {
+    std::io::Error::new(
+        std::io::ErrorKind::PermissionDenied,
+        format!(
+            "This run's record is not signed, and {} is outside the library folder: the \
+             application's bin does not say that what it takes can be taken back, so it was \
+             kept.",
+            path.display()
+        ),
+    )
+}
+
+/// Why undo does not write a record again over `path`: it is not a run's record directly in
+/// the library's runs folder, reached from the library folder pinned before the plan (C7).
+fn not_a_record(path: &Path) -> std::io::Error {
+    std::io::Error::new(
+        std::io::ErrorKind::PermissionDenied,
+        format!(
+            "{} is not a run's record in the library's runs folder now, so it was not written \
+             over",
+            path.display()
+        ),
+    )
+}
+
+/// Whether `name` is the runs folder's.
+fn is_runs_dir(name: &std::ffi::OsStr) -> bool {
+    #[cfg(windows)]
+    return name
+        .to_str()
+        .is_some_and(|name| name.eq_ignore_ascii_case(super::RUNS_DIR));
+    #[cfg(not(windows))]
+    return name == super::RUNS_DIR;
 }
 
 /// Why nothing is written when the library folder could not be opened before the plan.
@@ -469,7 +601,24 @@ pub(super) fn for_new(record: &Record, library: &Path, text: String) -> String {
 /// The text [`Record::close`] writes over the file at `path`: signed only when that file is a
 /// genuine record now and this process never read one there that was not.
 pub(super) fn for_close(record: &Record, path: &Path, library: &Path, text: String) -> String {
-    if continues(path, library) {
+    let current = super::read_regular(path, RECORD_MAX, false)
+        .and_then(|bytes| String::from_utf8(bytes).ok());
+    match current {
+        Some(current) => for_close_over(record, path, library, text, &current),
+        None => text,
+    }
+}
+
+/// [`for_close`], with `current` the text of the file the record is about to be written over,
+/// read by the caller from wherever it writes.
+fn for_close_over(
+    record: &Record,
+    path: &Path,
+    library: &Path,
+    text: String,
+    current: &str,
+) -> String {
+    if continues(path, current, library) {
         sign(record, library, text)
     } else {
         text
@@ -498,20 +647,16 @@ fn sign(record: &Record, library: &Path, text: String) -> String {
         .unwrap_or(text)
 }
 
-/// Whether the file at `path` is a genuine record now, and none that was not was read there.
-fn continues(path: &Path, library: &Path) -> bool {
+/// Whether `text`, the file at `path` now, is a genuine record, and none that was not was read
+/// there.
+fn continues(path: &Path, text: &str, library: &Path) -> bool {
     if seen(|s| s.overflowed || s.not_genuine_at.iter().any(|p| same_path(p, path))) {
         return false;
     }
-    let Some(text) = super::read_regular(path, RECORD_MAX, false)
-        .and_then(|bytes| String::from_utf8(bytes).ok())
-    else {
-        return false;
-    };
-    if checked(&text) == Checked::Ours {
+    if checked(text) == Checked::Ours {
         return true;
     }
-    Record::from_json(&text, library).is_some_and(|on_disk| standing(&on_disk) == Standing::Signed)
+    Record::from_json(text, library).is_some_and(|on_disk| standing(&on_disk) == Standing::Signed)
 }
 
 /// What [`super::load`] and [`super::list`] tell this module of each record they read: `text`

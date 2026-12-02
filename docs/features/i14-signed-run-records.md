@@ -294,12 +294,18 @@ its folder can be removed after it. Where that is not known (`ERROR_INVALID_PARA
 WinFsp or cloud filters) the old `FileDispositionInfo` is
 used, which refuses a read-only file and keeps an open one's name until it is closed. An
 application that calls `undo_with` with a bin of its own (the
-Recycle Bin) has its bin take the notes and pictures by path, as before, inside the library and
-in the group's folder outside it; see the threat model. A bin that removes for good
-(`Bin::removes_for_good`, `true` for `Delete`) is handed only the files inside the library for
-an unsigned record, and when the system's bin cannot take a file (no bin on that drive, or the
-application built without the feature `recycle` and so calling `undo`) the file stays: undo
-never falls back to removing it for good. Such a bin is removed from by handle, from the pinned library folder, as `undo`'s own is. The crate cannot see what an application's bin does: `removes_for_good` is `false` unless the bin says otherwise, so an application bin that deletes must say so, and a recycler that works by path can still be raced by a link (what it takes then goes to the bin, where it can be taken back).
+Recycle Bin) has its bin take the notes and pictures by path, as before, inside the library, and
+in the group's folder outside it only when the bin says what it takes can be taken back
+(`Bin::recoverable`, review finding C10, in [runs-undo-confine-2.md](runs-undo-confine-2.md));
+see the threat model. A bin that removes for good (`Bin::removes_for_good`, `true` for `Delete`)
+is handed no file at all: undo asks its `may_remove` and removes each file itself, by the handle
+it read the file through (C8), and for an unsigned record only inside the library. When the
+system's bin cannot take a file (no bin on that drive, or the application built without the
+feature `recycle` and so calling `undo`) the file stays: undo never falls back to removing it
+for good. The crate cannot see what an application's bin does: `recoverable` is `false` unless
+the bin says otherwise, so an application bin over the Recycle Bin must say so, and a recycler
+that works by path can still be raced by a link (what it takes then goes to the bin, where it
+can be taken back).
 
 **Why a move is refused whole.** A move is undone by the application's own file mover
 (`moves::Files`), which this crate hands paths: it makes the folders and renames the files
@@ -349,9 +355,9 @@ age out.
   An unsigned record can still have undo take away a note or a picture in the folder a
   group's library file names, only while the file holds the exact bytes the record gives, has
   an extension a run writes, and no library file lists it, and then only into the system's
-  Recycle Bin, through `undo_with`, where the owner can take it back. With no bin (`undo`, a
-  bin that removes for good, or a drive with no Recycle Bin) the file is kept and the report
-  says why; the empty folders there are kept too. A genuine older run whose group lives
+  Recycle Bin, through `undo_with` with a bin that says so (`Bin::recoverable`, C10), where the
+  owner can take it back. With no bin (`undo`, a bin that removes for good or does not say it
+  gives back, or a drive with no Recycle Bin) the file is kept and the report says why; the empty folders there are kept too. A genuine older run whose group lives
   outside the library is still undone this way. A signed record removes as before.
 - **Only narrowed, for an unsigned record:** what goes through the application's own code.
   The application's gate rewrites library files by path, and the application's bin (the
