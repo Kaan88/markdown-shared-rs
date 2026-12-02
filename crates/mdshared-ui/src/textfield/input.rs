@@ -898,6 +898,15 @@ mod hosted {
                     Some(name) => self.key(field, gfx, area, name, k.mods, k.text.as_deref()),
                     None => FieldOutcome::Unused,
                 },
+                // The Menu key is Shift+F10: it opens the menu at the caret, and with the menu
+                // open it is one more key the menu takes.
+                Event::MenuKey { .. } if focused || self.menu.is_some() => {
+                    let shift = Mods {
+                        shift: true,
+                        ..Mods::default()
+                    };
+                    self.key(field, gfx, area, &KeyName::F(10), shift, None)
+                }
                 Event::Text(t) if focused || self.menu.is_some() => self.text(field, t),
                 Event::Preedit(p) if focused => self.preedit(field, p.clone()),
                 Event::Focus(false) | Event::PressLost { .. } | Event::Scale(_) => {

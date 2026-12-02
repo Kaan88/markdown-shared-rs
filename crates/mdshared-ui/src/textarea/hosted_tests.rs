@@ -273,3 +273,101 @@ fn an_empty_commit_from_the_window_leaves_the_selection() {
         assert_eq!(r.a.selection(), 0..5);
     }
 }
+
+fn menu_key(repeat: bool) -> Event {
+    Event::MenuKey {
+        mods: none(),
+        repeat,
+    }
+}
+
+/// Draws the open edit menu once, so it is placed, and returns where.
+fn placed_menu(r: &mut Rig) -> Rect {
+    let mut bmp = mdshared_text::Bitmap::new(600, 400);
+    {
+        let mut p = crate::gfx::Painter::new(&mut bmp, &mut r.gfx, 1.0);
+        r.a.draw_menu(
+            &mut p,
+            &crate::theme::LIGHT,
+            Rect::new(0.0, 0.0, 600.0, 400.0),
+        );
+    }
+    r.a.edit_menu_bounds().expect("placed when drawn")
+}
+
+#[test]
+fn the_menu_key_opens_the_same_menu_in_the_same_place_as_shift_f10_and_only_when_focused() {
+    for managed in [false, true] {
+        let mut shifted = Rig::new(
+            "abc
+def",
+        );
+        shifted.a.set_caret(5);
+        shifted.a.key(
+            &mut shifted.gfx,
+            shifted.area,
+            &KeyName::F(10),
+            crate::keys::Mods {
+                shift: true,
+                ..none()
+            },
+            None,
+        );
+        let want = placed_menu(&mut shifted);
+
+        let mut r = Rig::new(
+            "abc
+def",
+        );
+        r.a.set_caret(5);
+        assert_eq!(
+            route(&mut r, managed, false, menu_key(false)).0,
+            Outcome::Unused
+        );
+        assert!(!r.a.menu_open(), "an unfocused area ignores the key");
+        assert_eq!(
+            route(&mut r, managed, true, menu_key(false)).0,
+            Outcome::Redraw
+        );
+        assert!(r.a.menu_open());
+        assert_eq!(placed_menu(&mut r), want);
+        assert_eq!(
+            r.a.text(),
+            "abc
+def"
+        );
+        // With the menu open the key is one more key the menu takes, as Shift+F10 is: the
+        // menu stays, and an auto-repeat does the same.
+        for repeat in [false, true] {
+            assert!(route(&mut r, managed, false, menu_key(repeat)).0.taken());
+            assert!(r.a.menu_open());
+        }
+    }
+}
+
+#[test]
+fn a_held_menu_key_repeats_as_a_held_shift_f10_does() {
+    let mut a = Rig::new("abc");
+    let mut b = Rig::new("abc");
+    let shift = crate::keys::Mods {
+        shift: true,
+        ..none()
+    };
+    for _ in 0..3 {
+        let x = route(&mut a, false, true, menu_key(true));
+        let y = route(
+            &mut b,
+            false,
+            true,
+            Event::Key(KeyPress {
+                name: Some(KeyName::F(10)),
+                mods: shift,
+                text: None,
+                repeat: true,
+            }),
+        );
+        assert_eq!(x, y);
+        assert_eq!(a.a.menu_open(), b.a.menu_open());
+    }
+    assert!(a.a.menu_open());
+}

@@ -58,7 +58,8 @@
 //!   which moves the focus. Shift+Tab and Ctrl+Tab are always the caller's.
 //! * Ctrl+C, Ctrl+X and Ctrl+V copy, cut and paste plain text; a paste is read up to
 //!   [`MAX_PASTE_BYTES`] and cleaned as above. Ctrl+Z undoes, Ctrl+Y and Ctrl+Shift+Z redo.
-//! * Shift+F10 opens the edit menu at the caret.
+//! * Shift+F10 opens the edit menu at the caret; with `host`, so does the Menu key
+//!   ([`Event::MenuKey`](crate::host::Event)) in `on_event`.
 //! * Ctrl+F is answered [`Outcome::Find`]: the application opens its find bar, with
 //!   [`TextArea::find_seed`] as the query if it likes. F3 and Shift+F3 go to the next and
 //!   previous match of the query set with [`TextArea::set_find`] (and are the caller's when there

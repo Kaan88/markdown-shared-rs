@@ -160,6 +160,15 @@ impl TextArea {
                 Some(name) => self.key(gfx, area, name, k.mods, k.text.as_deref()),
                 None => Outcome::Unused,
             },
+            // The Menu key is Shift+F10: it opens the menu at the caret, and with the menu open
+            // it is one more key the menu takes.
+            Event::MenuKey { .. } if focused || self.menu.is_some() => {
+                let shift = Mods {
+                    shift: true,
+                    ..Mods::default()
+                };
+                self.key(gfx, area, &crate::keys::KeyName::F(10), shift, None)
+            }
             Event::Text(t) if focused => self.text_input(t),
             Event::Preedit(p) if focused => self.preedit_input(p.clone()),
             Event::Focus(false) | Event::PressLost { .. } | Event::Scale(_) => {

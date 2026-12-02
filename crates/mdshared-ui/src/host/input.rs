@@ -16,7 +16,12 @@ pub(super) type Clicks = ClickCounter<Button>;
 /// Reduce an ordinary pressed key, whether or not an IME composition is open. On Windows
 /// winit handles composition results separately. A key handled by the IME is `Named(Process)`
 /// with no text; it does not become an edit or a shortcut.
+///
+/// The context-menu key (`NamedKey::ContextMenu`) is [`Event::MenuKey`], not a key without a name.
 pub(super) fn key(logical: &Key, mods: Mods, text: Option<&str>, repeat: bool) -> Event {
+    if crate::keys::is_menu_key(logical) {
+        return Event::MenuKey { mods, repeat };
+    }
     Event::Key(KeyPress {
         name: crate::keys::key_name(logical),
         mods,
