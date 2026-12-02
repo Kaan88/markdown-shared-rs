@@ -202,6 +202,35 @@ impl Sections {
         }
     }
 
+    /// A list of one group with no heading whose row `i` is `heights[i]` tall, all measured: a
+    /// mail list whose rows are 76 px, or 78 with a chip line. Heights that are not finite or
+    /// are negative are 0, as [`set_height`](Self::set_height) takes them. Everything else
+    /// ([`rect`](Self::rect), [`entry_at`](Self::entry_at), [`thumb`](Self::thumb),
+    /// [`nav`](Self::nav), [`reveal`](Self::reveal), [`index_after`](Self::index_after)) is the
+    /// list's own, and counts each row at its own height.
+    pub fn from_heights(view: f32, heights: impl IntoIterator<Item = f32>) -> Sections {
+        let mut s = Sections::new(view, 0.0);
+        let heights: Vec<f32> = heights.into_iter().collect();
+        s.add_group(heights.len(), None);
+        s.set_heights_by(|i| heights[i]);
+        // Measuring rows from a zero estimate counted them as above the top.
+        s.scroll = 0.0;
+        s
+    }
+
+    /// Measures every row (not a heading) at `height(i)`, `i` being the entry's index, as
+    /// [`set_height`](Self::set_height) does for each: for a list whose rows' heights are a
+    /// function of their data, called again after the data changes. A row above the top of the
+    /// viewport that changes height moves the offset, so what is on screen stays. `height` is
+    /// called once for each row, in order.
+    pub fn set_heights_by(&mut self, mut height: impl FnMut(usize) -> f32) {
+        for i in 0..self.len() {
+            if !matches!(self.entry(i), Some(Entry::Heading(_))) {
+                self.set_height(i, height(i));
+            }
+        }
+    }
+
     /// Adds a group of `rows` rows at the end, with a heading `heading` tall (none for `None`),
     /// open, and answers its number. A list with no headings is one group added with `None`.
     ///

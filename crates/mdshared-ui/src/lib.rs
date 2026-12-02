@@ -113,5 +113,11 @@ pub mod waveform;
 pub mod window;
 pub mod window_state;
 
+#[cfg(all(test, not(target_os = "macos")))]
+mod kfiles_pin_tests;
+#[cfg(test)]
+mod kfiles_tests;
+#[cfg(test)]
+mod kmail_pin_tests;
 #[cfg(test)]
 mod specimen;

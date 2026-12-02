@@ -75,6 +75,10 @@ pub struct PropGrid {
     entries: Vec<Entry>,
     overflow: Overflow,
     active: Option<usize>,
+    /// A fixed label column's width and the gap after it, when set.
+    columns: Option<(f32, f32)>,
+    /// The distance from one row's top to the next row's, when set.
+    pitch: Option<f32>,
 }
 
 /// Where one entry of the grid is. For a heading `label` is the heading's line across the
@@ -133,6 +137,36 @@ impl PropGrid {
     pub fn with_overflow(mut self, overflow: Overflow) -> PropGrid {
         self.overflow = overflow;
         self
+    }
+
+    /// A label column of a fixed `label_w` logical px and `gap` px between it and the value
+    /// column, in place of a column as wide as the widest label with [`COLUMN_GAP`] after it
+    /// (a file manager's property panel wants 96 and 12, so that its labels line up whatever
+    /// the file). A label wider than the column is elided; the column is never wider than the
+    /// grid. A width or gap that is negative or not a number is 0.
+    pub fn with_columns(mut self, label_w: f32, gap: f32) -> PropGrid {
+        self.columns = Some((finite(label_w), finite(gap)));
+        self
+    }
+
+    /// The fixed label column's width and gap from [`with_columns`](Self::with_columns), or
+    /// `None` for the column that follows the labels.
+    pub fn columns(&self) -> Option<(f32, f32)> {
+        self.columns
+    }
+
+    /// Rows `pitch` logical px apart, top to top, in place of [`ROW_GAP`] between them: the gap
+    /// is the pitch less one line of text (never below 0), so a one-line row is exactly `pitch`
+    /// from the next and a row of wrapped lines keeps the same gap below it. A pitch that is
+    /// negative or not a number is 0.
+    pub fn with_row_pitch(mut self, pitch: f32) -> PropGrid {
+        self.pitch = Some(finite(pitch));
+        self
+    }
+
+    /// The pitch from [`with_row_pitch`](Self::with_row_pitch), or `None` for [`ROW_GAP`].
+    pub fn row_pitch(&self) -> Option<f32> {
+        self.pitch
     }
 
     /// What a long value does.
@@ -238,7 +272,9 @@ impl PropGrid {
     /// only when the values wrap (an ellipsized value is one line). A row is as tall as its
     /// value, and never less than one line.
     ///
-    /// The label column is the widest label, but no more than [`MAX_LABEL_SHARE`] of `width`.
+    /// The label column is the widest label, but no more than [`MAX_LABEL_SHARE`] of `width`
+    /// (or the fixed column of [`with_columns`](Self::with_columns), and the rows' gap that of
+    /// [`with_row_pitch`](Self::with_row_pitch), when set).
     /// A zero, negative, infinite or NaN width gives zero-width cells, never a panic.
     pub fn layout(
         &self,
@@ -257,15 +293,21 @@ impl PropGrid {
             .filter(|(_, e)| !e.heading)
             .map(|(i, _)| finite(label_widths.get(i).copied().unwrap_or(0.0)))
             .fold(0.0, f32::max);
-        let label_w = widest.min(width * MAX_LABEL_SHARE).ceil();
-        let columns = Flex::row().gap(COLUMN_GAP);
+        let (label_w, gap) = match self.columns {
+            Some((w, gap)) => (w.min(width), gap),
+            None => (widest.min(width * MAX_LABEL_SHARE).ceil(), COLUMN_GAP),
+        };
+        let row_gap = self
+            .pitch
+            .map_or(ROW_GAP, |pitch| (pitch - line_h).max(0.0));
+        let columns = Flex::row().gap(gap);
         let items = [Item::fixed(label_w), Item::flex(1.0)];
         let mut places = Vec::with_capacity(self.entries.len());
         let mut top = y;
         for (i, e) in self.entries.iter().enumerate() {
             if e.heading {
                 if i > 0 {
-                    top += HEADING_GAP - ROW_GAP;
+                    top += (HEADING_GAP - row_gap).max(0.0);
                 }
                 let line = Rect::new(x, top, width, line_h);
                 places.push(Place {
@@ -289,7 +331,7 @@ impl PropGrid {
                 label: Rect::new(label.x, top, label.w, line_h),
                 value: Rect::new(value.x, top, value.w, h),
             });
-            top += h + ROW_GAP;
+            top += h + row_gap;
         }
         let height = places.last().map_or(0.0, |p| p.row.bottom() - y);
         Layout {

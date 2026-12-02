@@ -176,6 +176,8 @@ pub struct FramedField {
     clear_held: bool,
     /// The opt-in underline edge: see [`FramedField::with_underline_edge`].
     underline_edge: bool,
+    /// The opt-in quiet edge: see [`FramedField::with_quiet_edge`].
+    quiet_edge: bool,
 }
 
 impl FramedField {
@@ -233,6 +235,30 @@ impl FramedField {
     /// Whether the field is drawn with the underline edge.
     pub fn underline_edge(&self) -> bool {
         self.underline_edge
+    }
+
+    /// The same field with a quiet resting edge: the palette's `line` itself, where the default
+    /// is a mix of the line and the text that is kept at 3:1 against the field. Off by default,
+    /// so a field that does not ask draws as it always did.
+    ///
+    /// Only the edge at rest changes: a focused field, an error, a disabled field and a
+    /// high-contrast palette draw as they do without it. With
+    /// [`with_underline_edge`](Self::with_underline_edge) the bottom line at rest is the
+    /// `line` too. The quieter edge is below the 3:1 that WCAG 1.4.11 asks of a control's edge;
+    /// it is for a field whose place the page already shows (a search box in a list's header).
+    pub fn with_quiet_edge(mut self) -> FramedField {
+        self.quiet_edge = true;
+        self
+    }
+
+    /// Turns the quiet edge of [`FramedField::with_quiet_edge`] on or off.
+    pub fn set_quiet_edge(&mut self, on: bool) {
+        self.quiet_edge = on;
+    }
+
+    /// Whether the field is drawn with the quiet edge.
+    pub fn quiet_edge(&self) -> bool {
+        self.quiet_edge
     }
 
     /// The text the field holds.
@@ -800,7 +826,11 @@ pub fn draw(
     let hc = crate::controls::button::high_contrast(pal, look.high_contrast);
     let error = field.error.is_some();
     let ink = error_ink(pal, hc);
-    let quiet = crate::tokens::legible(mix(pal.line, pal.text, 0.3), pal.field, 3.0);
+    let quiet = if field.quiet_edge {
+        pal.line
+    } else {
+        crate::tokens::legible(mix(pal.line, pal.text, 0.3), pal.field, 3.0)
+    };
     if field.underline_edge && !look.disabled && !error && !hc {
         // The underline edge: a calm `line` frame, the contrast carried by the bottom alone.
         p.frame(r, RADIUS, pal.field, pal.line);

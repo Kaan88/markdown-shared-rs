@@ -862,3 +862,185 @@ fn controls_sheet() {
         bmp.write_png(&out.join(file)).unwrap();
     }
 }
+
+// ---- corners (batch K-mail) ------------------------------------------------------------------
+
+const BOX: Rect = Rect::new(12.0, 12.0, 60.0, HEIGHT);
+const GROUND: Rgb = [128; 3];
+
+fn corner_drawn(pal: &Palette, kind: Kind, look: Look, corners: Corners, scale: f32) -> Bitmap {
+    let mut bmp = Bitmap::new(
+        (PAGE_W as f32 * scale) as u32,
+        (PAGE_H as f32 * scale) as u32,
+    );
+    let mut gfx = Gfx::new();
+    {
+        let mut p = Painter::new(&mut bmp, &mut gfx, scale);
+        p.fill(Rect::new(0.0, 0.0, PAGE_W as f32, PAGE_H as f32), GROUND);
+        let icon = Some(crate::glyph::CLOSE);
+        draw_with_icon_corners(&mut p, pal, BOX, icon, "", kind, look, corners);
+    }
+    bmp
+}
+
+fn px(b: &Bitmap, x: f32, y: f32, scale: f32) -> Rgb {
+    let o = ((y * scale) as usize * b.width as usize + (x * scale) as usize) * 4;
+    [b.pixels[o + 2], b.pixels[o + 1], b.pixels[o]]
+}
+
+#[test]
+fn all_corners_is_the_button_pixel_for_pixel_and_the_old_functions_are_unchanged() {
+    let looks = [
+        Look::default(),
+        Look {
+            hovered: true,
+            ..Look::default()
+        },
+        Look {
+            disabled: true,
+            ..Look::default()
+        },
+        Look {
+            focused: true,
+            default: true,
+            ..Look::default()
+        },
+    ];
+    for (_, pal) in palettes() {
+        for kind in Kind::ALL {
+            for look in looks {
+                let (mut plain, mut cornered) = (blank(pal), blank(pal));
+                let mut gfx = Gfx::new();
+                let mut p = Painter::new(&mut plain, &mut gfx, 1.0);
+                draw(&mut p, pal, R, "Save", kind, look);
+                let mut p = Painter::new(&mut cornered, &mut gfx, 1.0);
+                draw_corners(&mut p, pal, R, "Save", kind, look, Corners::ALL);
+                assert_eq!(plain.pixels, cornered.pixels, "{kind:?} {look:?}");
+                let (mut a, mut b) = (blank(pal), blank(pal));
+                let icon = Some(crate::glyph::SAVE);
+                let mut p = Painter::new(&mut a, &mut gfx, 1.0);
+                draw_with_icon(&mut p, pal, R, icon, "Save", kind, look);
+                let mut p = Painter::new(&mut b, &mut gfx, 1.0);
+                draw_with_icon_corners(&mut p, pal, R, icon, "Save", kind, look, Corners::ALL);
+                assert_eq!(a.pixels, b.pixels, "{kind:?} {look:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn the_corners_name_the_rounded_sides_and_square_the_rest() {
+    for pal in [&LIGHT, &DARK] {
+        for scale in [1.0, 1.5] {
+            for kind in [Kind::Primary, Kind::Secondary, Kind::Destructive] {
+                let look = Look::default();
+                let (l, t, r, b) = (BOX.x, BOX.y, BOX.right(), BOX.bottom());
+                // The pixel just inside each corner: the ground where the corner is round, the
+                // button's own colour (its edge, for a framed kind) where it is square.
+                let probe = |bmp: &Bitmap| {
+                    [
+                        px(bmp, l + 0.7, t + 0.7, scale),
+                        px(bmp, l + 0.7, b - 0.7, scale),
+                        px(bmp, r - 0.7, t + 0.7, scale),
+                        px(bmp, r - 0.7, b - 0.7, scale),
+                    ]
+                };
+                let drawn = |c| corner_drawn(pal, kind, look, c, scale);
+                let (all, left, right, none) = (
+                    drawn(Corners::ALL),
+                    drawn(Corners::LEFT),
+                    drawn(Corners::RIGHT),
+                    drawn(Corners::NONE),
+                );
+                let round = |c: Rgb| c == GROUND;
+                assert!(probe(&all).into_iter().all(round), "{kind:?}: all round");
+                let [a, bl, c, d] = probe(&left);
+                assert!(
+                    round(a) && round(bl) && !round(c) && !round(d),
+                    "{kind:?}: left"
+                );
+                let [a, bl, c, d] = probe(&right);
+                assert!(
+                    !round(a) && !round(bl) && round(c) && round(d),
+                    "{kind:?}: right"
+                );
+                assert!(!probe(&none).into_iter().any(round), "{kind:?}: none round");
+                // The middle of the box does not depend on the corners.
+                let mid = |bmp: &Bitmap| px(bmp, BOX.x + 10.0, BOX.y + 4.0, scale);
+                assert_eq!(mid(&left), mid(&all));
+                assert_eq!(mid(&none), mid(&right));
+            }
+        }
+    }
+}
+
+#[test]
+fn two_halves_of_a_pair_meet_without_a_gap_or_an_overlap() {
+    // Send (rounded left) and its caret (rounded right) side by side.
+    let pal = &LIGHT;
+    let mut bmp = blank(pal);
+    let mut gfx = Gfx::new();
+    {
+        let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
+        let send = Rect::new(12.0, 12.0, 70.0, HEIGHT);
+        let caret = Rect::new(82.0, 12.0, 30.0, HEIGHT);
+        let look = Look::default();
+        draw_corners(&mut p, pal, send, "", Kind::Primary, look, Corners::LEFT);
+        let down = Some(crate::glyph::DOWN);
+        draw_with_icon_corners(
+            &mut p,
+            pal,
+            caret,
+            down,
+            "",
+            Kind::Primary,
+            look,
+            Corners::RIGHT,
+        );
+    }
+    let fill = style(pal, Kind::Primary, false).fill.unwrap();
+    let at = |x: usize, y: usize| {
+        let o = (y * bmp.width as usize + x) * 4;
+        [bmp.pixels[o + 2], bmp.pixels[o + 1], bmp.pixels[o]]
+    };
+    for x in [12, 13, 30, 70, 81, 82, 83, 111] {
+        assert_eq!(at(x, 18), fill, "x {x}");
+    }
+    assert_ne!(at(111, 12), fill, "the caret's outer corner is round");
+    assert_eq!(at(81, 12), fill, "the seam's corners are square");
+    assert_eq!(at(82, 43), fill);
+}
+
+#[test]
+fn the_corners_have_names_and_nonsense_rectangles_draw_nothing() {
+    assert_eq!(Corners::ALL, Corners::new(true, true));
+    assert_eq!(Corners::NONE, Corners::new(false, false));
+    assert_eq!((Corners::LEFT.left, Corners::LEFT.right), (true, false));
+    assert_eq!((Corners::RIGHT.left, Corners::RIGHT.right), (false, true));
+    let pal = &LIGHT;
+    let before = blank(pal);
+    let mut bmp = blank(pal);
+    let mut gfx = Gfx::new();
+    let nonsense = [
+        Rect::new(f32::NAN, 0.0, 10.0, 10.0),
+        Rect::new(0.0, 0.0, 0.0, 10.0),
+        Rect::new(0.0, 0.0, 10.0, f32::INFINITY),
+    ];
+    for r in nonsense {
+        let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
+        let look = Look::default();
+        draw_corners(&mut p, pal, r, "x", Kind::Primary, look, Corners::LEFT);
+        let icon = Some(crate::glyph::CLOSE);
+        draw_with_icon_corners(
+            &mut p,
+            pal,
+            r,
+            icon,
+            "x",
+            Kind::Primary,
+            look,
+            Corners::RIGHT,
+        );
+    }
+    assert_eq!(bmp.pixels, before.pixels);
+}
