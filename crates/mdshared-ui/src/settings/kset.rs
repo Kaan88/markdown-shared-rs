@@ -40,6 +40,8 @@ impl Form {
     /// options runs left past the column: use it for a few short words. Returns whether the
     /// form has such a choice row now.
     pub fn show_as_segments(&mut self, id: u32) -> bool {
+        // The mirror mark ([`Form::show_as_dropdown`]): the later call wins.
+        self.marks.drop_dropdown(id);
         if !self.segmented.contains(&id) {
             self.segmented.push(id);
         }
@@ -74,8 +76,12 @@ impl Form {
     }
 
     /// Row `i`'s help line: a row's own, or for an action row the one
-    /// [`describe_action`](Self::describe_action) gave it. Empty for none.
+    /// [`describe_action`](Self::describe_action) gave it. A note has none and a disabled row
+    /// has its reason (`settings/row_marks.rs`). Empty for none.
     pub(super) fn help_of(&self, i: usize) -> &str {
+        if let Some(h) = self.marked_help(i) {
+            return h;
+        }
         match self.rows.get(i) {
             Some(Row::Action { id, .. }) => self
                 .action_help
