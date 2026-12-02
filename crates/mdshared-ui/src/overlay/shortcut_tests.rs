@@ -323,3 +323,251 @@ fn in_a_window_barely_wider_than_the_padding_nothing_is_drawn_outside_the_frame(
         }
     }
 }
+
+fn beside_tip(
+    p: &mut Painter<'_>,
+    anchor: Rect,
+    side: Side,
+    gap: f32,
+    win: (f32, f32),
+) -> ShortcutTip {
+    Bubble::tip_shortcut_beside(p, "Archive", "E", anchor, win.0, win.1, side, gap)
+}
+
+#[test]
+fn the_default_placement_is_unchanged_by_the_beside_code() {
+    // The same calls as before give the rectangles the old arithmetic gives: below the
+    // anchor, centred, 6 px away, and above it at the foot of the window.
+    measure(|p| {
+        let t = tip(p, "Archive", "E", ANCHOR);
+        let w = t.rect().w;
+        assert_eq!(t.rect().y, (ANCHOR.bottom() + 6.0).round());
+        assert_eq!(t.rect().x, (ANCHOR.cx() - w / 2.0).round());
+        let low = Rect::new(200.0, 380.0, 40.0, 16.0);
+        assert_eq!(tip(p, "A", "B", low).rect().y, (low.y - 26.0 - 6.0).round());
+    });
+}
+
+#[test]
+fn a_tip_on_the_right_sits_the_gap_from_the_anchor_and_level_with_its_centre() {
+    measure(|p| {
+        let t = beside_tip(p, ANCHOR, Side::Right, 6.0, (W, H));
+        let want = tip(p, "Archive", "E", ANCHOR).rect().w;
+        assert_eq!(t.rect().w, want);
+        assert_eq!(t.rect().h, 26.0);
+        assert_eq!(t.rect().x, (ANCHOR.right() + 6.0).round());
+        assert_eq!(t.rect().y, (ANCHOR.cy() - 13.0).round());
+        assert_eq!(t.label(), "Archive");
+        assert_eq!(t.shortcut(), "E");
+    });
+}
+
+#[test]
+fn a_tip_on_the_left_ends_the_gap_before_the_anchor_and_is_level_with_it() {
+    measure(|p| {
+        let anchor = Rect::new(300.0, 120.0, 32.0, 32.0);
+        let t = beside_tip(p, anchor, Side::Left, 8.0, (W, H));
+        assert_eq!(t.rect().right(), anchor.x - 8.0);
+        assert_eq!(t.rect().y, (anchor.cy() - 13.0).round());
+    });
+}
+
+#[test]
+fn a_tip_flips_to_the_other_side_when_the_asked_one_has_no_room() {
+    measure(|p| {
+        let wide = tip(p, "Archive", "E", ANCHOR).rect().w;
+        // A rail on the window's right edge: no room to the right, so it goes left.
+        let right_rail = Rect::new(W - 40.0, 100.0, 32.0, 32.0);
+        let t = beside_tip(p, right_rail, Side::Right, 6.0, (W, H));
+        assert_eq!(t.rect().right(), right_rail.x - 6.0);
+        // A rail on the left edge asked for the left: it goes right.
+        let left_rail = Rect::new(4.0, 100.0, 32.0, 32.0);
+        let t = beside_tip(p, left_rail, Side::Left, 6.0, (W, H));
+        assert_eq!(t.rect().x, left_rail.right() + 6.0);
+        assert_eq!(t.rect().w, wide);
+    });
+}
+
+#[test]
+fn a_tip_beside_an_anchor_near_the_top_or_foot_slides_to_stay_inside_the_window() {
+    measure(|p| {
+        let top = Rect::new(4.0, 0.0, 32.0, 20.0);
+        let t = beside_tip(p, top, Side::Right, 6.0, (W, H));
+        assert_eq!(t.rect().y, 8.0);
+        let foot = Rect::new(4.0, H - 20.0, 32.0, 20.0);
+        let t = beside_tip(p, foot, Side::Right, 6.0, (W, H));
+        assert_eq!(t.rect().bottom(), H - 8.0);
+        assert_eq!(t.rect().x, foot.right() + 6.0);
+    });
+}
+
+#[test]
+fn a_tip_that_fits_on_neither_side_stays_inside_the_window() {
+    measure(|p| {
+        // A window barely wider than the tip, with the anchor across its middle.
+        let anchor = Rect::new(20.0, 60.0, 120.0, 30.0);
+        for side in [Side::Right, Side::Left] {
+            let t = beside_tip(p, anchor, side, 6.0, (150.0, 200.0));
+            let r = t.rect();
+            assert!(r.x >= 8.0 && r.right() <= 142.0, "{side:?} {r:?}");
+            assert!(r.y >= 8.0 && r.bottom() <= 192.0, "{side:?} {r:?}");
+        }
+    });
+}
+
+#[test]
+fn a_long_label_beside_an_anchor_is_cut_and_the_shortcut_stays_whole() {
+    measure(|p| {
+        let t = Bubble::tip_shortcut_beside(
+            p,
+            &"Long label ".repeat(30),
+            "Ctrl+K",
+            Rect::new(100.0, 100.0, 30.0, 30.0),
+            300.0,
+            H,
+            Side::Right,
+            6.0,
+        );
+        assert_eq!(t.shortcut(), "Ctrl+K");
+        assert!(t.label().ends_with('\u{2026}'));
+        assert!(t.rect().x >= 8.0 && t.rect().right() <= 292.0);
+    });
+}
+
+#[test]
+fn an_empty_shortcut_beside_an_anchor_is_the_label_alone_and_ink_stays_in_the_bounds() {
+    for pal in [&LIGHT, &DARK] {
+        for side in [Side::Right, Side::Left] {
+            let (mut rect, mut bounds) = (Rect::default(), Rect::default());
+            let before = image(pal, 1.0, |_| {});
+            let with = image(pal, 1.0, |p| {
+                let t = Bubble::tip_shortcut_beside(p, "Archive", "", ANCHOR, W, H, side, 6.0);
+                rect = t.rect();
+                bounds = t.bounds();
+                t.draw(p, pal);
+            });
+            let label_w = measure(|p| p.measure(Face::Ui, 12.0, "Archive"));
+            assert_eq!(rect.w, label_w.ceil() + 18.0);
+            let ink = differing(&before, &with);
+            assert!(!ink.is_empty());
+            for (x, y) in ink {
+                assert!(bounds.contains(x as f32, y as f32), "{side:?} {x},{y}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_tip_beside_draws_the_shortcut_in_the_muted_colour_right_of_the_label() {
+    let mut loud = LIGHT;
+    loud.muted = [255, 0, 0];
+    let mut rect = Rect::default();
+    let bmp = image(&loud, 1.0, |p| {
+        let t = beside_tip(p, ANCHOR, Side::Right, 6.0, (W, H));
+        rect = t.rect();
+        t.draw(p, &loud);
+    });
+    let mut red = Vec::new();
+    for y in 0..bmp.height {
+        for x in 0..bmp.width {
+            let i = ((y * bmp.width + x) * 4) as usize;
+            if bmp.pixels[i..i + 3] == [0, 0, 255] {
+                red.push(x);
+            }
+        }
+    }
+    assert!(!red.is_empty());
+    assert!(
+        red.iter()
+            .all(|&x| x as f32 > rect.cx() && (x as f32) < rect.right())
+    );
+}
+
+#[test]
+fn nonsense_input_beside_an_anchor_does_not_panic_and_gives_an_empty_tip() {
+    measure(|p| {
+        let nan = f32::NAN;
+        for (anchor, w, h) in [
+            (Rect::new(nan, 0.0, 10.0, 10.0), W, H),
+            (ANCHOR, nan, H),
+            (ANCHOR, W, 10.0),
+            (ANCHOR, 5.0, H),
+            (ANCHOR, f32::INFINITY, H),
+            (Rect::new(f32::INFINITY, 0.0, 1.0, 1.0), W, H),
+        ] {
+            for side in [Side::Right, Side::Left, Side::Above, Side::Below] {
+                let t = Bubble::tip_shortcut_beside(p, "A", "B", anchor, w, h, side, 6.0);
+                assert_eq!(t.rect(), Rect::default());
+                assert_eq!(t.bounds(), Rect::default());
+            }
+        }
+        // A bad gap is none; the tip still sits beside the anchor.
+        for gap in [nan, f32::INFINITY, -5.0] {
+            let t = beside_tip(p, ANCHOR, Side::Right, gap, (W, H));
+            assert_eq!(t.rect().x, ANCHOR.right().round());
+        }
+    });
+}
+
+#[test]
+fn above_and_below_are_centred_on_the_anchor() {
+    measure(|p| {
+        let below = beside_tip(p, ANCHOR, Side::Below, 6.0, (W, H));
+        assert_eq!(below.rect().y, ANCHOR.bottom() + 6.0);
+        assert!((below.rect().cx() - ANCHOR.cx()).abs() <= 0.5);
+        let above = beside_tip(p, ANCHOR, Side::Above, 6.0, (W, H));
+        assert_eq!(above.rect().bottom(), ANCHOR.y - 6.0);
+    });
+}
+
+#[test]
+#[ignore = "writes a picture to look at"]
+fn tip_shortcut_beside_specimen() {
+    let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/specimen");
+    for (pal, theme) in [(&LIGHT, "light"), (&DARK, "dark")] {
+        for (scale, suffix) in [(1.0, ""), (1.5, "-150")] {
+            let picture = image(pal, scale, |p| {
+                for x in [0.0, W - 40.0] {
+                    p.frame(
+                        Rect::new(x, 20.0, 40.0, 360.0),
+                        0.0,
+                        pal.popup,
+                        pal.popup_line,
+                    );
+                }
+                let items = [
+                    ("Inbox", "G I"),
+                    ("Archive", "E"),
+                    ("Mark as read", "Shift+U"),
+                ];
+                for (i, (label, sc)) in items.into_iter().enumerate() {
+                    let y = 40.0 + 50.0 * i as f32;
+                    // Left rail, tips to the right; right rail, tips to the left.
+                    for (x, side) in [(4.0, Side::Right), (W - 36.0, Side::Left)] {
+                        let icon = Rect::new(x, y, 32.0, 32.0);
+                        p.frame(icon, 6.0, pal.page, pal.popup_line);
+                        Bubble::tip_shortcut_beside(p, label, sc, icon, W, H, side, 6.0)
+                            .draw(p, pal);
+                    }
+                }
+                // Asked for the wrong side at each edge: flipped inward.
+                for (x, side) in [(4.0, Side::Left), (W - 36.0, Side::Right)] {
+                    let icon = Rect::new(x, 240.0, 32.0, 32.0);
+                    p.frame(icon, 6.0, pal.page, pal.popup_line);
+                    Bubble::tip_shortcut_beside(p, "Flipped", "F", icon, W, H, side, 6.0)
+                        .draw(p, pal);
+                }
+                // Slid to stay inside the window at the top and the foot.
+                for y in [0.0, H - 24.0] {
+                    let icon = Rect::new(4.0, y, 32.0, 24.0);
+                    p.frame(icon, 6.0, pal.page, pal.popup_line);
+                    Bubble::tip_shortcut_beside(p, "Clamped", "C", icon, W, H, Side::Right, 6.0)
+                        .draw(p, pal);
+                }
+            });
+            picture
+                .write_png(&out.join(format!("tip-shortcut-beside-{theme}{suffix}.png")))
+                .unwrap();
+        }
+    }
+}
