@@ -395,6 +395,10 @@ impl Form {
         }
         match slot {
             Slot::More => {
+                // Before layout the button has no place to hang the menu from.
+                if self.slots(i).more.w <= 0.0 {
+                    return Outcome::None;
+                }
                 self.open_more_menu(i, keyboard);
                 Outcome::Redraw
             }

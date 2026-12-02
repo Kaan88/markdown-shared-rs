@@ -100,11 +100,7 @@ pub fn rect(x: f32, y: f32) -> Rect {
 /// nothing. Disabled, it is the quiet field frame with a faint glyph, as every other disabled
 /// button is; focused, the ring lies outside `r`.
 pub fn draw(p: &mut Painter, pal: &Palette, r: Rect, icon: &str, look: Look) {
-    let (_, ink) = button::draw_box(p, pal, r, Kind::Subtle, look);
-    if [r.x, r.y, r.w, r.h].iter().any(|v| !v.is_finite()) || r.w <= 0.0 || r.h <= 0.0 {
-        return;
-    }
-    p.icon(icon, ICON, r.cx(), r.cy(), ink);
+    draw_tinted(p, pal, r, icon, look, button::IconTint::Ink);
 }
 
 /// [`draw`] with the glyph tinted as `tint` says ([`button::IconTint::Muted`]: the palette's

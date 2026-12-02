@@ -730,7 +730,9 @@ impl<T: Clone> Menu<T> {
         }
         let (head, first) = (self.header_h(), self.first_shown());
         let lead = if let Some((_, _, label_x)) = self.cols {
-            label_x + 4.0
+            // The rows are drawn `inset` in from each side; the default inset is already in
+            // the 4 px, so a wider one adds its excess at both sides.
+            label_x + 4.0 + 2.0 * (look.inset - PAD).max(0.0)
         } else if look.one_lead {
             look.inset + if marks || icons { ONE_LEAD } else { NO_LEAD }
         } else {
@@ -742,6 +744,10 @@ impl<T: Clone> Menu<T> {
                 ARROW
             } else if item.hint.is_empty() {
                 0.0
+            } else if self.has_hint_pill(i) {
+                // The pill is drawn at its own text size with padding, so it takes the room
+                // `draw_trailing` takes, with the same 10 px to spare.
+                self.pill_width(p, &item.hint) + 28.0
             } else {
                 p.measure(Face::Ui, 12.0, &item.hint) + 28.0
             };
@@ -1140,6 +1146,9 @@ impl<T: Clone> Menu<T> {
             .position(|r| r.contains(x, y) && self.body_contains(x, y))
             .filter(|&i| self.items.get(i).is_some_and(|item| item.enabled) && !self.hidden(i));
         let changed = hit != self.hover;
+        if changed {
+            self.pointer_moved(self.hover, hit);
+        }
         self.hover = hit;
         changed
     }
