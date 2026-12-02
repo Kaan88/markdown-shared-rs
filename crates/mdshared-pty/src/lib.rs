@@ -36,8 +36,9 @@
 //! - no flow control on writing: what is written is queued in memory until the program reads it.
 //!   Output the caller does not take is held back at the program (see [`Pty::take_output`]).
 //!
-//! What was checked and what was not is in `docs/features/t2-pty.md`. In short:
-//! the Windows side runs in the tests; the Unix side is only type-checked.
+//! What was checked and what was not is in `docs/features/t2-pty.md`, and for how a Windows
+//! batch file is started, in `docs/features/pty-batch-guard-2.md`. In short: the Windows side
+//! runs in the tests; the Unix side is only type-checked.
 
 use std::ffi::{OsStr, OsString};
 use std::io;
@@ -102,9 +103,16 @@ pub struct Command {
 
 impl Command {
     /// A program by path, or by name to be looked for on the `PATH` (the one the program will
-    /// get, so an [`env`](Self::env) for `PATH` counts). On Windows a name without an extension
-    /// is tried as `.exe`, `.com`, `.cmd` and `.bat`, and a `.cmd` or `.bat` is run through
-    /// `cmd.exe`.
+    /// get, so an [`env`](Self::env) for `PATH` counts).
+    ///
+    /// On Windows a name without an extension is tried as `.exe`, `.com`, `.cmd` and `.bat`;
+    /// a name with one (`tool.exe`, also a versioned `python3.12`) is tried as it is and then
+    /// with `.exe` or `.com` added, never with `.cmd` or `.bat` added. The file found is
+    /// started by its full path, made against the caller's working folder, where it was looked
+    /// for (a relative `PATH` entry or [`cwd`](Self::cwd) is read from there). A `.cmd` or
+    /// `.bat`, in any case, is run through the `cmd.exe` of the Windows system folder, whatever
+    /// `COMSPEC` or the `PATH` say, with the registry's `AutoRun` skipped (`/d`) and delayed
+    /// expansion off (`/v:off`). [`Pty::spawn`] says what it refuses for such a file.
     pub fn new(program: impl AsRef<OsStr>) -> Command {
         Command {
             program: program.as_ref().to_os_string(),
@@ -309,9 +317,15 @@ impl Pty {
     /// (Self::take_output) was called. It must return quickly and must not call into this `Pty`.
     ///
     /// Errors: `NotFound` when the program is not there, `InvalidInput` for a name or argument
-    /// the system cannot take (a NUL inside; on Windows a `"` or `%` in the arguments of a
-    /// `.cmd` or `.bat`), otherwise what the system said. `Unsupported` where there is no
+    /// the system cannot take, otherwise what the system said. `Unsupported` where there is no
     /// pseudo-terminal (Windows before 10 1809).
+    ///
+    /// `InvalidInput` is a NUL inside a name or an argument, and on Windows, for a `.cmd` or
+    /// `.bat`, whatever `cmd.exe` would read otherwise than as it stands, since no quoting makes
+    /// it safe there: a `"`, a `%` or a line break in an argument or in the file's full path
+    /// (`cmd.exe` expands a folder named `%NAME%` even inside quotes, and would run another
+    /// file), and a `\\?\` path whose name ends in spaces or dots (there `v.cmd.` and `v.cmd`
+    /// are two files, and `cmd.exe` could only be given the second). A `!` is passed as it is.
     pub fn spawn(
         command: &Command,
         cols: u16,
