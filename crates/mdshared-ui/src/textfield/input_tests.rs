@@ -756,6 +756,324 @@ fn builders_and_defaults() {
     assert_eq!(area.text().area, hit.area);
 }
 
+// ---- the edit menu with Undo and Redo rows (`undo_rows`) ---------------------------------------
+
+/// A rig whose input has `undo_rows` on and whose field has undo, with "abc" typed as one step.
+fn undo_rig() -> Option<Rig> {
+    let mut r = Rig::new("")?;
+    r.field.set_undo(true);
+    r.input.set_undo_rows(true);
+    assert!(r.field.insert("abc"));
+    assert!(r.field.can_undo());
+    Some(r)
+}
+
+fn edit_labels(r: &Rig) -> Vec<(MenuAction, String, bool)> {
+    let menu = r.input.edit_menu().and_then(|m| m.menu(0)).expect("open");
+    menu.items
+        .iter()
+        .map(|i| (i.id, i.label.clone(), i.enabled))
+        .collect()
+}
+
+/// The middle of row `i` of the placed edit menu.
+fn edit_row(r: &Rig, i: usize) -> (f32, f32) {
+    let menu = r.input.edit_menu().and_then(|m| m.menu(0)).expect("open");
+    let rect = menu.row_rect(i);
+    (rect.x + rect.w / 2.0, rect.y + rect.h / 2.0)
+}
+
+#[test]
+fn the_opt_in_is_off_by_default_and_the_menu_slot_rows_and_outcomes_are_the_old_ones() {
+    let Some(mut r) = Rig::new("alpha beta") else {
+        return;
+    };
+    // A field with undo, an input without the opt-in: the old slot, the old four rows.
+    r.field.set_undo(true);
+    r.field.insert("!");
+    assert_eq!(r.right(r.at(2)), FieldOutcome::Focus);
+    assert!(r.input.menu().is_some() && r.input.edit_menu().is_none());
+    assert!(r.input.edit_menu_mut().is_none());
+    assert_eq!(r.labels(), ["Cut", "Copy", "Paste", "Select all"]);
+    r.place_menu();
+    let menu = r.input.menu().and_then(|m| m.menu(0)).unwrap();
+    assert!(menu.items.iter().all(|i| !i.separator_before));
+    // Choosing an item gives the outcomes it always gave; Ctrl+Z is the field's.
+    assert_eq!(r.press(r.row(3)), FieldOutcome::Redraw);
+    assert!(!r.input.menu_open());
+    let ctrl_z = Mods {
+        ctrl: true,
+        ..Mods::default()
+    };
+    assert_eq!(
+        r.key(KeyName::Char('z'), ctrl_z, None),
+        FieldOutcome::Edited
+    );
+}
+
+#[test]
+fn with_the_opt_in_on_but_the_field_without_undo_the_old_menu_opens_and_draws_the_same_pixels() {
+    let Some(mut r) = Rig::new("alpha beta") else {
+        return;
+    };
+    let mut plain = FieldInput::new();
+    let window = Rect::new(0.0, 0.0, WINDOW.w, WINDOW.h);
+    let at = r.at(2);
+    r.input.set_undo_rows(true);
+    assert!(!r.field.has_undo());
+    r.right(at);
+    assert!(r.input.menu().is_some() && r.input.edit_menu().is_none());
+    let now = r.clock.now();
+    plain.secondary_press(&mut r.field, &mut r.gfx, r.area, at, now);
+    let draw = |input: &mut FieldInput, gfx: &mut Gfx| {
+        let mut bitmap = Bitmap::new(WINDOW.w as u32, WINDOW.h as u32);
+        bitmap.clear(LIGHT.page);
+        let mut p = Painter::new(&mut bitmap, gfx, 1.0);
+        input.draw_menu(&mut p, &LIGHT, window);
+        bitmap
+    };
+    let with = draw(&mut r.input, &mut r.gfx);
+    let without = draw(&mut plain, &mut r.gfx);
+    assert!(with.pixels == without.pixels);
+    // And both are drawn as the four old rows of a bare Cascade, built the old way.
+    let nodes = r
+        .field
+        .context_menu_labelled(&EditLabels::ENGLISH)
+        .into_iter()
+        .map(Into::into)
+        .collect();
+    let mut old = Cascade::at(nodes, at.0, at.1);
+    let mut bitmap = Bitmap::new(WINDOW.w as u32, WINDOW.h as u32);
+    bitmap.clear(LIGHT.page);
+    {
+        let mut p = Painter::new(&mut bitmap, &mut r.gfx, 1.0);
+        old.draw_in(&mut p, &LIGHT, window);
+    }
+    assert!(bitmap.pixels == with.pixels);
+}
+
+#[test]
+fn a_right_click_opens_the_edit_menu_in_its_own_slot_and_menu_is_none_meanwhile() {
+    let Some(mut r) = undo_rig() else {
+        return;
+    };
+    assert!(!r.input.menu_open());
+    let paste_on = r.field.edit_menu()[4].enabled;
+    assert_eq!(r.right(r.at(1)), FieldOutcome::Focus);
+    assert!(r.input.menu_open());
+    assert!(r.input.menu().is_none() && r.input.menu_mut().is_none());
+    assert!(r.input.edit_menu().is_some() && r.input.edit_menu_mut().is_some());
+    assert_eq!(
+        edit_labels(&r),
+        [
+            (MenuAction::Undo, "Undo".to_owned(), true),
+            (MenuAction::Redo, "Redo".to_owned(), false),
+            (MenuAction::Cut, "Cut".to_owned(), false),
+            (MenuAction::Copy, "Copy".to_owned(), false),
+            (MenuAction::Paste, "Paste".to_owned(), paste_on),
+            (MenuAction::SelectAll, "Select all".to_owned(), true),
+        ]
+    );
+    // Shift+F10 opens the same menu.
+    r.input.cancel();
+    assert!(!r.input.menu_open());
+    assert_eq!(
+        r.key(KeyName::F(10), mods(true), None),
+        FieldOutcome::Redraw
+    );
+    assert!(r.input.edit_menu().is_some() && r.input.menu().is_none());
+    // Turning the opt-in off affects the next opening only.
+    r.input.set_undo_rows(false);
+    assert!(r.input.edit_menu().is_some());
+    r.input.cancel();
+    r.right(r.at(1));
+    assert!(r.input.menu().is_some() && r.input.edit_menu().is_none());
+}
+
+#[test]
+fn the_edit_menu_words_follow_the_labels_and_draw_with_a_separator() {
+    let Some(mut r) = undo_rig() else {
+        return;
+    };
+    r.input
+        .set_labels(EditLabels::ENGLISH.undo_words("Geri al", "Yinele"));
+    r.right(r.at(1));
+    let words: Vec<_> = edit_labels(&r).into_iter().map(|r| r.1).collect();
+    assert_eq!(words[..2], ["Geri al", "Yinele"]);
+    r.place_menu();
+    let menu = r.input.edit_menu().and_then(|m| m.menu(0)).unwrap();
+    let rect = menu.rect();
+    assert!(rect.w > 0.0 && rect.h > 0.0);
+    assert!(r.input.edit_menu_bounds().is_some());
+    assert_eq!(r.input.menu_bounds(), r.input.edit_menu_bounds());
+    // The six rows with their separators take more room than the four rows of the old menu.
+    let mut plain = Rig::new("abc").unwrap();
+    plain.right(plain.at(1));
+    plain.place_menu();
+    assert!(rect.h > plain.input.menu().and_then(|m| m.menu(0)).unwrap().rect().h);
+    // Drawing changes pixels over the page, and is nothing once closed.
+    let mut bitmap = Bitmap::new(WINDOW.w as u32, WINDOW.h as u32);
+    bitmap.clear(LIGHT.page);
+    let blank = bitmap.clone();
+    {
+        let mut p = Painter::new(&mut bitmap, &mut r.gfx, 1.0);
+        r.input.draw_menu(&mut p, &LIGHT, WINDOW);
+    }
+    assert!(bitmap.pixels != blank.pixels);
+    r.input.close_menu();
+    assert_eq!(r.input.edit_menu_bounds(), None);
+    assert_eq!(r.input.menu_bounds(), None);
+    let mut again = blank.clone();
+    {
+        let mut p = Painter::new(&mut again, &mut r.gfx, 1.0);
+        r.input.draw_menu(&mut p, &LIGHT, WINDOW);
+    }
+    assert!(again.pixels == blank.pixels);
+}
+
+#[test]
+fn choosing_undo_undoes_and_is_an_edit_and_redo_puts_it_back() {
+    let Some(mut r) = undo_rig() else {
+        return;
+    };
+    r.right(r.at(1));
+    r.place_menu();
+    assert_eq!(r.press(edit_row(&r, 0)), FieldOutcome::Edited);
+    assert!(!r.input.menu_open());
+    assert_eq!(r.field.text(), "");
+    r.right(r.at(0));
+    r.place_menu();
+    assert_eq!(
+        edit_labels(&r)[..2],
+        [
+            (MenuAction::Undo, "Undo".to_owned(), false),
+            (MenuAction::Redo, "Redo".to_owned(), true)
+        ]
+    );
+    assert_eq!(r.press(edit_row(&r, 1)), FieldOutcome::Edited);
+    assert_eq!(r.field.text(), "abc");
+    // The keyboard chooses too: Down lights the first enabled row, Enter takes it.
+    r.right(r.at(1));
+    r.place_menu();
+    assert_eq!(
+        r.key(KeyName::Down, mods(false), None),
+        FieldOutcome::Redraw
+    );
+    assert_eq!(
+        r.key(KeyName::Enter, mods(false), None),
+        FieldOutcome::Edited
+    );
+    assert_eq!(r.field.text(), "");
+    // Select all still comes back as a redraw, not an edit.
+    r.right(r.at(0));
+    r.place_menu();
+    assert_eq!(r.press(edit_row(&r, 5)), FieldOutcome::Redraw);
+    // Ctrl+Z and Ctrl+Y still work from the keyboard.
+    r.field.set_text("");
+    r.field.insert("xy");
+    let ctrl_z = Mods {
+        ctrl: true,
+        ..Mods::default()
+    };
+    assert_eq!(
+        r.key(KeyName::Char('z'), ctrl_z, None),
+        FieldOutcome::Edited
+    );
+    assert_eq!(r.field.text(), "");
+    assert_eq!(
+        r.key(KeyName::Char('y'), ctrl_z, None),
+        FieldOutcome::Edited
+    );
+    assert_eq!(r.field.text(), "xy");
+}
+
+#[test]
+fn escape_and_a_press_outside_close_the_edit_menu_and_the_rest_of_the_events_are_taken() {
+    let Some(mut r) = undo_rig() else {
+        return;
+    };
+    r.right(r.at(1));
+    assert_eq!(
+        r.key(KeyName::Escape, mods(false), None),
+        FieldOutcome::Redraw
+    );
+    assert!(!r.input.menu_open() && r.input.edit_menu().is_none());
+    assert_eq!(r.field.text(), "abc");
+    r.right(r.at(1));
+    r.place_menu();
+    let menu = r.input.edit_menu_bounds().expect("placed");
+    assert!(r.move_to((menu.x + 5.0, menu.y + 5.0)).taken());
+    assert!(r.move_to((400.0, 300.0)).taken());
+    assert_eq!(
+        r.key(KeyName::Char('q'), mods(false), Some("q")),
+        FieldOutcome::Taken
+    );
+    assert_eq!(r.input.text(&mut r.field, "x"), FieldOutcome::Taken);
+    assert_eq!(r.release(r.at(1)), FieldOutcome::Taken);
+    assert!(r.input.wheel((400.0, 300.0), 40.0).taken());
+    assert_eq!(
+        r.input.cursor_at(r.area, (400.0, 300.0)),
+        Some(Cursor::Default)
+    );
+    assert_eq!(r.field.text(), "abc");
+    // A press on the field outside the menu closes it and places no caret.
+    let caret = r.field.caret();
+    let left = r.at(0);
+    assert!(!menu.contains(left.0, left.1));
+    assert_eq!(r.press(left), FieldOutcome::Redraw);
+    assert!(!r.input.menu_open());
+    assert_eq!(r.field.caret(), caret);
+    // A press far away, a right press elsewhere, another button, and cancel all close it.
+    r.right(r.at(1));
+    assert_eq!(r.press((400.0, 300.0)), FieldOutcome::Redraw);
+    assert!(!r.input.menu_open());
+    r.right(r.at(1));
+    assert_eq!(r.right((400.0, 300.0)), FieldOutcome::Redraw);
+    assert!(!r.input.menu_open());
+    r.right(r.at(1));
+    assert_eq!(r.input.other_press((1.0, 1.0)), FieldOutcome::Redraw);
+    assert!(!r.input.menu_open());
+    r.right(r.at(1));
+    assert!(r.input.cancel());
+    assert!(!r.input.menu_open());
+    assert!(!r.input.cancel());
+}
+
+#[test]
+fn the_edit_menu_keeps_the_deadline_and_tick_and_a_second_right_click_replaces_it() {
+    let Some(mut r) = undo_rig() else {
+        return;
+    };
+    assert_eq!(r.input.deadline(), None);
+    r.right(r.at(1));
+    assert_eq!(r.tick(), FieldOutcome::Unused);
+    // A second right click on the field closes the first menu and opens a fresh one.
+    r.place_menu();
+    assert_eq!(r.right(r.at(2)), FieldOutcome::Focus);
+    assert!(r.input.edit_menu().is_some() && r.input.menu().is_none());
+    assert_eq!(
+        r.input.edit_menu_bounds(),
+        None,
+        "the fresh one is not placed"
+    );
+}
+
+#[test]
+fn a_secret_field_with_undo_gets_disabled_undo_rows_and_no_cut_or_copy() {
+    let Some(mut r) = undo_rig() else {
+        return;
+    };
+    r.field.set_secret(true);
+    r.field.select_all();
+    r.right(r.at(1));
+    let rows = edit_labels(&r);
+    assert_eq!(rows.len(), 6);
+    let on: Vec<_> = rows.iter().filter(|r| r.2).map(|r| r.0).collect();
+    assert!(!on.contains(&MenuAction::Undo) && !on.contains(&MenuAction::Redo));
+    assert!(!on.contains(&MenuAction::Cut) && !on.contains(&MenuAction::Copy));
+    assert!(on.contains(&MenuAction::SelectAll));
+}
+
 /// The window host's routing, without a window: `route` and the timer decision are what
 /// `event` and `timer_fired` do around a `Cx`. Named `host` so CI's `host::` filter runs it.
 #[cfg(feature = "host")]
@@ -763,6 +1081,106 @@ mod host {
     use super::*;
     use crate::host::{Button, Event, KeyPress};
     use crate::textfield::input::hosted::Timer;
+
+    #[test]
+    fn host_the_edit_menu_is_routed_like_the_old_one_keys_without_focus_and_all() {
+        let Some(mut r) = undo_rig() else {
+            return;
+        };
+        let a = r.at(2);
+        let now = r.clock.now();
+        let go = |r: &mut Rig, focused: bool, event: Event| {
+            r.input.route(
+                &mut r.field,
+                &mut r.gfx,
+                r.area,
+                focused,
+                Mods::default(),
+                now,
+                &event,
+            )
+        };
+        let right = Event::Press {
+            x: a.0,
+            y: a.1,
+            button: Button::Right,
+            clicks: 1,
+        };
+        assert_eq!(go(&mut r, false, right).0, FieldOutcome::Focus);
+        assert!(r.input.menu_open() && r.input.menu().is_none());
+        let key = |name, text: Option<&str>| {
+            Event::Key(KeyPress {
+                name: Some(name),
+                mods: Mods::default(),
+                text: text.map(str::to_owned),
+                repeat: false,
+            })
+        };
+        // Keys, text, wheel and moves reach the open menu even without the keyboard.
+        assert_eq!(
+            go(&mut r, false, key(KeyName::Char('q'), Some("q"))).0,
+            FieldOutcome::Taken
+        );
+        assert_eq!(
+            go(&mut r, false, Event::Text("q".into())).0,
+            FieldOutcome::Taken
+        );
+        r.place_menu();
+        let wheel = Event::Wheel {
+            dx: 0.0,
+            dy: 40.0,
+            precise: false,
+        };
+        assert!(go(&mut r, false, wheel).0.taken());
+        assert_eq!(r.field.text(), "abc");
+        // The Menu key with the menu open is one more key it takes; Escape closes it.
+        let menu_key = Event::MenuKey {
+            mods: Mods::default(),
+            repeat: false,
+        };
+        assert!(go(&mut r, false, menu_key).0.taken());
+        assert_eq!(
+            go(&mut r, false, key(KeyName::Escape, None)).0,
+            FieldOutcome::Redraw
+        );
+        assert!(!r.input.menu_open());
+        // A chosen Undo row through the host's press is an edit.
+        go(
+            &mut r,
+            false,
+            Event::Press {
+                x: a.0,
+                y: a.1,
+                button: Button::Right,
+                clicks: 1,
+            },
+        );
+        r.place_menu();
+        let at = edit_row(&r, 0);
+        let press = Event::Press {
+            x: at.0,
+            y: at.1,
+            button: Button::Left,
+            clicks: 1,
+        };
+        assert_eq!(go(&mut r, false, press).0, FieldOutcome::Edited);
+        assert_eq!(r.field.text(), "");
+        // Losing the window's focus closes the edit menu, and the event is still the caller's.
+        go(
+            &mut r,
+            false,
+            Event::Press {
+                x: a.0,
+                y: a.1,
+                button: Button::Right,
+                clicks: 1,
+            },
+        );
+        assert_eq!(r.input.next_timer(), Timer::Leave);
+        let (out, redraw) = go(&mut r, true, Event::Focus(false));
+        assert_eq!(out, FieldOutcome::Unused);
+        assert!(redraw && !r.input.menu_open());
+    }
 
     fn route(r: &mut Rig, focused: bool, event: Event) -> (FieldOutcome, bool) {
         let now = r.clock.now();
@@ -1032,5 +1450,56 @@ mod host {
         // Another input under the same name never cancels a timer it did not set.
         let mut other = FieldInput::new();
         assert_eq!(other.next_timer(), Timer::Leave);
+    }
+}
+
+/// The field's menu for a person to look at, light and dark at scale 1 and 1.5, left to right:
+/// the opt-in off (today's four rows), then with Undo and Redo rows after typing and a
+/// selection (Undo and the clipboard rows on), then after an undo (Redo on).
+/// `cargo test -p mdshared-ui q8_specimen -- --ignored` writes `target/specimen/q8-*.png`.
+#[test]
+#[ignore = "writes target/specimen/q8-*.png for a person to look at"]
+fn q8_specimen_sheets() {
+    use crate::theme::DARK;
+    let _clipboard = paste_fixture("pasted");
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/specimen");
+    std::fs::create_dir_all(&dir).unwrap();
+    let now = ManualClock::new().now();
+    for (pal, theme) in [(&LIGHT, "light"), (&DARK, "dark")] {
+        for (scale, tag) in [(1.0_f32, "100"), (1.5, "150")] {
+            let (w, h) = (700.0_f32, 250.0_f32);
+            let mut bitmap = Bitmap::new((w * scale) as u32, (h * scale) as u32);
+            let mut gfx = Gfx::new();
+            bitmap.clear(pal.page);
+            let window = Rect::new(0.0, 0.0, w, h);
+            for (i, (rows, undone)) in [(false, false), (true, false), (true, true)]
+                .into_iter()
+                .enumerate()
+            {
+                let mut field = TextField::new();
+                field.set_undo(true);
+                field.insert("Quarterly numbers");
+                field.select_all();
+                if undone {
+                    field.undo();
+                    field.insert("Quarterly");
+                    field.undo();
+                }
+                let at = (14.0 + 230.0 * i as f32, 14.0);
+                let area = FieldArea::text_only(FieldHit {
+                    area: Rect::new(at.0 - 4.0, at.1 - 10.0, 150.0, 20.0),
+                    face: Face::Ui,
+                    size: 14.0,
+                    scale,
+                });
+                let mut input = FieldInput::new().undo_rows(rows);
+                input.secondary_press(&mut field, &mut gfx, area, at, now);
+                let mut p = Painter::new(&mut bitmap, &mut gfx, scale);
+                input.draw_menu(&mut p, pal, window);
+            }
+            bitmap
+                .write_png(&dir.join(format!("q8-field-menu-{theme}-{tag}.png")))
+                .unwrap();
+        }
     }
 }
