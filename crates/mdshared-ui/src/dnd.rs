@@ -380,7 +380,9 @@ impl<S, T> Drag<S, T> {
                 v = p - off - len;
             }
             if lo.is_finite() && hi.is_finite() && len <= hi - lo {
-                v = v.clamp(lo, hi - len);
+                // `hi - len` can round below `lo` when the card is as wide as the area, and
+                // `clamp` panics on reversed bounds, so the upper bound never drops under `lo`.
+                v = v.clamp(lo, (hi - len).max(lo));
             }
             v
         };

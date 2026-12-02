@@ -229,6 +229,11 @@ impl Form {
             self.drag = Drag::None;
             return false;
         };
+        if self.is_inert(i) {
+            // The row was disabled with the thumb in hand: it stays where it is, and the
+            // release reports what moved before.
+            return false;
+        }
         let moved = s.drag(self.slider_rect(i), x, y);
         self.drag = Drag::Slider(i, s, reported);
         moved && self.put_slider(i, span.at(s.value()))

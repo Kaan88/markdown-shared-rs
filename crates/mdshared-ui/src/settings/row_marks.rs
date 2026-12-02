@@ -129,7 +129,8 @@ impl Form {
     /// picker on it is closed. [`set_value`](Self::set_value) still works on it and the new
     /// value shows. `None`, or a reason that is empty, enables the row again; it then has the
     /// help it had. A press held on the row when it is disabled is let go by its own release,
-    /// which reports whatever it changed. Kept by id through [`set_rows`](Self::set_rows).
+    /// which reports whatever it changed before the row was disabled: a slider's thumb or a
+    /// number's drag in hand stops moving the value and, for Escape, puts nothing back. Kept by id through [`set_rows`](Self::set_rows).
     /// Returns whether the form has a row with that id now.
     pub fn set_disabled(&mut self, id: u32, reason: Option<String>) -> bool {
         self.marks.disabled.retain(|(k, _)| *k != id);

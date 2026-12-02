@@ -528,3 +528,24 @@ fn the_accessibility_node_follows_the_open_state_and_the_chosen_label() {
     let n = node(&d);
     assert_eq!((n.is_expanded(), n.value()), (Some(false), Some("Full")));
 }
+
+#[test]
+fn an_open_list_takes_the_menu_key_and_text_and_a_closed_one_does_not() {
+    let mut d = sizes();
+    let events = [
+        Event::MenuKey {
+            mods: plain(),
+            repeat: false,
+        },
+        Event::Text("a".into()),
+        Event::Preedit(None),
+    ];
+    for e in &events {
+        assert_eq!(send(&mut d, true, e.clone()).0, InputOutcome::Unused);
+    }
+    open(&mut d);
+    for e in &events {
+        assert_eq!(send(&mut d, true, e.clone()).0, InputOutcome::Taken);
+    }
+    assert!(d.is_open(), "taking them leaves the list open");
+}

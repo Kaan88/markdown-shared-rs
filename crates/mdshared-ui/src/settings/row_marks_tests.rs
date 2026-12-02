@@ -770,3 +770,55 @@ fn settings_row_marks_sheet() {
         }
     }
 }
+
+#[test]
+fn disabling_a_row_during_a_slider_or_number_drag_freezes_the_value() {
+    for slider in [true, false] {
+        let mut f = Form::new("", rows()).inline(560.0);
+        f.make_draggable(SIZE);
+        if slider {
+            f.show_as_slider(SIZE);
+        }
+        drawn(&mut f, &LIGHT, 1.0);
+        let i = row_of(&f, SIZE);
+        let (x, y) = if slider {
+            let s = f.slider_rect(i);
+            (s.x + 1.0, s.cy())
+        } else {
+            let v = f.stepper_parts(i).1;
+            (v.cx(), v.cy())
+        };
+        f.press(x, y, NONE, 1);
+        assert!(f.pointer_move(x + 40.0, y), "slider={slider}: it moved");
+        let moved = f.value(SIZE);
+        assert_ne!(moved, Some(Value::Number(14)));
+        f.set_disabled(SIZE, Some("Fixed".into()));
+        f.pointer_move(x + 120.0, y);
+        f.pointer_move(x - 120.0, y);
+        assert_eq!(f.value(SIZE), moved, "slider={slider}: frozen");
+        assert_eq!(
+            f.release(x - 120.0, y),
+            Outcome::Changed {
+                id: SIZE,
+                value: moved.clone().unwrap()
+            },
+            "slider={slider}: the release reports the earlier change"
+        );
+        assert_eq!(f.value(SIZE), moved);
+    }
+}
+
+#[test]
+fn escape_after_disabling_a_dragged_number_puts_nothing_back() {
+    let mut f = Form::new("", rows()).inline(560.0);
+    f.make_draggable(SIZE);
+    drawn(&mut f, &LIGHT, 1.0);
+    let v = f.stepper_parts(row_of(&f, SIZE)).1;
+    f.press(v.cx(), v.cy(), NONE, 1);
+    f.pointer_move(v.cx() + 40.0, v.cy());
+    let moved = f.value(SIZE);
+    f.set_disabled(SIZE, Some("Fixed".into()));
+    f.key(&KeyName::Escape, NONE, None);
+    assert_eq!(f.value(SIZE), moved, "no rollback");
+    assert_eq!(f.release(v.cx(), v.cy()), Outcome::None, "the drag is over");
+}

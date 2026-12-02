@@ -223,9 +223,21 @@ struct Slots {
 impl Form {
     /// Draws the action row `id` with `controls` at its right instead of its own button (see
     /// the [module](self)); kept by id through [`set_rows`](Self::set_rows), and replaced by a
-    /// second call for the same id. Empty `controls` take the mark away: the row is the plain
+    /// second call for the same id (which closes that row's open overflow menu when the controls
+    /// differ, since the menu is a copy of the old items). Empty `controls` take the mark away: the row is the plain
     /// action row again. Returns whether the form has such an action row now.
     pub fn show_with_controls(&mut self, id: u32, controls: RowControls) -> bool {
+        let replaced = self.trailing.iter().find(|(k, _)| *k == id).map(|(_, c)| c)
+            != Some(&controls)
+            && (controls != RowControls::default() || self.trailing.iter().any(|(k, _)| *k == id));
+        if replaced
+            && let Some((i, _)) = &self.menu
+            && self.rows.get(*i).and_then(Row::id) == Some(id)
+        {
+            // The open overflow menu is a copy of the old items: its highlight and its
+            // indices would name items that are no longer there.
+            self.menu = None;
+        }
         self.trailing.retain(|(k, _)| *k != id);
         if controls != RowControls::default() {
             self.trailing.push((id, controls));
@@ -492,7 +504,7 @@ impl Form {
         let Some(c) = self.controls_of(i) else {
             return;
         };
-        if c.more_reported {
+        if c.more_reported || self.is_inert(i) {
             return;
         }
         let m = self.slots(i).more;
@@ -530,7 +542,8 @@ impl Form {
     /// Opens the overflow menu of the row `id`, as a press on its button does (for an
     /// application's own commands or tests), and puts the keyboard on it. Returns false when
     /// the form is not laid out, the row has no overflow button, or its button only reports
-    /// its press ([`RowControls::more_reported`]: there is no menu to open).
+    /// its press ([`RowControls::more_reported`]: there is no menu to open), or the row is
+    /// disabled or a note ([`Form::set_disabled`]): no menu opens on a row that is not a control.
     pub fn open_more(&mut self, id: u32) -> bool {
         let Some(i) = self.rows.iter().position(|r| r.id() == Some(id)) else {
             return false;
@@ -538,6 +551,7 @@ impl Form {
         if !self.focusable_slots(i).contains(&Slot::More)
             || self.slots(i).more.w <= 0.0
             || self.controls_of(i).is_some_and(|c| c.more_reported)
+            || self.is_inert(i)
         {
             return false;
         }

@@ -41,6 +41,8 @@ impl MenuButton {
     ///   menu, whether focused or not, Up and Down move the highlight round, Home and End go to
     ///   the ends, Enter and Space choose it, and Escape and Tab close with no change; every other
     ///   key is taken. A held Enter or Space does not repeat.
+    ///   While the menu is open it also takes the context-menu key ([`Event::MenuKey`]) and typed or
+    ///   composed text ([`Event::Text`], [`Event::Preedit`]), so an editor under it gets none of them.
     /// - **Losing hold.** `Focus(false)` closes the menu and drops a press; `PressLost` of the
     ///   left button drops a press and leaves the menu open. Neither is taken, but the redraw is
     ///   asked for.
@@ -241,6 +243,11 @@ impl MenuButton {
                     }
                     _ => (InputOutcome::Taken, false),
                 }
+            }
+            // The open menu takes the context-menu key and typed or composed text, so an editor
+            // under it neither opens a second menu nor receives them.
+            Event::MenuKey { .. } | Event::Text(_) | Event::Preedit(_) if open => {
+                (InputOutcome::Taken, false)
             }
             Event::Focus(false) => {
                 let had = menu.take().is_some() | std::mem::take(&mut self.held);

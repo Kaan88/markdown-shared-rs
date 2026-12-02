@@ -248,8 +248,12 @@ impl TimeList {
 impl DatePicker {
     /// The picker with a time list: the time field is a dropdown-style field that opens a list
     /// of times, and, if `list` has a link, a picker with no time shows it. See the module's
-    /// documentation. A picker not given one is as it was.
+    /// documentation. A picker not given one is as it was. Giving a picker a list while its
+    /// time list is open closes the open one.
     pub fn with_time_list(mut self, list: TimeList) -> DatePicker {
+        // An open list's rows were built from the old settings, so a row shown and the time it
+        // commits could disagree: the list closes, and opens again from the new settings.
+        self.list = None;
         self.times = Some(list);
         self
     }

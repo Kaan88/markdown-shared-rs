@@ -255,3 +255,25 @@ fn random_edits_undone_all_the_way_give_the_start_and_redone_give_the_end() {
     while f.redo() {}
     assert_eq!(f.text(), end);
 }
+
+#[test]
+fn making_a_field_secret_forgets_the_undo_and_redo_steps_recorded_before() {
+    let mut f = field();
+    type_text(&mut f, "abc");
+    assert!(f.can_undo());
+    f.set_secret(true);
+    assert!(!f.can_undo() && !f.can_redo());
+    f.select_all();
+    type_text(&mut f, "xyz");
+    assert!(!press(&mut f, KeyName::Char('z'), true, false).unwrap_or(false));
+    assert_eq!(f.text(), "xyz", "undo does not touch a secret's text");
+    // The redo stack is forgotten too.
+    let mut g = field();
+    type_text(&mut g, "abc");
+    assert!(g.undo());
+    assert!(g.can_redo());
+    g.set_secret(true);
+    assert!(!g.can_redo());
+    assert!(!g.redo());
+    assert_eq!(g.text(), "");
+}

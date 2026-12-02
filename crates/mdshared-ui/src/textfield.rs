@@ -172,7 +172,13 @@ impl TextField {
     }
 
     /// Makes the field a secret one: its text is drawn as dots and cannot be copied or cut.
+    /// Making a field secret forgets its undo and redo history (see [`TextField::set_undo`]):
+    /// the steps recorded before would otherwise undo or redo text of the secret, and put
+    /// removed or typed text back through the history.
     pub fn set_secret(&mut self, on: bool) {
+        if on && !self.secret {
+            self.history.clear();
+        }
         self.secret = on;
         self.affinity = None;
     }

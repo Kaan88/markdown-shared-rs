@@ -1091,3 +1091,40 @@ fn row_more_sheet() {
         }
     }
 }
+
+#[test]
+fn a_disabled_row_refuses_to_open_its_overflow_menu() {
+    let mut t = T::new();
+    assert!(t.f.set_disabled(FULL, Some("Fixed".into())));
+    t.draw(&LIGHT, 1.0);
+    assert!(!t.f.open_more(FULL));
+    assert!(!t.f.popup_open());
+    assert_eq!(t.f.focus_slot(), None);
+    assert_ne!(t.key(KeyName::Enter), Outcome::Action(FULL));
+    assert!(t.f.take_control_press().is_none());
+    // Enabled again, it opens.
+    t.f.set_disabled(FULL, None);
+    t.draw(&LIGHT, 1.0);
+    assert!(t.f.open_more(FULL));
+}
+
+#[test]
+fn replacing_a_rows_controls_closes_its_open_overflow_menu() {
+    let mut t = T::new();
+    assert!(t.f.open_more(FULL));
+    t.key(KeyName::Down);
+    t.key(KeyName::Down);
+    // The same controls again change nothing.
+    t.f.show_with_controls(FULL, full());
+    assert!(t.f.popup_open());
+    // Another row's controls leave it alone.
+    t.f.show_with_controls(NO_PILL, RowControls::new().button("Open"));
+    assert!(t.f.popup_open());
+    t.f.show_with_controls(FULL, RowControls::new().button("Edit").more(&["Only"]));
+    assert!(!t.f.popup_open(), "the menu was a copy of the old items");
+    t.draw(&LIGHT, 1.0);
+    assert!(t.f.take_control_press().is_none());
+    assert!(t.f.open_more(FULL));
+    t.key(KeyName::Enter);
+    assert_eq!(t.f.take_control_press().and_then(|p| p.item), None);
+}

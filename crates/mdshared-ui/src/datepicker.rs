@@ -474,13 +474,16 @@ impl DatePicker {
         self.time
     }
 
-    /// Sets the time from the application; `Some` adds the time field and `None` removes it.
+    /// Sets the time from the application; `Some` adds the time field and `None` removes it. An
+    /// open time list closes when the time changes.
     pub fn set_time(&mut self, time: Option<Time>) {
-        self.time = time;
-        self.typed = None;
-        if time.is_none() {
+        // An open time list shows the old time ticked and highlighted (and Enter could restore
+        // it), so it closes when the time changes; setting the time it already has keeps it.
+        if time.is_none() || time != self.time {
             self.list = None;
         }
+        self.time = time;
+        self.typed = None;
     }
 
     /// The part of the time field the keys change.

@@ -99,7 +99,10 @@ impl<T> Dropdown<T> {
     ///   choice with the list closed (`Chosen`), without opening it; in the list they move the
     ///   highlight, Enter, Space, F4 and Alt+Up or Alt+Down choose it, Escape and Tab close with
     ///   no change. A held Enter, Space or F4 does not repeat. An event with no key name is
-    ///   taken only by an open list.
+    ///   taken only by an open list. While the list is open, the context-menu key
+    ///   ([`Event::MenuKey`]) and typed or composed text ([`Event::Text`], [`Event::Preedit`])
+    ///   are taken too ([`Taken`](InputOutcome::Taken)), so an editor under the list gets none of
+    ///   them; with the list closed they are [`Unused`](InputOutcome::Unused).
     /// - **Losing hold.** `Focus(false)` closes the list and drops a press; `PressLost` of the
     ///   left button drops a press and leaves the list open. Neither is taken
     ///   ([`Unused`](InputOutcome::Unused)), so other controls get them too, but the redraw is
@@ -220,6 +223,11 @@ impl<T> Dropdown<T> {
                     },
                     false,
                 )
+            }
+            // The open list takes the context-menu key and typed or composed text, so an editor
+            // under it neither opens a second menu nor receives them.
+            Event::MenuKey { .. } | Event::Text(_) | Event::Preedit(_) if open => {
+                (InputOutcome::Taken, false)
             }
             Event::Focus(false) => (InputOutcome::Unused, self.close() | self.cancel()),
             Event::PressLost {

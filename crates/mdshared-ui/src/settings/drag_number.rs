@@ -174,6 +174,11 @@ impl Form {
             self.drag = Drag::None;
             return false;
         };
+        if self.is_inert(h.row) {
+            // The row was disabled with the value in hand: it stays where it is, and the
+            // release reports what moved before.
+            return false;
+        }
         let now = match self.rows[h.row] {
             Row::Number { value, .. } => value,
             _ => return false,
@@ -254,6 +259,13 @@ impl Form {
         };
         if *key != KeyName::Escape {
             return None;
+        }
+        if self.is_inert(h.row) {
+            // Disabled during the drag: no rollback; the drag ends and reports what moved before.
+            return Some(match self.drag_number_release() {
+                Outcome::None => Outcome::Redraw,
+                o => o,
+            });
         }
         self.drag = Drag::None;
         self.pressed = None;
