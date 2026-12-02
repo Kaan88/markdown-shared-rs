@@ -4,13 +4,19 @@
 //! for the process. The pseudo-console is closed by the waiting thread when the process ends
 //! (a dropped handle terminates the process first); closing it is what makes the output pipe
 //! end, and it ends any other program still attached to the console.
+//!
+//! The command line is built here too ([`command_line`]). The program is found once
+//! ([`resolve`]) and started by that full path. A `.cmd` or `.bat` is started through the
+//! system folder's `cmd.exe`, never one the program's environment names, and whatever `cmd.exe`
+//! would read otherwise than as it stands, in an argument or in the file's path, is refused
+//! rather than quoted.
 
 use crate::{Command, Exit, Shared};
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString, c_void};
 use std::io;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::ptr::{null, null_mut};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
@@ -20,6 +26,7 @@ use windows_sys::Win32::System::Console::{
     COORD, ClosePseudoConsole, CreatePseudoConsole, HPCON, ResizePseudoConsole,
 };
 use windows_sys::Win32::System::Pipes::CreatePipe;
+use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
 use windows_sys::Win32::System::Threading::{
     CREATE_UNICODE_ENVIRONMENT, CreateProcessW, DeleteProcThreadAttributeList,
     EXTENDED_STARTUPINFO_PRESENT, GetExitCodeProcess, INFINITE, InitializeProcThreadAttributeList,
@@ -392,15 +399,28 @@ pub(crate) fn env_block(env: &BTreeMap<String, (OsString, OsString)>) -> io::Res
 }
 
 /// The application to start and its command line (NUL-terminated). A `.cmd` or `.bat` becomes
-/// `cmd.exe /d /s /c "<file> <arguments>"`.
-fn command_line(
+/// `cmd.exe /d /v:off /s /c ""<file>" "<argument>" ..."`, started from the Windows system
+/// folder, with `<file>` the full path that [`resolve`] found.
+///
+/// The batch file's interpreter is the `cmd.exe` of the system folder and never the one the
+/// program's environment names (`COMSPEC`, or a `cmd.exe` on its `PATH`): an application may
+/// let a project choose the program's environment, and that must not choose what runs a file
+/// the application trusts. `/d` skips the `AutoRun` commands of the registry, which would run
+/// before the file; `/v:off` keeps delayed expansion off even where the registry turns it on,
+/// so that a `!` in an argument or in the file's path reaches the file as it is.
+///
+/// `InvalidInput` for what `cmd.exe` would read otherwise than as it stands: a quote, a percent
+/// sign, a line break or a NUL in an argument or in the file's full path (a folder named
+/// `%NAME%` would be expanded inside the quotes and name another file), and a `\\?\` name that
+/// ends in spaces or dots (see [`script_name`]).
+pub(crate) fn command_line(
     command: &Command,
     env: &BTreeMap<String, (OsString, OsString)>,
 ) -> io::Result<(PathBuf, Vec<u16>)> {
     let path = env.get("PATH").map(|(_, v)| v.clone()).unwrap_or_default();
     let found = resolve(&command.program, &path, command.cwd.as_deref())?;
     let mut line: Vec<u16> = Vec::new();
-    let Some(script) = script_name(&found) else {
+    let Some(script) = script_name(&found)? else {
         quote(&command.program, &mut line);
         for arg in &command.args {
             line.push(b' ' as u16);
@@ -417,25 +437,29 @@ fn command_line(
     };
 
     // cmd.exe reads its line by rules of its own, which no quoting makes safe for every text.
-    // What cannot be passed safely is refused, not guessed at.
+    // What cannot be passed safely is refused, not guessed at. Inside quotes it still expands
+    // `%NAME%` (and `!NAME!` with delayed expansion, which `/v:off` below turns off), a quote
+    // ends the quoted part and a line break ends the command.
+    let unsafe_for_cmd = |text: &OsStr| {
+        text.encode_wide()
+            .any(|c| matches!(c, 0x22 | 0x25 | 0x0A | 0x0D | 0))
+    };
+    if unsafe_for_cmd(script.as_os_str()) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "a quote, a percent sign or a line break in the path of a .cmd or .bat file",
+        ));
+    }
     for arg in &command.args {
-        let unsafe_for_cmd = arg
-            .encode_wide()
-            .any(|c| matches!(c, 0x22 | 0x25 | 0x0A | 0x0D | 0));
-        if unsafe_for_cmd {
+        if unsafe_for_cmd(arg) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "a quote, a percent sign or a line break in an argument of a .cmd or .bat file",
             ));
         }
     }
-    let shell = env
-        .get("COMSPEC")
-        .map(|(_, v)| PathBuf::from(v))
-        .filter(|p| p.is_file())
-        .or_else(|| resolve(OsStr::new("cmd.exe"), &path, None).ok())
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "cmd.exe was not found"))?;
-    line.extend("cmd.exe /d /s /c \"".encode_utf16());
+    let shell = system_folder()?.join("cmd.exe");
+    line.extend("cmd.exe /d /v:off /s /c \"".encode_utf16());
     line.push(b'"' as u16);
     line.extend(script.as_os_str().encode_wide());
     line.push(b'"' as u16);
@@ -456,27 +480,77 @@ fn command_line(
     Ok((shell, line))
 }
 
-/// `file` named as the system opens it, when it is a `.cmd` or `.bat`; `None` for any other
-/// file. Windows drops a name's trailing spaces and dots when it opens the file (`tool.cmd `
-/// and `tool.cmd.` are `tool.cmd`) and starts a batch file through `cmd.exe` whatever it was
-/// called, so the extension is read with them taken off. Read otherwise, such a name would get
-/// the C runtime's quoting, which `cmd.exe` does not follow, and an `&` in an argument would run
-/// a command of its own.
-fn script_name(file: &Path) -> Option<PathBuf> {
-    let name: Vec<u16> = file.file_name()?.encode_wide().collect();
+/// `file` named as the system opens it, when it is a `.cmd` or `.bat` (in any case); `Ok(None)`
+/// for any other file. Windows drops a name's trailing spaces and dots when it opens the file
+/// (`tool.cmd ` and `tool.cmd.` are `tool.cmd`) and starts a batch file through `cmd.exe`
+/// whatever it was called, so the extension is read with them taken off. Read otherwise, such a
+/// name would get the C runtime's quoting, which `cmd.exe` does not follow, and an `&` in an
+/// argument would run a command of its own.
+///
+/// A `\\?\` path is the exception: there the system takes the name as it stands, so `v.cmd.`
+/// is a file of its own beside `v.cmd`, and the name without its ending would be another file
+/// than the one found. Such a batch name is refused (`InvalidInput`), not guessed at. (`cmd.exe`
+/// does not run a `\\?\` path at all, measured on Windows 11, so nothing that worked is lost.)
+fn script_name(file: &Path) -> io::Result<Option<PathBuf>> {
+    let Some(name) = file.file_name() else {
+        return Ok(None);
+    };
+    let name: Vec<u16> = name.encode_wide().collect();
     let end = name
         .iter()
         .rposition(|&c| c != b'.' as u16 && c != b' ' as u16)
         .map_or(0, |i| i + 1);
-    let name = OsString::from_wide(&name[..end]);
-    let extension = Path::new(&name).extension()?;
-    (extension.eq_ignore_ascii_case("cmd") || extension.eq_ignore_ascii_case("bat"))
-        .then(|| file.with_file_name(&name))
+    let trimmed = OsString::from_wide(&name[..end]);
+    let is_script = Path::new(&trimmed).extension().is_some_and(|extension| {
+        extension.eq_ignore_ascii_case("cmd") || extension.eq_ignore_ascii_case("bat")
+    });
+    if !is_script {
+        return Ok(None);
+    }
+    let verbatim = matches!(
+        file.components().next(),
+        Some(Component::Prefix(prefix)) if prefix.kind().is_verbatim()
+    );
+    if verbatim && end < name.len() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "a .cmd or .bat file named by a \\\\?\\ path that ends in spaces or dots",
+        ));
+    }
+    Ok(Some(file.with_file_name(&trimmed)))
 }
 
-/// Finds the program's file. A name with a folder in it is taken as it is (relative to `cwd`
-/// when there is one); a bare name is looked for in each folder of `path`. A name without an
-/// extension is tried as `.exe`, `.com`, `.cmd`, `.bat`, in that order, in each folder.
+/// The Windows system folder (`GetSystemDirectoryW`), such as `C:\Windows\System32`. It does
+/// not depend on any environment variable, the program's or the caller's.
+fn system_folder() -> io::Result<PathBuf> {
+    let mut buffer = vec![0u16; 260];
+    // The answer is the length without the NUL when it fits, and the size needed with the NUL
+    // when it does not; a folder that grew between two calls only takes one more round.
+    for _ in 0..4 {
+        let size = buffer.len().min(u32::MAX as usize) as u32;
+        // SAFETY: the buffer is valid for writing `size` UTF-16 units, as the call is told.
+        let n = unsafe { GetSystemDirectoryW(buffer.as_mut_ptr(), size) } as usize;
+        if n == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        if n < buffer.len() {
+            buffer.truncate(n);
+            return Ok(PathBuf::from(OsString::from_wide(&buffer)));
+        }
+        buffer.resize(n, 0);
+    }
+    Err(io::Error::other("the system folder could not be read"))
+}
+
+/// Finds the program's file and gives its full path. A name with a folder in it is taken as it
+/// is (relative to `cwd` when there is one); a bare name is looked for in each folder of
+/// `path`. A name without an extension is tried as `.exe`, `.com`, `.cmd`, `.bat`, in that
+/// order, in each folder; a name with one (`tool.exe`, also `python3.12`) is only that file, so
+/// an absent `tool.exe` is not found even where a `tool.exe.cmd` is.
+///
+/// The path is made full (`std::path::absolute`) against the caller's working folder, where it
+/// was looked for: a relative `PATH` entry or `cwd` would otherwise be read again by `cmd.exe`
+/// from the program's own working folder, and could there name another file.
 pub(crate) fn resolve(program: &OsStr, path: &OsStr, cwd: Option<&Path>) -> io::Result<PathBuf> {
     let missing = || {
         io::Error::new(
@@ -489,41 +563,36 @@ pub(crate) fn resolve(program: &OsStr, path: &OsStr, cwd: Option<&Path>) -> io::
     }
     let given = Path::new(program);
     let candidates = |base: &Path| -> Vec<PathBuf> {
-        let mut all = Vec::new();
         if base.extension().is_some() {
-            all.push(base.to_path_buf());
+            return vec![base.to_path_buf()];
         }
-        for ext in ["exe", "com", "cmd", "bat"] {
-            let mut name = base.as_os_str().to_os_string();
-            name.push(".");
-            name.push(ext);
-            all.push(PathBuf::from(name));
-        }
-        all
+        ["exe", "com", "cmd", "bat"]
+            .into_iter()
+            .map(|ext| {
+                let mut name = base.as_os_str().to_os_string();
+                name.push(".");
+                name.push(ext);
+                PathBuf::from(name)
+            })
+            .collect()
     };
     let has_folder = given.components().count() > 1 || given.is_absolute();
-    if has_folder {
+    let found = if has_folder {
         let base = match cwd {
             Some(dir) if given.is_relative() => dir.join(given),
             _ => given.to_path_buf(),
         };
-        return candidates(&base)
-            .into_iter()
-            .find(|c| c.is_file())
-            .ok_or_else(missing);
-    }
-    for dir in std::env::split_paths(path) {
-        if dir.as_os_str().is_empty() {
-            continue;
-        }
-        if let Some(found) = candidates(&dir.join(given))
-            .into_iter()
-            .find(|c| c.is_file())
-        {
-            return Ok(found);
-        }
-    }
-    Err(missing())
+        candidates(&base).into_iter().find(|c| c.is_file())
+    } else {
+        std::env::split_paths(path)
+            .filter(|dir| !dir.as_os_str().is_empty())
+            .find_map(|dir| {
+                candidates(&dir.join(given))
+                    .into_iter()
+                    .find(|c| c.is_file())
+            })
+    };
+    std::path::absolute(found.ok_or_else(missing)?)
 }
 
 /// Appends one argument, quoted as the C runtime's argument parser (and so nearly every

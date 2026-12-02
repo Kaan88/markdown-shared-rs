@@ -55,12 +55,32 @@ fn a_program_that_is_not_there_is_not_found() {
 
 #[cfg(windows)]
 mod on_windows {
-    use super::super::windows::{env_block, environment, quoted, resolve};
+    use super::super::windows::{command_line, env_block, environment, quoted, resolve};
     use super::*;
     use std::sync::mpsc::{Receiver, channel};
     use std::time::{Duration, Instant};
 
     const LIMIT: Duration = Duration::from_secs(30);
+
+    /// Removes its folders when dropped, also when the test fails, for a folder that must not
+    /// stay behind (one made in the crate's own folder).
+    struct RemoveOnDrop(Vec<PathBuf>);
+
+    impl Drop for RemoveOnDrop {
+        fn drop(&mut self) {
+            for dir in &self.0 {
+                let _ = std::fs::remove_dir_all(dir);
+            }
+        }
+    }
+
+    /// A new, empty folder in the system's temporary folder, named for the test and the run.
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("mds-pty-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
 
     /// Starts a command and gives the terminal with the receiving end of its wakes.
     fn start(command: Command) -> (Pty, Receiver<()>) {
@@ -449,6 +469,166 @@ mod on_windows {
             find(dir.join("tool").to_str().unwrap(), None).unwrap(),
             dir.join("tool.exe")
         );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_batch_file_whose_path_cmd_would_expand_is_refused() {
+        // `cmd.exe` expands `%NAME%` inside its quotes too. Run as it stood, this path became
+        // `...\elsewhere\run.cmd`: another file than the one that was found.
+        let dir = scratch("expand");
+        let named = dir.join("%MDS_PTY_EXPAND%");
+        let other = dir.join("elsewhere");
+        std::fs::create_dir_all(&named).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::write(named.join("run.cmd"), "@echo ran the named file\r\n").unwrap();
+        std::fs::write(other.join("run.cmd"), "@echo ran another file\r\n").unwrap();
+        for command in [
+            Command::new(named.join("run.cmd")),
+            // Found on the path, the folder is part of the file's name all the same.
+            Command::new("run").env("PATH", &named),
+        ] {
+            let command = command.env("MDS_PTY_EXPAND", "elsewhere");
+            let e = Pty::spawn(&command, 80, 24, || {}).unwrap_err();
+            assert_eq!(e.kind(), io::ErrorKind::InvalidInput, "{command:?}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_batch_file_found_through_a_relative_path_entry_runs_by_its_full_path() {
+        // The tests run in the crate's folder, where the relative `PATH` entry is looked up.
+        // `cmd.exe` was given the relative name and read it from the program's own folder,
+        // where a file of the same name ran instead.
+        let name = format!("mds-pty-relative-{}", std::process::id());
+        let here = std::env::current_dir().unwrap().join(&name);
+        let there = scratch("relative-cwd");
+        let _remove = RemoveOnDrop(vec![here.clone(), there.clone()]);
+        std::fs::create_dir_all(&here).unwrap();
+        std::fs::create_dir_all(there.join(&name)).unwrap();
+        std::fs::write(here.join("probe.cmd"), "@echo ran the file on the path\r\n").unwrap();
+        std::fs::write(
+            there.join(&name).join("probe.cmd"),
+            "@echo ran a file under the folder\r\n",
+        )
+        .unwrap();
+        let command = Command::new("probe").env("PATH", &name).cwd(&there);
+        let (pty, wakes) = start(command.clone());
+        let (text, exit) = finish(pty, wakes, |_, _| {});
+        assert!(text.contains("ran the file on the path"), "{text:?}");
+        assert!(!text.contains("under the folder"), "{text:?}");
+        assert!(exit.success());
+        let (_, line) = command_line(&command, &environment(&command.env)).unwrap();
+        let line = String::from_utf16_lossy(&line);
+        assert!(
+            line.contains(&*here.join("probe.cmd").to_string_lossy()),
+            "{line}"
+        );
+    }
+
+    #[test]
+    fn a_batch_file_runs_through_the_systems_cmd_whatever_the_environment_names() {
+        // `COMSPEC` and `PATH` are the program's environment, which an application may let a
+        // project set; neither chooses the interpreter. Here both name `hostname.exe`, which
+        // does not run the file.
+        let dir = scratch("shell");
+        let system = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32");
+        let other = system.join("hostname.exe");
+        std::fs::copy(&other, dir.join("cmd.exe")).unwrap();
+        let script = dir.join("probe.cmd");
+        std::fs::write(&script, "@echo ran through the shell\r\n").unwrap();
+        for command in [
+            Command::new(&script).env("COMSPEC", &other),
+            Command::new(&script)
+                .env_remove("COMSPEC")
+                .env("PATH", &dir),
+        ] {
+            let (pty, wakes) = start(command.clone());
+            let (text, exit) = finish(pty, wakes, |_, _| {});
+            assert!(text.contains("ran through the shell"), "{text:?}");
+            assert!(exit.success());
+            let (application, _) = command_line(&command, &environment(&command.env)).unwrap();
+            assert!(
+                application
+                    .to_string_lossy()
+                    .eq_ignore_ascii_case(&system.join("cmd.exe").to_string_lossy()),
+                "{application:?}"
+            );
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_batch_files_shell_skips_autorun_and_keeps_delayed_expansion_off() {
+        // With delayed expansion on (a registry setting, off by default) `cmd.exe` would read
+        // `!NAME!` as a variable, in an argument and in the file's own path; `/v:off` keeps it
+        // off whatever the registry says. The folder's `!...!` would then name no variable and
+        // vanish, and the argument would come back changed. The extension's case is no matter.
+        let dir = scratch("delayed").join(format!("bang!{}!", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = dir.join("Probe.CMD");
+        std::fs::write(&script, "@echo off\r\necho said [%~1]\r\n").unwrap();
+        let command = Command::new(&script)
+            .arg("!MDS_PTY_BANG!")
+            .env("MDS_PTY_BANG", "changed");
+        let (_, line) = command_line(&command, &environment(&command.env)).unwrap();
+        let line = String::from_utf16_lossy(&line);
+        assert!(line.starts_with("cmd.exe /d /v:off /s /c \"\""), "{line}");
+        let (pty, wakes) = start(command);
+        let (text, exit) = finish(pty, wakes, |_, _| {});
+        assert!(text.contains("said [!MDS_PTY_BANG!]"), "{text:?}");
+        assert!(exit.success());
+        std::fs::remove_dir_all(dir.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_verbatim_batch_name_with_trailing_spaces_or_dots_is_refused() {
+        // Under `\\?\` trailing spaces and dots are part of the name: `v.cmd.` is a file of its
+        // own beside `v.cmd`, and the name without them, which `cmd.exe` would be given, is
+        // the other file.
+        let dir = scratch("verbatim");
+        let verbatim = |name: &str| PathBuf::from(format!(r"\\?\{}\{name}", dir.display()));
+        std::fs::write(verbatim("v.cmd"), "@echo the plain name\r\n").unwrap();
+        for name in ["v.cmd.", "v.cmd ", "v.cmd. ."] {
+            std::fs::write(verbatim(name), "@echo the name with its ending\r\n").unwrap();
+            let e = Pty::spawn(&Command::new(verbatim(name)), 80, 24, || {}).unwrap_err();
+            assert_eq!(e.kind(), io::ErrorKind::InvalidInput, "{name:?}");
+            std::fs::remove_file(verbatim(name)).unwrap();
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_name_with_an_extension_is_not_tried_with_another_one_added() {
+        // `tool.bin` is absent; `tool.bin.cmd` beside it is not what was named.
+        let dir = scratch("named-extension");
+        std::fs::write(dir.join("tool.bin.cmd"), "").unwrap();
+        std::fs::write(dir.join("tool.bin.exe"), "").unwrap();
+        let path = dir.clone().into_os_string();
+        for name in [OsString::from("tool.bin"), dir.join("tool.bin").into()] {
+            let e = resolve(&name, &path, None).unwrap_err();
+            assert_eq!(e.kind(), io::ErrorKind::NotFound, "{name:?}");
+        }
+        // Without an extension the usual ones are still tried.
+        std::fs::write(dir.join("tool.cmd"), "").unwrap();
+        assert_eq!(
+            resolve(OsStr::new("tool"), &path, None).unwrap(),
+            dir.join("tool.cmd")
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_batch_file_named_by_its_data_stream_is_not_started_by_the_system() {
+        // `t.bat::$DATA` is the file `t.bat` to the file system, but its extension is not
+        // `.bat` to this crate, so its arguments would get the C runtime's quoting. Windows
+        // does not start such a name as a batch file at all (error 193), which this checks.
+        let dir = scratch("stream");
+        std::fs::write(dir.join("t.bat"), "@echo off\r\necho said [%1]\r\n").unwrap();
+        for name in ["t.bat::$DATA", "T.BAT::$Data"] {
+            let command = Command::new(dir.join(name)).arg("x&echo INJ_ECTED");
+            assert!(Pty::spawn(&command, 80, 24, || {}).is_err(), "{name:?}");
+        }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

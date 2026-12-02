@@ -29,9 +29,12 @@ Decisions:
   round until review item 36, see `r3-review-minors-36-38-45-51-52.md`). On Unix the program
   gets `SIGHUP`.
 - **The command line is built here.** Arguments are quoted by the C runtime's rules; the
-  program is looked for on the `PATH` the program will get (`.exe`, `.com`, `.cmd`, `.bat`);
-  a `.cmd` or `.bat` runs through `cmd.exe /d /s /c`, and an argument with a quote, a percent
-  sign or a line break is refused for it, since no quoting makes those safe for `cmd.exe`.
+  program is looked for on the `PATH` the program will get (`.exe`, `.com`, `.cmd`, `.bat`,
+  for a name without an extension only) and started by its full path;
+  a `.cmd` or `.bat` runs through the system folder's `cmd.exe /d /v:off /s /c`, and an
+  argument, or a file path, with a quote, a percent sign or a line break is refused for it,
+  since no quoting makes those safe for `cmd.exe` (the path, the interpreter, `/v:off` and the
+  extensions since the review of 2026-12-02: `pty-batch-guard-2.md`).
   The extension is read as the system reads it, with the name's trailing spaces and dots
   taken off (`tool.cmd ` is `tool.cmd` to Windows, which starts it through `cmd.exe` all the
   same; read as it stood, its arguments got the C runtime's quoting and an `&` in one ran a
