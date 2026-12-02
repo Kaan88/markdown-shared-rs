@@ -39,7 +39,7 @@ const RADIUS: f32 = 3.0;
 
 /// How much of the text colour a pressed link mixes into the accent: enough to read as a second
 /// state without turning the link into ordinary text.
-const PRESS: f32 = 0.3;
+pub(crate) const PRESS: f32 = 0.3;
 
 /// How many device px past each side of its rectangle a link's DirectWrite text may be drawn.
 /// A ClearType mask reaches a pixel further than the toolkit's, and a letter such as `f` already

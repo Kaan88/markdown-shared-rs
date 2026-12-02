@@ -26,17 +26,40 @@
 //! value that has the selection, not the grid. The caller asks for the pressed value's lines
 //! with [`value_lines`] after [`Layout::hit`], as for a lone [`SelectableText`].
 //!
+//! # Link values
+//!
+//! A row can be marked as a link ([`PropGrid::set_link`], [`PropGrid::link_row`]): a sender's
+//! address, a URL, "3 attachments". Its value is then drawn as [`link::draw_link`] draws a link,
+//! in `pal.accent` with an underline while the pointer is over it (and while a press that began
+//! on it is held, with the accent mixed a little towards the text colour, as a pressed link is),
+//! and it can be activated. Rows are not links unless marked, and a grid with none draws and
+//! behaves exactly as before.
+//!
+//! The grid does not open anything; the caller learns of an activation by asking. The pointer
+//! is told to [`PropGrid::hover`] on every move (it says whether to redraw), and
+//! [`PropGrid::link_at`] says whether to show [`link::cursor`]. A press and a release on the
+//! same link value, with no selection dragged out between them, is a click, and so is Enter or
+//! Space on the active link row; either way [`PropGrid::take_link_click`] then gives the row
+//! once. [`PropGrid::key`] still returns only an [`Action`], so a key that activates a link
+//! returns `None` and the caller asks `take_link_click` after every key. Selecting by dragging
+//! across a link value still works; it is not a click. A double or triple click, or a press with
+//! Shift held, selects as for any value and arms no click. The grid has no accessible nodes
+//! of its own, so a caller that builds them reads the flag from [`PropGrid::is_link`] (role
+//! hyperlink, `a11y::link`).
+//!
 //! Deliberately not here: editing a value (a settings form is `settings::pages`), sorting or
 //! collapsing groups, scrolling (put the grid in a `scrollarea`), a selection across several
 //! values, icons or controls in a value cell, and keyboard moves between rows; the grid is one
 //! Tab stop of the caller's `focus`.
 //!
 //! The sheet is `cargo test -p mdshared-ui propgrid_sheet -- --ignored`, which writes
-//! `target/specimen/propgrid.png` and `propgrid-150.png`, light above dark.
+//! `target/specimen/propgrid.png` and `propgrid-150.png`, light above dark; the link values' is
+//! `propgrid_link_sheet`, which writes `propgrid-link.png` and `propgrid-link-150.png`.
 
-use crate::gfx::{Face, Line, Painter, Rect, Wrap};
+use crate::gfx::{Face, Line, Painter, Rect, Rgb, Wrap, mix};
 use crate::keys::{KeyName, Mods};
 use crate::layout::{Flex, Item};
+use crate::link;
 use crate::seltext::{self, Action, SelectableText};
 use crate::theme::Palette;
 
@@ -67,6 +90,8 @@ struct Entry {
     heading: bool,
     label: String,
     value: SelectableText,
+    /// The value is drawn and answers as a link.
+    link: bool,
 }
 
 /// The rows and headings of a grid, and which value has the selection.
@@ -79,6 +104,12 @@ pub struct PropGrid {
     columns: Option<(f32, f32)>,
     /// The distance from one row's top to the next row's, when set.
     pitch: Option<f32>,
+    /// The link row the pointer is over, from [`PropGrid::hover`].
+    hover: Option<usize>,
+    /// The link row a press began on and that may still become a click.
+    armed: Option<usize>,
+    /// A click or an activating key not yet taken by [`PropGrid::take_link_click`].
+    clicked: Option<usize>,
 }
 
 /// Where one entry of the grid is. For a heading `label` is the heading's line across the
@@ -191,8 +222,81 @@ impl PropGrid {
             heading,
             label: label.to_string(),
             value: text,
+            link: false,
         });
         self.entries.len() - 1
+    }
+
+    /// Adds a row of `label` and `value` whose value is a link, and returns its index: `row`
+    /// followed by `set_link(index, true)`.
+    pub fn link_row(&mut self, label: &str, value: &str) -> usize {
+        let i = self.push(false, label, value);
+        self.entries[i].link = true;
+        i
+    }
+
+    /// The grid with row `entry`'s link flag set to `on`: [`set_link`](Self::set_link) as a
+    /// builder.
+    pub fn with_link(mut self, entry: usize, on: bool) -> PropGrid {
+        self.set_link(entry, on);
+        self
+    }
+
+    /// Makes row `entry`'s value a link (drawn in the accent, underlined under the pointer,
+    /// activated by a click or Enter) or an ordinary value again. A heading or an index past the
+    /// end is left alone. Switching a row off drops its hover and any click begun on it or
+    /// waiting to be taken. [`set_value`](Self::set_value) keeps the flag: a link whose text
+    /// changes is still a link.
+    pub fn set_link(&mut self, entry: usize, on: bool) {
+        let Some(e) = self.entries.get_mut(entry).filter(|e| !e.heading) else {
+            return;
+        };
+        e.link = on;
+        if !on {
+            for slot in [&mut self.hover, &mut self.armed, &mut self.clicked] {
+                if *slot == Some(entry) {
+                    *slot = None;
+                }
+            }
+        }
+    }
+
+    /// Whether row `entry`'s value is a link; `false` for a heading and past the end.
+    pub fn is_link(&self, entry: usize) -> bool {
+        self.entries.get(entry).is_some_and(|e| e.link)
+    }
+
+    /// The link row whose value cell contains `(x, y)`, for the cursor ([`link::cursor`]) and
+    /// for the caller's own hit test; `None` over anything else, a link row's label included,
+    /// and for NaN. As with [`link::hit`] the whole cell answers, not the text's own pixels. A
+    /// row with an empty value is no target.
+    pub fn link_at(&self, layout: &Layout, x: f32, y: f32) -> Option<usize> {
+        let i = layout.hit(x, y)?;
+        let e = self.entries.get(i)?;
+        if !e.link || e.value.text().is_empty() {
+            return None;
+        }
+        layout.place(i)?.value.contains(x, y).then_some(i)
+    }
+
+    /// Tells the grid the pointer is at `(x, y)`: the link under it, if any, is the one drawn
+    /// underlined. Returns `true` when that changed, so the caller redraws only then. Call it on
+    /// every pointer move; a point over no link (or NaN) clears the hover.
+    pub fn hover(&mut self, layout: &Layout, x: f32, y: f32) -> bool {
+        let at = self.link_at(layout, x, y);
+        std::mem::replace(&mut self.hover, at) != at
+    }
+
+    /// The pointer left the grid: drops the hover and returns whether that changed anything.
+    pub fn clear_hover(&mut self) -> bool {
+        self.hover.take().is_some()
+    }
+
+    /// The link click or activating key waiting, once: `Some(row)` the first time after a click
+    /// or a key, `None` after, and `None` when there is none. Ask after every
+    /// [`release`](Self::release) and every [`key`](Self::key).
+    pub fn take_link_click(&mut self) -> Option<usize> {
+        self.clicked.take()
     }
 
     /// The number of entries, headings included.
@@ -220,11 +324,14 @@ impl PropGrid {
         self.entries.get(entry).map_or("", |e| e.value.text())
     }
 
-    /// Replaces the value of a row, dropping its selection. A heading or an index past the end
-    /// is left alone.
+    /// Replaces the value of a row, dropping its selection (and a click begun on it). The row
+    /// keeps its link flag. A heading or an index past the end is left alone.
     pub fn set_value(&mut self, entry: usize, value: &str) {
         if let Some(e) = self.entries.get_mut(entry).filter(|e| !e.heading) {
             e.value.set_text(value);
+            if self.armed == Some(entry) {
+                self.armed = None;
+            }
         }
     }
 
@@ -357,6 +464,8 @@ impl PropGrid {
         mods: Mods,
         clicks: u8,
     ) -> bool {
+        self.armed = None;
+        let link = self.link_at(layout, x, y);
         let hit = layout
             .hit(x, y)
             .filter(|&i| !self.is_heading(i) && i < self.entries.len());
@@ -381,12 +490,21 @@ impl PropGrid {
         } else {
             value.press(lines, x - place.value.x, y - place.value.y, mods, clicks);
         }
+        if link == Some(i) && clicks == 1 && !mods.shift {
+            self.armed = Some(i);
+        }
         true
     }
 
     /// A pointer drag to `(x, y)` with the active row's [`value_lines`]: extends the selection
     /// a press on a value started. Does nothing without one, and when values are ellipsized.
+    ///
+    /// A drag that leaves a link value, or that leaves some of it selected, is no longer a
+    /// click: the release after it reports nothing.
     pub fn drag(&mut self, layout: &Layout, lines: &[Line], x: f32, y: f32) {
+        if self.armed.is_some() && self.armed != self.link_at(layout, x, y) {
+            self.armed = None;
+        }
         if self.overflow == Overflow::Ellipsis {
             return;
         }
@@ -395,10 +513,18 @@ impl PropGrid {
             return;
         };
         e.value.drag(lines, x - place.value.x, y - place.value.y);
+        if e.value.has_selection() && self.armed == Some(i) {
+            self.armed = None;
+        }
     }
 
-    /// Ends the drag a press started.
+    /// Ends the drag a press started. When the press was on a link value and the pointer has
+    /// not been dragged off it or a selection out of it, that is a click:
+    /// [`take_link_click`](Self::take_link_click) gives the row.
     pub fn release(&mut self) {
+        if let Some(i) = self.armed.take() {
+            self.clicked = Some(i);
+        }
         if let Some(e) = self.active.and_then(|i| self.entries.get_mut(i)) {
             e.value.release();
         }
@@ -409,8 +535,15 @@ impl PropGrid {
     /// all of it, the arrows move its caret. With no active value every key is `None`.
     /// With ellipsized values only Ctrl+C and Ctrl+A are taken: the caret cannot be shown in a
     /// cut text, so the arrows would pick out a part no one sees.
+    ///
+    /// When the active row is a link, Enter and Space (see [`link::key`]) activate it: the key
+    /// returns `None` and [`take_link_click`](Self::take_link_click) gives the row.
     pub fn key(&mut self, key: &KeyName, mods: Mods) -> Option<Action> {
         let i = self.active?;
+        if self.is_link(i) && link::key(key, mods) {
+            self.clicked = Some(i);
+            return None;
+        }
         if self.overflow == Overflow::Ellipsis
             && !(mods.ctrl && matches!(key, KeyName::Char('a' | 'c')))
         {
@@ -453,6 +586,7 @@ pub fn measure(
         .collect();
     let line_h = line_height(p);
     grid.layout(x, y, width, &widths, line_h, |i, w| {
+        let pal = &ink(pal, grid.entries[i].link, false);
         seltext::lines(p, pal, w, Face::Ui, TEXT, &grid.entries[i].value)
             .last()
             .map_or(0.0, |l| l.y + l.height)
@@ -472,9 +606,42 @@ pub fn value_lines(
         return Vec::new();
     }
     match (grid.text(entry), layout.place(entry)) {
-        (Some(text), Some(place)) => seltext::lines(p, pal, place.value.w, Face::Ui, TEXT, text),
+        (Some(text), Some(place)) => {
+            let pal = &ink(pal, grid.is_link(entry), false);
+            seltext::lines(p, pal, place.value.w, Face::Ui, TEXT, text)
+        }
         _ => Vec::new(),
     }
+}
+
+/// The palette a value is shaped and drawn with: `pal` itself, or for a link a copy whose text
+/// colour is the link's, the accent as [`link::draw_link`] has it (mixed towards the text
+/// colour while `pressed`).
+fn ink(pal: &Palette, is_link: bool, pressed: bool) -> Palette {
+    let mut out = *pal;
+    if is_link {
+        out.text = if pressed {
+            mix(pal.accent, pal.text, link::PRESS)
+        } else {
+            pal.accent
+        };
+    }
+    out
+}
+
+/// Underlines the shown text of a link value: each wrapped line of `lines` in `area` (with
+/// the paragraph's top left at `area`), without its line break.
+fn underline_lines(p: &mut Painter, area: Rect, text: &str, lines: &[Line], c: Rgb) {
+    let old = p.clip(area);
+    for line in lines {
+        let Some(piece) = text.get(line.range.clone()) else {
+            continue;
+        };
+        let piece = piece.trim_end_matches(['\r', '\n']);
+        let cy = area.y + line.y + line.height / 2.0;
+        p.underline_range(Face::Ui, TEXT, area.x, cy, piece, 0..piece.len(), c);
+    }
+    p.restore(old);
 }
 
 /// Draws the grid as `layout` places it: headings in [`Face::Semibold`] with a rule under them,
@@ -482,6 +649,12 @@ pub fn value_lines(
 /// `focused` (the grid has the keyboard). An ellipsized value whose whole text is selected is
 /// highlighted across the drawn text. A layout of another grid draws only the entries both
 /// have.
+///
+/// A link row (see [`PropGrid::set_link`]) has its value in `pal.accent`, as [`link::draw_link`]
+/// draws a link, underlined (every wrapped line, or the elided text) while the pointer is over
+/// it ([`PropGrid::hover`]) or a press that began on it is held, and then in the accent mixed
+/// towards the text colour. Nothing else about a link row differs, and a grid with no link
+/// rows is drawn exactly as it always was.
 pub fn draw(p: &mut Painter, pal: &Palette, grid: &PropGrid, layout: &Layout, focused: bool) {
     let px = 1.0 / p.scale.max(1.0);
     for place in &layout.places {
@@ -502,7 +675,15 @@ pub fn draw(p: &mut Painter, pal: &Palette, grid: &PropGrid, layout: &Layout, fo
         let v = place.value;
         let shows = focused && grid.active == Some(place.entry);
         match grid.overflow {
-            Overflow::Wrap => seltext::draw(p, pal, v, Face::Ui, TEXT, &e.value, shows),
+            Overflow::Wrap => {
+                let pressed = e.link && grid.armed == Some(place.entry);
+                let pal = &ink(pal, e.link, pressed);
+                seltext::draw(p, pal, v, Face::Ui, TEXT, &e.value, shows);
+                if e.link && (pressed || grid.hover == Some(place.entry)) {
+                    let lines = seltext::lines(p, pal, v.w, Face::Ui, TEXT, &e.value);
+                    underline_lines(p, v, e.value.text(), &lines, pal.text);
+                }
+            }
             Overflow::Ellipsis => {
                 let first = e.value.text().lines().next().unwrap_or("");
                 let text = p.elide(Face::Ui, TEXT, first, v.w);
@@ -510,7 +691,19 @@ pub fn draw(p: &mut Painter, pal: &Palette, grid: &PropGrid, layout: &Layout, fo
                     let w = p.measure(Face::Ui, TEXT, &text).min(v.w);
                     p.fill_a(Rect::new(v.x, v.y, w, v.h), pal.selection, 0.35);
                 }
-                p.text(Face::Ui, TEXT, v.x, v.cy(), &text, pal.text, v.w);
+                if e.link {
+                    let pressed = grid.armed == Some(place.entry);
+                    let c = ink(pal, true, pressed).text;
+                    p.text(Face::Ui, TEXT, v.x, v.cy(), &text, c, v.w);
+                    if pressed || grid.hover == Some(place.entry) {
+                        let old = p.clip(v);
+                        let all = 0..text.len();
+                        p.underline_range(Face::Ui, TEXT, v.x, v.cy(), &text, all, c);
+                        p.restore(old);
+                    }
+                } else {
+                    p.text(Face::Ui, TEXT, v.x, v.cy(), &text, pal.text, v.w);
+                }
             }
         }
     }
