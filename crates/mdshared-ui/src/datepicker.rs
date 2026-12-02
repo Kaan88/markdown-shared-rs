@@ -57,7 +57,9 @@ mod date;
 mod timelist;
 
 pub use date::{Date, Time, days_in_month, is_leap};
-pub use timelist::{DEFAULT_STEP, MAX_STEP, TIME_LIST_W, TimeList, draw_time_list};
+pub use timelist::{
+    DEFAULT_STEP, MAX_STEP, TIME_LIST_MIN_W, TIME_LIST_W, TimeList, draw_time_list,
+};
 
 use crate::controls::field::{self, FramedField, Hit};
 use crate::flyout::{self, Flyout};
@@ -430,6 +432,8 @@ pub struct DatePicker {
     typed: Option<u8>,
     /// The time list's settings, when the picker has them ([`DatePicker::with_time_list`]).
     times: Option<TimeList>,
+    /// The caller's width for the time list's cell ([`DatePicker::with_time_cell_width`]).
+    time_cell_w: Option<f32>,
     /// The open time list.
     list: Option<Menu<usize>>,
     /// The time of day the caller last gave ([`DatePicker::set_now`]).
@@ -447,6 +451,7 @@ impl DatePicker {
             part: TimePart::Hour,
             typed: None,
             times: None,
+            time_cell_w: None,
             list: None,
             now: Time::default(),
         }
@@ -510,10 +515,13 @@ impl DatePicker {
     /// The date field's and the time field's rectangles in `r`, the picker's whole rectangle:
     /// the time field [`TIME_W`] wide at the right when there is one, and `None` for it when
     /// there is not. With a [`TimeList`] the cell is [`TIME_LIST_W`] wide, and a picker with no
-    /// time has it too when the list has an "Add a time" link: the link's place.
+    /// time has it too when the list has an "Add a time" link: the link's place. The caller can
+    /// set that width ([`with_time_cell_width`](Self::with_time_cell_width)).
     pub fn parts(&self, r: Rect) -> (Rect, Option<Rect>) {
         let w = match &self.times {
-            Some(t) if self.time.is_some() || t.add_label().is_some() => TIME_LIST_W,
+            Some(t) if self.time.is_some() || t.add_label().is_some() => {
+                self.time_cell_w.unwrap_or(TIME_LIST_W)
+            }
             _ if self.time.is_some() => TIME_W,
             _ => return (r, None),
         };
