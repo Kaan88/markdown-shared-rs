@@ -30,7 +30,8 @@ the outcome (or a dropped hold on an event it did not take) needs one.
   has no position. Keys are `Dropdown::key`'s (closed keys change the choice without opening
   and come back `Chosen`); a held Enter, Space or F4 does not repeat. `Focus(false)` closes the
   list and drops a press; `PressLost` drops a press and leaves the list open; both are not
-  taken but ask for the redraw.
+  taken but ask for the redraw. While the list is open, `MenuKey`, `Text` and `Preedit` are taken (`Taken`) so an editor
+  underneath cannot open a second menu or receive IME text; with it closed they are `Unused`.
 - **MenuButton**: `b.input_event(cx, r, &mut menu, || build_menu(), focused, &event)`. The
   caller still owns the `Option<Menu<T>>`; the helper builds it with the closure when the button
   opens it (placed under the button by `menu_under`) and sets it to `None` to close. Pointer,

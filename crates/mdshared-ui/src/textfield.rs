@@ -172,7 +172,13 @@ impl TextField {
     }
 
     /// Makes the field a secret one: its text is drawn as dots and cannot be copied or cut.
+    /// Making a field secret forgets its undo and redo history (see [`TextField::set_undo`]):
+    /// the steps recorded before would otherwise undo or redo text of the secret, and put
+    /// removed or typed text back through the history.
     pub fn set_secret(&mut self, on: bool) {
+        if on && !self.secret {
+            self.history.clear();
+        }
         self.secret = on;
         self.affinity = None;
     }
@@ -203,20 +209,22 @@ impl TextField {
         self.undo_on
     }
 
-    /// Whether there is a step to undo: false while undo is off or nothing was recorded.
+    /// Whether there is a step to undo: false while undo is off, the field is secret, or
+    /// nothing was recorded.
     pub fn can_undo(&self) -> bool {
-        self.undo_on && self.history.can_undo()
+        self.undo_on && !self.secret && self.history.can_undo()
     }
 
-    /// Whether there is an undone step to redo.
+    /// Whether there is an undone step to redo: false while undo is off or the field is secret.
     pub fn can_redo(&self) -> bool {
-        self.undo_on && self.history.can_redo()
+        self.undo_on && !self.secret && self.history.can_redo()
     }
 
     /// Undoes the last step: its text comes back and the caret and selection are as before it.
-    /// True when there was a step (never while undo is off).
+    /// True when there was a step (never while undo is off or the field is secret: a secret
+    /// field neither records nor replays, so nothing changes unseen behind its dots).
     pub fn undo(&mut self) -> bool {
-        if !self.undo_on {
+        if !self.undo_on || self.secret {
             return false;
         }
         let Some(step) = self.history.take_undo() else {
@@ -228,9 +236,10 @@ impl TextField {
         true
     }
 
-    /// Redoes the last undone step. True when there was one (never while undo is off).
+    /// Redoes the last undone step. True when there was one (never while undo is off or the
+    /// field is secret).
     pub fn redo(&mut self) -> bool {
-        if !self.undo_on {
+        if !self.undo_on || self.secret {
             return false;
         }
         let Some(step) = self.history.take_redo() else {

@@ -991,3 +991,27 @@ fn a_card_image_takes_nonsense_sizes_and_areas() {
         .rect;
     assert!(r.w == 100.0 && r.h == 30.0);
 }
+
+#[test]
+fn a_card_image_as_wide_as_an_area_with_a_fractional_origin_does_not_panic() {
+    let mut d = dragging();
+    for k in 0..200 {
+        let ox = 0.2 + k as f32 * 0.137;
+        for (aw, cw) in [
+            (120.0, 120.0),
+            (120.0, 119.99999),
+            (120.0, 120.00001),
+            (333.3, 333.3),
+        ] {
+            let area = Rect::new(ox, ox * 0.7 + 0.1, aw, aw);
+            for (x, y) in [(5.0, 5.0), (ox + aw - 1.0, ox + aw - 1.0), (900.0, 900.0)] {
+                d.move_to(x, y);
+                let r = d.card_image(cw, cw, area).unwrap().rect;
+                assert!(r.x.is_finite() && r.y.is_finite());
+                if cw <= aw - 0.001 {
+                    assert!(r.x >= area.x && r.y >= area.y);
+                }
+            }
+        }
+    }
+}

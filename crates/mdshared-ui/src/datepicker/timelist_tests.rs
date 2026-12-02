@@ -1023,3 +1023,40 @@ fn datepicker_time_list_sheet() {
         }
     }
 }
+
+#[test]
+fn replacing_the_list_settings_closes_an_open_list_so_a_row_commits_what_it_shows() {
+    let mut picker = with_time(9, 0, full().with_step(15));
+    open(&mut picker);
+    assert!(picker.time_list_open());
+    let picker = picker.with_time_list(full().with_step(30));
+    assert!(!picker.time_list_open(), "the old rows are gone");
+    // Opened again, every row commits the time it shows.
+    let mut picker = picker;
+    open(&mut picker);
+    let items = picker.time_menu().unwrap().items.clone();
+    for (i, item) in items.iter().enumerate().skip(1) {
+        let mut p = with_time(9, 0, full().with_step(30));
+        open(&mut p);
+        let row = p.time_menu().unwrap().row_rect(i);
+        p.press(R, AREA, row.cx(), row.cy(), today(), &Labels::english());
+        let shown = p.time().map(|t| p.time_list().unwrap().format(t));
+        if p.time() != Some(t(9, 0)) {
+            assert_eq!(shown.as_deref(), Some(item.label.as_str()));
+        }
+    }
+}
+
+#[test]
+fn setting_another_time_closes_an_open_list_and_the_same_time_keeps_it() {
+    let mut picker = with_time(9, 0, full());
+    open(&mut picker);
+    picker.set_time(Some(t(9, 0)));
+    assert!(picker.time_list_open(), "the same time changes nothing");
+    picker.set_time(Some(t(14, 30)));
+    assert!(!picker.time_list_open());
+    // Enter cannot restore the old time from a list that is gone.
+    assert_eq!(picker.time(), Some(t(14, 30)));
+    open(&mut picker);
+    assert_eq!(highlighted(&picker), Some(1 + 14 * 4 + 2));
+}

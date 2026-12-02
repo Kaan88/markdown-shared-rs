@@ -449,3 +449,24 @@ fn the_accessibility_node_expands_with_the_menu() {
     rig.key(KeyName::Escape, Mods::default(), false);
     assert_eq!(node(&rig).is_expanded(), Some(false));
 }
+
+#[test]
+fn an_open_menu_takes_the_menu_key_and_text_and_a_closed_one_does_not() {
+    let mut rig = Rig::new();
+    let events = [
+        Event::MenuKey {
+            mods: Mods::default(),
+            repeat: false,
+        },
+        Event::Text("a".into()),
+        Event::Preedit(None),
+    ];
+    for e in &events {
+        assert_eq!(rig.send(true, e.clone()).0, InputOutcome::Unused);
+    }
+    rig.open();
+    for e in &events {
+        assert_eq!(rig.send(true, e.clone()).0, InputOutcome::Taken);
+    }
+    assert!(rig.menu.is_some());
+}
