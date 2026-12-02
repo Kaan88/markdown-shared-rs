@@ -979,3 +979,115 @@ fn an_offer_carries_the_size_the_manifest_states() {
     let o = win_offer(&ALONE, &sized, &current).unwrap().unwrap();
     assert_eq!(o.app.size(), Some(5));
 }
+
+// Cargo's detection, on folders built by hand.
+const CARGO_TAG: &str = "Signature: 8a477f597d28d172789f06886806bc55\n# This file is a cache directory tag created by cargo.\n# For information about cache directory tags see https://bford.info/cachedir/\n";
+
+fn cargo_scratch(name: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("mdshared-cargo-{name}-{}", std::process::id()));
+    _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn cargo_tagged(root: &std::path::Path, tag: &str) {
+    std::fs::write(root.join("CACHEDIR.TAG"), tag).unwrap();
+}
+
+#[test]
+fn a_genuine_cargo_layout_with_cargos_tag_counts_as_built() {
+    let root = cargo_scratch("genuine");
+    cargo_tagged(&root, CARGO_TAG);
+    for sub in [
+        "release",
+        "debug",
+        "release/deps",
+        "debug/examples",
+        "x86_64-pc-windows-msvc/release",
+        "x86_64-pc-windows-msvc/debug/deps",
+        "debug/build/pkg/0123abcd/out",
+    ] {
+        let dir = root.join(sub);
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(cargo_built(&dir), "{sub}");
+    }
+    // A custom profile counts when it holds cargo's `.fingerprint`, and not otherwise.
+    let dist = root.join("dist");
+    std::fs::create_dir_all(&dist).unwrap();
+    assert!(!cargo_built(&dist));
+    std::fs::create_dir_all(dist.join(".fingerprint")).unwrap();
+    assert!(cargo_built(&dist));
+    _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_tag_planted_two_levels_above_an_install_does_not_disable_updates() {
+    let root = cargo_scratch("planted");
+    cargo_tagged(&root, CARGO_TAG);
+    let install = root.join("Apps").join("Tool");
+    std::fs::create_dir_all(&install).unwrap();
+    assert!(!cargo_built(&install));
+    assert!(!cargo_built(&root.join("Apps")));
+    // Even right above it, a folder not in cargo's layout is an install.
+    cargo_tagged(&root.join("Apps"), CARGO_TAG);
+    assert!(!cargo_built(&install));
+    // And a folder only named like cargo's, with no tag above it, is an install too.
+    let lone = cargo_scratch("lone").join("release");
+    std::fs::create_dir_all(&lone).unwrap();
+    assert!(!cargo_built(&lone));
+    _ = std::fs::remove_dir_all(&root);
+    _ = std::fs::remove_dir_all(lone.parent().unwrap());
+}
+
+#[test]
+fn a_tag_without_cargos_exact_signature_does_not_count() {
+    let root = cargo_scratch("signature");
+    let dir = root.join("release");
+    std::fs::create_dir_all(&dir).unwrap();
+    for tag in [
+        "created by cargo",
+        "Signature: 00000000000000000000000000000000\n# This file is a cache directory tag created by cargo.\n",
+        "Signature: 8a477f597d28d172789f06886806bc55\n# written by someone else\n",
+        "# This file is a cache directory tag created by cargo.\nSignature: 8a477f597d28d172789f06886806bc55\n",
+        "",
+    ] {
+        cargo_tagged(&root, tag);
+        assert!(!cargo_built(&dir), "{tag:?}");
+    }
+    cargo_tagged(&root, &CARGO_TAG.replace('\n', "\r\n"));
+    assert!(cargo_built(&dir), "CRLF line ends");
+    _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_folder_named_like_the_tag_is_not_read() {
+    let root = cargo_scratch("folder");
+    let dir = root.join("release");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::create_dir_all(root.join("CACHEDIR.TAG")).unwrap();
+    assert!(!cargo_built(&dir));
+    assert_eq!(read_tag_header(&root.join("CACHEDIR.TAG"), 256), None);
+    _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_large_tag_file_is_read_only_up_to_the_bound() {
+    let root = cargo_scratch("large");
+    let dir = root.join("release");
+    std::fs::create_dir_all(&dir).unwrap();
+    // Cargo's text sits after more than the bound of padding: not detected, and not read in full.
+    let big = format!("{}\n{CARGO_TAG}", "x".repeat(10_000));
+    cargo_tagged(&root, &big);
+    let (head, n) = read_tag_header(&root.join("CACHEDIR.TAG"), CARGO_TAG_READ_LIMIT).unwrap();
+    assert_eq!(
+        (head.len(), n),
+        (CARGO_TAG_READ_LIMIT as usize, CARGO_TAG_READ_LIMIT as usize)
+    );
+    assert!(!cargo_built(&dir));
+    // Cargo's text first and a large file after it: the header is enough.
+    cargo_tagged(&root, &format!("{CARGO_TAG}{}", "x".repeat(10_000)));
+    let (_, n) = read_tag_header(&root.join("CACHEDIR.TAG"), CARGO_TAG_READ_LIMIT).unwrap();
+    assert_eq!(n, CARGO_TAG_READ_LIMIT as usize);
+    assert!(cargo_built(&dir));
+    _ = std::fs::remove_dir_all(&root);
+}

@@ -180,7 +180,8 @@ impl Files {
 }
 
 /// This process's executable (and the engine beside it, there or not), when this copy can update
-/// itself: the folder is not a cargo build's output.
+/// itself: the folder is not a cargo build's output (see `cargo_built`: cargo's layout under a
+/// target directory that carries cargo's own tag).
 #[cfg(windows)]
 pub fn installed_files(app: &App) -> Option<Files> {
     let exe = std::env::current_exe().ok()?;
@@ -207,22 +208,80 @@ pub fn installed_files(app: &App) -> Option<Files> {
     })
 }
 
-/// Whether `dir` is where cargo put a binary: the old `release`, `debug` and `deps` folders, or
-/// any folder under a cargo target or build directory. Cargo 1.100's new layout keeps test and
-/// build binaries in `build/<package>/<hash>/out`, and `CARGO_TARGET_DIR` may name anything, so
-/// the folder names are not enough: cargo marks every directory it owns with a `CACHEDIR.TAG`
-/// that says it was created by cargo, and the walk looks for that one in each ancestor.
-#[cfg(windows)]
+/// The first line of the `CACHEDIR.TAG` cargo writes at the top of a target or build directory.
+#[cfg(any(windows, test))]
+const CARGO_TAG_SIGNATURE: &str = "Signature: 8a477f597d28d172789f06886806bc55";
+
+/// How much of a candidate `CACHEDIR.TAG` is read. Cargo's own is about a hundred bytes, so a
+/// longer file is not cargo's and the rest of it is never read.
+#[cfg(any(windows, test))]
+const CARGO_TAG_READ_LIMIT: u64 = 256;
+
+/// Whether `dir` is where cargo put a binary. Two things must both hold: the folder sits in
+/// cargo's output layout, and the target directory above that layout carries cargo's own
+/// `CACHEDIR.TAG`. The layouts are `<profile>`, `<profile>/deps`, `<profile>/examples` and, since
+/// cargo 1.100 keeps test and build binaries there, `<profile>/build/<package>/<hash>/out`, with
+/// the profile folder either directly in the target directory or one folder lower, in
+/// `<target-triple>`. A profile named `release` or `debug` needs nothing more; a custom profile
+/// has to hold cargo's `.fingerprint` folder, so an arbitrary folder name does not count. The tag
+/// is looked for only in the target directory itself (the profile folder's parent, or that
+/// parent's parent for a target triple), never in every ancestor: a tag planted higher up a
+/// volume cannot turn off the updates of a program installed below it, and a folder that only
+/// happens to be called `release` is not cargo's output either, when no cargo tag is above it.
+#[cfg(any(windows, test))]
 fn cargo_built(dir: &std::path::Path) -> bool {
-    let named = dir
-        .file_name()
-        .and_then(|n| n.to_str())
-        .is_some_and(|n| matches!(n, "release" | "debug" | "deps"));
-    named
-        || dir.ancestors().any(|d| {
-            std::fs::read_to_string(d.join("CACHEDIR.TAG"))
-                .is_ok_and(|tag| tag.contains("created by cargo"))
-        })
+    let name = |p: &std::path::Path| p.file_name().and_then(|n| n.to_str()).map(str::to_owned);
+    // The profile folder: `dir` itself, one level up from deps and examples, or four above `out`.
+    let profile = match name(dir).as_deref() {
+        Some("deps" | "examples") => dir.parent(),
+        Some("out") => dir
+            .parent()
+            .and_then(|p| p.parent())
+            .and_then(|p| p.parent())
+            .filter(|p| name(p).as_deref() == Some("build"))
+            .and_then(|p| p.parent()),
+        _ => Some(dir),
+    };
+    let Some(profile) = profile else { return false };
+    let named = matches!(name(profile).as_deref(), Some("release" | "debug"));
+    if !named && !profile.join(".fingerprint").is_dir() {
+        return false;
+    }
+    let Some(target) = profile.parent() else {
+        return false;
+    };
+    // `<target>/<profile>` or `<target>/<triple>/<profile>`.
+    has_cargo_tag(target) || target.parent().is_some_and(has_cargo_tag)
+}
+
+/// Whether `dir` holds a `CACHEDIR.TAG` that starts the way cargo's does: the signature line,
+/// then the comment that says cargo created it. Only a regular file counts (checked on the open
+/// handle, so a folder or a device of that name is not read), and at most
+/// [`CARGO_TAG_READ_LIMIT`] bytes of it are read.
+#[cfg(any(windows, test))]
+fn has_cargo_tag(dir: &std::path::Path) -> bool {
+    read_tag_header(&dir.join("CACHEDIR.TAG"), CARGO_TAG_READ_LIMIT).is_some_and(|(head, _)| {
+        let text = String::from_utf8_lossy(&head);
+        let mut lines = text.lines();
+        lines.next() == Some(CARGO_TAG_SIGNATURE)
+            && lines.next().is_some_and(|l| {
+                l.starts_with("# This file is a cache directory tag created by cargo")
+            })
+    })
+}
+
+/// The first `limit` bytes of the regular file at `path` and how many bytes were read, or `None`
+/// when it is not there, not readable, or not a regular file.
+#[cfg(any(windows, test))]
+fn read_tag_header(path: &std::path::Path, limit: u64) -> Option<(Vec<u8>, usize)> {
+    use std::io::Read;
+    let file = std::fs::File::open(path).ok()?;
+    if !file.metadata().ok()?.is_file() {
+        return None;
+    }
+    let mut head = Vec::new();
+    let n = file.take(limit).read_to_end(&mut head).ok()?;
+    Some((head, n))
 }
 
 /// The AppImage this process runs from, when Linux can verify the runtime's open file and
