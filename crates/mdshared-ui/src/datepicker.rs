@@ -33,17 +33,31 @@
 //! closes it and may go on ([`Outcome::ClosedOutside`]), a press on the field closes it and
 //! goes no further.
 //!
+//! # The time list
+//!
+//! A picker given a [`TimeList`] ([`DatePicker::with_time_list`]) draws its time field like a
+//! [`dropdown`](crate::dropdown) field and opens a list of times (every 15 minutes, or the step
+//! chosen) under it, on a 24-hour or a 12-hour clock, scrolled to and highlighting the current
+//! time. It can also show an "Add a time" link while there is no time, and a "No time" row that
+//! takes the time away. All of that is opt in and is described in the [`timelist`] module's
+//! text; a picker not given a `TimeList` is the picker described above, unchanged.
+//!
 //! Deliberately not here: time zones (a date and a time here are wall-clock values with no
 //! offset), calendars other than the Gregorian (no Hijri, Hebrew, Japanese eras or week
-//! numbers), seconds, a 12-hour clock, typing a date into the field (the field is read-only;
-//! the calendar is how a date is chosen), ranges of dates, and disabled or marked days.
+//! numbers), seconds, typing a date into the field (the field is read-only; the calendar is how
+//! a date is chosen), ranges of dates, and disabled or marked days. A 12-hour clock is only the
+//! time list's way of showing the time: the keys still type and step the 24-hour clock's hours.
 //!
 //! The sheet is `cargo test -p mdshared-ui datepicker_sheet -- --ignored`, which writes
-//! `target/specimen/datepicker.png` and `datepicker-150.png`, light beside dark.
+//! `target/specimen/datepicker.png` and `datepicker-150.png`, light beside dark. The time
+//! list's is `datepicker_time_list_sheet`, which writes
+//! `target/specimen/datepicker-time-list-{light,dark}[-150].png`.
 
 mod date;
+mod timelist;
 
 pub use date::{Date, Time, days_in_month, is_leap};
+pub use timelist::{DEFAULT_STEP, MAX_STEP, TIME_LIST_W, TimeList, draw_time_list};
 
 use crate::controls::field::{self, FramedField, Hit};
 use crate::flyout::{self, Flyout};
@@ -52,6 +66,7 @@ use crate::gfx::{Face, Painter, Rect};
 use crate::glyph;
 use crate::keys::{KeyName, Mods};
 use crate::layout::{Flex, Item};
+use crate::menu::Menu;
 use crate::theme::Palette;
 
 /// The side of one day's square in the calendar.
@@ -413,6 +428,12 @@ pub struct DatePicker {
     part: TimePart,
     /// The first digit typed into the time part, waiting for the second.
     typed: Option<u8>,
+    /// The time list's settings, when the picker has them ([`DatePicker::with_time_list`]).
+    times: Option<TimeList>,
+    /// The open time list.
+    list: Option<Menu<usize>>,
+    /// The time of day the caller last gave ([`DatePicker::set_now`]).
+    now: Time,
 }
 
 impl DatePicker {
@@ -425,6 +446,9 @@ impl DatePicker {
             popup: None,
             part: TimePart::Hour,
             typed: None,
+            times: None,
+            list: None,
+            now: Time::default(),
         }
     }
 
@@ -454,6 +478,9 @@ impl DatePicker {
     pub fn set_time(&mut self, time: Option<Time>) {
         self.time = time;
         self.typed = None;
+        if time.is_none() {
+            self.list = None;
+        }
     }
 
     /// The part of the time field the keys change.
@@ -461,9 +488,9 @@ impl DatePicker {
         self.part
     }
 
-    /// Whether the calendar is open.
+    /// Whether the calendar is open, or the time list ([`DatePicker::time_list_open`]).
     pub fn is_open(&self) -> bool {
-        self.popup.is_some()
+        self.popup.is_some() || self.list.is_some()
     }
 
     /// The open calendar's model.
@@ -479,14 +506,17 @@ impl DatePicker {
 
     /// The date field's and the time field's rectangles in `r`, the picker's whole rectangle:
     /// the time field [`TIME_W`] wide at the right when there is one, and `None` for it when
-    /// there is not.
+    /// there is not. With a [`TimeList`] the cell is [`TIME_LIST_W`] wide, and a picker with no
+    /// time has it too when the list has an "Add a time" link: the link's place.
     pub fn parts(&self, r: Rect) -> (Rect, Option<Rect>) {
-        if self.time.is_none() {
-            return (r, None);
-        }
+        let w = match &self.times {
+            Some(t) if self.time.is_some() || t.add_label().is_some() => TIME_LIST_W,
+            _ if self.time.is_some() => TIME_W,
+            _ => return (r, None),
+        };
         let cells = Flex::row()
             .gap(TIME_GAP)
-            .layout(r, &[Item::flex(1.0), Item::fixed(TIME_W)]);
+            .layout(r, &[Item::flex(1.0), Item::fixed(w)]);
         (cells[0], Some(cells[1]))
     }
 
@@ -495,6 +525,7 @@ impl DatePicker {
     pub fn open(&mut self, r: Rect, area: Rect, today: Date) {
         let (anchor, _) = self.parts(r);
         self.field.cancel_press();
+        self.list = None;
         let mut f = Flyout::new(anchor, CALENDAR_SIZE).padding(8.0);
         f.place_in(area);
         self.popup = Some((f, Calendar::new(self.date, today)));
@@ -503,6 +534,7 @@ impl DatePicker {
     /// Closes the calendar with nothing changed.
     pub fn close(&mut self) {
         self.popup = None;
+        self.list = None;
         self.field.cancel_press();
     }
 
@@ -530,7 +562,10 @@ impl DatePicker {
     /// ([`Outcome::ClosedOutside`]). Closed, a press on the clear button holds it (the release
     /// clears), one elsewhere on the date field opens the calendar, one on the time field
     /// chooses the hours or the minutes by its half, and one off the picker is
-    /// [`Outcome::Unused`].
+    /// [`Outcome::Unused`]. With a [`TimeList`], an open time list takes the press first (a row
+    /// is picked, [`Outcome::Changed`]; one elsewhere closes it, as for the calendar), and a
+    /// press on the time field opens the list ([`Outcome::Opened`]) or, on the "Add a time"
+    /// link, adds a time and opens it ([`Outcome::Changed`]).
     pub fn press(
         &mut self,
         r: Rect,
@@ -540,6 +575,9 @@ impl DatePicker {
         today: Date,
         labels: &Labels,
     ) -> Outcome {
+        if self.list.is_some() {
+            return self.press_list(r, x, y);
+        }
         if let Some((f, mut cal)) = self.popup {
             return match f.pointer_down(x, y) {
                 flyout::Outcome::Inside => {
@@ -578,6 +616,9 @@ impl DatePicker {
         }
         let (date_r, time_r) = self.parts(r);
         if let Some(t) = time_r.filter(|t| t.contains(x, y)) {
+            if self.times.is_some() {
+                return self.open_or_add(r);
+            }
             self.part = if x < t.cx() {
                 TimePart::Hour
             } else {
@@ -617,7 +658,8 @@ impl DatePicker {
         }
     }
 
-    /// A key while the date field has the keyboard. Open, the calendar takes it (Escape closes,
+    /// A key while the date field has the keyboard. An open time list takes every key first (see
+    /// [`DatePicker::time_key`]). Otherwise, with the calendar open, it takes it (Escape closes,
     /// Enter or Space picks); closed, Enter, Space and Alt+Down open the calendar under `r` in
     /// `area`. Tab closes an open calendar and is still [`Outcome::Unused`], so the caller moves
     /// the focus (and redraws); everything else unused is [`Outcome::Unused`].
@@ -630,6 +672,9 @@ impl DatePicker {
         today: Date,
         labels: &Labels,
     ) -> Outcome {
+        if self.list.is_some() {
+            return self.list_key(key, mods);
+        }
         if let Some((f, cal)) = self.popup.as_mut() {
             if *key == KeyName::Tab {
                 // The focus moves on: the calendar closes, and the Tab is the caller's.
@@ -667,7 +712,12 @@ impl DatePicker {
     /// step it round the clock, and digits type it: one digit waits for a second (or is taken
     /// alone when a second could not make a valid number), two make the part and move from the
     /// hours to the minutes. Without a time field, and for any other key, [`Outcome::Unused`].
+    /// While the time list is open it is the list's key: Up and Down move the highlight, Enter
+    /// picks, Escape closes (see the module's "The time list" section).
     pub fn time_key(&mut self, key: &KeyName, mods: Mods) -> Outcome {
+        if self.list.is_some() {
+            return self.list_key(key, mods);
+        }
         let Some(t) = self.time else {
             return Outcome::Unused;
         };
@@ -772,13 +822,17 @@ pub fn draw(
     picker.sync_field(labels);
     let (date_r, time_r) = picker.parts(r);
     let field_look = field::Look {
-        focused: look.date_focused || picker.is_open(),
+        focused: look.date_focused || picker.popup.is_some(),
         disabled: look.disabled,
         pressed_clear: picker.field.clear_held(),
         high_contrast: look.high_contrast,
         ..field::Look::default()
     };
     field::draw(p, pal, date_r, &mut picker.field, field_look, false);
+    if let Some(t) = time_r.filter(|_| picker.times.is_some()) {
+        timelist::draw_cell(p, pal, t, picker, look);
+        return;
+    }
     let Some((t, time)) = time_r.zip(picker.time) else {
         return;
     };

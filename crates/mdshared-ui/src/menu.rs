@@ -368,6 +368,7 @@ pub(crate) enum Around {
     Clear(Rect),
 }
 
+#[derive(Clone)]
 pub struct Menu<T> {
     pub items: Vec<Item<T>>,
     /// Radio marks keyed by row, like `branches`; an absent entry is an ordinary row.
