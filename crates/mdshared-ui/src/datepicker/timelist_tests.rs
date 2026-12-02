@@ -1080,3 +1080,237 @@ fn add_a_time_in_a_rectangle_with_no_room_changes_nothing() {
     assert!(picker.time().is_some());
     assert!(picker.time_list_open());
 }
+
+// ---- the caller-set width of the time list's cell ----
+
+fn sized(w: f32) -> DatePicker {
+    with_time(9, 30, full()).with_time_cell_width(w)
+}
+
+fn same_pixels(a: &Bitmap, b: &Bitmap) -> bool {
+    a.width == b.width && a.pixels == b.pixels
+}
+
+/// Whether any pixel of the 16 px band around the cell's middle, between `x0` and `x1`, is not
+/// the field's fill.
+fn inked(b: &Bitmap, c: Rect, x0: f32, x1: f32) -> bool {
+    (x0 as u32..x1 as u32)
+        .any(|x| (0..16).any(|dy| px(b, x as f32, c.cy() - 8.0 + dy as f32) != LIGHT.field))
+}
+
+#[test]
+fn a_picker_never_given_a_width_keeps_the_default_cell_in_layout_and_pixels() {
+    let plain_picker = with_time(9, 30, full());
+    assert_eq!(plain_picker.time_cell_width(), None);
+    assert_eq!(cell(&plain_picker).w, TIME_LIST_W);
+    // The link's place too.
+    assert_eq!(date_only(full()).parts(R).1.unwrap().w, TIME_LIST_W);
+    // Asking for the default width draws the very same pixels as not asking, in both palettes
+    // and with the keyboard on either part.
+    for pal in [&LIGHT, &DARK] {
+        for part in [TimePart::Hour, TimePart::Minute] {
+            let look = Look {
+                time_focused: true,
+                ring: true,
+                ..Look::default()
+            };
+            let mut a = with_time(9, 30, full());
+            let mut b = with_time(9, 30, full()).with_time_cell_width(TIME_LIST_W);
+            a.part = part;
+            b.part = part;
+            assert!(same_pixels(
+                &drawn(pal, &mut a, look, 1.0),
+                &drawn(pal, &mut b, look, 1.0)
+            ));
+        }
+    }
+}
+
+#[test]
+fn the_default_cell_still_draws_its_text_at_eleven_px() {
+    let mut a = with_time(9, 30, full());
+    let b = drawn(&LIGHT, &mut a, Look::default(), 1.0);
+    let c = cell(&a);
+    assert!(
+        inked(&b, c, c.x + 11.0, c.x + 14.0),
+        "the text begins at 11 px"
+    );
+    assert!(!inked(&b, c, c.x + 3.0, c.x + 10.0), "nothing before it");
+}
+
+#[test]
+fn a_caller_width_sets_the_cell_and_the_date_field_takes_the_rest() {
+    let picker = sized(76.0);
+    assert_eq!(picker.time_cell_width(), Some(76.0));
+    let (date_r, c) = picker.parts(R);
+    let c = c.unwrap();
+    assert_eq!(c.w, 76.0);
+    assert_eq!(c.right(), R.right());
+    assert_eq!(date_r.right() + TIME_GAP, c.x);
+    assert_eq!(date_r.w, R.w - TIME_GAP - 76.0);
+    // A wider one works the same way.
+    assert_eq!(sized(150.0).parts(R).1.unwrap().w, 150.0);
+    // The link's place has the width too, and a picker with no list has none to size.
+    assert_eq!(
+        date_only(full())
+            .with_time_cell_width(76.0)
+            .parts(R)
+            .1
+            .unwrap()
+            .w,
+        76.0
+    );
+    let no_list = DatePicker::new(None)
+        .with_time(t(9, 0))
+        .with_time_cell_width(90.0);
+    assert_eq!(no_list.parts(R).1.unwrap().w, TIME_W);
+    let none = DatePicker::new(None).with_time_cell_width(90.0);
+    assert!(none.parts(R).1.is_none());
+}
+
+#[test]
+fn a_width_below_the_least_is_raised_and_nonsense_is_ignored() {
+    assert_eq!(sized(40.0).parts(R).1.unwrap().w, TIME_LIST_MIN_W);
+    assert_eq!(sized(-5.0).parts(R).1.unwrap().w, TIME_LIST_MIN_W);
+    assert_eq!(sized(0.0).time_cell_width(), Some(TIME_LIST_MIN_W));
+    for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        let p = sized(bad);
+        assert_eq!(p.time_cell_width(), None);
+        assert_eq!(p.parts(R).1.unwrap().w, TIME_LIST_W);
+    }
+    // A cell wider than the row leaves the date field no width, never a negative one.
+    let narrow = Rect::new(0.0, 0.0, 60.0, field::HEIGHT);
+    let (date_r, c) = sized(76.0).parts(narrow);
+    assert!(date_r.w >= 0.0 && c.unwrap().w >= 0.0);
+}
+
+#[test]
+fn a_press_hits_the_narrow_cell_and_misses_where_the_old_cell_reached() {
+    let labels = Labels::english();
+    let mut picker = sized(76.0);
+    let c = cell(&picker);
+    // 90 px from the right edge is inside the default cell (104) but outside a 76 px one.
+    let x = R.right() - 90.0;
+    assert!(x >= R.right() - TIME_LIST_W && x < c.x);
+    picker.press(R, AREA, x, c.cy(), today(), &labels);
+    assert!(
+        !picker.time_list_open(),
+        "the time list does not open there"
+    );
+    picker.close();
+    // The edges of the cell open it.
+    for x in [c.x + 0.5, c.right() - 0.5] {
+        let mut p = sized(76.0);
+        assert_eq!(
+            p.press(R, AREA, x, c.cy(), today(), &labels),
+            Outcome::Opened
+        );
+        assert!(p.time_list_open());
+    }
+    // And the default picker still opens there.
+    let mut old = with_time(9, 30, full());
+    assert_eq!(
+        old.press(R, AREA, x, c.cy(), today(), &labels),
+        Outcome::Opened
+    );
+}
+
+#[test]
+fn the_open_list_is_at_least_as_wide_as_the_narrow_cell_and_sits_under_it() {
+    let mut picker = sized(76.0);
+    open(&mut picker);
+    let c = cell(&picker);
+    let m = picker.time_menu().unwrap().rect();
+    assert!(m.w >= 76.0 - 0.01);
+    assert_eq!(m.x, c.x);
+}
+
+#[test]
+fn every_24_hour_time_fits_the_cell_at_the_least_width() {
+    let mut gfx = Gfx::new();
+    let mut bmp = Bitmap::new(8, 8);
+    let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
+    let mut widest: f32 = 0.0;
+    for h in 0..24u8 {
+        for m in 0..60u8 {
+            let s = TimeList::new().format(t(h, m));
+            widest = widest.max(p.measure(Face::Ui, TEXT, &s));
+        }
+    }
+    assert!(widest <= TIME_LIST_MIN_W - 32.0, "{widest}");
+}
+
+#[test]
+fn the_narrow_cell_draws_the_text_three_px_further_left_and_keeps_the_arrow() {
+    let mut narrow = sized(76.0);
+    let b = drawn(&LIGHT, &mut narrow, Look::default(), 1.0);
+    let c = cell(&narrow);
+    assert!(inked(&b, c, c.x + 8.0, c.x + 11.0), "text starts at 8 px");
+    assert!(
+        inked(&b, c, c.right() - 20.0, c.right() - 10.0),
+        "the arrow"
+    );
+}
+
+#[test]
+fn the_link_and_the_keyboard_highlight_work_in_a_narrow_cell() {
+    let mut picker = date_only(full()).with_time_cell_width(76.0);
+    picker.set_now(t(10, 0));
+    let c = picker.parts(R).1.unwrap();
+    let focus = Look {
+        time_focused: true,
+        ring: true,
+        ..Look::default()
+    };
+    drawn(&LIGHT, &mut picker, focus, 1.0);
+    assert_eq!(
+        picker.press(R, AREA, c.cx(), c.cy(), today(), &Labels::english()),
+        Outcome::Changed
+    );
+    assert!(picker.time().is_some());
+    drawn(&DARK, &mut picker, focus, 1.5);
+}
+
+/// The sheet of the caller's cell width: the default beside 76 px in a 232 px row, the link, the
+/// list open, and a 12-hour clock at 76 and 96. `cargo test -p mdshared-ui
+/// datepicker_time_cell_sheet -- --ignored` writes `target/specimen/datepicker-time-cell-*.png`.
+#[test]
+#[ignore]
+fn datepicker_time_cell_sheet() {
+    let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/specimen");
+    std::fs::create_dir_all(&out).unwrap();
+    let labels = Labels::english();
+    for (pal, name) in [(&LIGHT, "light"), (&DARK, "dark")] {
+        for (scale, suffix) in [(1.0, ""), (1.5, "-150")] {
+            let (w, h) = (520.0, 440.0);
+            let mut bmp = Bitmap::new((w * scale) as u32, (h * scale) as u32);
+            let mut gfx = Gfx::new();
+            let mut p = Painter::new(&mut bmp, &mut gfx, scale);
+            let area = Rect::new(0.0, 0.0, w, h);
+            p.fill(area, pal.page);
+            for (x, y, list, width) in [
+                (16.0, 16.0, full(), None),
+                (16.0, 62.0, full(), Some(76.0)),
+                (270.0, 16.0, full().with_twelve_hour(true), Some(76.0)),
+                (270.0, 62.0, full().with_twelve_hour(true), Some(96.0)),
+            ] {
+                let r = Rect::new(x, y, 232.0, field::HEIGHT);
+                let mut pk = with_time(9, 30, list);
+                if let Some(w) = width {
+                    pk = pk.with_time_cell_width(w);
+                }
+                draw(&mut p, pal, r, &mut pk, &labels, Look::default());
+            }
+            let rl = Rect::new(16.0, 108.0, 232.0, field::HEIGHT);
+            let mut link = date_only(full()).with_time_cell_width(76.0);
+            draw(&mut p, pal, rl, &mut link, &labels, Look::default());
+            let ro = Rect::new(16.0, 154.0, 232.0, field::HEIGHT);
+            let mut open_p = with_time(9, 30, full()).with_time_cell_width(76.0);
+            open_p.open_time_list(ro);
+            draw(&mut p, pal, ro, &mut open_p, &labels, Look::default());
+            draw_time_list(&mut p, pal, &mut open_p, area);
+            bmp.write_png(&out.join(format!("datepicker-time-cell-{name}{suffix}.png")))
+                .unwrap();
+        }
+    }
+}
