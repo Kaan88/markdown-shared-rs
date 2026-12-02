@@ -1579,3 +1579,198 @@ fn a_terracotta_accent_gives_an_info_bar_one_hue_family_for_border_glyph_and_fil
         }
     }
 }
+
+/// A reader banner with a message of a few lines, as mdmail draws them.
+fn remote_images() -> InfoBar {
+    InfoBar::new(
+        Severity::Warning,
+        "Remote images are blocked",
+        "This message loads pictures from the sender's servers, which tells them you opened it. \
+         Load them only if you trust the sender.",
+    )
+    .action_with(1, "Load images", ActionKind::Secondary)
+    .action_with(2, "Always for this sender", ActionKind::Subtle)
+}
+
+#[test]
+fn side_actions_sit_beside_a_wrapped_message_centred_on_it_and_left_of_the_close_button() {
+    let (mut bmp, mut gfx) = scratch();
+    let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
+    let side = remote_images().side_actions(true);
+    let below = remote_images();
+    let w = 760.0;
+    let r = Rect::new(10.0, 20.0, w, side.height(&mut p, w));
+    assert!(side.actions_beside(&mut p, r));
+    assert!(!side.actions_inline(&mut p, r), "not the title row");
+    let parts = side.parts(&mut p, r);
+    let close = parts.close.unwrap();
+    let last = parts.actions.last().unwrap().1;
+    assert!(
+        (last.right() - (close.x - 4.0)).abs() < 0.01,
+        "ends before the close button"
+    );
+    // One row, the gap apart, centred on the text block (title and message).
+    let ys: Vec<f32> = parts.actions.iter().map(|(_, a)| a.y).collect();
+    assert!(ys.iter().all(|y| *y == ys[0]));
+    let l = side.layout(&mut p, r);
+    let text_top = r.y + PAD;
+    let text_bottom = l.message.bottom();
+    assert!(
+        text_bottom - text_top > ACTION_H,
+        "the message wraps to more lines"
+    );
+    let mid = (text_top + text_bottom) / 2.0;
+    assert!(
+        (parts.actions[0].1.cy() - mid).abs() < 0.01,
+        "centred on the text"
+    );
+    // The message wraps narrower, to the left of the first button.
+    assert!(l.message.right() + GAP <= parts.actions[0].1.x + 0.01);
+    // Shorter than the same bar with its actions on a bottom row.
+    assert!(side.height(&mut p, w) < below.height(&mut p, w));
+    for (id, a) in &parts.actions {
+        assert!(a.bottom() <= r.bottom() - PAD + 0.01, "inside the card");
+        assert_eq!(side.hit(&mut p, r, a.cx(), a.cy()), Some(Hit::Action(*id)));
+    }
+}
+
+#[test]
+fn side_actions_fall_back_to_the_bottom_row_when_the_text_would_lose_its_room() {
+    let (mut bmp, mut gfx) = scratch();
+    let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
+    let side = remote_images().side_actions(true);
+    let below = remote_images();
+    for w in [300.0, 420.0] {
+        let r = Rect::new(0.0, 0.0, w, side.height(&mut p, w));
+        assert!(!side.actions_beside(&mut p, r), "too narrow at {w}");
+        assert_eq!(side.height(&mut p, w), below.height(&mut p, w));
+        assert_eq!(side.parts(&mut p, r), below.parts(&mut p, r));
+    }
+    // Wide enough for the column, but the narrowed message would make the bar taller than the
+    // bottom row does: the bottom row.
+    let spam = InfoBar::new(
+        Severity::Error,
+        "This might be spam",
+        "It came from an address that has never written to you, and the link text does not          match where the links go.",
+    )
+    .action_with(1, "Not spam", ActionKind::Secondary)
+    .action_with(2, "Move to Junk", ActionKind::Accent);
+    let spam_side = spam.clone().side_actions(true);
+    let r = Rect::new(0.0, 0.0, 440.0, spam_side.height(&mut p, 440.0));
+    assert!(!spam_side.actions_beside(&mut p, r));
+    assert_eq!(spam_side.parts(&mut p, r), spam.parts(&mut p, r));
+    for w in [300.0, 440.0, 600.0, 760.0, 1200.0] {
+        assert!(
+            spam_side.height(&mut p, w) <= spam.height(&mut p, w),
+            "never taller at {w}"
+        );
+    }
+    // A slot or no actions: as without the flag.
+    let slotted = remote_images().slot(24.0);
+    let r = Rect::new(0.0, 0.0, 760.0, slotted.height(&mut p, 760.0));
+    let slotted_side = slotted.clone().side_actions(true);
+    assert!(!slotted_side.actions_beside(&mut p, r));
+    assert_eq!(slotted_side.parts(&mut p, r), slotted.parts(&mut p, r));
+    let bare = sample().side_actions(true);
+    let r = Rect::new(0.0, 0.0, 760.0, bare.height(&mut p, 760.0));
+    assert!(!bare.actions_beside(&mut p, r));
+    assert_eq!(bare.height(&mut p, 760.0), sample().height(&mut p, 760.0));
+}
+
+#[test]
+fn side_actions_leave_a_one_line_inline_bar_on_its_title_row() {
+    let (mut bmp, mut gfx) = scratch();
+    let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
+    let one_line = || {
+        InfoBar::new(Severity::Info, "Update available", "")
+            .action_with(1, "Install", ActionKind::Accent)
+            .action_with(2, "Later", ActionKind::Subtle)
+            .inline_actions(true)
+    };
+    let both = one_line().side_actions(true);
+    let r = Rect::new(0.0, 0.0, 720.0, both.height(&mut p, 720.0));
+    assert!(both.actions_inline(&mut p, r));
+    assert!(!both.actions_beside(&mut p, r));
+    assert_eq!(both.parts(&mut p, r), one_line().parts(&mut p, r));
+    assert_eq!(both.height(&mut p, 720.0), one_line().height(&mut p, 720.0));
+}
+
+#[test]
+fn side_actions_draw_nothing_outside_the_card_and_take_nonsense_sizes() {
+    let bar = remote_images().side_actions(true).overflow_after(1);
+    let (mut bmp, mut gfx) = scratch();
+    let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
+    for w in [f32::NAN, f32::INFINITY, -5.0, 0.0, 1.0] {
+        let h = bar.height(&mut p, w);
+        assert!(h.is_finite() && h >= 0.0, "height at {w}");
+    }
+    // The "..." button is in the column too, and the menu hangs from it.
+    let r = Rect::new(0.0, 0.0, 760.0, bar.height(&mut p, 760.0));
+    assert!(bar.actions_beside(&mut p, r));
+    let parts = bar.parts(&mut p, r);
+    assert_eq!(parts.actions.last().unwrap().0, OVERFLOW_ID);
+    assert!(bar.overflow_menu(&mut p, r).is_some());
+    for pal in [&LIGHT, &DARK] {
+        let below = r.bottom().ceil() + 1.0;
+        let h = below as u32 + 20;
+        let shot = shot(pal, 780, h, |p| draw_infobar(p, pal, r, &bar, None));
+        let outside = Rect::new(0.0, below, 780.0, 20.0);
+        assert_eq!(
+            count_in(&shot, outside, pal.page, 0),
+            780 * 20,
+            "below the card"
+        );
+    }
+}
+
+#[test]
+#[ignore]
+fn infobar_side_actions_sheets() {
+    use std::path::Path;
+    const W: f32 = 820.0;
+    let out = |name: &str| {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/specimen")
+            .join(name)
+    };
+    let spam = || {
+        InfoBar::new(
+            Severity::Error,
+            "This might be spam",
+            "It came from an address that has never written to you, and the link text does not \
+             match where the links go.",
+        )
+        .action_with(1, "Not spam", ActionKind::Secondary)
+        .action_with(2, "Move to Junk", ActionKind::Accent)
+    };
+    let bars = |side: bool| {
+        vec![
+            remote_images().side_actions(side),
+            spam().side_actions(side),
+            remote_images().side_actions(side).closable(false),
+        ]
+    };
+    for (scale, sfx) in [(1.0, ""), (1.5, "-150")] {
+        for (pal, theme) in [(&LIGHT, "light"), (&DARK, "dark")] {
+            for (width, wname) in [(W - 60.0, "wide"), (440.0, "narrow")] {
+                let h = 30.0 + 2.0 * 380.0;
+                let mut bmp = Bitmap::new((W * scale) as u32, (h * scale) as u32);
+                let mut gfx = Gfx::new();
+                {
+                    let mut p = Painter::new(&mut bmp, &mut gfx, scale);
+                    p.fill(Rect::new(0.0, 0.0, W, h), pal.page);
+                    for (n, side) in [false, true].into_iter().enumerate() {
+                        let area = Rect::new(30.0, 30.0 + n as f32 * 380.0, width, 360.0);
+                        let list = bars(side);
+                        let rects = stack_layout(&mut p, area, &list);
+                        for (bar, rect) in list.iter().zip(&rects) {
+                            draw_infobar(&mut p, pal, *rect, bar, None);
+                        }
+                    }
+                }
+                bmp.write_png(&out(&format!("infobar-side-{wname}-{theme}{sfx}.png")))
+                    .unwrap();
+            }
+        }
+    }
+}
