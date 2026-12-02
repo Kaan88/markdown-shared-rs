@@ -703,3 +703,391 @@ fn the_keyboard_does_not_open_the_overflow_menu_of_a_form_not_yet_laid_out() {
     assert_eq!(f.activate_slot(i, Slot::More, true), Outcome::None);
     assert!(!f.popup_open(), "no menu hung at the corner of the window");
 }
+
+// ---- the overflow menu with full items, and the reported press ----------------------------------
+
+use crate::menu::{Item, MarkedItem, Menu};
+
+fn mi(item: Item<()>) -> MarkedItem<()> {
+    item.into()
+}
+
+/// A sample list: a disabled first item, a shortcut, a check, a separator before a danger row.
+fn full_items() -> Vec<MarkedItem<()>> {
+    vec![
+        mi(Item::new((), "Reply").enabled(false)),
+        mi(Item::new((), "Make primary").hint("Ctrl+P")),
+        mi(Item::new((), "Show images").checked(true)),
+        mi(Item::new((), "Archive").enabled(false)),
+        mi(Item::new((), "Move to Robin")
+            .sep()
+            .icon(crate::glyph::COPY)),
+        Item::new((), "Remove").sep().danger(),
+    ]
+}
+
+fn page_full() -> T {
+    let mut f = page_with(560.0);
+    f.show_with_controls(
+        FULL,
+        RowControls::new()
+            .button("Edit")
+            .more_items_full(full_items()),
+    );
+    T::with(f)
+}
+
+fn open_full(t: &mut T) -> Rect {
+    let m = t.slot(FULL, Slot::More);
+    assert_eq!(t.click(m), Outcome::Redraw);
+    assert!(t.f.popup_open());
+    t.draw(&LIGHT, 1.0);
+    m
+}
+
+#[test]
+fn the_word_menu_is_the_same_pixels_as_the_menu_built_by_hand_and_as_plain_full_items() {
+    for pal in [&LIGHT, &DARK] {
+        let mut old = T::new();
+        let m = old.slot(FULL, Slot::More);
+        old.click(m);
+        old.draw(pal, 1.0);
+        // The copy of the old code: a plain Menu of Item::new(k, word).
+        let mut by_hand = T::new();
+        by_hand.click(m);
+        let (row, menu) = by_hand.f.menu.take().unwrap();
+        let items = vec![Item::new(0, "Make primary"), Item::new(1, "Remove")];
+        by_hand.f.menu = Some((row, Menu::new(items, m.right(), m.bottom() + 4.0, true)));
+        by_hand.draw(pal, 1.0);
+        assert!(old.bmp.pixels == by_hand.bmp.pixels, "dark {}", pal.dark);
+        drop(menu);
+        // The same words as full items.
+        let mut f = page_with(560.0);
+        f.show_with_controls(
+            FULL,
+            RowControls::new()
+                .pill("Primary")
+                .button("Edit")
+                .more_items_full([
+                    mi(Item::new((), "Make primary")),
+                    mi(Item::new((), "Remove")),
+                ]),
+        );
+        let mut full = T::with(f);
+        full.click(m);
+        full.draw(pal, 1.0);
+        assert!(old.bmp.pixels == full.bmp.pixels, "dark {}", pal.dark);
+    }
+}
+
+#[test]
+fn full_items_are_drawn_with_their_check_separator_danger_and_disabled_ink() {
+    let mut t = page_full();
+    open_full(&mut t);
+    let menu = &t.f.menu.as_ref().unwrap().1;
+    assert!(menu.is_danger(5) && !menu.is_danger(4));
+    assert!(!menu.items[0].enabled && menu.items[2].checked && menu.items[4].separator_before);
+    // The separator makes row 4 sit further below row 3 than row 3 sits below row 2.
+    let gap = |a: usize, b: usize| menu.row_rect(b).y - menu.row_rect(a).y;
+    assert!(gap(3, 4) > gap(2, 3));
+    // The danger row's label is in the error ink; the plain row's is not.
+    let ink = |k: usize, c: Rgb| {
+        let r = menu.row_rect(k);
+        (r.x as usize..r.right() as usize).any(|x| {
+            (r.y as usize..r.bottom() as usize).any(|y| {
+                let p = px(&t.bmp, x as f32, y as f32, 1.0);
+                (0..3).all(|j| (p[j] as i32 - c[j] as i32).abs() <= 24)
+            })
+        })
+    };
+    assert!(ink(5, LIGHT.danger) && !ink(1, LIGHT.danger));
+    // The menu differs from the one of the same words.
+    let mut plain = T::new();
+    let m = plain.slot(FULL, Slot::More);
+    plain.click(m);
+    plain.draw(&LIGHT, 1.0);
+    assert!(plain.bmp.pixels != t.bmp.pixels);
+}
+
+#[test]
+fn a_full_item_is_chosen_by_click_and_reports_its_index_in_the_callers_list() {
+    for (k, label) in [
+        (1usize, "Make primary"),
+        (2, "Show images"),
+        (4, "Move"),
+        (5, "Remove"),
+    ] {
+        let mut t = page_full();
+        open_full(&mut t);
+        let r = t.f.menu.as_ref().unwrap().1.row_rect(k);
+        assert!(
+            t.f.menu.as_ref().unwrap().1.items[k]
+                .label
+                .starts_with(label)
+        );
+        t.f.press(r.cx(), r.cy(), NONE, 1);
+        assert_eq!(t.f.release(r.cx(), r.cy()), Outcome::Action(FULL));
+        assert!(!t.f.popup_open());
+        assert_eq!(
+            t.f.take_control_press(),
+            Some(ControlPress {
+                id: FULL,
+                slot: Slot::More,
+                item: Some(k)
+            })
+        );
+    }
+}
+
+#[test]
+fn a_disabled_full_item_cannot_be_chosen_by_click_or_key() {
+    let mut t = page_full();
+    open_full(&mut t);
+    for k in [0usize, 3] {
+        let r = t.f.menu.as_ref().unwrap().1.row_rect(k);
+        t.f.press(r.cx(), r.cy(), NONE, 1);
+        let o = t.f.release(r.cx(), r.cy());
+        assert_ne!(o, Outcome::Action(FULL), "row {k}");
+        assert_eq!(t.f.take_control_press(), None);
+        if !t.f.popup_open() {
+            open_full(&mut t);
+        }
+    }
+    // By key: Down from the top skips both disabled rows; Enter never lands on them.
+    let mut t = page_full();
+    t.f.focus_row(FULL);
+    t.tab(false);
+    t.tab(false);
+    assert_eq!(t.key(KeyName::Enter), Outcome::Redraw);
+    t.draw(&LIGHT, 1.0);
+    let mut seen = Vec::new();
+    for _ in 0..8 {
+        seen.push(t.f.menu.as_ref().unwrap().1.hover.unwrap());
+        t.key(KeyName::Down);
+    }
+    assert!(seen.iter().all(|k| ![0, 3].contains(k)), "{seen:?}");
+    assert!(seen.contains(&5) && seen.contains(&1));
+}
+
+#[test]
+fn opening_by_key_lights_the_first_item_that_can_be_chosen_and_enter_chooses_it() {
+    let mut t = page_full();
+    t.f.focus_row(FULL);
+    t.tab(false);
+    t.tab(false);
+    assert_eq!(t.f.focus_slot(), Some((FULL, Slot::More)));
+    assert_eq!(t.key(KeyName::Space), Outcome::Redraw);
+    assert_eq!(
+        t.f.menu.as_ref().unwrap().1.hover,
+        Some(1),
+        "not the disabled 0"
+    );
+    t.draw(&LIGHT, 1.0);
+    assert_eq!(t.key(KeyName::Enter), Outcome::Action(FULL));
+    assert_eq!(t.f.take_control_press().unwrap().item, Some(1));
+    // Up from the lit first row goes round to the last choosable one.
+    t.key(KeyName::Enter);
+    t.draw(&LIGHT, 1.0);
+    t.key(KeyName::Up);
+    assert_eq!(t.f.menu.as_ref().unwrap().1.hover, Some(5));
+}
+
+#[test]
+fn more_items_full_gives_labels_to_the_accessor_replaces_other_modes_and_none_takes_it_away() {
+    let c = RowControls::new().more_items_full(full_items());
+    assert_eq!(c.more_items().len(), 6);
+    assert_eq!(c.more_items()[5], "Remove");
+    assert!(!c.is_more_reported());
+    assert_eq!(c, RowControls::new().more_items_full(full_items()));
+    assert_ne!(
+        c,
+        RowControls::new().more_items_full(full_items().into_iter().skip(1))
+    );
+    let c = c.more(&["A"]);
+    assert_eq!(c.more_items(), ["A"]);
+    let c = c.more_items_full(Vec::<MarkedItem<()>>::new());
+    assert!(c.more_items().is_empty());
+    let mut f = page_with(560.0);
+    f.show_with_controls(MORE_ONLY, c);
+    let t = T::with(f);
+    assert_eq!(t.slot(MORE_ONLY, Slot::More).w, 0.0, "no items, no button");
+    // Items that are all disabled: the button is there, the menu opens, nothing is chosen.
+    let mut f = page_with(560.0);
+    f.show_with_controls(
+        MORE_ONLY,
+        RowControls::new().more_items_full([mi(Item::new((), "Reply").enabled(false))]),
+    );
+    let mut t = T::with(f);
+    let m = t.slot(MORE_ONLY, Slot::More);
+    assert!(m.w > 0.0);
+    assert_eq!(t.click(m), Outcome::Redraw);
+    t.draw(&LIGHT, 1.0);
+    assert_eq!(t.key(KeyName::Enter), Outcome::Redraw);
+    assert_eq!(t.f.take_control_press(), None);
+}
+
+#[test]
+fn a_reported_overflow_button_is_drawn_as_ever_and_gives_the_press_and_no_menu() {
+    let mut f = page_with(560.0);
+    f.show_with_controls(
+        FULL,
+        RowControls::new()
+            .pill("Primary")
+            .button("Edit")
+            .more_reported(),
+    );
+    let mut t = T::with(f);
+    assert!(t.f.take_control_press().is_none());
+    let m = t.slot(FULL, Slot::More);
+    assert_eq!(
+        (m.w, m.h),
+        (TRAILING_MORE_W, super::CONTROL_H),
+        "the slot is where it was"
+    );
+    let old = T::new();
+    assert_eq!(old.slot(FULL, Slot::More), m);
+    // The button is drawn the same as the word menu's, dots and all.
+    let at = |t: &T| px(&t.bmp, m.cx(), m.cy(), 1.0);
+    assert_eq!(at(&t), at(&old));
+    for pal in [&LIGHT, &DARK] {
+        t.draw(pal, 1.0);
+        let ink = (m.x as usize..m.right() as usize)
+            .filter(|&x| px(&t.bmp, x as f32, m.cy(), 1.0) != px(&t.bmp, m.x + 1.0, m.cy(), 1.0))
+            .count();
+        assert!(ink >= 3);
+    }
+    // A click presses it: an action, the press, no menu.
+    assert_eq!(t.click(m), Outcome::Action(FULL));
+    assert!(!t.f.popup_open());
+    assert_eq!(
+        t.f.take_control_press(),
+        Some(ControlPress {
+            id: FULL,
+            slot: Slot::More,
+            item: None
+        })
+    );
+    assert_eq!(t.f.take_control_press(), None, "once");
+    // Keys: Tab to it (the first Tab only shows the keyboard), Enter and Space each press it.
+    t.f.focus_row(FULL);
+    for _ in 0..3 {
+        if t.f.focus_slot() != Some((FULL, Slot::More)) {
+            t.tab(false);
+        }
+    }
+    assert_eq!(t.f.focus_slot(), Some((FULL, Slot::More)));
+    for key in [KeyName::Enter, KeyName::Space] {
+        assert_eq!(t.key(key), Outcome::Action(FULL));
+        assert_eq!(t.f.take_control_press().unwrap().item, None);
+        assert!(!t.f.popup_open());
+    }
+    // The application opening its menu is refused: there is none of the form's.
+    assert!(!t.f.open_more(FULL));
+    assert!(!t.f.popup_open());
+    assert!(RowControls::new().more_reported().is_more_reported());
+    assert!(RowControls::new().more_reported().more_items().is_empty());
+    assert!(
+        !RowControls::new()
+            .more_reported()
+            .more(&["A"])
+            .is_more_reported()
+    );
+    assert_ne!(RowControls::new().more_reported(), RowControls::new());
+}
+
+#[test]
+fn the_tab_order_is_the_same_for_a_reported_and_a_full_overflow_button() {
+    for c in [
+        RowControls::new()
+            .pill("P")
+            .pill_pressable(true)
+            .button("Edit")
+            .more_reported(),
+        RowControls::new()
+            .pill("P")
+            .pill_pressable(true)
+            .button("Edit")
+            .more_items_full(full_items()),
+    ] {
+        let mut f = page_with(560.0);
+        f.show_with_controls(FULL, c);
+        let mut t = T::with(f);
+        t.f.focus_row(FULL);
+        t.tab(false);
+        let mut order = vec![t.f.focus_slot().unwrap().1];
+        for _ in 0..2 {
+            t.tab(false);
+            order.push(t.f.focus_slot().unwrap().1);
+        }
+        assert_eq!(order, [Slot::Pill, Slot::Button, Slot::More]);
+        // Past the last stop, Tab leaves the row.
+        t.tab(false);
+        assert_ne!(t.f.focus_slot().map(|(id, _)| id), Some(FULL));
+    }
+}
+
+#[test]
+fn nonsense_full_items_do_not_panic() {
+    let mut odd = Vec::new();
+    for label in ["", "   ", "&&&", "a\nb", "x".repeat(600).as_str()] {
+        odd.push(mi(Item::new((), label).sep().hint("")));
+    }
+    odd.push(mi(Item::new((), "Only").enabled(false).checked(true)));
+    let mut f = page_with(f32::NAN);
+    f.show_with_controls(FULL, RowControls::new().more_items_full(odd.clone()));
+    let mut t = T::with(f);
+    let m = t.slot(FULL, Slot::More);
+    t.click(m);
+    t.draw(&LIGHT, 1.5);
+    for _ in 0..10 {
+        t.key(KeyName::Down);
+        t.key(KeyName::Up);
+    }
+    t.key(KeyName::Enter);
+    // The form not laid out, and rows swapped while the menu is open.
+    let mut f = page_with(560.0);
+    f.show_with_controls(FULL, RowControls::new().more_items_full(odd));
+    let i = f.rows().iter().position(|r| r.id() == Some(FULL)).unwrap();
+    assert_eq!(f.activate_slot(i, Slot::More, true), Outcome::None);
+    assert!(!f.open_more(FULL));
+    let mut t = T::with(f);
+    let m = t.slot(FULL, Slot::More);
+    t.click(m);
+    t.f.set_rows(vec![Row::header("Gone")]);
+    t.draw(&DARK, 1.0);
+    t.key(KeyName::Enter);
+    assert_eq!(t.f.take_control_press(), None);
+}
+
+/// `cargo test -p mdshared-ui row_more_sheet -- --ignored`, then
+/// `specimen/row_more_*.png` under `CARGO_TARGET_DIR` (or the workspace's `target`).
+#[test]
+#[ignore]
+fn row_more_sheet() {
+    let target = std::env::var_os("CARGO_TARGET_DIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target"));
+    let out = target.join("specimen");
+    std::fs::create_dir_all(&out).unwrap();
+    for (name, pal) in [("light", &LIGHT), ("dark", &DARK)] {
+        for scale in [1.0f32, 1.5] {
+            let mut f = page_with(560.0);
+            f.show_with_controls(
+                FULL,
+                RowControls::new()
+                    .pill("Primary")
+                    .button("Edit")
+                    .more_items_full(full_items()),
+            );
+            f.show_with_controls(NO_PILL, RowControls::new().button("Edit").more_reported());
+            let mut t = T::with(f);
+            open_full(&mut t);
+            t.draw(pal, scale);
+            let file = format!(
+                "row_more_{name}_{}.png",
+                if scale == 1.0 { "1x" } else { "1_5x" }
+            );
+            t.bmp.write_png(&out.join(file)).unwrap();
+        }
+    }
+}
