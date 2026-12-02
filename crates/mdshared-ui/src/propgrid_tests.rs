@@ -1092,11 +1092,15 @@ fn a_row_with_parts_does_not_change_the_pixels_of_a_row_without() {
     let mut g = card();
     let (with, l) = render(&LIGHT, &g, 1.0, false, draw);
     g.set_note(2, "");
-    let (without, _) = render(&LIGHT, &g, 1.0, false, draw);
-    let city = l.place(3).unwrap().row;
+    let (without, l2) = render(&LIGHT, &g, 1.0, false, draw);
+    // Each picture's own place for the row: where the system font is wider (Linux), the phone
+    // value wraps beside its note and moves the rows under it down, which is layout, not ink.
+    let (city, city2) = (l.place(3).unwrap().row, l2.place(3).unwrap().row);
+    assert_eq!((city.w, city.h), (city2.w, city2.h));
+    assert_eq!(city.y.fract(), city2.y.fract());
     assert_eq!(
         cell_pixels(&with, city, 1.0),
-        cell_pixels(&without, city, 1.0)
+        cell_pixels(&without, city2, 1.0)
     );
 }
 
