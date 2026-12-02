@@ -43,7 +43,7 @@ impl TextArea {
             return self.menu_outcome_with(outcome, clip);
         }
         let geo = self.geo(area);
-        if *key == KeyName::F(10) && mods.shift && !mods.ctrl && !mods.alt {
+        if *key == KeyName::F(10) && mods.shift && !mods.ctrl && !mods.control && !mods.alt {
             self.pointer.cancel();
             let at = match &geo {
                 Some(geo) => {

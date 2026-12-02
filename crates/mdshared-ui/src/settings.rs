@@ -385,8 +385,12 @@ enum Look {
 /// what a form given no style draws, pixel for pixel; an application that wants the rest
 /// starts from it and changes fields (`let mut s = Style::CLASSIC; s.radius = 8.0;`) and gives
 /// it to [`Form::style`]. The struct is `non_exhaustive`, so a field added later breaks no
-/// application. Only the drawing changes: every rectangle, hit and key is the same in every
-/// style.
+/// application. The drawing changes, and with it the rectangles only through the fields that
+/// are about sizes: [`row_pad_y`](Self::row_pad_y), [`row_pad_y_help`](Self::row_pad_y_help),
+/// [`heading_inset`](Self::heading_inset), [`dropdown_width`](Self::dropdown_width) and
+/// [`layout_label_h`](Self::layout_label_h) (the K-set fields, inline page and choice rows).
+/// With those at their defaults, as [`Style::CLASSIC`] has them, every rectangle, hit and key is
+/// the same in every style.
 ///
 /// Deliberately not here: colours (the palette's), sizes of rows and controls, and kinds of
 /// control.

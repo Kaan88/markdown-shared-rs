@@ -48,7 +48,8 @@ impl Bubble {
     /// An empty `shortcut` gives [`Self::tip`] with `label`, drawn pixel for pixel the same.
     /// When the text is wider than the window allows, the label is cut with an ellipsis and the
     /// shortcut stays whole and ends at the frame's right padding; only a shortcut wider than
-    /// the whole frame is cut itself. An anchor that is not a finite number within the layout limit
+    /// the whole frame is cut itself, and one whose ellipsis does not fit either (a window barely
+    /// wider than the padding) is left out; what is drawn stays inside the frame. An anchor that is not a finite number within the layout limit
     /// ([`MAX_LENGTH`], in logical and device pixels), and a window narrower than the padding,
     /// shorter than the tip or larger than that limit, give an empty tip that draws nothing and
     /// whose bounds are the empty rectangle. Nothing panics.
@@ -93,9 +94,15 @@ impl Bubble {
 
         // Everything inside the padding is the label, the gap and the shortcut. The shortcut
         // keeps its width and the label gives way.
-        let inner = rect.w - 2.0 * PAD;
-        let shortcut = p.elide(Face::Ui, 12.0, shortcut, inner);
-        let sc_w = p.measure(Face::Ui, 12.0, &shortcut);
+        let inner = (rect.w - 2.0 * PAD).max(0.0);
+        let mut shortcut = p.elide(Face::Ui, 12.0, shortcut, inner);
+        let mut sc_w = p.measure(Face::Ui, 12.0, &shortcut);
+        if sc_w > inner {
+            // Not even its ellipsis fits (a window barely wider than the padding): no run at
+            // all, rather than one drawn out of the frame.
+            shortcut.clear();
+            sc_w = 0.0;
+        }
         let room = inner - sc_w - gap;
         let (label, shortcut_x) = if label_w <= room {
             (label.to_string(), PAD + label_w + gap)
@@ -172,6 +179,8 @@ impl ShortcutTip {
             return;
         }
         let r = self.bubble.rect;
+        // Inside the frame whatever the run's own measure says.
+        let clip = p.clip(r);
         p.text(
             Face::Ui,
             12.0,
@@ -179,8 +188,9 @@ impl ShortcutTip {
             r.cy(),
             &self.shortcut,
             pal.muted,
-            r.w - self.shortcut_x,
+            (r.w - self.shortcut_x).max(0.0),
         );
+        p.restore(clip);
     }
 
     /// Fades the whole tooltip in place, as [`Bubble::draw_presence`] fades a tip: at 1 it is

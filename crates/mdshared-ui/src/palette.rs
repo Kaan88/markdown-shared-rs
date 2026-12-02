@@ -1134,7 +1134,8 @@ impl Palette {
         typed: Option<&str>,
         gfx: &mut Gfx,
     ) -> Outcome {
-        let shift_f10 = *key == KeyName::F(10) && mods.shift && !mods.ctrl && !mods.alt;
+        let shift_f10 =
+            *key == KeyName::F(10) && mods.shift && !mods.ctrl && !mods.control && !mods.alt;
         if self.input.menu_open() || shift_f10 {
             let area = self.field_input_area();
             let o = self.input.key(&mut self.field, gfx, area, key, mods, typed);

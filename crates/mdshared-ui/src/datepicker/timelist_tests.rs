@@ -1060,3 +1060,23 @@ fn setting_another_time_closes_an_open_list_and_the_same_time_keeps_it() {
     open(&mut picker);
     assert_eq!(highlighted(&picker), Some(1 + 14 * 4 + 2));
 }
+
+#[test]
+fn add_a_time_in_a_rectangle_with_no_room_changes_nothing() {
+    let none = Rect::new(20.0, 20.0, 0.0, 0.0);
+    let mut picker = date_only(full());
+    picker.set_now(t(9, 5));
+    assert_eq!(
+        picker.time_key_in(&KeyName::Enter, plain(), none),
+        Outcome::Unused
+    );
+    assert_eq!(picker.time(), None);
+    assert!(!picker.time_list_open());
+    // The same call in a real rectangle still adds the time and opens the list.
+    assert_eq!(
+        picker.time_key_in(&KeyName::Enter, plain(), R),
+        Outcome::Changed
+    );
+    assert!(picker.time().is_some());
+    assert!(picker.time_list_open());
+}

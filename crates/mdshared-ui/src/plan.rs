@@ -1686,8 +1686,11 @@ impl PlanScreen {
         typed: Option<&str>,
         gfx: &mut Gfx,
     ) -> Act {
-        let shift_f10 =
-            matches!(name, Some(KeyName::F(10))) && mods.shift && !mods.ctrl && !mods.alt;
+        let shift_f10 = matches!(name, Some(KeyName::F(10)))
+            && mods.shift
+            && !mods.ctrl
+            && !mods.control
+            && !mods.alt;
         if let (Some(e), Some(area)) = (self.edit.as_mut(), self.field_at)
             && (self.input.menu_open() || shift_f10 || menu_key)
         {

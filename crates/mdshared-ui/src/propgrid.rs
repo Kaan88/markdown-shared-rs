@@ -324,13 +324,16 @@ impl PropGrid {
         self.entries.get(entry).map_or("", |e| e.value.text())
     }
 
-    /// Replaces the value of a row, dropping its selection (and a click begun on it). The row
+    /// Replaces the value of a row, dropping its selection (and a click begun on it, or waiting to be
+    /// taken: it was a click on the old text). The row
     /// keeps its link flag. A heading or an index past the end is left alone.
     pub fn set_value(&mut self, entry: usize, value: &str) {
         if let Some(e) = self.entries.get_mut(entry).filter(|e| !e.heading) {
             e.value.set_text(value);
-            if self.armed == Some(entry) {
-                self.armed = None;
+            for slot in [&mut self.armed, &mut self.clicked] {
+                if *slot == Some(entry) {
+                    *slot = None;
+                }
             }
         }
     }
@@ -536,12 +539,20 @@ impl PropGrid {
     /// With ellipsized values only Ctrl+C and Ctrl+A are taken: the caret cannot be shown in a
     /// cut text, so the arrows would pick out a part no one sees.
     ///
-    /// When the active row is a link, Enter and Space (see [`link::key`]) activate it: the key
+    /// When the active row is a link with text, Enter and Space (see [`link::key`]) activate it: the key
     /// returns `None` and [`take_link_click`](Self::take_link_click) gives the row.
     pub fn key(&mut self, key: &KeyName, mods: Mods) -> Option<Action> {
         let i = self.active?;
         if self.is_link(i) && link::key(key, mods) {
-            self.clicked = Some(i);
+            // As for a click ([`link_at`](Self::link_at)): a link with no text is nothing to
+            // activate.
+            if self
+                .entries
+                .get(i)
+                .is_some_and(|e| !e.value.text().is_empty())
+            {
+                self.clicked = Some(i);
+            }
             return None;
         }
         if self.overflow == Overflow::Ellipsis

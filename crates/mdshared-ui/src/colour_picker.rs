@@ -841,6 +841,23 @@ pub fn draw_picker(
     cache: &mut Cache,
     look: Look,
 ) {
+    draw_picker_contrast(p, pal, card, layout, picker, cache, look, false);
+}
+
+/// [`draw_picker`] with the caller's high-contrast flag, which makes the hex field's focus
+/// glow solid as the toolkit's other fields' is ([`Look`] is built by literal in applications,
+/// so the flag cannot be a field of it). A high-contrast palette gets it with or without.
+#[allow(clippy::too_many_arguments)] // `draw_picker`'s own seven, and the flag
+pub(crate) fn draw_picker_contrast(
+    p: &mut Painter,
+    pal: &Palette,
+    card: Rect,
+    layout: &Layout,
+    picker: &mut Picker,
+    cache: &mut Cache,
+    look: Look,
+    high_contrast: bool,
+) {
     if ![card.x, card.y, card.w, card.h]
         .iter()
         .all(|v| v.is_finite())
@@ -923,7 +940,7 @@ pub fn draw_picker(
                 hex,
                 6.0,
                 pal.accent,
-                crate::controls::button::high_contrast(pal, false),
+                crate::controls::button::high_contrast(pal, high_contrast),
             );
         }
         let shown = picker.field().display().into_owned();

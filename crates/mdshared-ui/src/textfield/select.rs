@@ -13,10 +13,12 @@ impl TextField {
     pub fn select_range(&mut self, range: Range<usize>) {
         let start = self.floor_boundary(range.start);
         let end = self.floor_boundary(range.end).max(start);
+        let from = (self.anchor, self.caret);
         self.restart = true;
         self.affinity = None;
         self.anchor = start;
         self.caret = end;
+        self.seal_if_moved(from);
     }
 
     fn floor_boundary(&self, at: usize) -> usize {

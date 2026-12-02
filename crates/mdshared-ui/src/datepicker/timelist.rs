@@ -379,9 +379,15 @@ impl DatePicker {
         let Some(cfg) = self.times.as_ref().filter(|c| c.add.is_some()) else {
             return Outcome::Unused;
         };
-        self.time = Some(cfg.add_default.unwrap_or_else(|| cfg.next_after(self.now)));
-        self.typed = None;
-        self.open_time_list(r);
+        let added = cfg.add_default.unwrap_or_else(|| cfg.next_after(self.now));
+        let typed = self.typed.take();
+        self.time = Some(added);
+        if !self.open_time_list(r) {
+            // No list can open under `r` (no room, or no time field): the time stays unset.
+            self.time = None;
+            self.typed = typed;
+            return Outcome::Unused;
+        }
         Outcome::Changed
     }
 

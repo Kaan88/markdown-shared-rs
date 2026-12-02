@@ -273,7 +273,8 @@ pub fn draw_dialog_card_with(
 /// `footer.y + (footer.h - 32.0) / 2.0`. With [`DIALOG_FOOTER_H`] it is
 /// [`draw_dialog_card_with`], pixel for pixel. A height that is not finite is 71, and one is held
 /// to the card's corner radius plus 2 px at least (so the footer stays inside the rounded card)
-/// and 1000 px at most.
+/// and 1000 px at most, and, when it is not the standard 71, to the inside of the card (its height less the 1 px
+/// frame at each end), so a footer of the caller's own height paints nothing outside the card.
 pub fn draw_dialog_card_footer(
     p: &mut Painter,
     pal: &Palette,
@@ -292,6 +293,14 @@ pub fn draw_dialog_card_footer(
         footer_h.clamp((radius + 2.0).min(1000.0), 1000.0)
     } else {
         DIALOG_FOOTER_H
+    };
+    // A footer of the caller's own height is not taller than the card's inside: one reaching
+    // above the card would paint on what is outside it. The standard 71 is as it always was,
+    // so a card of a few pixels draws the pixels it did.
+    let footer_h = if footer_h == DIALOG_FOOTER_H {
+        footer_h
+    } else {
+        footer_h.min((r.h - 2.0).max(0.0))
     };
     match soft {
         Some(k) => {
@@ -937,6 +946,32 @@ mod tests {
     }
 
     #[test]
+    fn a_footer_taller_than_the_card_paints_nothing_outside_the_card() {
+        let card = Rect::new(60.0, 150.0, 300.0, 120.0);
+        for pal in [&LIGHT, &DARK] {
+            for scale in [1.0, 1.5] {
+                let tall = window(pal, scale, |p| {
+                    draw_dialog_card_footer(p, pal, card, 10.0, None, 1000.0);
+                });
+                let plain = window(pal, scale, |p| {
+                    draw_dialog_card_with(p, pal, card, 10.0, None);
+                });
+                // Above the card, where the footer's rectangle would have reached.
+                let y_end = (card.y * scale) as u32;
+                let width = tall.width as usize;
+                for y in 0..y_end {
+                    let row = y as usize * width * 4;
+                    assert_eq!(
+                        tall.pixels[row..row + width * 4],
+                        plain.pixels[row..row + width * 4],
+                        "row {y} at scale {scale}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn a_footer_of_the_stated_height_is_that_high_and_the_default_is_unchanged() {
         let card = Rect::new(60.0, 50.0, 300.0, 200.0);
         for pal in [&LIGHT, &DARK] {
@@ -982,6 +1017,7 @@ mod tests {
                 got.push(draw_dialog_card_footer(p, &LIGHT, card, 10.0, None, h).h);
             }
         });
-        assert_eq!(got, [71.0, 71.0, 12.0, 12.0, 1000.0]);
+        // ...and a footer is no taller than the card's inside (198 of the 200 px).
+        assert_eq!(got, [71.0, 71.0, 12.0, 12.0, 198.0]);
     }
 }

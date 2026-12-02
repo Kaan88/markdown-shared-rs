@@ -1426,22 +1426,181 @@ fn the_dots_button_draws_hover_press_and_focus_and_the_hidden_actions_are_not_dr
     }
 }
 
+/// The drawing of a bar from before InfoBar F (`1b6cd82^1`), copied: the action loop is the
+/// plain zip of the actions with their buttons, with no "..." button. The rest is the same text.
+fn frozen_draw_infobar_before_overflow(
+    p: &mut Painter,
+    pal: &Palette,
+    rect: Rect,
+    bar: &InfoBar,
+    look: Look,
+) {
+    let colors = severity_colors_in(bar.severity, pal, look.high_contrast);
+    let l = bar.layout(p, rect);
+    let clip = p.clip(rect);
+    p.frame(rect, RADIUS, colors.fill, colors.line);
+    p.icon(bar.glyph(), ICON, l.icon.cx(), l.icon.cy(), colors.ink);
+    if !bar.title.is_empty() {
+        p.text(
+            Face::Semibold,
+            TITLE_TEXT,
+            l.title.x,
+            l.title.cy(),
+            &bar.title,
+            pal.text,
+            l.title.w,
+        );
+    }
+    if !bar.message.is_empty() {
+        p.paragraph(
+            Face::Ui,
+            MESSAGE_TEXT,
+            l.message.x,
+            l.message.y,
+            l.message.w,
+            &bar.message,
+            pal.text,
+        );
+    }
+    for (k, (action, (_, button))) in bar.actions.iter().zip(&l.actions).enumerate() {
+        let id = Some(Hit::Action(action.id));
+        if look.focused == id {
+            draw_ring(p, pal, *button, BUTTON_RADIUS);
+        }
+        let (hovered, pressed) = (look.hover == id, look.pressed == id);
+        match bar.action_kind(k) {
+            Some(ActionKind::Subtle) => {
+                if hovered {
+                    let lift = if pressed { CLOSE_PRESS } else { CLOSE_HOVER };
+                    p.rbox(*button, BUTTON_RADIUS, mix(colors.fill, pal.text, lift));
+                }
+                p.text_center(Face::Ui, 12.5, *button, &action.label, pal.text);
+            }
+            kind => {
+                bar_button(
+                    p,
+                    pal,
+                    button.x,
+                    button.cy(),
+                    &action.label,
+                    kind == Some(ActionKind::Accent),
+                    hovered,
+                    pressed,
+                );
+            }
+        }
+    }
+    if let Some(close) = l.close {
+        if look.focused == Some(Hit::Close) {
+            draw_ring(p, pal, close, BUTTON_RADIUS);
+        }
+        if look.hover == Some(Hit::Close) {
+            let lift = if look.pressed == Some(Hit::Close) {
+                CLOSE_PRESS
+            } else {
+                CLOSE_HOVER
+            };
+            p.rbox(close, BUTTON_RADIUS, mix(colors.fill, pal.text, lift));
+        }
+        p.icon(glyph::CLOSE, 10.0, close.cx(), close.cy(), pal.muted);
+    }
+    p.restore(clip);
+}
+
 #[test]
-fn a_bar_without_overflow_after_draws_exactly_as_before() {
+fn a_bar_without_overflow_after_draws_exactly_as_the_frozen_drawing_from_before() {
+    let bars = [
+        invitation(),
+        invitation().overflow_after(3),
+        InfoBar::new(Severity::Info, "Pick one", "Two actions.")
+            .action_with(u32::MAX, "Keep", ActionKind::Accent)
+            .action_with(2, "Drop", ActionKind::Subtle),
+        InfoBar::new(Severity::Info, "Pick one", "Two actions.")
+            .action_with(u32::MAX, "Keep", ActionKind::Accent)
+            .action_with(2, "Drop", ActionKind::Subtle)
+            .overflow_after(2),
+    ];
+    for (n, bar) in bars.iter().enumerate() {
+        for hover in [None, Some(Hit::Action(u32::MAX)), Some(Hit::Action(2))] {
+            let look = Look {
+                hover,
+                ..Look::default()
+            };
+            let paint = |frozen: bool| {
+                let mut bmp = Bitmap::new(560, 200);
+                let mut gfx = Gfx::new();
+                {
+                    let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
+                    p.fill(Rect::new(0.0, 0.0, 560.0, 200.0), LIGHT.page);
+                    let r = Rect::new(0.0, 0.0, 560.0, bar.height(&mut p, 560.0));
+                    if frozen {
+                        frozen_draw_infobar_before_overflow(&mut p, &LIGHT, r, bar, look);
+                    } else {
+                        draw_infobar_with(&mut p, &LIGHT, r, bar, look);
+                    }
+                }
+                bmp.pixels.clone()
+            };
+            assert!(paint(false) == paint(false), "deterministic");
+            let (a, b) = (paint(true), paint(false));
+            if let Some(i) = (0..a.len()).find(|&i| a[i] != b[i]) {
+                panic!(
+                    "bar {n}, hover {hover:?}: first at x {} y {}",
+                    i / 4 % 560,
+                    i / 4 / 560
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn an_action_with_the_overflow_id_draws_its_label_and_is_hit_as_a_button() {
     let (mut bmp, mut gfx) = scratch();
     let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
-    let with = invitation().overflow_after(3);
-    let without = invitation();
-    let r = Rect::new(0.0, 0.0, 560.0, without.height(&mut p, 560.0));
-    assert_eq!(with.parts(&mut p, r), without.parts(&mut p, r));
-    assert_eq!(with.height(&mut p, 560.0), without.height(&mut p, 560.0));
-    let paint = |bar: &InfoBar| {
-        let (mut bmp, mut gfx) = scratch();
-        let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
-        draw_infobar(&mut p, &LIGHT, r, bar, None);
+    let bar = InfoBar::new(Severity::Info, "Pick one", "Two actions.")
+        .action_with(u32::MAX, "Keep", ActionKind::Accent)
+        .action_with(2, "Drop", ActionKind::Subtle);
+    let twin = InfoBar::new(Severity::Info, "Pick one", "Two actions.")
+        .action_with(7, "Keep", ActionKind::Accent)
+        .action_with(2, "Drop", ActionKind::Subtle);
+    let r = Rect::new(0.0, 0.0, 560.0, bar.height(&mut p, 560.0));
+    let rects = |b: &InfoBar, p: &mut Painter| -> Vec<Rect> {
+        b.parts(p, r).actions.iter().map(|a| a.1).collect()
+    };
+    assert_eq!(rects(&bar, &mut p), rects(&twin, &mut p));
+    let keep = bar.parts(&mut p, r).actions[0].1;
+    assert_eq!(
+        bar.hit(&mut p, r, keep.cx(), keep.cy()),
+        Some(Hit::Action(u32::MAX))
+    );
+    let paint = |b: &InfoBar| {
+        let mut bmp = Bitmap::new(560, 200);
+        let mut gfx = Gfx::new();
+        {
+            let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
+            p.fill(Rect::new(0.0, 0.0, 560.0, 200.0), LIGHT.page);
+            draw_infobar(&mut p, &LIGHT, r, b, None);
+        }
         bmp.pixels.clone()
     };
-    assert_eq!(paint(&with), paint(&without));
+    assert!(paint(&bar) == paint(&twin), "label, not dots");
+    // With overflow on, the menu hangs from the real "..." button, not from the app's action.
+    let more = InfoBar::new(Severity::Info, "Pick one", "Three actions.")
+        .action_with(u32::MAX, "Keep", ActionKind::Accent)
+        .action_with(2, "Drop", ActionKind::Secondary)
+        .action_with(3, "Later", ActionKind::Secondary)
+        .overflow_after(2);
+    let r2 = Rect::new(0.0, 0.0, 560.0, more.height(&mut p, 560.0));
+    let parts = more.parts(&mut p, r2);
+    let dots = parts.actions.last().unwrap().1;
+    let menu = more.overflow_menu(&mut p, r2).unwrap();
+    let mut menu = menu;
+    menu.place(&mut p, 560.0, 400.0);
+    assert!(
+        menu.rect().x < dots.right() && menu.rect().right() > dots.x - 1.0,
+        "hung from the \"...\" button"
+    );
 }
 
 /// The bars of InfoBar F, light and dark at scale 1 and 1.5: a primary accent action, quiet

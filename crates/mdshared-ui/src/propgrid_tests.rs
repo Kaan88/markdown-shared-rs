@@ -804,3 +804,32 @@ fn propgrid_link_sheet() {
         bmp.write_png(&out.join(file)).unwrap();
     }
 }
+
+#[test]
+fn a_click_waiting_to_be_taken_goes_when_the_row_gets_a_new_value() {
+    let mut g = linked();
+    let (_, l) = render(&LIGHT, &g, 1.0, false, draw);
+    let v = l.place(2).unwrap().value;
+    click(&mut g, &LIGHT, v.x + 2.0, v.cy());
+    g.set_value(2, "other@example.org");
+    assert_eq!(g.take_link_click(), None, "a click on the old text");
+    // A click on another row is not dropped by it.
+    click(&mut g, &LIGHT, v.x + 2.0, v.cy());
+    g.set_value(3, "elsewhere");
+    assert_eq!(g.take_link_click(), Some(2));
+}
+
+#[test]
+fn enter_on_a_link_with_no_text_activates_nothing() {
+    let mut g = linked();
+    let (_, l) = render(&LIGHT, &g, 1.0, false, draw);
+    let v = l.place(2).unwrap().value;
+    click(&mut g, &LIGHT, v.x + 2.0, v.cy());
+    assert_eq!(g.take_link_click(), Some(2));
+    g.key(&KeyName::Enter, Mods::default());
+    assert_eq!(g.take_link_click(), Some(2), "with text, a key activates");
+    g.set_value(2, "");
+    g.key(&KeyName::Enter, Mods::default());
+    g.key(&KeyName::Space, Mods::default());
+    assert_eq!(g.take_link_click(), None);
+}

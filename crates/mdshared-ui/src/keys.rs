@@ -397,12 +397,16 @@ pub fn is_menu_key(key: &Key) -> bool {
 }
 
 /// True when this press asks for the focused thing's context menu: the Menu key
-/// ([`is_menu_key`]), or Shift+F10 with no Ctrl and no Alt. The one check for an application that
+/// ([`is_menu_key`]), or Shift+F10 with no Ctrl, no Alt and (on macOS) no Control. The one check for an application that
 /// reads winit events itself. `key` is the logical key as winit gives it (so Shift+F10 is
 /// `F10` with `mods.shift`); `mods` are the modifiers held.
 pub fn opens_context_menu(key: &Key, mods: Mods) -> bool {
     is_menu_key(key)
-        || (mods.shift && !mods.ctrl && !mods.alt && matches!(key_name(key), Some(KeyName::F(10))))
+        || (mods.shift
+            && !mods.ctrl
+            && !mods.control
+            && !mods.alt
+            && matches!(key_name(key), Some(KeyName::F(10))))
 }
 
 #[cfg(test)]
@@ -648,6 +652,12 @@ mod tests {
         assert!(!opens_context_menu(&f10, NONE));
         assert!(!opens_context_menu(&f10, CTRL));
         assert!(!opens_context_menu(&f10, CTRL_SHIFT));
+        // The physical Control key of a Mac is `control`, and counts as Ctrl does.
+        let control_shift = Mods {
+            control: true,
+            ..SHIFT
+        };
+        assert!(!opens_context_menu(&f10, control_shift));
         assert!(!opens_context_menu(&f10, Mods { shift: true, ..alt }));
         assert!(!opens_context_menu(&Key::Named(NamedKey::F9), SHIFT));
         assert!(!opens_context_menu(&Key::Character("a".into()), SHIFT));

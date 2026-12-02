@@ -7,7 +7,7 @@
 //! target/specimen/kmail-*.png.
 
 use super::super::*;
-use super::tone_colours;
+use super::{LOWER_REBUILDS, tone_colours};
 use crate::gfx::{Gfx, mix};
 use crate::keys::{KeyName, Mods};
 use crate::sections::Sections;
@@ -1275,5 +1275,32 @@ fn the_filter_lowercases_its_query_once_and_follows_a_change_of_it() {
     assert!(!m.hidden(0) && m.hidden(1) && !m.hidden(3));
     assert!(!m.hidden(0), "again, from the cache");
     m.set_query("Fam");
-    assert!(m.hidden(0) && !m.hidden(1));
+    assert!(m.hidden(0) && !m.hidden(1)); // Counted: any number of rows and calls on one query lowercase it once.
+    let rebuilds = || LOWER_REBUILDS.with(|n| n.get());
+    m.set_query("TRA");
+    let before = rebuilds();
+    for _ in 0..3 {
+        for i in 0..5 {
+            m.hidden(i);
+        }
+    }
+    assert_eq!(rebuilds() - before, 1, "one rebuild for fifteen asks");
+    m.set_query("Fam");
+    m.hidden(0);
+    assert_eq!(
+        rebuilds() - before,
+        2,
+        "a changed query is lowercased afresh"
+    );
+}
+
+#[test]
+fn escape_clears_a_query_of_only_spaces_as_any_other() {
+    let mut m = tags();
+    place(&mut m);
+    m.set_query("   ");
+    assert!(!m.filtering(), "all rows show");
+    assert_eq!(press(&mut m, KeyName::Escape, None), FilterKey::Cleared);
+    assert_eq!(m.query(), "");
+    assert_eq!(press(&mut m, KeyName::Escape, None), FilterKey::Unused);
 }

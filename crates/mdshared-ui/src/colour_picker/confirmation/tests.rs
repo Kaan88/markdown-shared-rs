@@ -330,3 +330,45 @@ fn an_explicit_apply_of_the_unchanged_colour_is_told_apart_from_every_dismissal(
     );
     assert!(!p.applied_explicitly());
 }
+
+#[test]
+fn the_hex_field_glow_is_solid_under_the_high_contrast_flag() {
+    // Focus on the hex field: the glow's inner pixel is the accent at full strength with the
+    // flag, and only a quarter of it without.
+    let draw = |hc: bool| {
+        let (mut picker, l) = open();
+        for _ in 0..8 {
+            if picker.focus() == crate::colour_picker::Part::Hex
+                && picker.confirmation_focus().is_none()
+            {
+                break;
+            }
+            picker.key_with_confirmation(&KeyName::Tab, Mods::default(), None);
+        }
+        let mut bmp = Bitmap::new(360, 400);
+        bmp.clear(LIGHT.page);
+        draw_picker_with_confirmation(
+            &mut Painter::new(&mut bmp, &mut Gfx::new(), 1.0),
+            &LIGHT,
+            &l,
+            &mut picker,
+            &mut Cache::new(),
+            ConfirmationLook {
+                picker: Look {
+                    ring: false,
+                    caret_on: false,
+                },
+                high_contrast: hc,
+            },
+        );
+        (bmp, l, picker.focus())
+    };
+    let (plain, l, focus) = draw(false);
+    let (strong, _, _) = draw(true);
+    assert_eq!(focus, crate::colour_picker::Part::Hex);
+    let hex = l.picker.hex;
+    let o = (((hex.cy()) as usize) * 360 + (hex.x + 1.5) as usize) * 4;
+    let px = |b: &Bitmap| [b.pixels[o + 2], b.pixels[o + 1], b.pixels[o]];
+    assert_eq!(px(&strong), LIGHT.accent);
+    assert_ne!(px(&plain), LIGHT.accent);
+}

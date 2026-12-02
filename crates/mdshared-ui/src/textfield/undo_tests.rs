@@ -305,3 +305,56 @@ fn a_secret_field_never_replays_a_step_even_one_left_in_its_history() {
         "the shown step comes out; the secret \"!\" was never recorded"
     );
 }
+
+#[test]
+fn moving_the_caret_away_and_back_ends_the_typing_step() {
+    let mut f = field();
+    type_text(&mut f, "a");
+    press(&mut f, KeyName::Left, false, false);
+    press(&mut f, KeyName::Right, false, false);
+    type_text(&mut f, "b");
+    assert_eq!(f.text(), "ab");
+    assert!(f.undo());
+    assert_eq!(f.text(), "a", "only the b goes");
+    assert!(f.undo());
+    assert_eq!(f.text(), "");
+    // The same for a selection that is made and given up, and for Home then End.
+    let mut f = field();
+    type_text(&mut f, "xy");
+    f.select_all();
+    f.select_range(2..2);
+    type_text(&mut f, "z");
+    assert!(f.undo());
+    assert_eq!(f.text(), "xy");
+    // Typing with no move between stays one step.
+    let mut f = field();
+    type_text(&mut f, "abc");
+    assert!(f.undo());
+    assert_eq!(f.text(), "");
+}
+
+#[test]
+fn text_removed_is_copied_only_while_a_step_is_recorded() {
+    let copies = || REMOVED_COPIES.with(|n| n.get());
+    let run = |f: &mut TextField| {
+        type_text(f, "hello");
+        f.select_all();
+        f.insert("x");
+        f.select_all();
+        f.delete_selection();
+        type_text(f, "abc");
+        f.key(EditKey::Backspace, false, false);
+        f.key(EditKey::Delete, false, false);
+    };
+    let before = copies();
+    let mut off = TextField::new();
+    run(&mut off);
+    let mut secret = field();
+    secret.set_secret(true);
+    run(&mut secret);
+    assert_eq!(copies(), before, "undo off, or secret: nothing copied");
+    let mut on = field();
+    run(&mut on);
+    assert!(copies() > before, "undo on: the removed text is kept");
+    assert!(on.undo());
+}
