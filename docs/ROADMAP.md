@@ -294,7 +294,7 @@ window yet**.
 | K-b | **A framed field's underline edge**: `FramedField::with_underline_edge`, off by default | done; merged in #140 (`37d33b5`) |
 | K-c | **InfoBar action kinds, title-row actions, a meta line and a slot** (`action_with`, `inline_actions`, `meta`, `slot`) | done; merged in #143 (`4846d49`); the inline rule was then changed in #170, see below |
 | K-d | **Rich toasts and a toast stack** (`Bubble::toast_with`, `toast_stack`) | done; merged in #144 (`201a373`) |
-| K-e | **Menu rows**: danger, heading, two-line with a lead, multi-check (`MarkedItem`, `Menu::new_marked`). Not supported in `submenu::Cascade` | done; merged in #141 (`577b2ae`) |
+| K-e | **Menu rows**: danger, heading, two-line with a lead, multi-check (`MarkedItem`, `Menu::new_marked`); in a cascade through `MarkedNode` and `Cascade::new_marked` | done; merged in #141 (`577b2ae`) |
 | K-h | **A token field**: chips that take the keyboard inside a text field (`tokenfield`). Left: no suggestion list, because `combo::ComboBox` owns its own text and cannot wrap this field | done; merged in #153 (`7562e55`) |
 | K-i | **Table rows with a marked selection, and a check box column** (`table::draw_row_fill`, `check_column`) | done; merged in #155 (`d8c4e6d`) |
 | K-lh, K-face, K-ibtn | **The composer's options**: `TextArea::line_height`, `FramedField::with_face`, `button::draw_with_icon` (and `glyph::SEND`) | done; merged in #157 (`f38d402`) |
