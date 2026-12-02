@@ -30,7 +30,7 @@ Decisions:
   gets `SIGHUP`.
 - **The command line is built here.** Arguments are quoted by the C runtime's rules; the
   program is looked for on the `PATH` the program will get (`.exe`, `.com`, `.cmd`, `.bat`,
-  for a name without an extension only) and started by its full path;
+  the last two only for a name without an extension) and started by its full path;
   a `.cmd` or `.bat` runs through the system folder's `cmd.exe /d /v:off /s /c`, and an
   argument, or a file path, with a quote, a percent sign or a line break is refused for it,
   since no quoting makes those safe for `cmd.exe` (the path, the interpreter, `/v:off` and the

@@ -106,7 +106,8 @@ impl Command {
     /// get, so an [`env`](Self::env) for `PATH` counts).
     ///
     /// On Windows a name without an extension is tried as `.exe`, `.com`, `.cmd` and `.bat`;
-    /// a name with one (`tool.exe`, also `python3.12`) is only that file. The file found is
+    /// a name with one (`tool.exe`, also a versioned `python3.12`) is tried as it is and then
+    /// with `.exe` or `.com` added, never with `.cmd` or `.bat` added. The file found is
     /// started by its full path, made against the caller's working folder, where it was looked
     /// for (a relative `PATH` entry or [`cwd`](Self::cwd) is read from there). A `.cmd` or
     /// `.bat`, in any case, is run through the `cmd.exe` of the Windows system folder, whatever

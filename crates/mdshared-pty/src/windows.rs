@@ -545,8 +545,10 @@ fn system_folder() -> io::Result<PathBuf> {
 /// Finds the program's file and gives its full path. A name with a folder in it is taken as it
 /// is (relative to `cwd` when there is one); a bare name is looked for in each folder of
 /// `path`. A name without an extension is tried as `.exe`, `.com`, `.cmd`, `.bat`, in that
-/// order, in each folder; a name with one (`tool.exe`, also `python3.12`) is only that file, so
-/// an absent `tool.exe` is not found even where a `tool.exe.cmd` is.
+/// order, in each folder. A name with one (`tool.exe`, also a versioned `python3.12`) is tried
+/// as it is, then with `.exe` and `.com` added (`python3.12.exe`), and never with `.cmd` or
+/// `.bat` added: an absent `tool.exe` is not found as a `tool.exe.cmd` beside it, which would
+/// have run a batch file where a program was named.
 ///
 /// The path is made full (`std::path::absolute`) against the caller's working folder, where it
 /// was looked for: a relative `PATH` entry or `cwd` would otherwise be read again by `cmd.exe`
@@ -563,18 +565,16 @@ pub(crate) fn resolve(program: &OsStr, path: &OsStr, cwd: Option<&Path>) -> io::
     }
     let given = Path::new(program);
     let candidates = |base: &Path| -> Vec<PathBuf> {
+        let with = |ext: &str| {
+            let mut name = base.as_os_str().to_os_string();
+            name.push(".");
+            name.push(ext);
+            PathBuf::from(name)
+        };
         if base.extension().is_some() {
-            return vec![base.to_path_buf()];
+            return vec![base.to_path_buf(), with("exe"), with("com")];
         }
-        ["exe", "com", "cmd", "bat"]
-            .into_iter()
-            .map(|ext| {
-                let mut name = base.as_os_str().to_os_string();
-                name.push(".");
-                name.push(ext);
-                PathBuf::from(name)
-            })
-            .collect()
+        ["exe", "com", "cmd", "bat"].into_iter().map(with).collect()
     };
     let has_folder = given.components().count() > 1 || given.is_absolute();
     let found = if has_folder {

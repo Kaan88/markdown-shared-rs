@@ -599,15 +599,30 @@ mod on_windows {
     }
 
     #[test]
-    fn a_name_with_an_extension_is_not_tried_with_another_one_added() {
-        // `tool.bin` is absent; `tool.bin.cmd` beside it is not what was named.
+    fn a_name_with_an_extension_is_never_tried_as_a_batch_file_but_may_be_an_exe() {
+        // `tool.exe` is absent; `tool.exe.cmd` and `tool.exe.bat` beside it are not what was
+        // named, and would run a batch file where a program was asked for.
         let dir = scratch("named-extension");
-        std::fs::write(dir.join("tool.bin.cmd"), "").unwrap();
-        std::fs::write(dir.join("tool.bin.exe"), "").unwrap();
+        std::fs::write(dir.join("tool.exe.cmd"), "").unwrap();
+        std::fs::write(dir.join("tool.exe.bat"), "").unwrap();
+        std::fs::write(dir.join("python3.12.exe"), "").unwrap();
+        std::fs::write(dir.join("cl.v2.com"), "").unwrap();
         let path = dir.clone().into_os_string();
-        for name in [OsString::from("tool.bin"), dir.join("tool.bin").into()] {
+        for name in [OsString::from("tool.exe"), dir.join("tool.exe").into()] {
             let e = resolve(&name, &path, None).unwrap_err();
             assert_eq!(e.kind(), io::ErrorKind::NotFound, "{name:?}");
+        }
+        // A versioned name is still found with `.exe` or `.com` added, on the path and by
+        // folder.
+        for (name, file) in [("python3.12", "python3.12.exe"), ("cl.v2", "cl.v2.com")] {
+            assert_eq!(
+                resolve(OsStr::new(name), &path, None).unwrap(),
+                dir.join(file)
+            );
+            assert_eq!(
+                resolve(dir.join(name).as_os_str(), &path, None).unwrap(),
+                dir.join(file)
+            );
         }
         // Without an extension the usual ones are still tried.
         std::fs::write(dir.join("tool.cmd"), "").unwrap();

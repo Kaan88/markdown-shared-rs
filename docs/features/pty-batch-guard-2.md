@@ -55,9 +55,11 @@ test that failed then and passes now, or by hand where a test cannot show it.
   now refused with `InvalidInput`. Other `\\?\` batch paths are started as before (and fail in
   `cmd.exe` as before). Test: `a_verbatim_batch_name_with_trailing_spaces_or_dots_is_refused`.
 - **C6, suffixes after an extension (minor, confirmed).** `.exe`, `.com`, `.cmd`, `.bat` were
-  tried after every name, so an absent `tool.exe` was found as `tool.exe.cmd`. They are now
-  tried only for a name without an extension, as the doc comment already said. Test:
-  `a_name_with_an_extension_is_not_tried_with_another_one_added`.
+  tried after every name, so an absent `tool.exe` was found as `tool.exe.cmd`, a batch file
+  where a program was named. A name with an extension is now tried as it is, then with `.exe`
+  and `.com` added (so a versioned `python3.12` still finds `python3.12.exe`), and never with
+  `.cmd` or `.bat` added; a name without one keeps the full list. Test:
+  `a_name_with_an_extension_is_never_tried_as_a_batch_file_but_may_be_an_exe`.
 
 ## Checked and left alone
 
@@ -79,8 +81,8 @@ test that failed then and passes now, or by hand where a test cannot show it.
 
 ## What a caller may notice
 
-- `Command::new("python3.12")` no longer finds `python3.12.exe`: a name with a dot in it is
-  taken as having an extension. Name it `python3.12.exe`.
+- A name with an extension (`tool.exe`, `python3.12`) no longer finds a `.cmd` or `.bat`
+  named after it (`tool.exe.cmd`); it still finds `python3.12.exe` and `cl.v2.com`.
 - A batch file under a folder with a `%` in its name, or named by a `\\?\` path ending in
   spaces or dots, is refused at `Pty::spawn` rather than run.
 - `COMSPEC` no longer chooses the interpreter of a batch file.
