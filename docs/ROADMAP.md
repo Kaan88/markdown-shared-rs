@@ -294,14 +294,26 @@ window yet**.
 | K-b | **A framed field's underline edge**: `FramedField::with_underline_edge`, off by default | done; merged in #140 (`37d33b5`) |
 | K-c | **InfoBar action kinds, title-row actions, a meta line and a slot** (`action_with`, `inline_actions`, `meta`, `slot`) | done; merged in #143 (`4846d49`); the inline rule was then changed in #170, see below |
 | K-d | **Rich toasts and a toast stack** (`Bubble::toast_with`, `toast_stack`) | done; merged in #144 (`201a373`) |
-| K-e | **Menu rows**: danger, heading, two-line with a lead, multi-check (`MarkedItem`, `Menu::new_marked`). Not supported in `submenu::Cascade` | done; merged in #141 (`577b2ae`) |
+| K-e | **Menu rows**: danger, heading, two-line with a lead, multi-check (`MarkedItem`, `Menu::new_marked`); in a cascade through `MarkedNode` and `Cascade::new_marked` | done; merged in #141 (`577b2ae`) |
 | K-h | **A token field**: chips that take the keyboard inside a text field (`tokenfield`). Left: no suggestion list, because `combo::ComboBox` owns its own text and cannot wrap this field | done; merged in #153 (`7562e55`) |
 | K-i | **Table rows with a marked selection, and a check box column** (`table::draw_row_fill`, `check_column`) | done; merged in #155 (`d8c4e6d`) |
 | K-lh, K-face, K-ibtn | **The composer's options**: `TextArea::line_height`, `FramedField::with_face`, `button::draw_with_icon` (and `glyph::SEND`) | done; merged in #157 (`f38d402`) |
 | K-mw, K-ibi | **`Menu::max_width` and `InfoBar::icon`** | done; merged in #161 (`4c70007`) |
 | K-set, K-mail, K-files, K-shadow | Four further batches of mdmail's pieces | done; merged to `main` in #177 (`078d097`), with the ultrareview fixes of #178 |
 | K-ib | **InfoBar actions beside a message of several lines** (`InfoBar::side_actions`, `actions_beside`), opt in beside the bottom-row rule of #170 | done; merged in #179 (`6b3433c`) |
-| K-undo | **Undo and redo in single-line fields**, opt in (`TextField::set_undo`, `FramedField::with_undo`). Left: no Undo item in the field's right-click menu (`ContextAction` is exhaustive) | done in #180 |
+| K-undo | **Undo and redo in single-line fields**, opt in (`TextField::set_undo`, `FramedField::with_undo`). Left: no Undo item in the field's right-click menu (`ContextAction` is exhaustive) | done; merged in #180 (`0948bc7`) |
+| K-rows | **Settings row marks**: a note, a read-only value, a forced drop-down and a disabled row with its reason (`Form::show_as_note`, `show_as_value`, `show_as_dropdown`, `set_disabled`) | done; merged in #181 (`0ef5bbc`) |
+| K-caret | **The text area's caret as tall as the text** when a line height is set; the default is unchanged | done; merged in #182 (`10f6409`) |
+| K-casc | **Multi-check rows that flip inside a cascade**, and `Cascade::keeps_open` | done; merged in #183 (`cf841b9`) |
+| K-tip | **A tip with a shortcut** (`Bubble::tip_shortcut`, `overlay::ShortcutTip`) | done; merged in #184 (`449ef16`) |
+| K-drag | **The drag card placed by the pointer** (`Drag::card_image`, `CARD_OFFSET`) | done; merged in #185 (`816ef34`) |
+| K-time | **A time list for the date picker**: steps, a 12 h clock, an "Add a time" link and a "No time" row (`DatePicker::with_time_list`, `TimeList`). Left: the highlighted row sits at the foot of the list, not centred | done; merged in #186 (`065efe8`) |
+| K-shadow2 | **`set_shadow_scale` proportional to the scale-1 shadow** in both themes; strength 1 is pixel for pixel as before | done; merged in #187 (`3059a83`) |
+| K-more | **Full menu items in a settings row's "…" menu, or the press reported** (`RowControls::more_items_full`, `more_reported`) | done; merged in #188 (`755a042`) |
+| K-link | **Link values in a property grid** (`PropGrid::link_row`, `set_link`, `link_at`, `take_link_click`) | done; merged in #189 (`1ccac9e`) |
+| K-tamenu | **The text area's open edit menu for the caller** (`TextArea::menu`, `menu_mut`) | done; merged in #190 (`e099826`) |
+| K-route | **Dropdown and menu button routed in one call** (`Dropdown::input_event`, `MenuButton::input_event`, `dropdown::InputOutcome`; `host`) | done; merged in #191 (`752c30a`) |
+| K-menukey | **The Menu/Apps key** (`host::Event::MenuKey`, `keys::is_menu_key`, `keys::opens_context_menu`); text fields and the text area open their edit menu on it as on Shift+F10 | done; merged in #192 (`d95af31`) |
 | K-f | **Rich text in the text area** | open |
 | K-j | **Skin shape tokens** | open |
 
