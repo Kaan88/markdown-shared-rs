@@ -65,6 +65,14 @@
 //! [`beside`] places a submenu by its row (to the right, flipped to the left, slid up to stay
 //! inside the area).
 //!
+//! Root options, all off by default (a cascade that uses none is placed and drawn as it always
+//! was): [`Cascade::min_width`] makes the root at least so wide (a submenu keeps the width its
+//! rows give it), [`Cascade::align_right`] lines the root's right edge up with the anchor's and
+//! makes its submenus open leftward first, [`Cascade::slide_to_fit`] slides a root up at the
+//! bottom edge in place of flipping it above its anchor ([`around_by`], [`RootAlign`],
+//! [`RootFit`]), and [`Cascade::high_contrast`] draws every menu's lit row as
+//! [`Menu::set_high_contrast`] does.
+//!
 //! Deliberately not here: right-to-left (submenus open to the right first and the arrow
 //! points right); changing the tree of an open cascade (make a new one: the tree is what it
 //! was made with); a submenu leaving with an animation (it goes at once, as on Windows; only
@@ -86,6 +94,10 @@ use crate::theme::Palette;
 #[path = "submenu_marks.rs"]
 mod marks;
 pub use marks::MarkedNode;
+
+#[path = "submenu_place.rs"]
+mod place;
+pub use place::{RootAlign, RootFit, around_by};
 
 /// How long the pointer rests on a row before its submenu opens, or on another row before the
 /// open submenu closes or gives way: Windows' own default (`SPI_GETMENUSHOWDELAY`).
@@ -153,37 +165,7 @@ fn push_in(start: f32, len: f32, lo: f32, hi: f32) -> f32 {
 /// (and scrolls), one wider is as wide. NaN and negative sizes are none; an area too small for
 /// its margins has no room, and the menu is put at its inner corner with no size.
 pub fn around(w: f32, h: f32, anchor: Rect, area: Rect) -> Placement {
-    let room = room(area);
-    let w = size(w).min(room.w);
-    let h = size(h);
-    let shown = h.min(room.h);
-    let (lo, hi) = (room.x, room.right());
-    let (right, left) = (anchor.x, anchor.right() - w);
-    let (x, went_left) = if fits(right, w, lo, hi) {
-        (right, false)
-    } else if fits(left, w, lo, hi) {
-        (left, true)
-    } else {
-        let more_left = anchor.right() - lo > hi - anchor.x;
-        let x = if more_left { left } else { right };
-        (push_in(x, w, lo, hi), more_left)
-    };
-    let (lo, hi) = (room.y, room.bottom());
-    let (below, above) = (anchor.bottom(), anchor.y - h);
-    let (y, went_up) = if fits(below, h, lo, hi) {
-        (below, false)
-    } else if fits(above, h, lo, hi) {
-        (above, true)
-    } else {
-        let more_above = anchor.y - lo > hi - anchor.bottom();
-        let y = if more_above { above } else { below };
-        (push_in(y, shown, lo, hi), more_above)
-    };
-    Placement {
-        rect: Rect::new(x, y, w, shown),
-        left: went_left,
-        above: went_up,
-    }
+    around_by(w, h, anchor, area, RootAlign::Left, RootFit::Flip)
 }
 
 /// The least height [`around_clear`] cuts a menu to beside its anchor: one row and the menu's
@@ -419,6 +401,14 @@ pub struct Cascade<T> {
     look: Look,
     /// Whether the item last chosen keeps the cascade open ([`Cascade::keeps_open`]).
     keep_open: bool,
+    /// The least width of the root menu ([`Cascade::min_width`]); zero for none.
+    min_w: f32,
+    /// Which edge of the anchor the root lines up with ([`Cascade::align_right`]).
+    align: RootAlign,
+    /// What the root does at the bottom edge ([`Cascade::slide_to_fit`]).
+    fit: RootFit,
+    /// Every menu draws its lit row as under high contrast ([`Cascade::high_contrast`]).
+    high_contrast: bool,
 }
 
 impl<T: Clone> Cascade<T> {
@@ -480,6 +470,76 @@ impl<T: Clone> Cascade<T> {
         self
     }
 
+    /// Makes the root menu at least `w` logical px wide, as a drop-down's list is at least as
+    /// wide as its button ([`Menu::min_width`]). The widest row still widens it, the menu's
+    /// own limit (420 px) and the area still narrow it, and a width that is not finite or not
+    /// positive asks for nothing, which is the default. Only the root: a submenu keeps the
+    /// width its rows give it, because a submenu is not under a control whose width it
+    /// should match. Called on a cascade that is open, it closes its submenus.
+    pub fn min_width(mut self, w: f32) -> Self {
+        self.min_w = if w.is_finite() { w.max(0.0) } else { 0.0 };
+        self.reset();
+        self
+    }
+
+    /// Lines the root menu's right edge up with the anchor's right edge ([`RootAlign::Right`]):
+    /// a menu from a button at the window's right. Where it would not fit that way it goes to
+    /// the right of the anchor's left edge. The root counts as opened to the left
+    /// ([`Menu::opened_left`]), so its submenus open leftward first and flip to the right where
+    /// there is no room, as submenus of a flipped menu always did. Off by default. Called on a
+    /// cascade that is open, it closes its submenus.
+    pub fn align_right(mut self) -> Self {
+        self.align = RootAlign::Right;
+        self.reset();
+        self
+    }
+
+    /// Places the root with `align` ([`RootAlign`]); `RootAlign::Left` is the default.
+    pub fn align(mut self, align: RootAlign) -> Self {
+        self.align = align;
+        self.reset();
+        self
+    }
+
+    /// Where the root would cross the bottom of the area, slides it up just far enough to fit
+    /// instead of putting it above the anchor ([`RootFit::Slide`]): a context menu opened with
+    /// [`Cascade::at`] keeps its top-left at the pointer until the area's bottom stops it. Off by
+    /// default, where the root flips above the anchor. Submenus already slide up. Called on a
+    /// cascade that is open, it closes its submenus.
+    pub fn slide_to_fit(mut self) -> Self {
+        self.fit = RootFit::Slide;
+        self.reset();
+        self
+    }
+
+    /// Places the root with `fit` ([`RootFit`]); `RootFit::Flip` is the default.
+    pub fn fit(mut self, fit: RootFit) -> Self {
+        self.fit = fit;
+        self.reset();
+        self
+    }
+
+    /// Draws the lit row of every menu of the cascade as Windows does under high contrast
+    /// ([`Menu::set_high_contrast`]): filled with the palette's `accent`, its label, mark and
+    /// hint in `on_accent`, at once. Pass the host's `Cx::high_contrast` or
+    /// [`platform::system_high_contrast`](crate::platform::system_high_contrast), with the
+    /// palette of [`Tokens::high_contrast`](crate::tokens::Tokens::high_contrast) or the
+    /// system colours. Applies to the menus open now and to those opened later; off by
+    /// default, which draws as before.
+    pub fn high_contrast(mut self, on: bool) -> Self {
+        self.set_high_contrast(on);
+        self
+    }
+
+    /// [`high_contrast`](Self::high_contrast) on a cascade already made, for a host whose
+    /// contrast setting changes while the cascade is open. Nothing closes.
+    pub fn set_high_contrast(&mut self, on: bool) {
+        self.high_contrast = on;
+        for menu in &mut self.menus {
+            menu.set_high_contrast(on);
+        }
+    }
+
     fn reset(&mut self) {
         self.menus = vec![self.root()];
         self.path.clear();
@@ -488,7 +548,13 @@ impl<T: Clone> Cascade<T> {
     }
 
     fn root(&self) -> Menu<T> {
-        self.menu_of(&self.nodes).around(self.anchor)
+        let mut menu = self.menu_of(&self.nodes).min_width(self.min_w);
+        if self.align == RootAlign::Left && self.fit == RootFit::Flip {
+            // The placement every cascade had before the options: the same call.
+            return menu.around(self.anchor);
+        }
+        menu.set_around(Around::By(self.anchor, self.align, self.fit));
+        menu
     }
 
     fn menu_of(&self, nodes: &[MarkedNode<T>]) -> Menu<T> {
@@ -502,6 +568,7 @@ impl<T: Clone> Cascade<T> {
             .submenu_rows(rows.map(|(i, _)| i))
             .with_look(self.look);
         menu.set_access_visible(self.access_visible);
+        menu.set_high_contrast(self.high_contrast);
         menu
     }
 
@@ -1064,3 +1131,7 @@ mod tests;
 #[cfg(test)]
 #[path = "submenu_rich_tests.rs"]
 mod rich_tests;
+
+#[cfg(test)]
+#[path = "submenu_place_tests.rs"]
+mod place_tests;

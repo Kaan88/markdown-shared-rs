@@ -1,7 +1,7 @@
 //! Items of a cascade that can carry a radio mark. The application chooses which entries are
 //! selected; the cascade only makes the corresponding menus and returns the chosen item's id.
 
-use super::{Cascade, DELAY, Node};
+use super::{Cascade, DELAY, Node, RootAlign, RootFit};
 use crate::gfx::Rect;
 use crate::menu::{Look, MarkedItem};
 
@@ -59,6 +59,10 @@ impl<T: Clone> Cascade<T> {
             keys_cancel_wait: false,
             look: Look::ROUNDED,
             keep_open: false,
+            min_w: 0.0,
+            align: RootAlign::Left,
+            fit: RootFit::Flip,
+            high_contrast: false,
         };
         cascade.menus.push(cascade.root());
         cascade
