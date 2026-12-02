@@ -686,8 +686,12 @@ fn a_scale_of_one_is_the_default_and_leaves_every_widget_as_it_was() {
     }
 }
 
+// The scale acts on the shadow a Look's strength draws, not on the strength: the menu's shadow
+// at strength 2 stays the old ten blends at 2 at the scale 1, and the scale a half takes that
+// shadow halfway to the ground. So the scale a half at strength 1 is no longer the strength a
+// half at the scale 1 (the old blends at a half lose levels to rounding unevenly).
 #[test]
-fn the_scale_multiplies_a_looks_own_strength() {
+fn the_scale_acts_on_top_of_a_looks_own_strength() {
     let pal = &DARK;
     let dark_at = |strength: f32, scale: f32| {
         set_shadow_scale(scale);
@@ -705,7 +709,17 @@ fn the_scale_multiplies_a_looks_own_strength() {
         set_shadow_scale(1.0);
         shade_outside(&bmp, r)
     };
-    assert_eq!(dark_at(1.0, 0.5), dark_at(0.5, 1.0));
+    for k in [0.5f32, 1.0, 2.0] {
+        let (full, half) = (dark_at(k, 1.0) as f64, dark_at(k, 0.5) as f64);
+        assert!(full > 0.0);
+        // Half of this strength's own shadow, to within the rounding of a level of 255: at
+        // strength a half most of the menu's faint edge is one level below the ground, and half
+        // a level rounds back to it, so up to 5% of the half is lost.
+        assert!(
+            (half - full / 2.0).abs() <= 0.05 * full / 2.0,
+            "strength {k}: {half} against {full}"
+        );
+    }
     assert!(dark_at(2.0, 0.5) > dark_at(1.0, 0.5));
 }
 

@@ -21,7 +21,8 @@ struct `HeaderStyle` are `non_exhaustive`; no variant was added to an existing e
 ## K-shadow: the mechanism
 
 `set_shadow_scale(k)` holds `k` to 0..=1 (a number that is not finite is 1) and stores it in a process-wide
-atomic. `Painter::shadow_with` and `Painter::soft_shadow` multiply their strength by it, and every shadow in
+atomic. `Painter::shadow_with` and `Painter::soft_shadow` multiply their strength by it (since
+[shadow-scale-exact.md](shadow-scale-exact.md), `shadow_with` instead scales the shadow its strength draws), and every shadow in
 the toolkit is drawn by one of them: toast and tip frames
 (`shadow_under_frame` calls `shadow_with`), the dialog card (`draw_dialog_card`, `draw_dialog_card_with`, in both
 the classic and the soft shadow), a menu, a dropdown, a combo list, a submenu and a joined menu's control
@@ -34,7 +35,7 @@ Why not a field. A `Palette` (`theme::Palette`) is built by literal by every app
 field, and `Painter::shadow(r, radius, dark)` and its callers take no settings that could carry one. A parameter
 would be a signature change in a dozen public functions. The scale is the user's taste for the whole window, like the
 theme, and a process has one theme: a setting every shadow reads at draw time reaches shadows an application does
-not draw itself (a text field's edit menu, the palette). It multiplies, and so composes with, the strength
+not draw itself (a text field's edit menu, the palette). It composes with (for `soft_shadow`, multiplies) the strength
 `menu::Look::shadow_strength` and `appearance::Appearance::shadow` already set. In test builds the value is kept
 per thread, so the tests, which run on threads of their own, cannot disturb each other's pixels.
 

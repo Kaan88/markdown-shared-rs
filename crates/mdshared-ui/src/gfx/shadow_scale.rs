@@ -5,18 +5,22 @@
 //! flyout's and a popup's (all of them come down to [`Painter::shadow_with`] or
 //! [`Painter::soft_shadow`], which read it), and the shadow of a client-drawn window
 //! ([`crate::shadow`], when its tiles are next rendered). 1, the default, is the toolkit's own
-//! shadows pixel for pixel; 0 draws none; 0.5 is half as dark: the total darkening a shadow
-//! causes is the scale times what it causes at 1 (the shadow applications see), to within the
-//! rounding of a level of 255, on a light page and on a dark one alike. How far a shadow reaches does not change, so a popup's
-//! bounds do not depend on the scale.
+//! shadows pixel for pixel, at whatever strength a caller draws them; 0 draws none; 0.5 is half
+//! as dark: the total darkening a shadow causes is the scale times what the same shadow, at the
+//! same strength, causes at the scale 1 (the shadow applications see), to within the rounding
+//! of a level of 255, on a light page and on a dark one alike. How far a shadow reaches does not
+//! change, so a popup's bounds do not depend on the scale.
 //!
-//! Why that holds: [`Painter::shadow_with`] is ten very faint boxes, and blending them one after
-//! another rounds each step to a whole level, which loses most of a faint alpha unevenly. At an
-//! effective strength (the strength asked for times the scale) of exactly 1 it still blends them
-//! that way, so the toolkit's own shadows, and every application's screenshots, do not move by a
-//! level. At any other strength it works out what the ten blends at strength 1 would leave of each
-//! pixel and moves the pixel that share of the way there, rounding once. [`Painter::soft_shadow`] and the window shadow's tiles already blend once
-//! per pixel, and so scale evenly as they are.
+//! Why that holds: [`Painter::shadow_with`] at a strength `k` is ten very faint boxes, each at
+//! `k` times a small alpha, and blending them one after another rounds each step to a whole
+//! level, which loses most of a faint alpha unevenly. At the scale 1 it still blends them that
+//! way, at the caller's `k`, so the toolkit's own shadows, every menu `Look` strength and every
+//! application's screenshots do not move by a level. At any other scale it works out what the
+//! ten blends at that `k` would leave of each pixel and moves the pixel the scale's share of the
+//! way there, rounding once. The scale therefore does not multiply `k` (the ten blends at
+//! `k` times the scale are not that share as dark); it scales the drawing that `k` gives.
+//! [`Painter::soft_shadow`] and the window shadow's tiles already blend once per pixel, and so
+//! scale evenly as they are.
 //!
 //! Why a process-wide setting, and not a field on the palette or a parameter: a [`Palette`]
 //! (`crate::theme::Palette`) is built by literal by every application, so it cannot gain a field,
@@ -25,7 +29,7 @@
 //! user's taste for the whole window, like the theme, so one setting that the shadows read at
 //! draw time reaches all of them, including those of widgets an application did not draw
 //! itself. It is stored in an atomic, so any thread may set it and any thread's drawing sees it
-//! on its next frame. It multiplies the strength a [`crate::menu::Look`] or an
+//! on its next frame. It acts on top of the strength a [`crate::menu::Look`] or an
 //! [`crate::appearance::Appearance`] already sets; it does not replace it.
 //!
 //! Deliberately not here: the shadow Windows draws round an undecorated window (the system's, it
@@ -147,20 +151,22 @@ mod tests {
         );
     }
 
+    // `shadow_with` at the scale a half is not `shadow_with` at strength a half: the strength
+    // is the old ten blends at that strength (every caller's pixels), and the scale takes the
+    // pixels of whatever strength halfway to the ground. The soft shadow, which blends once,
+    // makes no such difference.
     #[test]
-    fn a_shadow_at_the_scale_a_half_is_as_dark_as_the_shadow_at_strength_a_half() {
-        set_shadow_scale(0.5);
-        let scaled = drawn(|p| p.shadow(BOX, 8.0, false));
+    fn a_soft_shadow_at_the_scale_a_half_is_as_dark_as_the_soft_shadow_at_strength_a_half() {
         set_shadow_scale(1.0);
-        let by_k = drawn(|p| p.shadow_with(BOX, 8.0, false, 0.5));
-        assert_eq!(scaled, by_k);
         let soft_by_k = drawn(|p| p.soft_shadow(BOX, 8.0, &crate::gfx::Shade::POPUP, 0.5));
         set_shadow_scale(0.5);
         let soft = drawn(|p| p.soft_shadow(BOX, 8.0, &crate::gfx::Shade::POPUP, 1.0));
         assert_eq!(soft, soft_by_k);
     }
 
-    /// A copy of `shadow_with` as it was before the exact path: ten blends, every strength.
+    /// A copy of `shadow_with` as it was before the exact path (PR #187; the code of 3059a83^1):
+    /// ten blends at the strength times the scale, every strength. At the scale 1 it is what
+    /// every caller drew at its own strength, and what `shadow_with` must still draw.
     fn old_shadow_with(p: &mut Painter, r: Rect, radius: f32, dark: bool, k: f32) {
         if k.is_nan() || k <= 0.0 {
             return;
@@ -225,26 +231,32 @@ mod tests {
     }
 
     #[test]
-    fn the_blend_toward_the_shadow_at_one_is_the_old_drawing_pixel_for_pixel_at_one() {
+    fn the_blend_toward_the_old_shadow_at_its_strength_is_that_shadow_pixel_for_pixel_when_whole() {
         for scale in [1.0, 1.5] {
             for dark in [false, true] {
                 for radius in [0.0, 8.0, 40.0] {
                     for clip in [None, Some(Rect::new(90.0, 95.0, 70.0, 60.0))] {
-                        let sim = on(200, scale, |p| {
-                            p.offset(2.3, -1.7);
-                            if let Some(c) = clip {
-                                p.clip(c);
-                            }
-                            p.shadow_toward(BIG, radius, dark, 1.0);
-                        });
-                        let old = on(200, scale, |p| {
-                            p.offset(2.3, -1.7);
-                            if let Some(c) = clip {
-                                p.clip(c);
-                            }
-                            old_shadow_with(p, BIG, radius, dark, 1.0);
-                        });
-                        assert_eq!(sim.pixels, old.pixels, "{scale} {dark} {radius}");
+                        for k in KS {
+                            let base: f32 = if dark { 0.024 } else { 0.010 };
+                            let draw = |p: &mut Painter, old: bool| {
+                                p.offset(2.3, -1.7);
+                                if let Some(c) = clip {
+                                    p.clip(c);
+                                }
+                                if old {
+                                    old_shadow_with(p, BIG, radius, dark, k);
+                                } else {
+                                    p.shadow_toward(BIG, radius, base * k, 1.0);
+                                }
+                            };
+                            let sim = on(200, scale, |p| draw(p, false));
+                            let old = on(200, scale, |p| draw(p, true));
+                            assert!(
+                                sim.pixels == old.pixels,
+                                "{scale} {dark} {radius} {clip:?} {k}: {} pixels differ",
+                                differ(&sim, &old)
+                            );
+                        }
                     }
                 }
             }
@@ -252,32 +264,42 @@ mod tests {
     }
 
     #[test]
-    fn a_shadow_at_a_scale_is_that_share_of_the_shadow_at_one_on_a_light_ground_and_a_dark_one() {
+    fn a_shadow_at_a_scale_is_that_share_of_the_shadow_at_its_strength_on_light_and_dark_grounds() {
         for (ground, dark) in [(0xf3, false), (0x20, true)] {
-            set_shadow_scale(1.0);
-            let full = darkening(&on(ground, 1.0, |p| p.shadow(BIG, 8.0, dark)), ground);
-            assert!(full > 1000.0);
-            for s in [0.7f32, 0.5, 0.25] {
-                set_shadow_scale(s);
-                let d = darkening(&on(ground, 1.0, |p| p.shadow(BIG, 8.0, dark)), ground);
-                let old = darkening(
-                    &on(ground, 1.0, |p| old_shadow_with(p, BIG, 8.0, dark, 1.0)),
+            for k in [0.5f32, 1.0, 2.0] {
+                set_shadow_scale(1.0);
+                // The shadow at this strength as every caller had it: the old ten blends.
+                let full = darkening(
+                    &on(ground, 1.0, |p| old_shadow_with(p, BIG, 8.0, dark, k)),
                     ground,
                 );
-                println!(
-                    "ground {ground:#x} scale {s}: now {:.1}% before {:.1}% of the shadow at 1",
-                    100.0 * d / full,
-                    100.0 * old / full
-                );
-                let want = f64::from(s) * full;
-                // 3% of the target, and at 0.25 within 5 points of the shadow at 1: on a dark
-                // ground the shadow at 1 darkens a pixel by a level or two, a quarter of that
-                // rounds to no level at all, so a little of the faint edge is lost.
-                let tol = if s >= 0.5 { 0.03 * want } else { 0.05 * full };
-                assert!(
-                    (d - want).abs() <= tol,
-                    "ground {ground:#x} scale {s}: {d} against {want}"
-                );
+                assert!(full > 1000.0);
+                for s in [0.7f32, 0.5, 0.25] {
+                    set_shadow_scale(s);
+                    let d = darkening(
+                        &on(ground, 1.0, |p| p.shadow_with(BIG, 8.0, dark, k)),
+                        ground,
+                    );
+                    let old = darkening(
+                        &on(ground, 1.0, |p| old_shadow_with(p, BIG, 8.0, dark, k)),
+                        ground,
+                    );
+                    println!(
+                        "ground {ground:#x} k {k} scale {s}: now {:.1}% before {:.1}% \
+                         of the shadow at k",
+                        100.0 * d / full,
+                        100.0 * old / full
+                    );
+                    let want = f64::from(s) * full;
+                    // 3% of the target, and at 0.25 within 5 points of the shadow at scale 1:
+                    // on a dark ground the shadow darkens a pixel by a level or two, a quarter
+                    // of that rounds to no level at all, so a little of the faint edge is lost.
+                    let tol = if s >= 0.5 { 0.03 * want } else { 0.05 * full };
+                    assert!(
+                        (d - want).abs() <= tol,
+                        "ground {ground:#x} k {k} scale {s}: {d} against {want}"
+                    );
+                }
             }
         }
         set_shadow_scale(1.0);
@@ -285,23 +307,25 @@ mod tests {
 
     #[test]
     fn above_one_the_shadow_goes_on_darkening_and_never_wraps() {
-        for (ground, dark) in [(0xf3, false), (0x20, true), (0x00, true)] {
-            set_shadow_scale(1.0);
-            let at = |k: f32| {
-                darkening(
-                    &on(ground, 1.0, |p| p.shadow_with(BIG, 8.0, dark, k)),
-                    ground,
-                )
-            };
-            let old = |k: f32| {
-                darkening(
-                    &on(ground, 1.0, |p| old_shadow_with(p, BIG, 8.0, dark, k)),
-                    ground,
-                )
-            };
-            println!("k 2 on {ground:#x}: now {} old {}", at(2.0), old(2.0));
-            assert!(at(1.0) <= at(2.0) && at(2.0) <= at(4.0));
+        for s in [1.0f32, 0.5] {
+            for (ground, dark) in [(0xf3, false), (0x20, true), (0x00, true)] {
+                set_shadow_scale(s);
+                let at = |k: f32| {
+                    darkening(
+                        &on(ground, 1.0, |p| p.shadow_with(BIG, 8.0, dark, k)),
+                        ground,
+                    )
+                };
+                println!(
+                    "scale {s} k 1/2/4 on {ground:#x}: {} {} {}",
+                    at(1.0),
+                    at(2.0),
+                    at(4.0)
+                );
+                assert!(at(1.0) <= at(2.0) && at(2.0) <= at(4.0));
+            }
         }
+        set_shadow_scale(1.0);
     }
 
     #[test]
@@ -444,6 +468,97 @@ mod tests {
             full.iter().zip(&mid).all(|(a, b)| b >= a) && mid.iter().zip(&low).all(|(a, b)| b >= a),
             "a pixel is lighter or equal as the scale falls"
         );
+        set_shadow_scale(1.0);
+    }
+
+    /// Strengths a caller may pass (a menu `Look`, `shadow_with` itself), on both sides of 1.
+    const KS: [f32; 7] = [0.25, 0.5, 0.7, 1.0, 1.5, 2.0, 4.0];
+
+    /// How many pixels of `a` and `b` differ.
+    fn differ(a: &Bitmap, b: &Bitmap) -> usize {
+        a.pixels
+            .chunks(4)
+            .zip(b.pixels.chunks(4))
+            .filter(|(x, y)| x != y)
+            .count()
+    }
+
+    #[test]
+    fn at_scale_one_the_shadow_at_any_strength_is_the_old_ten_blends_at_that_strength() {
+        set_shadow_scale(1.0);
+        for scale in [1.0, 1.5] {
+            for (ground, dark) in [(0xf3, false), (0x20, true), (0xf3, true), (0x20, false)] {
+                for radius in [0.0, 8.0, 40.0] {
+                    for clip in [None, Some(Rect::new(90.0, 95.0, 70.0, 60.0))] {
+                        for k in KS {
+                            let draw = |p: &mut Painter, old: bool| {
+                                p.offset(2.3, -1.7);
+                                if let Some(c) = clip {
+                                    p.clip(c);
+                                }
+                                if old {
+                                    old_shadow_with(p, BIG, radius, dark, k);
+                                } else {
+                                    p.shadow_with(BIG, radius, dark, k);
+                                }
+                            };
+                            let new = on(ground, scale, |p| draw(p, false));
+                            let old = on(ground, scale, |p| draw(p, true));
+                            assert!(
+                                new.pixels == old.pixels,
+                                "scale {scale} ground {ground:#x} dark {dark} radius {radius} \
+                                 clip {clip:?} k {k}: {} pixels differ",
+                                differ(&new, &old)
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_channel_at_32_under_all_ten_light_boxes_at_strength_two_ends_at_22_and_halfway_at_half_scale()
+     {
+        // Worked by hand: at strength 2 a light box blends at 0.02, 5/256, so each of the ten
+        // blends keeps 251/256 of the channel, shifted down: 32 31 30 29 28 27 26 25 24 23 22.
+        let at = |s: f32| {
+            set_shadow_scale(s);
+            let b = on(32, 1.0, |p| p.shadow_with(BIG, 8.0, false, 2.0));
+            b.pixels[(140 * 300 + 150) * 4]
+        };
+        assert_eq!(at(1.0), 22);
+        // Half the scale: halfway from the ground to that, 32 - 5.
+        assert_eq!(at(0.5), 27);
+        set_shadow_scale(1.0);
+    }
+
+    #[test]
+    fn infinite_or_huge_geometry_under_an_offset_does_not_overflow_device_pixels() {
+        // Run in a debug build, where an i32 that overflows panics.
+        let (nan, inf) = (f32::NAN, f32::INFINITY);
+        for s in [0.6f32, 0.1] {
+            set_shadow_scale(s);
+            for r in [
+                Rect::new(5.0, 5.0, inf, 10.0),
+                Rect::new(5.0, 5.0, 10.0, inf),
+                Rect::new(-inf, 5.0, 10.0, 10.0),
+                Rect::new(5.0, nan, 10.0, 10.0),
+                Rect::new(1e10, 5.0, 10.0, 10.0),
+                Rect::new(-1e10, -1e10, 10.0, 10.0),
+                Rect::new(5.0, 5.0, 1e10, 1e10),
+                Rect::new(f32::MAX, 5.0, f32::MAX, 10.0),
+            ] {
+                for (dx, dy) in [(60.0, 40.0), (-60.0, -40.0)] {
+                    for k in [0.5, 1.0, 3.0] {
+                        on(120, 1.5, |p| {
+                            p.offset(dx, dy);
+                            p.shadow_with(r, 8.0, true, k);
+                        });
+                    }
+                }
+            }
+        }
         set_shadow_scale(1.0);
     }
 }

@@ -753,26 +753,32 @@ impl<'a> Painter<'a> {
         self.shadow_with(r, radius, dark, 1.0);
     }
 
-    /// The shadow of [`shadow`](Self::shadow) `k` times as dark: 1 is that shadow, 0.5 half as
-    /// dark, 2 twice. It reaches as far at every strength, so a popup's bounds do not depend on
-    /// it. `k` is held to 0..=4; 0, a negative number and NaN draw nothing. `k` is multiplied by
-    /// the toolkit's shadow scale ([`set_shadow_scale`](super::set_shadow_scale)); the product is
-    /// the strength.
+    /// The shadow of [`shadow`](Self::shadow) drawn at strength `k`: each of its boxes is
+    /// blended at `k` times the alpha, so 1 is that shadow, below 1 is lighter and above 1
+    /// darker. It reaches as far at every strength, so a popup's bounds do not depend on it. `k`
+    /// is held to 0..=4; 0, a negative number and NaN draw nothing.
     ///
-    /// The shadow is ten rounded boxes, each growing by 1.4 px, each blended at a very small
-    /// alpha (0.010 on a light page, 0.024 on a dark one, times the strength). Blending them one
-    /// after another rounds every step to a whole level of 255, which throws away most of a small
-    /// alpha and not evenly, so the shadow at strength 0.7 was nowhere near 70% as dark. So:
+    /// The shadow is ten rounded boxes, each growing by 1.4 px, blended one after another, the
+    /// outermost first, each at a very small alpha: 0.010 on a light page and 0.024 on a dark
+    /// one, times `k`. Every blend rounds to a whole level of 255, which throws away most of a
+    /// small alpha and not evenly, so the shadow at `k` 0.5 is not exactly half as dark as the
+    /// shadow at 1, nor the one at 2 twice as dark. That is the drawing every application's
+    /// screenshots and pixel tests were made with, at whatever strength it passes (a menu
+    /// [`Look`](crate::menu::Look)'s, for one), so for a given `k` it does not move by a level.
     ///
-    /// - At a strength of exactly 1 the ten boxes are blended one after another, as they always
-    ///   were. Every application's screenshots and pixel tests were made with that shadow, and
-    ///   at 1 it is the toolkit's own look, so it must not move by a level.
-    /// - At any other strength each pixel is given what the ten blends of strength 1 would leave
-    ///   it (with each box's coverage of it as [`rbox_a`](Self::rbox_a) covers it), and is moved the strength's share of the way from what it was to that, rounded once (see
-    ///   `shadow_toward`). So the shadow at 0.7 is 70% as dark as the shadow at 1 that
-    ///   applications see, on a light page and a dark one alike, to within the rounding of a
-    ///   level of 255, and the shadows at 0 and 1 are the ends of one smooth range. Above 1 the
-    ///   pixel goes on past that on the same line, held to the colour range.
+    /// The toolkit's shadow scale ([`set_shadow_scale`](super::set_shadow_scale)), called `s`
+    /// here, acts on that drawing, not on `k`:
+    ///
+    /// - At an `s` of exactly 1, the default, the ten boxes are blended at `k` as above, pixel
+    ///   for pixel, at any `k` from 0 to 4.
+    /// - At an `s` of 0 nothing is drawn.
+    /// - At any other `s` each pixel is given what the ten blends at `k` would leave it, `o`
+    ///   (with each box's coverage of it as [`rbox_a`](Self::rbox_a) covers it), and is moved
+    ///   the share `s` of the way from what it was, `g`, to that: `g + s (o - g)`, rounded once
+    ///   (see `shadow_toward`). So at a scale of 0.7 the shadow darkens 70% as much as the
+    ///   shadow at the same `k` darkens at scale 1, on a light page and a dark one alike, to
+    ///   within the rounding of a level of 255, and the scales 0 and 1 are the ends of one
+    ///   smooth range. A rectangle that is not finite draws nothing on this path.
     ///
     /// It honours the clip and the offset either way.
     pub fn shadow_with(&mut self, r: Rect, radius: f32, dark: bool, k: f32) {
@@ -781,12 +787,13 @@ impl<'a> Painter<'a> {
         }
         let steps = 10;
         let base: f32 = if dark { 0.024 } else { 0.010 };
-        let strength = k.min(4.0) * Self::shadow_k();
-        let alpha = base * strength;
-        if alpha <= 0.0 {
+        // The alpha of each box as the old drawing worked it out at `k`.
+        let alpha = base * k.min(4.0);
+        let s = Self::shadow_k();
+        if alpha <= 0.0 || s <= 0.0 {
             return;
         }
-        if strength == 1.0 {
+        if s == 1.0 {
             for i in (1..=steps).rev() {
                 let d = i as f32 * 1.4;
                 let rr = Rect::new(r.x - d, r.y - d + 3.0, r.w + 2.0 * d, r.h + 2.0 * d);
@@ -794,32 +801,39 @@ impl<'a> Painter<'a> {
             }
             return;
         }
-        self.shadow_toward(r, radius, dark, strength);
+        self.shadow_toward(r, radius, alpha, s);
     }
 
-    /// The shadow at strength `t`, not 1: each pixel goes from what is there, `g`, a share `t` of
-    /// the way to what the ten blends of strength 1 would leave, `o`, as `g + t (o - g)`, rounded
-    /// once and held to 0..=255. `o` is worked out per colour channel with the old chain exactly
-    /// as [`rbox_a`](Self::rbox_a) blends it (the outermost box first, each blend's alpha cut to
-    /// 1/256 steps and its result shifted down), so at `t` of 1 this is the old drawing, and at
-    /// any other `t` the darkening is `t` times what the shadow at 1 darkens, on a light page and
-    /// a dark one alike. Above 1 it goes on past `o` on the same line (twice as dark at 2), which
-    /// is not what the old ten blends at `t` times the alpha drew (their rounding made them
-    /// darker than that on a light page and lighter on a dark one), but is what the strength
-    /// says.
-    fn shadow_toward(&mut self, r: Rect, radius: f32, dark: bool, t: f32) {
+    /// The ten blends of [`shadow_with`](Self::shadow_with) at the box alpha `alpha`, taken the
+    /// share `t` of the way: each pixel goes from what is there, `g`, toward what the ten blends
+    /// would leave, `o`, as `g + t (o - g)`, rounded once and held to 0..=255. `o` is worked out
+    /// per colour channel with the old chain exactly as [`rbox_a`](Self::rbox_a) blends it (the
+    /// outermost box first, each blend's alpha, `alpha` times the box's coverage of the pixel,
+    /// cut to 1/256 steps and its result shifted down), so at a `t` of 1 this is the old drawing
+    /// at that alpha pixel for pixel, and at any other `t` the darkening is `t` times what that
+    /// drawing darkens, on a light page and a dark one alike.
+    ///
+    /// A rectangle with a coordinate or size that is not finite draws nothing, as with
+    /// [`soft_shadow`](Self::soft_shadow), and the device pixels are worked out with saturating
+    /// arithmetic, so a huge box under an offset is cut to the clip and never overflows.
+    fn shadow_toward(&mut self, r: Rect, radius: f32, alpha: f32, t: f32) {
+        if ![r.x, r.y, r.w, r.h].iter().all(|v| v.is_finite()) {
+            return;
+        }
         let steps = 10;
-        let base: f32 = if dark { 0.024 } else { 0.010 };
+        let (scale, origin) = (self.scale, self.origin);
+        // `dev_x` and `dev_y`, saturating: the same pixel for every box that fits an i32.
+        let dev = |v: f32, o: i32| ((v * scale).round() as i32).saturating_add(o);
         let boxes: Vec<DevBox> = (1..=steps)
             .map(|i| {
                 let d = i as f32 * 1.4;
                 let rr = Rect::new(r.x - d, r.y - d + 3.0, r.w + 2.0 * d, r.h + 2.0 * d);
                 DevBox::new(
-                    self.dev_x(rr.x),
-                    self.dev_y(rr.y),
-                    self.dev_x(rr.right()),
-                    self.dev_y(rr.bottom()),
-                    (radius + d) * self.scale,
+                    dev(rr.x, origin.0),
+                    dev(rr.y, origin.1),
+                    dev(rr.right(), origin.0),
+                    dev(rr.bottom(), origin.1),
+                    (radius + d) * scale,
                 )
             })
             .collect();
@@ -839,7 +853,7 @@ impl<'a> Painter<'a> {
                 let mut keeps = [256u32; 10];
                 let mut any = false;
                 for (n, b) in boxes.iter().enumerate() {
-                    let a = base * b.cover(x, y);
+                    let a = alpha * b.cover(x, y);
                     if a > 0.0 {
                         keeps[n] = 256 - (a * 256.0) as u32;
                         any |= keeps[n] != 256;
