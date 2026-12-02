@@ -248,6 +248,7 @@ impl Form {
     /// Whether row `i` is a text row shown as a colour.
     pub(super) fn is_colour(&self, i: usize) -> bool {
         !self.colours.ids.is_empty()
+            && !self.is_plain(i)
             && matches!(self.rows.get(i), Some(Row::Text { id, secret: false, .. }) if self.colours.ids.contains(id))
     }
 
@@ -523,8 +524,9 @@ impl Form {
         {
             return None;
         }
-        let i = (0..self.rows.len())
-            .find(|&i| self.is_colour(i) && self.swatch_rect(i).contains(x, y))?;
+        let i = (0..self.rows.len()).find(|&i| {
+            self.is_colour(i) && !self.is_off(i) && self.swatch_rect(i).contains(x, y)
+        })?;
         self.colours.pressed = Some(i);
         self.focus = Some(i);
         Some(Outcome::Redraw)
@@ -770,8 +772,9 @@ impl Form {
         }
         let over = (self.card.contains(x, y) && self.body.contains(x, y))
             .then(|| {
-                (0..self.rows.len())
-                    .find(|&i| self.is_colour(i) && self.swatch_rect(i).contains(x, y))
+                (0..self.rows.len()).find(|&i| {
+                    self.is_colour(i) && !self.is_off(i) && self.swatch_rect(i).contains(x, y)
+                })
             })
             .flatten();
         std::mem::replace(&mut self.colours.hover, over) != over
