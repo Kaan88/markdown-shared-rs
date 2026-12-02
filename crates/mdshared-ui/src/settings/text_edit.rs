@@ -7,6 +7,7 @@ use crate::cursor::Cursor;
 use crate::gfx::{Face, Gfx, Rect};
 use crate::keys::Mods;
 use crate::menu::Item;
+use crate::textarea::MenuAction;
 use crate::textfield::{ContextAction, EditLabels, FieldHit, Pointer, TextField};
 use std::time::Instant;
 
@@ -64,6 +65,46 @@ pub(super) fn apply(row: &mut Row, field: &mut TextField, action: ContextAction)
         id: *id,
         value: Value::Text(value.clone()),
     }
+}
+
+/// [`apply`] for an item of the edit menu with Undo and Redo ([`MenuAction`]). The reporting is
+/// the same: `Changed` for a new text value (an undo that brought the text back to what the row
+/// holds is `Redraw`), nothing when the field refused (undo off, a secret, no step).
+pub(super) fn apply_edit(row: &mut Row, field: &mut TextField, action: MenuAction) -> Outcome {
+    let Row::Text { id, value, .. } = row else {
+        return Outcome::None;
+    };
+    if !field.apply_edit_action(action) {
+        return Outcome::None;
+    }
+    match action {
+        MenuAction::Copy => return Outcome::None,
+        MenuAction::SelectAll => return Outcome::Redraw,
+        _ if value == field.text() => return Outcome::Redraw,
+        _ => {}
+    }
+    *value = field.text().to_owned();
+    Outcome::Changed {
+        id: *id,
+        value: Value::Text(value.clone()),
+    }
+}
+
+/// The same items under [`MenuAction`], for a menu whose rows are the closed four.
+pub(super) fn as_edit_items(items: Vec<Item<ContextAction>>) -> Vec<Item<MenuAction>> {
+    items
+        .into_iter()
+        .map(|i| Item {
+            id: i.id.into(),
+            label: i.label,
+            hint: i.hint,
+            icon: i.icon,
+            enabled: i.enabled,
+            checked: i.checked,
+            checkable: i.checkable,
+            separator_before: i.separator_before,
+        })
+        .collect()
 }
 
 // Generate the same inherent API for both forms without exposing their private row indices.
@@ -229,6 +270,55 @@ macro_rules! text_edit_methods {
             }
         }
 
+        /// [`context_menu`](Self::context_menu) with Undo and Redo, typed on
+        /// [`MenuAction`](crate::textarea::MenuAction) because the closed [`ContextAction`]
+        /// has no Undo: the same field, focus and popup rules, `None` in the same cases.
+        /// With [`set_undo`](Self::set_undo) on, the field's menu is Undo and Redo, then Cut,
+        /// Copy, Paste and Select all, grouped as a text area's menu is (see
+        /// [`TextField::edit_menu_labelled`]); Undo and Redo are disabled while there is
+        /// nothing to undo or redo and in a secret row, which keeps no history. With undo off
+        /// it is the four rows `context_menu` gives, the same words and enabling. The form
+        /// does not draw or route a popup for it: the host draws the menu and passes the
+        /// chosen item to [`apply_edit_action`](Self::apply_edit_action), as for
+        /// `context_menu`. A colour picker's hex field has the four rows, no Undo.
+        pub fn edit_menu(&mut self, at: Option<(f32, f32)>) -> Option<Vec<Item<MenuAction>>> {
+            self.cancel_text_pointer();
+            if let Some(items) = self.popup_text_menu(at) {
+                return Some(as_edit_items(self.word_edit_menu(items)));
+            }
+            if self.popup_open() {
+                return None;
+            }
+            let i = match at {
+                Some(at) => self.text_at(at),
+                None => self.focused_text(),
+            }?;
+            self.focus_text(i);
+            let labels = self.edit_words();
+            Some(self.text_parts(i).1.edit_menu_labelled(&labels))
+        }
+
+        /// [`apply_context_action`](Self::apply_context_action) for an item of
+        /// [`edit_menu`](Self::edit_menu). Cut, Copy, Paste and Select all are
+        /// `apply_context_action` exactly. Undo and Redo go to the focused text row's field
+        /// and report as typing does: `Changed` with the row's new text when it changed,
+        /// `Redraw` when only the selection moved, `None` when there was nothing to undo or
+        /// redo, undo is off or the row is secret. Nothing happens while a form popup is open
+        /// (a colour picker's hex field has no undo).
+        pub fn apply_edit_action(&mut self, action: MenuAction) -> Outcome {
+            if let Some(action) = action.context() {
+                return self.apply_context_action(action);
+            }
+            self.cancel_text_pointer();
+            if self.popup_open() {
+                return Outcome::None;
+            }
+            match self.focused_text() {
+                Some(i) => self.apply_edit_text(i, action),
+                None => Outcome::None,
+            }
+        }
+
         fn active_text_hit(&self) -> Option<(usize, FieldHit)> {
             let (i, scale, _) = self.text_pointer.active()?;
             (!self.popup_open() && self.focused_text() == Some(i))
@@ -256,6 +346,42 @@ impl Form {
     /// built keeps the words it was built with.
     pub fn set_edit_labels(&mut self, labels: EditLabels) {
         self.edit_labels = labels;
+    }
+
+    /// The words of the form's edit menus.
+    fn edit_words(&self) -> EditLabels {
+        self.edit_labels.clone()
+    }
+
+    fn apply_edit_text(&mut self, i: usize, action: MenuAction) -> Outcome {
+        apply_edit(&mut self.rows[i], &mut self.fields[i], action)
+    }
+
+    /// Turns undo and redo on or off in every text row of the form, off by default. On,
+    /// Ctrl+Z undoes and Ctrl+Y or Ctrl+Shift+Z redoes in a focused text row through
+    /// [`key`](Self::key), and the change is reported as a typed edit is
+    /// ([`Outcome::Changed`] with the row's new text); [`edit_menu`](Self::edit_menu) then
+    /// offers Undo and Redo. Rows that come later with [`set_rows`](Self::set_rows) get it
+    /// too. A row's history belongs to its field: [`set_value`](Self::set_value), and a row
+    /// the application replaces with another value, start it afresh; a secret row never has
+    /// any. Off, the keys go on to the application as they always did and the history is
+    /// forgotten.
+    pub fn set_undo(&mut self, on: bool) {
+        self.undo = on;
+        for f in &mut self.fields {
+            f.set_undo(on);
+        }
+    }
+
+    /// [`set_undo`](Self::set_undo) as a builder.
+    pub fn undo(mut self, on: bool) -> Form {
+        self.set_undo(on);
+        self
+    }
+
+    /// Whether the text rows have undo ([`set_undo`](Self::set_undo)).
+    pub fn has_undo(&self) -> bool {
+        self.undo
     }
 
     /// An edit menu built by a field (in English) worded by the form's labels.

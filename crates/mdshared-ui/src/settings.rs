@@ -92,6 +92,9 @@ mod style_tests;
 mod trailing_tests;
 #[cfg(test)]
 mod unchanged;
+#[cfg(test)]
+#[path = "settings/undo_tests.rs"]
+mod undo_tests;
 
 /// The value of one control, as it comes back in [`Outcome::Changed`] and goes in
 /// [`Form::set_value`].
@@ -493,6 +496,8 @@ pub struct Form {
     rows: Vec<Row>,
     fields: Vec<TextField>,
     text_pointer: text_edit::TextPointer,
+    /// Undo and redo in the text rows ([`Form::set_undo`]).
+    undo: bool,
     /// The words of every edit menu the form builds ([`Form::set_edit_labels`]).
     edit_labels: EditLabels,
     /// A row index, or `rows.len()` for the Close button.
@@ -571,6 +576,7 @@ impl Form {
             rows: Vec::new(),
             fields: Vec::new(),
             text_pointer: text_edit::TextPointer::default(),
+            undo: false,
             edit_labels: EditLabels::ENGLISH,
             focus: None,
             focus_visible: false,
@@ -664,6 +670,7 @@ impl Form {
         let mut old_fields = std::mem::take(&mut self.fields);
         let focus_id = self.focus.and_then(|f| self.rows.get(f)).and_then(Row::id);
         let was_close = self.focus == Some(self.rows.len()) && !self.rows.is_empty();
+        let undo = self.undo;
         self.fields = rows
             .iter()
             .map(|r| match r {
@@ -681,6 +688,7 @@ impl Form {
                         }
                     };
                     f.set_secret(*secret);
+                    f.set_undo(undo);
                     f
                 }
                 _ => TextField::new(),

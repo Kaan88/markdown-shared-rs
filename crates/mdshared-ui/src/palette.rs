@@ -1174,6 +1174,25 @@ impl Palette {
         self.input.set_labels(labels);
     }
 
+    /// Turns undo and redo on or off in the query box, off by default. On, Ctrl+Z undoes and
+    /// Ctrl+Y or Ctrl+Shift+Z redoes, through [`key`](Self::key) and
+    /// [`key_with_menu`](Self::key_with_menu), and the change is [`Outcome::QueryChanged`] as
+    /// typing is (the list is ranked again). The box's edit menu, on the
+    /// [`pointer_press`](Self::pointer_press) route, then opens with Undo and Redo above Cut,
+    /// Copy, Paste and Select all ([`FieldInput::undo_rows`]); a chosen one is
+    /// `QueryChanged` too. [`open`](Self::open) and [`set_query`](Self::set_query) start the
+    /// history afresh. Off, those keys are [`Outcome::Unused`] and the menu is the four rows
+    /// it always had.
+    pub fn set_undo(&mut self, on: bool) {
+        self.field.set_undo(on);
+        self.input.set_undo_rows(on);
+    }
+
+    /// Whether the query box has undo ([`set_undo`](Self::set_undo)).
+    pub fn has_undo(&self) -> bool {
+        self.field.has_undo()
+    }
+
     /// Whether the query box's edit menu is open.
     pub fn edit_menu_open(&self) -> bool {
         self.input.menu_open()
@@ -2441,5 +2460,124 @@ mod tests {
                 );
             }
         }
+    }
+
+    // ---- undo in the query box (`set_undo`) ----------------------------------------------------
+
+    const CTRL: Mods = Mods {
+        ctrl: true,
+        shift: false,
+        alt: false,
+        control: false,
+    };
+
+    fn type_x(p: &mut Palette) {
+        assert_eq!(
+            p.key(&KeyName::Char('x'), NONE, Some("x")),
+            Outcome::QueryChanged
+        );
+    }
+
+    #[test]
+    fn the_query_box_has_no_undo_unless_asked_and_ctrl_z_stays_unused() {
+        let Some((mut p, _gfx)) = routed("alpha") else {
+            return;
+        };
+        assert!(!p.has_undo());
+        type_x(&mut p);
+        assert_eq!(p.key(&KeyName::Char('z'), CTRL, None), Outcome::Unused);
+        assert_eq!(p.key(&KeyName::Char('y'), CTRL, None), Outcome::Unused);
+        assert_eq!(p.query(), "alphax");
+    }
+
+    #[test]
+    fn ctrl_z_and_ctrl_y_undo_and_redo_the_query_and_report_it_as_typing_is() {
+        let Some((mut p, _gfx)) = routed("alpha") else {
+            return;
+        };
+        p.set_undo(true);
+        assert!(p.has_undo());
+        type_x(&mut p);
+        assert_eq!(
+            p.key(&KeyName::Char('z'), CTRL, None),
+            Outcome::QueryChanged
+        );
+        assert_eq!(p.query(), "alpha");
+        assert_eq!(
+            p.key(&KeyName::Char('y'), CTRL, None),
+            Outcome::QueryChanged
+        );
+        assert_eq!(p.query(), "alphax");
+        // Nothing to redo: a redraw, as a key that changes only the caret gives.
+        assert_eq!(p.key(&KeyName::Char('y'), CTRL, None), Outcome::Redraw);
+        // The same through the menu route.
+        let mut gfx = Gfx::new();
+        assert_eq!(
+            p.key_with_menu(&KeyName::Char('z'), CTRL, None, &mut gfx),
+            Outcome::QueryChanged
+        );
+        assert_eq!(p.query(), "alpha");
+        // Opening the box afresh forgets the history.
+        p.open("beta");
+        assert_eq!(p.key(&KeyName::Char('z'), CTRL, None), Outcome::Redraw);
+        assert_eq!(p.query(), "beta");
+    }
+
+    #[test]
+    fn with_undo_on_the_edit_menu_has_undo_and_redo_rows_and_choosing_undo_changes_the_query() {
+        let Some((mut p, mut gfx)) = routed("alpha") else {
+            return;
+        };
+        p.set_undo(true);
+        type_x(&mut p);
+        let t = Instant::now();
+        let a = p.field_area;
+        assert_eq!(
+            p.secondary_press((a.x + 5.0, a.cy()), t, &mut gfx),
+            Outcome::Redraw
+        );
+        assert!(p.edit_menu_open());
+        let rows: Vec<_> = p
+            .input
+            .edit_menu()
+            .and_then(|m| m.menu(0))
+            .unwrap()
+            .items
+            .iter()
+            .map(|i| (i.id, i.enabled))
+            .collect();
+        use crate::textarea::MenuAction::*;
+        assert_eq!(
+            rows.iter().map(|r| r.0).collect::<Vec<_>>(),
+            [Undo, Redo, Cut, Copy, Paste, SelectAll]
+        );
+        assert!(rows[0].1 && !rows[1].1);
+        // Down lights Undo, the first enabled row; Enter chooses it.
+        p.key_with_menu(&KeyName::Down, NONE, None, &mut gfx);
+        assert_eq!(
+            p.key_with_menu(&KeyName::Enter, NONE, None, &mut gfx),
+            Outcome::QueryChanged
+        );
+        assert_eq!(p.query(), "alpha");
+        assert!(!p.edit_menu_open());
+    }
+
+    #[test]
+    fn with_undo_off_the_edit_menu_is_the_four_rows_it_always_had() {
+        let Some((mut p, mut gfx)) = routed("alpha") else {
+            return;
+        };
+        let t = Instant::now();
+        let a = p.field_area;
+        p.secondary_press((a.x + 5.0, a.cy()), t, &mut gfx);
+        assert!(p.input.edit_menu().is_none());
+        let menu = p.input.menu().and_then(|m| m.menu(0)).unwrap();
+        assert_eq!(menu.items.len(), 4);
+        // Turning it on and off again leaves the menu as it was.
+        p.input.cancel();
+        p.set_undo(true);
+        p.set_undo(false);
+        p.secondary_press((a.x + 5.0, a.cy()), t, &mut gfx);
+        assert!(p.input.edit_menu().is_none() && p.input.menu().is_some());
     }
 }
