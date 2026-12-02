@@ -18,6 +18,9 @@
 //! [`MAX_KIND_ACTIONS`], wrapping them into rows, the [`ActionKind::Accent`] one being the
 //! bar's primary action and the others quiet; [`InfoBar::inline_actions`] puts them on the
 //! title row of a one-line bar when they fit, and on a bottom row at the right for any other;
+//! [`InfoBar::side_actions`] puts them in a column at the right beside a bar's text of any
+//! length, centred on it, when the text keeps its room and the bar gets no taller, and on that
+//! bottom row otherwise;
 //! [`InfoBar::overflow_after`] keeps the first few as buttons and puts the rest behind a "..."
 //! button, which the caller opens as the menu of [`InfoBar::overflow_menu`] (a choice is the
 //! same id a button reports); [`InfoBar::meta`] adds a muted line and [`InfoBar::slot`] a band
@@ -224,6 +227,9 @@ pub struct InfoBar {
     kinds: Vec<ActionKind>,
     /// The actions go on the title row when they fit ([`InfoBar::inline_actions`]).
     inline: bool,
+    /// The actions go in a column beside the text when it keeps its room
+    /// ([`InfoBar::side_actions`]).
+    side: bool,
     /// How many actions show as buttons before the rest go behind a "..." button
     /// ([`InfoBar::overflow_after`]); `None` shows them all.
     overflow: Option<usize>,
@@ -253,6 +259,7 @@ impl InfoBar {
             closable: true,
             kinds: Vec::new(),
             inline: false,
+            side: false,
             overflow: None,
             meta: String::new(),
             slot: 0,
@@ -301,6 +308,23 @@ impl InfoBar {
     /// that did not ask does. Off by default.
     pub fn inline_actions(mut self, on: bool) -> InfoBar {
         self.inline = on;
+        self
+    }
+
+    /// Puts the actions in one row at the right of the bar, beside the title, message and meta
+    /// line rather than under them, and centred top to bottom on that text: the message wraps
+    /// narrower to make the room. For a bar whose message runs to a few lines (a spam warning, a
+    /// blocked-images notice) this keeps the bar short. It applies only while the text keeps at
+    /// least [`MIN_INLINE_TEXT`] px and the title its whole width beside the actions, and the
+    /// narrowed message does not make the bar taller than the bottom row would; otherwise the
+    /// actions go on the bottom row at the right, as for a bar that did not ask.
+    /// A bar with a slot ([`InfoBar::slot`]) or no actions is laid out as without it.
+    ///
+    /// Where [`InfoBar::inline_actions`] also applies (a one-line bar that fits), that is used:
+    /// both put the actions at the top right. Off by default; [`InfoBar::actions_inline`] stays
+    /// about the title row alone, and [`InfoBar::actions_beside`] says whether this applied.
+    pub fn side_actions(mut self, on: bool) -> InfoBar {
+        self.side = on;
         self
     }
 
@@ -400,6 +424,13 @@ impl InfoBar {
         self.layout(p, rect).inline
     }
 
+    /// Whether the actions are in the column beside the text when the bar is drawn in `rect`
+    /// ([`InfoBar::side_actions`]): false for a bar that did not ask, has no actions or a slot,
+    /// is too narrow, or has them on the title row ([`InfoBar::actions_inline`]).
+    pub fn actions_beside(&self, p: &mut Painter, rect: Rect) -> bool {
+        self.layout(p, rect).side
+    }
+
     /// Sets whether the bar has a close button. It has one unless this says otherwise.
     pub fn closable(mut self, on: bool) -> InfoBar {
         self.closable = on;
@@ -472,6 +503,19 @@ impl InfoBar {
     }
 
     fn layout(&self, p: &mut Painter, rect: Rect) -> Layout {
+        let l = self.layout_with(p, rect, self.side);
+        if l.side {
+            // The column only where it does not make the bar taller than the bottom row would.
+            let below = self.layout_with(p, rect, false);
+            if below.height < l.height {
+                return below;
+            }
+        }
+        l
+    }
+
+    /// The layout, with the actions beside the text when `side` and they fit there.
+    fn layout_with(&self, p: &mut Painter, rect: Rect, side: bool) -> Layout {
         let close = self.closable.then(|| {
             Rect::new(
                 rect.right() - PAD - CLOSE_SIZE,
@@ -511,7 +555,15 @@ impl InfoBar {
             && self.slot == 0
             && inline_w >= MIN_INLINE_TEXT
             && inline_w >= p.measure(Face::Semibold, TITLE_TEXT, &self.title);
-        let text_w = if inline { inline_w } else { full_w };
+        // Beside the text when asked, there are actions and no slot, and the title and the
+        // narrowed text keep their room. The title row wins where it applies.
+        let side = !inline
+            && side
+            && !buttons.is_empty()
+            && self.slot == 0
+            && inline_w >= MIN_INLINE_TEXT
+            && inline_w >= p.measure(Face::Semibold, TITLE_TEXT, &self.title);
+        let text_w = if inline || side { inline_w } else { full_w };
         let title_h = if self.title.is_empty() { 0.0 } else { TITLE_H };
         let title = Rect::new(text_x, rect.y + PAD, text_w, title_h);
         let message_top = rect.y + PAD + title_h + if title_h > 0.0 { TITLE_GAP } else { 0.0 };
@@ -534,6 +586,17 @@ impl InfoBar {
             let mut x = text_x + text_w + GAP;
             for &(id, w) in &buttons {
                 actions.push((id, Rect::new(x, rect.y + PAD, w, ACTION_H)));
+                x += w + GAP;
+            }
+            (text_bottom - rect.y).max(PAD + ACTION_H)
+        } else if side {
+            // One row before the close button, centred on the text block, never above the
+            // padding.
+            let text_h = text_bottom - (rect.y + PAD);
+            let y = rect.y + PAD + ((text_h - ACTION_H) / 2.0).max(0.0);
+            let mut x = text_x + text_w + GAP;
+            for &(id, w) in &buttons {
+                actions.push((id, Rect::new(x, y, w, ACTION_H)));
                 x += w + GAP;
             }
             (text_bottom - rect.y).max(PAD + ACTION_H)
@@ -594,6 +657,7 @@ impl InfoBar {
             meta,
             slot,
             inline,
+            side,
             actions,
             close,
         }
@@ -623,6 +687,8 @@ struct Layout {
     slot: Option<Rect>,
     /// The actions are on the title row.
     inline: bool,
+    /// The actions are in the column beside the text.
+    side: bool,
     actions: Vec<(u32, Rect)>,
     close: Option<Rect>,
 }
