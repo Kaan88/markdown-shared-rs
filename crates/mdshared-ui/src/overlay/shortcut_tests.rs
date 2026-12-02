@@ -459,28 +459,25 @@ fn an_empty_shortcut_beside_an_anchor_is_the_label_alone_and_ink_stays_in_the_bo
 
 #[test]
 fn a_tip_beside_draws_the_shortcut_in_the_muted_colour_right_of_the_label() {
+    // Two pictures that differ only in the muted colour: the pixels that differ are the
+    // shortcut's ink. (Looking for an exact colour fails where text is drawn with softer edges,
+    // as on macOS, where no pixel of 12 px text is fully covered.)
     let mut loud = LIGHT;
     loud.muted = [255, 0, 0];
-    let mut rect = Rect::default();
-    let bmp = image(&loud, 1.0, |p| {
-        let t = beside_tip(p, ANCHOR, Side::Right, 6.0, (W, H));
-        rect = t.rect();
-        t.draw(p, &loud);
-    });
-    let mut red = Vec::new();
-    for y in 0..bmp.height {
-        for x in 0..bmp.width {
-            let i = ((y * bmp.width + x) * 4) as usize;
-            if bmp.pixels[i..i + 3] == [0, 0, 255] {
-                red.push(x);
-            }
-        }
+    let mut other = LIGHT;
+    other.muted = [0, 0, 255];
+    let draw = |colors: &Palette| {
+        image(colors, 1.0, |p| {
+            beside_tip(p, ANCHOR, Side::Right, 6.0, (W, H)).draw(p, colors)
+        })
+    };
+    let rect = measure(|p| beside_tip(p, ANCHOR, Side::Right, 6.0, (W, H)).rect());
+    let muted_ink = differing(&draw(&loud), &draw(&other));
+    assert!(muted_ink.len() > 20);
+    for (x, y) in &muted_ink {
+        assert!(*x as f32 > rect.cx() && (*x as f32) < rect.right(), "{x}");
+        assert!(rect.contains(*x as f32, *y as f32));
     }
-    assert!(!red.is_empty());
-    assert!(
-        red.iter()
-            .all(|&x| x as f32 > rect.cx() && (x as f32) < rect.right())
-    );
 }
 
 #[test]
