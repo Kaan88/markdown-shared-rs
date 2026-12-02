@@ -491,10 +491,10 @@ mdmix#9), Purge's UI pins `48eedb8` (since `342b66a`, purge#11), and Claude Swit
 did not change. Bumps of mdhub, Claude Switch and mdmix to `7613c96` are open (mdhub#13,
 claude-switch#6, mdmix#10); their rows above stay as they are until those merge. Barbican, now [mdmail](https://github.com/Kaan88/mdmail), has no separate Rust library or
 toolkit pin on the `main` surveyed. [Sözlük](https://github.com/Kaan88/tdk-sozluk-rs), an app with
-no reusable crate, pins `c323535`, which contains `7613c96` (since `a38ebda`, released in 0.7.0 at `bd2770e`, its `main`
-`bd2770eb00bdd50f650361fc426f7e4ae49bdaee`; sozluk#21, a bump to `7613c96`, was closed as superseded);
-its text fields
-are still wired with `textfield::Pointer`, not `FieldInput`. [mdplay](https://github.com/Kaan88/mdplay) pins `01d2213`
+no reusable crate, pins `9cc85a229e442a6baabbbf1ca21b977ea1893fee` on its `main`
+([`603c77f`](https://github.com/Kaan88/tdk-sozluk-rs/commit/603c77f16985b7666db588c870142b2202c8c03f)).
+Its search, line check and name fields use `textfield::FieldInput` with Turkish or English edit
+labels, the Menu key and Shift+F10, and undo and redo. [mdplay](https://github.com/Kaan88/mdplay) pins `01d2213`
 (since `7ba4db6`), in `ui-rs` and `mockup`, but `ui-rs` builds a static library for the
 foobar2000 C++ shim, not a Rust library for another toolkit app. It has moved its palette to the
 pointer routes (with the edit menu on the query box), its playlist rename field to `FieldInput`,
