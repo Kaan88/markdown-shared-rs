@@ -41,12 +41,9 @@ requests adding different features do not touch the same lines.
 - [html-md-rich-text-paste.md](features/html-md-rich-text-paste.md): Rich text pasted as Markdown (`html_md`, `clipboard_html`)
 - [i14-signed-run-records.md](features/i14-signed-run-records.md): Signed run records: undo acts only on a record this account wrote (`runs`, `moves`)
 - [i14-undo-folder-link-refused.md](features/i14-undo-folder-link-refused.md): Undo of an unsigned run holds the library folder from before its plan, and on Unix refuses a link under a folder's name (review A1, A2)
-<<<<<<< HEAD
-- [k-undo-single-line-fields.md](features/k-undo-single-line-fields.md): Undo and redo in single-line fields, opt in (`TextField::set_undo`, `FramedField::with_undo`)
-=======
 - [k-ib-infobar-side-actions.md](features/k-ib-infobar-side-actions.md): InfoBar actions in a column beside a message of several lines, opt in (`InfoBar::side_actions`)
->>>>>>> origin/main
 - [k-lh-face-ibtn-composer-options.md](features/k-lh-face-ibtn-composer-options.md): Opt-in line height for `TextArea`, a face for `FramedField`, a leading icon for `button::draw_with_icon`
+- [k-undo-single-line-fields.md](features/k-undo-single-line-fields.md): Undo and redo in single-line fields, opt in (`TextField::set_undo`, `FramedField::with_undo`)
 - [k1-host-timers-hidden-window-damage.md](features/k1-host-timers-hidden-window-damage.md): Named timers, a hidden window and separate damage regions (`host`)
 - [infobar-f-overflow-and-bottom-row.md](features/infobar-f-overflow-and-bottom-row.md): InfoBar F: primary action, "..." overflow menu, bottom row unless one line
 - [k10-ime.md](features/k10-ime.md): Input-method focus and preedit
