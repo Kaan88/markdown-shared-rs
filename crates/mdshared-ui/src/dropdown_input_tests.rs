@@ -549,3 +549,40 @@ fn an_open_list_takes_the_menu_key_and_text_and_a_closed_one_does_not() {
     }
     assert!(d.is_open(), "taking them leaves the list open");
 }
+
+#[test]
+fn a_held_shortcut_the_closed_field_does_not_act_on_stays_unused() {
+    let mut d = sizes();
+    let ctrl = Mods {
+        ctrl: true,
+        ..plain()
+    };
+    assert_eq!(
+        key_rep(&mut d, KeyName::Enter, ctrl, false),
+        InputOutcome::Unused
+    );
+    assert_eq!(
+        key_rep(&mut d, KeyName::Enter, ctrl, true),
+        InputOutcome::Unused
+    );
+    assert!(!d.is_open());
+    // A held key that does open is still dropped, and so is the list's own held Enter.
+    assert_eq!(
+        key_rep(&mut d, KeyName::Enter, plain(), true),
+        InputOutcome::Taken
+    );
+    assert!(!d.is_open());
+}
+
+#[test]
+fn a_release_on_another_row_than_the_press_moves_the_highlight_and_asks_for_a_frame() {
+    let mut d = sizes();
+    open(&mut d);
+    let (a, b) = (row_centre(&d, 0), row_centre(&d, 2));
+    press(&mut d, a);
+    assert_eq!(release(&mut d, b), InputOutcome::Redraw);
+    assert!(d.is_open());
+    // A release that moves nothing is still only taken.
+    press(&mut d, b);
+    assert_eq!(release(&mut d, b), InputOutcome::Chosen(2));
+}

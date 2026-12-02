@@ -18,7 +18,7 @@
 use super::{Dropdown, Outcome};
 use crate::gfx::Rect;
 use crate::host::{Button, Cx, Event};
-use crate::keys::KeyName;
+use crate::keys::{KeyName, Mods};
 
 /// What a window event did to a control that opens a list: a [`Dropdown`] or a
 /// [`MenuButton`](crate::controls::menu_button::MenuButton). Match it with a `_` arm: more may be
@@ -76,6 +76,15 @@ pub(crate) fn one_shot(name: &KeyName, alt: bool) -> bool {
 }
 
 impl<T> Dropdown<T> {
+    /// Whether the closed field opens its list on this key, as [`Dropdown::key`] decides it.
+    fn opens_closed(&self, name: &KeyName, mods: Mods) -> bool {
+        let plain = !mods.ctrl && !mods.alt && !mods.control && !mods.shift;
+        let alt_arrow = mods.alt && !mods.ctrl && matches!(name, KeyName::Up | KeyName::Down);
+        let swing = alt_arrow || (*name == KeyName::F(4) && !mods.alt && !mods.ctrl);
+        !self.options.is_empty()
+            && (swing || (plain && matches!(name, KeyName::Space | KeyName::Enter)))
+    }
+
     /// Routes a host event through the drop-down and says what it did, in one call: the field's
     /// press and release, the open list's hover, rows, wheel and keys, the keys of the closed
     /// field, a press outside, and the window losing the keyboard or a held press.
@@ -178,15 +187,19 @@ impl<T> Dropdown<T> {
                 x,
                 y,
                 button: Button::Left,
-            } => (
-                match self.release(field, *x, *y) {
+            } => {
+                let before = self.menu().map(|m| m.hover);
+                let moved = |d: &Dropdown<T>| d.menu().map(|m| m.hover) != before;
+                let out = match self.release(field, *x, *y) {
                     Outcome::Unused => InputOutcome::Unused,
+                    // The highlight followed the pointer to another row: a frame is due.
+                    Outcome::None if moved(self) => InputOutcome::Redraw,
                     Outcome::None => InputOutcome::Taken,
                     Outcome::Changed(i) => InputOutcome::Chosen(i),
                     _ => InputOutcome::Redraw,
-                },
-                false,
-            ),
+                };
+                (out, false)
+            }
             Event::Wheel { dy, .. } if open => {
                 let r = self.menu().map(|m| m.rect()).unwrap_or_default();
                 // The event's `dy` is positive upwards; the list's is positive towards the end.
@@ -211,7 +224,12 @@ impl<T> Dropdown<T> {
                         false,
                     );
                 };
-                if k.repeat && one_shot(name, k.mods.alt) {
+                // Whether the key opens or chooses is decided before its repeat is dropped: a
+                // key the closed field does not act on (Ctrl+Enter) stays unused when held.
+                if k.repeat
+                    && one_shot(name, k.mods.alt)
+                    && (open || self.opens_closed(name, k.mods))
+                {
                     return (InputOutcome::Taken, false);
                 }
                 (

@@ -333,3 +333,38 @@ fn cascade_marked_sheet() {
         }
     }
 }
+
+#[test]
+fn a_multi_check_turned_over_in_a_submenu_stays_so_after_the_submenu_is_closed_and_opened() {
+    let nodes = vec![
+        MarkedNode::submenu(
+            Item::new(1, "Show"),
+            vec![
+                MarkedNode::new(Item::new(20, "Unread").multi_check(false)),
+                MarkedNode::new(Item::new(21, "Flagged").multi_check(true)),
+            ],
+        ),
+        MarkedNode::new(Item::new(2, "Top").multi_check(false)),
+    ];
+    let mut c = Cascade::new_marked(nodes, Rect::new(100.0, 100.0, 0.0, 0.0));
+    place(&mut c);
+    let (x, y) = on(&c, 0, 0);
+    assert_eq!(c.click(x, y), Outcome::Changed);
+    place(&mut c);
+    let (x, y) = on(&c, 1, 0);
+    assert_eq!(c.click(x, y), Outcome::Chosen(20));
+    assert!(c.keeps_open() && c.menu(1).unwrap().items[0].checked);
+    // Left closes the submenu, Right opens it again from the same tree.
+    assert_eq!(c.key(&KeyName::Left), Outcome::Changed);
+    assert_eq!(c.depth(), 1);
+    assert_eq!(c.key(&KeyName::Right), Outcome::Changed);
+    place(&mut c);
+    assert_eq!(c.depth(), 2);
+    let sub = c.menu(1).unwrap();
+    assert!(sub.items[0].checked, "the toggle is kept");
+    assert!(sub.items[1].checked, "an untouched mark is as it was");
+    // The root's own row is kept the same way.
+    let (x, y) = on(&c, 0, 1);
+    assert_eq!(c.click(x, y), Outcome::Chosen(2));
+    assert!(c.menu(0).unwrap().items[1].checked);
+}

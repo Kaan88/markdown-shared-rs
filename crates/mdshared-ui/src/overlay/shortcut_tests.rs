@@ -288,3 +288,38 @@ fn tip_shortcut_specimen() {
         }
     }
 }
+
+#[test]
+fn in_a_window_barely_wider_than_the_padding_nothing_is_drawn_outside_the_frame() {
+    let mut loud = LIGHT;
+    loud.muted = [255, 0, 0];
+    let mut other = LIGHT;
+    other.muted = [0, 0, 255];
+    for win_w in [18.0, 24.0, 30.0, 40.0] {
+        let paint = |pal: &Palette| {
+            let mut bmp = Bitmap::new(W as u32, H as u32);
+            bmp.clear(pal.page);
+            let mut gfx = Gfx::new();
+            let (rect, shortcut) = {
+                let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
+                let t = Bubble::tip_shortcut(&mut p, "Archive", "Shift+U", ANCHOR, win_w, H);
+                t.draw(&mut p, pal);
+                (t.rect(), t.shortcut().to_string())
+            };
+            (bmp, rect, shortcut)
+        };
+        let (a, frame, shortcut) = paint(&loud);
+        let (b, ..) = paint(&other);
+        // The muted colour is the shortcut's alone: where it changes the picture, a shortcut is
+        // drawn, and that has to be inside the frame.
+        for (x, y) in differing(&a, &b) {
+            assert!(
+                frame.contains(x as f32 + 0.5, y as f32 + 0.5),
+                "win {win_w}: ({x}, {y}) is outside {frame:?}"
+            );
+        }
+        if win_w <= 24.0 {
+            assert!(shortcut.is_empty(), "no room for even its ellipsis");
+        }
+    }
+}

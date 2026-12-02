@@ -790,8 +790,26 @@ impl<T: Clone> Cascade<T> {
     /// over ([`Menu::activate`]), and [`keeps_open`](Self::keeps_open) set for it. `None`, and
     /// `keeps_open` false, with no row lit or a disabled one.
     fn choose(&mut self, level: usize) -> Option<T> {
+        let row = self.menus[level].hover;
         let chosen = self.menus[level].activate();
         self.keep_open = chosen.as_ref().is_some_and(|(_, keep)| *keep);
+        if self.keep_open
+            && let Some(row) = row
+        {
+            // The mark turned over in the open menu; the tree the menu was built from keeps it
+            // too, so a submenu closed with Left and opened again shows it.
+            let on = self.menus[level].items[row].checked;
+            let mut nodes = &mut self.nodes;
+            for &i in &self.path[..level] {
+                nodes = match nodes.get_mut(i) {
+                    Some(n) => &mut n.children,
+                    None => return chosen.map(|(id, _)| id),
+                };
+            }
+            if let Some(n) = nodes.get_mut(row) {
+                n.item.set_checked_mark(on);
+            }
+        }
         chosen.map(|(id, _)| id)
     }
 

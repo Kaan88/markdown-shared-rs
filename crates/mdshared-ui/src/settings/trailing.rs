@@ -163,7 +163,8 @@ impl RowControls {
             .map(|(k, m)| m.with_id(k))
             .collect();
         self.more = items.iter().map(|m| m.label().to_string()).collect();
-        self.more_full = Some(items);
+        // No items is no button, as for `more(&[])`: not a button with an empty menu.
+        self.more_full = if items.is_empty() { None } else { Some(items) };
         self.more_reported = false;
         self
     }

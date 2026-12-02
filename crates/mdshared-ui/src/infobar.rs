@@ -85,7 +85,10 @@ pub const CLOSE_SIZE: f32 = 24.0;
 pub const ACTION_H: f32 = 24.0;
 
 /// The id [`Hit::Action`] carries for the "..." button of a bar that asked for
-/// [`InfoBar::overflow_after`], in [`Parts::actions`] too. A caller's own action must not use it.
+/// [`InfoBar::overflow_after`], in [`Parts::actions`] too. The button is told from the caller's
+/// actions by its place in the layout, not by this id: an action of the caller with the id
+/// `u32::MAX` is drawn and hit as any other (only the answer of [`InfoBar::hit`] is then the
+/// same number as the "..." button's).
 pub const OVERFLOW_ID: u32 = u32::MAX;
 /// The width of the "..." button ([`InfoBar::overflow_after`]); its height is [`ACTION_H`].
 pub const OVERFLOW_W: f32 = 30.0;
@@ -359,12 +362,8 @@ impl InfoBar {
         if hidden.is_empty() {
             return None;
         }
-        let button = self
-            .layout(p, rect)
-            .actions
-            .iter()
-            .find(|(id, _)| *id == OVERFLOW_ID)?
-            .1;
+        let l = self.layout(p, rect);
+        let button = l.overflow_button()?.1;
         let items = hidden
             .iter()
             .map(|a| MenuItem::new(a.id, a.label.clone()))
@@ -659,6 +658,7 @@ impl InfoBar {
             inline,
             side,
             actions,
+            has_overflow: shown < self.actions.len(),
             close,
         }
     }
@@ -690,7 +690,28 @@ struct Layout {
     /// The actions are in the column beside the text.
     side: bool,
     actions: Vec<(u32, Rect)>,
+    /// The last entry of `actions` is the synthetic "..." button, not an action of the app.
+    /// Found by this flag and never by its id, so an app's own action with the id
+    /// [`OVERFLOW_ID`] is an ordinary button.
+    has_overflow: bool,
     close: Option<Rect>,
+}
+
+impl Layout {
+    /// The synthetic "..." button, when the bar has one.
+    fn overflow_button(&self) -> Option<&(u32, Rect)> {
+        if self.has_overflow {
+            self.actions.last()
+        } else {
+            None
+        }
+    }
+
+    /// The buttons of the app's own actions: all but the synthetic one.
+    fn app_buttons(&self) -> &[(u32, Rect)] {
+        let n = self.actions.len() - usize::from(self.has_overflow);
+        &self.actions[..n]
+    }
 }
 
 /// `v` when it is a finite number, and zero otherwise.
@@ -872,13 +893,7 @@ pub fn draw_infobar_with(p: &mut Painter, pal: &Palette, rect: Rect, bar: &InfoB
             meta.w,
         );
     }
-    for (k, (action, (_, button))) in bar
-        .actions
-        .iter()
-        .zip(&l.actions)
-        .enumerate()
-        .filter(|(_, (_, (id, _)))| *id != OVERFLOW_ID)
-    {
+    for (k, (action, (_, button))) in bar.actions.iter().zip(l.app_buttons()).enumerate() {
         let id = Some(Hit::Action(action.id));
         if look.focused == id {
             draw_ring(p, pal, *button, BUTTON_RADIUS);
@@ -906,7 +921,7 @@ pub fn draw_infobar_with(p: &mut Painter, pal: &Palette, rect: Rect, bar: &InfoB
             }
         }
     }
-    if let Some(&(_, button)) = l.actions.iter().find(|(id, _)| *id == OVERFLOW_ID) {
+    if let Some(&(_, button)) = l.overflow_button() {
         let id = Some(Hit::Action(OVERFLOW_ID));
         if look.focused == id {
             draw_ring(p, pal, button, BUTTON_RADIUS);

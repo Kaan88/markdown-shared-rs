@@ -169,6 +169,35 @@ impl Painter<'_> {
         let s = self.scale;
         let place =
             zeno::Transform::scale(s, s).then_translate(self.origin.0 as f32, self.origin.1 as f32);
+        let style = style.into();
+        // The mask is as big as the path's bounds, which can be far larger than the clip (a
+        // glow round a field a few thousand pixels wide). Where the bounds stick out of the
+        // clip, only the part inside is rasterized, in a mask of that size.
+        let b = zeno::bounds(&path.commands, style, Some(place));
+        let (lo, hi) = (b.min, b.max);
+        if [lo.x, lo.y, hi.x, hi.y].iter().all(|v| v.is_finite()) {
+            let x0 = (lo.x.floor() as i64).max(self.clip.0 as i64);
+            let y0 = (lo.y.floor() as i64).max(self.clip.1 as i64);
+            let x1 = (hi.x.ceil() as i64).min(self.clip.2 as i64);
+            let y1 = (hi.y.ceil() as i64).min(self.clip.3 as i64);
+            if x0 >= x1 || y0 >= y1 {
+                return;
+            }
+            if x0 > lo.x.floor() as i64
+                || y0 > lo.y.floor() as i64
+                || x1 < hi.x.ceil() as i64
+                || y1 < hi.y.ceil() as i64
+            {
+                let (data, _) = zeno::Mask::new(&path.commands)
+                    .style(style)
+                    .transform(Some(place))
+                    .size((x1 - x0) as u32, (y1 - y0) as u32)
+                    .offset((-x0 as f32, -y0 as f32))
+                    .render();
+                self.blend_mask(x0 as i32, y0 as i32, (x1 - x0) as usize, &data, c, alpha);
+                return;
+            }
+        }
         let (data, at) = zeno::Mask::new(&path.commands)
             .style(style)
             .transform(Some(place))
@@ -488,6 +517,66 @@ mod tests {
             p.restore(old);
         });
         assert_eq!(ink(&cut), (10 * 3, (30, 17, 40, 20)));
+    }
+
+    #[test]
+    fn a_path_cut_by_the_clip_gives_the_pixels_of_the_whole_drawing_inside_it() {
+        let ring = Path::new()
+            .move_to(10.5, 12.25)
+            .line_to(150.0, 20.0)
+            .line_to(120.0, 140.5)
+            .line_to(15.0, 110.0)
+            .close();
+        for scale in [1.0, 1.5] {
+            let whole = page(240, 240, scale, |p| p.stroke_path(&ring, 3.0, RED, 0.6));
+            let fill_whole = page(240, 240, scale, |p| p.fill_path(&ring, RED, 0.6));
+            let cut = Rect::new(40.0, 30.0, 70.0, 60.0);
+            let cut_dev = (
+                (cut.x * scale).round() as i32,
+                (cut.y * scale).round() as i32,
+                (cut.right() * scale).round() as i32,
+                (cut.bottom() * scale).round() as i32,
+            );
+            let part = page(240, 240, scale, |p| {
+                let old = p.clip(cut);
+                p.stroke_path(&ring, 3.0, RED, 0.6);
+                p.restore(old);
+            });
+            let fill_part = page(240, 240, scale, |p| {
+                let old = p.clip(cut);
+                p.fill_path(&ring, RED, 0.6);
+                p.restore(old);
+            });
+            for y in 0..240 {
+                for x in 0..240 {
+                    let inside = x >= cut_dev.0 && x < cut_dev.2 && y >= cut_dev.1 && y < cut_dev.3;
+                    assert_eq!(
+                        at(&part, x, y),
+                        if inside { at(&whole, x, y) } else { WHITE }
+                    );
+                    assert_eq!(
+                        at(&fill_part, x, y),
+                        if inside { at(&fill_whole, x, y) } else { WHITE }
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_path_far_larger_than_the_clip_does_not_allocate_a_mask_of_its_own_size() {
+        // 32000 by 32000 logical at 1.5 would be a 2.3 GB mask if rasterized whole.
+        let huge = Path::new()
+            .move_to(-16000.0, -16000.0)
+            .line_to(16000.0, -16000.0)
+            .line_to(16000.0, 16000.0)
+            .line_to(-16000.0, 16000.0)
+            .close();
+        let bmp = page(60, 40, 1.5, |p| {
+            p.stroke_path(&huge, 2.0, BLACK, 1.0);
+            p.fill_path(&huge, RED, 1.0);
+        });
+        assert_eq!(at(&bmp, 30, 20), RED, "the fill covers the clip");
     }
 
     #[test]

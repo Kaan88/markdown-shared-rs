@@ -1128,3 +1128,16 @@ fn replacing_a_rows_controls_closes_its_open_overflow_menu() {
     t.key(KeyName::Enter);
     assert_eq!(t.f.take_control_press().and_then(|p| p.item), None);
 }
+
+#[test]
+fn no_full_items_are_no_controls_at_all_as_no_plain_items_are() {
+    let none = RowControls::new().more_items_full(Vec::<MarkedItem<()>>::new());
+    assert_eq!(none, RowControls::new());
+    assert_eq!(none, RowControls::new().more(&[]));
+    let mut f = page_with(560.0);
+    assert!(f.show_with_controls(MORE_ONLY, none));
+    assert!(
+        !f.trailing.iter().any(|(k, _)| *k == MORE_ONLY),
+        "the row is the plain action row, not a row with empty controls"
+    );
+}

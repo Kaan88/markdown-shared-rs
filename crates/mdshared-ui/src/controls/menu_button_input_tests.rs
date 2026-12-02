@@ -151,8 +151,10 @@ fn a_press_on_one_row_and_release_on_another_chooses_nothing() {
     rig.open();
     let (a, b) = (rig.row(0), rig.row(2));
     rig.press(a);
-    assert_eq!(rig.release(b), InputOutcome::Taken);
+    // The highlight moved to the row under the release, so a frame is due: Redraw, not Taken.
+    assert_eq!(rig.release(b), InputOutcome::Redraw);
     assert!(rig.menu.is_some());
+    assert_eq!(rig.menu.as_ref().unwrap().hover, Some(2));
 }
 
 #[test]
@@ -469,4 +471,38 @@ fn an_open_menu_takes_the_menu_key_and_text_and_a_closed_one_does_not() {
         assert_eq!(rig.send(true, e.clone()).0, InputOutcome::Taken);
     }
     assert!(rig.menu.is_some());
+}
+
+#[test]
+fn a_held_down_moves_the_highlight_on_and_a_held_choice_key_does_not_choose() {
+    let none = Mods::default();
+    let mut rig = Rig::new();
+    rig.key(KeyName::Enter, none, false);
+    assert!(rig.menu.is_some());
+    let lit = |rig: &Rig| rig.menu.as_ref().unwrap().hover;
+    assert_eq!(rig.key(KeyName::Down, none, false), InputOutcome::Redraw);
+    let first = lit(&rig);
+    assert_eq!(rig.key(KeyName::Down, none, true), InputOutcome::Redraw);
+    assert_ne!(lit(&rig), first, "the repeat moved on");
+    assert_eq!(rig.key(KeyName::Up, none, true), InputOutcome::Redraw);
+    assert_eq!(lit(&rig), first);
+    assert_eq!(rig.key(KeyName::Enter, none, true), InputOutcome::Taken);
+    assert!(rig.menu.is_some());
+}
+
+#[test]
+fn a_press_held_on_the_button_does_not_reopen_the_menu_the_keys_opened_and_closed() {
+    let none = Mods::default();
+    let mut rig = Rig::new();
+    let c = (R.cx(), R.cy());
+    assert_eq!(rig.press(c), InputOutcome::Focus);
+    rig.key(KeyName::Enter, none, false);
+    assert!(rig.menu.is_some());
+    rig.key(KeyName::Escape, none, false);
+    assert!(rig.menu.is_none());
+    rig.release(c);
+    assert!(
+        rig.menu.is_none(),
+        "the click was given up when the keys opened it"
+    );
 }

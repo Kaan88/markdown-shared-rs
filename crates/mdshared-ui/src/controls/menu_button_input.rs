@@ -40,7 +40,8 @@ impl MenuButton {
     /// - **Keys**, while `focused`: Space, Enter and Down open ([`MenuButton::key`]). In the open
     ///   menu, whether focused or not, Up and Down move the highlight round, Home and End go to
     ///   the ends, Enter and Space choose it, and Escape and Tab close with no change; every other
-    ///   key is taken. A held Enter or Space does not repeat.
+    ///   key is taken. A held Enter or Space does not repeat; a held Up or Down does, and moves
+    ///   on. A key that does not open a closed menu is unused, held or not.
     ///   While the menu is open it also takes the context-menu key ([`Event::MenuKey`]) and typed or
     ///   composed text ([`Event::Text`], [`Event::Preedit`]), so an editor under it gets none of them.
     /// - **Losing hold.** `Focus(false)` closes the menu and drops a press; `PressLost` of the
@@ -157,11 +158,20 @@ impl MenuButton {
             } => {
                 if let Some(m) = menu.as_mut() {
                     let row = self.row_held.take();
+                    let before = m.hover;
                     m.pointer(*x, *y);
                     if row.is_some() && m.hover == row {
                         return (self.choose(menu), false);
                     }
-                    return (InputOutcome::Taken, false);
+                    // The highlight followed the pointer to another row: a frame is due.
+                    return (
+                        if m.hover != before {
+                            InputOutcome::Redraw
+                        } else {
+                            InputOutcome::Taken
+                        },
+                        false,
+                    );
                 }
                 if std::mem::take(&mut self.held) {
                     if self.hit(r, *x, *y) {
@@ -199,19 +209,23 @@ impl MenuButton {
                         false,
                     );
                 };
-                let held_key =
-                    k.repeat && matches!(name, KeyName::Enter | KeyName::Space | KeyName::Down);
                 let Some(m) = menu.as_mut() else {
+                    // Whether the key opens is decided first: a held one that opens does not
+                    // open again, and a key that does not open stays unused, held or not.
                     if !self.key(name, k.mods) {
                         return (InputOutcome::Unused, false);
                     }
-                    if held_key {
+                    if k.repeat {
                         return (InputOutcome::Taken, false);
                     }
+                    // The keys have the menu now: a press still held on the button is not
+                    // the start of a click that would open it again on its release.
+                    self.held = false;
                     *menu = Some(menu_under(build(), r));
                     return (InputOutcome::Redraw, false);
                 };
-                if held_key {
+                // A held Enter or Space does not choose again; a held Up or Down keeps moving.
+                if k.repeat && matches!(name, KeyName::Enter | KeyName::Space) {
                     return (InputOutcome::Taken, false);
                 }
                 match name {

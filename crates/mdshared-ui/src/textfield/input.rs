@@ -440,7 +440,7 @@ impl FieldInput {
             let outcome = menu.key(key);
             return self.menu_outcome(field, outcome);
         }
-        if *key == KeyName::F(10) && mods.shift && !mods.ctrl && !mods.alt {
+        if *key == KeyName::F(10) && mods.shift && !mods.ctrl && !mods.control && !mods.alt {
             self.end_drag();
             let at = caret_point(field, gfx, area);
             self.open_menu(field, at);

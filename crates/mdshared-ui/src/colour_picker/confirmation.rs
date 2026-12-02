@@ -336,7 +336,7 @@ pub fn draw_picker_with_confirmation(
     look: ConfirmationLook,
 ) {
     let card = layout.card;
-    super::draw_picker(
+    super::draw_picker_contrast(
         p,
         pal,
         card,
@@ -347,6 +347,7 @@ pub fn draw_picker_with_confirmation(
             ring: look.picker.ring && picker.button_focus.is_none(),
             caret_on: look.picker.caret_on,
         },
+        look.high_contrast,
     );
     let clip = p.clip(card.inset(1.0));
     for (button, r, label, primary) in [

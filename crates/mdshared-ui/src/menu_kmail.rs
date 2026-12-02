@@ -86,6 +86,12 @@ pub(super) struct Filter {
     lower: LowerCache,
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many times this thread rebuilt a [`LowerCache`], for the test that counts them.
+    static LOWER_REBUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// [`Filter`]'s lowercase query cache; a copy of a menu starts it empty.
 #[derive(Default)]
 struct LowerCache(std::sync::Mutex<(String, String)>);
@@ -275,6 +281,8 @@ impl<T: Clone> Menu<T> {
         let mut cache = f.lower.0.lock().unwrap_or_else(|e| e.into_inner());
         if cache.0 != raw {
             *cache = (raw.to_string(), raw.to_lowercase());
+            #[cfg(test)]
+            LOWER_REBUILDS.with(|n| n.set(n.get() + 1));
         }
         let label = self.shown(&item.label).0.to_lowercase();
         !cache.1.split_whitespace().all(|w| label.contains(w))
@@ -333,7 +341,7 @@ impl<T: Clone> Menu<T> {
     ///   chooses it ([`activate`](Self::activate)).
     /// * In the list, Up and Down move the lit row, Up from the first returning to the field;
     ///   text goes to the field and lets the row go; Space, Enter, Tab and the rest are `Unused`.
-    /// * Escape empties a query ([`FilterKey::Cleared`]); with nothing to empty it is `Unused`,
+    /// * Escape empties a query ([`FilterKey::Cleared`], one of only spaces included); with nothing to empty it is `Unused`,
     ///   so the application closes the menu. An Escape that repeats because the key is held is
     ///   always swallowed (`Moved`), so a held key that emptied the query does not go on to close
     ///   the menu; only a fresh press closes it.
@@ -352,7 +360,9 @@ impl<T: Clone> Menu<T> {
         let plain = !mods.ctrl && !mods.alt && !mods.control;
         match key {
             KeyName::Escape if plain => {
-                if self.filtering() {
+                // The raw query decides, not the trimmed one: a query of only spaces shows
+                // every row, but it is text in the field, and Escape clears it first.
+                if !self.query().is_empty() {
                     self.set_query("");
                     return FilterKey::Cleared;
                 }

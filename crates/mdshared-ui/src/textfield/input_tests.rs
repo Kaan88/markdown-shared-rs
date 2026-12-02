@@ -446,6 +446,17 @@ fn shift_f10_opens_the_menu_under_the_caret() {
         FieldOutcome::Unused
     );
     assert!(!r.input.menu_open());
+    // On a Mac the physical Control key is not Ctrl, and Control+Shift+F10 is not the menu's.
+    let control_shift = Mods {
+        control: true,
+        shift: true,
+        ..Mods::default()
+    };
+    assert_eq!(
+        r.key(KeyName::F(10), control_shift, None),
+        FieldOutcome::Unused
+    );
+    assert!(!r.input.menu_open());
 }
 
 #[test]
