@@ -6,17 +6,17 @@
 //! [`Painter::soft_shadow`], which read it), and the shadow of a client-drawn window
 //! ([`crate::shadow`], when its tiles are next rendered). 1, the default, is the toolkit's own
 //! shadows pixel for pixel; 0 draws none; 0.5 is half as dark: the total darkening a shadow
-//! causes is the scale times what it causes at 1, to within the rounding of one level of 255, on
-//! a light page and on a dark one alike. How far a shadow reaches does not change, so a popup's
+//! causes is the scale times what it causes at 1 (the shadow applications see), to within the
+//! rounding of a level of 255, on a light page and on a dark one alike. How far a shadow reaches does not change, so a popup's
 //! bounds do not depend on the scale.
 //!
 //! Why that holds: [`Painter::shadow_with`] is ten very faint boxes, and blending them one after
 //! another rounds each step to a whole level, which loses most of a faint alpha unevenly. At an
 //! effective strength (the strength asked for times the scale) of exactly 1 it still blends them
 //! that way, so the toolkit's own shadows, and every application's screenshots, do not move by a
-//! level. At any other strength it works out each pixel's combined alpha in floating point and
-//! blends once. [`Painter::soft_shadow`] and the window shadow's tiles already blend once per
-//! pixel, and so scale evenly as they are.
+//! level. At any other strength it works out what the ten blends at strength 1 would leave of each
+//! pixel and moves the pixel that share of the way there, rounding once. [`Painter::soft_shadow`] and the window shadow's tiles already blend once
+//! per pixel, and so scale evenly as they are.
 //!
 //! Why a process-wide setting, and not a field on the palette or a parameter: a [`Palette`]
 //! (`crate::theme::Palette`) is built by literal by every application, so it cannot gain a field,
@@ -224,25 +224,40 @@ mod tests {
         }
     }
 
-    /// The darkening of the shadow at strength 1, worked out exactly: a strength one float step
-    /// above 1 takes the exact path, whose darkening is that of 1 to within a part in a million.
-    fn exact_full(ground: u8, dark: bool) -> f64 {
-        set_shadow_scale(1.0);
-        darkening(
-            &on(ground, 1.0, |p| {
-                p.shadow_with(BIG, 8.0, dark, 1.0 + f32::EPSILON)
-            }),
-            ground,
-        )
+    #[test]
+    fn the_blend_toward_the_shadow_at_one_is_the_old_drawing_pixel_for_pixel_at_one() {
+        for scale in [1.0, 1.5] {
+            for dark in [false, true] {
+                for radius in [0.0, 8.0, 40.0] {
+                    for clip in [None, Some(Rect::new(90.0, 95.0, 70.0, 60.0))] {
+                        let sim = on(200, scale, |p| {
+                            p.offset(2.3, -1.7);
+                            if let Some(c) = clip {
+                                p.clip(c);
+                            }
+                            p.shadow_toward(BIG, radius, dark, 1.0);
+                        });
+                        let old = on(200, scale, |p| {
+                            p.offset(2.3, -1.7);
+                            if let Some(c) = clip {
+                                p.clip(c);
+                            }
+                            old_shadow_with(p, BIG, radius, dark, 1.0);
+                        });
+                        assert_eq!(sim.pixels, old.pixels, "{scale} {dark} {radius}");
+                    }
+                }
+            }
+        }
     }
 
     #[test]
-    fn a_shadow_at_a_scale_is_that_share_as_dark_on_a_light_ground_and_on_a_dark_one() {
+    fn a_shadow_at_a_scale_is_that_share_of_the_shadow_at_one_on_a_light_ground_and_a_dark_one() {
         for (ground, dark) in [(0xf3, false), (0x20, true)] {
-            let full = exact_full(ground, dark);
+            set_shadow_scale(1.0);
+            let full = darkening(&on(ground, 1.0, |p| p.shadow(BIG, 8.0, dark)), ground);
             assert!(full > 1000.0);
-            // Scale 1 is the old ten blends by the compatibility rule, so it is only printed.
-            for s in [1.0f32, 0.7, 0.5, 0.25] {
+            for s in [0.7f32, 0.5, 0.25] {
                 set_shadow_scale(s);
                 let d = darkening(&on(ground, 1.0, |p| p.shadow(BIG, 8.0, dark)), ground);
                 let old = darkening(
@@ -250,23 +265,43 @@ mod tests {
                     ground,
                 );
                 println!(
-                    "ground {ground:#x} scale {s}: now {:.1}% old {:.1}% of the shadow at 1",
+                    "ground {ground:#x} scale {s}: now {:.1}% before {:.1}% of the shadow at 1",
                     100.0 * d / full,
                     100.0 * old / full
                 );
                 let want = f64::from(s) * full;
-                // Within 3 points of the shadow at 1 on a light ground, 7 on a dark one: a pixel
-                // loses whole levels of 255, and a faint tail that darkens by under half a
-                // level shows nothing, more of it the lower the scale. A dark ground has few
-                // levels to lose (a level is 3% of 32), so it rounds more coarsely.
-                let tol = if dark { 0.07 } else { 0.03 };
+                // 3% of the target, and at 0.25 within 5 points of the shadow at 1: on a dark
+                // ground the shadow at 1 darkens a pixel by a level or two, a quarter of that
+                // rounds to no level at all, so a little of the faint edge is lost.
+                let tol = if s >= 0.5 { 0.03 * want } else { 0.05 * full };
                 assert!(
-                    s == 1.0 || (d - want).abs() <= tol * full,
+                    (d - want).abs() <= tol,
                     "ground {ground:#x} scale {s}: {d} against {want}"
                 );
             }
         }
         set_shadow_scale(1.0);
+    }
+
+    #[test]
+    fn above_one_the_shadow_goes_on_darkening_and_never_wraps() {
+        for (ground, dark) in [(0xf3, false), (0x20, true), (0x00, true)] {
+            set_shadow_scale(1.0);
+            let at = |k: f32| {
+                darkening(
+                    &on(ground, 1.0, |p| p.shadow_with(BIG, 8.0, dark, k)),
+                    ground,
+                )
+            };
+            let old = |k: f32| {
+                darkening(
+                    &on(ground, 1.0, |p| old_shadow_with(p, BIG, 8.0, dark, k)),
+                    ground,
+                )
+            };
+            println!("k 2 on {ground:#x}: now {} old {}", at(2.0), old(2.0));
+            assert!(at(1.0) <= at(2.0) && at(2.0) <= at(4.0));
+        }
     }
 
     #[test]
