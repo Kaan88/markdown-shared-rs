@@ -104,6 +104,7 @@ requests adding different features do not touch the same lines.
 - [review-updater-textfields-plan-toggles.md](features/review-updater-textfields-plan-toggles.md): Independent review: updater, text fields, plan and task toggles
 - [rf3-image-scaled.md](features/rf3-image-scaled.md): `Image::scaled` without a full-size buffer
 - [roadmap-foundations-and-music-player-pieces.md](features/roadmap-foundations-and-music-player-pieces.md): The roadmap's foundations and music-player pieces (2026-11-24)
+- [row-controls-more-menu.md](features/row-controls-more-menu.md): The settings row's overflow button with full menu items (checks, separators, danger, disabled) or a press only reported for the application's own menu
 - [settings-edit-menu-labels.md](features/settings-edit-menu-labels.md): Edit menu words for a settings form (`settings::Form::set_edit_labels`)
 - [settings-text-rows-mouse-editing.md](features/settings-text-rows-mouse-editing.md): Mouse editing in settings text rows
 - [shadow-scale-exact.md](features/shadow-scale-exact.md): Shadows at a scale below 1 are that share as dark, on light and dark alike (`gfx::set_shadow_scale`, `Painter::shadow_with`)
