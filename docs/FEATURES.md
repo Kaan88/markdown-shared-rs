@@ -28,6 +28,7 @@ requests adding different features do not touch the same lines.
 - [cs2-terminal-cursor-style.md](features/cs2-terminal-cursor-style.md): A cursor style the application chooses (`termview`)
 - [cs9-propgrid.md](features/cs9-propgrid.md): A label and value grid (`propgrid`)
 - [d4-title-row-hover-flash.md](features/d4-title-row-hover-flash.md): No one-frame hover flash on the title row (`chrome`)
+- [datepicker-time-list.md](features/datepicker-time-list.md): A list of times for the date picker's time field, and adding and removing a time (`datepicker`)
 - [datepicker.md](features/datepicker.md): A date picker with a month calendar and an optional time field (`datepicker`)
 - [dropdown-and-toggle.md](features/dropdown-and-toggle.md): A drop-down list and a toggle switch on their own (`dropdown`, `toggle`)
 - [f1-dir-listing.md](features/f1-dir-listing.md): A folder's entries as a file manager's list (`dirlist`)
