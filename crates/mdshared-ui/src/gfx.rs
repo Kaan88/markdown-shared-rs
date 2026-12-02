@@ -437,6 +437,71 @@ pub struct Line {
     pub edges: Vec<bool>,
 }
 
+/// A rounded box in device px with the coverage [`Painter::rbox_a`] gives each pixel of it: the
+/// same radius limits, the same band of antialiased corner pixels, the same curve.
+#[derive(Clone, Copy)]
+struct DevBox {
+    x0: i32,
+    y0: i32,
+    x1: i32,
+    y1: i32,
+    rad: f32,
+    band: i32,
+}
+
+impl DevBox {
+    fn new(x0: i32, y0: i32, x1: i32, y1: i32, rad: f32) -> DevBox {
+        let rad = rad
+            .min(x1.saturating_sub(x0) as f32 / 2.0)
+            .min(y1.saturating_sub(y0) as f32 / 2.0)
+            .max(0.0);
+        DevBox {
+            x0,
+            y0,
+            x1,
+            y1,
+            rad,
+            band: rad.ceil() as i32,
+        }
+    }
+
+    /// How much of the pixel `(x, y)` the box covers, 0 to 1; 0 for an empty box.
+    #[inline]
+    fn cover(&self, x: i32, y: i32) -> f32 {
+        if self.x1 <= self.x0 || self.y1 <= self.y0 {
+            return 0.0;
+        }
+        if x < self.x0 || x >= self.x1 || y < self.y0 || y >= self.y1 {
+            return 0.0;
+        }
+        let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
+        let (x0, y0, x1, y1) = (
+            self.x0 as f32,
+            self.y0 as f32,
+            self.x1 as f32,
+            self.y1 as f32,
+        );
+        let qy = if fy < y0 + self.rad {
+            y0 + self.rad - fy
+        } else if fy > y1 - self.rad {
+            fy - (y1 - self.rad)
+        } else {
+            0.0
+        };
+        if qy <= 0.0 || self.band == 0 || (x >= self.x0 + self.band && x < self.x1 - self.band) {
+            return 1.0;
+        }
+        let qx = if fx < x0 + self.rad {
+            x0 + self.rad - fx
+        } else if fx > x1 - self.rad {
+            fx - (x1 - self.rad)
+        } else {
+            0.0
+        };
+        (self.rad - qx.hypot(qy) + 0.5).clamp(0.0, 1.0)
+    }
+}
+
 /// Draws into one bitmap with a clip rectangle. Coordinates are logical px.
 pub struct Painter<'a> {
     pub bmp: &'a mut Bitmap,
@@ -688,24 +753,88 @@ impl<'a> Painter<'a> {
         self.shadow_with(r, radius, dark, 1.0);
     }
 
-    /// The shadow of [`shadow`](Self::shadow) with each of its boxes `k` times as dark: 1 is
-    /// that shadow, pixel for pixel, 0.5 half as dark, 2 twice. It reaches as far at every
-    /// strength, so a popup's bounds do not depend on it. `k` is held to 0..=4; 0, a negative
-    /// number and NaN draw nothing.
+    /// The shadow of [`shadow`](Self::shadow) `k` times as dark: 1 is that shadow, 0.5 half as
+    /// dark, 2 twice. It reaches as far at every strength, so a popup's bounds do not depend on
+    /// it. `k` is held to 0..=4; 0, a negative number and NaN draw nothing. `k` is multiplied by
+    /// the toolkit's shadow scale ([`set_shadow_scale`](super::set_shadow_scale)); the product is
+    /// the strength.
+    ///
+    /// The shadow is ten rounded boxes, each growing by 1.4 px, each blended at a very small
+    /// alpha (0.010 on a light page, 0.024 on a dark one, times the strength). Blending them one
+    /// after another rounds every step to a whole level of 255, which throws away most of a small
+    /// alpha and not evenly, so the shadow at strength 0.7 was nowhere near 70% as dark. So:
+    ///
+    /// - At a strength of exactly 1 the ten boxes are blended one after another, as they always
+    ///   were. Every application's screenshots and pixel tests were made with that shadow, and
+    ///   at 1 it is the toolkit's own look, so it must not move by a level.
+    /// - At any other strength each pixel's combined alpha, `1 - (1 - a c1)(1 - a c2) ...` with
+    ///   `c` the coverage of that pixel by each antialiased box (as [`rbox_a`](Self::rbox_a)
+    ///   covers it), is worked out in floating point at strength 1, multiplied by the strength
+    ///   (held to 1), and black is blended once, rounded once. The darkening then follows the
+    ///   strength, the same on a light page and a dark one, to within the rounding of a level
+    ///   of 255. (Taking the product at the strength asked for instead would darken a little
+    ///   more than the strength's share, because overlapping layers compound.)
+    ///
+    /// It honours the clip and the offset either way.
     pub fn shadow_with(&mut self, r: Rect, radius: f32, dark: bool, k: f32) {
         if k.is_nan() || k <= 0.0 {
             return;
         }
         let steps = 10;
         let base: f32 = if dark { 0.024 } else { 0.010 };
-        let strength = base * k.min(4.0) * Self::shadow_k();
-        if strength <= 0.0 {
+        let strength = k.min(4.0) * Self::shadow_k();
+        let alpha = base * strength;
+        if alpha <= 0.0 {
             return;
         }
-        for i in (1..=steps).rev() {
-            let d = i as f32 * 1.4;
-            let rr = Rect::new(r.x - d, r.y - d + 3.0, r.w + 2.0 * d, r.h + 2.0 * d);
-            self.rbox_a(rr, radius + d, [0, 0, 0], strength);
+        if strength == 1.0 {
+            for i in (1..=steps).rev() {
+                let d = i as f32 * 1.4;
+                let rr = Rect::new(r.x - d, r.y - d + 3.0, r.w + 2.0 * d, r.h + 2.0 * d);
+                self.rbox_a(rr, radius + d, [0, 0, 0], alpha);
+            }
+            return;
+        }
+        let boxes: Vec<DevBox> = (1..=steps)
+            .map(|i| {
+                let d = i as f32 * 1.4;
+                let rr = Rect::new(r.x - d, r.y - d + 3.0, r.w + 2.0 * d, r.h + 2.0 * d);
+                DevBox::new(
+                    self.dev_x(rr.x),
+                    self.dev_y(rr.y),
+                    self.dev_x(rr.right()),
+                    self.dev_y(rr.bottom()),
+                    (radius + d) * self.scale,
+                )
+            })
+            .collect();
+        // The largest box holds the others (they grow on every side but the offset is the same).
+        let outer = boxes[steps - 1];
+        let (x0, x1) = (outer.x0.max(self.clip.0), outer.x1.min(self.clip.2));
+        let (y0, y1) = (outer.y0.max(self.clip.1), outer.y1.min(self.clip.3));
+        if x0 >= x1 || y0 >= y1 {
+            return;
+        }
+        for y in y0..y1 {
+            let o = (y as usize * self.bmp.width as usize + x0 as usize) * 4;
+            let row = &mut self.bmp.pixels[o..o + (x1 - x0) as usize * 4];
+            for (i, d) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                let x = x0 + i as i32;
+                // The ten boxes at strength 1, laid over one another in floating point; the
+                // strength then scales that one alpha, so the darkening is the strength times
+                // the darkening at 1 (a product of small alphas is not, which is why it is not
+                // taken at the strength asked for).
+                let mut keep = 1.0f32;
+                for b in &boxes {
+                    keep *= 1.0 - base * b.cover(x, y);
+                }
+                let keep = 1.0 - (strength * (1.0 - keep)).min(1.0);
+                if keep < 1.0 {
+                    for c in &mut d[..3] {
+                        *c = (*c as f32 * keep).round() as u8;
+                    }
+                }
+            }
         }
     }
 
