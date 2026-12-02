@@ -516,6 +516,20 @@ impl TextArea {
         self.menu.take().is_some()
     }
 
+    /// The open edit menu, for a caller that places or draws it its own way: with its own
+    /// shadow strength or area ([`Cascade::draw_in_presence`], [`Cascade::draw_animated`],
+    /// [`Cascade::place_in`]), or that needs its rectangles. `None` when the menu is closed.
+    /// [`draw_menu`](Self::draw_menu) is this menu's [`Cascade::draw_in`]; the area still routes
+    /// the keys and the pointer to it, as it does when it draws the menu itself.
+    pub fn menu(&self) -> Option<&Cascade<MenuAction>> {
+        self.menu.as_ref()
+    }
+
+    /// The open edit menu, mutable, for drawing it (see [`menu`](Self::menu)).
+    pub fn menu_mut(&mut self) -> Option<&mut Cascade<MenuAction>> {
+        self.menu.as_mut()
+    }
+
     /// Places the open menu inside `window` and draws it. Call it last, after everything else,
     /// every frame the menu is open. Nothing when it is closed.
     pub fn draw_menu(&mut self, p: &mut Painter, pal: &Palette, window: Rect) {

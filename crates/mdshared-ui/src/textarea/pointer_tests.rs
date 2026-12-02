@@ -354,3 +354,35 @@ fn setting_the_text_closes_the_edit_menu() {
     r.a.set_text("other");
     assert!(!r.a.menu_open());
 }
+
+#[test]
+fn the_open_menu_can_be_reached_and_drawn_by_the_caller_as_draw_menu_draws_it() {
+    use crate::gfx::Painter;
+    let mut r = Rig::new("one two three");
+    assert!(r.a.menu().is_none() && r.a.menu_mut().is_none());
+    let on = point_of(&mut r, 5);
+    r.a.secondary_press_with(&mut r.gfx, r.area, on, &mut r.clip);
+    assert!(r.a.menu().is_some());
+    let window = Rect::new(0.0, 0.0, 600.0, 400.0);
+    for (pal, scale) in [(crate::theme::LIGHT, 1.0), (crate::theme::DARK, 1.5)] {
+        let mut ours = mdshared_text::Bitmap::new(900, 600);
+        let mut theirs = mdshared_text::Bitmap::new(900, 600);
+        {
+            let mut p = Painter::new(&mut ours, &mut r.gfx, scale);
+            r.a.draw_menu(&mut p, &pal, window);
+        }
+        let by_draw_menu = r.a.edit_menu_bounds().expect("placed");
+        {
+            let mut p = Painter::new(&mut theirs, &mut r.gfx, scale);
+            r.a.menu_mut().expect("open").draw_in(&mut p, &pal, window);
+        }
+        assert_eq!(
+            ours.pixels, theirs.pixels,
+            "the caller's drawing is the area's"
+        );
+        assert_eq!(r.a.menu().expect("open").presence_bounds(), by_draw_menu);
+    }
+    // The area still routes keys to the menu the caller drew.
+    assert_eq!(r.key(KeyName::Escape, none()), Outcome::Redraw);
+    assert!(r.a.menu().is_none());
+}
