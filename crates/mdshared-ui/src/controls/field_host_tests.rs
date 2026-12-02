@@ -456,3 +456,28 @@ fn the_pointer_has_nothing_to_hit_before_the_first_draw() {
     assert!(!r.input.menu_open() && !r.input.is_dragging() && !r.framed.clear_held());
     assert_eq!(r.framed.text(), "abc");
 }
+
+#[test]
+fn the_menu_key_opens_the_edit_menu_of_a_framed_field_that_has_the_keyboard() {
+    let mut r = Rig::new();
+    let menu_key = Event::MenuKey {
+        mods: Mods::default(),
+        repeat: false,
+    };
+    let now = r.clock.now();
+    let (o, _) = r.framed.route(
+        &mut r.input,
+        &mut r.gfx,
+        FIELD,
+        1.0,
+        false,
+        Mods::default(),
+        now,
+        &menu_key,
+    );
+    assert_eq!(o, FieldOutcome::Unused);
+    assert!(!r.input.menu_open());
+    assert_eq!(r.send(menu_key).0, FieldOutcome::Redraw);
+    assert!(r.input.menu_open());
+    assert_eq!(r.framed.text(), "alpha beta");
+}

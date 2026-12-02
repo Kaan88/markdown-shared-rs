@@ -267,3 +267,17 @@ fn the_wheel_and_the_keys_the_field_does_not_use_come_back_for_the_application()
     assert_eq!(r.key(KeyName::Down, None, false), Outcome::Taken);
     assert_eq!(r.send(Event::CloseRequested).0, Outcome::Unused);
 }
+
+#[test]
+fn the_menu_key_opens_the_rename_fields_edit_menu_through_the_host_route() {
+    for managed in [false, true] {
+        let mut r = Rig::new("notes.md", managed);
+        let (out, redraw) = r.send(Event::MenuKey {
+            mods: Mods::default(),
+            repeat: false,
+        });
+        assert!(out.taken() || redraw, "{out:?}");
+        assert!(r.rename.menu_open());
+        assert_eq!(r.rename.name(), "notes.md");
+    }
+}
