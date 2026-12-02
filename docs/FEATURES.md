@@ -128,6 +128,7 @@ requests adding different features do not touch the same lines.
 - [text-vertical-hinting.md](features/text-vertical-hinting.md): Vertical-only text hinting (`mdshared_text::text`)
 - [textarea-menu-accessor.md](features/textarea-menu-accessor.md): The text area's open edit menu, for a caller that places and draws it (`TextArea::menu`, `menu_mut`)
 - [textfield-mouse-editing.md](features/textfield-mouse-editing.md): Mouse editing in a single-line field (`textfield`)
+- [tip-shortcut-beside.md](features/tip-shortcut-beside.md): A tooltip with a shortcut placed beside its anchor, to its right or left (`Bubble::tip_shortcut_beside`)
 - [tip-shortcut.md](features/tip-shortcut.md): A tooltip with a greyed keyboard shortcut after its label (`Bubble::tip_shortcut`)
 - [tk1-fixed-font-files.md](features/tk1-fixed-font-files.md): A fixed list of font files (`fixed_fonts`, `Gfx::with_fonts`)
 - [tokenfield.md](features/tokenfield.md): A token field, chips that take the keyboard inside a text field (`tokenfield`)
