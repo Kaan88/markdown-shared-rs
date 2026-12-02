@@ -299,7 +299,9 @@ window yet**.
 | K-i | **Table rows with a marked selection, and a check box column** (`table::draw_row_fill`, `check_column`) | done; merged in #155 (`d8c4e6d`) |
 | K-lh, K-face, K-ibtn | **The composer's options**: `TextArea::line_height`, `FramedField::with_face`, `button::draw_with_icon` (and `glyph::SEND`) | done; merged in #157 (`f38d402`) |
 | K-mw, K-ibi | **`Menu::max_width` and `InfoBar::icon`** | done; merged in #161 (`4c70007`) |
-| K-set, K-mail, K-files, K-shadow | Four further batches of mdmail's pieces | on `stage/mdmail-k`, awaiting the owner's ultrareview; **not on `main` yet** |
+| K-set, K-mail, K-files, K-shadow | Four further batches of mdmail's pieces | done; merged to `main` in #177 (`078d097`), with the ultrareview fixes of #178 |
+| K-ib | **InfoBar actions beside a message of several lines** (`InfoBar::side_actions`, `actions_beside`), opt in beside the bottom-row rule of #170 | done; merged in #179 (`6b3433c`) |
+| K-undo | **Undo and redo in single-line fields**, opt in (`TextField::set_undo`, `FramedField::with_undo`). Left: no Undo item in the field's right-click menu (`ContextAction` is exhaustive) | done in #180 |
 | K-f | **Rich text in the text area** | open |
 | K-j | **Skin shape tokens** | open |
 
