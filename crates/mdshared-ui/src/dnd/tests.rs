@@ -909,3 +909,85 @@ fn a_target_fades_in_and_under_reduced_motion_is_lit_at_once() {
         assert_eq!(anim.end_frame(), None, "nothing to animate");
     }
 }
+
+// ---- a card of the application's own ----
+
+#[test]
+fn a_card_image_sits_beside_the_pointer_with_the_images_opacity() {
+    let area = Rect::new(0.0, 0.0, 800.0, 600.0);
+    let idle: Drag<usize, &str> = Drag::new();
+    assert_eq!(idle.card_image(120.0, 40.0, area), None, "no drag, no card");
+    let mut d = dragging();
+    let card = d.card_image(120.0, 40.0, area).unwrap();
+    let (px, py) = d.pointer().unwrap();
+    assert_eq!(
+        card.rect,
+        Rect::new(px + CARD_OFFSET.0, py + CARD_OFFSET.1, 120.0, 40.0)
+    );
+    assert_eq!(card.opacity, d.image().unwrap().opacity);
+    assert_eq!(card.opacity, IMAGE_OPACITY_NO_TARGET);
+    d.set_target(Some("folder"));
+    assert_eq!(
+        d.card_image(120.0, 40.0, area).unwrap().opacity,
+        IMAGE_OPACITY
+    );
+    // It follows the pointer, not the pressed row.
+    d.move_to(300.0, 200.0);
+    let card = d.card_image(120.0, 40.0, area).unwrap();
+    assert_eq!((card.rect.x, card.rect.y), (312.0, 216.0));
+}
+
+#[test]
+fn a_card_image_flips_at_the_right_and_bottom_edges_and_stays_inside_the_area() {
+    let area = Rect::new(0.0, 0.0, 400.0, 300.0);
+    let mut d = dragging();
+    d.move_to(390.0, 290.0);
+    let card = d.card_image(120.0, 40.0, area).unwrap();
+    assert_eq!(
+        card.rect.right(),
+        390.0 - CARD_OFFSET.0,
+        "left of the pointer"
+    );
+    assert_eq!(
+        card.rect.bottom(),
+        290.0 - CARD_OFFSET.1,
+        "above the pointer"
+    );
+    for (x, y) in [
+        (5.0, 5.0),
+        (200.0, 150.0),
+        (399.0, 1.0),
+        (1.0, 299.0),
+        (-50.0, 900.0),
+    ] {
+        d.move_to(x, y);
+        let r = d.card_image(120.0, 40.0, area).unwrap().rect;
+        assert!(
+            r.x >= area.x
+                && r.right() <= area.right()
+                && r.y >= area.y
+                && r.bottom() <= area.bottom(),
+            "inside at {x},{y}: {r:?}"
+        );
+    }
+    // A card larger than the area cannot fit: it is not held, and nothing panics.
+    let big = d.card_image(900.0, 900.0, area).unwrap();
+    assert_eq!((big.rect.w, big.rect.h), (900.0, 900.0));
+}
+
+#[test]
+fn a_card_image_takes_nonsense_sizes_and_areas() {
+    let d = dragging();
+    for (w, h) in [(f32::NAN, 10.0), (-5.0, f32::INFINITY), (0.0, 0.0)] {
+        let r = d
+            .card_image(w, h, Rect::new(0.0, 0.0, 400.0, 300.0))
+            .unwrap()
+            .rect;
+        assert!(r.w >= 0.0 && r.h >= 0.0 && r.w.is_finite() && r.h.is_finite());
+    }
+    let r = d
+        .card_image(100.0, 30.0, Rect::new(f32::NAN, 0.0, f32::INFINITY, -1.0))
+        .unwrap()
+        .rect;
+    assert!(r.w == 100.0 && r.h == 30.0);
+}
