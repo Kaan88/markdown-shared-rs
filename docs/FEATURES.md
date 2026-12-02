@@ -106,6 +106,7 @@ requests adding different features do not touch the same lines.
 - [roadmap-foundations-and-music-player-pieces.md](features/roadmap-foundations-and-music-player-pieces.md): The roadmap's foundations and music-player pieces (2026-11-24)
 - [settings-edit-menu-labels.md](features/settings-edit-menu-labels.md): Edit menu words for a settings form (`settings::Form::set_edit_labels`)
 - [settings-text-rows-mouse-editing.md](features/settings-text-rows-mouse-editing.md): Mouse editing in settings text rows
+- [shadow-scale-exact.md](features/shadow-scale-exact.md): Shadows at a scale below 1 are that share as dark, on light and dark alike (`gfx::set_shadow_scale`, `Painter::shadow_with`)
 - [single-instance-handover-review.md](features/single-instance-handover-review.md): Single-instance hand-over review (`mdshared-app`)
 - [snap-layouts-flyout.md](features/snap-layouts-flyout.md): The snap-layouts flyout on a hand-drawn maximize button (`snap`)
 - [splitter-collapses-to.md](features/splitter-collapses-to.md): A splitter pane that folds to a strip (`Splitter::collapses_to`)
