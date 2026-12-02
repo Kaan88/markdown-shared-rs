@@ -1384,3 +1384,38 @@ fn focus_glow_sheet() {
         }
     }
 }
+
+#[test]
+fn with_undo_lets_ctrl_z_and_ctrl_y_through_key_and_without_it_they_stay_unused() {
+    use crate::keys::{KeyName, Mods};
+    let ctrl = Mods {
+        ctrl: true,
+        ..Mods::default()
+    };
+    let type_in = |f: &mut FramedField| {
+        for c in "mail".chars() {
+            let s = c.to_string();
+            f.key(&KeyName::Char(c), Mods::default(), Some(&s), false, false);
+        }
+    };
+    let mut plain = FramedField::new();
+    type_in(&mut plain);
+    assert_eq!(
+        plain.key(&KeyName::Char('z'), ctrl, None, false, false),
+        Outcome::Unused
+    );
+    assert_eq!(plain.field().text(), "mail");
+    let mut f = FramedField::new().with_undo();
+    assert!(f.field().has_undo());
+    type_in(&mut f);
+    assert_eq!(
+        f.key(&KeyName::Char('z'), ctrl, None, false, false),
+        Outcome::Used(true)
+    );
+    assert_eq!(f.field().text(), "");
+    assert_eq!(
+        f.key(&KeyName::Char('y'), ctrl, None, false, false),
+        Outcome::Used(true)
+    );
+    assert_eq!(f.field().text(), "mail");
+}
