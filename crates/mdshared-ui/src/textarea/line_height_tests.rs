@@ -85,7 +85,14 @@ fn lines_are_the_set_multiple_of_the_size_apart_to_a_whole_pixel() {
             "{multiple}: {first:?} {second:?} {step}"
         );
         assert!((third.y - second.y - step).abs() <= 0.5, "{multiple}");
-        assert!((first.h - step).abs() <= 0.5, "{multiple}");
+        // The caret is the line box at the default height, and the text's height (1.25 times
+        // the size, never more than the line) at a height of the caller's.
+        let caret = if multiple == 1.45 {
+            step
+        } else {
+            (1.25 * SIZE).min(step)
+        };
+        assert!((first.h - caret).abs() <= 0.5, "{multiple}: {first:?}");
     }
 }
 
@@ -101,6 +108,8 @@ fn a_wrapped_paragraph_is_as_tall_as_its_lines_at_the_set_multiple() {
     tall.a.set_caret(end);
     plain.a.set_caret(end);
     let (t, p) = (tall.caret_rect(), plain.caret_rect());
+    // The tall area's caret is centred on its line: the line starts this far above it.
+    let t = Rect::new(t.x, t.y - (1.6 * SIZE - t.h) / 2.0, t.w, 1.6 * SIZE);
     let lines = (p.y / (1.45 * SIZE)).round();
     assert!(lines >= 3.0, "the paragraph wraps: {lines} lines");
     assert!(
@@ -194,4 +203,35 @@ fn line_height_sheet() {
                 .unwrap();
         }
     }
+}
+
+#[test]
+fn a_caller_line_height_gives_a_caret_as_tall_as_the_text_centred_on_its_line() {
+    for multiple in [1.6, 2.0, 3.0] {
+        let mut tall = Rig::with(
+            TextArea::with_text(
+                "abc
+def",
+            )
+            .line_height(multiple),
+        );
+        tall.area = area();
+        tall.a.set_caret(5);
+        let c = tall.caret_rect();
+        assert!((c.h - 1.25 * SIZE).abs() < 0.01, "{multiple}: {c:?}");
+        // Centred on the second line's box.
+        let line_top = area().rect.y + multiple * SIZE;
+        let mid = line_top + multiple * SIZE / 2.0;
+        // The shaper rounds a line to whole pixels.
+        assert!((c.cy() - mid).abs() <= 1.0, "{multiple}: {c:?} {mid}");
+    }
+    // A line shorter than the text's height: the caret is the line.
+    let mut short = Rig::with(TextArea::with_text("abc").line_height(1.0));
+    short.area = area();
+    let c = short.caret_rect();
+    assert!((c.h - SIZE).abs() <= 0.5, "{c:?}");
+    // The default area keeps the whole line box.
+    let mut plain = Rig::with(TextArea::with_text("abc"));
+    plain.area = area();
+    assert!((plain.caret_rect().h - 1.45 * SIZE).abs() <= 0.5);
 }
