@@ -9,6 +9,35 @@ use super::{TabKey, TextArea};
 use crate::menu::Look;
 use crate::textfield::EditLabels;
 
+/// How tall the caret is, as a multiple of the size, when only an anchor was asked for, and in
+/// an area with a line height of the caller's: what a single-line field draws.
+pub(super) const CARET_TEXT_HEIGHT: f32 = 1.25;
+
+/// The least and the most a caret height set by [`TextArea::caret_height`] can be, as a
+/// multiple of the size. A caret is never taller than its line box either.
+pub(super) const CARET_RANGE: (f32, f32) = (0.5, 2.0);
+
+/// Where a caret that is shorter than its line stands on the line, set by
+/// [`TextArea::caret_anchor`]. The default is [`CaretAnchor::Centred`].
+///
+/// "The text's bottom" is the lowest point the font's letters reach on that line, the baseline
+/// plus the font's descent, which the shaper reports for each line. It is neither the bottom
+/// of the line box (the line height adds space above and below the text) nor the baseline.
+/// An empty line has no letters, so its text bottom is guessed the way its baseline is: a
+/// quarter of the size below a baseline at three quarters of the line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub enum CaretAnchor {
+    /// The middle of the caret is the middle of the line box (what a taller line height has
+    /// drawn since K-caret).
+    #[default]
+    Centred,
+    /// The caret's bottom edge is the text's bottom, so it stands on the line's descent and
+    /// rises above the letters by its height less the text's height (an email composer's
+    /// caret: 1.15 times the size standing on the text). It is kept inside the line box.
+    TextBottom,
+}
+
 impl TextArea {
     /// The same area wrapping its lines at the view's width (`true`, the default) or not, with
     /// a horizontal scroll ([`set_wrap`](Self::set_wrap)).
@@ -55,6 +84,52 @@ impl TextArea {
     /// The line height as a multiple of the size.
     pub fn line_height_multiple(&self) -> f32 {
         self.line
+    }
+
+    /// The same area with a caret `factor` times the size tall (held to 0.5 to 2.0, and never
+    /// taller than its line box), placed by [`caret_anchor`](Self::caret_anchor), centred
+    /// unless that was set. A `factor` that is not a finite number is ignored. Opt-in: an
+    /// area that never calls this or `caret_anchor` keeps its caret exactly as it was (see
+    /// [`caret_rect`](Self::caret_rect)). The drawn caret, `caret_rect`, the input method's
+    /// place and scrolling all use the same rectangle.
+    pub fn caret_height(mut self, factor: f32) -> TextArea {
+        self.set_caret_height(Some(factor));
+        self
+    }
+
+    /// Sets the caret height as [`caret_height`](Self::caret_height) does; `None` goes back to
+    /// the caret the area had without it. A `Some` that is not a finite number changes
+    /// nothing.
+    pub fn set_caret_height(&mut self, factor: Option<f32>) {
+        match factor {
+            None => self.caret_factor = None,
+            Some(f) if f.is_finite() => {
+                self.caret_factor = Some(f.clamp(CARET_RANGE.0, CARET_RANGE.1));
+            }
+            Some(_) => {}
+        }
+    }
+
+    /// The caret height factor set, or `None` for the area's own caret.
+    pub fn caret_height_factor(&self) -> Option<f32> {
+        self.caret_factor
+    }
+
+    /// The same area with its caret placed by `anchor` ([`CaretAnchor`]). Without a
+    /// [`caret_height`](Self::caret_height) the caret is 1.25 times the size tall.
+    pub fn caret_anchor(mut self, anchor: CaretAnchor) -> TextArea {
+        self.caret_anchor = anchor;
+        self
+    }
+
+    /// Sets where the caret stands, as [`caret_anchor`](Self::caret_anchor) does.
+    pub fn set_caret_anchor(&mut self, anchor: CaretAnchor) {
+        self.caret_anchor = anchor;
+    }
+
+    /// Where the caret stands on its line.
+    pub fn caret_anchoring(&self) -> CaretAnchor {
+        self.caret_anchor
     }
 
     /// The same area with Tab doing `key` ([`TabKey`]; the default inserts a tab).

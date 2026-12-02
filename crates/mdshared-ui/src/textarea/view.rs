@@ -6,41 +6,93 @@ use std::ops::Range;
 use parley::Affinity;
 
 use super::layout::{Geo, Shaped};
+use super::options::{CARET_TEXT_HEIGHT, CaretAnchor};
 use super::{Area, TextArea};
 use crate::gfx::{Gfx, Rect};
 
 impl TextArea {
-    /// The caret's rectangle in the area, logical px, at the current scroll: one pixel wide,
-    /// as tall as its line. In an area given its own [`line_height`](TextArea::line_height),
-    /// the caret is the text's height instead, 1.25 times the size centred on the line as a
-    /// single-line field draws it (never taller than the line), so a tall line does not give a
-    /// caret taller than the letters; the line box still decides selection and scrolling.
-    /// `None` when the area cannot show text.
+    /// The caret's rectangle in the area, logical px, at the current scroll: one pixel wide.
+    /// This is the one rectangle the caret is drawn as, the input method's candidate window
+    /// and the Shift+F10 menu are placed by, and [`draw`](TextArea::draw) returns.
+    ///
+    /// Its height and place, in the order that decides them:
+    ///
+    /// * After [`caret_height`](TextArea::caret_height) or
+    ///   [`caret_anchor`](TextArea::caret_anchor): the factor (1.25 if only an anchor was
+    ///   given) times the size, never taller than the line box, centred on the line box or
+    ///   standing on the text's bottom as [`CaretAnchor`] says.
+    /// * Otherwise, in an area given its own [`line_height`](TextArea::line_height): the text's
+    ///   height, 1.25 times the size centred on the line as a single-line field draws it (never
+    ///   taller than the line), so a tall line does not give a caret taller than the letters.
+    /// * Otherwise (an area that touches none of these): the whole line box, as ever.
+    ///
+    /// The line box itself decides selection and scrolling into view, whatever the caret is;
+    /// [`caret_line_box`](TextArea::caret_line_box) returns it. `None` when the area cannot
+    /// show text.
     pub fn caret_rect(&mut self, gfx: &mut Gfx, area: Area) -> Option<Rect> {
         let geo = self.geo(area)?;
         self.settle(gfx, &geo);
         Some(self.caret_rect_in(gfx, &geo))
     }
 
+    /// The line box at the caret, in the same space as [`caret_rect`](TextArea::caret_rect)
+    /// (the area's logical px, at the current scroll), for an application that draws its own
+    /// caret or marks the line.
+    ///
+    /// It is the whole visual line the caret is drawn on: `y` and the height are the line's
+    /// (the line height times the size, to a whole device pixel), `x` is the text's left edge
+    /// (moved by a horizontal scroll) and the width is how wide the line's text is, nothing
+    /// for an empty line. At a soft wrap the caret has two places, the end of the upper line
+    /// and the start of the lower one; the box is the line the caret rectangle is on, so the
+    /// two never disagree. In an empty text it is the one empty line. While an input method
+    /// composes it is the line of the input method's caret. `None` when the area cannot show
+    /// text.
+    pub fn caret_line_box(&mut self, gfx: &mut Gfx, area: Area) -> Option<Rect> {
+        let geo = self.geo(area)?;
+        self.settle(gfx, &geo);
+        Some(self.caret_line_box_in(gfx, &geo))
+    }
+
+    pub(super) fn caret_line_box_in(&mut self, gfx: &mut Gfx, geo: &Geo) -> Rect {
+        let (para, k, _, ly, lh, _) = self.caret_place(gfx, geo);
+        let w = self.shape(gfx, geo, para, true).lines[k]
+            .cells
+            .width
+            .max(0.0);
+        let (tp, tdy) = self.top(gfx, geo);
+        let y = geo.view.y + self.offset_between(gfx, geo, (tp, tdy), para) + ly;
+        Rect::new(geo.view.x - self.scroll.x, y, w, lh)
+    }
+
     pub(super) fn caret_rect_in(&mut self, gfx: &mut Gfx, geo: &Geo) -> Rect {
-        let (para, _, x, ly, lh) = self.caret_place(gfx, geo);
+        let (para, _, x, ly, lh, bottom) = self.caret_place(gfx, geo);
         let (tp, tdy) = self.top(gfx, geo);
         let y = geo.view.y + self.offset_between(gfx, geo, (tp, tdy), para) + ly;
         let x = geo.view.x - self.scroll.x + x;
-        let (y, h) = self.caret_span(y, lh, geo.size);
+        let (y, h) = self.caret_span(y, lh, bottom - ly, geo.size);
         Rect::new(x, y, (1.0 / geo.scale).max(1.0), h)
     }
 
-    /// The caret's top and height on a line whose box starts at `y` and is `lh` tall: the whole
-    /// box at the default line height (as the area has always drawn it), and with a line height
-    /// of the caller's ([`TextArea::line_height`]) the text's height, `size` times 1.25, centred
-    /// in the box, as `TextField` draws its caret; never taller than the box.
-    pub(super) fn caret_span(&self, y: f32, lh: f32, size: f32) -> (f32, f32) {
-        if self.line == super::layout::LINE || !size.is_finite() {
+    /// The caret's top and height on a line whose box starts at `y` and is `lh` tall, the text
+    /// on it ending `bottom` below `y`: see [`TextArea::caret_rect`] for the three cases. The
+    /// result is always inside the box.
+    pub(super) fn caret_span(&self, y: f32, lh: f32, bottom: f32, size: f32) -> (f32, f32) {
+        if !size.is_finite() {
             return (y, lh);
         }
-        let h = (size * 1.25).min(lh).max(0.0);
-        (y + (lh - h) / 2.0, h)
+        let opted = self.caret_factor.is_some() || self.caret_anchor != CaretAnchor::Centred;
+        if !opted && self.line == super::layout::LINE {
+            return (y, lh);
+        }
+        let factor = self.caret_factor.unwrap_or(CARET_TEXT_HEIGHT);
+        let h = (size * factor).min(lh).max(0.0);
+        match self.caret_anchor {
+            CaretAnchor::TextBottom => {
+                let top = (bottom - h).clamp(0.0, (lh - h).max(0.0));
+                (y + top, h)
+            }
+            _ => (y + (lh - h) / 2.0, h),
+        }
     }
 
     /// How far below the top of the view paragraph `para` starts (negative above it), shaping
@@ -78,7 +130,7 @@ impl TextArea {
 
     /// Scrolls as little as shows the caret's whole line (and, without wrapping, its x).
     pub(super) fn reveal_caret(&mut self, gfx: &mut Gfx, geo: &Geo) -> bool {
-        let (para, _, x, ly, lh) = self.caret_place(gfx, geo);
+        let (para, _, x, ly, lh, _) = self.caret_place(gfx, geo);
         let top = self.top(gfx, geo);
         let mut moved = false;
         if (para, ly) < top {
