@@ -491,8 +491,8 @@ mdmix#9), Purge's UI pins `48eedb8` (since `342b66a`, purge#11), and Claude Swit
 did not change. Bumps of mdhub, Claude Switch and mdmix to `7613c96` are open (mdhub#13,
 claude-switch#6, mdmix#10); their rows above stay as they are until those merge. Barbican, now [mdmail](https://github.com/Kaan88/mdmail), has no separate Rust library or
 toolkit pin on the `main` surveyed. [Sözlük](https://github.com/Kaan88/tdk-sozluk-rs), an app with
-no reusable crate, pins `9cc85a229e442a6baabbbf1ca21b977ea1893fee` on its `main`
-([`603c77f`](https://github.com/Kaan88/tdk-sozluk-rs/commit/603c77f16985b7666db588c870142b2202c8c03f)).
+no reusable crate, pins `0ac71897ed1158e97754e056751fb8fb99146150` on its `main`
+([`a0ccc77`](https://github.com/Kaan88/tdk-sozluk-rs/commit/a0ccc7773a202f65f8bdcd68c520e07665024026)).
 Its search, line check and name fields use `textfield::FieldInput` with Turkish or English edit
 labels, the Menu key and Shift+F10, and undo and redo. [mdplay](https://github.com/Kaan88/mdplay) pins `01d2213`
 (since `7ba4db6`), in `ui-rs` and `mockup`, but `ui-rs` builds a static library for the
