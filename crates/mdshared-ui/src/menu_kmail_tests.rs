@@ -1223,7 +1223,9 @@ fn enter_after_the_pointer_leaves_a_key_lit_row_chooses_that_row_not_the_first()
 fn a_pill_hint_row_keeps_its_label_whole_at_the_widest() {
     // A pill row that sets the menu's width reserves the pill's own width, not a plain
     // hint's: the menu grows by exactly the difference, whatever the platform's font.
-    let label = "A long folder name that sets the menu's width";
+    // Short enough that the menu stays well inside the 420 px test area with any font,
+    // and long enough that the row, not the 180 px floor, sets the width.
+    let label = "Project updates and notes";
     let hint = "12 345 678";
     let width = |pill: bool, pal: &Palette| {
         let items = if pill {
@@ -1233,8 +1235,8 @@ fn a_pill_hint_row_keeps_its_label_whole_at_the_widest() {
         };
         let mut m = Menu::new_marked(items, 20.0, 10.0, false);
         m.min_w = 0.0;
-        m.set_max_width(2000.0);
         draw(&mut m, pal);
+        assert!(m.rect().w < 400.0, "the menu stays inside the test area");
         m.rect().w
     };
     for pal in [&LIGHT, &DARK] {
