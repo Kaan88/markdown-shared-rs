@@ -30,6 +30,7 @@ requests adding different features do not touch the same lines.
 - [d4-title-row-hover-flash.md](features/d4-title-row-hover-flash.md): No one-frame hover flash on the title row (`chrome`)
 - [datepicker.md](features/datepicker.md): A date picker with a month calendar and an optional time field (`datepicker`)
 - [dropdown-and-toggle.md](features/dropdown-and-toggle.md): A drop-down list and a toggle switch on their own (`dropdown`, `toggle`)
+- [dropdown-menubutton-input-event.md](features/dropdown-menubutton-input-event.md): One call routes a window event through a `Dropdown` or a `MenuButton` (`Dropdown::input_event`, `MenuButton::input_event`)
 - [f1-dir-listing.md](features/f1-dir-listing.md): A folder's entries as a file manager's list (`dirlist`)
 - [f2-dirwatch.md](features/f2-dirwatch.md): A watcher that says what changed (`dirwatch`)
 - [field-early-keys-and-blink.md](features/field-early-keys-and-blink.md): Input before a field's first draw, and the caret blink of a field drawn without `Cx`

@@ -46,6 +46,11 @@
 //! and this field uses [`focus::draw_ring`](crate::focus::draw_ring), which needs to know nothing
 //! of what is behind it.
 //!
+//! With the `host` feature, [`Dropdown::input_event`] does this routing for you: one call per
+//! window event, answering with an [`InputOutcome`] (taken or not, redraw, give it the keyboard,
+//! or the option chosen). The field's ring is [`Look::focused`] in the draw functions, and the
+//! node for a screen reader is `a11y::combo_box`; the doc of `input_event` has the wiring.
+//!
 //! Deliberately not here:
 //! - typing into the field (an editable combo box): that is [`combo`](crate::combo);
 //! - the label beside the field, which the caller draws;
@@ -637,6 +642,12 @@ fn field_in(
 fn usable(r: Rect) -> bool {
     [r.x, r.y, r.w, r.h].iter().all(|v| v.is_finite()) && r.w > 0.0 && r.h > 0.0
 }
+
+#[cfg(feature = "host")]
+#[path = "dropdown_input.rs"]
+mod input;
+#[cfg(feature = "host")]
+pub use input::InputOutcome;
 
 #[cfg(test)]
 #[path = "dropdown_tests.rs"]

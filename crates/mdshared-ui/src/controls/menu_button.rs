@@ -19,6 +19,11 @@
 //! [`Outside`](crate::submenu::Outcome::Outside): close the menu and keep the press, so the
 //! button does not open it again.
 //!
+//! With the `host` feature, [`MenuButton::input_event`] routes a window event through the button
+//! and the caller's menu in one call, answering with a
+//! [`dropdown::InputOutcome`](crate::dropdown::InputOutcome); the ring is [`button::Look::focused`]
+//! in [`draw`] and the node for a screen reader is `a11y::menu_button`.
+//!
 //! Deliberately not here: the menu's items, its keyboard (the `Menu` has `step`, `pointer` and
 //! `chosen`), Escape to close it (the menu's scope does that), a menu that follows the button
 //! when the window scrolls or moves (the caller places it each frame, which is what `Menu::around`
@@ -55,11 +60,27 @@ pub enum Press {
 
 /// A button whose whole face opens a menu. Its label and kind are all it holds; the menu is the
 /// caller's.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub struct MenuButton {
     text: String,
     kind: Kind,
+    /// A press went down on the button and has not come up (host input only).
+    #[cfg_attr(not(feature = "host"), allow(dead_code))]
+    held: bool,
+    /// The row of the open menu a press went down on (host input only).
+    #[cfg_attr(not(feature = "host"), allow(dead_code))]
+    row_held: Option<usize>,
 }
+
+impl PartialEq for MenuButton {
+    /// Two menu buttons are equal when they show the same label in the same kind; a press under
+    /// way is not part of what the button is.
+    fn eq(&self, other: &MenuButton) -> bool {
+        self.text == other.text && self.kind == other.kind
+    }
+}
+
+impl Eq for MenuButton {}
 
 impl MenuButton {
     /// A menu button that shows `text`, drawn in `kind`.
@@ -67,6 +88,8 @@ impl MenuButton {
         MenuButton {
             text: text.into(),
             kind,
+            held: false,
+            row_held: None,
         }
     }
 
@@ -439,6 +462,10 @@ pub fn draw_split(
 fn sane(r: Rect) -> bool {
     [r.x, r.y, r.w, r.h].iter().all(|v| v.is_finite()) && r.w > 0.0 && r.h > 0.0
 }
+
+#[cfg(feature = "host")]
+#[path = "menu_button_input.rs"]
+mod input;
 
 #[cfg(test)]
 #[path = "menu_button_tests.rs"]
