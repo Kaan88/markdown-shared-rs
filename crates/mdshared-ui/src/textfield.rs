@@ -126,6 +126,13 @@ pub struct TextField {
     history: History,
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many times this thread copied removed text for an undo step, for the test that
+    /// counts them.
+    static REMOVED_COPIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// What a secret field draws for each char.
 const MASK: char = '•';
 
@@ -275,6 +282,26 @@ impl TextField {
         self.preedit = None;
     }
 
+    /// Ends the typing step being joined when the caret or the anchor is not where it was at
+    /// `from`: moving away and back is still a move, so what is typed after it is a step of
+    /// its own.
+    fn seal_if_moved(&mut self, from: (usize, usize)) {
+        if (self.anchor, self.caret) != from {
+            self.history.seal();
+        }
+    }
+
+    /// A copy of `text[a..b]` for an undo step, or nothing while no step is recorded (undo off,
+    /// or the field secret): the text a secret field removes is not kept anywhere.
+    fn removed_text(&self, a: usize, b: usize) -> String {
+        if !self.undo_on || self.secret {
+            return String::new();
+        }
+        #[cfg(test)]
+        REMOVED_COPIES.with(|n| n.set(n.get() + 1));
+        self.text[a..b].to_owned()
+    }
+
     /// Records one replacement just made: at byte `at`, `removed` went and `inserted` came,
     /// with the anchor and caret `before` it. A step starts afresh when the caret was moved
     /// since the last one. Nothing while undo is off or the field is secret.
@@ -364,10 +391,12 @@ impl TextField {
     }
 
     pub fn select_all(&mut self) {
+        let from = (self.anchor, self.caret);
         self.restart = true;
         self.affinity = None;
         self.anchor = 0;
         self.caret = self.text.len();
+        self.seal_if_moved(from);
     }
 
     pub fn has_selection(&self) -> bool {
@@ -406,16 +435,12 @@ impl TextField {
         }
         let before = (self.anchor, self.caret);
         let (a, b) = self.sel_range();
-        let removed = self.text[a..b].to_owned();
+        let removed = self.removed_text(a, b);
         self.text.replace_range(a..b, clean);
         self.caret = a + clean.len();
         self.anchor = self.caret;
         // Text typed over a selection is a step of its own, as in the text area.
-        let kind = if removed.is_empty() {
-            kind
-        } else {
-            Kind::Other
-        };
+        let kind = if a == b { kind } else { Kind::Other };
         self.record(before, a, removed, clean, kind);
         true
     }
@@ -429,7 +454,7 @@ impl TextField {
         self.affinity = None;
         let before = (self.anchor, self.caret);
         let (a, b) = self.sel_range();
-        let removed = self.text[a..b].to_owned();
+        let removed = self.removed_text(a, b);
         self.text.replace_range(a..b, "");
         self.caret = a;
         self.anchor = a;
@@ -469,6 +494,7 @@ impl TextField {
         self.affinity = None;
         match key {
             EditKey::Left | EditKey::Right | EditKey::Home | EditKey::End => {
+                let from = (self.anchor, self.caret);
                 let (a, b) = self.sel_range();
                 let to = match key {
                     EditKey::Left if !extend && a != b => a,
@@ -484,6 +510,7 @@ impl TextField {
                 if !extend {
                     self.anchor = to;
                 }
+                self.seal_if_moved(from);
                 false
             }
             EditKey::Backspace | EditKey::Delete => {
@@ -501,7 +528,7 @@ impl TextField {
                 }
                 let before = (self.anchor, self.caret);
                 let (a, b) = (to.min(self.caret), to.max(self.caret));
-                let removed = self.text[a..b].to_owned();
+                let removed = self.removed_text(a, b);
                 self.text.replace_range(a..b, "");
                 self.caret = a;
                 self.anchor = a;
@@ -624,11 +651,13 @@ impl TextField {
     pub fn press(&mut self, x: f32, stops: &[f32], extend: bool) {
         self.restart = true;
         self.affinity = None;
+        let from = (self.anchor, self.caret);
         let at = self.offset_at(x + self.scroll, stops);
         self.caret = at;
         if !extend {
             self.anchor = at;
         }
+        self.seal_if_moved(from);
     }
 
     /// Mouse drag to `x`: extends the selection from the press anchor. [`FieldInput`] calls the
@@ -639,7 +668,9 @@ impl TextField {
     pub fn drag(&mut self, x: f32, stops: &[f32]) {
         self.restart = true;
         self.affinity = None;
+        let from = (self.anchor, self.caret);
         self.caret = self.offset_at(x + self.scroll, stops);
+        self.seal_if_moved(from);
     }
 
     /// Double click: selects the word (or the run of spaces) at `x`. [`FieldInput`] counts the
@@ -682,10 +713,12 @@ impl TextField {
             }
             b += ch.len_utf8();
         }
+        let from = (self.anchor, self.caret);
         self.restart = true;
         self.affinity = None;
         self.anchor = a;
         self.caret = b;
+        self.seal_if_moved(from);
     }
 
     /// Whether the caret is drawn now, for a caret that blinks at the system's rate: the

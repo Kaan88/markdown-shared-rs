@@ -177,6 +177,7 @@ impl TextField {
     }
 
     pub(super) fn move_to_stop(&mut self, stop: Stop, extend: bool) {
+        let from = (self.anchor, self.caret);
         self.restart = true;
         self.caret = if self.secret {
             self.text
@@ -190,5 +191,6 @@ impl TextField {
         if !extend {
             self.anchor = self.caret;
         }
+        self.seal_if_moved(from);
     }
 }
