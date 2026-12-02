@@ -19,6 +19,7 @@ requests adding different features do not touch the same lines.
 - [barbican-k-c-infobar-layout.md](features/barbican-k-c-infobar-layout.md): InfoBar actions on the title row, action kinds, a meta line and a slot (`infobar`)
 - [barbican-k-e-menu-rows.md](features/barbican-k-e-menu-rows.md): Danger, heading, two-line and multi-check menu rows (`menu`)
 - [barbican-k-mw-k-ibi-menu-width-infobar-icon.md](features/barbican-k-mw-k-ibi-menu-width-infobar-icon.md): A wider menu and an InfoBar's own glyph (`Menu::max_width`, `InfoBar::icon`)
+- [barbican-q6-dropdown-dot.md](features/barbican-q6-dropdown-dot.md): A lead colour dot per drop-down option, in the list and on the closed field (`Dropdown::with_dot`)
 - [blur-kde-plasma-backdrop.md](features/blur-kde-plasma-backdrop.md): Window backdrop on KDE Plasma (Wayland) (`blur`)
 - [cascade-marked-rows.md](features/cascade-marked-rows.md): Rich rows at every level of a cascade, and `Cascade::keeps_open` (`submenu::Cascade`)
 - [colour-picker-apply-cancel.md](features/colour-picker-apply-cancel.md): Apply and Cancel in a colour picker popup

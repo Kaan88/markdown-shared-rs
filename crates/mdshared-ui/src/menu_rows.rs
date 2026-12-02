@@ -325,6 +325,16 @@ impl<T: Clone> Menu<T> {
     }
 }
 
+/// The side of a [`Lead::Dot`] as the menu draws it, and so as a drop-down's field does.
+pub(crate) const DOT_SIZE: f32 = super::kmail::DOT_MAX;
+
+/// Draws a [`Lead::Dot`] of `fill` centred on `cx`, `cy`, faded to half when `enabled` is false:
+/// exactly what a menu row's dot is, for a drop-down's closed field.
+pub(crate) fn draw_dot(p: &mut Painter, cx: f32, cy: f32, fill: Rgb, enabled: bool) {
+    let square = Rect::new(cx - DOT_SIZE / 2.0, cy - DOT_SIZE / 2.0, DOT_SIZE, DOT_SIZE);
+    draw_lead(p, square, &Lead::Dot(fill), enabled);
+}
+
 /// Draws `lead` in the square `r`, faded to half for a disabled row.
 pub(super) fn draw_lead(p: &mut Painter, r: Rect, lead: &Lead, enabled: bool) {
     const WHITE: Rgb = [255, 255, 255];
