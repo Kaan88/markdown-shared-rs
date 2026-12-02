@@ -28,11 +28,27 @@
 //! works out the folders below the root again, from the path the folder was pinned at. A path
 //! that now resolves somewhere else is outside.
 //!
+//! **The root is the folder its path names** (review finding C9). Pinning works out where the
+//! folder is (`canonicalize`) and then opens it; a link put in place of a folder on the way in
+//! between would have the handle name another folder than the path kept, and every write
+//! would then land in that other folder under the names worked out from the path. So on Unix
+//! the folder is opened from `/` down, one name at a time, never through a link, and on
+//! Windows the folder opened is asked where it is and must be where the path said.
+//!
+//! **A file is removed by the handle it was read through** (review finding C8). Undo removes a
+//! note or a picture only while it holds the bytes the record names, and a check of the bytes
+//! by path followed by a removal by name leaves a moment in which an editor's save (a new file
+//! written beside it and renamed over it) would have the new, unchecked file removed.
+//! [`remove_checked`] opens the file once, reads it, lets the caller judge the bytes, and
+//! removes that same file: on Windows by the handle, opened sharing reads only, so nobody can
+//! write to it or rename anything over it meanwhile; on Unix by name, only while the name
+//! still leads to the file that was read and nothing was written to it while it was read.
+//!
 //! Deliberately not here: whether a record may be acted on at all (`seal`), the checks of what
 //! a file holds (undo's own), and the writes of a signed record, which go as they always did.
 
 use std::ffi::OsString;
-use std::io;
+use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
 
 #[cfg(unix)]
@@ -50,6 +66,21 @@ thread_local! {
     /// program might do just then.
     pub(super) static BEFORE_REACHING: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
         const { std::cell::RefCell::new(None) };
+    /// A test's moment between working out where the library folder is and opening it.
+    pub(super) static BEFORE_PINNING: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+    /// A test's moment between reading a file [`remove_checked`] is about to remove and
+    /// removing it: what an editor saving the file might do just then.
+    pub(super) static BEFORE_REMOVING: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Runs a test's [`BEFORE_REMOVING`], when it set one; nothing outside the tests.
+fn before_removing() {
+    #[cfg(test)]
+    if let Some(now) = BEFORE_REMOVING.with(|hook| hook.borrow_mut().take()) {
+        now();
+    }
 }
 
 /// A folder the writes are held inside (the library folder, or a group's folder), opened once.
@@ -61,12 +92,38 @@ pub(super) struct Root {
 }
 
 impl Root {
-    /// Opens `folder`, following links in its path once, as the application gave it.
+    /// Opens `folder`, following links in its path once, as the application gave it: the
+    /// disk is asked where the folder is, and the folder at that place is opened, without
+    /// following a link on the way there (Unix), or checked to be at that place once open
+    /// (Windows). A link put on the way in between is refused, never followed (review finding
+    /// C9), so the handle and the path kept name the same folder.
     pub(super) fn pin(folder: &Path) -> io::Result<Root> {
         let path = std::fs::canonicalize(folder)?;
+        #[cfg(test)]
+        if let Some(now) = BEFORE_PINNING.with(|hook| hook.borrow_mut().take()) {
+            now();
+        }
         let dir = Folder::root(&path)?;
         Ok(Root { path, dir })
     }
+}
+
+/// The bytes of a file read to its end, at most `max` of them: an error when there are more.
+fn read_at_most(file: &mut impl Read, max: u64) -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    file.take(max.saturating_add(1)).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > max {
+        return Err(io::Error::other("the file is too large to be checked"));
+    }
+    Ok(bytes)
+}
+
+/// What is said when a file undo was about to remove is not the file it checked any more.
+fn changed(path: &Path) -> io::Error {
+    io::Error::other(format!(
+        "{} changed after undo checked it (a program wrote to it just then), so it was kept",
+        path.display()
+    ))
 }
 
 /// Makes the file `path` with `bytes`, only inside `library` and only when nothing has its
@@ -88,6 +145,61 @@ pub(super) fn replace(library: &Root, path: &Path, bytes: &[u8]) -> io::Result<(
 pub(super) fn remove_file(root: &Root, path: &Path) -> io::Result<()> {
     let (folder, name) = reach(root, path)?;
     folder.remove(&name, false)
+}
+
+/// The bytes of the file `path`, at most `max`, only inside `root`: read through the folders
+/// reached from it without crossing a link, and never through a link under the file's own name.
+pub(super) fn read(root: &Root, path: &Path, max: u64) -> io::Result<Vec<u8>> {
+    let (folder, name) = reach(root, path)?;
+    folder.read(&name, max)
+}
+
+/// Removes the file `path`, only inside `root`, and only while the bytes it holds are ones
+/// `accept` takes, at most `max` of them: the file is read and removed through one handle, so
+/// what is removed is what was judged (review finding C8). A file that changed since, or whose
+/// name another file was renamed over, is kept, and the error says so. Never a link.
+pub(super) fn remove_checked(
+    root: &Root,
+    path: &Path,
+    max: u64,
+    accept: &dyn Fn(&[u8]) -> bool,
+) -> io::Result<()> {
+    let (folder, name) = reach(root, path)?;
+    match folder.remove_checked(&name, max, accept)? {
+        true => Ok(()),
+        false => Err(changed(path)),
+    }
+}
+
+/// [`remove_checked`] for a record that is signed, whose removals go where the path leads, as
+/// they always did: the folder `path` is in is opened by its path, links on the way followed;
+/// the file itself is opened as itself and read and removed through one handle.
+pub(super) fn remove_checked_at(
+    path: &Path,
+    max: u64,
+    accept: &dyn Fn(&[u8]) -> bool,
+) -> io::Result<()> {
+    let (Some(name), Some(parent)) = (path.file_name(), path.parent()) else {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{} is not a file's path", path.display()),
+        ));
+    };
+    let parent = if parent.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        parent
+    };
+    match Folder::at(parent)?.remove_checked(name, max, accept)? {
+        true => Ok(()),
+        false => Err(changed(path)),
+    }
+}
+
+/// The names of the folders from `root` down to the one `path` lies in, as the disk has them
+/// now; an error when `path` is not inside `root` or a link is on the way.
+pub(super) fn folders_to(root: &Root, path: &Path) -> io::Result<Vec<OsString>> {
+    steps(&root.path, path).map(|(folders, _)| folders)
 }
 
 /// Removes the folder `path`, only inside `root` and only while it is empty. On Unix a link
@@ -184,6 +296,20 @@ impl Folder {
         Err(io::ErrorKind::Unsupported.into())
     }
     fn remove(&self, _name: &std::ffi::OsStr, _folder: bool) -> io::Result<()> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+    fn at(_path: &Path) -> io::Result<Folder> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+    fn read(&self, _name: &std::ffi::OsStr, _max: u64) -> io::Result<Vec<u8>> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+    fn remove_checked(
+        &self,
+        _name: &std::ffi::OsStr,
+        _max: u64,
+        _accept: &dyn Fn(&[u8]) -> bool,
+    ) -> io::Result<bool> {
         Err(io::ErrorKind::Unsupported.into())
     }
 }
@@ -625,6 +751,162 @@ pub(crate) mod tests {
         assert_eq!(read(&moved.join("Sub/Deep/new.md")), "new\n");
         unlink_folder(&w.library);
         std::fs::rename(&moved, &w.library).expect("moved back");
+    }
+
+    /// Review finding C9: the library folder's way is swapped for a link between the moment its
+    /// place is worked out and the moment it is opened (the folder itself, or the folder it is
+    /// in), and swapped back after. The handle would name the folder the link led to while the
+    /// path kept names the library, and writes would land there. Pinning refuses instead.
+    #[test]
+    fn a_library_folder_whose_way_is_swapped_for_a_link_while_it_is_pinned_is_refused() {
+        for parent in [false, true] {
+            let dir = scratch(if parent { "pin-parent" } else { "pin-self" });
+            let (base, decoy) = (dir.join("base"), dir.join("decoy"));
+            for root in [&base, &decoy] {
+                std::fs::create_dir_all(root.join("library").join("Sub").join("Deep"))
+                    .expect("folders");
+            }
+            let library = base.join("library");
+            let (swapped, target) = if parent {
+                (base.clone(), decoy.clone())
+            } else {
+                (library.clone(), decoy.join("library"))
+            };
+            let moved = swapped.with_extension("moved");
+            let swap = {
+                let (swapped, moved, target) = (swapped.clone(), moved.clone(), target.clone());
+                move || {
+                    std::fs::rename(&swapped, &moved).expect("moved away");
+                    must_link_folder(&target, &swapped);
+                }
+            };
+            BEFORE_PINNING.with(|hook| *hook.borrow_mut() = Some(Box::new(swap)));
+            let pinned = Root::pin(&library);
+            unlink_folder(&swapped);
+            std::fs::rename(&moved, &swapped).expect("moved back");
+            let new = library.join("Sub").join("Deep").join("new.md");
+            if let Ok(root) = &pinned {
+                let _ = super::create_new(root, &new, b"planted\n");
+            }
+            let decoy_new = decoy
+                .join("library")
+                .join("Sub")
+                .join("Deep")
+                .join("new.md");
+            assert!(
+                !decoy_new.exists(),
+                "parent: {parent}: written where the link led"
+            );
+            assert!(pinned.is_err(), "parent: {parent}");
+            // Once nothing is in the way, the folder is pinned and written to as before.
+            let root = pin(&library);
+            super::create_new(&root, &new, b"made\n").expect("made");
+            assert_eq!(read(&new), "made\n");
+            drop(root);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    /// Review finding C8, where the removal is made: a program saves the file (a new file
+    /// written beside it and renamed over it, or bytes written into it) between the moment it
+    /// is read and the moment it is removed. What is removed is never the new file. On Windows
+    /// the file is held while it is read and removed, so the save is refused and the file read
+    /// goes; on Unix the save goes through and the removal sees it, and keeps the file.
+    #[test]
+    fn a_file_is_removed_only_as_it_was_read() {
+        for by_path in [false, true] {
+            let w = world(if by_path { "checked-path" } else { "checked" });
+            let note = w.library.join("Sub").join("Deep").join("note.md");
+            let root = pin(&w.library);
+            let remove = |accept: &dyn Fn(&[u8]) -> bool| match by_path {
+                true => super::remove_checked_at(&note, 64, accept),
+                false => super::remove_checked(&root, &note, 64, accept),
+            };
+            let old = |bytes: &[u8]| bytes == b"old\n";
+            // Bytes the caller does not take: kept, and the error says why.
+            let refused = remove(&|_: &[u8]| false).expect_err("not taken");
+            assert!(
+                refused
+                    .to_string()
+                    .contains("changed after undo checked it")
+            );
+            assert_eq!(read(&note), "old\n");
+            // More bytes than may be read: kept.
+            std::fs::write(&note, vec![b'x'; 65]).expect("written");
+            assert!(remove(&|_: &[u8]| true).is_err());
+            assert!(note.is_file());
+            std::fs::write(&note, "old\n").expect("written");
+            // A save that renames a new file over it in between.
+            let saving = note.with_extension("saving");
+            let save = {
+                let (note, saving) = (note.clone(), saving.clone());
+                move || {
+                    std::fs::write(&saving, "new\n").expect("written beside");
+                    let renamed = std::fs::rename(&saving, &note);
+                    let written = std::fs::OpenOptions::new().append(true).open(&note);
+                    #[cfg(windows)]
+                    assert!(
+                        renamed.is_err() && written.is_err(),
+                        "the file is held: {renamed:?} {written:?}"
+                    );
+                    #[cfg(not(windows))]
+                    let _ = (renamed.expect("renamed over"), written);
+                }
+            };
+            BEFORE_REMOVING.with(|hook| *hook.borrow_mut() = Some(Box::new(save)));
+            let removed = remove(&old);
+            #[cfg(windows)]
+            {
+                removed.expect("the file that was read is removed");
+                assert!(std::fs::symlink_metadata(&note).is_err());
+                assert_eq!(read(&saving), "new\n", "the save stays beside");
+            }
+            #[cfg(not(windows))]
+            {
+                let refused = removed.expect_err("the name leads to another file now");
+                assert!(
+                    refused
+                        .to_string()
+                        .contains("changed after undo checked it")
+                );
+                assert_eq!(read(&note), "new\n", "the saved file is kept");
+                // Bytes written into the file while it is read: kept too.
+                std::fs::write(&note, "old\n").expect("written");
+                let append = {
+                    let note = note.clone();
+                    move || {
+                        use std::io::Write;
+                        let mut file = std::fs::OpenOptions::new()
+                            .append(true)
+                            .open(&note)
+                            .expect("opened");
+                        file.write_all(b"more\n").expect("written into");
+                    }
+                };
+                BEFORE_REMOVING.with(|hook| *hook.borrow_mut() = Some(Box::new(append)));
+                assert!(remove(&old).is_err());
+                assert_eq!(read(&note), "old\nmore\n");
+            }
+            // Nothing in the way: removed.
+            std::fs::write(&note, "old\n").expect("written");
+            remove(&old).expect("removed");
+            assert!(std::fs::symlink_metadata(&note).is_err());
+        }
+    }
+
+    /// A link under the file's own name is not read through or removed by [`remove_checked`].
+    #[cfg(unix)]
+    #[test]
+    fn a_link_under_the_name_is_not_removed_as_a_checked_file() {
+        let w = world("checked-link");
+        let victim = w.outside.join("Sub/Deep/note.md");
+        let link = w.library.join("Sub/Deep/linked.md");
+        std::os::unix::fs::symlink(&victim, &link).expect("a link");
+        let root = pin(&w.library);
+        assert!(super::remove_checked(&root, &link, 64, &|_: &[u8]| true).is_err());
+        assert!(super::read(&root, &link, 64).is_err());
+        assert!(std::fs::symlink_metadata(&link).is_ok());
+        assert_eq!(read(&victim), "old\n");
     }
 
     /// On Windows the folders on the way are held: while they are, none can be renamed away.

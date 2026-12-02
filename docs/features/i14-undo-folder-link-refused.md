@@ -16,7 +16,9 @@ by the handle it checked.
 by path when it makes its plan, then writes. If someone who can write to the folder above the
 library swapped the library for a link to another folder after the plan, every write went to
 that folder, which the plan never checked. Now the library folder is opened once, as a
-`confined::Root`, before the plan (`seal::pin`, in `undo_with`, and for the bin in `undo`).
+`confined::Root`, before the plan (`seal::pin`, and for the removals `seal::Disposal::of`, both in
+`undo_with`). Holding it no longer opens it by a path a link could be put on: see C9 in
+[runs-undo-confine-2.md](runs-undo-confine-2.md).
 Every write starts from that handle, and works out the folders below it from the path the root
 had when it was pinned. If the library path now resolves somewhere else, the write is refused as
 outside. If the folder was renamed away and another put in its place, the writes still go to the
@@ -33,7 +35,9 @@ opened before the plan, every write fails, giving that reason.
   [i14-signed-run-records.md](i14-signed-run-records.md)).
 - Removing or replacing a *file* still checks it first (digest, by path or by a descriptor) and
   then unlinks or renames by name. These are the same kind of check-then-act as A1, inside
-  folders that are already held, and were not part of these findings.
+  folders that are already held, and were not part of these findings. The removal of a note or
+  a picture is now read and removed through one handle (C8 in
+  [runs-undo-confine-2.md](runs-undo-confine-2.md)).
 
 **Verified on Windows:** `cargo test --release -p mdshared-app`, all of it.
 

@@ -60,7 +60,7 @@ fn rewrite_at(dir: PathBuf, library: PathBuf, folder: &Path) -> Rewrite {
 }
 
 /// The record as a process started later reads it: nothing is known of it but its file.
-fn read_later(path: &Path, library: &Path, record: &Record) -> Record {
+pub(super) fn read_later(path: &Path, library: &Path, record: &Record) -> Record {
     seal::forget(record);
     // What it reads back as need not be the record to the letter (an empty path comes back as
     // the library folder), and that is forgotten too.
@@ -69,7 +69,7 @@ fn read_later(path: &Path, library: &Path, record: &Record) -> Record {
 }
 
 /// The record's file as it was before records were signed.
-fn unsign(path: &Path) {
+pub(super) fn unsign(path: &Path) {
     let text = read(path);
     assert!(text.contains("\"signature\""), "{text}");
     std::fs::write(path, seal::without_signature(&text)).expect("written");
@@ -842,9 +842,12 @@ fn an_unsigned_undo_removes_nothing_through_a_link_put_there_after_the_plan() {
     std::fs::rename(&moved, &home).expect("moved back");
     assert!(r.copy.is_file(), "the run's own copy is where it was");
 
-    // And the removal itself, should the link appear after that look: the bin undo uses for
-    // an unsigned record does not follow it.
-    let mut bin = seal::ConfinedDelete {
+    // And the removal itself, should the link appear after that look: the way undo removes
+    // for an unsigned record does not follow it.
+    let sha = digest_of(&r.copy).expect("the copy reads");
+    let outside_sha = digest_of(&outside.join("trip.md")).expect("the same bytes");
+    assert_eq!(sha, outside_sha);
+    let mut bin = seal::Disposal::RemoveInside {
         library: &r.library,
         root: crate::runs::confined::Root::pin(&r.library),
         home: None,
@@ -857,27 +860,30 @@ fn an_unsigned_undo_removes_nothing_through_a_link_put_there_after_the_plan() {
         }
     };
     crate::runs::confined::BEFORE_REACHING.with(|hook| *hook.borrow_mut() = Some(Box::new(swap)));
-    let refused = bin.recycle(&r.copy).expect_err("a link");
+    let refused = bin.dispose(&mut Delete, &r.copy, &sha).expect_err("a link");
     assert!(refused.contains("not inside the library"), "{refused}");
     assert!(outside.join("trip.md").is_file());
     crate::runs::confined::tests::unlink_folder(&home);
     std::fs::rename(&moved, &home).expect("moved back");
-    // A file outside the library is not the bin's to take, and neither is one in a group's
-    // folder outside the library: that folder is named by a library file, which whoever planted
-    // the record can write, and this bin removes for good (OH2).
-    assert!(bin.recycle(&outside.join("trip.md")).is_err());
+    // A file outside the library is not removed, and neither is one in a group's folder
+    // outside the library: that folder is named by a library file, which whoever planted the
+    // record can write, and this removal is for good (OH2).
+    assert!(
+        bin.dispose(&mut Delete, &outside.join("trip.md"), &sha)
+            .is_err()
+    );
     assert!(outside.join("trip.md").is_file());
-    let mut with_home = seal::ConfinedDelete {
+    let mut with_home = seal::Disposal::RemoveInside {
         library: &r.library,
         root: crate::runs::confined::Root::pin(&r.library),
         home: Some(outside.clone()),
     };
     let kept = with_home
-        .recycle(&outside.join("trip.md"))
+        .dispose(&mut Delete, &outside.join("trip.md"), &sha)
         .expect_err("kept");
     assert!(kept.contains("not signed"), "{kept}");
     assert!(outside.join("trip.md").is_file());
-    bin.recycle(&r.copy).expect("removed");
+    bin.dispose(&mut Delete, &r.copy, &sha).expect("removed");
     assert!(!r.copy.exists());
 }
 
@@ -905,15 +911,16 @@ fn an_unsigned_undo_removes_what_the_run_made_as_before() {
 }
 
 /// A bin that stands for the system's: it moves each file into a folder of its own, where it
-/// can be taken back from, or refuses every file with `refuse` (no bin on that drive).
-struct Recycling {
-    into: PathBuf,
-    refuse: Option<String>,
-    calls: Vec<PathBuf>,
+/// can be taken back from, or refuses every file with `refuse` (no bin on that drive). It says
+/// so ([`Bin::recoverable`]), as an application's bin over the system's does.
+pub(super) struct Recycling {
+    pub(super) into: PathBuf,
+    pub(super) refuse: Option<String>,
+    pub(super) calls: Vec<PathBuf>,
 }
 
 impl Recycling {
-    fn new(dir: &Path) -> Recycling {
+    pub(super) fn new(dir: &Path) -> Recycling {
         let into = dir.join("bin");
         std::fs::create_dir_all(&into).expect("the bin");
         Recycling {
@@ -933,11 +940,15 @@ impl Bin for Recycling {
         let to = self.into.join(path.file_name().unwrap_or_default());
         std::fs::rename(path, to).map_err(|e| e.to_string())
     }
+
+    fn recoverable(&self) -> bool {
+        true
+    }
 }
 
 /// An unsigned run whose group's folder lies outside the library, as an older run's may and a
 /// planted one's would (OH2).
-fn unsigned_outside(tag: &str) -> (super::copies::Run1, Record) {
+pub(super) fn unsigned_outside(tag: &str) -> (super::copies::Run1, Record) {
     let r = run_homed(tag, true);
     assert!(!r.copy.starts_with(&r.library), "{}", r.copy.display());
     unsign(&r.record_path);
@@ -990,7 +1001,8 @@ fn an_unsigned_undo_with_no_bin_keeps_what_lies_outside_the_library() {
 }
 
 /// OH2: the same run undone with the system's bin: the files outside the library go to the bin,
-/// where they can be taken back from, as an older genuine run's always could.
+/// where they can be taken back from, as an older genuine run's always could. The bin says so
+/// ([`Bin::recoverable`]); one that does not is handed none of them (C10, in `disposal.rs`).
 #[test]
 fn an_unsigned_undo_puts_what_lies_outside_the_library_in_the_bin() {
     let (r, loaded) = unsigned_outside("oh2-bin");

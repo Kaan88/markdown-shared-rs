@@ -1,16 +1,19 @@
 //! [`super`] on Unix: every folder and the file are opened relative to the folder before, by
 //! name, with `openat` and `O_NOFOLLOW`, so no path is looked up twice and no link is crossed.
-//! The three calls the standard library does not make (`openat`, `renameat`, `unlinkat`) are
-//! the `unsafe` here; everything done with a descriptor once it is open is the library's.
+//! The library folder itself is reached the same way, from `/` down, one name at a time, so
+//! the descriptor held is the folder its path names and not one a link put on the way
+//! (review finding C9). The three calls the standard library does not make (`openat`,
+//! `renameat`, `unlinkat`) are the `unsafe` here; everything done with a descriptor once it is
+//! open is the library's.
 
-use super::{TEMP_TRIES, temporary};
+use super::{TEMP_TRIES, read_at_most, temporary};
 use std::ffi::{CString, OsStr, OsString};
-use std::fs::File;
+use std::fs::{File, Metadata};
 use std::io::{self, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::PermissionsExt;
-use std::path::Path;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::path::{Component, Path};
 
 /// A folder inside the library, open.
 pub(super) struct Folder {
@@ -87,14 +90,123 @@ fn remove_at(dir: &OwnedFd, name: &OsStr, folder: bool) -> io::Result<()> {
     Err(error)
 }
 
+/// How a folder above the library folder is opened on the way down to it: only to look up the
+/// next name in it. Linux has `O_PATH` for that, which needs no leave to read the folder (a
+/// home folder that others may pass through but not list); elsewhere it is read.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+const ON_THE_WAY: libc::c_int = libc::O_PATH;
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+const ON_THE_WAY: libc::c_int = libc::O_RDONLY;
+
+/// Whether `before` and `after`, two looks at one open file, say nothing was written to it in
+/// between: the same length, and the same times of its last change of content and of state.
+fn unchanged(before: &Metadata, after: &Metadata) -> bool {
+    (before.len(), before.mtime(), before.mtime_nsec())
+        == (after.len(), after.mtime(), after.mtime_nsec())
+        && (before.ctime(), before.ctime_nsec()) == (after.ctime(), after.ctime_nsec())
+}
+
 impl Folder {
     /// The folder at `path`, opened once to be the root of every later [`Folder::open`].
+    ///
+    /// `path` is the folder as the disk spelled it a moment ago (`canonicalize`), so it holds no
+    /// link. It is not opened by that path, which would follow a link put in place of one of its
+    /// folders since (review finding C9): `/` is opened, then each folder below it by name, with
+    /// `O_NOFOLLOW` and `O_DIRECTORY`, so a link anywhere on the way is refused and the
+    /// descriptor kept is the folder `path` names.
     pub(super) fn root(path: &Path) -> io::Result<File> {
-        let root = File::open(path)?;
-        if !root.metadata()?.is_dir() {
+        let mut parts = path.components();
+        if parts.next() != Some(Component::RootDir) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "the library folder is not an absolute path",
+            ));
+        }
+        let names = parts
+            .map(|part| match part {
+                Component::Normal(name) => Ok(name),
+                _ => Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "the library folder's path is not plain",
+                )),
+            })
+            .collect::<io::Result<Vec<&OsStr>>>()?;
+        let mut dir = OwnedFd::from(File::open("/")?);
+        for (at, name) in names.iter().enumerate() {
+            let how = if at + 1 == names.len() {
+                libc::O_RDONLY
+            } else {
+                ON_THE_WAY
+            };
+            dir = open_at(&dir, name, how | libc::O_DIRECTORY, 0)?;
+            let file = File::from(dir);
+            if !file.metadata()?.is_dir() {
+                return Err(io::Error::other("a link, or not a folder, is on the way"));
+            }
+            dir = OwnedFd::from(file);
+        }
+        Ok(File::from(dir))
+    }
+
+    /// The folder at `path`, opened by that path as a removal by path would reach it (following
+    /// links on the way), for the removals of a signed record ([`super::remove_checked_at`]).
+    pub(super) fn at(path: &Path) -> io::Result<Folder> {
+        let dir = File::open(path)?;
+        if !dir.metadata()?.is_dir() {
             return Err(io::Error::other("not a folder"));
         }
-        Ok(root)
+        Ok(Folder {
+            dir: OwnedFd::from(dir),
+        })
+    }
+
+    /// The file `name` in the folder, opened to be read: a plain file, never a link (that is
+    /// refused by `O_NOFOLLOW`) and never a pipe that would wait (`O_NONBLOCK`).
+    fn open_plain(&self, name: &OsStr) -> io::Result<File> {
+        let file = File::from(open_at(
+            &self.dir,
+            name,
+            libc::O_RDONLY | libc::O_NONBLOCK,
+            0,
+        )?);
+        if !file.metadata()?.is_file() {
+            return Err(io::Error::other("not a plain file"));
+        }
+        Ok(file)
+    }
+
+    pub(super) fn read(&self, name: &OsStr, max: u64) -> io::Result<Vec<u8>> {
+        read_at_most(&mut self.open_plain(name)?, max)
+    }
+
+    /// Removes the file `name` only while it holds bytes `accept` takes, read through one open
+    /// descriptor (review finding C8). `Ok(false)` when it does not, or when it did not stay
+    /// the file that was read: written to while it was read (its length or its times moved),
+    /// or no longer under the name (a save that wrote a new file and renamed it over this one).
+    ///
+    /// Unix removes by name only, so the last look at the name and the removal are two calls:
+    /// a rename over the name in between them, a moment of two system calls, is not seen.
+    pub(super) fn remove_checked(
+        &self,
+        name: &OsStr,
+        max: u64,
+        accept: &dyn Fn(&[u8]) -> bool,
+    ) -> io::Result<bool> {
+        let mut file = self.open_plain(name)?;
+        let before = file.metadata()?;
+        let bytes = read_at_most(&mut file, max)?;
+        super::before_removing();
+        let after = file.metadata()?;
+        if !accept(&bytes) || !unchanged(&before, &after) {
+            return Ok(false);
+        }
+        let now = self.open_plain(name)?.metadata()?;
+        if (now.dev(), now.ino()) != (after.dev(), after.ino()) {
+            return Ok(false);
+        }
+        remove_at(&self.dir, name, false)?;
+        self.sync();
+        Ok(true)
     }
 
     /// The folder `steps` below `root`, each step a folder's name, none of them a link.
