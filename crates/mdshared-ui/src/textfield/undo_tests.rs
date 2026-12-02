@@ -277,3 +277,31 @@ fn making_a_field_secret_forgets_the_undo_and_redo_steps_recorded_before() {
     assert!(!g.redo());
     assert_eq!(g.text(), "");
 }
+
+#[test]
+fn a_secret_field_never_replays_a_step_even_one_left_in_its_history() {
+    // mdmail's case: Show, type, Hide, type, Ctrl+Z. `set_secret(true)` forgets the steps; this
+    // checks the second guard, with a step left in the history behind the setter's back.
+    let mut f = field();
+    type_text(&mut f, "hunter2");
+    f.secret = true;
+    type_text(&mut f, "!");
+    assert!(!f.can_undo() && !f.can_redo());
+    assert!(!f.undo());
+    assert!(!press(&mut f, KeyName::Char('z'), true, false).unwrap_or(false));
+    assert_eq!(
+        f.text(),
+        "hunter2!",
+        "nothing changes unseen behind the dots"
+    );
+    f.secret = false;
+    assert!(
+        f.undo(),
+        "the step is still there once the field shows its text again"
+    );
+    assert_eq!(
+        f.text(),
+        "!",
+        "the shown step comes out; the secret \"!\" was never recorded"
+    );
+}
