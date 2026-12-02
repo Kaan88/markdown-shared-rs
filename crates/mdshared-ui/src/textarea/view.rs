@@ -11,7 +11,11 @@ use crate::gfx::{Gfx, Rect};
 
 impl TextArea {
     /// The caret's rectangle in the area, logical px, at the current scroll: one pixel wide,
-    /// as tall as its line. `None` when the area cannot show text.
+    /// as tall as its line. In an area given its own [`line_height`](TextArea::line_height),
+    /// the caret is the text's height instead, 1.25 times the size centred on the line as a
+    /// single-line field draws it (never taller than the line), so a tall line does not give a
+    /// caret taller than the letters; the line box still decides selection and scrolling.
+    /// `None` when the area cannot show text.
     pub fn caret_rect(&mut self, gfx: &mut Gfx, area: Area) -> Option<Rect> {
         let geo = self.geo(area)?;
         self.settle(gfx, &geo);
@@ -23,7 +27,20 @@ impl TextArea {
         let (tp, tdy) = self.top(gfx, geo);
         let y = geo.view.y + self.offset_between(gfx, geo, (tp, tdy), para) + ly;
         let x = geo.view.x - self.scroll.x + x;
-        Rect::new(x, y, (1.0 / geo.scale).max(1.0), lh)
+        let (y, h) = self.caret_span(y, lh, geo.size);
+        Rect::new(x, y, (1.0 / geo.scale).max(1.0), h)
+    }
+
+    /// The caret's top and height on a line whose box starts at `y` and is `lh` tall: the whole
+    /// box at the default line height (as the area has always drawn it), and with a line height
+    /// of the caller's ([`TextArea::line_height`]) the text's height, `size` times 1.25, centred
+    /// in the box, as `TextField` draws its caret; never taller than the box.
+    pub(super) fn caret_span(&self, y: f32, lh: f32, size: f32) -> (f32, f32) {
+        if self.line == super::layout::LINE || !size.is_finite() {
+            return (y, lh);
+        }
+        let h = (size * 1.25).min(lh).max(0.0);
+        (y + (lh - h) / 2.0, h)
     }
 
     /// How far below the top of the view paragraph `para` starts (negative above it), shaping

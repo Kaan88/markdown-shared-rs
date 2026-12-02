@@ -58,6 +58,7 @@ impl<T: Clone> Cascade<T> {
             access_visible: true,
             keys_cancel_wait: false,
             look: Look::ROUNDED,
+            keep_open: false,
         };
         cascade.menus.push(cascade.root());
         cascade

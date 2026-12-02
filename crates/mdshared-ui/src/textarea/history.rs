@@ -15,7 +15,7 @@ pub const MAX_UNDO_BYTES: usize = 32 << 20;
 /// One replacement: at byte `at` of the text as it was before it, `removed` was taken out and
 /// `inserted` put in.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct Edit {
+pub(crate) struct Edit {
     pub at: usize,
     pub removed: String,
     pub inserted: String,
@@ -29,7 +29,7 @@ impl Edit {
 
 /// What made a step, for joining steps.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Kind {
+pub(crate) enum Kind {
     /// Typed text (or committed input-method text).
     Typing,
     /// Backspace, one cluster or one word at a time.
@@ -43,7 +43,7 @@ pub(super) enum Kind {
 /// One undoable step: its edits, sorted by `at`, not overlapping, each `at` in the text as it
 /// was before the step; and the caret and anchor before and after it.
 #[derive(Clone, Debug)]
-pub(super) struct Step {
+pub(crate) struct Step {
     pub edits: Vec<Edit>,
     pub before: (usize, usize),
     pub after: (usize, usize),
@@ -57,7 +57,7 @@ impl Step {
 
     /// The step that undoes this one: each edit swapped, at its place in the text after this
     /// step, and the carets the other way round.
-    pub(super) fn inverse(&self) -> Step {
+    pub(crate) fn inverse(&self) -> Step {
         let mut shift: isize = 0;
         let edits = self
             .edits
@@ -83,7 +83,7 @@ impl Step {
 
 /// The undo and redo stacks.
 #[derive(Clone, Debug, Default)]
-pub(super) struct History {
+pub(crate) struct History {
     undo: VecDeque<Step>,
     redo: Vec<Step>,
     bytes: usize,
@@ -95,7 +95,7 @@ impl History {
     /// Records a step that was just applied. It joins the last step when both are one edit of
     /// the same kind that continue each other (see the [module](self)); otherwise it is a step
     /// of its own. Redo is emptied either way.
-    pub(super) fn record(&mut self, step: Step, kind: Kind) {
+    pub(crate) fn record(&mut self, step: Step, kind: Kind) {
         self.redo.clear();
         let joined = !self.sealed && self.join(&step, kind);
         if !joined {
@@ -158,13 +158,13 @@ impl History {
     }
 
     /// Ends the run being joined: the next edit is a step of its own.
-    pub(super) fn seal(&mut self) {
+    pub(crate) fn seal(&mut self) {
         self.sealed = true;
     }
 
     /// Takes the last step to undo; the caller applies its inverse and gives it to
     /// [`undone`](Self::undone).
-    pub(super) fn take_undo(&mut self) -> Option<Step> {
+    pub(crate) fn take_undo(&mut self) -> Option<Step> {
         let step = self.undo.pop_back()?;
         self.bytes -= step.bytes();
         self.sealed = true;
@@ -172,19 +172,19 @@ impl History {
     }
 
     /// A step that was undone: it can be redone.
-    pub(super) fn undone(&mut self, step: Step) {
+    pub(crate) fn undone(&mut self, step: Step) {
         self.redo.push(step);
     }
 
     /// Takes the last undone step to redo; the caller applies it and gives it to
     /// [`redone`](Self::redone).
-    pub(super) fn take_redo(&mut self) -> Option<Step> {
+    pub(crate) fn take_redo(&mut self) -> Option<Step> {
         self.sealed = true;
         self.redo.pop()
     }
 
     /// A step that was redone: it can be undone again, and is not joined.
-    pub(super) fn redone(&mut self, step: Step) {
+    pub(crate) fn redone(&mut self, step: Step) {
         self.bytes += step.bytes();
         let kind = step.kind;
         self.undo.push_back(Step { kind, ..step });
@@ -192,20 +192,25 @@ impl History {
         self.trim();
     }
 
-    pub(super) fn can_undo(&self) -> bool {
+    pub(crate) fn can_undo(&self) -> bool {
         !self.undo.is_empty()
     }
 
-    pub(super) fn can_redo(&self) -> bool {
+    pub(crate) fn can_redo(&self) -> bool {
         !self.redo.is_empty()
     }
 
     /// Forgets everything (a new text was set).
-    pub(super) fn clear(&mut self) {
+    pub(crate) fn clear(&mut self) {
         *self = History::default();
     }
 
-    pub(super) fn steps(&self) -> usize {
+    /// The anchor and caret after the last step, or `None` with nothing to undo.
+    pub(crate) fn last_after(&self) -> Option<(usize, usize)> {
+        self.undo.back().map(|s| s.after)
+    }
+
+    pub(crate) fn steps(&self) -> usize {
         self.undo.len()
     }
 
@@ -222,7 +227,7 @@ impl History {
 
 impl Step {
     /// A step of several edits (sorted, not overlapping).
-    pub(super) fn many(edits: Vec<Edit>, before: (usize, usize), after: (usize, usize)) -> Step {
+    pub(crate) fn many(edits: Vec<Edit>, before: (usize, usize), after: (usize, usize)) -> Step {
         Step {
             edits,
             before,

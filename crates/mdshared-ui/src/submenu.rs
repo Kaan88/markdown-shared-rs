@@ -46,6 +46,20 @@
 //! itself for those two keys, and Left closes the innermost open submenu even when the keys are
 //! in the menu before it.
 //!
+//! Rich rows: a cascade made with [`Cascade::new_marked`] from [`MarkedNode`]s holds, at every
+//! level, the rows of [`Menu::new_marked`]: danger and heading rows, two-line rows with a
+//! lead, inline leads, chips, current and hint-pill rows, radio and multi-check marks. The
+//! design is the one that needs no change to [`Node`] (its fields are public, so an
+//! application may build it with a literal): a `MarkedNode` is a second node type holding a
+//! `MarkedItem`, `Node` converts into it, and [`Cascade::new`] is `new_marked` of the converted
+//! nodes, so one code path makes every level's menu. A cascade of plain nodes makes menus with
+//! no rich part, which draw and answer as a [`Menu::new`] does (a test compares the pixels).
+//! Every geometry reads the menu's own row rectangles, so hit-testing, the keys and the
+//! anchor of a submenu use the rows' real heights; a heading is disabled, so the pointer and
+//! the keys pass over it and it opens nothing; a two-line row opens a submenu with its arrow at
+//! the right, centred on its height. A multi-check row turns over when chosen and
+//! [`Cascade::keeps_open`] says the application leaves the cascade open.
+//!
 //! The geometry, as plain functions of rectangles: [`around`] places a menu by a rectangle or
 //! a point (below and to the right, flipped above or to the left where it would not fit) and
 //! [`beside`] places a submenu by its row (to the right, flipped to the left, slid up to stay
@@ -57,7 +71,9 @@
 //! its entrance plays, in [`Cascade::draw_animated`]); scrolling a tall menu by resting on
 //! arrows at its ends (the wheel scrolls it); a menu bar (the application keeps one cascade per
 //! open menu and moves on [`Outcome::Ignored`]); a submenu that opens with no delay at all,
-//! other than by [`Cascade::with_delay`] of zero.
+//! other than by [`Cascade::with_delay`] of zero; a filter field in a cascade's menu
+//! ([`Menu::with_filter`] takes the keys and a header of its own, which the cascade's walk
+//! between levels does not know), so use a plain menu for a filtered list.
 
 use std::time::{Duration, Instant};
 
@@ -401,6 +417,8 @@ pub struct Cascade<T> {
     access_visible: bool,
     keys_cancel_wait: bool,
     look: Look,
+    /// Whether the item last chosen keeps the cascade open ([`Cascade::keeps_open`]).
+    keep_open: bool,
 }
 
 impl<T: Clone> Cascade<T> {
@@ -765,9 +783,24 @@ impl<T: Clone> Cascade<T> {
         }
         self.close_after(k);
         self.menus[k].hover = Some(row);
-        self.menus[k]
-            .chosen()
-            .map_or(Outcome::Nothing, Outcome::Chosen)
+        self.choose(k).map_or(Outcome::Nothing, Outcome::Chosen)
+    }
+
+    /// Chooses the lit row of the menu at `level`: its id, with a multi-check row's mark turned
+    /// over ([`Menu::activate`]), and [`keeps_open`](Self::keeps_open) set for it. `None`, and
+    /// `keeps_open` false, with no row lit or a disabled one.
+    fn choose(&mut self, level: usize) -> Option<T> {
+        let chosen = self.menus[level].activate();
+        self.keep_open = chosen.as_ref().is_some_and(|(_, keep)| *keep);
+        chosen.map(|(id, _)| id)
+    }
+
+    /// Whether the item the last [`Outcome::Chosen`] named keeps the cascade open: it is a
+    /// multi-check row ([`Item::multi_check`](crate::menu::Item::multi_check)), whose mark has
+    /// turned over. The application leaves the cascade open then; for every other item, and
+    /// before anything was chosen, it is false.
+    pub fn keeps_open(&self) -> bool {
+        self.keep_open
     }
 
     /// Opens the submenu of the lit row of the menu at `level`, if it has one, and gives it the
@@ -823,11 +856,9 @@ impl<T: Clone> Cascade<T> {
             KeyName::Right => self.enter(k).unwrap_or(Outcome::Ignored),
             KeyName::Enter | KeyName::Space => match self.menus[k].hover {
                 None => Outcome::Nothing,
-                Some(_) => self.enter(k).unwrap_or_else(|| {
-                    self.menus[k]
-                        .chosen()
-                        .map_or(Outcome::Nothing, Outcome::Chosen)
-                }),
+                Some(_) => self
+                    .enter(k)
+                    .unwrap_or_else(|| self.choose(k).map_or(Outcome::Nothing, Outcome::Chosen)),
             },
             KeyName::Left if self.keys_cancel_wait && self.menus.len() > 1 => {
                 self.close_after(self.menus.len() - 2);
@@ -851,7 +882,8 @@ impl<T: Clone> Cascade<T> {
                     if self.path.get(k) != self.menus[k].hover.as_ref() {
                         self.close_after(k);
                     }
-                    self.enter(k).unwrap_or(Outcome::Chosen(id))
+                    self.enter(k)
+                        .unwrap_or_else(|| Outcome::Chosen(self.choose(k).unwrap_or(id)))
                 }
                 None => Outcome::Ignored,
             },
@@ -1010,3 +1042,7 @@ fn union(a: Rect, b: Rect) -> Rect {
 #[cfg(test)]
 #[path = "submenu_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "submenu_rich_tests.rs"]
+mod rich_tests;

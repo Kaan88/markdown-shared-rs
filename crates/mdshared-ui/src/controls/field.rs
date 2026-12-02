@@ -251,6 +251,15 @@ impl FramedField {
         self
     }
 
+    /// Turns on undo and redo in the field's [`TextField`] ([`TextField::set_undo`]): Ctrl+Z
+    /// undoes and Ctrl+Y or Ctrl+Shift+Z redo, through [`FramedField::key`] as
+    /// [`Outcome::Used`]. Off by default, when those keys stay [`Outcome::Unused`]. The same as
+    /// `field_mut().set_undo(true)`.
+    pub fn with_undo(mut self) -> FramedField {
+        self.field.set_undo(true);
+        self
+    }
+
     /// Turns the quiet edge of [`FramedField::with_quiet_edge`] on or off.
     pub fn set_quiet_edge(&mut self, on: bool) {
         self.quiet_edge = on;

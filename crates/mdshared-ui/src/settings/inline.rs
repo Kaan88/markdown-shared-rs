@@ -191,6 +191,7 @@ impl Form {
         let help = !self.help_of(i).is_empty();
         let text = if help { LABEL_HELP_LINES } else { LABEL_LINE };
         let control = match row {
+            _ if self.is_note(i) => 0.0,
             Row::Toggle { .. } => super::TOGGLE_H,
             _ => super::CONTROL_H,
         };

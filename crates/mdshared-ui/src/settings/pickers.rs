@@ -214,6 +214,9 @@ impl Form {
     /// a row with no options) is none: the row keeps its segments or dropdown.
     pub(super) fn picker(&self, i: usize) -> Option<&Picker> {
         self.inline?;
+        if self.is_plain(i) {
+            return None;
+        }
         let Some(Row::Choice { id, options, .. }) = self.rows.get(i) else {
             return None;
         };
