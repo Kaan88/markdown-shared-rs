@@ -9,7 +9,10 @@
 //!
 //! - **the overflow button** ([`Slot::More`], [`RowControls::more`]): a 32 by 28 subtle
 //!   button at the row's right edge. A click or Enter or Space opens a menu of the given words
-//!   under it; choosing one is reported as below.
+//!   under it; choosing one is reported as below. Two opt-in variants: [`RowControls::more_items_full`]
+//!   gives the menu full items (checks, separators, danger, disabled rows, shortcuts, icons), and
+//!   [`RowControls::more_reported`] opens no menu at all and only reports the press, for an
+//!   application that opens a menu of its own under [`Form::slot_rect`].
 //! - **the button** ([`Slot::Button`], [`RowControls::button`]): a secondary button just left
 //!   of the overflow slot, as wide as its word.
 //! - **the pill** ([`Slot::Pill`], [`RowControls::pill`]): drawn after the label's text. It is
@@ -30,20 +33,24 @@
 //!
 //! **What comes back.** Pressing the button or a pressable pill is an
 //! [`Outcome::Action`](super::Outcome::Action) with the row's id, choosing a menu item too; what
-//! was pressed is told by [`Form::take_control_press`], which gives each press once. Opening the
+//! was pressed is told by [`Form::take_control_press`], which gives each press once. For the
+//! overflow button, `item` is the index of the item chosen in the list the caller gave (every
+//! item counts, a separator is not an item of its own), and `None` when the button was only
+//! pressed ([`RowControls::more_reported`]: the application's own menu). Opening the
 //! menu is [`Outcome::Redraw`](super::Outcome::Redraw). The menu is the form's own (a dropdown
 //! has the same one), so it takes the keys and the pointer, closes on Escape or a press outside
 //! it, and is drawn over the page.
 //!
 //! Deliberately not here: more than one button, a pill that is not text, icons on the button,
-//! disabled controls, items in the menu that are not words (checks, separators, danger), and
-//! the application's own meaning of a press.
+//! disabled controls, headings or sub-menus in the overflow menu, a menu that stays open after
+//! a choice, and the application's own meaning of a press. (The overflow menu's items may be
+//! more than words, but only by the opt-in [`RowControls::more_items_full`].)
 
 use super::{Form, Look, Outcome, Row, Target};
 use crate::controls::button;
 use crate::gfx::{Face, Painter, Rect, Rgb, mix};
 use crate::glyph;
-use crate::menu::{Item, Menu};
+use crate::menu::{Item, MarkedItem, Menu};
 use crate::theme::Palette as Colors;
 
 /// The width of the overflow button, and of its reserved slot.
@@ -78,7 +85,10 @@ pub struct ControlPress {
     pub id: u32,
     /// The control.
     pub slot: Slot,
-    /// For the overflow menu, the index of the item chosen; `None` for a button or a pill.
+    /// For the overflow menu, the index of the item chosen in the list given to
+    /// [`RowControls::more`] or [`RowControls::more_items_full`]; `None` for a button or a
+    /// pill, and for the overflow button when it was only pressed
+    /// ([`RowControls::more_reported`]: the application opens its own menu).
     pub item: Option<usize>,
 }
 
@@ -89,7 +99,12 @@ pub struct RowControls {
     pill: Option<String>,
     pill_pressable: bool,
     button: Option<String>,
+    /// The labels of the overflow menu's items (of either kind); empty for none.
     more: Vec<String>,
+    /// The full items, when [`RowControls::more_items_full`] gave them; ids are the indices.
+    more_full: Option<Vec<MarkedItem<usize>>>,
+    /// The overflow button only reports its press ([`RowControls::more_reported`]).
+    more_reported: bool,
 }
 
 impl RowControls {
@@ -122,7 +137,57 @@ impl RowControls {
     /// An overflow button whose menu holds `items`, in order; none takes the button away.
     pub fn more(mut self, items: &[&str]) -> RowControls {
         self.more = items.iter().map(|s| s.to_string()).collect();
+        self.more_full = None;
+        self.more_reported = false;
         self
+    }
+
+    /// An overflow button whose menu shows `items` as a [`Menu`] would: separators
+    /// ([`Item::sep`]), checks and radio dots ([`Item::checked`], [`Item::radio`]), danger
+    /// ([`Item::danger`]), disabled rows ([`Item::enabled`]), shortcuts, icons. Choosing one
+    /// gives [`Outcome::Action`] and a [`ControlPress`] whose `item` is the index in `items`,
+    /// whatever separators or disabled rows lie before it. A disabled item cannot be chosen,
+    /// by pointer or by key; opening by key lights the first item that can be. The id each
+    /// item was built with is ignored (the index is the id), so `Item::new((), "Remove")`
+    /// will do. The menu closes after a choice, even for a row marked
+    /// [`stays_open`](MarkedItem::stays_open). No items take the button away, as
+    /// [`more`](Self::more) does; it replaces an earlier `more`, `more_items_full` or
+    /// `more_reported`. [`more_items`](Self::more_items) then gives the items' labels.
+    pub fn more_items_full<T>(
+        mut self,
+        items: impl IntoIterator<Item = MarkedItem<T>>,
+    ) -> RowControls {
+        let items: Vec<MarkedItem<usize>> = items
+            .into_iter()
+            .enumerate()
+            .map(|(k, m)| m.with_id(k))
+            .collect();
+        self.more = items.iter().map(|m| m.label().to_string()).collect();
+        self.more_full = Some(items);
+        self.more_reported = false;
+        self
+    }
+
+    /// An overflow button that opens no menu: it is drawn and is a Tab stop as ever, but a
+    /// click, Enter or Space gives [`Outcome::Action`] with the row's id and a [`ControlPress`]
+    /// with `slot` [`Slot::More`] and `item` `None`, and the application opens a menu of its
+    /// own under [`Form::slot_rect`]`(row, Slot::More)`. [`Form::open_more`] returns false for
+    /// such a row. It replaces an earlier `more` or `more_items_full`, which in turn replace it.
+    pub fn more_reported(mut self) -> RowControls {
+        self.more = Vec::new();
+        self.more_full = None;
+        self.more_reported = true;
+        self
+    }
+
+    /// Whether the row has an overflow button, of either kind.
+    fn has_more(&self) -> bool {
+        self.more_reported || !self.more.is_empty()
+    }
+
+    /// Whether the overflow button only reports its press ([`more_reported`](Self::more_reported)).
+    pub fn is_more_reported(&self) -> bool {
+        self.more_reported
     }
 
     /// The pill's word, if there is a pill.
@@ -140,7 +205,8 @@ impl RowControls {
         self.button.as_deref()
     }
 
-    /// The overflow menu's items; empty when there is no overflow button.
+    /// The overflow menu's items; empty when there is no overflow button or it only reports
+    /// its press. For [`more_items_full`](Self::more_items_full), the items' labels in order.
     pub fn more_items(&self) -> &[String] {
         &self.more
     }
@@ -218,7 +284,7 @@ impl Form {
         let right = row.right() - 14.0;
         let y = (row.cy() - super::CONTROL_H / 2.0).round();
         let more_x = (right - TRAILING_MORE_W).round();
-        let more = if c.more.is_empty() {
+        let more = if !c.has_more() {
             Rect::default()
         } else {
             Rect::new(more_x, y, TRAILING_MORE_W, super::CONTROL_H)
@@ -326,7 +392,7 @@ impl Form {
         if c.button.is_some() {
             v.push(Slot::Button);
         }
-        if !c.more.is_empty() {
+        if c.has_more() {
             v.push(Slot::More);
         }
         v
@@ -399,6 +465,14 @@ impl Form {
                 if self.slots(i).more.w <= 0.0 {
                     return Outcome::None;
                 }
+                if self.controls_of(i).is_some_and(|c| c.more_reported) {
+                    self.control_press = Some(ControlPress {
+                        id,
+                        slot,
+                        item: None,
+                    });
+                    return Outcome::Action(id);
+                }
                 self.open_more_menu(i, keyboard);
                 Outcome::Redraw
             }
@@ -418,17 +492,34 @@ impl Form {
         let Some(c) = self.controls_of(i) else {
             return;
         };
-        let items: Vec<Item<usize>> = c
-            .more
-            .iter()
-            .enumerate()
-            .map(|(k, t)| Item::new(k, t.clone()))
-            .collect();
-        let m = self.slots(i).more;
-        let mut menu = Menu::new(items, m.right(), m.bottom() + 4.0, true);
-        if keyboard && !c.more.is_empty() {
-            menu.hover = Some(0);
+        if c.more_reported {
+            return;
         }
+        let m = self.slots(i).more;
+        let menu = match &c.more_full {
+            Some(full) => {
+                let mut menu =
+                    Menu::new_marked(full.iter().cloned(), m.right(), m.bottom() + 4.0, true);
+                if keyboard {
+                    // The first row that can be chosen, not a disabled one.
+                    menu.step(true);
+                }
+                menu
+            }
+            None => {
+                let items: Vec<Item<usize>> = c
+                    .more
+                    .iter()
+                    .enumerate()
+                    .map(|(k, t)| Item::new(k, t.clone()))
+                    .collect();
+                let mut menu = Menu::new(items, m.right(), m.bottom() + 4.0, true);
+                if keyboard && !c.more.is_empty() {
+                    menu.hover = Some(0);
+                }
+                menu
+            }
+        };
         self.menu = Some((i, menu));
         self.slot_focus = Some((i, Slot::More));
         if matches!(self.drag, super::Drag::Slider(..) | super::Drag::Number(_)) {
@@ -438,12 +529,16 @@ impl Form {
 
     /// Opens the overflow menu of the row `id`, as a press on its button does (for an
     /// application's own commands or tests), and puts the keyboard on it. Returns false when
-    /// the form is not laid out or the row has no overflow button.
+    /// the form is not laid out, the row has no overflow button, or its button only reports
+    /// its press ([`RowControls::more_reported`]: there is no menu to open).
     pub fn open_more(&mut self, id: u32) -> bool {
         let Some(i) = self.rows.iter().position(|r| r.id() == Some(id)) else {
             return false;
         };
-        if !self.focusable_slots(i).contains(&Slot::More) || self.slots(i).more.w <= 0.0 {
+        if !self.focusable_slots(i).contains(&Slot::More)
+            || self.slots(i).more.w <= 0.0
+            || self.controls_of(i).is_some_and(|c| c.more_reported)
+        {
             return false;
         }
         self.focus = Some(i);

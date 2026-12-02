@@ -52,7 +52,9 @@
 //! system's drag source), the drawing of the drag image itself (the application draws its row
 //! between [`begin_image`] and [`end_image`]), a drop's effect on the data (moving, copying,
 //! the modifier keys that choose between them), springs that move the other rows aside, and
-//! targets that are not rectangles.
+//! targets that are not rectangles. A drag image that is not the pressed row (a card saying
+//! "3 messages") is placed by [`Drag::card_image`] beside the pointer; the application still
+//! draws it.
 
 pub mod place;
 
@@ -81,6 +83,10 @@ pub const IMAGE_OPACITY: f32 = 0.85;
 pub const IMAGE_OPACITY_NO_TARGET: f32 = 0.5;
 
 const _: () = assert!(IMAGE_OPACITY_NO_TARGET < IMAGE_OPACITY);
+
+/// How far right of and below the pointer a card image's top left corner sits
+/// ([`Drag::card_image`]), so the pointer's tip stays visible over what it points at.
+pub const CARD_OFFSET: (f32, f32) = (12.0, 16.0);
 
 /// How often an auto-scrolling view asks to be moved: about one frame at 60 Hz.
 pub const FRAME: Duration = Duration::from_millis(16);
@@ -351,6 +357,39 @@ impl<S, T> Drag<S, T> {
             }),
             _ => None,
         }
+    }
+}
+
+impl<S, T> Drag<S, T> {
+    /// Where to draw a drag image of the application's own, `w` by `h` (a card that says
+    /// "3 messages", not the row that was pressed), and its opacity, while dragging; `None`
+    /// otherwise. The card's top left is [`CARD_OFFSET`] right of and below the pointer, so the
+    /// pointer's tip is not covered. Near the right or bottom edge of `area` (the window, or
+    /// the view the drag stays in) it flips to the left of or above the pointer, and it is
+    /// then held inside `area` where it fits. The opacity follows the target as in
+    /// [`Drag::image`]. Draw it between [`begin_image`] and [`end_image`] as that image is.
+    /// A size that is not a finite positive number is zero.
+    pub fn card_image(&self, w: f32, h: f32, area: Rect) -> Option<Image> {
+        let opacity = self.image()?.opacity;
+        let (px, py) = self.pointer()?;
+        let size = |v: f32| if v.is_finite() { v.max(0.0) } else { 0.0 };
+        let (w, h) = (size(w), size(h));
+        let along = |p: f32, len: f32, off: f32, lo: f32, hi: f32| {
+            let mut v = p + off;
+            if v + len > hi {
+                v = p - off - len;
+            }
+            if lo.is_finite() && hi.is_finite() && len <= hi - lo {
+                v = v.clamp(lo, hi - len);
+            }
+            v
+        };
+        let x = along(px, w, CARD_OFFSET.0, area.x, area.right());
+        let y = along(py, h, CARD_OFFSET.1, area.y, area.bottom());
+        Some(Image {
+            rect: Rect::new(x, y, w, h),
+            opacity,
+        })
     }
 }
 

@@ -105,6 +105,50 @@ pub struct MarkedItem<T> {
     rich: rows::Rich,
 }
 
+impl<T> MarkedItem<T> {
+    /// The row's label.
+    pub(crate) fn label(&self) -> &str {
+        &self.item.label
+    }
+
+    /// The same row (label, mark kind, danger and the rest) with another id, for a caller that
+    /// numbers the rows itself.
+    pub(crate) fn with_id<U>(self, id: U) -> MarkedItem<U> {
+        let i = self.item;
+        MarkedItem {
+            item: Item {
+                id,
+                label: i.label,
+                hint: i.hint,
+                icon: i.icon,
+                enabled: i.enabled,
+                checked: i.checked,
+                checkable: i.checkable,
+                separator_before: i.separator_before,
+            },
+            radio: self.radio,
+            rich: self.rich,
+        }
+    }
+}
+
+/// Two marked items are equal when every part of the row is, the id included.
+impl<T: PartialEq> PartialEq for MarkedItem<T> {
+    fn eq(&self, other: &Self) -> bool {
+        let (a, b) = (&self.item, &other.item);
+        a.id == b.id
+            && a.label == b.label
+            && a.hint == b.hint
+            && a.icon == b.icon
+            && a.enabled == b.enabled
+            && a.checked == b.checked
+            && a.checkable == b.checkable
+            && a.separator_before == b.separator_before
+            && self.radio == other.radio
+            && self.rich == other.rich
+    }
+}
+
 impl<T> From<Item<T>> for MarkedItem<T> {
     fn from(item: Item<T>) -> Self {
         Self {
@@ -368,6 +412,7 @@ pub(crate) enum Around {
     Clear(Rect),
 }
 
+#[derive(Clone)]
 pub struct Menu<T> {
     pub items: Vec<Item<T>>,
     /// Radio marks keyed by row, like `branches`; an absent entry is an ordinary row.

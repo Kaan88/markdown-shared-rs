@@ -1304,3 +1304,37 @@ fn a_minimized_window_stays_so_where_bringing_it_back_would_activate_it() {
     // A maximized window on screen is still brought to its normal size.
     assert_eq!(restore_step(Some(false), true, true), Restore::Unmaximize);
 }
+
+#[test]
+fn the_context_menu_key_is_the_menu_key_event_and_other_unnamed_keys_stay_unnamed_keys() {
+    use crate::keys::Mods;
+    use winit::keyboard::{Key, NamedKey};
+    let ctrl = Mods {
+        ctrl: true,
+        ..Mods::default()
+    };
+    for mods in [Mods::default(), ctrl] {
+        for repeat in [false, true] {
+            assert_eq!(
+                key(&Key::Named(NamedKey::ContextMenu), mods, None, repeat),
+                Event::MenuKey { mods, repeat }
+            );
+        }
+    }
+    assert_eq!(
+        key(&Key::Named(NamedKey::Process), Mods::default(), None, false),
+        Event::Key(KeyPress {
+            name: None,
+            mods: Mods::default(),
+            text: None,
+            repeat: false,
+        })
+    );
+    assert!(matches!(
+        key(&Key::Named(NamedKey::F10), Mods::default(), None, false),
+        Event::Key(KeyPress {
+            name: Some(crate::keys::KeyName::F(10)),
+            ..
+        })
+    ));
+}

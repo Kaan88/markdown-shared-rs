@@ -839,6 +839,64 @@ mod host {
     }
 
     #[test]
+    fn host_the_menu_key_opens_the_menu_as_shift_f10_does_and_needs_the_keyboard() {
+        let Some(mut r) = Rig::new("alpha beta") else {
+            return;
+        };
+        r.click(r.at(6));
+        let shift_f10 = Event::Key(KeyPress {
+            name: Some(KeyName::F(10)),
+            mods: Mods {
+                shift: true,
+                ..Mods::default()
+            },
+            text: None,
+            repeat: false,
+        });
+        assert_eq!(route(&mut r, true, shift_f10).0, FieldOutcome::Redraw);
+        r.place_menu();
+        let want = r.input.menu().and_then(|m| m.menu(0)).unwrap().rect();
+        r.input.cancel();
+        assert!(!r.input.menu_open());
+
+        let menu_key = |repeat| Event::MenuKey {
+            mods: Mods::default(),
+            repeat,
+        };
+        // Not focused: the key is the caller's and nothing opens.
+        assert_eq!(
+            route(&mut r, false, menu_key(false)).0,
+            FieldOutcome::Unused
+        );
+        assert!(!r.input.menu_open());
+        assert_eq!(route(&mut r, true, menu_key(false)).0, FieldOutcome::Redraw);
+        assert!(r.input.menu_open());
+        r.place_menu();
+        assert_eq!(r.input.menu().and_then(|m| m.menu(0)).unwrap().rect(), want);
+        assert_eq!(r.field.text(), "alpha beta");
+        // Open, it is a key the menu takes, even in a window without the keyboard, and
+        // a repeat does not move or close it.
+        for repeat in [false, true] {
+            assert!(route(&mut r, false, menu_key(repeat)).0.taken());
+            assert!(r.input.menu_open());
+        }
+        // The managed route (the host's input method) opens it the same way.
+        r.input.cancel();
+        let now = r.clock.now();
+        let (o, _) = r.input.route_managed(
+            &mut r.field,
+            &mut r.gfx,
+            r.area,
+            true,
+            Mods::default(),
+            now,
+            &menu_key(false),
+        );
+        assert_eq!(o, FieldOutcome::Redraw);
+        assert!(r.input.menu_open());
+    }
+
+    #[test]
     fn host_an_open_menu_gets_keys_without_the_keyboard_and_focus_loss_closes_it() {
         let Some(mut r) = Rig::new("alpha") else {
             return;

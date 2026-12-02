@@ -18,6 +18,7 @@ requests adding different features do not touch the same lines.
 - [barbican-k-e-menu-rows.md](features/barbican-k-e-menu-rows.md): Danger, heading, two-line and multi-check menu rows (`menu`)
 - [barbican-k-mw-k-ibi-menu-width-infobar-icon.md](features/barbican-k-mw-k-ibi-menu-width-infobar-icon.md): A wider menu and an InfoBar's own glyph (`Menu::max_width`, `InfoBar::icon`)
 - [blur-kde-plasma-backdrop.md](features/blur-kde-plasma-backdrop.md): Window backdrop on KDE Plasma (Wayland) (`blur`)
+- [cascade-marked-rows.md](features/cascade-marked-rows.md): Rich rows at every level of a cascade, and `Cascade::keeps_open` (`submenu::Cascade`)
 - [colour-picker-apply-cancel.md](features/colour-picker-apply-cancel.md): Apply and Cancel in a colour picker popup
 - [colour-picker-explicit-apply.md](features/colour-picker-explicit-apply.md): An explicit Apply told apart from a dismissal
 - [colour-picker-focus.md](features/colour-picker-focus.md): The colour picker's focus for the application, and an outside press that changes nothing
@@ -28,7 +29,9 @@ requests adding different features do not touch the same lines.
 - [cs2-terminal-cursor-style.md](features/cs2-terminal-cursor-style.md): A cursor style the application chooses (`termview`)
 - [cs9-propgrid.md](features/cs9-propgrid.md): A label and value grid (`propgrid`)
 - [d4-title-row-hover-flash.md](features/d4-title-row-hover-flash.md): No one-frame hover flash on the title row (`chrome`)
+- [datepicker-time-list.md](features/datepicker-time-list.md): A list of times for the date picker's time field, and adding and removing a time (`datepicker`)
 - [datepicker.md](features/datepicker.md): A date picker with a month calendar and an optional time field (`datepicker`)
+- [dnd-card-image.md](features/dnd-card-image.md): A drag image of the application's own beside the pointer (`dnd::Drag::card_image`)
 - [dropdown-and-toggle.md](features/dropdown-and-toggle.md): A drop-down list and a toggle switch on their own (`dropdown`, `toggle`)
 - [dropdown-menubutton-input-event.md](features/dropdown-menubutton-input-event.md): One call routes a window event through a `Dropdown` or a `MenuButton` (`Dropdown::input_event`, `MenuButton::input_event`)
 - [f1-dir-listing.md](features/f1-dir-listing.md): A folder's entries as a file manager's list (`dirlist`)
@@ -82,6 +85,7 @@ requests adding different features do not touch the same lines.
 - [l21-field-edit-menu-damage.md](features/l21-field-edit-menu-damage.md): Damage for a field's edit menu
 - [l5-rename.md](features/l5-rename.md): Rename in place (`rename`)
 - [menu-access-keys.md](features/menu-access-keys.md): Access keys in menus
+- [menu-key.md](features/menu-key.md): The Menu key (`host::Event::MenuKey`, `keys::is_menu_key`, `keys::opens_context_menu`)
 - [menu-radio-marks.md](features/menu-radio-marks.md): Radio marks for menu choices
 - [mu1-macos-update-safety.md](features/mu1-macos-update-safety.md): Safe self-update of a macOS bundle (`bundle`, `updater`)
 - [number-field.md](features/number-field.md): A number field with step buttons (`controls::number`)
@@ -95,6 +99,7 @@ requests adding different features do not touch the same lines.
 - [parts-filing-note-parts.md](features/parts-filing-note-parts.md): File parts of a note into existing notes (`mdshared_app::parts`)
 - [pieces-for-the-next-applications.md](features/pieces-for-the-next-applications.md): Pieces for the next applications (2026-11-24)
 - [popup-pointer-routing.md](features/popup-pointer-routing.md): The pointer under an open popup (`popup::PointerOutcome`)
+- [propgrid-link-values.md](features/propgrid-link-values.md): Link-coloured values in a property grid (`propgrid`)
 - [purge-fast-track-smaller-pieces.md](features/purge-fast-track-smaller-pieces.md): The Purge fast track's smaller pieces (W5b, X8, P1, P2, P3, P5, P6)
 - [r3-document-and-release-reach.md](features/r3-document-and-release-reach.md): What a document or a release build may reach: developer hooks, hand-over paths, settings saves, private addresses
 - [r3-private-url-behind-proxy.md](features/r3-private-url-behind-proxy.md): A local URL is refused before a proxy is chosen, on every hop (review A4)
@@ -102,8 +107,10 @@ requests adding different features do not touch the same lines.
 - [review-updater-textfields-plan-toggles.md](features/review-updater-textfields-plan-toggles.md): Independent review: updater, text fields, plan and task toggles
 - [rf3-image-scaled.md](features/rf3-image-scaled.md): `Image::scaled` without a full-size buffer
 - [roadmap-foundations-and-music-player-pieces.md](features/roadmap-foundations-and-music-player-pieces.md): The roadmap's foundations and music-player pieces (2026-11-24)
+- [row-controls-more-menu.md](features/row-controls-more-menu.md): The settings row's overflow button with full menu items (checks, separators, danger, disabled) or a press only reported for the application's own menu
 - [settings-edit-menu-labels.md](features/settings-edit-menu-labels.md): Edit menu words for a settings form (`settings::Form::set_edit_labels`)
 - [settings-text-rows-mouse-editing.md](features/settings-text-rows-mouse-editing.md): Mouse editing in settings text rows
+- [shadow-scale-exact.md](features/shadow-scale-exact.md): Shadows at a scale below 1 are that share as dark, on light and dark alike (`gfx::set_shadow_scale`, `Painter::shadow_with`)
 - [single-instance-handover-review.md](features/single-instance-handover-review.md): Single-instance hand-over review (`mdshared-app`)
 - [snap-layouts-flyout.md](features/snap-layouts-flyout.md): The snap-layouts flyout on a hand-drawn maximize button (`snap`)
 - [splitter-collapses-to.md](features/splitter-collapses-to.md): A splitter pane that folds to a strip (`Splitter::collapses_to`)
@@ -114,7 +121,9 @@ requests adding different features do not touch the same lines.
 - [table-rows-and-check-column.md](features/table-rows-and-check-column.md): A table's row fill with a marked selection, and a check box column (`table`)
 - [taskbar-count-badge.md](features/taskbar-count-badge.md): A count on the taskbar button (`taskbar`)
 - [text-vertical-hinting.md](features/text-vertical-hinting.md): Vertical-only text hinting (`mdshared_text::text`)
+- [textarea-menu-accessor.md](features/textarea-menu-accessor.md): The text area's open edit menu, for a caller that places and draws it (`TextArea::menu`, `menu_mut`)
 - [textfield-mouse-editing.md](features/textfield-mouse-editing.md): Mouse editing in a single-line field (`textfield`)
+- [tip-shortcut.md](features/tip-shortcut.md): A tooltip with a greyed keyboard shortcut after its label (`Bubble::tip_shortcut`)
 - [tk1-fixed-font-files.md](features/tk1-fixed-font-files.md): A fixed list of font files (`fixed_fonts`, `Gfx::with_fonts`)
 - [tokenfield.md](features/tokenfield.md): A token field, chips that take the keyboard inside a text field (`tokenfield`)
 - [tray-menu-reentry.md](features/tray-menu-reentry.md): The tray's window entered again while its menu is open

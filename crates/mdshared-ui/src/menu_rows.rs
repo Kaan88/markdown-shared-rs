@@ -12,10 +12,11 @@
 //!   chosen, and a menu that stays open ([`Menu::activate`], [`Menu::keeps_open`]), for tagging
 //!   with several tags in one visit.
 //!
-//! Deliberately not here: multi-check rows in a [`Cascade`](crate::submenu::Cascade). A
-//! `MarkedNode` takes these rows and draws them, but the cascade chooses with `chosen`, so a
-//! multi-check row there does not turn over and has no `keeps_open`; use a plain [`Menu`] for
-//! one. [`row_span_with`] knows the plain row height only: use [`Menu::row_rect`] for a menu
+//! A [`Cascade`](crate::submenu::Cascade) made with `Cascade::new_marked` takes all of these rows
+//! at every level, a multi-check row included: its mark turns over when it is chosen and
+//! `Cascade::keeps_open` is true.
+//!
+//! Deliberately not here: [`row_span_with`] knows the plain row height only: use [`Menu::row_rect`] for a menu
 //! with headings or two-line rows. Also not here: a photo in a two-line row's lead (initials or a glyph only; draw a photo over
 //! [`Menu::row_rect`] if needed); a heading's own separator (use [`Item::sep`] before it); a
 //! danger row's own highlight colour (it is lit as any row, with the hover fill).

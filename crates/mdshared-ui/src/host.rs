@@ -218,6 +218,15 @@ pub enum Event {
     Wheel { dx: f32, dy: f32, precise: bool },
     /// A key went down.
     Key(KeyPress),
+    /// The keyboard's context-menu key (the Menu or Apps key, Windows' `VK_APPS`) went down:
+    /// open the focused thing's context menu as for Shift+F10, at the caret or the focused row.
+    /// `mods` are the modifiers held and `repeat` is true for an auto-repeat of a held key,
+    /// as in [`KeyPress`]. Sent instead of an [`Event::Key`] with no name, which is what this
+    /// key was before and what every other key without a [`KeyName`](crate::keys::KeyName)
+    /// still is. Many keyboards have none, and macOS has no such key, so an application keeps
+    /// Shift+F10 working too. See [`keys::is_menu_key`](crate::keys::is_menu_key) for
+    /// applications that read winit events themselves.
+    MenuKey { mods: Mods, repeat: bool },
     /// Text an input method committed (an accent typed with a dead key, Chinese or Japanese
     /// input). For focus and candidate placement use [`Cx::set_ime_focus`]. Without opting in,
     /// input methods keep their old default (allowed on macOS only).

@@ -384,6 +384,27 @@ pub fn key_name(key: &Key) -> Option<KeyName> {
     })
 }
 
+/// True when `key` is the keyboard's context-menu key (the Menu or Apps key, between the right
+/// Windows key and the right Ctrl on a full keyboard): winit's `NamedKey::ContextMenu`, Windows'
+/// `VK_APPS`. [`key_name`] gives it no name, since [`KeyName`] has no variant for it, so an
+/// application that reads winit events itself asks here. Whatever modifiers are held, it is
+/// still that key. Most Mac keyboards and many laptops have no such key, so on macOS and often
+/// on Linux it never is; the Shift+F10 spelling then is the only way, which
+/// [`opens_context_menu`] covers too. With the window host, `host::Event::MenuKey` is this key
+/// already reduced.
+pub fn is_menu_key(key: &Key) -> bool {
+    matches!(key, Key::Named(NamedKey::ContextMenu))
+}
+
+/// True when this press asks for the focused thing's context menu: the Menu key
+/// ([`is_menu_key`]), or Shift+F10 with no Ctrl and no Alt. The one check for an application that
+/// reads winit events itself. `key` is the logical key as winit gives it (so Shift+F10 is
+/// `F10` with `mods.shift`); `mods` are the modifiers held.
+pub fn opens_context_menu(key: &Key, mods: Mods) -> bool {
+    is_menu_key(key)
+        || (mods.shift && !mods.ctrl && !mods.alt && matches!(key_name(key), Some(KeyName::F(10))))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -598,5 +619,37 @@ mod tests {
         assert_eq!(for_platform("Ctrl+Tab"), "Ctrl+Tab");
         assert_eq!(for_platform("Alt+Left"), "Alt+Left");
         assert_eq!(text_key(KeyName::Left, CTRL), (KeyName::Left, CTRL));
+    }
+    #[test]
+    fn only_the_context_menu_key_is_the_menu_key_and_it_has_no_name() {
+        let menu = Key::Named(NamedKey::ContextMenu);
+        assert!(is_menu_key(&menu));
+        assert_eq!(key_name(&menu), None);
+        for other in [
+            Key::Named(NamedKey::F10),
+            Key::Named(NamedKey::Enter),
+            Key::Named(NamedKey::Process),
+            Key::Character("m".into()),
+            Key::Unidentified(winit::keyboard::NativeKey::Unidentified),
+        ] {
+            assert!(!is_menu_key(&other), "{other:?}");
+        }
+    }
+
+    #[test]
+    fn the_menu_key_and_shift_f10_open_a_context_menu_and_nothing_else_does() {
+        let menu = Key::Named(NamedKey::ContextMenu);
+        let f10 = Key::Named(NamedKey::F10);
+        let alt = Mods { alt: true, ..NONE };
+        for mods in [NONE, SHIFT, CTRL, CTRL_SHIFT, alt] {
+            assert!(opens_context_menu(&menu, mods), "{mods:?}");
+        }
+        assert!(opens_context_menu(&f10, SHIFT));
+        assert!(!opens_context_menu(&f10, NONE));
+        assert!(!opens_context_menu(&f10, CTRL));
+        assert!(!opens_context_menu(&f10, CTRL_SHIFT));
+        assert!(!opens_context_menu(&f10, Mods { shift: true, ..alt }));
+        assert!(!opens_context_menu(&Key::Named(NamedKey::F9), SHIFT));
+        assert!(!opens_context_menu(&Key::Character("a".into()), SHIFT));
     }
 }
