@@ -18,6 +18,7 @@ requests adding different features do not touch the same lines.
 - [barbican-k-e-menu-rows.md](features/barbican-k-e-menu-rows.md): Danger, heading, two-line and multi-check menu rows (`menu`)
 - [barbican-k-mw-k-ibi-menu-width-infobar-icon.md](features/barbican-k-mw-k-ibi-menu-width-infobar-icon.md): A wider menu and an InfoBar's own glyph (`Menu::max_width`, `InfoBar::icon`)
 - [blur-kde-plasma-backdrop.md](features/blur-kde-plasma-backdrop.md): Window backdrop on KDE Plasma (Wayland) (`blur`)
+- [cascade-marked-rows.md](features/cascade-marked-rows.md): Rich rows at every level of a cascade, and `Cascade::keeps_open` (`submenu::Cascade`)
 - [colour-picker-apply-cancel.md](features/colour-picker-apply-cancel.md): Apply and Cancel in a colour picker popup
 - [colour-picker-explicit-apply.md](features/colour-picker-explicit-apply.md): An explicit Apply told apart from a dismissal
 - [colour-picker-focus.md](features/colour-picker-focus.md): The colour picker's focus for the application, and an outside press that changes nothing
@@ -35,14 +36,17 @@ requests adding different features do not touch the same lines.
 - [field-early-keys-and-blink.md](features/field-early-keys-and-blink.md): Input before a field's first draw, and the caret blink of a field drawn without `Cx`
 - [focus-g-inner-glow.md](features/focus-g-inner-glow.md): The default focus look of text fields: accent border and a 2 px inner glow (focus G)
 - [focus-pane-groups.md](features/focus-pane-groups.md): Pane groups: F6 between a window's panes (`focus`)
+- [form-row-marks.md](features/form-row-marks.md): Four row marks of the settings form: a note, a disabled row with its reason, a read-only value, a forced drop-down (`settings::Form`)
 - [highlight-vue-svelte.md](features/highlight-vue-svelte.md): Vue and Svelte highlighting
 - [host-background.md](features/host-background.md): A host window kept in the background (`host::Config::background`)
 - [host-release-when-hidden.md](features/host-release-when-hidden.md): Giving back buffers and caches while a window is minimized or hidden (`host`)
 - [html-md-rich-text-paste.md](features/html-md-rich-text-paste.md): Rich text pasted as Markdown (`html_md`, `clipboard_html`)
 - [i14-signed-run-records.md](features/i14-signed-run-records.md): Signed run records: undo acts only on a record this account wrote (`runs`, `moves`)
 - [i14-undo-folder-link-refused.md](features/i14-undo-folder-link-refused.md): Undo of an unsigned run holds the library folder from before its plan, and on Unix refuses a link under a folder's name (review A1, A2)
+- [k-caret-textarea-caret-height.md](features/k-caret-textarea-caret-height.md): The text area's caret as tall as the text, not the line, when the caller sets a line height
 - [k-ib-infobar-side-actions.md](features/k-ib-infobar-side-actions.md): InfoBar actions in a column beside a message of several lines, opt in (`InfoBar::side_actions`)
 - [k-lh-face-ibtn-composer-options.md](features/k-lh-face-ibtn-composer-options.md): Opt-in line height for `TextArea`, a face for `FramedField`, a leading icon for `button::draw_with_icon`
+- [k-undo-single-line-fields.md](features/k-undo-single-line-fields.md): Undo and redo in single-line fields, opt in (`TextField::set_undo`, `FramedField::with_undo`)
 - [k1-host-timers-hidden-window-damage.md](features/k1-host-timers-hidden-window-damage.md): Named timers, a hidden window and separate damage regions (`host`)
 - [infobar-f-overflow-and-bottom-row.md](features/infobar-f-overflow-and-bottom-row.md): InfoBar F: primary action, "..." overflow menu, bottom row unless one line
 - [k10-ime.md](features/k10-ime.md): Input-method focus and preedit

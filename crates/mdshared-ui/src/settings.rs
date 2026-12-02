@@ -43,6 +43,7 @@ mod kset;
 mod motion;
 pub mod pages;
 mod pickers;
+mod row_marks;
 mod slider_row;
 mod text_edit;
 mod trailing;
@@ -80,6 +81,9 @@ mod motion_tests;
 #[cfg(test)]
 #[path = "settings/pickers_tests.rs"]
 mod pickers_tests;
+#[cfg(test)]
+#[path = "settings/row_marks_tests.rs"]
+mod row_marks_tests;
 #[cfg(test)]
 #[path = "settings/style_tests.rs"]
 mod style_tests;
@@ -528,6 +532,8 @@ pub struct Form {
     segmented: Vec<u32>,
     /// The action rows' help lines ([`Form::describe_action`]).
     action_help: Vec<(u32, String)>,
+    /// Notes, read-only values, disabled rows and forced drop-downs (`settings/row_marks.rs`).
+    marks: row_marks::Marks,
     /// The action rows drawn with several trailing controls ([`Form::show_with_controls`]).
     trailing: Vec<(u32, RowControls)>,
     /// The trailing control the keyboard is on, in the focused row.
@@ -586,6 +592,7 @@ impl Form {
             button_icons: Vec::new(),
             segmented: Vec::new(),
             action_help: Vec::new(),
+            marks: row_marks::Marks::default(),
             trailing: Vec::new(),
             slot_focus: None,
             control_press: None,
@@ -696,6 +703,7 @@ impl Form {
         });
         self.pin = None;
         self.laid = false;
+        self.drop_inert_focus();
         // A jump still waiting may name a category the new rows do not have.
         let heads = self.header_rows().len();
         self.pending_jump = self.pending_jump.filter(|&c| c < heads);
@@ -753,9 +761,11 @@ impl Form {
     }
 
     /// Puts the keyboard focus on the control of setting `id` (the focus ring shows once a key is
-    /// pressed). Returns false when there is no such control.
+    /// pressed). Returns false when there is no such control, or the row is a note, a read-only
+    /// value or disabled (`settings/row_marks.rs`).
     pub fn focus_row(&mut self, id: u32) -> bool {
         match self.rows.iter().position(|r| r.id() == Some(id)) {
+            Some(i) if self.is_inert(i) => false,
             Some(i) => {
                 if self.focus != Some(i) {
                     self.cancel_text_pointer();
@@ -894,6 +904,9 @@ impl Form {
     }
 
     fn look(&self, p: &mut Painter, i: usize) -> Look {
+        if self.is_plain(i) {
+            return Look::None;
+        }
         if self.picker(i).is_some() {
             return Look::Picker;
         }
@@ -904,7 +917,9 @@ impl Form {
                     .map(|o| (p.measure(Face::Ui, 13.0, o) + 26.0).ceil().max(54.0))
                     .collect();
                 let total: f32 = widths.iter().sum();
-                if self.is_forced_segments(i) || (options.len() <= 4 && total <= 330.0) {
+                if self.is_forced_segments(i)
+                    || (options.len() <= 4 && total <= 330.0 && !self.is_forced_dropdown(i))
+                {
                     Look::Segmented(widths)
                 } else {
                     let w = widths.iter().copied().fold(0.0, f32::max) + 26.0;
@@ -978,6 +993,9 @@ impl Form {
         let Some(row) = self.rows.get(i) else {
             return Rect::default();
         };
+        if self.is_plain(i) {
+            return Rect::default();
+        }
         let right = r.right() - 14.0;
         let (w, h) = match (row, self.looks.get(i)) {
             (Row::Toggle { .. }, _) => (TOGGLE_W, TOGGLE_H),
@@ -1098,6 +1116,9 @@ impl Form {
             let r = self.row_rect(i);
             if y < r.y || y >= r.bottom() {
                 continue;
+            }
+            if self.is_inert(i) {
+                return None;
             }
             return Some(match &self.rows[i] {
                 Row::Header(_) => Target::Row(i),
@@ -1264,7 +1285,7 @@ impl Form {
 
     fn stops_list(&self) -> Vec<usize> {
         let mut v: Vec<usize> = (0..self.rows.len())
-            .filter(|&i| self.rows[i].focusable() && self.has_stop(i))
+            .filter(|&i| self.rows[i].focusable() && self.has_stop(i) && !self.is_inert(i))
             .collect();
         if self.inline.is_none() {
             v.push(self.rows.len());
@@ -1329,6 +1350,7 @@ impl Form {
     /// Page Down take big steps of a number or a slider; a text box takes the usual editing keys.
     pub fn key(&mut self, key: &KeyName, mods: Mods, typed: Option<&str>) -> Outcome {
         self.cancel_text_pointer();
+        self.drop_inert_focus();
         if let Some(o) = self.colour_key(key, mods, typed) {
             return o;
         }
@@ -2006,6 +2028,10 @@ impl Form {
                 0.6 * (1.0 - fade),
             );
         }
+        if self.is_plain(i) {
+            self.draw_plain_row(p, pal, i, row);
+            return;
+        }
         let ctrl = self.control_rect(i);
         let (label_x, label_w) = if inline {
             let x = self.inline_label_x(i, row);
@@ -2027,7 +2053,7 @@ impl Form {
                 label_x,
                 cy,
                 self.rows[i].label(),
-                pal.text,
+                if self.is_off(i) { pal.faint } else { pal.text },
                 label_w,
             );
         }
@@ -2259,6 +2285,7 @@ impl Form {
             }
             Row::Header(_) => {}
         }
+        self.fade_disabled(p, pal, i);
     }
 
     fn hover_in_row(&self, i: usize) -> bool {
