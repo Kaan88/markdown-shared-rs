@@ -1,8 +1,9 @@
 //! Items of a cascade that can carry a radio mark. The application chooses which entries are
 //! selected; the cascade only makes the corresponding menus and returns the chosen item's id.
 
-use super::{Cascade, DELAY, Node};
+use super::{Cascade, DELAY, Node, RootAlign, RootFit};
 use crate::gfx::Rect;
+use crate::menu::Item;
 use crate::menu::{Look, MarkedItem};
 
 /// A node for [`Cascade::new_marked`]. Unlike a [`Node`] literal, it can hold an item made with
@@ -11,6 +12,10 @@ use crate::menu::{Look, MarkedItem};
 pub struct MarkedNode<T> {
     pub(super) item: MarkedItem<T>,
     pub(super) children: Vec<MarkedNode<T>>,
+    /// The filter field of the submenu this node opens ([`MarkedNode::with_filter`]).
+    pub(super) filter: Option<String>,
+    /// Children to be loaded ([`MarkedNode::lazy`]).
+    pub(super) lazy: Option<super::levels::Lazy>,
 }
 
 impl<T> MarkedNode<T> {
@@ -26,7 +31,22 @@ impl<T> MarkedNode<T> {
         Self {
             item: item.into(),
             children,
+            filter: None,
+            lazy: None,
         }
+    }
+
+    /// Whether the node opens a submenu: it has children, or its children are to be loaded.
+    pub(super) fn opens(&self) -> bool {
+        !self.children.is_empty() || self.lazy.is_some()
+    }
+}
+
+impl<T> From<Item<T>> for MarkedNode<T> {
+    /// A leaf holding the item, so a list of items can be given where nodes are asked for
+    /// ([`Cascade::set_children`]).
+    fn from(item: Item<T>) -> Self {
+        Self::new(item)
     }
 }
 
@@ -59,6 +79,13 @@ impl<T: Clone> Cascade<T> {
             keys_cancel_wait: false,
             look: Look::ROUNDED,
             keep_open: false,
+            min_w: 0.0,
+            align: RootAlign::Left,
+            fit: RootFit::Flip,
+            high_contrast: false,
+            root_filter: None,
+            wanted: Vec::new(),
+            by_key: false,
         };
         cascade.menus.push(cascade.root());
         cascade

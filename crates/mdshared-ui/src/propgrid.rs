@@ -47,6 +47,43 @@
 //! of its own, so a caller that builds them reads the flag from [`PropGrid::is_link`] (role
 //! hyperlink, `a11y::link`).
 //!
+//! # Row parts
+//!
+//! A row can carry three more parts, each opt in and each off for every row until set (a contact
+//! card: a mail icon, "Email", the address, "work", a copy button):
+//!
+//! - a **lead icon** ([`PropGrid::set_lead_icon`]): a [`LEAD_ICON`] px glyph, muted, in front of
+//!   the label. The label column is [`LEAD_W`] wider for a row that has one when the column
+//!   follows the labels; with a fixed column ([`PropGrid::with_columns`]) the label gives up
+//!   that much of the column's width, so the values still line up.
+//! - a **note** ([`PropGrid::set_note`]): a short muted text at the right end of the row, right
+//!   aligned, first line only. It is as wide as its text, but at most [`NOTE_SHARE`] of the value
+//!   column, and elided past that.
+//! - a **trailing button** ([`PropGrid::set_button`]): a small
+//!   [`icon_button`](crate::controls::icon_button) ([`BUTTON_SIZE`] px square, centred on the
+//!   row's first line, at the row's right edge) with a name that is its tooltip and its
+//!   accessible name.
+//!
+//! The parts are carved out of the right of the value column, so **the value gives way first**:
+//! its cell is narrower by the note and the button (and a gap before each), wraps or is elided
+//! at that width, and may be left with no width at all in a grid too narrow for everything. The
+//! note is capped as above and so never reaches into the value; when even the button does not
+//! fit in what the value left, the parts shrink to what there is (the note first). The parts
+//! never overlap the value, each other or the label. [`PropGrid::parts`] gives their rectangles.
+//!
+//! The button follows the link's way of reporting: [`PropGrid::hover`] tracks the pointer
+//! ([`PropGrid::button_at`] answers for the cursor, the hand of [`link::cursor`]), a press on it
+//! and a release on it is a press of the button, and [`PropGrid::take_button_press`] gives the
+//! row once. A press on the button does not move the selection, so a copy button leaves the
+//! selected value alone. Enter or Space on the active row presses its button when the row is not
+//! a link (a link row keeps them for the link), and Ctrl+Enter presses it on any row; either way
+//! the key returns `None` and the caller asks `take_button_press` after every key. The button has
+//! no focus ring of its own: the grid is one Tab stop and the keys go to the active row. The
+//! tooltip is [`PropGrid::button_over`]; the grid has no accessible nodes, so a caller reads the
+//! name from [`PropGrid::button_name`] (role button, `a11y::button`).
+//!
+//! A grid with no row parts is laid out, drawn and handled as before, pixel for pixel.
+//!
 //! Deliberately not here: editing a value (a settings form is `settings::pages`), sorting or
 //! collapsing groups, scrolling (put the grid in a `scrollarea`), a selection across several
 //! values, icons or controls in a value cell, and keyboard moves between rows; the grid is one
@@ -56,12 +93,15 @@
 //! `target/specimen/propgrid.png` and `propgrid-150.png`, light above dark; the link values' is
 //! `propgrid_link_sheet`, which writes `propgrid-link.png` and `propgrid-link-150.png`.
 
+use crate::controls::button::{self, Look};
+use crate::controls::icon_button::{self, IconButton};
 use crate::gfx::{Face, Line, Painter, Rect, Rgb, Wrap, mix};
 use crate::keys::{KeyName, Mods};
 use crate::layout::{Flex, Item};
 use crate::link;
 use crate::seltext::{self, Action, SelectableText};
 use crate::theme::Palette;
+use crate::tooltip::Over;
 
 /// The text size of labels, values and headings, in logical px.
 pub const TEXT: f32 = 13.0;
@@ -74,6 +114,18 @@ pub const HEADING_GAP: f32 = 12.0;
 /// The most of the grid's width the label column takes, so a very long label cannot push the
 /// values out; a label wider than that is elided.
 pub const MAX_LABEL_SHARE: f32 = 0.45;
+
+/// The side of a lead icon's glyph, in logical px.
+pub const LEAD_ICON: f32 = 16.0;
+/// The room a lead icon takes before the label: the glyph and the gap after it.
+pub const LEAD_W: f32 = 24.0;
+/// The side of a trailing button, in logical px (smaller than the toolbar's
+/// [`icon_button::SIZE`]; a row is a line of text high).
+pub const BUTTON_SIZE: f32 = 20.0;
+/// The space between the value, a note and a trailing button.
+pub const PART_GAP: f32 = 8.0;
+/// The most of the value column a note takes (before the value gives way); longer is elided.
+pub const NOTE_SHARE: f32 = 0.4;
 
 /// What a value too long for its column does.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -92,6 +144,12 @@ struct Entry {
     value: SelectableText,
     /// The value is drawn and answers as a link.
     link: bool,
+    /// The glyph before the label, if any.
+    lead: Option<&'static str>,
+    /// The muted text at the row's right, empty for none.
+    note: String,
+    /// The trailing button, if any.
+    button: Option<IconButton>,
 }
 
 /// The rows and headings of a grid, and which value has the selection.
@@ -110,6 +168,24 @@ pub struct PropGrid {
     armed: Option<usize>,
     /// A click or an activating key not yet taken by [`PropGrid::take_link_click`].
     clicked: Option<usize>,
+    /// The row whose trailing button the pointer is over.
+    btn_hover: Option<usize>,
+    /// The row whose trailing button a press began on and that may still become a press.
+    btn_armed: Option<usize>,
+    /// A button press not yet taken by [`PropGrid::take_button_press`].
+    btn_pressed: Option<usize>,
+}
+
+/// The rectangles of a row's parts, from [`PropGrid::parts`]. Each is `None` for a part the row
+/// does not have.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct RowParts {
+    /// The lead icon's square ([`LEAD_ICON`] on each side).
+    pub lead: Option<Rect>,
+    /// The note's cell: the note is drawn right aligned in it and elided to its width.
+    pub note: Option<Rect>,
+    /// The trailing button's square.
+    pub button: Option<Rect>,
 }
 
 /// Where one entry of the grid is. For a heading `label` is the heading's line across the
@@ -223,6 +299,9 @@ impl PropGrid {
             label: label.to_string(),
             value: text,
             link: false,
+            lead: None,
+            note: String::new(),
+            button: None,
         });
         self.entries.len() - 1
     }
@@ -284,12 +363,22 @@ impl PropGrid {
     /// every pointer move; a point over no link (or NaN) clears the hover.
     pub fn hover(&mut self, layout: &Layout, x: f32, y: f32) -> bool {
         let at = self.link_at(layout, x, y);
-        std::mem::replace(&mut self.hover, at) != at
+        let mut changed = std::mem::replace(&mut self.hover, at) != at;
+        let on = self.button_at(layout, x, y);
+        changed |= std::mem::replace(&mut self.btn_hover, on) != on;
+        if self.btn_armed.is_some() && self.btn_armed != on {
+            self.btn_armed = None;
+            changed = true;
+        }
+        changed
     }
 
     /// The pointer left the grid: drops the hover and returns whether that changed anything.
     pub fn clear_hover(&mut self) -> bool {
-        self.hover.take().is_some()
+        let a = self.hover.take().is_some();
+        let b = self.btn_hover.take().is_some();
+        let c = self.btn_armed.take().is_some();
+        a | b | c
     }
 
     /// The link click or activating key waiting, once: `Some(row)` the first time after a click
@@ -297,6 +386,155 @@ impl PropGrid {
     /// [`release`](Self::release) and every [`key`](Self::key).
     pub fn take_link_click(&mut self) -> Option<usize> {
         self.clicked.take()
+    }
+
+    /// Row `entry` with a lead icon: [`set_lead_icon`](Self::set_lead_icon) as a builder.
+    pub fn with_lead_icon(mut self, entry: usize, icon: &'static str) -> PropGrid {
+        self.set_lead_icon(entry, Some(icon));
+        self
+    }
+
+    /// Gives row `entry` a muted lead icon (`Some`, a path from [`crate::glyph`] or the
+    /// caller's own) before its label, or takes it away (`None`). A heading or an index past the
+    /// end is left alone. Lay the grid out again after a change.
+    pub fn set_lead_icon(&mut self, entry: usize, icon: Option<&'static str>) {
+        if let Some(e) = self.entries.get_mut(entry).filter(|e| !e.heading) {
+            e.lead = icon;
+        }
+    }
+
+    /// The lead icon of row `entry`; `None` for none, a heading and past the end.
+    pub fn lead_icon(&self, entry: usize) -> Option<&'static str> {
+        self.entries.get(entry).and_then(|e| e.lead)
+    }
+
+    /// Row `entry` with a note: [`set_note`](Self::set_note) as a builder.
+    pub fn with_note(mut self, entry: usize, note: &str) -> PropGrid {
+        self.set_note(entry, note);
+        self
+    }
+
+    /// Gives row `entry` a short muted note at the row's right ("work"); empty text takes it
+    /// away. Only the first line is shown. A heading or an index past the end is left alone.
+    /// Lay the grid out again after a change.
+    pub fn set_note(&mut self, entry: usize, note: &str) {
+        if let Some(e) = self.entries.get_mut(entry).filter(|e| !e.heading) {
+            e.note = note.to_string();
+        }
+    }
+
+    /// The note of row `entry`; empty for none, a heading and past the end.
+    pub fn note(&self, entry: usize) -> &str {
+        self.entries.get(entry).map_or("", |e| e.note.as_str())
+    }
+
+    /// Row `entry` with a trailing button: [`set_button`](Self::set_button) as a builder.
+    pub fn with_button(mut self, entry: usize, button: IconButton) -> PropGrid {
+        self.set_button(entry, Some(button));
+        self
+    }
+
+    /// Gives row `entry` a trailing icon button (`Some`; its name is the tooltip and the
+    /// accessible name) or takes it away (`None`, which also drops its hover and any press begun
+    /// on it or waiting to be taken). A heading or an index past the end is left alone. Lay the
+    /// grid out again after a change.
+    pub fn set_button(&mut self, entry: usize, button: Option<IconButton>) {
+        let Some(e) = self.entries.get_mut(entry).filter(|e| !e.heading) else {
+            return;
+        };
+        let off = button.is_none();
+        e.button = button;
+        if off {
+            for slot in [
+                &mut self.btn_hover,
+                &mut self.btn_armed,
+                &mut self.btn_pressed,
+            ] {
+                if *slot == Some(entry) {
+                    *slot = None;
+                }
+            }
+        }
+    }
+
+    /// The name of row `entry`'s trailing button (its tooltip and its accessible name); `None`
+    /// for a row without one.
+    pub fn button_name(&self, entry: usize) -> Option<&str> {
+        self.entries
+            .get(entry)
+            .and_then(|e| e.button.as_ref())
+            .map(IconButton::name)
+    }
+
+    /// The rectangles of row `entry`'s parts in `layout`. A part the row lacks is `None`; so is
+    /// everything for a heading and an entry `layout` does not hold. See the module's "Row parts"
+    /// for who gives way.
+    pub fn parts(&self, layout: &Layout, entry: usize) -> RowParts {
+        let (Some(e), Some(&place)) = (self.entries.get(entry), layout.place(entry)) else {
+            return RowParts::default();
+        };
+        if e.heading {
+            return RowParts::default();
+        }
+        let line = place.label;
+        let mut out = RowParts::default();
+        if e.lead.is_some() {
+            out.lead = Some(Rect::new(
+                line.x - LEAD_W,
+                line.cy() - LEAD_ICON / 2.0,
+                LEAD_ICON,
+                LEAD_ICON,
+            ));
+        }
+        let end = place.row.right();
+        // In a grid narrower than its columns the value cell can start past the row's end.
+        let v_end = place.value.right().min(end);
+        let mut right = end;
+        if e.button.is_some() {
+            let w = BUTTON_SIZE.min((end - v_end).max(0.0));
+            let x = end - w;
+            out.button = Some(Rect::new(x, line.cy() - BUTTON_SIZE / 2.0, w, BUTTON_SIZE));
+            right = (x - PART_GAP).max(v_end);
+        }
+        if has_note(e) {
+            let x = (v_end + PART_GAP).min(right);
+            out.note = Some(Rect::new(x, line.y, (right - x).max(0.0), line.h));
+        }
+        out
+    }
+
+    /// The row whose trailing button contains `(x, y)`, for the cursor (the hand of
+    /// [`link::cursor`]) and the caller's own hit test; `None` anywhere else and for NaN.
+    pub fn button_at(&self, layout: &Layout, x: f32, y: f32) -> Option<usize> {
+        layout
+            .places
+            .iter()
+            .filter(|p| {
+                self.entries
+                    .get(p.entry)
+                    .is_some_and(|e| e.button.is_some())
+            })
+            .find(|p| {
+                self.parts(layout, p.entry)
+                    .button
+                    .is_some_and(|b| b.w > 0.0 && b.contains(x, y))
+            })
+            .map(|p| p.entry)
+    }
+
+    /// The tooltip for row `entry`'s trailing button while the pointer rests on it: `key` is the
+    /// caller's, the text is the button's name and the anchor its square, as
+    /// [`IconButton::over`] builds it. `None` for a row without a button.
+    pub fn button_over<K>(&self, layout: &Layout, entry: usize, key: K) -> Option<Over<K>> {
+        let b = self.entries.get(entry)?.button.as_ref()?;
+        Some(b.over(key, self.parts(layout, entry).button?))
+    }
+
+    /// The button press waiting, once: `Some(row)` the first time after a click on a trailing
+    /// button or an activating key, `None` after, and `None` when there is none. Ask after every
+    /// [`release`](Self::release) and every [`key`](Self::key).
+    pub fn take_button_press(&mut self) -> Option<usize> {
+        self.btn_pressed.take()
     }
 
     /// The number of entries, headings included.
@@ -393,6 +631,27 @@ impl PropGrid {
         width: f32,
         label_widths: &[f32],
         line_h: f32,
+        value_h: impl FnMut(usize, f32) -> f32,
+    ) -> Layout {
+        self.layout_parts(x, y, width, label_widths, &[], line_h, value_h)
+    }
+
+    /// [`layout`](Self::layout) for a grid with row parts (see the module's "Row parts"):
+    /// `note_widths` holds the measured width of each row's note (a missing, negative or NaN width
+    /// counts as zero; a row with no note ignores it). A lead icon widens the label column by
+    /// [`LEAD_W`] (a fixed column keeps its width) and moves the label's cell right by as much; a
+    /// note and a button narrow the value's cell (the value gives way first), and `value_h` is
+    /// asked at that narrower width. With no row parts it is `layout`, whatever `note_widths`
+    /// holds.
+    #[allow(clippy::too_many_arguments)]
+    pub fn layout_parts(
+        &self,
+        x: f32,
+        y: f32,
+        width: f32,
+        label_widths: &[f32],
+        note_widths: &[f32],
+        line_h: f32,
         mut value_h: impl FnMut(usize, f32) -> f32,
     ) -> Layout {
         let (x, y, width, line_h) = (finite_pos(x), finite_pos(y), finite(width), finite(line_h));
@@ -401,7 +660,10 @@ impl PropGrid {
             .iter()
             .enumerate()
             .filter(|(_, e)| !e.heading)
-            .map(|(i, _)| finite(label_widths.get(i).copied().unwrap_or(0.0)))
+            .map(|(i, e)| {
+                let lead = if e.lead.is_some() { LEAD_W } else { 0.0 };
+                finite(label_widths.get(i).copied().unwrap_or(0.0)) + lead
+            })
             .fold(0.0, f32::max);
         let (label_w, gap) = match self.columns {
             Some((w, gap)) => (w.min(width), gap),
@@ -430,7 +692,25 @@ impl PropGrid {
                 continue;
             }
             let cells = columns.layout(Rect::new(x, top, width, line_h), &items);
-            let (label, value) = (cells[0], cells[1]);
+            let (mut label, mut value) = (cells[0], cells[1]);
+            if e.lead.is_some() {
+                let lead = LEAD_W.min(label.w);
+                label.x += lead;
+                label.w -= lead;
+            }
+            let note_w = if has_note(e) {
+                finite(note_widths.get(i).copied().unwrap_or(0.0)).min(value.w * NOTE_SHARE)
+            } else {
+                0.0
+            };
+            let mut reserve = 0.0;
+            if has_note(e) {
+                reserve += PART_GAP + note_w.ceil();
+            }
+            if e.button.is_some() {
+                reserve += PART_GAP + BUTTON_SIZE;
+            }
+            value.w -= reserve.min(value.w);
             let h = match self.overflow {
                 Overflow::Wrap => finite(value_h(i, value.w)).max(line_h),
                 Overflow::Ellipsis => line_h,
@@ -468,6 +748,12 @@ impl PropGrid {
         clicks: u8,
     ) -> bool {
         self.armed = None;
+        self.btn_armed = None;
+        if let Some(i) = self.button_at(layout, x, y) {
+            // A press on a trailing button leaves the selection as it is.
+            self.btn_armed = Some(i);
+            return true;
+        }
         let link = self.link_at(layout, x, y);
         let hit = layout
             .hit(x, y)
@@ -505,6 +791,12 @@ impl PropGrid {
     /// A drag that leaves a link value, or that leaves some of it selected, is no longer a
     /// click: the release after it reports nothing.
     pub fn drag(&mut self, layout: &Layout, lines: &[Line], x: f32, y: f32) {
+        if self.btn_armed.is_some() {
+            if self.btn_armed != self.button_at(layout, x, y) {
+                self.btn_armed = None;
+            }
+            return;
+        }
         if self.armed.is_some() && self.armed != self.link_at(layout, x, y) {
             self.armed = None;
         }
@@ -525,6 +817,10 @@ impl PropGrid {
     /// not been dragged off it or a selection out of it, that is a click:
     /// [`take_link_click`](Self::take_link_click) gives the row.
     pub fn release(&mut self) {
+        if let Some(i) = self.btn_armed.take() {
+            self.btn_pressed = Some(i);
+            return;
+        }
         if let Some(i) = self.armed.take() {
             self.clicked = Some(i);
         }
@@ -539,10 +835,22 @@ impl PropGrid {
     /// With ellipsized values only Ctrl+C and Ctrl+A are taken: the caret cannot be shown in a
     /// cut text, so the arrows would pick out a part no one sees.
     ///
+    /// When the active row has a trailing button, Enter and Space press it (unless the row is a
+    /// link) and Ctrl+Enter presses it on any row; the key returns `None` and
+    /// [`take_button_press`](Self::take_button_press) gives the row.
+    ///
     /// When the active row is a link with text, Enter and Space (see [`link::key`]) activate it: the key
     /// returns `None` and [`take_link_click`](Self::take_link_click) gives the row.
     pub fn key(&mut self, key: &KeyName, mods: Mods) -> Option<Action> {
         let i = self.active?;
+        let has_button = self.entries.get(i).is_some_and(|e| e.button.is_some());
+        if has_button {
+            let ctrl_enter = mods.ctrl && !mods.alt && !mods.control && *key == KeyName::Enter;
+            if ctrl_enter || (!self.is_link(i) && button::key(key, mods)) {
+                self.btn_pressed = Some(i);
+                return None;
+            }
+        }
         if self.is_link(i) && link::key(key, mods) {
             // As for a click ([`link_at`](Self::link_at)): a link with no text is nothing to
             // activate.
@@ -562,6 +870,16 @@ impl PropGrid {
         }
         self.entries.get_mut(i)?.value.key(key, mods)
     }
+}
+
+/// Whether the row has a note to show.
+fn has_note(e: &Entry) -> bool {
+    !e.note.is_empty()
+}
+
+/// The first line of a note, the part that is shown and measured.
+fn note_line(e: &Entry) -> &str {
+    e.note.lines().next().unwrap_or("")
 }
 
 fn finite_pos(v: f32) -> f32 {
@@ -595,8 +913,19 @@ pub fn measure(
             }
         })
         .collect();
+    let notes: Vec<f32> = grid
+        .entries
+        .iter()
+        .map(|e| {
+            if has_note(e) {
+                p.measure(Face::Ui, TEXT, note_line(e))
+            } else {
+                0.0
+            }
+        })
+        .collect();
     let line_h = line_height(p);
-    grid.layout(x, y, width, &widths, line_h, |i, w| {
+    grid.layout_parts(x, y, width, &widths, &notes, line_h, |i, w| {
         let pal = &ink(pal, grid.entries[i].link, false);
         seltext::lines(p, pal, w, Face::Ui, TEXT, &grid.entries[i].value)
             .last()
@@ -717,6 +1046,35 @@ pub fn draw(p: &mut Painter, pal: &Palette, grid: &PropGrid, layout: &Layout, fo
                 }
             }
         }
+        draw_parts(p, pal, grid, layout, place.entry);
+    }
+}
+
+/// Draws the row parts of `entry` (a row without any draws nothing here): the lead icon and the
+/// note in `pal.muted`, the note right aligned and elided to its cell, and the button as
+/// [`icon_button::draw`] draws it, hovered while the pointer is over it and pressed while a press
+/// that began on it is held.
+fn draw_parts(p: &mut Painter, pal: &Palette, grid: &PropGrid, layout: &Layout, entry: usize) {
+    let Some(e) = grid.entries.get(entry) else {
+        return;
+    };
+    let parts = grid.parts(layout, entry);
+    if let (Some(glyph), Some(r)) = (e.lead, parts.lead) {
+        p.icon(glyph, LEAD_ICON, r.cx(), r.cy(), pal.muted);
+    }
+    if let Some(r) = parts.note.filter(|r| r.w > 0.0) {
+        let text = p.elide(Face::Ui, TEXT, note_line(e), r.w);
+        let w = p.measure(Face::Ui, TEXT, &text).min(r.w);
+        p.text(Face::Ui, TEXT, r.right() - w, r.cy(), &text, pal.muted, r.w);
+    }
+    if let (Some(b), Some(r)) = (&e.button, parts.button.filter(|r| r.w > 0.0)) {
+        let hovered = grid.btn_hover == Some(entry);
+        let look = Look {
+            hovered,
+            pressed: hovered && grid.btn_armed == Some(entry),
+            ..Look::default()
+        };
+        icon_button::draw(p, pal, r, b.icon(), look);
     }
 }
 
