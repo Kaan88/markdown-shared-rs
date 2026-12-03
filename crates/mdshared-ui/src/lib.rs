@@ -76,6 +76,7 @@ pub mod plan;
 pub mod platform;
 pub mod popup;
 pub mod propgrid;
+pub mod rail;
 pub mod rename;
 pub mod richtext;
 pub mod rows;
