@@ -389,8 +389,8 @@ fn a_long_label_with_a_dot_is_cut_in_the_room_that_is_left_and_not_past_the_arro
         let a = field_of(pal, &d, Look::default(), 1.0);
         let b = field_of(pal, &plain, Look::default(), 1.0);
         let fill = at(&b, FIELD.x + 40.0, FIELD.y + 3.0);
-        // The old text runs to r.w - 36 from its start; the dotted one ends DOT_ROOM sooner
-        // after starting DOT_ROOM later, so both end at the same column, clear of the arrow.
+        // The old text runs to r.w - 36 from its start; the dotted one has DOT_ROOM less room
+        // after starting DOT_ROOM later, so both rooms end at the same column, clear of the arrow.
         let end = |bmp: &Bitmap| {
             let mut x = FIELD.right() - 22.0;
             while x > FIELD.x + 14.0 {
@@ -403,7 +403,13 @@ fn a_long_label_with_a_dot_is_cut_in_the_room_that_is_left_and_not_past_the_arro
             }
             x
         };
-        assert!(end(&a) <= end(&b) + 1.0, "{} vs {}", end(&a), end(&b));
+        // Both rooms end at r.x + r.w - 25. Where an ellipsis cut lands depends on the font's
+        // glyph widths (macOS's cut falls 3 px later than the undotted one), so each text is
+        // held to the room's edge rather than to the other's end; one pixel for the edge's
+        // anti-aliasing.
+        let room_end = FIELD.right() - 25.0 + 1.0;
+        assert!(end(&a) <= room_end, "dotted {} vs {room_end}", end(&a));
+        assert!(end(&b) <= room_end, "plain {} vs {room_end}", end(&b));
         assert!(end(&a) < FIELD.right() - 20.0);
     }
 }
