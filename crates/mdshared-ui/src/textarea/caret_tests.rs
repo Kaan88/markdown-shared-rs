@@ -147,7 +147,7 @@ fn a_caret_height_is_that_many_times_the_size_centred_on_the_line() {
 }
 
 #[test]
-fn a_caret_standing_on_the_text_bottom_is_as_tall_as_asked_and_lower_than_a_centred_one() {
+fn a_caret_standing_on_the_text_bottom_is_as_tall_as_asked_and_inside_its_line_box() {
     for scale in [1.0, 1.5] {
         for multiple in [1.45, 1.6, 2.0] {
             let base = || {
@@ -165,13 +165,13 @@ fn a_caret_standing_on_the_text_bottom_is_as_tall_as_asked_and_lower_than_a_cent
                 assert_eq!(b.h, c.h, "same height: scale {scale}, {multiple}, {at}");
                 assert_eq!(b.h, 1.15 * SIZE);
                 assert_eq!(b.x, c.x);
-                // Inside the line box, and at least as low as the centred caret: the text sits
-                // at or below the middle of its line.
+                // Inside the line box. Whether it is lower than the centred caret depends on the
+                // font's ascent and descent (on Linux's default font it is not), so that is not
+                // asserted; where it stands is checked against the ink in the next test.
                 assert!(
                     b.y >= l.y - 0.01 && b.bottom() <= l.bottom() + 0.01,
                     "{b:?} {l:?}"
                 );
-                assert!(b.bottom() >= c.bottom() - 0.5, "{b:?} {c:?}");
             }
         }
     }
