@@ -21,6 +21,7 @@ requests adding different features do not touch the same lines.
 - [barbican-k-mw-k-ibi-menu-width-infobar-icon.md](features/barbican-k-mw-k-ibi-menu-width-infobar-icon.md): A wider menu and an InfoBar's own glyph (`Menu::max_width`, `InfoBar::icon`)
 - [barbican-q3-toolkit-field-undo.md](features/barbican-q3-toolkit-field-undo.md): Undo and Redo in the toolkit's own fields: a settings form's text rows, the command palette's query box, a menu's filter field (opt in)
 - [barbican-q4-textarea-caret.md](features/barbican-q4-textarea-caret.md): A text area's caret height and anchor, and the line box at the caret (`TextArea::caret_height`, `caret_anchor`, `caret_line_box`)
+- [barbican-q5-propgrid-row-parts.md](features/barbican-q5-propgrid-row-parts.md): A lead icon, a note and a trailing button on a property grid row (`propgrid`)
 - [barbican-q7a-cascade-placement.md](features/barbican-q7a-cascade-placement.md): A cascade root with a least width, right alignment, slide-to-fit and high contrast (`submenu::Cascade`)
 - [barbican-q7b-cascade-levels.md](features/barbican-q7b-cascade-levels.md): Filtered cascade levels, and submenus whose children arrive after the cascade is open (`submenu::Cascade`)
 - [blur-kde-plasma-backdrop.md](features/blur-kde-plasma-backdrop.md): Window backdrop on KDE Plasma (Wayland) (`blur`)
