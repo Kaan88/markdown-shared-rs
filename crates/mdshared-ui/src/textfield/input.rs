@@ -48,7 +48,11 @@
 //! selection (a right press keeps a selection, so Copy copies what was selected), and opens
 //! Cut, Copy, Paste and Select all at the pointer, worded by [`EditLabels`]. Shift+F10 opens it
 //! at the caret. While it is open it takes every pointer event and key; a press outside it
-//! closes it and goes no further, as a press outside a Windows menu does. A chosen item is
+//! closes it and goes no further, as a press outside a Windows menu does. (With
+//! [`undo_rows`](FieldInput::undo_rows) on, a field that has undo opens Undo and Redo above
+//! them, in a [`Cascade`] of [`MenuAction`] ([`edit_menu`](FieldInput::edit_menu)) and
+//! [`menu`](FieldInput::menu) is `None` while it is open; everything else here holds for it
+//! too.) A chosen item is
 //! applied to the field and reported as [`FieldOutcome::Edited`] when the text changed, so
 //! the application handles Cut and Paste exactly as it handles typing.
 //!
@@ -73,6 +77,7 @@ use crate::gfx::{Gfx, Painter, Rect};
 use crate::keys::{KeyName, Mods};
 use crate::menu::Look;
 use crate::submenu::{Cascade, Outcome};
+use crate::textarea::MenuAction;
 use crate::theme::Palette;
 
 /// The timer name [`FieldInput`] uses in a window of [`crate::host`] unless it is given one
@@ -189,6 +194,10 @@ pub struct FieldInput {
     /// A double-click time and distance of the caller's, instead of the system's.
     timing: Option<(Duration, (f32, f32))>,
     menu: Option<Cascade<ContextAction>>,
+    /// The edit menu with Undo and Redo rows, open instead of `menu` (never both) when
+    /// `undo_rows` is on and the field has undo.
+    edit: Option<Cascade<MenuAction>>,
+    undo_rows: bool,
     labels: EditLabels,
     look: Option<Look>,
     /// Where the pointer last was, for the wheel (the host's wheel event has no position).
@@ -214,6 +223,8 @@ impl FieldInput {
             pointer: None,
             timing: None,
             menu: None,
+            edit: None,
+            undo_rows: false,
             labels: EditLabels::ENGLISH,
             look: None,
             last_at: None,
@@ -231,6 +242,24 @@ impl FieldInput {
     /// Words the menu by `labels` from the next time it opens; one open now keeps its words.
     pub fn set_labels(&mut self, labels: EditLabels) {
         self.labels = labels;
+    }
+
+    /// The same input with Undo and Redo rows in its menu, opt in (off by default). With this
+    /// on and a field that has undo ([`TextField::has_undo`]), the menu it opens is
+    /// [`TextField::edit_menu_labelled`], a [`Cascade`] of [`MenuAction`] reached through
+    /// [`edit_menu`](Self::edit_menu) and [`edit_menu_mut`](Self::edit_menu_mut); a chosen
+    /// Undo or Redo gives [`FieldOutcome::Edited`] when the text changed. With it off, or for a
+    /// field that has undo off, the menu is the one this input always opened, the four rows of
+    /// [`ContextAction`], and everything about it is as before.
+    pub fn undo_rows(mut self, on: bool) -> FieldInput {
+        self.undo_rows = on;
+        self
+    }
+
+    /// [`undo_rows`](Self::undo_rows) for an input already made. It takes effect the next time
+    /// a menu opens; one open now stays as it is.
+    pub fn set_undo_rows(&mut self, on: bool) {
+        self.undo_rows = on;
     }
 
     /// The same input with its menu drawn in `look` ([`Cascade::with_look`]).
@@ -275,20 +304,39 @@ impl FieldInput {
         self.pointer.as_ref().is_some_and(|(_, p)| p.is_held())
     }
 
-    /// Whether the edit menu is open.
+    /// Whether the edit menu is open, of either kind ([`menu`](Self::menu) or
+    /// [`edit_menu`](Self::edit_menu)).
     pub fn menu_open(&self) -> bool {
-        self.menu.is_some()
+        self.menu.is_some() || self.edit.is_some()
     }
 
     /// The open menu, for a caller that draws it its own way (`draw_animated`,
     /// `draw_in_presence`) or needs its rectangle.
+    ///
+    /// This is the menu of [`ContextAction`]s only. While the menu with Undo and Redo rows is
+    /// open ([`undo_rows`](Self::undo_rows)) this is `None`, because the return type cannot
+    /// change: use [`edit_menu`](Self::edit_menu) then, or [`menu_open`](Self::menu_open) to
+    /// ask whether either is open.
     pub fn menu(&self) -> Option<&Cascade<ContextAction>> {
         self.menu.as_ref()
     }
 
-    /// The open menu, mutable, for drawing it.
+    /// The open menu, mutable, for drawing it. `None` while the menu with Undo and Redo rows is
+    /// open, as [`menu`](Self::menu) is.
     pub fn menu_mut(&mut self) -> Option<&mut Cascade<ContextAction>> {
         self.menu.as_mut()
+    }
+
+    /// The open menu with Undo and Redo rows, when [`undo_rows`](Self::undo_rows) opened one,
+    /// for a caller that draws it its own way. `None` otherwise, and always `None` while
+    /// [`menu`](Self::menu) is `Some`: at most one of the two is open.
+    pub fn edit_menu(&self) -> Option<&Cascade<MenuAction>> {
+        self.edit.as_ref()
+    }
+
+    /// The open menu with Undo and Redo rows, mutable, for drawing it.
+    pub fn edit_menu_mut(&mut self) -> Option<&mut Cascade<MenuAction>> {
+        self.edit.as_mut()
     }
 
     /// A primary (left) press at `at`. In the menu it chooses an item; outside the menu it
@@ -309,6 +357,10 @@ impl FieldInput {
         if let Some(menu) = &mut self.menu {
             let outcome = menu.click(at.0, at.1);
             return self.menu_outcome(field, outcome);
+        }
+        if let Some(menu) = &mut self.edit {
+            let outcome = menu.click(at.0, at.1);
+            return self.edit_outcome(field, outcome);
         }
         if !area.contains(at) {
             self.end_drag();
@@ -333,7 +385,7 @@ impl FieldInput {
         now: Instant,
     ) -> FieldOutcome {
         self.last_at = Some(at);
-        let was_open = self.menu.take().is_some();
+        let was_open = self.close_menu();
         self.end_drag();
         if !area.contains(at) {
             return if was_open {
@@ -358,7 +410,7 @@ impl FieldInput {
     pub fn other_press(&mut self, at: (f32, f32)) -> FieldOutcome {
         self.last_at = Some(at);
         self.end_drag();
-        if self.menu.take().is_some() {
+        if self.close_menu() {
             FieldOutcome::Redraw
         } else {
             FieldOutcome::Unused
@@ -381,6 +433,9 @@ impl FieldInput {
         if let Some(menu) = &mut self.menu {
             return changed(menu.pointer(at.0, at.1, now));
         }
+        if let Some(menu) = &mut self.edit {
+            return changed(menu.pointer(at.0, at.1, now));
+        }
         match &mut self.pointer {
             Some((_, p)) if p.is_held() => changed(p.pointer_move(field, gfx, area.text, at, now)),
             _ => FieldOutcome::Unused,
@@ -400,7 +455,7 @@ impl FieldInput {
         now: Instant,
     ) -> FieldOutcome {
         self.last_at = Some(at);
-        if self.menu.is_some() {
+        if self.menu_open() {
             return FieldOutcome::Taken;
         }
         match &mut self.pointer {
@@ -416,7 +471,10 @@ impl FieldInput {
     /// The wheel turned by `dy` (logical px, positive down) with the pointer at `at`: an open
     /// menu scrolls when it is too long for the window, and takes the wheel either way.
     pub fn wheel(&mut self, at: (f32, f32), dy: f32) -> FieldOutcome {
-        match &mut self.menu {
+        if let Some(menu) = &mut self.menu {
+            return changed(menu.wheel(at.0, at.1, dy));
+        }
+        match &mut self.edit {
             Some(menu) => changed(menu.wheel(at.0, at.1, dy)),
             None => FieldOutcome::Unused,
         }
@@ -440,6 +498,10 @@ impl FieldInput {
             let outcome = menu.key(key);
             return self.menu_outcome(field, outcome);
         }
+        if let Some(menu) = &mut self.edit {
+            let outcome = menu.key(key);
+            return self.edit_outcome(field, outcome);
+        }
         if *key == KeyName::F(10) && mods.shift && !mods.ctrl && !mods.control && !mods.alt {
             self.end_drag();
             let at = caret_point(field, gfx, area);
@@ -462,7 +524,7 @@ impl FieldInput {
     /// Text an input method committed, for the field that has the keyboard. Dropped while
     /// the menu is open.
     pub fn text(&mut self, field: &mut TextField, text: &str) -> FieldOutcome {
-        if self.menu.is_some() {
+        if self.menu_open() {
             return FieldOutcome::Taken;
         }
         if field.insert(text) {
@@ -483,12 +545,14 @@ impl FieldInput {
     /// menu was closed (draw again). The text, caret and selection stay as they are.
     pub fn cancel(&mut self) -> bool {
         self.end_drag();
-        self.menu.take().is_some()
+        self.close_menu()
     }
 
-    /// Closes the menu if it is open; true when it was.
+    /// Closes the menu if it is open, of either kind; true when it was.
     pub fn close_menu(&mut self) -> bool {
-        self.menu.take().is_some()
+        let plain = self.menu.take().is_some();
+        let edit = self.edit.take().is_some();
+        plain || edit
     }
 
     /// When [`tick`](Self::tick) is due: the next step of a drag's edge scroll, or the
@@ -500,7 +564,11 @@ impl FieldInput {
             .as_ref()
             .filter(|(_, p)| p.is_held())
             .and_then(|(_, p)| p.deadline());
-        let menu = self.menu.as_ref().and_then(|m| m.deadline());
+        let menu = self
+            .menu
+            .as_ref()
+            .and_then(|m| m.deadline())
+            .or_else(|| self.edit.as_ref().and_then(|m| m.deadline()));
         match (drag, menu) {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),
@@ -521,6 +589,9 @@ impl FieldInput {
         if let Some(menu) = &mut self.menu {
             moved |= menu.tick(now);
         }
+        if let Some(menu) = &mut self.edit {
+            moved |= menu.tick(now);
+        }
         if let Some((_, p)) = &mut self.pointer
             && p.is_held()
         {
@@ -536,7 +607,7 @@ impl FieldInput {
     /// The cursor to show at `at`: the arrow while the menu is open, the I-beam over the field
     /// and anywhere during a drag, and `None` (the caller's choice) elsewhere.
     pub fn cursor_at(&self, area: FieldArea, at: (f32, f32)) -> Option<Cursor> {
-        if self.menu.is_some() {
+        if self.menu_open() {
             Some(Cursor::Default)
         } else if self.is_dragging() || area.contains(at) {
             Some(Cursor::Text)
@@ -552,13 +623,17 @@ impl FieldInput {
         if let Some(menu) = &mut self.menu {
             menu.draw_in(p, pal, window);
         }
+        if let Some(menu) = &mut self.edit {
+            menu.draw_in(p, pal, window);
+        }
     }
 
     /// What the open menu draws on, shadow included, for a caller that draws only what
     /// changed. `None` while closed. Use [`edit_menu_bounds`](Self::edit_menu_bounds) to
     /// also get `None` before placement.
     pub fn menu_bounds(&self) -> Option<Rect> {
-        self.menu.as_ref().map(|m| m.presence_bounds())
+        let plain = self.menu.as_ref().map(|m| m.presence_bounds());
+        plain.or_else(|| self.edit.as_ref().map(|m| m.presence_bounds()))
     }
 
     /// A rectangle covering the open edit menu and its shadow, in the same logical
@@ -566,9 +641,13 @@ impl FieldInput {
     /// and uses the menu's last placement. Returns `None` if the menu is closed or has
     /// not been placed yet. Keep the old rectangle to repaint it when the menu closes or moves.
     pub fn edit_menu_bounds(&self) -> Option<Rect> {
-        let menu = self.menu.as_ref()?;
         // A new cascade has a root menu, but its rectangle is empty until placement.
-        if menu.menu(0)?.rect() == Rect::default() {
+        let root = match (&self.menu, &self.edit) {
+            (Some(menu), _) => menu.menu(0)?.rect(),
+            (None, Some(menu)) => menu.menu(0)?.rect(),
+            (None, None) => return None,
+        };
+        if root == Rect::default() {
             return None;
         }
         self.menu_bounds()
@@ -581,17 +660,57 @@ impl FieldInput {
     }
 
     fn open_menu(&mut self, field: &TextField, at: (f32, f32)) {
+        let (x, y) = (sane(at.0), sane(at.1));
+        if self.undo_rows && field.has_undo() {
+            let nodes = field
+                .edit_menu_labelled(&self.labels)
+                .into_iter()
+                .map(Into::into)
+                .collect();
+            let mut menu = Cascade::at(nodes, x, y);
+            if let Some(look) = self.look {
+                menu = menu.with_look(look);
+            }
+            self.menu = None;
+            self.edit = Some(menu);
+            return;
+        }
         let nodes = field
             .context_menu_labelled(&self.labels)
             .into_iter()
             .map(Into::into)
             .collect();
-        let (x, y) = (sane(at.0), sane(at.1));
         let mut menu = Cascade::at(nodes, x, y);
         if let Some(look) = self.look {
             menu = menu.with_look(look);
         }
+        self.edit = None;
         self.menu = Some(menu);
+    }
+
+    fn edit_outcome(
+        &mut self,
+        field: &mut TextField,
+        outcome: Outcome<MenuAction>,
+    ) -> FieldOutcome {
+        match outcome {
+            Outcome::Chosen(action) => {
+                self.edit = None;
+                let before = field.text().to_owned();
+                field.apply_edit_action(action);
+                if field.text() != before {
+                    FieldOutcome::Edited
+                } else {
+                    FieldOutcome::Redraw
+                }
+            }
+            Outcome::Close | Outcome::Outside => {
+                self.edit = None;
+                FieldOutcome::Redraw
+            }
+            Outcome::Changed => FieldOutcome::Redraw,
+            _ => FieldOutcome::Taken,
+        }
     }
 
     fn menu_outcome(
@@ -894,20 +1013,20 @@ mod hosted {
                     Some(at) => self.wheel(at, *dy),
                     None => FieldOutcome::Unused,
                 },
-                Event::Key(k) if focused || self.menu.is_some() => match &k.name {
+                Event::Key(k) if focused || self.menu_open() => match &k.name {
                     Some(name) => self.key(field, gfx, area, name, k.mods, k.text.as_deref()),
                     None => FieldOutcome::Unused,
                 },
                 // The Menu key is Shift+F10: it opens the menu at the caret, and with the menu
                 // open it is one more key the menu takes.
-                Event::MenuKey { .. } if focused || self.menu.is_some() => {
+                Event::MenuKey { .. } if focused || self.menu_open() => {
                     let shift = Mods {
                         shift: true,
                         ..Mods::default()
                     };
                     self.key(field, gfx, area, &KeyName::F(10), shift, None)
                 }
-                Event::Text(t) if focused || self.menu.is_some() => self.text(field, t),
+                Event::Text(t) if focused || self.menu_open() => self.text(field, t),
                 Event::Preedit(p) if focused => self.preedit(field, p.clone()),
                 Event::Focus(false) | Event::PressLost { .. } | Event::Scale(_) => {
                     return (FieldOutcome::Unused, self.cancel());

@@ -80,6 +80,9 @@ use crate::theme::Palette;
 /// The width of the time field, and of the "Add a time" link's place, when the picker has a
 /// [`TimeList`]: wide enough for "12:45 PM" and its arrow.
 pub const TIME_LIST_W: f32 = 104.0;
+/// The least width [`DatePicker::with_time_cell_width`] gives the time list's cell, 72 px: the
+/// width at which a 24-hour time ("09:30") still shows whole.
+pub const TIME_LIST_MIN_W: f32 = 72.0;
 /// The step between rows when none is given, in minutes.
 pub const DEFAULT_STEP: u16 = 15;
 /// The longest step, in minutes: half a day, two rows.
@@ -256,6 +259,30 @@ impl DatePicker {
         self.list = None;
         self.times = Some(list);
         self
+    }
+
+    /// The picker with the time list's cell `w` logical px wide instead of [`TIME_LIST_W`] (104):
+    /// for a row too narrow for a full date beside the default cell. The width is the cell of a
+    /// picker with a time and the place of the "Add a time" link alike, and the open list is
+    /// at least as wide. It has no effect on a picker with no time list.
+    ///
+    /// Legibility: `w` is raised to [`TIME_LIST_MIN_W`] (72), where a 24-hour time still shows
+    /// whole; a NaN or infinite `w` is ignored. A cell narrower than [`TIME_LIST_W`] draws the
+    /// time with a tighter left margin (8 px, not 11) so a 24-hour time fits at 76. Text that
+    /// still does not fit, such as "12:30 PM" on a 12-hour clock, is cut at the room the cell has
+    /// (the painter cuts it short with an ellipsis); give a 12-hour clock at least 96. A wider cell is drawn as the
+    /// default is. Never calling this leaves layout and drawing exactly as they were.
+    pub fn with_time_cell_width(mut self, w: f32) -> DatePicker {
+        if w.is_finite() {
+            self.time_cell_w = Some(w.max(TIME_LIST_MIN_W));
+        }
+        self
+    }
+
+    /// The width the caller set for the time list's cell, after the least was applied; `None`
+    /// when it did not, and the cell is [`TIME_LIST_W`].
+    pub fn time_cell_width(&self) -> Option<f32> {
+        self.time_cell_w
     }
 
     /// The time list's settings, when the picker has them.
@@ -504,7 +531,13 @@ pub(super) fn draw_cell(p: &mut Painter, pal: &Palette, t: Rect, picker: &DatePi
     };
     dropdown::field(p, pal, t, "", picker.list.is_some() && !off, off);
     let text = cfg.format(time);
-    let x = t.x + 11.0;
+    // A cell narrower than the default gives the text 3 px more room on the left.
+    let (pad, room) = if t.w < TIME_LIST_W {
+        (8.0, t.w - 32.0)
+    } else {
+        (11.0, t.w - 36.0)
+    };
+    let x = t.x + pad;
     if look.time_focused && !off {
         let colon = text.find(':').unwrap_or(0);
         let before = p.measure(Face::Ui, TEXT, &text[..colon]);
@@ -528,7 +561,7 @@ pub(super) fn draw_cell(p: &mut Painter, pal: &Palette, t: Rect, picker: &DatePi
         t.cy(),
         &text,
         if off { pal.faint } else { pal.text },
-        t.w - 36.0,
+        room,
     );
     if look.time_focused && look.ring && !off {
         draw_ring(p, pal, t, field::RADIUS);
