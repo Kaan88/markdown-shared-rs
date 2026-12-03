@@ -8,6 +8,9 @@
 //!    Whatever is drawn over the chrome later with an opaque fill (a menu, a dialog card, a
 //!    tooltip) writes alpha 255 again, as every opaque span of the `Painter` does, so those stay
 //!    opaque to the pixel; blended drawing (their shadows, a dialog's dimming) leaves the mark.
+//!    A blended fill that fades in over chrome therefore stays see-through until alpha 1 and
+//!    then turns opaque; for a hover or selection fill use
+//!    `Painter::rbox_a_over_chrome`, which fades continuously (or snapshot + `fade`).
 //! 2. When the frame is copied to the window, [`key_out`] rewrites the marked pixels: the flat
 //!    colour the chrome was drawn on (the [`Key`]) is taken out again and becomes transparency.
 //!    A pixel of exactly the key colour becomes fully transparent; any other pixel gets the
