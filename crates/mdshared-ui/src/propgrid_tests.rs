@@ -837,7 +837,7 @@ fn enter_on_a_link_with_no_text_activates_nothing() {
 
 // ---- Row parts: a lead icon, a note and a trailing button ----
 
-const MAIL: &str = "M2 4h12v8H2zM2.5 4.5L8 9l5.5-4.5";
+const MAIL: &str = crate::glyph::MAIL;
 
 /// A contact card: the email row has every part, the phone row only a note, the last row none.
 fn card() -> PropGrid {
