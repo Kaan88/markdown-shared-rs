@@ -397,3 +397,126 @@ fn mail_sheet() {
         bmp.write_png(&out.join(file)).unwrap();
     }
 }
+
+// ---- the fourteen of TK-3 ----------------------------------------------------------------------
+
+/// The names of the glyphs added for Purge's TK-3, in the order of the sheet.
+const TK3: [&str; 14] = [
+    "SPARK", "PAUSE", "CLOCK", "TREEMAP", "DRIVE", "KEY", "WINDOW", "HALF", "DIAMOND", "SHIELD",
+    "LOCK", "FILTER", "BOX", "GEAR",
+];
+
+fn path_of(name: &str) -> &'static str {
+    ALL.iter().find(|(n, _)| *n == name).unwrap().1
+}
+
+#[test]
+fn each_tk3_glyph_is_in_the_list_once_under_its_name_with_the_path_commands_the_others_use() {
+    for name in TK3 {
+        assert_eq!(ALL.iter().filter(|(n, _)| *n == name).count(), 1, "{name}");
+        assert!(
+            path_of(name)
+                .bytes()
+                .all(|b| b" .,-+0123456789MmLlHhVvAaCcZz".contains(&b)),
+            "{name}"
+        );
+    }
+    let mut paths: Vec<&str> = ALL.iter().map(|(_, p)| *p).collect();
+    paths.sort_unstable();
+    paths.dedup();
+    assert_eq!(paths.len(), ALL.len(), "no two icons share a drawing");
+}
+
+#[test]
+fn each_tk3_glyph_inks_inside_the_grid_with_a_margin_and_is_not_lopsided() {
+    for name in TK3 {
+        let path = path_of(name);
+        let bmp = drawn(1.0, [255, 255, 255], |p| {
+            p.icon(path, 16.0, 16.0, 16.0, [0, 0, 0])
+        });
+        let (mut x0, mut x1, mut y0, mut y1) = (usize::MAX, 0, usize::MAX, 0);
+        for y in 0..32 {
+            for x in 0..32 {
+                if coverage(&bmp, x, y) > 0.1 {
+                    (x0, x1) = (x0.min(x), x1.max(x));
+                    (y0, y1) = (y0.min(y), y1.max(y));
+                }
+            }
+        }
+        assert!(
+            x0 > 8 && y0 > 8 && x1 < 23 && y1 < 23,
+            "{name} touches the edge"
+        );
+        // The ink's middle is within a pixel of the grid's middle.
+        let (cx, cy) = ((x0 + x1) as f32 / 2.0 - 8.0, (y0 + y1) as f32 / 2.0 - 8.0);
+        assert!(
+            (cx - 7.5).abs() <= 1.0 && (cy - 7.5).abs() <= 1.0,
+            "{name}: {cx}, {cy}"
+        );
+    }
+}
+
+#[test]
+fn each_tk3_glyph_draws_at_the_sizes_and_scales_the_toolkit_uses_in_both_themes() {
+    for name in TK3 {
+        for scale in [1.0, 1.5, 2.0] {
+            for size in [12.0, 14.0, 16.0, 20.0] {
+                for pal in [&LIGHT, &DARK] {
+                    let bmp = drawn(scale, pal.page, |p| {
+                        p.icon(path_of(name), size, 16.0, 16.0, pal.text)
+                    });
+                    let ground = [pal.page[2], pal.page[1], pal.page[0]];
+                    let inked = bmp.pixels.chunks(4).filter(|px| px[..3] != ground).count();
+                    assert!(inked > 15, "{name} at {scale}x, {size}: {inked}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn window_has_whole_pixel_edges_at_16_px() {
+    let bmp = drawn(1.0, [255, 255, 255], |p| {
+        p.icon(WINDOW, 16.0, 16.0, 16.0, [0, 0, 0])
+    });
+    for row in [3usize, 6, 12] {
+        assert!(coverage(&bmp, 8 + 8, 8 + row) > 0.85, "row {row}");
+    }
+    for row in [2usize, 4, 5, 7, 13] {
+        assert!(coverage(&bmp, 8 + 8, 8 + row) < 0.2, "row {row}");
+    }
+}
+
+/// The sheet a person looks at: the fourteen glyphs of TK-3 and six existing ones, each at 12,
+/// 14, 16 and 20 px (in the text colour) and at 16 px muted, at scale 1 and 1.5, light above and
+/// dark below. `cargo test -p mdshared-ui tk3_sheet -- --ignored`, then open
+/// target/specimen/tk3-glyphs.png and tk3-glyphs-150.png. The order is `TK3`, then the rest.
+#[test]
+#[ignore]
+fn tk3_sheet() {
+    let mut names: Vec<&str> = TK3.to_vec();
+    names.extend(["RECENT", "INFO", "MAIL", "TABLE", "SEND", "MACRO"]);
+    let step = 40.0;
+    let (w, h) = (names.len() as f32 * step + 16.0, 300.0);
+    for (scale, file) in [(1.0, "tk3-glyphs.png"), (1.5, "tk3-glyphs-150.png")] {
+        let mut bmp = Bitmap::new((w * scale) as u32, (h * scale) as u32);
+        let mut gfx = Gfx::new();
+        {
+            let mut p = Painter::new(&mut bmp, &mut gfx, scale);
+            for (half, pal) in [&LIGHT, &DARK].into_iter().enumerate() {
+                let oy = half as f32 * h / 2.0;
+                p.fill(crate::gfx::Rect::new(0.0, oy, w, h / 2.0), pal.page);
+                for (i, name) in names.iter().enumerate() {
+                    let path = path_of(name);
+                    let cx = 28.0 + step * i as f32;
+                    for (row, size) in [12.0, 14.0, 16.0, 20.0].into_iter().enumerate() {
+                        p.icon(path, size, cx, oy + 20.0 + 26.0 * row as f32, pal.text);
+                    }
+                    p.icon(path, 16.0, cx, oy + 124.0, pal.muted);
+                }
+            }
+        }
+        let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/specimen");
+        bmp.write_png(&out.join(file)).unwrap();
+    }
+}

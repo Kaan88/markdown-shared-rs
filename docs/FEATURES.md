@@ -140,6 +140,7 @@ requests adding different features do not touch the same lines.
 - [tip-shortcut-beside.md](features/tip-shortcut-beside.md): A tooltip with a shortcut placed beside its anchor, to its right or left (`Bubble::tip_shortcut_beside`)
 - [tip-shortcut.md](features/tip-shortcut.md): A tooltip with a greyed keyboard shortcut after its label (`Bubble::tip_shortcut`)
 - [tk1-fixed-font-files.md](features/tk1-fixed-font-files.md): A fixed list of font files (`fixed_fonts`, `Gfx::with_fonts`)
+- [tk3-glyphs.md](features/tk3-glyphs.md): Fourteen glyphs for Purge's TK-3: spark, pause, clock, treemap, drive, key, window, half, diamond, shield, lock, filter, box, gear (`glyph`)
 - [tokenfield.md](features/tokenfield.md): A token field, chips that take the keyboard inside a text field (`tokenfield`)
 - [tray-menu-reentry.md](features/tray-menu-reentry.md): The tray's window entered again while its menu is open
 - [tray-sturdier-windows.md](features/tray-sturdier-windows.md): A sturdier tray on Windows
