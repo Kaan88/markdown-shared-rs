@@ -17,7 +17,7 @@ use mdshared_ui::dropdown::{self, DROPDOWN_H, Dropdown, draw_dropdown};
 use mdshared_ui::expander;
 use mdshared_ui::flyout::{self, Flyout, Side};
 use mdshared_ui::gfx::{Face, Gfx, Painter, Rect, Rgb, Wrap, rgb};
-use mdshared_ui::glyph;
+use mdshared_ui::glyph::{self, BOX, FILTER, GEAR, LOCK, SHIELD};
 use mdshared_ui::infobar::{InfoBar, Severity, draw_infobar, severity_colors};
 use mdshared_ui::link::{self, LINK_H, draw_link};
 use mdshared_ui::menu::{Item, Menu};
@@ -46,14 +46,9 @@ const RAIL: f32 = 232.0;
 /// The height of a push button.
 const BUTTON_H: f32 = 32.0;
 
-// Icons the toolkit's `glyph` set does not have, on the same 16 grid.
-const SHIELD: &str = "M8 1.8l5.2 1.9v4c0 3.2-2.2 5.5-5.2 6.6-3-1.1-5.2-3.4-5.2-6.6v-4z";
-const LOCK: &str = "M4 7h8a.5 .5 0 0 1 .5 .5v6a.5 .5 0 0 1-.5 .5H4a.5 .5 0 0 1-.5-.5v-6A.5 .5 0 0 1 4 7zM5.5 7V5a2.5 2.5 0 0 1 5 0v2";
-const FILTER: &str = "M2.5 3h11L9.5 8v5l-3-1.5V8z";
+// An icon the toolkit's `glyph` set does not have, on the same 16 grid.
 const USER: &str =
     "M5.5 5.5a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0-5 0zM3 14c.4-2.7 2.4-4.2 5-4.2s4.600 1.500 5 4.200";
-const BOX: &str = "M2 3h12v3H2zM3 6v7h10V6M6.500 8.500h3";
-const GEAR: &str = "M5.800 8a2.200 2.200 0 1 0 4.400 0a2.200 2.200 0 1 0-4.400 0zM8 1.500v2M8 12.500v2M1.500 8h2M12.500 8h2M3.400 3.400l1.400 1.400M11.200 11.200l1.400 1.400M3.400 12.600l1.400-1.400M11.200 4.800l1.400-1.400";
 
 /// The colours of the program tiles, picked by publisher as Purge picks them.
 const TILES: [u32; 10] = [
