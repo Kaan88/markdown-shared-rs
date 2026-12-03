@@ -27,6 +27,7 @@ requests adding different features do not touch the same lines.
 - [barbican-q6-dropdown-dot.md](features/barbican-q6-dropdown-dot.md): A lead colour dot per drop-down option, in the list and on the closed field (`Dropdown::with_dot`)
 - [barbican-q7a-cascade-placement.md](features/barbican-q7a-cascade-placement.md): A cascade root with a least width, right alignment, slide-to-fit and high contrast (`submenu::Cascade`)
 - [barbican-q7b-cascade-levels.md](features/barbican-q7b-cascade-levels.md): Filtered cascade levels, and submenus whose children arrive after the cascade is open (`submenu::Cascade`)
+- [barbican-textarea-ranges.md](features/barbican-textarea-ranges.md): `TextArea::visible_range` and `range_rects_many`, marks over many words without shaping the paragraph for each
 - [blur-kde-plasma-backdrop.md](features/blur-kde-plasma-backdrop.md): Window backdrop on KDE Plasma (Wayland) (`blur`)
 - [cascade-marked-rows.md](features/cascade-marked-rows.md): Rich rows at every level of a cascade, and `Cascade::keeps_open` (`submenu::Cascade`)
 - [colour-picker-apply-cancel.md](features/colour-picker-apply-cancel.md): Apply and Cancel in a colour picker popup

@@ -180,14 +180,72 @@ impl TextArea {
     /// for the visible lines only (a caller that draws a squiggle under a misspelt word, or a
     /// mark of its own). In the area's logical px, at the current scroll. Nothing for an area
     /// that cannot show text.
+    ///
+    /// Each call shapes the paragraphs that show. A caller with many ranges to ask about (a mark
+    /// under every misspelt word) should ask once with
+    /// [`range_rects_many`](TextArea::range_rects_many), which gives the same rectangles.
     pub fn range_rects(&mut self, gfx: &mut Gfx, area: Area, range: Range<usize>) -> Vec<Rect> {
         let Some(geo) = self.geo(area) else {
             return Vec::new();
         };
         self.settle(gfx, &geo);
+        let shown = self.visible(gfx, &geo);
         let mut out = Vec::new();
-        for (para, s, top) in self.visible(gfx, &geo) {
-            let p = self.buf.para(para);
+        self.range_rects_in(&geo, &shown, &range, &mut out);
+        out
+    }
+
+    /// [`range_rects`](TextArea::range_rects) for many ranges at once: element `i` of the answer
+    /// is exactly what `range_rects(gfx, area, ranges[i].clone())` returns (the same rectangles
+    /// in the same order; an empty range, an inverted one, one outside the text or one that
+    /// ends inside a character give what the single call gives), and `ranges` may be in any
+    /// order and overlap. The paragraphs that show are shaped once for the whole call, where
+    /// asking one range at a time shapes them again for every range: a caller that marks every
+    /// word of a long wrapped paragraph asks once instead of paying the paragraph's length for
+    /// each word.
+    ///
+    /// Nothing is kept between calls (the area is given the rectangle on every call, and the
+    /// text, the width, the scale, the face or the line height may change between two), so
+    /// there is no cache to go stale; ask again after a change. Nothing for an area that cannot
+    /// show text: every element is empty.
+    pub fn range_rects_many(
+        &mut self,
+        gfx: &mut Gfx,
+        area: Area,
+        ranges: &[Range<usize>],
+    ) -> Vec<Vec<Rect>> {
+        let Some(geo) = self.geo(area) else {
+            return vec![Vec::new(); ranges.len()];
+        };
+        self.settle(gfx, &geo);
+        let shown = self.visible(gfx, &geo);
+        ranges
+            .iter()
+            .map(|range| {
+                let mut out = Vec::new();
+                self.range_rects_in(&geo, &shown, range, &mut out);
+                out
+            })
+            .collect()
+    }
+
+    /// The rectangles of `range` in the paragraphs `shown` (from [`visible`](Self::visible)),
+    /// appended to `out`. Both [`range_rects`](TextArea::range_rects) and
+    /// [`range_rects_many`](TextArea::range_rects_many) are this.
+    fn range_rects_in(
+        &self,
+        geo: &Geo,
+        shown: &[(usize, Shaped, f32)],
+        range: &Range<usize>,
+        out: &mut Vec<Rect>,
+    ) {
+        // The paragraphs shown are consecutive and in order: skip those that end before the range.
+        let first = shown.partition_point(|(para, ..)| self.buf.para(*para).end < range.start);
+        for (para, s, top) in &shown[first..] {
+            let p = self.buf.para(*para);
+            if p.start >= range.end {
+                break;
+            }
             let (a, b) = (range.start.max(p.start), range.end.min(p.end));
             if a >= b {
                 continue;
@@ -204,7 +262,55 @@ impl TextArea {
                 });
             }
         }
-        out
+    }
+
+    /// The bytes of the text that show in `area` at the current scroll: from the start of the
+    /// first visual line that is at least partly in the view to the end of the last one. It is
+    /// line-granular, not pixel-granular: a line cut by the view's top or bottom edge is
+    /// inside, whole, so the range covers a little more than the pixels do, never less. A
+    /// caller limits its per-word work to it (a spelling check, marks of its own) and then asks
+    /// for the rectangles with [`range_rects_many`](TextArea::range_rects_many).
+    ///
+    /// Both ends are on character boundaries (a soft wrap breaks between clusters, a tab is one
+    /// byte, and an input method's preedit is not part of the text). The end of a paragraph
+    /// that is not the last is before its `\n`, so the line break between two shown paragraphs
+    /// is inside the range and the one after the last shown line is not. Without wrapping the
+    /// lines are the paragraphs' lines, and a horizontal scroll changes nothing: the range is
+    /// about rows, not columns. An empty text gives `0..0`, and so does an area that cannot
+    /// show text. Like [`range_rects`](TextArea::range_rects) it first brings the caret into
+    /// view when a change asked for it.
+    pub fn visible_range(&mut self, gfx: &mut Gfx, area: Area) -> Range<usize> {
+        let Some(geo) = self.geo(area) else {
+            return 0..0;
+        };
+        self.settle(gfx, &geo);
+        let shown = self.visible(gfx, &geo);
+        let (view_top, view_bottom) = (geo.view.y, geo.view.bottom());
+        let mut start = None;
+        let mut end = 0;
+        for (_, s, top) in &shown {
+            let lines = s
+                .lines
+                .iter()
+                .filter(|l| top + l.y < view_bottom && top + l.y + l.h > view_top);
+            let (mut first, mut last) = (None, None);
+            for l in lines {
+                first.get_or_insert(l);
+                last = Some(l);
+            }
+            // A paragraph in the list has a line in view; hold to the whole paragraph if
+            // rounding says otherwise.
+            let (Some(first), Some(last)) = (first.or(s.lines.first()), last.or(s.lines.last()))
+            else {
+                continue;
+            };
+            if start.is_none() {
+                start = Some(s.model(first.range.start));
+            }
+            end = s.model(last.range.end);
+        }
+        let start = start.unwrap_or(0);
+        self.buf.floor(start)..self.buf.floor(end.max(start))
     }
 
     /// Each paragraph that shows in the view, shaped with the preedit, and the y of its top on

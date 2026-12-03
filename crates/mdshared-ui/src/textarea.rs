@@ -608,5 +608,8 @@ mod perf_tests;
 #[path = "textarea/pointer_tests.rs"]
 mod pointer_tests;
 #[cfg(test)]
+#[path = "textarea/ranges_tests.rs"]
+mod ranges_tests;
+#[cfg(test)]
 #[path = "textarea/test_util.rs"]
 mod test_util;
