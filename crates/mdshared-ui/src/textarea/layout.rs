@@ -31,6 +31,13 @@ pub(crate) fn estimated_lines(bytes: usize, size: f32, width: f32) -> f32 {
     (bytes as f32 * 0.5 * size / width.max(1.0)).ceil().max(1.0)
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many paragraphs [`TextArea::shape`] has laid out on this thread, for the tests that
+    /// count layouts instead of timing them.
+    pub(super) static SHAPED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// The scroll: see the [module](self).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(super) struct Scroll {
@@ -311,6 +318,8 @@ impl TextArea {
     /// Paragraph `i` shaped, with the preedit put in when it is in this paragraph and `pre`
     /// asks for it. Records its height and width.
     pub(super) fn shape(&mut self, gfx: &mut Gfx, geo: &Geo, i: usize, pre: bool) -> Shaped {
+        #[cfg(test)]
+        SHAPED.with(|n| n.set(n.get() + 1));
         let range = self.buf.para(i);
         let text = &self.buf.text()[range.clone()];
         let mut display = String::with_capacity(text.len());
