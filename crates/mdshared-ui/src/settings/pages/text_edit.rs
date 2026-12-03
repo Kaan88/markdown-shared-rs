@@ -1,12 +1,15 @@
 //! Connects the paged form's geometry, focus and rows to the shared text editing path.
 
-use super::super::text_edit::{TextPointer, apply, hit, text_edit_methods};
+use super::super::text_edit::{
+    TextPointer, apply, apply_edit, as_edit_items, hit, text_edit_methods,
+};
 use super::{Focus, Form, Outcome, Row, Target, is_text};
 use crate::cursor::Cursor;
 use crate::gfx::Gfx;
 use crate::keys::Mods;
 use crate::menu::Item;
-use crate::textfield::{ContextAction, FieldHit, TextField};
+use crate::textarea::MenuAction;
+use crate::textfield::{ContextAction, EditLabels, FieldHit, TextField};
 use std::time::Instant;
 
 impl Form {
@@ -15,6 +18,44 @@ impl Form {
     /// The paged form's edit menus keep the field's own words.
     fn word_edit_menu(&self, items: Vec<Item<ContextAction>>) -> Vec<Item<ContextAction>> {
         items
+    }
+
+    /// The paged form's edit menus keep the field's own (English) words.
+    fn edit_words(&self) -> EditLabels {
+        EditLabels::ENGLISH
+    }
+
+    fn apply_edit_text(&mut self, i: usize, action: MenuAction) -> Outcome {
+        let c = self.current;
+        let row: &mut Row = &mut self.pages[c].items[i].row;
+        apply_edit(row, &mut self.slots[c][i].field, action)
+    }
+
+    /// Turns undo and redo on or off in every text row of every page, off by default. On,
+    /// Ctrl+Z undoes and Ctrl+Y or Ctrl+Shift+Z redoes in a focused text row through
+    /// [`key`](Self::key), and the change is reported as a typed edit is
+    /// ([`Outcome::Changed`] with the row's new text); [`edit_menu`](Self::edit_menu) then
+    /// offers Undo and Redo. Rows that come later with [`set_pages`](Self::set_pages) get it
+    /// too. A row's history belongs to its field: [`set_value`](Self::set_value), and a row
+    /// the application replaces with another value, start it afresh; a secret row never has
+    /// any. Off, the keys go on to the application as they always did and the history is
+    /// forgotten.
+    pub fn set_undo(&mut self, on: bool) {
+        self.undo = on;
+        for slot in self.slots.iter_mut().flatten() {
+            slot.field.set_undo(on);
+        }
+    }
+
+    /// [`set_undo`](Self::set_undo) as a builder.
+    pub fn undo(mut self, on: bool) -> Form {
+        self.set_undo(on);
+        self
+    }
+
+    /// Whether the text rows have undo ([`set_undo`](Self::set_undo)).
+    pub fn has_undo(&self) -> bool {
+        self.undo
     }
 
     /// Whether a form popup (currently a dropdown) is taking input, even before it is drawn.

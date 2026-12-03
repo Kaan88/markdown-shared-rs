@@ -219,6 +219,27 @@ impl<T: Clone> Menu<T> {
         self
     }
 
+    /// The same menu with undo and redo in its filter field, off by default: Ctrl+Z undoes and
+    /// Ctrl+Y or Ctrl+Shift+Z redoes through [`filter_key`](Self::filter_key), which answers
+    /// [`FilterKey::Edited`] as it does for typing. Call it after
+    /// [`with_filter`](Self::with_filter); a menu without a filter is returned as it is.
+    /// [`set_query`](Self::set_query) and Escape's emptying of the query start the history
+    /// afresh. The menu has no edit menu of its own for the field: an application that gives
+    /// the field one keeps a [`FieldInput`](crate::textfield::FieldInput) beside it, and turns
+    /// on its [`undo_rows`](crate::textfield::FieldInput::undo_rows) for the rows.
+    pub fn with_filter_undo(mut self) -> Self {
+        self.set_filter_undo(true);
+        self
+    }
+
+    /// Turns the filter field's undo on or off ([`with_filter_undo`](Self::with_filter_undo));
+    /// nothing without a filter. Off forgets the history.
+    pub fn set_filter_undo(&mut self, on: bool) {
+        if let Some(f) = self.filter.as_mut() {
+            f.field.field_mut().set_undo(on);
+        }
+    }
+
     /// Whether the menu has a filter field.
     pub fn has_filter(&self) -> bool {
         self.filter.is_some()
