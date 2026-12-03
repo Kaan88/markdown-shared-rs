@@ -514,6 +514,9 @@ pub struct Painter<'a> {
     /// The frosted chrome's key, for [`fade`](Painter::fade): see
     /// [`set_frost_key`](Painter::set_frost_key).
     frost: Option<crate::frost::Key>,
+    /// True only inside [`rbox_a_over_chrome`](Painter::rbox_a_over_chrome): `span` then mixes
+    /// over chrome pixels as the compositor will show them.
+    over_chrome: bool,
 }
 
 impl<'a> Painter<'a> {
@@ -526,6 +529,7 @@ impl<'a> Painter<'a> {
             clip,
             origin: (0, 0),
             frost: None,
+            over_chrome: false,
         }
     }
 
@@ -633,6 +637,28 @@ impl<'a> Painter<'a> {
             for d in row.as_chunks_mut::<4>().0 {
                 d.copy_from_slice(&px);
             }
+        } else if let Some(key) = self.frost.filter(|_| self.over_chrome) {
+            // Over chrome pixels (alpha MARK): mix the keyed chrome with the opaque fill, as the
+            // compositor will show it, so the fill is the opaque fill at alpha 1. Other pixels
+            // blend as ever.
+            // A NaN alpha draws nothing, as in the plain blend below.
+            let mixed = if a.is_nan() {
+                0
+            } else {
+                crate::anim::region::parts(a)
+            };
+            let new = [c[2], c[1], c[0], 255];
+            let a = (a * 256.0) as u32;
+            let ia = 256 - a;
+            for d in row.as_chunks_mut::<4>().0 {
+                if d[3] == crate::frost::MARK {
+                    *d = crate::anim::region::mix_pixel(*d, new, mixed, Some(&key));
+                } else {
+                    d[0] = ((c[2] as u32 * a + d[0] as u32 * ia) >> 8) as u8;
+                    d[1] = ((c[1] as u32 * a + d[1] as u32 * ia) >> 8) as u8;
+                    d[2] = ((c[0] as u32 * a + d[2] as u32 * ia) >> 8) as u8;
+                }
+            }
         } else {
             let a = (a * 256.0) as u32;
             let ia = 256 - a;
@@ -652,6 +678,12 @@ impl<'a> Painter<'a> {
         self.rbox_a(r, 0.0, c, a);
     }
 
+    /// [`fill_a`](Self::fill_a) that is continuous over frosted chrome: see
+    /// [`rbox_a_over_chrome`](Self::rbox_a_over_chrome).
+    pub fn fill_a_over_chrome(&mut self, r: Rect, c: Rgb, a: f32) {
+        self.rbox_a_over_chrome(r, 0.0, c, a);
+    }
+
     pub fn rbox(&mut self, r: Rect, radius: f32, c: Rgb) {
         self.rbox_a(r, radius, c, 1.0);
     }
@@ -665,6 +697,35 @@ impl<'a> Painter<'a> {
             self.dev_y(r.bottom()),
         );
         self.rbox_dev(x0, y0, x1, y1, radius * self.scale, c, alpha);
+    }
+
+    /// [`rbox_a`](Self::rbox_a) for a fill that fades in or out over frosted chrome (a hover or
+    /// selection row on a bar or pane that [`crate::frost`] makes see-through).
+    ///
+    /// Why a separate call: over a chrome pixel (alpha [`crate::frost::MARK`]) `rbox_a` at
+    /// alpha below 1 keeps the mark, so the compositor still lets the backdrop through the
+    /// fill, and at alpha 1 it writes an opaque pixel (alpha 255), so the fill suddenly stops
+    /// letting it through: on Mica a hover fade darkens the tint for most of the fade and
+    /// then jumps to a flat colour on the last frame. That is right for what it is for (a
+    /// shadow or a dimming over chrome should stay see-through, an opaque button opaque) and
+    /// is left exactly as it was.
+    ///
+    /// This call mixes a chrome pixel with the opaque fill as the compositor will show them
+    /// (the chrome taken off the key and both premultiplied, as
+    /// [`Snapshot::crossfade_keyed`](crate::anim::Snapshot::crossfade_keyed) does), so the
+    /// fill lets the backdrop through less and less and is exactly the opaque `rbox_a(.., 1.0)`
+    /// at alpha 1: no step. It needs the key ([`set_frost_key`](Self::set_frost_key)); with
+    /// none, and for pixels that are not chrome, it is `rbox_a` pixel for pixel.
+    ///
+    /// A chrome pixel it mixed is left premultiplied with its own alpha (below 255 and not
+    /// 254), which [`crate::frost::key_out`] leaves alone. Draw nothing over it with the
+    /// ordinary text calls: text over it needs the premultiplied text path (see
+    /// [`crate::frost::finish_premultiplied`]), as after [`fade`](Self::fade). A caller that
+    /// must draw ordinary text over the fill uses `snapshot` and `fade` instead.
+    pub fn rbox_a_over_chrome(&mut self, r: Rect, radius: f32, c: Rgb, alpha: f32) {
+        let was = std::mem::replace(&mut self.over_chrome, true);
+        self.rbox_a(r, radius, c, alpha);
+        self.over_chrome = was;
     }
 
     #[allow(clippy::too_many_arguments)] // drawing call: a rectangle plus style, no natural grouping
@@ -1378,6 +1439,10 @@ pub(crate) fn layout_lines(layout: &Layout<Brush>, text: &str, scale: f32) -> Ve
 }
 
 mod metrics;
+
+#[cfg(test)]
+#[path = "gfx/over_chrome_tests.rs"]
+mod over_chrome_tests;
 
 #[cfg(test)]
 #[path = "gfx/directwrite_tests.rs"]
