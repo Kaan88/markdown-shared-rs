@@ -37,11 +37,18 @@
 //! against the body (points go between the content and the screen with
 //! [`ScrollArea::to_content`] and [`ScrollArea::to_area`]), a border or a background, the
 //! wheel's own scaling (the caller turns notches into pixels), momentum, rubber-banding at the
-//! ends, zoom, a thumb that is dragged (the application asks [`scroll::offset_for_thumb`] and
-//! calls [`ScrollArea::set_offset`]), and accessibility of the content's place (roadmap K12).
+//! ends, zoom, and accessibility of the content's place (roadmap K12).
+//!
+//! The mouse on the bars (a thumb that is dragged, a track that pages and repeats, the hover) is
+//! [`scroll::BarPointer`], kept inside the area: `pointer_press`, `pointer_move`,
+//! `pointer_release`, `cancel`, `tick`, `over_bar` and the rest below, or with the feature `host`
+//! `input_event` and `on_timer`. A page by the track is the view less [`LINE`], the same as Page
+//! Down. [`draw_bars_live`] draws the bars active while hovered or held, and
+//! [`ScrollArea::bar_ends`] keeps them clear of the corners of a rounded card.
 
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
+use std::time::Instant;
 
 use crate::anim::{Animator, AsId};
 use crate::focus::Focus;
@@ -73,6 +80,10 @@ pub struct ScrollArea {
     /// first reveal, and again once the focus is seen on something else. Kept so that the same
     /// focus is not revealed every frame.
     revealed: Option<u64>,
+    /// The mouse on the bars.
+    pointer: scroll::BarPointer,
+    /// How far each bar stops short of the ends of its area (a card's corners); 0 for none.
+    ends: f32,
 }
 
 /// A number that is not negative, and 0 when it is not finite.
@@ -91,6 +102,8 @@ impl ScrollArea {
                 offset: (0.0, 0.0),
             },
             revealed: None,
+            pointer: scroll::BarPointer::new().overlap(LINE),
+            ends: 0.0,
         }
     }
 
@@ -311,7 +324,130 @@ impl ScrollArea {
     /// way ([`Viewport::bars`]).
     #[allow(clippy::type_complexity)] // two optional (track, thumb) pairs
     pub fn bars(&self, area: Rect) -> (Option<(Rect, Rect)>, Option<(Rect, Rect)>) {
-        self.viewport.bars(area)
+        if self.ends > 0.0 {
+            self.viewport.bars_inset(area, self.ends)
+        } else {
+            self.viewport.bars(area)
+        }
+    }
+
+    /// Stops each bar `px` short of both ends of its length, for an area in a card with rounded
+    /// corners: [`scroll::corner_ends`] works it out from the radius. [`bars`](Self::bars), the
+    /// drawing and the pointer all follow. 0 (the default), negative or not a number is no
+    /// inset, and the bars are what they were.
+    pub const fn bar_ends(mut self, px: f32) -> ScrollArea {
+        self.ends = if px.is_finite() && px > 0.0 { px } else { 0.0 };
+        self
+    }
+
+    /// [`bar_ends`](Self::bar_ends) on an area that exists.
+    pub fn set_bar_ends(&mut self, px: f32) {
+        *self = self.bar_ends(px);
+    }
+
+    /// The wait before a held track repeats, and the time between repeats after that
+    /// ([`scroll::BarPointer::timing`]).
+    pub const fn bar_timing(
+        mut self,
+        delay: std::time::Duration,
+        interval: std::time::Duration,
+    ) -> ScrollArea {
+        self.pointer = self.pointer.timing(delay, interval);
+        self
+    }
+
+    /// The name of the host timer the repeat uses ([`scroll::BarPointer::timer_name`]).
+    pub const fn timer_name(mut self, name: &'static str) -> ScrollArea {
+        self.pointer = self.pointer.timer_name(name);
+        self
+    }
+
+    /// The name of the host timer the repeat uses.
+    pub const fn bar_timer(&self) -> &'static str {
+        self.pointer.timer()
+    }
+
+    /// A press of the left button at `(x, y)` in screen coordinates, with `area` as drawn:
+    /// takes the thumb, or pages once by the track and holds it ([`scroll::BarPointer::press`]).
+    /// A page is the view less [`LINE`], kept inside the limits as every move is.
+    pub fn pointer_press(
+        &mut self,
+        area: Rect,
+        x: f32,
+        y: f32,
+        now: Instant,
+    ) -> scroll::BarOutcome {
+        let bars = self.bars(area);
+        self.pointer.press(&mut self.viewport, bars, x, y, now)
+    }
+
+    /// A press of another button: `over` when on a bar, nothing else.
+    pub fn other_press(&self, area: Rect, x: f32, y: f32) -> scroll::BarOutcome {
+        self.pointer.other_press(self.bars(area), x, y)
+    }
+
+    /// The pointer moved: drags a held thumb, follows a held track, or hovers a bar.
+    pub fn pointer_move(&mut self, area: Rect, x: f32, y: f32) -> scroll::BarOutcome {
+        let bars = self.bars(area);
+        self.pointer.pointer_move(&mut self.viewport, bars, x, y)
+    }
+
+    /// The left button went up: lets go of what was held; nothing when nothing was.
+    pub fn pointer_release(&mut self, area: Rect, x: f32, y: f32) -> scroll::BarOutcome {
+        self.pointer.release(self.bars(area), x, y)
+    }
+
+    /// The pointer left the window: clears the hover; returns whether that changed anything.
+    pub fn pointer_leave(&mut self) -> bool {
+        self.pointer.leave()
+    }
+
+    /// Drops a drag or a held track and the hover, keeping the offset (for `Event::PressLost`
+    /// and `Focus(false)`); returns whether anything was dropped.
+    pub fn cancel(&mut self) -> bool {
+        self.pointer.cancel()
+    }
+
+    /// Time has come to `now`: pages again when the repeat of a held track is due.
+    pub fn tick(&mut self, area: Rect, now: Instant) -> scroll::BarOutcome {
+        let bars = self.bars(area);
+        self.pointer.tick(&mut self.viewport, bars, now)
+    }
+
+    /// When the next repeat is due, or `None`.
+    pub fn deadline(&self) -> Option<Instant> {
+        self.pointer.deadline()
+    }
+
+    /// What is held: the thumb, or the track before or after it.
+    pub fn held(&self) -> Option<scroll::BarHit> {
+        self.pointer.held()
+    }
+
+    /// The bar whose thumb is being dragged.
+    pub fn dragging(&self) -> Option<scroll::Bar> {
+        self.pointer.dragging()
+    }
+
+    /// The bar the pointer is over while nothing is held.
+    pub fn hovered(&self) -> Option<scroll::Bar> {
+        self.pointer.hovered()
+    }
+
+    /// Which bars are drawn active, `(vertical, horizontal)`: hovered or held.
+    pub fn bar_active(&self) -> (bool, bool) {
+        self.pointer.active()
+    }
+
+    /// Whether `(x, y)` is on a bar of `area`: pure geometry, for an owner that gives the bar a
+    /// press first and passes on only what is not on it.
+    pub fn over_bar(&self, area: Rect, x: f32, y: f32) -> bool {
+        self.bar_at(area, x, y).is_some()
+    }
+
+    /// What `(x, y)` is on in `area`'s bars: the thumb or the track before or after it.
+    pub fn bar_at(&self, area: Rect, x: f32, y: f32) -> Option<scroll::BarHit> {
+        scroll::bar_at(self.bars(area), x, y)
     }
 
     /// Starts drawing the content: clips the painter to `area` and moves it so that content
@@ -391,6 +527,30 @@ pub fn draw_bars_animated(
         scroll::draw_hscrollbar_animated(p, pal, anim, id.with("across"), track, thumb, active);
     }
 }
+
+/// [`draw_bars`] with the bars active as the pointer says: hovered or held, each its own
+/// ([`ScrollArea::bar_active`]), with the area's inset ([`ScrollArea::bar_ends`]).
+pub fn draw_bars_live(p: &mut Painter, pal: &Palette, area: Rect, scroll: &ScrollArea) {
+    scroll::draw_pair(p, pal, scroll.bars(area), scroll.bar_active());
+}
+
+/// [`draw_bars_live`] with motion: [`draw_bars_animated`] with each bar active as the pointer
+/// says. `id` names the area in `anim`, the bars `id` with `"down"` and `"across"`; with no bar
+/// hovered or held it draws what [`draw_bars_animated`] draws with `false`.
+pub fn draw_bars_live_animated(
+    p: &mut Painter,
+    pal: &Palette,
+    anim: &mut Animator,
+    id: impl AsId,
+    area: Rect,
+    scroll: &ScrollArea,
+) {
+    scroll::draw_pair_animated(p, pal, anim, id, scroll.bars(area), scroll.bar_active());
+}
+
+#[cfg(feature = "host")]
+#[path = "scrollarea_input.rs"]
+mod input;
 
 #[cfg(test)]
 #[path = "scrollarea_tests.rs"]

@@ -159,6 +159,20 @@ impl Viewport {
             (x as f32, y as f32),
         )
     }
+
+    /// [`bars`](Self::bars) with each track shortened by `ends` at both ends
+    /// ([`scroll::scrollbars_inset`]), for a view in a card with rounded corners; with `ends` 0
+    /// it is `bars` exactly. [`scroll::corner_ends`] works `ends` out from a radius.
+    pub fn bars_inset(&self, area: Rect, ends: f32) -> scroll::Bars {
+        let (x, y) = self.at();
+        scroll::scrollbars_inset(
+            area,
+            (size(self.content.0) as f32, size(self.content.1) as f32),
+            (size(self.view.0) as f32, size(self.view.1) as f32),
+            (x as f32, y as f32),
+            ends,
+        )
+    }
 }
 
 #[cfg(test)]
