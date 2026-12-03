@@ -84,6 +84,46 @@
 //!
 //! A grid with no row parts is laid out, drawn and handled as before, pixel for pixel.
 //!
+//! # Typography
+//!
+//! Every text and icon of the grid is opt in to its own size and colour, set on the grid as a
+//! whole (never per row), and each is off until set: [`PropGrid::with_label_size`] and
+//! [`with_label_tone`](PropGrid::with_label_tone) for the labels,
+//! [`with_note_size`](PropGrid::with_note_size) and
+//! [`with_note_tone`](PropGrid::with_note_tone) for the notes,
+//! [`with_lead_icon_size`](PropGrid::with_lead_icon_size) and
+//! [`with_lead_icon_tone`](PropGrid::with_lead_icon_tone) for the lead icons, and
+//! [`with_button_icon_size`](PropGrid::with_button_icon_size) and
+//! [`with_button_icon_tone`](PropGrid::with_button_icon_tone) for the glyph of the trailing
+//! buttons (a mail client's contact rows: small muted labels and 12 px icons). The values keep
+//! [`TEXT`] and `pal.text`, and a heading is not a label.
+//!
+//! - **Colours are roles**, a [`Tone`] (`Text`, `Muted`, `Accent`) looked up in the palette
+//!   passed to [`draw`], never an [`Rgb`], so a theme and the high-contrast palettes keep working.
+//!   The defaults are today's: labels, notes and lead icons `Muted`, the button's glyph in the
+//!   button's own ink (so its hover and pressed looks are untouched); a tone replaces that ink.
+//! - **Sizes** are logical px, clamped to [`TEXT_MIN`]..=[`TEXT_MAX`] for text and
+//!   [`ICON_MIN`]..=[`ICON_MAX`] for icons. A size that is NaN or infinite is ignored (the
+//!   option keeps what it had).
+//! - **Label column:** the labels are measured at the label size, so the column follows them.
+//! - **Lead icon:** the room before the label is the icon's size plus the 8 px gap that
+//!   [`LEAD_W`] has beyond [`LEAD_ICON`] ([`PropGrid::lead_width`]); a 12 px icon takes 20.
+//! - **Button:** its hit square is the glyph's size plus [`BUTTON_PAD`], but never less than
+//!   [`BUTTON_SIZE`] ([`PropGrid::button_side`]): a 12 px glyph still has a 20 px square to hit,
+//!   a 24 px glyph has 28. [`PropGrid::parts`] and [`PropGrid::button_at`] use that square.
+//! - **Rows with texts of different sizes:** the first line of a row is as tall as its tallest
+//!   part that was given a size (the value, the label, the note, a lead icon, the button's
+//!   square when it is larger than [`BUTTON_SIZE`]); an option left unset adds nothing, so an unsized grid has the line it always had.
+//!   The baselines of the label, the value and the note are on one line, the value's, and the
+//!   icons and the button are centred on the first line. A row whose label is larger than its
+//!   value therefore has its value pushed down by the difference of the ascents.
+//!
+//! [`layout_styled`](PropGrid::layout_styled) is the numbers-only layout that knows these
+//! heights ([`RowMetrics`]); [`layout_parts`](PropGrid::layout_parts) and
+//! [`layout`](PropGrid::layout) treat the label and note as the value's size. A grid with none
+//! of the options set is laid out, drawn and handled as before, pixel for pixel; one with only
+//! tones set has the same geometry and differs in colour alone.
+//!
 //! Deliberately not here: editing a value (a settings form is `settings::pages`), sorting or
 //! collapsing groups, scrolling (put the grid in a `scrollarea`), a selection across several
 //! values, icons or controls in a value cell, and keyboard moves between rows; the grid is one
@@ -93,7 +133,7 @@
 //! `target/specimen/propgrid.png` and `propgrid-150.png`, light above dark; the link values' is
 //! `propgrid_link_sheet`, which writes `propgrid-link.png` and `propgrid-link-150.png`.
 
-use crate::controls::button::{self, Look};
+use crate::controls::button::{self, Kind, Look};
 use crate::controls::icon_button::{self, IconButton};
 use crate::gfx::{Face, Line, Painter, Rect, Rgb, Wrap, mix};
 use crate::keys::{KeyName, Mods};
@@ -126,6 +166,115 @@ pub const BUTTON_SIZE: f32 = 20.0;
 pub const PART_GAP: f32 = 8.0;
 /// The most of the value column a note takes (before the value gives way); longer is elided.
 pub const NOTE_SHARE: f32 = 0.4;
+
+/// The smallest text size the typography options accept, in logical px.
+pub const TEXT_MIN: f32 = 8.0;
+/// The largest text size the typography options accept, in logical px.
+pub const TEXT_MAX: f32 = 32.0;
+/// The smallest icon size the typography options accept, in logical px.
+pub const ICON_MIN: f32 = 8.0;
+/// The largest icon size the typography options accept, in logical px.
+pub const ICON_MAX: f32 = 32.0;
+/// The room a trailing button's square has around its glyph when the glyph's size is set: the
+/// square is the glyph plus this, and never less than [`BUTTON_SIZE`].
+pub const BUTTON_PAD: f32 = 4.0;
+
+/// A colour of the palette by its role, for the typography options of a [`PropGrid`]: looked up
+/// in the palette at draw time, so a theme or a high-contrast palette gives its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum Tone {
+    /// `pal.text`, the body colour.
+    Text,
+    /// `pal.muted`, the quiet colour the labels, notes and lead icons have by default.
+    Muted,
+    /// `pal.accent`.
+    Accent,
+}
+
+impl Tone {
+    /// The colour of this role in `pal`.
+    pub fn colour(self, pal: &Palette) -> Rgb {
+        match self {
+            Tone::Text => pal.text,
+            Tone::Muted => pal.muted,
+            Tone::Accent => pal.accent,
+        }
+    }
+}
+
+/// The height of one line of a text and where its baseline is below the line's top, in logical
+/// px; see [`Painter::text_metrics`].
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct TextMetrics {
+    /// The line's height.
+    pub height: f32,
+    /// The distance from the line's top to its baseline.
+    pub baseline: f32,
+}
+
+/// The [`TextMetrics`] of the three texts of a row, for [`PropGrid::layout_styled`].
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct RowMetrics {
+    /// The value's first line (at [`TEXT`]).
+    pub value: TextMetrics,
+    /// The label, at the grid's label size.
+    pub label: TextMetrics,
+    /// The note, at the grid's note size.
+    pub note: TextMetrics,
+}
+
+impl RowMetrics {
+    /// All three texts as one line `line_h` high with its baseline at four fifths of it: what
+    /// [`PropGrid::layout_parts`] assumes. The three being equal, nothing is shifted.
+    pub fn uniform(line_h: f32) -> RowMetrics {
+        let t = TextMetrics {
+            height: line_h,
+            baseline: finite(line_h) * 0.8,
+        };
+        RowMetrics {
+            value: t,
+            label: t,
+            note: t,
+        }
+    }
+}
+
+/// The typography options; every one `None` is the grid as it always was.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Style {
+    label_size: Option<f32>,
+    label_tone: Option<Tone>,
+    note_size: Option<f32>,
+    note_tone: Option<Tone>,
+    lead_size: Option<f32>,
+    lead_tone: Option<Tone>,
+    button_size: Option<f32>,
+    button_tone: Option<Tone>,
+}
+
+impl Style {
+    /// Whether any size is set (a tone alone changes no geometry).
+    fn sized(&self) -> bool {
+        [
+            self.label_size,
+            self.note_size,
+            self.lead_size,
+            self.button_size,
+        ]
+        .iter()
+        .any(Option::is_some)
+    }
+}
+
+/// `old` replaced by `v` clamped to `lo..=hi`, or kept when `v` is not a finite number.
+fn pick_size(old: Option<f32>, v: f32, lo: f32, hi: f32) -> Option<f32> {
+    if v.is_finite() {
+        Some(v.clamp(lo, hi))
+    } else {
+        old
+    }
+}
 
 /// What a value too long for its column does.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -174,6 +323,8 @@ pub struct PropGrid {
     btn_armed: Option<usize>,
     /// A button press not yet taken by [`PropGrid::take_button_press`].
     btn_pressed: Option<usize>,
+    /// The typography options, none set by default.
+    ty: Style,
 }
 
 /// The rectangles of a row's parts, from [`PropGrid::parts`]. Each is `None` for a part the row
@@ -274,6 +425,120 @@ impl PropGrid {
     /// The pitch from [`with_row_pitch`](Self::with_row_pitch), or `None` for [`ROW_GAP`].
     pub fn row_pitch(&self) -> Option<f32> {
         self.pitch
+    }
+
+    /// Labels at `size` logical px (clamped to [`TEXT_MIN`]..=[`TEXT_MAX`]) in place of
+    /// [`TEXT`]; the label column is measured at it. NaN and infinity are ignored. See the
+    /// module's "Typography".
+    pub fn with_label_size(mut self, size: f32) -> PropGrid {
+        self.ty.label_size = pick_size(self.ty.label_size, size, TEXT_MIN, TEXT_MAX);
+        self
+    }
+
+    /// Labels in the palette's `tone` in place of [`Tone::Muted`].
+    pub fn with_label_tone(mut self, tone: Tone) -> PropGrid {
+        self.ty.label_tone = Some(tone);
+        self
+    }
+
+    /// Notes at `size` logical px (clamped like [`with_label_size`](Self::with_label_size))
+    /// in place of [`TEXT`]. NaN and infinity are ignored.
+    pub fn with_note_size(mut self, size: f32) -> PropGrid {
+        self.ty.note_size = pick_size(self.ty.note_size, size, TEXT_MIN, TEXT_MAX);
+        self
+    }
+
+    /// Notes in the palette's `tone` in place of [`Tone::Muted`].
+    pub fn with_note_tone(mut self, tone: Tone) -> PropGrid {
+        self.ty.note_tone = Some(tone);
+        self
+    }
+
+    /// Lead icons `size` logical px across (clamped to [`ICON_MIN`]..=[`ICON_MAX`]) in place
+    /// of [`LEAD_ICON`]; the room before the label follows ([`lead_width`](Self::lead_width)).
+    /// NaN and infinity are ignored.
+    pub fn with_lead_icon_size(mut self, size: f32) -> PropGrid {
+        self.ty.lead_size = pick_size(self.ty.lead_size, size, ICON_MIN, ICON_MAX);
+        self
+    }
+
+    /// Lead icons in the palette's `tone` in place of [`Tone::Muted`].
+    pub fn with_lead_icon_tone(mut self, tone: Tone) -> PropGrid {
+        self.ty.lead_tone = Some(tone);
+        self
+    }
+
+    /// The glyph of every trailing button `size` logical px across (clamped like
+    /// [`with_lead_icon_size`](Self::with_lead_icon_size)) in place of
+    /// [`icon_button::ICON`]; the hit square follows ([`button_side`](Self::button_side)).
+    /// NaN and infinity are ignored.
+    pub fn with_button_icon_size(mut self, size: f32) -> PropGrid {
+        self.ty.button_size = pick_size(self.ty.button_size, size, ICON_MIN, ICON_MAX);
+        self
+    }
+
+    /// The glyph of every trailing button in the palette's `tone`, whatever the button's look,
+    /// in place of the button's own ink. The box keeps its hover and pressed looks.
+    pub fn with_button_icon_tone(mut self, tone: Tone) -> PropGrid {
+        self.ty.button_tone = Some(tone);
+        self
+    }
+
+    /// The label size: the one set, else [`TEXT`].
+    pub fn label_size(&self) -> f32 {
+        self.ty.label_size.unwrap_or(TEXT)
+    }
+
+    /// The label tone: the one set, else [`Tone::Muted`].
+    pub fn label_tone(&self) -> Tone {
+        self.ty.label_tone.unwrap_or(Tone::Muted)
+    }
+
+    /// The note size: the one set, else [`TEXT`].
+    pub fn note_size(&self) -> f32 {
+        self.ty.note_size.unwrap_or(TEXT)
+    }
+
+    /// The note tone: the one set, else [`Tone::Muted`].
+    pub fn note_tone(&self) -> Tone {
+        self.ty.note_tone.unwrap_or(Tone::Muted)
+    }
+
+    /// The lead icon size: the one set, else [`LEAD_ICON`].
+    pub fn lead_icon_size(&self) -> f32 {
+        self.ty.lead_size.unwrap_or(LEAD_ICON)
+    }
+
+    /// The lead icon tone: the one set, else [`Tone::Muted`].
+    pub fn lead_icon_tone(&self) -> Tone {
+        self.ty.lead_tone.unwrap_or(Tone::Muted)
+    }
+
+    /// The size of a trailing button's glyph: the one set, else [`icon_button::ICON`].
+    pub fn button_icon_size(&self) -> f32 {
+        self.ty.button_size.unwrap_or(icon_button::ICON)
+    }
+
+    /// The tone of a trailing button's glyph, or `None` for the button's own ink.
+    pub fn button_icon_tone(&self) -> Option<Tone> {
+        self.ty.button_tone
+    }
+
+    /// The room a lead icon takes before its label: [`LEAD_W`] with the icon at its default
+    /// size, else the icon's size plus the gap [`LEAD_W`] leaves after [`LEAD_ICON`] (8).
+    pub fn lead_width(&self) -> f32 {
+        self.ty
+            .lead_size
+            .map_or(LEAD_W, |s| s + (LEAD_W - LEAD_ICON))
+    }
+
+    /// The side of a trailing button's square, which is also its hit square: [`BUTTON_SIZE`], or
+    /// the glyph's size plus [`BUTTON_PAD`] when that is more. A 12 px glyph keeps the 20, a
+    /// 16 px glyph (the default) has 20, and a 24 px glyph has 28.
+    pub fn button_side(&self) -> f32 {
+        self.ty
+            .button_size
+            .map_or(BUTTON_SIZE, |s| BUTTON_SIZE.max(s + BUTTON_PAD))
     }
 
     /// What a long value does.
@@ -468,7 +733,8 @@ impl PropGrid {
 
     /// The rectangles of row `entry`'s parts in `layout`. A part the row lacks is `None`; so is
     /// everything for a heading and an entry `layout` does not hold. See the module's "Row parts"
-    /// for who gives way.
+    /// for who gives way and "Typography" for the sizes. The lead icon and the button are centred
+    /// on the row's first line; the note's cell is that line's whole height.
     pub fn parts(&self, layout: &Layout, entry: usize) -> RowParts {
         let (Some(e), Some(&place)) = (self.entries.get(entry), layout.place(entry)) else {
             return RowParts::default();
@@ -479,11 +745,12 @@ impl PropGrid {
         let line = place.label;
         let mut out = RowParts::default();
         if e.lead.is_some() {
+            let side = self.lead_icon_size();
             out.lead = Some(Rect::new(
-                line.x - LEAD_W,
-                line.cy() - LEAD_ICON / 2.0,
-                LEAD_ICON,
-                LEAD_ICON,
+                line.x - self.lead_width(),
+                line.cy() - side / 2.0,
+                side,
+                side,
             ));
         }
         let end = place.row.right();
@@ -491,9 +758,10 @@ impl PropGrid {
         let v_end = place.value.right().min(end);
         let mut right = end;
         if e.button.is_some() {
-            let w = BUTTON_SIZE.min((end - v_end).max(0.0));
+            let side = self.button_side();
+            let w = side.min((end - v_end).max(0.0));
             let x = end - w;
-            out.button = Some(Rect::new(x, line.cy() - BUTTON_SIZE / 2.0, w, BUTTON_SIZE));
+            out.button = Some(Rect::new(x, line.cy() - side / 2.0, w, side));
             right = (x - PART_GAP).max(v_end);
         }
         if has_note(e) {
@@ -652,16 +920,83 @@ impl PropGrid {
         label_widths: &[f32],
         note_widths: &[f32],
         line_h: f32,
+        value_h: impl FnMut(usize, f32) -> f32,
+    ) -> Layout {
+        let metrics = RowMetrics::uniform(line_h);
+        self.layout_styled(x, y, width, label_widths, note_widths, &metrics, value_h)
+    }
+
+    /// The height of a row's first line and how far the value is pushed down in it, from the
+    /// heights of the texts that were given a size (see the module's "Typography").
+    fn first_line(&self, e: &Entry, m: &RowMetrics) -> (f32, f32) {
+        let line_h = finite(m.value.height);
+        let vb = finite(m.value.baseline).min(line_h);
+        let (mut asc, mut desc) = (vb, line_h - vb);
+        let mut sized = false;
+        let mut texts = Vec::new();
+        if self.ty.label_size.is_some() {
+            texts.push(m.label);
+        }
+        if self.ty.note_size.is_some() && has_note(e) {
+            texts.push(m.note);
+        }
+        for t in texts {
+            let (h, b) = (finite(t.height), finite(t.baseline));
+            let b = b.min(h);
+            asc = asc.max(b);
+            desc = desc.max(h - b);
+            sized = true;
+        }
+        let mut icon = 0.0_f32;
+        if e.lead.is_some() && self.ty.lead_size.is_some() {
+            icon = icon.max(self.lead_icon_size());
+            sized = true;
+        }
+        if e.button.is_some() && self.button_side() > BUTTON_SIZE {
+            // Only a square larger than the default counts: the default one overhangs a line
+            // a little, as it always did, and a smaller glyph does not shrink it.
+            icon = icon.max(self.button_side());
+            sized = true;
+        }
+        if !sized {
+            return (line_h, 0.0);
+        }
+        let h = (asc + desc).max(icon);
+        let base = (h - (asc + desc)) / 2.0 + asc;
+        (h, base - vb)
+    }
+
+    /// [`layout_parts`](Self::layout_parts) for a grid with the typography options (see the
+    /// module's "Typography"): `metrics` holds the height and baseline of the value's, the
+    /// label's and the note's line, which [`measure`] takes from the painter. The first line of a
+    /// row is as tall as the tallest of the value and of the label, note, lead icon and button
+    /// that were given a size, the baselines of the texts are one line (the value's is pushed
+    /// down to the lowest), and a row is never shorter than that line. `label_widths` are
+    /// measured at the label size and `note_widths` at the note size. With no size set,
+    /// `metrics.label` and `metrics.note` are ignored and this is `layout_parts` with
+    /// `metrics.value.height` as the line height.
+    #[allow(clippy::too_many_arguments)]
+    pub fn layout_styled(
+        &self,
+        x: f32,
+        y: f32,
+        width: f32,
+        label_widths: &[f32],
+        note_widths: &[f32],
+        metrics: &RowMetrics,
         mut value_h: impl FnMut(usize, f32) -> f32,
     ) -> Layout {
-        let (x, y, width, line_h) = (finite_pos(x), finite_pos(y), finite(width), finite(line_h));
+        let line_h = finite(metrics.value.height);
+        let lead_w = self.lead_width();
+        let button_side = self.button_side();
+        let (x, y, width) = (finite_pos(x), finite_pos(y), finite(width));
         let widest = self
             .entries
             .iter()
             .enumerate()
             .filter(|(_, e)| !e.heading)
             .map(|(i, e)| {
-                let lead = if e.lead.is_some() { LEAD_W } else { 0.0 };
+                let lead = if e.lead.is_some() { lead_w } else { 0.0 };
                 finite(label_widths.get(i).copied().unwrap_or(0.0)) + lead
             })
             .fold(0.0, f32::max);
@@ -691,10 +1026,11 @@ impl PropGrid {
                 top += line_h + HEADING_GAP;
                 continue;
             }
+            let (band, shift) = self.first_line(e, metrics);
             let cells = columns.layout(Rect::new(x, top, width, line_h), &items);
             let (mut label, mut value) = (cells[0], cells[1]);
             if e.lead.is_some() {
-                let lead = LEAD_W.min(label.w);
+                let lead = lead_w.min(label.w);
                 label.x += lead;
                 label.w -= lead;
             }
@@ -708,20 +1044,21 @@ impl PropGrid {
                 reserve += PART_GAP + note_w.ceil();
             }
             if e.button.is_some() {
-                reserve += PART_GAP + BUTTON_SIZE;
+                reserve += PART_GAP + button_side;
             }
             value.w -= reserve.min(value.w);
             let h = match self.overflow {
                 Overflow::Wrap => finite(value_h(i, value.w)).max(line_h),
                 Overflow::Ellipsis => line_h,
             };
+            let row_h = (shift + h).max(band);
             places.push(Place {
                 entry: i,
-                row: Rect::new(x, top, width, h),
-                label: Rect::new(label.x, top, label.w, line_h),
-                value: Rect::new(value.x, top, value.w, h),
+                row: Rect::new(x, top, width, row_h),
+                label: Rect::new(label.x, top, label.w, band),
+                value: Rect::new(value.x, top + shift, value.w, h),
             });
-            top += h + row_gap;
+            top += row_h + row_gap;
         }
         let height = places.last().map_or(0.0, |p| p.row.bottom() - y);
         Layout {
@@ -902,6 +1239,7 @@ pub fn measure(
     y: f32,
     width: f32,
 ) -> Layout {
+    let (label_size, note_size) = (grid.label_size(), grid.note_size());
     let widths: Vec<f32> = grid
         .entries
         .iter()
@@ -909,7 +1247,7 @@ pub fn measure(
             if e.heading {
                 0.0
             } else {
-                p.measure(Face::Ui, TEXT, &e.label)
+                p.measure(Face::Ui, label_size, &e.label)
             }
         })
         .collect();
@@ -918,14 +1256,27 @@ pub fn measure(
         .iter()
         .map(|e| {
             if has_note(e) {
-                p.measure(Face::Ui, TEXT, note_line(e))
+                p.measure(Face::Ui, note_size, note_line(e))
             } else {
                 0.0
             }
         })
         .collect();
     let line_h = line_height(p);
-    grid.layout_parts(x, y, width, &widths, &notes, line_h, |i, w| {
+    let metrics = if grid.ty.sized() {
+        let tm = |p: &mut Painter, size: f32| {
+            let (height, baseline) = p.text_metrics(Face::Ui, size);
+            TextMetrics { height, baseline }
+        };
+        RowMetrics {
+            value: value_metrics(p),
+            label: tm(p, label_size),
+            note: tm(p, note_size),
+        }
+    } else {
+        RowMetrics::uniform(line_h)
+    };
+    grid.layout_styled(x, y, width, &widths, &notes, &metrics, |i, w| {
         let pal = &ink(pal, grid.entries[i].link, false);
         seltext::lines(p, pal, w, Face::Ui, TEXT, &grid.entries[i].value)
             .last()
@@ -1011,8 +1362,20 @@ pub fn draw(p: &mut Painter, pal: &Palette, grid: &PropGrid, layout: &Layout, fo
             continue;
         }
         let label = e.label.lines().next().unwrap_or("");
-        p.text(Face::Ui, TEXT, r.x, r.cy(), label, pal.muted, r.w);
         let v = place.value;
+        let sized = grid.ty.sized();
+        let base = if sized {
+            baseline_in_row(p, place)
+        } else {
+            0.0
+        };
+        let (ls, lc) = (grid.label_size(), grid.label_tone().colour(pal));
+        let cy = if sized {
+            aligned_cy(p, place, base, ls)
+        } else {
+            r.cy()
+        };
+        p.text(Face::Ui, ls, r.x, cy, label, lc, r.w);
         let shows = focused && grid.active == Some(place.entry);
         match grid.overflow {
             Overflow::Wrap => {
@@ -1050,22 +1413,57 @@ pub fn draw(p: &mut Painter, pal: &Palette, grid: &PropGrid, layout: &Layout, fo
     }
 }
 
+/// The metrics of a value's first line as it is drawn: the paragraph's line ([`line_height`],
+/// with its extra leading) and the baseline of the text in it, which has half of that leading
+/// above it. An ellipsized value is drawn centred in a line of that height, so the same.
+fn value_metrics(p: &mut Painter) -> TextMetrics {
+    let height = line_height(p);
+    let (natural, baseline) = p.text_metrics(Face::Ui, TEXT);
+    TextMetrics {
+        height,
+        baseline: baseline + (height - natural) / 2.0,
+    }
+}
+
+/// How far the common baseline of a sized row's texts is below the row's top: the value's own,
+/// as it was placed (pushed down by [`PropGrid::layout_styled`]).
+fn baseline_in_row(p: &mut Painter, place: &Place) -> f32 {
+    place.value.y - place.row.y + value_metrics(p).baseline
+}
+
+/// The `cy` to give [`Painter::text`] for a line of `size` whose baseline is `base` below the
+/// top of `place`'s row.
+fn aligned_cy(p: &mut Painter, place: &Place, base: f32, size: f32) -> f32 {
+    let (h, b) = p.text_metrics(Face::Ui, size);
+    place.row.y + base - b + h / 2.0
+}
+
 /// Draws the row parts of `entry` (a row without any draws nothing here): the lead icon and the
-/// note in `pal.muted`, the note right aligned and elided to its cell, and the button as
-/// [`icon_button::draw`] draws it, hovered while the pointer is over it and pressed while a press
-/// that began on it is held.
+/// note (in their tones, `pal.muted` by default, at their sizes), the note right aligned and
+/// elided to its cell and on the row's baseline, and the button as [`icon_button::draw`] draws it
+/// (hovered while the pointer is over it, pressed while a press that began on it is held), or,
+/// when its glyph has a size or a tone, the same box with that glyph.
 fn draw_parts(p: &mut Painter, pal: &Palette, grid: &PropGrid, layout: &Layout, entry: usize) {
-    let Some(e) = grid.entries.get(entry) else {
+    let (Some(e), Some(place)) = (grid.entries.get(entry), layout.place(entry)) else {
         return;
     };
     let parts = grid.parts(layout, entry);
     if let (Some(glyph), Some(r)) = (e.lead, parts.lead) {
-        p.icon(glyph, LEAD_ICON, r.cx(), r.cy(), pal.muted);
+        let c = grid.lead_icon_tone().colour(pal);
+        p.icon(glyph, grid.lead_icon_size(), r.cx(), r.cy(), c);
     }
     if let Some(r) = parts.note.filter(|r| r.w > 0.0) {
-        let text = p.elide(Face::Ui, TEXT, note_line(e), r.w);
-        let w = p.measure(Face::Ui, TEXT, &text).min(r.w);
-        p.text(Face::Ui, TEXT, r.right() - w, r.cy(), &text, pal.muted, r.w);
+        let size = grid.note_size();
+        let text = p.elide(Face::Ui, size, note_line(e), r.w);
+        let w = p.measure(Face::Ui, size, &text).min(r.w);
+        let cy = if grid.ty.sized() {
+            let base = baseline_in_row(p, place);
+            aligned_cy(p, place, base, size)
+        } else {
+            r.cy()
+        };
+        let c = grid.note_tone().colour(pal);
+        p.text(Face::Ui, size, r.right() - w, cy, &text, c, r.w);
     }
     if let (Some(b), Some(r)) = (&e.button, parts.button.filter(|r| r.w > 0.0)) {
         let hovered = grid.btn_hover == Some(entry);
@@ -1074,10 +1472,20 @@ fn draw_parts(p: &mut Painter, pal: &Palette, grid: &PropGrid, layout: &Layout, 
             pressed: hovered && grid.btn_armed == Some(entry),
             ..Look::default()
         };
-        icon_button::draw(p, pal, r, b.icon(), look);
+        if grid.ty.button_size.is_none() && grid.ty.button_tone.is_none() {
+            icon_button::draw(p, pal, r, b.icon(), look);
+        } else {
+            let (_, ink) = button::draw_box(p, pal, r, Kind::Subtle, look);
+            let c = grid.ty.button_tone.map_or(ink, |t| t.colour(pal));
+            p.icon(b.icon(), grid.button_icon_size(), r.cx(), r.cy(), c);
+        }
     }
 }
 
 #[cfg(test)]
 #[path = "propgrid_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "propgrid_type_tests.rs"]
+mod type_tests;

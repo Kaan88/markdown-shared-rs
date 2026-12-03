@@ -1013,6 +1013,25 @@ impl<'a> Painter<'a> {
         layout.width() / self.scale
     }
 
+    /// The height of one line of `face` text at `size`, and how far its baseline is below the
+    /// line's top, both in logical px (the two numbers [`text`](Self::text) centres and rounds
+    /// by). Measured on a line of "Ag", so it does not depend on what is drawn. A size that is
+    /// not a positive number gives `(0.0, 0.0)`. For a caller that lines up texts of different
+    /// sizes on one baseline.
+    pub fn text_metrics(&mut self, face: Face, size: f32) -> (f32, f32) {
+        if !(size.is_finite() && size > 0.0) {
+            return (0.0, 0.0);
+        }
+        let layout = self
+            .gfx
+            .layout(face, size * self.scale, [0, 0, 0], 0.0, "Ag");
+        let baseline = layout
+            .lines()
+            .next()
+            .map_or(layout.height() * 0.8, |l| l.metrics().baseline);
+        (layout.height() / self.scale, baseline / self.scale)
+    }
+
     /// One line centred in `r`.
     pub fn text_center(&mut self, face: Face, size: f32, r: Rect, text: &str, c: Rgb) {
         let w = self.measure(face, size, text).min(r.w);
