@@ -50,7 +50,7 @@ fn mix_alpha(old: u8, new: u8, a: u32) -> u8 {
 
 /// Mixes only unlike kinds of pixel after decoding chrome. Two chrome pixels stay marked
 /// (and keep the legacy colour mix), and the endpoints are always copied exactly.
-fn mix_pixel(mut old: [u8; 4], mut new: [u8; 4], a: u32, key: Option<&Key>) -> [u8; 4] {
+pub(crate) fn mix_pixel(mut old: [u8; 4], mut new: [u8; 4], a: u32, key: Option<&Key>) -> [u8; 4] {
     if a == 0 {
         return old;
     }
@@ -73,7 +73,7 @@ fn mix_pixel(mut old: [u8; 4], mut new: [u8; 4], a: u32, key: Option<&Key>) -> [
 }
 
 /// A fraction as parts of 256.
-fn parts(t: f32) -> u32 {
+pub(crate) fn parts(t: f32) -> u32 {
     if t.is_nan() {
         return 256;
     }
