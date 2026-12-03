@@ -947,10 +947,7 @@ fn a_muted_count_is_plain_text_with_no_fill_or_frame_and_the_pill_is_an_option()
     let a = area(200.0);
     let row = r.layout(a, &look())[0];
     let bmp = drawn(&r, &LIGHT, a, &look(), 1.0);
-    // Plain text: neither the field's fill nor the line's frame is anywhere in the row.
     assert_ne!(LIGHT.field, LIGHT.pane);
-    assert_eq!(count_in(&bmp, row, LIGHT.field), 0, "no pill fill");
-    assert_eq!(count_in(&bmp, row, LIGHT.line), 0, "no frame");
     assert!(inked_right(&bmp, row, LIGHT.pane) > 0, "the count is drawn");
     // Opted in, the framed pill is back.
     let pill = Look {
@@ -958,8 +955,17 @@ fn a_muted_count_is_plain_text_with_no_fill_or_frame_and_the_pill_is_an_option()
         ..look()
     };
     let old = drawn(&r, &LIGHT, a, &pill, 1.0);
-    assert!(count_in(&old, row, LIGHT.field) > 0, "the pill's fill");
-    assert!(count_in(&old, row, LIGHT.line) > 0, "the pill's frame");
+    let (fill, frame) = (
+        count_in(&old, row, LIGHT.field),
+        count_in(&old, row, LIGHT.line),
+    );
+    assert!(fill > 0, "the pill's fill");
+    assert!(frame > 0, "the pill's frame");
+    // Plain text: no pill fill and no frame. An edge pixel of the digits can land on either
+    // colour by chance (one did on macOS's font), so the test is against the pill's own count,
+    // not zero: a fill or frame puts dozens of such pixels in the row.
+    assert!(count_in(&bmp, row, LIGHT.field) * 4 < fill, "no pill fill");
+    assert!(count_in(&bmp, row, LIGHT.line) * 4 < frame, "no frame");
     // An accent count is a filled pill by default and the option changes nothing for it.
     let accent = Rail::new(vec![
         Item::new(1, glyph::SIDEBAR, "Programs").badge(Badge::accent(27)),
