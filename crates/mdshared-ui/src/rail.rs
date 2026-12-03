@@ -27,8 +27,8 @@
 //! `on` fill ([`tokens::selected`], which gives the accent under a high-contrast palette; set
 //! [`Look::high_contrast`] when the palette is the system's contrast theme), a
 //! 3 DIP accent rule at its leading edge and the semibold face; a row under the pointer or held
-//! has the hover or press fill. A count shows as a pill at the right of an expanded row and as a
-//! small badge on the corner of the icon of a collapsed one. The caller's own background
+//! has the hover or press fill. An accent count shows as a filled pill at the right of an expanded row and a muted one as
+//! plain muted text; a collapsed row draws none unless [`Look::collapsed_badges`]. The caller's own background
 //! ([`Background`], flat or a wash from top to bottom) is drawn first when asked for; the text
 //! and icons are the palette's `text`, so they keep their contrast over whatever the caller's
 //! background is, as long as it is one the palette's `text` reads on.
@@ -115,6 +115,21 @@ pub struct Look {
     /// [`tokens::Tokens::from_system_colors`], which is not one of the toolkit's two
     /// high-contrast palettes and so is not recognised by itself. Off by default.
     pub high_contrast: bool,
+    /// The height of the collapse row, the mockup's `.fold` (30). The other rows keep
+    /// [`Look::row_h`].
+    pub fold_h: f32,
+    /// The collapse row is drawn in the palette's muted ink, as the mockup's fold row is, not
+    /// in the text ink. On by default.
+    pub fold_muted: bool,
+    /// A collapsed row draws its count as the small badge on the corner of its icon
+    /// ([`badge_corner`]). Off by default: the mockup draws no count in the compact rail, and
+    /// the badge covers part of the icon. The count is in the row's tip and its accessible name
+    /// either way.
+    pub collapsed_badges: bool,
+    /// A muted count in an expanded row is drawn as a framed pill (the toolkit's badge), not as
+    /// plain muted text as the mockup has it. Off by default. An accent count is a filled pill
+    /// either way.
+    pub count_pill: bool,
 }
 
 impl Default for Look {
@@ -131,6 +146,10 @@ impl Default for Look {
             rule: 3.0,
             background: Background::None,
             high_contrast: false,
+            fold_h: 30.0,
+            fold_muted: true,
+            collapsed_badges: false,
+            count_pill: false,
         }
     }
 }
@@ -153,6 +172,10 @@ impl Look {
             rule: ok(self.rule, d.rule),
             background: self.background,
             high_contrast: self.high_contrast,
+            fold_h: pos(self.fold_h, d.fold_h),
+            fold_muted: self.fold_muted,
+            collapsed_badges: self.collapsed_badges,
+            count_pill: self.count_pill,
         }
     }
 }
@@ -478,19 +501,24 @@ impl Rail {
         let head = self.items.iter().filter(|it| !it.foot).count();
         let w = (area.w - 2.0 * look.pad).max(0.0);
         let x = area.x + look.pad;
-        let step = look.row_h + look.gap;
-        let foot = n - head;
-        let foot_top = area.bottom() - look.pad - foot as f32 * step + look.gap;
-        (0..n)
-            .map(|k| {
-                let y = if k < head {
-                    area.y + look.pad + k as f32 * step
-                } else {
-                    foot_top + (k - head) as f32 * step
-                };
-                Rect::new(x, y, w, look.row_h)
-            })
-            .collect()
+        let mut rects = vec![Rect::default(); n];
+        let mut y = area.y + look.pad;
+        for r in rects.iter_mut().take(head) {
+            *r = Rect::new(x, y, w, look.row_h);
+            y += look.row_h + look.gap;
+        }
+        // The foot's rows stack up from the bottom, the collapse row (shorter) lowest.
+        let mut bottom = area.bottom() - look.pad;
+        for k in (head..n).rev() {
+            let h = if k >= self.items.len() {
+                look.fold_h
+            } else {
+                look.row_h
+            };
+            rects[k] = Rect::new(x, bottom - h, w, h);
+            bottom -= h + look.gap;
+        }
+        rects
     }
 
     /// The row a point is on (its id), or `None`: outside the rail, or between rows.
@@ -615,9 +643,18 @@ impl Rail {
             .items
             .get(k)
             .map_or_else(String::new, |it| it.shortcut.clone());
+        // A collapsed row draws no count by default, so the tip says it: "Programs, 27".
+        let label = match self.items.get(k).and_then(|it| it.badge) {
+            Some(b) => format!(
+                "{}, {}",
+                self.label_of(id)?,
+                mdshared_app::fmt::count(b.count)
+            ),
+            None => self.label_of(id)?.to_owned(),
+        };
         Some(Tip {
             id,
-            label: self.label_of(id)?.to_owned(),
+            label,
             shortcut,
             anchor: Rect::new(row.x, row.y, (area.right() - row.x).max(row.w), row.h),
         })
@@ -636,9 +673,9 @@ impl Rail {
     /// row. Changes nothing and records no hits. An area that is not a finite rectangle with a
     /// positive size draws nothing.
     ///
-    /// Labels (and the count pills beside them) show while the area is wider than half way
+    /// Labels (and the counts beside them) show while the area is wider than half way
     /// between the two measures, in both directions of the move, and are cut to the room the row
-    /// has; below that the rail draws icons and corner badges only. The icons stay where they
+    /// has; below that the rail draws icons only (and corner badges if asked). The icons stay where they
     /// are, so a rail on its way does not shuffle them.
     pub fn draw(&self, p: &mut Painter, pal: &Palette, area: Rect, look: &Look) {
         if ![area.x, area.y, area.w, area.h]
@@ -671,6 +708,8 @@ impl Rail {
             let selected = self.selected == Some(id);
             let (face, colour) = if selected {
                 (Face::Semibold, ink)
+            } else if id == COLLAPSE && look.fold_muted {
+                (Face::Ui, pal.muted)
             } else {
                 (Face::Ui, pal.text)
             };
@@ -709,13 +748,25 @@ impl Rail {
                 let x = cx + look.icon / 2.0 + 12.0;
                 let mut right = row.right() - 10.0;
                 if let Some(b) = badge {
-                    let size = BadgeSize::Normal;
-                    let count = Pill::Count(b.count);
-                    let w = badge_width_sized(p, count, size);
-                    let pill =
-                        Rect::new(right - w, row.cy() - size.height() / 2.0, w, size.height());
-                    draw_badge_sized(p, bpal, pill, count, bfilled, size);
-                    right = pill.x - 8.0;
+                    if b.filled || look.count_pill {
+                        let size = BadgeSize::Normal;
+                        let count = Pill::Count(b.count);
+                        let w = badge_width_sized(p, count, size);
+                        let pill =
+                            Rect::new(right - w, row.cy() - size.height() / 2.0, w, size.height());
+                        draw_badge_sized(p, bpal, pill, count, bfilled, size);
+                        right = pill.x - 8.0;
+                    } else {
+                        // The mockup's muted count: plain text whose right edge is on the
+                        // row's padding, so counts of any width end on one line.
+                        let text = mdshared_app::fmt::count(b.count);
+                        let size = look.text - 1.5;
+                        let w = p.measure(Face::Ui, size, &text);
+                        let tone = if selected && strong { ink } else { pal.muted };
+                        let edge = row.right() - 12.0;
+                        p.text(Face::Ui, size, edge - w, row.cy(), &text, tone, w + 2.0);
+                        right = edge - w - 8.0;
+                    }
                 }
                 if let Some(label) = self.label_of(id) {
                     p.text(
@@ -728,7 +779,7 @@ impl Rail {
                         (right - x).max(0.0),
                     );
                 }
-            } else if let Some(b) = badge {
+            } else if let Some(b) = badge.filter(|_| look.collapsed_badges) {
                 let size = BadgeSize::Small;
                 let count = Pill::Count(b.count);
                 let icon = Rect::new(

@@ -160,6 +160,10 @@ fn the_look_defaults_are_the_shells_and_unusable_numbers_fall_back_to_them() {
         (200.0, 64.0, 36.0, 6.0)
     );
     assert_eq!(d.rule, 3.0);
+    // The mockup's rail: a 30 high muted fold row, no count on a collapsed icon, a muted count
+    // as plain text.
+    assert_eq!((d.fold_h, d.fold_muted), (30.0, true));
+    assert!(!d.collapsed_badges && !d.count_pill);
     let bad = Look {
         wide: f32::NAN,
         narrow: -1.0,
@@ -172,6 +176,10 @@ fn the_look_defaults_are_the_shells_and_unusable_numbers_fall_back_to_them() {
         rule: -3.0,
         background: Background::None,
         high_contrast: false,
+        fold_h: f32::NAN,
+        fold_muted: true,
+        collapsed_badges: false,
+        count_pill: false,
     };
     assert_eq!(bad.clean(), d);
     let r = sample();
@@ -187,7 +195,9 @@ fn the_head_stacks_down_from_the_top_and_the_foot_up_from_the_bottom() {
     let l = look();
     let rects = r.layout(a, &l);
     assert_eq!(rects.len(), 6);
-    for rc in &rects {
+    // The collapse row, last, is the fold row's height; the others are rows.
+    assert_eq!(rects[5].h, 30.0);
+    for rc in &rects[..5] {
         assert_eq!(rc.h, 36.0);
         assert_eq!(rc.x, l.pad);
         assert_eq!(rc.w, 200.0 - 2.0 * l.pad);
@@ -588,6 +598,9 @@ fn an_expanded_rail_has_no_tip_and_a_collapsed_one_names_the_row_with_label_and_
         "the anchor reaches the rail's edge"
     );
     assert_eq!(r.tip(a, &look(), PROGRAMS).unwrap().shortcut, "");
+    // A collapsed row draws no count, so its tip carries it, as the accessible name does.
+    assert_eq!(r.tip(a, &look(), PROGRAMS).unwrap().label, "Programs, 27");
+    assert_eq!(r.tip(a, &look(), HISTORY).unwrap().label, "History, 3");
     assert_eq!(r.tip(a, &look(), 99), None);
 }
 
@@ -836,40 +849,193 @@ fn a_rail_on_its_way_hides_its_labels_past_half_and_keeps_the_icons_where_they_a
     assert_eq!(icon_cols(&labelled), icon_cols(&bare));
 }
 
+/// How many pixels of `bmp` inside `rc` are exactly `c`.
+fn count_in(bmp: &Bitmap, rc: Rect, c: [u8; 3]) -> usize {
+    (rc.x as u32..rc.right() as u32)
+        .flat_map(|x| (rc.y as u32..rc.bottom() as u32).map(move |y| (x, y)))
+        .filter(|&(x, y)| px(bmp, x as f32, y as f32) == c)
+        .count()
+}
+
 #[test]
-fn a_badge_shows_beside_an_expanded_label_and_on_the_icon_of_a_collapsed_row() {
+fn an_accent_count_is_a_filled_pill_beside_an_expanded_label_and_no_count_shows_on_a_collapsed_icon()
+ {
     let mut r = Rail::new(vec![
         Item::new(1, glyph::SIDEBAR, "Programs"),
         Item::new(2, glyph::SIDEBAR, "Programs").badge(Badge::accent(7)),
     ]);
-    for (collapsed, w) in [(false, 200.0), (true, 64.0)] {
-        r.set_collapsed(collapsed);
-        let a = area(w);
-        let bmp = drawn(&r, &LIGHT, a, &look(), 1.0);
-        let rects = r.layout(a, &look());
-        let accent_in = |k: usize| {
-            let rc = rects[k];
-            (rc.x as u32..rc.right() as u32)
-                .flat_map(|x| (rc.y as u32..rc.bottom() as u32).map(move |y| (x, y)))
-                .filter(|&(x, y)| px(&bmp, x as f32, y as f32) == LIGHT.accent)
-                .count()
-        };
-        assert_eq!(accent_in(0), 0, "no accent in a row with no badge");
-        assert!(
-            accent_in(1) > 0,
-            "a filled badge is accent, collapsed: {collapsed}"
-        );
-    }
+    let a = area(200.0);
+    let bmp = drawn(&r, &LIGHT, a, &look(), 1.0);
+    let rects = r.layout(a, &look());
+    assert_eq!(count_in(&bmp, rects[0], LIGHT.accent), 0);
+    assert!(count_in(&bmp, rects[1], LIGHT.accent) > 0);
     let muted = Rail::new(vec![
         Item::new(2, glyph::SIDEBAR, "Programs").badge(Badge::muted(7)),
     ]);
-    let accent = Rail::new(vec![
-        Item::new(2, glyph::SIDEBAR, "Programs").badge(Badge::accent(7)),
-    ]);
-    let a = area(200.0);
     assert_ne!(
         drawn(&muted, &LIGHT, a, &look(), 1.0).pixels,
-        drawn(&accent, &LIGHT, a, &look(), 1.0).pixels
+        drawn(&r, &LIGHT, a, &look(), 1.0).pixels
+    );
+    // Collapsed, by default, nothing is drawn for the count: the row with a count and the row
+    // without are the same drawing, whatever the count's kind and size.
+    r.set_collapsed(true);
+    let a = area(64.0);
+    let rects = r.layout(a, &look());
+    let bmp = drawn(&r, &LIGHT, a, &look(), 1.0);
+    assert_eq!(count_in(&bmp, rects[1], LIGHT.accent), 0);
+    for count in [7, 27, 12_345] {
+        let mut c = Rail::new(vec![
+            Item::new(1, glyph::SIDEBAR, "Programs").badge(Badge::accent(count)),
+        ]);
+        c.set_collapsed(true);
+        let bare = Rail::new(vec![Item::new(1, glyph::SIDEBAR, "Programs")]);
+        let mut bare = bare;
+        bare.set_collapsed(true);
+        assert_eq!(
+            drawn(&c, &LIGHT, a, &look(), 1.0).pixels,
+            drawn(&bare, &LIGHT, a, &look(), 1.0).pixels,
+            "count {count}"
+        );
+    }
+}
+
+#[test]
+fn the_corner_badge_on_a_collapsed_icon_is_an_option() {
+    let mut r = Rail::new(vec![
+        Item::new(1, glyph::SIDEBAR, "Programs"),
+        Item::new(2, glyph::SIDEBAR, "Programs").badge(Badge::accent(27)),
+    ]);
+    r.set_collapsed(true);
+    let a = area(64.0);
+    let on = Look {
+        collapsed_badges: true,
+        ..look()
+    };
+    let rects = r.layout(a, &on);
+    let bmp = drawn(&r, &LIGHT, a, &on, 1.0);
+    assert_eq!(count_in(&bmp, rects[0], LIGHT.accent), 0);
+    assert!(
+        count_in(&bmp, rects[1], LIGHT.accent) > 0,
+        "the corner badge is accent"
+    );
+    assert_ne!(bmp.pixels, drawn(&r, &LIGHT, a, &look(), 1.0).pixels);
+    // The same badge is what the toolkit's corner badge puts over the icon.
+    let icon_cx = rects[1].x + (on.narrow - 2.0 * on.pad) / 2.0;
+    let row_cy = rects[1].cy();
+    let with = |l: &Look| drawn(&r, &LIGHT, a, l, 1.0);
+    let (b_on, b_off) = (with(&on), with(&look()));
+    let differs = (-10..12).any(|d| {
+        px(&b_on, icon_cx + d as f32, row_cy - 6.0) != px(&b_off, icon_cx + d as f32, row_cy - 6.0)
+    });
+    assert!(differs, "the badge reaches the icon's neighbourhood");
+}
+
+/// The pixels in the right-hand part of an expanded row that are not the row's own fill.
+fn inked_right(bmp: &Bitmap, rc: Rect, fill: [u8; 3]) -> usize {
+    let part = Rect::new(rc.right() - 40.0, rc.y, 40.0, rc.h);
+    (part.x as u32..part.right() as u32)
+        .flat_map(|x| (part.y as u32..part.bottom() as u32).map(move |y| (x, y)))
+        .filter(|&(x, y)| px(bmp, x as f32, y as f32) != fill)
+        .count()
+}
+
+#[test]
+fn a_muted_count_is_plain_text_with_no_fill_or_frame_and_the_pill_is_an_option() {
+    let r = Rail::new(vec![
+        Item::new(1, glyph::SIDEBAR, "Programs").badge(Badge::muted(27)),
+    ]);
+    let a = area(200.0);
+    let row = r.layout(a, &look())[0];
+    let bmp = drawn(&r, &LIGHT, a, &look(), 1.0);
+    // Plain text: neither the field's fill nor the line's frame is anywhere in the row.
+    assert_ne!(LIGHT.field, LIGHT.pane);
+    assert_eq!(count_in(&bmp, row, LIGHT.field), 0, "no pill fill");
+    assert_eq!(count_in(&bmp, row, LIGHT.line), 0, "no frame");
+    assert!(inked_right(&bmp, row, LIGHT.pane) > 0, "the count is drawn");
+    // Opted in, the framed pill is back.
+    let pill = Look {
+        count_pill: true,
+        ..look()
+    };
+    let old = drawn(&r, &LIGHT, a, &pill, 1.0);
+    assert!(count_in(&old, row, LIGHT.field) > 0, "the pill's fill");
+    assert!(count_in(&old, row, LIGHT.line) > 0, "the pill's frame");
+    // An accent count is a filled pill by default and the option changes nothing for it.
+    let accent = Rail::new(vec![
+        Item::new(1, glyph::SIDEBAR, "Programs").badge(Badge::accent(27)),
+    ]);
+    assert!(count_in(&drawn(&accent, &LIGHT, a, &look(), 1.0), row, LIGHT.accent) > 0);
+    assert_eq!(
+        drawn(&accent, &LIGHT, a, &look(), 1.0).pixels,
+        drawn(&accent, &LIGHT, a, &pill, 1.0).pixels
+    );
+}
+
+#[test]
+fn muted_counts_of_different_lengths_end_on_one_right_edge() {
+    let r = Rail::new(vec![
+        Item::new(1, glyph::SIDEBAR, "A").badge(Badge::muted(7)),
+        Item::new(2, glyph::SIDEBAR, "B").badge(Badge::muted(12_345)),
+    ]);
+    let a = area(200.0);
+    let bmp = drawn(&r, &LIGHT, a, &look(), 1.0);
+    let rects = r.layout(a, &look());
+    // The right-most column with any ink in each row's count area, scanning in from the row's
+    // right edge, is the same to a pixel or two (antialiasing and side bearings).
+    let edge = |rc: Rect| {
+        (rc.x as u32 + 60..rc.right() as u32)
+            .rev()
+            .find(|&x| {
+                (rc.y as u32..rc.bottom() as u32)
+                    .any(|y| px(&bmp, x as f32, y as f32) != LIGHT.pane)
+            })
+            .unwrap()
+    };
+    let (e0, e1) = (edge(rects[0]), edge(rects[1]));
+    assert!(e0.abs_diff(e1) <= 2, "{e0} vs {e1}");
+    assert!(e0 as f32 <= rects[0].right() - 10.0);
+}
+
+#[test]
+fn the_collapse_row_is_the_folds_height_and_muted_and_the_old_row_is_an_option() {
+    let r = sample();
+    let a = area(200.0);
+    let l = look();
+    let rects = r.layout(a, &l);
+    let fold = rects[5];
+    assert_eq!(fold.h, 30.0);
+    assert_eq!(fold.bottom(), 400.0 - l.pad);
+    // Hits and keys are the same rows: the fold row is found by its own middle only.
+    assert_eq!(r.hit(a, &l, fold.cx(), fold.cy()), Some(COLLAPSE));
+    assert_eq!(r.hit(a, &l, fold.cx(), fold.y - 1.0 - 4.0), Some(SETTINGS));
+    // Its ink is the muted one, and the text ink with the option off.
+    let ink_of = |l: &Look| {
+        let bmp = drawn(&r, &LIGHT, a, l, 1.0);
+        let icon_cx = fold.x + (l.narrow - 2.0 * l.pad) / 2.0;
+        (-8..9)
+            .flat_map(|dx| (-8..9).map(move |dy| (dx, dy)))
+            .map(|(dx, dy)| px(&bmp, icon_cx + dx as f32, fold.cy() + dy as f32))
+            .min_by_key(|c| c.iter().map(|&v| u32::from(v)).sum::<u32>())
+            .unwrap()
+    };
+    let muted = ink_of(&l);
+    let plain = ink_of(&Look {
+        fold_muted: false,
+        ..l
+    });
+    assert_ne!(muted, plain);
+    assert!(contrast(muted, LIGHT.pane) < contrast(plain, LIGHT.pane));
+    // The old row: 36 high, in text.
+    let old = Look {
+        fold_h: 36.0,
+        fold_muted: false,
+        ..l
+    };
+    assert_eq!(r.layout(a, &old)[5].h, 36.0);
+    // A taller fold row moves the foot rows up and a collapsed rail has the same rows.
+    assert_eq!(
+        r.layout(a, &old)[4].bottom() + old.gap,
+        r.layout(a, &old)[5].y
     );
 }
 

@@ -32,15 +32,24 @@ changed. Provisional; written on Windows and run headless there; no person has s
   because the system's contrast theme is not one of the two constants), a
   3 DIP rule at the leading edge (the accent; the ink on an accent fill, set 4 DIP in from the
   edge) and the semibold face; an accent count on a row selected in the accent is drawn inverted so
-  its pill still shows; hover and press fills are the palette's. A count is a pill at the
-  right of an expanded row (`draw_badge_sized`) and the small corner badge on the icon of a
-  collapsed one (`badge_corner`). `Look::background` is `None`, `Flat(colour)` or `Wash { top,
+  its pill still shows; hover and press fills are the palette's. An accent count is a filled pill at the
+  right of an expanded row (`draw_badge_sized`), a muted one plain muted text; a collapsed row
+  draws none (see the opt-ins below). `Look::background` is `None`, `Flat(colour)` or `Wash { top,
   bottom }` (drawn with `Painter::gradient`). Text and icons are the palette's `text` (or the
   selected ink), so they keep their contrast on whatever the caller's background is, as long as
   the background is one that `text` reads on; the module checks it for four palettes over a
   `title` to `page` wash, but a caller's own colours are the caller's to check.
+- **Follows the rev 4 mockup by default** (`.rail` CSS), each with an opt-in `Look` field for the
+  toolkit's earlier drawing. A collapsed row draws no count (`.compact .rail button>span{display:none}`);
+  the count is in the row's tip ("Programs, 27") and its accessible name, and
+  `Look::collapsed_badges` brings back the corner badge on the icon (off). A muted count in an
+  expanded row is plain muted text with its right edge 12 DIP in, no fill and no frame
+  (`.rail .badge`); `Look::count_pill` brings back the framed pill (off); an accent count is a
+  filled pill either way. The collapse row is `Look::fold_h` high (30) in the muted ink
+  (`Look::fold_muted`, on), as `.rail .fold`; `fold_h: 36.0, fold_muted: false` is the earlier
+  full row. Hits, keys and the accessible node are the same.
 - **Tips**: `tip(area, &look, id)` and `tip_shown` (the row under the pointer, else the row the
-  keyboard is on) give label, shortcut and anchor, only while collapsed; `Tip::place` hands them
+  keyboard is on) give label (with the count when the row has one), shortcut and anchor, only while collapsed; `Tip::place` hands them
   to `Bubble::tip_shortcut_beside`, to the right of the rail.
 - **Accessibility** (feature `a11y`): `Rail::a11y` adds a tab list of tabs, each named with its
   count ("Programs, 27"; large counts with the toolkit's separators), and the collapse row as a
@@ -75,12 +84,6 @@ rail (rows past the area are clipped); drag to reorder.
 - Purge's tooltip for a collapsed icon also says the page's current operation (a second line).
   `Tip` has label and shortcut only; the caller adds the line when it draws its own bubble.
   Not built.
-- Departures from the rev 4 mockup, for the owner to decide: a collapsed row's count is
-  `badge_corner`'s badge, where the mockup hides counts in the compact rail, and a two-digit
-  count grows left over the icon so "27" covers part of the 14 DIP icon (the specimens show it);
-  a muted count in an expanded row is the toolkit's framed `field` pill, where the mockup has
-  plain muted text; the collapse row is a full 36 DIP row in `text`, where the mockup's fold row
-  is 30 high and muted. Each is a small `Look` option away if the owner wants the mockup's.
 - Not run on Linux or macOS (CI will). The tests read fills and compare drawings and do not
   depend on a font's widths. Not run: Purge itself with the module, the animation on a real
   frame loop, a screen reader on the tab list.
@@ -90,6 +93,6 @@ rail (rows past the area are clipped); drag to reorder.
 On Windows: `cargo fmt --all --check`; `cargo clippy --release --workspace --all-targets -- -D
 warnings`; the same for `-p mdshared-ui` with `--features recycle,media-session,notify,a11y,host,
 term`; `cargo test --release -p mdshared-ui --features recycle,media-session,notify,a11y,host,term
-rail::` (the rail's tests including the three-plus `a11y_tests`, 54 passed and the sheet ignored);
+rail::` (the rail's tests including the three-plus `a11y_tests`, the sheet ignored);
 `bash .github/scripts/check-catalogue.sh`. Not run: the ignored sheet test again after the
 review's changes, and anything on Linux or macOS.
