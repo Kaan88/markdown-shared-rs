@@ -42,7 +42,8 @@ pub enum InputOutcome<T> {
     /// An option or an item was chosen and the list closed (a menu button's list stays open for
     /// an item that keeps it open): draw again and act on it. For a drop-down the choice is
     /// different from the one before (choosing the chosen option again is only a
-    /// [`Redraw`](Self::Redraw)). The keyboard stays on the control.
+    /// [`Redraw`](Self::Redraw), unless the drop-down was built with
+    /// [`reselect(true)`](super::Dropdown::reselect), which reports it as `Chosen` too). The keyboard stays on the control.
     Chosen(T),
 }
 
@@ -97,7 +98,8 @@ impl<T> Dropdown<T> {
     /// - **Pointer.** A left press on the field is [`Focus`](InputOutcome::Focus); the release on
     ///   it opens the list ([`Redraw`](InputOutcome::Redraw)). In the open list a press and the
     ///   release on the same row chooses it: [`Chosen`](InputOutcome::Chosen) with the new
-    ///   index, or `Redraw` when it is the option already chosen. A press anywhere else, the
+    ///   index, or `Redraw` when it is the option already chosen (`Chosen` again with
+    ///   [`reselect(true)`](Dropdown::reselect), and for any row while nothing is chosen yet). A press anywhere else, the
     ///   field and a press of another button included, closes the list with no change and is
     ///   taken, so it does not reach what is under it or open the list again. A move or a wheel
     ///   turn over the open list is taken, and nothing under it should light up.

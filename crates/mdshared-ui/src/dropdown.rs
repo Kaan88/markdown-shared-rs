@@ -68,6 +68,12 @@
 //! take their high contrast look from the palette passed in. A drop-down with no dots is
 //! drawn and laid out exactly as it was (tests compare it with frozen copies of the old code).
 //!
+//! Two more opt-ins, both off by default and then changing nothing. [`Dropdown::reselect`]:
+//! choosing the option that is already chosen is reported like a change ([`Outcome::Changed`]
+//! with the same index), for an option that opens something, such as "Custom..." and its
+//! dialog, which a user must be able to pick twice. [`Dropdown::with_placeholder`]: no option
+//! chosen at first, the closed field showing muted text until a pick ([`Dropdown::has_choice`]).
+//!
 //! Deliberately not here:
 //! - typing into the field (an editable combo box): that is [`combo`](crate::combo);
 //! - the label beside the field, which the caller draws;
@@ -160,6 +166,14 @@ pub struct Dropdown<T> {
     /// Each option's lead colour dot ([`with_dot`](Dropdown::with_dot)); always as long as
     /// `options`, all `None` unless the caller asked for dots.
     dots: Vec<Option<Rgb>>,
+    /// Choosing the chosen option again is reported ([`reselect`](Dropdown::reselect)).
+    reselect: bool,
+    /// The text the closed field shows until a choice is made
+    /// ([`with_placeholder`](Dropdown::with_placeholder)).
+    placeholder: Option<String>,
+    /// Whether an option is chosen. True from the start, unless a placeholder was given; the
+    /// first pick (or [`select`](Dropdown::select)) makes it true.
+    chosen: bool,
 }
 
 impl<T> Dropdown<T> {
@@ -180,7 +194,60 @@ impl<T> Dropdown<T> {
             menu: None,
             menu_pressed: None,
             dots,
+            reselect: false,
+            placeholder: None,
+            chosen: true,
         }
+    }
+
+    /// The same drop-down, opted in or out of reporting a re-pick. With `true`, choosing the
+    /// option that is already chosen, from the open list (a click on its row, or Enter, Space,
+    /// F4 or Alt+Up or Alt+Down on it when it is highlighted), is reported as any change is:
+    /// [`Outcome::Changed`] with its index, and with `host` [`InputOutcome::Chosen`]. The caller
+    /// can then act on it again, for instance to reopen the dialog a "Custom..." option opens.
+    /// Nothing else moves: the choice is the same, Escape, Tab and a press outside the list
+    /// still close it with [`Outcome::Closed`], and the keys of the closed field (Up, Down,
+    /// Home, End, a letter) move the choice and so never re-pick it. With `false`, the default,
+    /// choosing the chosen option closes the list with [`Outcome::Closed`] and reports no
+    /// choice, as it always has.
+    pub fn reselect(mut self, on: bool) -> Self {
+        self.reselect = on;
+        self
+    }
+
+    /// Whether a re-pick is reported ([`reselect`](Self::reselect)); false by default.
+    pub fn reselects(&self) -> bool {
+        self.reselect
+    }
+
+    /// The same drop-down with no option chosen yet: the closed field shows `text` in the muted
+    /// colour (a placeholder, as a text field has) until the user picks, or the caller calls
+    /// [`select`](Self::select). Meanwhile [`has_choice`](Self::has_choice) is false;
+    /// [`selected`](Self::selected) and [`selected_value`](Self::selected_value) are `None` and
+    /// [`selected_label`](Self::selected_label) is empty, as for a drop-down with no options; no
+    /// row of the open list is ticked or highlighted; no lead dot shows on the field; and any
+    /// pick, whichever option, is a choice and is reported ([`Outcome::Changed`]). The index the
+    /// `selected` argument of [`new`](Self::new) named is where the keys start from: with the
+    /// list closed Up and Left choose it or the option before, Down and Right the one after
+    /// it, and with the list open the first Up or Down highlights it. A disabled field draws
+    /// the placeholder faint, like any text of it. After the first choice the drop-down is an
+    /// ordinary one; there is no way to take the choice away again.
+    pub fn with_placeholder(mut self, text: impl Into<String>) -> Self {
+        self.placeholder = Some(text.into());
+        self.chosen = false;
+        self
+    }
+
+    /// The placeholder text, while it is given (it stays after a choice, unseen).
+    pub fn placeholder(&self) -> Option<&str> {
+        self.placeholder.as_deref()
+    }
+
+    /// Whether an option is chosen: true for every drop-down with options, except one given a
+    /// [placeholder](Self::with_placeholder) that nothing has been picked from yet. False when
+    /// there are no options.
+    pub fn has_choice(&self) -> bool {
+        self.chosen && !self.options.is_empty()
     }
 
     /// The same drop-down with option `i` led by a filled circle of `colour`, in the open list
@@ -222,8 +289,8 @@ impl<T> Dropdown<T> {
         self.dots.get(i).copied().flatten()
     }
 
-    /// The dot of the chosen option, which the field shows; None when it has none or there are
-    /// no options.
+    /// The dot of the chosen option, which the field shows; None when it has none, there are
+    /// no options or nothing is chosen yet.
     pub fn selected_dot(&self) -> Option<Rgb> {
         self.selected().and_then(|i| self.dot(i))
     }
@@ -259,28 +326,33 @@ impl<T> Dropdown<T> {
         self.options.get(i).map(|(_, s)| s.as_str())
     }
 
-    /// The index of the chosen option; None when there are no options.
+    /// The index of the chosen option; None when there are no options, or nothing is chosen yet
+    /// ([`with_placeholder`](Self::with_placeholder)).
     pub fn selected(&self) -> Option<usize> {
-        (!self.options.is_empty()).then_some(self.selected)
+        self.has_choice().then_some(self.selected)
     }
 
-    /// The value of the chosen option; None when there are no options.
+    /// The value of the chosen option; None when there are no options or nothing is chosen yet.
     pub fn selected_value(&self) -> Option<&T> {
-        self.value(self.selected)
+        self.selected().and_then(|i| self.value(i))
     }
 
-    /// The label of the chosen option, which the field shows; empty when there are no options.
+    /// The label of the chosen option, which the field shows; empty when there are no options or
+    /// nothing is chosen yet (the field then shows the placeholder, which is not a label).
     pub fn selected_label(&self) -> &str {
-        self.label(self.selected).unwrap_or("")
+        self.selected().and_then(|i| self.label(i)).unwrap_or("")
     }
 
     /// Chooses option `i`, for a change made elsewhere. Returns true if the choice changed; an
-    /// index past the last changes nothing. An open menu moves its tick and highlight to it.
+    /// index past the last changes nothing. Where nothing was chosen yet
+    /// ([`with_placeholder`](Self::with_placeholder)), any index is a change, even the one
+    /// [`new`](Self::new) started from. An open menu moves its tick and highlight to it.
     pub fn select(&mut self, i: usize) -> bool {
-        if i >= self.options.len() || i == self.selected {
+        if i >= self.options.len() || (i == self.selected && self.has_choice()) {
             return false;
         }
         self.selected = i;
+        self.chosen = true;
         if let Some(menu) = &mut self.menu {
             for item in &mut menu.items {
                 item.checked = item.id == i;
@@ -320,7 +392,7 @@ impl<T> Dropdown<T> {
     }
 
     /// Opens the menu under `field` and returns it: one row per option, the chosen one ticked
-    /// and highlighted, placed as [`Menu::around`] places a menu round `field` grown by
+    /// and highlighted (nothing, while [nothing is chosen](Self::has_choice)), placed as [`Menu::around`] places a menu round `field` grown by
     /// [`MENU_GAP`] above and below, but not over the field unless no row would show beside it
     /// (see the module doc), and at least as wide as `field` (up to the menu's widest). An open menu is opened again in the new place.
     /// With no options, or a `field` that is not finite or has no area, nothing opens and the
@@ -329,11 +401,9 @@ impl<T> Dropdown<T> {
         if self.options.is_empty() || !usable(field) {
             return None;
         }
-        let rows = self
-            .options
-            .iter()
-            .enumerate()
-            .map(|(k, (_, label))| Item::new(k, label.clone()).checked(k == self.selected));
+        let rows = self.options.iter().enumerate().map(|(k, (_, label))| {
+            Item::new(k, label.clone()).checked(k == self.selected && self.chosen)
+        });
         let mut menu = if self.has_dots() {
             // Dots: the menu's own lead column, shared by every row, so the labels line up.
             let marked = rows.enumerate().map(|(k, item)| match self.dots[k] {
@@ -346,7 +416,9 @@ impl<T> Dropdown<T> {
         }
         .min_width(field.w);
         menu.set_around(Around::Clear(menu_anchor(field)));
-        menu.highlight(self.selected);
+        if self.chosen {
+            menu.highlight(self.selected);
+        }
         self.pressed = false;
         self.menu_pressed = None;
         self.menu = Some(menu);
@@ -483,7 +555,7 @@ impl<T> Dropdown<T> {
 
     /// The button went up at `(x, y)`. While the menu is open, a release on the row the press
     /// went down on chooses it ([`Outcome::Changed`], or [`Outcome::Closed`] for the option
-    /// already chosen); any other release does nothing ([`Outcome::None`]). While closed, a
+    /// already chosen, unless [`reselect`](Self::reselect) is on); any other release does nothing ([`Outcome::None`]). While closed, a
     /// release on the field the press went down on opens the menu ([`Outcome::Opened`]); one
     /// elsewhere ends the press ([`Outcome::Redraw`]), and with no press it is
     /// [`Outcome::Unused`].
@@ -533,8 +605,12 @@ impl<T> Dropdown<T> {
         let chosen = self.menu.as_ref().and_then(Menu::chosen);
         self.close();
         match chosen {
-            Some(k) if k != self.selected && k < self.options.len() => {
+            Some(k)
+                if k < self.options.len()
+                    && (k != self.selected || self.reselect || !self.chosen) =>
+            {
                 self.selected = k;
+                self.chosen = true;
                 Outcome::Changed(k)
             }
             _ => Outcome::Closed,
@@ -543,6 +619,7 @@ impl<T> Dropdown<T> {
 
     /// Chooses option `k` with the menu closed.
     fn choose(&mut self, k: usize) -> Outcome {
+        // Never a re-pick: the keys of the closed field move the choice.
         if self.select(k) {
             Outcome::Changed(k)
         } else {
@@ -655,16 +732,19 @@ fn draw_at<T>(p: &mut Painter, pal: &Palette, r: Rect, dropdown: &Dropdown<T>, l
         draw_ring(p, pal, r, RADIUS);
     }
     let t = if t.is_nan() { 0.0 } else { t.clamp(0.0, 1.0) };
-    let shown = dropdown.selected_label();
+    let (shown, ghost) = match (dropdown.has_choice(), dropdown.placeholder()) {
+        (false, Some(text)) => (text, true),
+        _ => (dropdown.selected_label(), false),
+    };
     let dot = dropdown.selected_dot();
     if t <= 0.0 || t >= 1.0 {
         let colours = field_colours(pal, t >= 1.0);
-        field_in(p, pal, r, shown, colours, look.disabled, dot);
+        field_in(p, pal, r, shown, colours, look.disabled, dot, ghost);
     } else {
         let (cold_fill, cold_edge) = field_colours(pal, false);
         let (hot_fill, hot_edge) = field_colours(pal, true);
         let colours = (mix(cold_fill, hot_fill, t), mix(cold_edge, hot_edge, t));
-        field_in(p, pal, r, shown, colours, look.disabled, dot);
+        field_in(p, pal, r, shown, colours, look.disabled, dot, ghost);
     }
 }
 
@@ -684,7 +764,7 @@ fn field_colours(pal: &Palette, hot: bool) -> (Rgb, Rgb) {
 /// right; `hot` for the pointer over it or its menu open, `off` for a disabled row. The dialog's
 /// choice rows draw with this, so that both draw the same pixels.
 pub(crate) fn field(p: &mut Painter, pal: &Palette, r: Rect, shown: &str, hot: bool, off: bool) {
-    field_in(p, pal, r, shown, field_colours(pal, hot), off, None);
+    field_in(p, pal, r, shown, field_colours(pal, hot), off, None, false);
 }
 
 /// The settings form's drop-down field in a fill and an edge the caller chose
@@ -703,9 +783,10 @@ pub(crate) fn field_coloured(
     } else {
         (fill, edge)
     };
-    field_in(p, pal, r, shown, colours, false, None);
+    field_in(p, pal, r, shown, colours, false, None, false);
 }
 
+#[allow(clippy::too_many_arguments)]
 fn field_in(
     p: &mut Painter,
     pal: &Palette,
@@ -714,6 +795,7 @@ fn field_in(
     (fill, edge): (Rgb, Rgb),
     off: bool,
     dot: Option<Rgb>,
+    ghost: bool,
 ) {
     p.frame(r, RADIUS, fill, edge);
     // With a dot the text starts DOT_ROOM further right and has that much less room.
@@ -728,7 +810,13 @@ fn field_in(
         r.x + 11.0 + room,
         r.cy(),
         shown,
-        if off { pal.faint } else { pal.text },
+        if off {
+            pal.faint
+        } else if ghost {
+            pal.muted
+        } else {
+            pal.text
+        },
         r.w - 36.0 - room,
     );
     let arrow = if off { pal.faint } else { pal.muted };
@@ -753,3 +841,7 @@ mod tests;
 #[cfg(test)]
 #[path = "dropdown_dot_tests.rs"]
 mod dot_tests;
+
+#[cfg(test)]
+#[path = "dropdown_reselect_tests.rs"]
+mod reselect_tests;
