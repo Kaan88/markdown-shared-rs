@@ -263,3 +263,137 @@ fn a_disclosure_turns_by_the_motion_it_is_given() {
         "{quick:?} {plain:?} {slow:?}"
     );
 }
+
+// ---- MAIL, the envelope ------------------------------------------------------------------------
+
+/// How much of black ink a pixel of `bmp` holds, 0 for the white ground and 1 for full ink; read
+/// from the red channel, so no exact colour of an anti-aliased edge is asked for.
+fn coverage(bmp: &Bitmap, x: usize, y: usize) -> f32 {
+    let at = (y * bmp.width as usize + x) * 4;
+    1.0 - f32::from(bmp.pixels[at + 2]) / 255.0
+}
+
+/// `MAIL` at 16 px on a white 32 px page, its grid's corner at 8, 8.
+fn mail_at_16(scale: f32) -> Bitmap {
+    drawn(scale, [255, 255, 255], |p| {
+        p.icon(MAIL, 16.0, 16.0, 16.0, [0, 0, 0])
+    })
+}
+
+#[test]
+fn mail_is_in_the_list_of_icons_under_its_name() {
+    assert!(ALL.contains(&("MAIL", MAIL)));
+    assert_eq!(ALL.iter().filter(|(n, _)| *n == "MAIL").count(), 1);
+    assert!(
+        MAIL.bytes()
+            .all(|b| b" .,-+0123456789MmLlHhVvAaZz".contains(&b)),
+        "only the path commands the other icons use"
+    );
+}
+
+#[test]
+fn mail_stays_inside_the_frame_its_neighbours_use_and_is_the_same_left_and_right() {
+    let bmp = mail_at_16(1.0);
+    let (mut x0, mut x1, mut y0, mut y1) = (usize::MAX, 0, usize::MAX, 0);
+    for y in 0..32 {
+        for x in 0..32 {
+            if coverage(&bmp, x, y) > 0.3 {
+                (x0, x1) = (x0.min(x), x1.max(x));
+                (y0, y1) = (y0.min(y), y1.max(y));
+            }
+        }
+    }
+    // The grid's corner is at 8, 8: the frame runs 1.5..14.5 across and 3.5..12.5 down, the
+    // stroke 1.25 wide, so the ink is in columns 1..=14 and rows 3..=12 of the grid.
+    assert_eq!((x0 - 8, x1 - 8, y0 - 8, y1 - 8), (1, 14, 3, 12));
+    for y in 0..32 {
+        for x in 0..16 {
+            let (a, b) = (coverage(&bmp, 8 + x, y), coverage(&bmp, 8 + 15 - x, y));
+            assert!(
+                (a - b).abs() < 0.02,
+                "row {y}: column {x} against its mirror"
+            );
+        }
+    }
+}
+
+#[test]
+fn mail_has_whole_pixel_edges_at_16_px_and_a_flap_that_meets_in_the_middle() {
+    let bmp = mail_at_16(1.0);
+    // The top and bottom edges sit on half units, so each is one dark row and nothing beside it.
+    for (row, edge) in [
+        (3usize, true),
+        (12, true),
+        (2, false),
+        (13, false),
+        (4, false),
+        (11, false),
+    ] {
+        let c = coverage(&bmp, 8 + 4, 8 + row);
+        if edge {
+            assert!(c > 0.85, "row {row} is an edge: {c}");
+        } else {
+            assert!(c < 0.2, "row {row} is beside an edge: {c}");
+        }
+    }
+    // The flap's point is inked at the middle column and its rows above are clear.
+    assert!(coverage(&bmp, 8 + 7, 8 + 9) > 0.4);
+    assert!(coverage(&bmp, 8 + 7, 8 + 6) < 0.05);
+}
+
+#[test]
+fn mail_draws_at_the_sizes_and_scales_the_toolkit_uses_and_in_both_themes() {
+    for scale in [1.0, 1.5, 2.0] {
+        for size in [12.0, 16.0, 20.0] {
+            for pal in [&LIGHT, &DARK] {
+                let bmp = drawn(scale, pal.page, |p| {
+                    p.icon(MAIL, size, 16.0, 16.0, pal.text)
+                });
+                let ground = [pal.page[2], pal.page[1], pal.page[0]];
+                let inked = bmp.pixels.chunks(4).filter(|px| px[..3] != ground).count();
+                assert!(
+                    inked > 20,
+                    "scale {scale}, size {size}: {inked} pixels of ink"
+                );
+            }
+        }
+    }
+}
+
+/// The sheet a person looks at: MAIL among six neighbours at 16 and 20 px, at scale 1 and 1.5,
+/// light and dark. `cargo test -p mdshared-ui mail_sheet -- --ignored`, then open
+/// target/specimen/mail.png and mail-150.png.
+#[test]
+#[ignore]
+fn mail_sheet() {
+    let names = [
+        "MAIL",
+        "COPY",
+        "ANIMATION",
+        "TABLE",
+        "SEND",
+        "KEYBOARD",
+        "EDIT",
+    ];
+    let (w, h) = (7.0 * 44.0 + 8.0, 150.0);
+    for (scale, file) in [(1.0, "mail.png"), (1.5, "mail-150.png")] {
+        let mut bmp = Bitmap::new((w * scale) as u32, (h * scale) as u32);
+        let mut gfx = Gfx::new();
+        {
+            let mut p = Painter::new(&mut bmp, &mut gfx, scale);
+            for (half, pal) in [&LIGHT, &DARK].into_iter().enumerate() {
+                let oy = half as f32 * h / 2.0;
+                p.fill(crate::gfx::Rect::new(0.0, oy, w, h / 2.0), pal.page);
+                for (i, name) in names.iter().enumerate() {
+                    let path = ALL.iter().find(|(n, _)| n == name).unwrap().1;
+                    let cx = 30.0 + 44.0 * i as f32;
+                    p.icon(path, 16.0, cx, oy + 20.0, pal.text);
+                    p.icon(path, 20.0, cx, oy + 46.0, pal.text);
+                    p.icon(path, 16.0, cx, oy + 68.0, pal.muted);
+                }
+            }
+        }
+        let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/specimen");
+        bmp.write_png(&out.join(file)).unwrap();
+    }
+}
