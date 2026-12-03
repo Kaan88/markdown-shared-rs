@@ -6,7 +6,11 @@ use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use crate::child_window::{CaptureSource, DeviceBounds, Error, Placement, SetBounds};
 
 #[cfg(windows)]
-use self::win::{apply, capture, focus_parent, has_focus, register};
+use self::win::{apply, capture, focus_parent, has_focus, register, reveal};
+
+/// One rectangle of the window's own pixels to write: device x0, y0, x1, y1 in the parent's
+/// client area, and its pixels, `0xAARRGGBB` in rows of `x1 - x0`.
+pub(crate) type Piece = ((u32, u32, u32, u32), Vec<u32>);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct NativeChild {
@@ -60,6 +64,22 @@ impl NativeChild {
         }
     }
 
+    /// Writes `pieces` into the parent window's client area (this child's parent) straight
+    /// away, without the clip around its children that the window's present has, except that
+    /// every visible direct child of the parent that is not in `lifted` keeps its pixels. Then
+    /// flushes GDI, so the writes reach the window before any child moves. A piece whose pixels
+    /// do not fill its rectangle is skipped. False when anything failed (Windows; elsewhere,
+    /// where no child registers, nothing is written and the answer is false).
+    pub(crate) fn reveal(self, lifted: &[NativeChild], pieces: &[Piece]) -> bool {
+        #[cfg(windows)]
+        return reveal(self, lifted, pieces);
+        #[cfg(not(windows))]
+        {
+            let _ = (lifted, pieces);
+            false
+        }
+    }
+
     pub(crate) fn focus_parent(self) -> bool {
         #[cfg(windows)]
         return focus_parent(self);
@@ -83,18 +103,20 @@ mod win {
 
     use super::*;
     use crate::child_window::{capture_len, crop_rgba};
-    use windows_sys::Win32::Foundation::{HWND, RECT};
+    use windows_sys::Win32::Foundation::{HWND, POINT, RECT};
     use windows_sys::Win32::Graphics::Gdi::{
-        BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS,
-        DeleteDC, DeleteObject, GdiFlush, RGBQUAD, SelectObject,
+        BI_BITFIELDS, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CreateCompatibleDC,
+        CreateDIBSection, DCX_CACHE, DIB_RGB_COLORS, DeleteDC, DeleteObject, ExcludeClipRect,
+        GdiFlush, GetDCEx, HDC, MapWindowPoints, RGBQUAD, ReleaseDC, SRCCOPY, SelectObject,
     };
     use windows_sys::Win32::Storage::Xps::{PW_CLIENTONLY, PrintWindow};
     use windows_sys::Win32::System::Threading::GetCurrentThreadId;
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        GA_PARENT, GWL_STYLE, GetAncestor, GetClientRect, GetForegroundWindow, GetWindowLongW,
-        GetWindowThreadProcessId, IsChild, IsWindowVisible, SWP_HIDEWINDOW, SWP_NOACTIVATE,
-        SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetWindowPos, WS_CHILD,
+        GA_PARENT, GW_CHILD, GW_HWNDNEXT, GWL_STYLE, GetAncestor, GetClientRect,
+        GetForegroundWindow, GetWindow, GetWindowLongW, GetWindowRect, GetWindowThreadProcessId,
+        IsChild, IsWindowVisible, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+        SWP_NOZORDER, SWP_SHOWWINDOW, SetWindowPos, WS_CHILD,
     };
 
     const PW_RENDERFULLCONTENT: u32 = 2;
@@ -268,6 +290,153 @@ mod win {
             return false;
         }
         hide(hwnd)
+    }
+
+    /// The most direct children of the parent looked at to keep their pixels: far more than a
+    /// window has, and a bound on the walk.
+    const MOST_CHILDREN: usize = 4096;
+
+    /// A 32-bit top-down DIB's header with the colour masks softbuffer's own buffer uses, so a
+    /// revealed pixel reaches the window exactly as the present's would, alpha byte included.
+    #[repr(C)]
+    struct MaskedInfo {
+        header: BITMAPINFOHEADER,
+        masks: [RGBQUAD; 3],
+    }
+
+    pub(super) fn reveal(any: NativeChild, lifted: &[NativeChild], pieces: &[Piece]) -> bool {
+        let Ok((_, parent)) = any.handles() else {
+            return false;
+        };
+        let lifted: Vec<HWND> = lifted
+            .iter()
+            .filter_map(|c| c.handles().ok().map(|(hwnd, _)| hwnd))
+            .collect();
+        // SAFETY: parent was checked on this thread. Without DCX_USESTYLE or DCX_CLIPCHILDREN
+        // the cache DC does not clip the children out; it is released below on every path.
+        let dc = unsafe { GetDCEx(parent, null_mut(), DCX_CACHE) };
+        if dc.is_null() {
+            return false;
+        }
+        keep_children(dc, parent, &lifted);
+        let mut ok = true;
+        for piece in pieces {
+            ok &= blit(dc, piece);
+        }
+        // SAFETY: dc came from GetDCEx for parent above and is released once. GdiFlush sends
+        // this thread's batched GDI calls now, before the caller moves any child.
+        unsafe {
+            GdiFlush();
+            ReleaseDC(parent, dc);
+        }
+        ok
+    }
+
+    /// Takes every visible direct child of `parent` that is not in `lifted` out of `dc`'s clip,
+    /// so a reveal leaves its pixels alone.
+    fn keep_children(dc: HDC, parent: HWND, lifted: &[HWND]) {
+        // SAFETY: parent was checked on this thread. GetWindow, IsWindowVisible and
+        // GetWindowRect only read the window list and write the local RECT; MapWindowPoints
+        // writes the two POINTs of that RECT, which is laid out as two POINTs. ExcludeClipRect
+        // changes only the clip of dc, a DC of parent this thread holds. No call here sends a
+        // message, so the list does not change while it is walked; the walk is bounded anyway.
+        unsafe {
+            let mut child = GetWindow(parent, GW_CHILD);
+            let mut seen = 0;
+            while !child.is_null() && seen < MOST_CHILDREN {
+                if !lifted.contains(&child) && IsWindowVisible(child) != 0 {
+                    let mut r = RECT {
+                        left: 0,
+                        top: 0,
+                        right: 0,
+                        bottom: 0,
+                    };
+                    if GetWindowRect(child, &mut r) != 0 {
+                        MapWindowPoints(null_mut(), parent, (&raw mut r).cast::<POINT>(), 2);
+                        ExcludeClipRect(dc, r.left, r.top, r.right, r.bottom);
+                    }
+                }
+                child = GetWindow(child, GW_HWNDNEXT);
+                seen += 1;
+            }
+        }
+    }
+
+    /// Copies one piece into `dc` the way softbuffer presents: a 32-bit DIB section with
+    /// softbuffer's masks, selected into a memory DC, `BitBlt` with `SRCCOPY`.
+    fn blit(dc: HDC, piece: &Piece) -> bool {
+        let ((x0, y0, x1, y1), ref pixels) = *piece;
+        let (Some(w), Some(h)) = (x1.checked_sub(x0), y1.checked_sub(y0)) else {
+            return false;
+        };
+        let (Ok(x), Ok(y), Ok(wi), Ok(hi)) = (
+            i32::try_from(x0),
+            i32::try_from(y0),
+            i32::try_from(w),
+            i32::try_from(h),
+        ) else {
+            return false;
+        };
+        let len = w as usize * h as usize;
+        if len == 0 || pixels.len() != len {
+            return false;
+        }
+        let quad = |red, green, blue| RGBQUAD {
+            rgbBlue: blue,
+            rgbGreen: green,
+            rgbRed: red,
+            rgbReserved: 0,
+        };
+        let info = MaskedInfo {
+            header: BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: wi,
+                biHeight: -hi,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_BITFIELDS,
+                biSizeImage: 0,
+                biXPelsPerMeter: 0,
+                biYPelsPerMeter: 0,
+                biClrUsed: 0,
+                biClrImportant: 0,
+            },
+            masks: [quad(0xff, 0, 0), quad(0, 0xff, 0), quad(0, 0, 0xff)],
+        };
+        // SAFETY: the memory DC is compatible with dc, which this thread holds. `info` is a
+        // BITMAPINFOHEADER followed by the three masks BI_BITFIELDS reads. The DIB holds
+        // exactly `len` 32-bit pixels (checked against `pixels` above), written before the
+        // BitBlt reads them. The DC and the DIB are local, restored and freed on every path.
+        unsafe {
+            let mem = CreateCompatibleDC(dc);
+            if mem.is_null() {
+                return false;
+            }
+            let mut bits: *mut c_void = null_mut();
+            let dib = CreateDIBSection(
+                mem,
+                (&raw const info).cast::<BITMAPINFO>(),
+                DIB_RGB_COLORS,
+                &mut bits,
+                null_mut(),
+                0,
+            );
+            let mut done = false;
+            if !dib.is_null() && !bits.is_null() {
+                let old = SelectObject(mem, dib);
+                if !old.is_null() && old as isize != -1 {
+                    bits.cast::<u32>()
+                        .copy_from_nonoverlapping(pixels.as_ptr(), len);
+                    done = BitBlt(dc, x, y, wi, hi, mem, 0, 0, SRCCOPY) != 0;
+                    SelectObject(mem, old);
+                }
+            }
+            DeleteDC(mem);
+            if !dib.is_null() {
+                DeleteObject(dib);
+            }
+            done
+        }
     }
 
     pub(super) fn capture(

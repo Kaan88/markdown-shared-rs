@@ -14,6 +14,7 @@ use super::input::clean_scale;
 use super::timers::NamedTimers;
 use crate::frost;
 use crate::gfx::{Gfx, Rect};
+use crate::platform::child_window::Piece;
 
 /// The most pieces a frame keeps before it falls back to their union. Every `request_redraw`
 /// adds a piece when the application draws regions, and a window left minimized or hidden for
@@ -437,6 +438,42 @@ pub(super) fn copy_rect(
             *d = u32::from_le_bytes(*px);
         }
     }
+}
+
+/// The device rectangle `r` (x0, y0, x1, y1) of `bmp`, cut to the bitmap, and its pixels as a
+/// block of their own: `0xAARRGGBB` in rows of the cut rectangle's width, with the frosted
+/// chrome's flat colour taken out by `key` ([`frost::key_out`]). These are the values
+/// [`present`] writes to the window for that rectangle. `None` when nothing of `r` is in the
+/// bitmap.
+pub(super) fn rect_pixels(
+    bmp: &Bitmap,
+    r: (u32, u32, u32, u32),
+    key: Option<&frost::Key>,
+) -> Option<Piece> {
+    let (w, h) = (bmp.width as usize, bmp.height as usize);
+    if bmp.pixels.len() < w * h * 4 {
+        return None;
+    }
+    let (x0, y0) = (r.0 as usize, r.1 as usize);
+    let (x1, y1) = ((r.2 as usize).min(w), (r.3 as usize).min(h));
+    if x0 >= x1 || y0 >= y1 {
+        return None;
+    }
+    let width = x1 - x0;
+    let mut out = Vec::with_capacity(width * (y1 - y0));
+    for y in y0..y1 {
+        let row = &bmp.pixels[(y * w + x0) * 4..(y * w + x1) * 4];
+        out.extend(
+            row.as_chunks::<4>()
+                .0
+                .iter()
+                .map(|px| u32::from_le_bytes(*px)),
+        );
+    }
+    if let Some(key) = key {
+        frost::key_out(key, &mut out, width, (0, 0, width, y1 - y0));
+    }
+    Some(((r.0, r.1, x1 as u32, y1 as u32), out))
 }
 
 /// Copies the device rectangles `devs` of `bmp` to the window and presents them: the whole

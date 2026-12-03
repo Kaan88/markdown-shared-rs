@@ -32,6 +32,10 @@ fn main() {
         control: Weak<platform::Control>,
         bounds: RefCell<Vec<DeviceBounds>>,
         shown: RefCell<Vec<bool>>,
+        /// At each hide, the parent's own pixel a quarter into the slot being left (clear of
+        /// the button's caption): by then the host must have written that frame's picture
+        /// there, under the child.
+        under: RefCell<Vec<Option<u32>>>,
         fail: Cell<bool>,
     }
 
@@ -47,6 +51,13 @@ fn main() {
 
         fn set_visible(&self, shown: bool) {
             self.shown.borrow_mut().push(shown);
+            if !shown {
+                let b = self.bounds.borrow().last().copied();
+                let under = b
+                    .zip(self.control.upgrade())
+                    .and_then(|(b, c)| c.parent_pixel(b.x + b.width / 4, b.y + b.height / 4));
+                self.under.borrow_mut().push(under);
+            }
         }
     }
 
@@ -57,6 +68,8 @@ fn main() {
         captures: Option<[Image; 2]>,
         stage: u8,
         shot: Option<PathBuf>,
+        /// The scrim frame's own pixel a quarter into B's slot, as `0x00BBGGRR`.
+        scrim_under_b: Option<u32>,
     }
 
     fn slots(size: (f32, f32), moved: bool) -> [Rect; 3] {
@@ -113,6 +126,7 @@ fn main() {
                 control: Rc::downgrade(&b),
                 bounds: RefCell::default(),
                 shown: RefCell::default(),
+                under: RefCell::default(),
                 fail: Cell::default(),
             });
             assert_eq!(
@@ -187,6 +201,15 @@ fn main() {
                         children[0].1.visible(),
                         "a parked child keeps its visible style"
                     );
+                    // The hide happened inside the scrim frame, after the host had written that
+                    // frame's pixels under B and before its present: the window already held
+                    // the scrim there, not B's own pixels or an older frame.
+                    let want = self.scrim_under_b.expect("the scrim frame was drawn");
+                    assert_eq!(
+                        probe.under.borrow().first().copied().flatten(),
+                        Some(want),
+                        "the frame's pixels were under B before it was hidden"
+                    );
                     let (_, _, right, bottom) = children[0].1.bounds();
                     assert_eq!((right, bottom), (0, 0));
                     assert_eq!(
@@ -225,7 +248,7 @@ fn main() {
                         );
                     }
                     println!(
-                        "Placed two children, moved one, captured both, parked/hidden and restored them. Adapter bounds, visibility and failure hide passed."
+                        "Placed two children, moved one, captured both, parked/hidden and restored them. Adapter bounds, visibility, the frame's pixels under a hidden child and failure hide passed."
                     );
                     cx.exit();
                     return;
@@ -282,6 +305,13 @@ fn main() {
                     p.image(&img.rgba, img.width, img.height, r, 0.0, 1.0);
                 }
                 overlay::draw_backdrop(p, &LIGHT, w, h);
+                let b = physical(rects[1], cx.scale());
+                let (x, y) = ((b.x + b.width / 4) as usize, (b.y + b.height / 4) as usize);
+                let at = (y * p.bmp.width as usize + x) * 4;
+                self.scrim_under_b =
+                    p.bmp.pixels.get(at..at + 3).map(|px| {
+                        u32::from(px[2]) | u32::from(px[1]) << 8 | u32::from(px[0]) << 16
+                    });
                 let card = Rect::new((w - 350.0) / 2.0, h - 114.0, 350.0, 84.0);
                 overlay::draw_dialog_card(p, &LIGHT, card);
                 p.text(
