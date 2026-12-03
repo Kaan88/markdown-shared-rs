@@ -3,6 +3,7 @@
 use std::borrow::Cow;
 
 use super::TextField;
+use crate::textarea::MenuAction;
 use crate::textarea::history::Kind;
 use crate::{menu::Item, platform};
 
@@ -20,6 +21,33 @@ pub enum ContextAction {
     SelectAll,
 }
 
+impl From<ContextAction> for MenuAction {
+    /// The [`MenuAction`] of the same name: the four clipboard rows are the same rows in the
+    /// text area's menu and in the field's [edit menu](TextField::edit_menu).
+    fn from(action: ContextAction) -> MenuAction {
+        match action {
+            ContextAction::Cut => MenuAction::Cut,
+            ContextAction::Copy => MenuAction::Copy,
+            ContextAction::Paste => MenuAction::Paste,
+            ContextAction::SelectAll => MenuAction::SelectAll,
+        }
+    }
+}
+
+impl MenuAction {
+    /// The [`ContextAction`] of the same name: `None` for Undo and Redo, which the closed
+    /// [`ContextAction`] has no variant for.
+    pub fn context(self) -> Option<ContextAction> {
+        match self {
+            MenuAction::Cut => Some(ContextAction::Cut),
+            MenuAction::Copy => Some(ContextAction::Copy),
+            MenuAction::Paste => Some(ContextAction::Paste),
+            MenuAction::SelectAll => Some(ContextAction::SelectAll),
+            MenuAction::Undo | MenuAction::Redo => None,
+        }
+    }
+}
+
 /// Maximum UTF-8 byte length before cleaning: the first line for keyboard or secret
 /// menu Paste, the whole clipboard text for ordinary menu Paste.
 pub const MAX_PASTE_BYTES: usize = 64 * 1024;
@@ -28,22 +56,28 @@ pub const MAX_PASTE_BYTES: usize = 64 * 1024;
 /// [`TextField::context_menu_labelled`] and [`FieldInput`](super::FieldInput) put on its rows.
 /// [`EditLabels::ENGLISH`] (also the [`Default`]) is the words [`TextField::context_menu`] has
 /// always used. The fields are private so that an item added to the menu later (Undo, Delete)
-/// can come with a builder method instead of breaking every application that makes one.
+/// can come with a builder method instead of breaking every application that makes one: Undo
+/// and Redo came that way, as [`undo_words`](EditLabels::undo_words).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EditLabels {
     cut: Cow<'static, str>,
     copy: Cow<'static, str>,
     paste: Cow<'static, str>,
     select_all: Cow<'static, str>,
+    undo: Cow<'static, str>,
+    redo: Cow<'static, str>,
 }
 
 impl EditLabels {
-    /// "Cut", "Copy", "Paste", "Select all".
+    /// "Cut", "Copy", "Paste", "Select all", and "Undo" and "Redo" for the
+    /// [edit menu](TextField::edit_menu).
     pub const ENGLISH: EditLabels = EditLabels {
         cut: Cow::Borrowed("Cut"),
         copy: Cow::Borrowed("Copy"),
         paste: Cow::Borrowed("Paste"),
         select_all: Cow::Borrowed("Select all"),
+        undo: Cow::Borrowed("Undo"),
+        redo: Cow::Borrowed("Redo"),
     };
 
     /// The four words in the menu's order: Cut, Copy, Paste, Select all. A word may carry an
@@ -60,7 +94,27 @@ impl EditLabels {
             copy: copy.into(),
             paste: paste.into(),
             select_all: select_all.into(),
+            ..EditLabels::ENGLISH
         }
+    }
+
+    /// The same labels with the words of the edit menu's Undo and Redo rows (the menu of
+    /// [`TextField::edit_menu_labelled`]). They are "Undo" and "Redo" until this is called,
+    /// the words [`TextArea`](crate::textarea::TextArea)'s menu uses. A word may carry an access
+    /// key as the others do (`"&Geri al"`); an empty word is kept as given.
+    pub fn undo_words(
+        mut self,
+        undo: impl Into<Cow<'static, str>>,
+        redo: impl Into<Cow<'static, str>>,
+    ) -> EditLabels {
+        self.undo = undo.into();
+        self.redo = redo.into();
+        self
+    }
+
+    /// The words of the Undo and Redo rows, in that order.
+    pub fn undo_redo(&self) -> (&str, &str) {
+        (&self.undo, &self.redo)
     }
 
     /// The word for `action`.
@@ -164,6 +218,39 @@ impl TextField {
         self.apply_with(action, &mut SystemClipboard)
     }
 
+    /// The items of the field's edit menu with Undo and Redo, in [`MenuAction`], the text
+    /// area's menu type, for a [`crate::menu::Menu`] or [`crate::submenu::Cascade`]: Undo and
+    /// Redo, then (after a separator) Cut, Copy, Paste, and (after another) Select all, the
+    /// grouping of [`TextArea::context_menu`](crate::textarea::TextArea::context_menu). Call it
+    /// when opening the menu. Cut, Copy, Paste and Select all are enabled exactly as
+    /// [`context_menu`](Self::context_menu) enables them (a secret field never offers Cut or
+    /// Copy). Undo and Redo follow [`can_undo`](Self::can_undo) and
+    /// [`can_redo`](Self::can_redo), so they are disabled while the field is secret. No row
+    /// carries a shortcut hint.
+    ///
+    /// A field with undo off ([`has_undo`](Self::has_undo)) has no Undo and Redo rows at all,
+    /// not disabled ones: the menu is then the four rows of `context_menu`, with the same
+    /// enabling and no separators, under [`MenuAction`]. [`ContextAction`] is closed, so this is
+    /// a second menu beside the first, which is unchanged. Pass the chosen item to
+    /// [`apply_edit_action`](Self::apply_edit_action).
+    pub fn edit_menu(&self) -> Vec<Item<MenuAction>> {
+        self.edit_menu_labelled(&EditLabels::ENGLISH)
+    }
+
+    /// [`edit_menu`](Self::edit_menu) with the items worded by `labels`, Undo and Redo by
+    /// [`EditLabels::undo_words`]. The rows, their order and which are enabled are the same.
+    pub fn edit_menu_labelled(&self, labels: &EditLabels) -> Vec<Item<MenuAction>> {
+        self.edit_menu_labelled_with(labels, &mut SystemClipboard)
+    }
+
+    /// Applies an item chosen from the [edit menu](Self::edit_menu), checking again that it is
+    /// allowed. Undo and Redo are [`undo`](Self::undo) and [`redo`](Self::redo); the other four
+    /// are exactly [`apply_context_action`](Self::apply_context_action). True when the text
+    /// changed, a selection was made or text was copied successfully.
+    pub fn apply_edit_action(&mut self, action: MenuAction) -> bool {
+        self.edit_with(action, &mut SystemClipboard)
+    }
+
     fn context_menu_with(&self, clipboard: &mut impl Clipboard) -> Vec<Item<ContextAction>> {
         self.context_menu_labelled_with(&EditLabels::ENGLISH, clipboard)
     }
@@ -173,16 +260,72 @@ impl TextField {
         labels: &EditLabels,
         clipboard: &mut impl Clipboard,
     ) -> Vec<Item<ContextAction>> {
-        use ContextAction::*;
+        // The four rows without Undo and Redo, which carry no separators: the menu as it
+        // always was, built by the same code as the edit menu's.
+        self.edit_rows(labels, clipboard, false)
+            .into_iter()
+            .filter_map(|row| {
+                Some(Item {
+                    id: row.id.context()?,
+                    label: row.label,
+                    hint: row.hint,
+                    icon: row.icon,
+                    enabled: row.enabled,
+                    checked: row.checked,
+                    checkable: row.checkable,
+                    separator_before: row.separator_before,
+                })
+            })
+            .collect()
+    }
+
+    /// The one place the edit rows are built. With `undo_rows`, Undo and Redo come first and
+    /// the rows are grouped as [`TextArea`](crate::textarea::TextArea)'s menu groups them (a
+    /// separator before Cut and before Select all); without, the four rows have no separators,
+    /// as [`context_menu`](Self::context_menu) always drew them.
+    fn edit_rows(
+        &self,
+        labels: &EditLabels,
+        clipboard: &mut impl Clipboard,
+        undo_rows: bool,
+    ) -> Vec<Item<MenuAction>> {
+        use MenuAction::*;
         let can_copy = self.selection_for_export().is_some();
         let can_paste = clipboard.may_have_text();
-        let item = |action| Item::new(action, labels.label(action));
-        vec![
-            item(Cut).enabled(can_copy),
-            item(Copy).enabled(can_copy),
-            item(Paste).enabled(can_paste),
-            item(SelectAll).enabled(!self.is_empty()),
-        ]
+        let word = |action: ContextAction| labels.label(action).to_owned();
+        let mut rows = Vec::with_capacity(6);
+        if undo_rows {
+            let (undo, redo) = labels.undo_redo();
+            rows.push(Item::new(Undo, undo).enabled(self.can_undo()));
+            rows.push(Item::new(Redo, redo).enabled(self.can_redo()));
+        }
+        rows.push(Item::new(Cut, word(ContextAction::Cut)).enabled(can_copy));
+        rows.push(Item::new(Copy, word(ContextAction::Copy)).enabled(can_copy));
+        rows.push(Item::new(Paste, word(ContextAction::Paste)).enabled(can_paste));
+        rows.push(Item::new(SelectAll, word(ContextAction::SelectAll)).enabled(!self.is_empty()));
+        if undo_rows {
+            rows[2].separator_before = true;
+            rows[5].separator_before = true;
+        }
+        rows
+    }
+
+    pub(super) fn edit_menu_labelled_with(
+        &self,
+        labels: &EditLabels,
+        clipboard: &mut impl Clipboard,
+    ) -> Vec<Item<MenuAction>> {
+        self.edit_rows(labels, clipboard, self.has_undo())
+    }
+
+    pub(super) fn edit_with(&mut self, action: MenuAction, clipboard: &mut impl Clipboard) -> bool {
+        match action {
+            MenuAction::Undo => self.undo(),
+            MenuAction::Redo => self.redo(),
+            other => other
+                .context()
+                .is_some_and(|action| self.apply_with(action, clipboard)),
+        }
     }
 
     pub(super) fn apply_with(
@@ -617,6 +760,203 @@ mod tests {
             assert_eq!(f.text(), "secret");
             assert_eq!(f.selected_text(), "secret");
         }
+    }
+
+    type Parts = Vec<(MenuAction, String, bool, bool)>;
+
+    fn edit_parts(f: &TextField, labels: &EditLabels, clipboard: &mut Fake) -> Parts {
+        f.edit_menu_labelled_with(labels, clipboard)
+            .into_iter()
+            .map(|r| (r.id, r.label, r.enabled, r.separator_before))
+            .collect()
+    }
+
+    fn typed_field(secret: bool) -> TextField {
+        let mut f = TextField::new();
+        f.set_undo(true);
+        f.insert("Jane");
+        f.set_secret(secret);
+        f
+    }
+
+    #[test]
+    fn with_undo_off_the_edit_menu_is_todays_four_rows_under_menu_action() {
+        let states: [(&str, bool, bool, Option<&str>); 5] = [
+            ("", false, false, None),
+            ("Jane", false, false, Some("x")),
+            ("Jane", true, false, None),
+            ("Jane", true, false, Some("x")),
+            ("hunter2", true, true, Some("x")),
+        ];
+        for (text, select, secret, clip) in states {
+            let mut f = TextField::new();
+            f.set_text(text);
+            f.set_secret(secret);
+            if select {
+                f.select_all();
+            }
+            assert!(!f.has_undo());
+            let mut clipboard = Fake {
+                text: clip.map(str::to_owned),
+                ..Fake::default()
+            };
+            let old: Parts = old_rows(&f, &mut clipboard)
+                .into_iter()
+                .map(|r| (r.id.into(), r.label, r.enabled, r.separator_before))
+                .collect();
+            assert_eq!(old.len(), 4);
+            assert!(old.iter().all(|r| !r.3), "today's menu has no separators");
+            assert_eq!(edit_parts(&f, &EditLabels::ENGLISH, &mut clipboard), old);
+        }
+    }
+
+    #[test]
+    fn with_undo_on_the_edit_menu_has_the_text_areas_six_rows_and_separators() {
+        let mut clipboard = Fake::default();
+        let f = typed_field(false);
+        let rows = edit_parts(&f, &EditLabels::ENGLISH, &mut clipboard);
+        let shape: Vec<_> = rows.iter().map(|r| (r.0, r.1.as_str(), r.3)).collect();
+        assert_eq!(
+            shape,
+            [
+                (MenuAction::Undo, "Undo", false),
+                (MenuAction::Redo, "Redo", false),
+                (MenuAction::Cut, "Cut", true),
+                (MenuAction::Copy, "Copy", false),
+                (MenuAction::Paste, "Paste", false),
+                (MenuAction::SelectAll, "Select all", true),
+            ]
+        );
+        // The same ids, words and separators as the text area's own menu.
+        let mut area = crate::textarea::TextArea::new();
+        area.insert("Jane");
+        let theirs: Vec<_> = area
+            .context_menu()
+            .into_iter()
+            .map(|r| (r.id, r.label, r.separator_before))
+            .collect();
+        let ours: Vec<_> = rows.iter().map(|r| (r.0, r.1.clone(), r.3)).collect();
+        assert_eq!(ours, theirs);
+        assert!(f.edit_menu().iter().all(|r| r.hint.is_empty()));
+    }
+
+    #[test]
+    fn edit_menu_enabling_follows_undo_selection_clipboard_and_secrecy() {
+        let en = |f: &TextField, clip: Option<&str>| -> Vec<MenuAction> {
+            let mut clipboard = Fake {
+                text: clip.map(str::to_owned),
+                ..Fake::default()
+            };
+            edit_parts(f, &EditLabels::ENGLISH, &mut clipboard)
+                .into_iter()
+                .filter(|r| r.2)
+                .map(|r| r.0)
+                .collect()
+        };
+        use MenuAction::*;
+        // Empty: nothing to undo, select, copy; Paste only when the clipboard has text.
+        let mut f = TextField::new();
+        f.set_undo(true);
+        assert!(en(&f, None).is_empty());
+        assert_eq!(en(&f, Some("x")), [Paste]);
+        // Typed: Undo and Select all.
+        f.insert("Jane");
+        assert_eq!(en(&f, None), [Undo, SelectAll]);
+        assert_eq!(en(&f, Some("x")), [Undo, Paste, SelectAll]);
+        // Selected: Cut and Copy too.
+        f.select_all();
+        assert_eq!(en(&f, Some("x")), [Undo, Cut, Copy, Paste, SelectAll]);
+        // After an undo, Redo is on and Undo is off.
+        assert!(f.apply_edit_action(Undo));
+        assert_eq!(en(&f, None), [Redo]);
+        // Secret: no Undo or Redo (both disabled), no Cut or Copy, Paste and Select all stay.
+        let secret = typed_field(true);
+        assert_eq!(en(&secret, Some("x")), [Paste, SelectAll]);
+        let mut selected = typed_field(true);
+        selected.select_all();
+        assert_eq!(en(&selected, Some("x")), [Paste, SelectAll]);
+        let rows = selected.edit_menu();
+        assert_eq!(rows.len(), 6, "disabled, not left out, while undo is on");
+    }
+
+    #[test]
+    fn apply_edit_action_undoes_redoes_and_otherwise_acts_as_apply_context_action() {
+        use MenuAction::*;
+        let mut f = TextField::new();
+        f.set_undo(true);
+        f.insert("abc");
+        assert!(f.apply_edit_action(Undo));
+        assert_eq!(f.text(), "");
+        assert!(!f.apply_edit_action(Undo));
+        assert!(f.apply_edit_action(Redo));
+        assert_eq!(f.text(), "abc");
+        assert!(!f.apply_edit_action(Redo));
+        assert!(f.apply_edit_action(SelectAll));
+        assert_eq!(f.selected_text(), "abc");
+        // Undo and Redo are refused in a secret field and with undo off.
+        let mut secret = typed_field(true);
+        assert!(!secret.apply_edit_action(Undo) && !secret.apply_edit_action(Redo));
+        let mut plain = TextField::new();
+        plain.set_text("abc");
+        assert!(!plain.apply_edit_action(Undo));
+        assert!(plain.apply_edit_action(SelectAll));
+        // The four clipboard rows give what apply_with gives.
+        let _clipboard = paste_fixture("zz");
+        assert!(plain.apply_edit_action(Paste));
+        assert_eq!(plain.text(), "zz");
+        assert!(!TextField::new().apply_edit_action(Cut));
+    }
+
+    #[test]
+    fn menu_action_and_context_action_convert_both_ways() {
+        for action in [Cut, Copy, Paste, SelectAll] {
+            let menu = MenuAction::from(action);
+            assert_eq!(menu.context(), Some(action));
+            assert_eq!(format!("{menu:?}"), format!("{action:?}"));
+        }
+        assert_eq!(MenuAction::Undo.context(), None);
+        assert_eq!(MenuAction::Redo.context(), None);
+    }
+
+    #[test]
+    fn undo_words_default_to_english_and_change_only_the_two_rows() {
+        assert_eq!(EditLabels::ENGLISH.undo_redo(), ("Undo", "Redo"));
+        assert_eq!(EditLabels::default().undo_redo(), ("Undo", "Redo"));
+        let four = EditLabels::new("Kes", "Kopyala", "Yapıştır", "Tümünü seç");
+        assert_eq!(four.undo_redo(), ("Undo", "Redo"));
+        let tr = four.clone().undo_words("Geri al", String::from("Yinele"));
+        assert_eq!(tr.undo_redo(), ("Geri al", "Yinele"));
+        for action in [Cut, Copy, Paste, SelectAll] {
+            assert_eq!(tr.label(action), four.label(action));
+        }
+        assert_ne!(tr, four);
+        assert_eq!(tr.clone(), tr);
+        let mut clipboard = Fake::default();
+        let words: Vec<_> = edit_parts(&typed_field(false), &tr, &mut clipboard)
+            .into_iter()
+            .map(|r| r.1)
+            .collect();
+        assert_eq!(
+            words,
+            [
+                "Geri al",
+                "Yinele",
+                "Kes",
+                "Kopyala",
+                "Yapıştır",
+                "Tümünü seç"
+            ]
+        );
+        // Words that are not given stay English in the edit menu, and the empty word is kept.
+        let rows = typed_field(false).edit_menu_labelled(&EditLabels::ENGLISH.undo_words("", ""));
+        assert_eq!((rows[0].label.as_str(), rows[1].label.as_str()), ("", ""));
+        // The four-row menu is untouched by the undo words.
+        let mut f = TextField::new();
+        f.set_text("x");
+        assert_eq!(
+            row_parts(f.context_menu_labelled_with(&tr, &mut clipboard)).len(),
+            4
+        );
     }
 
     fn ctrl(f: &mut TextField, key: char, clipboard: &mut Fake) -> Option<bool> {

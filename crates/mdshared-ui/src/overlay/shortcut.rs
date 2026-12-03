@@ -10,9 +10,10 @@
 //! shortcut list, where there is room for them.
 //!
 //! Deliberately not here: wrapping (a tip with a shortcut is one line; use
-//! [`Bubble::tip_wrapped`] for a paragraph) and placement beside an anchor.
+//! [`Bubble::tip_wrapped`] for a paragraph). Placement beside an anchor is
+//! [`Bubble::tip_shortcut_beside`], which uses [`beside`], the geometry of [`Bubble::tip_beside`].
 
-use super::{Bubble, Kind};
+use super::{Bubble, Kind, Side, beside};
 use crate::anim::pop;
 use crate::gfx::{Face, Painter, Rect};
 use crate::layout::MAX_LENGTH;
@@ -61,15 +62,7 @@ impl Bubble {
         win_w: f32,
         win_h: f32,
     ) -> ShortcutTip {
-        let limit = MAX_LENGTH.min(MAX_LENGTH / p.scale);
-        let sane = p.scale.is_finite()
-            && p.scale > 0.0
-            && (2.0 * PAD..=limit).contains(&win_w)
-            && (26.0..=limit).contains(&win_h)
-            && [anchor.x, anchor.y, anchor.w, anchor.h]
-                .into_iter()
-                .all(|v| v.abs() <= limit);
-        if !sane {
+        if !sane(p, anchor, win_w, win_h) {
             return ShortcutTip::empty();
         }
         if shortcut.is_empty() {
@@ -91,35 +84,120 @@ impl Bubble {
             y = anchor.y - h - 6.0;
         }
         let rect = Rect::new(x.round(), y.round(), w, h);
+        compose(p, label, shortcut, rect, label_w, gap)
+    }
 
-        // Everything inside the padding is the label, the gap and the shortcut. The shortcut
-        // keeps its width and the label gives way.
-        let inner = (rect.w - 2.0 * PAD).max(0.0);
-        let mut shortcut = p.elide(Face::Ui, 12.0, shortcut, inner);
-        let mut sc_w = p.measure(Face::Ui, 12.0, &shortcut);
-        if sc_w > inner {
-            // Not even its ellipsis fits (a window barely wider than the padding): no run at
-            // all, rather than one drawn out of the frame.
-            shortcut.clear();
-            sc_w = 0.0;
+    /// The same tooltip as [`Self::tip_shortcut`], placed on `side` of `anchor`, `gap` px
+    /// from it and centred on it along the other axis, in the `win_w` x `win_h` window: the
+    /// tip of an icon in a narrow rail, to the right of the icon ([`Side::Right`]) or, on a
+    /// right-hand rail, to its left ([`Side::Left`]). [`Side::Above`] and [`Side::Below`] are
+    /// accepted too, but they centre on the anchor and keep the `gap` you give, where
+    /// [`Self::tip_shortcut`] uses 6 px and its own rule for the bottom edge.
+    ///
+    /// The placement is the one [`Bubble::tip_beside`] uses ([`beside`](super::beside)): the
+    /// asked side where the tip fits, the opposite side where it does not (so a tip for the
+    /// last icon of a rail on the window's right edge flips to the left of it), and where it
+    /// fits on neither, the side with more room, pushed inside the window over the anchor. Along
+    /// the other axis it slides to stay 8 px inside the window, so near the top or bottom edge
+    /// it is no longer centred. The frame is as wide as in [`Self::tip_shortcut`] (label, gap,
+    /// shortcut and padding, cut as described there when the window is narrower), 26 px tall,
+    /// with its edges at whole logical px. An empty `shortcut` gives a tip of the label alone.
+    ///
+    /// A `gap` that is NaN, infinite or negative is none. Unusable geometry (an anchor that is
+    /// not a finite number within the layout limit, a window narrower than the padding, shorter
+    /// than the tip or larger than the limit) gives an empty tip that draws nothing, as
+    /// [`Self::tip_shortcut`] does. Nothing panics. Calls of [`Self::tip_shortcut`] are not
+    /// affected.
+    #[allow(clippy::too_many_arguments)] // placement call: the stack, the text, the anchor, the window, the side and the gap
+    pub fn tip_shortcut_beside(
+        p: &mut Painter,
+        label: &str,
+        shortcut: &str,
+        anchor: Rect,
+        win_w: f32,
+        win_h: f32,
+        side: Side,
+        gap: f32,
+    ) -> ShortcutTip {
+        if !sane(p, anchor, win_w, win_h) {
+            return ShortcutTip::empty();
         }
-        let room = inner - sc_w - gap;
-        let (label, shortcut_x) = if label_w <= room {
-            (label.to_string(), PAD + label_w + gap)
-        } else if room > 0.0 {
-            (p.elide(Face::Ui, 12.0, label, room), rect.w - PAD - sc_w)
+        let label_w = p.measure(Face::Ui, 12.0, label);
+        let sc_w = p.measure(Face::Ui, 12.0, shortcut);
+        let inner_gap = if label.is_empty() || shortcut.is_empty() {
+            0.0
         } else {
-            (String::new(), rect.w - PAD - sc_w)
+            GAP
         };
-        ShortcutTip {
-            bubble: Bubble {
-                kind: Kind::Tip,
-                rect,
-                text: label,
-            },
+        let w = (label_w + inner_gap + sc_w + 2.0 * PAD)
+            .min(win_w - 16.0)
+            .ceil();
+        let h = 26.0;
+        let area = Rect::new(0.0, 0.0, win_w, win_h);
+        let r = beside((w, h), anchor, area, side, gap, 8.0).rect;
+        // Whole pixels, and the low edge wins where rounding would cost the margin.
+        let x = r.x.round().min((win_w - 8.0 - w).floor()).max(8.0);
+        let y = r.y.round().min((win_h - 8.0 - h).floor()).max(8.0);
+        compose(
+            p,
+            label,
             shortcut,
-            shortcut_x,
-        }
+            Rect::new(x, y, w, h),
+            label_w,
+            inner_gap,
+        )
+    }
+}
+
+/// Whether the geometry is usable: a finite scale, an anchor and a window within the layout
+/// limit, and a window at least as large as the padding and the tip's height.
+fn sane(p: &Painter, anchor: Rect, win_w: f32, win_h: f32) -> bool {
+    let limit = MAX_LENGTH.min(MAX_LENGTH / p.scale);
+    p.scale.is_finite()
+        && p.scale > 0.0
+        && (2.0 * PAD..=limit).contains(&win_w)
+        && (26.0..=limit).contains(&win_h)
+        && [anchor.x, anchor.y, anchor.w, anchor.h]
+            .into_iter()
+            .all(|v| v.abs() <= limit)
+}
+
+/// The tip in `rect`: everything inside the padding is the label, the gap and the shortcut.
+/// The shortcut keeps its width and the label gives way. `label_w` is the label's measure and
+/// `gap` the space between the two (none when either is empty).
+fn compose(
+    p: &mut Painter,
+    label: &str,
+    shortcut: &str,
+    rect: Rect,
+    label_w: f32,
+    gap: f32,
+) -> ShortcutTip {
+    let inner = (rect.w - 2.0 * PAD).max(0.0);
+    let mut shortcut = p.elide(Face::Ui, 12.0, shortcut, inner);
+    let mut sc_w = p.measure(Face::Ui, 12.0, &shortcut);
+    if sc_w > inner {
+        // Not even its ellipsis fits (a window barely wider than the padding): no run at
+        // all, rather than one drawn out of the frame.
+        shortcut.clear();
+        sc_w = 0.0;
+    }
+    let room = inner - sc_w - gap;
+    let (label, shortcut_x) = if label_w <= room {
+        (label.to_string(), PAD + label_w + gap)
+    } else if room > 0.0 {
+        (p.elide(Face::Ui, 12.0, label, room), rect.w - PAD - sc_w)
+    } else {
+        (String::new(), rect.w - PAD - sc_w)
+    };
+    ShortcutTip {
+        bubble: Bubble {
+            kind: Kind::Tip,
+            rect,
+            text: label,
+        },
+        shortcut,
+        shortcut_x,
     }
 }
 
