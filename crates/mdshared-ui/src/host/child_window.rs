@@ -1,6 +1,9 @@
 //! Native child windows in a [`host`](crate::host) layout. The application creates and owns
 //! each child, lays out its slot in logical pixels and decides when it is covered. The host
 //! places the child before presenting the frame and returns focus on a press in the main window.
+//! Before a child leaves its rectangle or comes into one, the host puts the frame's own pixels
+//! for that rectangle on screen (Windows), so what shows there as it moves is this frame's
+//! picture: what the application drew under the slot, not older pixels.
 //! On Windows it can also take a still picture for the application's scrim or transition.
 //! Deliberately not here: creating children, browser policy, forwarding keys, drawing the
 //! overlay, or choosing the order of overlapping native children. Linux and macOS do not

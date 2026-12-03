@@ -1097,6 +1097,46 @@ fn a_copy_outside_the_buffers_or_of_nothing_writes_nothing_and_does_not_panic() 
     copy_rect(&[], &mut dst, 4, (0, 0, 4, 4));
 }
 
+#[test]
+fn a_revealed_rectangle_holds_the_pixels_the_present_writes_there_keyed_alike() {
+    use crate::frost::{Key, MARK, key_out};
+    use mdshared_text::Bitmap;
+    let (w, h) = (7u32, 5u32);
+    let mut bmp = Bitmap::new(w, h);
+    for (i, px) in bmp.pixels.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        // Every third pixel is marked chrome, the rest plain.
+        let a = if i % 3 == 0 { MARK } else { 0xff };
+        *px = [i as u8, 0x40, 0x80, a];
+    }
+    let key = Key::new([0x80, 0x40, 0x00], 90);
+    for keyed in [None, Some(&key)] {
+        // The present's own path: copy_rect into the window's buffer, then key it out there.
+        let mut buffer = vec![0u32; (w * h) as usize];
+        let r = (2usize, 1usize, 6usize, 4usize);
+        copy_rect(&bmp.pixels, &mut buffer, w as usize, r);
+        if let Some(k) = keyed {
+            key_out(k, &mut buffer, w as usize, r);
+        }
+        let (cut, pixels) = rect_pixels(&bmp, (2, 1, 6, 4), keyed).expect("inside");
+        assert_eq!(cut, (2, 1, 6, 4));
+        let want: Vec<u32> = (1..4)
+            .flat_map(|y| buffer[y * w as usize + 2..y * w as usize + 6].to_vec())
+            .collect();
+        assert_eq!(pixels, want);
+    }
+    // Cut to the bitmap; nothing for a rectangle outside it or empty, or a short bitmap.
+    let (cut, pixels) = rect_pixels(&bmp, (5, 3, 99, 99), None).expect("partly inside");
+    assert_eq!((cut, pixels.len()), ((5, 3, 7, 5), 4));
+    assert!(rect_pixels(&bmp, (7, 0, 9, 2), None).is_none());
+    assert!(rect_pixels(&bmp, (3, 3, 3, 4), None).is_none());
+    assert!(rect_pixels(&bmp, (4, 3, 2, 4), None).is_none());
+    let short = Bitmap {
+        pixels: Vec::new(),
+        ..Bitmap::new(2, 2)
+    };
+    assert!(rect_pixels(&short, (0, 0, 2, 2), None).is_none());
+}
+
 // ---- config ----
 
 #[test]
@@ -1238,24 +1278,80 @@ fn all_damage_pieces_submit_before_native_placement_and_present() {
         },
         |frame| {
             assert_eq!(*trace.borrow(), [0, 20]);
-            frame.applied = frame.take_change(1.0, (100, 100));
-            assert_eq!(
-                frame.applied,
-                Some(Placement::Shown(DeviceBounds {
-                    x: 20,
-                    y: 10,
-                    width: 10,
-                    height: 10
-                }))
-            );
+            let to = frame.take_change(1.0, (100, 100)).expect("a change");
+            super::children::Plan::new(vec![(0, frame.applied, to)], (100, 100))
+        },
+        |_, plan, _| {
+            // The child was nowhere and enters its slot: the slot is revealed first.
+            assert_eq!(plan.reveal.rects, [(20, 10, 30, 20)]);
+            trace.borrow_mut().push(-3);
+        },
+        |frame, _| {
+            assert_eq!(*trace.borrow(), [0, 20, -3]);
+            frame.applied = Some(Placement::Shown(DeviceBounds {
+                x: 20,
+                y: 10,
+                width: 10,
+                height: 10,
+            }));
             trace.borrow_mut().push(-1);
         },
         |_| {
-            assert_eq!(*trace.borrow(), [0, 20, -1]);
+            assert_eq!(*trace.borrow(), [0, 20, -3, -1]);
             trace.borrow_mut().push(-2);
         },
     );
-    assert_eq!(trace.into_inner(), [0, 20, -1, -2]);
+    assert_eq!(trace.into_inner(), [0, 20, -3, -1, -2]);
+}
+
+#[test]
+fn a_frame_whose_children_do_not_move_draws_places_and_presents_with_no_reveal() {
+    use super::children::Plan;
+    use crate::child_window::{DeviceBounds, Placement};
+    use mdshared_text::Bitmap;
+    use std::cell::RefCell;
+
+    let shown = Placement::Shown(DeviceBounds {
+        x: 4,
+        y: 4,
+        width: 8,
+        height: 8,
+    });
+    // No change at all, and changes that show nothing in the client area.
+    for plan in [
+        Plan::default(),
+        Plan::new(Vec::new(), (100, 100)),
+        Plan::new(
+            vec![(
+                0,
+                Some(Placement::Parked(DeviceBounds {
+                    x: -8,
+                    y: -8,
+                    width: 8,
+                    height: 8,
+                })),
+                Placement::Hidden,
+            )],
+            (100, 100),
+        ),
+        Plan::new(vec![(0, None, shown)], (0, 0)),
+    ] {
+        let trace = RefCell::new(Vec::new());
+        let mut bmp = Bitmap::new(4, 4);
+        super::run::draw_place_present(
+            &mut (),
+            &mut bmp,
+            |_, _| trace.borrow_mut().push("draw"),
+            |_| {
+                trace.borrow_mut().push("plan");
+                plan
+            },
+            |_, _, _| trace.borrow_mut().push("reveal"),
+            |_, _| trace.borrow_mut().push("place"),
+            |_| trace.borrow_mut().push("present"),
+        );
+        assert_eq!(trace.into_inner(), ["draw", "plan", "place", "present"]);
+    }
 }
 
 // ---- files from the system ----
