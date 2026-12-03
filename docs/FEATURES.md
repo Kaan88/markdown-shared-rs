@@ -20,6 +20,7 @@ requests adding different features do not touch the same lines.
 - [barbican-k-e-menu-rows.md](features/barbican-k-e-menu-rows.md): Danger, heading, two-line and multi-check menu rows (`menu`)
 - [barbican-k-mw-k-ibi-menu-width-infobar-icon.md](features/barbican-k-mw-k-ibi-menu-width-infobar-icon.md): A wider menu and an InfoBar's own glyph (`Menu::max_width`, `InfoBar::icon`)
 - [barbican-q7a-cascade-placement.md](features/barbican-q7a-cascade-placement.md): A cascade root with a least width, right alignment, slide-to-fit and high contrast (`submenu::Cascade`)
+- [barbican-q7b-cascade-levels.md](features/barbican-q7b-cascade-levels.md): Filtered cascade levels, and submenus whose children arrive after the cascade is open (`submenu::Cascade`)
 - [blur-kde-plasma-backdrop.md](features/blur-kde-plasma-backdrop.md): Window backdrop on KDE Plasma (Wayland) (`blur`)
 - [cascade-marked-rows.md](features/cascade-marked-rows.md): Rich rows at every level of a cascade, and `Cascade::keeps_open` (`submenu::Cascade`)
 - [colour-picker-apply-cancel.md](features/colour-picker-apply-cancel.md): Apply and Cancel in a colour picker popup

@@ -106,6 +106,11 @@ pub struct MarkedItem<T> {
 }
 
 impl<T> MarkedItem<T> {
+    /// The id of the item the row holds, for a cascade that makes a placeholder row from it.
+    pub(crate) fn id(&self) -> &T {
+        &self.item.id
+    }
+
     /// Sets the row's check mark, for a cascade that keeps the state of a multi-check row it
     /// built a menu from.
     pub(crate) fn set_checked_mark(&mut self, on: bool) {
