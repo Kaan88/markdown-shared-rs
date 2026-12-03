@@ -11,6 +11,7 @@ use mdshared_text::Bitmap;
 use winit::window::Window;
 
 use super::input::clean_scale;
+use super::presents::Sent;
 use super::timers::NamedTimers;
 use crate::frost;
 use crate::gfx::{Gfx, Rect};
@@ -476,27 +477,44 @@ pub(super) fn rect_pixels(
     Some(((r.0, r.1, x1 as u32, y1 as u32), out))
 }
 
+/// The softbuffer damage rectangles for device rectangles `rects`; one with no area has none.
+pub(super) fn softbuffer_damage(rects: &[(u32, u32, u32, u32)]) -> Vec<softbuffer::Rect> {
+    rects
+        .iter()
+        .filter_map(|&(x0, y0, x1, y1)| {
+            Some(softbuffer::Rect {
+                x: x0,
+                y: y0,
+                width: NonZeroU32::new(x1.checked_sub(x0)?)?,
+                height: NonZeroU32::new(y1.checked_sub(y0)?)?,
+            })
+        })
+        .collect()
+}
+
 /// Copies the device rectangles `devs` of `bmp` to the window and presents them: the whole
 /// buffer when the window's buffer does not hold the last frame (its age is not 1). `key` takes
-/// the frosted chrome's flat colour out ([`frost::key_out`]).
+/// the frosted chrome's flat colour out ([`frost::key_out`]). Says how it went: nothing to
+/// present, taken, or the step that failed with softbuffer's message.
 pub(super) fn present(
     surface: &mut softbuffer::Surface<Rc<Window>, Rc<Window>>,
     bmp: &Bitmap,
     devs: &[(u32, u32, u32, u32)],
     key: Option<&frost::Key>,
-) {
+) -> Sent {
     if devs.is_empty() {
-        return;
+        return Sent::Nothing;
     }
     let (w, h) = (bmp.width, bmp.height);
     let (Some(nw), Some(nh)) = (NonZeroU32::new(w), NonZeroU32::new(h)) else {
-        return;
+        return Sent::Nothing;
     };
-    if surface.resize(nw, nh).is_err() {
-        return;
+    if let Err(e) = surface.resize(nw, nh) {
+        return Sent::Failed(format!("resize: {e}"));
     }
-    let Ok(mut buffer) = surface.buffer_mut() else {
-        return;
+    let mut buffer = match surface.buffer_mut() {
+        Ok(b) => b,
+        Err(e) => return Sent::Failed(format!("buffer: {e}")),
     };
     // A buffer that does not hold the last frame needs all of it, whichever pieces changed.
     let rects: Vec<(u32, u32, u32, u32)> = if buffer.age() == 1 {
@@ -511,18 +529,12 @@ pub(super) fn present(
             frost::key_out(key, &mut buffer, w as usize, r);
         }
     }
-    let damage: Vec<softbuffer::Rect> = rects
-        .iter()
-        .filter_map(|&(x0, y0, x1, y1)| {
-            Some(softbuffer::Rect {
-                x: x0,
-                y: y0,
-                width: NonZeroU32::new(x1.checked_sub(x0)?)?,
-                height: NonZeroU32::new(y1.checked_sub(y0)?)?,
-            })
-        })
-        .collect();
-    if !damage.is_empty() {
-        let _ = buffer.present_with_damage(&damage);
+    let damage = softbuffer_damage(&rects);
+    if damage.is_empty() {
+        return Sent::Nothing;
+    }
+    match buffer.present_with_damage(&damage) {
+        Ok(()) => Sent::Done,
+        Err(e) => Sent::Failed(format!("present: {e}")),
     }
 }

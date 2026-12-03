@@ -136,14 +136,18 @@ impl Children {
     /// that every visible child that is not leaving the client area keeps its own pixels
     /// (Windows; nothing elsewhere, where no child registers). `key` takes the frosted
     /// chrome's flat colour out, as the present does. Nothing at all for a plan that reveals
-    /// nothing.
-    pub(super) fn reveal(&self, plan: &Plan, bmp: &Bitmap, key: Option<&frost::Key>) {
+    /// nothing. `Some(ok)` is the platform's answer when a reveal ran (false when a call or a
+    /// piece failed); `None` when there was nothing to reveal or no child to reveal through.
+    pub(super) fn reveal(
+        &self,
+        plan: &Plan,
+        bmp: &Bitmap,
+        key: Option<&frost::Key>,
+    ) -> Option<bool> {
         if plan.reveal.rects.is_empty() {
-            return;
+            return None;
         }
-        let Some(any) = self.children.first() else {
-            return;
-        };
+        let any = self.children.first()?;
         let pieces: Vec<_> = plan
             .reveal
             .rects
@@ -156,7 +160,7 @@ impl Children {
             .iter()
             .filter_map(|&i| self.children.get(i).map(|c| c.native))
             .collect();
-        any.native.reveal(&lifted, &pieces);
+        Some(any.native.reveal(&lifted, &pieces))
     }
 
     /// Moves the children as `plan` says, in registration order. A failed move records no
