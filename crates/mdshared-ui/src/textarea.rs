@@ -159,7 +159,7 @@ mod pointer;
 mod view;
 
 pub use find::{FindOptions, FindStatus};
-pub use history::{MAX_UNDO_BYTES, MAX_UNDO_STEPS};
+pub use history::{DropReason, MAX_UNDO_BYTES, MAX_UNDO_STEPS, StepId, UndoEvent};
 pub use options::CaretAnchor;
 
 use buffer::Buffer;
@@ -540,6 +540,77 @@ impl TextArea {
         self.history.steps()
     }
 
+    /// The same area with its undo reports on ([`set_undo_reports`](Self::set_undo_reports)).
+    pub fn undo_reports(mut self, on: bool) -> TextArea {
+        self.set_undo_reports(on);
+        self
+    }
+
+    /// Turns the reports of what happens to undo steps on or off. Off by default. Ids are given
+    /// and the heads answer either way; the reports only fill a queue that
+    /// [`take_undo_events`](Self::take_undo_events) empties. Turning them off empties the
+    /// queue; turning them on does not bring back what happened before.
+    ///
+    /// The queue is not bounded: while the reports are on, drain it after every call into the
+    /// area, including `set_text`, which reports every step dropped.
+    pub fn set_undo_reports(&mut self, on: bool) {
+        self.history.set_reports(on);
+    }
+
+    /// Whether undo reports are on ([`set_undo_reports`](Self::set_undo_reports)).
+    pub fn reports_undo(&self) -> bool {
+        self.history.reports()
+    }
+
+    /// The undo events since the last call, in the order they happened, each reported once:
+    /// [`UndoEvent::Started`] when an edit begins a step (a joined edit keeps its step's id),
+    /// [`UndoEvent::Sealed`] once when a typing, Backspace or Delete run that could still be
+    /// joined stops being joinable while it is the last step, [`UndoEvent::Undone`] and
+    /// [`UndoEvent::Redone`] for every undo and redo (Ctrl+Z, Ctrl+Y, the menu or a call), and
+    /// [`UndoEvent::Dropped`] with the [`DropReason`] for a step that left the history.
+    /// Empty while the reports are off.
+    ///
+    /// Undoing the run still open reports `Undone` only, never `Sealed`. In this area a press,
+    /// a key that moves the caret and `set_selection` seal; opening the edit menu by keyboard
+    /// and [`cancel`](Self::cancel) do not, so the application calls
+    /// [`end_undo_step`](Self::end_undo_step) itself after those and on losing focus.
+    pub fn take_undo_events(&mut self) -> Vec<UndoEvent> {
+        self.history.take_events()
+    }
+
+    /// The step [`undo`](Self::undo) would revert next, or `None` when [`can_undo`](Self::can_undo)
+    /// is false (a read-only area included).
+    pub fn undo_head(&self) -> Option<StepId> {
+        self.can_undo().then(|| self.history.undo_head()).flatten()
+    }
+
+    /// The step [`redo`](Self::redo) would redo next, or `None` when
+    /// [`can_redo`](Self::can_redo) is false.
+    pub fn redo_head(&self) -> Option<StepId> {
+        self.can_redo().then(|| self.history.redo_head()).flatten()
+    }
+
+    /// The step the next typing, Backspace or Delete may still join, if there is one: the last
+    /// step when it is a run of typing, of Backspace or of Delete of one edit that nothing has
+    /// ended. A paste, Enter, a replace, a menu item or [`insert`](Self::insert) is never open.
+    /// `None` in a read-only area.
+    pub fn open_undo_step(&self) -> Option<StepId> {
+        if self.read_only {
+            return None;
+        }
+        self.history.open_id()
+    }
+
+    /// Ends the run that edits could join, as moving the caret does: the next typing starts a
+    /// step of its own. Returns the id of the run it closed, or `None` when none was open (then
+    /// nothing is reported). The way to end a run after what does not end it by itself: the
+    /// keyboard menu, a lost focus. It records nothing and changes no text.
+    pub fn end_undo_step(&mut self) -> Option<StepId> {
+        let open = self.history.open_id();
+        self.history.seal();
+        open
+    }
+
     /// The text to seed a find bar's query with on Ctrl+F: the selection when it is on one
     /// line, else nothing.
     pub fn find_seed(&self) -> Option<&str> {
@@ -593,6 +664,9 @@ mod find_tests;
 #[path = "textarea/fuzz_tests.rs"]
 mod fuzz_tests;
 #[cfg(all(test, feature = "host"))]
+#[path = "textarea/undo_host_tests.rs"]
+mod host;
+#[cfg(all(test, feature = "host"))]
 #[path = "textarea/hosted_tests.rs"]
 mod hosted_tests;
 #[cfg(test)]
@@ -613,3 +687,6 @@ mod ranges_tests;
 #[cfg(test)]
 #[path = "textarea/test_util.rs"]
 mod test_util;
+#[cfg(test)]
+#[path = "textarea/undo_steps_tests.rs"]
+mod undo_steps_tests;
