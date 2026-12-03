@@ -6,9 +6,9 @@
 use super::*;
 use crate::anim::{Clock, ManualClock, Policy};
 use crate::cover::contrast;
-use crate::gfx::Gfx;
+use crate::gfx::{Gfx, mix, rgb};
 use crate::theme::{DARK, LIGHT};
-use crate::tokens::{HIGH_CONTRAST_DARK, HIGH_CONTRAST_LIGHT};
+use crate::tokens::{HIGH_CONTRAST_DARK, HIGH_CONTRAST_LIGHT, SystemColors, Tokens};
 use mdshared_text::Bitmap;
 
 const HOME: u32 = 1;
@@ -171,6 +171,7 @@ fn the_look_defaults_are_the_shells_and_unusable_numbers_fall_back_to_them() {
         text: f32::NAN,
         rule: -3.0,
         background: Background::None,
+        high_contrast: false,
     };
     assert_eq!(bad.clean(), d);
     let r = sample();
@@ -985,6 +986,175 @@ fn drawing_stays_inside_the_area_it_is_given() {
     }
 }
 
+/// Windows 11's Desert, a light contrast theme: its palette is not one of the toolkit's two.
+fn desert() -> Palette {
+    Tokens::from_system_colors(&SystemColors {
+        window: rgb(0xfffaef),
+        window_text: rgb(0x3d3d3d),
+        highlight: rgb(0x903909),
+        highlight_text: rgb(0xfff5e3),
+        hot_light: rgb(0x1c5e75),
+        gray_text: rgb(0x676767),
+        button_face: rgb(0xfffaef),
+        button_text: rgb(0x202020),
+    })
+    .palette
+}
+
+#[test]
+fn a_system_contrast_palette_with_the_flag_selects_in_the_highlight_pair_and_without_it_does_not() {
+    let pal = desert();
+    assert_ne!(pal, HIGH_CONTRAST_LIGHT);
+    let mut r = sample();
+    r.set_selected(HELP);
+    let a = area(200.0);
+    let on = Look {
+        high_contrast: true,
+        ..look()
+    };
+    let (fill, ink) = tokens::selected(&pal, true);
+    assert_eq!(fill, rgb(0x903909), "the system's Highlight");
+    let row = r.layout(a, &on)[r.index_of(HELP).unwrap()];
+    let bmp = drawn(&r, &pal, a, &on, 1.0);
+    let (x, y) = quiet(&r, a, HELP);
+    assert_eq!(px(&bmp, x, y), fill);
+    assert_eq!(px(&bmp, row.x + 5.0, row.cy()), ink, "the rule is the ink");
+    // Left off, the same palette gets the `on` fill, as before.
+    let bmp = drawn(&r, &pal, a, &look(), 1.0);
+    assert_eq!(px(&bmp, x, y), pal.on);
+    assert_eq!(px(&bmp, row.x + 1.0, row.cy()), pal.accent);
+}
+
+#[test]
+fn an_accent_count_on_a_row_selected_in_the_accent_is_drawn_inverted_so_its_pill_shows() {
+    let pal = desert();
+    let l = Look {
+        high_contrast: true,
+        ..look()
+    };
+    let a = area(200.0);
+    let (fill, ink) = tokens::selected(&pal, true);
+    let mut r = Rail::new(vec![
+        Item::new(1, glyph::SIDEBAR, "Uninstall").badge(Badge::accent(7)),
+        Item::new(2, glyph::SIDEBAR, "Other"),
+    ]);
+    r.set_selected(1);
+    let bmp = drawn(&r, &pal, a, &l, 1.0);
+    let row = r.layout(a, &l)[0];
+    // The pill's right end, inside its first pixels, is the ink; the row's fill is beside it.
+    let right = row.right() - 10.0;
+    let inked = |bmp: &Bitmap| px(bmp, right - 3.0, row.cy());
+    assert_eq!(inked(&bmp), ink, "the pill is filled with the ink");
+    assert_eq!(px(&bmp, right + 4.0, row.cy()), fill);
+    // Not selected, the same count is the accent's pill.
+    r.set_selected(2);
+    let bmp = drawn(&r, &pal, a, &l, 1.0);
+    assert_eq!(inked(&bmp), pal.accent);
+}
+
+#[test]
+fn an_expanding_rail_hides_its_labels_and_pills_until_past_half_like_a_collapsing_one() {
+    let l = look();
+    let half = (l.wide + l.narrow) / 2.0;
+    for collapsed in [true, false] {
+        let mut r = sample();
+        r.set_collapsed(collapsed);
+        let labelled = drawn(&r, &LIGHT, area(half + 5.0), &l, 1.0);
+        let bare = drawn(&r, &LIGHT, area(half - 5.0), &l, 1.0);
+        let at_rest = {
+            let mut c = sample();
+            c.set_collapsed(true);
+            drawn(&c, &LIGHT, area(half - 5.0), &l, 1.0)
+        };
+        // Below half way the drawing is the collapsed rail's, whichever way it is going, so a
+        // count is the corner badge and no pill covers an icon.
+        assert_eq!(bare.pixels, at_rest.pixels, "collapsed = {collapsed}");
+        assert_ne!(labelled.pixels, bare.pixels);
+    }
+}
+
+#[test]
+fn drawn_ink_reads_on_a_wash_at_4_5_on_every_row_in_the_designs_bold_wash_too() {
+    for pal in [&LIGHT, &DARK, &HIGH_CONTRAST_LIGHT, &HIGH_CONTRAST_DARK] {
+        let washes = [
+            (pal.title, pal.page),
+            (mix(pal.title, pal.accent, 0.22), pal.title),
+        ];
+        for (top, bottom) in washes {
+            let l = Look {
+                background: Background::Wash { top, bottom },
+                ..look()
+            };
+            let mut r = sample();
+            r.set_selected(PROGRAMS);
+            let a = area(200.0);
+            let bmp = drawn(&r, pal, a, &l, 1.0);
+            for (k, row) in r.layout(a, &l).iter().enumerate() {
+                let selected = r.selected() == r.id_at(k);
+                let bg = if selected {
+                    tokens::selected(pal, false).0
+                } else {
+                    px(&bmp, 3.0, row.cy())
+                };
+                // The most contrasting pixel of the icon's box and of the label's span, read
+                // from the drawing: what was drawn, not what the palette says.
+                let cx = row.x + (l.narrow - 2.0 * l.pad) / 2.0;
+                let best = |x0: f32, x1: f32| {
+                    (x0 as u32..x1 as u32)
+                        .flat_map(|x| {
+                            (row.y as u32 + 2..row.bottom() as u32 - 2).map(move |y| (x, y))
+                        })
+                        .map(|(x, y)| contrast(px(&bmp, x as f32, y as f32), bg))
+                        .fold(0.0_f32, f32::max)
+                };
+                let icon = best(cx - 7.0, cx + 7.0);
+                let label = best(cx + 19.0, row.right() - 40.0);
+                assert!(icon >= 4.5, "icon of row {k}, dark {}: {icon}", pal.dark);
+                assert!(label >= 4.5, "label of row {k}, dark {}: {label}", pal.dark);
+            }
+        }
+    }
+}
+
+#[test]
+fn tab_into_the_rail_lands_on_the_selected_row_else_the_first_and_tab_out_lets_go_in_both_states() {
+    for collapsed in [false, true] {
+        let mut r = sample();
+        r.set_collapsed(collapsed);
+        assert_eq!(r.key(&KeyName::Enter), Outcome::Ignored, "no keyboard yet");
+        r.enter();
+        assert_eq!(r.focused(), Some(HOME), "no selection: the first row");
+        r.focus(None);
+        r.set_selected(HISTORY);
+        r.enter();
+        assert_eq!(r.focused(), Some(HISTORY));
+        assert_eq!(r.key(&KeyName::Enter), Outcome::Chose(HISTORY));
+        r.focus(None);
+        assert_eq!(r.focused(), None);
+        let mut empty = Rail::new(vec![]);
+        empty.enter();
+        assert_eq!(empty.focused(), None);
+    }
+}
+
+#[test]
+fn a_collapse_leaves_the_hover_for_the_caller_to_ask_again_at_the_new_width() {
+    let mut r = sample();
+    let l = look();
+    let a = area(200.0);
+    let row = r.layout(a, &l)[r.index_of(COLLAPSE).unwrap()];
+    r.hover(a, &l, row.cx(), row.cy());
+    r.press(a, &l, row.cx(), row.cy());
+    assert_eq!(
+        r.release(a, &l, row.cx(), row.cy()),
+        Outcome::Collapsed(true)
+    );
+    // The caller asks again with the same point at the narrow width: the pointer is off the rail.
+    let narrow = area(64.0);
+    r.hover(narrow, &l, row.cx(), row.cy());
+    assert_eq!(r.hovered(), None);
+}
+
 // ---- accessibility ----
 
 #[cfg(feature = "a11y")]
@@ -1044,6 +1214,49 @@ mod a11y_tests {
         let (u, nodes) = built(&Rail::new(vec![Item::new(1, glyph::SIDEBAR, "One")]));
         assert_eq!(nodes.collapse, None);
         assert_eq!(node(&u, nodes.list).children().len(), 1);
+    }
+
+    #[test]
+    fn the_focused_row_has_a_node_in_the_tree_that_maps_back_to_its_id() {
+        let mut r = sample();
+        r.set_selected(PROGRAMS);
+        assert_eq!(built(&r).1.focus, None, "no keyboard, no focus node");
+        for id in [HOME, HELP, COLLAPSE] {
+            r.focus(Some(id));
+            let root = crate::a11y::id("Window");
+            let mut tree = Tree::new(root);
+            tree.begin();
+            let nodes = r.a11y(&mut tree, "Navigation", "Rail", area(200.0), &look());
+            let mut kids = vec![nodes.list];
+            kids.extend(nodes.collapse);
+            tree.add(root, window("Purge", 1.0, kids));
+            let focus = nodes.focus.expect("the focused row's node");
+            let u = tree.end(focus);
+            assert_eq!(u.focus, focus);
+            assert!(u.nodes.iter().any(|(i, _)| *i == focus));
+            assert_eq!(r.a11y_node("Rail", id), Some(focus));
+            assert_eq!(r.a11y_row("Rail", focus), Some(id));
+        }
+        assert_eq!(r.a11y_node("Rail", 99), None);
+        assert_eq!(r.a11y_row("Rail", crate::a11y::id("elsewhere")), None);
+        // A tab's id is the list's item id, so the toolkit's own mapping finds the row too.
+        let tab = r.a11y_node("Rail", PROGRAMS).unwrap();
+        assert_eq!(
+            tab,
+            crate::a11y::item_id(crate::a11y::id("Rail"), PROGRAMS as usize)
+        );
+        let no_collapse = Rail::new(vec![Item::new(1, glyph::SIDEBAR, "One")]);
+        assert_eq!(no_collapse.a11y_node("Rail", COLLAPSE), None);
+    }
+
+    #[test]
+    fn the_collapse_button_says_whether_the_rail_is_expanded() {
+        let mut r = sample();
+        let (u, nodes) = built(&r);
+        assert_eq!(node(&u, nodes.collapse.unwrap()).is_expanded(), Some(true));
+        r.set_collapsed(true);
+        let (u, nodes) = built(&r);
+        assert_eq!(node(&u, nodes.collapse.unwrap()).is_expanded(), Some(false));
     }
 
     #[test]

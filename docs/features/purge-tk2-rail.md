@@ -15,16 +15,24 @@ changed. Provisional; written on Windows and run headless there; no person has s
   `Outcome::Collapsed(bool)`), `cancel` (a lost press, `Event::PressLost`: nothing held, nothing
   chosen, and a release after it does nothing), `hover`, `leave`, and `key` (Up, Down, Home, End
   move the keyboard without wrapping and without changing the selection; Enter and Space take the
-  row). Every row, the collapse row included, is reachable by key in both states.
+  row). Every row, the collapse row included, is reachable by key in both states. Tab is the
+  caller's: Tab into the rail is `enter()` (the keyboard goes to the selected row, else the first),
+  Tab out is `focus(None)`; until then Enter and Space are `Ignored`. After `Outcome::Collapsed`
+  the rail's width changes under a pointer that has not moved, so the caller calls `hover` again
+  at the new width.
 - **Collapsing** changes one flag. The selection and the keyboard's row are untouched. `width(anim,
   &look)` is the animated width between `Look::wide` (200) and `Look::narrow` (64) on
   `fluent::MOVE`; under reduced motion (or `Policy::Never`) it is the target at once and asks for
   no frame. The icons keep their place while the width moves, and the labels go once the rail is
-  narrower than half way between the two.
+  narrower than half way between the two, in both directions (an expanding rail is drawn as a
+  collapsed one until it is past half way, so no count pill lands on an icon).
 - **Drawing** (`draw(p, pal, area, &look)`): the selected row has the `tokens::selected` fill (the
-  palette's `on`; the accent with `on_accent` text under the toolkit's high-contrast palettes), a
+  palette's `on`; the accent with `on_accent` text under the toolkit's high-contrast palettes, or
+  under any palette when `Look::high_contrast` is set, which Purge sets from `cx.high_contrast()`
+  because the system's contrast theme is not one of the two constants), a
   3 DIP rule at the leading edge (the accent; the ink on an accent fill, set 4 DIP in from the
-  edge) and the semibold face; hover and press fills are the palette's. A count is a pill at the
+  edge) and the semibold face; an accent count on a row selected in the accent is drawn inverted so
+  its pill still shows; hover and press fills are the palette's. A count is a pill at the
   right of an expanded row (`draw_badge_sized`) and the small corner badge on the icon of a
   collapsed one (`badge_corner`). `Look::background` is `None`, `Flat(colour)` or `Wash { top,
   bottom }` (drawn with `Painter::gradient`). Text and icons are the palette's `text` (or the
@@ -36,7 +44,10 @@ changed. Provisional; written on Windows and run headless there; no person has s
   to `Bubble::tip_shortcut_beside`, to the right of the rail.
 - **Accessibility** (feature `a11y`): `Rail::a11y` adds a tab list of tabs, each named with its
   count ("Programs, 27"; large counts with the toolkit's separators), and the collapse row as a
-  button named by what it will do.
+  button named by what it will do and carrying its expanded state. A tab's node is
+  `a11y::item_id(a11y::id(author), id)`; `a11y_node` and `a11y_row` map a row to its node and a
+  node (a screen reader's click or focus) back to the row, and `RailNodes::focus` is the node of
+  the row the keyboard is on, for `Tree::end`.
 
 ## How Purge uses it
 
@@ -64,8 +75,21 @@ rail (rows past the area are clipped); drag to reorder.
 - Purge's tooltip for a collapsed icon also says the page's current operation (a second line).
   `Tip` has label and shortcut only; the caller adds the line when it draws its own bubble.
   Not built.
-- A collapsed row's count badge is `badge_corner`'s: a two-digit count grows left over the icon,
-  as the toolkit's corner badge always does, so "27" covers part of a 14 DIP icon.
+- Departures from the rev 4 mockup, for the owner to decide: a collapsed row's count is
+  `badge_corner`'s badge, where the mockup hides counts in the compact rail, and a two-digit
+  count grows left over the icon so "27" covers part of the 14 DIP icon (the specimens show it);
+  a muted count in an expanded row is the toolkit's framed `field` pill, where the mockup has
+  plain muted text; the collapse row is a full 36 DIP row in `text`, where the mockup's fold row
+  is 30 high and muted. Each is a small `Look` option away if the owner wants the mockup's.
 - Not run on Linux or macOS (CI will). The tests read fills and compare drawings and do not
   depend on a font's widths. Not run: Purge itself with the module, the animation on a real
   frame loop, a screen reader on the tab list.
+
+## Run
+
+On Windows: `cargo fmt --all --check`; `cargo clippy --release --workspace --all-targets -- -D
+warnings`; the same for `-p mdshared-ui` with `--features recycle,media-session,notify,a11y,host,
+term`; `cargo test --release -p mdshared-ui --features recycle,media-session,notify,a11y,host,term
+rail::` (the rail's tests including the three-plus `a11y_tests`, 54 passed and the sheet ignored);
+`bash .github/scripts/check-catalogue.sh`. Not run: the ignored sheet test again after the
+review's changes, and anything on Linux or macOS.

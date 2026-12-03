@@ -18,8 +18,14 @@
 //! move [`Rail::focused`], Enter and Space take the row. Arrow keys do not change the selection,
 //! as a tab strip that activates on Enter does not; taking a row ([`Outcome::Chose`]) does.
 //!
+//! The keyboard: Tab is the caller's. When Tab comes into the rail the caller calls
+//! [`Rail::enter`] (the keyboard goes to the selected row, as in a tab list, else the first);
+//! when Tab leaves it calls `focus(None)`. Until then Enter and Space answer
+//! [`Outcome::Ignored`].
+//!
 //! [`Rail::draw`] draws the rows in the palette passed in. The selected row has the palette's
-//! `on` fill ([`tokens::selected`], which gives the accent under a high-contrast palette), a
+//! `on` fill ([`tokens::selected`], which gives the accent under a high-contrast palette; set
+//! [`Look::high_contrast`] when the palette is the system's contrast theme), a
 //! 3 DIP accent rule at its leading edge and the semibold face; a row under the pointer or held
 //! has the hover or press fill. A count shows as a pill at the right of an expanded row and as a
 //! small badge on the corner of the icon of a collapsed one. The caller's own background
@@ -103,6 +109,12 @@ pub struct Look {
     pub rule: f32,
     /// What is drawn behind the rows.
     pub background: Background,
+    /// The system asks for high contrast (`Cx::high_contrast`, `platform::system_high_contrast`):
+    /// the selected row is drawn in [`tokens::selected`]'s high-contrast pair, the palette's
+    /// accent with `on_accent`. Set it whenever the palette comes from
+    /// [`tokens::Tokens::from_system_colors`], which is not one of the toolkit's two
+    /// high-contrast palettes and so is not recognised by itself. Off by default.
+    pub high_contrast: bool,
 }
 
 impl Default for Look {
@@ -118,6 +130,7 @@ impl Default for Look {
             text: 13.0,
             rule: 3.0,
             background: Background::None,
+            high_contrast: false,
         }
     }
 }
@@ -139,6 +152,7 @@ impl Look {
             text: pos(self.text, d.text),
             rule: ok(self.rule, d.rule),
             background: self.background,
+            high_contrast: self.high_contrast,
         }
     }
 }
@@ -239,7 +253,9 @@ pub enum Outcome {
     Moved,
     /// The row with this id was taken and is now selected: go to its page.
     Chose(u32),
-    /// The collapse row was taken: the rail is now collapsed (`true`) or expanded.
+    /// The collapse row was taken: the rail is now collapsed (`true`) or expanded. The rail's
+    /// width changes under a pointer that has not moved, so call [`Rail::hover`] again with the
+    /// pointer's last place at the new width (or [`Rail::leave`] if it is gone).
     Collapsed(bool),
 }
 
@@ -428,6 +444,12 @@ impl Rail {
         self.focused = id.filter(|&i| self.index_of(i).is_some());
     }
 
+    /// Gives the keyboard to the row a Tab into the rail should land on: the selected row, as
+    /// in a tab list, else the first row. A Tab out of the rail is `focus(None)`.
+    pub fn enter(&mut self) {
+        self.focused = self.selected.or_else(|| self.id_at(0));
+    }
+
     /// The row under the pointer, from the last [`Self::hover`].
     pub fn hovered(&self) -> Option<u32> {
         self.hovered
@@ -614,9 +636,10 @@ impl Rail {
     /// row. Changes nothing and records no hits. An area that is not a finite rectangle with a
     /// positive size draws nothing.
     ///
-    /// Labels show while the rail is expanded, and while it is collapsing or expanding until it
-    /// is narrower than half way between the two measures; they are cut to the room the row
-    /// has, and the icons stay where they are, so a rail on its way does not shuffle them.
+    /// Labels (and the count pills beside them) show while the area is wider than half way
+    /// between the two measures, in both directions of the move, and are cut to the room the row
+    /// has; below that the rail draws icons and corner badges only. The icons stay where they
+    /// are, so a rail on its way does not shuffle them.
     pub fn draw(&self, p: &mut Painter, pal: &Palette, area: Rect, look: &Look) {
         if ![area.x, area.y, area.w, area.h]
             .into_iter()
@@ -633,9 +656,16 @@ impl Rail {
             Background::Wash { top, bottom } => p.gradient(area, 0.0, top, bottom, Along::Y, 1.0),
         }
         let clip = p.clip(area);
-        let (fill, ink) = tokens::selected(pal, false);
-        let strong = fill == pal.accent;
-        let labels = !self.collapsed || area.w > (look.wide + look.narrow) / 2.0;
+        let (fill, ink) = tokens::selected(pal, look.high_contrast);
+        let strong = fill != pal.on || ink != pal.text;
+        // On an accent fill an accent-filled count would lose its pill, so it is drawn inverted.
+        let inverted = Palette {
+            field: ink,
+            line: ink,
+            text: fill,
+            ..*pal
+        };
+        let labels = area.w > (look.wide + look.narrow) / 2.0;
         for (k, row) in self.layout(area, &look).into_iter().enumerate() {
             let Some(id) = self.id_at(k) else { break };
             let selected = self.selected == Some(id);
@@ -669,6 +699,12 @@ impl Rail {
             };
             p.icon(glyph, look.icon, cx, row.cy(), colour);
             let badge = self.items.get(k).and_then(|it| it.badge);
+            let invert = selected && strong && badge.is_some_and(|b| b.filled);
+            let (bpal, bfilled) = if invert {
+                (&inverted, false)
+            } else {
+                (pal, badge.is_some_and(|b| b.filled))
+            };
             if labels {
                 let x = cx + look.icon / 2.0 + 12.0;
                 let mut right = row.right() - 10.0;
@@ -678,7 +714,7 @@ impl Rail {
                     let w = badge_width_sized(p, count, size);
                     let pill =
                         Rect::new(right - w, row.cy() - size.height() / 2.0, w, size.height());
-                    draw_badge_sized(p, pal, pill, count, b.filled, size);
+                    draw_badge_sized(p, bpal, pill, count, bfilled, size);
                     right = pill.x - 8.0;
                 }
                 if let Some(label) = self.label_of(id) {
@@ -702,7 +738,7 @@ impl Rail {
                     look.icon,
                 );
                 let w = badge_width_sized(p, count, size);
-                draw_badge_sized(p, pal, badge_corner(icon, w, size), count, b.filled, size);
+                draw_badge_sized(p, bpal, badge_corner(icon, w, size), count, bfilled, size);
             }
             if self.focused == Some(id) {
                 draw_ring(p, pal, row, look.radius);
@@ -715,8 +751,13 @@ impl Rail {
     /// id `author`, which must differ between rails) with one tab for each item, each named with
     /// its count when it has one ("Programs, 27"), selected for the selected item, in the order
     /// the rows are laid out, with the bounds [`Self::layout`] gives. The collapse row, if there
-    /// is one, is a button beside the list, not a tab, named by what it will do. Add the ids
-    /// that come back to the parent's children.
+    /// is one, is a button beside the list, not a tab, named by what it will do and expanded
+    /// (`aria-expanded`) while the rail is. Add the ids that come back to the parent's children.
+    ///
+    /// A tab's id is `a11y::item_id(a11y::id(author), id as usize)` for the item's `id`, and the
+    /// collapse button's is `a11y::id("{author}.collapse")`; [`Self::a11y_node`] and
+    /// [`Self::a11y_row`] map one to the other. [`RailNodes::focus`] is the node of
+    /// [`Self::focused`], to give `Tree::end`.
     #[cfg(feature = "a11y")]
     pub fn a11y(
         &self,
@@ -756,14 +797,39 @@ impl Rail {
         let collapse = self.label_of(COLLAPSE).map(|name| {
             let key = format!("{author}.collapse");
             let node_id = a11y::id(&key);
-            let node = a11y::button(name, &key, rects[self.items.len()], false);
+            let mut node = a11y::button(name, &key, rects[self.items.len()], false);
+            node.set_expanded(!self.collapsed);
             tree.add(node_id, node);
             node_id
         });
         RailNodes {
             list: list_id,
             collapse,
+            focus: self.focused.and_then(|f| self.a11y_node(author, f)),
         }
+    }
+
+    /// The node of the row `id` (an item's id, or [`COLLAPSE`]) in the tree [`Self::a11y`]
+    /// builds for `author`, or `None` for an id that is not a row's.
+    #[cfg(feature = "a11y")]
+    pub fn a11y_node(&self, author: &str, id: u32) -> Option<accesskit::NodeId> {
+        use crate::a11y;
+        if id == COLLAPSE {
+            self.collapse.as_ref()?;
+            return Some(a11y::id(&format!("{author}.collapse")));
+        }
+        self.index_of(id)?;
+        Some(a11y::item_id(a11y::id(author), id as usize))
+    }
+
+    /// The row a node of [`Self::a11y`]'s tree for `author` stands for (an item's id, or
+    /// [`COLLAPSE`]): where an action of a screen reader (click, focus) is sent. `None` for a
+    /// node that is not a row's.
+    #[cfg(feature = "a11y")]
+    pub fn a11y_row(&self, author: &str, node: accesskit::NodeId) -> Option<u32> {
+        (0..self.rows())
+            .filter_map(|k| self.id_at(k))
+            .find(|&id| self.a11y_node(author, id) == Some(node))
     }
 }
 
@@ -775,6 +841,10 @@ pub struct RailNodes {
     pub list: accesskit::NodeId,
     /// The collapse row's button, when the rail has one.
     pub collapse: Option<accesskit::NodeId>,
+    /// The node of the row the keyboard is on ([`Rail::focused`]): a tab or the collapse
+    /// button. `None` while the rail does not have the keyboard; pass it to `Tree::end` when
+    /// it is `Some`.
+    pub focus: Option<accesskit::NodeId>,
 }
 
 #[cfg(test)]
