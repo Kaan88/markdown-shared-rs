@@ -19,6 +19,7 @@ requests adding different features do not touch the same lines.
 - [barbican-k-c-infobar-layout.md](features/barbican-k-c-infobar-layout.md): InfoBar actions on the title row, action kinds, a meta line and a slot (`infobar`)
 - [barbican-k-e-menu-rows.md](features/barbican-k-e-menu-rows.md): Danger, heading, two-line and multi-check menu rows (`menu`)
 - [barbican-k-mw-k-ibi-menu-width-infobar-icon.md](features/barbican-k-mw-k-ibi-menu-width-infobar-icon.md): A wider menu and an InfoBar's own glyph (`Menu::max_width`, `InfoBar::icon`)
+- [barbican-propgrid-typography.md](features/barbican-propgrid-typography.md): Size and colour of a property grid's labels and notes, size and tint of its icons (`propgrid`, opt in)
 - [barbican-q3-toolkit-field-undo.md](features/barbican-q3-toolkit-field-undo.md): Undo and Redo in the toolkit's own fields: a settings form's text rows, the command palette's query box, a menu's filter field (opt in)
 - [barbican-q4-textarea-caret.md](features/barbican-q4-textarea-caret.md): A text area's caret height and anchor, and the line box at the caret (`TextArea::caret_height`, `caret_anchor`, `caret_line_box`)
 - [barbican-q5-propgrid-row-parts.md](features/barbican-q5-propgrid-row-parts.md): A lead icon, a note and a trailing button on a property grid row (`propgrid`)
