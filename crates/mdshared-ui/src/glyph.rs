@@ -135,6 +135,10 @@ pub const HEADING: &str = "M2.5 3.5v9M8.5 3.5v9M2.5 8h6M11.5 7.5l2-1.5v7";
 pub const TABLE: &str = "M2 3h12a.5 .5 0 0 1 .5 .5v9a.5 .5 0 0 1-.5 .5H2a.5 .5 0 0 1-.5-.5v-9A.5 .5 0 0 1 2 3zM1.5 6.5h13M6 3v10";
 /// A paper plane, pointing up and right: Send.
 pub const SEND: &str = "M14 2L7 9M14 2l-4.5 12L7 9 2 6.5z";
+/// An envelope: a mail address, or a message. The frame is the one of `ANIMATION` (13 by 9 on
+/// half units, corners of radius 1), and the flap is a single bend from near the top corners to
+/// the middle, so it reads at 16 px without a second line to blur.
+pub const MAIL: &str = "M2.5 3.5h11a1 1 0 0 1 1 1v7a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1v-7a1 1 0 0 1 1-1zM2.2 5L8 9.2 13.8 5";
 
 /// Every icon with its name, for the tests and the specimen sheet.
 pub const ALL: &[(&str, &str)] = &[
@@ -243,6 +247,7 @@ pub const ALL: &[(&str, &str)] = &[
     ("HEADING", HEADING),
     ("TABLE", TABLE),
     ("SEND", SEND),
+    ("MAIL", MAIL),
 ];
 
 // ---- the tree's disclosure ---------------------------------------------------------------------
