@@ -139,6 +139,35 @@ pub const SEND: &str = "M14 2L7 9M14 2l-4.5 12L7 9 2 6.5z";
 /// half units, corners of radius 1), and the flap is a single bend from near the top corners to
 /// the middle, so it reads at 16 px without a second line to blur.
 pub const MAIL: &str = "M2.5 3.5h11a1 1 0 0 1 1 1v7a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1v-7a1 1 0 0 1 1-1zM2.2 5L8 9.2 13.8 5";
+/// A four-pointed star with concave sides: the assistant, or something new.
+pub const SPARK: &str = "M8 1.8l1.4 4.8 4.8 1.4-4.8 1.4L8 14.2l-1.4-4.8L1.8 8l4.8-1.4z";
+/// Two upright bars: pause.
+pub const PAUSE: &str = "M5.5 3.5v9M10.5 3.5v9";
+/// A plain clock face with two hands: a time or a duration. `RECENT` is the clock with a return arrow, for History.
+pub const CLOCK: &str = "M2 8a6 6 0 1 0 12 0a6 6 0 1 0-12 0zM8 4.6V8l2.3 1.4";
+/// A square cut into three areas of different sizes: a treemap, the view of what takes the room.
+pub const TREEMAP: &str = "M2.5 2.5h11v11h-11zM8.5 2.5v11M8.5 8.5h5M2.5 9.5h6";
+/// A drive seen from the front: a flat body with a light at its right.
+pub const DRIVE: &str = "M2.5 9.5h11v3.5h-11zM2.5 9.5l1.8-6h7.4l1.8 6M11 11.3h.6";
+/// A key lying at a slant, the bow at the top right: a registry key, or a secret.
+pub const KEY: &str =
+    "M10.5 2.5a3 3 0 1 0 0 6a3 3 0 1 0 0-6zM8.3 7.7l-5.8 5.8M4.5 11.5l1.6 1.6M6.5 9.5l1.4 1.4";
+/// An application window: a frame with a title bar. Drawn on half units, so its edges are whole pixels at 16 px.
+pub const WINDOW: &str = "M2.5 3.5h11v9h-11zM2.5 6.5h11";
+/// A circle with a hatched right half: partly done, partly put back.
+pub const HALF: &str = "M2 8a6 6 0 1 0 12 0a6 6 0 1 0-12 0zM8 2v12M8 5h5.2M8 8h6M8 11h5.2";
+/// A diamond: a band or a level, such as the Likely band.
+pub const DIAMOND: &str = "M8 2.2l5.8 5.8L8 13.8 2.2 8z";
+/// A shield: protection, or what is kept safe.
+pub const SHIELD: &str = "M8 1.8l5.2 1.9v4c0 3.2-2.2 5.5-5.2 6.6-3-1.1-5.2-3.4-5.2-6.6v-4z";
+/// A closed padlock: locked, or protected.
+pub const LOCK: &str = "M4 7h8a.5 .5 0 0 1 .5 .5v6a.5 .5 0 0 1-.5 .5H4a.5 .5 0 0 1-.5-.5v-6A.5 .5 0 0 1 4 7zM5.5 7V5a2.5 2.5 0 0 1 5 0v2";
+/// A funnel: filter.
+pub const FILTER: &str = "M2.5 3h11L9.5 8v5l-3-1.5V8z";
+/// An open box with a lid: a package, or a stored set of things.
+pub const BOX: &str = "M2 3h12v3H2zM3 6v7h10V6M6.500 8.500h3";
+/// A cog drawn as a ring with eight ticks: settings.
+pub const GEAR: &str = "M5.800 8a2.200 2.200 0 1 0 4.400 0a2.200 2.200 0 1 0-4.400 0zM8 1.500v2M8 12.500v2M1.500 8h2M12.500 8h2M3.400 3.400l1.400 1.400M11.200 11.200l1.400 1.400M3.400 12.600l1.400-1.400M11.200 4.800l1.400-1.400";
 
 /// Every icon with its name, for the tests and the specimen sheet.
 pub const ALL: &[(&str, &str)] = &[
@@ -248,6 +277,20 @@ pub const ALL: &[(&str, &str)] = &[
     ("TABLE", TABLE),
     ("SEND", SEND),
     ("MAIL", MAIL),
+    ("SPARK", SPARK),
+    ("PAUSE", PAUSE),
+    ("CLOCK", CLOCK),
+    ("TREEMAP", TREEMAP),
+    ("DRIVE", DRIVE),
+    ("KEY", KEY),
+    ("WINDOW", WINDOW),
+    ("HALF", HALF),
+    ("DIAMOND", DIAMOND),
+    ("SHIELD", SHIELD),
+    ("LOCK", LOCK),
+    ("FILTER", FILTER),
+    ("BOX", BOX),
+    ("GEAR", GEAR),
 ];
 
 // ---- the tree's disclosure ---------------------------------------------------------------------

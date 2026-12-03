@@ -334,6 +334,10 @@ leaves the mark, so the compositor shows a fade. `host` sets the key itself on e
 application that presents its own frame calls `p.set_frost_key(frost.key().copied())` before
 it draws. With no key, a fade is the plain `Snapshot::crossfade`.
 
+A single fill that fades (a hover row) over frosted chrome: `rbox_a` keeps the chrome mark below
+alpha 1 and is opaque at 1, which steps on Mica. Use `Painter::rbox_a_over_chrome` (needs the
+key) or snapshot + `fade`; see [features/barbican-blend-over-mica.md](features/barbican-blend-over-mica.md).
+
 ## Widgets with motion
 
 Each is a second function or method beside the one that existed, which is untouched. At rest,

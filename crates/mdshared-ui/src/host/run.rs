@@ -14,7 +14,7 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::window::{ResizeDirection, Window, WindowId};
 
 use super::child_focus::ChildFocus;
-use super::children::Children;
+use super::children::{Children, Plan};
 use super::cx::{Cx, Shared};
 use super::frame::{
     Damage, Deadlines, Release, Visibility, let_go, minimized, next_wake, present, wants_frame,
@@ -268,16 +268,35 @@ pub(super) fn paint_regions(
     }
 }
 
-/// Keeps the native commits outside all damage callbacks and before the software present.
+/// One frame's order: draw every damage piece, work out the children's changes (`plan`), put
+/// this frame's pixels for what those changes uncover and cover on screen (`reveal`, only when
+/// the plan has any), move the children (`place`), then present the damage as always.
+///
+/// The native commits stay outside all damage callbacks. Why the reveal comes before the move,
+/// and why the move still comes before the present: the window's present clips its children
+/// out, so it can write neither under a child that is still in place (a leaving child's old
+/// rectangle, before the move) nor under one that has arrived (an entering child's new
+/// rectangle, after it). Presenting first would leave the leaving child's rectangle stale;
+/// presenting after the move, as before this step was added, leaves the entering child's
+/// rectangle stale and puts the leaving child's rectangle on screen only after the move, and
+/// the compositor can show a frame in between. The reveal writes both rectangles before the
+/// move ([`Children::reveal`](super::children::Children::reveal)); the present after it is
+/// unchanged. A frame whose plan reveals nothing runs exactly draw, place, present.
 pub(super) fn draw_place_present<S>(
     state: &mut S,
     bmp: &mut Bitmap,
     draw: impl FnOnce(&mut S, &mut Bitmap),
-    place: impl FnOnce(&mut S),
+    plan: impl FnOnce(&mut S) -> Plan,
+    reveal: impl FnOnce(&S, &Plan, &Bitmap),
+    place: impl FnOnce(&mut S, Plan),
     present: impl FnOnce(&Bitmap),
 ) {
     draw(state, bmp);
-    place(state);
+    let plan = plan(state);
+    if !plan.reveal.rects.is_empty() {
+        reveal(state, &plan, bmp);
+    }
+    place(state, plan);
     present(bmp);
 }
 
@@ -806,7 +825,9 @@ impl<A: App> Host<A> {
                 }
                 st.deadlines.anim = anim.end_frame();
             },
-            |st| st.children.apply(scale, (w, h)),
+            |st| st.children.plan(scale, (w, h)),
+            |st, plan, bmp| st.children.reveal(plan, bmp, key.as_ref()),
+            |st, plan| st.children.apply_plan(plan),
             |bmp| present(surface, bmp, presented, key.as_ref()),
         );
         self.sync_window();

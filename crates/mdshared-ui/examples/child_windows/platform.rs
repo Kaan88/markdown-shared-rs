@@ -7,7 +7,9 @@ use std::ptr::null_mut;
 
 use mdshared_ui::child_window::DeviceBounds;
 use windows_sys::Win32::Foundation::{HWND, POINT, RECT};
-use windows_sys::Win32::Graphics::Gdi::MapWindowPoints;
+use windows_sys::Win32::Graphics::Gdi::{
+    CLR_INVALID, DCX_CACHE, GetDCEx, GetPixel, MapWindowPoints, ReleaseDC,
+};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     BS_CENTER, CreateWindowExW, ES_AUTOHSCROLL, GetWindowRect, IsWindowVisible, SWP_NOACTIVATE,
     SWP_NOZORDER, SetWindowPos, WS_CHILD,
@@ -93,6 +95,22 @@ impl Control {
             ];
             MapWindowPoints(null_mut(), self.parent, pts.as_mut_ptr(), 2);
             (pts[0].x, pts[0].y, pts[1].x, pts[1].y)
+        }
+    }
+
+    /// The parent window's own pixel at device (x, y) of its client area as `0x00BBGGRR`, read
+    /// without clipping the children out: what the window holds there under any child.
+    pub(super) fn parent_pixel(&self, x: i32, y: i32) -> Option<u32> {
+        // SAFETY: The demo calls while the parent lives on this thread. The cache DC is
+        // released before returning; GetPixel only reads.
+        unsafe {
+            let dc = GetDCEx(self.parent, null_mut(), DCX_CACHE);
+            if dc.is_null() {
+                return None;
+            }
+            let px = GetPixel(dc, x, y);
+            ReleaseDC(self.parent, dc);
+            (px != CLR_INVALID).then_some(px)
         }
     }
 
