@@ -59,7 +59,10 @@
 //! **Modal dialogs.** While a modal dialog is open, mark the window's other top-level nodes
 //! hidden ([`Node::set_hidden`]) and keep them in the tree: AccessKit then leaves them, and
 //! everything under them, out of what UIA sees, and they come back unchanged when the dialog
-//! closes.
+//! closes. [`Tree::hide_behind`] does it for the frame being built (every child of the root but
+//! the dialog), and [`Tree::accepts`] (for a host window, `Cx::accessibility_accepts`) tells the
+//! application whether a [`Request`] is for a node a reader can reach, so that a request for a
+//! node behind the dialog, made by a client that kept the element, is not acted on.
 //!
 //! Deliberately not here:
 //! - **The adapter and the window.** `accesskit_winit::Adapter` is made by whoever owns the window
@@ -135,6 +138,11 @@ pub struct Tree {
     last: HashMap<NodeId, Node>,
     building: Vec<(NodeId, Node)>,
     sent_info: bool,
+    /// The top-level node every other one is hidden behind ([`Tree::hide_behind`]), for the
+    /// frame being built.
+    front: Option<NodeId>,
+    /// The nodes of the last ended frame that a reader can reach ([`Tree::accepts`]).
+    live: HashSet<NodeId>,
 }
 
 impl Tree {
@@ -146,6 +154,8 @@ impl Tree {
             last: HashMap::new(),
             building: Vec::new(),
             sent_info: false,
+            front: None,
+            live: HashSet::new(),
         }
     }
 
@@ -157,6 +167,28 @@ impl Tree {
     /// Starts the nodes of a new frame.
     pub fn begin(&mut self) {
         self.building.clear();
+        self.front = None;
+    }
+
+    /// For the frame being built: at [`end`](Self::end), hides every child of the root but
+    /// `front` ([`Node::set_hidden`]), and so everything under them, so that a reader and a UIA
+    /// client see only the popup or the modal dialog `front` is, and cannot invoke what is
+    /// behind it. The nodes stay in the tree and come back unchanged when a later frame does not
+    /// call this. A `front` that is not a child of the root hides nothing. It is forgotten by
+    /// [`begin`](Self::begin), so each frame says it again. Call it with the id of a popup or a
+    /// modal dialog that covers the window.
+    pub fn hide_behind(&mut self, front: NodeId) {
+        self.front = Some(front);
+    }
+
+    /// Whether a request for `node` should be acted on: the node is in the last ended frame, and
+    /// neither it nor an ancestor is hidden ([`Node::set_hidden`], [`hide_behind`](Self::hide_behind)).
+    /// A client may hold on to an element from an earlier frame, or reach one behind a popup by
+    /// a means the tree does not offer a reader, so the application asks before acting on a
+    /// [`Request`]. A node of an older frame that is not in the last one is refused. Before the
+    /// first [`end`](Self::end) nothing is accepted.
+    pub fn accepts(&self, node: NodeId) -> bool {
+        self.live.contains(&node)
     }
 
     /// One node of the frame. A node's children are named in its own [`Node::set_children`]; a
@@ -195,9 +227,11 @@ impl Tree {
             e.insert(Node::new(Role::Window));
         }
         let mut next = HashMap::with_capacity(built.len());
+        let mut live = HashSet::with_capacity(built.len());
         let mut claimed = HashSet::from([self.root]);
-        let mut stack = vec![self.root];
-        while let Some(at) = stack.pop() {
+        // Each node with whether it is hidden by an ancestor.
+        let mut stack = vec![(self.root, false)];
+        while let Some((at, behind)) = stack.pop() {
             let Some(mut node) = built.remove(&at) else {
                 continue;
             };
@@ -217,7 +251,21 @@ impl Tree {
                 );
                 node.set_children(keep.clone());
             }
-            stack.extend(keep);
+            let hidden = behind || node.is_hidden();
+            if !hidden {
+                live.insert(at);
+            }
+            if at == self.root
+                && let Some(front) = self.front
+                && keep.contains(&front)
+            {
+                for c in keep.iter().filter(|c| **c != front) {
+                    if let Some(other) = built.get_mut(c) {
+                        other.set_hidden();
+                    }
+                }
+            }
+            stack.extend(keep.into_iter().map(|c| (c, hidden)));
             next.insert(at, node);
         }
         debug_assert!(
@@ -238,6 +286,7 @@ impl Tree {
             .map(|(id, node)| (*id, node.clone()))
             .collect();
         self.last = next;
+        self.live = live;
         let tree = if self.sent_info {
             None
         } else {
@@ -311,6 +360,23 @@ pub enum Request {
     SetNumber(NodeId, f64),
     /// Anything else, as AccessKit gave it.
     Other(ActionRequest),
+}
+
+impl Request {
+    /// The node the request is for, whatever its kind: the node of `Click`, `Focus` and the
+    /// rest, and the target of an [`Other`](Request::Other) request.
+    pub fn node(&self) -> NodeId {
+        match self {
+            Request::Click(n)
+            | Request::Focus(n)
+            | Request::ScrollIntoView(n)
+            | Request::Expand(n)
+            | Request::Collapse(n)
+            | Request::SetValue(n, _)
+            | Request::SetNumber(n, _) => *n,
+            Request::Other(r) => r.target_node,
+        }
+    }
 }
 
 /// The [`Request`] for an AccessKit action request.
@@ -798,3 +864,7 @@ pub fn plain_list(
 #[cfg(test)]
 #[path = "a11y_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "a11y_front_tests.rs"]
+mod front_tests;
