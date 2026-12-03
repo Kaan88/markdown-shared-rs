@@ -106,6 +106,11 @@ pub struct MarkedItem<T> {
 }
 
 impl<T> MarkedItem<T> {
+    /// The id of the item the row holds, for a cascade that makes a placeholder row from it.
+    pub(crate) fn id(&self) -> &T {
+        &self.item.id
+    }
+
     /// Sets the row's check mark, for a cascade that keeps the state of a multi-check row it
     /// built a menu from.
     pub(crate) fn set_checked_mark(&mut self, on: bool) {
@@ -416,6 +421,10 @@ pub(crate) enum Around {
     /// drop-down's list, which must not hide its field), unless not even one row would show on
     /// either side, where it is placed as [`Around::Below`] places it.
     Clear(Rect),
+    /// Below the rectangle as [`submenu::around_by`](crate::submenu::around_by) places it, for
+    /// a cascade's root given a [`RootAlign`](crate::submenu::RootAlign) or a
+    /// [`RootFit`](crate::submenu::RootFit).
+    By(Rect, crate::submenu::RootAlign, crate::submenu::RootFit),
 }
 
 #[derive(Clone)]
@@ -822,6 +831,9 @@ impl<T: Clone> Menu<T> {
                 let placed = match around {
                     Around::Below(anchor) => crate::submenu::around(w, h, anchor, area),
                     Around::Clear(anchor) => crate::submenu::around_clear(w, h, anchor, area),
+                    Around::By(anchor, align, fit) => {
+                        crate::submenu::around_by(w, h, anchor, area, align, fit)
+                    }
                     Around::Beside(item, leftward) => {
                         crate::submenu::beside_with(w, h, item, area, leftward, &look)
                     }
@@ -829,7 +841,7 @@ impl<T: Clone> Menu<T> {
                 self.went_left = placed.left;
                 self.went_up = placed.above;
                 let (mut x, mut y) = (placed.rect.x, placed.rect.y);
-                if let Around::Below(anchor) = around {
+                if let Around::Below(anchor) | Around::By(anchor, ..) = around {
                     // A menu hung from its anchor's right edge keeps that edge on the anchor's
                     // after rounding: x and w rounded apart could leave it most of a px short,
                     // and a joined menu (`joins`) apart from its control. So the right edge is

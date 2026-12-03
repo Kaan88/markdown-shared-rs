@@ -65,27 +65,48 @@
 //! [`beside`] places a submenu by its row (to the right, flipped to the left, slid up to stay
 //! inside the area).
 //!
+//! Root options, all off by default (a cascade that uses none is placed and drawn as it always
+//! was): [`Cascade::min_width`] makes the root at least so wide (a submenu keeps the width its
+//! rows give it), [`Cascade::align_right`] lines the root's right edge up with the anchor's and
+//! makes its submenus open leftward first, [`Cascade::slide_to_fit`] slides a root up at the
+//! bottom edge in place of flipping it above its anchor ([`around_by`], [`RootAlign`],
+//! [`RootFit`]), and [`Cascade::high_contrast`] draws every menu's lit row as
+//! [`Menu::set_high_contrast`] does.
+//!
+//! Filtered levels and children that arrive later, both off by default: [`Cascade::root_filter`]
+//! and [`MarkedNode::with_filter`] put a filter field at the top of a level ([`Cascade::key_typed`]
+//! takes the keys; a filter narrows its own level only), and [`MarkedNode::lazy`],
+//! [`Cascade::take_wanted`] and [`Cascade::set_children`] fill a submenu in after it is open,
+//! with a placeholder row until they arrive. The notes are in `submenu_levels.rs`'s module
+//! documentation (`levels`).
+//!
 //! Deliberately not here: right-to-left (submenus open to the right first and the arrow
-//! points right); changing the tree of an open cascade (make a new one: the tree is what it
-//! was made with); a submenu leaving with an animation (it goes at once, as on Windows; only
+//! points right); changing the tree of an open cascade other than the children of a row
+//! ([`Cascade::set_children`]; otherwise make a new one); a submenu leaving with an animation (it goes at once, as on Windows; only
 //! its entrance plays, in [`Cascade::draw_animated`]); scrolling a tall menu by resting on
 //! arrows at its ends (the wheel scrolls it); a menu bar (the application keeps one cascade per
 //! open menu and moves on [`Outcome::Ignored`]); a submenu that opens with no delay at all,
-//! other than by [`Cascade::with_delay`] of zero; a filter field in a cascade's menu
-//! ([`Menu::with_filter`] takes the keys and a header of its own, which the cascade's walk
-//! between levels does not know), so use a plain menu for a filtered list.
+//! other than by [`Cascade::with_delay`] of zero; a filter that searches below its own level.
 
 use std::time::{Duration, Instant};
 
 use crate::anim::{Animator, AsId, fluent, pop};
 use crate::gfx::{Painter, Rect};
-use crate::keys::KeyName;
+use crate::keys::{KeyName, Mods};
 use crate::menu::{Around, Item, Look, MENU_DROP, Menu};
 use crate::theme::Palette;
 
 #[path = "submenu_marks.rs"]
 mod marks;
 pub use marks::MarkedNode;
+
+#[path = "submenu_levels.rs"]
+mod levels;
+pub use levels::ChildrenWanted;
+
+#[path = "submenu_place.rs"]
+mod place;
+pub use place::{RootAlign, RootFit, around_by};
 
 /// How long the pointer rests on a row before its submenu opens, or on another row before the
 /// open submenu closes or gives way: Windows' own default (`SPI_GETMENUSHOWDELAY`).
@@ -153,37 +174,7 @@ fn push_in(start: f32, len: f32, lo: f32, hi: f32) -> f32 {
 /// (and scrolls), one wider is as wide. NaN and negative sizes are none; an area too small for
 /// its margins has no room, and the menu is put at its inner corner with no size.
 pub fn around(w: f32, h: f32, anchor: Rect, area: Rect) -> Placement {
-    let room = room(area);
-    let w = size(w).min(room.w);
-    let h = size(h);
-    let shown = h.min(room.h);
-    let (lo, hi) = (room.x, room.right());
-    let (right, left) = (anchor.x, anchor.right() - w);
-    let (x, went_left) = if fits(right, w, lo, hi) {
-        (right, false)
-    } else if fits(left, w, lo, hi) {
-        (left, true)
-    } else {
-        let more_left = anchor.right() - lo > hi - anchor.x;
-        let x = if more_left { left } else { right };
-        (push_in(x, w, lo, hi), more_left)
-    };
-    let (lo, hi) = (room.y, room.bottom());
-    let (below, above) = (anchor.bottom(), anchor.y - h);
-    let (y, went_up) = if fits(below, h, lo, hi) {
-        (below, false)
-    } else if fits(above, h, lo, hi) {
-        (above, true)
-    } else {
-        let more_above = anchor.y - lo > hi - anchor.bottom();
-        let y = if more_above { above } else { below };
-        (push_in(y, shown, lo, hi), more_above)
-    };
-    Placement {
-        rect: Rect::new(x, y, w, shown),
-        left: went_left,
-        above: went_up,
-    }
+    around_by(w, h, anchor, area, RootAlign::Left, RootFit::Flip)
 }
 
 /// The least height [`around_clear`] cuts a menu to beside its anchor: one row and the menu's
@@ -419,6 +410,20 @@ pub struct Cascade<T> {
     look: Look,
     /// Whether the item last chosen keeps the cascade open ([`Cascade::keeps_open`]).
     keep_open: bool,
+    /// The least width of the root menu ([`Cascade::min_width`]); zero for none.
+    min_w: f32,
+    /// Which edge of the anchor the root lines up with ([`Cascade::align_right`]).
+    align: RootAlign,
+    /// What the root does at the bottom edge ([`Cascade::slide_to_fit`]).
+    fit: RootFit,
+    /// Every menu draws its lit row as under high contrast ([`Cascade::high_contrast`]).
+    high_contrast: bool,
+    /// The placeholder of the root's filter field ([`Cascade::root_filter`]).
+    root_filter: Option<String>,
+    /// Rows whose children the application is asked for ([`Cascade::take_wanted`]).
+    wanted: Vec<ChildrenWanted<T>>,
+    /// The keys, not the pointer, moved into the menu that has them last.
+    by_key: bool,
 }
 
 impl<T: Clone> Cascade<T> {
@@ -480,6 +485,76 @@ impl<T: Clone> Cascade<T> {
         self
     }
 
+    /// Makes the root menu at least `w` logical px wide, as a drop-down's list is at least as
+    /// wide as its button ([`Menu::min_width`]). The widest row still widens it, the menu's
+    /// own limit (420 px) and the area still narrow it, and a width that is not finite or not
+    /// positive asks for nothing, which is the default. Only the root: a submenu keeps the
+    /// width its rows give it, because a submenu is not under a control whose width it
+    /// should match. Called on a cascade that is open, it closes its submenus.
+    pub fn min_width(mut self, w: f32) -> Self {
+        self.min_w = if w.is_finite() { w.max(0.0) } else { 0.0 };
+        self.reset();
+        self
+    }
+
+    /// Lines the root menu's right edge up with the anchor's right edge ([`RootAlign::Right`]):
+    /// a menu from a button at the window's right. Where it would not fit that way it goes to
+    /// the right of the anchor's left edge. The root counts as opened to the left
+    /// ([`Menu::opened_left`]), so its submenus open leftward first and flip to the right where
+    /// there is no room, as submenus of a flipped menu always did. Off by default. Called on a
+    /// cascade that is open, it closes its submenus.
+    pub fn align_right(mut self) -> Self {
+        self.align = RootAlign::Right;
+        self.reset();
+        self
+    }
+
+    /// Places the root with `align` ([`RootAlign`]); `RootAlign::Left` is the default.
+    pub fn align(mut self, align: RootAlign) -> Self {
+        self.align = align;
+        self.reset();
+        self
+    }
+
+    /// Where the root would cross the bottom of the area, slides it up just far enough to fit
+    /// instead of putting it above the anchor ([`RootFit::Slide`]): a context menu opened with
+    /// [`Cascade::at`] keeps its top-left at the pointer until the area's bottom stops it. Off by
+    /// default, where the root flips above the anchor. Submenus already slide up. Called on a
+    /// cascade that is open, it closes its submenus.
+    pub fn slide_to_fit(mut self) -> Self {
+        self.fit = RootFit::Slide;
+        self.reset();
+        self
+    }
+
+    /// Places the root with `fit` ([`RootFit`]); `RootFit::Flip` is the default.
+    pub fn fit(mut self, fit: RootFit) -> Self {
+        self.fit = fit;
+        self.reset();
+        self
+    }
+
+    /// Draws the lit row of every menu of the cascade as Windows does under high contrast
+    /// ([`Menu::set_high_contrast`]): filled with the palette's `accent`, its label, mark and
+    /// hint in `on_accent`, at once. Pass the host's `Cx::high_contrast` or
+    /// [`platform::system_high_contrast`](crate::platform::system_high_contrast), with the
+    /// palette of [`Tokens::high_contrast`](crate::tokens::Tokens::high_contrast) or the
+    /// system colours. Applies to the menus open now and to those opened later; off by
+    /// default, which draws as before.
+    pub fn high_contrast(mut self, on: bool) -> Self {
+        self.set_high_contrast(on);
+        self
+    }
+
+    /// [`high_contrast`](Self::high_contrast) on a cascade already made, for a host whose
+    /// contrast setting changes while the cascade is open. Nothing closes.
+    pub fn set_high_contrast(&mut self, on: bool) {
+        self.high_contrast = on;
+        for menu in &mut self.menus {
+            menu.set_high_contrast(on);
+        }
+    }
+
     fn reset(&mut self) {
         self.menus = vec![self.root()];
         self.path.clear();
@@ -488,20 +563,39 @@ impl<T: Clone> Cascade<T> {
     }
 
     fn root(&self) -> Menu<T> {
-        self.menu_of(&self.nodes).around(self.anchor)
+        let mut menu = self
+            .menu_of(&self.nodes, self.root_filter.as_deref())
+            .min_width(self.min_w);
+        if self.align == RootAlign::Left && self.fit == RootFit::Flip {
+            // The placement every cascade had before the options: the same call.
+            return menu.around(self.anchor);
+        }
+        menu.set_around(Around::By(self.anchor, self.align, self.fit));
+        menu
     }
 
-    fn menu_of(&self, nodes: &[MarkedNode<T>]) -> Menu<T> {
+    fn menu_of(&self, nodes: &[MarkedNode<T>], filter: Option<&str>) -> Menu<T> {
         let items = nodes.iter().map(|n| n.item.clone());
-        let rows = nodes
-            .iter()
-            .enumerate()
-            .filter(|(_, n)| !n.children.is_empty());
+        let rows = nodes.iter().enumerate().filter(|(_, n)| n.opens());
+        self.build(items, rows.map(|(i, _)| i), filter)
+    }
+
+    /// The menu of `items`, `rows` of which open submenus, with the cascade's options.
+    fn build(
+        &self,
+        items: impl IntoIterator<Item = crate::menu::MarkedItem<T>>,
+        rows: impl IntoIterator<Item = usize>,
+        filter: Option<&str>,
+    ) -> Menu<T> {
         let mut menu = Menu::new_marked(items, 0.0, 0.0, false)
             .access_keys(self.access)
-            .submenu_rows(rows.map(|(i, _)| i))
+            .submenu_rows(rows)
             .with_look(self.look);
+        if let Some(placeholder) = filter {
+            menu = menu.with_filter(placeholder);
+        }
         menu.set_access_visible(self.access_visible);
+        menu.set_high_contrast(self.high_contrast);
         menu
     }
 
@@ -608,7 +702,7 @@ impl<T: Clone> Cascade<T> {
             && self
                 .nodes_at(&self.path[..level])
                 .get(row)
-                .is_some_and(|n| !n.children.is_empty())
+                .is_some_and(|n| n.opens())
     }
 
     /// Closes every submenu after `level`.
@@ -626,7 +720,9 @@ impl<T: Clone> Cascade<T> {
         }
         self.close_after(level);
         self.path.push(row);
-        let mut menu = self.menu_of(self.nodes_at(&self.path));
+        let path = self.path.clone();
+        self.on_open(&path);
+        let mut menu = self.submenu_at(&path);
         menu.set_around(Around::Beside(Rect::default(), false));
         self.menus.push(menu);
         self.menus[level].hover = Some(row);
@@ -671,6 +767,7 @@ impl<T: Clone> Cascade<T> {
     /// nothing in the innermost menu and changes nothing else. Returns true if what is drawn
     /// changed. The menus must have been placed ([`place_in`](Self::place_in), or a draw).
     pub fn pointer(&mut self, x: f32, y: f32, now: Instant) -> bool {
+        self.by_key = false;
         let before = self.lit();
         let point = (x, y);
         match self.level_at(x, y) {
@@ -759,6 +856,7 @@ impl<T: Clone> Cascade<T> {
     /// pointer asked for and that still waits is made first. A chosen item closes the submenus
     /// after its menu, for an application that keeps the cascade open (a check mark turned on).
     pub fn click(&mut self, x: f32, y: f32) -> Outcome<T> {
+        self.by_key = false;
         let applied = self.pending.take().is_some_and(|p| self.apply(p));
         let nothing = if applied {
             Outcome::Changed
@@ -832,6 +930,7 @@ impl<T: Clone> Cascade<T> {
             self.open(level, row);
         }
         self.focus = level + 1;
+        self.by_key = true;
         let sub = &mut self.menus[level + 1];
         if sub.hover.is_none() {
             sub.step(true);
@@ -849,6 +948,32 @@ impl<T: Clone> Cascade<T> {
     /// that under [`keys_cancel_wait`](Self::keys_cancel_wait) Escape and Left drop it instead
     /// ([`cancel_wait`](Self::cancel_wait)), which puts the lit rows back on the open path.
     pub fn key(&mut self, key: &KeyName) -> Outcome<T> {
+        self.key_typed(key, Mods::default(), None, false)
+    }
+
+    /// [`key`](Self::key) for a cascade with a filtered level ([`Cascade::root_filter`],
+    /// [`MarkedNode::with_filter`]): `mods` are the modifiers held, `typed` the text the key
+    /// produced and `repeat` the event's repeat flag, as [`Menu::filter_key`] takes them. With
+    /// no filtered level in the menu that has the keys this is `key`, whatever the extra
+    /// arguments.
+    ///
+    /// In a filtered level the filter has the key first. Typing edits the query, narrows the
+    /// rows of that level only and lets the lit row go (its submenu closes); Down lights the
+    /// first match, Up and Down move among the matches, Up from the first returns to the
+    /// field, and Enter in the field lights the first match and chooses it, or opens its
+    /// submenu. Escape empties a query ([`Outcome::Changed`]) before it does what it does in
+    /// any cascade (closes the innermost submenu, or is [`Outcome::Close`] in the root). Left
+    /// moves the caret in a field that holds text; with the field empty, or a row lit, it is
+    /// the cascade's Left. Right opens the lit row's submenu, as always. Letters never choose
+    /// by access key in a filtered level, they are typed. When `typed` is `None` a letter key
+    /// is taken as the text it names.
+    pub fn key_typed(
+        &mut self,
+        key: &KeyName,
+        mods: Mods,
+        typed: Option<&str>,
+        repeat: bool,
+    ) -> Outcome<T> {
         let closing = matches!(key, KeyName::Escape | KeyName::Left);
         if self.keys_cancel_wait && closing {
             self.cancel_wait();
@@ -857,6 +982,9 @@ impl<T: Clone> Cascade<T> {
         }
         let k = self.focus.min(self.menus.len() - 1);
         self.focus = k;
+        if let Some(out) = self.filter_key(k, key, mods, typed, repeat) {
+            return out;
+        }
         match key {
             KeyName::Up | KeyName::Down => {
                 self.close_after(k);
@@ -1064,3 +1192,7 @@ mod tests;
 #[cfg(test)]
 #[path = "submenu_rich_tests.rs"]
 mod rich_tests;
+
+#[cfg(test)]
+#[path = "submenu_place_tests.rs"]
+mod place_tests;
