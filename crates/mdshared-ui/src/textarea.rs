@@ -160,6 +160,7 @@ mod view;
 
 pub use find::{FindOptions, FindStatus};
 pub use history::{MAX_UNDO_BYTES, MAX_UNDO_STEPS};
+pub use options::CaretAnchor;
 
 use buffer::Buffer;
 use find::Finder;
@@ -330,6 +331,9 @@ pub struct TextArea {
     tab_key: TabKey,
     /// The line height as a multiple of the size; 1.45 unless set.
     line: f32,
+    /// The caret's height as a multiple of the size, when set; and where it stands.
+    caret_factor: Option<f32>,
+    caret_anchor: CaretAnchor,
     placeholder: String,
     read_only: bool,
     max_chars: Option<usize>,
@@ -374,6 +378,8 @@ impl TextArea {
             tab_width: DEFAULT_TAB_WIDTH,
             tab_key: TabKey::Insert,
             line: layout::LINE,
+            caret_factor: None,
+            caret_anchor: CaretAnchor::Centred,
             placeholder: String::new(),
             read_only: false,
             max_chars: None,
@@ -571,6 +577,9 @@ impl TextArea {
 #[cfg(test)]
 #[path = "textarea/buffer_tests.rs"]
 mod buffer_tests;
+#[cfg(test)]
+#[path = "textarea/caret_tests.rs"]
+mod caret_tests;
 #[cfg(test)]
 #[path = "textarea/draw_tests.rs"]
 mod draw_tests;

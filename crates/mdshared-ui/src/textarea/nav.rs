@@ -75,7 +75,7 @@ impl TextArea {
             }
             Nav::PageUp | Nav::PageDown => {
                 let down = nav == Nav::PageDown;
-                let (para, _, x, ly, lh) = self.caret_place(gfx, geo);
+                let (para, _, x, ly, lh, _) = self.caret_place(gfx, geo);
                 let goal = goal.unwrap_or(x);
                 let page = (geo.view.h - geo.pitch()).max(geo.pitch());
                 let page = if down { page } else { -page };

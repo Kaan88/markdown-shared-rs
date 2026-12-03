@@ -138,6 +138,9 @@ pub(super) struct VLine {
     pub h: f32,
     /// The baseline, from the paragraph's top.
     pub base: f32,
+    /// The bottom of the text on this line (the baseline plus the font's descent), from the
+    /// paragraph's top. Inside the line box; an empty line's is the same guess its baseline is.
+    pub text_bottom: f32,
     pub cells: Line,
 }
 
@@ -352,6 +355,7 @@ impl TextArea {
                 y: 0.0,
                 h: geo.pitch(),
                 base: geo.pitch() * 0.75,
+                text_bottom: (geo.pitch() * 0.75 + geo.size * 0.25).min(geo.pitch()),
                 cells: Line::empty(),
             });
         } else {
@@ -366,6 +370,8 @@ impl TextArea {
                     y: m.block_min_coord / geo.scale,
                     h: (m.block_max_coord - m.block_min_coord) / geo.scale,
                     base: m.baseline / geo.scale,
+                    text_bottom: (m.content_block_max_coord / geo.scale)
+                        .clamp(m.block_min_coord / geo.scale, m.block_max_coord / geo.scale),
                     cells,
                 });
             }
@@ -508,13 +514,13 @@ impl TextArea {
     }
 
     /// Where the caret is: its paragraph, its visual line, its x from the text's left edge and
-    /// the line's top and height from the paragraph's top. While composing, the input method's
-    /// caret in the preedit.
+    /// the line's top, height and text bottom from the paragraph's top. While composing, the
+    /// input method's caret in the preedit.
     pub(super) fn caret_place(
         &mut self,
         gfx: &mut Gfx,
         geo: &Geo,
-    ) -> (usize, usize, f32, f32, f32) {
+    ) -> (usize, usize, f32, f32, f32, f32) {
         let para = self.buf.para_of(self.caret);
         let s = self.shape(gfx, geo, para, true);
         let mut d = s.display(self.caret);
@@ -525,7 +531,7 @@ impl TextArea {
         let k = s.line_of(d, upstream);
         let x = s.x(k, d, upstream);
         let line = &s.lines[k];
-        (para, k, x, line.y, line.h)
+        (para, k, x, line.y, line.h, line.text_bottom)
     }
 }
 
