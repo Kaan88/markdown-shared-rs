@@ -75,6 +75,14 @@ into the window, the helper window and C3.
 **C3, the size:** `purge_shape.exe` (release, feature `a11y`) is 3,631,616 bytes (3.46 MB),
 under the 10 MB gate; `purge_shape.ps1` prints it and fails at 10 MB or more.
 
+- **Popups (TK-5).** An open menu, cascade, drop-down list, combo list and the palette have
+  nodes since TK-5 ([purge-tk5-popup-nodes.md](purge-tk5-popup-nodes.md)). Their limits: the
+  keyboard shortcut and the access key do not reach UIA with `accesskit_windows` 0.35 (it maps
+  neither AcceleratorKey nor AccessKey), so the shortcut is also in the description; choosing the
+  option or radio row that is already selected sends no request, because AccessKit sends a click
+  only when the state would change; a check menu item reads as a UIA CheckBox and a radio menu
+  item as a RadioButton; the palette's query box's own edit menu is not exposed.
+
 Run: 29 unit tests of `a11y` (`cargo test --release -p mdshared-ui --features a11y a11y`),
 among them `clip` against a cut of each axis on its own over 2,000 pseudo-random rectangles, and
 the tabs' place in the set. **Not tried with Narrator**, nor any other screen reader: what a

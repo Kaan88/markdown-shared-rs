@@ -24,6 +24,9 @@ use crate::theme::Palette as Colors;
 use mdshared_app::fuzzy;
 use std::time::Instant;
 
+#[path = "palette_access.rs"]
+mod access;
+
 /// The widest the card gets, and the margin it keeps from the window's sides.
 const CARD_W: f32 = 640.0;
 const MARGIN: f32 = 24.0;

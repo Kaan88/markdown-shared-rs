@@ -175,6 +175,10 @@ name = "host_regions"
 required-features = ["host"]
 
 [[example]]
+name = "popup_access"
+required-features = ["host", "a11y"]
+
+[[example]]
 name = "dnd"
 required-features = ["host"]
 

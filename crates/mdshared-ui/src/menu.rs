@@ -452,7 +452,7 @@ pub struct Menu<T> {
     /// A row the keyboard moved to, brought into view by the next `place`.
     reveal: Option<usize>,
     /// Labels are read for access keys ([`parse_access`]).
-    access: bool,
+    pub(crate) access: bool,
     /// Whether the marked letters are drawn underlined.
     access_visible: bool,
     /// Placed by a rectangle ([`around`](Self::around), [`beside`](Self::beside)) rather than
@@ -739,7 +739,7 @@ impl<T: Clone> Menu<T> {
 
     /// The label as drawn and its marked character: the label itself, borrowed, unless this menu
     /// reads access keys and the label has a `&`.
-    fn shown<'a>(&self, label: &'a str) -> (Cow<'a, str>, Option<Range<usize>>) {
+    pub(crate) fn shown<'a>(&self, label: &'a str) -> (Cow<'a, str>, Option<Range<usize>>) {
         if !self.access || !label.contains('&') {
             return (Cow::Borrowed(label), None);
         }
