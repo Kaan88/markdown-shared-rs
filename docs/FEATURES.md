@@ -19,6 +19,7 @@ requests adding different features do not touch the same lines.
 - [barbican-k-c-infobar-layout.md](features/barbican-k-c-infobar-layout.md): InfoBar actions on the title row, action kinds, a meta line and a slot (`infobar`)
 - [barbican-k-e-menu-rows.md](features/barbican-k-e-menu-rows.md): Danger, heading, two-line and multi-check menu rows (`menu`)
 - [barbican-k-mw-k-ibi-menu-width-infobar-icon.md](features/barbican-k-mw-k-ibi-menu-width-infobar-icon.md): A wider menu and an InfoBar's own glyph (`Menu::max_width`, `InfoBar::icon`)
+- [barbican-q3-toolkit-field-undo.md](features/barbican-q3-toolkit-field-undo.md): Undo and Redo in the toolkit's own fields: a settings form's text rows, the command palette's query box, a menu's filter field (opt in)
 - [barbican-q7a-cascade-placement.md](features/barbican-q7a-cascade-placement.md): A cascade root with a least width, right alignment, slide-to-fit and high contrast (`submenu::Cascade`)
 - [barbican-q7b-cascade-levels.md](features/barbican-q7b-cascade-levels.md): Filtered cascade levels, and submenus whose children arrive after the cascade is open (`submenu::Cascade`)
 - [blur-kde-plasma-backdrop.md](features/blur-kde-plasma-backdrop.md): Window backdrop on KDE Plasma (Wayland) (`blur`)
@@ -107,6 +108,7 @@ requests adding different features do not touch the same lines.
 - [pty-batch-guard-2.md](features/pty-batch-guard-2.md): How a Windows batch file is started, second guard: its full path, the system's `cmd.exe`, `/v:off`, no `%` in its path (`mdshared-pty`, review C1 to C6)
 - [purge-fast-track-smaller-pieces.md](features/purge-fast-track-smaller-pieces.md): The Purge fast track's smaller pieces (W5b, X8, P1, P2, P3, P5, P6)
 - [q1-time-cell-width.md](features/q1-time-cell-width.md): A width of the caller's for the date picker's time cell (`datepicker`)
+- [q8-field-undo-rows.md](features/q8-field-undo-rows.md): Undo and Redo rows in a field's edit menu, opt in (`TextField::edit_menu`, `FieldInput::undo_rows`)
 - [r3-document-and-release-reach.md](features/r3-document-and-release-reach.md): What a document or a release build may reach: developer hooks, hand-over paths, settings saves, private addresses
 - [r3-private-url-behind-proxy.md](features/r3-private-url-behind-proxy.md): A local URL is refused before a proxy is chosen, on every hop (review A4)
 - [r3-review-minors-36-38-45-51-52.md](features/r3-review-minors-36-38-45-51-52.md): Review minors the owner decided: close order, REP, local links, export images, engine limits
@@ -130,6 +132,7 @@ requests adding different features do not touch the same lines.
 - [text-vertical-hinting.md](features/text-vertical-hinting.md): Vertical-only text hinting (`mdshared_text::text`)
 - [textarea-menu-accessor.md](features/textarea-menu-accessor.md): The text area's open edit menu, for a caller that places and draws it (`TextArea::menu`, `menu_mut`)
 - [textfield-mouse-editing.md](features/textfield-mouse-editing.md): Mouse editing in a single-line field (`textfield`)
+- [tip-shortcut-beside.md](features/tip-shortcut-beside.md): A tooltip with a shortcut placed beside its anchor, to its right or left (`Bubble::tip_shortcut_beside`)
 - [tip-shortcut.md](features/tip-shortcut.md): A tooltip with a greyed keyboard shortcut after its label (`Bubble::tip_shortcut`)
 - [tk1-fixed-font-files.md](features/tk1-fixed-font-files.md): A fixed list of font files (`fixed_fonts`, `Gfx::with_fonts`)
 - [tokenfield.md](features/tokenfield.md): A token field, chips that take the keyboard inside a text field (`tokenfield`)

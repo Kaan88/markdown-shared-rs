@@ -8,8 +8,10 @@
 //!
 //! Undo and redo are opt in ([`TextField::set_undo`]), with the history of
 //! [`crate::textarea::TextArea`]; a field that did not ask leaves Ctrl+Z and Ctrl+Y to the
-//! application. The right-click menu has no Undo item: [`ContextAction`] is a closed enum that
-//! applications match on, so adding to it would break them.
+//! application. The right-click menu of [`TextField::context_menu`] has no Undo item:
+//! [`ContextAction`] is a closed enum that applications match on, so adding to it would break
+//! them. [`TextField::edit_menu`] is the same menu with Undo and Redo rows, in the text area's
+//! [`MenuAction`](crate::textarea::MenuAction); [`FieldInput::undo_rows`] opens it.
 //!
 //! # The caret's blink
 //!

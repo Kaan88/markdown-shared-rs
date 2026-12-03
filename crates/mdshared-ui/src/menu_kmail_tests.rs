@@ -1304,3 +1304,75 @@ fn escape_clears_a_query_of_only_spaces_as_any_other() {
     assert_eq!(m.query(), "");
     assert_eq!(press(&mut m, KeyName::Escape, None), FilterKey::Unused);
 }
+
+// ---- undo in the filter field (`with_filter_undo`) ---------------------------------------------
+
+const CTRL: Mods = Mods {
+    ctrl: true,
+    shift: false,
+    alt: false,
+    control: false,
+};
+
+#[test]
+fn the_filter_field_has_no_undo_unless_asked_and_the_keys_stay_unused() {
+    let mut m = tags();
+    place(&mut m);
+    assert!(!m.filter_field_mut().unwrap().field().has_undo());
+    type_in(&mut m, "fam");
+    assert_eq!(
+        m.filter_key(&KeyName::Char('z'), CTRL, None, false),
+        FilterKey::Unused
+    );
+    assert_eq!(m.query(), "fam");
+}
+
+#[test]
+fn ctrl_z_and_ctrl_y_undo_and_redo_the_filter_query_and_report_it_as_an_edit() {
+    let mut m = tags().with_filter_undo();
+    place(&mut m);
+    type_in(&mut m, "fam");
+    assert_eq!(
+        m.filter_key(&KeyName::Char('z'), CTRL, None, false),
+        FilterKey::Edited
+    );
+    assert_eq!(m.query(), "");
+    assert_eq!(
+        m.filter_key(&KeyName::Char('y'), CTRL, None, false),
+        FilterKey::Edited
+    );
+    assert_eq!(m.query(), "fam");
+    let shift = Mods {
+        shift: true,
+        ..CTRL
+    };
+    m.filter_key(&KeyName::Char('z'), CTRL, None, false);
+    assert_eq!(
+        m.filter_key(&KeyName::Char('z'), shift, None, false),
+        FilterKey::Edited
+    );
+    assert_eq!(m.query(), "fam");
+    // Nothing left to redo: the key is the field's and changes nothing.
+    assert_eq!(
+        m.filter_key(&KeyName::Char('y'), CTRL, None, false),
+        FilterKey::Moved
+    );
+    // The rows follow the restored query.
+    assert!(m.filtering());
+}
+
+#[test]
+fn filter_undo_does_nothing_in_a_menu_without_a_filter_and_off_forgets_the_history() {
+    let items = vec![Item::new(0u8, "One")];
+    let m = Menu::new(items, 20.0, 10.0, false).with_filter_undo();
+    assert!(!m.has_filter());
+    let mut m = tags().with_filter_undo();
+    type_in(&mut m, "fa");
+    m.set_filter_undo(false);
+    assert!(!m.filter_field_mut().unwrap().field().can_undo());
+    assert_eq!(
+        m.filter_key(&KeyName::Char('z'), CTRL, None, false),
+        FilterKey::Unused
+    );
+    assert_eq!(m.query(), "fa");
+}

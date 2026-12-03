@@ -733,6 +733,8 @@ pub struct Form {
     /// One per item of every page; only text rows use theirs.
     slots: Vec<Vec<Slot>>,
     text_pointer: super::text_edit::TextPointer,
+    /// Undo and redo in the text rows ([`Form::set_undo`]).
+    undo: bool,
     current: usize,
     focus: Focus,
     /// The focus ring shows once the keyboard has been used.
@@ -761,6 +763,7 @@ impl Form {
             pages: Vec::new(),
             slots: Vec::new(),
             text_pointer: super::text_edit::TextPointer::default(),
+            undo: false,
             current: 0,
             focus: Focus::List,
             focus_visible: false,
@@ -815,6 +818,7 @@ impl Form {
                 }
             }
         }
+        let undo = self.undo;
         self.slots = pages
             .iter()
             .map(|page| {
@@ -831,6 +835,7 @@ impl Form {
                                 None => slot.field.set_text(value),
                             }
                             slot.field.set_secret(*secret);
+                            slot.field.set_undo(undo);
                         }
                         slot
                     })
