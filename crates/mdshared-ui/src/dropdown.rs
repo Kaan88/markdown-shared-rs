@@ -51,6 +51,23 @@
 //! or the option chosen). The field's ring is [`Look::focused`] in the draw functions, and the
 //! node for a screen reader is `a11y::combo_box`; the doc of `input_event` has the wiring.
 //!
+//! Lead colour dots, opt in per option ([`Dropdown::with_dot`], [`Dropdown::with_dots`],
+//! [`Dropdown::set_dot`]): a filled circle of the caller's colour before an option's label, in
+//! the open list, and on the closed field while that option is chosen (a calendar, label or
+//! account picker). The dot is the menu rows' own swatch ([`Lead::Dot`], 12 px, [`DOT_SIZE`]),
+//! drawn by the same code, so it looks the same here as in a menu. In the list the dots take
+//! the menu's lead column, which is shared by every row: **when any option has a dot, the labels
+//! of all options move right by the same room, so the texts stay in one column**, and an
+//! option without a dot leaves its slot empty (the menu's own rule for rows with and without
+//! icons). On the closed field only a chosen option with a dot moves its text, by [`DOT_ROOM`]
+//! (20 px: the dot and 8 px), and the label is cut in the room that is left. A field never
+//! reserves room for a dot that is not there. A disabled field draws its dot at half strength
+//! as it dims its text, and a disabled row of the list ([`Menu::items`](crate::menu::Menu)
+//! `enabled`) dims its dot as a menu does. High contrast: the dot keeps its own colour and, as
+//! the menu rows' swatch does, gets no outline of its own; the surrounding field and list
+//! take their high contrast look from the palette passed in. A drop-down with no dots is
+//! drawn and laid out exactly as it was (tests compare it with frozen copies of the old code).
+//!
 //! Deliberately not here:
 //! - typing into the field (an editable combo box): that is [`combo`](crate::combo);
 //! - the label beside the field, which the caller draws;
@@ -58,6 +75,8 @@
 //! - a focus model: the caller passes [`Look::focused`] (see [`focus`](crate::focus));
 //! - the mouse wheel turning the choice of a closed field, which Windows does and which moves
 //!   settings by accident while a page scrolls;
+//! - a dot that is a picture, a letter or a shape other than a circle (use a menu's
+//!   [`Lead`] rows for those), or a dot's own outline in high contrast;
 //! - what a screen reader is told. The caller builds the node with `a11y::combo_box` (feature
 //!   `a11y`): the role is a combo box, the value from [`Dropdown::selected`] and
 //!   [`Dropdown::selected_label`], whether it is expanded from [`Dropdown::is_open`], the list's
@@ -83,7 +102,7 @@ use crate::focus::draw_ring;
 use crate::gfx::{Face, Painter, Rect, Rgb, mix};
 use crate::glyph;
 use crate::keys::{KeyName, Mods};
-use crate::menu::{Around, Item, Menu, same_letter};
+use crate::menu::{Around, DOT_SIZE, Item, Lead, Menu, draw_dot, same_letter};
 use crate::theme::Palette;
 
 /// The height of the field, in logical px, as the settings dialog draws it.
@@ -104,6 +123,10 @@ pub const MENU_GAP: f32 = 4.0;
 const RADIUS: f32 = 6.0;
 /// The size of the field's text, as in the dialog.
 const TEXT: f32 = 13.0;
+/// The room a lead dot takes on the closed field, in logical px: the dot (12 px, as a menu row's
+/// dot is) and 8 px before the text. The text of a field with a dot starts this much further
+/// right and has this much less room.
+pub const DOT_ROOM: f32 = 20.0;
 
 /// What an event did to a drop-down.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -134,6 +157,9 @@ pub struct Dropdown<T> {
     menu: Option<Menu<usize>>,
     /// The row the press in the open menu went down on.
     menu_pressed: Option<usize>,
+    /// Each option's lead colour dot ([`with_dot`](Dropdown::with_dot)); always as long as
+    /// `options`, all `None` unless the caller asked for dots.
+    dots: Vec<Option<Rgb>>,
 }
 
 impl<T> Dropdown<T> {
@@ -146,13 +172,66 @@ impl<T> Dropdown<T> {
     ) -> Dropdown<T> {
         let options: Vec<(T, String)> = options.into_iter().map(|(v, s)| (v, s.into())).collect();
         let selected = selected.min(options.len().saturating_sub(1));
+        let dots = vec![None; options.len()];
         Dropdown {
             options,
             selected,
             pressed: false,
             menu: None,
             menu_pressed: None,
+            dots,
         }
+    }
+
+    /// The same drop-down with option `i` led by a filled circle of `colour`, in the open list
+    /// and, while the option is chosen, on the closed field. Opt-in per option: an option never
+    /// given a dot has none, and a drop-down with no dots at all draws and behaves as it did.
+    /// An index past the last option is ignored. See the module doc ("Lead colour dots") for
+    /// the size, the room and how the texts line up.
+    pub fn with_dot(mut self, i: usize, colour: Rgb) -> Self {
+        self.set_dot(i, Some(colour));
+        self
+    }
+
+    /// The same drop-down with dots from `colours`, one per option in order (`None` for an
+    /// option with no dot); entries past the last option are ignored and options past the end
+    /// of `colours` keep what they had.
+    pub fn with_dots(mut self, colours: impl IntoIterator<Item = Option<Rgb>>) -> Self {
+        for (i, c) in colours.into_iter().enumerate().take(self.options.len()) {
+            self.dots[i] = c;
+        }
+        self
+    }
+
+    /// Gives option `i` the dot `colour`, or takes its dot away with `None`. Returns true if it
+    /// changed; an index past the last option changes nothing. An open list keeps the dots it
+    /// opened with and shows the new one the next time it opens; the closed field shows it at
+    /// once.
+    pub fn set_dot(&mut self, i: usize, colour: Option<Rgb>) -> bool {
+        match self.dots.get_mut(i) {
+            Some(d) if *d != colour => {
+                *d = colour;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// The dot of option `i`; None for an option without one and past the last.
+    pub fn dot(&self, i: usize) -> Option<Rgb> {
+        self.dots.get(i).copied().flatten()
+    }
+
+    /// The dot of the chosen option, which the field shows; None when it has none or there are
+    /// no options.
+    pub fn selected_dot(&self) -> Option<Rgb> {
+        self.selected().and_then(|i| self.dot(i))
+    }
+
+    /// Whether any option has a dot: the list then makes room for one before every label so the
+    /// labels line up.
+    pub fn has_dots(&self) -> bool {
+        self.dots.iter().any(Option::is_some)
     }
 
     /// The number of options.
@@ -250,13 +329,22 @@ impl<T> Dropdown<T> {
         if self.options.is_empty() || !usable(field) {
             return None;
         }
-        let items: Vec<Item<usize>> = self
+        let rows = self
             .options
             .iter()
             .enumerate()
-            .map(|(k, (_, label))| Item::new(k, label.clone()).checked(k == self.selected))
-            .collect();
-        let mut menu = Menu::new(items, field.x, field.bottom(), false).min_width(field.w);
+            .map(|(k, (_, label))| Item::new(k, label.clone()).checked(k == self.selected));
+        let mut menu = if self.has_dots() {
+            // Dots: the menu's own lead column, shared by every row, so the labels line up.
+            let marked = rows.enumerate().map(|(k, item)| match self.dots[k] {
+                Some(c) => item.inline_lead(Lead::Dot(c), DOT_SIZE),
+                None => item.into(),
+            });
+            Menu::new_marked(marked, field.x, field.bottom(), false)
+        } else {
+            Menu::new(rows.collect(), field.x, field.bottom(), false)
+        }
+        .min_width(field.w);
         menu.set_around(Around::Clear(menu_anchor(field)));
         menu.highlight(self.selected);
         self.pressed = false;
@@ -568,13 +656,15 @@ fn draw_at<T>(p: &mut Painter, pal: &Palette, r: Rect, dropdown: &Dropdown<T>, l
     }
     let t = if t.is_nan() { 0.0 } else { t.clamp(0.0, 1.0) };
     let shown = dropdown.selected_label();
+    let dot = dropdown.selected_dot();
     if t <= 0.0 || t >= 1.0 {
-        field(p, pal, r, shown, t >= 1.0, look.disabled);
+        let colours = field_colours(pal, t >= 1.0);
+        field_in(p, pal, r, shown, colours, look.disabled, dot);
     } else {
         let (cold_fill, cold_edge) = field_colours(pal, false);
         let (hot_fill, hot_edge) = field_colours(pal, true);
         let colours = (mix(cold_fill, hot_fill, t), mix(cold_edge, hot_edge, t));
-        field_in(p, pal, r, shown, colours, look.disabled);
+        field_in(p, pal, r, shown, colours, look.disabled, dot);
     }
 }
 
@@ -594,7 +684,7 @@ fn field_colours(pal: &Palette, hot: bool) -> (Rgb, Rgb) {
 /// right; `hot` for the pointer over it or its menu open, `off` for a disabled row. The dialog's
 /// choice rows draw with this, so that both draw the same pixels.
 pub(crate) fn field(p: &mut Painter, pal: &Palette, r: Rect, shown: &str, hot: bool, off: bool) {
-    field_in(p, pal, r, shown, field_colours(pal, hot), off);
+    field_in(p, pal, r, shown, field_colours(pal, hot), off, None);
 }
 
 /// The settings form's drop-down field in a fill and an edge the caller chose
@@ -613,7 +703,7 @@ pub(crate) fn field_coloured(
     } else {
         (fill, edge)
     };
-    field_in(p, pal, r, shown, colours, false);
+    field_in(p, pal, r, shown, colours, false, None);
 }
 
 fn field_in(
@@ -623,16 +713,23 @@ fn field_in(
     shown: &str,
     (fill, edge): (Rgb, Rgb),
     off: bool,
+    dot: Option<Rgb>,
 ) {
     p.frame(r, RADIUS, fill, edge);
+    // With a dot the text starts DOT_ROOM further right and has that much less room.
+    let room = if dot.is_some() { DOT_ROOM } else { 0.0 };
+    if let Some(c) = dot {
+        // The menu's own dot, dimmed as it dims a disabled row's.
+        draw_dot(p, r.x + 11.0 + DOT_SIZE / 2.0, r.cy(), c, !off);
+    }
     p.text(
         Face::Ui,
         TEXT,
-        r.x + 11.0,
+        r.x + 11.0 + room,
         r.cy(),
         shown,
         if off { pal.faint } else { pal.text },
-        r.w - 36.0,
+        r.w - 36.0 - room,
     );
     let arrow = if off { pal.faint } else { pal.muted };
     p.icon(glyph::DOWN, 10.0, r.right() - 15.0, r.cy(), arrow);
@@ -652,3 +749,7 @@ pub use input::InputOutcome;
 #[cfg(test)]
 #[path = "dropdown_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "dropdown_dot_tests.rs"]
+mod dot_tests;

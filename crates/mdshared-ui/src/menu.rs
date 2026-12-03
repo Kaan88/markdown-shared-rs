@@ -24,6 +24,7 @@ pub use join::{FILLET, join_over, join_under, joins};
 #[path = "menu_rows.rs"]
 mod rows;
 pub use rows::{DETAIL_TEXT, HEADING_H, HEADING_PAD, HEADING_TEXT, LEAD_SIZE, Lead, TWO_LINE_H};
+pub(crate) use rows::{DOT_SIZE, draw_dot};
 
 #[path = "menu_kmail.rs"]
 mod kmail;
