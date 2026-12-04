@@ -13,6 +13,7 @@ use std::rc::Rc;
 
 mod covered;
 mod fixed;
+mod hatch;
 #[cfg(test)]
 pub(crate) use covered::{BANDS_LEFT_OUT, WHOLE_SHADOW};
 mod painted;
@@ -20,6 +21,7 @@ mod rich;
 mod rounding;
 mod shapes;
 mod shaping;
+pub use hatch::Hatch;
 pub(crate) use painted::prepare_image;
 pub use shapes::{Along, Path};
 mod shadow_scale;
@@ -1442,12 +1444,18 @@ pub(crate) fn layout_lines(layout: &Layout<Brush>, text: &str, scale: f32) -> Ve
 mod metrics;
 
 #[cfg(test)]
+#[path = "gfx/hatch_tests.rs"]
+mod hatch_tests;
+#[cfg(test)]
 #[path = "gfx/over_chrome_tests.rs"]
 mod over_chrome_tests;
 
 #[cfg(test)]
 #[path = "gfx/directwrite_tests.rs"]
 mod directwrite_tests;
+#[cfg(test)]
+#[path = "gfx/italic_tests.rs"]
+mod italic_tests;
 
 #[cfg(test)]
 mod tests {

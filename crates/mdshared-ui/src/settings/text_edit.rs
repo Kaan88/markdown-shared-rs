@@ -354,7 +354,11 @@ impl Form {
     }
 
     fn apply_edit_text(&mut self, i: usize, action: MenuAction) -> Outcome {
-        apply_edit(&mut self.rows[i], &mut self.fields[i], action)
+        let o = apply_edit(&mut self.rows[i], &mut self.fields[i], action);
+        if matches!(o, Outcome::Changed { .. }) {
+            self.combo_follow(i);
+        }
+        o
     }
 
     /// Turns undo and redo on or off in every text row of the form, off by default. On,
@@ -398,11 +402,28 @@ impl Form {
     }
 
     fn text_at(&self, at: (f32, f32)) -> Option<usize> {
-        if self.popup_open() || self.bar().is_some_and(|(r, _)| r.contains(at.0, at.1)) {
+        // An open combo list lets a press on its own field through (the press closes it).
+        let own = self.combo_list_row();
+        let blocked = match own {
+            Some(_) => {
+                self.colour_open_row().is_some()
+                    || self
+                        .menu
+                        .as_ref()
+                        .is_some_and(|(_, m)| m.contains(at.0, at.1))
+            }
+            None => self.popup_open(),
+        };
+        if blocked || self.bar().is_some_and(|(r, _)| r.contains(at.0, at.1)) {
             return None;
         }
         match self.target_at(at.0, at.1) {
-            Some(Target::Text(i)) if hit(self.text_area(i), 1.0).cursor(at).is_some() => Some(i),
+            Some(Target::Text(i))
+                if (own.is_none() || own == Some(i))
+                    && hit(self.text_area(i), 1.0).cursor(at).is_some() =>
+            {
+                Some(i)
+            }
             _ => None,
         }
     }
@@ -413,6 +434,7 @@ impl Form {
     }
 
     fn focus_text(&mut self, i: usize) {
+        self.close_combo_of(i);
         self.focus = Some(i);
         self.focus_visible = false;
         self.drag = Drag::None;
@@ -425,7 +447,11 @@ impl Form {
     }
 
     fn apply_text(&mut self, i: usize, action: ContextAction) -> Outcome {
-        apply(&mut self.rows[i], &mut self.fields[i], action)
+        let o = apply(&mut self.rows[i], &mut self.fields[i], action);
+        if matches!(o, Outcome::Changed { .. }) {
+            self.combo_follow(i);
+        }
+        o
     }
 
     fn other_motion(&mut self, at: (f32, f32), mods: Mods) -> Outcome {
