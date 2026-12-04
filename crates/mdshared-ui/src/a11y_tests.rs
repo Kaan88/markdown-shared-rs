@@ -854,3 +854,14 @@ fn an_image_node_has_its_role_name_and_bounds_and_no_value() {
     assert_eq!(n.bounds(), Some(bounds(r)));
     assert_eq!(image("", "", r).label(), None);
 }
+
+#[test]
+fn live_text_is_text_that_a_reader_announces_politely() {
+    let r = Rect::new(0.0, 0.0, 10.0, 10.0);
+    let n = live_text("Review, your turn", "Status", r);
+    assert_eq!(n.role(), Role::Label);
+    assert_eq!(n.value(), Some("Review, your turn"));
+    assert_eq!(n.live(), Some(accesskit::Live::Polite));
+    assert_eq!(n.author_id(), Some("Status"));
+    assert_eq!(text("x", "T", r).live(), None);
+}

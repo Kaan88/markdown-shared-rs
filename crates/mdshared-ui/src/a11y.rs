@@ -150,7 +150,7 @@
 //!   is the same everywhere; the other adapters are a later row.
 //! - **Text ranges.** No UIA Text pattern: text fields expose their value, not their characters.
 //! - **Adding to or removing from a selection** through UIA (see above).
-//! - **Live regions and announcements.** Not needed yet.
+//! - **Live regions and announcements** beyond [`live_text`], one polite node (the stepper's status).
 //! - **The popups' own input**, the query box's private edit menu in the palette, and a popup that
 //!   is a window of its own (roadmap K2). The popup nodes are for popups drawn inside the window.
 
@@ -668,6 +668,19 @@ pub fn progress(label: &str, author: &str, r: Rect, fraction: Option<f32>) -> No
 pub fn text(value: &str, author: &str, r: Rect) -> Node {
     let mut n = named(Role::Label, "", author, r);
     n.set_value(value);
+    n
+}
+
+/// A line of [`text`] that a reader announces when it changes: a status ("Uninstaller, in
+/// progress", from [`stepper::status_text`](crate::stepper::status_text)). It is the same node as
+/// [`text`] with the live setting Polite, so the reader speaks it after what it is saying. AccessKit's
+/// Windows adapter raises UIA's LiveRegionChanged when such a node is first added to the tree and
+/// when its text changes, so it also speaks once when it first appears; a node whose text is
+/// unchanged from frame to frame raises nothing, because [`Tree::end`] sends only the nodes that
+/// changed. The caller puts the node among a group's children, and keeps its author id the same.
+pub fn live_text(value: &str, author: &str, r: Rect) -> Node {
+    let mut n = text(value, author, r);
+    n.set_live(accesskit::Live::Polite);
     n
 }
 

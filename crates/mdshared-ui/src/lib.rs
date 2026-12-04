@@ -94,6 +94,7 @@ pub mod snap;
 pub mod spectrum;
 pub mod splitter;
 pub mod stale;
+pub mod stepper;
 pub mod submenu;
 pub mod table;
 pub mod taskbar;
