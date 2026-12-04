@@ -82,8 +82,8 @@ row drawing unchanged. An invisible list closes without consuming an outside pre
 leaves immediately when the text is empty. A held field press receives pointer moves over the
 card. Replacing the empty state remeasures its button labels. Applications can call
 `set_high_contrast` or `with_high_contrast` for visible current and hover frames with system
-colours; the default drawing is unchanged. On Windows, the headless release search filter passed
-(90 passed, 1 ignored), and the new behavior tests failed when their fixes were temporarily
+colours; the default drawing is unchanged. A shaded footer also honors that flag (`a_shaded_footer_respects_the_search_high_contrast_flag`). On Windows, the headless release search filter passed
+(100 passed, 2 ignored), and the new behavior tests failed when their fixes were temporarily
 removed. Linux and macOS were not run; these changes have not been seen by a person.
 
 ## What was run

@@ -142,15 +142,19 @@ fn draw_card(p: &mut Painter, pal: &Palette, s: &mut Search, pictures: &mut Pict
         match s.lines.get(sec).copied() {
             Some(Line::Heading(g)) => {
                 let label = s.label_of(g).unwrap_or("").to_string();
-                p.text(
-                    Face::Semibold,
-                    11.0,
-                    r.x + 10.0,
-                    r.cy() + 3.0,
-                    &label,
-                    pal.muted,
-                    r.w - 20.0,
-                );
+                if s.caps_headings {
+                    draw_caps(p, r.x + 10.0, r.cy() + 3.0, &label, pal.muted, r.w - 20.0);
+                } else {
+                    p.text(
+                        Face::Semibold,
+                        11.0,
+                        r.x + 10.0,
+                        r.cy() + 3.0,
+                        &label,
+                        pal.muted,
+                        r.w - 20.0,
+                    );
+                }
             }
             Some(Line::Row(i)) => {
                 draw_row(p, pal, s, i, r, pictures);
@@ -170,6 +174,28 @@ fn draw_card(p: &mut Painter, pal: &Palette, s: &mut Search, pictures: &mut Pict
             matches!(s.over, Over::Bar) || matches!(s.held, super::Held::Bar(_)),
         );
     }
+}
+
+/// The size and the spacing between letters of a caps heading, in logical px.
+const CAPS: f32 = 10.0;
+const CAPS_TRACK: f32 = 0.8;
+
+/// `label` in capitals, one letter at a time with [`CAPS_TRACK`] between them, from `x` at the
+/// baseline row `y`, cut at `max` px with no ellipsis (a heading is short; a long one is
+/// clipped, not elided, so its letters stay spaced). Returns the width drawn.
+fn draw_caps(p: &mut Painter, x: f32, y: f32, label: &str, ink: Rgb, max: f32) -> f32 {
+    let mut at = 0.0f32;
+    let mut buf = [0u8; 4];
+    for c in label.chars().flat_map(char::to_uppercase) {
+        let g: &str = c.encode_utf8(&mut buf);
+        let w = p.measure(Face::Semibold, CAPS, g);
+        if at + w > max {
+            break;
+        }
+        p.text(Face::Semibold, CAPS, x + at, y, g, ink, w + 2.0);
+        at += w + CAPS_TRACK;
+    }
+    at
 }
 
 fn draw_row(
@@ -435,6 +461,7 @@ fn draw_footer(p: &mut Painter, pal: &Palette, s: &Search) {
         keys,
         note,
         note_glyph,
+        ..
     }) = &s.footer
     else {
         return;
@@ -442,6 +469,9 @@ fn draw_footer(p: &mut Painter, pal: &Palette, s: &Search) {
     let f = s.footer_rect;
     debug_assert!(f.h == FOOTER_H);
     let px = p.px();
+    if s.footer.as_ref().is_some_and(|f| f.shaded) && !high_contrast(pal, s.high_contrast) {
+        draw_band(p, pal, s.card, f, s.look.radius);
+    }
     p.fill(
         Rect::new(f.x + 1.0, f.y, f.w - 2.0, px.max(1.0)),
         pal.popup_line,
@@ -469,4 +499,28 @@ fn draw_footer(p: &mut Painter, pal: &Palette, s: &Search) {
         x += tw + 16.0;
     }
     p.restore(clip);
+}
+
+/// The fill of a shaded footer: the card's colour a little towards the text.
+pub(super) fn band_fill(pal: &Palette) -> Rgb {
+    mix(pal.popup, pal.text, 0.045)
+}
+
+/// The shaded band over `f`, inside the card's 1 px frame, with the card's bottom corners
+/// (`radius` less that frame).
+fn draw_band(p: &mut Painter, pal: &Palette, card: Rect, f: Rect, radius: f32) {
+    let fill = band_fill(pal);
+    let inner = Rect::new(
+        f.x + 1.0,
+        f.y,
+        (f.w - 2.0).max(0.0),
+        (card.bottom() - 1.0 - f.y).max(0.0),
+    );
+    let round = (radius - 1.0).max(0.0).min(inner.h / 2.0);
+    p.rbox(inner, round, fill);
+    // Square off the top: only the bottom corners follow the card.
+    p.fill(
+        Rect::new(inner.x, inner.y, inner.w, round.min(inner.h)),
+        fill,
+    );
 }
