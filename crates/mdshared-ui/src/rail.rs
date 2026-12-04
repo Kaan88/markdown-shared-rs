@@ -74,6 +74,8 @@ use crate::tokens;
 pub const COLLAPSE: u32 = u32::MAX;
 
 /// What a rail puts behind its rows, drawn over the whole rectangle it is given.
+/// More background choices may be added in the future.
+#[non_exhaustive]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Background {
     /// Nothing: the caller has painted what is behind (the window's title colour, say).
@@ -327,11 +329,11 @@ fn row_grounds(
     strong: bool,
 ) -> [Rgb; 2] {
     let at = |y: f32| match look.background {
-        Background::None => pal.title,
         Background::Flat(c) => c,
         Background::Wash { top, bottom } => {
             mix(top, bottom, ((y - area.y) / area.h).clamp(0.0, 1.0))
         }
+        Background::None => pal.title,
     };
     [row.y, row.bottom()].map(|y| {
         let ground = at(y);
@@ -886,9 +888,9 @@ impl Rail {
         }
         let look = look.clean();
         match look.background {
-            Background::None => {}
             Background::Flat(c) => p.fill(area, c),
             Background::Wash { top, bottom } => p.gradient(area, 0.0, top, bottom, Along::Y, 1.0),
+            Background::None => {}
         }
         let clip = p.clip(area);
         let (fill, ink) = tokens::selected(pal, look.high_contrast);
