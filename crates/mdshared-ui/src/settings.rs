@@ -37,6 +37,7 @@ use crate::textfield::{EditLabels, FieldColors, TextField};
 use crate::theme::Palette as Colors;
 
 mod colour_row;
+mod combo_row;
 mod drag_number;
 mod inline;
 mod kset;
@@ -64,6 +65,9 @@ mod colour_tests;
 #[cfg(test)]
 #[path = "settings/colour_text_tests.rs"]
 mod colour_text_tests;
+#[cfg(test)]
+#[path = "settings/combo_row_tests.rs"]
+mod combo_row_tests;
 #[cfg(test)]
 #[path = "settings/drag_number_tests.rs"]
 mod drag_number_tests;
@@ -525,6 +529,8 @@ pub struct Form {
     sliders: Vec<u32>,
     /// The text rows drawn as colours, and their picker ([`Form::show_as_colour`]).
     colours: colour_row::Colours,
+    /// The text rows drawn as combo boxes, and their suggestions ([`Form::show_as_combo`]).
+    combos: combo_row::Combos,
     /// The ids of the number rows whose value is dragged ([`Form::make_draggable`]).
     draggable: Vec<u32>,
     /// Drawn inline in a column this wide ([`Form::inline`]); `None` the dialog.
@@ -594,6 +600,7 @@ impl Form {
             high_contrast: false,
             sliders: Vec::new(),
             colours: colour_row::Colours::default(),
+            combos: combo_row::Combos::default(),
             draggable: Vec::new(),
             inline: None,
             children: Vec::new(),
@@ -749,6 +756,7 @@ impl Form {
             (Row::Text { value, .. }, Value::Text(v)) => {
                 self.fields[i].set_text(&v);
                 *value = self.fields[i].text().to_string();
+                self.close_combo_of(i);
             }
             _ => return false,
         }
@@ -1095,6 +1103,15 @@ impl Form {
 
     fn text_area(&self, i: usize) -> Rect {
         let c = self.colour_field(i).unwrap_or_else(|| self.control_rect(i));
+        if self.is_combo(i) {
+            // The arrow button is not text.
+            return Rect::new(
+                c.x + 10.0,
+                c.y,
+                (c.w - 10.0 - crate::combo::ARROW_W).max(0.0),
+                c.h,
+            );
+        }
         Rect::new(c.x + 10.0, c.y, c.w - 20.0, c.h)
     }
 
@@ -1369,7 +1386,12 @@ impl Form {
         if let Some(o) = self.drag_number_key(key) {
             return o;
         }
-        if let Some((i, menu)) = &mut self.menu {
+        if let Some(o) = self.combo_key(key, mods) {
+            return o;
+        }
+        if self.combo_list_row().is_none()
+            && let Some((i, menu)) = &mut self.menu
+        {
             let i = *i;
             return match key {
                 KeyName::Escape | KeyName::Tab => {
@@ -1446,6 +1468,7 @@ impl Form {
                     if let Row::Text { value, .. } = &mut self.rows[f] {
                         value.clone_from(&text);
                     }
+                    self.combo_follow(f);
                     Outcome::Changed {
                         id,
                         value: Value::Text(text),
@@ -1585,6 +1608,19 @@ impl Form {
         if let Some(o) = self.colour_press(x, y, mods, clicks, None) {
             return o;
         }
+        if let Some(i) = self.combo_list_row()
+            && !self.menu.as_ref().is_some_and(|(_, m)| m.contains(x, y))
+        {
+            // A press off the list: the list closes. On the field's text the press goes on to
+            // place the caret; on the arrow it is only the close.
+            self.menu = None;
+            if !self.control_rect(i).contains(x, y) || self.combo_arrow(i).contains(x, y) {
+                if self.control_rect(i).contains(x, y) {
+                    self.focus = Some(i);
+                }
+                return Outcome::Redraw;
+            }
+        }
         if let Some((_, menu)) = &mut self.menu {
             if menu.contains(x, y) {
                 menu.pointer(x, y);
@@ -1622,6 +1658,12 @@ impl Form {
         let target = self.target_at(x, y);
         self.pressed = target;
         match target {
+            Some(Target::Text(i)) if self.is_combo(i) && self.combo_arrow(i).contains(x, y) => {
+                self.focus = Some(i);
+                self.pressed = None;
+                self.combo_toggle(i);
+                Outcome::Redraw
+            }
             Some(Target::Text(i)) => {
                 self.focus = Some(i);
                 let rel = x - self.text_area(i).x;
@@ -1684,7 +1726,11 @@ impl Form {
         if let Some((i, menu)) = &mut self.menu {
             let i = *i;
             let pressed = self.menu_pressed.take();
-            menu.pointer(x, y);
+            // The release of the press that opened a combo list is on its arrow, off the list:
+            // it must not drop the lit row.
+            if pressed.is_some() || !matches!(self.rows.get(i), Some(Row::Text { .. })) {
+                menu.pointer(x, y);
+            }
             if pressed.is_some() && menu.hover == pressed {
                 let k = menu.chosen();
                 self.menu = None;
@@ -1958,7 +2004,11 @@ impl Form {
         caret_on: bool,
         fx: Option<&mut motion::Fx<'_>>,
     ) {
+        let combo_hc = self.combo_list_row().is_some() && self.high_contrast;
         if let Some((row, menu)) = &mut self.menu {
+            if combo_hc {
+                menu.set_high_contrast(true);
+            }
             match fx {
                 Some(fx) => fx.menu(p, pal, window, *row, menu),
                 None => menu.draw_in(p, pal, window),
@@ -2260,6 +2310,9 @@ impl Form {
                     typing,
                     caret_on,
                 );
+                if self.is_combo(i) {
+                    self.draw_combo_arrow(p, pal, i);
+                }
             }
             Row::Action { .. } if self.controls_of(i).is_some() => {
                 self.draw_trailing(p, pal, i, bg, ring_on);
