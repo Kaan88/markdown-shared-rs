@@ -1473,13 +1473,17 @@ fn at_slot(x: f32, y: f32, w: f32, h: f32) -> (Rect, crate::child_window::Visibi
     )
 }
 
-/// A host with `n` fake children, each shown at the slot of its place, as the first frame.
+/// A host with fake children opted in to strip refresh and placed in their first slots.
 fn settled(
     first: &[(Rect, crate::child_window::Visibility)],
     scale: f32,
     client: (u32, u32),
 ) -> super::children::Children {
-    let mut c = super::children::Children::with_fakes(first.len());
+    let mut c = super::children::Children::with_fake_adapters(first.len());
+    for id in c.ids() {
+        c.set_order(id, crate::child_window::PresentOrder::RevealWithStrips)
+            .unwrap();
+    }
     strip_frame(&mut c, scale, client, first);
     c
 }
@@ -1511,7 +1515,6 @@ fn a_child_that_keeps_the_order_gets_no_strip_standing_or_for_one_frame() {
         strip_frame(&mut c, 1.0, CLIENT, &[at_slot(30.0, 10.0, 40.0, 30.0)]),
         ["draw", "plan", "move [0]", "present"]
     );
-    c.set_order(id, PresentOrder::Reveal).unwrap();
     // The one-frame request is made while the frame is drawn, as `keep_child_order_this_frame` does.
     let mut once = settled(&[at_slot(10.0, 10.0, 40.0, 30.0)], 1.0, CLIENT);
     once.keep_order_once(once.ids()[0]).unwrap();
@@ -1608,8 +1611,7 @@ fn a_hidden_child_does_not_cut_the_strip() {
         )[2],
         "reveal [(10, 10, 30, 40)] strips [(0, (30, 10, 50, 40))]"
     );
-    // A child that is hidden in the same frame is revealed whole by its own change: the
-    // strip of the child beside it still leaves its old rectangle out.
+    // A child that is hidden in the same frame is revealed whole by its own change.
     let b = at_slot(30.0, 50.0, 40.0, 30.0);
     let mut c = settled(&[a, b], 1.0, CLIENT);
     assert_eq!(

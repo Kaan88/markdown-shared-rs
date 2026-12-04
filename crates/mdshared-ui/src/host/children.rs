@@ -19,7 +19,7 @@ use crate::child_window::{
 };
 use crate::frost;
 use crate::gfx::Rect;
-use crate::platform::child_window::NativeChild;
+use crate::platform::child_window::{NativeChild, Piece};
 
 /// The last id handed out by any host in this process. Ids are never reused, not even by
 /// another host or a later run of the host: an old [`Id`] then names nothing, rather than a
@@ -151,18 +151,22 @@ impl Children {
     pub(super) fn plan(&mut self, scale: f32, client: (u32, u32)) -> Plan {
         let mut changes = Vec::new();
         let mut keep = Vec::new();
+        let mut moves = Vec::new();
         for (i, child) in self.children.iter_mut().enumerate() {
             let once = std::mem::take(&mut child.keep_once);
             if let Some(to) = child.frame.take_change(scale, client) {
-                changes.push((i, child.frame.applied, to));
+                let from = child.frame.applied;
+                changes.push((i, from, to));
                 if once || child.order == PresentOrder::MoveThenPresent {
                     keep.push(i);
+                } else if child.order == PresentOrder::RevealWithStrips && is_visible_move(from, to)
+                {
+                    moves.push((i, from, to));
                 }
             }
         }
-        let moves = changes.clone();
         let mut plan = Plan::with_orders(changes, client, &keep);
-        if moves.iter().any(|&(_, from, to)| is_visible_move(from, to)) {
+        if !moves.is_empty() {
             let occupied: Vec<(usize, DeviceBounds)> = self
                 .children
                 .iter()
@@ -172,30 +176,43 @@ impl Children {
                     _ => None,
                 })
                 .collect();
-            // A child that keeps the pre-#215 order (MoveThenPresent, or the one-frame
-            // request) gets no strip and no NOCOPYBITS.
-            plan.add_strips(&moves, &occupied, client, &keep);
+            plan.add_strips(&moves, &occupied, client);
         }
         plan
     }
 
     /// Puts this frame's pixels for `plan`'s [`Reveal`] rectangles straight into the window,
-    /// before any child moves: without the window's usual clip around its children, except
-    /// that every visible child that is not leaving the client area keeps its own pixels
-    /// (Windows; nothing elsewhere, where no child registers). `key` takes the frosted
+    /// before any child moves. The clip protects each visible child unless it is leaving the
+    /// client area or owns a strip in the strip pass (Windows; nothing elsewhere, where no
+    /// child registers). `key` takes the frosted
     /// chrome's flat colour out, as the present does. Nothing at all for a plan that reveals
-    /// nothing. `Some(ok)` is the platform's answer when a reveal ran (false when a call or a
-    /// piece failed); `None` when there was nothing to reveal or no child to reveal through.
+    /// nothing. `Some(ok)` is the platform's answer when a reveal was needed (false when no
+    /// child's handles resolve or when a call or piece fails).
     pub(super) fn reveal(
         &self,
         plan: &Plan,
         bmp: &Bitmap,
         key: Option<&frost::Key>,
     ) -> Option<bool> {
+        self.reveal_with(plan, bmp, key, NativeChild::reveal)
+    }
+
+    fn reveal_with(
+        &self,
+        plan: &Plan,
+        bmp: &Bitmap,
+        key: Option<&frost::Key>,
+        mut write: impl FnMut(NativeChild, &[NativeChild], &[Piece]) -> Option<bool>,
+    ) -> Option<bool> {
         if plan.reveal.is_empty() {
             return None;
         }
-        let any = self.children.first()?;
+        let mut write = |lifted: &[NativeChild], pieces: &[Piece]| {
+            self.children
+                .iter()
+                .find_map(|child| write(child.native, lifted, pieces))
+                .unwrap_or(false)
+        };
         let native = |&i: &usize| self.children.get(i).map(|c| c.native);
         let mut ok = true;
         if !plan.reveal.rects.is_empty() {
@@ -206,11 +223,10 @@ impl Children {
                 .filter_map(|&r| super::frame::rect_pixels(bmp, r, key))
                 .collect();
             let lifted: Vec<NativeChild> = plan.reveal.lifted.iter().filter_map(native).collect();
-            ok &= any.native.reveal(&lifted, &pieces);
+            ok &= write(&lifted, &pieces);
         }
         if !plan.reveal.strips.is_empty() {
-            // The strips lie under the children that are shrinking or moving, so those are
-            // lifted out of the clip for this write (and only this one).
+            // Each strip lies under its mover and may reach under a departing child.
             let pieces: Vec<_> = plan
                 .reveal
                 .strips
@@ -219,8 +235,14 @@ impl Children {
                 .collect();
             let mut owners: Vec<usize> = plan.reveal.strips.iter().map(|&(i, _)| i).collect();
             owners.dedup();
-            let lifted: Vec<NativeChild> = owners.iter().filter_map(native).collect();
-            ok &= any.native.reveal(&lifted, &pieces);
+            let lifted: Vec<NativeChild> = plan
+                .reveal
+                .lifted
+                .iter()
+                .chain(&owners)
+                .filter_map(native)
+                .collect();
+            ok &= write(&lifted, &pieces);
         }
         Some(ok)
     }
@@ -228,7 +250,6 @@ impl Children {
     /// Moves the children as `plan` says, in registration order. A failed move records no
     /// placement, so a later frame tries again.
     pub(super) fn apply_plan(&mut self, plan: Plan) {
-        let strips = plan.reveal.strips;
         for (i, placement) in plan.changes {
             let Some(child) = self.children.get_mut(i) else {
                 continue;
@@ -236,7 +257,7 @@ impl Children {
             let was_visible = child.frame.applied.is_some_and(|p| p != Placement::Hidden);
             // A child whose strip was just written must not have its old pixels copied to
             // its new place: the strip is part of them.
-            let copy = !strips.iter().any(|&(owner, _)| owner == i);
+            let copy = plan.reveal.copy_bits(i);
             child.frame.applied = child
                 .native
                 .apply(placement, was_visible, child.adapter.as_deref(), copy)
@@ -260,6 +281,22 @@ impl Children {
             });
         }
         c
+    }
+
+    #[cfg(test)]
+    pub(super) fn with_fake_adapters(n: usize) -> Self {
+        struct Adapter;
+        impl SetBounds for Adapter {
+            fn set_device_bounds(&self, _: DeviceBounds) -> bool {
+                unreachable!("planning does not call the adapter")
+            }
+        }
+
+        let mut children = Self::with_fakes(n);
+        for child in &mut children.children {
+            child.adapter = Some(Rc::new(Adapter));
+        }
+        children
     }
 
     #[cfg(test)]
@@ -320,8 +357,8 @@ pub(super) struct Reveal {
     pub(super) lifted: Vec<usize>,
     /// The strips of old rectangles that visible children uncover by moving or shrinking,
     /// each with its child (place in registration order): device rectangles cut to the client
-    /// area, in the order of the changes. Written after `rects`, with the owner lifted out of
-    /// the clip. See [`strip`](super::strip).
+    /// area, in the order of the changes. Written after `rects`, with the owners and the
+    /// leaving children in `lifted` lifted out of the clip. See [`strip`](super::strip).
     pub(super) strips: Vec<(usize, (u32, u32, u32, u32))>,
 }
 
@@ -329,6 +366,10 @@ impl Reveal {
     /// Whether nothing at all is to be written.
     pub(super) fn is_empty(&self) -> bool {
         self.rects.is_empty() && self.strips.is_empty()
+    }
+
+    fn copy_bits(&self, child: usize) -> bool {
+        !self.strips.iter().any(|&(owner, _)| owner == child)
     }
 }
 
@@ -354,10 +395,8 @@ impl Plan {
     ///   there), so this writes only where the window's own pixels will lie under it.
     /// * A moving child's old rectangle is not revealed whole: it is still under the child,
     ///   and Windows moves a child by copying its pixels from the old place to the new one, so
-    ///   writing over them would copy the window's picture into the child. `Plan::new` leaves
-    ///   the part the move uncovers to [`Plan::add_strips`], which writes it and has the host
-    ///   move that child with `SWP_NOCOPYBITS` (a native child; an adapter's own move copies
-    ///   nothing of a compositor-drawn child).
+    ///   writing over them would copy the window's picture into the child. [`Plan::add_strips`]
+    ///   handles the exposed part for children that opt in.
     /// * Parked to hidden, hidden to parked, and parked to parked show nothing in the client
     ///   area: nothing is revealed.
     #[cfg(test)]
@@ -371,7 +410,9 @@ impl Plan {
     /// Like [`new`](Self::new), except that the children named in `moves_first` (places in
     /// registration order) take [`PresentOrder::MoveThenPresent`]: they reveal nothing and are
     /// not lifted, so for them the frame is exactly move, present. Their placements are still
-    /// in the plan, in order. The other children are planned as `new` does.
+    /// in the plan, in order. An opted-out child that leaves still clips its old slot. A
+    /// reveal-enabled child entering that slot in the same frame can show stale parent pixels
+    /// until it paints. The other children are planned as `new` does.
     pub(super) fn with_orders(
         changes: Vec<(usize, Option<Placement>, Placement)>,
         client: (u32, u32),
@@ -412,23 +453,20 @@ impl Plan {
         plan
     }
 
-    /// Adds, for each of `changes` that moves a child from one shown rectangle to another, the
-    /// strip of the old rectangle that the move uncovers ([`strip::exposed`]): old without
-    /// new, and without the rectangles of `occupied` (every child's shown rectangle now, by
-    /// place in registration order; the mover's own is skipped). Children in `skip` get no
-    /// strip (the opt-out). Rectangles are device px; `client` cuts them to the window.
+    /// Adds the exposed strip for each eligible move ([`strip::exposed`]). Cut out the mover's
+    /// new rectangle, other children's current rectangles unless lifted for leaving, and
+    /// other children's destination rectangles. `client` cuts device rectangles to the window.
     pub(super) fn add_strips(
         &mut self,
         changes: &[(usize, Option<Placement>, Placement)],
         occupied: &[(usize, DeviceBounds)],
         client: (u32, u32),
-        skip: &[usize],
     ) {
         for &(i, from, to) in changes {
             let (Some(Placement::Shown(old)), Placement::Shown(new)) = (from, to) else {
                 continue;
             };
-            if old == new || skip.contains(&i) {
+            if old == new {
                 continue;
             }
             let Some(old) = device_rect(old, client) else {
@@ -436,8 +474,13 @@ impl Plan {
             };
             let others: Vec<_> = occupied
                 .iter()
-                .filter(|&&(j, _)| j != i)
-                .filter_map(|&(_, b)| device_rect(b, client))
+                .filter(|&&(j, _)| j != i && !self.reveal.lifted.contains(&j))
+                .copied()
+                .chain(self.changes.iter().filter_map(|&(j, to)| match to {
+                    Placement::Shown(b) if j != i => Some((j, b)),
+                    _ => None,
+                }))
+                .filter_map(|(_, b)| device_rect(b, client))
                 .collect();
             let strips = super::strip::exposed(old, device_rect(new, client), &others);
             self.reveal
@@ -479,6 +522,10 @@ fn device_rect(b: DeviceBounds, client: (u32, u32)) -> Option<(u32, u32, u32, u3
     );
     (r.0 < r.2 && r.1 < r.3).then_some(r)
 }
+
+#[cfg(test)]
+#[path = "children_tests.rs"]
+mod reveal_tests;
 
 #[cfg(test)]
 mod tests {
@@ -680,7 +727,6 @@ mod tests {
             &[(1, Some(shown(10, 10, 40, 30)), shown(30, 10, 40, 30))],
             &[(1, at(10, 10, 40, 30))],
             client,
-            &[],
         );
         assert_eq!(
             plan.reveal.rects,
@@ -709,31 +755,10 @@ mod tests {
             let changes = vec![(0, from, to)];
             let mut plan = Plan::new(changes.clone(), client);
             let before = plan.reveal.rects.clone();
-            plan.add_strips(&changes, &[(0, at(10, 10, 40, 30))], client, &[]);
+            plan.add_strips(&changes, &[(0, at(10, 10, 40, 30))], client);
             assert!(plan.reveal.strips.is_empty(), "{from:?} -> {to:?}");
             assert_eq!(plan.reveal.rects, before);
         }
-    }
-
-    #[test]
-    fn a_child_in_the_skip_list_gets_no_strip_and_the_others_do() {
-        let client = (200, 100);
-        let changes = vec![
-            (0, Some(shown(0, 0, 40, 30)), shown(0, 0, 20, 30)),
-            (1, Some(shown(100, 0, 40, 30)), shown(100, 0, 20, 30)),
-        ];
-        let occupied = [(0, at(0, 0, 40, 30)), (1, at(100, 0, 40, 30))];
-        let mut plan = Plan::new(changes.clone(), client);
-        plan.add_strips(&changes, &occupied, client, &[0]);
-        assert_eq!(plan.reveal.strips, [(1, (120, 0, 140, 30))]);
-        let mut plan = Plan::new(changes.clone(), client);
-        plan.add_strips(&changes, &occupied, client, &[0, 1]);
-        assert!(plan.reveal.strips.is_empty());
-        assert_eq!(
-            plan.reveal.rects,
-            [(0, 0, 20, 30), (100, 0, 120, 30)],
-            "the new rectangles, as before"
-        );
     }
 
     #[test]
