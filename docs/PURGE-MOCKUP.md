@@ -55,7 +55,7 @@ The example draws these itself from boxes, lines and text.
 - Tooltips on controls. `overlay::Bubble::tip` draws a bubble, but nothing places it by a control
   or times it; Purge gives its icon buttons tooltips. None is drawn here.
 - A navigation rail with icons, counts and badges.
-- A title bar with a pill in it.
+- A title bar with a pill in it. The search's list under the pill is closed by TK23 (`search`: results, actions, footer, empty state); the pill's round ends and the keycaps inside it are not (the optional slice D).
 - A command bar, or an overflow button.
 - Cards and dividers.
 - Chips (Safe, Likely, Restorable and so on).

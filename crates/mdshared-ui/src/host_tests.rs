@@ -1591,6 +1591,24 @@ fn files_hovered_cancelled_and_dropped_become_the_toolkits_events_with_their_pat
 }
 
 #[test]
+fn by_default_a_drop_of_several_files_is_one_file_dropped_event_for_each_in_order() {
+    use std::path::PathBuf;
+    use winit::event::WindowEvent;
+    assert!(!Config::new("t").file_drop_points);
+    assert!(Config::new("t").file_drop_points(true).file_drop_points);
+    let names = ["c.png", "a.png", "b.png"];
+    let events: Vec<_> = names
+        .iter()
+        .map(|n| file_event(WindowEvent::DroppedFile(PathBuf::from(n))))
+        .collect();
+    let want: Vec<_> = names
+        .iter()
+        .map(|n| Some(Event::FileDropped(PathBuf::from(n))))
+        .collect();
+    assert_eq!(events, want);
+}
+
+#[test]
 fn events_that_are_not_about_files_are_not_files() {
     use winit::event::WindowEvent;
     assert_eq!(file_event(WindowEvent::Destroyed), None);
