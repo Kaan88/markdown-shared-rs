@@ -9,5 +9,5 @@ inside it shows the fraction. The ring can extend outside the supplied rectangle
 
 On Windows, `cargo test --release -p mdshared-ui --lib slider::progress_tests` passed the
 pixel tests for zero, partial and full fills, both high-contrast palettes, and the existing
-default look. The 125% and 150% rings match the explicitly requested contrast ring. Linux and
-macOS were not run, and the drawing was not seen by a person.
+default look. At 125%, 150% and 200%, pixel tests check the ring and the unfilled interior.
+Linux and macOS were not run, and the drawing was not seen by a person.

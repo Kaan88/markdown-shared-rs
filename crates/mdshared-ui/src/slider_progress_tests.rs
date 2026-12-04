@@ -281,15 +281,16 @@ fn thin_outline_shows_zero_and_a_partial_fill_without_changing_the_default() {
             draw(0.3, outlined.thin_outline(false)).pixels,
             partial_default.pixels
         );
-        for scale in [1.25, 1.5] {
-            let paint = |look| {
-                shot_at(pal.pane, scale, (260.0, 60.0), |p| {
-                    draw_progress_with(p, &pal, bar, 0.3, look)
-                })
-            };
-            let mut explicit = look;
-            explicit.contrast_ring = Some(true);
-            assert_eq!(paint(outlined).pixels, paint(explicit).pixels);
+        for scale in [1.25_f32, 1.5, 2.0] {
+            let top = (bar.cy() * scale - (2.0 * scale).round() / 2.0).round() as i32;
+            let x = (180.0 * scale).round() as i32;
+            for fraction in [0.0, 0.3] {
+                let bmp = shot_at(pal.pane, scale, (260.0, 60.0), |p| {
+                    draw_progress_with(p, &pal, bar, fraction, outlined)
+                });
+                assert_eq!(dev(&bmp, x, top - 1), pal.text, "ring at {scale}");
+                assert_eq!(dev(&bmp, x, top), pal.pane, "empty interior at {scale}");
+            }
         }
     }
 }
