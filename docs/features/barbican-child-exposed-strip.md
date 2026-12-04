@@ -62,7 +62,7 @@ frame) is not on `main` yet. This change is built on `main`, so it has no opt-ou
 one-frame request), one line in `Children::plan`: a child in `skip` gets no strip, hence no
 `SWP_NOCOPYBITS`, and keeps exactly the pre-#215 order (move, then present). Other children keep
 the default. Tests for the skip list exist here (`a_child_in_the_skip_list_gets_no_strip...`).
-Also `NativeChild::fake` is added in the same text as in #239 so that hunk merges.
+`NativeChild::fake` is added with the same text and place as in #239, and the test helpers are named so they do not collide (`placements_for_test`, `with_fakes`). Merging #239 by hand was tried on a scratch branch: the conflicts were `Children::plan` (use `Plan::with_orders(changes, client, &keep)` and pass `&keep` to `add_strips`), the two sets of appended tests, `with_fakes` needing `order` and `keep_once` in its `Child`, and the CATALOGUE row; the merged tree passed `host::` (194 tests).
 
 ## Tests
 

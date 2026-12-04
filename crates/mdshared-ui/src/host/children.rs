@@ -397,7 +397,7 @@ impl Plan {
 
     /// The children that change, in order, with where each goes.
     #[cfg(test)]
-    pub(super) fn changes_for_test(&self) -> Vec<(usize, Placement)> {
+    pub(super) fn placements_for_test(&self) -> Vec<(usize, Placement)> {
         self.changes.clone()
     }
 

@@ -1393,7 +1393,7 @@ fn strip_frame(
             ));
         },
         |c, plan| {
-            let moved: Vec<_> = plan.changes_for_test().iter().map(|&(i, _)| i).collect();
+            let moved: Vec<_> = plan.placements_for_test().iter().map(|&(i, _)| i).collect();
             says(format!("move {moved:?}"));
             c.settle(&plan);
         },
