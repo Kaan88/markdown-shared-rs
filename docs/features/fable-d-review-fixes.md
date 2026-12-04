@@ -28,3 +28,8 @@ geometry test failed before the follow-up fix and passed after it. The expanded 
 was cross-compiled for Linux x86-64 and macOS arm64, and the Windows workspace release tests
 passed. It has not run on Linux, Android, macOS or BSD here; it skips root because root can read
 the folder.
+
+Also passed on Windows in the follow-up: UI release tests with
+`recycle,media-session,notify,a11y,host,term`, UI release clippy and tests with `host` alone,
+preview-server release clippy and tests, and `mdshared-app` release clippy without default
+features. The host example was not run because this change does not modify `host`.
