@@ -46,6 +46,7 @@ pub mod pages;
 mod pickers;
 mod row_marks;
 mod slider_row;
+mod suffix;
 mod text_edit;
 mod trailing;
 
@@ -57,6 +58,7 @@ pub use pickers::{
     LAYOUT_PREVIEW_H, LayoutPreview, PICKER_GAP, SWATCH, SWATCH_GAP, THEME_CARD_H, THEME_CARD_W,
     ThemeCard, ThemePreview,
 };
+pub use suffix::FieldSuffix;
 pub use trailing::{ControlPress, RowControls, Slot, TRAILING_GAP, TRAILING_MORE_W};
 
 #[cfg(test)]
@@ -91,6 +93,9 @@ mod row_marks_tests;
 #[cfg(test)]
 #[path = "settings/style_tests.rs"]
 mod style_tests;
+#[cfg(test)]
+#[path = "settings/suffix_tests.rs"]
+mod suffix_tests;
 #[cfg(test)]
 #[path = "settings/trailing_tests.rs"]
 mod trailing_tests;
@@ -307,7 +312,7 @@ pub enum Outcome {
     Redraw,
     /// A setting changed: apply it and save it. The form's own row already shows it.
     Changed { id: u32, value: Value },
-    /// An action button was pressed.
+    /// An action button was pressed, or the button after a text row's box ([`Form::show_with_suffix`]).
     Action(u32),
     /// Escape, the Close button, or a click outside the card.
     Closed,
@@ -385,6 +390,9 @@ enum Look {
     /// Trailing controls (`settings/trailing.rs`): the width of the label's text, of the pill
     /// and of the button, 0 for a control the row lacks.
     Trailing(f32, f32, f32),
+    /// A text row with a suffix (`settings/suffix.rs`): the width of the button after the box
+    /// and of the Show word inside it, 0 for a part the row lacks.
+    Suffix(f32, f32),
 }
 
 /// How a form is drawn: its card's corners and shadow, the chosen segment of a segmented
@@ -555,6 +563,8 @@ pub struct Form {
     slot_focus: Option<(usize, Slot)>,
     /// What the last activated trailing control was, until taken.
     control_press: Option<ControlPress>,
+    /// The text rows' suffix marks and shown secrets ([`Form::show_with_suffix`]).
+    suffix: suffix::Suffixes,
 
     // The last layout.
     laid: bool,
@@ -613,6 +623,7 @@ impl Form {
             trailing: Vec::new(),
             slot_focus: None,
             control_press: None,
+            suffix: suffix::Suffixes::default(),
             laid: false,
             window: Rect::default(),
             card: Rect::default(),
@@ -695,6 +706,7 @@ impl Form {
                         }
                     };
                     f.set_secret(*secret);
+                    self.suffix.apply(*id, &mut f);
                     f.set_undo(undo);
                     f
                 }
@@ -767,11 +779,9 @@ impl Form {
     /// What an input method is composing, for the text box with the focus (nothing else takes
     /// it). Returns true when that changes what is drawn.
     pub fn set_preedit(&mut self, preedit: Option<crate::textfield::Preedit>) -> bool {
-        match self.focus {
-            Some(f) if matches!(self.rows.get(f), Some(Row::Text { .. })) => {
-                self.fields[f].set_preedit(preedit)
-            }
-            _ => false,
+        match self.focused_text() {
+            Some(f) => self.fields[f].set_preedit(preedit),
+            None => false,
         }
     }
 
@@ -791,6 +801,10 @@ impl Form {
                     self.cancel_text_pointer();
                 }
                 self.focus = Some(i);
+                if matches!(self.rows[i], Row::Text { .. }) {
+                    // The box, not the Show word or the button of its suffix.
+                    self.slot_focus = None;
+                }
                 self.reveal_focus();
                 true
             }
@@ -983,6 +997,7 @@ impl Form {
                         .max(80.0),
                 )
             }
+            Row::Text { .. } => self.look_suffix(p, i),
             _ => Look::None,
         }
     }
@@ -1016,7 +1031,8 @@ impl Form {
         if self.is_plain(i) {
             return Rect::default();
         }
-        let right = r.right() - 14.0;
+        // The button of a text row's suffix takes the room at the right; the box is the same size.
+        let right = r.right() - 14.0 - self.suffix_room(i);
         let (w, h) = match (row, self.looks.get(i)) {
             (Row::Toggle { .. }, _) => (TOGGLE_W, TOGGLE_H),
             (Row::Choice { .. }, Some(Look::Segmented(ws))) => {
@@ -1112,7 +1128,7 @@ impl Form {
                 c.h,
             );
         }
-        Rect::new(c.x + 10.0, c.y, c.w - 20.0, c.h)
+        Rect::new(c.x + 10.0, c.y, self.suffix_text_w(i, c, c.w - 20.0), c.h)
     }
 
     fn bar(&self) -> Option<(Rect, Rect)> {
@@ -1178,7 +1194,7 @@ impl Form {
                         Target::Row(i)
                     }
                 }
-                Row::Text { .. } if self.control_rect(i).contains(x, y) => Target::Text(i),
+                Row::Text { .. } => self.text_target(i, x, y),
                 Row::Action { .. } if self.controls_of(i).is_some() => self.control_target(i, x, y),
                 Row::Action { .. } if self.control_rect(i).contains(x, y) => Target::Button(i),
                 _ => Target::Row(i),
@@ -1459,6 +1475,13 @@ impl Form {
             return Outcome::Redraw;
         }
         if f < self.rows.len()
+            && matches!(self.rows[f], Row::Text { .. })
+            && let Some(o) = self.suffix_key(f, key)
+        {
+            // The keyboard is on the Show word or the button, not in the box.
+            return o;
+        }
+        if f < self.rows.len()
             && let Row::Text { id, .. } = self.rows[f]
         {
             // Up and Down leave the box; everything else is the box's.
@@ -1666,6 +1689,7 @@ impl Form {
             }
             Some(Target::Text(i)) => {
                 self.focus = Some(i);
+                self.slot_focus = None;
                 let rel = x - self.text_area(i).x;
                 if clicks >= 2 {
                     self.fields[i].select_word_at(rel, &self.stops[i]);
@@ -1688,7 +1712,10 @@ impl Form {
             }
             Some(Target::Control(i, slot)) => {
                 self.focus = Some(i);
-                self.slot_focus = Some((i, slot));
+                // A press on a text row's Show word leaves the keyboard in the box.
+                self.slot_focus = (slot != Slot::ShowSecret
+                    || !matches!(self.rows[i], Row::Text { .. }))
+                .then_some((i, slot));
                 Outcome::Redraw
             }
             Some(Target::Close) => {
@@ -2279,6 +2306,8 @@ impl Form {
                 let ctrl = self.draw_swatch(p, pal, i).unwrap_or(ctrl);
                 // While a picker is open the keys go to it: the focused field keeps its
                 // underline but shows no caret (nor selection).
+                // A suffix's Show word or button may have the keyboard instead of the box.
+                let focused = focused && self.field_has_keyboard(i);
                 let typing = focused && self.colour_open_row().is_none();
                 let hov = self.hover == Some(Target::Text(i));
                 let edge = if hov && !focused {
@@ -2313,6 +2342,7 @@ impl Form {
                 if self.is_combo(i) {
                     self.draw_combo_arrow(p, pal, i);
                 }
+                self.draw_suffix(p, pal, i, ring_on);
             }
             Row::Action { .. } if self.controls_of(i).is_some() => {
                 self.draw_trailing(p, pal, i, bg, ring_on);

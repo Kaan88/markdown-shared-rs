@@ -7,6 +7,7 @@
 //! deleted block's layout goes on the next turnover or at [`RichLayouts::forget`].
 
 use super::BlockText;
+use super::compose::{Composition, shape_composed};
 use super::geometry::RichBlock;
 use super::shape::shape;
 use crate::gfx::Gfx;
@@ -55,6 +56,15 @@ struct Entry {
     len: usize,
 }
 
+/// The one composed block the cache keeps.
+struct Slot {
+    key: Key,
+    style: u64,
+    len: usize,
+    comp: Composition,
+    block: Rc<RichBlock>,
+}
+
 /// Shaped blocks, kept between frames. See the [module](self) for what makes one stale.
 ///
 /// The caller promises that an id and a revision together name one text with one set of spans;
@@ -65,6 +75,9 @@ pub struct RichLayouts {
     /// The bytes of text `current` was made of.
     bytes: usize,
     older: HashMap<Key, Entry>,
+    /// The block an input method composes in, apart from the generations: it changes with every
+    /// keystroke and is never worth keeping for later.
+    slot: Option<Slot>,
     #[cfg(test)]
     shaped: usize,
 }
@@ -138,6 +151,65 @@ impl RichLayouts {
         block
     }
 
+    /// The block shaped like [`layout`](Self::layout) with the input method's preedit in place
+    /// of `comp.replace` (see [`Composition`] and the [module](super::compose) for how the
+    /// composed block answers). The cache keeps one such block: the same key, style and
+    /// composition give it again without shaping, and another composition, another block or
+    /// [`end_composition`](Self::end_composition) drops it. The plain block stays cached and
+    /// [`layout`](Self::layout) gives it again when the composition is over.
+    ///
+    /// A `comp` that names another block than `id` is ignored and the plain block is given. A
+    /// `width` or `scale` that cannot be used gives a block with no lines, as `layout` does.
+    #[allow(clippy::too_many_arguments)]
+    pub fn compose(
+        &mut self,
+        gfx: &mut Gfx,
+        id: u64,
+        revision: u64,
+        width: f32,
+        scale: f32,
+        text: &BlockText<'_>,
+        comp: &Composition,
+    ) -> Rc<RichBlock> {
+        if comp.block != id {
+            return self.layout(gfx, id, revision, width, scale, text);
+        }
+        let key = Key::new(id, revision, width, scale);
+        let (style, len) = (text.style.digest(), text.text.len());
+        if let Some(s) = &self.slot
+            && s.key == key
+            && s.style == style
+            && s.len == len
+            && s.comp == *comp
+        {
+            return s.block.clone();
+        }
+        let usable = width > 0.0 && scale.is_finite() && scale > 0.0;
+        let block = Rc::new(if usable {
+            #[cfg(test)]
+            {
+                self.shaped += 1;
+            }
+            shape_composed(gfx, width, scale, text, comp)
+        } else {
+            RichBlock::nothing(len)
+        });
+        self.slot = Some(Slot {
+            key,
+            style,
+            len,
+            comp: comp.clone(),
+            block: block.clone(),
+        });
+        block
+    }
+
+    /// Drops the composed block [`compose`](Self::compose) kept: call it when the composition
+    /// ends.
+    pub fn end_composition(&mut self) {
+        self.slot = None;
+    }
+
     /// The block shaped with exactly this key, if the cache still has it, without a `Gfx`: for
     /// a question asked inside an event handler. It does not know the style, so it may give a
     /// block made for an older style at the same revision; a caller that changes the style
@@ -152,6 +224,9 @@ impl RichLayouts {
 
     /// Drops every shaped block of `id`, whatever its revision, width and scale.
     pub fn forget(&mut self, id: u64) {
+        if self.slot.as_ref().is_some_and(|s| s.key.id == id) {
+            self.slot = None;
+        }
         let mut freed = 0;
         self.current.retain(|k, e| {
             let keep = k.id != id;
@@ -166,6 +241,7 @@ impl RichLayouts {
 
     /// Drops every shaped block.
     pub fn clear(&mut self) {
+        self.slot = None;
         self.current.clear();
         self.older.clear();
         self.bytes = 0;

@@ -14,6 +14,7 @@ requests adding different features do not touch the same lines.
 - [animation.md](features/animation.md): Animation (`anim`), and the review's fixes
 - [astra-d-state-fixes.md](features/astra-d-state-fixes.md): Seven state bugs from a review: a card-image panic, popups and stale lists, a secret's history, disabled rows
 - [astra-minor-fixes.md](features/astra-minor-fixes.md): Review's minor findings (C13 to C17, D10 to D25): an overflow id, a huge glow mask, held keys, small state and drawing slips
+- [barbican-child-exposed-strip.md](features/barbican-child-exposed-strip.md): The strip a visible child uncovers by moving or shrinking is refreshed from the frame before the child moves (host present order)
 - [barbican-child-present-order.md](features/barbican-child-present-order.md): A child leaving or entering its slot no longer shows the window's old pixels for a frame (host present order)
 - [barbican-k-b-field-underline-edge.md](features/barbican-k-b-field-underline-edge.md): A framed field's underline edge (`FramedField::with_underline_edge`)
 - [barbican-k-d-rich-toasts.md](features/barbican-k-d-rich-toasts.md): Rich toasts and a toast stack (`overlay::toast_with`, `toast_stack`)
@@ -28,6 +29,7 @@ requests adding different features do not touch the same lines.
 - [barbican-k-sel-rich-selectable-text.md](features/barbican-k-sel-rich-selectable-text.md): K-sel, mdmail ask M2b of 2026-12-04: one transcript row of rich text as one thing to select, copy, click and scroll (`seltext::rich::RichView`), with `richtext::{lines, draw_decorations, inline_boxes}`
 - [barbican-k-steps-undo-step-ids.md](features/barbican-k-steps-undo-step-ids.md): Stable undo step ids, heads, open and end step and opt-in undo events on `TextArea`, `TextField` and `FramedField`
 - [barbican-k-pop-popover.md](features/barbican-k-pop-popover.md): A light-dismiss popover over a flyout: outside press consumed, Escape and focus loss close, the keyboard back to the anchor (`flyout::popover`, `open_scope_returning`, `Flyout::align`)
+- [barbican-k-suffix-settings-field-suffix.md](features/barbican-k-suffix-settings-field-suffix.md): A Show/Hide word inside and a button after a settings text row (`Form::show_with_suffix`, `FieldSuffix`)
 - [barbican-propgrid-typography.md](features/barbican-propgrid-typography.md): Size and colour of a property grid's labels and notes, size and tint of its icons (`propgrid`, opt in)
 - [barbican-q3-toolkit-field-undo.md](features/barbican-q3-toolkit-field-undo.md): Undo and Redo in the toolkit's own fields: a settings form's text rows, the command palette's query box, a menu's filter field (opt in)
 - [barbican-q4-textarea-caret.md](features/barbican-q4-textarea-caret.md): A text area's caret height and anchor, and the line box at the caret (`TextArea::caret_height`, `caret_anchor`, `caret_line_box`)
@@ -71,6 +73,7 @@ requests adding different features do not touch the same lines.
 - [k-italic-synthetic-slant.md](features/k-italic-synthetic-slant.md): K-italic: italic text leans, a real italic face when the family has one, parley's synthetic slant (advances unchanged) when it does not
 - [k-lh-face-ibtn-composer-options.md](features/k-lh-face-ibtn-composer-options.md): Opt-in line height for `TextArea`, a face for `FramedField`, a leading icon for `button::draw_with_icon`
 - [k-rich-block-drawing.md](features/k-rich-block-drawing.md): K-rich, part B of four: drawing a styled block in three passes (background, text, caret) so the caller draws its images between them (`richtext::block::{draw_back, draw_text, draw_caret, draw}`)
+- [k-rich-block-ime.md](features/k-rich-block-ime.md): K-rich, part D of four: an input method's preedit shaped into a styled block in place of the range a commit replaces, the candidate area that follows caret, scroll and scale, and the `Composer` for both orders of the end of a composition (`richtext::block::{Composition, RichLayouts::compose, draw_composition}`, `richtext::ime`)
 - [k-rich-block-layout-geometry.md](features/k-rich-block-layout-geometry.md): K-rich, part A of four: a styled block of text shaped once and asked for hits, carets, selection rectangles and line metrics (`richtext::block`)
 - [k-rich-block-movement.md](features/k-rich-block-movement.md): K-rich, part C of four: moving a caret in a styled block by what is shown (bidi-aware left and right), by word, line, goal x and grapheme (`richtext::block::{Step, RichBlock::left, right, ...}`)
 - [k-undo-single-line-fields.md](features/k-undo-single-line-fields.md): Undo and redo in single-line fields, opt in (`TextField::set_undo`, `FramedField::with_undo`)
@@ -126,8 +129,10 @@ requests adding different features do not touch the same lines.
 - [propgrid-link-values.md](features/propgrid-link-values.md): Link-coloured values in a property grid (`propgrid`)
 - [pty-batch-guard-2.md](features/pty-batch-guard-2.md): How a Windows batch file is started, second guard: its full path, the system's `cmd.exe`, `/v:off`, no `%` in its path (`mdshared-pty`, review C1 to C6)
 - [purge-fast-track-smaller-pieces.md](features/purge-fast-track-smaller-pieces.md): The Purge fast track's smaller pieces (W5b, X8, P1, P2, P3, P5, P6)
+- [purge-tk16-propgrid-lead-tone.md](features/purge-tk16-propgrid-lead-tone.md): TK-16, a property grid as a checklist: a lead icon's tone per row and the success, warning and error inks (`PropGrid::{with_lead_tone, set_lead_tone, lead_tone, set_high_contrast}`, `Tone::{Success, Warning, Error}`)
 - [purge-tk2-rail.md](features/purge-tk2-rail.md): TK-2, a navigation rail that collapses from labels to icons (`rail`)
 - [purge-tk23-title-row-search.md](features/purge-tk23-title-row-search.md): TK-23, the title-row search: a field with a non-modal list of ranked, grouped results and their actions under it (`search`)
+- [purge-tk23b-search-looks.md](features/purge-tk23b-search-looks.md): TK-23b, the search's opt-in looks: a 40 px pill field with room for keycaps, a shaded footer band and caps group headings (`controls::field`, `search`)
 - [purge-tk5-popup-nodes.md](features/purge-tk5-popup-nodes.md): UI Automation nodes for open menus, cascades, drop-down and combo lists and the palette, and refusing requests behind a popup (`a11y`, TK-5)
 - [purge-tk8-cell-meter.md](features/purge-tk8-cell-meter.md): TK-8, a thin proportional bar for a table cell (`slider::draw_progress_with`, `ProgressLook`)
 - [q1-time-cell-width.md](features/q1-time-cell-width.md): A width of the caller's for the date picker's time cell (`datepicker`)
@@ -162,6 +167,7 @@ requests adding different features do not touch the same lines.
 - [tk11-treemap.md](features/tk11-treemap.md): A treemap for Purge's TK-11: squarified or balanced-split layout, hit test, keys, Rest tile, `draw_tile` and the UIA `tile_list` (`treemap`, `a11y::tile_list`)
 - [tk12-hatch-and-dashes.md](features/tk12-hatch-and-dashes.md): Hatch fill and dashed stroke in the painter, for Purge's TK-12 (`Painter::hatch`, `frame_dashed`, `stroke_path_dashed`, `tokens::hatch_ink`)
 - [tk14-sheet-scrim.md](features/tk14-sheet-scrim.md): The dimming scrim and the modal sheet model, for Purge's TK-14 (`overlay::{draw_scrim, scrim_alpha, sheet_card, Sheet, SheetOutcome}`)
+- [tk19-avatar-tile.md](features/tk19-avatar-tile.md): An avatar's look for Purge's TK-19: square or round, filled and inked as the caller says, the initial of a name, ink-centred text (`controls::display::{Radius, AvatarLook, draw_avatar_with, initial}`, `Painter::text_ink_center`)
 - [tk20-stepper.md](features/tk20-stepper.md): A stepper, a row of steps with done, busy, current, pending, warning, failed and skipped marks and a turning ring, for Purge's TK-20 (`stepper`, `a11y::live_text`)
 - [tk21-stackbar.md](features/tk21-stackbar.md): TK-21, a stacked bar and its legend (`controls::stackbar`, `a11y::image`)
 - [tk22-timeline-strip.md](features/tk22-timeline-strip.md): TK-22, a strip of dated points with Earlier and Later paging, for Purge's History card (`timeline`)

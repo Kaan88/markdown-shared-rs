@@ -308,7 +308,7 @@ pub(super) fn draw_place_present<S, R>(
 ) -> R {
     draw(state, bmp);
     let plan = plan(state);
-    if !plan.reveal.rects.is_empty() {
+    if !plan.reveal.is_empty() {
         reveal(state, &plan, bmp);
     }
     place(state, plan);

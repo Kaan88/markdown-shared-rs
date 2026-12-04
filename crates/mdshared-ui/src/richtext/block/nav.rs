@@ -120,7 +120,7 @@ impl RichBlock {
             offset: caret.offset.min(self.len),
             ..caret
         };
-        let k = self.line_of(caret);
+        let k = self.line_of_d(caret);
         let x = self.cells[k].x(self.stop(k, caret));
         let stops = self.stops_of(k);
         let i = nearest(&stops, x);
@@ -181,28 +181,28 @@ impl RichBlock {
     /// of them it gives [`Step::After`] in text that reads from the left and [`Step::Before`] in
     /// the other. The two sides of a wrap count as one stop. An inline box is one stop wide.
     pub fn right(&self, caret: Caret) -> Step {
-        self.arrow(caret, true)
+        self.shown(self.arrow(self.disp(caret), true))
     }
 
     /// The caret one stop to the left of `caret`: exactly the reverse of
     /// [`right`](Self::right), and [`Step::Before`] where right gives [`Step::After`], and the
     /// other way round.
     pub fn left(&self, caret: Caret) -> Step {
-        self.arrow(caret, false)
+        self.shown(self.arrow(self.disp(caret), false))
     }
 
     /// The start of the visual line `caret` is on, in the direction of the text: its left end, or
     /// its right end in text that reads from the right. On a wrapped line it is the downstream
     /// caret at the line's first offset.
     pub fn line_start(&self, caret: Caret) -> Caret {
-        self.end_of_line(caret, false)
+        self.model(self.end_of_line(self.disp(caret), false))
     }
 
     /// The end of the visual line `caret` is on, in the direction of the text: its right end, or
     /// its left end in text that reads from the right. It stops before the line break that ends
     /// the line and, on a wrapped line, is the upstream caret at the line's last offset.
     pub fn line_end(&self, caret: Caret) -> Caret {
-        self.end_of_line(caret, true)
+        self.model(self.end_of_line(self.disp(caret), true))
     }
 
     fn end_of_line(&self, caret: Caret, end: bool) -> Caret {
@@ -213,7 +213,7 @@ impl RichBlock {
             offset: caret.offset.min(self.len),
             ..caret
         };
-        let stops = self.stops_of(self.line_of(caret));
+        let stops = self.stops_of(self.line_of_d(caret));
         let right_side = end != self.base_rtl();
         let pick = if right_side {
             stops.last()
@@ -228,6 +228,10 @@ impl RichBlock {
     /// gives the start. A NaN `x` is 0. This is how the caller enters this block from a
     /// neighbour: `caret_on_line(0, goal_x)` from above, the last line from below.
     pub fn caret_on_line(&self, line: usize, x: f32) -> Caret {
+        self.model(self.caret_on_line_d(line, x))
+    }
+
+    fn caret_on_line_d(&self, line: usize, x: f32) -> Caret {
         if self.lines.is_empty() {
             return Caret::default();
         }
@@ -240,12 +244,15 @@ impl RichBlock {
     /// The caret one line above `caret`, at the stop nearest `goal_x`; [`Step::Before`] from the
     /// first line.
     pub fn line_up(&self, caret: Caret, goal_x: f32) -> Step {
+        let caret = self.disp_for_caret(caret);
         let caret = Caret {
             offset: caret.offset.min(self.len),
             ..caret
         };
-        match self.line_of(caret).checked_sub(1) {
-            Some(k) if !self.lines.is_empty() => Step::To(self.caret_on_line(k, goal_x)),
+        match self.line_of_d(caret).checked_sub(1) {
+            Some(k) if !self.lines.is_empty() => {
+                Step::To(self.model(self.caret_on_line_d(k, goal_x)))
+            }
             _ => Step::Before,
         }
     }
@@ -253,13 +260,14 @@ impl RichBlock {
     /// The caret one line below `caret`, at the stop nearest `goal_x`; [`Step::After`] from the
     /// last line.
     pub fn line_down(&self, caret: Caret, goal_x: f32) -> Step {
+        let caret = self.disp_for_caret(caret);
         let caret = Caret {
             offset: caret.offset.min(self.len),
             ..caret
         };
-        let k = self.line_of(caret) + 1;
+        let k = self.line_of_d(caret) + 1;
         if k < self.lines.len() {
-            Step::To(self.caret_on_line(k, goal_x))
+            Step::To(self.model(self.caret_on_line_d(k, goal_x)))
         } else {
             Step::After
         }
@@ -295,7 +303,7 @@ impl RichBlock {
     /// same whichever way the text reads. An inline box is a word of its own. [`Step::Before`]
     /// at the start of the text.
     pub fn word_before(&self, offset: usize) -> Step {
-        let at = self.clamp(offset);
+        let at = self.clamp(self.disp_off(offset));
         if at == 0 {
             return Step::Before;
         }
@@ -310,13 +318,13 @@ impl RichBlock {
                 .rfind(OBJECT)
                 .map_or(start, |p| start + p + OBJECT.len_utf8())
         };
-        Step::To(self.caret_for(to, false))
+        self.shown(Step::To(self.caret_for(to, false)))
     }
 
     /// The end of the word after `offset`, by the same rule. [`Step::After`] at the end of the
     /// text.
     pub fn word_after(&self, offset: usize) -> Step {
-        let at = self.clamp(offset);
+        let at = self.clamp(self.disp_off(offset));
         if at >= self.text.len() {
             return Step::After;
         }
@@ -329,12 +337,16 @@ impl RichBlock {
             let end = next_word(text, at);
             text[from..end].find(OBJECT).map_or(end, |p| from + p)
         };
-        Step::To(self.caret_for(to, true))
+        self.shown(Step::To(self.caret_for(to, true)))
     }
 
     /// The grapheme boundary before `offset`: what Backspace removes. 0 stays 0.
     pub fn grapheme_before(&self, offset: usize) -> usize {
-        let at = self.clamp(offset);
+        let at = self.clamp(self.disp_off(offset));
+        self.model_off(self.grapheme_before_d(at))
+    }
+
+    fn grapheme_before_d(&self, at: usize) -> usize {
         if at == 0 {
             return 0;
         }
@@ -347,7 +359,11 @@ impl RichBlock {
 
     /// The grapheme boundary after `offset`: what Delete removes. The end of the text stays.
     pub fn grapheme_after(&self, offset: usize) -> usize {
-        let at = self.clamp(offset);
+        let at = self.clamp(self.disp_off(offset));
+        self.model_off(self.grapheme_after_d(at))
+    }
+
+    fn grapheme_after_d(&self, at: usize) -> usize {
         if at >= self.text.len() {
             return self.text.len();
         }
@@ -361,7 +377,11 @@ impl RichBlock {
     /// `offset` brought back to the grapheme boundary at or before it (and into the text), so an
     /// offset from outside never stands inside a character or a combined one.
     pub fn floor(&self, offset: usize) -> usize {
-        let at = self.clamp(offset);
+        let at = self.clamp(self.disp_off(offset));
+        self.model_off(self.floor_d(at))
+    }
+
+    fn floor_d(&self, at: usize) -> usize {
         if at == 0 || at == self.text.len() {
             return at;
         }
@@ -380,7 +400,12 @@ impl RichBlock {
     /// of the text or of a line. An inline box is its own word. At a line break, or in an empty
     /// text, the empty range at `offset`.
     pub fn word_at(&self, offset: usize) -> Range<usize> {
-        let at = self.clamp(offset);
+        let at = self.clamp(self.disp_off(offset));
+        let r = self.word_at_d(at);
+        self.model_off(r.start)..self.model_off(r.end)
+    }
+
+    fn word_at_d(&self, at: usize) -> Range<usize> {
         let text = &*self.text;
         let kind = |c: char| (c == OBJECT, class(c));
         let Some(c) = text[at..]
@@ -418,6 +443,16 @@ impl RichBlock {
             end += d.len_utf8();
         }
         start..end
+    }
+}
+
+impl RichBlock {
+    /// `step` with its caret in the document's offsets.
+    fn shown(&self, step: Step) -> Step {
+        match step {
+            Step::To(c) => Step::To(self.model(c)),
+            other => other,
+        }
     }
 }
 
