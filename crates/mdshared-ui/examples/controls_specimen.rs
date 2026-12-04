@@ -22,7 +22,7 @@ use mdshared_ui::tokens::{HIGH_CONTRAST_DARK, HIGH_CONTRAST_LIGHT};
 use mdshared_ui::{glyph, picture::Picture};
 
 const W: f32 = 900.0;
-const H: f32 = 926.0;
+const H: f32 = 1026.0;
 const M: f32 = 22.0;
 const COL: f32 = 120.0;
 
@@ -379,6 +379,8 @@ fn choices(p: &mut Painter, pal: &Palette, high_contrast: bool, photo: &mut Pict
             accent,
         );
     }
+    title(p, pal, 600.0, 805.0, "Status chips");
+    status_chips(p, pal, Rect::new(600.0, 822.0, 266.0, 80.0), high_contrast);
     display::draw_divider(
         p,
         pal,
@@ -425,6 +427,34 @@ fn photo() -> Picture {
         }
     }
     display::avatar_picture(Image::new(w, h, rgba).unwrap()).unwrap()
+}
+
+/// The six status chip tones, each with its own glyph (outline with none), and one elided in
+/// a narrow rectangle, in three rows in `area`.
+fn status_chips(p: &mut Painter, pal: &Palette, area: Rect, high_contrast: bool) {
+    use display::{StatusBadge, StatusTone};
+    let chips = [
+        StatusBadge::new("Clean", StatusTone::Success).glyph(glyph::CHECK),
+        StatusBadge::new("Likely", StatusTone::Warning).glyph(glyph::WARN),
+        StatusBadge::new("live", StatusTone::Info).glyph(glyph::INFO),
+        StatusBadge::new("User data", StatusTone::Error).glyph(glyph::WARN),
+        StatusBadge::new("Undone", StatusTone::Neutral).glyph(glyph::UNDO),
+        StatusBadge::new("Standard user", StatusTone::Outline),
+    ];
+    let (mut x, mut y) = (area.x, area.y);
+    for (i, chip) in chips.into_iter().enumerate() {
+        let w = display::status_badge_width(p, chip);
+        if i == 3 {
+            (x, y) = (area.x, y + 24.0);
+        }
+        let r = Rect::new(x, y, w, display::STATUS_BADGE_H);
+        display::draw_status_badge(p, pal, r, chip, high_contrast);
+        x += w + 6.0;
+    }
+    let long =
+        StatusBadge::new("Signed by Mozilla Corporation", StatusTone::Success).glyph(glyph::CHECK);
+    let r = Rect::new(area.x, y + 24.0, 70.0, display::STATUS_BADGE_H);
+    display::draw_status_badge(p, pal, r, long, high_contrast);
 }
 
 fn sheet(scale: f32) -> Bitmap {
