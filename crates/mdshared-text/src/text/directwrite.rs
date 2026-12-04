@@ -29,7 +29,7 @@
 //! again. A thread that is being torn down, its cache already gone, gets `None` too.
 //!
 //! Deliberately not here: colour glyphs (the engine keeps them on its own path before asking
-//! here), bold or oblique synthesis (the engine does neither), sideways and vertical text,
+//! here), bold synthesis (the engine does none; oblique is a transform on the glyph run), sideways and vertical text,
 //! monitor-specific rendering parameters, and blending (`native.rs`).
 
 use super::Subpixel;
@@ -41,7 +41,7 @@ use std::mem::ManuallyDrop;
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FACTORY_TYPE_ISOLATED, DWRITE_FONT_AXIS_TAG, DWRITE_FONT_AXIS_VALUE,
     DWRITE_FONT_FACE_TYPE, DWRITE_FONT_FILE_TYPE, DWRITE_FONT_SIMULATIONS_NONE,
-    DWRITE_GLYPH_OFFSET, DWRITE_GLYPH_RUN, DWRITE_GRID_FIT_MODE_DEFAULT,
+    DWRITE_GLYPH_OFFSET, DWRITE_GLYPH_RUN, DWRITE_GRID_FIT_MODE_DEFAULT, DWRITE_MATRIX,
     DWRITE_MEASURING_MODE_NATURAL, DWRITE_RENDERING_MODE1_NATURAL_SYMMETRIC,
     DWRITE_TEXT_ANTIALIAS_MODE_CLEARTYPE, DWRITE_TEXT_ANTIALIAS_MODE_GRAYSCALE,
     DWRITE_TEXTURE_ALIASED_1x1, DWRITE_TEXTURE_CLEARTYPE_3x1, DWriteCreateFactory, IDWriteFactory,
@@ -79,6 +79,7 @@ const RETRY_AFTER: u32 = 1000;
 /// pixel, in variable-font instance `coords` (parley's normalised coordinates, one per axis, in
 /// F2Dot14; empty for the default instance), antialiased as `subpixel` says. `coords_key`
 /// tells instances apart in the face cache. `None` when DirectWrite cannot draw it here.
+#[cfg(test)]
 pub(super) fn rasterize(
     font: &FontData,
     coords: &[i16],
@@ -87,6 +88,22 @@ pub(super) fn rasterize(
     size: f32,
     x_offset: f32,
     subpixel: Subpixel,
+) -> Option<Glyph> {
+    rasterize_slanted(font, coords, coords_key, glyph, size, x_offset, subpixel, 0)
+}
+
+/// [`rasterize`] with the outline sheared right by `skew` whole degrees (0: upright, and then
+/// no transform is given to DirectWrite at all, so upright glyphs are drawn as before).
+#[allow(clippy::too_many_arguments)] // the glyph and its rendering, as `rasterize` takes them
+pub(super) fn rasterize_slanted(
+    font: &FontData,
+    coords: &[i16],
+    coords_key: u64,
+    glyph: u16,
+    size: f32,
+    x_offset: f32,
+    subpixel: Subpixel,
+    skew: i8,
 ) -> Option<Glyph> {
     if !(size.is_finite() && size > 0.0 && size <= MAX_SIZE && x_offset.is_finite()) {
         return None;
@@ -97,7 +114,9 @@ pub(super) fn rasterize(
         .try_with(|cell| {
             let mut state = cell.borrow_mut();
             let native = state.get(Native::open)?;
-            let glyph = native.rasterize(font, coords, coords_key, glyph, size, x_offset, subpixel);
+            let glyph = native.rasterize(
+                font, coords, coords_key, glyph, size, x_offset, subpixel, skew,
+            );
             if native.broken {
                 // Dropping it unregisters its loader; the next glyph opens a fresh cache.
                 *state = State::Unopened;
@@ -341,6 +360,7 @@ impl Native {
         size: f32,
         x_offset: f32,
         subpixel: Subpixel,
+        skew: i8,
     ) -> Option<Glyph> {
         let face = self.face(font, coords, coords_key)?;
         // DirectWrite draws a missing glyph's box for an id past the last; the toolkit nothing.
@@ -381,14 +401,24 @@ impl Native {
             isSideways: BOOL(0),
             bidiLevel: 0,
         };
-        // SAFETY: `run` and the arrays it points to are live locals for these calls; the
-        // texture buffer is exactly as long as the bounds ask for.
+        // DirectWrite's y runs down, so a right lean is a negative `m21`.
+        let slant = DWRITE_MATRIX {
+            m11: 1.0,
+            m12: 0.0,
+            m21: -f32::from(skew).to_radians().tan(),
+            m22: 1.0,
+            dx: 0.0,
+            dy: 0.0,
+        };
+        let transform = (skew != 0).then_some(&slant as *const DWRITE_MATRIX);
+        // SAFETY: `run`, `slant` and the arrays they point to are live locals for these calls;
+        // the texture buffer is exactly as long as the bounds ask for.
         unsafe {
             let analysis = self
                 .factory
                 .CreateGlyphRunAnalysis(
                     &run,
-                    None,
+                    transform,
                     DWRITE_RENDERING_MODE1_NATURAL_SYMMETRIC,
                     DWRITE_MEASURING_MODE_NATURAL,
                     DWRITE_GRID_FIT_MODE_DEFAULT,
