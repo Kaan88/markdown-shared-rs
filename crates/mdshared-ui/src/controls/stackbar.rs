@@ -24,7 +24,9 @@
 //!   from a solid one without relying on colour.
 //! - Under high contrast each part is drawn with a one device px edge in the text colour, and
 //!   a hatched part's stripes are the text colour, so the parts are told apart by their edges
-//!   and the track is the page's own colour.
+//!   and the track is the page's own colour. A bar with bare track left over (see
+//!   [`StackLook::whole`]) also gets a one device px text-colour outline round the whole bar, so
+//!   the remainder has a visible extent.
 //! - The legend is a wrapping row of items: a marker (a dot, open for a hatched part), the
 //!   label in the quiet text colour, and the value in the text colour, semibold.
 //!
@@ -244,7 +246,15 @@ pub fn draw_with(p: &mut Painter, pal: &Palette, r: Rect, parts: &[Part], look: 
         ends(p, pal, r, rect, radius, part, hc);
         p.restore(old);
     }
-    if hc && !any {
+    // Bare track has no colour of its own under high contrast, so a bar with a remainder (or no
+    // part at all) is enclosed by an edge in the text colour.
+    let sum: f64 = parts
+        .iter()
+        .filter(|part| part.live())
+        .map(|part| f64::from(part.weight))
+        .sum();
+    let remainder = matches!(look.whole, Some(w) if w.is_finite() && f64::from(w) > sum);
+    if hc && (!any || remainder) {
         p.outline(r, radius, pal.text);
     }
 }

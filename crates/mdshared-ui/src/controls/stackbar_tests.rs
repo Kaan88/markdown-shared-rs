@@ -460,6 +460,82 @@ fn without_high_contrast_parts_have_no_edge() {
 }
 
 #[test]
+fn under_high_contrast_a_bar_with_a_remainder_is_enclosed_in_a_text_outline_at_three_to_one() {
+    let r = Rect::new(10.0, 10.0, 200.0, 8.0);
+    let parts = [
+        Part::new(22.0, SAFE, "", ""),
+        Part::new(4.0, LIKELY, "", ""),
+    ];
+    let ratio = |a: Rgb, b: Rgb| {
+        let l = |c: Rgb| {
+            let f = |v: u8| {
+                let v = f64::from(v) / 255.0;
+                if v <= 0.03928 {
+                    v / 12.92
+                } else {
+                    ((v + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            0.2126 * f(c[0]) + 0.7152 * f(c[1]) + 0.0722 * f(c[2])
+        };
+        let (x, y) = (l(a), l(b));
+        (x.max(y) + 0.05) / (x.min(y) + 0.05)
+    };
+    for (pal, flag) in [
+        (&HIGH_CONTRAST_LIGHT, false),
+        (&HIGH_CONTRAST_DARK, false),
+        (&LIGHT, true),
+        (&DARK, true),
+    ] {
+        assert!(ratio(pal.text, pal.page) >= 3.0);
+        let look = StackLook::default().high_contrast(flag).whole(100.0);
+        let bmp = canvas(230, 30, 1.0, pal, |p| draw_with(p, pal, r, &parts, &look));
+        // Far end of the whole bar: the top and bottom rows and the right end are the outline.
+        assert_eq!(pixel(&bmp, 200, 10), pal.text, "top edge, remainder");
+        assert_eq!(pixel(&bmp, 200, 17), pal.text, "bottom edge, remainder");
+        assert!(near(pixel(&bmp, 209, 14), pal.text), "right end");
+        assert_eq!(
+            pixel(&bmp, 200, 14),
+            pal.page,
+            "the remainder itself stays the page"
+        );
+        // Without a remainder (whole not above the parts) there is no outline there.
+        let full = StackLook::default().high_contrast(flag).whole(20.0);
+        let bmp = canvas(230, 30, 1.0, pal, |p| draw_with(p, pal, r, &parts, &full));
+        assert!(
+            near(pixel(&bmp, 209, 14), pal.text),
+            "the last part's own edge"
+        );
+        let none = canvas(230, 30, 1.0, pal, |p| draw(p, pal, r, &parts, flag));
+        assert_eq!(
+            bmp.pixels, none.pixels,
+            "whole not above the sum changes nothing"
+        );
+    }
+}
+
+#[test]
+fn outside_high_contrast_a_remainder_is_bare_track_with_no_outline() {
+    let r = Rect::new(10.0, 10.0, 200.0, 8.0);
+    let parts = [
+        Part::new(22.0, SAFE, "", ""),
+        Part::new(4.0, LIKELY, "", ""),
+    ];
+    for pal in [&LIGHT, &DARK] {
+        let look = StackLook::default().whole(100.0);
+        let bmp = canvas(230, 30, 1.0, pal, |p| draw_with(p, pal, r, &parts, &look));
+        let track = mix(pal.line, pal.text, 0.18);
+        assert_eq!(pixel(&bmp, 200, 10), track);
+        assert_eq!(pixel(&bmp, 200, 17), track);
+        assert_eq!(pixel(&bmp, 205, 14), track);
+        let plain = canvas(230, 30, 1.0, pal, |p| {
+            draw_with(p, pal, r, &parts, &look.high_contrast(false))
+        });
+        assert_eq!(bmp.pixels, plain.pixels);
+    }
+}
+
+#[test]
 fn an_empty_bar_under_high_contrast_is_an_outline() {
     let r = Rect::new(10.0, 10.0, 100.0, 8.0);
     let pal = &HIGH_CONTRAST_DARK;

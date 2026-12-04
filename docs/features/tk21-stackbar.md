@@ -58,7 +58,11 @@ Constants: `GAP` 2, `MIN_PART` 3, `MARKER` 8, `MARKER_GAP` 6, `LABEL_GAP` 4, `LE
   (Canvas), as the final answer says; every part gets a one device pixel `pal.text` edge (the
   clipped outline of the bar plus a column on each inner square edge); a hatched part's stripes are
   `pal.text` (`tokens::hatch_ink`); legend markers are `pal.text`, a solid dot or an open one for
-  hatched. The parts are told apart by edge and pattern, not by colour.
+  hatched. The parts are told apart by edge and pattern, not by colour. When `whole` is more than
+  the parts add up to, the whole bar's pill also gets a one device pixel `pal.text` outline, so the
+  bare remainder has a visible extent (the owner's call, which Purge may veto; the outline is the
+  bar's edge, so "edges mark the parts" still holds). Outside high contrast, and when `whole` does
+  not exceed the parts, nothing changes.
 - **Legend.** `Flex` wrapping row; each part item is fixed at its natural width, shrinkable down to
   marker plus value, so a long label is elided (`Painter::elide`) and the value never is. The
   caption is the first item. The layout snaps an item to device pixels, which can be a pixel under
@@ -81,7 +85,8 @@ stackbar::draw_legend(&mut p, pal, &lg, Some("Whole scan"), &parts, hc);
 - `draw_with`, `StackLook` and `bar_rects_with` are added because Purge's final answer needs the
   hover track now and the bar for a share of a whole; `draw` keeps the brief's signature.
 - Under high contrast the track is `pal.page` and a caller's track is ignored, per the final answer.
-  A storage bar whose rest is bare track therefore has no visible extent under high contrast.
+  The storage bar's bare rest is enclosed by the outline described above (added on the owner's
+  decision after the first version, which left it with no visible extent).
 - The brief's "centre pixel equals its fill exactly" holds for parts inside the bar; for a part in a
   round end (3 DIP wide) the pixel is within 12 per channel, because the curve blends it.
 - The legend's `area` height is ignored (only x, y and width matter), so a caller can pass 0.
