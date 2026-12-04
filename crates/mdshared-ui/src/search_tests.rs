@@ -1499,10 +1499,27 @@ impl Model {
                     Outcome::Redraw
                 } else {
                     self.open = false;
-                    Outcome::Closed
+                    if n == 0 {
+                        Outcome::Leave
+                    } else {
+                        Outcome::Closed
+                    }
                 }
             }
             _ => Outcome::Unused,
+        }
+    }
+
+    fn press_outside(&mut self) -> Outcome {
+        if !self.open {
+            return Outcome::Unused;
+        }
+        self.open = false;
+        self.action = 0;
+        if self.ids.is_empty() {
+            Outcome::Unused
+        } else {
+            Outcome::Outside
         }
     }
 }
@@ -1552,16 +1569,17 @@ fn a_random_sequence_of_keys_and_new_results_follows_a_plain_model() {
         KeyName::Escape,
         KeyName::Home,
     ];
+    let mut invisible_escape = 0;
+    let mut invisible_outside = 0;
     for seed0 in 1..=12u64 {
         let mut seed = seed0;
         let mut s = Search::default();
         s.set_groups(groups());
-        s.set_empty(Some(Empty::new("No results")));
         let (r, mut m) = random_results(&mut seed);
         s.set_results(r);
         s.open(FIELD, WIN);
         for step in 0..400 {
-            match lcg(&mut seed) % 12 {
+            match lcg(&mut seed) % 13 {
                 0 => {
                     let (r, mut fresh) = random_results(&mut seed);
                     s.set_results(r);
@@ -1574,9 +1592,20 @@ fn a_random_sequence_of_keys_and_new_results_follows_a_plain_model() {
                     m.cur = (!m.ids.is_empty()).then_some(0);
                     m.action = 0;
                 }
+                2 => {
+                    if m.open && m.ids.is_empty() {
+                        invisible_outside += 1;
+                    }
+                    let expect = m.press_outside();
+                    let got = s.press(FIELD, 5.0, 590.0);
+                    assert_eq!(got, expect, "seed {seed0} step {step}: outside press");
+                }
                 _ => {
                     let k = &keys[(lcg(&mut seed) % keys.len() as u64) as usize];
                     let shift = *k == KeyName::Tab && lcg(&mut seed).is_multiple_of(2);
+                    if m.open && m.ids.is_empty() && *k == KeyName::Escape {
+                        invisible_escape += 1;
+                    }
                     let expect = m.key(k, shift);
                     let got = s.key(k, if shift { SHIFT } else { NONE });
                     assert_eq!(got, expect, "seed {seed0} step {step}: {k:?}");
@@ -1586,6 +1615,7 @@ fn a_random_sequence_of_keys_and_new_results_follows_a_plain_model() {
             assert_eq!(s.current(), m.current(), "seed {seed0} step {step}");
         }
     }
+    assert!(invisible_escape > 0 && invisible_outside > 0);
 }
 
 /// The wrap and the headings, against a plain loop over random group sizes: from every row, Down
@@ -1934,6 +1964,26 @@ fn an_action_release_after_scrolling_the_row_does_not_run() {
         Outcome::Run {
             found: 0,
             action: 100
+        }
+    );
+}
+
+#[test]
+fn an_action_runs_when_released_at_its_new_position_after_the_row_becomes_current() {
+    let mut s = search(4);
+    let row = s.row_rect(3).unwrap();
+    let _ = s.route_pointer(row.cx(), row.cy());
+    let before = s.action_rect(3, 0).unwrap();
+    assert_eq!(s.press(FIELD, before.cx(), before.cy()), Outcome::Redraw);
+    let after = s.action_rect(3, 0).unwrap();
+    let x = after.x + 1.0;
+    assert!(after.contains(x, after.cy()));
+    assert!(!before.contains(x, after.cy()));
+    assert_eq!(
+        s.release(x, after.cy()),
+        Outcome::Run {
+            found: 3,
+            action: 103
         }
     );
 }

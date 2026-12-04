@@ -1494,7 +1494,7 @@ impl Search {
             Held::Action(i, k, rect, row) => {
                 if x.is_finite()
                     && y.is_finite()
-                    && rect.contains(x, y)
+                    && (rect.contains(x, y) || on == Over::Action(i, k))
                     && self.row_rect(i) == Some(row)
                     && let Some(f) = self.results.get(i)
                     && let Some(a) = f.actions.get(k)

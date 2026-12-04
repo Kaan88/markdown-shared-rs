@@ -2054,7 +2054,6 @@ fn a_default_empty_bar_matches_the_explicit_default_without_text() {
 }
 
 #[test]
-#[cfg(windows)]
 fn a_default_bar_matches_an_explicit_default_for_all_palettes_scales_and_accents() {
     let r = Rect::new(0.0, 0.0, 420.0, 110.0);
     for (_, base) in four_palettes() {
