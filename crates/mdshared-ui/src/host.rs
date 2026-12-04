@@ -73,7 +73,9 @@
 //! present, and a press in the main window takes the keyboard back from a registered child.
 //! On a frame where a child leaves its rectangle (hidden or parked) or comes into one, the host
 //! first writes that frame's pixels for the rectangle straight into the window, under the child,
-//! so the compositor never shows the window's older pixels there while the child moves.
+//! so the compositor never shows the window's older pixels there while the child moves. A child
+//! the application primes itself opts out per child ([`Cx::set_child_present_order`]) or for one
+//! frame ([`Cx::keep_child_order_this_frame`]) and is then moved and presented as before.
 //! A transfer into a child gives [`Event::ChildFocus`], not a window focus loss or a modifier
 //! reset. Raw winit events are still passed through unchanged.
 //! [`Cx::capture_child`] can freeze the child before the application parks or hides it under
