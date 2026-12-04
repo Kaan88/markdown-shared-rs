@@ -1,0 +1,189 @@
+//! The cache of shaped blocks, [`RichLayouts`]: one per editor, owned by the caller.
+//!
+//! A block is shaped again only when its id, revision, wrap width, scale or style changes.
+//! Memory is bounded the way [`Gfx`]'s label cache is: two generations, the current one and the
+//! one it replaced when it filled up (a megabyte of shaped text); a block asked for again moves
+//! back, so a long draft whose blocks are all drawn every frame is never shaped twice, and a
+//! deleted block's layout goes on the next turnover or at [`RichLayouts::forget`].
+
+use super::BlockText;
+use super::geometry::RichBlock;
+use super::shape::shape;
+use crate::gfx::Gfx;
+use std::collections::HashMap;
+use std::rc::Rc;
+
+/// The most text, in bytes, the current generation takes in before it is turned over. A layout
+/// takes some fifty times its text in memory, so this is tens of megabytes.
+const MAX_CACHED_TEXT: usize = 1 << 20;
+
+/// What names a shaped block: the caller's id and revision, and the width and scale as bits (a
+/// width or scale that cannot be used is one key, 0).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct Key {
+    id: u64,
+    revision: u64,
+    width: u32,
+    scale: u32,
+}
+
+fn bits(v: f32) -> u32 {
+    if v.is_nan() || v <= 0.0 {
+        0
+    } else {
+        v.to_bits()
+    }
+}
+
+impl Key {
+    fn new(id: u64, revision: u64, width: f32, scale: f32) -> Self {
+        Self {
+            id,
+            revision,
+            width: bits(width),
+            scale: bits(scale),
+        }
+    }
+}
+
+#[derive(Clone)]
+struct Entry {
+    block: Rc<RichBlock>,
+    /// The digest of the block's style when it was shaped.
+    style: u64,
+    /// The text's length, to catch a caller that changed a text and not its revision.
+    len: usize,
+}
+
+/// Shaped blocks, kept between frames. See the [module](self) for what makes one stale.
+///
+/// The caller promises that an id and a revision together name one text with one set of spans;
+/// in a debug build, asking for the same key with a text of another length panics.
+#[derive(Default)]
+pub struct RichLayouts {
+    current: HashMap<Key, Entry>,
+    /// The bytes of text `current` was made of.
+    bytes: usize,
+    older: HashMap<Key, Entry>,
+    #[cfg(test)]
+    shaped: usize,
+}
+
+impl RichLayouts {
+    /// An empty cache.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The block shaped at wrap width `width` (logical px; infinity for no wrap) and `scale`,
+    /// from the cache when its id, revision, width, scale and `text`'s style are the ones it was
+    /// shaped with, else shaped now through `gfx`'s fonts.
+    ///
+    /// A NaN or non-positive `width` or `scale` gives a block with no lines and height 0 (kept
+    /// in the cache like any other). Shaping reads only `gfx`'s font contexts: its own caches are
+    /// left alone.
+    pub fn layout(
+        &mut self,
+        gfx: &mut Gfx,
+        id: u64,
+        revision: u64,
+        width: f32,
+        scale: f32,
+        text: &BlockText<'_>,
+    ) -> Rc<RichBlock> {
+        let key = Key::new(id, revision, width, scale);
+        let style = text.style.digest();
+        let len = text.text.len();
+        let found = match self.current.get(&key) {
+            Some(e) => Some(e.clone()),
+            None => self.older.remove(&key).inspect(|e| {
+                self.bytes = self.bytes.saturating_add(e.len);
+                self.current.insert(key, e.clone());
+            }),
+        };
+        if let Some(e) = found {
+            if e.style == style {
+                debug_assert_eq!(
+                    e.len, len,
+                    "block {id} revision {revision} was asked for with a text of another length"
+                );
+                return e.block;
+            }
+            self.bytes = self.bytes.saturating_sub(e.len);
+            self.current.remove(&key);
+        }
+        if self.bytes > MAX_CACHED_TEXT {
+            self.older = std::mem::take(&mut self.current);
+            self.bytes = 0;
+        }
+        let usable = width > 0.0 && scale.is_finite() && scale > 0.0;
+        let block = Rc::new(if usable {
+            #[cfg(test)]
+            {
+                self.shaped += 1;
+            }
+            shape(gfx, width, scale, text)
+        } else {
+            RichBlock::nothing(len)
+        });
+        self.bytes = self.bytes.saturating_add(len);
+        self.current.insert(
+            key,
+            Entry {
+                block: block.clone(),
+                style,
+                len,
+            },
+        );
+        block
+    }
+
+    /// The block shaped with exactly this key, if the cache still has it, without a `Gfx`: for
+    /// a question asked inside an event handler. It does not know the style, so it may give a
+    /// block made for an older style at the same revision; a caller that changes the style
+    /// changes the revision too, or asks through [`layout`](Self::layout).
+    pub fn cached(&self, id: u64, revision: u64, width: f32, scale: f32) -> Option<Rc<RichBlock>> {
+        let key = Key::new(id, revision, width, scale);
+        self.current
+            .get(&key)
+            .or_else(|| self.older.get(&key))
+            .map(|e| e.block.clone())
+    }
+
+    /// Drops every shaped block of `id`, whatever its revision, width and scale.
+    pub fn forget(&mut self, id: u64) {
+        let mut freed = 0;
+        self.current.retain(|k, e| {
+            let keep = k.id != id;
+            if !keep {
+                freed += e.len;
+            }
+            keep
+        });
+        self.bytes = self.bytes.saturating_sub(freed);
+        self.older.retain(|k, _| k.id != id);
+    }
+
+    /// Drops every shaped block.
+    pub fn clear(&mut self) {
+        self.current.clear();
+        self.older.clear();
+        self.bytes = 0;
+    }
+
+    /// How many blocks the cache holds, both generations.
+    pub fn len(&self) -> usize {
+        self.current.len() + self.older.len()
+    }
+
+    /// Whether the cache holds nothing.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// How many times a block was shaped (not served from the cache) since the cache was made.
+    #[cfg(test)]
+    pub(crate) fn shapes(&self) -> usize {
+        self.shaped
+    }
+}
