@@ -17,7 +17,7 @@ const COPY: &str = "M5 5h8v8H5zM3 11V3h8";
 
 // ---- The grid as it was before the options, frozen -------------------------------------------
 
-fn frozen_measure(
+pub(super) fn frozen_measure(
     p: &mut Painter,
     pal: &Palette,
     grid: &PropGrid,
@@ -56,7 +56,13 @@ fn frozen_measure(
     })
 }
 
-fn frozen_draw(p: &mut Painter, pal: &Palette, grid: &PropGrid, layout: &Layout, focused: bool) {
+pub(super) fn frozen_draw(
+    p: &mut Painter,
+    pal: &Palette,
+    grid: &PropGrid,
+    layout: &Layout,
+    focused: bool,
+) {
     let px = 1.0 / p.scale.max(1.0);
     for place in &layout.places {
         let Some(e) = grid.entries.get(place.entry) else {
@@ -173,7 +179,7 @@ fn frozen_parts(g: &PropGrid, l: &Layout, entry: usize) -> RowParts {
 // ---- Fixtures ---------------------------------------------------------------------------------
 
 /// A contact card: a heading and rows with a lead icon, a note and a button in every mixture.
-fn contact() -> PropGrid {
+pub(super) fn contact() -> PropGrid {
     let mut g = PropGrid::new();
     g.heading("Jane Doe");
     let a = g.row("Email", "jane@example.com");
@@ -203,7 +209,7 @@ fn mdmail(g: PropGrid) -> PropGrid {
         .with_button_icon_tone(Tone::Muted)
 }
 
-fn hc(dark: bool) -> Palette {
+pub(super) fn hc(dark: bool) -> Palette {
     Tokens::high_contrast(dark).palette
 }
 
@@ -317,7 +323,7 @@ fn painter_metrics(size: f32, scale: f32) -> (f32, f32) {
     p.text_metrics(Face::Ui, size)
 }
 
-fn palettes() -> Vec<(&'static str, Palette)> {
+pub(super) fn palettes() -> Vec<(&'static str, Palette)> {
     vec![
         ("light", LIGHT),
         ("dark", DARK),

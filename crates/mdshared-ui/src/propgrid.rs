@@ -87,7 +87,7 @@
 //! # Typography
 //!
 //! Every text and icon of the grid is opt in to its own size and colour, set on the grid as a
-//! whole (never per row), and each is off until set: [`PropGrid::with_label_size`] and
+//! whole (never per row, but for the lead icon's tone, [`PropGrid::set_lead_tone`]), and each is off until set: [`PropGrid::with_label_size`] and
 //! [`with_label_tone`](PropGrid::with_label_tone) for the labels,
 //! [`with_note_size`](PropGrid::with_note_size) and
 //! [`with_note_tone`](PropGrid::with_note_tone) for the notes,
@@ -98,7 +98,7 @@
 //! buttons (a mail client's contact rows: small muted labels and 12 px icons). The values keep
 //! [`TEXT`] and `pal.text`, and a heading is not a label.
 //!
-//! - **Colours are roles**, a [`Tone`] (`Text`, `Muted`, `Accent`) looked up in the palette
+//! - **Colours are roles**, a [`Tone`] (`Text`, `Muted`, `Accent`, and the severity inks `Success`, `Warning`, `Error`) looked up in the palette
 //!   passed to [`draw`], never an [`Rgb`], so a theme and the high-contrast palettes keep working.
 //!   The defaults are today's: labels, notes and lead icons `Muted`, the button's glyph in the
 //!   button's own ink (so its hover and pressed looks are untouched); a tone replaces that ink.
@@ -124,6 +124,31 @@
 //! of the options set is laid out, drawn and handled as before, pixel for pixel; one with only
 //! tones set has the same geometry and differs in colour alone.
 //!
+//! # Checklist rows
+//!
+//! A list of sentences, each with a state glyph at the left and a figure at the right ("Expected:
+//! removes its program folder, 12 MB"), is a grid with no label column:
+//!
+//! ```ignore
+//! let mut g = PropGrid::new().with_lead_icon_size(14.0).with_note_size(12.5);
+//! let w = g.lead_width();
+//! g = g.with_columns(w, 0.0); // after the icon size: the column is fixed when set
+//! let i = g.row("", "Uninstaller removes program files, wrapped as long as it needs");
+//! g.set_lead_icon(i, Some(glyph::CHECK));
+//! g.set_lead_tone(i, Some(Tone::from(Severity::Success)));
+//! g.set_note(i, "252 MB");
+//! ```
+//!
+//! The lead takes the whole label cell, so the glyph is at the row's left and the value starts
+//! [`PropGrid::lead_width`] after it; the glyph and the note are on the first line, the sentence
+//! wraps between words ([`Wrap::Anywhere`] breaks at a space first). The note keeps its first
+//! line and is at most [`NOTE_SHARE`] of the value column: keep a figure to one short quantity
+//! ("252 MB"), which fits that at a pane of 280 px, and it is cut with an ellipsis only as a
+//! last resort. The grid has no accessible nodes: the caller builds a `a11y::plain_list` with
+//! the state, the sentence and the figure in each item's name and keeps the unshortened figure
+//! there. Tell the grid [`PropGrid::set_high_contrast`] when the palette comes from the
+//! system's colours.
+//!
 //! Deliberately not here: editing a value (a settings form is `settings::pages`), sorting or
 //! collapsing groups, scrolling (put the grid in a `scrollarea`), a selection across several
 //! values, icons or controls in a value cell, and keyboard moves between rows; the grid is one
@@ -136,6 +161,7 @@
 use crate::controls::button::{self, Kind, Look};
 use crate::controls::icon_button::{self, IconButton};
 use crate::gfx::{Face, Line, Painter, Rect, Rgb, Wrap, mix};
+use crate::infobar::{Severity, severity_colors, severity_colors_in};
 use crate::keys::{KeyName, Mods};
 use crate::layout::{Flex, Item};
 use crate::link;
@@ -190,6 +216,26 @@ pub enum Tone {
     Muted,
     /// `pal.accent`.
     Accent,
+    /// The ink [`infobar::severity_colors`](crate::infobar::severity_colors) gives
+    /// [`Severity::Success`]: a tick that says "done" or "expected".
+    Success,
+    /// The ink `infobar::severity_colors` gives [`Severity::Warning`]: the attention ink.
+    Warning,
+    /// The ink `infobar::severity_colors` gives [`Severity::Error`].
+    Error,
+}
+
+impl From<Severity> for Tone {
+    /// The tone with the ink of `severity`: `Info` is [`Tone::Accent`] (the same `pal.accent`),
+    /// the others have a tone of their own. [`Severity::glyph`] then gives the matching icon.
+    fn from(severity: Severity) -> Tone {
+        match severity {
+            Severity::Info => Tone::Accent,
+            Severity::Success => Tone::Success,
+            Severity::Warning => Tone::Warning,
+            Severity::Error => Tone::Error,
+        }
+    }
 }
 
 impl Tone {
@@ -199,6 +245,20 @@ impl Tone {
             Tone::Text => pal.text,
             Tone::Muted => pal.muted,
             Tone::Accent => pal.accent,
+            Tone::Success => severity_colors(Severity::Success, pal).ink,
+            Tone::Warning => severity_colors(Severity::Warning, pal).ink,
+            Tone::Error => severity_colors(Severity::Error, pal).ink,
+        }
+    }
+
+    /// The colour of this role in `pal`, told whether `pal` is a high-contrast palette (see
+    /// [`severity_colors_in`]). The same as [`colour`](Self::colour) for the three older roles.
+    fn ink(self, pal: &Palette, high_contrast: bool) -> Rgb {
+        match self {
+            Tone::Success => severity_colors_in(Severity::Success, pal, high_contrast).ink,
+            Tone::Warning => severity_colors_in(Severity::Warning, pal, high_contrast).ink,
+            Tone::Error => severity_colors_in(Severity::Error, pal, high_contrast).ink,
+            _ => self.colour(pal),
         }
     }
 }
@@ -295,6 +355,8 @@ struct Entry {
     link: bool,
     /// The glyph before the label, if any.
     lead: Option<&'static str>,
+    /// This row's lead icon tone; `None` follows the grid's.
+    lead_tone: Option<Tone>,
     /// The muted text at the row's right, empty for none.
     note: String,
     /// The trailing button, if any.
@@ -325,6 +387,9 @@ pub struct PropGrid {
     btn_pressed: Option<usize>,
     /// The typography options, none set by default.
     ty: Style,
+    /// The palette is a high-contrast one, for the severity tones; see
+    /// [`PropGrid::set_high_contrast`].
+    high_contrast: bool,
 }
 
 /// The rectangles of a row's parts, from [`PropGrid::parts`]. Each is `None` for a part the row
@@ -565,6 +630,7 @@ impl PropGrid {
             value: text,
             link: false,
             lead: None,
+            lead_tone: None,
             note: String::new(),
             button: None,
         });
@@ -666,6 +732,45 @@ impl PropGrid {
         if let Some(e) = self.entries.get_mut(entry).filter(|e| !e.heading) {
             e.lead = icon;
         }
+    }
+
+    /// Row `entry` with its own lead icon tone: [`set_lead_tone`](Self::set_lead_tone) as a
+    /// builder.
+    pub fn with_lead_tone(mut self, entry: usize, tone: Tone) -> PropGrid {
+        self.set_lead_tone(entry, Some(tone));
+        self
+    }
+
+    /// Gives row `entry` a lead icon tone of its own (`Some`), which wins over the grid's
+    /// [`with_lead_icon_tone`](Self::with_lead_icon_tone), or hands it back to the grid
+    /// (`None`). A heading or an index past the end is left alone. It changes colour only: no
+    /// geometry, so no new layout is needed.
+    pub fn set_lead_tone(&mut self, entry: usize, tone: Option<Tone>) {
+        if let Some(e) = self.entries.get_mut(entry).filter(|e| !e.heading) {
+            e.lead_tone = tone;
+        }
+    }
+
+    /// The lead icon tone row `entry` has of its own; `None` when it follows the grid's, for a
+    /// heading and past the end.
+    pub fn lead_tone(&self, entry: usize) -> Option<Tone> {
+        self.entries.get(entry).and_then(|e| e.lead_tone)
+    }
+
+    /// Tells the grid that the palette it is drawn with is a high-contrast one, so that the
+    /// [`Tone::Success`], [`Tone::Warning`] and [`Tone::Error`] inks are the ones
+    /// [`severity_colors_in`] gives under high contrast. The toolkit's own two high-contrast
+    /// palettes are recognised without it; a palette built from the system's colours
+    /// ([`crate::tokens::Tokens::from_system_colors`]) is not, so pass the host's
+    /// `Cx::high_contrast` or [`crate::platform::system_high_contrast`]. Off by default, and
+    /// the other tones do not change with it.
+    pub fn set_high_contrast(&mut self, on: bool) {
+        self.high_contrast = on;
+    }
+
+    /// Whether [`set_high_contrast`](Self::set_high_contrast) is on.
+    pub fn high_contrast(&self) -> bool {
+        self.high_contrast
     }
 
     /// The lead icon of row `entry`; `None` for none, a heading and past the end.
@@ -1369,7 +1474,10 @@ pub fn draw(p: &mut Painter, pal: &Palette, grid: &PropGrid, layout: &Layout, fo
         } else {
             0.0
         };
-        let (ls, lc) = (grid.label_size(), grid.label_tone().colour(pal));
+        let (ls, lc) = (
+            grid.label_size(),
+            grid.label_tone().ink(pal, grid.high_contrast),
+        );
         let cy = if sized {
             aligned_cy(p, place, base, ls)
         } else {
@@ -1449,7 +1557,10 @@ fn draw_parts(p: &mut Painter, pal: &Palette, grid: &PropGrid, layout: &Layout, 
     };
     let parts = grid.parts(layout, entry);
     if let (Some(glyph), Some(r)) = (e.lead, parts.lead) {
-        let c = grid.lead_icon_tone().colour(pal);
+        let c = e
+            .lead_tone
+            .unwrap_or_else(|| grid.lead_icon_tone())
+            .ink(pal, grid.high_contrast);
         p.icon(glyph, grid.lead_icon_size(), r.cx(), r.cy(), c);
     }
     if let Some(r) = parts.note.filter(|r| r.w > 0.0) {
@@ -1462,7 +1573,7 @@ fn draw_parts(p: &mut Painter, pal: &Palette, grid: &PropGrid, layout: &Layout, 
         } else {
             r.cy()
         };
-        let c = grid.note_tone().colour(pal);
+        let c = grid.note_tone().ink(pal, grid.high_contrast);
         p.text(Face::Ui, size, r.right() - w, cy, &text, c, r.w);
     }
     if let (Some(b), Some(r)) = (&e.button, parts.button.filter(|r| r.w > 0.0)) {
@@ -1476,7 +1587,10 @@ fn draw_parts(p: &mut Painter, pal: &Palette, grid: &PropGrid, layout: &Layout, 
             icon_button::draw(p, pal, r, b.icon(), look);
         } else {
             let (_, ink) = button::draw_box(p, pal, r, Kind::Subtle, look);
-            let c = grid.ty.button_tone.map_or(ink, |t| t.colour(pal));
+            let c = grid
+                .ty
+                .button_tone
+                .map_or(ink, |t| t.ink(pal, grid.high_contrast));
             p.icon(b.icon(), grid.button_icon_size(), r.cx(), r.cy(), c);
         }
     }
@@ -1489,3 +1603,7 @@ mod tests;
 #[cfg(test)]
 #[path = "propgrid_type_tests.rs"]
 mod type_tests;
+
+#[cfg(test)]
+#[path = "propgrid_checklist_tests.rs"]
+mod checklist_tests;
