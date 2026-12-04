@@ -33,23 +33,116 @@ fn line_start_and_end_use_logical_offsets_in_both_base_directions() {
 #[test]
 fn the_visual_walk_reaches_every_offset_on_both_sides_of_bidi_seams() {
     let mut g = gfx();
-    for text in [
-        format!("abc {ALEF}{BET}{GIMEL}"),
-        // The LTR space and digits meet visually, but are at different bidi levels.
-        format!("abc {ALEF}{BET}{GIMEL} 123"),
-    ] {
-        let block = shaped(&mut g, &text, 400.0);
-        assert!(!block.base_rtl());
-        let mut caret = Caret::at(0);
-        let mut offsets = vec![caret.offset];
-        while let Step::To(next) = block.right(caret) {
-            assert!(block.caret_rect(next).x > block.caret_rect(caret).x);
-            assert_eq!(block.left(next), Step::To(caret));
-            offsets.push(next.offset);
-            caret = next;
+    for (rtl, texts) in mixed_direction_walk_texts() {
+        for text in texts {
+            let block = shaped(&mut g, text, f32::INFINITY);
+            assert_eq!(block.base_rtl(), rtl, "{text:?}");
+            assert_eq!(block.lines().len(), 1);
+            let carets = walk_right_on_line(&block, 0);
+            assert_eq!(sorted_offsets(&carets), boundaries(text), "{text:?}");
+            for pair in carets.windows(2) {
+                assert_eq!(block.left(pair[1]), Step::To(pair[0]), "{text:?}");
+            }
+            let (left, right) = if rtl {
+                (Step::After, Step::Before)
+            } else {
+                (Step::Before, Step::After)
+            };
+            assert_eq!(block.left(carets[0]), left, "{text:?}");
+            assert_eq!(block.right(*carets.last().unwrap()), right, "{text:?}");
         }
-        offsets.sort_unstable();
-        assert_eq!(offsets, boundaries(&text), "{text:?}");
+    }
+}
+
+fn mixed_direction_walk_texts() -> [(bool, &'static [&'static str]); 2] {
+    [
+        (
+            false,
+            &[
+                "abc אבג",
+                "abc אבג 123",
+                "abc אבג 123 def",
+                "abc אב 12 גד xyz",
+            ],
+        ),
+        (true, &["אבג 123", "123 אבג", "אבג abc"]),
+    ]
+}
+
+/// Start each line at its own leftmost stop, including a shared wrap boundary that the
+/// uninterrupted walk from a previous line would visit only once.
+fn walk_right_on_line(block: &RichBlock, k: usize) -> Vec<Caret> {
+    let mut caret = block.caret_on_line(k, f32::NEG_INFINITY);
+    assert_eq!(block.line_of(caret), k);
+    let mut carets = vec![caret];
+    while let Step::To(next) = block.right(caret) {
+        if block.line_of(next) != k {
+            break;
+        }
+        assert!(
+            block.caret_rect(next).x > block.caret_rect(caret).x,
+            "line {k}: {caret:?} to {next:?} in {:?}",
+            block.text
+        );
+        carets.push(next);
+        caret = next;
+    }
+    carets
+}
+
+fn sorted_offsets(carets: &[Caret]) -> Vec<usize> {
+    let mut offsets: Vec<_> = carets.iter().map(|caret| caret.offset).collect();
+    offsets.sort_unstable();
+    offsets
+}
+
+#[test]
+fn the_visual_walk_visits_each_boundary_of_mixed_direction_wrapped_lines_once() {
+    let mut g = gfx();
+    for (rtl, texts) in mixed_direction_walk_texts() {
+        for text in texts {
+            let block = shaped(&mut g, text, 40.0);
+            assert_eq!(block.base_rtl(), rtl, "{text:?}");
+            assert!(block.lines().len() > 1, "{text:?}");
+            for (k, line) in block.lines().iter().enumerate() {
+                let expected: Vec<_> = boundaries(&text[line.range.start..line.content_end])
+                    .into_iter()
+                    .map(|offset| line.range.start + offset)
+                    .collect();
+                assert_eq!(
+                    sorted_offsets(&walk_right_on_line(&block, k)),
+                    expected,
+                    "{text:?}, line {k}: {line:?}",
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn zero_width_direction_marks_at_bidi_seams_leave_the_text_ends_reachable() {
+    let mut g = gfx();
+    for (prefix, mark, suffix, rtl, expected) in [
+        (ALEF, '\u{200e}', "ab", true, [0, 2, 6, 7]),
+        ("a", '\u{200f}', "אב", false, [0, 4, 6, 8]),
+    ] {
+        let text = format!("{prefix}{mark}{suffix}");
+        let block = shaped(&mut g, &text, f32::INFINITY);
+        assert_eq!(block.base_rtl(), rtl);
+        let mark_range = prefix.len()..prefix.len() + mark.len_utf8();
+        let cluster = block
+            .layout
+            .lines()
+            .flat_map(|line| line.runs())
+            .flat_map(|run| run.clusters())
+            .find(|cluster| cluster.text_range() == mark_range)
+            .expect("Parley shapes the direction mark as its own cluster");
+        assert_eq!(cluster.advance(), 0.0);
+        assert_eq!(
+            sorted_offsets(&walk_right_on_line(&block, 0)),
+            expected,
+            "{text:?}",
+        );
     }
 }
 

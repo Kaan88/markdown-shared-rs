@@ -4,7 +4,7 @@
 use super::{TextField, class};
 use crate::gfx::Brush;
 use parley::{Affinity, InlineBoxKind, Layout, PositionedLayoutItem};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 struct Cell {
@@ -226,12 +226,13 @@ impl Line {
     /// The places a caret can stand on the line, left to right by x, one for each distinct x:
     /// the left edge of the first cell and the right edge of every cell. If adjoining edges
     /// have different offsets at the same x, the next cell's left edge can supply a missing
-    /// offset when the earlier offset has another stop. Cells that start at or after `limit`
+    /// offset when the earlier offset has another edge. Cells that start at or after `limit`
     /// (a line break) are left out. What the arrow keys visit.
     pub(crate) fn positions(&self, limit: usize) -> Vec<(f32, Stop)> {
         const SAME_X: f32 = 0.005;
         let mut out: Vec<(f32, Stop)> = Vec::new();
         let mut alternatives = Vec::new();
+        let mut suppressed = HashSet::new();
         for cell in self.cells.iter().filter(|c| c.bytes.start < limit) {
             let left = cell.edge(true);
             if let Some(&(x, stop)) = out.last() {
@@ -241,23 +242,31 @@ impl Line {
             } else {
                 out.push((cell.span.start, left));
             }
+            let right = cell.edge(false);
             if out
                 .last()
                 .is_none_or(|(x, _)| (cell.span.end - x).abs() > SAME_X)
             {
-                out.push((cell.span.end, cell.edge(false)));
+                out.push((cell.span.end, right));
+            } else {
+                suppressed.insert(right.byte);
             }
         }
         if !alternatives.is_empty() {
-            // Count the whole walk. A duplicate offset can appear later than the seam.
+            // Count the offsets visited by the walk. An offset with a suppressed edge can
+            // also make room for an unvisited offset at a seam.
             let mut counts = HashMap::<usize, usize>::new();
             for (_, stop) in &out {
                 *counts.entry(stop.byte).or_default() += 1;
             }
             for (index, alternative) in alternatives {
                 let stop = &mut out[index].1;
-                if !counts.contains_key(&alternative.byte)
-                    && let Some(count) = counts.get_mut(&stop.byte).filter(|count| **count > 1)
+                if counts
+                    .get(&alternative.byte)
+                    .is_none_or(|&count| count == 0)
+                    && let Some(count) = counts
+                        .get_mut(&stop.byte)
+                        .filter(|count| **count > 1 || suppressed.contains(&stop.byte))
                 {
                     *count -= 1;
                     counts.insert(alternative.byte, 1);
