@@ -20,6 +20,7 @@ mod painted;
 mod rich;
 mod rounding;
 mod shapes;
+mod shaping;
 pub use hatch::Hatch;
 pub(crate) use painted::prepare_image;
 pub use shapes::{Along, Path};
