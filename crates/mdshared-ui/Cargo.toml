@@ -201,6 +201,10 @@ name = "textfield"
 required-features = ["host"]
 
 [[example]]
+name = "rich_block"
+required-features = ["host"]
+
+[[example]]
 name = "field_input"
 required-features = ["host"]
 
