@@ -9,6 +9,11 @@ use crate::richtext::parley::{
     Alignment, AlignmentOptions, FontFamily, Layout, LayoutContext, StyleProperty,
 };
 
+/// A clock for tests that do not look at time.
+pub(super) fn now() -> Instant {
+    Instant::now()
+}
+
 const FAMILY: &str = "Segoe UI, Noto Sans, DejaVu Sans, sans-serif";
 const INK: Brush = [30, 30, 30, 255];
 
@@ -101,9 +106,9 @@ pub(super) fn ctrl() -> Mods {
 
 /// A press, a drag and a release as a user's: from `a` to `b`.
 pub(super) fn drag(v: &mut RichView, flow: &Flow, a: (f32, f32), b: (f32, f32)) -> Outcome {
-    let _ = v.press(flow, a.0, a.1, Mods::default(), 1);
-    let _ = v.pointer_move(flow, (a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0);
-    let _ = v.pointer_move(flow, b.0, b.1);
+    let _ = v.press(flow, a.0, a.1, Mods::default(), 1, now());
+    let _ = v.pointer_move(flow, (a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0, now());
+    let _ = v.pointer_move(flow, b.0, b.1, now());
     v.release(flow, b.0, b.1)
 }
 
@@ -129,11 +134,14 @@ fn a_single_click_places_the_caret_at_the_nearest_stop_of_the_piece_under_the_po
         let mut v = RichView::new();
         // Just right of the stop of byte 3 in the second piece, then Shift+click at byte 9.
         let (x, y) = at(&b, (10.0, 40.0), 3);
-        assert!(v.press(&flow, x + 0.3, y, Mods::default(), 1).taken());
+        assert!(
+            v.press(&flow, x + 0.3, y, Mods::default(), 1, now())
+                .taken()
+        );
         assert!(!v.has_selection());
         v.release(&flow, x + 0.3, y);
         let (x9, y9) = at(&b, (10.0, 40.0), 9);
-        v.press(&flow, x9 - 0.3, y9, shift(), 1);
+        v.press(&flow, x9 - 0.3, y9, shift(), 1, now());
         v.release(&flow, x9 - 0.3, y9);
         assert_eq!(v.selection(&flow), Some(((2, 3), (2, 9))), "scale {scale}");
         assert_eq!(v.selected_text(&flow), "ond pa");
@@ -148,22 +156,22 @@ fn double_click_selects_the_word_and_triple_the_logical_line() {
         let flow = Flow::new(scale, &pieces);
         let mut v = RichView::new();
         let (x, y) = mid(&a, (0.0, 0.0), 8);
-        v.press(&flow, x, y, Mods::default(), 2);
+        v.press(&flow, x, y, Mods::default(), 2, now());
         v.release(&flow, x, y);
         assert_eq!(v.selected_text(&flow), "beta");
         assert_eq!(v.selection(&flow), Some(((7, 6), (7, 10))));
-        v.press(&flow, x, y, Mods::default(), 3);
+        v.press(&flow, x, y, Mods::default(), 3, now());
         v.release(&flow, x, y);
         assert_eq!(v.selected_text(&flow), "alpha beta gamma");
         // The second logical line, through the same path.
         let (x, y) = mid(&a, (0.0, 0.0), 20);
-        v.press(&flow, x, y, Mods::default(), 3);
+        v.press(&flow, x, y, Mods::default(), 3, now());
         assert_eq!(v.selected_text(&flow), "delta epsilon");
         // Shift+click after two clicks keeps the word selected and extends from its far edge.
         let (x, y) = mid(&a, (0.0, 0.0), 8);
-        v.press(&flow, x, y, Mods::default(), 2);
+        v.press(&flow, x, y, Mods::default(), 2, now());
         let (x2, y2) = at(&a, (0.0, 0.0), 16);
-        v.press(&flow, x2, y2, shift(), 1);
+        v.press(&flow, x2, y2, shift(), 1, now());
         assert_eq!(v.selected_text(&flow), "beta gamma");
     }
 }
@@ -334,7 +342,7 @@ fn selection_is_dropped_when_a_piece_key_disappears() {
     assert_eq!(v.selection(&flow), None);
     assert_eq!(v.selected_text(&flow), "");
     // The next event cleans the model up, and the selection does not come back with the piece.
-    v.pointer_move(&flow, 1.0, 1.0);
+    v.pointer_move(&flow, 1.0, 1.0, now());
     assert!(!v.has_selection());
     let flow = Flow::new(1.0, &both);
     assert_eq!(v.selection(&flow), None);
@@ -380,7 +388,7 @@ fn release_on_a_link_after_a_plain_click_activates_it() {
     let flow = Flow::new(1.0, &pieces);
     let mut v = RichView::new();
     let (x, y) = mid(&a, (0.0, 0.0), 10);
-    assert!(v.press(&flow, x, y, Mods::default(), 1).taken());
+    assert!(v.press(&flow, x, y, Mods::default(), 1, now()).taken());
     assert_eq!(
         v.focused(),
         Some(Target::Link { piece: 4, id: 77 }),
@@ -392,7 +400,7 @@ fn release_on_a_link_after_a_plain_click_activates_it() {
     );
     // A press and a release in plain text is no activation.
     let (x, y) = mid(&a, (0.0, 0.0), 1);
-    v.press(&flow, x, y, Mods::default(), 1);
+    v.press(&flow, x, y, Mods::default(), 1, now());
     assert_eq!(v.release(&flow, x, y), Outcome::Taken);
 }
 
@@ -404,8 +412,8 @@ fn release_after_a_drag_that_selected_or_with_shift_or_after_a_double_click_does
     let link = (mid(&a, (0.0, 0.0), 9), mid(&a, (0.0, 0.0), 14));
     let mut v = RichView::new();
     // A drag that starts on the link and selects along it.
-    v.press(&flow, link.0.0, link.0.1, Mods::default(), 1);
-    v.pointer_move(&flow, link.1.0, link.1.1);
+    v.press(&flow, link.0.0, link.0.1, Mods::default(), 1, now());
+    v.pointer_move(&flow, link.1.0, link.1.1, now());
     assert!(v.has_selection());
     assert!(!matches!(
         v.release(&flow, link.1.0, link.1.1),
@@ -413,14 +421,14 @@ fn release_after_a_drag_that_selected_or_with_shift_or_after_a_double_click_does
     ));
     // With Shift: an extension, not a click.
     let mut v = RichView::new();
-    v.press(&flow, link.0.0, link.0.1, shift(), 1);
+    v.press(&flow, link.0.0, link.0.1, shift(), 1, now());
     assert!(!matches!(
         v.release(&flow, link.0.0, link.0.1),
         Outcome::Activated(_)
     ));
     // The second click of a double click selects the word.
     let mut v = RichView::new();
-    v.press(&flow, link.0.0, link.0.1, Mods::default(), 2);
+    v.press(&flow, link.0.0, link.0.1, Mods::default(), 2, now());
     assert!(!matches!(
         v.release(&flow, link.0.0, link.0.1),
         Outcome::Activated(_)
@@ -435,15 +443,15 @@ fn release_off_the_armed_link_does_not_activate() {
     let flow = Flow::new(1.0, &pieces);
     let mut v = RichView::new();
     let (x, y) = mid(&a, (0.0, 0.0), 10);
-    v.press(&flow, x, y, Mods::default(), 1);
+    v.press(&flow, x, y, Mods::default(), 1, now());
     // Out of the link to plain text and released there: no activation, and the arm is gone.
     let (x2, y2) = mid(&a, (0.0, 0.0), 1);
-    v.pointer_move(&flow, x2, y2);
+    v.pointer_move(&flow, x2, y2, now());
     assert!(!matches!(v.release(&flow, x2, y2), Outcome::Activated(_)));
     // Out and back in again: the arm dropped when the pointer left, so it does not return.
-    v.press(&flow, x, y, Mods::default(), 1);
-    v.pointer_move(&flow, x2, y2);
-    v.pointer_move(&flow, x, y);
+    v.press(&flow, x, y, Mods::default(), 1, now());
+    v.pointer_move(&flow, x2, y2, now());
+    v.pointer_move(&flow, x, y, now());
     assert!(!matches!(v.release(&flow, x, y), Outcome::Activated(_)));
 }
 
@@ -467,7 +475,7 @@ fn a_wrapped_link_is_hit_on_every_fragment() {
         for r in &targets[0].rects {
             let mut v = RichView::new();
             let (x, y) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
-            v.press(&flow, x, y, Mods::default(), 1);
+            v.press(&flow, x, y, Mods::default(), 1, now());
             assert_eq!(
                 v.release(&flow, x, y),
                 Outcome::Activated(Target::Link { piece: 1, id: 5 }),
@@ -493,9 +501,12 @@ fn press_on_a_control_keeps_the_selection_and_starts_no_drag() {
     drag(&mut v, &flow, at(&a, (0.0, 0.0), 0), at(&a, (0.0, 0.0), 4));
     let selected = v.selection(&flow);
     assert!(selected.is_some());
-    assert!(v.press(&flow, 10.0, 50.0, Mods::default(), 1).taken());
+    assert!(
+        v.press(&flow, 10.0, 50.0, Mods::default(), 1, now())
+            .taken()
+    );
     // A move after the press extends nothing: there is no drag.
-    v.pointer_move(&flow, at(&a, (0.0, 0.0), 12).0, 5.0);
+    v.pointer_move(&flow, at(&a, (0.0, 0.0), 12).0, 5.0, now());
     assert_eq!(v.selection(&flow), selected);
     assert_eq!(
         v.release(&flow, 10.0, 50.0),
@@ -504,7 +515,7 @@ fn press_on_a_control_keeps_the_selection_and_starts_no_drag() {
     assert_eq!(v.selection(&flow), selected);
     assert_eq!(v.focused(), Some(Target::Control { piece: 9 }));
     // Released outside the control: nothing is activated.
-    v.press(&flow, 10.0, 50.0, Mods::default(), 1);
+    v.press(&flow, 10.0, 50.0, Mods::default(), 1, now());
     assert!(!matches!(
         v.release(&flow, 200.0, 50.0),
         Outcome::Activated(_)
@@ -517,7 +528,10 @@ fn a_disabled_control_is_never_armed() {
     let pieces = [Piece::control(9, Rect::new(0.0, 0.0, 60.0, 24.0)).enabled(false)];
     let flow = Flow::new(1.0, &pieces);
     let mut v = RichView::new();
-    assert!(v.press(&flow, 10.0, 10.0, Mods::default(), 1).taken());
+    assert!(
+        v.press(&flow, 10.0, 10.0, Mods::default(), 1, now())
+            .taken()
+    );
     assert_eq!(v.focused(), None);
     assert!(!matches!(
         v.release(&flow, 10.0, 10.0),
@@ -538,18 +552,25 @@ fn cancel_drops_the_arm_and_the_drag_and_keeps_the_selection() {
     let flow = Flow::new(1.0, &pieces);
     let mut v = RichView::new();
     // A drag still held when the window loses the keyboard.
-    let _ = v.press(&flow, at(&a, (0.0, 0.0), 0).0, 5.0, Mods::default(), 1);
-    v.pointer_move(&flow, at(&a, (0.0, 0.0), 5).0, 5.0);
+    let _ = v.press(
+        &flow,
+        at(&a, (0.0, 0.0), 0).0,
+        5.0,
+        Mods::default(),
+        1,
+        now(),
+    );
+    v.pointer_move(&flow, at(&a, (0.0, 0.0), 5).0, 5.0, now());
     let selected = v.selection(&flow);
     assert!(selected.is_some());
     assert!(v.cancel());
     assert!(!v.cancel(), "nothing left to drop");
     // The move that would have extended the drag, and the release that never came, do nothing.
-    v.pointer_move(&flow, at(&a, (0.0, 0.0), 12).0, 5.0);
+    v.pointer_move(&flow, at(&a, (0.0, 0.0), 12).0, 5.0, now());
     assert_eq!(v.selection(&flow), selected);
     // An armed link: cancelled, the release that does come activates nothing.
     let (x, y) = mid(&a, (0.0, 0.0), 10);
-    v.press(&flow, x, y, Mods::default(), 1);
+    v.press(&flow, x, y, Mods::default(), 1, now());
     assert!(v.cancel());
     assert!(!matches!(v.release(&flow, x, y), Outcome::Activated(_)));
 }
@@ -626,10 +647,10 @@ fn hover_follows_the_pointer_over_links_and_controls() {
     let flow = Flow::new(1.0, &pieces);
     let mut v = RichView::new();
     let (x, y) = mid(&a, (0.0, 0.0), 10);
-    assert_eq!(v.pointer_move(&flow, x, y), Outcome::Redraw);
+    assert_eq!(v.pointer_move(&flow, x, y, now()), Outcome::Redraw);
     assert_eq!(v.hovered(), Some(Target::Link { piece: 4, id: 77 }));
-    assert_eq!(v.pointer_move(&flow, x + 0.1, y), Outcome::Unused);
-    assert_eq!(v.pointer_move(&flow, 10.0, 50.0), Outcome::Redraw);
+    assert_eq!(v.pointer_move(&flow, x + 0.1, y, now()), Outcome::Unused);
+    assert_eq!(v.pointer_move(&flow, 10.0, 50.0, now()), Outcome::Redraw);
     assert_eq!(v.hovered(), Some(Target::Control { piece: 9 }));
     assert!(v.leave());
     assert!(!v.leave());
@@ -642,13 +663,13 @@ fn a_press_on_no_piece_drops_the_selection() {
     let flow = Flow::new(1.0, &pieces);
     let mut v = RichView::new();
     assert_eq!(
-        v.press(&flow, 500.0, 500.0, Mods::default(), 1),
+        v.press(&flow, 500.0, 500.0, Mods::default(), 1, now()),
         Outcome::Unused
     );
     drag(&mut v, &flow, at(&a, (0.0, 0.0), 1), at(&a, (0.0, 0.0), 5));
     assert!(v.has_selection());
     assert_eq!(
-        v.press(&flow, 500.0, 500.0, Mods::default(), 1),
+        v.press(&flow, 500.0, 500.0, Mods::default(), 1, now()),
         Outcome::Redraw
     );
     assert!(!v.has_selection());
@@ -701,8 +722,8 @@ fn nonsense_input_gives_unused_and_never_panics() {
         let flow = Flow::new(scale, &pieces).scrollers(&scrollers);
         for &x in &nonsense {
             for &y in &nonsense {
-                v.press(&flow, x, y, Mods::default(), 1);
-                v.pointer_move(&flow, x, y);
+                v.press(&flow, x, y, Mods::default(), 1, now());
+                v.pointer_move(&flow, x, y, now());
                 v.release(&flow, x, y);
                 v.wheel(&flow, x, y, x, y, true);
                 assert_eq!(v.cursor_at(&flow, x, y), None);
@@ -719,10 +740,10 @@ fn nonsense_input_gives_unused_and_never_panics() {
     let flow = Flow::new(1.0, &[]);
     let mut w = RichView::new();
     assert_eq!(
-        w.press(&flow, 1.0, 1.0, Mods::default(), 1),
+        w.press(&flow, 1.0, 1.0, Mods::default(), 1, now()),
         Outcome::Unused
     );
-    assert_eq!(w.pointer_move(&flow, 1.0, 1.0), Outcome::Unused);
+    assert_eq!(w.pointer_move(&flow, 1.0, 1.0, now()), Outcome::Unused);
     assert_eq!(w.release(&flow, 1.0, 1.0), Outcome::Unused);
     assert!(w.targets(&flow).is_empty());
     assert_eq!(w.selected_text(&flow), "");
@@ -735,7 +756,7 @@ fn nonsense_input_gives_unused_and_never_panics() {
     )];
     let flow = Flow::new(1.0, &empty);
     for clicks in [1, 2, 3, 9] {
-        w.press(&flow, 5.0, 5.0, Mods::default(), clicks);
+        w.press(&flow, 5.0, 5.0, Mods::default(), clicks, now());
         w.release(&flow, 5.0, 5.0);
     }
     assert_eq!(w.selected_text(&flow), "");

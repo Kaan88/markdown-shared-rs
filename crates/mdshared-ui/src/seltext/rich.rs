@@ -81,6 +81,7 @@ use crate::keys::{KeyName, Mods};
 use crate::menu::Item;
 use crate::viewport::wheel_delta;
 use std::ops::Range;
+use std::time::Instant;
 
 /// The name of the timer a hosted view sets for its own deadlines (edge scrolling while a drag
 /// is held past the window of a scroller, the repeat of a held bar). Give each view of a window
@@ -571,9 +572,20 @@ impl RichView {
     }
 
     /// A press of the main button at `(x, y)` in the flow's coordinates. `clicks` counts the
-    /// presses of a multiple click (1, 2, 3 or more). See the [module](self) for what a press on
-    /// text, a link and a control does. A press that is on no piece drops the selection.
-    pub fn press(&mut self, flow: &Flow, x: f32, y: f32, mods: Mods, clicks: u32) -> Outcome {
+    /// presses of a multiple click (1, 2, 3 or more); `now` is the clock for what a press may
+    /// start that has a deadline (the repeat of a held bar, the scrolling of a drag past a
+    /// scroller's edge), which the next pull request fills in. See the [module](self) for what a
+    /// press on text, a link and a control does. A press on no piece drops the selection.
+    pub fn press(
+        &mut self,
+        flow: &Flow,
+        x: f32,
+        y: f32,
+        mods: Mods,
+        clicks: u32,
+        now: Instant,
+    ) -> Outcome {
+        let _ = now; // read by the bars and the edge scroll of the next pull request
         self.drag = None;
         self.arm = None;
         if !flow.usable() || !x.is_finite() || !y.is_finite() {
@@ -702,7 +714,8 @@ impl RichView {
 
     /// The pointer moved to `(x, y)`: it updates the hovered link or control, extends a held
     /// drag, and drops an armed link the pointer has left or the drag has selected from.
-    pub fn pointer_move(&mut self, flow: &Flow, x: f32, y: f32) -> Outcome {
+    pub fn pointer_move(&mut self, flow: &Flow, x: f32, y: f32, now: Instant) -> Outcome {
+        let _ = now; // read by the edge scroll of the next pull request
         if !flow.usable() || !x.is_finite() || !y.is_finite() {
             return Outcome::Unused;
         }

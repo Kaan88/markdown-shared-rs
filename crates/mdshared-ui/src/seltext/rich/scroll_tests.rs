@@ -2,7 +2,7 @@
 //! where a press lands once the offset is added, the selection's reach in and out of a scroller,
 //! the wheel, and a seeded random sequence over a flow that has one.
 
-use super::tests::{Para, SCALES, at, ctrl, drag, shift};
+use super::tests::{Para, SCALES, at, ctrl, drag, now, shift};
 use super::*;
 
 #[test]
@@ -197,15 +197,15 @@ fn hit_x_includes_the_scroll_offset() {
         let y = fence_y + 3.0;
         // At rest a press at the window's left edge is at the start of the line.
         let mut v = RichView::new();
-        v.press(&flow, 0.2, y, Mods::default(), 1);
-        v.press(&flow, 40.0, y, shift(), 1);
+        v.press(&flow, 0.2, y, Mods::default(), 1, now());
+        v.press(&flow, 40.0, y, shift(), 1, now());
         let rest = v.selection(&flow).expect("a selection");
         assert_eq!(rest.0, (2, 0));
         // Scrolled by 60 px the same pointer is 60 px further along the line.
         let mut w = RichView::new();
         w.set_offset(9, 60.0);
-        w.press(&flow, 0.2, y, Mods::default(), 1);
-        w.press(&flow, 40.0, y, shift(), 1);
+        w.press(&flow, 0.2, y, Mods::default(), 1, now());
+        w.press(&flow, 40.0, y, shift(), 1, now());
         let moved = w.selection(&flow).expect("a selection");
         let want = {
             let lines = s.code[0].lines();
@@ -354,8 +354,8 @@ fn a_seeded_random_sequence_keeps_the_selection_inside_the_text() {
                 ..Mods::default()
             };
             match rng.next() % 9 {
-                0 | 1 => drop(v.press(&flow, x, y, mods, (rng.next() % 3 + 1) as u32)),
-                2..=4 => drop(v.pointer_move(&flow, x, y)),
+                0 | 1 => drop(v.press(&flow, x, y, mods, (rng.next() % 3 + 1) as u32, now())),
+                2..=4 => drop(v.pointer_move(&flow, x, y, now())),
                 5 => drop(v.release(&flow, x, y)),
                 6 => {
                     let (dx, dy) = (rng.unit() * 40.0 - 20.0, rng.unit() * 40.0 - 20.0);
