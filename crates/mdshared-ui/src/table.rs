@@ -17,7 +17,11 @@
 //! [`check_column`] with [`draw_check`] and [`check_hit`]. Both are helpers the caller calls;
 //! the header draws as it did, and which rows are selected or ticked is the caller's.
 //!
-//! Deliberately not here: a mixed (some rows ticked) mark for the header's box, the selection
+//! The header's own box for "all rows" is [`draw_header_check`] and [`header_check_hit`]: it
+//! takes a [`State`](crate::controls::checkbox::State), so it can show some rows ticked, and
+//! which state that is, is the caller's.
+//!
+//! Deliberately not here: which rows are ticked (so which state the header's box shows), the selection
 //! itself (which rows, Shift and Ctrl clicks), columns that can be hidden or put in another
 //! order, a column that shrinks below its minimum, cells that span columns, and a header taller than one line. A
 //! table too wide for its view is wider than its view: the caller scrolls it sideways (it gives
@@ -27,7 +31,8 @@ mod rows;
 
 pub use rows::{
     CHECK_COLUMN_W, MARK_INSET, MARK_W, RowState, Selection, check_box, check_column, check_hit,
-    draw_check, draw_check_in_row, draw_row_fill, draw_row_fill_rounded, mark_rect,
+    draw_check, draw_check_in_row, draw_header_check, draw_row_fill, draw_row_fill_rounded,
+    header_check_hit, mark_rect,
 };
 
 use crate::gfx::{Face, Painter, Rect, mix};
@@ -500,6 +505,10 @@ pub struct HeaderStyle {
     pub edges: HeaderEdges,
     /// The mark beside the sorted column's title.
     pub sort_mark: SortMark,
+    /// Whether a column with no title draws no hairline at its right edge, as the columns of
+    /// ticks and icons have none. A hairline under the pointer (an edge that would move) is still
+    /// the accent.
+    pub skip_untitled: bool,
 }
 
 impl HeaderStyle {
@@ -511,6 +520,12 @@ impl HeaderStyle {
     /// The same style with the column hairlines `edges` long.
     pub fn edges(mut self, edges: HeaderEdges) -> HeaderStyle {
         self.edges = edges;
+        self
+    }
+
+    /// The same style with no hairline after a column that has no title, when `on`.
+    pub fn skip_untitled_edges(mut self, on: bool) -> HeaderStyle {
+        self.skip_untitled = on;
         self
     }
 
@@ -542,7 +557,8 @@ pub fn draw_header(
 
 /// [`draw_header`] with the options of `style`: hairlines over the header's whole height
 /// ([`HeaderEdges::Full`]; the one under the pointer is still the accent) and a chevron for the
-/// sort mark ([`SortMark::Chevron`], 12 px like the glyphs, in the muted colour). With
+/// sort mark ([`SortMark::Chevron`], 12 px like the glyphs, in the muted colour), and no
+/// hairline after an untitled column ([`HeaderStyle::skip_untitled_edges`]). With
 /// [`HeaderStyle::new`] it is [`draw_header`] exactly.
 #[allow(clippy::too_many_arguments)]
 pub fn draw_header_styled(
@@ -597,6 +613,8 @@ pub fn draw_header_styled(
                 Rect::new(edge - px, header.y, 3.0 * px, header.h),
                 pal.accent,
             );
+        } else if style.skip_untitled && c.title.is_empty() {
+            // No hairline: the column of ticks or icons runs into its neighbour.
         } else if style.edges == HeaderEdges::Full {
             p.fill(Rect::new(edge, header.y, px, header.h), pal.line);
         } else {
@@ -638,3 +656,19 @@ pub fn draw_cell_text(
 #[cfg(test)]
 #[path = "table_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "table/header_check_tests.rs"]
+mod header_check_tests;
+
+#[cfg(test)]
+#[path = "table/header_check_hit_tests.rs"]
+mod header_check_hit_tests;
+
+#[cfg(test)]
+#[path = "table/header_sections_tests.rs"]
+mod header_sections_tests;
+
+#[cfg(test)]
+#[path = "table/skip_untitled_tests.rs"]
+mod skip_untitled_tests;
