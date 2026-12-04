@@ -884,7 +884,8 @@ impl Rail {
 
     /// Draws the rows in `area` over a background the caller has already painted. The rows,
     /// including their state fills and focus rings, are drawn and clipped as in [`Self::draw`].
-    /// An empty rail or an area with non-finite coordinates or a non-positive size draws nothing.
+    /// A rail with no items and no collapse row draws nothing. An area with non-finite
+    /// coordinates or a non-positive size also draws nothing.
     ///
     /// Set [`Look::background`] to describe the ground across `area`, such as a [`Background::Wash`]
     /// with the colours at its top and bottom. The rail uses that ground and each row's fill to
