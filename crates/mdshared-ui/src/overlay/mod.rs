@@ -6,10 +6,15 @@ use crate::anim::pop;
 use crate::gfx::{Face, LIGHT_SHADOW, Painter, Rect, Shade, mix};
 use crate::theme::Palette;
 
+mod sheet;
 mod shortcut;
 mod side;
 mod tip;
 mod toast;
+pub use sheet::{
+    SCRIM_DARK, SCRIM_LIGHT, Sheet, SheetOutcome, draw_scrim, draw_scrim_with, scrim_alpha,
+    scrim_presence_bounds, sheet_card,
+};
 pub use shortcut::ShortcutTip;
 pub use side::{Beside, Side, beside};
 pub use tip::WrappedTip;
