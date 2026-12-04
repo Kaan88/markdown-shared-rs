@@ -167,7 +167,7 @@ impl Pointer {
             .scroll
             .clamp(0.0, (line.width + 1.0 - hit.area.w).max(0.0));
         let x = at.0 - snapped_origin(hit, scroll);
-        let word = (count == 2 && !mods.shift && !field.secret).then(|| line.word_at(&shown, x));
+        let word = (count == 2 && !mods.shift && !field.masks()).then(|| line.word_at(&shown, x));
         field.scroll = scroll;
         let base = if mods.shift || count == 1 {
             field.move_to_stop(line.hit(x), mods.shift);

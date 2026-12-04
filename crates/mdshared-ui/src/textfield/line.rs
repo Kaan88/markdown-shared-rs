@@ -294,7 +294,11 @@ impl Line {
 impl TextField {
     pub(super) fn shaped_stop(&self, byte: usize) -> Stop {
         Stop {
-            byte: if self.secret { self.masked(byte) } else { byte },
+            byte: if self.masks() {
+                self.masked(byte)
+            } else {
+                byte
+            },
             affinity: self.affinity.unwrap_or(Affinity::Downstream),
         }
     }
@@ -302,7 +306,7 @@ impl TextField {
     pub(super) fn move_to_stop(&mut self, stop: Stop, extend: bool) {
         let from = (self.anchor, self.caret);
         self.restart = true;
-        self.caret = if self.secret {
+        self.caret = if self.masks() {
             self.text
                 .char_indices()
                 .nth(stop.byte / super::MASK.len_utf8())
