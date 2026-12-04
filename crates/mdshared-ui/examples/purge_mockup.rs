@@ -17,7 +17,7 @@ use mdshared_ui::controls::checkbox::State;
 use mdshared_ui::dropdown::{self, DROPDOWN_H, Dropdown, draw_dropdown};
 use mdshared_ui::expander;
 use mdshared_ui::flyout::{self, Flyout, Side};
-use mdshared_ui::gfx::{Face, Gfx, Painter, Rect, Rgb, Wrap, rgb};
+use mdshared_ui::gfx::{Face, Gfx, Painter, Rect, Rgb, Wrap, mix, rgb};
 use mdshared_ui::glyph::{self, BOX, FILTER, GEAR, LOCK, SHIELD};
 use mdshared_ui::infobar::{InfoBar, Severity, draw_infobar, severity_colors};
 use mdshared_ui::link::{self, LINK_H, draw_link};
@@ -32,11 +32,12 @@ use mdshared_ui::sections::{Entry, Sections};
 use mdshared_ui::segments::{self, SEGMENT_H, draw_selector};
 use mdshared_ui::select::Selection;
 use mdshared_ui::seltext::{self, SelectableText};
-use mdshared_ui::slider::{draw_progress, draw_spinner_at};
+use mdshared_ui::slider::{ProgressLook, draw_progress, draw_progress_with, draw_spinner_at};
 use mdshared_ui::table::{self, Align, Column, Sort, Table};
 use mdshared_ui::textfield::{FieldColors, TextField};
 use mdshared_ui::theme::{DARK, LIGHT, Palette};
 use mdshared_ui::toggle::{self, TOGGLE_H, TOGGLE_W, Toggle, draw_toggle};
+use mdshared_ui::tokens;
 
 /// Purge's default window size.
 const W: f32 = 1360.0;
@@ -857,13 +858,28 @@ fn program_row(p: &mut Painter, pal: &Palette, cols: &Table, row: Rect, n: usize
         &size_text(g.size),
         pal.text,
     );
+    // The bar is the rev 4 cell meter: 2 DIP in a full-width track (the cell less its padding),
+    // growing from the left, in Purge's colours (the accent at three quarters over the hover
+    // track); under high contrast the fill alone, in the text colour or the selected row's ink.
     let share = (g.size / 2200.0).sqrt();
-    let bw = ((s.w - table::CELL_PAD * 2.0).min(96.0) * share).max(4.0);
-    p.rbox_a(
-        Rect::new(s.right() - table::CELL_PAD - bw, row.cy() + 8.0, bw, 3.0),
-        1.5,
-        pal.accent,
-        0.7,
+    let mut look = ProgressLook::default();
+    look.height = Some(2.0);
+    look.radius = Some(1.0);
+    look.min_fill = Some(2.0);
+    look.track = Some(pal.hover);
+    look.fill = Some(mix(pal.hover, pal.accent, 0.75));
+    look.contrast_ink = Some(tokens::selected(pal, false).1);
+    draw_progress_with(
+        p,
+        pal,
+        Rect::new(
+            s.x + table::CELL_PAD,
+            row.cy() + 9.0,
+            s.w - table::CELL_PAD * 2.0,
+            2.0,
+        ),
+        share,
+        look,
     );
 
     verdict(p, pal, cell(3), g.expect);
