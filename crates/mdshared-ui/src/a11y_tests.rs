@@ -843,3 +843,14 @@ fn clip_agrees_with_cutting_each_axis_on_its_own() {
         assert_eq!(clip(r, a), want, "{r:?} in {a:?}");
     }
 }
+
+#[test]
+fn live_text_is_text_that_a_reader_announces_politely() {
+    let r = Rect::new(0.0, 0.0, 10.0, 10.0);
+    let n = live_text("Review, your turn", "Status", r);
+    assert_eq!(n.role(), Role::Label);
+    assert_eq!(n.value(), Some("Review, your turn"));
+    assert_eq!(n.live(), Some(accesskit::Live::Polite));
+    assert_eq!(n.author_id(), Some("Status"));
+    assert_eq!(text("x", "T", r).live(), None);
+}
