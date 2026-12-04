@@ -264,7 +264,7 @@ impl Tone {
 }
 
 /// The height of one line of a text and where its baseline is below the line's top, in logical
-/// px; see [`Painter::text_metrics`].
+/// px; see [`Painter::text_metrics`]. New fields may be added; use [`TextMetrics::new`].
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct TextMetrics {
     /// The line's height.
@@ -274,6 +274,7 @@ pub struct TextMetrics {
 }
 
 /// The [`TextMetrics`] of the three texts of a row, for [`PropGrid::layout_styled`].
+/// New fields may be added; use [`RowMetrics::new`].
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct RowMetrics {
     /// The value's first line (at [`TEXT`]).
@@ -284,7 +285,19 @@ pub struct RowMetrics {
     pub note: TextMetrics,
 }
 
+impl TextMetrics {
+    /// Makes line metrics from a height and baseline in logical pixels.
+    pub fn new(height: f32, baseline: f32) -> Self {
+        Self { height, baseline }
+    }
+}
+
 impl RowMetrics {
+    /// Makes metrics for the value, label and note, in that order.
+    pub fn new(value: TextMetrics, label: TextMetrics, note: TextMetrics) -> Self {
+        Self { value, label, note }
+    }
+
     /// All three texts as one line `line_h` high with its baseline at four fifths of it: what
     /// [`PropGrid::layout_parts`] assumes. The three being equal, nothing is shifted.
     pub fn uniform(line_h: f32) -> RowMetrics {
@@ -393,10 +406,12 @@ pub struct PropGrid {
 }
 
 /// The rectangles of a row's parts, from [`PropGrid::parts`]. Each is `None` for a part the row
-/// does not have.
+/// does not have. New fields may be added; obtain this from [`PropGrid::parts`] or use
+/// [`RowParts::default`] for an empty set.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct RowParts {
-    /// The lead icon's square ([`LEAD_ICON`] on each side).
+    /// The lead icon's square ([`LEAD_ICON`] on each side by default), reduced to fit a narrow
+    /// label column.
     pub lead: Option<Rect>,
     /// The note's cell: the note is drawn right aligned in it and elided to its width.
     pub note: Option<Rect>,
@@ -850,9 +865,20 @@ impl PropGrid {
         let line = place.label;
         let mut out = RowParts::default();
         if e.lead.is_some() {
-            let side = self.lead_icon_size();
+            let side = if layout.label_w < self.lead_width() {
+                self.lead_icon_size()
+                    .min(layout.label_w.max(0.0))
+                    .min(place.row.w.max(0.0))
+                    .min((place.value.x - place.row.x).max(0.0))
+            } else {
+                self.lead_icon_size()
+            };
             out.lead = Some(Rect::new(
-                line.x - self.lead_width(),
+                if layout.label_w < self.lead_width() {
+                    place.row.x
+                } else {
+                    line.x - self.lead_width()
+                },
                 line.cy() - side / 2.0,
                 side,
                 side,
@@ -1556,12 +1582,12 @@ fn draw_parts(p: &mut Painter, pal: &Palette, grid: &PropGrid, layout: &Layout, 
         return;
     };
     let parts = grid.parts(layout, entry);
-    if let (Some(glyph), Some(r)) = (e.lead, parts.lead) {
+    if let (Some(glyph), Some(r)) = (e.lead, parts.lead.filter(|r| r.w > 0.0)) {
         let c = e
             .lead_tone
             .unwrap_or_else(|| grid.lead_icon_tone())
             .ink(pal, grid.high_contrast);
-        p.icon(glyph, grid.lead_icon_size(), r.cx(), r.cy(), c);
+        p.icon(glyph, r.w, r.cx(), r.cy(), c);
     }
     if let Some(r) = parts.note.filter(|r| r.w > 0.0) {
         let size = grid.note_size();

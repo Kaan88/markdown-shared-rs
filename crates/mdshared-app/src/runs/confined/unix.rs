@@ -92,10 +92,19 @@ fn remove_at(dir: &OwnedFd, name: &OsStr, folder: bool) -> io::Result<()> {
 
 /// How a folder above the library folder is opened on the way down to it: only to look up the
 /// next name in it. Linux has `O_PATH` for that, which needs no leave to read the folder (a
-/// home folder that others may pass through but not list); elsewhere it is read.
+/// home folder that others may pass through but not list). Apple, FreeBSD and NetBSD use
+/// `O_SEARCH`; platforms without it fall back to reading the folder.
 #[cfg(any(target_os = "linux", target_os = "android"))]
 const ON_THE_WAY: libc::c_int = libc::O_PATH;
-#[cfg(not(any(target_os = "linux", target_os = "android")))]
+#[cfg(any(target_vendor = "apple", target_os = "freebsd", target_os = "netbsd"))]
+const ON_THE_WAY: libc::c_int = libc::O_SEARCH;
+#[cfg(not(any(
+    target_os = "linux",
+    target_os = "android",
+    target_vendor = "apple",
+    target_os = "freebsd",
+    target_os = "netbsd"
+)))]
 const ON_THE_WAY: libc::c_int = libc::O_RDONLY;
 
 /// Whether `before` and `after`, two looks at one open file, say nothing was written to it in
