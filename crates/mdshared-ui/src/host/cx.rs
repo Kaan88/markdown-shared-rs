@@ -16,7 +16,8 @@ use super::presents::{Presented, Presents};
 use super::timers::NamedTimers;
 use crate::anim::Animator;
 use crate::child_window::{
-    CaptureSource, Error as ChildError, Id as ChildId, SetBounds, Visibility as ChildVisibility,
+    CaptureSource, Error as ChildError, Id as ChildId, PresentOrder as ChildPresentOrder,
+    SetBounds, Visibility as ChildVisibility,
 };
 use crate::corners::Corners;
 use crate::cursor::Cursor;
@@ -70,6 +71,9 @@ pub(super) struct Shared {
     pub(super) on_screen: bool,
     /// The window is kept in the background ([`Config::background`](super::Config::background)).
     pub(super) background: bool,
+    /// The application asked that the next press start a new click count
+    /// ([`Cx::forget_click`]).
+    pub(super) forget_click: bool,
 }
 
 /// The host's side of the loop that an [`App`](super::App) may touch during a call: what it asks
@@ -387,6 +391,31 @@ impl<M: 'static> Cx<'_, M> {
         self.st.children.place(child, slot, visibility)
     }
 
+    /// Chooses what the host does around `child`'s moves from now on: [`ChildPresentOrder::Reveal`]
+    /// (the default) or [`ChildPresentOrder::MoveThenPresent`], for an application that paints
+    /// the child itself before it shows or moves it (mdmail's reader WebView2) and does not want
+    /// the host's reveal of the window's pixels. It touches only `child`; every other child, and
+    /// a child never given a choice, keeps the default. Callable at any time, not only in `draw`.
+    pub fn set_child_present_order(
+        &mut self,
+        child: ChildId,
+        order: ChildPresentOrder,
+    ) -> Result<(), ChildError> {
+        self.st.children.set_order(child, order)
+    }
+
+    /// During [`App::draw`](super::App::draw), asks for [`ChildPresentOrder::MoveThenPresent`] for
+    /// `child` in this frame only, whatever its setting: the host moves it and presents, writing
+    /// nothing for it first. The next frame is back to the child's own setting unless this is
+    /// called again. Meant for a frame the application knows its own priming covers, such as each
+    /// frame of a drag-resize of a panel beside a visible child.
+    pub fn keep_child_order_this_frame(&mut self, child: ChildId) -> Result<(), ChildError> {
+        if self.drawing.is_none() {
+            return Err(ChildError::NotDrawing);
+        }
+        self.st.children.keep_order_once(child)
+    }
+
     /// Prints the still-shown child at its last applied placement, even if this frame has
     /// queued a hide. Call once before covering it, then keep and draw the returned opaque
     /// RGBA image under the overlay. For a composed parent capture, call before presenting
@@ -399,6 +428,18 @@ impl<M: 'static> Cx<'_, M> {
         source: CaptureSource,
     ) -> Result<Image, ChildError> {
         self.st.children.capture(child, source)
+    }
+
+    /// Makes the next press count as a single click, whatever came before it: the presses
+    /// already counted are forgotten. Call it while handling a press that was used up
+    /// dismissing something (a popover, a menu): a second click right after it, at the same
+    /// place and within the double-click time, would otherwise arrive as
+    /// [`Event::Press`](super::Event::Press) with `clicks` 2 and act as a double click on what
+    /// the dismissing click never reached. It has no other effect, and the forgetting ends with
+    /// the next press, so it does not outlive that.
+    /// [`Popover::on_event`](crate::flyout::popover::Popover::on_event) calls it itself.
+    pub fn forget_click(&mut self) {
+        self.st.forget_click = true;
     }
 
     /// Starts moving the window with the pointer: call it from the

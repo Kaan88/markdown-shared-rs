@@ -1,6 +1,7 @@
 //! Everyday controls: push buttons in four kinds, an icon button, a button that opens a menu, a
 //! split button, a framed text field, a number field with step buttons, a check box, a radio
-//! group, a removable chip, and display pieces (badges, counts, cards, dividers and avatars).
+//! group, a removable chip, display pieces (badges, counts, cards, dividers and avatars), and a
+//! stacked bar with its legend ([`stackbar`]).
 //!
 //! The pieces are models with no painter in them and free `draw_*` functions that change no
 //! state, as every widget here is. The caller owns the pointer, the keyboard, the focus model
@@ -69,6 +70,7 @@ pub mod icon_button;
 pub mod menu_button;
 pub mod number;
 pub mod radio;
+pub mod stackbar;
 
 use crate::gfx::{Rect, Rgb, mix};
 use crate::keys::Mods;
