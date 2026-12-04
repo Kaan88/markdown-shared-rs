@@ -31,9 +31,9 @@ fn old_draw(r: &Rail, p: &mut Painter, pal: &Palette, area: Rect, look: &Look) {
     }
     let look = look.clean();
     match look.background {
-        Background::None => {}
         Background::Flat(c) => p.fill(area, c),
         Background::Wash { top, bottom } => p.gradient(area, 0.0, top, bottom, Along::Y, 1.0),
+        _ => {}
     }
     let clip = p.clip(area);
     let (fill, ink) = tokens::selected(pal, look.high_contrast);
