@@ -647,8 +647,7 @@ fn digest(bmp: &Bitmap) -> u64 {
     h ^ (u64::from(bmp.width) << 40) ^ (u64::from(bmp.height) << 20)
 }
 
-/// Every look the old drawing could be asked for: each palette, scale, hatch, ring and text.
-#[cfg(windows)]
+/// Every font-free look: each palette, scale, hatch and ring.
 fn old_looks() -> Vec<(usize, f32, f32, bool, bool)> {
     let mut v = Vec::new();
     for pal in 0..4 {
@@ -663,28 +662,110 @@ fn old_looks() -> Vec<(usize, f32, f32, bool, bool)> {
     v
 }
 
-#[cfg(windows)]
 fn palette(i: usize) -> &'static Palette {
     [&LIGHT, &DARK, &HIGH_CONTRAST_LIGHT, &HIGH_CONTRAST_DARK][i]
 }
 
-#[cfg(windows)]
 fn old_digest(b: &(usize, f32, f32, bool, bool)) -> u64 {
     let (pal, scale, hatch, hover, selected) = *b;
     let look = TileLook::new(FILL)
         .hatch(hatch)
-        .label("Name")
-        .value("1 GB")
         .hover(hover)
         .selected(selected);
     digest(&shot(palette(pal), scale, &big(), &look).0)
 }
 
-/// The digests of `old_digest` for every `old_looks`, taken from the code before the two options
-/// existed (main at dabc805), on Windows: the label and value are drawn with the system's fonts,
-/// so the digests hold only there. Elsewhere the default path is covered by the tests above.
-#[cfg(windows)]
+/// Captured on Windows from the default drawing at commit 31665810b92e4693bb24f4d5c74bc7d0402048cf:
+/// FNV-1a over bitmap bytes and dimensions, with an empty label and value. The drawing returns
+/// before measuring or painting text for an empty label, so these pixels do not depend on fonts.
 const OLD: [u64; 72] = [
+    13673405924530003021,
+    16572995676357500493,
+    4252100280819508797,
+    12825418454235362603,
+    6910013253924758119,
+    743286868245634473,
+    12541874585747129550,
+    17101981070625356110,
+    7115092400557028646,
+    5967463749739445629,
+    15833363203199457789,
+    12396571805471781389,
+    1737951489800547996,
+    2201279951184421363,
+    545158037298175458,
+    5294949876451391324,
+    17483910119617816817,
+    13439224753400737665,
+    16112135935030262485,
+    3254159030208615325,
+    4347233392342812941,
+    11272227573415655735,
+    8742604504201489199,
+    18325343737202324401,
+    2119899288624610070,
+    11258500703290324978,
+    1809781325880310522,
+    17952838324364788525,
+    15476943232032158765,
+    5838016381943571805,
+    2356269374564616438,
+    6228224754881948743,
+    15359603986439067494,
+    7822876790246161408,
+    8512374292589259253,
+    8804027278423295181,
+    2340053412114980277,
+    1027008574446287829,
+    13010812248424375213,
+    16662080608900157712,
+    17912865578809444048,
+    14674610889011416254,
+    8780710721316175340,
+    5359179175967306900,
+    17141269220686462220,
+    3732387508035596533,
+    13307248481643586245,
+    16561728791035853229,
+    2669517824417863052,
+    7954238189938971614,
+    5273027939045282941,
+    3214443438414316981,
+    13737266335036394405,
+    5886224758943028657,
+    6012186727699738405,
+    18301897505365892949,
+    2973498482912863189,
+    4276542928415482433,
+    10055843723039018480,
+    7889428625591186093,
+    4923589821326471428,
+    5639926742096220644,
+    16402247137976474752,
+    11946475235610371973,
+    9246444327874055285,
+    8422818722529504037,
+    2708279102349230692,
+    6419136115514262926,
+    2820446565329900513,
+    10193045515705389397,
+    4589822877760908053,
+    11839207607337899749,
+];
+
+#[test]
+fn without_the_new_options_a_tile_is_drawn_byte_for_byte_as_before_they_existed() {
+    let looks = old_looks();
+    assert_eq!(looks.len(), OLD.len());
+    for (look, want) in looks.iter().zip(OLD) {
+        assert_eq!(old_digest(look), want, "{look:?}");
+    }
+}
+
+/// The original text-bearing pins from the drawing at dabc805ae7dcef8b4e3170f1c131109c894b6f45.
+/// They were captured with Windows system fonts and therefore run only on Windows.
+#[cfg(windows)]
+const OLD_WITH_TEXT: [u64; 72] = [
     1243418068011933638,
     1348206610821068810,
     6342826632230741630,
@@ -761,10 +842,95 @@ const OLD: [u64; 72] = [
 
 #[test]
 #[cfg(windows)]
-fn without_the_new_options_a_tile_is_drawn_byte_for_byte_as_before_they_existed() {
-    let looks = old_looks();
-    assert_eq!(looks.len(), OLD.len());
-    for (look, want) in looks.iter().zip(OLD) {
-        assert_eq!(old_digest(look), want, "{look:?}");
+fn the_original_text_bearing_drawings_still_match_their_windows_pins() {
+    for (look, want) in old_looks().iter().zip(OLD_WITH_TEXT) {
+        let (pal, scale, hatch, hover, selected) = *look;
+        let look = TileLook::new(FILL)
+            .hatch(hatch)
+            .label("Name")
+            .value("1 GB")
+            .hover(hover)
+            .selected(selected);
+        assert_eq!(digest(&shot(palette(pal), scale, &big(), &look).0), want);
     }
+}
+
+#[test]
+fn the_default_inspected_ring_matches_the_frozen_pre_option_drawing() {
+    for (pal, scale, hatch, hover, selected) in old_looks() {
+        let palette = palette(pal);
+        let tile = big();
+        let look = TileLook::new(FILL)
+            .hatch(hatch)
+            .hover(hover)
+            .selected(selected);
+        let (mut before, _) = shot(palette, scale, &tile, &look);
+        // The original inspected drawing, from 31665810b92e4693bb24f4d5c74bc7d0402048cf:
+        // draw the two-logical-pixel accent ring over the existing tile, one device pixel at a time.
+        let mut gfx = Gfx::new();
+        let mut p = Painter::new(&mut before, &mut gfx, scale);
+        let px = p.px();
+        for k in 0..(2.0 / px).round().max(1.0) as u32 {
+            let d = k as f32 * px;
+            p.outline(tile.rect.inset(d), (5.0 - d).max(0.0), palette.accent);
+        }
+        let after = shot(palette, scale, &tile, &look.inspected(true)).0;
+        assert_eq!(
+            after.pixels, before.pixels,
+            "{pal} {scale} {hatch} {hover} {selected}"
+        );
+    }
+}
+
+#[test]
+fn distinct_high_contrast_hover_adds_an_inner_line() {
+    for pal in [&HIGH_CONTRAST_LIGHT, &HIGH_CONTRAST_DARK] {
+        let look = TileLook::new(FILL).hover(true).distinct_high_contrast(true);
+        let bmp = shot(pal, 1.0, &big(), &look).0;
+        assert_eq!(px(&bmp, 20, 120), pal.text);
+        assert_eq!(px(&bmp, 21, 120), pal.page);
+        assert_eq!(px(&bmp, 22, 120), pal.text);
+    }
+}
+
+#[test]
+fn distinct_high_contrast_inspected_ring_is_inside_the_selected_ring() {
+    for pal in [&HIGH_CONTRAST_LIGHT, &HIGH_CONTRAST_DARK] {
+        let base = TileLook::new(FILL).distinct_high_contrast(true);
+        let selected = shot(pal, 1.0, &big(), &base.selected(true)).0;
+        let inspected = shot(pal, 1.0, &big(), &base.inspected(true)).0;
+        assert_eq!(px(&selected, 20, 120), pal.accent);
+        assert_eq!(px(&selected, 22, 120), pal.page);
+        assert_eq!(px(&inspected, 20, 120), pal.text);
+        assert_eq!(px(&inspected, 22, 120), pal.page);
+        assert_eq!(px(&inspected, 23, 120), pal.accent);
+        let both = shot(pal, 1.0, &big(), &base.selected(true).inspected(true)).0;
+        assert_eq!(px(&both, 20, 120), pal.accent);
+        assert_eq!(px(&both, 22, 120), pal.page);
+        assert_eq!(px(&both, 23, 120), pal.accent);
+    }
+}
+
+#[test]
+fn distinct_inspected_ring_uses_legible_ink_if_accent_is_too_close_to_fill() {
+    let fill = LIGHT.accent;
+    let base = TileLook::new(fill)
+        .inspected(true)
+        .distinct_high_contrast(true);
+    let bmp = shot(&LIGHT, 1.0, &big(), &base).0;
+    let ink = px(&bmp, 20, 120);
+    assert_ne!(ink, LIGHT.accent);
+    assert!(crate::cover::contrast(ink, fill) >= 3.0);
+    let fill = [255, 255, 255];
+    assert!(crate::cover::contrast(LIGHT.accent, fill) >= 3.0);
+    let bmp = shot(
+        &LIGHT,
+        1.0,
+        &big(),
+        &TileLook::new(fill)
+            .inspected(true)
+            .distinct_high_contrast(true),
+    )
+    .0;
+    assert_eq!(px(&bmp, 20, 120), LIGHT.accent);
 }

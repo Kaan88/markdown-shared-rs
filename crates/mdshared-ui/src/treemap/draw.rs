@@ -49,6 +49,7 @@ pub struct TileLook<'a> {
     min_share: f32,
     band_line_inside: bool,
     inspected: bool,
+    distinct_high_contrast: bool,
 }
 
 impl<'a> TileLook<'a> {
@@ -67,6 +68,7 @@ impl<'a> TileLook<'a> {
             min_share: 0.0,
             band_line_inside: false,
             inspected: false,
+            distinct_high_contrast: false,
         }
     }
 
@@ -115,6 +117,15 @@ impl<'a> TileLook<'a> {
         self
     }
 
+    /// Makes hover and inspected rings distinct under high contrast. Hover uses an inner line,
+    /// and the inspected ring sits inside the selected ring. Outside high contrast an inspected
+    /// ring with less than 3:1 contrast against the fill uses the tile's legible ink instead.
+    /// The option is off by default, preserving the original drawing.
+    pub const fn distinct_high_contrast(mut self, on: bool) -> TileLook<'a> {
+        self.distinct_high_contrast = on;
+        self
+    }
+
     /// The radius of the corners in logical px. NaN counts as 0.
     pub const fn radius(mut self, radius: f32) -> TileLook<'a> {
         self.radius = radius;
@@ -148,7 +159,9 @@ impl<'a> TileLook<'a> {
     /// palette. It is drawn after the hover and selected rings, at the same place and as thick
     /// as the selected ring, so it covers them and in effect replaces both. The ring lies inside
     /// the tile's rectangle (the box the caller gives, which is the leaf's whole box including
-    /// its card edge) and the label, being inset from the edge, is not touched by it.
+    /// its card edge) and the label, being inset from the edge, is not touched by it. The
+    /// [`distinct_high_contrast`](Self::distinct_high_contrast) option changes that placement
+    /// in high contrast and supplies a contrast fallback outside high contrast.
     pub const fn inspected(mut self, on: bool) -> TileLook<'a> {
         self.inspected = on;
         self
@@ -255,20 +268,38 @@ pub fn draw_tile(p: &mut Painter, pal: &Palette, tile: &Tile, look: &TileLook) -
     } else {
         ink_for(pal, look.fill, band > 0.0)
     };
-    let ring_of = |p: &mut Painter, colour: Rgb| {
+    let ring_of = |p: &mut Painter, colour: Rgb, inset: f32| {
         let layers = (RING / px).round().max(1.0) as u32;
         for k in 0..layers {
-            let d = k as f32 * px;
+            let d = inset + k as f32 * px;
             p.outline(r.inset(d), (radius - d).max(0.0), colour);
         }
     };
     if look.selected {
-        ring_of(p, if hc { selected(pal, true).0 } else { ink });
+        ring_of(p, if hc { selected(pal, true).0 } else { ink }, 0.0);
     } else if look.hover {
-        p.outline(r, radius, ink);
+        let d = if hc && look.distinct_high_contrast {
+            RING
+        } else {
+            0.0
+        };
+        p.outline(r.inset(d), (radius - d).max(0.0), ink);
     }
     if look.inspected {
-        ring_of(p, pal.accent);
+        let colour = if look.distinct_high_contrast
+            && !hc
+            && crate::cover::contrast(pal.accent, look.fill) < 3.0
+        {
+            ink
+        } else {
+            pal.accent
+        };
+        let d = if hc && look.distinct_high_contrast {
+            RING + px
+        } else {
+            0.0
+        };
+        ring_of(p, colour, d);
     }
 
     let plate = (hc && band > 0.0).then(|| (pal.page, r.bottom() - band));

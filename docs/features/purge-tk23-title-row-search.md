@@ -75,6 +75,21 @@ close, press used up; press on a button while open: close, then the button runs"
   supplies the card's radius and shadow only.
 - **No `anim` of the highlight** and no smooth scroll: a wheel turn moves the rows at once.
 
+## Review fixes (slice E2)
+
+An action accepts a release at its press-time or current button position when the press makes
+its row current, and runs only if its row remains in the same place. This leaves row drawing
+unchanged. A list with no results and no empty state closes without consuming an outside press,
+and Escape leaves immediately when the text is empty. A list with content retains its usual
+behavior before its first layout. A held field press receives pointer moves over the card.
+Replacing the empty state remeasures its button labels. Applications can call
+`set_high_contrast` or `with_high_contrast` for visible current and hover frames with system
+colours; the default drawing is unchanged. A shaded footer also honors that flag.
+
+On Windows, the combined headless release search and InfoBar tests passed (152 passed,
+7 ignored), including the action-release and random-model cases. The new release-position test
+failed before its fix. Linux and macOS were not run; these changes have not been seen by a person.
+
 ## What was run
 
 On Windows, headless, release:

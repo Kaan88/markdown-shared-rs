@@ -421,7 +421,7 @@ pub(crate) enum Line {
 enum Held {
     None,
     Row(usize),
-    Action(usize, usize),
+    Action(usize, usize, Rect, Rect),
     Button(usize),
     /// The scrollbar's thumb, grabbed this far below its top.
     Bar(f32),
@@ -441,6 +441,7 @@ enum Over {
 pub struct Search {
     field: FramedField,
     look: Look,
+    high_contrast: bool,
     width: f32,
     groups: Vec<(u8, String)>,
     results: Vec<Found>,
@@ -509,6 +510,7 @@ impl Search {
         Search {
             field,
             look: Look::ROUNDED,
+            high_contrast: false,
             width: WIDTH,
             groups: Vec::new(),
             results: Vec::new(),
@@ -542,6 +544,22 @@ impl Search {
             builds: 0,
             pointer: None,
         }
+    }
+
+    /// Sets whether the list uses high-contrast row drawing, off by default.
+    pub fn set_high_contrast(&mut self, on: bool) {
+        self.high_contrast = on;
+    }
+
+    /// Returns this search with high-contrast row drawing enabled or disabled.
+    pub fn with_high_contrast(mut self, on: bool) -> Search {
+        self.set_high_contrast(on);
+        self
+    }
+
+    /// Whether high-contrast row drawing was requested.
+    pub fn high_contrast(&self) -> bool {
+        self.high_contrast
     }
 
     /// The same search with the card drawn in `look` (its radius and shadow; its row sizes are
@@ -706,6 +724,7 @@ impl Search {
     /// nothing: with no results and no empty state the list is not drawn at all.
     pub fn set_empty(&mut self, empty: Option<Empty>) {
         self.empty = empty;
+        self.results_version = self.results_version.wrapping_add(1);
         self.button = None;
     }
 
@@ -864,7 +883,7 @@ impl Search {
         }
         let all = self.current == Some(i)
             || matches!(self.over, Over::Row(r) | Over::Action(r, _) if r == i)
-            || matches!(self.held, Held::Row(r) | Held::Action(r, _) if r == i);
+            || matches!(self.held, Held::Row(r) | Held::Action(r, _, _, _) if r == i);
         if all {
             f.actions.len()
         } else {
@@ -1169,6 +1188,10 @@ impl Search {
         };
         match key {
             KeyName::Escape => {
+                if self.results.is_empty() && self.empty.is_none() && self.text().is_empty() {
+                    self.close();
+                    return Outcome::Leave;
+                }
                 if self.action_focus() {
                     self.action = 0;
                     self.button = None;
@@ -1385,7 +1408,8 @@ impl Search {
     /// scrollbar it holds the press for [`release`](Self::release) and makes the row current;
     /// elsewhere in the card it is taken; anywhere else, with the list open, it closes the list
     /// and is [`Outcome::Outside`]. With the list closed anywhere but the field it is
-    /// [`Outcome::Unused`].
+    /// [`Outcome::Unused`]. An open list with no results and no empty state closes silently
+    /// and leaves an outside press unused.
     pub fn press(&mut self, field: Rect, x: f32, y: f32) -> Outcome {
         self.held = Held::None;
         if !x.is_finite() || !y.is_finite() {
@@ -1395,6 +1419,10 @@ impl Search {
             return Outcome::Focus;
         }
         if !self.open {
+            return Outcome::Unused;
+        }
+        if self.results.is_empty() && self.empty.is_none() {
+            self.close();
             return Outcome::Unused;
         }
         if !self.card.contains(x, y) {
@@ -1419,9 +1447,11 @@ impl Search {
                 self.held = Held::Row(i);
             }
             Over::Action(i, k) => {
+                let rect = self.action_rect_any(i, k).unwrap_or_default();
+                let row = self.row_rect(i).unwrap_or_default();
                 self.current = Some(i);
                 self.action = k;
-                self.held = Held::Action(i, k);
+                self.held = Held::Action(i, k, rect, row);
             }
             Over::Button(k) => {
                 self.held = Held::Button(k);
@@ -1434,7 +1464,8 @@ impl Search {
 
     /// The left button went up at `x`, `y`: a press held on a row, an action or a button chooses
     /// it when the point is still on the same one ([`Outcome::Run`], [`Outcome::Button`]), and a
-    /// disabled row only ends the press. A drag of the scrollbar ends. With nothing held it is
+    /// disabled row only ends the press. An action also requires its row to remain at its
+    /// press-time rectangle. A drag of the scrollbar ends. With nothing held it is
     /// [`Outcome::Unused`] (it may be the field's).
     pub fn release(&mut self, x: f32, y: f32) -> Outcome {
         let held = std::mem::replace(&mut self.held, Held::None);
@@ -1460,8 +1491,11 @@ impl Search {
                 }
                 Outcome::Redraw
             }
-            Held::Action(i, k) => {
-                if on == Over::Action(i, k)
+            Held::Action(i, k, rect, row) => {
+                if x.is_finite()
+                    && y.is_finite()
+                    && (rect.contains(x, y) || on == Over::Action(i, k))
+                    && self.row_rect(i) == Some(row)
                     && let Some(f) = self.results.get(i)
                     && let Some(a) = f.actions.get(k)
                 {

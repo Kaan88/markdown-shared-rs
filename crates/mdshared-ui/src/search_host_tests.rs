@@ -423,3 +423,24 @@ fn a_random_event_sequence_keeps_the_list_state_consistent() {
         }
     }
 }
+
+#[test]
+fn invisible_list_does_not_take_a_secondary_press() {
+    let mut rig = Rig::new(search(0));
+    assert_eq!(rig.press((5.0, 500.0), Button::Right), Outcome::Unused);
+    assert!(!rig.s.is_open());
+}
+
+#[test]
+fn a_field_drag_continues_over_the_card() {
+    let mut rig = Rig::new(search(3));
+    rig.send(Event::Text("long field text".into()));
+    rig.s.set_results(results(3));
+    lay(&mut rig.s);
+    rig.press((FIELD.x + 15.0, FIELD.cy()), Button::Left);
+    assert!(rig.input.is_dragging());
+    let before = rig.s.field().field().caret();
+    let card = rig.s.card();
+    rig.mv((FIELD.right() - 20.0, card.cy()));
+    assert_ne!(rig.s.field().field().caret(), before);
+}

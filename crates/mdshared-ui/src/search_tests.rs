@@ -1499,10 +1499,27 @@ impl Model {
                     Outcome::Redraw
                 } else {
                     self.open = false;
-                    Outcome::Closed
+                    if n == 0 {
+                        Outcome::Leave
+                    } else {
+                        Outcome::Closed
+                    }
                 }
             }
             _ => Outcome::Unused,
+        }
+    }
+
+    fn press_outside(&mut self) -> Outcome {
+        if !self.open {
+            return Outcome::Unused;
+        }
+        self.open = false;
+        self.action = 0;
+        if self.ids.is_empty() {
+            Outcome::Unused
+        } else {
+            Outcome::Outside
         }
     }
 }
@@ -1552,6 +1569,8 @@ fn a_random_sequence_of_keys_and_new_results_follows_a_plain_model() {
         KeyName::Escape,
         KeyName::Home,
     ];
+    let mut invisible_escape = 0;
+    let mut invisible_outside = 0;
     for seed0 in 1..=12u64 {
         let mut seed = seed0;
         let mut s = Search::default();
@@ -1560,7 +1579,7 @@ fn a_random_sequence_of_keys_and_new_results_follows_a_plain_model() {
         s.set_results(r);
         s.open(FIELD, WIN);
         for step in 0..400 {
-            match lcg(&mut seed) % 12 {
+            match lcg(&mut seed) % 13 {
                 0 => {
                     let (r, mut fresh) = random_results(&mut seed);
                     s.set_results(r);
@@ -1573,9 +1592,20 @@ fn a_random_sequence_of_keys_and_new_results_follows_a_plain_model() {
                     m.cur = (!m.ids.is_empty()).then_some(0);
                     m.action = 0;
                 }
+                2 => {
+                    if m.open && m.ids.is_empty() {
+                        invisible_outside += 1;
+                    }
+                    let expect = m.press_outside();
+                    let got = s.press(FIELD, 5.0, 590.0);
+                    assert_eq!(got, expect, "seed {seed0} step {step}: outside press");
+                }
                 _ => {
                     let k = &keys[(lcg(&mut seed) % keys.len() as u64) as usize];
                     let shift = *k == KeyName::Tab && lcg(&mut seed).is_multiple_of(2);
+                    if m.open && m.ids.is_empty() && *k == KeyName::Escape {
+                        invisible_escape += 1;
+                    }
                     let expect = m.key(k, shift);
                     let got = s.key(k, if shift { SHIFT } else { NONE });
                     assert_eq!(got, expect, "seed {seed0} step {step}: {k:?}");
@@ -1585,6 +1615,7 @@ fn a_random_sequence_of_keys_and_new_results_follows_a_plain_model() {
             assert_eq!(s.current(), m.current(), "seed {seed0} step {step}");
         }
     }
+    assert!(invisible_escape > 0 && invisible_outside > 0);
 }
 
 /// The wrap and the headings, against a plain loop over random group sizes: from every row, Down
@@ -1831,4 +1862,128 @@ fn search_sheet() {
             }
         }
     }
+}
+
+#[test]
+fn a_hovered_noncurrent_action_keeps_its_press_time_hit_box() {
+    let mut s = search(4);
+    let row = s.row_rect(3).unwrap();
+    let _ = s.route_pointer(row.cx(), row.cy());
+    let b = s.action_rect(3, 0).unwrap();
+    let x = b.right() - 1.0;
+    assert_eq!(s.press(FIELD, x, b.cy()), Outcome::Redraw);
+    assert_eq!(
+        s.release(x, b.cy()),
+        Outcome::Run {
+            found: 3,
+            action: 103
+        }
+    );
+}
+
+#[test]
+fn an_invisible_list_does_not_take_an_outside_press() {
+    let mut s = search(0);
+    assert_eq!(s.press(FIELD, 5.0, 500.0), Outcome::Unused);
+    assert!(!s.is_open());
+}
+
+#[test]
+fn escape_leaves_an_invisible_list_when_the_text_is_empty() {
+    let mut s = search(0);
+    assert_eq!(key(&mut s, KeyName::Escape), Outcome::Leave);
+    assert!(!s.is_open());
+}
+
+#[test]
+fn replacing_empty_button_labels_remeasures_their_widths() {
+    let mut s = search(0);
+    s.set_empty(Some(Empty::new("Empty").button(1, "A")));
+    lay(&mut s);
+    let before = s.button_rect(0).unwrap().w;
+    s.set_empty(Some(Empty::new("Empty").button(1, "A much longer button")));
+    lay(&mut s);
+    assert!(s.button_rect(0).unwrap().w > before);
+}
+
+#[test]
+fn high_contrast_flag_draws_a_legible_current_and_hover_frame() {
+    let mut s = search(2);
+    assert!(!s.high_contrast());
+    s = s.with_high_contrast(true);
+    assert!(s.high_contrast());
+    let pal = crate::tokens::Tokens::from_system_colors(&crate::tokens::SystemColors {
+        window: [0, 0, 0],
+        window_text: [255, 255, 255],
+        highlight: [255, 255, 0],
+        highlight_text: [0, 0, 0],
+        hot_light: [255, 255, 0],
+        gray_text: [255, 255, 255],
+        button_face: [0, 0, 0],
+        button_text: [255, 255, 255],
+    })
+    .palette;
+    let row = s.row_rect(1).unwrap();
+    let _ = s.route_pointer(row.cx(), row.cy());
+    let b = shot(&mut s, &pal, 1.0, true);
+    let current = s.row_rect(0).unwrap();
+    assert_eq!(at(&b, current.cx(), current.y, 1.0), pal.text);
+    assert_eq!(at(&b, row.cx(), row.y, 1.0), pal.text);
+    assert!(crate::cover::contrast(pal.text, pal.popup) >= 7.0);
+    s.set_high_contrast(false);
+    assert!(!s.high_contrast());
+}
+
+#[test]
+fn a_visible_list_before_first_layout_keeps_its_escape_and_outside_press_behavior() {
+    for with_empty in [false, true] {
+        let mut s = Search::default();
+        if with_empty {
+            s.set_empty(Some(Empty::new("No results")));
+        } else {
+            s.set_results(results(1));
+        }
+        s.open(FIELD, WIN);
+        assert_eq!(key(&mut s, KeyName::Escape), Outcome::Closed);
+        s.open(FIELD, WIN);
+        assert_eq!(s.press(FIELD, 5.0, 500.0), Outcome::Outside);
+        assert!(!s.is_open());
+    }
+}
+
+#[test]
+fn an_action_release_after_scrolling_the_row_does_not_run() {
+    let mut s = search(30);
+    let b = s.action_rect(0, 0).unwrap();
+    let (x, y) = (b.cx(), b.cy());
+    assert_eq!(s.press(FIELD, x, y), Outcome::Redraw);
+    let c = s.card();
+    assert!(s.route_wheel(c.cx(), c.cy(), 45.0).changed);
+    assert_ne!(
+        s.release(x, y),
+        Outcome::Run {
+            found: 0,
+            action: 100
+        }
+    );
+}
+
+#[test]
+fn an_action_runs_when_released_at_its_new_position_after_the_row_becomes_current() {
+    let mut s = search(4);
+    let row = s.row_rect(3).unwrap();
+    let _ = s.route_pointer(row.cx(), row.cy());
+    let before = s.action_rect(3, 0).unwrap();
+    assert_eq!(s.press(FIELD, before.cx(), before.cy()), Outcome::Redraw);
+    let after = s.action_rect(3, 0).unwrap();
+    let x = after.x + 1.0;
+    assert!(after.contains(x, after.cy()));
+    assert!(!before.contains(x, after.cy()));
+    assert_eq!(
+        s.release(x, after.cy()),
+        Outcome::Run {
+            found: 3,
+            action: 103
+        }
+    );
 }
