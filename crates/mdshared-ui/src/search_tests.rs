@@ -1499,7 +1499,11 @@ impl Model {
                     Outcome::Redraw
                 } else {
                     self.open = false;
-                    Outcome::Closed
+                    if self.ids.is_empty() {
+                        Outcome::Leave
+                    } else {
+                        Outcome::Closed
+                    }
                 }
             }
             _ => Outcome::Unused,
@@ -1576,6 +1580,7 @@ fn a_random_sequence_of_keys_and_new_results_follows_a_plain_model() {
                 _ => {
                     let k = &keys[(lcg(&mut seed) % keys.len() as u64) as usize];
                     let shift = *k == KeyName::Tab && lcg(&mut seed).is_multiple_of(2);
+                    lay(&mut s);
                     let expect = m.key(k, shift);
                     let got = s.key(k, if shift { SHIFT } else { NONE });
                     assert_eq!(got, expect, "seed {seed0} step {step}: {k:?}");
@@ -1831,4 +1836,74 @@ fn search_sheet() {
             }
         }
     }
+}
+
+#[test]
+fn a_hovered_noncurrent_action_keeps_its_press_time_hit_box() {
+    let mut s = search(4);
+    let row = s.row_rect(3).unwrap();
+    let _ = s.route_pointer(row.cx(), row.cy());
+    let b = s.action_rect(3, 0).unwrap();
+    let x = b.right() - 1.0;
+    assert_eq!(s.press(FIELD, x, b.cy()), Outcome::Redraw);
+    assert_eq!(
+        s.release(x, b.cy()),
+        Outcome::Run {
+            found: 3,
+            action: 103
+        }
+    );
+}
+
+#[test]
+fn an_invisible_list_does_not_take_an_outside_press() {
+    let mut s = search(0);
+    assert_eq!(s.press(FIELD, 5.0, 500.0), Outcome::Unused);
+    assert!(!s.is_open());
+}
+
+#[test]
+fn escape_leaves_an_invisible_list_when_the_text_is_empty() {
+    let mut s = search(0);
+    assert_eq!(key(&mut s, KeyName::Escape), Outcome::Leave);
+    assert!(!s.is_open());
+}
+
+#[test]
+fn replacing_empty_button_labels_remeasures_their_widths() {
+    let mut s = search(0);
+    s.set_empty(Some(Empty::new("Empty").button(1, "A")));
+    lay(&mut s);
+    let before = s.button_rect(0).unwrap().w;
+    s.set_empty(Some(Empty::new("Empty").button(1, "A much longer button")));
+    lay(&mut s);
+    assert!(s.button_rect(0).unwrap().w > before);
+}
+
+#[test]
+fn high_contrast_flag_draws_a_legible_current_and_hover_frame() {
+    let mut s = search(2);
+    assert!(!s.high_contrast());
+    s = s.with_high_contrast(true);
+    assert!(s.high_contrast());
+    let pal = crate::tokens::Tokens::from_system_colors(&crate::tokens::SystemColors {
+        window: [0, 0, 0],
+        window_text: [255, 255, 255],
+        highlight: [255, 255, 0],
+        highlight_text: [0, 0, 0],
+        hot_light: [255, 255, 0],
+        gray_text: [255, 255, 255],
+        button_face: [0, 0, 0],
+        button_text: [255, 255, 255],
+    })
+    .palette;
+    let row = s.row_rect(1).unwrap();
+    let _ = s.route_pointer(row.cx(), row.cy());
+    let b = shot(&mut s, &pal, 1.0, true);
+    let current = s.row_rect(0).unwrap();
+    assert_eq!(at(&b, current.cx(), current.y, 1.0), pal.text);
+    assert_eq!(at(&b, row.cx(), row.y, 1.0), pal.text);
+    assert!(crate::cover::contrast(pal.text, pal.popup) >= 7.0);
+    s.set_high_contrast(false);
+    assert!(!s.high_contrast());
 }

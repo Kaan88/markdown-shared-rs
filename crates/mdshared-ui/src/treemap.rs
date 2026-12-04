@@ -371,9 +371,13 @@ impl Snapper {
     /// that axis.
     fn edge(&self, v: f64, start: bool, lo: f64, hi: f64) -> f64 {
         if start {
-            if v > lo { self.snap(v) + self.after } else { v }
+            if v > lo {
+                (self.snap(v) + self.after).clamp(lo, hi)
+            } else {
+                v
+            }
         } else if v < hi {
-            self.snap(v) - self.before
+            (self.snap(v) - self.before).clamp(lo, hi)
         } else {
             v
         }

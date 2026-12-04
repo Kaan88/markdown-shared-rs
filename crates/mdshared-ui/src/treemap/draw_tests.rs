@@ -647,8 +647,7 @@ fn digest(bmp: &Bitmap) -> u64 {
     h ^ (u64::from(bmp.width) << 40) ^ (u64::from(bmp.height) << 20)
 }
 
-/// Every look the old drawing could be asked for: each palette, scale, hatch, ring and text.
-#[cfg(windows)]
+/// Every font-free look: each palette, scale, hatch and ring.
 fn old_looks() -> Vec<(usize, f32, f32, bool, bool)> {
     let mut v = Vec::new();
     for pal in 0..4 {
@@ -663,108 +662,159 @@ fn old_looks() -> Vec<(usize, f32, f32, bool, bool)> {
     v
 }
 
-#[cfg(windows)]
 fn palette(i: usize) -> &'static Palette {
     [&LIGHT, &DARK, &HIGH_CONTRAST_LIGHT, &HIGH_CONTRAST_DARK][i]
 }
 
-#[cfg(windows)]
-fn old_digest(b: &(usize, f32, f32, bool, bool)) -> u64 {
+fn old_digest(b: &(usize, f32, f32, bool, bool), explicit_off: bool) -> u64 {
     let (pal, scale, hatch, hover, selected) = *b;
     let look = TileLook::new(FILL)
         .hatch(hatch)
-        .label("Name")
-        .value("1 GB")
         .hover(hover)
         .selected(selected);
+    let look = if explicit_off {
+        look.distinct_high_contrast(false)
+    } else {
+        look
+    };
     digest(&shot(palette(pal), scale, &big(), &look).0)
 }
 
-/// The digests of `old_digest` for every `old_looks`, taken from the code before the two options
-/// existed (main at dabc805), on Windows: the label and value are drawn with the system's fonts,
-/// so the digests hold only there. Elsewhere the default path is covered by the tests above.
-#[cfg(windows)]
+/// Font-free digests captured on Windows from the default drawing before the new ring option.
 const OLD: [u64; 72] = [
-    1243418068011933638,
-    1348206610821068810,
-    6342826632230741630,
-    11859255224084407284,
-    17320069477201513392,
-    244698538165241710,
-    13981179887959014684,
-    11648640052911527260,
-    11722388493884941948,
-    11036545213994626954,
-    6315739363427753714,
-    159786097624021706,
-    5047810990614721291,
-    15731417352984621312,
-    15676830493602627313,
-    14141592009688959175,
-    8435960429025372802,
-    18320058289354499150,
-    6199244971860883886,
-    8070619737874381730,
-    5194346997304848438,
-    2999339073752380240,
-    12175616106903301456,
-    8645351603321145054,
-    12377283659951816340,
-    16032927566055630024,
-    311526597767672120,
-    1693828432263263530,
-    6777082733899325354,
-    2812845529820708370,
-    17646547379656854177,
-    9503255794946916,
-    7069287545009818197,
-    4202837868730961267,
-    2833374253002092566,
-    7700118251869750794,
-    10136257010280628917,
-    9668060283633272021,
-    9449322050578611393,
-    6011408191944144400,
-    8106196847953022928,
-    5705639614531864458,
-    3778610503113941285,
-    7436500233369030173,
-    6982008743547160601,
-    18155950247728117650,
-    13003761244898085746,
-    1812580786761652202,
-    8430906156414064311,
-    2340956971168726441,
-    10554825456506910522,
-    11944598564680451154,
-    16145816123745536174,
-    11925484335847627706,
-    8785668794628438261,
-    647987218416979941,
-    14650768262820448205,
-    8783490956958986353,
-    3855552685089679360,
-    16933121977331826789,
-    11791311224585657301,
-    4549149600014885245,
-    2234141199361439617,
-    3471692300284701508,
-    16899724668818745828,
-    12933995870364362280,
-    265340249066599789,
-    13053891096273114483,
-    9991675424322916380,
-    15509558744912401268,
-    2610943808451556380,
-    6927294972823128736,
+    13673405924530003021,
+    16572995676357500493,
+    4252100280819508797,
+    12825418454235362603,
+    6910013253924758119,
+    743286868245634473,
+    12541874585747129550,
+    17101981070625356110,
+    7115092400557028646,
+    5967463749739445629,
+    15833363203199457789,
+    12396571805471781389,
+    1737951489800547996,
+    2201279951184421363,
+    545158037298175458,
+    5294949876451391324,
+    17483910119617816817,
+    13439224753400737665,
+    16112135935030262485,
+    3254159030208615325,
+    4347233392342812941,
+    11272227573415655735,
+    8742604504201489199,
+    18325343737202324401,
+    2119899288624610070,
+    11258500703290324978,
+    1809781325880310522,
+    17952838324364788525,
+    15476943232032158765,
+    5838016381943571805,
+    2356269374564616438,
+    6228224754881948743,
+    15359603986439067494,
+    7822876790246161408,
+    8512374292589259253,
+    8804027278423295181,
+    2340053412114980277,
+    1027008574446287829,
+    13010812248424375213,
+    16662080608900157712,
+    17912865578809444048,
+    14674610889011416254,
+    8780710721316175340,
+    5359179175967306900,
+    17141269220686462220,
+    3732387508035596533,
+    13307248481643586245,
+    16561728791035853229,
+    2669517824417863052,
+    7954238189938971614,
+    5273027939045282941,
+    3214443438414316981,
+    13737266335036394405,
+    5886224758943028657,
+    6012186727699738405,
+    18301897505365892949,
+    2973498482912863189,
+    4276542928415482433,
+    10055843723039018480,
+    7889428625591186093,
+    4923589821326471428,
+    5639926742096220644,
+    16402247137976474752,
+    11946475235610371973,
+    9246444327874055285,
+    8422818722529504037,
+    2708279102349230692,
+    6419136115514262926,
+    2820446565329900513,
+    10193045515705389397,
+    4589822877760908053,
+    11839207607337899749,
 ];
 
 #[test]
-#[cfg(windows)]
 fn without_the_new_options_a_tile_is_drawn_byte_for_byte_as_before_they_existed() {
     let looks = old_looks();
     assert_eq!(looks.len(), OLD.len());
     for (look, want) in looks.iter().zip(OLD) {
-        assert_eq!(old_digest(look), want, "{look:?}");
+        assert_eq!(old_digest(look, false), want, "{look:?}");
+        assert_eq!(old_digest(look, true), want, "explicit off {look:?}");
     }
+}
+
+#[test]
+fn distinct_high_contrast_hover_adds_an_inner_line() {
+    for pal in [&HIGH_CONTRAST_LIGHT, &HIGH_CONTRAST_DARK] {
+        let look = TileLook::new(FILL).hover(true).distinct_high_contrast(true);
+        let bmp = shot(pal, 1.0, &big(), &look).0;
+        assert_eq!(px(&bmp, 20, 120), pal.text);
+        assert_eq!(px(&bmp, 21, 120), pal.page);
+        assert_eq!(px(&bmp, 22, 120), pal.text);
+    }
+}
+
+#[test]
+fn distinct_high_contrast_inspected_ring_is_inside_the_selected_ring() {
+    for pal in [&HIGH_CONTRAST_LIGHT, &HIGH_CONTRAST_DARK] {
+        let base = TileLook::new(FILL).distinct_high_contrast(true);
+        let selected = shot(pal, 1.0, &big(), &base.selected(true)).0;
+        let inspected = shot(pal, 1.0, &big(), &base.inspected(true)).0;
+        assert_eq!(px(&selected, 20, 120), pal.accent);
+        assert_eq!(px(&selected, 22, 120), pal.page);
+        assert_eq!(px(&inspected, 20, 120), pal.text);
+        assert_eq!(px(&inspected, 22, 120), pal.page);
+        assert_eq!(px(&inspected, 23, 120), pal.accent);
+        let both = shot(pal, 1.0, &big(), &base.selected(true).inspected(true)).0;
+        assert_eq!(px(&both, 20, 120), pal.accent);
+        assert_eq!(px(&both, 22, 120), pal.page);
+        assert_eq!(px(&both, 23, 120), pal.accent);
+    }
+}
+
+#[test]
+fn distinct_inspected_ring_uses_legible_ink_if_accent_is_too_close_to_fill() {
+    let fill = LIGHT.accent;
+    let base = TileLook::new(fill)
+        .inspected(true)
+        .distinct_high_contrast(true);
+    let bmp = shot(&LIGHT, 1.0, &big(), &base).0;
+    let ink = px(&bmp, 20, 120);
+    assert_ne!(ink, LIGHT.accent);
+    assert!(crate::cover::contrast(ink, fill) >= 3.0);
+    let fill = [255, 255, 255];
+    assert!(crate::cover::contrast(LIGHT.accent, fill) >= 3.0);
+    let bmp = shot(
+        &LIGHT,
+        1.0,
+        &big(),
+        &TileLook::new(fill)
+            .inspected(true)
+            .distinct_high_contrast(true),
+    )
+    .0;
+    assert_eq!(px(&bmp, 20, 120), LIGHT.accent);
 }

@@ -1087,3 +1087,12 @@ fn treemap_speed_of_layout_of_500_items_is_under_a_millisecond() {
         assert!(median < std::time::Duration::from_millis(1), "{median:?}");
     }
 }
+
+#[test]
+fn snapped_inner_edges_stay_inside_the_area_and_preserve_in_range_edges() {
+    let snap = Snapper::new(&Options::new().snap(1.0), [0.2, 0.2, 1.8, 1.8]);
+    assert_eq!(snap.edge(0.3, false, 0.2, 1.8), 0.2);
+    assert_eq!(snap.edge(1.7, true, 0.2, 1.8), 1.8);
+    assert_eq!(snap.edge(1.1, true, 0.2, 1.8), 1.0);
+    assert_eq!(snap.edge(1.1, false, 0.2, 1.8), 1.0);
+}

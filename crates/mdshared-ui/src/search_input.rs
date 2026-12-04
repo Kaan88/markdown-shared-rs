@@ -121,7 +121,7 @@ impl Search {
         match event {
             Event::PointerMove { x, y } => {
                 self.pointer = Some((*x, *y));
-                if self.open {
+                if self.open && !input.is_dragging() {
                     let o = self.route_pointer(*x, *y);
                     if o.over {
                         return (
@@ -150,7 +150,9 @@ impl Search {
                 }
             }
             Event::Press { x, y, .. } if self.open => {
-                if field.contains(*x, *y) {
+                if self.card.w <= 0.0 && !field.contains(*x, *y) {
+                    self.close();
+                } else if field.contains(*x, *y) {
                     // The field's own: a right press opens its edit menu, with the list open.
                 } else if self.card.contains(*x, *y) {
                     return (Outcome::Taken, redraw);

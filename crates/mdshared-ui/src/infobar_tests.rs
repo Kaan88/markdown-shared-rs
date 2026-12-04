@@ -2036,7 +2036,23 @@ fn the_default_of_a_bar_is_the_accent_fill() {
 }
 
 #[test]
-fn a_default_bar_draws_pixel_for_pixel_as_it_did_for_all_palettes_scales_and_accents() {
+fn a_default_empty_bar_matches_the_explicit_default_without_text() {
+    let pal = LIGHT;
+    let r = Rect::new(0.0, 0.0, 200.0, 80.0);
+    let bar = InfoBar::new(Severity::Info, "", "");
+    let draw = |bar: &InfoBar| {
+        let mut bmp = Bitmap::new(200, 80);
+        let mut gfx = Gfx::new();
+        let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
+        draw_infobar(&mut p, &pal, r, bar, None);
+        bmp.pixels
+    };
+    assert_eq!(draw(&bar), draw(&bar.clone().info_fill(InfoFill::Accent)));
+}
+
+#[test]
+#[cfg(windows)]
+fn a_default_bar_matches_an_explicit_default_for_all_palettes_scales_and_accents() {
     let r = Rect::new(0.0, 0.0, 420.0, 110.0);
     for (_, base) in four_palettes() {
         for accent in accents() {
@@ -2170,16 +2186,15 @@ fn text_on_the_fixed_fill_reaches_4_5_to_1_for_any_accent() {
 
 /// Default and opt-in Info bars, Violet and the default accent, on the four palettes at 100%
 /// and 150%: `cargo test --release -p mdshared-ui infobar_tk25_sheet -- --ignored`, PNGs in
-/// `C:\Users\kaank\Desktop\toolkit-specimens-2026-12-03\tk25\` (or `target/specimen/` when that
-/// folder cannot be made).
+/// `target/specimen/` under the configured Cargo target directory.
 #[test]
 #[ignore]
 fn infobar_tk25_sheet() {
-    let mut out =
-        std::path::PathBuf::from(r"C:\Users\kaank\Desktop\toolkit-specimens-2026-12-03\tk25");
-    if std::fs::create_dir_all(&out).is_err() {
-        out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/specimen");
-    }
+    let out = std::env::var_os("CARGO_TARGET_DIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target"))
+        .join("specimen");
+    std::fs::create_dir_all(&out).unwrap();
     for (theme, base) in four_palettes() {
         for (scale, sfx) in [(1.0f32, ""), (1.5, "-150")] {
             let (w, h) = (1000.0f32, 490.0f32);
