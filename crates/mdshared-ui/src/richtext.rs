@@ -21,6 +21,8 @@ use crate::gfx::{Painter, Rect, Rgb};
 use parley::{Affinity, Cluster, Cursor, Layout, PositionedLayoutItem, Selection};
 use std::ops::Range;
 
+pub mod block;
+
 /// Draws `layout` at `(x, y)` like [`Painter::rich_text`] and puts a one-device-pixel
 /// underline under the temporary input-method text at `bytes`. Shape the preedit into a
 /// temporary copy of the line or paragraph at the insertion point, not into the document.
