@@ -22,6 +22,7 @@ requests adding different features do not touch the same lines.
 - [barbican-blend-over-mica.md](features/barbican-blend-over-mica.md): A fill that fades over frosted chrome without a step (`Painter::rbox_a_over_chrome`, `fill_a_over_chrome`)
 - [barbican-dropdown-reselect.md](features/barbican-dropdown-reselect.md): A drop-down that reports choosing the chosen option again, and one with a placeholder and no choice yet (`Dropdown::reselect`, `with_placeholder`)
 - [barbican-hc-selection-colours.md](features/barbican-hc-selection-colours.md): A selection in high contrast as an opaque Highlight fill with HighlightText (`tokens::highlight_pair`, `TextField::draw_highlighted`, `TextArea::draw_highlighted`, `BlockColors::high_contrast`)
+- [barbican-k-feed-feed.md](features/barbican-k-feed-feed.md): A feed, a list of items of different heights that follows its end while the person is there and holds still otherwise (`feed::Feed`)
 - [barbican-k-e-menu-rows.md](features/barbican-k-e-menu-rows.md): Danger, heading, two-line and multi-check menu rows (`menu`)
 - [barbican-k-mw-k-ibi-menu-width-infobar-icon.md](features/barbican-k-mw-k-ibi-menu-width-infobar-icon.md): A wider menu and an InfoBar's own glyph (`Menu::max_width`, `InfoBar::icon`)
 - [barbican-k-steps-undo-step-ids.md](features/barbican-k-steps-undo-step-ids.md): Stable undo step ids, heads, open and end step and opt-in undo events on `TextArea`, `TextField` and `FramedField`
@@ -157,6 +158,7 @@ requests adding different features do not touch the same lines.
 - [tk11-treemap.md](features/tk11-treemap.md): A treemap for Purge's TK-11: squarified or balanced-split layout, hit test, keys, Rest tile, `draw_tile` and the UIA `tile_list` (`treemap`, `a11y::tile_list`)
 - [tk12-hatch-and-dashes.md](features/tk12-hatch-and-dashes.md): Hatch fill and dashed stroke in the painter, for Purge's TK-12 (`Painter::hatch`, `frame_dashed`, `stroke_path_dashed`, `tokens::hatch_ink`)
 - [tk14-sheet-scrim.md](features/tk14-sheet-scrim.md): The dimming scrim and the modal sheet model, for Purge's TK-14 (`overlay::{draw_scrim, scrim_alpha, sheet_card, Sheet, SheetOutcome}`)
+- [tk20-stepper.md](features/tk20-stepper.md): A stepper, a row of steps with done, busy, current, pending, warning, failed and skipped marks and a turning ring, for Purge's TK-20 (`stepper`, `a11y::live_text`)
 - [tk3-glyphs.md](features/tk3-glyphs.md): Fourteen glyphs for Purge's TK-3: spark, pause, clock, treemap, drive, key, window, half, diamond, shield, lock, filter, box, gear (`glyph`)
 - [tk4-scrollbar-pointer.md](features/tk4-scrollbar-pointer.md): A scrollbar's thumb drag and track paging, for any bar pair and for `ScrollArea` (`scroll::BarPointer`)
 - [tk7-header-tick.md](features/tk7-header-tick.md): A tri-state tick in a table's header, a mixed tick box and the sort direction for UI Automation (`check`, `table`, `a11y`)
