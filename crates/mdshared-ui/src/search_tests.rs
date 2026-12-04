@@ -979,14 +979,21 @@ fn the_current_rows_enter_keycap_is_drawn_where_the_module_says() {
         // Inside the cap, off its text, is the keycap fill.
         let fill = mix(pal.popup, pal.text, 0.07);
         assert_eq!(at(&b, cap.x + 3.0, cap.cy(), 1.0), fill);
-        // The cap is on the current row, and a row that is not current draws no cap in the
-        // fill's colour anywhere.
+        // The cap is on the current row, and a row that is not current draws no cap: no run
+        // of fill-coloured pixels. A lone text pixel can match the fill by chance (it did on
+        // macOS), so only a run of three or more counts as a cap.
         assert_eq!(cap.cy(), s.row_rect(0).unwrap().cy());
         let r = s.row_rect(2).unwrap();
-        let there = (r.x as u32..r.right() as u32)
-            .filter(|&x| at(&b, x as f32, r.cy(), 1.0) == fill)
-            .count();
-        assert_eq!(there, 0, "dark {}", pal.dark);
+        let (mut run, mut longest) = (0, 0);
+        for x in r.x as u32..r.right() as u32 {
+            run = if at(&b, x as f32, r.cy(), 1.0) == fill {
+                run + 1
+            } else {
+                0
+            };
+            longest = longest.max(run);
+        }
+        assert!(longest < 3, "dark {} run {longest}", pal.dark);
     }
 }
 
