@@ -29,6 +29,7 @@ requests adding different features do not touch the same lines.
 - [barbican-k-sel-rich-selectable-text.md](features/barbican-k-sel-rich-selectable-text.md): K-sel, mdmail ask M2b of 2026-12-04: one transcript row of rich text as one thing to select, copy, click and scroll (`seltext::rich::RichView`), with `richtext::{lines, draw_decorations, inline_boxes}`
 - [barbican-k-steps-undo-step-ids.md](features/barbican-k-steps-undo-step-ids.md): Stable undo step ids, heads, open and end step and opt-in undo events on `TextArea`, `TextField` and `FramedField`
 - [barbican-k-pop-popover.md](features/barbican-k-pop-popover.md): A light-dismiss popover over a flyout: outside press consumed, Escape and focus loss close, the keyboard back to the anchor (`flyout::popover`, `open_scope_returning`, `Flyout::align`)
+- [barbican-k-suffix-settings-field-suffix.md](features/barbican-k-suffix-settings-field-suffix.md): A Show/Hide word inside and a button after a settings text row (`Form::show_with_suffix`, `FieldSuffix`)
 - [barbican-propgrid-typography.md](features/barbican-propgrid-typography.md): Size and colour of a property grid's labels and notes, size and tint of its icons (`propgrid`, opt in)
 - [barbican-q3-toolkit-field-undo.md](features/barbican-q3-toolkit-field-undo.md): Undo and Redo in the toolkit's own fields: a settings form's text rows, the command palette's query box, a menu's filter field (opt in)
 - [barbican-q4-textarea-caret.md](features/barbican-q4-textarea-caret.md): A text area's caret height and anchor, and the line box at the caret (`TextArea::caret_height`, `caret_anchor`, `caret_line_box`)
@@ -131,6 +132,7 @@ requests adding different features do not touch the same lines.
 - [purge-tk16-propgrid-lead-tone.md](features/purge-tk16-propgrid-lead-tone.md): TK-16, a property grid as a checklist: a lead icon's tone per row and the success, warning and error inks (`PropGrid::{with_lead_tone, set_lead_tone, lead_tone, set_high_contrast}`, `Tone::{Success, Warning, Error}`)
 - [purge-tk2-rail.md](features/purge-tk2-rail.md): TK-2, a navigation rail that collapses from labels to icons (`rail`)
 - [purge-tk23-title-row-search.md](features/purge-tk23-title-row-search.md): TK-23, the title-row search: a field with a non-modal list of ranked, grouped results and their actions under it (`search`)
+- [purge-tk23b-search-looks.md](features/purge-tk23b-search-looks.md): TK-23b, the search's opt-in looks: a 40 px pill field with room for keycaps, a shaded footer band and caps group headings (`controls::field`, `search`)
 - [purge-tk5-popup-nodes.md](features/purge-tk5-popup-nodes.md): UI Automation nodes for open menus, cascades, drop-down and combo lists and the palette, and refusing requests behind a popup (`a11y`, TK-5)
 - [purge-tk8-cell-meter.md](features/purge-tk8-cell-meter.md): TK-8, a thin proportional bar for a table cell (`slider::draw_progress_with`, `ProgressLook`)
 - [q1-time-cell-width.md](features/q1-time-cell-width.md): A width of the caller's for the date picker's time cell (`datepicker`)

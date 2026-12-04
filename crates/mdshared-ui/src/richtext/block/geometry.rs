@@ -12,6 +12,7 @@ use std::ops::Range;
 /// wrapped line and the start of the next, the seam between left-to-right and right-to-left
 /// text. Hit testing returns the side the point was on; a caret rectangle is drawn on it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum Affinity {
     /// Attached to the character after the offset: at a wrap, the start of the later line.
     #[default]
@@ -206,8 +207,9 @@ impl RichBlock {
     }
 
     /// The index of the line `caret` is on: at a wrap, the earlier line for an upstream caret
-    /// and the later one for a downstream caret; at a line break, the line the break ends; an
-    /// offset past the text is on the last line. 0 for a block with no lines.
+    /// and the later one for a downstream caret. The bytes of a hard break belong to the line
+    /// it ends and both affinities just after it belong to the next line. An offset past the
+    /// text is on the last line. 0 for a block with no lines.
     pub fn line_of(&self, caret: Caret) -> usize {
         self.line_of_d(self.disp(caret))
     }
@@ -217,7 +219,9 @@ impl RichBlock {
         let n = self.lines.len();
         for (k, l) in self.lines.iter().enumerate() {
             let before_end = caret.offset < l.range.end;
-            let wrap_end = caret.offset == l.range.end && caret.affinity == Affinity::Upstream;
+            let wrap_end = caret.offset == l.range.end
+                && l.content_end == l.range.end
+                && caret.affinity == Affinity::Upstream;
             if before_end || wrap_end || k + 1 == n {
                 return k;
             }
@@ -252,7 +256,7 @@ impl RichBlock {
             return Caret::at(line.range.start);
         }
         let stop = cells.hit(x);
-        if stop.byte >= line.content_end && line.content_end < line.range.end {
+        if stop.byte > line.content_end && line.content_end < line.range.end {
             return Caret::at(line.content_end);
         }
         let offset = stop.byte.clamp(line.range.start, line.range.end);
