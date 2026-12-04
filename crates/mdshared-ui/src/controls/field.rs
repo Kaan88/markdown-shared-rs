@@ -260,6 +260,15 @@ impl FramedField {
         self
     }
 
+    /// Turns on the undo reports of the field's [`TextField`] ([`TextField::set_undo_reports`]);
+    /// the field's `take_undo_events` then lists what happens to its steps. Off by default. The
+    /// same as `field_mut().set_undo_reports(true)`. It does not turn undo on: see
+    /// [`FramedField::with_undo`].
+    pub fn with_undo_reports(mut self) -> FramedField {
+        self.field.set_undo_reports(true);
+        self
+    }
+
     /// Turns the quiet edge of [`FramedField::with_quiet_edge`] on or off.
     pub fn set_quiet_edge(&mut self, on: bool) {
         self.quiet_edge = on;
@@ -953,6 +962,10 @@ fn sane(r: Rect) -> bool {
 #[cfg(test)]
 #[path = "field_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "field_undo_tests.rs"]
+mod undo_tests;
 
 #[cfg(all(test, feature = "host"))]
 #[path = "field_host_tests.rs"]
