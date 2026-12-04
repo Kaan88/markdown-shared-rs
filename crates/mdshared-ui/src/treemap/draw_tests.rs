@@ -648,6 +648,7 @@ fn digest(bmp: &Bitmap) -> u64 {
 }
 
 /// Every look the old drawing could be asked for: each palette, scale, hatch, ring and text.
+#[cfg(windows)]
 fn old_looks() -> Vec<(usize, f32, f32, bool, bool)> {
     let mut v = Vec::new();
     for pal in 0..4 {
@@ -662,10 +663,12 @@ fn old_looks() -> Vec<(usize, f32, f32, bool, bool)> {
     v
 }
 
+#[cfg(windows)]
 fn palette(i: usize) -> &'static Palette {
     [&LIGHT, &DARK, &HIGH_CONTRAST_LIGHT, &HIGH_CONTRAST_DARK][i]
 }
 
+#[cfg(windows)]
 fn old_digest(b: &(usize, f32, f32, bool, bool)) -> u64 {
     let (pal, scale, hatch, hover, selected) = *b;
     let look = TileLook::new(FILL)
@@ -678,7 +681,9 @@ fn old_digest(b: &(usize, f32, f32, bool, bool)) -> u64 {
 }
 
 /// The digests of `old_digest` for every `old_looks`, taken from the code before the two options
-/// existed (main at dabc805).
+/// existed (main at dabc805), on Windows: the label and value are drawn with the system's fonts,
+/// so the digests hold only there. Elsewhere the default path is covered by the tests above.
+#[cfg(windows)]
 const OLD: [u64; 72] = [
     1243418068011933638,
     1348206610821068810,
@@ -755,6 +760,7 @@ const OLD: [u64; 72] = [
 ];
 
 #[test]
+#[cfg(windows)]
 fn without_the_new_options_a_tile_is_drawn_byte_for_byte_as_before_they_existed() {
     let looks = old_looks();
     assert_eq!(looks.len(), OLD.len());
