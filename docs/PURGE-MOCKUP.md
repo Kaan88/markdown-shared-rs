@@ -59,7 +59,7 @@ The example draws these itself from boxes, lines and text.
 - A command bar, or an overflow button.
 - Cards and dividers.
 - Chips (Safe, Likely, Restorable and so on).
-- A check box with a third, mixed state. `check::Tick` is on or off.
+- A check box with a third, mixed state. `check::Tick` is on or off. Closed by TK7: `check::draw_tick_state` and `draw_header_check` take a `State` ([features/tk7-header-tick.md](features/tk7-header-tick.md)).
 - A progress stepper: `stepper` (horizontal; the example's vertical list stays hand-drawn).
 - A determinate ring. `Painter::arc` draws it, but there is no widget.
 - A bar split into several colours (the verdict bar).
@@ -85,7 +85,7 @@ The example draws these itself from boxes, lines and text.
   with an underline. Counts have to be part of the label.
 - `infobar` has a close cross unless `closable(false)` is set. Purge's bars have none. Its action
   is a filled button on a line of its own, so the bar is taller than WinUI's.
-- `table::draw_header` draws a divider after a column with no title (the tick and tile column).
+- `table::draw_header` draws a divider after a column with no title (the tick and tile column). Closed by TK7: `HeaderStyle::skip_untitled_edges(true)` with `draw_header_styled`.
 - `overlay::dialog_card` takes a height from the caller and the dialog body does not scroll. The
   confirmation is 622 high. At Purge's smallest window (760 by 520) it would not fit.
 - `flyout` takes its content size from the caller. The example sets it by hand.
