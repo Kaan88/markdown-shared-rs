@@ -333,7 +333,7 @@ fn row_grounds(
         Background::Wash { top, bottom } => {
             mix(top, bottom, ((y - area.y) / area.h).clamp(0.0, 1.0))
         }
-        _ => pal.title,
+        Background::None => pal.title,
     };
     [row.y, row.bottom()].map(|y| {
         let ground = at(y);
@@ -890,7 +890,7 @@ impl Rail {
         match look.background {
             Background::Flat(c) => p.fill(area, c),
             Background::Wash { top, bottom } => p.gradient(area, 0.0, top, bottom, Along::Y, 1.0),
-            _ => {}
+            Background::None => {}
         }
         let clip = p.clip(area);
         let (fill, ink) = tokens::selected(pal, look.high_contrast);

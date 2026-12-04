@@ -33,7 +33,7 @@ fn old_draw(r: &Rail, p: &mut Painter, pal: &Palette, area: Rect, look: &Look) {
     match look.background {
         Background::Flat(c) => p.fill(area, c),
         Background::Wash { top, bottom } => p.gradient(area, 0.0, top, bottom, Along::Y, 1.0),
-        _ => {}
+        Background::None => {}
     }
     let clip = p.clip(area);
     let (fill, ink) = tokens::selected(pal, look.high_contrast);

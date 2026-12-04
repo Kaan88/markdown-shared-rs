@@ -548,8 +548,7 @@ manifest test reads the update manifest as mdedit 1.0.6 does. It is not a pin to
 
 The app pins are separate: mdmix's `g6-gui` pins `48eedb8` (since `27c7d36` on `f/g0-proto`,
 mdmix#9), Purge's UI pins `8c864dc` (at `36116bf` on `ui/rust`), and Claude Switch's UI pins
-`48eedb8` (at `deefd9d`). None of those pins is inherited by the libraries in the table, which those two moves
-did not change. Bumps of mdhub, Claude Switch and mdmix to `7613c96` are open (mdhub#13,
+`48eedb8` (at `deefd9d`). None of those pins is inherited by the libraries in the table. Bumps of mdhub, Claude Switch and mdmix to `7613c96` are open (mdhub#13,
 claude-switch#6, mdmix#10); their rows above stay as they are until those merge. Barbican, now [mdmail](https://github.com/Kaan88/mdmail), has no separate Rust library or
 toolkit pin on the `main` surveyed. [Sözlük](https://github.com/Kaan88/tdk-sozluk-rs), an app with
 no reusable crate, pins `0ac71897ed1158e97754e056751fb8fb99146150` on its `main`
