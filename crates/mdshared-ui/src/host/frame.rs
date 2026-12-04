@@ -218,17 +218,20 @@ pub(super) fn wants_frame(hidden: bool, damage: &Damage) -> bool {
 }
 
 /// When the loop must wake next: the earliest of the animator's and one-shot deadlines
-/// ([`Deadlines::next`]) and the earliest named timer. A hidden window leaves out the
+/// ([`Deadlines::next`]), the earliest named timer and the earliest cover expiry. A hidden window leaves out the
 /// animator's deadline inside `Deadlines::next`; named timers always count.
 pub(super) fn next_wake(
     deadlines: &Deadlines,
     timers: &NamedTimers,
     hidden: bool,
+    cover: Option<Instant>,
 ) -> Option<Instant> {
-    match (deadlines.next(hidden), timers.next()) {
-        (Some(a), Some(b)) => Some(a.min(b)),
-        (a, b) => a.or(b),
-    }
+    deadlines
+        .next(hidden)
+        .into_iter()
+        .chain(timers.next())
+        .chain(cover)
+        .min()
 }
 
 /// Whether the window can be seen: not covered (winit's `Occluded`, which winit 0.30 sends on

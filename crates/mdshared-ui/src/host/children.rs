@@ -34,7 +34,7 @@ use covers::exposed;
 /// child registered with a host that started after it.
 static LAST_ID: AtomicU64 = AtomicU64::new(0);
 
-struct Child {
+struct Child<T> {
     id: Id,
     native: NativeChild,
     adapter: Option<Rc<dyn SetBounds>>,
@@ -44,18 +44,33 @@ struct Child {
     /// Set during a frame's draw to keep [`PresentOrder::MoveThenPresent`] for that frame's
     /// plan only; `plan` clears it.
     keep_once: bool,
-    cover: Cover<NativeCover>,
+    cover: Cover<T>,
 }
 
-pub(super) struct Children {
+pub(super) struct Children<T = NativeCover> {
     enabled: bool,
-    children: Vec<Child>,
+    children: Vec<Child<T>>,
     can_cover: bool,
     exposed_cover: Option<DeviceRect>,
 }
 
 impl Children {
     pub(super) fn new(enabled: bool) -> Self {
+        Self::empty(enabled)
+    }
+
+    pub(super) fn apply_plan(&mut self, plan: Plan) {
+        self.apply_plan_with(plan, NativeChild::apply);
+    }
+
+    #[cfg(test)]
+    pub(super) fn with_fakes(n: usize) -> Self {
+        Self::fake_children(n)
+    }
+}
+
+impl<T> Children<T> {
+    fn empty(enabled: bool) -> Self {
         Self {
             enabled,
             children: Vec::new(),
@@ -272,7 +287,11 @@ impl Children {
 
     /// Moves the children as `plan` says, in registration order. A failed move records no
     /// placement, so a later frame tries again.
-    pub(super) fn apply_plan(&mut self, plan: Plan) {
+    fn apply_plan_with(
+        &mut self,
+        plan: Plan,
+        apply: impl Fn(NativeChild, Placement, bool, Option<&dyn SetBounds>, bool) -> bool,
+    ) {
         for (i, placement) in plan.changes {
             let Some(child) = self.children.get_mut(i) else {
                 continue;
@@ -281,10 +300,14 @@ impl Children {
             // A child whose strip was just written must not have its old pixels copied to
             // its new place: the strip is part of them.
             let copy = plan.reveal.copy_bits(i);
-            child.frame.applied = child
-                .native
-                .apply(placement, was_visible, child.adapter.as_deref(), copy)
-                .then_some(placement);
+            child.frame.applied = apply(
+                child.native,
+                placement,
+                was_visible,
+                child.adapter.as_deref(),
+                copy,
+            )
+            .then_some(placement);
             if child.frame.applied.is_none()
                 || (child.cover.deadline().is_some() && !child.native.is_visible())
             {
@@ -295,8 +318,8 @@ impl Children {
 
     /// A list of `n` children that name no window: enough to plan with, not to place.
     #[cfg(test)]
-    pub(super) fn with_fakes(n: usize) -> Self {
-        let mut c = Self::new(false);
+    fn fake_children(n: usize) -> Self {
+        let mut c = Self::empty(false);
         for k in 0..n {
             let id = c.issue().expect("an id");
             c.children.push(Child {
@@ -310,22 +333,6 @@ impl Children {
             });
         }
         c
-    }
-
-    #[cfg(test)]
-    pub(super) fn with_fake_adapters(n: usize) -> Self {
-        struct Adapter;
-        impl SetBounds for Adapter {
-            fn set_device_bounds(&self, _: DeviceBounds) -> bool {
-                unreachable!("planning does not call the adapter")
-            }
-        }
-
-        let mut children = Self::with_fakes(n);
-        for child in &mut children.children {
-            child.adapter = Some(Rc::new(Adapter));
-        }
-        children
     }
 
     #[cfg(test)]

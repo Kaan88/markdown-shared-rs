@@ -204,9 +204,8 @@ impl<M: 'static> Cx<'_, M> {
             return;
         }
         if !self.st.vis.app_hidden() {
-            self.st.vis.set_app_hidden(true);
+            self.st.children.hide_parent(&mut self.st.vis);
             self.st.show = false;
-            self.st.children.cancel_covers();
             let window = self.window;
             super::run::quietly(self.st.background, || window.set_visible(false));
             // A window that is not on screen has no keyboard.

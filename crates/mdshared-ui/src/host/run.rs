@@ -18,7 +18,7 @@ use super::children::{Children, Plan};
 use super::cx::{Cx, Shared};
 use super::file_drop::{DropBatch, read_point};
 use super::frame::{
-    Damage, Deadlines, Release, Visibility, let_go, minimized, next_wake, present, wants_frame,
+    Damage, Deadlines, Release, Visibility, let_go, minimized, present, wants_frame,
 };
 use super::input::{
     Clicks, Held, button, clean_scale, click_slop, count_press, key, logical, wheel,
@@ -931,6 +931,7 @@ impl<A: App> Host<A> {
     /// the application is not told.
     fn reduce(&mut self, now: Instant, event: WindowEvent) -> Option<Event> {
         let window = self.win.as_ref()?.window.clone();
+        self.st.children.cover_window_event(&event);
         let scale = self.st.scale;
         if self.child_focus.flush_before_input()
             && matches!(
@@ -963,7 +964,6 @@ impl<A: App> Host<A> {
                 return None;
             }
             WindowEvent::Resized(_) => {
-                self.st.children.cancel_covers();
                 self.read_window();
                 if self.st.vis.hidden() {
                     // Minimized or covered: nothing to lay out, and the size kept is the last
@@ -1001,9 +1001,6 @@ impl<A: App> Host<A> {
                 }
             }
             WindowEvent::Occluded(occluded) => {
-                if occluded {
-                    self.st.children.cancel_covers();
-                }
                 if self.st.vis.set_occluded(occluded) {
                     self.st.damage.all();
                 }
@@ -1315,8 +1312,6 @@ impl<A: App> ApplicationHandler<Wake<A::Message>> for Host<A> {
             self.call(now, |app, cx| app.event(cx, Event::FilesDropped(drop)));
         }
         let hidden = self.st.vis.hidden();
-        self.st.children.maintain_covers(now);
-        self.repaint_released_covers();
         let due = self.st.deadlines.take_due(now, hidden);
         if due.anim {
             let moving = self.st.animated.take();
@@ -1373,6 +1368,11 @@ impl<A: App> ApplicationHandler<Wake<A::Message>> for Host<A> {
         }
         // An application that hid or showed the window in a timer callback changed this.
         let hidden = self.st.vis.hidden();
+        let next =
+            self.st
+                .children
+                .before_wait(Instant::now(), &self.st.deadlines, &self.timers, hidden);
+        self.repaint_released_covers();
         if wants_frame(hidden, &self.st.damage)
             && !self.requested
             && let Some(win) = self.win.as_ref()
@@ -1380,10 +1380,6 @@ impl<A: App> ApplicationHandler<Wake<A::Message>> for Host<A> {
             self.requested = true;
             win.window.request_redraw();
         }
-        let next = next_wake(&self.st.deadlines, &self.timers, hidden)
-            .into_iter()
-            .chain(self.st.children.cover_deadline())
-            .min();
         el.set_control_flow(match next {
             Some(t) => ControlFlow::WaitUntil(t),
             None => ControlFlow::Wait,

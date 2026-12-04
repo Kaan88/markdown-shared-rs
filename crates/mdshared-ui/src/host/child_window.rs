@@ -63,9 +63,10 @@ pub struct CoverUntilReady {
 
 impl CoverUntilReady {
     /// Sets the time allowed for the child to draw before the host releases the cover.
-    /// Zero disables the cover. The duration applies to subsequent moves.
+    /// Zero disables the cover. Durations above one second are clamped to one second.
+    /// The duration applies to subsequent moves.
     pub fn with_timeout(mut self, timeout: Duration) -> Self {
-        self.timeout = timeout;
+        self.timeout = timeout.min(Duration::from_secs(1));
         self
     }
 }

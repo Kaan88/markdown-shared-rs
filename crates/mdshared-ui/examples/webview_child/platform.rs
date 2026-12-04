@@ -15,6 +15,7 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
 use windows::Win32::System::Com::StructuredStorage::CreateStreamOnHGlobal;
 use windows::Win32::System::Com::{IStream, STATFLAG_NONAME, STREAM_SEEK_SET};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, POINT, RECT};
+use windows_sys::Win32::Graphics::Dwm::DwmFlush;
 use windows_sys::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CAPTUREBLT, ClientToScreen, CreateCompatibleDC,
     CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject, GdiFlush, GetDC, HDC,
@@ -33,6 +34,11 @@ use winit::window::Window;
 
 /// A native window handle, as windows-sys names it.
 pub(super) type Hwnd = HWND;
+
+pub(super) fn composition_ready() -> bool {
+    // SAFETY: DwmFlush takes no arguments and waits for submitted compositor changes.
+    unsafe { DwmFlush() >= 0 }
+}
 
 /// `PrintWindow`'s flags, as the host's capture uses them.
 pub(super) const PW_CLIENTONLY: u32 = 1;

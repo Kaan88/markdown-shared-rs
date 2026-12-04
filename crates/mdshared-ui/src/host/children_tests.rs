@@ -2,6 +2,23 @@
 
 use super::*;
 
+impl Children {
+    pub(in crate::host) fn with_fake_adapters(n: usize) -> Self {
+        struct Adapter;
+        impl SetBounds for Adapter {
+            fn set_device_bounds(&self, _: DeviceBounds) -> bool {
+                unreachable!("planning does not call the adapter")
+            }
+        }
+
+        let mut children = Self::with_fakes(n);
+        for child in &mut children.children {
+            child.adapter = Some(Rc::new(Adapter));
+        }
+        children
+    }
+}
+
 fn shown(x: i32, y: i32, width: i32, height: i32) -> Placement {
     Placement::Shown(DeviceBounds {
         x,

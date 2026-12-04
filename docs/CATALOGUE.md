@@ -141,7 +141,7 @@ motion ([ANIMATION.md](ANIMATION.md)).
 - **Host a window:** [`host`](#platform-mdshared-ui) (feature `host`, one window).
 - **Give back memory while the window is minimized or in the tray:** the [`host`](#platform-mdshared-ui)'s `Config::release_when_hidden`; with a loop of your own, [`Gfx::release_caches`](#painting-mdshared-ui-mdshared-text) and your own bitmap and surface.
 - **Place a native child in that window or freeze it under an overlay:** [`child_window`](#platform-mdshared-ui) and the host (Windows, feature `host`). Any child can opt in to refreshing exposed strips with `PresentOrder::RevealWithStrips`.
-- **Keep a Windows native child's old picture visible while it redraws after a move:** [`child_window::CoverUntilReady`](#platform-mdshared-ui) with `Cx::set_child_cover`, `child_cover_target` and `child_ready`. The host also releases the cover on a deadline. [Feature notes](features/barbican-child-cover.md).
+- **Keep a Windows native child's old picture visible while it redraws after a move:** [`child_window::CoverUntilReady`](#platform-mdshared-ui) with `Cx::set_child_cover`, `child_cover_target` and `child_ready`. The host reuses a cover that still fits and limits how long a burst of moves can freeze the reader. [Feature notes](features/barbican-child-cover.md).
 - **Give a window frosted chrome:** [`frost`](#platform-mdshared-ui) (the host supports it on Windows).
 
 ## Painting (`mdshared-ui`, `mdshared-text`)

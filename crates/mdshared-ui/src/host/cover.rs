@@ -1,7 +1,7 @@
 //! The lifetime and device rectangle of one child's cover. The host supplies the time and
 //! owns the native operations. This module does no window work and holds no application callback.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use crate::child_window::{CoverTicket, CoverUntilReady, DeviceBounds, Id, Placement};
 
@@ -24,12 +24,15 @@ pub(super) struct Cover<T> {
     option: Option<CoverUntilReady>,
     active: Option<Active<T>>,
     serial: u64,
+    quiet_until: Option<Instant>,
 }
 
 struct Active<T> {
     ticket: CoverTicket,
     request: Request,
     deadline: Instant,
+    limit: Instant,
+    interval: Duration,
     window: T,
 }
 
@@ -39,6 +42,7 @@ impl<T> Default for Cover<T> {
             option: None,
             active: None,
             serial: 0,
+            quiet_until: None,
         }
     }
 }
@@ -47,6 +51,7 @@ impl<T> Cover<T> {
     pub(super) fn configure(&mut self, option: Option<CoverUntilReady>) -> Option<DeviceRect> {
         self.option = option.filter(|o| !o.timeout.is_zero());
         if self.option.is_none() {
+            self.quiet_until = None;
             self.clear()
         } else {
             None
@@ -84,16 +89,16 @@ impl<T> Cover<T> {
         now: Instant,
         window: T,
     ) -> Option<DeviceRect> {
+        let previous = self.active.as_ref().map(|a| (a.limit, a.interval));
         let released = self.clear();
-        if let Some((serial, deadline)) = self
-            .option
-            .and_then(|o| self.serial.checked_add(1).zip(now.checked_add(o.timeout)))
-        {
+        if let Some((serial, deadline, limit, interval)) = self.timing(now, previous) {
             self.serial = serial;
             self.active = Some(Active {
                 ticket: CoverTicket(id, serial),
                 request,
                 deadline,
+                limit,
+                interval,
                 window,
             });
         } else {
@@ -114,6 +119,56 @@ impl<T> Cover<T> {
         self.active.as_ref().map(|a| &a.window)
     }
 
+    /// After a burst reaches its limit, wait for one timeout without another move.
+    pub(super) fn allow_move(&mut self, now: Instant) -> bool {
+        if self.quiet_until.is_some_and(|at| now < at) {
+            self.quiet_until = self.option.and_then(|o| now.checked_add(o.timeout));
+            false
+        } else {
+            self.quiet_until = None;
+            true
+        }
+    }
+
+    pub(super) fn contains(&self, area: DeviceRect) -> bool {
+        self.active
+            .as_ref()
+            .is_some_and(|a| union(a.request.area, area) == a.request.area)
+    }
+
+    /// Keep the same native window and picture, but acknowledge only the new target.
+    pub(super) fn retarget(
+        &mut self,
+        id: Id,
+        target: DeviceBounds,
+        now: Instant,
+    ) -> Option<DeviceRect> {
+        let a = self.active.as_ref()?;
+        let Some((serial, deadline, _, _)) = self.timing(now, Some((a.limit, a.interval))) else {
+            return self.clear();
+        };
+        let active = self.active.as_mut().expect("the cover is still active");
+        self.serial = serial;
+        active.ticket = CoverTicket(id, serial);
+        active.request.target = target;
+        active.deadline = deadline;
+        None
+    }
+
+    fn timing(
+        &self,
+        now: Instant,
+        previous: Option<(Instant, Duration)>,
+    ) -> Option<(u64, Instant, Instant, Duration)> {
+        let interval = self.option?.timeout;
+        let (limit, burst_interval) = match previous {
+            Some(previous) => previous,
+            None => (now.checked_add(interval * 3)?, interval),
+        };
+        let deadline = now.checked_add(interval)?.min(limit);
+        Some((self.serial.checked_add(1)?, deadline, limit, burst_interval))
+    }
+
     pub(super) fn ready(&mut self, ticket: CoverTicket) -> Option<DeviceRect> {
         if self.target().is_some_and(|(active, _)| active == ticket) {
             self.clear()
@@ -127,11 +182,22 @@ impl<T> Cover<T> {
         now: Instant,
         is_visible: impl FnOnce() -> bool,
     ) -> Option<DeviceRect> {
-        if self.deadline().is_some_and(|at| now >= at || !is_visible()) {
+        if self.active.as_ref().is_some_and(|a| now >= a.limit) {
+            self.quiet_until = self
+                .active
+                .as_ref()
+                .and_then(|a| now.checked_add(a.interval));
+            self.clear()
+        } else if self.deadline().is_some_and(|at| now >= at || !is_visible()) {
             self.clear()
         } else {
             None
         }
+    }
+
+    pub(super) fn cancel(&mut self) -> Option<DeviceRect> {
+        self.quiet_until = None;
+        self.clear()
     }
 
     pub(super) fn clear(&mut self) -> Option<DeviceRect> {
@@ -147,6 +213,16 @@ mod tests {
     use std::time::Duration;
 
     const ID: Id = Id(7);
+
+    #[test]
+    fn an_extreme_timeout_is_clamped_and_still_starts_a_cover() {
+        let mut cover = Cover::default();
+        cover.configure(Some(CoverUntilReady::default().with_timeout(Duration::MAX)));
+        let request = request(&cover);
+        let now = ManualClock::new().now();
+        cover.start(ID, request, now, ());
+        assert_eq!(cover.deadline(), Some(now + Duration::from_secs(1)));
+    }
     const OLD: DeviceBounds = DeviceBounds {
         x: -4,
         y: 6,
