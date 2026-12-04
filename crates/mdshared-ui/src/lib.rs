@@ -103,6 +103,7 @@ pub mod textarea;
 pub mod textfield;
 pub mod theme;
 pub mod thumbs;
+pub mod timeline;
 pub mod toggle;
 pub mod tokenfield;
 pub mod tokens;

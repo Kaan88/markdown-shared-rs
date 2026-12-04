@@ -64,7 +64,7 @@ The example draws these itself from boxes, lines and text.
 - A determinate ring. `Painter::arc` draws it, but there is no widget.
 - A bar split into several colours (the verdict bar).
 - A small size bar inside a list cell.
-- A timeline strip.
+- A timeline strip. Closed by TK22: `timeline` ([features/tk22-timeline-strip.md](features/tk22-timeline-strip.md)); the example's own hand-drawn strip is left as it was.
 - The program tile with an initial.
 - Wrapping a path at a backslash. The paths and commands in the details cards are `seltext` with
   `Wrap::Anywhere`: a word too wide for the card breaks where the card ends, which can be inside
