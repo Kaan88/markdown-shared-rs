@@ -642,6 +642,13 @@ pub fn menu_button(label: &str, author: &str, r: Rect, open: bool, disabled: boo
     n
 }
 
+/// A picture that is described rather than operated: a stacked bar (`controls::stackbar`),
+/// named by `label`, which a caller makes with `stackbar::describe`. It has no value and no
+/// children, so a reader says the label and the bar is not a stop.
+pub fn image(label: &str, author: &str, r: Rect) -> Node {
+    named(Role::Image, label, author, r)
+}
+
 /// A progress bar (`slider::draw_progress`): UIA RangeValue from 0 to 100. `None` is an
 /// indeterminate bar, which has no value. The fraction is clamped to 0..=1, and NaN counts as 0.
 pub fn progress(label: &str, author: &str, r: Rect, fraction: Option<f32>) -> Node {
@@ -728,6 +735,9 @@ pub fn tab_list(label: &str, author: &str, r: Rect, children: Vec<NodeId>) -> No
 
 /// One tab: UIA SelectionItem. `position` is its place among the [`tab_list`]'s children, 0 for
 /// the first; UIA's PositionInSet is one more, and the SizeOfSet comes from the tab list.
+///
+/// A count shown beside the label ([`crate::segments::Segment::count_text`]) is the node's
+/// description, set with [`Node::set_description`]; the name stays the bare label.
 pub fn tab(label: &str, author: &str, r: Rect, selected: bool, position: usize) -> Node {
     let mut n = named(Role::Tab, label, author, r);
     n.set_position_in_set(position);
