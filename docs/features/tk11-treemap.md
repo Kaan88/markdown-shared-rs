@@ -141,3 +141,31 @@ light, dark and both contrast themes at 100% and 150%.
 Not run: Linux and macOS (CI only); a UIA client or Narrator against `tile_list` (the tree is
 tested as data); the mockup rendered beside the sheets (compared by test against a copy of its
 algorithm, not by eye). **Not seen by a person.**
+
+## TK-11b: two opt-in tile looks
+
+Purge's preview showed two things, and both are builder methods of `TileLook` that default to
+off, so `draw_tile` draws what it drew before unless an application calls them (the rule against
+changing what an existing function draws).
+
+- `band_line_inside_only(true)`: the band's one-device-pixel top line (white at 53%, or `text`
+  under high contrast) is drawn only when the band starts more than half a device pixel under the
+  tile's top. A fully hatched tile (`hatch(1.0)`) had that line along its own top edge, which read
+  as a hard light edge; now the line only marks where the estimate starts. Under high contrast the
+  same rule holds: the `text` outline already marks the edge, so a full band gets no line of its
+  own there. A bool method, not an enum, matches `hover` and `selected` and leaves room for no
+  third state.
+- `inspected(true)`: the mockup's `outline: 2px` in the accent, over the tile's whole rectangle
+  (the box the caller passes, so the leaf's card edge is inside it), following the corner radius,
+  2 logical px (2 device px at 100%, 3 at 150%). The colour is `pal.accent` in every palette,
+  which is also the colour of the selected ring under high contrast. It is drawn after the hover
+  and selected rings at the same place and width, so it covers them and in effect replaces them;
+  the label is inset and untouched.
+
+Verified, on Windows (release): `cargo test --release -p mdshared-ui --lib treemap`. The digests
+of 72 old-style drawings (4 palettes, scales 1 and 1.5, hatch 0, 0.3 and 1, hover or selected, with
+label and value) taken before the change are pinned and equal after it; a full band has no light top
+row and only that row changes; a partial band is identical with the option on in every palette; the
+ring has the accent colour, is 2 and 3 device px wide, stays in the box and under the corner radius.
+The sheet marks Discord inspected and turns the first option on; the 150% light and hc-dark PNGs were
+looked at by the agent. Not seen by a person; Linux and macOS run only in CI.

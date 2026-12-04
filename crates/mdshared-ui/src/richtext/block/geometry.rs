@@ -152,6 +152,9 @@ pub struct RichBlock {
     /// What `Ink::Text` and `Ink::Link` resolved to when the block was shaped, for the
     /// decorations the drawing adds.
     pub(super) colours: (Rgb, Rgb),
+    /// What an input method's preedit adds, for a block made by `RichLayouts::compose`: with it,
+    /// `text`, `len`, `lines` and `boxes` are the shaped text's and the public queries map.
+    pub(super) composed: Option<Box<super::compose::Composed>>,
 }
 
 impl RichBlock {
@@ -171,6 +174,7 @@ impl RichBlock {
             width: 0.0,
             reference: (0.0, 0.0),
             colours: ([0; 3], [0; 3]),
+            composed: None,
         }
     }
 
@@ -187,24 +191,29 @@ impl RichBlock {
 
     /// The length of the block's text in bytes.
     pub fn text_len(&self) -> usize {
-        self.len
+        self.doc_len()
     }
 
     /// The lines, top to bottom. There is at least one unless the block could not be shaped, and
     /// a text that ends in a line break has a last, empty line after it.
     pub fn lines(&self) -> &[LineMetrics] {
-        &self.lines
+        self.doc_lines()
     }
 
     /// The inline boxes that were placed, sorted by their position in the text.
     pub fn boxes(&self) -> &[PlacedBox] {
-        &self.boxes
+        self.doc_boxes()
     }
 
     /// The index of the line `caret` is on: at a wrap, the earlier line for an upstream caret
     /// and the later one for a downstream caret; at a line break, the line the break ends; an
     /// offset past the text is on the last line. 0 for a block with no lines.
     pub fn line_of(&self, caret: Caret) -> usize {
+        self.line_of_d(self.disp(caret))
+    }
+
+    /// [`line_of`](Self::line_of) for a caret in the shaped text.
+    pub(super) fn line_of_d(&self, caret: Caret) -> usize {
         let n = self.lines.len();
         for (k, l) in self.lines.iter().enumerate() {
             let before_end = caret.offset < l.range.end;
@@ -231,6 +240,10 @@ impl RichBlock {
     /// [`Affinity::Upstream`] and a line that ends in a break is hit before the break. NaN
     /// coordinates hit the last line's end or the first cell, never panic.
     pub fn hit_test(&self, x: f32, y: f32) -> Caret {
+        self.model(self.hit_test_d(x, y))
+    }
+
+    fn hit_test_d(&self, x: f32, y: f32) -> Caret {
         let k = self.line_at(y);
         let (Some(line), Some(cells)) = (self.lines.get(k), self.cells.get(k)) else {
             return Caret::default();
@@ -259,6 +272,16 @@ impl RichBlock {
     /// line break. Unlike [`hit_test`](Self::hit_test) it never rounds to a stop, so it says
     /// whether a click landed on a link or an image.
     pub fn hit_exact(&self, x: f32, y: f32) -> Option<Inside> {
+        match self.hit_exact_d(x, y)? {
+            Inside::Text { offset, link } => Some(Inside::Text {
+                offset: self.model_off(offset),
+                link,
+            }),
+            other => Some(other),
+        }
+    }
+
+    fn hit_exact_d(&self, x: f32, y: f32) -> Option<Inside> {
         if !(y >= 0.0 && y < self.height) {
             return None;
         }
@@ -330,11 +353,12 @@ impl RichBlock {
         if self.lines.is_empty() {
             return Rect::new(0.0, 0.0, w, 0.0);
         }
+        let caret = self.disp_for_caret(caret);
         let caret = Caret {
             offset: caret.offset.min(self.len),
             ..caret
         };
-        let k = self.line_of(caret);
+        let k = self.line_of_d(caret);
         let line = &self.lines[k];
         let x = self.cells[k].x(self.stop(k, caret));
         let beside_box = self.boxes.iter().find(|b| match caret.affinity {
@@ -361,11 +385,12 @@ impl RichBlock {
         if self.lines.is_empty() {
             return Rect::new(0.0, 0.0, w, 0.0);
         }
+        let caret = self.disp_for_caret(caret);
         let caret = Caret {
             offset: caret.offset.min(self.len),
             ..caret
         };
-        let k = self.line_of(caret);
+        let k = self.line_of_d(caret);
         let line = &self.lines[k];
         Rect::new(
             self.cells[k].x(self.stop(k, caret)),
@@ -387,7 +412,10 @@ impl RichBlock {
     }
 
     fn rects_of(&self, range: &Range<usize>) -> Vec<RangeRect> {
-        let (start, end) = (range.start, range.end.min(self.len));
+        let (start, end) = (
+            self.disp_off(range.start),
+            self.disp_off(range.end).min(self.len),
+        );
         let mut out = Vec::new();
         if start >= end {
             return out;

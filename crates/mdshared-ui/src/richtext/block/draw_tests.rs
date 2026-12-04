@@ -17,6 +17,7 @@ const RED: Rgb = [200, 0, 0];
 const COLOURS: BlockColors = BlockColors {
     selection: SEL,
     caret: [0, 0, 255],
+    preedit: [0, 0, 255],
 };
 
 fn at(bmp: &Bitmap, x: i32, y: i32) -> Rgb {

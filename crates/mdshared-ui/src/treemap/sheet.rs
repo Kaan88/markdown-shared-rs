@@ -125,7 +125,7 @@ fn sheet(pal: &Palette, hc: bool, scale: f32) -> Bitmap {
         .group_below(0.012)
         .snap(f64::from(1.0 / scale) as f32);
     let tiles = layout(map.inset(1.5), &items, &opts);
-    let (selected, hovered, focused) = (12usize, 21usize, 20usize);
+    let (selected, hovered, focused, inspected) = (12usize, 21usize, 20usize, 3usize);
     for t in &tiles {
         let (name, fill, hatch, label, value);
         match t.key {
@@ -151,6 +151,8 @@ fn sheet(pal: &Palette, hc: bool, scale: f32) -> Bitmap {
             .value(&value)
             .hover(t.key == Some(hovered))
             .selected(t.key == Some(selected))
+            .inspected(t.key == Some(inspected))
+            .band_line_inside_only(true)
             .high_contrast(hc)
             .min_label_share(0.09);
         draw_tile(&mut p, pal, t, &look);

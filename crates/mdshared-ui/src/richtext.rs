@@ -25,6 +25,7 @@ use std::ops::Range;
 
 pub mod block;
 mod helpers;
+pub mod ime;
 
 pub use helpers::{BoxAt, draw_decorations, inline_boxes, lines};
 
