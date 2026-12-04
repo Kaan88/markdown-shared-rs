@@ -57,7 +57,13 @@ impl Vertical {
     /// Try the hinted Y coordinates with the exact unhinted X coordinates. Matching commands and
     /// nearby X coordinates are a geometric check, not proof of point identity. Keep the linear
     /// path untouched until the candidate passes the movement, bounds and raster-size checks.
-    pub(super) fn fit(&mut self, size: f32, format: Format, offset: Vector) -> Option<Image> {
+    pub(super) fn fit(
+        &mut self,
+        size: f32,
+        format: Format,
+        offset: Vector,
+        shear: f32,
+    ) -> Option<Image> {
         let linear = self.linear.points();
         let path = &mut self.hinter.path;
         let hinted = &mut path.points;
@@ -79,9 +85,25 @@ impl Vertical {
         for (hinted, linear) in hinted.iter_mut().zip(linear) {
             hinted.x = linear.x;
         }
+        // The slant goes on after the fit: it moves x only, in proportion to the fitted y.
+        if shear != 0.0 {
+            for p in hinted.iter_mut() {
+                p.x += p.y * shear;
+            }
+        }
         let image = render_outline(hinted, &path.verbs, &mut self.scratch, format, offset)?;
         self.linear.points_mut().copy_from_slice(hinted);
         Some(image)
+    }
+
+    /// Slants the outline in `linear` right by `shear` (the tangent of the angle) per unit of
+    /// height, about the baseline. Zero changes nothing.
+    pub(super) fn shear(&mut self, shear: f32) {
+        if shear != 0.0 {
+            for p in self.linear.points_mut() {
+                p.x += p.y * shear;
+            }
+        }
     }
 
     /// Widens the outline in `linear` by `width` device px horizontally, for the comparison

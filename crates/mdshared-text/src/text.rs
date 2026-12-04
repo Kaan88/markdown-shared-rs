@@ -148,6 +148,9 @@ struct Key {
     size: u32,
     sub: u8,
     coords: u64,
+    /// The synthetic slant parley asks for, in whole degrees (0 for upright text and for faces
+    /// that have a real italic): the outline is sheared right by this angle, advances untouched.
+    skew: i8,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -423,15 +426,24 @@ impl TextEngine {
         let image = if color.is_some() {
             color
         } else if unhinted.scale_outline_into(key.glyph, &mut self.vertical.linear) {
+            let shear = if key.skew == 0 {
+                0.0
+            } else {
+                f32::from(key.skew).to_radians().tan()
+            };
             let fitted = if can_hint_at_size(font_ref, size)
                 && self
                     .vertical
                     .draw_hinted(font_ref, font.index, key.glyph, size, coords)
             {
-                self.vertical.fit(size, format, offset)
+                self.vertical.fit(size, format, offset, shear)
             } else {
                 None
             };
+            if fitted.is_none() {
+                // Upright (shear 0) leaves the outline alone.
+                self.vertical.shear(shear);
+            }
             if darken > 0.0 {
                 // After a successful fit `linear` holds the fitted outline: widen that one.
                 self.vertical.darken(darken);
@@ -626,6 +638,13 @@ impl TextEngine {
                 let coord_hash = coords.iter().fold(0u64, |h, c| {
                     (h ^ (c.to_bits() as u16 as u64)).wrapping_mul(0x0000_0100_0000_01b3)
                 });
+                // Parley's own suggestion for a requested italic the face lacks. Clamped so a
+                // wild value cannot make an outline that the rasterisers refuse.
+                let skew = glyph_run
+                    .run()
+                    .synthesis()
+                    .skew()
+                    .map_or(0, |d| d.round().clamp(-45.0, 45.0) as i8);
                 let own = glyph_run.style().brush;
                 let brush = tint.map_or(own, |c| [c[0], c[1], c[2], own[3]]);
                 let shift = baseline_shift(brush, size);
@@ -648,6 +667,7 @@ impl TextEngine {
                         size: size.to_bits(),
                         sub,
                         coords: coord_hash,
+                        skew,
                     };
                     self.tick += 1;
                     let tick = self.tick;
@@ -722,7 +742,9 @@ fn raster_native(
 ) -> Option<Entry> {
     let coords: Vec<i16> = coords.collect();
     let x = f32::from(key.sub & 3) / 4.0;
-    let glyph = directwrite::rasterize(font, &coords, key.coords, key.glyph, size, x, subpixel)?;
+    let glyph = directwrite::rasterize_slanted(
+        font, &coords, key.coords, key.glyph, size, x, subpixel, key.skew,
+    )?;
     let native = match blends.iter().position(|b| *b == glyph.blend) {
         Some(i) => i,
         None if blends.len() < usize::from(u8::MAX) => {
@@ -921,6 +943,7 @@ mod tests {
         let size = 32.0_f32;
         let entry = engine.raster(
             Key {
+                skew: 0,
                 font: font.data.id(),
                 index: 0,
                 glyph,
