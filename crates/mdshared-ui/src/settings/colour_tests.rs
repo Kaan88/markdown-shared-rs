@@ -1010,3 +1010,48 @@ fn an_explicit_apply_of_the_same_colour_is_reported_and_a_dismissal_is_not() {
     assert_eq!(f.colour_open(), None);
     assert_eq!(f.take_colour_applied(), None);
 }
+
+#[test]
+fn review_minor_repeated_escape_after_closing_the_colour_picker_is_consumed() {
+    let (mut f, _) = opened(ACCENT);
+    assert_eq!(
+        f.key_with_repeat(&KeyName::Escape, NONE, None, false),
+        Outcome::Redraw
+    );
+    assert_eq!(f.colour_open(), None);
+    assert_eq!(
+        f.key_with_repeat(&KeyName::Escape, NONE, None, true),
+        Outcome::None
+    );
+    assert_eq!(
+        f.key_with_repeat(&KeyName::Escape, NONE, None, false),
+        Outcome::Closed
+    );
+}
+
+#[test]
+fn review_minor_repeated_escape_after_closing_a_choice_list_is_consumed() {
+    let mut f = Form::new(
+        "Choice",
+        vec![Row::choice(99, "Choice", &["A", "B", "C"], 0)],
+    );
+    assert!(f.focus_row(99));
+    assert_eq!(
+        f.key_with_repeat(&KeyName::Enter, NONE, None, false),
+        Outcome::Redraw
+    );
+    assert!(f.menu.is_some());
+    assert_eq!(
+        f.key_with_repeat(&KeyName::Escape, NONE, None, false),
+        Outcome::Redraw
+    );
+    assert!(f.menu.is_none());
+    assert_eq!(
+        f.key_with_repeat(&KeyName::Escape, NONE, None, true),
+        Outcome::None
+    );
+    assert_eq!(
+        f.key_with_repeat(&KeyName::Escape, NONE, None, false),
+        Outcome::Closed
+    );
+}

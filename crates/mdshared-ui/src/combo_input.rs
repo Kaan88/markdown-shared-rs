@@ -236,8 +236,10 @@ impl ComboBox {
                 return (InputOutcome::Taken, false);
             }
             Event::Key(k) if !k.repeat => self.swallow_escape = false,
-            Event::Press { .. } => {
-                self.swallow_release = None;
+            Event::Press { button, .. } => {
+                if self.swallow_release == Some(*button) {
+                    self.swallow_release = None;
+                }
                 self.swallow_escape = false;
             }
             Event::Release { button, .. } if self.swallow_release == Some(*button) => {

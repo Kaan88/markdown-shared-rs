@@ -554,6 +554,7 @@ impl Line {
     }
 }
 
+/// A NaN value gives the finite block minimum (with ordered, finite bounds), unlike `clamp`.
 fn text_bottom(value: f32, min: f32, max: f32) -> f32 {
     value.max(min).min(max)
 }
@@ -566,6 +567,7 @@ mod clamp_regression_tests {
         for value in [-5.0_f32, 0.0, 3.0, 10.0] {
             assert_eq!(text_bottom(value, 0.0, 5.0), value.clamp(0.0, 5.0));
         }
+        assert_eq!(text_bottom(f32::NAN, 0.0, 5.0), 0.0);
         assert_eq!(text_bottom(2.0, 5.0, 1.0), 1.0);
         assert_eq!(text_bottom(2.0, f32::NAN, 3.0), 2.0);
         assert_eq!(text_bottom(2.0, 0.0, f32::NAN), 2.0);

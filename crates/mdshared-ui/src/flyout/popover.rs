@@ -52,8 +52,8 @@
 //! Place the flyout every frame before a press is passed in ([`Flyout::place_in`], after
 //! [`Flyout::set_anchor`]): a press before the first placement is [`Outcome::Anchor`] on the
 //! anchor and [`Outcome::Outside`] elsewhere, as the card has no rectangle yet. A closed
-//! popover is kept, not dropped, until the dismissing release or `PressLost` and for as long as its exit is drawn (about 167 ms,
-//! `anim::fluent::EXIT`) and so that it can swallow the release of the press that closed it:
+//! popover is kept, not dropped, until the dismissing release or `PressLost` and for as long as
+//! its exit is drawn (about 167 ms, `anim::fluent::EXIT`), so it can swallow that release:
 //! while closed every press and key is [`Outcome::Unused`], [`route_pointer`](Popover::route_pointer)
 //! is not `over`, and only the two latches answer. F6 is not the popover's: while the focus
 //! scope is open [`Focus::next_group`](crate::focus::Focus::next_group) does nothing, so close
@@ -209,11 +209,18 @@ impl Popover {
     }
 
     /// A button-aware press, with the same policy as [`press`](Self::press). A consumed
-    /// dismissal remembers `button` for [`release_of`](Self::release_of).
+    /// dismissal remembers `button` for [`release_of`](Self::release_of). A different button
+    /// leaves a pending dismissal release in place.
     #[cfg(feature = "host")]
     pub fn press_of(&mut self, x: f32, y: f32, button: crate::host::Button) -> Outcome {
+        let pending = self
+            .release_button
+            .filter(|&b| self.swallow_release && b != button);
         let out = self.press(x, y);
-        if self.swallow_release {
+        if let Some(previous) = pending {
+            self.swallow_release = true;
+            self.release_button = Some(previous);
+        } else if self.swallow_release {
             self.release_button = Some(button);
         }
         out
@@ -297,6 +304,10 @@ impl Popover {
     /// coming): forgets the release it was waiting to swallow. Returns whether it was waiting
     /// for one.
     pub fn cancel(&mut self) -> bool {
+        #[cfg(feature = "host")]
+        {
+            self.release_button = None;
+        }
         std::mem::replace(&mut self.swallow_release, false)
     }
 
@@ -360,8 +371,10 @@ mod hosted {
                 }) => self.key(name, *repeat, inner_open),
                 Event::Focus(false) => self.focus_lost(),
                 Event::ChildFocus(Some(_)) => self.child_focus(),
-                Event::PressLost { .. } => {
-                    self.cancel();
+                Event::PressLost { button } => {
+                    if self.release_button.is_none_or(|b| b == *button) {
+                        self.cancel();
+                    }
                     Outcome::Unused
                 }
                 _ => Outcome::Unused,

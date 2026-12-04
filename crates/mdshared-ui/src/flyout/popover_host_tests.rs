@@ -154,7 +154,7 @@ fn host_other_events_and_keys_without_a_name_are_unused() {
 }
 
 #[test]
-fn a_dismissal_release_belongs_to_its_button_and_a_new_press_clears_it() {
+fn review_minor_a_different_press_keeps_the_dismissal_release() {
     let mut p = popover();
     p.route(&press(OUTSIDE), false);
     let right = Event::Release {
@@ -175,5 +175,43 @@ fn a_dismissal_release_belongs_to_its_button_and_a_new_press_clears_it() {
         },
         false,
     );
+    assert_eq!(p.route(&release(OUTSIDE), false), Outcome::Swallowed);
+    let mut p = popover();
+    p.route(&press(OUTSIDE), false);
+    p.route(&press(OUTSIDE), false);
     assert_eq!(p.route(&release(OUTSIDE), false), Outcome::Unused);
+}
+
+#[test]
+fn review_minor_press_lost_only_cancels_the_matching_button() {
+    let mut p = popover();
+    p.route(&press(OUTSIDE), false);
+    assert_eq!(
+        p.route(
+            &Event::PressLost {
+                button: Button::Right
+            },
+            false
+        ),
+        Outcome::Unused
+    );
+    assert_eq!(p.route(&release(OUTSIDE), false), Outcome::Swallowed);
+    let mut p = popover();
+    p.route(&press(OUTSIDE), false);
+    p.route(
+        &Event::PressLost {
+            button: Button::Left,
+        },
+        false,
+    );
+    assert_eq!(p.route(&release(OUTSIDE), false), Outcome::Unused);
+    let mut p = popover();
+    p.press(OUTSIDE.0, OUTSIDE.1);
+    p.route(
+        &Event::PressLost {
+            button: Button::Right,
+        },
+        false,
+    );
+    assert_eq!(p.release(), Outcome::Unused);
 }

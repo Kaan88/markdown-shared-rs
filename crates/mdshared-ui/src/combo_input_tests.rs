@@ -780,3 +780,26 @@ fn outside_dismissal_takes_the_matching_release_for_each_button() {
         );
     }
 }
+
+#[test]
+fn review_minor_a_different_press_keeps_the_dismissal_release() {
+    let mut r = Rig::new();
+    r.combo.open(FIELD);
+    assert_eq!(r.press((350.0, 350.0), Button::Left), InputOutcome::Redraw);
+    assert_eq!(r.press((350.0, 350.0), Button::Right), InputOutcome::Unused);
+    assert_eq!(
+        r.send(Event::Release {
+            x: 350.0,
+            y: 350.0,
+            button: Button::Right
+        }),
+        InputOutcome::Unused
+    );
+    assert_eq!(r.release((350.0, 350.0)), InputOutcome::Taken);
+    assert_eq!(r.release((350.0, 350.0)), InputOutcome::Unused);
+    let mut r = Rig::new();
+    r.combo.open(FIELD);
+    r.press((350.0, 350.0), Button::Left);
+    r.press((350.0, 350.0), Button::Left);
+    assert_eq!(r.release((350.0, 350.0)), InputOutcome::Unused);
+}
