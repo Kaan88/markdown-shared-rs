@@ -7,6 +7,7 @@ use super::{Area, AreaColors, TextArea};
 use crate::anim::{Animator, AsId};
 use crate::gfx::{Painter, Rect};
 use crate::theme::Palette;
+use crate::tokens::HighlightPair;
 
 impl TextArea {
     /// Draws the text in `area` (clipped to it): every match of the find query behind the text
@@ -28,6 +29,24 @@ impl TextArea {
         p: &mut Painter,
         area: Area,
         colors: &AreaColors,
+        focused: bool,
+        caret_on: bool,
+    ) -> Option<Rect> {
+        self.draw_highlighted(p, area, colors, None, focused, caret_on)
+    }
+
+    /// Draws exactly as [`draw`](Self::draw) does, except that with `highlight` (from
+    /// [`crate::tokens::highlight_pair`], `Some` under high contrast) the selection is drawn the
+    /// Windows way: an opaque fill in `highlight.fill`, the selected glyphs in `highlight.text`,
+    /// a selected line break as a sliver of the same fill, in place of `colors.selection` at 0.35
+    /// alpha. A find mark under the selection is covered by it. With `None` it is `draw`, pixel
+    /// for pixel.
+    pub fn draw_highlighted(
+        &mut self,
+        p: &mut Painter,
+        area: Area,
+        colors: &AreaColors,
+        highlight: Option<HighlightPair>,
         focused: bool,
         caret_on: bool,
     ) -> Option<Rect> {
@@ -79,33 +98,49 @@ impl TextArea {
                     });
                 }
             }
-            // The selection, with a sliver for a selected line break.
+            // The selection, with a sliver for a selected line break. Under high contrast it is
+            // laid over the text instead, opaque, with the glyphs drawn again in its ink.
+            let mut covered = Vec::new();
             if focused && !sel.is_empty() {
                 let (a, b) = (sel.start.max(range.start), sel.end.min(range.end));
                 if a < b {
                     let (da, db) = (s.display_from(a), s.display(b));
                     for l in &s.lines {
                         l.cells.spans(da..db, |sp| {
-                            p.fill_a(
-                                Rect::new(ox + sp.start, top + l.y, sp.end - sp.start, l.h),
-                                colors.selection,
-                                0.35,
-                            );
+                            let r = Rect::new(ox + sp.start, top + l.y, sp.end - sp.start, l.h);
+                            if highlight.is_some() {
+                                covered.push(r);
+                            } else {
+                                p.fill_a(r, colors.selection, 0.35);
+                            }
                         });
                     }
                 }
                 if sel.start <= range.end && sel.end > range.end {
                     let l = &s.lines[s.lines.len() - 1];
                     let x = ox + l.cells.width.max(0.0);
-                    p.fill_a(
-                        Rect::new(x, top + l.y, geo.size * 0.35, l.h),
-                        colors.selection,
-                        0.35,
-                    );
+                    let r = Rect::new(x, top + l.y, geo.size * 0.35, l.h);
+                    if highlight.is_some() {
+                        covered.push(r);
+                    } else {
+                        p.fill_a(r, colors.selection, 0.35);
+                    }
                 }
             }
             if let Some(layout) = &s.layout {
                 p.draw_layout_tinted(layout, ox, top, colors.text);
+                if let Some(hl) = highlight {
+                    for r in covered {
+                        p.fill(r, hl.fill);
+                        let old = p.clip(r);
+                        p.draw_layout_tinted(layout, ox, top, hl.text);
+                        p.restore(old);
+                    }
+                }
+            } else if let Some(hl) = highlight {
+                for r in covered {
+                    p.fill(r, hl.fill);
+                }
             }
             // The preedit: underlined, its selected clause marked.
             if let (Some(pre), Some((at, len))) = (&self.preedit, s.pre_span()) {

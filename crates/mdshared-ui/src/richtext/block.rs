@@ -45,7 +45,9 @@ mod geometry;
 mod shape;
 
 pub use cache::RichLayouts;
-pub use draw::{BlockColors, draw, draw_back, draw_box_selection, draw_caret, draw_text};
+pub use draw::{
+    BlockColors, draw, draw_back, draw_box_selection, draw_caret, draw_text, draw_text_selected,
+};
 pub use geometry::{Affinity, Caret, Inside, LineMetrics, PlacedBox, RangeRect, RichBlock};
 
 use crate::gfx::Rgb;
@@ -457,6 +459,9 @@ mod draw_tests;
 #[cfg(test)]
 #[path = "block/geometry_tests.rs"]
 mod geometry_tests;
+#[cfg(test)]
+#[path = "block/hc_tests.rs"]
+mod hc_tests;
 #[cfg(test)]
 #[path = "block/support_tests.rs"]
 mod support;
