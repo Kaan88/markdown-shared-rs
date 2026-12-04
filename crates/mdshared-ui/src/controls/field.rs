@@ -916,18 +916,7 @@ pub fn draw(
         placeholder,
         ..
     } = &mut *field;
-    let highlight = crate::tokens::highlight_pair(pal, hc);
-    tf.draw_highlighted(
-        p,
-        area,
-        face,
-        TEXT,
-        &colors,
-        highlight,
-        placeholder,
-        focused,
-        caret_on,
-    );
+    tf.draw(p, area, face, TEXT, &colors, placeholder, focused, caret_on);
     if let Some(message) = field.error.as_deref() {
         let cy = r.bottom() + ERROR_H / 2.0;
         p.icon(glyph::WARN, 12.0, r.x + 7.0, cy, ink);

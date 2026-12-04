@@ -680,18 +680,9 @@ pub fn draw(
     };
     let area = field.text_rect(r);
     let focused = look.focused && !look.disabled;
-    let highlight = crate::tokens::highlight_pair(pal, hc);
-    field.field.draw_highlighted(
-        p,
-        area,
-        Face::Ui,
-        TEXT,
-        &colors,
-        highlight,
-        "",
-        focused,
-        caret_on,
-    );
+    field
+        .field
+        .draw(p, area, Face::Ui, TEXT, &colors, "", focused, caret_on);
     if let Some(message) = field.error.as_deref() {
         let cy = r.bottom() + ERROR_H / 2.0;
         p.icon(glyph::WARN, 12.0, r.x + 7.0, cy, ink);

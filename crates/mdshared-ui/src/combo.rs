@@ -941,14 +941,12 @@ pub fn draw_combo(
     let ComboBox {
         field, placeholder, ..
     } = &mut *combo;
-    let highlight = crate::tokens::highlight_pair(pal, hc);
-    field.draw_highlighted(
+    field.draw(
         p,
         area,
         Face::Ui,
         TEXT,
         &colors,
-        highlight,
         placeholder,
         focused,
         caret_on,

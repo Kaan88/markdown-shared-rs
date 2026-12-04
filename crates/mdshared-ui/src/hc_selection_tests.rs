@@ -242,43 +242,91 @@ fn a_selected_inline_box_keeps_its_picture_and_gets_a_frame_in_the_fill() {
     }
 }
 
+/// What `c` is after `over` is laid on `bg` at 0.35, as the old selection was blended.
+fn blend35(c: Rgb, bg: Rgb) -> Rgb {
+    let a = (0.35f32 * 256.0) as u32;
+    [0, 1, 2].map(|i| ((c[i] as u32 * a + bg[i] as u32 * (256 - a)) >> 8) as u8)
+}
+
+/// The three framed controls draw their selection as they always did under `Look::high_contrast`:
+/// the changed pixels with a selection are the 0.35 blend of `pal.selection` over the field, none
+/// is the opaque highlight, and the flag changes nothing against the flag off (the toolkit's
+/// palettes are recognised by identity either way).
 #[test]
-fn outside_high_contrast_the_framed_controls_draw_the_old_selection() {
-    use crate::controls::field::{self, FramedField, Look};
-    // The same field drawn through the control, with the high-contrast flag off and on, under
-    // the light palette: off draws the 0.35 blend, on the opaque fill.
+fn the_framed_controls_keep_the_old_selection_under_the_high_contrast_flag() {
+    use crate::combo::{self, ComboBox};
+    use crate::controls::{field, number};
     let mut g = Gfx::new();
-    let mut draw_it = |flag: bool| {
-        let mut bmp = page(&LIGHT, 240.0, 50.0, 1.0);
-        let mut f = FramedField::new();
-        f.field_mut().set_text(FIELD_TEXT);
-        f.field_mut().select_range(3..16);
-        let r = Rect::new(8.0, 8.0, 224.0, 32.0);
-        let look = Look {
-            focused: true,
-            high_contrast: flag,
-            ..Look::default()
-        };
-        let mut p = Painter::new(&mut bmp, &mut g, 1.0);
-        field::draw(&mut p, &LIGHT, r, &mut f, look, false);
-        (bmp, f.text_rect(r))
-    };
-    let ((off, area), (on, _)) = (draw_it(false), draw_it(true));
-    let fill = LIGHT.accent;
-    let count = |b: &Bitmap, c: Rgb| {
-        (area.y as i32..area.bottom() as i32)
-            .flat_map(|y| (area.x as i32..area.right() as i32).map(move |x| (x, y)))
-            .filter(|&(x, y)| px(b, x, y) == c)
-            .count()
-    };
-    // The focus glow shares the accent with the fill, so compare the two: the flag adds the
-    // opaque highlight.
-    assert!(
-        count(&on, fill) > count(&off, fill) + 100,
-        "the flag draws the opaque highlight: {} against {}",
-        count(&on, fill),
-        count(&off, fill)
-    );
+    let r = Rect::new(8.0, 8.0, 224.0, 32.0);
+    for pal in [HIGH_CONTRAST_LIGHT, HIGH_CONTRAST_DARK] {
+        let hl = highlight_pair(&pal, false).unwrap();
+        let want = blend35(pal.selection, pal.field);
+        for scale in SCALES {
+            for which in 0..3 {
+                let mut shot = |flag: bool, select: bool| {
+                    let mut bmp = page(&pal, 240.0, 50.0, scale);
+                    let end = if select { 16 } else { 3 };
+                    let mut p = Painter::new(&mut bmp, &mut g, scale);
+                    match which {
+                        0 => {
+                            let mut f = field::FramedField::new();
+                            f.field_mut().set_text(FIELD_TEXT);
+                            f.field_mut().select_range(3..end);
+                            let look = field::Look {
+                                focused: true,
+                                high_contrast: flag,
+                                ..field::Look::default()
+                            };
+                            field::draw(&mut p, &pal, r, &mut f, look, false);
+                        }
+                        1 => {
+                            let mut f = number::NumberField::new(0.0, 100.0, 1.0, 12.0);
+                            f.field_mut().set_text(FIELD_TEXT);
+                            f.field_mut().select_range(3..end);
+                            let look = number::Look {
+                                focused: true,
+                                high_contrast: flag,
+                                ..number::Look::default()
+                            };
+                            number::draw(&mut p, &pal, r, &mut f, look, false);
+                        }
+                        _ => {
+                            let mut c = ComboBox::new(["a", "b"]);
+                            c.field_mut().set_text(FIELD_TEXT);
+                            c.field_mut().select_range(3..end);
+                            let look = combo::Look {
+                                focused: true,
+                                high_contrast: flag,
+                                ..combo::Look::default()
+                            };
+                            combo::draw_combo(&mut p, &pal, r, &mut c, look, false);
+                        }
+                    }
+                    bmp
+                };
+                let (on, off) = (shot(true, true), shot(false, true));
+                assert!(
+                    on.pixels == off.pixels,
+                    "control {which}: the flag changed pixels"
+                );
+                let plain = shot(true, false);
+                let mut blended = 0;
+                for y in 0..on.height as i32 {
+                    for x in 0..on.width as i32 {
+                        if px(&on, x, y) != px(&plain, x, y) {
+                            let c = px(&on, x, y);
+                            assert_ne!(c, hl.fill, "control {which}: opaque highlight at {x},{y}");
+                            blended += usize::from(c == want);
+                        }
+                    }
+                }
+                assert!(
+                    blended > 50,
+                    "control {which}: {blended} pixels of the old blend"
+                );
+            }
+        }
+    }
 }
 
 #[test]
