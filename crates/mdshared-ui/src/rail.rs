@@ -73,7 +73,8 @@ use crate::tokens;
 /// it, and [`Rail::focused`] names it. An item given this id is left out by [`Rail::new`].
 pub const COLLAPSE: u32 = u32::MAX;
 
-/// What a rail puts behind its rows, drawn over the whole rectangle it is given.
+/// What lies behind the rail's rows. [`Rail::draw`] paints it over the whole rail rectangle.
+/// [`Rail::draw_rows`] uses it to describe what the caller has already painted there.
 /// More background choices may be added in the future.
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -120,7 +121,7 @@ pub struct Look {
     pub text: f32,
     /// The width of the selected row's accent rule.
     pub rule: f32,
-    /// What is drawn behind the rows.
+    /// The background that [`Rail::draw`] paints or that the caller describes to [`Rail::draw_rows`].
     pub background: Background,
     /// The system asks for high contrast (`Cx::high_contrast`, `platform::system_high_contrast`):
     /// the selected row is drawn in [`tokens::selected`]'s high-contrast pair, the palette's
@@ -878,6 +879,29 @@ impl Rail {
     /// has; below that the rail draws icons only (and corner badges if asked). The icons stay where they
     /// are, so a rail on its way does not shuffle them.
     pub fn draw(&self, p: &mut Painter, pal: &Palette, area: Rect, look: &Look) {
+        self.draw_impl(p, pal, area, look, true);
+    }
+
+    /// Draws the rows in `area` over a background the caller has already painted. The rows,
+    /// including their state fills and focus rings, are drawn and clipped as in [`Self::draw`].
+    /// An empty rail or an area with non-finite coordinates or a non-positive size draws nothing.
+    ///
+    /// Set [`Look::background`] to describe the ground across `area`, such as a [`Background::Wash`]
+    /// with the colours at its top and bottom. The rail uses that ground and each row's fill to
+    /// choose muted ink when [`Look::muted_floor`] is set. [`Background::None`] uses the palette's
+    /// `title` colour for this calculation.
+    pub fn draw_rows(&self, p: &mut Painter, pal: &Palette, area: Rect, look: &Look) {
+        self.draw_impl(p, pal, area, look, false);
+    }
+
+    fn draw_impl(
+        &self,
+        p: &mut Painter,
+        pal: &Palette,
+        area: Rect,
+        look: &Look,
+        paint_background: bool,
+    ) {
         if ![area.x, area.y, area.w, area.h]
             .into_iter()
             .all(f32::is_finite)
@@ -887,10 +911,14 @@ impl Rail {
             return;
         }
         let look = look.clean();
-        match look.background {
-            Background::Flat(c) => p.fill(area, c),
-            Background::Wash { top, bottom } => p.gradient(area, 0.0, top, bottom, Along::Y, 1.0),
-            Background::None => {}
+        if paint_background {
+            match look.background {
+                Background::Flat(c) => p.fill(area, c),
+                Background::Wash { top, bottom } => {
+                    p.gradient(area, 0.0, top, bottom, Along::Y, 1.0)
+                }
+                Background::None => {}
+            }
         }
         let clip = p.clip(area);
         let (fill, ink) = tokens::selected(pal, look.high_contrast);
@@ -1163,3 +1191,7 @@ mod tests;
 #[cfg(test)]
 #[path = "rail_looks_tests.rs"]
 mod looks_tests;
+
+#[cfg(test)]
+#[path = "rail_draw_rows_tests.rs"]
+mod draw_rows_tests;

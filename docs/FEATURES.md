@@ -183,6 +183,7 @@ requests adding different features do not touch the same lines.
 - [tk22-timeline-strip.md](features/tk22-timeline-strip.md): TK-22, a strip of dated points with Earlier and Later paging, for Purge's History card (`timeline`)
 - [tk25-info-fill.md](features/tk25-info-fill.md): A fixed Information fill for InfoBar, an opt-out of the accent's tint, for Purge's TK-25 (`InfoFill`, `InfoBar::info_fill`, `severity_colors_with`)
 - [tk2b-rail-looks.md](features/tk2b-rail-looks.md): TK-2b and TK-2c, the rail's `Look` opt-ins (icon inset, top pad, translucent hover, contrast floor, rule and pill measures) and a tip on labelled rows (`rail`)
+- [tk2d-rail-draw-rows.md](features/tk2d-rail-draw-rows.md): TK-2d, draw rail rows over a caller-painted background and use that ground for muted ink (`rail::Rail::draw_rows`)
 - [tk3-glyphs.md](features/tk3-glyphs.md): Fourteen glyphs for Purge's TK-3: spark, pause, clock, treemap, drive, key, window, half, diamond, shield, lock, filter, box, gear (`glyph`)
 - [tk4-scrollbar-pointer.md](features/tk4-scrollbar-pointer.md): A scrollbar's thumb drag and track paging, for any bar pair and for `ScrollArea` (`scroll::BarPointer`)
 - [tk7-header-tick.md](features/tk7-header-tick.md): A tri-state tick in a table's header, a mixed tick box and the sort direction for UI Automation (`check`, `table`, `a11y`)
