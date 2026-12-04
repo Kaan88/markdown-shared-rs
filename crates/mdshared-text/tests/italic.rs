@@ -4,7 +4,9 @@
 //! system faces tell a real italic (Segoe UI) from a synthetic one (Segoe UI Variable Text), and
 //! those tests skip where the fonts are absent. No test asserts a font's exact pixel width.
 
-use mdshared_text::{Bitmap, Subpixel, TextEngine, fixed_fonts, shared_fonts};
+#[cfg(windows)]
+use mdshared_text::shared_fonts;
+use mdshared_text::{Bitmap, Subpixel, TextEngine, fixed_fonts};
 use parley::{
     Alignment, AlignmentOptions, FontContext, FontFamily, FontStyle, Layout, LayoutContext,
     PositionedLayoutItem, StyleProperty,
