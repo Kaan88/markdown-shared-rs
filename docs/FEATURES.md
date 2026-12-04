@@ -55,6 +55,7 @@ requests adding different features do not touch the same lines.
 - [form-row-marks.md](features/form-row-marks.md): Four row marks of the settings form: a note, a disabled row with its reason, a read-only value, a forced drop-down (`settings::Form`)
 - [highlight-vue-svelte.md](features/highlight-vue-svelte.md): Vue and Svelte highlighting
 - [host-background.md](features/host-background.md): A host window kept in the background (`host::Config::background`)
+- [host-present-result.md](features/host-present-result.md): Each frame's present result: its number, success or failure, the Windows reveal's result (`host::Presented`, `App::presented`, `Cx::next_frame`, `Cx::last_present`)
 - [host-release-when-hidden.md](features/host-release-when-hidden.md): Giving back buffers and caches while a window is minimized or hidden (`host`)
 - [html-md-rich-text-paste.md](features/html-md-rich-text-paste.md): Rich text pasted as Markdown (`html_md`, `clipboard_html`)
 - [i14-signed-run-records.md](features/i14-signed-run-records.md): Signed run records: undo acts only on a record this account wrote (`runs`, `moves`)
@@ -115,6 +116,7 @@ requests adding different features do not touch the same lines.
 - [propgrid-link-values.md](features/propgrid-link-values.md): Link-coloured values in a property grid (`propgrid`)
 - [pty-batch-guard-2.md](features/pty-batch-guard-2.md): How a Windows batch file is started, second guard: its full path, the system's `cmd.exe`, `/v:off`, no `%` in its path (`mdshared-pty`, review C1 to C6)
 - [purge-fast-track-smaller-pieces.md](features/purge-fast-track-smaller-pieces.md): The Purge fast track's smaller pieces (W5b, X8, P1, P2, P3, P5, P6)
+- [purge-tk2-rail.md](features/purge-tk2-rail.md): TK-2, a navigation rail that collapses from labels to icons (`rail`)
 - [purge-tk5-popup-nodes.md](features/purge-tk5-popup-nodes.md): UI Automation nodes for open menus, cascades, drop-down and combo lists and the palette, and refusing requests behind a popup (`a11y`, TK-5)
 - [q1-time-cell-width.md](features/q1-time-cell-width.md): A width of the caller's for the date picker's time cell (`datepicker`)
 - [q8-field-undo-rows.md](features/q8-field-undo-rows.md): Undo and Redo rows in a field's edit menu, opt in (`TextField::edit_menu`, `FieldInput::undo_rows`)

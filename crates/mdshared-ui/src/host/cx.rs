@@ -12,6 +12,7 @@ use super::Proxy;
 use super::children::Children;
 use super::frame::{Damage, Deadlines, Restore, Visibility, restore_step};
 use super::ime::InputMethod;
+use super::presents::{Presented, Presents};
 use super::timers::NamedTimers;
 use crate::anim::Animator;
 use crate::child_window::{
@@ -62,6 +63,11 @@ pub(super) struct Shared {
     /// Where the resize band is off ([`Cx::set_no_resize`]).
     pub(super) no_resize: Vec<Rect>,
     pub(super) children: Children,
+    /// The frame counter and the last present's report ([`Cx::next_frame`], [`Cx::last_present`]).
+    pub(super) presents: Presents,
+    /// The window has been shown to the person: false from launch until the first frame's show,
+    /// and while the application has hidden it.
+    pub(super) on_screen: bool,
     /// The window is kept in the background ([`Config::background`](super::Config::background)).
     pub(super) background: bool,
 }
@@ -98,6 +104,22 @@ impl<M: 'static> Cx<'_, M> {
         if self.drawing.is_none() {
             self.st.touched = true;
         }
+    }
+
+    /// The number the next frame the host draws will have ([`Presented::frame`]). Read it when
+    /// asking for a redraw: the change is in that frame, or in a later one if the window is
+    /// hidden or minimized and the frame waits (the damage is kept), so the report to wait for
+    /// is the first with `frame` at least this number, `ok` and `on_screen`. During
+    /// [`App::draw`](super::App::draw) it is the number of the frame after the one drawing.
+    pub fn next_frame(&self) -> u64 {
+        self.st.presents.next()
+    }
+
+    /// The report of the frame presented last, the one [`App::presented`](super::App::presented)
+    /// got most recently: `None` before the first. A poll for an application that would
+    /// rather read it in a timer or an event than in the callback.
+    pub fn last_present(&self) -> Option<&Presented> {
+        self.st.presents.last()
     }
 
     /// Asks for the whole window to be drawn again, as [`request_redraw`](Self::request_redraw).
@@ -184,6 +206,7 @@ impl<M: 'static> Cx<'_, M> {
             super::run::quietly(self.st.background, || window.set_visible(false));
             // A window that is not on screen has no keyboard.
             self.st.focused = false;
+            self.st.on_screen = false;
         }
     }
 
