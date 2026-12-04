@@ -147,6 +147,7 @@ requests adding different features do not touch the same lines.
 - [tip-shortcut-beside.md](features/tip-shortcut-beside.md): A tooltip with a shortcut placed beside its anchor, to its right or left (`Bubble::tip_shortcut_beside`)
 - [tip-shortcut.md](features/tip-shortcut.md): A tooltip with a greyed keyboard shortcut after its label (`Bubble::tip_shortcut`)
 - [tk1-fixed-font-files.md](features/tk1-fixed-font-files.md): A fixed list of font files (`fixed_fonts`, `Gfx::with_fonts`)
+- [tk19-avatar-tile.md](features/tk19-avatar-tile.md): An avatar's look for Purge's TK-19: square or round, filled and inked as the caller says, the initial of a name, ink-centred text (`controls::display::{Radius, AvatarLook, draw_avatar_with, initial}`, `Painter::text_ink_center`)
 - [tk3-glyphs.md](features/tk3-glyphs.md): Fourteen glyphs for Purge's TK-3: spark, pause, clock, treemap, drive, key, window, half, diamond, shield, lock, filter, box, gear (`glyph`)
 - [tk4-scrollbar-pointer.md](features/tk4-scrollbar-pointer.md): A scrollbar's thumb drag and track paging, for any bar pair and for `ScrollArea` (`scroll::BarPointer`)
 - [tokenfield.md](features/tokenfield.md): A token field, chips that take the keyboard inside a text field (`tokenfield`)

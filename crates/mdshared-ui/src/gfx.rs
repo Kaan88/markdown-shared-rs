@@ -13,6 +13,7 @@ use std::rc::Rc;
 
 mod covered;
 mod fixed;
+mod ink;
 #[cfg(test)]
 pub(crate) use covered::{BANDS_LEFT_OUT, WHOLE_SHADOW};
 mod painted;
@@ -169,6 +170,8 @@ pub struct Gfx {
     /// every frame is never made twice, however large it is and whatever else comes and goes.
     cache_old: HashMap<u64, Rc<Layout<Brush>>>,
     icons: HashMap<u64, Rc<IconMask>>,
+    /// The box of the pixels a line shows, by face, size and text: see `Painter::text_ink_center`.
+    inks: HashMap<u64, Option<(i32, i32, i32, i32)>>,
 }
 
 /// The most layouts the cache of laid-out labels takes in before it is turned over: what it
@@ -252,6 +255,7 @@ impl Gfx {
             cache_text: 0,
             cache_old: HashMap::new(),
             icons: HashMap::new(),
+            inks: HashMap::new(),
         }
     }
 
@@ -266,6 +270,7 @@ impl Gfx {
         self.cache_text = 0;
         self.cache_old = HashMap::new();
         self.icons = HashMap::new();
+        self.inks = HashMap::new();
         self.layouts = LayoutContext::new();
         self.engine.clear_cache();
     }
