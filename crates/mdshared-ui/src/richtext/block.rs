@@ -1,6 +1,7 @@
 //! One block of styled text, shaped once and asked questions: where a point lands in it, where
-//! the caret stands, which rectangles a selection covers, how its lines stack. The first part
-//! (layout and geometry) of a rich-text editing surface, the K-rich piece of the roadmap.
+//! the caret stands, which rectangles a selection covers, how its lines stack, and how it is
+//! drawn. The first two parts (layout and geometry, then drawing) of a rich-text editing
+//! surface, the K-rich piece of the roadmap.
 //!
 //! The caller builds a [`BlockText`] each frame: the block's UTF-8 text, [`Span`]s over it
 //! (weight, italic, underline, strike, a colour by [`Ink`] role or an explicit one, a highlight,
@@ -24,10 +25,13 @@
 //!
 //! Deliberately not here (later parts of the same piece, or never):
 //!
-//! - Drawing: a block shaped here has the layout, the run colours and the decoration data a
-//!   drawing needs, but nothing draws it yet.
-//! - Moving a caret (left and right by cluster, by word, by line, up and down at a goal x), and
-//!   the input method's preedit. The geometry here is what both build on.
+//! - Spelling squiggles, the inline images and the blink: the drawing ([`draw_back`],
+//!   [`draw_text`], [`draw_caret`]) is in three passes so the caller puts its images between the
+//!   text and the caret.
+//! - Moving from one block to the next, the goal x between blocks, and the input method's
+//!   preedit. Movement inside a block is here ([`RichBlock::left`], [`right`](RichBlock::right),
+//!   the word, line and grapheme steps); a step that leaves the block is a [`Step::Before`] or
+//!   [`Step::After`] and the caller goes on in its neighbour.
 //! - A direction per block: it comes from the text. Only the alignment is per block ([`Align`]).
 //! - Font families by name: the interface family and the mono one ([`RunStyle::mono`]).
 //! - The document model, HTML, the clipboard, spelling, and the scrolling of many blocks.
@@ -38,11 +42,15 @@
 //! answers (a hit test of a caret's own rectangle gives the caret back) and never a width.
 
 mod cache;
+mod draw;
 mod geometry;
+mod nav;
 mod shape;
 
 pub use cache::RichLayouts;
+pub use draw::{BlockColors, draw, draw_back, draw_box_selection, draw_caret, draw_text};
 pub use geometry::{Affinity, Caret, Inside, LineMetrics, PlacedBox, RangeRect, RichBlock};
+pub use nav::Step;
 
 use crate::gfx::Rgb;
 use std::hash::{Hash, Hasher};
@@ -445,8 +453,17 @@ mod box_tests;
 #[path = "block/cache_tests.rs"]
 mod cache_tests;
 #[cfg(test)]
+#[path = "block/draw_specimen_tests.rs"]
+mod draw_specimen_tests;
+#[cfg(test)]
+#[path = "block/draw_tests.rs"]
+mod draw_tests;
+#[cfg(test)]
 #[path = "block/geometry_tests.rs"]
 mod geometry_tests;
+#[cfg(test)]
+#[path = "block/nav_tests.rs"]
+mod nav_tests;
 #[cfg(test)]
 #[path = "block/support_tests.rs"]
 mod support;

@@ -3,7 +3,7 @@
 //! shaped.
 
 use super::Span;
-use crate::gfx::{Brush, Rect};
+use crate::gfx::{Brush, Rect, Rgb};
 use crate::textfield::line::{Line, Stop};
 use parley::{Cluster, Layout};
 use std::ops::Range;
@@ -135,6 +135,9 @@ pub struct RichBlock {
     pub(super) layout: Layout<Brush>,
     pub(super) scale: f32,
     pub(super) len: usize,
+    /// The block's text as the caller gave it (boxes at their U+FFFC), for the movement by word
+    /// and by grapheme.
+    pub(super) text: Box<str>,
     pub(super) lines: Vec<LineMetrics>,
     /// The cells of each line, parallel to `lines`.
     pub(super) cells: Vec<Line>,
@@ -146,6 +149,9 @@ pub struct RichBlock {
     /// The ascent and descent of the block's own style with no text, for a caret in an empty
     /// line.
     pub(super) reference: (f32, f32),
+    /// What `Ink::Text` and `Ink::Link` resolved to when the block was shaped, for the
+    /// decorations the drawing adds.
+    pub(super) colours: (Rgb, Rgb),
 }
 
 impl RichBlock {
@@ -156,6 +162,7 @@ impl RichBlock {
             layout: Layout::new(),
             scale: 1.0,
             len,
+            text: Box::from(""),
             lines: Vec::new(),
             cells: Vec::new(),
             spans: Vec::new(),
@@ -163,6 +170,7 @@ impl RichBlock {
             height: 0.0,
             width: 0.0,
             reference: (0.0, 0.0),
+            colours: ([0; 3], [0; 3]),
         }
     }
 
@@ -210,7 +218,7 @@ impl RichBlock {
 
     /// The line at `y` from the block's top: the first for a point above the block, the last for
     /// one below it.
-    fn line_at(&self, y: f32) -> usize {
+    pub(super) fn line_at(&self, y: f32) -> usize {
         self.lines
             .iter()
             .position(|l| y < l.top + l.height)
@@ -271,7 +279,7 @@ impl RichBlock {
     }
 
     /// The stop `caret` names on line `k`: an offset inside the line break is before it.
-    fn stop(&self, k: usize, caret: Caret) -> Stop {
+    pub(super) fn stop(&self, k: usize, caret: Caret) -> Stop {
         let line = &self.lines[k];
         if caret.offset > line.content_end && line.content_end < line.range.end {
             return Stop {

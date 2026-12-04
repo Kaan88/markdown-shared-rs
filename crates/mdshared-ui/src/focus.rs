@@ -97,6 +97,9 @@ struct Scope<K> {
     next: Option<K>,
     /// The Tab stop that came before `before`, for the same reason.
     previous: Option<K>,
+    /// Opened by `push_scope_returning`: `before` is the widget the caller named, and closing
+    /// gives the focus to it only while it is a declared Tab stop.
+    returning: bool,
 }
 
 /// A scope pushed since the last ended frame: its first widget takes the focus then.
@@ -105,6 +108,8 @@ struct Pending<K> {
     scope: K,
     /// The widget the caller named, which wins over the scope's first.
     on: Option<K>,
+    /// No widget was named: the scope's first Tab stop takes the focus, not its first widget.
+    first_stop: bool,
 }
 
 /// The keyboard focus over the widgets an application declares each frame, the Tab order, the
@@ -130,6 +135,9 @@ pub struct Focus<K> {
     last_order: Vec<K>,
     /// Per group, the widget that last had the focus in it, while both are still declared.
     remembered: Vec<(K, K)>,
+    /// After a returning scope closed: the widget the focus went back to and the stops that
+    /// stood after and before it, for the next ended frame, in case it is gone by then.
+    returning: Option<(K, Option<K>, Option<K>)>,
 }
 
 impl<K> Default for Focus<K> {
@@ -142,6 +150,7 @@ impl<K> Default for Focus<K> {
             pending: None,
             last_order: Vec::new(),
             remembered: Vec::new(),
+            returning: None,
         }
     }
 }
@@ -242,11 +251,19 @@ impl<K: Copy + Eq> Focus<K> {
                 self.current = None;
                 settled = true;
             } else {
+                let first = if pending.first_stop {
+                    order
+                        .iter()
+                        .find(|&&(_, stop)| stop)
+                        .map_or(order[0].0, |e| e.0)
+                } else {
+                    order[0].0
+                };
                 named = Some(
                     pending
                         .on
                         .filter(|id| order.iter().any(|&(x, _)| x == *id))
-                        .unwrap_or(order[0].0),
+                        .unwrap_or(first),
                 );
             }
         }
@@ -254,6 +271,25 @@ impl<K: Copy + Eq> Focus<K> {
             self.current = Some(id);
             self.pending = None;
             settled = true;
+        }
+
+        // A widget the focus was handed back to by a returning scope, and that vanished in the
+        // frame after: the stop that stood after it, else before it, not a place worked out
+        // from the closed scope's order.
+        let returning = self.returning.take();
+        if !settled
+            && let Some((target, next, previous)) = returning
+            && self.current == Some(target)
+            && !self.declared.iter().any(|d| d.id == target)
+        {
+            let stop = |id: K| order.iter().any(|&(x, tab_stop)| x == id && tab_stop);
+            let found = next
+                .filter(|&id| stop(id))
+                .or_else(|| previous.filter(|&id| stop(id)));
+            if found.is_some() {
+                self.current = found;
+                settled = true;
+            }
         }
 
         if !settled
@@ -515,20 +551,32 @@ impl<K: Copy + Eq> Focus<K> {
     /// A scope id names one open scope, so pushing the same id twice for two different things
     /// makes them one as far as Tab is concerned.
     pub fn push_scope(&mut self, scope: K) {
-        self.open(scope, None);
+        self.open(scope, None, None);
     }
 
     /// [`push_scope`](Focus::push_scope), with `id` taking the focus instead of the scope's
     /// first widget when the scope declares it. A caller uses it for a dialog that starts on
     /// its text field, or a menu that starts on the item the pointer is over.
     pub fn push_scope_on(&mut self, scope: K, id: K) {
-        self.open(scope, Some(id));
+        self.open(scope, Some(id), None);
     }
 
-    fn open(&mut self, scope: K, on: Option<K>) {
+    /// [`push_scope_on`](Focus::push_scope_on) for a scope that gives the focus back to `to`
+    /// (an anchor), not to whatever had it, and that moves to `on`, else to the scope's first
+    /// Tab stop (not its first widget), at the next end of frame. Neither the focus nor the
+    /// rings change now. See [`flyout::open_scope_returning`](crate::flyout::open_scope_returning).
+    pub(crate) fn push_scope_returning(&mut self, scope: K, to: K, on: Option<K>) {
+        self.open(scope, on, Some(to));
+    }
+
+    fn open(&mut self, scope: K, on: Option<K>, returning: Option<K>) {
         let active = self.active_scope();
         let order = self.order(active);
-        let before = self.current;
+        let before = if returning.is_some() {
+            returning
+        } else {
+            self.current
+        };
         let at = before.and_then(|id| order.iter().position(|&(x, _)| x == id));
         let stops: Vec<(usize, K)> = order
             .iter()
@@ -544,8 +592,13 @@ impl<K: Copy + Eq> Focus<K> {
             before,
             next,
             previous,
+            returning: returning.is_some(),
         });
-        self.pending = Some(Pending { scope, on });
+        self.pending = Some(Pending {
+            scope,
+            on,
+            first_stop: returning.is_some(),
+        });
     }
 
     /// Closes the innermost scope and returns the focus to where it was before that scope
@@ -572,6 +625,16 @@ impl<K: Copy + Eq> Focus<K> {
             .map(|&(id, _)| id)
             .collect();
         let declared = |id: K| order.iter().any(|&(x, _)| x == id);
+        if scope.returning {
+            let stop = |id: K| order.iter().any(|&(x, tab_stop)| x == id && tab_stop);
+            let to = scope.before.filter(|&id| stop(id));
+            self.current = to
+                .or_else(|| scope.next.filter(|&id| stop(id)))
+                .or_else(|| scope.previous.filter(|&id| stop(id)))
+                .or_else(|| stops.first().copied());
+            self.returning = to.map(|to| (to, scope.next, scope.previous));
+            return true;
+        }
         self.current = match scope.before {
             Some(before) if declared(before) => Some(before),
             Some(_) => scope

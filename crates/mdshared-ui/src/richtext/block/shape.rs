@@ -240,9 +240,11 @@ pub(super) fn shape(gfx: &mut Gfx, width: f32, scale: f32, text: &BlockText<'_>)
     let counted = if text.text.is_empty() { 0 } else { usize::MAX };
     for line in layout.lines().take(counted) {
         let m = line.metrics();
-        let range = line.text_range();
-        let own = text.text.get(range.clone()).unwrap_or("");
-        let content_end = range.end - break_len(own);
+        let mut range = line.text_range();
+        // The bytes of the boxes on this line (parley's range holds only the text runs'): a line
+        // of boxes alone has the range `usize::MAX..0`, and a box at the end of a line has its
+        // placeholder in the next line's first run.
+        let mut on_line: Option<Range<usize>> = None;
         let line_cells = Line::of_items(&line, scale, &placeholders);
         let left = (m.offset + m.inline_min_coord) / scale;
         for item in line.items() {
@@ -252,12 +254,27 @@ pub(super) fn shape(gfx: &mut Gfx, width: f32, scale: f32, text: &BlockText<'_>)
             let Some(bx) = usize::try_from(b.id).ok().and_then(|k| boxes.get(k)) else {
                 continue;
             };
+            on_line = Some(match on_line.take() {
+                Some(r) => r.start.min(bx.at)..r.end.max(bx.at + 3),
+                None => bx.at..bx.at + 3,
+            });
             placed.push(PlacedBox {
                 id: bx.id,
                 at: bx.at,
                 rect: Rect::new(b.x / scale, b.y / scale, b.width / scale, b.height / scale),
             });
         }
+        let before = lines.last().map_or(0, |l: &LineMetrics| l.range.end);
+        if range.start > range.end {
+            range = on_line.clone().unwrap_or(before..before);
+        } else if let Some(r) = &on_line {
+            range = range.start.min(r.start)..range.end.max(r.end);
+        }
+        // The lines tile the text: one that starts inside the box bytes the line before took
+        // starts where that one ends.
+        range.start = range.start.max(before.min(range.end));
+        let own = text.text.get(range.clone()).unwrap_or("");
+        let content_end = range.end - break_len(own);
         right = right.max(line_cells.width);
         lines.push(LineMetrics {
             range,
@@ -309,6 +326,7 @@ pub(super) fn shape(gfx: &mut Gfx, width: f32, scale: f32, text: &BlockText<'_>)
         layout,
         scale,
         len: text.text.len(),
+        text: Box::from(text.text),
         lines,
         cells,
         spans,
@@ -316,5 +334,6 @@ pub(super) fn shape(gfx: &mut Gfx, width: f32, scale: f32, text: &BlockText<'_>)
         height,
         width: right,
         reference: (ref_ascent, ref_descent),
+        colours: style.colours(),
     }
 }
