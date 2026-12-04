@@ -159,6 +159,7 @@ mod ime;
 mod input;
 mod presents;
 mod run;
+mod strip;
 mod timers;
 
 pub use cx::Cx;

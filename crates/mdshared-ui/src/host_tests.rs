@@ -1354,6 +1354,253 @@ fn a_frame_whose_children_do_not_move_draws_places_and_presents_with_no_reveal()
     }
 }
 
+// ---- the strip a moving or shrinking child uncovers ----
+
+/// One frame through the host's order with fake children: each of `slots` is submitted for the
+/// child of its place, the plan is the real `Children::plan` at `scale`, and the trace says
+/// what ran and what the reveal was told to write. The placements are then taken as applied.
+fn strip_frame(
+    children: &mut super::children::Children,
+    scale: f32,
+    client: (u32, u32),
+    slots: &[(Rect, crate::child_window::Visibility)],
+) -> Vec<String> {
+    use super::children::Children;
+    use mdshared_text::Bitmap;
+    use std::cell::RefCell;
+
+    let trace = RefCell::new(Vec::new());
+    let says = |what: String| trace.borrow_mut().push(what);
+    let ids = children.ids();
+    let mut bmp = Bitmap::new(4, 4);
+    super::run::draw_place_present(
+        children,
+        &mut bmp,
+        |c: &mut Children, _| {
+            says("draw".into());
+            for (id, &(slot, vis)) in ids.iter().zip(slots) {
+                c.place(*id, slot, vis).expect("a known child");
+            }
+        },
+        |c| {
+            says("plan".into());
+            c.plan(scale, client)
+        },
+        |_, plan, _| {
+            says(format!(
+                "reveal {:?} strips {:?}",
+                plan.reveal.rects, plan.reveal.strips
+            ));
+        },
+        |c, plan| {
+            let moved: Vec<_> = plan.changes_for_test().iter().map(|&(i, _)| i).collect();
+            says(format!("move {moved:?}"));
+            c.settle(&plan);
+        },
+        |_| says("present".into()),
+    );
+    trace.into_inner()
+}
+
+fn at_slot(x: f32, y: f32, w: f32, h: f32) -> (Rect, crate::child_window::Visibility) {
+    (
+        Rect::new(x, y, w, h),
+        crate::child_window::Visibility::Shown,
+    )
+}
+
+/// A host with `n` fake children, each shown at the slot of its place, as the first frame.
+fn settled(
+    first: &[(Rect, crate::child_window::Visibility)],
+    scale: f32,
+    client: (u32, u32),
+) -> super::children::Children {
+    let mut c = super::children::Children::with_fakes(first.len());
+    strip_frame(&mut c, scale, client, first);
+    c
+}
+
+const CLIENT: (u32, u32) = (200, 100);
+
+#[test]
+fn a_child_that_moves_has_the_strip_it_uncovers_written_in_the_reveal_before_the_move() {
+    let mut c = settled(&[at_slot(10.0, 10.0, 40.0, 30.0)], 1.0, CLIENT);
+    assert_eq!(
+        strip_frame(&mut c, 1.0, CLIENT, &[at_slot(30.0, 10.0, 40.0, 30.0)]),
+        [
+            "draw",
+            "plan",
+            "reveal [(30, 10, 70, 40)] strips [(0, (10, 10, 30, 40))]",
+            "move [0]",
+            "present"
+        ]
+    );
+}
+
+#[test]
+fn a_child_that_shrinks_has_the_strip_beside_and_below_it_written() {
+    let mut c = settled(&[at_slot(10.0, 10.0, 40.0, 30.0)], 1.0, CLIENT);
+    assert_eq!(
+        strip_frame(&mut c, 1.0, CLIENT, &[at_slot(10.0, 10.0, 25.0, 30.0)])[2],
+        "reveal [(10, 10, 35, 40)] strips [(0, (35, 10, 50, 40))]"
+    );
+    assert_eq!(
+        strip_frame(&mut c, 1.0, CLIENT, &[at_slot(10.0, 10.0, 25.0, 12.0)])[2],
+        "reveal [(10, 10, 35, 22)] strips [(0, (10, 22, 35, 40))]",
+        "a second shrink, from the state the first left"
+    );
+}
+
+#[test]
+fn a_child_that_grows_has_no_strip() {
+    let mut c = settled(&[at_slot(10.0, 10.0, 40.0, 30.0)], 1.0, CLIENT);
+    assert_eq!(
+        strip_frame(&mut c, 1.0, CLIENT, &[at_slot(10.0, 10.0, 60.0, 30.0)]),
+        [
+            "draw",
+            "plan",
+            "reveal [(10, 10, 70, 40)] strips []",
+            "move [0]",
+            "present"
+        ]
+    );
+}
+
+#[test]
+fn a_child_that_moves_and_shrinks_gets_the_pieces_of_the_old_rectangle_outside_the_new_one() {
+    let mut c = settled(&[at_slot(10.0, 10.0, 40.0, 30.0)], 1.0, CLIENT);
+    assert_eq!(
+        strip_frame(&mut c, 1.0, CLIENT, &[at_slot(20.0, 10.0, 20.0, 20.0)])[2],
+        "reveal [(20, 10, 40, 30)] strips [(0, (10, 30, 50, 40)), (0, (10, 10, 20, 30)), (0, (40, 10, 50, 30))]"
+    );
+}
+
+#[test]
+fn another_visible_child_keeps_its_area_out_of_the_strip() {
+    let (a, b) = (
+        at_slot(10.0, 10.0, 40.0, 30.0),
+        at_slot(40.0, 10.0, 40.0, 30.0),
+    );
+    let mut c = settled(&[a, b], 1.0, CLIENT);
+    assert_eq!(
+        strip_frame(&mut c, 1.0, CLIENT, &[at_slot(10.0, 10.0, 20.0, 30.0), b]),
+        [
+            "draw",
+            "plan",
+            "reveal [(10, 10, 30, 40)] strips [(0, (30, 10, 40, 40))]",
+            "move [0]",
+            "present"
+        ],
+        "the part of A's old slot under B is not written"
+    );
+    // Both shrink in one frame: each strip leaves out the other's rectangle as it is now.
+    let mut c = settled(&[a, b], 1.0, CLIENT);
+    assert_eq!(
+        strip_frame(
+            &mut c,
+            1.0,
+            CLIENT,
+            &[
+                at_slot(10.0, 10.0, 20.0, 30.0),
+                at_slot(40.0, 10.0, 20.0, 30.0)
+            ]
+        )[2],
+        "reveal [(10, 10, 30, 40), (40, 10, 60, 40)] strips [(0, (30, 10, 40, 40)), (1, (60, 10, 80, 40))]"
+    );
+}
+
+#[test]
+fn a_hidden_child_does_not_cut_the_strip() {
+    use crate::child_window::Visibility;
+    let a = at_slot(10.0, 10.0, 40.0, 30.0);
+    let hidden = (Rect::new(30.0, 10.0, 40.0, 30.0), Visibility::Hidden);
+    let mut c = settled(&[a, hidden], 1.0, CLIENT);
+    assert_eq!(
+        strip_frame(
+            &mut c,
+            1.0,
+            CLIENT,
+            &[at_slot(10.0, 10.0, 20.0, 30.0), hidden]
+        )[2],
+        "reveal [(10, 10, 30, 40)] strips [(0, (30, 10, 50, 40))]"
+    );
+    // A child that is hidden in the same frame is revealed whole by its own change: the
+    // strip of the child beside it still leaves its old rectangle out.
+    let b = at_slot(30.0, 50.0, 40.0, 30.0);
+    let mut c = settled(&[a, b], 1.0, CLIENT);
+    assert_eq!(
+        strip_frame(
+            &mut c,
+            1.0,
+            CLIENT,
+            &[at_slot(10.0, 10.0, 20.0, 30.0), hidden]
+        )[2],
+        "reveal [(10, 10, 30, 40), (30, 50, 70, 80)] strips [(0, (30, 10, 50, 40))]"
+    );
+}
+
+#[test]
+fn a_child_partly_off_the_window_uncovers_only_what_is_inside_it() {
+    let mut c = settled(&[at_slot(170.0, 80.0, 40.0, 30.0)], 1.0, CLIENT);
+    assert_eq!(
+        strip_frame(&mut c, 1.0, CLIENT, &[at_slot(150.0, 80.0, 40.0, 30.0)])[2],
+        "reveal [(150, 80, 190, 100)] strips [(0, (190, 80, 200, 100))]"
+    );
+    // Moving wholly off the window: the placement becomes parked, a leaving child, whose old
+    // rectangle is revealed whole as before, not as a strip.
+    assert_eq!(
+        strip_frame(&mut c, 1.0, CLIENT, &[at_slot(500.0, 500.0, 40.0, 30.0)])[2],
+        "reveal [(150, 80, 190, 100)] strips []"
+    );
+    // Entering from off the window: nothing of the old rectangle is inside.
+    assert_eq!(
+        strip_frame(&mut c, 1.0, CLIENT, &[at_slot(100.0, 20.0, 40.0, 30.0)])[2],
+        "reveal [(100, 20, 140, 50)] strips []"
+    );
+}
+
+#[test]
+fn at_scale_one_and_a_half_the_strip_is_in_device_pixels() {
+    let client = (300, 150);
+    let mut c = settled(&[at_slot(10.0, 10.0, 40.0, 30.0)], 1.5, client);
+    assert_eq!(
+        strip_frame(&mut c, 1.5, client, &[at_slot(30.0, 10.0, 40.0, 30.0)])[2],
+        "reveal [(45, 15, 105, 60)] strips [(0, (15, 15, 45, 60))]",
+        "logical 10..50 x 10..40 is device 15..75 x 15..60, and the move is 30 device px"
+    );
+    assert_eq!(
+        strip_frame(&mut c, 1.5, client, &[at_slot(30.0, 10.0, 25.0, 30.0)])[2],
+        "reveal [(45, 15, 83, 60)] strips [(0, (83, 15, 105, 60))]",
+        "a width of 25 is 37.5 device px, snapped as the placement snaps it"
+    );
+}
+
+#[test]
+fn a_frame_with_no_change_or_no_visible_move_writes_no_strip() {
+    use crate::child_window::Visibility;
+    let a = at_slot(10.0, 10.0, 40.0, 30.0);
+    let mut c = settled(&[a], 1.0, CLIENT);
+    assert_eq!(
+        strip_frame(&mut c, 1.0, CLIENT, &[a]),
+        ["draw", "plan", "move []", "present"]
+    );
+    // Leaving reveals the old rectangle whole, as before; it is not also a strip.
+    assert_eq!(
+        strip_frame(
+            &mut c,
+            1.0,
+            CLIENT,
+            &[(Rect::new(10.0, 10.0, 40.0, 30.0), Visibility::Hidden)]
+        )[2],
+        "reveal [(10, 10, 50, 40)] strips []"
+    );
+    // Entering from hidden reveals the new rectangle only.
+    assert_eq!(
+        strip_frame(&mut c, 1.0, CLIENT, &[a])[2],
+        "reveal [(10, 10, 50, 40)] strips []"
+    );
+}
+
 // ---- files from the system ----
 
 #[test]

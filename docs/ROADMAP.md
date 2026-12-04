@@ -319,6 +319,7 @@ of them in a window yet**.
 | K-f | **Rich text in the text area** | replaced by K-rich (2026-12-04): the styled block is `richtext::block`, not a mode of `TextArea` |
 | K-italic | **Italic text leans**: parley's synthetic skew is applied in the glyph engine (toolkit rasteriser and DirectWrite), advances unchanged; faces with a real italic use it. Left: synthetic embolden (a faux bold needs wider advances, which moves layout) | PR open |
 | K-rich | **A styled-text editing surface for mdmail's composer**, in four PRs: A layout and geometry (`richtext::block`: `BlockText`, `RichLayouts`, `RichBlock` with hit test, caret and range rectangles, line metrics), B drawing, C movement, D input method. Not the M2b brief's selectable text, which used this id first and needs a new one | PR A (open): geometry and cache, draws nothing; PR B (open, stacked on A): drawing in three passes (`draw_back`, `draw_text`, `draw_caret`); C and D open |
+| K-strip | **The strip a visible child exposes by moving or shrinking is refreshed first** (mdmail ask 7): `host` fills old rectangle minus new minus other visible children from this frame's bitmap before the move; a native child moved after it uses `SWP_NOCOPYBITS`; the opt-out is #239's `MoveThenPresent` once it merges ([features/barbican-child-exposed-strip.md](features/barbican-child-exposed-strip.md)) | done; PR open (unmerged). Not seen with a real WebView2 or a flicker recorder |
 | K-j | **Skin shape tokens** | open |
 
 Also wanted by Barbican, already rows here: L5 (rename in place), P8b (the hand-over reaching a
