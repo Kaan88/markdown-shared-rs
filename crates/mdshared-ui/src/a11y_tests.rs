@@ -861,6 +861,17 @@ fn clip_agrees_with_cutting_each_axis_on_its_own() {
 }
 
 #[test]
+fn an_image_node_has_its_role_name_and_bounds_and_no_value() {
+    let r = Rect::new(4.0, 6.0, 200.0, 8.0);
+    let n = image("Scan: Safe 12 GB, Weak 1 GB", "ScanBar", r);
+    assert_eq!(n.role(), Role::Image);
+    assert_eq!(n.label(), Some("Scan: Safe 12 GB, Weak 1 GB"));
+    assert_eq!(n.numeric_value(), None);
+    assert_eq!(n.bounds(), Some(bounds(r)));
+    assert_eq!(image("", "", r).label(), None);
+}
+
+#[test]
 fn live_text_is_text_that_a_reader_announces_politely() {
     let r = Rect::new(0.0, 0.0, 10.0, 10.0);
     let n = live_text("Review, your turn", "Status", r);

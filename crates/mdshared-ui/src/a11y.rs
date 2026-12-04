@@ -646,6 +646,13 @@ pub fn menu_button(label: &str, author: &str, r: Rect, open: bool, disabled: boo
     n
 }
 
+/// A picture that is described rather than operated: a stacked bar (`controls::stackbar`),
+/// named by `label`, which a caller makes with `stackbar::describe`. It has no value and no
+/// children, so a reader says the label and the bar is not a stop.
+pub fn image(label: &str, author: &str, r: Rect) -> Node {
+    named(Role::Image, label, author, r)
+}
+
 /// A progress bar (`slider::draw_progress`): UIA RangeValue from 0 to 100. `None` is an
 /// indeterminate bar, which has no value. The fraction is clamped to 0..=1, and NaN counts as 0.
 pub fn progress(label: &str, author: &str, r: Rect, fraction: Option<f32>) -> Node {
