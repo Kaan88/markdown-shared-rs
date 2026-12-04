@@ -7,7 +7,9 @@
 //! [`Painter::rich_text`](crate::gfx::Painter::rich_text). [`runs`] says where each run went, so
 //! a caller can put a [`wavy_underline`](crate::gfx::Painter::wavy_underline) under a misspelled
 //! word, a highlight behind a run, or a caret between two runs, without walking the layout
-//! again. [`draw_preedit`] draws a layout that includes temporary input-method text and marks
+//! again. [`lines`] gives the lines a selection model reads, [`draw_decorations`] draws the
+//! underline and strike-through that [`Painter::rich_text`](crate::gfx::Painter::rich_text) leaves
+//! out, and [`inline_boxes`] says where the inline boxes went. [`draw_preedit`] draws a layout that includes temporary input-method text and marks
 //! where that text is, without editing the document.
 //!
 //! Deliberately not here: shaping, wrapping and alignment (parley does those), the font
@@ -23,6 +25,9 @@ use std::ops::Range;
 
 pub mod block;
 pub mod ime;
+mod helpers;
+
+pub use helpers::{BoxAt, draw_decorations, inline_boxes, lines};
 
 /// Draws `layout` at `(x, y)` like [`Painter::rich_text`] and puts a one-device-pixel
 /// underline under the temporary input-method text at `bytes`. Shape the preedit into a
