@@ -19,10 +19,12 @@ requests adding different features do not touch the same lines.
 - [barbican-k-b-field-underline-edge.md](features/barbican-k-b-field-underline-edge.md): A framed field's underline edge (`FramedField::with_underline_edge`)
 - [barbican-k-d-rich-toasts.md](features/barbican-k-d-rich-toasts.md): Rich toasts and a toast stack (`overlay::toast_with`, `toast_stack`)
 - [barbican-k-c-infobar-layout.md](features/barbican-k-c-infobar-layout.md): InfoBar actions on the title row, action kinds, a meta line and a slot (`infobar`)
+- [barbican-k-check-form-checkbox-status.md](features/barbican-k-check-form-checkbox-status.md): Check boxes, a code text and a status line on settings toggle rows (`Form::show_as_checkbox`, `set_row_code`, `set_status`)
 - [barbican-k-combo-combo-host.md](features/barbican-k-combo-combo-host.md): The editable combo box routed in one call, with a muted detail per row, a check, undoable commit and a settings combo row (`ComboBox::on_event`, `with_details`, `Form::show_as_combo`)
 - [barbican-blend-over-mica.md](features/barbican-blend-over-mica.md): A fill that fades over frosted chrome without a step (`Painter::rbox_a_over_chrome`, `fill_a_over_chrome`)
 - [barbican-dropdown-reselect.md](features/barbican-dropdown-reselect.md): A drop-down that reports choosing the chosen option again, and one with a placeholder and no choice yet (`Dropdown::reselect`, `with_placeholder`)
 - [barbican-file-drop-point.md](features/barbican-file-drop-point.md): A file drop as one event with the client point (`Config::file_drop_points`, `Event::FilesDropped`)
+- [barbican-hc-selection-colours.md](features/barbican-hc-selection-colours.md): A selection in high contrast as an opaque Highlight fill with HighlightText (`tokens::highlight_pair`, `TextField::draw_highlighted`, `TextArea::draw_highlighted`, `BlockColors::high_contrast`)
 - [barbican-ink-over-chrome.md](features/barbican-ink-over-chrome.md): Text and icons on a fill that fades over frosted chrome, with no `finish_premultiplied` (`Painter::over_chrome_ink`, `text_over_chrome`, `icon_over_chrome`)
 - [barbican-k-feed-feed.md](features/barbican-k-feed-feed.md): A feed, a list of items of different heights that follows its end while the person is there and holds still otherwise (`feed::Feed`)
 - [barbican-k-e-menu-rows.md](features/barbican-k-e-menu-rows.md): Danger, heading, two-line and multi-check menu rows (`menu`)
@@ -59,6 +61,7 @@ requests adding different features do not touch the same lines.
 - [e1-thin-meter-outline.md](features/e1-thin-meter-outline.md): An opt-in outside ring for a thin progress meter in high contrast
 - [f1-dir-listing.md](features/f1-dir-listing.md): A folder's entries as a file manager's list (`dirlist`)
 - [f2-dirwatch.md](features/f2-dirwatch.md): A watcher that says what changed (`dirwatch`)
+- [fable-d-review-fixes.md](features/fable-d-review-fixes.md): Property-grid, submenu, updater and library-pinning review fixes
 - [fable-f-end-tolerance.md](features/fable-f-end-tolerance.md): Feed keeps following within the half-pixel end tolerance
 - [fable-f-follow-up.md](features/fable-f-follow-up.md): Feed reattachment and RichView input review fixes
 - [fable-f-rich-feed.md](features/fable-f-rich-feed.md): RichView and Feed review fixes and wheel hand-off
@@ -169,6 +172,7 @@ requests adding different features do not touch the same lines.
 - [tip-shortcut.md](features/tip-shortcut.md): A tooltip with a greyed keyboard shortcut after its label (`Bubble::tip_shortcut`)
 - [tk1-fixed-font-files.md](features/tk1-fixed-font-files.md): A fixed list of font files (`fixed_fonts`, `Gfx::with_fonts`)
 - [tk10-segment-counts.md](features/tk10-segment-counts.md): A count on each option of a selector bar (`segments::Segment`, `*_with`), Purge's TK-10
+- [tk11-distinct-treemap-rings.md](features/tk11-distinct-treemap-rings.md): Opt-in distinct hover and inspection rings and an inspected-ring contrast fallback (`treemap::TileLook`)
 - [tk11-treemap.md](features/tk11-treemap.md): A treemap for Purge's TK-11: squarified or balanced-split layout, hit test, keys, Rest tile, `draw_tile` and the UIA `tile_list` (`treemap`, `a11y::tile_list`)
 - [tk12-hatch-and-dashes.md](features/tk12-hatch-and-dashes.md): Hatch fill and dashed stroke in the painter, for Purge's TK-12 (`Painter::hatch`, `frame_dashed`, `stroke_path_dashed`, `tokens::hatch_ink`)
 - [tk14-sheet-scrim.md](features/tk14-sheet-scrim.md): The dimming scrim and the modal sheet model, for Purge's TK-14 (`overlay::{draw_scrim, scrim_alpha, sheet_card, Sheet, SheetOutcome}`)

@@ -632,6 +632,20 @@ impl<'a> Painter<'a> {
         old
     }
 
+    /// [`clip`](Self::clip) in device px of the bitmap, as [`clip_dev`](Self::clip_dev) gives
+    /// them; returns the previous clip for [`restore`](Self::restore).
+    pub(crate) fn clip_to_dev(
+        &mut self,
+        x0: i32,
+        y0: i32,
+        x1: i32,
+        y1: i32,
+    ) -> (i32, i32, i32, i32) {
+        let old = self.clip;
+        self.clip = (x0.max(old.0), y0.max(old.1), x1.min(old.2), y1.min(old.3));
+        old
+    }
+
     pub fn restore(&mut self, clip: (i32, i32, i32, i32)) {
         self.clip = clip;
     }

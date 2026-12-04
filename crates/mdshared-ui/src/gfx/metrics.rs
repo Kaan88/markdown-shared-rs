@@ -167,6 +167,22 @@ impl Painter<'_> {
         self.clip
     }
 
+    /// [`paint_field_layout`](Self::paint_field_layout) with every glyph in `rgb`.
+    pub(crate) fn paint_field_layout_tinted(
+        &mut self,
+        layout: &Layout<Brush>,
+        x: f32,
+        cy: f32,
+        rgb: Rgb,
+    ) {
+        let y = (cy * self.scale - layout.height() / 2.0).round();
+        let dx = (x * self.scale).round() + self.origin.0 as f32;
+        let dy = y + self.origin.1 as f32;
+        self.gfx
+            .engine
+            .draw_layout_clipped_tinted(self.bmp, layout, dx, dy, self.clip, rgb);
+    }
+
     pub(crate) fn paint_field_layout(&mut self, layout: &Layout<Brush>, x: f32, cy: f32) {
         let y = (cy * self.scale - layout.height() / 2.0).round();
         self.draw_layout(layout, (x * self.scale).round(), y);

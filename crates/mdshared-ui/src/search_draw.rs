@@ -207,12 +207,14 @@ fn draw_row(
     pictures: &mut Pictures<'_>,
 ) {
     let f: &Found = &s.results[i];
-    let hc = high_contrast(pal, false);
+    let hc = high_contrast(pal, s.high_contrast);
     let current = s.current == Some(i);
     let hovered = matches!(s.over, Over::Row(j) | Over::Action(j, _) if j == i);
     let enabled = f.disabled.is_none();
     if current {
-        if hc {
+        if s.high_contrast {
+            p.frame(r, 6.0, pal.popup, pal.text);
+        } else if hc {
             p.frame(r, 6.0, pal.on, pal.accent);
         } else {
             p.rbox(r, 6.0, pal.on);
@@ -223,7 +225,11 @@ fn draw_row(
             pal.accent,
         );
     } else if hovered {
-        p.rbox(r, 6.0, mix(pal.popup, pal.text, 0.05));
+        if s.high_contrast {
+            p.frame(r, 6.0, pal.popup, pal.text);
+        } else {
+            p.rbox(r, 6.0, mix(pal.popup, pal.text, 0.05));
+        }
     }
     let (text, muted) = if enabled {
         (pal.text, pal.muted)
@@ -242,7 +248,7 @@ fn draw_row(
         let shown = s.shown_actions(i);
         for (k, action) in f.actions.iter().enumerate().take(shown) {
             if let Some(b) = s.action_rect(i, k) {
-                let held = matches!(s.held, super::Held::Action(j, l) if j == i && l == k);
+                let held = matches!(s.held, super::Held::Action(j, l, _, _) if j == i && l == k);
                 let hot = matches!(s.over, Over::Action(j, l) if j == i && l == k);
                 let focus = current && s.action == k && s.action > 0;
                 draw_button(
@@ -463,7 +469,7 @@ fn draw_footer(p: &mut Painter, pal: &Palette, s: &Search) {
     let f = s.footer_rect;
     debug_assert!(f.h == FOOTER_H);
     let px = p.px();
-    if s.footer.as_ref().is_some_and(|f| f.shaded) && !high_contrast(pal, false) {
+    if s.footer.as_ref().is_some_and(|f| f.shaded) && !high_contrast(pal, s.high_contrast) {
         draw_band(p, pal, s.card, f, s.look.radius);
     }
     p.fill(

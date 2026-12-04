@@ -5,6 +5,7 @@ use super::{
     line::{Line, Stop},
 };
 use crate::gfx::{Face, Painter, Rect};
+use crate::tokens::HighlightPair;
 use parley::Affinity;
 
 impl TextField {
@@ -43,6 +44,38 @@ impl TextField {
         face: Face,
         size: f32,
         colors: &FieldColors,
+        placeholder: &str,
+        focused: bool,
+        caret_on: bool,
+    ) -> Rect {
+        self.draw_highlighted(
+            p,
+            area,
+            face,
+            size,
+            colors,
+            None,
+            placeholder,
+            focused,
+            caret_on,
+        )
+    }
+
+    /// Draws exactly as [`Self::draw_with_caret`] does, except that with `highlight` (from
+    /// [`crate::tokens::highlight_pair`], `Some` under high contrast) a selection is drawn the
+    /// Windows way: an opaque fill in `highlight.fill` with the selected glyphs in
+    /// `highlight.text`, in place of `colors.selection` at 0.35 alpha. With `None` it is
+    /// `draw_with_caret`, pixel for pixel. An input method's preedit, which shows no selection,
+    /// is drawn as it always is.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_highlighted(
+        &mut self,
+        p: &mut Painter,
+        area: Rect,
+        face: Face,
+        size: f32,
+        colors: &FieldColors,
+        highlight: Option<HighlightPair>,
         placeholder: &str,
         focused: bool,
         caret_on: bool,
@@ -95,16 +128,34 @@ impl TextField {
                 area.w,
             );
         } else {
-            if focused && caret_b != anchor_b {
-                line.spans(caret_b.min(anchor_b)..caret_b.max(anchor_b), |s| {
-                    p.fill_a(
-                        Rect::new(ox + s.start, top, s.end - s.start, h),
-                        colors.selection,
-                        0.35,
-                    );
-                });
+            let selected = focused && caret_b != anchor_b;
+            let range = caret_b.min(anchor_b)..caret_b.max(anchor_b);
+            match highlight {
+                Some(hl) if selected => {
+                    p.paint_field_layout(&layout, ox, cy);
+                    // The opaque fill hides the glyphs under it; the selected ones are drawn
+                    // again over it in the highlight text, clipped to the same rectangle.
+                    line.spans(range, |s| {
+                        let r = Rect::new(ox + s.start, top, s.end - s.start, h);
+                        p.fill(r, hl.fill);
+                        let old = p.clip(r);
+                        p.paint_field_layout_tinted(&layout, ox, cy, hl.text);
+                        p.restore(old);
+                    });
+                }
+                _ => {
+                    if selected {
+                        line.spans(range, |s| {
+                            p.fill_a(
+                                Rect::new(ox + s.start, top, s.end - s.start, h),
+                                colors.selection,
+                                0.35,
+                            );
+                        });
+                    }
+                    p.paint_field_layout(&layout, ox, cy);
+                }
             }
-            p.paint_field_layout(&layout, ox, cy);
             if let Some(pre) = composing {
                 let at = self.caret;
                 let baseline = layout.get(0).map_or(0.0, |l| l.metrics().baseline);

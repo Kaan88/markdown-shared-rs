@@ -666,3 +666,11 @@ fn looks_sheet() {
         }
     }
 }
+
+#[test]
+fn a_shaded_footer_respects_the_search_high_contrast_flag() {
+    let mut s = looks_search(true, false).with_high_contrast(true);
+    let b = shot_search(&LIGHT, 1.0, &mut s);
+    let f = s.footer_rect();
+    assert_eq!(at(&b, f.cx() as u32, (f.y + f.h - 3.0) as u32), LIGHT.popup);
+}

@@ -93,6 +93,11 @@ have refused (a note a tab holds with changes not saved) was removed all the sam
   `true`; with any other bin it is kept, with "the application's bin does not say that what it
   takes can be taken back" in `bin_failures`. Inside the library, and for signed records, nothing
   changes.
+
+  An application's bin that does not remove files for good must override `recoverable()` to
+  return `true`. Otherwise undo of an unsigned record keeps files outside the library and reports
+  them in `bin_failures` instead of handing them to the bin. Files inside the library can still
+  be handed to the bin, subject to the other undo checks.
 - `may_remove(&mut self, path) -> Result<(), String>`, default: what `may_write` says. Asked of a
   bin that removes for good just before undo removes a file in its place; `Err` keeps the file,
   with the reason in `bin_failures`. A bin that refused files in `recycle` says so here.
