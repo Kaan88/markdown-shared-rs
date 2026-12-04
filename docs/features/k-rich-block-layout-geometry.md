@@ -46,15 +46,16 @@ with two variants, `Downstream` and `Upstream`.
 - A box's U+FFFC is shaped as U+2060 (also three bytes), so every offset is the same in the
   caller's text and the shaped one. `Line::of_items` (new, in `textfield/line.rs`, beside
   `Line::of`) walks the line's runs and boxes together and makes the box one atomic cell over its
-  three bytes; the placeholder's zero-width cluster is dropped. A box with no placeholder run
-  on its line uses the block's base direction. Nothing is ever a stop inside it.
+  three bytes, and the placeholder's zero-width cluster is dropped. A box follows its
+  placeholder's run direction across wraps. The block's base direction supplies the fallback
+  when the layout has no run for the placeholder.
 - The end of a wrapped line is `Upstream` and the start of the next `Downstream`. Both affinities
   just after a hard break belong to the next line. A hit at the last text stop before a hard
   break keeps the stop's affinity.
 - Parley forces breaks at LF, CRLF, CR, U+2028 and U+2029. NEL, vertical tab and form feed do
-  not force breaks. A final break leaves an empty line of the style's own height, aligned by
-  the block's base direction and its wrap width or, without wrapping, its measured width. An
-  empty block also has one line of the style's height.
+  not force breaks. After a final break, Parley supplies and aligns the empty line using the
+  block's base direction and the wrap width or measured width. An empty block has one line
+  of the block style's height.
 - The caret rectangle is one device pixel wide and as tall as the text at the caret (its run's
   ascent and descent on the line's baseline, held inside the line box); beside a box it is the
   box's height. `range_rects` is one rectangle per visual stretch per line, as tall as the line

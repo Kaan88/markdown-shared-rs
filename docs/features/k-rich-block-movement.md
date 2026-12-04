@@ -33,11 +33,12 @@ On `RichBlock`:
 ## How it behaves
 
 - The stops of a line are the left edge of its first cell and the right edge of each cell, one for
-  each distinct x (`textfield::line::Line::positions`). At a direction seam, the next cell's left
-  edge can supply an offset missing from the walk when the earlier cell's offset already has
-  another stop. A seam still has just one arrow stop, so coincident offsets can require
-  `line_start`, `line_end` or a logical step. A line break's cell is left out. An inline box is
-  one cell, so its two edges are two stops.
+  each distinct x (`textfield::line::Line::positions`). When two adjoining cell edges at one x
+  name different offsets, the next cell's left edge can supply an offset missing from the walk
+  when the earlier offset already has another stop. This includes adjoining runs that read in
+  the same direction at different bidi levels. A seam has one arrow stop, so coincident offsets
+  can require `line_start`, `line_end` or a logical step. A line break's cell is left out. An
+  inline box is one cell, so its two edges are two stops.
 - Right at the end of a line goes on to the next line in reading order: the line below in text that
   reads from the left, the line above in text that reads from the right (`base_rtl`, from parley's
   layout), where the right end of a line is where it starts. Past the last line it is `After` in

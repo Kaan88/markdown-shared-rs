@@ -208,20 +208,6 @@ fn content_end(line: &parley::Line<'_, Brush>, range: &Range<usize>) -> usize {
         })
 }
 
-/// The horizontal position of a blank line created by the block.
-fn blank_x(layout: &Layout<Brush>, width: f32, scale: f32, align: Align) -> f32 {
-    let span = if width.is_finite() {
-        width
-    } else {
-        layout.width() / scale
-    };
-    match (align, layout.is_rtl()) {
-        (Align::Center, _) => span / 2.0,
-        (Align::End, false) | (Align::Start | Align::Justify, true) => span,
-        _ => 0.0,
-    }
-}
-
 /// Shapes `text` at the wrap width `width` (logical px; infinity for none) and `scale`. The
 /// caller has checked that both are usable.
 pub(super) fn shape(gfx: &mut Gfx, width: f32, scale: f32, text: &BlockText<'_>) -> RichBlock {
@@ -265,7 +251,7 @@ pub(super) fn shape(gfx: &mut Gfx, width: f32, scale: f32, text: &BlockText<'_>)
         // of boxes alone has the range `usize::MAX..0`, and a box at the end of a line has its
         // placeholder in the next line's first run.
         let mut on_line: Option<Range<usize>> = None;
-        let line_cells = Line::of_items(&line, scale, &placeholders, layout.is_rtl());
+        let line_cells = Line::of_items(&line, scale, &placeholders, &layout);
         let left = (m.offset + m.inline_min_coord) / scale;
         for item in line.items() {
             let PositionedLayoutItem::InlineBox(b) = item else {
@@ -316,12 +302,18 @@ pub(super) fn shape(gfx: &mut Gfx, width: f32, scale: f32, text: &BlockText<'_>)
     }
 
     let (ref_height, ref_baseline, ref_ascent, ref_descent) = reference(gfx, style, scale);
+    // Parley supplies and aligns the trailing empty line after a final hard break.
+    // Only a blank line made here uses this fallback alignment.
     let needs_blank = lines
         .last()
         .is_none_or(|l| l.content_end < l.range.end && l.range.end == text.text.len());
     if needs_blank {
         let top = lines.last().map_or(0.0, |l| l.top + l.height);
-        let x = blank_x(&layout, width, scale, style.align);
+        let x = match style.align {
+            Align::Center if width.is_finite() => width / 2.0,
+            Align::End if width.is_finite() => width,
+            _ => 0.0,
+        };
         lines.push(LineMetrics {
             range: text.text.len()..text.text.len(),
             content_end: text.text.len(),
@@ -351,38 +343,5 @@ pub(super) fn shape(gfx: &mut Gfx, width: f32, scale: f32, text: &BlockText<'_>)
         reference: (ref_ascent, ref_descent),
         colours: style.colours(),
         composed: None,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::super::support::{gfx, near, shaped};
-    use super::*;
-
-    #[test]
-    fn a_synthesized_blank_line_uses_the_layout_direction_and_alignment_width() {
-        let mut g = gfx();
-        // Parley also supplies a trailing line for this input. Exercise the block's
-        // own blank-line positioning directly, using the same layout as the block.
-        let rtl = shaped(&mut g, "\u{5d0}\u{5d1}\n", 400.0);
-        assert!(rtl.layout.is_rtl());
-        assert!(near(blank_x(&rtl.layout, 400.0, 1.0, Align::Start), 400.0));
-        assert!(near(
-            blank_x(&rtl.layout, 400.0, 1.0, Align::Justify),
-            400.0
-        ));
-        assert!(near(blank_x(&rtl.layout, 400.0, 1.0, Align::End), 0.0));
-
-        let ltr = shaped(&mut g, "longer line\na\n", f32::INFINITY);
-        let span = ltr.lines()[0].width;
-        assert!(span > ltr.lines()[1].width);
-        assert!(near(
-            blank_x(&ltr.layout, f32::INFINITY, 1.0, Align::Center),
-            span / 2.0
-        ));
-        assert!(near(
-            blank_x(&ltr.layout, f32::INFINITY, 1.0, Align::End),
-            span
-        ));
     }
 }

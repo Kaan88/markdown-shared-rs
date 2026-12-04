@@ -257,7 +257,7 @@ fn either_affinity_after_a_hard_break_places_the_caret_on_the_next_line() {
 }
 
 #[test]
-fn a_final_empty_line_aligns_in_the_blocks_base_direction_and_width() {
+fn a_trailing_empty_line_from_parley_aligns_in_the_blocks_base_direction_and_width() {
     let mut g = gfx();
     for (prefix, rtl) in [("abc", false), ("\u{5d0}\u{5d1}\u{5d2}", true)] {
         let text = format!("{prefix}\n");
@@ -266,6 +266,8 @@ fn a_final_empty_line_aligns_in_the_blocks_base_direction_and_width() {
                 let src = BlockText::new(&text, style().align(align));
                 let block = RichLayouts::new().layout(&mut g, 1, 1, width, 1.5, &src);
                 assert_eq!(block.base_rtl(), rtl);
+                assert_eq!(block.layout.len(), 2);
+                assert_eq!(block.lines().len(), block.layout.len());
                 let mut uncached = RichLayouts::new();
                 let natural = uncached.layout(
                     &mut g,

@@ -90,13 +90,14 @@ impl Line {
     /// that shapes to nothing, and the box's parley id is its index in `placeholders`, the
     /// placeholders' byte ranges. A box becomes one atomic cell over its placeholder's bytes,
     /// as wide as the box; the placeholder's own zero-width cluster is left out, so no stop
-    /// falls between the box and its bytes. A box whose placeholder moved to another line
-    /// uses the layout's base direction. Everything else is as [`Line::of`].
+    /// falls between the box and its bytes. A box uses the direction of its placeholder's run,
+    /// even when wrapping moves the placeholder to another line. If there is no run for the
+    /// placeholder, the box uses the layout's base direction. Everything else is as [`Line::of`].
     pub(crate) fn of_items(
         line: &parley::Line<'_, Brush>,
         scale: f32,
         placeholders: &[Range<usize>],
-        base_rtl: bool,
+        layout: &Layout<Brush>,
     ) -> Self {
         let metrics = line.metrics();
         let mut x = metrics.offset + metrics.inline_min_coord;
@@ -133,10 +134,18 @@ impl Line {
                     0.0
                 };
                 if let Some(p) = usize::try_from(b.id).ok().and_then(|k| placeholders.get(k)) {
+                    let contains_placeholder =
+                        |run: &parley::Run<'_, Brush>| run.text_range().contains(&p.start);
                     let rtl = line
                         .runs()
-                        .find(|run| run.text_range().contains(&p.start))
-                        .map_or(base_rtl, |run| run.is_rtl());
+                        .find(contains_placeholder)
+                        .or_else(|| {
+                            layout
+                                .lines()
+                                .flat_map(|line| line.runs())
+                                .find(contains_placeholder)
+                        })
+                        .map_or(layout.is_rtl(), |run| run.is_rtl());
                     cells.push(Cell {
                         bytes: p.clone(),
                         span: x / scale..(x + w) / scale,
@@ -215,22 +224,22 @@ impl Line {
     }
 
     /// The places a caret can stand on the line, left to right by x, one for each distinct x:
-    /// the left edge of the first cell and the right edge of every cell. At a change of
-    /// direction the next cell's left edge can supply a missing offset if the earlier cell's
-    /// offset has another stop. Cells that start at or after `limit` (a line break) are left
-    /// out. What the arrow keys visit.
+    /// the left edge of the first cell and the right edge of every cell. If adjoining edges
+    /// have different offsets at the same x, the next cell's left edge can supply a missing
+    /// offset when the earlier offset has another stop. Cells that start at or after `limit`
+    /// (a line break) are left out. What the arrow keys visit.
     pub(crate) fn positions(&self, limit: usize) -> Vec<(f32, Stop)> {
         const SAME_X: f32 = 0.005;
         let mut out: Vec<(f32, Stop)> = Vec::new();
         let mut alternatives = Vec::new();
-        let mut previous_rtl = None;
         for cell in self.cells.iter().filter(|c| c.bytes.start < limit) {
-            if let Some(&(x, _)) = out.last() {
-                if previous_rtl != Some(cell.rtl) && (x - cell.span.start).abs() <= SAME_X {
-                    alternatives.push((out.len() - 1, cell.edge(true)));
+            let left = cell.edge(true);
+            if let Some(&(x, stop)) = out.last() {
+                if left.byte != stop.byte && (x - cell.span.start).abs() <= SAME_X {
+                    alternatives.push((out.len() - 1, left));
                 }
             } else {
-                out.push((cell.span.start, cell.edge(true)));
+                out.push((cell.span.start, left));
             }
             if out
                 .last()
@@ -238,7 +247,6 @@ impl Line {
             {
                 out.push((cell.span.end, cell.edge(false)));
             }
-            previous_rtl = Some(cell.rtl);
         }
         if !alternatives.is_empty() {
             // Count the whole walk. A duplicate offset can appear later than the seam.
