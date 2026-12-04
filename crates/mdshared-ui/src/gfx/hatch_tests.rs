@@ -64,6 +64,19 @@ fn stroke_of(stroke: f32, pitch: f32, scale: f32) -> i32 {
 const LOOK: Hatch = Hatch::new(BLACK);
 
 #[test]
+fn absurd_finite_rectangles_do_not_overflow_or_make_unbounded_paths() {
+    for r in [
+        Rect::new(0.0, -3e9, 10.0, 6e9),
+        Rect::new(-3e9, 0.0, 6e9, 10.0),
+    ] {
+        page(32, 32, 1.0, |p| {
+            p.hatch(r, 4.0, LOOK);
+            p.frame_dashed(r, 4.0, 1.0, 4.0, 2.0, BLACK);
+        });
+    }
+}
+
+#[test]
 fn the_builder_has_the_mockup_tile_as_its_defaults_and_each_method_sets_one_field() {
     let h = Hatch::new([1, 2, 3]);
     assert_eq!(

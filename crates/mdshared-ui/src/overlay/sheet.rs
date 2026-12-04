@@ -267,9 +267,10 @@ impl<K: Copy + Eq> Sheet<K> {
     }
 
     /// A pointer move or a wheel turn at `x`, `y`: [`Inside`](SheetOutcome::Inside) on the card,
-    /// else [`Consumed`](SheetOutcome::Consumed). It changes nothing.
+    /// or anywhere finite while a press that began on the card is held, else
+    /// [`Consumed`](SheetOutcome::Consumed). It changes nothing.
     pub fn hit(&self, x: f32, y: f32) -> SheetOutcome {
-        if x.is_finite() && y.is_finite() && self.card.contains(x, y) {
+        if x.is_finite() && y.is_finite() && (self.held == Held::Card || self.card.contains(x, y)) {
             SheetOutcome::Inside
         } else {
             SheetOutcome::Consumed
