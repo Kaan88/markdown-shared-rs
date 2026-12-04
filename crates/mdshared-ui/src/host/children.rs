@@ -128,13 +128,7 @@ impl<T> Children<T> {
         slot: Rect,
         visibility: Visibility,
     ) -> Result<(), Error> {
-        let child = self
-            .children
-            .iter_mut()
-            .find(|c| c.id == id)
-            .ok_or(Error::UnknownChild)?;
-        child.frame.queue(slot, visibility);
-        Ok(())
+        self.place_for_frame(id, slot, visibility, false)
     }
 
     /// Sets `id`'s standing [`PresentOrder`].
@@ -186,14 +180,17 @@ impl<T> Children<T> {
         let mut covers = Vec::new();
         for (i, child) in self.children.iter_mut().enumerate() {
             let once = std::mem::take(&mut child.keep_once);
-            if let Some(to) = child.frame.take_change(scale, client) {
+            if let Some((to, final_placement)) = child.frame.take_submission(scale, client) {
                 let from = child.frame.applied;
-                changes.push((i, from, to));
                 if self.can_cover
-                    && let Some(request) = child.cover.request(from, to, client)
+                    && let Some(request) = child.cover.request(from, to, client, final_placement)
                 {
                     covers.push((i, request));
                 }
+                if from == Some(to) {
+                    continue;
+                }
+                changes.push((i, from, to));
                 if once || child.order == PresentOrder::MoveThenPresent {
                     keep.push(i);
                 } else if child.order == PresentOrder::RevealWithStrips && is_visible_move(from, to)

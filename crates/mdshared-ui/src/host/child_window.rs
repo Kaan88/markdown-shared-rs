@@ -248,25 +248,31 @@ impl Placement {
 /// when the application doesn't submit it again. The last applied bounds avoid idle moves.
 #[derive(Default)]
 pub(crate) struct Frame {
-    pending: Option<(Rect, Visibility)>,
+    pending: Option<(Rect, Visibility, bool)>,
     last: Option<(Rect, Visibility)>,
     pub(crate) applied: Option<Placement>,
 }
 
 impl Frame {
-    pub(crate) fn queue(&mut self, slot: Rect, visibility: Visibility) {
-        self.pending = Some((slot, visibility));
+    pub(crate) fn queue(&mut self, slot: Rect, visibility: Visibility, final_placement: bool) {
+        self.pending = Some((slot, visibility, final_placement));
     }
 
     pub(crate) fn rescale(&mut self) {
-        self.pending = self.pending.or(self.last);
+        self.pending = self.pending.or(self
+            .last
+            .map(|(slot, visibility)| (slot, visibility, false)));
     }
 
-    pub(crate) fn take_change(&mut self, scale: f32, client: (u32, u32)) -> Option<Placement> {
-        let (slot, visibility) = self.pending.take()?;
+    pub(crate) fn take_submission(
+        &mut self,
+        scale: f32,
+        client: (u32, u32),
+    ) -> Option<(Placement, bool)> {
+        let (slot, visibility, final_placement) = self.pending.take()?;
         self.last = Some((slot, visibility));
         let next = Placement::resolve(slot, visibility, scale, client);
-        (Some(next) != self.applied).then_some(next)
+        (final_placement || Some(next) != self.applied).then_some((next, final_placement))
     }
 }
 
@@ -298,6 +304,12 @@ pub(crate) fn crop_rgba(bgra: &[u8], width: i32, crop: DeviceBounds, rgba: &mut 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn placement(frame: &mut Frame, scale: f32, client: (u32, u32)) -> Option<Placement> {
+        frame
+            .take_submission(scale, client)
+            .map(|(placement, _)| placement)
+    }
     use crate::gfx::{Gfx, Painter};
     use crate::layout::{Flex, Item};
     use mdshared_text::Bitmap;
@@ -330,10 +342,10 @@ mod tests {
             } else {
                 (right, left)
             };
-            first.queue(slots[i % 2], Visibility::Shown);
-            second.queue(slots[1 - i % 2], Visibility::Shown);
-            first.applied = first.take_change(scale, (512, 512));
-            second.applied = second.take_change(scale, (512, 512));
+            first.queue(slots[i % 2], Visibility::Shown, false);
+            second.queue(slots[1 - i % 2], Visibility::Shown, false);
+            first.applied = placement(&mut first, scale, (512, 512));
+            second.applied = placement(&mut second, scale, (512, 512));
             assert_eq!(first.applied, Some(Placement::Shown(a)));
             assert_eq!(second.applied, Some(Placement::Shown(b)));
         }
@@ -399,10 +411,10 @@ mod tests {
             height: 15,
         });
         let mut frame = Frame::default();
-        let change = |frame: &mut Frame| frame.take_change(1.0, (100, 100));
+        let change = |frame: &mut Frame| placement(frame, 1.0, (100, 100));
         assert!(change(&mut frame).is_none());
-        frame.queue(slot, Visibility::Hidden);
-        frame.queue(slot, Visibility::Shown);
+        frame.queue(slot, Visibility::Hidden, false);
+        frame.queue(slot, Visibility::Shown, false);
         assert!(
             frame.applied.is_none(),
             "the old placement is still in force while drawing"
@@ -410,16 +422,16 @@ mod tests {
         assert_eq!(change(&mut frame), Some(shown));
         frame.applied = Some(shown);
         assert!(change(&mut frame).is_none());
-        frame.queue(slot, Visibility::Shown);
+        frame.queue(slot, Visibility::Shown, false);
         assert!(change(&mut frame).is_none());
-        frame.queue(slot, Visibility::Hidden);
+        frame.queue(slot, Visibility::Hidden, false);
         assert_eq!(change(&mut frame), Some(Placement::Hidden));
         assert_eq!(
             frame.applied,
             Some(shown),
             "failure does not claim a change was applied"
         );
-        frame.queue(slot, Visibility::Hidden);
+        frame.queue(slot, Visibility::Hidden, false);
         assert_eq!(
             change(&mut frame),
             Some(Placement::Hidden),
@@ -430,8 +442,8 @@ mod tests {
     #[test]
     fn a_scale_change_reapplies_the_last_slot_without_another_submission() {
         let mut frame = Frame::default();
-        frame.queue(Rect::new(10.0, 20.0, 20.0, 30.0), Visibility::Shown);
-        frame.applied = frame.take_change(1.0, (100, 100));
+        frame.queue(Rect::new(10.0, 20.0, 20.0, 30.0), Visibility::Shown, false);
+        frame.applied = placement(&mut frame, 1.0, (100, 100));
         assert_eq!(
             frame.applied,
             Some(Placement::Shown(DeviceBounds {
@@ -443,7 +455,7 @@ mod tests {
         );
         frame.rescale();
         assert_eq!(
-            frame.take_change(1.5, (150, 150)),
+            placement(&mut frame, 1.5, (150, 150)),
             Some(Placement::Shown(DeviceBounds {
                 x: 15,
                 y: 30,
@@ -452,8 +464,11 @@ mod tests {
             }))
         );
         frame.rescale();
-        frame.queue(Rect::default(), Visibility::Hidden);
-        assert_eq!(frame.take_change(1.5, (150, 150)), Some(Placement::Hidden));
+        frame.queue(Rect::default(), Visibility::Hidden, false);
+        assert_eq!(
+            placement(&mut frame, 1.5, (150, 150)),
+            Some(Placement::Hidden)
+        );
     }
 
     #[test]

@@ -6,6 +6,10 @@ the old origin 8 times. Closing showed the old content extending past the new bo
 Parking the reader blanked it for 35–42 ms. The host can now freeze the visible picture during
 the move without hiding or parking the reader.
 
+In mdmail's later measurements, the cover reduced CLOSE glitches from 21/44 to 0/44.
+OPEN glitches rose from 5/44 to 43/44 because the cover holds the old scene at its old
+origin. mdmail enables it for CLOSE only.
+
 ## Using it in mdmail
 
 Enable `Config::native_children(true)` and register the reader as before with
@@ -19,6 +23,13 @@ cx.set_child_cover(reader, Some(CoverUntilReady::default()))?;
 `with_timeout(Duration)` configures it for future moves up to a maximum of one second.
 Pass `None` or a zero duration to disable the cover. The application still places the
 reader with `Cx::place_child` in its draw and keeps its existing `PresentOrder`.
+
+For the last placement of a drag or animation, call
+`cx.place_child_final(reader, slot, Visibility::Shown)?` in place of the ordinary
+`place_child` call. If releasing a drag leaves the geometry unchanged, request a redraw
+and submit the already applied slot through `place_child_final`. The final mark applies to
+that submission only. If several placements are submitted for the same child in one draw,
+the last submission wins. The method uses the ordinary placement path when the cover is off.
 
 In `App::presented`, read `cx.child_cover_target(reader)`. When it yields a new
 `(ticket, bounds)`, keep the ticket with the request for a page frame at those device bounds.
@@ -34,8 +45,9 @@ the reader's scale when matching its viewport to the device bounds.
 
 After the application draws and the host plans placements, the host captures the bounding
 rectangle of the old and new placements clipped to the parent client area. Only a change
-between two shown placements can start a cover. Capture happens before the reveal writes or
-any bounds calls. The parent framebuffer in memory has already been drawn into for the new
+between two shown placements or a final submission of the same shown slot can start a
+cover. Capture happens before the reveal writes or any bounds calls. The parent framebuffer
+in memory has already been drawn into for the new
 frame and has no WebView2 pixels. The host prints the parent for the surrounding pixels
 and prints the reader separately for its old slot. Both calls use `PrintWindow` with
 `PW_CLIENTONLY | PW_RENDERFULLCONTENT`. A parent surface can retain an earlier cover's
@@ -60,9 +72,12 @@ and the burst still blocks a fresh capture until the reader goes one initial tim
 without another move. This prevents per-frame captures during animation or a splitter drag
 even when the reader responds before the next move.
 
-The move in the same turn as expiry proceeds uncovered. A long animation can also reach
-its final placement uncovered if it ends before the quiet interval has elapsed. The host
-starts a fresh cover on a later move after a quiet interval.
+An ordinary move in the same turn as expiry proceeds uncovered. An unmarked final move can
+also proceed uncovered if it ends before the quiet interval has elapsed. A final submission
+gets one fresh attempt during the quiet interval or on the expiry turn, even if the previous
+cover still fits. On success it resets the burst and gets the full configured timeout or a
+matching acknowledgement, whichever comes first. A failed final attempt starts the same
+failure cooldown as an ordinary attempt.
 
 Hidden and parked placements, adapter failure, unregistering, and a parent resize, DPI change,
 occlusion or hide release the cover. When a child HWND disappears or hides independently of
@@ -73,9 +88,11 @@ the host, the next loop turn or cover deadline clears it. [Microsoft hit-test do
 The capture is synchronous and the compositor flush can cost a refresh interval on the host
 thread. The existing 64 MiB limit applies to each full print DIB. A failed capture, an
 insufficiently populated capture of the old slot, or failure to paint or flush the cover
-falls back to the regular placement. A reader with a nearly all-black picture can also
-fall back. Windows can return
-stale or partially missing pixels despite reporting capture success. The cover can include
+falls back to the regular placement. Such a failure starts a cooldown. Each subsequent
+ordinary move places the reader without capturing and restarts the quiet interval, which
+is the configured timeout when the attempt failed. A reader with a nearly all-black picture
+can also fall back. Windows can return stale or partially missing pixels despite reporting
+capture success. The cover can include
 other visible content inside the union. GDI paints the cover opaquely, so any keyed-out
 frosted chrome inside it takes on the flat captured colours until release. A new cover is
 skipped on the first frame after a parent resize or DPI change, when the preceding present no
@@ -130,9 +147,27 @@ the nonblack pixel threshold, the uncovered expiry turn, the parent-present gate
 queuing released-cover damage. The gate and damage tests call the helpers used by the
 live host. The desktop WebView2 probe exercises the host with an actual window and surface.
 
+The failed-capture cooldown and final-placement follow-up added six headless regressions.
+They cover capture, show and flush failures separately, capture after a quiet interval,
+final placement after acknowledgement and at the burst limit, resubmission of an already
+applied slot without another bounds call, acknowledgement and timeout, and equal plans for
+children with the cover off. A standalone run with fake native calls passed 38 tests. Ten single
+changes to the code produced the expected assertion failures in all six new tests.
+The follow-up passed formatting, the catalogue and unsafe scripts, release Clippy for the
+workspace and the required feature sets, 290 host tests, 291 host tests with accessibility,
+471 combined UI tests and 22 preview-server tests. The host example and native HWND probe
+also passed. The full release workspace suite passed 4,985 tests with 128 ignored when
+rerun with two test threads. The first run exceeded the existing notes-index test's
+one-second threshold by 0.08 seconds.
+
+The WebView2 probe verified the cover's pixels and its timeout. Its post-release readback
+of the moved reader failed the same assertion on this branch and on a fresh build from
+the base commit, `ec0eed2`.
+
 ## Not verified
 
-mdmail's 44-trial-per-direction compositor recording, WebView2 mouse input in mdmail,
-visual inspection by a person, and multiple monitors with different scales. Linux and macOS
-were not run locally. A page's animation-frame message does not itself establish that DWM
-has displayed that frame.
+The cooldown and final-placement follow-up has no new mdmail compositor recording or
+drag latency measurement. WebView2 mouse input in mdmail, visual inspection by a person,
+and multiple monitors with different scales remain unverified. Linux and macOS were not
+run locally. A page's animation-frame message does not itself establish that DWM has
+displayed that frame.
