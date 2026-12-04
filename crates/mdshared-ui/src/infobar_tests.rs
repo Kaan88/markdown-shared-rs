@@ -1933,3 +1933,310 @@ fn infobar_side_actions_sheets() {
         }
     }
 }
+
+// ---- TK25: a fixed Information fill ----
+
+const VIOLET: Rgb = [0x8b, 0x5c, 0xf6];
+
+fn four_palettes() -> [(&'static str, Palette); 4] {
+    [
+        ("light", LIGHT),
+        ("dark", DARK),
+        ("hc-light", HIGH_CONTRAST_LIGHT),
+        ("hc-dark", HIGH_CONTRAST_DARK),
+    ]
+}
+
+fn with_accent(pal: &Palette, accent: Rgb) -> Palette {
+    let mut p = *pal;
+    p.accent = accent;
+    p
+}
+
+fn accents() -> [Rgb; 5] {
+    [
+        LIGHT.accent,
+        DARK.accent,
+        VIOLET,
+        rgb(0xaf553b),
+        rgb(0x2e8b57),
+    ]
+}
+
+/// A copy of `severity_colors_in` as it was before TK25.
+fn colors_before_tk25(severity: Severity, pal: &Palette, high_contrast: bool) -> SeverityColors {
+    use Severity::*;
+    let high_contrast = high_contrast || *pal == HIGH_CONTRAST_LIGHT || *pal == HIGH_CONTRAST_DARK;
+    let ink = match severity {
+        Info => pal.accent,
+        Warning => pal.warn,
+        Error if pal.dark && !high_contrast => DARK_ERROR_INK,
+        Error => pal.danger,
+        Success if high_contrast && pal.dark => rgb(0x7ee787),
+        Success if high_contrast => rgb(0x006400),
+        Success if pal.dark => rgb(0x6ccb5f),
+        Success => rgb(0x0f7b0f),
+    };
+    let fill = if high_contrast {
+        pal.page
+    } else if pal.dark {
+        match severity {
+            Info => info_fill(pal.accent, rgb(0x1b2a33), pal_default_accent(true), 0.12),
+            Success => rgb(0x1d2b1d),
+            Warning => rgb(0x332a1c),
+            Error => rgb(0x34201e),
+        }
+    } else {
+        match severity {
+            Info => info_fill(pal.accent, rgb(0xeef5fc), pal_default_accent(false), 0.10),
+            Success => rgb(0xeffaef),
+            Warning => rgb(0xfff7e6),
+            Error => rgb(0xfdf1f0),
+        }
+    };
+    let line = if high_contrast {
+        ink
+    } else {
+        mix(fill, ink, 0.45)
+    };
+    SeverityColors { ink, fill, line }
+}
+
+#[test]
+fn without_the_opt_in_every_colour_is_what_it_was_before_for_any_accent() {
+    for (_, base) in four_palettes() {
+        for accent in accents() {
+            let pal = with_accent(&base, accent);
+            for severity in ALL {
+                for hc in [false, true] {
+                    let before = colors_before_tk25(severity, &pal, hc);
+                    assert_eq!(severity_colors_in(severity, &pal, hc), before);
+                    assert_eq!(
+                        severity_colors_with(severity, &pal, hc, InfoFill::Accent),
+                        before
+                    );
+                }
+                assert_eq!(
+                    severity_colors(severity, &pal),
+                    colors_before_tk25(severity, &pal, false)
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn the_default_of_a_bar_is_the_accent_fill() {
+    assert_eq!(sample().info_fill_kind(), InfoFill::Accent);
+    assert_eq!(InfoFill::default(), InfoFill::Accent);
+    assert_eq!(
+        sample().info_fill(InfoFill::Fixed).info_fill_kind(),
+        InfoFill::Fixed
+    );
+}
+
+#[test]
+fn a_default_bar_draws_pixel_for_pixel_as_it_did_for_all_palettes_scales_and_accents() {
+    let r = Rect::new(0.0, 0.0, 420.0, 110.0);
+    for (_, base) in four_palettes() {
+        for accent in accents() {
+            let pal = with_accent(&base, accent);
+            for severity in ALL {
+                for scale in [1.0f32, 1.5] {
+                    let bar = InfoBar::new(severity, "Title", "A message that wraps a little.")
+                        .action(1, "Do it")
+                        .action(2, "Later");
+                    let draw = |bar: &InfoBar| {
+                        let (w, h) = ((430.0 * scale) as u32, (120.0 * scale) as u32);
+                        let mut bmp = Bitmap::new(w, h);
+                        let mut gfx = Gfx::new();
+                        {
+                            let mut p = Painter::new(&mut bmp, &mut gfx, scale);
+                            p.fill(Rect::new(0.0, 0.0, 430.0, 120.0), pal.page);
+                            draw_infobar(&mut p, &pal, r, bar, None);
+                        }
+                        bmp.pixels
+                    };
+                    assert_eq!(
+                        draw(&bar),
+                        draw(&bar.clone().info_fill(InfoFill::Accent)),
+                        "{severity:?} scale {scale}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn the_fixed_fill_is_the_mockup_blue_for_any_accent_and_the_edge_mixes_the_accent() {
+    for accent in accents() {
+        for (base, fill) in [(LIGHT, 0xeef5fc), (DARK, 0x1b2a33)] {
+            let pal = with_accent(&base, accent);
+            let c = severity_colors_with(Severity::Info, &pal, false, InfoFill::Fixed);
+            assert_eq!(c.fill, rgb(fill), "accent {accent:?} dark {}", pal.dark);
+            assert_eq!(c.ink, accent);
+            assert_eq!(c.line, mix(rgb(fill), accent, 0.45));
+        }
+    }
+}
+
+#[test]
+fn the_fixed_fill_with_the_default_accent_equals_the_accent_fill() {
+    for pal in [LIGHT, DARK] {
+        assert_eq!(
+            severity_colors_with(Severity::Info, &pal, false, InfoFill::Fixed),
+            severity_colors(Severity::Info, &pal)
+        );
+    }
+}
+
+#[test]
+fn the_fixed_fill_leaves_the_other_severities_and_high_contrast_alone() {
+    for (_, base) in four_palettes() {
+        for accent in accents() {
+            let pal = with_accent(&base, accent);
+            for hc in [false, true] {
+                for severity in ALL {
+                    let fixed = severity_colors_with(severity, &pal, hc, InfoFill::Fixed);
+                    let plain = severity_colors_in(severity, &pal, hc);
+                    let high = hc || pal == HIGH_CONTRAST_LIGHT || pal == HIGH_CONTRAST_DARK;
+                    if severity != Severity::Info || high {
+                        assert_eq!(fixed, plain, "{severity:?} hc {hc}");
+                    }
+                }
+            }
+        }
+    }
+    // High contrast keeps the page as the fill and the ink as the frame.
+    for pal in [HIGH_CONTRAST_LIGHT, HIGH_CONTRAST_DARK] {
+        let c = severity_colors_with(Severity::Info, &pal, false, InfoFill::Fixed);
+        assert_eq!(c.fill, pal.page);
+        assert_eq!(c.line, c.ink);
+    }
+    let sys = severity_colors_with(Severity::Info, &LIGHT, true, InfoFill::Fixed);
+    assert_eq!(sys.fill, LIGHT.page);
+}
+
+#[test]
+fn a_fixed_bar_draws_the_fixed_fill_and_other_severities_draw_as_before() {
+    let r = Rect::new(0.0, 0.0, 420.0, 90.0);
+    for base in [LIGHT, DARK] {
+        let pal = with_accent(&base, VIOLET);
+        let draw =
+            |bar: &InfoBar| shot(&pal, 430, 100, |p| draw_infobar(p, &pal, r, bar, None)).pixels;
+        let info = InfoBar::new(Severity::Info, "Title", "Message");
+        let fixed = info.clone().info_fill(InfoFill::Fixed);
+        assert_ne!(draw(&info), draw(&fixed));
+        let bmp = shot(&pal, 430, 100, |p| draw_infobar(p, &pal, r, &fixed, None));
+        let want = severity_colors_with(Severity::Info, &pal, false, InfoFill::Fixed).fill;
+        assert_eq!(at(&bmp, 300.0, 40.0), want);
+        for severity in [Severity::Success, Severity::Warning, Severity::Error] {
+            let bar = InfoBar::new(severity, "Title", "Message");
+            assert_eq!(
+                draw(&bar),
+                draw(&bar.clone().info_fill(InfoFill::Fixed)),
+                "{severity:?}"
+            );
+        }
+    }
+    // High contrast: unchanged.
+    for pal in [HIGH_CONTRAST_LIGHT, HIGH_CONTRAST_DARK] {
+        let info = InfoBar::new(Severity::Info, "Title", "Message");
+        let a = shot(&pal, 430, 100, |p| draw_infobar(p, &pal, r, &info, None)).pixels;
+        let fixed = info.info_fill(InfoFill::Fixed);
+        let b = shot(&pal, 430, 100, |p| draw_infobar(p, &pal, r, &fixed, None)).pixels;
+        assert_eq!(a, b);
+    }
+}
+
+#[test]
+fn text_on_the_fixed_fill_reaches_4_5_to_1_for_any_accent() {
+    for accent in accents() {
+        for base in [LIGHT, DARK] {
+            let pal = with_accent(&base, accent);
+            let fill = severity_colors_with(Severity::Info, &pal, false, InfoFill::Fixed).fill;
+            for (name, ink) in [("text", pal.text), ("muted", pal.muted)] {
+                let ratio = crate::cover::contrast(ink, fill);
+                assert!(
+                    ratio >= 4.5,
+                    "{name} on {fill:?} dark {}: {ratio}",
+                    pal.dark
+                );
+            }
+        }
+    }
+}
+
+/// Default and opt-in Info bars, Violet and the default accent, on the four palettes at 100%
+/// and 150%: `cargo test --release -p mdshared-ui infobar_tk25_sheet -- --ignored`, PNGs in
+/// `C:\Users\kaank\Desktop\toolkit-specimens-2026-12-03\tk25\` (or `target/specimen/` when that
+/// folder cannot be made).
+#[test]
+#[ignore]
+fn infobar_tk25_sheet() {
+    let mut out =
+        std::path::PathBuf::from(r"C:\Users\kaank\Desktop\toolkit-specimens-2026-12-03\tk25");
+    if std::fs::create_dir_all(&out).is_err() {
+        out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/specimen");
+    }
+    for (theme, base) in four_palettes() {
+        for (scale, sfx) in [(1.0f32, ""), (1.5, "-150")] {
+            let (w, h) = (1000.0f32, 490.0f32);
+            let mut bmp = Bitmap::new((w * scale) as u32, (h * scale) as u32);
+            let mut gfx = Gfx::new();
+            {
+                let mut p = Painter::new(&mut bmp, &mut gfx, scale);
+                p.fill(Rect::new(0.0, 0.0, w, h), base.page);
+                let mut y = 12.0;
+                for (name, accent) in [("default accent", base.accent), ("Violet", VIOLET)] {
+                    let pal = with_accent(&base, accent);
+                    for (fi, (label, fill)) in [
+                        ("default", InfoFill::Accent),
+                        ("opt-in fixed", InfoFill::Fixed),
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    {
+                        let x = 12.0 + fi as f32 * 490.0;
+                        p.text(
+                            Face::Ui,
+                            12.0,
+                            x,
+                            y + 8.0,
+                            &format!("{name}, {label}"),
+                            pal.muted,
+                            470.0,
+                        );
+                        let mut yy = y + 20.0;
+                        for severity in [Severity::Info, Severity::Warning] {
+                            let bar = InfoBar::new(
+                                severity,
+                                "Update available",
+                                "A new version is ready.",
+                            )
+                            .action(1, "Install")
+                            .info_fill(fill);
+                            let r = Rect::new(x, yy, 470.0, 46.0 + 0.0);
+                            let hgt = bar.height(&mut p, 470.0);
+                            draw_infobar_with(
+                                &mut p,
+                                &pal,
+                                Rect::new(r.x, r.y, r.w, hgt),
+                                &bar,
+                                Look {
+                                    high_contrast: theme.starts_with("hc"),
+                                    ..Look::default()
+                                },
+                            );
+                            yy += hgt + 6.0;
+                        }
+                    }
+                    y += 232.0;
+                }
+            }
+            bmp.write_png(&out.join(format!("infobar-tk25-{theme}{sfx}.png")))
+                .unwrap();
+        }
+    }
+}

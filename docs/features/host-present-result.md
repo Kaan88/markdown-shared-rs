@@ -50,6 +50,40 @@ window is hidden or minimized (nothing is drawn; the damage waits).
   take no new number.
 - **`at`** is read just after the present returned. It is not the time the compositor showed it.
 
+## What `ok` cannot see on Windows
+
+softbuffer 0.4.8's win32 backend (`present_with_damage`) calls `BitBlt` on its own window DC and
+its own memory DC once per damage rectangle and throws the result away, then validates the
+window and returns `Ok(())`. Its only error is a damage rectangle that does not fit an `i32`.
+So on Windows `ok` means "the present was called and no error was reported", not "the pixels
+landed": a `BitBlt` that fails (a lost device context, a locked or switched
+session) still gives `ok` true while the old pixels stay. `ok` has no false negatives, checked in `frame::present` and `Presents::finish`: it is false
+only when nothing was presented (`attempted` false, no `error`: no damage, or damage wholly
+outside the window) or softbuffer returned an error from `resize`, `buffer` or
+`present_with_damage` (its win32 backend only fails for a damage rectangle that does not fit
+an `i32`). Nothing else sets it false. Off Windows nothing changed.
+
+The toolkit cannot repeat or inspect that call (softbuffer's DCs are private), and no check
+after it is reliable. Probed on Windows 11 with `BitBlt` on the screen DC:
+
+| Case | `BitBlt` | `GetLastError` | `GdiFlush` afterwards |
+|---|---|---|---|
+| Good blit | TRUE | 0 | TRUE |
+| Source DC already deleted | FALSE | 0 | TRUE |
+| Destination DC invalid | FALSE | 6 | TRUE |
+
+- `GdiFlush` reports only failures of calls still in the thread's GDI batch; it answered TRUE
+  after both failed blits.
+- `GetLastError` is set for some failures and not others, is not promised for `BitBlt`, and
+  other calls between the present and the read can set it, so it would miss real failures and
+  invent false ones.
+- Reading a pixel back is slow and wrong for layered or frosted windows and under DWM.
+
+The probe used the screen DC, not a softbuffer window DC. A truthful `ok` needs the host to own
+the `BitBlt`, or an upstream softbuffer fix: roadmap row W11. An application that must be sure
+should treat `ok` as "not refused" and, for a confirmation that matters, ask for the redraw
+again.
+
 ## Not done: input timestamps
 
 Native input-queue timestamps for key and mouse events were left out. winit 0.30 does not give
