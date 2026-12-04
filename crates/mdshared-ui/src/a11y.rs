@@ -164,7 +164,7 @@ use std::ops::Range;
 pub use accesskit;
 use accesskit::{
     Action, ActionData, ActionRequest, Affine, HasPopup, Node, NodeId, Rect as AkRect, Role,
-    Toggled, TreeId, TreeInfo, TreeUpdate,
+    SortDirection, Toggled, TreeId, TreeInfo, TreeUpdate,
 };
 
 use crate::gfx::Rect;
@@ -751,6 +751,22 @@ pub fn column_header(label: &str, author: &str, r: Rect) -> Node {
     named(Role::ColumnHeader, label, author, r)
 }
 
+/// Marks `n` as the column the rows are sorted by: `Some(false)` is ascending and `Some(true)`
+/// descending, the sense of `descending` in [`table::Sort`](crate::table::Sort); `None` clears
+/// the direction, for a column the rows are not sorted by. It works on any node, a
+/// [`column_header`] or the [`button`] a header that sorts is. UIA has no sort property of its
+/// own: AccessKit's Windows adapter reports it only as the ARIA property `sort=ascending` or
+/// `sort=descending` of the node, and a button stays a UIA Button. So a button header should
+/// keep the direction in its label too, which a screen reader speaks without reading ARIA
+/// properties.
+pub fn set_sort(n: &mut Node, descending: Option<bool>) {
+    match descending {
+        Some(false) => n.set_sort_direction(SortDirection::Ascending),
+        Some(true) => n.set_sort_direction(SortDirection::Descending),
+        None => n.clear_sort_direction(),
+    }
+}
+
 /// The part of `r` inside `area`, or `None` when nothing of it is inside: the bounds of a node that
 /// scrolls in a pane, so that one scrolled out cannot take the hits meant for what is drawn where
 /// it would be (see the [module](self) on bounds). Edges that only touch are not inside, and a
@@ -963,3 +979,7 @@ mod tests;
 #[cfg(test)]
 #[path = "a11y_front_tests.rs"]
 mod front_tests;
+
+#[cfg(test)]
+#[path = "a11y_sort_tests.rs"]
+mod sort_tests;
