@@ -109,6 +109,7 @@ pub mod tokens;
 pub mod tooltip;
 pub mod tray;
 pub mod tree;
+pub mod treemap;
 pub mod viewport;
 pub mod waveform;
 pub mod window;

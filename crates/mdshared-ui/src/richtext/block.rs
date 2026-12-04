@@ -28,8 +28,10 @@
 //! - Spelling squiggles, the inline images and the blink: the drawing ([`draw_back`],
 //!   [`draw_text`], [`draw_caret`]) is in three passes so the caller puts its images between the
 //!   text and the caret.
-//! - Moving a caret (left and right by cluster, by word, by line, up and down at a goal x), and
-//!   the input method's preedit. The geometry here is what both build on.
+//! - Moving from one block to the next, the goal x between blocks, and the input method's
+//!   preedit. Movement inside a block is here ([`RichBlock::left`], [`right`](RichBlock::right),
+//!   the word, line and grapheme steps); a step that leaves the block is a [`Step::Before`] or
+//!   [`Step::After`] and the caller goes on in its neighbour.
 //! - A direction per block: it comes from the text. Only the alignment is per block ([`Align`]).
 //! - Font families by name: the interface family and the mono one ([`RunStyle::mono`]).
 //! - The document model, HTML, the clipboard, spelling, and the scrolling of many blocks.
@@ -42,6 +44,7 @@
 mod cache;
 mod draw;
 mod geometry;
+mod nav;
 mod shape;
 
 pub use cache::RichLayouts;
@@ -49,6 +52,7 @@ pub use draw::{
     BlockColors, draw, draw_back, draw_box_selection, draw_caret, draw_text, draw_text_selected,
 };
 pub use geometry::{Affinity, Caret, Inside, LineMetrics, PlacedBox, RangeRect, RichBlock};
+pub use nav::Step;
 
 use crate::gfx::Rgb;
 use std::hash::{Hash, Hasher};
@@ -462,6 +466,9 @@ mod geometry_tests;
 #[cfg(test)]
 #[path = "block/hc_tests.rs"]
 mod hc_tests;
+#[cfg(test)]
+#[path = "block/nav_tests.rs"]
+mod nav_tests;
 #[cfg(test)]
 #[path = "block/support_tests.rs"]
 mod support;

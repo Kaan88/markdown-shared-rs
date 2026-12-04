@@ -51,6 +51,7 @@ fn raster(engine: &mut TextEngine, font: &FontData, glyph: u16, size: f32, sub: 
         size: size.to_bits(),
         sub,
         coords: 0,
+        skew: 0,
     };
     engine.raster(key, font, std::iter::empty(), size)
 }
