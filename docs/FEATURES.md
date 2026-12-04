@@ -180,6 +180,7 @@ requests adding different features do not touch the same lines.
 - [tk19-avatar-tile.md](features/tk19-avatar-tile.md): An avatar's look for Purge's TK-19: square or round, filled and inked as the caller says, the initial of a name, ink-centred text (`controls::display::{Radius, AvatarLook, draw_avatar_with, initial}`, `Painter::text_ink_center`)
 - [tk20-stepper.md](features/tk20-stepper.md): A stepper, a row of steps with done, busy, current, pending, warning, failed and skipped marks and a turning ring, for Purge's TK-20 (`stepper`, `a11y::live_text`)
 - [tk21-stackbar.md](features/tk21-stackbar.md): TK-21, a stacked bar and its legend (`controls::stackbar`, `a11y::image`)
+- [tk22-timeline-snap.md](features/tk22-timeline-snap.md): TK-22 follow-up, opt-in column snapping after a drag or wheel gesture in Purge's History strip (`timeline`)
 - [tk22-timeline-strip.md](features/tk22-timeline-strip.md): TK-22, a strip of dated points with Earlier and Later paging, for Purge's History card (`timeline`)
 - [tk25-info-fill.md](features/tk25-info-fill.md): A fixed Information fill for InfoBar, an opt-out of the accent's tint, for Purge's TK-25 (`InfoFill`, `InfoBar::info_fill`, `severity_colors_with`)
 - [tk2b-rail-looks.md](features/tk2b-rail-looks.md): TK-2b and TK-2c, the rail's `Look` opt-ins (icon inset, top pad, translucent hover, contrast floor, rule and pill measures) and a tip on labelled rows (`rail`)
