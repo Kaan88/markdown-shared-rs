@@ -156,12 +156,16 @@ mod child_focus;
 pub mod child_window;
 mod children;
 mod cx;
+mod file_drop;
 mod frame;
 mod ime;
 mod input;
 mod presents;
 mod run;
+mod strip;
 mod timers;
+
+pub use file_drop::FileDrop;
 
 pub use cx::Cx;
 pub use presents::Presented;
@@ -313,6 +317,10 @@ pub enum Event {
     /// The files hovered over the window left it without being dropped (or the drag was
     /// cancelled). Sent once however many were hovered. Not sent after a drop.
     FileHoverCancelled,
+    /// A drop of files, together, with where it landed (only with
+    /// [`Config::file_drop_points`]; then it is sent instead of the [`FileDropped`](Event::FileDropped)
+    /// events). One event for each drop, sent when the loop turn that brought the files ends.
+    FilesDropped(FileDrop),
     /// A file was dropped on the window: one event for each file of the drop, in the order the
     /// system gives them, and no cancel after them. Nothing marks the last one; an application
     /// that wants the files together takes them on its next [`Wake`](Event::Wake) or frame.
@@ -472,6 +480,7 @@ pub struct Config {
     native_children: bool,
     release_when_hidden: bool,
     background: bool,
+    file_drop_points: bool,
 }
 
 /// The environment variable [`Config::background_from_env`] reads: `1`, `true`, `yes` or `on`
@@ -494,6 +503,7 @@ impl Config {
             native_children: false,
             release_when_hidden: false,
             background: false,
+            file_drop_points: false,
         }
     }
 
@@ -615,6 +625,21 @@ impl Config {
     /// opens itself (a native child, a tray menu).
     pub fn background(mut self, background: bool) -> Config {
         self.background = background;
+        self
+    }
+
+    /// Sends the files of a drop together, with the point they landed at: one
+    /// [`Event::FilesDropped`] for each drop, in place of the [`Event::FileDropped`] for each
+    /// file. The host gathers the files of a loop turn and sends them as that turn ends; the
+    /// point is read when the first file arrives.
+    ///
+    /// The point ([`FileDrop::at`]) is logical px from the top-left of the client area. On
+    /// Windows it is the cursor's position then, `None` when it is outside the client area; on
+    /// Linux (Wayland has no global pointer) and on macOS (not written in this cut) it is always
+    /// `None`. There are no points while files are only hovered: winit sends none while the
+    /// system runs its drag loop. Off by default, and with it off nothing changes.
+    pub fn file_drop_points(mut self, on: bool) -> Config {
+        self.file_drop_points = on;
         self
     }
 

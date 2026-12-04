@@ -336,7 +336,7 @@ pub(crate) fn draw_dot(p: &mut Painter, cx: f32, cy: f32, fill: Rgb, enabled: bo
 }
 
 /// Draws `lead` in the square `r`, faded to half for a disabled row.
-pub(super) fn draw_lead(p: &mut Painter, r: Rect, lead: &Lead, enabled: bool) {
+pub(crate) fn draw_lead(p: &mut Painter, r: Rect, lead: &Lead, enabled: bool) {
     const WHITE: Rgb = [255, 255, 255];
     let a = if enabled { 1.0 } else { 0.5 };
     let (radius, fill) = match lead {

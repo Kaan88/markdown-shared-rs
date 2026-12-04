@@ -459,6 +459,23 @@ pub fn draw_keycaps(p: &mut Painter, pal: &Palette, row: Rect, keys: &str) {
     }
 }
 
+/// The width [`draw_keycaps`] spends on `keys`, not counting its 12 px of padding: from the left
+/// edge of the first cap to the right edge of the last. A row whose right edge is
+/// `x + keycaps_width(p, keys) + 12.0` draws them from `x`, so a caller can lay keycaps out
+/// from the left (a footer's "Enter run") with the function that draws them right-aligned.
+pub(crate) fn keycaps_width(p: &mut Painter, keys: &str) -> f32 {
+    let mut w = 0.0;
+    for (ai, alt) in keys.split(", ").enumerate() {
+        for part in key_parts(alt) {
+            w += (p.measure(Face::Ui, 12.0, part) + 14.0).max(24.0).round() + 4.0;
+        }
+        if ai > 0 {
+            w += p.measure(Face::Ui, 12.0, "or") + 12.0;
+        }
+    }
+    (w - 4.0).max(0.0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

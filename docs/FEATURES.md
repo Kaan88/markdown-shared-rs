@@ -14,6 +14,7 @@ requests adding different features do not touch the same lines.
 - [animation.md](features/animation.md): Animation (`anim`), and the review's fixes
 - [astra-d-state-fixes.md](features/astra-d-state-fixes.md): Seven state bugs from a review: a card-image panic, popups and stale lists, a secret's history, disabled rows
 - [astra-minor-fixes.md](features/astra-minor-fixes.md): Review's minor findings (C13 to C17, D10 to D25): an overflow id, a huge glow mask, held keys, small state and drawing slips
+- [barbican-child-exposed-strip.md](features/barbican-child-exposed-strip.md): The strip a visible child uncovers by moving or shrinking is refreshed from the frame before the child moves (host present order)
 - [barbican-child-present-order.md](features/barbican-child-present-order.md): A child leaving or entering its slot no longer shows the window's old pixels for a frame (host present order)
 - [barbican-k-b-field-underline-edge.md](features/barbican-k-b-field-underline-edge.md): A framed field's underline edge (`FramedField::with_underline_edge`)
 - [barbican-k-d-rich-toasts.md](features/barbican-k-d-rich-toasts.md): Rich toasts and a toast stack (`overlay::toast_with`, `toast_stack`)
@@ -21,6 +22,7 @@ requests adding different features do not touch the same lines.
 - [barbican-k-combo-combo-host.md](features/barbican-k-combo-combo-host.md): The editable combo box routed in one call, with a muted detail per row, a check, undoable commit and a settings combo row (`ComboBox::on_event`, `with_details`, `Form::show_as_combo`)
 - [barbican-blend-over-mica.md](features/barbican-blend-over-mica.md): A fill that fades over frosted chrome without a step (`Painter::rbox_a_over_chrome`, `fill_a_over_chrome`)
 - [barbican-dropdown-reselect.md](features/barbican-dropdown-reselect.md): A drop-down that reports choosing the chosen option again, and one with a placeholder and no choice yet (`Dropdown::reselect`, `with_placeholder`)
+- [barbican-file-drop-point.md](features/barbican-file-drop-point.md): A file drop as one event with the client point (`Config::file_drop_points`, `Event::FilesDropped`)
 - [barbican-k-feed-feed.md](features/barbican-k-feed-feed.md): A feed, a list of items of different heights that follows its end while the person is there and holds still otherwise (`feed::Feed`)
 - [barbican-k-e-menu-rows.md](features/barbican-k-e-menu-rows.md): Danger, heading, two-line and multi-check menu rows (`menu`)
 - [barbican-k-mw-k-ibi-menu-width-infobar-icon.md](features/barbican-k-mw-k-ibi-menu-width-infobar-icon.md): A wider menu and an InfoBar's own glyph (`Menu::max_width`, `InfoBar::icon`)
@@ -126,6 +128,7 @@ requests adding different features do not touch the same lines.
 - [pty-batch-guard-2.md](features/pty-batch-guard-2.md): How a Windows batch file is started, second guard: its full path, the system's `cmd.exe`, `/v:off`, no `%` in its path (`mdshared-pty`, review C1 to C6)
 - [purge-fast-track-smaller-pieces.md](features/purge-fast-track-smaller-pieces.md): The Purge fast track's smaller pieces (W5b, X8, P1, P2, P3, P5, P6)
 - [purge-tk2-rail.md](features/purge-tk2-rail.md): TK-2, a navigation rail that collapses from labels to icons (`rail`)
+- [purge-tk23-title-row-search.md](features/purge-tk23-title-row-search.md): TK-23, the title-row search: a field with a non-modal list of ranked, grouped results and their actions under it (`search`)
 - [purge-tk5-popup-nodes.md](features/purge-tk5-popup-nodes.md): UI Automation nodes for open menus, cascades, drop-down and combo lists and the palette, and refusing requests behind a popup (`a11y`, TK-5)
 - [purge-tk8-cell-meter.md](features/purge-tk8-cell-meter.md): TK-8, a thin proportional bar for a table cell (`slider::draw_progress_with`, `ProgressLook`)
 - [q1-time-cell-width.md](features/q1-time-cell-width.md): A width of the caller's for the date picker's time cell (`datepicker`)
