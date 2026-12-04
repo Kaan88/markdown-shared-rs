@@ -243,6 +243,8 @@ pub struct InfoBar {
     slot: u32,
     /// The bar's own glyph in place of the severity's ([`InfoBar::icon`]).
     icon: Option<&'static str>,
+    /// Where an Info bar's fill comes from ([`InfoBar::info_fill`]).
+    info_fill: InfoFill,
 }
 
 impl InfoBar {
@@ -267,7 +269,24 @@ impl InfoBar {
             meta: String::new(),
             slot: 0,
             icon: None,
+            info_fill: InfoFill::Accent,
         }
+    }
+
+    /// Chooses where an Information bar's fill comes from: [`InfoFill::Accent`] (the default,
+    /// a tint of the palette's accent) or [`InfoFill::Fixed`] (the same blue for every accent).
+    /// Only an Info bar on a palette that is not high contrast reads it; the other severities
+    /// and the high-contrast colours ignore it. It lives on the bar, not on [`Look`], because
+    /// `Look`'s fields are public and an application may build it with a literal: a new field
+    /// would stop that compiling.
+    pub fn info_fill(mut self, fill: InfoFill) -> InfoBar {
+        self.info_fill = fill;
+        self
+    }
+
+    /// Where this bar's Information fill comes from, as set by [`InfoBar::info_fill`].
+    pub fn info_fill_kind(&self) -> InfoFill {
+        self.info_fill
     }
 
     /// Adds an action button with `id` and `label`. It adds nothing once the bar has two actions
@@ -719,6 +738,20 @@ fn finite(v: f32) -> f32 {
     if v.is_finite() { v.max(0.0) } else { 0.0 }
 }
 
+/// Where an Information bar's fill comes from, for [`InfoBar::info_fill`] and
+/// [`severity_colors_with`].
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Hash)]
+#[non_exhaustive]
+pub enum InfoFill {
+    /// A tint of the palette's accent, so border, glyph and fill share one hue
+    /// ([`severity_colors`]'s own behaviour).
+    #[default]
+    Accent,
+    /// The blue `#EEF5FC` (light) or `#1B2A33` (dark) whatever the accent is; the border is
+    /// still the fill mixed 45% towards the accent and the glyph is the accent.
+    Fixed,
+}
+
 /// A severity's colours on one palette: `ink` for the glyph and the outline, `fill` for the
 /// card behind, and `line` for the one-pixel frame.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -757,7 +790,22 @@ pub fn severity_colors_in(
     pal: &Palette,
     high_contrast: bool,
 ) -> SeverityColors {
+    severity_colors_with(severity, pal, high_contrast, InfoFill::Accent)
+}
+
+/// [`severity_colors_in`] with the choice of where an Information fill comes from. With
+/// [`InfoFill::Accent`] it is [`severity_colors_in`], byte for byte. With [`InfoFill::Fixed`]
+/// an Info fill on a light or dark palette is `#EEF5FC` or `#1B2A33` for any accent. The high
+/// contrast colours (the page as the fill) are kept as they are, and so are the other
+/// severities.
+pub fn severity_colors_with(
+    severity: Severity,
+    pal: &Palette,
+    high_contrast: bool,
+    info: InfoFill,
+) -> SeverityColors {
     use Severity::*;
+    let fixed = info == InfoFill::Fixed;
     let high_contrast = high_contrast || *pal == HIGH_CONTRAST_LIGHT || *pal == HIGH_CONTRAST_DARK;
     let ink = match severity {
         Info => pal.accent,
@@ -773,6 +821,7 @@ pub fn severity_colors_in(
         pal.page
     } else if pal.dark {
         match severity {
+            Info if fixed => rgb(0x1b2a33),
             Info => info_fill(pal.accent, rgb(0x1b2a33), pal_default_accent(true), 0.12),
             Success => rgb(0x1d2b1d),
             Warning => rgb(0x332a1c),
@@ -780,6 +829,7 @@ pub fn severity_colors_in(
         }
     } else {
         match severity {
+            Info if fixed => rgb(0xeef5fc),
             Info => info_fill(pal.accent, rgb(0xeef5fc), pal_default_accent(false), 0.10),
             Success => rgb(0xeffaef),
             Warning => rgb(0xfff7e6),
@@ -855,7 +905,7 @@ pub fn draw_infobar(p: &mut Painter, pal: &Palette, rect: Rect, bar: &InfoBar, h
 /// square), hovered or not. The ring lies in the card's padding, so the clip to `rect` cuts it
 /// only when the bar is squeezed shorter than its content.
 pub fn draw_infobar_with(p: &mut Painter, pal: &Palette, rect: Rect, bar: &InfoBar, look: Look) {
-    let colors = severity_colors_in(bar.severity, pal, look.high_contrast);
+    let colors = severity_colors_with(bar.severity, pal, look.high_contrast, bar.info_fill);
     let l = bar.layout(p, rect);
     let clip = p.clip(rect);
     p.frame(rect, RADIUS, colors.fill, colors.line);
