@@ -24,6 +24,8 @@ impl NativeChild {
     /// A handle that names no window, for tests of the host's planning that never move it.
     #[cfg(test)]
     pub(crate) fn fake(n: isize) -> Self {
+        #[cfg(not(windows))]
+        let _ = n;
         Self {
             #[cfg(windows)]
             hwnd: n,
