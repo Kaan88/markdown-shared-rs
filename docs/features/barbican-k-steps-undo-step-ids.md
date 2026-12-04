@@ -62,8 +62,14 @@ Changing grouping would change undo in mdview and mdedit, so these keep today's 
 opening the edit menu by Shift+F10 or the Menu key, `cancel()` (focus loss, `PressLost`, a scale
 change, through `on_event` too) and a field's right or left press at its caret. After any event
 that leaves `menu_open()` true, and on `Event::Focus(false)`, the application calls
-`end_undo_step()` (before or after `on_event`: neither records anything). Tests pin that these
-do not seal.
+`end_undo_step()` (before or after `on_event`: neither records anything). Tests pin that the
+`TextArea` keyboard menu, `cancel()` and the host's focus loss, `PressLost` and scale change do
+not seal. The field's caret press and keyboard menu are the code that was there before and are
+not touched; no new test presses a `TextField` (it needs a graphics context).
+
+In a read-only `TextArea`, `open_undo_step()` is `None`, but `end_undo_step()` still closes a run
+that was open before `set_read_only(true)`, returns its id and reports `Sealed`, so the run is not
+left open when the area is made editable again. A test pins it.
 
 ## Differences between the two widgets
 
@@ -111,5 +117,16 @@ None depends on a font's widths.
 
 ## Run and not run
 
-See the commit message for the commands and results. Nothing was drawn, so nothing was looked at
-by a person. Run on Windows only; Linux and macOS in CI.
+Run, on Windows:
+
+- `cargo fmt --all --check`
+- `cargo clippy --release --workspace --all-targets -- -D warnings`
+- `cargo clippy --release -p mdshared-ui --all-targets --features recycle,media-session,notify,a11y,host,term -- -D warnings`
+- `cargo clippy --release -p mdshared-ui --all-targets --features host -- -D warnings`
+- `cargo test --release -p mdshared-ui --features recycle,media-session,notify,a11y,host,term undo`
+  (81 passed), and `host::focus_loss`
+- `cargo test --release --workspace` (no failures), after merging main
+- `bash .github/scripts/check-catalogue.sh` and `bash .github/scripts/check-unsafe.sh`
+
+Not run: Linux and macOS (CI), the host example, a press or menu test on a `TextField`. Nothing
+was drawn, so nothing was looked at by a person.

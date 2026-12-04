@@ -604,7 +604,10 @@ impl TextArea {
     /// Ends the run that edits could join, as moving the caret does: the next typing starts a
     /// step of its own. Returns the id of the run it closed, or `None` when none was open (then
     /// nothing is reported). The way to end a run after what does not end it by itself: the
-    /// keyboard menu, a lost focus. It records nothing and changes no text.
+    /// keyboard menu, a lost focus. It records nothing and changes no text. It does not look at
+    /// read-only: [`open_undo_step`](Self::open_undo_step) hides a run in a read-only area, but
+    /// this still closes it, returns its id and reports `Sealed`, so the run is not left open
+    /// when the area is made editable again.
     pub fn end_undo_step(&mut self) -> Option<StepId> {
         let open = self.history.open_id();
         self.history.seal();

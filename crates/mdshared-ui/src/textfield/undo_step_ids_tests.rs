@@ -118,6 +118,20 @@ fn a_move_of_the_caret_or_a_select_all_seals_and_a_key_that_moves_nothing_does_n
     type_text(&mut f, "d");
     f.select_all();
     assert_eq!(f.take_undo_events(), [Started(id(2)), Sealed(id(2))]);
+    f.key(EditKey::End, false, false);
+    type_text(&mut f, "e");
+    f.select_range(0..1);
+    assert_eq!(f.take_undo_events(), [Started(id(3)), Sealed(id(3))]);
+    f.key(EditKey::End, false, false);
+    type_text(&mut f, "f");
+    f.key(EditKey::Left, false, false);
+    assert_eq!(f.take_undo_events(), [Started(id(4)), Sealed(id(4))]);
+}
+
+#[test]
+fn the_first_id_is_one_and_each_step_takes_one_number() {
+    assert_eq!(id(1).get(), 1);
+    assert_eq!(id(3).get(), 3);
 }
 
 #[test]

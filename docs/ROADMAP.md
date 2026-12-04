@@ -285,8 +285,8 @@ terminal's. The K ids are Barbican's and clash with nothing here.
 ### Barbican's later K pieces (2026-11-29 onwards)
 
 Every one is opt-in: what it did not touch draws as before, and the pull request says so with a pixel
-test. Each piece that draws has a specimen sheet that the agent looked at; **no person has seen any of them in a
-window yet**.
+test. Each piece that draws has a specimen sheet that the agent looked at; **no person has seen any
+of them in a window yet**.
 
 | Id | What | Status |
 |---|---|---|

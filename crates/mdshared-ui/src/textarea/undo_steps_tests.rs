@@ -218,6 +218,26 @@ fn a_read_only_area_has_no_heads_and_gets_them_back() {
 }
 
 #[test]
+fn end_undo_step_still_closes_a_run_kept_open_under_read_only() {
+    let mut r = reporting();
+    r.type_each("ab");
+    let open = r.a.open_undo_step().expect("a run is open");
+    r.a.take_undo_events();
+    r.a.set_read_only(true);
+    assert_eq!(r.a.open_undo_step(), None);
+    assert_eq!(r.a.end_undo_step(), Some(open));
+    assert_eq!(r.a.take_undo_events(), [Sealed(open)]);
+    r.a.set_read_only(false);
+    assert_eq!(r.a.open_undo_step(), None);
+}
+
+#[test]
+fn the_first_id_is_one_and_each_step_takes_one_number() {
+    assert_eq!(id(1).get(), 1);
+    assert_eq!(id(3).get(), 3);
+}
+
+#[test]
 fn set_text_reports_cleared_and_the_ids_keep_counting() {
     let mut r = reporting();
     r.type_each("ab cd");
