@@ -64,6 +64,7 @@ requests adding different features do not touch the same lines.
 - [i14-undo-folder-link-refused.md](features/i14-undo-folder-link-refused.md): Undo of an unsigned run holds the library folder from before its plan, and on Unix refuses a link under a folder's name (review A1, A2)
 - [k-caret-textarea-caret-height.md](features/k-caret-textarea-caret-height.md): The text area's caret as tall as the text, not the line, when the caller sets a line height
 - [k-ib-infobar-side-actions.md](features/k-ib-infobar-side-actions.md): InfoBar actions in a column beside a message of several lines, opt in (`InfoBar::side_actions`)
+- [k-italic-synthetic-slant.md](features/k-italic-synthetic-slant.md): K-italic: italic text leans, a real italic face when the family has one, parley's synthetic slant (advances unchanged) when it does not
 - [k-lh-face-ibtn-composer-options.md](features/k-lh-face-ibtn-composer-options.md): Opt-in line height for `TextArea`, a face for `FramedField`, a leading icon for `button::draw_with_icon`
 - [k-rich-block-drawing.md](features/k-rich-block-drawing.md): K-rich, part B of four: drawing a styled block in three passes (background, text, caret) so the caller draws its images between them (`richtext::block::{draw_back, draw_text, draw_caret, draw}`)
 - [k-rich-block-layout-geometry.md](features/k-rich-block-layout-geometry.md): K-rich, part A of four: a styled block of text shaped once and asked for hits, carets, selection rectangles and line metrics (`richtext::block`)
@@ -152,9 +153,11 @@ requests adding different features do not touch the same lines.
 - [tip-shortcut.md](features/tip-shortcut.md): A tooltip with a greyed keyboard shortcut after its label (`Bubble::tip_shortcut`)
 - [tk1-fixed-font-files.md](features/tk1-fixed-font-files.md): A fixed list of font files (`fixed_fonts`, `Gfx::with_fonts`)
 - [tk12-hatch-and-dashes.md](features/tk12-hatch-and-dashes.md): Hatch fill and dashed stroke in the painter, for Purge's TK-12 (`Painter::hatch`, `frame_dashed`, `stroke_path_dashed`, `tokens::hatch_ink`)
+- [tk14-sheet-scrim.md](features/tk14-sheet-scrim.md): The dimming scrim and the modal sheet model, for Purge's TK-14 (`overlay::{draw_scrim, scrim_alpha, sheet_card, Sheet, SheetOutcome}`)
 - [tk3-glyphs.md](features/tk3-glyphs.md): Fourteen glyphs for Purge's TK-3: spark, pause, clock, treemap, drive, key, window, half, diamond, shield, lock, filter, box, gear (`glyph`)
 - [tk4-scrollbar-pointer.md](features/tk4-scrollbar-pointer.md): A scrollbar's thumb drag and track paging, for any bar pair and for `ScrollArea` (`scroll::BarPointer`)
 - [tk7-header-tick.md](features/tk7-header-tick.md): A tri-state tick in a table's header, a mixed tick box and the sort direction for UI Automation (`check`, `table`, `a11y`)
+- [tk9-status-chip.md](features/tk9-status-chip.md): A status chip with a tone and a leading glyph for Purge's TK-9 (`controls::display::StatusBadge`)
 - [tokenfield.md](features/tokenfield.md): A token field, chips that take the keyboard inside a text field (`tokenfield`)
 - [tray-menu-reentry.md](features/tray-menu-reentry.md): The tray's window entered again while its menu is open
 - [tray-sturdier-windows.md](features/tray-sturdier-windows.md): A sturdier tray on Windows

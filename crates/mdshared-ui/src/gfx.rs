@@ -1453,6 +1453,9 @@ mod over_chrome_tests;
 #[cfg(test)]
 #[path = "gfx/directwrite_tests.rs"]
 mod directwrite_tests;
+#[cfg(test)]
+#[path = "gfx/italic_tests.rs"]
+mod italic_tests;
 
 #[cfg(test)]
 mod tests {
