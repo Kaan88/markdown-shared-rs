@@ -47,6 +47,8 @@ pub struct TileLook<'a> {
     high_contrast: bool,
     radius: f32,
     min_share: f32,
+    band_line_inside: bool,
+    inspected: bool,
 }
 
 impl<'a> TileLook<'a> {
@@ -63,6 +65,8 @@ impl<'a> TileLook<'a> {
             high_contrast: false,
             radius: 5.0,
             min_share: 0.0,
+            band_line_inside: false,
+            inspected: false,
         }
     }
 
@@ -125,6 +129,30 @@ impl<'a> TileLook<'a> {
         self.min_share = share;
         self
     }
+
+    /// Whether the one-pixel line along the top of the hatched band is drawn only where the band
+    /// starts below the tile's top (default off: the line is always drawn, as it was before this
+    /// method existed). A band that fills the whole tile (`hatch(1.0)`) then has no line, so the
+    /// line marks where the estimate starts and never stands in for the tile's own edge; a band
+    /// that starts lower than half a device pixel under the top keeps its line exactly as before.
+    /// It applies under high contrast too, where the `text` outline already marks the edge.
+    pub const fn band_line_inside_only(mut self, on: bool) -> TileLook<'a> {
+        self.band_line_inside = on;
+        self
+    }
+
+    /// Whether the tile is the one being inspected, as the mockup's `outline: 2px` shows it: a
+    /// ring of 2 logical px in the palette's `accent` over the tile's whole box, following its
+    /// corner radius (default off). Under high contrast that is the colour of the selected ring
+    /// ([`tokens::selected`](crate::tokens::selected)), so the colour is the same in every
+    /// palette. It is drawn after the hover and selected rings, at the same place and as thick
+    /// as the selected ring, so it covers them and in effect replaces both. The ring lies inside
+    /// the tile's rectangle (the box the caller gives, which is the leaf's whole box including
+    /// its card edge) and the label, being inset from the edge, is not touched by it.
+    pub const fn inspected(mut self, on: bool) -> TileLook<'a> {
+        self.inspected = on;
+        self
+    }
 }
 
 /// The colours the tile's text may stand on: the fill, and when a band is hatched the fill
@@ -159,7 +187,9 @@ fn ink_for(pal: &Palette, fill: Rgb, hatched: bool) -> Rgb {
 ///
 /// In order: the fill (rounded); the hatched band along the bottom (the fill darkened by 13%,
 /// white stripes at 27% from [`Painter::hatch`], and a one-pixel line along its top at 53%),
-/// clipped to the tile's rounded shape; the hover or selection ring; the label and, under it,
+/// clipped to the tile's rounded shape (the line only where the band starts below the tile's top,
+/// when [`TileLook::band_line_inside_only`] is on); the hover or selection ring, then the accent
+/// ring of [`TileLook::inspected`] over them; the label and, under it,
 /// the value. The ink comes from [`ink_on`] over the fill and, where there is a band, the
 /// band's two grounds; under high contrast it is the palette's `text`. Nothing is drawn for a
 /// tile with no room or with a rectangle that is not finite.
@@ -205,13 +235,16 @@ pub fn draw_tile(p: &mut Painter, pal: &Palette, tile: &Tile, look: &TileLook) -
             hatch_ink(pal, hc, Hatch::new(WHITE).alpha(STRIPE_ALPHA)),
         );
         p.restore(old);
-        let old = p.clip(Rect::new(r.x, top, r.w, px));
-        if hc {
-            p.rbox(r, radius, pal.text);
-        } else {
-            p.rbox_a(r, radius, WHITE, LINE_ALPHA);
+        // Opt in: no line where the band is the whole tile, as its top is then the tile's edge.
+        if !look.band_line_inside || top > r.y + px / 2.0 {
+            let old = p.clip(Rect::new(r.x, top, r.w, px));
+            if hc {
+                p.rbox(r, radius, pal.text);
+            } else {
+                p.rbox_a(r, radius, WHITE, LINE_ALPHA);
+            }
+            p.restore(old);
         }
-        p.restore(old);
     }
     if hc {
         p.outline(r, radius, pal.text);
@@ -222,15 +255,20 @@ pub fn draw_tile(p: &mut Painter, pal: &Palette, tile: &Tile, look: &TileLook) -
     } else {
         ink_for(pal, look.fill, band > 0.0)
     };
-    if look.selected {
-        let ring = if hc { selected(pal, true).0 } else { ink };
+    let ring_of = |p: &mut Painter, colour: Rgb| {
         let layers = (RING / px).round().max(1.0) as u32;
         for k in 0..layers {
             let d = k as f32 * px;
-            p.outline(r.inset(d), (radius - d).max(0.0), ring);
+            p.outline(r.inset(d), (radius - d).max(0.0), colour);
         }
+    };
+    if look.selected {
+        ring_of(p, if hc { selected(pal, true).0 } else { ink });
     } else if look.hover {
         p.outline(r, radius, ink);
+    }
+    if look.inspected {
+        ring_of(p, pal.accent);
     }
 
     let plate = (hc && band > 0.0).then(|| (pal.page, r.bottom() - band));

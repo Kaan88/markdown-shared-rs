@@ -8,7 +8,7 @@ use mdshared_ui::controls::{
     button::{self, Kind, Look},
     checkbox::{self, State},
     chip::{self, Chip},
-    display::{self, Avatar, Axis, Badge},
+    display::{self, Avatar, AvatarLook, Axis, Badge, Radius},
     field::{self, FramedField},
     icon_button::{self, IconButton},
     menu_button::{self, SplitLook},
@@ -22,7 +22,7 @@ use mdshared_ui::tokens::{HIGH_CONTRAST_DARK, HIGH_CONTRAST_LIGHT};
 use mdshared_ui::{glyph, picture::Picture};
 
 const W: f32 = 900.0;
-const H: f32 = 1026.0;
+const H: f32 = 1100.0;
 const M: f32 = 22.0;
 const COL: f32 = 120.0;
 
@@ -409,6 +409,59 @@ fn choices(p: &mut Painter, pal: &Palette, high_contrast: bool, photo: &mut Pict
     caption(p, pal, content.x + 191.0, 743.0, "Picture");
 }
 
+/// Square program tiles, under the rest of the page: three
+/// sizes and three corners with a publisher's fill and white ink, the 24 px picture at each
+/// size (one clone per size), and the letter `initial` takes from a name.
+fn tiles(p: &mut Painter, pal: &Palette, high_contrast: bool) {
+    let look = |radius| {
+        AvatarLook::new()
+            .radius(radius)
+            .fill([0x1f, 0x6f, 0xeb])
+            .ink([255, 255, 255])
+            .high_contrast(high_contrast)
+    };
+    title(p, pal, M, 806.0, "Program tiles (TK-19)");
+    let mut x = M;
+    for radius in [Radius::Share(0.23), Radius::Round, Radius::Px(4.0)] {
+        for (i, side) in [22.0, 28.0, 40.0].into_iter().enumerate() {
+            let r = Rect::new(x, 846.0 - side / 2.0, side, side);
+            let name = ["visual", "7-Zip", "Qt"][i];
+            let text = display::initial(name);
+            display::draw_avatar_with(p, pal, r, Avatar::Initials(&text), look(radius));
+            let mut pic = tile_picture();
+            let r = Rect::new(x, 898.0 - side / 2.0, side, side);
+            display::draw_avatar_with(p, pal, r, Avatar::Picture(&mut pic), look(radius));
+            x += side + 8.0;
+        }
+        x += 40.0;
+    }
+    let mut x = M;
+    for name in ["Word", "\u{df}eta", "(x86) tool", "\u{65e5}\u{672c}"] {
+        let text = display::initial(name);
+        let r = Rect::new(x, 928.0, 40.0, 40.0);
+        let hc = look(Radius::Share(0.23));
+        display::draw_avatar_with(p, pal, r, Avatar::Initials(&text), hc);
+        x += 48.0;
+    }
+    caption(
+        p,
+        pal,
+        x + 4.0,
+        948.0,
+        "initial() of Word, ss-eta, (x86) tool, nihon",
+    );
+}
+
+fn tile_picture() -> Picture {
+    let mut rgba = Vec::new();
+    for y in 0..24u32 {
+        for x in 0..24u32 {
+            rgba.extend_from_slice(&[(x * 10) as u8, (y * 10) as u8, 120, 255]);
+        }
+    }
+    display::avatar_picture(Image::new(24, 24, rgba).unwrap()).unwrap()
+}
+
 fn photo() -> Picture {
     let (w, h) = (64, 48);
     let mut rgba = Vec::new();
@@ -481,6 +534,7 @@ fn sheet(scale: f32) -> Bitmap {
         p.offset(0.0, 116.0);
         fields(&mut p, &pal, i >= 2);
         choices(&mut p, &pal, i >= 2, &mut photo);
+        tiles(&mut p, &pal, i >= 2);
         p.restore(clip);
         p.restore_offset(old);
     }

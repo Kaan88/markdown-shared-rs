@@ -502,3 +502,269 @@ fn outside_high_contrast_the_text_has_no_plate() {
         .count();
     assert!(stripes > 5);
 }
+
+#[test]
+fn a_full_band_has_no_light_top_line_when_asked_and_a_partial_band_keeps_its_line() {
+    for scale in [1.0_f32, 1.5] {
+        let t = big();
+        let (y0, x0, x1) = (
+            (20.0 * scale) as u32,
+            (60.0 * scale) as u32,
+            (380.0 * scale) as u32,
+        );
+        let colours = |b: &Bitmap, y: u32| -> std::collections::HashSet<Rgb> {
+            (x0..x1).map(|x| px(b, x, y)).collect()
+        };
+        let old = TileLook::new(FILL).hatch(1.0);
+        let new = old.band_line_inside_only(true);
+        let (with_line, _) = shot(&LIGHT, scale, &t, &old);
+        let (without, _) = shot(&LIGHT, scale, &t, &new);
+        // The old top row is the line; with the option it is the band's own tint and stripes, the
+        // colours of the rows under it, and the line's colour is nowhere in it.
+        let line = px(&with_line, (200.0 * scale) as u32, y0);
+        assert_ne!(colours(&with_line, y0), colours(&without, y0));
+        assert!(!colours(&without, y0).contains(&line), "{scale}");
+        assert_eq!(colours(&without, y0), colours(&without, y0 + 3), "{scale}");
+        // Only the top device row changed.
+        assert_eq!(
+            changed(
+                &with_line,
+                &without,
+                0,
+                y0 + 1,
+                with_line.width,
+                with_line.height
+            ),
+            0
+        );
+        // A partial band keeps its line, pixel for pixel, in every palette.
+        for pal in [&LIGHT, &DARK, &HIGH_CONTRAST_LIGHT, &HIGH_CONTRAST_DARK] {
+            for share in [0.1, 0.3, 0.5, 0.99] {
+                let a = shot(pal, scale, &t, &TileLook::new(FILL).hatch(share)).0;
+                let b = shot(
+                    pal,
+                    scale,
+                    &t,
+                    &TileLook::new(FILL).hatch(share).band_line_inside_only(true),
+                )
+                .0;
+                assert_eq!(digest(&a), digest(&b), "{scale} {share}");
+            }
+        }
+    }
+}
+
+#[test]
+fn under_high_contrast_a_full_band_gets_no_line_of_its_own_and_the_outline_stays() {
+    for pal in [&HIGH_CONTRAST_LIGHT, &HIGH_CONTRAST_DARK] {
+        let t = big();
+        let look = TileLook::new(FILL).hatch(1.0).band_line_inside_only(true);
+        let (bmp, _) = shot(pal, 1.0, &t, &look);
+        // The tile's top edge is the outline, in `text`, along the straight part.
+        for x in 40..400 {
+            assert_eq!(px(&bmp, x, 20), pal.text);
+        }
+        // A band that starts lower has its line in `text` at its top.
+        let (part, _) = shot(
+            pal,
+            1.0,
+            &t,
+            &TileLook::new(FILL).hatch(0.5).band_line_inside_only(true),
+        );
+        assert_eq!(px(&part, 220, 120), pal.text);
+    }
+}
+
+#[test]
+fn the_inspected_ring_is_the_accent_two_logical_pixels_wide_inside_the_tiles_box() {
+    for pal in [&LIGHT, &DARK, &HIGH_CONTRAST_LIGHT, &HIGH_CONTRAST_DARK] {
+        for (scale, layers) in [(1.0_f32, 2_u32), (1.5, 3)] {
+            let t = big();
+            let (plain, _) = shot(pal, scale, &t, &TileLook::new(FILL));
+            let look = TileLook::new(FILL).inspected(true);
+            let (bmp, _) = shot(pal, scale, &t, &look);
+            let ring = if *pal == HIGH_CONTRAST_LIGHT || *pal == HIGH_CONTRAST_DARK {
+                crate::tokens::selected(pal, true).0
+            } else {
+                pal.accent
+            };
+            let (y, x0) = ((120.0 * scale) as u32, (20.0 * scale) as u32);
+            let x1 = (420.0 * scale) as u32;
+            for k in 0..layers {
+                assert_eq!(px(&bmp, x0 + k, y), ring, "left {scale} {k}");
+                assert_eq!(px(&bmp, x1 - 1 - k, y), ring, "right {scale} {k}");
+                let xm = (220.0 * scale) as u32;
+                assert_eq!(px(&bmp, xm, x0 + k), ring, "top {scale} {k}");
+                assert_eq!(px(&bmp, xm, (220.0 * scale) as u32 - 1 - k), ring, "bottom");
+            }
+            assert_ne!(px(&bmp, x0 + layers, y), ring, "{scale} past the ring");
+            // Inside the box; nothing outside it changed.
+            assert_eq!(px(&bmp, x0 - 1, y), pal.pane);
+            let (bw, bh) = (bmp.width, bmp.height);
+            assert_eq!(changed(&plain, &bmp, 0, 0, x0, bh), 0);
+            assert_eq!(changed(&plain, &bmp, x1, 0, bw, bh), 0);
+            assert_eq!(changed(&plain, &bmp, 0, 0, bw, (20.0 * scale) as u32), 0);
+            assert_eq!(changed(&plain, &bmp, 0, (220.0 * scale) as u32, bw, bh), 0);
+            // It follows the corner radius: the corner pixel is still the page.
+            assert!(
+                dist(px(&bmp, x0, (20.0 * scale) as u32), pal.pane)
+                    < dist(px(&bmp, x0, (20.0 * scale) as u32), ring)
+            );
+            // It covers the hover and selected rings along the straight sides (at the rounded
+            // corners their antialiasing may show through by a shade).
+            let c = (12.0 * scale) as u32;
+            let (y1, ya) = ((220.0 * scale) as u32, (20.0 * scale) as u32);
+            for other in [
+                look.hover(true),
+                look.selected(true),
+                look.hover(true).selected(true),
+            ] {
+                let (o, _) = shot(pal, scale, &t, &other);
+                assert_eq!(changed(&o, &bmp, x0 + c, ya, x1 - c, y1), 0);
+                assert_eq!(changed(&o, &bmp, x0, ya + c, x1, y1 - c), 0);
+            }
+        }
+    }
+}
+
+#[test]
+fn the_inspected_ring_sits_over_a_hatched_tile_and_leaves_its_label() {
+    let t = big();
+    let base = TileLook::new(FILL).hatch(0.5).label("Name").value("1 GB");
+    let (a, _) = shot(&LIGHT, 1.0, &t, &base);
+    let (b, drawn) = shot(&LIGHT, 1.0, &t, &base.inspected(true));
+    assert!(drawn);
+    // The label's line, inset from the edge, is the same.
+    assert_eq!(changed(&a, &b, 24, 24, 200, 60), 0);
+    assert_eq!(px(&b, 20, 170), LIGHT.accent);
+}
+
+/// FNV-1a of a bitmap's bytes, with its size.
+fn digest(bmp: &Bitmap) -> u64 {
+    let h = bmp.pixels.iter().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
+        (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3)
+    });
+    h ^ (u64::from(bmp.width) << 40) ^ (u64::from(bmp.height) << 20)
+}
+
+/// Every look the old drawing could be asked for: each palette, scale, hatch, ring and text.
+#[cfg(windows)]
+fn old_looks() -> Vec<(usize, f32, f32, bool, bool)> {
+    let mut v = Vec::new();
+    for pal in 0..4 {
+        for scale in [1.0, 1.5] {
+            for hatch in [0.0, 0.3, 1.0] {
+                for (hover, selected) in [(false, false), (true, false), (false, true)] {
+                    v.push((pal, scale, hatch, hover, selected));
+                }
+            }
+        }
+    }
+    v
+}
+
+#[cfg(windows)]
+fn palette(i: usize) -> &'static Palette {
+    [&LIGHT, &DARK, &HIGH_CONTRAST_LIGHT, &HIGH_CONTRAST_DARK][i]
+}
+
+#[cfg(windows)]
+fn old_digest(b: &(usize, f32, f32, bool, bool)) -> u64 {
+    let (pal, scale, hatch, hover, selected) = *b;
+    let look = TileLook::new(FILL)
+        .hatch(hatch)
+        .label("Name")
+        .value("1 GB")
+        .hover(hover)
+        .selected(selected);
+    digest(&shot(palette(pal), scale, &big(), &look).0)
+}
+
+/// The digests of `old_digest` for every `old_looks`, taken from the code before the two options
+/// existed (main at dabc805), on Windows: the label and value are drawn with the system's fonts,
+/// so the digests hold only there. Elsewhere the default path is covered by the tests above.
+#[cfg(windows)]
+const OLD: [u64; 72] = [
+    1243418068011933638,
+    1348206610821068810,
+    6342826632230741630,
+    11859255224084407284,
+    17320069477201513392,
+    244698538165241710,
+    13981179887959014684,
+    11648640052911527260,
+    11722388493884941948,
+    11036545213994626954,
+    6315739363427753714,
+    159786097624021706,
+    5047810990614721291,
+    15731417352984621312,
+    15676830493602627313,
+    14141592009688959175,
+    8435960429025372802,
+    18320058289354499150,
+    6199244971860883886,
+    8070619737874381730,
+    5194346997304848438,
+    2999339073752380240,
+    12175616106903301456,
+    8645351603321145054,
+    12377283659951816340,
+    16032927566055630024,
+    311526597767672120,
+    1693828432263263530,
+    6777082733899325354,
+    2812845529820708370,
+    17646547379656854177,
+    9503255794946916,
+    7069287545009818197,
+    4202837868730961267,
+    2833374253002092566,
+    7700118251869750794,
+    10136257010280628917,
+    9668060283633272021,
+    9449322050578611393,
+    6011408191944144400,
+    8106196847953022928,
+    5705639614531864458,
+    3778610503113941285,
+    7436500233369030173,
+    6982008743547160601,
+    18155950247728117650,
+    13003761244898085746,
+    1812580786761652202,
+    8430906156414064311,
+    2340956971168726441,
+    10554825456506910522,
+    11944598564680451154,
+    16145816123745536174,
+    11925484335847627706,
+    8785668794628438261,
+    647987218416979941,
+    14650768262820448205,
+    8783490956958986353,
+    3855552685089679360,
+    16933121977331826789,
+    11791311224585657301,
+    4549149600014885245,
+    2234141199361439617,
+    3471692300284701508,
+    16899724668818745828,
+    12933995870364362280,
+    265340249066599789,
+    13053891096273114483,
+    9991675424322916380,
+    15509558744912401268,
+    2610943808451556380,
+    6927294972823128736,
+];
+
+#[test]
+#[cfg(windows)]
+fn without_the_new_options_a_tile_is_drawn_byte_for_byte_as_before_they_existed() {
+    let looks = old_looks();
+    assert_eq!(looks.len(), OLD.len());
+    for (look, want) in looks.iter().zip(OLD) {
+        assert_eq!(old_digest(look), want, "{look:?}");
+    }
+}

@@ -120,6 +120,10 @@ impl InputMethod {
 }
 
 #[cfg(test)]
+#[path = "ime/composer_tests.rs"]
+mod composer_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

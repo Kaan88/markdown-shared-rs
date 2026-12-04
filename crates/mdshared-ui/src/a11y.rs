@@ -161,6 +161,10 @@ pub use popup::*;
 mod treemap;
 pub use treemap::*;
 
+#[path = "a11y_search.rs"]
+mod search_nodes;
+pub use search_nodes::*;
+
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 

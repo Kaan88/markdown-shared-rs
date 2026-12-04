@@ -15,6 +15,9 @@
 //! Deliberately not here: a cache of many pictures (a `Picture` holds the one size it drew
 //! last); animation (the first frame of a GIF is what a decoder slot gives); colour management;
 //! a decoder for any format of its own, which is the slot's job.
+//!
+//! One `Picture` per drawn size: a program shown at 22, 28 and 40 px is three clones of one
+//! `Picture`, each prepared once for its own size. A clone is cheap (a 24 px source is 2.3 KB).
 
 use crate::gfx::{Painter, Rect};
 use mdshared_text::image::{Error, Image, Limits};
@@ -72,12 +75,23 @@ struct Prepared {
 /// change of target size, display scale or corner radius prepares it again and replaces the
 /// old pixels; there is one prepared size at a time, not a cache of sizes. A prepared picture
 /// matches what [`Painter::image`] draws at the same size, within the rounding of 8-bit pixels.
+///
+/// One `Picture` per drawn size; clone it. `Picture` is `Clone` and a small source costs little
+/// to copy, so a caller that draws the same image at three sizes keeps three clones.
 #[derive(Clone)]
 pub struct Picture {
     image: Image,
     prepared: Option<Prepared>,
     /// How many times a size was prepared; the tests count it.
     prepares: u32,
+}
+
+#[cfg(test)]
+impl Picture {
+    /// How many times a size was prepared, for the tests of what draws pictures.
+    pub(crate) fn prepares(&self) -> u32 {
+        self.prepares
+    }
 }
 
 impl std::fmt::Debug for Picture {

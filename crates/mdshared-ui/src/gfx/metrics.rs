@@ -61,7 +61,7 @@ impl Gfx {
         self.layout_wrapped(face, size, ink, width, text, wrap)
     }
 
-    pub(super) fn measure_at(&mut self, face: Face, size: f32, text: &str, scale: f32) -> f32 {
+    pub(crate) fn measure_at(&mut self, face: Face, size: f32, text: &str, scale: f32) -> f32 {
         if text.is_empty() {
             return 0.0;
         }
