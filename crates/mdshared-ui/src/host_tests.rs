@@ -650,6 +650,70 @@ fn presses_close_in_time_and_place_count_up() {
 }
 
 #[test]
+fn a_press_after_forget_click_is_a_single_click_and_only_that_one_is() {
+    let t0 = Instant::now();
+    let ms = Duration::from_millis;
+    let iv = ms(500);
+    let at = (10.0, 10.0);
+    let mut c = Clicks::default();
+    let mut forget = false;
+    // The click that dismissed something, then a quick second one: a double click, as ever.
+    assert_eq!(
+        count_press(&mut c, &mut forget, t0, at, Button::Left, iv, SLOP),
+        1
+    );
+    assert_eq!(
+        count_press(
+            &mut c,
+            &mut forget,
+            t0 + ms(100),
+            at,
+            Button::Left,
+            iv,
+            SLOP
+        ),
+        2
+    );
+    // Told to forget while the dismissing press was handled: the next one is single.
+    forget = true;
+    assert_eq!(
+        count_press(
+            &mut c,
+            &mut forget,
+            t0 + ms(200),
+            at,
+            Button::Left,
+            iv,
+            SLOP
+        ),
+        1
+    );
+    assert!(!forget, "it ends with that press");
+    assert_eq!(
+        count_press(
+            &mut c,
+            &mut forget,
+            t0 + ms(300),
+            at,
+            Button::Left,
+            iv,
+            SLOP
+        ),
+        2,
+        "counting goes on from the press after"
+    );
+    // Without the flag nothing differs from the counter itself.
+    let (mut with, mut plain, mut none) = (Clicks::default(), Clicks::default(), false);
+    for i in 0..5u64 {
+        let now = t0 + ms(i * 150);
+        assert_eq!(
+            count_press(&mut with, &mut none, now, at, Button::Left, iv, SLOP),
+            plain.press(now, at, Button::Left, iv, SLOP)
+        );
+    }
+}
+
+#[test]
 fn a_late_far_or_other_press_starts_counting_again() {
     let t0 = Instant::now();
     let ms = Duration::from_millis;

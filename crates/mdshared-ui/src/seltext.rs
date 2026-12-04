@@ -102,6 +102,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 mod long;
 pub use long::{Frame, LongText, WHOLE_TEXT_LIMIT};
+pub mod rich;
+pub use rich::RichView;
 
 /// What a key or a context menu asks the caller to do. The clipboard is the caller's: Copy names
 /// the text and the caller puts it there, and Select all selects everything in the model.

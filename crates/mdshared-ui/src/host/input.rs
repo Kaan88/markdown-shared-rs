@@ -13,6 +13,24 @@ pub(super) use crate::clicks::MAX_CLICKS;
 pub(super) use crate::clicks::click_slop;
 pub(super) type Clicks = ClickCounter<Button>;
 
+/// Counts a press of `button` at `at`. When `forget` is set (the application called
+/// [`Cx::forget_click`](super::Cx::forget_click)) the presses before are forgotten first, so this
+/// one is 1, and the flag is cleared.
+pub(super) fn count_press(
+    clicks: &mut Clicks,
+    forget: &mut bool,
+    now: std::time::Instant,
+    at: (f32, f32),
+    button: Button,
+    interval: std::time::Duration,
+    slop: (f32, f32),
+) -> u32 {
+    if std::mem::take(forget) {
+        clicks.reset();
+    }
+    clicks.press(now, at, button, interval, slop)
+}
+
 /// Reduce an ordinary pressed key, whether or not an IME composition is open. On Windows
 /// winit handles composition results separately. A key handled by the IME is `Named(Process)`
 /// with no text; it does not become an edit or a shortcut.

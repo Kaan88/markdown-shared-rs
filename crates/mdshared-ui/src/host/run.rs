@@ -19,7 +19,9 @@ use super::cx::{Cx, Shared};
 use super::frame::{
     Damage, Deadlines, Release, Visibility, let_go, minimized, next_wake, present, wants_frame,
 };
-use super::input::{Clicks, Held, button, clean_scale, click_slop, key, logical, wheel};
+use super::input::{
+    Clicks, Held, button, clean_scale, click_slop, count_press, key, logical, wheel,
+};
 use super::presents::Sent;
 use super::timers::NamedTimers;
 use super::{App, Button, Config, Event, Proxy, Wake};
@@ -148,6 +150,7 @@ pub fn run<A: App>(config: Config, app: A) -> Result<(), winit::error::EventLoop
         presents: Default::default(),
         on_screen: false,
         background: config.background,
+        forget_click: false,
     };
     // With `Config::fonts` the window's text is drawn with those files only (TK-1).
     let gfx = super::gfx_for(&config);
@@ -1005,7 +1008,15 @@ impl<A: App> Host<A> {
                             return None;
                         }
                         let slop = click_slop(self.double_click_size, scale);
-                        let clicks = self.clicks.press(now, (x, y), b, self.double_click, slop);
+                        let clicks = count_press(
+                            &mut self.clicks,
+                            &mut self.st.forget_click,
+                            now,
+                            (x, y),
+                            b,
+                            self.double_click,
+                            slop,
+                        );
                         self.held.press(b);
                         Event::Press {
                             x,
