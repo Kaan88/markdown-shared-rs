@@ -43,6 +43,7 @@ fn mask(engine: &mut TextEngine, font: &FontData, glyph: u16, size: f32, sub: u8
             size: size.to_bits(),
             sub,
             coords: 0,
+            skew: 0,
         },
         font,
         std::iter::empty(),
