@@ -463,6 +463,26 @@ impl<M: 'static> Cx<'_, M> {
         self.st.children.place(child, slot, visibility)
     }
 
+    /// During [`App::draw`](super::App::draw), submits the final slot of a move or drag.
+    /// For a child with a cover enabled, this makes one fresh capture attempt even while
+    /// moves are being throttled. A shown child can be submitted again at its applied slot
+    /// without sending duplicate bounds. A successful cover begins a fresh timeout and uses
+    /// the usual readiness ticket. A later submission in the same frame replaces this one.
+    /// For children with the cover off, this behaves like [`Self::place_child`].
+    pub fn place_child_final(
+        &mut self,
+        child: ChildId,
+        slot: Rect,
+        visibility: ChildVisibility,
+    ) -> Result<(), ChildError> {
+        if self.drawing.is_none() {
+            return Err(ChildError::NotDrawing);
+        }
+        self.st
+            .children
+            .place_for_frame(child, slot, visibility, true)
+    }
+
     /// Chooses what the host does around `child`'s moves from now on: [`ChildPresentOrder::Reveal`]
     /// (the default) or [`ChildPresentOrder::MoveThenPresent`], for an application that paints
     /// the child itself before it shows or moves it (mdmail's reader WebView2) and does not want

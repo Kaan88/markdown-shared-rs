@@ -18,6 +18,7 @@ pub(super) struct Request {
     pub(super) area: DeviceRect,
     pub(super) old: DeviceRect,
     pub(super) target: DeviceBounds,
+    pub(super) final_placement: bool,
 }
 
 pub(super) struct Cover<T> {
@@ -67,12 +68,13 @@ impl<T> Cover<T> {
         from: Option<Placement>,
         to: Placement,
         client: (u32, u32),
+        final_placement: bool,
     ) -> Option<Request> {
         self.option?;
         let (Some(Placement::Shown(old)), Placement::Shown(target)) = (from, to) else {
             return None;
         };
-        if old == target {
+        if old == target && !final_placement {
             return None;
         }
         let old = device_rect(old, client)?;
@@ -81,6 +83,7 @@ impl<T> Cover<T> {
             area: union(old, new),
             old,
             target,
+            final_placement,
         })
     }
 
@@ -94,7 +97,7 @@ impl<T> Cover<T> {
         window: T,
     ) -> Option<DeviceRect> {
         let released = self.clear();
-        if let Some((serial, deadline)) = self.timing(now) {
+        if let Some((serial, deadline)) = self.timing(now, request.final_placement) {
             self.serial = serial;
             self.active = Some(Active {
                 ticket: CoverTicket(id, serial),
@@ -106,6 +109,17 @@ impl<T> Cover<T> {
             return Some(released.map_or(request.area, |old| union(old, request.area)));
         }
         released
+    }
+
+    /// A rejected picture or failed native operation gets the same quiet interval as a
+    /// released cover. The next move can still be placed normally.
+    pub(super) fn capture_failed(&mut self, now: Instant) -> Option<DeviceRect> {
+        self.burst = self.option.map(|o| Burst {
+            limit: now,
+            interval: o.timeout,
+            last_move: now,
+        });
+        self.clear()
     }
 
     pub(super) fn target(&self) -> Option<(CoverTicket, DeviceBounds)> {
@@ -149,7 +163,7 @@ impl<T> Cover<T> {
         now: Instant,
     ) -> Option<DeviceRect> {
         self.active.as_ref()?;
-        let Some((serial, deadline)) = self.timing(now) else {
+        let Some((serial, deadline)) = self.timing(now, false) else {
             return self.clear();
         };
         let active = self.active.as_mut().expect("the cover is still active");
@@ -160,10 +174,14 @@ impl<T> Cover<T> {
         None
     }
 
-    fn timing(&mut self, now: Instant) -> Option<(u64, Instant)> {
+    fn timing(&mut self, now: Instant, final_placement: bool) -> Option<(u64, Instant)> {
         let interval = self.option?.timeout;
         let serial = self.serial.checked_add(1)?;
         let deadline = now.checked_add(interval)?;
+        if final_placement {
+            self.burst = None;
+            return Some((serial, deadline));
+        }
         if self.burst.is_none() {
             self.burst = Some(Burst {
                 limit: now.checked_add(interval * 3)?,
@@ -249,7 +267,12 @@ mod tests {
 
     fn request<T>(cover: &Cover<T>) -> Request {
         cover
-            .request(Some(Placement::Shown(OLD)), Placement::Shown(NEW), CLIENT)
+            .request(
+                Some(Placement::Shown(OLD)),
+                Placement::Shown(NEW),
+                CLIENT,
+                false,
+            )
             .unwrap()
     }
 
@@ -258,9 +281,9 @@ mod tests {
         let mut cover = Cover::<()>::default();
         let from = Some(Placement::Shown(OLD));
         let to = Placement::Shown(NEW);
-        assert_eq!(cover.request(from, to, CLIENT), None);
+        assert_eq!(cover.request(from, to, CLIENT, false), None);
         cover.configure(Some(CoverUntilReady::default()));
-        assert!(cover.request(from, to, CLIENT).is_some());
+        assert!(cover.request(from, to, CLIENT, false).is_some());
         for (a, b) in [
             (None, to),
             (Some(Placement::Hidden), to),
@@ -268,13 +291,13 @@ mod tests {
             (from, Placement::Parked(NEW)),
             (Some(to), to),
         ] {
-            assert_eq!(cover.request(a, b, CLIENT), None);
+            assert_eq!(cover.request(a, b, CLIENT, false), None);
         }
-        assert_eq!(cover.request(from, to, (0, 0)), None);
+        assert_eq!(cover.request(from, to, (0, 0), false), None);
         cover.configure(Some(
             CoverUntilReady::default().with_timeout(Duration::ZERO),
         ));
-        assert_eq!(cover.request(from, to, CLIENT), None);
+        assert_eq!(cover.request(from, to, CLIENT, false), None);
     }
 
     #[test]
@@ -286,6 +309,7 @@ mod tests {
                 old: (0, 6, 12, 16),
                 area: (0, 3, 30, 16),
                 target: NEW,
+                final_placement: false,
             }
         );
         // Compute the bounding rectangle separately by walking the actual covered pixels.
@@ -327,7 +351,7 @@ mod tests {
             let from = Some(Placement::Shown(a));
             assert_eq!(
                 cover
-                    .request(from, Placement::Shown(b), CLIENT)
+                    .request(from, Placement::Shown(b), CLIENT, false)
                     .unwrap()
                     .area,
                 area
@@ -374,7 +398,12 @@ mod tests {
         let old_ticket = cover.target().unwrap().0;
         let next = DeviceBounds { y: 12, ..NEW };
         let second = cover
-            .request(Some(Placement::Shown(NEW)), Placement::Shown(next), CLIENT)
+            .request(
+                Some(Placement::Shown(NEW)),
+                Placement::Shown(next),
+                CLIENT,
+                false,
+            )
             .unwrap();
         assert_eq!(second.area, (8, 3, 30, 20));
         clock.advance(Duration::from_millis(35));

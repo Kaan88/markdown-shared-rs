@@ -1336,13 +1336,13 @@ fn all_damage_pieces_submit_before_native_placement_and_present() {
                 |_, _, _, region: Rect, _| {
                     assert!(frame.applied.is_none());
                     trace.borrow_mut().push(region.x as i32);
-                    frame.queue(region, Visibility::Shown);
+                    frame.queue(region, Visibility::Shown, false);
                 },
             );
         },
         |frame| {
             assert_eq!(*trace.borrow(), [0, 20]);
-            let to = frame.take_change(1.0, (100, 100)).expect("a change");
+            let (to, _) = frame.take_submission(1.0, (100, 100)).expect("a change");
             super::children::Plan::new(vec![(0, frame.applied, to)], (100, 100))
         },
         |_, plan, _| {
