@@ -3,7 +3,8 @@
 //! places the child before presenting the frame and returns focus on a press in the main window.
 //! Before a child leaves its rectangle or comes into one, the host puts the frame's own pixels
 //! for that rectangle on screen (Windows), so what shows there as it moves is this frame's
-//! picture: what the application drew under the slot, not older pixels.
+//! picture: what the application drew under the slot, not older pixels. A child the application
+//! primes itself can opt out of that, for good or for one frame ([`PresentOrder`]).
 //! On Windows it can also take a still picture for the application's scrim or transition.
 //! Deliberately not here: creating children, browser policy, forwarding keys, drawing the
 //! overlay, or choosing the order of overlapping native children. Linux and macOS do not
@@ -16,6 +17,27 @@ use crate::gfx::Rect;
 /// host names nothing anywhere.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Id(pub(crate) u64);
+
+/// What the host does around a child's move in a frame where the child leaves or enters a
+/// rectangle: the child's setting, kept with [`Cx::set_child_present_order`](crate::host::Cx::set_child_present_order),
+/// or for one frame with [`Cx::keep_child_order_this_frame`](crate::host::Cx::keep_child_order_this_frame).
+///
+/// The default, [`Reveal`](Self::Reveal), is the order of 2026-12-03 ("a child leaving or entering
+/// its slot no longer shows the window's old pixels"): draw, plan, reveal, move, present. An
+/// application that paints the child itself before it shows or moves it can choose
+/// [`MoveThenPresent`](Self::MoveThenPresent), the order before that: draw, move, present, with
+/// no reveal for this child. It is per child: the other children of the frame keep theirs, and
+/// a reveal written for one of them still leaves this child's own pixels alone.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PresentOrder {
+    /// Write the frame's pixels for the rectangle the child leaves or enters straight into the
+    /// window before the child moves, then move it, then present.
+    #[default]
+    Reveal,
+    /// Move the child, then present: nothing is written for this child before it moves.
+    MoveThenPresent,
+}
 
 /// How to show the child in a frame.
 #[non_exhaustive]

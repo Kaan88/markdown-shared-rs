@@ -211,6 +211,32 @@ impl Line {
         alternate.unwrap_or(self.width)
     }
 
+    /// The places a caret can stand on the line, left to right by x, one for each distinct x:
+    /// the left edge of the first cell and the right edge of every cell, a stop shared by two
+    /// cells at one x (the seam of a change of direction, a cell with no width) counted once and
+    /// given as the earlier cell's right edge. Cells that start at or after `limit` (a line break)
+    /// are left out. What the arrow keys visit.
+    pub(crate) fn positions(&self, limit: usize) -> Vec<(f32, Stop)> {
+        let mut out: Vec<(f32, Stop)> = Vec::new();
+        let mut put = |x: f32, stop: Stop| {
+            if out.last().is_none_or(|(px, _)| (x - px).abs() > 0.005) {
+                out.push((x, stop));
+            }
+        };
+        for (i, cell) in self
+            .cells
+            .iter()
+            .filter(|c| c.bytes.start < limit)
+            .enumerate()
+        {
+            if i == 0 {
+                put(cell.span.start, cell.edge(true));
+            }
+            put(cell.span.end, cell.edge(false));
+        }
+        out
+    }
+
     pub(crate) fn edges(&self) -> impl DoubleEndedIterator<Item = f32> + '_ {
         self.cells
             .iter()
