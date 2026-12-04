@@ -728,6 +728,9 @@ pub fn tab_list(label: &str, author: &str, r: Rect, children: Vec<NodeId>) -> No
 
 /// One tab: UIA SelectionItem. `position` is its place among the [`tab_list`]'s children, 0 for
 /// the first; UIA's PositionInSet is one more, and the SizeOfSet comes from the tab list.
+///
+/// A count shown beside the label ([`crate::segments::Segment::count_text`]) is the node's
+/// description, set with [`Node::set_description`]; the name stays the bare label.
 pub fn tab(label: &str, author: &str, r: Rect, selected: bool, position: usize) -> Node {
     let mut n = named(Role::Tab, label, author, r);
     n.set_position_in_set(position);
