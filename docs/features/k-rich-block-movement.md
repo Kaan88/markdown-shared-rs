@@ -9,8 +9,9 @@ under "Part A's code".
 
 ## API (module `mdshared_ui::richtext::block`)
 
-`Step` (exhaustive): `To(Caret)`, `Before` (the move left the block at its start: go on in the
-block before), `After`.
+`Step` has three variants, `To(Caret)`, `Before` (go on in the previous block) and `After`
+(go on in the next block). It is `#[non_exhaustive]`, so matches outside `mdshared-ui` need a
+wildcard arm.
 
 On `RichBlock`:
 
@@ -19,9 +20,9 @@ On `RichBlock`:
 - `word_before(offset) -> Step`, `word_after(offset) -> Step`: logical, by the word rule of the text
   field and the text area (`textfield::prev_word` / `next_word`), so Ctrl+Left in right-to-left
   text is `word_after`; an inline box is a word of its own.
-- `line_start(caret) -> Caret`, `line_end(caret) -> Caret`: the ends of the visual line, in the
-  direction of the text (the left end, or the right end in right-to-left text). `line_end` stops
-  before the `\n` and is the upstream caret at the end of a wrapped line.
+- `line_start(caret) -> Caret`, `line_end(caret) -> Caret`: the first and last logical offsets of
+  the visual line. `line_start` is downstream. `line_end` stops before a hard break and is
+  upstream at a soft wrap, downstream otherwise.
 - `line_up(caret, goal_x) -> Step`, `line_down(caret, goal_x) -> Step`, `caret_on_line(line, x) ->
   Caret`: the stop of the target line nearest `goal_x`; the first line gives `Before`, the last
   `After`. The goal x is the caller's, kept while the arrow repeats; `caret_on_line` is how the
@@ -32,10 +33,14 @@ On `RichBlock`:
 ## How it behaves
 
 - The stops of a line are the left edge of its first cell and the right edge of each cell, one for
-  each distinct x (`textfield::line::Line::positions`, new). Where two cells meet at one x (the seam
-  of left-to-right and right-to-left text) there is one stop, given as the earlier cell's right
-  edge; it is the same place on the screen. A line break's cell is left out, so a caret never stands
-  between the text and its break. An inline box is one cell, so its two edges are two stops.
+  each distinct x (`textfield::line::Line::positions`). When two adjoining cell edges at one x
+  name different offsets, the next cell's left edge can supply an offset missing from the walk
+  when the earlier offset already has another edge. The right edge of a zero-width cell can
+  supply that edge without adding an arrow stop. This includes direction marks at a seam, and
+  the rule also applies to adjoining runs that read in the same direction at different bidi
+  levels. A seam has one arrow stop, so coincident offsets can require `line_start`, `line_end`
+  or a logical step. A line break's cell is left out. An inline box is one cell, so its two
+  edges are two stops.
 - Right at the end of a line goes on to the next line in reading order: the line below in text that
   reads from the left, the line above in text that reads from the right (`base_rtl`, from parley's
   layout), where the right end of a line is where it starts. Past the last line it is `After` in
@@ -79,8 +84,7 @@ scripts and boxes):
 - up and down land within 0.02 px of the best stop of the target line found by brute force, from
   every stop, for five goals each (its own x, left of the line, right of it, NaN, random);
   the first and last lines leave; `caret_on_line` agrees;
-- `line_start` and `line_end` are the extreme stops in the direction of the text and stop before the
-  break;
+- `line_start` and `line_end` follow the line's logical range and stop before a hard break;
 - word steps equal `prev_word` / `next_word` at every boundary; the box rules, `word_at` rules;
   grapheme steps and `floor` equal the segmenter's boundaries, with combining marks, ZWJ and flags;
 - the two sides of a wrap, right-to-left text, a Hebrew run in left-to-right text, empty lines, and

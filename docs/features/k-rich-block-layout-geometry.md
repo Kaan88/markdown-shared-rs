@@ -27,13 +27,16 @@ Input, borrowed and built each frame: `BlockText::new(text, BlockStyle).spans(&[
 Cache: `RichLayouts::new()`, `.layout(gfx, id, revision, width, scale, &BlockText) ->
 Rc<RichBlock>`, `.cached(id, revision, width, scale)`, `.forget(id)`, `.clear()`, `.len()`. A
 block is shaped again only when the id, revision, width, scale or the style's digest changes.
-Two generations of at most a megabyte of text, the way `Gfx`'s label cache turns over.
+The two-generation cache charges each entry for its text bytes plus a fixed cost, including
+empty blocks. Inserting a new revision discards cached revisions for the same block id and wrap
+width across both generations and all scales. A hit still returns the same `Rc`.
 
 Geometry on `RichBlock` (byte offsets, logical px from the block's top left):
 `hit_test(x, y) -> Caret`, `hit_exact(x, y) -> Option<Inside>`, `caret_rect(Caret) -> Rect`,
 `caret_line_box(Caret)`, `range_rects(&[Range]) -> Vec<Vec<RangeRect>>` (batched, in order),
 `lines() -> &[LineMetrics]`, `line_of(Caret)`, `boxes() -> &[PlacedBox]`, `height`, `width`,
-`text_len`. `Caret { offset, affinity: Affinity }`; `Affinity` is `Downstream` or `Upstream`.
+`text_len`. `Caret { offset, affinity: Affinity }` uses a `#[non_exhaustive]` `Affinity` enum
+with two variants, `Downstream` and `Upstream`.
 
 ## How it behaves
 
@@ -43,10 +46,16 @@ Geometry on `RichBlock` (byte offsets, logical px from the block's top left):
 - A box's U+FFFC is shaped as U+2060 (also three bytes), so every offset is the same in the
   caller's text and the shaped one. `Line::of_items` (new, in `textfield/line.rs`, beside
   `Line::of`) walks the line's runs and boxes together and makes the box one atomic cell over its
-  three bytes; the placeholder's zero-width cluster is dropped. Nothing is ever a stop inside it.
-- The end of a wrapped line is `Upstream` and the start of the next `Downstream`. A line that
-  ends in `\n` is hit before the break. A text that ends in a break, and an empty text, have a
-  last empty line of the style's own height (parley gives neither).
+  three bytes, and the placeholder's zero-width cluster is dropped. A box follows its
+  placeholder's run direction across wraps. The block's base direction supplies the fallback
+  when the layout has no run for the placeholder.
+- The end of a wrapped line is `Upstream` and the start of the next `Downstream`. Both affinities
+  just after a hard break belong to the next line. A hit at the last text stop before a hard
+  break keeps the stop's affinity.
+- Parley forces breaks at LF, CRLF, CR, U+2028 and U+2029. NEL, vertical tab and form feed do
+  not force breaks. After a final break, Parley supplies and aligns the empty line using the
+  block's base direction and the wrap width or measured width. An empty block has one line
+  of the block style's height.
 - The caret rectangle is one device pixel wide and as tall as the text at the caret (its run's
   ascent and descent on the line's baseline, held inside the line box); beside a box it is the
   box's height. `range_rects` is one rectangle per visual stretch per line, as tall as the line

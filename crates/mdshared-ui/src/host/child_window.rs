@@ -28,15 +28,24 @@ pub struct Id(pub(crate) u64);
 /// [`MoveThenPresent`](Self::MoveThenPresent), the order before that: draw, move, present, with
 /// no reveal for this child. It is per child: the other children of the frame keep theirs, and
 /// a reveal written for one of them still leaves this child's own pixels alone.
+///
+/// [`RevealWithStrips`](Self::RevealWithStrips) also refreshes the strips the child exposes
+/// when moving or shrinking. It is the only order that sets `SWP_NOCOPYBITS`, and it does
+/// so when the plan includes a strip for the child.
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum PresentOrder {
     /// Write the frame's pixels for the rectangle the child leaves or enters straight into the
-    /// window before the child moves, then move it, then present.
+    /// window before the child moves, then move it, then present. The regular present
+    /// refreshes the exposed strip after a move or shrink.
     #[default]
     Reveal,
     /// Move the child, then present: nothing is written for this child before it moves.
     MoveThenPresent,
+    /// Use the usual reveal and also refresh the strips exposed by a move or shrink. This
+    /// works with or without a bounds adapter. When the move exposes a strip, the host
+    /// suppresses Windows' normal bit copy so a plain native child repaints its client area.
+    RevealWithStrips,
 }
 
 /// How to show the child in a frame.

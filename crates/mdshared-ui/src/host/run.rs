@@ -23,7 +23,7 @@ use super::frame::{
 use super::input::{
     Clicks, Held, button, clean_scale, click_slop, count_press, key, logical, wheel,
 };
-use super::presents::Sent;
+use super::presents::{Presents, Sent};
 use super::timers::NamedTimers;
 use super::{App, Button, Config, Event, Proxy, Wake};
 use crate::anim::Animator;
@@ -280,6 +280,12 @@ pub(super) fn paint_regions(
         p.clip(region);
         draw(&mut p, anim, timers, region, clip);
     }
+}
+
+/// Numbers a draw request even if it clips away, so a caller waiting for it gets a report.
+/// An expose with no draw request can repeat the bitmap without taking a new number.
+pub(super) fn begin_damage(presents: &mut Presents, damage: &Damage) -> Option<u64> {
+    (!damage.is_empty()).then(|| presents.begin())
 }
 
 /// One frame's order: draw every damage piece, work out the children's changes (`plan`), put
@@ -753,18 +759,19 @@ impl<A: App> Host<A> {
         }
         let scale = self.st.scale;
         let damage = self.st.damage.take();
+        let Some(id) = begin_damage(&mut self.st.presents, &damage) else {
+            return;
+        };
         let Some(union) = damage.device(scale, w, h) else {
             // The damage fell wholly outside the window: nothing is drawn or presented, but
             // `after` kept the tree for one, so it is built now. The frame still has its number
             // and says it presented nothing, so a caller waiting on it is not left waiting.
-            let id = self.st.presents.begin();
             self.report(id, Sent::Nothing, None, false, now);
             if self.st.touched {
                 self.refresh_tree(false);
             }
             return;
         };
-        let id = self.st.presents.begin();
         let pieces = if damage.collects() {
             damage.pieces(scale, w, h)
         } else {

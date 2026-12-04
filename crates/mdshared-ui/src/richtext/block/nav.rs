@@ -29,6 +29,7 @@ const OBJECT: char = '\u{FFFC}';
 
 /// The result of a movement.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Step {
     /// The caret moved to (or stayed at) this place in the block.
     To(Caret),
@@ -42,7 +43,7 @@ type Place = (usize, usize);
 
 impl RichBlock {
     /// Whether the block's text reads from the right (its base direction, which the layout took
-    /// from the text). The arrow keys and the ends of a line follow it, see
+    /// from the text). The order of the lines in the arrow walk follows it, see
     /// [`left`](Self::left).
     pub fn base_rtl(&self) -> bool {
         self.layout.is_rtl()
@@ -191,16 +192,15 @@ impl RichBlock {
         self.shown(self.arrow(self.disp(caret), false))
     }
 
-    /// The start of the visual line `caret` is on, in the direction of the text: its left end, or
-    /// its right end in text that reads from the right. On a wrapped line it is the downstream
-    /// caret at the line's first offset.
+    /// The downstream caret at the first logical offset of the visual line `caret` is on.
+    /// In mixed-direction text this offset can sit inside the line's visual extent.
     pub fn line_start(&self, caret: Caret) -> Caret {
         self.model(self.end_of_line(self.disp(caret), false))
     }
 
-    /// The end of the visual line `caret` is on, in the direction of the text: its right end, or
-    /// its left end in text that reads from the right. It stops before the line break that ends
-    /// the line and, on a wrapped line, is the upstream caret at the line's last offset.
+    /// The last logical offset of the visual line `caret` is on, before any hard break. The
+    /// caret is upstream at a soft wrap and downstream otherwise. In mixed-direction text
+    /// this offset can sit inside the line's visual extent.
     pub fn line_end(&self, caret: Caret) -> Caret {
         self.model(self.end_of_line(self.disp(caret), true))
     }
@@ -213,14 +213,20 @@ impl RichBlock {
             offset: caret.offset.min(self.len),
             ..caret
         };
-        let stops = self.stops_of(self.line_of_d(caret));
-        let right_side = end != self.base_rtl();
-        let pick = if right_side {
-            stops.last()
-        } else {
-            stops.first()
-        };
-        pick.map_or_else(Caret::default, |s| s.1)
+        let k = self.line_of_d(caret);
+        let line = &self.lines[k];
+        if !end {
+            return Caret::at(line.range.start);
+        }
+        let wrapped = k + 1 < self.lines.len() && line.content_end == line.range.end;
+        Caret {
+            offset: line.content_end,
+            affinity: if wrapped {
+                Affinity::Upstream
+            } else {
+                Affinity::Downstream
+            },
+        }
     }
 
     /// The caret on line `line` whose x is nearest `x` (logical px from the block's left, the

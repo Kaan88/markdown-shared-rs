@@ -376,6 +376,8 @@ impl ScrollArea {
     /// A press of the left button at `(x, y)` in screen coordinates, with `area` as drawn:
     /// takes the thumb, or pages once by the track and holds it ([`scroll::BarPointer::press`]).
     /// A page is the view less [`LINE`], kept inside the limits as every move is.
+    /// Forward the matching [`pointer_release`](Self::pointer_release) even if the bars did not
+    /// take this press; call [`cancel`](Self::cancel) on capture loss instead.
     pub fn pointer_press(
         &mut self,
         area: Rect,
@@ -399,6 +401,8 @@ impl ScrollArea {
     }
 
     /// The left button went up: lets go of what was held; nothing when nothing was.
+    /// Forward every matching release, including for a press outside the bars, so their hover
+    /// works again. Call [`cancel`](Self::cancel) instead on capture loss.
     pub fn pointer_release(&mut self, area: Rect, x: f32, y: f32) -> scroll::BarOutcome {
         self.pointer.release(self.bars(area), x, y)
     }

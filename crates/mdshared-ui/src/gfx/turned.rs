@@ -105,6 +105,15 @@ impl Painter<'_> {
             let dst = &mut self.bmp.pixels[o..o + (xb - xa) as usize * 4];
             let cover = &cover[(xa - x0) as usize..(xb - x0) as usize];
             for (d, &a) in dst.as_chunks_mut::<4>().0.iter_mut().zip(cover) {
+                if self.ink_over_chrome && d[3] < 255 && d[3] != crate::frost::MARK {
+                    // A premultiplied translucent pixel (an over-chrome fill): one coverage for
+                    // all channels, the alpha rises with it.
+                    let mut px = *d;
+                    mdshared_text::bitmap::blend_premultiplied(&mut px, c, a);
+                    *d = px;
+                    d[3] = crate::frost::avoid_mark(d[3]);
+                    continue;
+                }
                 // 255 has to come out as the colour itself.
                 let a = a as u32 + (a as u32 >> 7);
                 let ia = 256 - a;

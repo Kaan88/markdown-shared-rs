@@ -14,6 +14,12 @@ pub(super) fn now() -> Instant {
     Instant::now()
 }
 
+/// The instant `ms` milliseconds after a fixed start, for the tests that move a clock by hand.
+pub(super) fn t(ms: u64) -> Instant {
+    static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    *START.get_or_init(Instant::now) + std::time::Duration::from_millis(ms)
+}
+
 const FAMILY: &str = "Segoe UI, Noto Sans, DejaVu Sans, sans-serif";
 const INK: Brush = [30, 30, 30, 255];
 
@@ -28,12 +34,23 @@ pub(super) struct Para {
 impl Para {
     /// `text` at 15 logical px, wrapped at `wrap` logical px when given.
     pub fn new(text: &str, wrap: Option<f32>, scale: f32) -> Para {
+        Para::styled(text, wrap, scale, |_| {})
+    }
+
+    /// [`Para::new`] with what `add` pushes to the builder (an underline, a colour).
+    pub fn styled(
+        text: &str,
+        wrap: Option<f32>,
+        scale: f32,
+        add: impl FnOnce(&mut crate::richtext::parley::RangedBuilder<'_, Brush>),
+    ) -> Para {
         let mut fonts = mdshared_text::shared_fonts();
         let mut cx = LayoutContext::<Brush>::new();
         let mut b = cx.ranged_builder(&mut fonts, text, 1.0, true);
         b.push_default(StyleProperty::FontFamily(FontFamily::from(FAMILY)));
         b.push_default(StyleProperty::FontSize(15.0 * scale));
         b.push_default(StyleProperty::Brush(INK));
+        add(&mut b);
         let mut layout = b.build(text);
         layout.break_all_lines(wrap.map(|w| w * scale));
         layout.align(Alignment::Start, AlignmentOptions::default());

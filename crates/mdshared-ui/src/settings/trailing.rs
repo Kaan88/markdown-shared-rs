@@ -41,7 +41,8 @@
 //! has the same one), so it takes the keys and the pointer, closes on Escape or a press outside
 //! it, and is drawn over the page.
 //!
-//! Deliberately not here: more than one button, a pill that is not text, icons on the button,
+//! Deliberately not here: controls on a text row (that is [`Form::show_with_suffix`], in
+//! `settings/suffix.rs`), more than one button, a pill that is not text, icons on the button,
 //! disabled controls, headings or sub-menus in the overflow menu, a menu that stays open after
 //! a choice, and the application's own meaning of a press. (The overflow menu's items may be
 //! more than words, but only by the opt-in [`RowControls::more_items_full`].)
@@ -75,6 +76,12 @@ pub enum Slot {
     Button,
     /// The overflow button and its menu.
     More,
+    /// The box of a text row that has a suffix ([`Form::show_with_suffix`]): the part of the
+    /// row that takes typed text. It is the first stop of such a row.
+    Field,
+    /// The Show or Hide word inside the box of a secret text row that has one
+    /// ([`FieldSuffix::show_secret`](super::FieldSuffix::show_secret)).
+    ShowSecret,
 }
 
 /// What a trailing control did, as [`Form::take_control_press`] gives it.
@@ -368,11 +375,15 @@ impl Form {
     /// a row that is not marked ([`show_with_controls`](Self::show_with_controls)), or a form
     /// not laid out yet.
     pub fn slot_rect(&self, i: usize, slot: Slot) -> Rect {
+        if matches!(self.rows.get(i), Some(Row::Text { .. })) {
+            return self.suffix_rect(i, slot);
+        }
         let s = self.slots(i);
         match slot {
             Slot::Pill => s.pill,
             Slot::Button => s.button,
             Slot::More => s.more,
+            Slot::Field | Slot::ShowSecret => Rect::default(),
         }
     }
 
@@ -392,6 +403,9 @@ impl Form {
 
     /// The controls of row `i` the keyboard stops on, left to right.
     pub(super) fn focusable_slots(&self, i: usize) -> Vec<Slot> {
+        if matches!(self.rows.get(i), Some(Row::Text { .. })) {
+            return self.suffix_slots(i);
+        }
         let Some(c) = self.controls_of(i) else {
             return Vec::new();
         };
@@ -426,7 +440,8 @@ impl Form {
             .or_else(|| list.first().copied())
     }
 
-    /// The row and control the keyboard is on, when it is on a row with several controls.
+    /// The row and control the keyboard is on, when it is on a row with several controls or a
+    /// text row with a suffix ([`Slot::Field`] while it is in the box).
     pub fn focus_slot(&self) -> Option<(u32, Slot)> {
         let f = self.focus?;
         let id = self.rows.get(f)?.id()?;
@@ -436,10 +451,10 @@ impl Form {
     /// Moves the keyboard to the next (or previous) control inside row `f`. False when it
     /// is at that end, or the row is not one with controls: the Tab leaves the row.
     pub(super) fn step_slot(&mut self, f: usize, forward: bool) -> bool {
-        if self.controls_of(f).is_none() {
+        let list = self.focusable_slots(f);
+        if list.is_empty() {
             return false;
         }
-        let list = self.focusable_slots(f);
         let Some(at) = self
             .slot_at_focus(f)
             .and_then(|s| list.iter().position(|k| *k == s))
@@ -489,6 +504,8 @@ impl Form {
                 self.open_more_menu(i, keyboard);
                 Outcome::Redraw
             }
+            Slot::Field => Outcome::None,
+            Slot::ShowSecret => self.toggle_reveal(i),
             Slot::Button | Slot::Pill => {
                 self.control_press = Some(ControlPress {
                     id,
@@ -563,7 +580,8 @@ impl Form {
 
     /// What the last control that acted was, once: `None` if nothing has since the last call.
     /// Taken after an [`Outcome::Action`] for a row marked with
-    /// [`show_with_controls`](Self::show_with_controls).
+    /// [`show_with_controls`](Self::show_with_controls), or for the button of a text row marked
+    /// with [`show_with_suffix`](Self::show_with_suffix) (slot [`Slot::Button`]).
     pub fn take_control_press(&mut self) -> Option<ControlPress> {
         self.control_press.take()
     }

@@ -32,6 +32,7 @@ Frames that present nothing say so: a redraw asked for wholly outside the window
 presents nothing, but still takes a number, and its report has `attempted` false, `ok` false and
 no error, so a waiter is answered and does not claim a present. No frame is numbered while the
 window is hidden or minimized (nothing is drawn; the damage waits).
+An expose with an empty damage queue reports only the repeat of the previous frame.
 
 ## Design choices
 
@@ -57,11 +58,11 @@ its own memory DC once per damage rectangle and throws the result away, then val
 window and returns `Ok(())`. Its only error is a damage rectangle that does not fit an `i32`.
 So on Windows `ok` means "the present was called and no error was reported", not "the pixels
 landed": a `BitBlt` that fails (a lost device context, a locked or switched
-session) still gives `ok` true while the old pixels stay. `ok` has no false negatives, checked in `frame::present` and `Presents::finish`: it is false
-only when nothing was presented (`attempted` false, no `error`: no damage, or damage wholly
-outside the window) or softbuffer returned an error from `resize`, `buffer` or
+session) still gives `ok` true while the old pixels stay. On Windows, `ok` has no false
+negatives. It is false only when there was nothing to present (`attempted` false and no
+`error`) or softbuffer returned an error from `resize`, `buffer` or
 `present_with_damage` (its win32 backend only fails for a damage rectangle that does not fit
-an `i32`). Nothing else sets it false. Off Windows nothing changed.
+an `i32`). On X11 and Wayland an error can follow a partial submit.
 
 The toolkit cannot repeat or inspect that call (softbuffer's DCs are private), and no check
 after it is reliable. Probed on Windows 11 with `BitBlt` on the screen DC:
@@ -107,3 +108,7 @@ only); a real window (the glue in `host/run.rs`, `Host::report`, is exercised by
 failing softbuffer call was never produced, only injected in the seam); that a present that
 returned `Ok` has reached the glass (the compositor may hold it a frame); the reveal's result on
 a real moving WebView2 child. Not seen by a person.
+
+The review follow-up ran the frame counter and expose regression on Windows. It covered an
+empty damage queue and a redraw request that clips entirely outside the window. The follow-up
+did not exercise a real expose or run either Linux window backend.

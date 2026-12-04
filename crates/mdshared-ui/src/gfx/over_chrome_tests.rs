@@ -130,19 +130,79 @@ fn without_a_key_or_off_chrome_it_is_rbox_a_pixel_for_pixel() {
         Painter::new(&mut b, &mut gfx, 1.0).rbox_a_over_chrome(r, 0.0, LIGHT.hover, alpha);
         assert_eq!(a.pixels, b.pixels);
         assert_eq!(a.pixels[3], MARK);
-        // A key but unmarked pixels (alpha 255, or premultiplied): untouched behaviour.
-        for alpha_byte in [255u8, 100] {
-            let mut a = chrome_bitmap(LIGHT.bar);
-            for px in a.pixels.as_chunks_mut::<4>().0 {
-                px[3] = alpha_byte;
-            }
-            let mut b = Bitmap::new(W, H);
-            b.pixels.copy_from_slice(&a.pixels);
-            Painter::new(&mut a, &mut gfx, 1.0).rbox_a(r, 1.5, LIGHT.hover, alpha);
-            let mut p = Painter::new(&mut b, &mut gfx, 1.0);
-            p.set_frost_key(Some(Key::new(frost::key_colour(&LIGHT), 0)));
-            p.rbox_a_over_chrome(r, 1.5, LIGHT.hover, alpha);
-            assert_eq!(a.pixels, b.pixels);
+        // A key but opaque pixels: the ordinary blend, including at the rounded edges.
+        let mut a = chrome_bitmap(LIGHT.bar);
+        for px in a.pixels.as_chunks_mut::<4>().0 {
+            px[3] = 255;
+        }
+        let mut b = Bitmap::new(W, H);
+        b.pixels.copy_from_slice(&a.pixels);
+        Painter::new(&mut a, &mut gfx, 1.0).rbox_a(r, 1.5, LIGHT.hover, alpha);
+        let mut p = Painter::new(&mut b, &mut gfx, 1.0);
+        p.set_frost_key(Some(Key::new(frost::key_colour(&LIGHT), 0)));
+        p.rbox_a_over_chrome(r, 1.5, LIGHT.hover, alpha);
+        assert_eq!(a.pixels, b.pixels);
+    }
+}
+
+#[test]
+fn stacked_fills_over_chrome_compose_colour_and_alpha() {
+    let colour = [0xe2; 3];
+    let key = [0xf3; 3];
+    let mut bmp = chrome_bitmap(key);
+    let mut gfx = Gfx::new();
+    let r = Rect::new(0.0, 0.0, W as f32, H as f32);
+    let half = Rect::new(0.0, 0.0, (W / 2) as f32, H as f32);
+
+    let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
+    p.set_frost_key(Some(Key::new(key, 0)));
+    p.rbox_a_over_chrome(r, 0.0, colour, 0.5);
+    p.rbox_a_over_chrome(half, 0.0, colour, 0.5);
+
+    for row in bmp.pixels.as_chunks::<{ W as usize * 4 }>().0 {
+        for (x, pixel) in row.as_chunks::<4>().0.iter().enumerate() {
+            assert!(pixel[..3].iter().all(|&c| c <= pixel[3]), "{pixel:?}");
+            let expected = if x < (W / 2) as usize {
+                [169, 169, 169, 191]
+            } else {
+                [113, 113, 113, 128]
+            };
+            assert_eq!(*pixel, expected);
+        }
+    }
+
+    // Over the single fill, this would yield the alpha byte reserved for chrome.
+    let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
+    p.set_frost_key(Some(Key::new(key, 0)));
+    p.rbox_a_over_chrome(r, 0.0, [255; 3], 255.0 / 256.0);
+    assert!(
+        bmp.pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .all(|p| *p == [254, 254, 254, 255])
+    );
+}
+
+#[test]
+fn the_plain_fill_preserves_the_legacy_colour_blend_and_alpha_byte() {
+    let key = [0xf3; 3];
+    let mut bmp = chrome_bitmap(key);
+    let mut gfx = Gfx::new();
+    let r = Rect::new(0.0, 0.0, W as f32, H as f32);
+    let half = Rect::new(0.0, 0.0, (W / 2) as f32, H as f32);
+    let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
+    p.set_frost_key(Some(Key::new(key, 0)));
+    p.rbox_a_over_chrome(half, 0.0, [0xe2; 3], 0.5);
+    p.rbox_a(r, 0.0, [0xe2; 3], 0.5);
+    for row in bmp.pixels.as_chunks::<{ W as usize * 4 }>().0 {
+        for (x, pixel) in row.as_chunks::<4>().0.iter().enumerate() {
+            let expected = if x < (W / 2) as usize {
+                [169, 169, 169, 128]
+            } else {
+                [234, 234, 234, MARK]
+            };
+            assert_eq!(*pixel, expected);
         }
     }
 }

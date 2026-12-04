@@ -122,8 +122,10 @@ child and per frame, with the default unchanged.
 **API.** `child_window::PresentOrder` (`#[non_exhaustive]`, default `Reveal`):
 
 - `Reveal`: the order above, draw, plan, reveal, place, present. What every child gets unless
-  told otherwise.
+  told otherwise. On a move within the client area it reveals the new rectangle.
 - `MoveThenPresent`: the order before the reveal, draw, place, present, for this child.
+- `RevealWithStrips`: the usual reveal plus the exposed strips of the old rectangle when a
+  child moves or shrinks. Any child can opt in. See [the strip feature](barbican-child-exposed-strip.md).
 
 `Cx::set_child_present_order(child, order)` is the standing choice of one child (any time; an
 unknown id is `UnknownChild`). `Cx::keep_child_order_this_frame(child)` asks for
@@ -139,6 +141,14 @@ calls are exactly draw, plan, place, present (the reveal is not called, and the 
 the reveal covers only the other child's rectangles, then both move, then the present. A
 revealed rectangle still leaves an opted-out child's own pixels alone (it is not lifted, so it
 stays out of the reveal's clip).
+
+If an opted-out child leaves and a reveal-enabled child enters its slot in the same frame,
+the leaving child still clips out that slot during the reveal. The entering child can briefly
+show stale parent pixels through it until it paints.
+
+The reveal can get the parent DC through a later registered child if an earlier child's handle
+has been destroyed. If Windows fails to map or exclude a kept child's rectangle, the host skips
+that reveal pass and reports `reveal_ok: Some(false)`.
 
 **When to use it.** Only for a child whose content is already on screen, or painted under it by
 the application, before the host moves or shows it, and only where a measurement shows the
@@ -165,3 +175,7 @@ capture, so that the opt-out brings the drag-resize back to 1 or 2 of 44 is mdma
 after moving its pin; the example does not exercise the opt-out; the Linux and macOS builds
 (compiled by CI only, no child can register there); the whole-workspace tests, the preview
 server and `mdshared-app` checks (nothing outside `host` changed). `host::` ran 177 tests.
+
+The review follow-up ran on Windows with fake child handles and a windowless memory DC. It
+covered a stale registration followed by a usable one, a valid zero translation, a failed
+translation, and a failed clip exclusion. The follow-up did not run with a real child window.

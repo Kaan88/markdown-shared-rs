@@ -428,14 +428,16 @@ impl Form {
         }
     }
 
-    fn focused_text(&self) -> Option<usize> {
+    pub(super) fn focused_text(&self) -> Option<usize> {
         self.focus
             .filter(|&i| matches!(self.rows.get(i), Some(Row::Text { .. })))
+            .filter(|&i| self.field_has_keyboard(i))
     }
 
     fn focus_text(&mut self, i: usize) {
         self.close_combo_of(i);
         self.focus = Some(i);
+        self.slot_focus = None;
         self.focus_visible = false;
         self.drag = Drag::None;
         self.pressed = None;

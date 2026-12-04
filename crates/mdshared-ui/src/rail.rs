@@ -96,6 +96,8 @@ pub enum Background {
 /// The defaults are the shell's: 200 wide with labels, 64 with icons only, rows 36 high with a
 /// radius of 6, 8 from the rail's edges. A value that is NaN, infinite or negative (zero, for the
 /// row height and the text size) is replaced by its default wherever it is read.
+/// Build with `..Look::default()`, or with `Look::default()` and the `with_*` builders: fields
+/// will be added.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Look {
     /// The width of an expanded rail, with labels.
@@ -447,6 +449,7 @@ impl Item {
 }
 
 /// What an event did to a rail.
+#[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Outcome {
     /// The event was not for the rail, or did nothing: leave it to whoever else wants it.
