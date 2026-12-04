@@ -157,6 +157,9 @@
 #[path = "a11y_popup.rs"]
 mod popup;
 pub use popup::*;
+#[path = "a11y_treemap.rs"]
+mod treemap;
+pub use treemap::*;
 
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
