@@ -571,6 +571,9 @@ impl Form {
     /// An item of the open menu was chosen: for a row of controls, the press of its overflow
     /// item; for a choice row, its new value.
     pub(super) fn menu_chosen(&mut self, i: usize, k: usize) -> Outcome {
+        if self.is_combo(i) {
+            return self.combo_chosen(i, k);
+        }
         match (self.controls_of(i), self.rows.get(i).and_then(Row::id)) {
             (Some(_), Some(id)) => {
                 self.control_press = Some(ControlPress {
