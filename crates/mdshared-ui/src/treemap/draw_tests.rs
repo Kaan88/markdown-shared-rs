@@ -438,3 +438,67 @@ fn a_nan_radius_is_square_and_a_big_one_is_held_to_half_the_side() {
     let (round, _) = shot(&LIGHT, 1.0, &t, &TileLook::new(FILL).radius(500.0));
     assert!(dist(px(&round, 20, 20), LIGHT.pane) < 5);
 }
+
+/// Under high contrast the name and the value stand on a plate of the page colour over the hatch:
+/// inside the plates the hatched tile is the same as an unhatched one, so the text has the page
+/// under it and reaches 7:1, and the stripes still show beside them.
+#[test]
+fn under_high_contrast_the_text_over_the_hatch_stands_on_the_page_colour_at_seven_to_one() {
+    for pal in [&HIGH_CONTRAST_LIGHT, &HIGH_CONTRAST_DARK] {
+        for scale in [1.0_f32, 1.5] {
+            let t = big();
+            let look = TileLook::new(FILL).label("Docker").value("3.4 GB");
+            let (hatched, drawn) = shot(pal, scale, &t, &look.hatch(1.0));
+            let (flat, _) = shot(pal, scale, &t, &look.hatch(0.0));
+            assert!(drawn);
+            let mut bmp = Bitmap::new((W as f32 * scale) as u32, (H as f32 * scale) as u32);
+            let mut gfx = Gfx::new();
+            let mut p = Painter::new(&mut bmp, &mut gfx, scale);
+            let (x, y) = (20.0 + 9.0, 20.0 + 7.0 + 8.0);
+            let name_w = p.measure(crate::gfx::Face::Semibold, 12.0, "Docker");
+            let value_w = p.measure(crate::gfx::Face::Ui, 12.0, "3.4 GB");
+            let plates = [
+                super::draw::plate_rect_for_tests(&mut p, crate::gfx::Face::Semibold, x, y, name_w),
+                super::draw::plate_rect_for_tests(
+                    &mut p,
+                    crate::gfx::Face::Ui,
+                    x,
+                    y + 16.0,
+                    value_w,
+                ),
+            ];
+            let dev = |v: f32| (v * scale).round() as u32;
+            for r in plates {
+                let (x0, y0, x1, y1) = (dev(r.x), dev(r.y), dev(r.right()), dev(r.bottom()));
+                assert_eq!(
+                    changed(&hatched, &flat, x0, y0, x1, y1),
+                    0,
+                    "plate {r:?} at {scale}"
+                );
+                // What is directly under the text there is the page.
+                assert_eq!(px(&hatched, x0, y0), pal.page);
+            }
+            assert!(crate::cover::contrast(pal.text, pal.page) >= 7.0);
+            // Stripes remain beside the plates, in the rest of the tile.
+            let (x1, y1) = (dev(20.0 + 400.0), dev(20.0 + 200.0));
+            assert!(changed(&hatched, &flat, 0, 0, x1, y1) > 1000);
+        }
+    }
+}
+
+#[test]
+fn outside_high_contrast_the_text_has_no_plate() {
+    let t = big();
+    let look = TileLook::new(FILL)
+        .label("Docker")
+        .value("3.4 GB")
+        .hatch(1.0);
+    let (a, _) = shot(&LIGHT, 1.0, &t, &look);
+    let (b, _) = shot(&LIGHT, 1.0, &t, &look.high_contrast(false));
+    assert_eq!(changed(&a, &b, 0, 0, W, H), 0);
+    // The stripes run under the name's line: pixels of the line's rectangle differ from the fill.
+    let stripes = (29..80)
+        .filter(|x| px(&a, *x, 36) != px(&a, 28, 36))
+        .count();
+    assert!(stripes > 5);
+}

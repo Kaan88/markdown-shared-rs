@@ -17,6 +17,8 @@ const PAD_Y: f32 = 7.0;
 const PAD_X: f32 = 9.0;
 /// How thick the selection ring is, in logical px.
 const RING: f32 = 2.0;
+/// The padding round a line of text on its plate under high contrast, in logical px.
+const PLATE_PAD: f32 = 2.0;
 /// The mockup's darkening of the hatched band (`#0002`) and the stripes' alpha (`#fff4`).
 const BAND_TINT: f32 = 0.13;
 const STRIPE_ALPHA: f32 = 0.27;
@@ -231,11 +233,31 @@ pub fn draw_tile(p: &mut Painter, pal: &Palette, tile: &Tile, look: &TileLook) -
         p.outline(r, radius, ink);
     }
 
-    draw_text(p, tile, look, ink)
+    let plate = (hc && band > 0.0).then(|| (pal.page, r.bottom() - band));
+    draw_text(p, tile, look, ink, plate)
+}
+
+/// The plate behind a line of text of `width` that starts at `x` and is centred on `cy`: the
+/// font's line height tall and 2 px of padding round it. Where the painter rounds the text's
+/// place it can move a pixel, which the padding covers.
+fn plate_rect(p: &mut Painter, face: Face, x: f32, cy: f32, width: f32) -> Rect {
+    let (h, _) = p.text_metrics(face, TEXT);
+    Rect::new(
+        x - PLATE_PAD,
+        cy - h / 2.0 - PLATE_PAD,
+        width + 2.0 * PLATE_PAD,
+        h + 2.0 * PLATE_PAD,
+    )
 }
 
 /// The label and the value; whether the label was drawn.
-fn draw_text(p: &mut Painter, tile: &Tile, look: &TileLook, ink: Rgb) -> bool {
+fn draw_text(
+    p: &mut Painter,
+    tile: &Tile,
+    look: &TileLook,
+    ink: Rgb,
+    plate: Option<(Rgb, f32)>,
+) -> bool {
     let r = tile.rect;
     let min = if look.min_share.is_nan() {
         0.0
@@ -258,15 +280,33 @@ fn draw_text(p: &mut Painter, tile: &Tile, look: &TileLook, ink: Rgb) -> bool {
     }
     let old = p.clip(r);
     let (x, y) = (r.x + PAD_X, r.y + PAD_Y + LINE / 2.0);
+    // Under high contrast a line that reaches into the hatched band stands on a plate of the page
+    // colour, so that the stripes do not run through the letters.
+    let plated = |p: &mut Painter, face: Face, cy: f32, text: &str| {
+        if let Some((ground, band_top)) = plate {
+            let w = p.measure(face, TEXT, text).min(avail);
+            let rect = plate_rect(p, face, x, cy, w);
+            if rect.bottom() > band_top {
+                p.fill(rect, ground);
+            }
+        }
+    };
+    plated(p, Face::Semibold, y, &shown);
     p.text(Face::Semibold, TEXT, x, y, &shown, ink, avail);
     if !look.value.is_empty()
         && r.h >= 2.0 * PAD_Y + 2.0 * LINE
         && p.measure(Face::Ui, TEXT, look.value) <= avail
     {
+        plated(p, Face::Ui, y + LINE, look.value);
         p.text(Face::Ui, TEXT, x, y + LINE, look.value, ink, avail);
     }
     p.restore(old);
     true
+}
+
+#[cfg(test)]
+pub(super) fn plate_rect_for_tests(p: &mut Painter, face: Face, x: f32, cy: f32, w: f32) -> Rect {
+    plate_rect(p, face, x, cy, w)
 }
 
 #[cfg(test)]

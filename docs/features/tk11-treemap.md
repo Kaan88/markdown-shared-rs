@@ -84,7 +84,10 @@ themselves. A pressed tile is cleared on `Event::PressLost`.
   7 px down, 9 px in, elided with `Painter::elide`) and the value (12 px, a line below). The name
   needs a tile 30 px high and more than an ellipsis of width; the value needs 46 px and must fit
   whole. Under high contrast the fill is the palette's `page` with a one-pixel `text` outline,
-  stripes in `text` through `hatch_ink`, ink `text`, and the selected ring is the palette's accent
+  stripes in `text` through `hatch_ink`, ink `text`, a plate of the page colour behind the name
+  and value wherever they reach into the hatched band (the line's height plus 2 px of padding
+  round the text's width, over the stripes and under the text, so the stripes still show beside
+  it and the text has the page under it at 7:1 or more), and the selected ring is the palette's accent
   (the system's Highlight).
 - **Fill and ink (Purge's answers).** `tile_fill` is the colour mixed 78% with the palette's
   `pane`. The ink is `ink_on`: white first (the mockup's), then the palette's `text`, `page`,
@@ -92,6 +95,8 @@ themselves. A pressed tile is cleared on `Event::PressLost`.
   and under tint plus stripe). `draw_tile` uses the solid grounds alone when no one colour
   reaches 4.5 on all three. The mockup's text shadow is not drawn: the contrast rule is what
   keeps the text legible, and the painter has no blur.
+- **Dark ink in the light theme is a deliberate departure from the mockup** (owner's decision,
+  2026-12-04): where white falls below 4.5:1 the ink is dark, and the fills stay as they are.
 - **Contrast in practice.** Over the mockup's ten colours, white on the 78% mix reaches 4.5 on
   the fill in the dark palette (5.9 to 12) but not in the light one (3.2 to 3.9 for nine of the ten),
   so most light-theme tiles get dark ink, unlike the mockup's white. No single ink does better than 4.23 on the darkened band of the
@@ -118,6 +123,8 @@ font).
 - Arrow ranking as above.
 - `ink_on` ranks white, `text`, `page`, black; the brief had `text`, `page`, black or white.
 - `a11y::tile_list` lives in `a11y_treemap.rs` (re-exported from `a11y`) so `a11y.rs` stays short.
+- Under high contrast the text stands on a page-coloured plate over the hatch (owner's decision
+  after the first sheets showed it unreadable).
 - The `purge_mockup` example has no Footprint panel; the sheet is an ignored test instead.
 
 ## Verified
@@ -133,6 +140,4 @@ light, dark and both contrast themes at 100% and 150%.
 
 Not run: Linux and macOS (CI only); a UIA client or Narrator against `tile_list` (the tree is
 tested as data); the mockup rendered beside the sheets (compared by test against a copy of its
-algorithm, not by eye). **Not seen by a person.** In the contrast sheets the label over stripes
-of the same colour is hard to read; that is as specified (contrast themes keep the hatch) and is
-for the owner to judge.
+algorithm, not by eye). **Not seen by a person.**
