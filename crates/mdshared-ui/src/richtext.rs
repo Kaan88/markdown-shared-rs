@@ -24,8 +24,8 @@ use parley::{Affinity, Cluster, Cursor, Layout, PositionedLayoutItem, Selection}
 use std::ops::Range;
 
 pub mod block;
-pub mod ime;
 mod helpers;
+pub mod ime;
 
 pub use helpers::{BoxAt, draw_decorations, inline_boxes, lines};
 
