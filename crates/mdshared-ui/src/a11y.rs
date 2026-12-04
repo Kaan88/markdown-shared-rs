@@ -59,7 +59,89 @@
 //! **Modal dialogs.** While a modal dialog is open, mark the window's other top-level nodes
 //! hidden ([`Node::set_hidden`]) and keep them in the tree: AccessKit then leaves them, and
 //! everything under them, out of what UIA sees, and they come back unchanged when the dialog
-//! closes.
+//! closes. [`Tree::hide_behind`] does it for the frame being built (every child of the root but
+//! the dialog), and [`Tree::accepts`] (for a host window, `Cx::accessibility_accepts`) tells the
+//! application whether a [`Request`] is for a node a reader can reach, so that a request for a
+//! node behind the dialog, made by a client that kept the element, is not acted on.
+//!
+//! **Popups.** Roadmap TK-5. Without them a reader and a UIA client find a closed control and
+//! nothing under it, because the choices are only painted.
+//!
+//! **The builders.** [`menu`], [`cascade`], [`dropdown_list`], [`combo_list`] and [`palette`] each
+//! take a name (`label`, what a reader says) and an author id (`author`, the popup's AutomationId
+//! and the root of its other ids), and give back [`PopupNodes`]: the popup's node to put among the
+//! window's children, the row that is current, and the text field the popup has, if it has one.
+//! [`dropdown_list`] and [`combo_list`] give `None` while the list is closed.
+//!
+//! **What a row is.** A menu row is a `MenuItem`, a `MenuItemCheckBox` or a `MenuItemRadio` (from
+//! [`Menu::is_radio`](crate::menu::Menu::is_radio) and the item's `checkable`), named as drawn (`&Save` reads "Save"), with the
+//! marked letter as its access key and the item's hint as its keyboard shortcut. A heading is a
+//! label with no actions. A disabled row is disabled and takes no action. A row that opens a
+//! submenu has the popup kind Menu and the state expanded or collapsed, and takes Expand and
+//! Collapse and never Click, because UIA Invoke is refused on an expandable node. Rows of a
+//! drop-down's list, a combo box's list and the palette's results are `ListBoxOption`s; the
+//! chosen one is selected. A row's bounds are the part of it inside the popup's body
+//! ([`clip`]); a row scrolled out has none and still takes ScrollIntoView, as in [`list`].
+//!
+//! **Ids.** The popup is [`id`]`(author)`, and its rows [`item_id`]`(popup, key)`. The key of a
+//! menu row is its index in `items`, of a drop-down option its index, of a combo row the index of
+//! its suggestion ([`ComboBox::suggestions`](crate::combo::ComboBox::suggestions)), so a filter does not change the id of what is
+//! left; of a palette row the entry's `id`. A submenu opened by a row is [`item_id`]`(row, usize::MAX)`
+//! and a child of that row, the only one. [`key_of`], [`cascade_row`] and [`palette_entry`] map
+//! the node of a [`Request`] back. A menu's filter field is `"{author}Filter"`; a cascade's
+//! submenu at level `k` is authored `"{author}Level{k}"`, so its filter is
+//! `"{author}Level{k}Filter"`. The palette's parts are `"{author}Query"`, `"{author}Results"`,
+//! `"{author}Group{g}"`, `"{author}Message"` and `"{author}Footer"`.
+//!
+//! **The shortcut.** AccessKit 0.25 on Windows (`accesskit_windows` 0.35) does not give UIA the
+//! keyboard shortcut or the access key (no AcceleratorKey, no AccessKey), so a menu row also
+//! carries its shortcut in its description (UIA FullDescription, which a reader says after the
+//! name). A two-line row's detail line is in the description too, before the shortcut. A row
+//! with neither gets no description of its own; the application may set one with
+//! [`Node::set_description`] through [`Tree::get_mut`]. A palette entry's description is the
+//! hint it shows (a shortcut or a path), once. When AccessKit is upgraded so that UIA gets the
+//! shortcut, the copy in the description is to go, so a reader does not say it twice.
+//!
+//! **Where the keys are.** A menu or a cascade has the keyboard itself: pass the row in
+//! [`PopupNodes::active`] to [`Tree::end`] as the focus. A drop-down's or a combo box's list
+//! and the palette leave the keys with a text field or a field-like control, the owner: end the
+//! frame with the owner's node as the focus and call [`set_active_descendant`] on it with the
+//! current row, and [`set_controls`] with the popup, so a reader says the row as the arrows move
+//! and a client finds the popup from its owner. [`editable_combo_box`] is the owner of a combo
+//! box. Moving a menu's highlight changes no node, only the focus; moving a drop-down's or a
+//! combo box's changes the owner, and the palette's the query box (no row is `selected`: a
+//! selected row cannot be invoked, so the highlight is only the active descendant).
+//!
+//! **When a popup closes** the toolkit does not move the focus: end the next frame with the
+//! popup's owner as the focus (what the mouse does), after a choice, a `Collapse` and Escape alike.
+//! `examples/popup_access.rs` remembers the owner of the last popup for this.
+//!
+//! **A menu with an owner.** [`Tree::hide_behind`] hides everything else, the owner too, and a
+//! hidden node's requests are refused, including the owner's `Collapse`. Put the owner and the
+//! menu in one [`group`] among the window's children and give `hide_behind` the group, so the
+//! owner stays acceptable and the rest is hidden. A menu with no owner (a context menu) can
+//! be given to `hide_behind` as it is. Through UIA the palette closes only by choosing (its
+//! owner is hidden behind it and a dialog has no close action); the keyboard closes it with Escape.
+//!
+//! **How an application answers a request.** Ask first: `if !cx.accessibility_accepts(req.node())
+//! { return }` (host) or [`Tree::accepts`], which refuses a node behind a popup. Then:
+//!
+//! - menu row: `Click` is [`Menu::highlight`](crate::menu::Menu::highlight) then [`Menu::activate`](crate::menu::Menu::activate); `Focus` and
+//!   `ScrollIntoView` are `highlight`;
+//! - cascade row ([`cascade_row`] gives level and row): `Click` is [`Cascade::highlight`](crate::submenu::Cascade::highlight) then
+//!   [`Cascade::key`](crate::submenu::Cascade::key) with Enter; `Expand` is `highlight` then Right; `Collapse` is
+//!   `highlight`, which closes the submenus after its level;
+//! - drop-down ([`key_of`] with the option count): `menu_mut().highlight(row)` then
+//!   [`Dropdown::key`](crate::dropdown::Dropdown::key) with Enter, which is [`Outcome::Changed`](crate::dropdown::Outcome::Changed)
+//!   as a release on the row is. Selecting the row that is already selected sends no request
+//!   (AccessKit sends Click only when the state would change), so [`Dropdown::reselect`](crate::dropdown::Dropdown::reselect)
+//!   cannot be driven this way;
+//! - combo box: the same with the row's position in [`ComboBox::shown`](crate::combo::ComboBox::shown) of the suggestion
+//!   [`key_of`] gives, and [`ComboBox::key`](crate::combo::ComboBox::key);
+//! - palette: [`palette_entry`] gives the entry; its position in [`Palette::listed_ids`](crate::palette::Palette::listed_ids) goes to
+//!   [`Palette::select`](crate::palette::Palette::select), then [`Palette::key`](crate::palette::Palette::key) with Enter. The message row's `Click` is Enter
+//!   with nothing selected;
+//! - the owner's `Collapse`, and Escape, close the popup with no change.
 //!
 //! Deliberately not here:
 //! - **The adapter and the window.** `accesskit_winit::Adapter` is made by whoever owns the window
@@ -69,6 +151,12 @@
 //! - **Text ranges.** No UIA Text pattern: text fields expose their value, not their characters.
 //! - **Adding to or removing from a selection** through UIA (see above).
 //! - **Live regions and announcements.** Not needed yet.
+//! - **The popups' own input**, the query box's private edit menu in the palette, and a popup that
+//!   is a window of its own (roadmap K2). The popup nodes are for popups drawn inside the window.
+
+#[path = "a11y_popup.rs"]
+mod popup;
+pub use popup::*;
 
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
@@ -135,6 +223,11 @@ pub struct Tree {
     last: HashMap<NodeId, Node>,
     building: Vec<(NodeId, Node)>,
     sent_info: bool,
+    /// The top-level node every other one is hidden behind ([`Tree::hide_behind`]), for the
+    /// frame being built.
+    front: Option<NodeId>,
+    /// The nodes of the last ended frame that a reader can reach ([`Tree::accepts`]).
+    live: HashSet<NodeId>,
 }
 
 impl Tree {
@@ -146,6 +239,8 @@ impl Tree {
             last: HashMap::new(),
             building: Vec::new(),
             sent_info: false,
+            front: None,
+            live: HashSet::new(),
         }
     }
 
@@ -157,6 +252,31 @@ impl Tree {
     /// Starts the nodes of a new frame.
     pub fn begin(&mut self) {
         self.building.clear();
+        self.front = None;
+    }
+
+    /// For the frame being built: at [`end`](Self::end), hides every child of the root but
+    /// `front` ([`Node::set_hidden`]), and so everything under them, so that a reader and a UIA
+    /// client see only the popup or the modal dialog `front` is, and cannot invoke what is
+    /// behind it. The nodes stay in the tree and come back unchanged when a later frame does not
+    /// call this. A `front` that is not a child of the root hides nothing. It is forgotten by
+    /// [`begin`](Self::begin), so each frame says it again. Call it with the id of a popup that
+    /// covers the window (a [`menu`], a [`cascade`] or a [`palette`]); for a list anchored to a
+    /// field, which the page stays usable behind, do not call it. A menu opened from an owner
+    /// (a menu button) that must keep its `Collapse` goes in a [`group`] with the owner, and the
+    /// group is what is passed here: the owner hides behind a bare menu and is refused.
+    pub fn hide_behind(&mut self, front: NodeId) {
+        self.front = Some(front);
+    }
+
+    /// Whether a request for `node` should be acted on: the node is in the last ended frame, and
+    /// neither it nor an ancestor is hidden ([`Node::set_hidden`], [`hide_behind`](Self::hide_behind)).
+    /// A client may hold on to an element from an earlier frame, or reach one behind a popup by
+    /// a means the tree does not offer a reader, so the application asks before acting on a
+    /// [`Request`]. A node of an older frame that is not in the last one is refused. Before the
+    /// first [`end`](Self::end) nothing is accepted.
+    pub fn accepts(&self, node: NodeId) -> bool {
+        self.live.contains(&node)
     }
 
     /// One node of the frame. A node's children are named in its own [`Node::set_children`]; a
@@ -195,9 +315,11 @@ impl Tree {
             e.insert(Node::new(Role::Window));
         }
         let mut next = HashMap::with_capacity(built.len());
+        let mut live = HashSet::with_capacity(built.len());
         let mut claimed = HashSet::from([self.root]);
-        let mut stack = vec![self.root];
-        while let Some(at) = stack.pop() {
+        // Each node with whether it is hidden by an ancestor.
+        let mut stack = vec![(self.root, false)];
+        while let Some((at, behind)) = stack.pop() {
             let Some(mut node) = built.remove(&at) else {
                 continue;
             };
@@ -217,7 +339,21 @@ impl Tree {
                 );
                 node.set_children(keep.clone());
             }
-            stack.extend(keep);
+            let hidden = behind || node.is_hidden();
+            if !hidden {
+                live.insert(at);
+            }
+            if at == self.root
+                && let Some(front) = self.front
+                && keep.contains(&front)
+            {
+                for c in keep.iter().filter(|c| **c != front) {
+                    if let Some(other) = built.get_mut(c) {
+                        other.set_hidden();
+                    }
+                }
+            }
+            stack.extend(keep.into_iter().map(|c| (c, hidden)));
             next.insert(at, node);
         }
         debug_assert!(
@@ -238,6 +374,7 @@ impl Tree {
             .map(|(id, node)| (*id, node.clone()))
             .collect();
         self.last = next;
+        self.live = live;
         let tree = if self.sent_info {
             None
         } else {
@@ -311,6 +448,23 @@ pub enum Request {
     SetNumber(NodeId, f64),
     /// Anything else, as AccessKit gave it.
     Other(ActionRequest),
+}
+
+impl Request {
+    /// The node the request is for, whatever its kind: the node of `Click`, `Focus` and the
+    /// rest, and the target of an [`Other`](Request::Other) request.
+    pub fn node(&self) -> NodeId {
+        match self {
+            Request::Click(n)
+            | Request::Focus(n)
+            | Request::ScrollIntoView(n)
+            | Request::Expand(n)
+            | Request::Collapse(n)
+            | Request::SetValue(n, _)
+            | Request::SetNumber(n, _) => *n,
+            Request::Other(r) => r.target_node,
+        }
+    }
 }
 
 /// The [`Request`] for an AccessKit action request.
@@ -798,3 +952,7 @@ pub fn plain_list(
 #[cfg(test)]
 #[path = "a11y_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "a11y_front_tests.rs"]
+mod front_tests;

@@ -84,7 +84,7 @@
 //! - a dot that is a picture, a letter or a shape other than a circle (use a menu's
 //!   [`Lead`] rows for those), or a dot's own outline in high contrast;
 //! - what a screen reader is told. The caller builds the node with `a11y::combo_box` (feature
-//!   `a11y`): the role is a combo box, the value from [`Dropdown::selected`] and
+//!   `a11y`; the open list's rows are `a11y::dropdown_list`): the role is a combo box, the value from [`Dropdown::selected`] and
 //!   [`Dropdown::selected_label`], whether it is expanded from [`Dropdown::is_open`], the list's
 //!   rectangle from [`Dropdown::menu`], and the name and the field's rectangle from the caller,
 //!   which has the label and passes the rectangle to every call.

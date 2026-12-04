@@ -28,6 +28,9 @@ use crate::window;
 
 /// The host's state that a [`Cx`] reads and writes.
 pub(super) struct Shared {
+    /// The accessibility tree the adapter serves, for [`Cx::accessibility_accepts`].
+    #[cfg(all(feature = "a11y", windows))]
+    pub(super) access: super::run::Shared11y,
     pub(super) title: String,
     pub(super) scale: f32,
     pub(super) size: (f32, f32),
@@ -589,5 +592,33 @@ impl<M: 'static> Cx<'_, M> {
     /// layout made in `draw`, or moved by an animation, reaches the tree. Nothing without `a11y`.
     pub fn accessibility_changed(&mut self) {
         self.st.touched = true;
+    }
+
+    /// Whether a request for `node` (an [`Event::Action`](super::Event::Action), through
+    /// [`a11y::request`](crate::a11y::request) and
+    /// [`Request::node`](crate::a11y::Request::node)) is for a node an assistive technology can
+    /// reach in the tree as last built: it is in that tree and neither it nor an ancestor is
+    /// hidden ([`Tree::accepts`](crate::a11y::Tree::accepts)). The host delivers every action
+    /// as it comes, so an application with a popup or a modal dialog open asks first, and
+    /// returns when the answer is no: a client that kept an element behind the popup cannot
+    /// then press it.
+    ///
+    /// It looks at the host's tree for a moment. Called from [`App::accessibility`](super::App),
+    /// while the tree is being built, it cannot look and says true. Where no adapter serves the
+    /// tree (every system but Windows so far) no request arrives, and the answer is true.
+    #[cfg(feature = "a11y")]
+    pub fn accessibility_accepts(&self, node: accesskit::NodeId) -> bool {
+        #[cfg(windows)]
+        {
+            self.st
+                .access
+                .try_lock()
+                .map_or(true, |access| access.tree.accepts(node))
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = node;
+            true
+        }
     }
 }

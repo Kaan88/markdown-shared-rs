@@ -37,7 +37,8 @@
 //! Windows' autocomplete), fuzzy matching (`mdshared_app::fuzzy` ranks; give the ranked labels
 //! to [`ComboBox::set_suggestions`]), reading the file system for a path, remembering recent
 //! entries (`mdshared_app::recents`), a rendered preview of each font, motion, and the
-//! accessible node (`a11y::combo_box` from [`ComboBox::text`] and [`ComboBox::is_open`]).
+//! accessible node (`a11y::editable_combo_box` from [`ComboBox::text`] and [`ComboBox::is_open`],
+//! and the open list's rows, `a11y::combo_list`, both feature `a11y`).
 //! Not seen by a person.
 
 use crate::anim::{Animator, AsId};

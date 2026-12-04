@@ -51,6 +51,7 @@
 use crate::anim::{Animator, AsId};
 use crate::gfx::{Face, Painter, Rect, Rgb};
 use crate::keys::{KeyName, Mods};
+pub use crate::textarea::history::{DropReason, StepId, UndoEvent};
 use crate::textarea::history::{Edit, History, Kind, Step};
 use std::time::Duration;
 
@@ -227,6 +228,63 @@ impl TextField {
     /// Whether there is an undone step to redo: false while undo is off or the field is secret.
     pub fn can_redo(&self) -> bool {
         self.undo_on && !self.secret && self.history.can_redo()
+    }
+
+    /// Turns the reports of what happens to undo steps on or off. Off by default. Ids are given
+    /// and the heads answer either way; the reports only fill a queue that
+    /// [`take_undo_events`](Self::take_undo_events) empties. Turning them off empties the queue;
+    /// turning them on does not bring back what happened before. Drain the queue after every
+    /// call into the field, including `set_text`, `clear`, `set_secret` and `set_undo`, which
+    /// report the steps they drop ([`DropReason::Cleared`]); it is not bounded.
+    ///
+    /// The ids belong to the value: a clone continues the same count and copies the queue.
+    pub fn set_undo_reports(&mut self, on: bool) {
+        self.history.set_reports(on);
+    }
+
+    /// Whether undo reports are on ([`set_undo_reports`](Self::set_undo_reports)).
+    pub fn reports_undo(&self) -> bool {
+        self.history.reports()
+    }
+
+    /// The undo events since the last call, in the order they happened, each reported once; see
+    /// [`crate::textarea::TextArea::take_undo_events`] for what each means. Empty while the
+    /// reports are off. Here a run is sealed only by an actual move of the caret or the
+    /// selection (and the check of the next edit), where the text area seals on every press;
+    /// so `Sealed` comes at different moments in the two. Call
+    /// [`end_undo_step`](Self::end_undo_step) after a menu opened by key and on lost focus.
+    pub fn take_undo_events(&mut self) -> Vec<UndoEvent> {
+        self.history.take_events()
+    }
+
+    /// The step [`undo`](Self::undo) would revert next, or `None` when
+    /// [`can_undo`](Self::can_undo) is false (undo off or a secret field included).
+    pub fn undo_head(&self) -> Option<StepId> {
+        self.can_undo().then(|| self.history.undo_head()).flatten()
+    }
+
+    /// The step [`redo`](Self::redo) would redo next, or `None` when
+    /// [`can_redo`](Self::can_redo) is false.
+    pub fn redo_head(&self) -> Option<StepId> {
+        self.can_redo().then(|| self.history.redo_head()).flatten()
+    }
+
+    /// The step the next typing, Backspace or Delete may still join, if there is one (see
+    /// [`crate::textarea::TextArea::open_undo_step`]). `None` while undo is off or the field is
+    /// secret.
+    pub fn open_undo_step(&self) -> Option<StepId> {
+        if !self.undo_on || self.secret {
+            return None;
+        }
+        self.history.open_id()
+    }
+
+    /// Ends the run that edits could join: the next typing starts a step of its own. Returns the
+    /// id of the run it closed, or `None` when none was open. Records nothing.
+    pub fn end_undo_step(&mut self) -> Option<StepId> {
+        let open = self.history.open_id();
+        self.history.seal();
+        open
     }
 
     /// Undoes the last step: its text comes back and the caret and selection are as before it.
@@ -891,6 +949,10 @@ mod blink_tests;
 #[cfg(test)]
 #[path = "textfield/undo_tests.rs"]
 mod undo_tests;
+
+#[cfg(test)]
+#[path = "textfield/undo_step_ids_tests.rs"]
+mod undo_step_ids_tests;
 
 #[cfg(test)]
 #[allow(deprecated)] // These test the click-only methods as well.
