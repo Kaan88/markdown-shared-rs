@@ -9,6 +9,8 @@ use std::time::Duration;
 pub(crate) mod background;
 #[cfg(feature = "host")]
 pub(crate) mod child_window;
+#[cfg(all(windows, feature = "host"))]
+pub(crate) mod cursor;
 
 #[cfg(all(windows, feature = "host"))]
 pub(crate) mod ime;

@@ -43,7 +43,9 @@
 //! **Files from the system** arrive as host events
 //! ([`FileHovered`](crate::host::Event::FileHovered),
 //! [`FileHoverCancelled`](crate::host::Event::FileHoverCancelled),
-//! [`FileDropped`](crate::host::Event::FileDropped)), one per file and with no position: winit
+//! [`FileDropped`](crate::host::Event::FileDropped)), one per file and with no position (unless the host's
+//! `Config::file_drop_points` is on: then one `FilesDropped` per drop, with the client point on
+//! Windows): winit
 //! 0.30 does not say where the pointer is during a system drag, and on Windows the system runs
 //! its own loop then, so no pointer move comes either. The whole window is the target.
 //! [`FileHover`] keeps whether files are over the window, for a window that lights up.
