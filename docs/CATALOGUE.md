@@ -490,7 +490,7 @@ manifest test reads the update manifest as mdedit 1.0.6 does. It is not a pin to
 |---|---|
 | [markdown-editor-rs](https://github.com/Kaan88/markdown-editor-rs) | `d920b9d12e6b61cfed148303b40c9696ad7a5dc5` |
 | [mdmix](https://github.com/Kaan88/mdmix) (Rust port on `f/g0-proto`, not `main`) | `adb10855c95a5f2b39c10da05f214827da6f5a29` |
-| [purge](https://github.com/Kaan88/purge) | `7022fde4771ab6762a3f7111fae6e94c83aff0df` |
+| [purge](https://github.com/Kaan88/purge) (UI port on `ui/rust`, toolkit pin `56dbab1`) | `d961711d5e6a768242004de59d78784f12f06dea` |
 | [claude-switch](https://github.com/Kaan88/claude-switch) | `deefd9df0761cf819b73758157608b34b7feac23` |
 | [mdhub](https://github.com/Kaan88/mdhub) | `1dcd99a1ea482d29f33f8536149d9f1f0818cdf1` |
 
