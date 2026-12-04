@@ -159,6 +159,35 @@ deadline passed with no change, `Unused` if nothing was due). A hosted view arms
 `pointer_move` take the clock for this; PR 1 had them take it already, unused, so that this
 pull request changes no signature.
 
+## Slice D: the host's routing (PR 3, feature `host`)
+
+`seltext/rich/hosted.rs`, after `textarea/hosted.rs`.
+
+- `on_event(cx, &flow, &Event) -> Outcome` handles `PointerMove`, `Press` and `Release` of the
+  left button, `PointerLeave` and `Key`. `Focus(false)`, `PressLost` and `Scale` call `cancel` and
+  come back `Unused` for the application. **`Wheel` answers `Unused`**: with only the turn given
+  the view does not know where the pointer is, and what it does not use belongs to whatever holds
+  the row, so the caller hit-tests, calls `wheel()` and uses `rest` (documented on `on_event`).
+  Presses and releases of other buttons, text and everything else are the application's. The
+  auto-repeat of a held Enter or Space is `Taken` while a target has the keyboard, so it does not
+  activate twice.
+- It arms the view's timer from `deadline()` (`timer_at`) and cancels it once when the last
+  deadline goes; `on_timer(cx, &flow, name) -> Outcome` answers only the view's own name **and only
+  if this view armed it**, so a transcript may keep one view per row, all with `RICH_TIMER`
+  (`"mdshared-ui.seltext.rich"`, the crate's public-constant convention), and only the one that
+  set it reacts. A view that did not set the timer neither cancels it nor answers.
+- Damage: the union of the pieces outside scrollers and of the scrollers' rects, 4 px larger for
+  a ring, through `controls::field::Damage` (`ask` is now `pub(crate)`; no third helper was
+  written), asked only when the outcome says redraw or the view's state changed (a clone
+  compared before and after; the "timer armed" flag is left out of the comparison). A row with
+  nothing to name asks for the whole window.
+- The routing is also `route(flow, mods, now, event)`, with no window, for the tests and for a
+  caller with its own loop; `Cx` itself has no test constructor, so what is tested is
+  the routing, `timer_plan` (set, cancel once, keep) and `damage`, which `on_event` and
+  `on_timer` only apply.
+- The tests are mounted as `mod host` (`#[cfg(all(test, feature = "host"))]`, path
+  `seltext::rich::host::`) so that CI's `host::` filter runs them.
+
 ## Departures from the brief
 
 - **K-sel, not K-rich** (above).
@@ -171,6 +200,8 @@ pull request changes no signature.
 - **`Piece::text` rect.** Its size is what a click lands in; the layout is drawn at its top left.
 - **`press` takes `now`** (the brief has it only on `pointer_move`): a press on a bar's track
   sets the repeat's deadline, and a model reads no clock of its own.
+- **`controls::field::Damage::ask` is `pub(crate)`** (one word): the correction asks for that
+  helper to be reused; M3a widens the same line.
 - **Slices C and E are one commit**: the bars are drawn by `draw` and driven through the same
   `press`/`pointer_move` paths as the text, so they were not separable after the fact.
 
@@ -228,3 +259,18 @@ high contrast dark the selection (the palette's colour at 0.35) is faint against
 is in every other widget (mdmail's "HC selection" item). **Not seen by a person.**
 
 **Not run (pull request 2):** as above; the host's routing and timer are PR 3.
+
+**Pull request 3 (slice D):** the chain again, `seltext` 107 and `host::` 175 tests pass with the
+new ones (nine of them `seltext::rich::host::`), and `cargo test --release --workspace --no-fail-fast` (4,404 passed, none failed), with the
+preview-server and no-default-features clippy lines (clean). Routing: press lost, focus lost and a scale change end a held press (a drag past an
+edge, an armed link) and its timer, keep the selection and stay the application's; routed events
+equal the direct calls; the wheel, other buttons and text are `Unused` and change nothing; keys,
+and a held Enter. The timer: set from the deadline, cancelled once, a view that did not arm it
+does not answer, two views with the same name. Damage: the union, and the whole window for a
+row with nothing to name.
+
+**Not run (pull request 3):** `on_event` and `on_timer` themselves, which need a `Cx`, that only
+the running host builds (they apply `route`, `timer_plan` and `damage`, which are tested); the
+Windows host example (`cargo run --release -p mdshared-ui --features host,a11y --example host --
+--seconds 2`), since `host` itself did not change; mdmail's use of it in a window; Linux and
+macOS (CI).
