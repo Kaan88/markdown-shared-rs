@@ -44,6 +44,7 @@ pub mod desktop_entry;
 pub mod dnd;
 pub mod dropdown;
 pub mod expander;
+pub mod feed;
 pub mod flyout;
 pub mod focus;
 pub mod frost;
