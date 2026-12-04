@@ -52,8 +52,8 @@
 //! Place the flyout every frame before a press is passed in ([`Flyout::place_in`], after
 //! [`Flyout::set_anchor`]): a press before the first placement is [`Outcome::Anchor`] on the
 //! anchor and [`Outcome::Outside`] elsewhere, as the card has no rectangle yet. A closed
-//! popover is kept, not dropped, for as long as its exit is drawn (about 167 ms,
-//! `anim::fluent::EXIT`) and so that it can swallow the release of the press that closed it:
+//! popover is kept, not dropped, until the dismissing release or `PressLost` and for as long as
+//! its exit is drawn (about 167 ms, `anim::fluent::EXIT`), so it can swallow that release:
 //! while closed every press and key is [`Outcome::Unused`], [`route_pointer`](Popover::route_pointer)
 //! is not `over`, and only the two latches answer. F6 is not the popover's: while the focus
 //! scope is open [`Focus::next_group`](crate::focus::Focus::next_group) does nothing, so close
@@ -122,6 +122,8 @@ pub struct Popover {
     pass_through: bool,
     /// The release of the press that closed it is still to come.
     swallow_release: bool,
+    #[cfg(feature = "host")]
+    release_button: Option<crate::host::Button>,
     /// Repeats of the Escape that closed it are still to come.
     swallow_escape: bool,
 }
@@ -135,6 +137,8 @@ impl Popover {
             open: true,
             pass_through: false,
             swallow_release: false,
+            #[cfg(feature = "host")]
+            release_button: None,
             swallow_escape: false,
         }
     }
@@ -177,9 +181,14 @@ impl Popover {
 
     /// A press of any button at `x`, `y`. On the card: [`Outcome::Inside`]. Outside it or on the
     /// anchor: it closes, as [`Outcome::Closed`]; the release is then swallowed unless the press
-    /// was passed on. A point that is not a number is [`Outcome::Unused`] and changes nothing.
-    /// Closed, it is [`Outcome::Unused`] (and an Escape's repeats are over).
+    /// was passed on. A point that is not a number is [`Outcome::Unused`]. Every new press
+    /// clears a pending release; closed, it is [`Outcome::Unused`] and Escape repeats are over.
     pub fn press(&mut self, x: f32, y: f32) -> Outcome {
+        self.swallow_release = false;
+        #[cfg(feature = "host")]
+        {
+            self.release_button = None;
+        }
         if !self.open {
             self.swallow_escape = false;
             return Outcome::Unused;
@@ -199,14 +208,46 @@ impl Popover {
         Outcome::Closed { why, pass_on }
     }
 
+    /// A button-aware press, with the same policy as [`press`](Self::press). A consumed
+    /// dismissal remembers `button` for [`release_of`](Self::release_of). A different button
+    /// leaves a pending dismissal release in place.
+    #[cfg(feature = "host")]
+    pub fn press_of(&mut self, x: f32, y: f32, button: crate::host::Button) -> Outcome {
+        let pending = self
+            .release_button
+            .filter(|&b| self.swallow_release && b != button);
+        let out = self.press(x, y);
+        if let Some(previous) = pending {
+            self.swallow_release = true;
+            self.release_button = Some(previous);
+        } else if self.swallow_release {
+            self.release_button = Some(button);
+        }
+        out
+    }
+
     /// The release of a button: [`Outcome::Swallowed`] once after a press the popover consumed
     /// while closing, else [`Outcome::Unused`].
     pub fn release(&mut self) -> Outcome {
+        #[cfg(feature = "host")]
+        {
+            self.release_button = None;
+        }
         if std::mem::replace(&mut self.swallow_release, false) {
             Outcome::Swallowed
         } else {
             Outcome::Unused
         }
+    }
+
+    /// Releases `button`, swallowing it only when it dismissed the popover. A press made
+    /// through the buttonless API accepts any button for compatibility.
+    #[cfg(feature = "host")]
+    pub fn release_of(&mut self, button: crate::host::Button) -> Outcome {
+        if self.release_button.is_some_and(|b| b != button) {
+            return Outcome::Unused;
+        }
+        self.release()
     }
 
     /// A key, `repeat` for an auto-repeat of a held one, and `inner_open` for whether something
@@ -263,6 +304,10 @@ impl Popover {
     /// coming): forgets the release it was waiting to swallow. Returns whether it was waiting
     /// for one.
     pub fn cancel(&mut self) -> bool {
+        #[cfg(feature = "host")]
+        {
+            self.release_button = None;
+        }
         std::mem::replace(&mut self.swallow_release, false)
     }
 
@@ -286,7 +331,7 @@ mod hosted {
         /// Routes a host [`Event`] through the popover in one call and asks for a redraw when it
         /// closes. A press goes to [`press`](Self::press) (a press while `inner_open` is
         /// [`Outcome::Unused`]: the content has a menu or list open that the press dismisses
-        /// first), a release to [`release`](Self::release) (the latch wins even with
+        /// first), a release to [`release_of`](Self::release_of) (the latch wins even with
         /// `inner_open`), a key with a name to [`key`](Self::key), `Focus(false)` to
         /// [`focus_lost`](Self::focus_lost) (even with `inner_open`, as everything closes),
         /// `ChildFocus(Some(_))` to [`child_focus`](Self::child_focus), and
@@ -315,8 +360,10 @@ mod hosted {
         /// [`on_event`](Self::on_event) without a [`Cx`].
         pub(crate) fn route(&mut self, event: &Event, inner_open: bool) -> Outcome {
             match event {
-                Event::Press { x, y, .. } if !inner_open => self.press(*x, *y),
-                Event::Release { .. } => self.release(),
+                Event::Press { x, y, button, .. } if !inner_open || !self.open => {
+                    self.press_of(*x, *y, *button)
+                }
+                Event::Release { button, .. } => self.release_of(*button),
                 Event::Key(KeyPress {
                     name: Some(name),
                     repeat,
@@ -324,8 +371,10 @@ mod hosted {
                 }) => self.key(name, *repeat, inner_open),
                 Event::Focus(false) => self.focus_lost(),
                 Event::ChildFocus(Some(_)) => self.child_focus(),
-                Event::PressLost { .. } => {
-                    self.cancel();
+                Event::PressLost { button } => {
+                    if self.release_button.is_none_or(|b| b == *button) {
+                        self.cancel();
+                    }
                     Outcome::Unused
                 }
                 _ => Outcome::Unused,

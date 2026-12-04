@@ -125,6 +125,10 @@ pub struct ComboBox {
     /// (placed only when drawn) from a moved highlight by it.
     #[cfg_attr(not(feature = "host"), allow(dead_code))]
     builds: u32,
+    #[cfg(feature = "host")]
+    swallow_escape: bool,
+    #[cfg(feature = "host")]
+    swallow_release: Option<crate::host::Button>,
 }
 
 impl Default for ComboBox {
@@ -153,6 +157,10 @@ impl ComboBox {
             check: false,
             chosen: None,
             builds: 0,
+            #[cfg(feature = "host")]
+            swallow_escape: false,
+            #[cfg(feature = "host")]
+            swallow_release: None,
         };
         c.suggestions = clean(suggestions);
         c.details = vec![String::new(); c.suggestions.len()];

@@ -231,6 +231,30 @@ impl ComboBox {
         event: &Event,
     ) -> (InputOutcome, bool) {
         let open = self.is_open();
+        match event {
+            Event::Key(k) if k.repeat && k.name == Some(KeyName::Escape) && self.swallow_escape => {
+                return (InputOutcome::Taken, false);
+            }
+            Event::Key(k) if !k.repeat => self.swallow_escape = false,
+            Event::Press { button, .. } => {
+                if self.swallow_release == Some(*button) {
+                    self.swallow_release = None;
+                }
+                self.swallow_escape = false;
+            }
+            Event::Release { button, .. } if self.swallow_release == Some(*button) => {
+                self.swallow_release = None;
+                return (InputOutcome::Taken, false);
+            }
+            Event::PressLost { button } if self.swallow_release == Some(*button) => {
+                self.swallow_release = None
+            }
+            Event::Focus(false) => {
+                self.swallow_release = None;
+                self.swallow_escape = false;
+            }
+            _ => {}
+        }
         // The same arguments reach the input from several places below.
         macro_rules! text {
             ($extra:expr) => {{
@@ -283,6 +307,9 @@ impl ComboBox {
                 ..
             } => {
                 let hit = self.hit(field, *x, *y);
+                if open && hit == Hit::Outside && self.menu().is_none_or(|m| !m.contains(*x, *y)) {
+                    self.swallow_release = Some(Button::Left);
+                }
                 match self.press(field, *x, *y) {
                     Outcome::Unused => text!(false),
                     _ if hit == Hit::Arrow && !focused => (InputOutcome::Focus, false),
@@ -296,6 +323,7 @@ impl ComboBox {
                     text!(true)
                 } else {
                     self.close();
+                    self.swallow_release = Some(*button);
                     (InputOutcome::Redraw, false)
                 }
             }
@@ -337,10 +365,13 @@ impl ComboBox {
                 if (focused || open) && self.is_list_key(k.name.as_ref(), k.mods, open) =>
             {
                 let name = k.name.clone().unwrap_or(KeyName::Enter);
-                let one_shot = matches!(name, KeyName::Enter | KeyName::F(4))
+                let one_shot = matches!(name, KeyName::Enter | KeyName::F(4) | KeyName::Escape)
                     || (k.mods.alt && matches!(name, KeyName::Up | KeyName::Down));
                 if k.repeat && one_shot {
                     return (InputOutcome::Taken, false);
+                }
+                if name == KeyName::Escape && open {
+                    self.swallow_escape = true;
                 }
                 let _ = self.take_chosen();
                 match self.key(field, &name, k.mods, None, false) {

@@ -379,8 +379,11 @@ impl TextArea {
                     y: m.block_min_coord / geo.scale,
                     h: (m.block_max_coord - m.block_min_coord) / geo.scale,
                     base: m.baseline / geo.scale,
-                    text_bottom: (m.content_block_max_coord / geo.scale)
-                        .clamp(m.block_min_coord / geo.scale, m.block_max_coord / geo.scale),
+                    text_bottom: text_bottom(
+                        m.content_block_max_coord / geo.scale,
+                        m.block_min_coord / geo.scale,
+                        m.block_max_coord / geo.scale,
+                    ),
                     cells,
                 });
             }
@@ -548,5 +551,25 @@ impl Line {
     /// A line with no cells: an empty paragraph's.
     pub(crate) fn empty() -> Line {
         Line::new(&Layout::new(), 1.0)
+    }
+}
+
+/// A NaN value gives the finite block minimum (with ordered, finite bounds), unlike `clamp`.
+fn text_bottom(value: f32, min: f32, max: f32) -> f32 {
+    value.max(min).min(max)
+}
+
+#[cfg(test)]
+mod clamp_regression_tests {
+    use super::text_bottom;
+    #[test]
+    fn text_bottom_handles_invalid_bounds_and_matches_clamp_for_normal_values() {
+        for value in [-5.0_f32, 0.0, 3.0, 10.0] {
+            assert_eq!(text_bottom(value, 0.0, 5.0), value.clamp(0.0, 5.0));
+        }
+        assert_eq!(text_bottom(f32::NAN, 0.0, 5.0), 0.0);
+        assert_eq!(text_bottom(2.0, 5.0, 1.0), 1.0);
+        assert_eq!(text_bottom(2.0, f32::NAN, 3.0), 2.0);
+        assert_eq!(text_bottom(2.0, 0.0, f32::NAN), 2.0);
     }
 }

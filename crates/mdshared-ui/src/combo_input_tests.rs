@@ -510,6 +510,8 @@ fn choosing_with_undo_is_one_step_undo_gives_what_was_typed_and_redo_the_choice(
     assert_eq!(r.combo.text(), "German");
     assert!(r.combo.field_mut().undo());
     assert_eq!(r.combo.text(), "ger");
+    assert!(!r.combo.field().has_selection());
+    assert_eq!(r.combo.field().caret(), (3, 3));
     assert!(r.combo.field_mut().redo());
     assert_eq!(r.combo.text(), "German");
 }
@@ -741,4 +743,63 @@ fn nonsense_in_nothing_out() {
         );
     }
     assert!(!r.combo.is_open());
+}
+
+#[test]
+fn held_escape_is_taken_until_a_fresh_key() {
+    let mut r = Rig::new();
+    r.combo.open(FIELD);
+    assert_eq!(r.key(KeyName::Escape), InputOutcome::Redraw);
+    assert_eq!(
+        r.key_with(KeyName::Escape, Mods::default(), true),
+        InputOutcome::Taken
+    );
+    assert_eq!(r.key(KeyName::Escape), InputOutcome::Unused);
+}
+#[test]
+fn outside_dismissal_takes_the_matching_release_for_each_button() {
+    for button in [Button::Left, Button::Middle, Button::Right] {
+        let mut r = Rig::new();
+        r.combo.open(FIELD);
+        assert_eq!(r.press((350.0, 350.0), button), InputOutcome::Redraw);
+        assert_eq!(
+            r.send(Event::Release {
+                x: 350.0,
+                y: 350.0,
+                button
+            }),
+            InputOutcome::Taken
+        );
+        assert_eq!(
+            r.send(Event::Release {
+                x: 350.0,
+                y: 350.0,
+                button
+            }),
+            InputOutcome::Unused
+        );
+    }
+}
+
+#[test]
+fn review_minor_a_different_press_keeps_the_dismissal_release() {
+    let mut r = Rig::new();
+    r.combo.open(FIELD);
+    assert_eq!(r.press((350.0, 350.0), Button::Left), InputOutcome::Redraw);
+    assert_eq!(r.press((350.0, 350.0), Button::Right), InputOutcome::Unused);
+    assert_eq!(
+        r.send(Event::Release {
+            x: 350.0,
+            y: 350.0,
+            button: Button::Right
+        }),
+        InputOutcome::Unused
+    );
+    assert_eq!(r.release((350.0, 350.0)), InputOutcome::Taken);
+    assert_eq!(r.release((350.0, 350.0)), InputOutcome::Unused);
+    let mut r = Rig::new();
+    r.combo.open(FIELD);
+    r.press((350.0, 350.0), Button::Left);
+    r.press((350.0, 350.0), Button::Left);
+    assert_eq!(r.release((350.0, 350.0)), InputOutcome::Unused);
 }

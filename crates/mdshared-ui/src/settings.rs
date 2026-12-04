@@ -539,6 +539,7 @@ pub struct Form {
     colours: colour_row::Colours,
     /// The text rows drawn as combo boxes, and their suggestions ([`Form::show_as_combo`]).
     combos: combo_row::Combos,
+    popup_escape: bool,
     /// The ids of the number rows whose value is dragged ([`Form::make_draggable`]).
     draggable: Vec<u32>,
     /// Drawn inline in a column this wide ([`Form::inline`]); `None` the dialog.
@@ -611,6 +612,7 @@ impl Form {
             sliders: Vec::new(),
             colours: colour_row::Colours::default(),
             combos: combo_row::Combos::default(),
+            popup_escape: false,
             draggable: Vec::new(),
             inline: None,
             children: Vec::new(),
@@ -1393,10 +1395,44 @@ impl Form {
     /// the Close button; Space and Enter toggle, open or press; Left and Right change a choice, a
     /// number or a slider (Ctrl takes bigger steps), Home and End go to the ends, Page Up and
     /// Page Down take big steps of a number or a slider; a text box takes the usual editing keys.
+    /// For key events with a repeat flag, use [`key_with_repeat`](Self::key_with_repeat) so
+    /// holding Escape cannot close the form after closing a list or colour picker.
     pub fn key(&mut self, key: &KeyName, mods: Mods, typed: Option<&str>) -> Outcome {
+        self.key_with_repeat(key, mods, typed, false)
+    }
+
+    /// Handles a key with its auto-repeat flag. Repeated Escape is consumed after it closes
+    /// a combo or choice list or a colour picker, until the next non-repeat key.
+    pub fn key_with_repeat(
+        &mut self,
+        key: &KeyName,
+        mods: Mods,
+        typed: Option<&str>,
+        repeat: bool,
+    ) -> Outcome {
+        if repeat && *key == KeyName::Escape && self.popup_escape {
+            return Outcome::None;
+        }
+        if !repeat {
+            self.popup_escape = false;
+        }
+        if repeat
+            && *key == KeyName::Escape
+            && !mods.ctrl
+            && !mods.alt
+            && !mods.control
+            && !mods.shift
+            && self.combo_list_row().is_some()
+        {
+            return Outcome::None;
+        }
         self.cancel_text_pointer();
         self.drop_inert_focus();
+        let colour_was_open = self.colour_open().is_some();
         if let Some(o) = self.colour_key(key, mods, typed) {
+            if *key == KeyName::Escape && colour_was_open && self.colour_open().is_none() {
+                self.popup_escape = true;
+            }
             return o;
         }
         if let Some(o) = self.drag_number_key(key) {
@@ -1411,6 +1447,9 @@ impl Form {
             let i = *i;
             return match key {
                 KeyName::Escape | KeyName::Tab => {
+                    if *key == KeyName::Escape {
+                        self.popup_escape = true;
+                    }
                     self.menu = None;
                     Outcome::Redraw
                 }
