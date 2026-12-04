@@ -1472,8 +1472,37 @@ fn draw_label(
     color: Rgb,
     accent: Rgb,
 ) {
+    draw_marked(
+        p,
+        x,
+        cy,
+        label,
+        positions,
+        max,
+        (Face::Ui, 13.5, color),
+        (Face::Semibold, accent),
+    );
+}
+
+/// `label` drawn as runs: the chars at `positions` (char indices, ascending) in `mark` (a face
+/// and a colour), the rest in `base` (a face, a size and a colour), the runs one after the
+/// other from `x`, centred on `cy` and cut off `max` px after `x`. With no positions it is one
+/// run. [`draw_label`] is this with the palette's own faces; lifted out so that the title-row
+/// search marks its titles the same way (in the text colour, or in a face with no semibold).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_marked(
+    p: &mut Painter,
+    x: f32,
+    cy: f32,
+    label: &str,
+    positions: &[u32],
+    max: f32,
+    base: (Face, f32, Rgb),
+    mark: (Face, Rgb),
+) {
+    let (base_face, size, color) = base;
     if positions.is_empty() {
-        p.text(Face::Ui, 13.5, x, cy, label, color, max);
+        p.text(base_face, size, x, cy, label, color, max);
         return;
     }
     let mut x = x;
@@ -1485,14 +1514,10 @@ fn draw_label(
         if run.is_empty() {
             return;
         }
-        let (face, c) = if hi {
-            (Face::Semibold, accent)
-        } else {
-            (Face::Ui, color)
-        };
+        let (face, c) = if hi { mark } else { (base_face, color) };
         let room = end - *x;
         if room > 0.0 {
-            *x += p.text(face, 13.5, *x, cy, run, c, room);
+            *x += p.text(face, size, *x, cy, run, c, room);
         }
         run.clear();
     };

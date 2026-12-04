@@ -24,7 +24,7 @@ pub use join::{FILLET, join_over, join_under, joins};
 #[path = "menu_rows.rs"]
 mod rows;
 pub use rows::{DETAIL_TEXT, HEADING_H, HEADING_PAD, HEADING_TEXT, LEAD_SIZE, Lead, TWO_LINE_H};
-pub(crate) use rows::{DOT_SIZE, draw_dot};
+pub(crate) use rows::{DOT_SIZE, draw_dot, draw_lead};
 
 #[path = "menu_kmail.rs"]
 mod kmail;
@@ -426,6 +426,21 @@ pub(crate) enum Around {
     /// a cascade's root given a [`RootAlign`](crate::submenu::RootAlign) or a
     /// [`RootFit`](crate::submenu::RootFit).
     By(Rect, crate::submenu::RootAlign, crate::submenu::RootFit),
+}
+
+/// Draws the card of a popup in `look`: its shadow, if the look has one, then the fill and the
+/// line, as a menu draws them. Lifted out of [`Menu::draw_in`] so that another popup (the
+/// title-row search) draws the same frame; the menu calls it and draws as it did.
+pub(crate) fn draw_card(p: &mut Painter, pal: &Palette, rect: Rect, look: &Look) {
+    if look.shadow {
+        if look.soft_shadow {
+            let k = look.soft_strength(pal);
+            p.soft_shadow(rect, look.radius, &Shade::POPUP, k);
+        } else {
+            p.shadow_with(rect, look.radius, pal.dark, look.shadow_strength);
+        }
+    }
+    p.frame(rect, look.radius, pal.popup, pal.popup_line);
 }
 
 #[derive(Clone)]
@@ -918,15 +933,7 @@ impl<T: Clone> Menu<T> {
         self.place_in(p, area);
         let (marks, icons) = self.mark_columns();
         let look = self.look;
-        if look.shadow {
-            if look.soft_shadow {
-                let k = look.soft_strength(pal);
-                p.soft_shadow(self.rect, look.radius, &Shade::POPUP, k);
-            } else {
-                p.shadow_with(self.rect, look.radius, pal.dark, look.shadow_strength);
-            }
-        }
-        p.frame(self.rect, look.radius, pal.popup, pal.popup_line);
+        draw_card(p, pal, self.rect, &look);
         let head = self.header_h();
         let body = Rect::new(
             self.rect.x,

@@ -83,6 +83,7 @@ pub mod richtext;
 pub mod rows;
 pub mod scroll;
 pub mod scrollarea;
+pub mod search;
 pub mod sections;
 pub mod seek;
 pub mod segments;
