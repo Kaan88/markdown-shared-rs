@@ -130,6 +130,7 @@ pub struct StackLook {
     /// free space). `None`, a value that is not finite or at or below zero, or one at or below the
     /// parts' sum makes the parts fill the bar.
     pub whole: Option<f32>,
+    height: Option<f32>,
 }
 
 impl StackLook {
@@ -150,6 +151,18 @@ impl StackLook {
         self.whole = Some(whole);
         self
     }
+
+    /// The same look with the bar drawn at `height` logical pixels, starting at the supplied
+    /// rectangle's top edge. Use 4.0 for a compact bar. By default the bar uses the rectangle's
+    /// height, typically 8.0. A nonpositive or nonfinite height restores that default.
+    pub fn height(mut self, height: f32) -> StackLook {
+        self.height = (height.is_finite() && height > 0.0).then_some(height);
+        self
+    }
+
+    fn bar_rect(&self, r: Rect) -> Rect {
+        Rect::new(r.x, r.y, r.w, self.height.unwrap_or(r.h))
+    }
 }
 
 /// Where each part goes in the bar `r` at `scale`: one entry for each part, in order, `None` for
@@ -159,6 +172,17 @@ impl StackLook {
 /// painter is needed, so a caller can use it to test where the pointer is.
 pub fn bar_rects(r: Rect, parts: &[Part], scale: f32) -> Vec<Option<Rect>> {
     bar_rects_with(r, parts, scale, None)
+}
+
+/// Where each part of [`draw_with`] goes at `scale`, using the same height and whole overrides
+/// as the drawing. Like [`bar_rects`], this can be used for hit testing without a painter.
+pub fn bar_rects_with_look(
+    r: Rect,
+    parts: &[Part],
+    scale: f32,
+    look: &StackLook,
+) -> Vec<Option<Rect>> {
+    bar_rects_with(look.bar_rect(r), parts, scale, look.whole)
 }
 
 /// [`bar_rects`] for a bar that stands for `whole` (see [`StackLook::whole`]): the parts take
@@ -223,9 +247,10 @@ pub fn draw(p: &mut Painter, pal: &Palette, r: Rect, parts: &[Part], high_contra
     );
 }
 
-/// [`draw`] with a [`StackLook`]: another track colour, or a bar that stands for more than its
-/// parts add up to.
+/// [`draw`] with a [`StackLook`]: another height or track colour, or a bar that stands for
+/// more than its parts add up to.
 pub fn draw_with(p: &mut Painter, pal: &Palette, r: Rect, parts: &[Part], look: &StackLook) {
+    let r = look.bar_rect(r);
     if !sane(r) {
         return;
     }

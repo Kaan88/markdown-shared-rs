@@ -25,6 +25,7 @@
 //! button, which the caller opens as the menu of [`InfoBar::overflow_menu`] (a choice is the
 //! same id a button reports); [`InfoBar::meta`] adds a muted line and [`InfoBar::slot`] a band
 //! the caller draws in (chips). A bar that uses none of them lays out and draws as before.
+//! [`InfoBar::set_action_enabled`] can also leave an action visible while it is unavailable.
 //! Not here for those either: chips themselves (the caller's, in the slot), and actions that
 //! shrink or turn into an overflow on their own when the bar is narrow (the caller says where).
 //!
@@ -48,6 +49,7 @@
 //! widgets. The per-severity colours are defined once, in [`severity_colors`], for light, dark
 //! and the two high-contrast palettes.
 
+use crate::controls::button;
 use crate::focus::draw_ring;
 use crate::gfx::{Face, Painter, Rect, Rgb, mix, rgb};
 use crate::glyph;
@@ -183,11 +185,11 @@ pub enum Hit {
     Close,
 }
 
-/// Where a bar's controls are in the rectangle it was asked about, from [`InfoBar::parts`].
-/// These are the rectangles [`InfoBar::hit`] answers for and [`draw_infobar`] draws in.
+/// Where a bar's interactive controls are in the rectangle it was asked about, from
+/// [`InfoBar::parts`]. These are the rectangles [`InfoBar::hit`] answers for.
 #[derive(Clone, PartialEq, Debug, Default)]
 pub struct Parts {
-    /// Each action's id and button, in the order they are drawn, left to right.
+    /// Each enabled action's id and button, in the order they are drawn, left to right.
     pub actions: Vec<(u32, Rect)>,
     /// The close button's square, or `None` when the bar cannot be closed.
     pub close: Option<Rect>,
@@ -224,6 +226,7 @@ pub struct InfoBar {
     title: String,
     message: String,
     actions: Vec<Action>,
+    disabled_actions: Vec<u32>,
     closable: bool,
     /// Each action's kind, once one was added with [`InfoBar::action_with`]; empty before, when
     /// the first action is the accent and the second quiet.
@@ -261,6 +264,7 @@ impl InfoBar {
             title: title.into(),
             message: message.into(),
             actions: Vec::new(),
+            disabled_actions: Vec::new(),
             closable: true,
             kinds: Vec::new(),
             inline: false,
@@ -321,6 +325,25 @@ impl InfoBar {
     pub fn action_kind(&self, index: usize) -> Option<ActionKind> {
         (index < self.actions.len())
             .then(|| self.kinds.get(index).copied().unwrap_or(legacy_kind(index)))
+    }
+
+    /// Sets whether an existing action can be used. Actions start enabled. A disabled action
+    /// keeps its place and draws in the disabled button style, without hover, press or focus.
+    /// It is left out of [`Self::parts`] and [`Self::hit`], and any overflow menu item for it
+    /// is disabled. An unknown id changes nothing. If actions share an id, this sets them all.
+    pub fn set_action_enabled(&mut self, id: u32, enabled: bool) {
+        if enabled {
+            self.disabled_actions.retain(|&disabled| disabled != id);
+        } else if self.action_enabled(id) {
+            self.disabled_actions.push(id);
+        }
+    }
+
+    /// Whether an action with this id exists and is enabled. Check this before invoking an
+    /// action from saved keyboard focus or a held press, since it may have become disabled.
+    /// This checks the app's actions, including any in the overflow menu.
+    pub fn action_enabled(&self, id: u32) -> bool {
+        !self.disabled_actions.contains(&id) && self.actions.iter().any(|a| a.id == id)
     }
 
     /// Puts the actions on the title row, at the right (left of the close button), only when
@@ -385,7 +408,7 @@ impl InfoBar {
         let button = l.overflow_button()?.1;
         let items = hidden
             .iter()
-            .map(|a| MenuItem::new(a.id, a.label.clone()))
+            .map(|a| MenuItem::new(a.id, a.label.clone()).enabled(self.action_enabled(a.id)))
             .collect();
         Some(Menu::new(items, button.x, button.bottom(), false).around(button))
     }
@@ -495,25 +518,35 @@ impl InfoBar {
         if !rect.contains(x, y) {
             return None;
         }
-        let l = self.layout(p, rect);
-        if let Some(close) = l.close
+        let parts = self.parts(p, rect);
+        if let Some(close) = parts.close
             && close.contains(x, y)
         {
             return Some(Hit::Close);
         }
-        l.actions
+        parts
+            .actions
             .iter()
             .find(|(_, r)| r.contains(x, y))
             .map(|&(id, _)| Hit::Action(id))
     }
 
-    /// The rectangle of each action button and of the close button when the bar is drawn in
+    /// The rectangle of each enabled action button and of the close button when the bar is drawn in
     /// `rect`, so that a caller can move the keyboard through them or place something by them.
     /// It is the layout [`InfoBar::hit`] and [`draw_infobar`] use, so a point of `rect` in one
     /// of these rectangles hits that control. Where the close button and an action would
     /// overlap in a very small rectangle, the close button is the one hit. Nothing is kept.
     pub fn parts(&self, p: &mut Painter, rect: Rect) -> Parts {
-        let l = self.layout(p, rect);
+        let mut l = self.layout(p, rect);
+        if !self.disabled_actions.is_empty() {
+            let app_count = l.app_buttons().len();
+            let mut index = 0;
+            l.actions.retain(|&(id, _)| {
+                let enabled = index >= app_count || !self.disabled_actions.contains(&id);
+                index += 1;
+                enabled
+            });
+        }
         Parts {
             actions: l.actions,
             close: l.close,
@@ -944,6 +977,20 @@ pub fn draw_infobar_with(p: &mut Painter, pal: &Palette, rect: Rect, bar: &InfoB
         );
     }
     for (k, (action, (_, button))) in bar.actions.iter().zip(l.app_buttons()).enumerate() {
+        if bar.disabled_actions.contains(&action.id) {
+            button::draw(
+                p,
+                pal,
+                *button,
+                &action.label,
+                button::Kind::Secondary,
+                button::Look {
+                    disabled: true,
+                    ..button::Look::default()
+                },
+            );
+            continue;
+        }
         let id = Some(Hit::Action(action.id));
         if look.focused == id {
             draw_ring(p, pal, *button, BUTTON_RADIUS);

@@ -57,6 +57,53 @@ fn the_width_is_the_padding_the_glyph_and_the_label_rounded_up() {
 }
 
 #[test]
+fn a_leading_glyph_adds_its_width_and_gap_and_draws_before_the_label() {
+    for pal in [&LIGHT, &DARK] {
+        for scale in [1.0, 1.5, 2.0] {
+            for with_glyph in [false, true] {
+                let plain = StatusBadge::new("Likely", StatusTone::Warning);
+                let badge = if with_glyph {
+                    plain.glyph(glyph::WARN)
+                } else {
+                    plain
+                };
+                let lead = if with_glyph { 16.0 } else { 0.0 };
+                let actual = page(pal, scale, |p| {
+                    let width = status_badge_width(p, badge);
+                    let r = Rect::new(12.0, 12.0, width, STATUS_BADGE_H);
+                    draw_status_badge(p, pal, r, badge, false);
+                });
+                let expected = page(pal, scale, |p| {
+                    let text = p.measure(Face::Ui, 11.5, "Likely");
+                    let width = (16.0 + lead + text).ceil().max(20.0);
+                    let r = Rect::new(12.0, 12.0, width, 20.0);
+                    let colors = status_colors(pal, StatusTone::Warning, false);
+                    let left = 20.0 + (width - 16.0 - lead - text) / 2.0;
+                    p.frame(r, 10.0, colors.fill, colors.line);
+                    if with_glyph {
+                        p.icon(glyph::WARN, 12.0, left + 6.0, r.cy(), colors.ink);
+                    }
+                    let x = left + lead;
+                    p.text(
+                        Face::Ui,
+                        11.5,
+                        x,
+                        r.cy(),
+                        "Likely",
+                        colors.ink,
+                        r.right() - 8.0 - x,
+                    );
+                });
+                assert_eq!(
+                    actual.pixels, expected.pixels,
+                    "glyph={with_glyph}, scale={scale}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn an_empty_label_leaves_out_the_gap_and_with_no_glyph_the_chip_is_a_circle() {
     for scale in [1.0, 1.5] {
         let empty = StatusBadge::new("", StatusTone::Info);

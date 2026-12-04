@@ -79,6 +79,115 @@ fn a_long_message_makes_the_bar_taller_and_a_narrow_one_taller_still() {
 }
 
 #[test]
+fn a_disabled_action_keeps_its_space_but_leaves_pointer_and_keyboard_targets() {
+    let mut bar = sample().action(1, "Retry").action(2, "Details");
+    let (mut bmp, mut gfx) = scratch();
+    let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
+    let rect = Rect::new(0.0, 0.0, 400.0, bar.height(&mut p, 400.0));
+    let before = bar.parts(&mut p, rect);
+    let (id, button) = before.actions[0];
+    let (next, next_button) = before.actions[1];
+    assert!(bar.action_enabled(id));
+    bar.set_action_enabled(id, false);
+
+    assert_eq!(bar.height(&mut p, 400.0), rect.h);
+    assert_eq!(bar.layout(&mut p, rect).actions, before.actions);
+    assert_eq!(bar.hit(&mut p, rect, button.cx(), button.cy()), None);
+    assert!(
+        !bar.action_enabled(id),
+        "a saved keyboard target is disabled"
+    );
+    assert!(!bar.action_enabled(12345));
+    assert_eq!(bar.parts(&mut p, rect).actions, vec![(next, next_button)]);
+    assert_eq!(
+        bar.hit(&mut p, rect, next_button.cx(), next_button.cy()),
+        Some(Hit::Action(next))
+    );
+
+    bar.set_action_enabled(id, true);
+    assert!(bar.action_enabled(id));
+    assert_eq!(bar.parts(&mut p, rect), before);
+    assert_eq!(
+        bar.hit(&mut p, rect, button.cx(), button.cy()),
+        Some(Hit::Action(id))
+    );
+}
+
+#[test]
+fn a_disabled_action_draws_like_a_disabled_button_even_with_stale_input() {
+    let rect = Rect::new(10.0, 10.0, 400.0, 130.0);
+    for pal in [&LIGHT, &DARK] {
+        for kind in [
+            ActionKind::Accent,
+            ActionKind::Secondary,
+            ActionKind::Subtle,
+        ] {
+            let bare = InfoBar::new(Severity::Info, "Purge", "Working");
+            let original = bare.clone().action_with(7, "Retry", kind);
+            let mut bar = original.clone();
+            bar.set_action_enabled(7, false);
+            let active = Look {
+                hover: Some(Hit::Action(7)),
+                pressed: Some(Hit::Action(7)),
+                focused: Some(Hit::Action(7)),
+                ..Look::default()
+            };
+            let expected = shot(pal, 430, 150, |p| {
+                let button = bar.layout(p, rect).actions[0].1;
+                draw_infobar(p, pal, rect, &bare, None);
+                button::draw(
+                    p,
+                    pal,
+                    button,
+                    "Retry",
+                    button::Kind::Primary,
+                    button::Look {
+                        disabled: true,
+                        ..button::Look::default()
+                    },
+                );
+            });
+            let actual = shot(pal, 430, 150, |p| {
+                draw_infobar_with(p, pal, rect, &bar, active)
+            });
+            assert_eq!(actual.pixels, expected.pixels);
+
+            bar.set_action_enabled(7, true);
+            let restored = shot(pal, 430, 150, |p| {
+                draw_infobar_with(p, pal, rect, &bar, active)
+            });
+            let default = shot(pal, 430, 150, |p| {
+                draw_infobar_with(p, pal, rect, &original, active)
+            });
+            assert_eq!(restored.pixels, default.pixels);
+            assert_ne!(actual.pixels, default.pixels);
+        }
+    }
+}
+
+#[test]
+fn a_disabled_overflow_action_cannot_be_highlighted_or_chosen() {
+    let mut bar = overflowing();
+    let id = bar.overflowed()[0].id;
+    bar.set_action_enabled(id, false);
+    let (mut bmp, mut gfx) = scratch();
+    let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
+    let mut menu = bar
+        .overflow_menu(&mut p, Rect::new(0.0, 0.0, 460.0, 160.0))
+        .unwrap();
+    menu.place_in(&mut p, Rect::new(0.0, 0.0, 460.0, 400.0));
+    let row = menu.row_rect(0);
+    assert!(!menu.highlight(0));
+    assert_eq!(menu.chosen(), None);
+    assert_eq!(
+        menu.click(row.cx(), row.cy()),
+        crate::submenu::Outcome::Nothing
+    );
+    menu.step(true);
+    assert_eq!(menu.chosen(), Some(bar.overflowed()[1].id));
+}
+
+#[test]
 fn hit_finds_both_actions_the_close_button_and_nothing_else() {
     let (mut bmp, mut gfx) = scratch();
     let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);

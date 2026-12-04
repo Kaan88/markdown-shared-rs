@@ -251,7 +251,7 @@ pub fn status_colors(pal: &Palette, tone: StatusTone, high_contrast: bool) -> Se
 /// glyph (and a label for the gap), and the label measured in the chip's font, rounded up and
 /// never below [`STATUS_BADGE_H`]. This is the full width: a chip drawn in less elides its
 /// label, and a caller can give the whole label to a screen reader. An empty label with a
-/// glyph is a round 28 px, and with neither the chip is a 20 px circle.
+/// glyph is 28 px wide, and with neither the chip is a 20 px circle.
 pub fn status_badge_width(p: &mut Painter, badge: StatusBadge<'_>) -> f32 {
     let (lead, text) = status_group(p, badge);
     (2.0 * STATUS_PAD + lead + text).ceil().max(STATUS_BADGE_H)
