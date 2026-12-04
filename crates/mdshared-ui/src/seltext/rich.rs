@@ -89,6 +89,8 @@
 
 mod draw;
 mod flow;
+#[cfg(feature = "host")]
+mod hosted;
 mod outcome;
 mod scrolling;
 
@@ -113,6 +115,31 @@ use std::time::Instant;
 /// its own with [`RichView::timer_name`] only when two of them may hold a drag at once: a view
 /// that did not set the timer neither cancels it nor answers to it.
 pub const RICH_TIMER: &str = "mdshared-ui.seltext.rich";
+
+/// Whether the view's timer is set. It says nothing about what the view shows, so it never tells
+/// two views apart (the view's `PartialEq` is how a host sees that an event changed something).
+#[cfg(feature = "host")]
+#[derive(Clone, Copy, Debug)]
+struct Armed(bool);
+
+#[cfg(feature = "host")]
+impl PartialEq for Armed {
+    fn eq(&self, _: &Armed) -> bool {
+        true
+    }
+}
+
+/// What the host timer needs after an event.
+#[cfg(feature = "host")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Timer {
+    /// Set it for this instant.
+    Set(Instant),
+    /// Cancel it: the last deadline went away.
+    Cancel,
+    /// Leave it.
+    Keep,
+}
 
 /// An end of a selection: a piece's key and a byte of its text.
 type End = (u64, usize);
@@ -149,6 +176,9 @@ pub struct RichView {
     bar_owner: Option<u64>,
     /// When a drag past a scroller's edge scrolls it again.
     edge: Option<Instant>,
+    /// Whether this view set its host timer and has not been told it fired.
+    #[cfg(feature = "host")]
+    armed: Armed,
     across: bool,
     timer: &'static str,
 }
@@ -236,6 +266,8 @@ impl RichView {
             bar: BarPointer::new(),
             bar_owner: None,
             edge: None,
+            #[cfg(feature = "host")]
+            armed: Armed(false),
             across: false,
             timer: RICH_TIMER,
         }
@@ -910,6 +942,9 @@ mod bar_tests;
 #[cfg(test)]
 #[path = "rich/draw_tests.rs"]
 mod draw_tests;
+#[cfg(all(test, feature = "host"))]
+#[path = "rich/host_tests.rs"]
+mod host;
 #[cfg(test)]
 #[path = "rich/scroll_tests.rs"]
 mod scroll_tests;

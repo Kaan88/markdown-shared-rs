@@ -734,7 +734,7 @@ pub(crate) enum Damage {
 
 #[cfg(feature = "host")]
 impl Damage {
-    fn ask<M: 'static>(self, cx: &mut crate::host::Cx<'_, M>) {
+    pub(crate) fn ask<M: 'static>(self, cx: &mut crate::host::Cx<'_, M>) {
         match self {
             Damage::Nothing => {}
             Damage::Rects(rects) => {
