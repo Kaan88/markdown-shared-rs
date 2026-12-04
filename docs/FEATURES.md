@@ -55,6 +55,7 @@ requests adding different features do not touch the same lines.
 - [form-row-marks.md](features/form-row-marks.md): Four row marks of the settings form: a note, a disabled row with its reason, a read-only value, a forced drop-down (`settings::Form`)
 - [highlight-vue-svelte.md](features/highlight-vue-svelte.md): Vue and Svelte highlighting
 - [host-background.md](features/host-background.md): A host window kept in the background (`host::Config::background`)
+- [host-present-result.md](features/host-present-result.md): Each frame's present result: its number, success or failure, the Windows reveal's result (`host::Presented`, `App::presented`, `Cx::next_frame`, `Cx::last_present`)
 - [host-release-when-hidden.md](features/host-release-when-hidden.md): Giving back buffers and caches while a window is minimized or hidden (`host`)
 - [html-md-rich-text-paste.md](features/html-md-rich-text-paste.md): Rich text pasted as Markdown (`html_md`, `clipboard_html`)
 - [i14-signed-run-records.md](features/i14-signed-run-records.md): Signed run records: undo acts only on a record this account wrote (`runs`, `moves`)

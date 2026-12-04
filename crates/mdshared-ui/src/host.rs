@@ -130,8 +130,16 @@
 //! examples `host` and `host_regions`, compiled and run headless for a few seconds on Windows,
 //! not seen by a person; Linux and macOS only compiled.
 //!
+//! **Presents.** After every frame the host tells the application how the present went:
+//! [`App::presented`] gets a [`Presented`] (the frame's number, success or the failure's text,
+//! the Windows reveal's result), [`Cx::last_present`] reads the same value, and
+//! [`Cx::next_frame`] gives the number of the frame a redraw asked for now will be drawn in. A
+//! frame with nothing to present says so. Input timestamps from the system's queue are not
+//! reported (see `docs/features/host-present-result.md`).
+//!
 //! The parts: `cx` (what the application may ask), `input` (winit's input reduced), `frame`
-//! (the damage, the deadlines, the present), `timers` (the named timers) and `run` (the loop).
+//! (the damage, the deadlines, the present), `presents` (the frame counter and the report),
+//! `timers` (the named timers) and `run` (the loop).
 
 use std::time::Instant;
 
@@ -149,10 +157,12 @@ mod cx;
 mod frame;
 mod ime;
 mod input;
+mod presents;
 mod run;
 mod timers;
 
 pub use cx::Cx;
+pub use presents::Presented;
 pub use run::run;
 
 /// One notch of a mouse wheel, in logical px: what a wheel that reports lines (winit's
@@ -358,6 +368,19 @@ pub trait App: 'static {
     /// A timer set here, even at [`Cx::now`], waits for the next turn. Nothing by default.
     fn timer_fired(&mut self, cx: &mut Cx<'_, Self::Message>, name: &str) {
         let _ = (cx, name);
+    }
+
+    /// A frame's present ended: the host handed the frame's pixels to the window (or had none
+    /// to hand) and says how it went, as [`Presented`]. Called on the loop's thread after every
+    /// frame the host counts, once the draw and the present are over, so it is the place to
+    /// start a wait that must begin only when a change is on screen: ask
+    /// [`Cx::next_frame`] when asking for the redraw, and start the wait on the report whose
+    /// `frame` is at least that number, `ok` is true and `on_screen` is true. A failed or empty
+    /// report means the change is not shown yet: ask for the redraw again. The report is also
+    /// kept for [`Cx::last_present`]. A redraw asked for here comes in the next frame. Nothing
+    /// by default, and a window whose application leaves it alone behaves as before.
+    fn presented(&mut self, cx: &mut Cx<'_, Self::Message>, report: &Presented) {
+        let _ = (cx, report);
     }
 
     /// Whether [`draw`](Self::draw) wants one call per damage rectangle instead of one call for
