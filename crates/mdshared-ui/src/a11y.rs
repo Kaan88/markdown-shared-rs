@@ -109,8 +109,19 @@
 //! current row, and [`set_controls`] with the popup, so a reader says the row as the arrows move
 //! and a client finds the popup from its owner. [`editable_combo_box`] is the owner of a combo
 //! box. Moving a menu's highlight changes no node, only the focus; moving a drop-down's or a
-//! combo box's changes the owner, and the palette's the owner and the two rows whose selected
-//! state changed.
+//! combo box's changes the owner, and the palette's the query box (no row is `selected`: a
+//! selected row cannot be invoked, so the highlight is only the active descendant).
+//!
+//! **When a popup closes** the toolkit does not move the focus: end the next frame with the
+//! popup's owner as the focus (what the mouse does), after a choice, a `Collapse` and Escape alike.
+//! `examples/popup_access.rs` remembers the owner of the last popup for this.
+//!
+//! **A menu with an owner.** [`Tree::hide_behind`] hides everything else, the owner too, and a
+//! hidden node's requests are refused, including the owner's `Collapse`. Put the owner and the
+//! menu in one [`group`] among the window's children and give `hide_behind` the group, so the
+//! owner stays acceptable and the rest is hidden. A menu with no owner (a context menu) can
+//! be given to `hide_behind` as it is. Through UIA the palette closes only by choosing (its
+//! owner is hidden behind it and a dialog has no close action); the keyboard closes it with Escape.
 //!
 //! **How an application answers a request.** Ask first: `if !cx.accessibility_accepts(req.node())
 //! { return }` (host) or [`Tree::accepts`], which refuses a node behind a popup. Then:
@@ -251,7 +262,9 @@ impl Tree {
     /// call this. A `front` that is not a child of the root hides nothing. It is forgotten by
     /// [`begin`](Self::begin), so each frame says it again. Call it with the id of a popup that
     /// covers the window (a [`menu`], a [`cascade`] or a [`palette`]); for a list anchored to a
-    /// field, which the page stays usable behind, do not call it.
+    /// field, which the page stays usable behind, do not call it. A menu opened from an owner
+    /// (a menu button) that must keep its `Collapse` goes in a [`group`] with the owner, and the
+    /// group is what is passed here: the owner hides behind a bare menu and is refused.
     pub fn hide_behind(&mut self, front: NodeId) {
         self.front = Some(front);
     }

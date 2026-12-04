@@ -3,7 +3,8 @@
 # rows (name, control type, toggle, selection and expand state, rectangle), chooses rows with
 # Invoke and SelectionItem.Select, checks that the app saw each choice and closed the popup, that
 # Collapse on an owner closes its popup, and that an Invoke on the button behind an open menu
-# does nothing. Build the example, then run it on the host:
+# does nothing (and that the app saw the request and refused it), and that focus returns to the
+# owner after a choice or a Collapse. Build the example, then run it on the host:
 #
 #   cargo build --release -p mdshared-ui --features host,a11y --example popup_access
 #   powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests\uia\popup_access.ps1 -Exe <path to popup_access.exe>
@@ -72,6 +73,10 @@ function Pattern($el, $pattern) {
 function HasRect($el) {
     $r = $el.Current.BoundingRectangle
     (-not $r.IsEmpty) -and $r.Width -gt 0 -and $r.Height -gt 0
+}
+
+function FocusedId {
+    try { $AE::FocusedElement.Current.AutomationId } catch { '' }
 }
 
 function Kind($el) { $el.Current.ControlType.ProgrammaticName -replace '^ControlType\.', '' }
@@ -156,12 +161,14 @@ try {
         $threw = $false
         try { (Pattern $behind $P.Invoke).Invoke() } catch { $threw = $true }
         Start-Sleep -Milliseconds 300
+        Check 'the request behind the menu reached the app and was refused' ((WaitFor { Logged 'refused' }) -eq $true) "(threw: $threw)"
         Check 'Invoke on the button behind the menu does nothing' (-not (Logged 'behind pressed')) "(threw: $threw)"
 
         # Collapse on the owner closes the menu with no change.
         (Pattern (ById $win 'Actions') $P.Expand).Collapse()
         Check 'Collapse on the owner closes the menu' ((WaitFor { $null -eq (ById $win 'ActionsMenu') }) -eq $true)
         Check 'and nothing was chosen' (-not (Logged 'chosen'))
+        Check 'focus is back on the owner after Collapse' ((WaitFor { (FocusedId) -eq 'Actions' }) -eq $true) "(focused: $(FocusedId))"
 
         # Open again and choose a row.
         (Pattern (ById $win 'Actions') $P.Expand).Expand()
@@ -170,6 +177,7 @@ try {
         (Pattern $quit $P.Invoke).Invoke()
         Check 'Invoke on a row chooses it' ((WaitFor { Logged 'chosen 7' }) -eq $true)
         Check 'the menu closed' ((WaitFor { $null -eq (ById $win 'ActionsMenu') }) -eq $true)
+        Check 'focus is back on the owner after a choice' ((WaitFor { (FocusedId) -eq 'Actions' }) -eq $true) "(focused: $(FocusedId))"
         # The page is reachable again.
         (Pattern (ById $win 'Behind') $P.Invoke).Invoke()
         Check 'the button behind works again after the menu closes' ((WaitFor { Logged 'behind pressed 1' }) -eq $true)
@@ -195,6 +203,7 @@ try {
         (Pattern (ByName $list 'Date') $P.Select).Select()
         Check 'Select on an option changes the drop-down' ((WaitFor { Logged 'sort changed 2' }) -eq $true)
         Check 'the list closed' ((WaitFor { $null -eq (ById $win 'SortList') }) -eq $true)
+        Check 'focus is back on the drop-down' ((WaitFor { (FocusedId) -eq 'Sort' }) -eq $true) "(focused: $(FocusedId))"
         Check 'the drop-down shows the new value' ((Pattern (ById $win 'Sort') $P.Value).Current.Value -eq 'Date')
     } catch { SectionFailed 'drop-down' $_ }
 
@@ -202,6 +211,11 @@ try {
     try {
         $font = ById $win 'Font'
         (Pattern $font $P.Expand).Expand()
+        Check 'the combo list opens' ((WaitFor { $null -ne (ById $win 'FontList') }) -eq $true)
+        (Pattern (ById $win 'Font') $P.Expand).Collapse()
+        Check 'Collapse on the combo box closes the list' ((WaitFor { $null -eq (ById $win 'FontList') }) -eq $true)
+        Check 'and nothing was committed' (-not (Logged 'font committed'))
+        (Pattern (ById $win 'Font') $P.Expand).Expand()
         $list = WaitFor { ById $win 'FontList' }
         Check 'the combo list is in the tree with every suggestion' (($null -ne $list) -and ($null -ne (ByName $list 'Cascadia Code')) -and ($null -ne (ByName $list 'Arial')))
         (Pattern (ById $win 'Font') $P.Value).SetValue('Cas')
@@ -212,6 +226,7 @@ try {
         Check 'Select on a suggestion commits it' ((WaitFor { Logged 'font committed Cascadia Code' }) -eq $true)
         Check 'the list closed' ((WaitFor { $null -eq (ById $win 'FontList') }) -eq $true)
         Check 'the field holds the text' ((Pattern (ById $win 'Font') $P.Value).Current.Value -eq 'Cascadia Code')
+        Check 'focus is back on the combo box' ((WaitFor { (FocusedId) -eq 'Font' }) -eq $true) "(focused: $(FocusedId))"
     } catch { SectionFailed 'combo box' $_ }
 
     # ---- the palette -------------------------------------------------------------------
@@ -228,9 +243,17 @@ try {
         Check 'the group labels are in the tree' (($null -ne (ByName $results 'Pages')) -and ($null -ne (ByName $results 'Settings')))
         Check 'a disabled entry is disabled' (-not (ByName $results 'Reset').Current.IsEnabled)
         Check 'the page behind the palette is hidden from UIA' ($null -eq (ById $win 'PaletteButton'))
-        (Pattern $appearance $P.Select).Select()
-        Check 'Select on a result chooses it' ((WaitFor { Logged 'palette chosen 3' }) -eq $true)
+        # The row the palette opens on is the current one; it must be as choosable as any other.
+        Check 'result rows are invocable, not selection items (the highlight is not a selection)' (($null -ne (Pattern $programs $P.Invoke)) -and ($null -eq (Pattern $programs $P.Select)))
+        (Pattern $programs $P.Invoke).Invoke()
+        Check 'Invoke on the current row chooses it' ((WaitFor { Logged 'palette chosen 1' }) -eq $true)
         Check 'the palette closed' ((WaitFor { $null -eq (ById $win 'Palette') }) -eq $true)
+        Check 'focus is back on the palette button' ((WaitFor { (FocusedId) -eq 'PaletteButton' }) -eq $true) "(focused: $(FocusedId))"
+        (Pattern (ById $win 'PaletteButton') $P.Invoke).Invoke()
+        $results = WaitFor { ById $win 'PaletteResults' }
+        (Pattern (ByName $results 'Appearance') $P.Invoke).Invoke()
+        Check 'Invoke on another result chooses it' ((WaitFor { Logged 'palette chosen 3' }) -eq $true)
+        Check 'the palette closed again' ((WaitFor { $null -eq (ById $win 'Palette') }) -eq $true)
     } catch { SectionFailed 'palette' $_ }
 }
 catch { SectionFailed 'run' $_ }

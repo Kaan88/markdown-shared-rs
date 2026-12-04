@@ -559,11 +559,11 @@ fn the_palette_gives_query_results_groups_message_and_footer() {
         &[item_id(results_id, 1), item_id(results_id, 2)]
     );
     assert_eq!(g2.children(), &[item_id(results_id, 3)]);
-    // Rows: selected follows the selection, the hint is the description, disabled is disabled.
+    // Rows: the highlight is not `selected`, the hint is the description, disabled is disabled.
     let open = get(&u, item_id(results_id, 1));
     assert_eq!(open.role(), Role::ListBoxOption);
     assert_eq!(open.description(), Some("Ctrl+O"));
-    assert_eq!(open.is_selected(), Some(p.selected_index() == Some(0)));
+    assert_eq!(open.is_selected(), None);
     assert!(open.supports_action(Action::Click));
     let save = get(&u, item_id(results_id, 2));
     assert!(save.is_disabled());
@@ -575,6 +575,20 @@ fn the_palette_gives_query_results_groups_message_and_footer() {
         nodes.active,
         Some(item_id(results_id, p.listed_ids()[sel] as usize))
     );
+}
+
+#[test]
+fn the_palettes_current_row_can_be_chosen_with_a_click_a_client_reaches() {
+    let p = commands();
+    let (u, nodes) = palette_frame(&p);
+    let sel = p.selected_index().expect("a row is selected on open");
+    let key = p.listed_ids()[sel] as usize;
+    let row = get(&u, item_id(id("PalResults"), key));
+    // The row is current, and not `selected`: AccessKit offers Invoke only to a node with no
+    // selected state, and Select on a selected node sends nothing.
+    assert_eq!(nodes.active, Some(item_id(id("PalResults"), key)));
+    assert_eq!(row.is_selected(), None);
+    assert!(row.supports_action(Action::Click));
 }
 
 #[test]
@@ -686,8 +700,8 @@ fn sorted(u: &TreeUpdate) -> Vec<NodeId> {
 }
 
 #[test]
-fn moving_a_combo_or_palette_highlight_sends_only_the_two_rows_and_the_owner() {
-    // The palette: the two rows whose selected state changed and the query box.
+fn moving_a_combo_or_palette_highlight_sends_only_the_owner() {
+    // The palette: the query box only (its active descendant); no row carries the highlight.
     let mut p = Palette::new();
     p.set_entries(vec![
         Entry::new(1, "Open"),
@@ -714,15 +728,7 @@ fn moving_a_combo_or_palette_highlight_sends_only_the_two_rows_and_the_owner() {
     assert!(p.select(2));
     assert_ne!(before, 2);
     let u = send(&p, &mut t);
-    let results = id("PalResults");
-    let ids = p.listed_ids();
-    let mut want = vec![
-        item_id(results, ids[before] as usize),
-        item_id(results, ids[2] as usize),
-        id("PalQuery"),
-    ];
-    want.sort_by_key(|n| n.0);
-    assert_eq!(sorted(&u), want);
+    assert_eq!(sorted(&u), vec![id("PalQuery")]);
 
     // The combo box: the owner only, as the options' states do not change with the highlight.
     let mut c = ComboBox::new(["Segoe UI", "Consolas", "Arial"]);

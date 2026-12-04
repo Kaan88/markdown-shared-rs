@@ -68,9 +68,16 @@ First `if !cx.accessibility_accepts(req.node()) { return }`. Then: a menu row's 
 `highlight` + `activate`; a cascade row's `Click` is `Cascade::highlight` + `key(Enter)`, `Expand`
 is `highlight` + `key(Right)`, `Collapse` is `highlight`; a drop-down row is
 `menu_mut().highlight(i)` + `key(field, Enter, ..)`; a combo row the same with its place in `shown()`;
-a palette row `select(position)` + `key(Enter, ..)`. Focus stays on the owner: pass the lit row as
+a palette row `select(position)` + `key(Enter, ..)`. A palette row is never `selected` (the
+highlight is only the active descendant), so every enabled row takes Invoke, the current one
+included; UIA offers no SelectionItem on it. A menu with an owner puts the owner and the menu in
+one `group`, and `hide_behind` takes the group, so the owner's `Collapse` is still accepted; a
+context menu with no owner is given to `hide_behind` as it is. Through UIA the palette closes only
+by choosing (its owner is hidden behind it, a dialog has no close action); the keyboard closes it
+with Escape. Focus stays on the owner: pass the lit row as
 the focus of `Tree::end` for a menu or cascade, the field for a combo box or the palette (with
-`set_active_descendant`). The host delivers `Event::Action` as it comes and does not drop the
+`set_active_descendant`). Once the popup closes, the application ends the next frame with the
+owner as the focus (the example remembers it), after a choice, Collapse or Escape. The host delivers `Event::Action` as it comes and does not drop the
 requests itself, so that nothing changes for an application that does not ask.
 
 ## Verified
@@ -79,18 +86,21 @@ Run on Windows (this laptop, 2026-12-04), headless unless said: `cargo fmt --all
 `cargo clippy --release --workspace --all-targets -- -D warnings`; `cargo clippy --release -p
 mdshared-ui --all-targets --features recycle,media-session,notify,a11y,host,term -- -D warnings`;
 `cargo test --release -p mdshared-ui --features recycle,media-session,notify,a11y,host,term a11y`
-(61 tests, 31 of them new, in `a11y_popup_tests.rs` and `a11y_front_tests.rs`; the models' tests
+(62 tests, 32 of them new, in `a11y_popup_tests.rs` and `a11y_front_tests.rs`; the models' tests
 are in `submenu_levels_tests.rs` and at the foot of `palette_access.rs`); `bash
 .github/scripts/check-catalogue.sh` and `check-unsafe.sh`. The tests place the popups with a painter
 and assert relations (a row's bounds against its rectangle and the menu's body, names, roles,
 states, ids, which nodes an update holds), never a font's widths or a pixel position.
 
-`tests/uia/popup_access.ps1` against `examples/popup_access.rs`: 46 checks pass on the host, with
+`tests/uia/popup_access.ps1` against `examples/popup_access.rs`: 58 checks pass on the host, with
 the window in the background. It expands a menu with a submenu, a drop-down, a combo box and the
 palette, reads the rows (name, control type, toggle, selection and expand state, rectangle),
 chooses rows with Invoke and Select and sees the choice and the closing on the app's output,
-collapses an owner, and invokes the button behind an open menu: the app's output shows the request
-arrived and `accessibility_accepts` refused it, and the button's counter did not move. `purge_shape.ps1`
+collapses an owner (the menu, the drop-down and the combo box), chooses the palette's current row
+with Invoke, checks that focus is the owner after a choice and after Collapse, and invokes the
+button behind an open menu: the script asserts that the app logged `refused` for it, and that the
+button's counter did not move. Escape is not tried through UIA (it is a key; the script uses no
+keyboard). `purge_shape.ps1`
 (50 of 50) and `host.ps1` still pass.
 
 Not done: the examples were not looked at by a person and nothing is drawn by the new code, so there

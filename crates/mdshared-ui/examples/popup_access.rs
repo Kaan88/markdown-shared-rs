@@ -11,7 +11,8 @@
 //! The window answers a request from a reader or a client the way the toolkit's documentation
 //! says (the "Popups" section of the `a11y` module) and prints what it did, one line each:
 //! `a11y request ..`, `refused ..`, `chosen N`, `sort changed I`, `font committed TEXT`,
-//! `palette chosen ID`, `behind pressed N`, `closed`. It has little pointer handling of its own
+//! `palette chosen ID`, `behind pressed N`, `closed`. When a popup closes the frame ends with
+//! the popup's owner as the focus, which the toolkit leaves to the application. It has little pointer handling of its own
 //! (a press on an owner opens it); the keys and the requests drive it. With `MDSHARED_BACKGROUND=1`
 //! the window is kept in the background (`Config::background_from_env`).
 
@@ -52,6 +53,9 @@ enum Open {
 struct Demo {
     pal: Colors,
     open: Open,
+    /// The last popup that was open: when none is, the keyboard goes back to its owner, as it
+    /// does for the mouse.
+    last: Open,
     menu: Cascade<u8>,
     sort: Dropdown<u8>,
     font: ComboBox,
@@ -122,6 +126,7 @@ impl Demo {
             Open::None => {}
         }
         self.open = which;
+        self.last = which;
         cx.request_redraw_all();
     }
 
@@ -481,7 +486,16 @@ impl App for Demo {
                 }
                 kids.push(n.popup);
             }
-            Open::None => {}
+            // Closed: the focus goes back to the owner of the popup that was open.
+            Open::None => {
+                focus = match self.last {
+                    Open::Menu => actions,
+                    Open::Sort => sort,
+                    Open::Font => font,
+                    Open::Palette => pal_button,
+                    Open::None => focus,
+                };
+            }
         }
         tree.add(tree.root(), a11y::window(cx.title(), cx.scale(), kids));
         focus
@@ -499,6 +513,7 @@ fn main() {
     let demo = Demo {
         pal: LIGHT,
         open: Open::None,
+        last: Open::None,
         menu: menu(),
         sort: Dropdown::new([(0, "Name"), (1, "Size"), (2, "Date")], 0),
         font: ComboBox::new(["Segoe UI", "Consolas", "Cascadia Code", "Arial"])

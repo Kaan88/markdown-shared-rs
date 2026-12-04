@@ -220,8 +220,10 @@ fn lit_row<T: Clone>(m: &Menu<T>, menu_id: NodeId) -> Option<NodeId> {
 /// filter field has the field first, named by the filter's hint, and gives it as
 /// [`PopupNodes::field`] (`SetValue` on it is [`Menu::set_query`]). The row the menu lights is
 /// [`PopupNodes::active`]. An unplaced menu and one with a NaN rectangle give rows without
-/// bounds. Put [`PopupNodes::popup`] among the window's children, and give
-/// [`PopupNodes::active`] to [`Tree::end`] as the focus.
+/// bounds. Put [`PopupNodes::popup`] among the window's children (for a menu with an owner, in a
+/// [`group`](super::group) with the owner, which is what [`Tree::hide_behind`] takes, so that the
+/// owner's `Collapse` is still accepted), and give [`PopupNodes::active`] to [`Tree::end`] as the
+/// focus.
 pub fn menu<T: Clone>(tree: &mut Tree, m: &Menu<T>, label: &str, author: &str) -> PopupNodes {
     let menu_id = id(author);
     let level = Level {
@@ -255,7 +257,9 @@ fn level_ids<T: Clone>(author: &str, c: &Cascade<T>) -> Vec<NodeId> {
 /// placeholder ("Loading...") is a disabled row. [`PopupNodes::active`] is the lit row of the
 /// level that has the keys ([`Cascade::focus`]), and [`PopupNodes::field`] that level's filter
 /// field, if it has one. A [`FieldInput::menu`](crate::textfield::FieldInput::menu) and a
-/// [`TextArea::menu`](crate::textarea::TextArea::menu) are cascades.
+/// [`TextArea::menu`](crate::textarea::TextArea::menu) are cascades. Put [`PopupNodes::popup`]
+/// among the window's children; with an owner, in a [`group`](super::group) with it, which is
+/// what [`Tree::hide_behind`] takes (see [`menu`]).
 pub fn cascade<T: Clone>(tree: &mut Tree, c: &Cascade<T>, label: &str, author: &str) -> PopupNodes {
     let ids = level_ids(author, c);
     let focus = c.focus().min(ids.len() - 1);
@@ -407,7 +411,9 @@ fn plain_row(label: &str, r: Option<Rect>) -> Node {
 /// message row if the palette has one (a button, `"{author}Message"`, which takes `Click` only
 /// while no entry is selected, as only then does Enter submit), the results (a `ListBox`,
 /// `"{author}Results"`, counting every entry) and the footer's text. The results' rows are
-/// `ListBoxOption`s keyed by the entry's `id`, the selected one selected, described by the hint
+/// `ListBoxOption`s keyed by the entry's `id`, none of them `selected` (the highlight is not a
+/// selection, and a selected row cannot be invoked, so every enabled row takes `Click`; the
+/// highlighted one is [`PopupNodes::active`]), described by the hint
 /// the entry shows; a heading or a note is a label with no actions; a disabled entry is
 /// disabled. While group headers are drawn (an empty query and named groups) the rows of each
 /// group are children of a `Group` named for it, `"{author}Group{g}"`. Rows are bounded to the
@@ -462,7 +468,9 @@ pub fn palette(tree: &mut Tree, p: &Palette, label: &str, author: &str) -> Popup
                 n.set_description(e.hint.as_str());
             }
             n.set_position_in_set(i);
-            n.set_selected(selected == Some(i));
+            // The highlight is not the selection: a row that is `selected` is not invocable and
+            // Select on it sends nothing, so the current row would be the one a client could not
+            // choose. [`PopupNodes::active`] and `active_descendant` say which row is current.
             if e.enabled {
                 n.add_action(Action::Click);
                 n.add_action(Action::ScrollIntoView);
