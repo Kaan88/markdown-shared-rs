@@ -64,6 +64,7 @@ requests adding different features do not touch the same lines.
 - [i14-undo-folder-link-refused.md](features/i14-undo-folder-link-refused.md): Undo of an unsigned run holds the library folder from before its plan, and on Unix refuses a link under a folder's name (review A1, A2)
 - [k-caret-textarea-caret-height.md](features/k-caret-textarea-caret-height.md): The text area's caret as tall as the text, not the line, when the caller sets a line height
 - [k-ib-infobar-side-actions.md](features/k-ib-infobar-side-actions.md): InfoBar actions in a column beside a message of several lines, opt in (`InfoBar::side_actions`)
+- [k-italic-synthetic-slant.md](features/k-italic-synthetic-slant.md): K-italic: italic text leans, a real italic face when the family has one, parley's synthetic slant (advances unchanged) when it does not
 - [k-lh-face-ibtn-composer-options.md](features/k-lh-face-ibtn-composer-options.md): Opt-in line height for `TextArea`, a face for `FramedField`, a leading icon for `button::draw_with_icon`
 - [k-rich-block-layout-geometry.md](features/k-rich-block-layout-geometry.md): K-rich, part A of four: a styled block of text shaped once and asked for hits, carets, selection rectangles and line metrics (`richtext::block`)
 - [k-undo-single-line-fields.md](features/k-undo-single-line-fields.md): Undo and redo in single-line fields, opt in (`TextField::set_undo`, `FramedField::with_undo`)
