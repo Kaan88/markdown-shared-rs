@@ -54,6 +54,7 @@ requests adding different features do not touch the same lines.
 - [dnd-card-image.md](features/dnd-card-image.md): A drag image of the application's own beside the pointer (`dnd::Drag::card_image`)
 - [dropdown-and-toggle.md](features/dropdown-and-toggle.md): A drop-down list and a toggle switch on their own (`dropdown`, `toggle`)
 - [dropdown-menubutton-input-event.md](features/dropdown-menubutton-input-event.md): One call routes a window event through a `Dropdown` or a `MenuButton` (`Dropdown::input_event`, `MenuButton::input_event`)
+- [e1-thin-meter-outline.md](features/e1-thin-meter-outline.md): An opt-in outside ring for a thin progress meter in high contrast
 - [f1-dir-listing.md](features/f1-dir-listing.md): A folder's entries as a file manager's list (`dirlist`)
 - [f2-dirwatch.md](features/f2-dirwatch.md): A watcher that says what changed (`dirwatch`)
 - [field-early-keys-and-blink.md](features/field-early-keys-and-blink.md): Input before a field's first draw, and the caret blink of a field drawn without `Cx`

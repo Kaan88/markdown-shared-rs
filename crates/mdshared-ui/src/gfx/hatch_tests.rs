@@ -64,6 +64,15 @@ fn stroke_of(stroke: f32, pitch: f32, scale: f32) -> i32 {
 const LOOK: Hatch = Hatch::new(BLACK);
 
 #[test]
+fn device_extents_are_exact_when_i32_subtraction_would_overflow() {
+    for (lo, hi) in [(i32::MIN, i32::MAX), (-2_000_000_000, 2_000_000_000)] {
+        assert!(hi.checked_sub(lo).is_none());
+        assert_eq!(super::hatch::extent(lo, hi), i64::from(hi) - i64::from(lo));
+    }
+    assert_eq!(super::hatch::extent(10, 30), 20);
+}
+
+#[test]
 fn absurd_finite_rectangles_do_not_overflow_or_make_unbounded_paths() {
     for r in [
         Rect::new(0.0, -3e9, 10.0, 6e9),

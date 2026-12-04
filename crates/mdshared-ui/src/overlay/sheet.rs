@@ -227,6 +227,8 @@ impl<K: Copy + Eq> Sheet<K> {
     /// release will be the content's), [`Scrim`](SheetOutcome::Scrim) elsewhere in the area, and
     /// [`Consumed`](SheetOutcome::Consumed) outside the area (a rail, a title row) and for a point
     /// that is not a number. It changes only which press is held.
+    /// Forward the matching [`release`](Self::release) even when the press was outside the card,
+    /// or call [`cancel`](Self::cancel) on capture loss.
     pub fn press(&mut self, x: f32, y: f32) -> SheetOutcome {
         if !x.is_finite() || !y.is_finite() {
             self.held = Held::None;
@@ -268,7 +270,8 @@ impl<K: Copy + Eq> Sheet<K> {
 
     /// A pointer move or a wheel turn at `x`, `y`: [`Inside`](SheetOutcome::Inside) on the card,
     /// or anywhere finite while a press that began on the card is held, else
-    /// [`Consumed`](SheetOutcome::Consumed). It changes nothing.
+    /// [`Consumed`](SheetOutcome::Consumed). This includes a wheel turn over the scrim while a
+    /// card press is held. It changes nothing.
     pub fn hit(&self, x: f32, y: f32) -> SheetOutcome {
         if x.is_finite() && y.is_finite() && (self.held == Held::Card || self.card.contains(x, y)) {
             SheetOutcome::Inside
