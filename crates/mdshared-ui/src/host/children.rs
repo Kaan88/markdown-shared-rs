@@ -8,6 +8,7 @@
 
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Instant;
 
 use mdshared_text::Bitmap;
 use mdshared_text::image::Image;
@@ -15,11 +16,18 @@ use winit::raw_window_handle::RawWindowHandle;
 use winit::window::Window;
 
 use crate::child_window::{
-    CaptureSource, DeviceBounds, Error, Frame, Id, Placement, PresentOrder, SetBounds, Visibility,
+    CaptureSource, CoverTicket, CoverUntilReady, DeviceBounds, Error, Frame, Id, Placement,
+    PresentOrder, SetBounds, Visibility,
 };
 use crate::frost;
 use crate::gfx::Rect;
-use crate::platform::child_window::{NativeChild, Piece};
+use crate::platform::child_window::{NativeChild, NativeCover, Piece};
+
+use super::cover::{Cover, DeviceRect, Request};
+
+#[path = "children/covers.rs"]
+mod covers;
+use covers::exposed;
 
 /// The last id handed out by any host in this process. Ids are never reused, not even by
 /// another host or a later run of the host: an old [`Id`] then names nothing, rather than a
@@ -36,11 +44,14 @@ struct Child {
     /// Set during a frame's draw to keep [`PresentOrder::MoveThenPresent`] for that frame's
     /// plan only; `plan` clears it.
     keep_once: bool,
+    cover: Cover<NativeCover>,
 }
 
 pub(super) struct Children {
     enabled: bool,
     children: Vec<Child>,
+    can_cover: bool,
+    exposed_cover: Option<DeviceRect>,
 }
 
 impl Children {
@@ -48,6 +59,8 @@ impl Children {
         Self {
             enabled,
             children: Vec::new(),
+            can_cover: false,
+            exposed_cover: None,
         }
     }
 
@@ -69,6 +82,7 @@ impl Children {
             frame: Frame::default(),
             order: PresentOrder::default(),
             keep_once: false,
+            cover: Cover::default(),
         });
         Ok(id)
     }
@@ -85,7 +99,8 @@ impl Children {
 
     pub(super) fn remove(&mut self, id: Id) -> bool {
         if let Some(i) = self.children.iter().position(|c| c.id == id) {
-            self.children.remove(i);
+            let mut child = self.children.remove(i);
+            exposed(&mut self.exposed_cover, child.cover.clear());
             true
         } else {
             false
@@ -140,6 +155,7 @@ impl Children {
     }
 
     pub(super) fn rescale(&mut self) {
+        self.cancel_covers();
         for child in &mut self.children {
             child.frame.rescale();
         }
@@ -152,11 +168,17 @@ impl Children {
         let mut changes = Vec::new();
         let mut keep = Vec::new();
         let mut moves = Vec::new();
+        let mut covers = Vec::new();
         for (i, child) in self.children.iter_mut().enumerate() {
             let once = std::mem::take(&mut child.keep_once);
             if let Some(to) = child.frame.take_change(scale, client) {
                 let from = child.frame.applied;
                 changes.push((i, from, to));
+                if self.can_cover
+                    && let Some(request) = child.cover.request(from, to, client)
+                {
+                    covers.push((i, request));
+                }
                 if once || child.order == PresentOrder::MoveThenPresent {
                     keep.push(i);
                 } else if child.order == PresentOrder::RevealWithStrips && is_visible_move(from, to)
@@ -166,6 +188,7 @@ impl Children {
             }
         }
         let mut plan = Plan::with_orders(changes, client, &keep);
+        plan.covers = covers;
         if !moves.is_empty() {
             let occupied: Vec<(usize, DeviceBounds)> = self
                 .children
@@ -262,6 +285,11 @@ impl Children {
                 .native
                 .apply(placement, was_visible, child.adapter.as_deref(), copy)
                 .then_some(placement);
+            if child.frame.applied.is_none()
+                || (child.cover.deadline().is_some() && !child.native.is_visible())
+            {
+                exposed(&mut self.exposed_cover, child.cover.clear());
+            }
         }
     }
 
@@ -278,6 +306,7 @@ impl Children {
                 frame: Frame::default(),
                 order: PresentOrder::default(),
                 keep_once: false,
+                cover: Cover::default(),
             });
         }
         c
@@ -336,6 +365,7 @@ impl Children {
 pub(super) struct Plan {
     changes: Vec<(usize, Placement)>,
     pub(super) reveal: Reveal,
+    covers: Vec<(usize, Request)>,
 }
 
 /// The window's own pixels to put on screen before children move, so that what the
@@ -380,6 +410,10 @@ fn is_visible_move(from: Option<Placement>, to: Placement) -> bool {
 }
 
 impl Plan {
+    pub(super) fn has_covers(&self) -> bool {
+        !self.covers.is_empty()
+    }
+
     /// The plan for `changes`: for each, the child's place in registration order, the
     /// placement in force (`None` before the first) and the new one. `client` is the client
     /// area in device px.
@@ -421,6 +455,7 @@ impl Plan {
         let mut plan = Plan {
             changes: Vec::new(),
             reveal: Reveal::default(),
+            covers: Vec::new(),
         };
         if changes.is_empty() {
             return plan;
@@ -510,7 +545,7 @@ impl Plan {
 
 /// `b` as device x0, y0, x1, y1 cut to a client area of `client` device px; `None` when nothing
 /// of it is inside.
-fn device_rect(b: DeviceBounds, client: (u32, u32)) -> Option<(u32, u32, u32, u32)> {
+pub(super) fn device_rect(b: DeviceBounds, client: (u32, u32)) -> Option<DeviceRect> {
     let clamp = |v: i64, max: u32| v.clamp(0, i64::from(max)) as u32;
     let (x0, y0) = (i64::from(b.x), i64::from(b.y));
     let (x1, y1) = (x0 + i64::from(b.width), y0 + i64::from(b.height));
@@ -821,6 +856,7 @@ mod tests {
                 frame: Frame::default(),
                 order: PresentOrder::default(),
                 keep_once: false,
+                cover: Cover::default(),
             });
         }
         c

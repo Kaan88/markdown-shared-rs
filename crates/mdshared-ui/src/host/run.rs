@@ -568,8 +568,9 @@ impl<A: App> Host<A> {
         }
     }
 
-    /// The cursor, snap rectangle and input method, after a call or a frame.
+    /// Released covers, cursor, snap rectangle and input method, after a call or a frame.
     fn sync_window(&mut self) {
+        self.repaint_released_covers();
         self.sync_cursor();
         if let Some(win) = self.win.as_ref() {
             self.st.ime.sync(&win.window, self.st.scale);
@@ -579,6 +580,28 @@ impl<A: App> Host<A> {
         {
             self.snap_sent = Some(self.st.snap);
             snap::set_maximize_button_rect(&win.window, self.st.snap);
+        }
+    }
+
+    /// The parent present clipped out the cover window while it was visible. Restore that
+    /// area from the current bitmap in the same turn as the release, and keep it in the
+    /// damage in case the application has drawing to do there too.
+    fn repaint_released_covers(&mut self) {
+        let Some(area) = self.st.children.take_cover_damage() else {
+            return;
+        };
+        self.st.damage.add(region_rect(area, self.st.scale));
+        if self.st.on_screen
+            && !self.st.vis.hidden()
+            && let Some(win) = self.win.as_mut()
+        {
+            let size = win.window.inner_size();
+            if (size.width, size.height) == (win.bmp.width, win.bmp.height)
+                && area.2 <= size.width
+                && area.3 <= size.height
+            {
+                let _ = present(&mut win.surface, &win.bmp, &[area], self.frost.key());
+            }
         }
     }
 
@@ -751,6 +774,8 @@ impl<A: App> Host<A> {
         let s = win.window.inner_size();
         let (w, h) = (s.width.max(1), s.height.max(1));
         if win.bmp.width != w || win.bmp.height != h {
+            self.st.children.cancel_covers();
+            let _ = self.st.children.take_cover_damage();
             win.bmp = Bitmap::new(w, h);
             self.st.damage.all();
         }
@@ -853,7 +878,13 @@ impl<A: App> Host<A> {
                 }
                 st.deadlines.anim = anim.end_frame();
             },
-            |st| st.children.plan(scale, (w, h)),
+            |st| {
+                let plan = st.children.plan(scale, (w, h));
+                if plan.has_covers() || st.children.cover_deadline().is_some() {
+                    st.children.prepare_covers(&plan, Instant::now());
+                }
+                plan
+            },
             |st, plan, bmp| revealed.set(st.children.reveal(plan, bmp, key.as_ref())),
             |st, plan| st.children.apply_plan(plan),
             |bmp| present(surface, bmp, presented, key.as_ref()),
@@ -872,6 +903,11 @@ impl<A: App> Host<A> {
     /// comes in the next frame. `repeat` is true for the same pixels presented again.
     fn report(&mut self, id: u64, sent: Sent, reveal: Option<bool>, repeat: bool, now: Instant) {
         let on_screen = self.st.on_screen;
+        if sent != Sent::Nothing {
+            self.st
+                .children
+                .parent_presented(sent == Sent::Done && on_screen);
+        }
         let report = self
             .st
             .presents
@@ -927,6 +963,7 @@ impl<A: App> Host<A> {
                 return None;
             }
             WindowEvent::Resized(_) => {
+                self.st.children.cancel_covers();
                 self.read_window();
                 if self.st.vis.hidden() {
                     // Minimized or covered: nothing to lay out, and the size kept is the last
@@ -964,6 +1001,9 @@ impl<A: App> Host<A> {
                 }
             }
             WindowEvent::Occluded(occluded) => {
+                if occluded {
+                    self.st.children.cancel_covers();
+                }
                 if self.st.vis.set_occluded(occluded) {
                     self.st.damage.all();
                 }
@@ -1275,6 +1315,8 @@ impl<A: App> ApplicationHandler<Wake<A::Message>> for Host<A> {
             self.call(now, |app, cx| app.event(cx, Event::FilesDropped(drop)));
         }
         let hidden = self.st.vis.hidden();
+        self.st.children.maintain_covers(now);
+        self.repaint_released_covers();
         let due = self.st.deadlines.take_due(now, hidden);
         if due.anim {
             let moving = self.st.animated.take();
@@ -1338,7 +1380,10 @@ impl<A: App> ApplicationHandler<Wake<A::Message>> for Host<A> {
             self.requested = true;
             win.window.request_redraw();
         }
-        let next = next_wake(&self.st.deadlines, &self.timers, hidden);
+        let next = next_wake(&self.st.deadlines, &self.timers, hidden)
+            .into_iter()
+            .chain(self.st.children.cover_deadline())
+            .min();
         el.set_control_flow(match next {
             Some(t) => ControlFlow::WaitUntil(t),
             None => ControlFlow::Wait,
