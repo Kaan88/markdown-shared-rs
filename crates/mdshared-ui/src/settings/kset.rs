@@ -79,6 +79,9 @@ impl Form {
     /// [`describe_action`](Self::describe_action) gave it. A note has none and a disabled row
     /// has its reason (`settings/row_marks.rs`). Empty for none.
     pub(super) fn help_of(&self, i: usize) -> &str {
+        if let Some((text, _)) = self.status_of(i) {
+            return text;
+        }
         if let Some(h) = self.marked_help(i) {
             return h;
         }

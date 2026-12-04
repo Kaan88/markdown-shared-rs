@@ -36,6 +36,7 @@ use crate::scroll;
 use crate::textfield::{EditLabels, FieldColors, TextField};
 use crate::theme::Palette as Colors;
 
+mod check_status;
 mod colour_row;
 mod combo_row;
 mod drag_number;
@@ -61,6 +62,9 @@ pub use pickers::{
 pub use suffix::FieldSuffix;
 pub use trailing::{ControlPress, RowControls, Slot, TRAILING_GAP, TRAILING_MORE_W};
 
+#[cfg(test)]
+#[path = "settings/check_status_tests.rs"]
+mod check_status_tests;
 #[cfg(test)]
 #[path = "settings/colour_tests.rs"]
 mod colour_tests;
@@ -565,6 +569,8 @@ pub struct Form {
     control_press: Option<ControlPress>,
     /// The text rows' suffix marks and shown secrets ([`Form::show_with_suffix`]).
     suffix: suffix::Suffixes,
+    /// Check boxes, row codes and status lines ([`Form::show_as_checkbox`]).
+    checks: check_status::Checks,
 
     // The last layout.
     laid: bool,
@@ -624,6 +630,7 @@ impl Form {
             slot_focus: None,
             control_press: None,
             suffix: suffix::Suffixes::default(),
+            checks: check_status::Checks::default(),
             laid: false,
             window: Rect::default(),
             card: Rect::default(),
@@ -1034,7 +1041,7 @@ impl Form {
         // The button of a text row's suffix takes the room at the right; the box is the same size.
         let right = r.right() - 14.0 - self.suffix_room(i);
         let (w, h) = match (row, self.looks.get(i)) {
-            (Row::Toggle { .. }, _) => (TOGGLE_W, TOGGLE_H),
+            (Row::Toggle { .. }, _) => self.toggle_size(i),
             (Row::Choice { .. }, Some(Look::Segmented(ws))) => {
                 (ws.iter().sum::<f32>() + 4.0, CONTROL_H)
             }
@@ -1167,6 +1174,7 @@ impl Form {
             }
             return Some(match &self.rows[i] {
                 Row::Header(_) => Target::Row(i),
+                Row::Toggle { .. } if self.is_checkbox(i) => Target::Toggle(i),
                 Row::Toggle { .. } if self.control_rect(i).contains(x, y) => Target::Toggle(i),
                 Row::Choice { .. } if self.picker(i).is_some() => self.picker_target(i, x, y),
                 Row::Choice { .. } if self.control_rect(i).contains(x, y) => {
@@ -1522,6 +1530,7 @@ impl Form {
             KeyName::Left | KeyName::Right => {
                 let d = if *key == KeyName::Right { 1 } else { -1 };
                 match &self.rows[f] {
+                    Row::Toggle { .. } if self.is_checkbox(f) => Outcome::Unused,
                     Row::Toggle { .. } => self.toggle(f, Some(d > 0)),
                     Row::Choice { .. } => self.pick_by(f, d, false),
                     Row::Number { .. } if self.is_slider(f) => self.slider_key(f, d > 0, mods.ctrl),
@@ -2131,6 +2140,9 @@ impl Form {
         // A pill after the label takes its room from the label's, not from the help line's.
         let help_w = label_w;
         let label_w = (label_w - self.pill_room(i)).max(40.0);
+        // A toggle's code takes its room from the label too, never from the help line's.
+        let (code_w, code_room) = self.code_room(p, i, row, label_x);
+        let label_w = (label_w - code_room).max(40.0);
         // A picture as wide as the row has no label: its group's heading names it.
         let wide = self.is_wide_picker(i);
         let help = if wide { "" } else { self.help_of(i) };
@@ -2153,10 +2165,11 @@ impl Form {
                 label_x,
                 row.cy() + 9.0,
                 help,
-                pal.muted,
+                self.help_ink(pal, i),
                 help_w,
             );
         }
+        self.draw_code(p, pal, i, cy, code_w);
         let focused = self.focus == Some(i);
         let ring_on = focused && self.focus_visible;
         let bg = if fade > 0.0 && fade < 1.0 {
@@ -2165,6 +2178,7 @@ impl Form {
             row_bg(hovered)
         };
         match &self.rows[i] {
+            Row::Toggle { .. } if self.is_checkbox(i) => self.draw_checkbox(p, pal, i, ring_on),
             Row::Toggle { value, id, .. } => {
                 if ring_on {
                     ring(p, pal, ctrl, TOGGLE_H / 2.0, bg);
