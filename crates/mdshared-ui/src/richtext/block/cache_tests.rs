@@ -36,16 +36,19 @@ fn each_part_of_the_key_makes_a_miss() {
     let base = ask(&mut c, &mut g, (1, 1), 120.0, 1.0, style());
     let others = [
         ask(&mut c, &mut g, (2, 1), 120.0, 1.0, style()),
-        ask(&mut c, &mut g, (1, 2), 120.0, 1.0, style()),
         ask(&mut c, &mut g, (1, 1), 121.0, 1.0, style()),
         ask(&mut c, &mut g, (1, 1), 120.0, 1.5, style()),
+        ask(&mut c, &mut g, (1, 2), 120.0, 1.0, style()),
     ];
     assert_eq!(c.shapes(), 5, "the base and one new shape for each part");
     for (i, o) in others.iter().enumerate() {
         assert!(!Rc::ptr_eq(&base, o), "part {i}");
     }
-    // And all five are still there, each a hit.
-    let again = ask(&mut c, &mut g, (1, 1), 120.0, 1.5, style());
+    // The newer revision replaced both scales at the same width.
+    assert_eq!(c.len(), 3);
+    assert!(c.cached(1, 1, 120.0, 1.0).is_none());
+    assert!(c.cached(1, 1, 120.0, 1.5).is_none());
+    let again = ask(&mut c, &mut g, (1, 2), 120.0, 1.0, style());
     assert!(Rc::ptr_eq(&again, &others[3]));
     assert_eq!(c.shapes(), 5);
 }
@@ -99,7 +102,7 @@ fn forget_drops_every_block_of_one_id_and_clear_drops_all() {
         ask(&mut c, &mut g, (1, revision), 120.0, 1.0, style());
     }
     ask(&mut c, &mut g, (1, 1), 80.0, 2.0, style());
-    assert_eq!(c.len(), 5);
+    assert_eq!(c.len(), 3);
     c.forget(1);
     assert_eq!(c.len(), 1);
     assert!(c.cached(1, 2, 120.0, 1.0).is_none());
@@ -137,6 +140,50 @@ fn the_cache_turns_over_by_the_megabyte_and_a_block_asked_for_again_survives() {
     );
     assert!(c.cached(8, 1, 300.0, 1.0).is_some());
     assert!(c.len() < 9);
+}
+
+#[test]
+fn empty_blocks_count_toward_cache_turnover_and_hits_keep_their_layout() {
+    let mut g = gfx();
+    let mut c = RichLayouts::new();
+    let empty = BlockText::new("", style());
+    let keep = c.layout(&mut g, 0, 1, 100.0, 1.0, &empty);
+    for id in 1..=4096 {
+        c.layout(&mut g, id, 1, 100.0, 1.0, &empty);
+        assert!(Rc::ptr_eq(
+            &keep,
+            &c.layout(&mut g, 0, 1, 100.0, 1.0, &empty)
+        ));
+    }
+    assert_eq!(c.shapes(), 4097);
+    assert!(c.cached(1, 1, 100.0, 1.0).is_none());
+    assert!(c.cached(4096, 1, 100.0, 1.0).is_some());
+}
+
+#[test]
+fn a_new_revision_discards_earlier_revisions_at_its_width_in_both_generations() {
+    let mut g = gfx();
+    let mut c = RichLayouts::new();
+    ask(&mut c, &mut g, (1, 1), 120.0, 1.0, style());
+    let other_width = ask(&mut c, &mut g, (1, 1), 121.0, 1.0, style());
+    // Exceed the turnover budget without shaping a megabyte of glyphs.
+    let big = "a".repeat(1 << 20);
+    c.layout(&mut g, 2, 1, 0.0, 1.0, &BlockText::new(&big, style()));
+    ask(&mut c, &mut g, (1, 1), 120.0, 2.0, style());
+    assert!(c.cached(1, 1, 120.0, 1.0).is_some());
+    assert!(c.cached(1, 1, 120.0, 2.0).is_some());
+
+    let newest = ask(&mut c, &mut g, (1, 2), 120.0, 1.5, style());
+    assert!(c.cached(1, 1, 120.0, 1.0).is_none());
+    assert!(c.cached(1, 1, 120.0, 2.0).is_none());
+    assert!(Rc::ptr_eq(
+        &newest,
+        &ask(&mut c, &mut g, (1, 2), 120.0, 1.5, style())
+    ));
+    assert!(Rc::ptr_eq(
+        &other_width,
+        &ask(&mut c, &mut g, (1, 1), 121.0, 1.0, style())
+    ));
 }
 
 #[test]

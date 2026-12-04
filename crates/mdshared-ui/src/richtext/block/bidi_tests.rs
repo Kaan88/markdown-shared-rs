@@ -11,6 +11,107 @@ const ALEF: &str = "\u{5d0}";
 const BET: &str = "\u{5d1}";
 const GIMEL: &str = "\u{5d2}";
 
+#[test]
+fn line_start_and_end_use_logical_offsets_in_both_base_directions() {
+    let mut g = gfx();
+    for (text, rtl) in [
+        (format!("abc {ALEF}{BET}{GIMEL}"), false),
+        (format!("{ALEF}{BET}{GIMEL} 123"), true),
+        (format!("123 {ALEF}{BET}{GIMEL}"), true),
+    ] {
+        let block = shaped(&mut g, &text, 400.0);
+        assert_eq!(block.base_rtl(), rtl);
+        assert_eq!(block.line_start(Caret::at(4)), Caret::at(0), "{text:?}");
+        assert_eq!(
+            block.line_end(Caret::at(4)),
+            Caret::at(text.len()),
+            "{text:?}"
+        );
+    }
+}
+
+#[test]
+fn the_visual_walk_reaches_the_logical_end_at_a_mixed_direction_seam() {
+    let mut g = gfx();
+    let text = format!("abc {ALEF}{BET}{GIMEL}");
+    let block = shaped(&mut g, &text, 400.0);
+    let end = Caret {
+        offset: text.len(),
+        affinity: Affinity::Upstream,
+    };
+    let mut caret = Caret::at(0);
+    let mut visited = vec![caret];
+    while let Step::To(next) = block.right(caret) {
+        assert!(block.caret_rect(next).x > block.caret_rect(caret).x);
+        assert_eq!(block.left(next), Step::To(caret));
+        visited.push(next);
+        caret = next;
+    }
+    assert!(visited.contains(&end), "{visited:?}");
+    assert_eq!(
+        visited.iter().map(|c| c.offset).collect::<Vec<_>>(),
+        [0, 1, 2, 3, 10, 8, 6, 4,]
+    );
+}
+
+#[test]
+fn a_box_alone_on_a_right_to_left_line_has_its_start_at_the_right_edge() {
+    let mut g = gfx();
+    let text = format!("{ALEF}{BET}{GIMEL}\u{fffc}x");
+    let at = ALEF.len() + BET.len() + GIMEL.len();
+    let block = styled(
+        &mut g,
+        &text,
+        &[],
+        &[InlineBox::new(1, at, 100.0, 20.0)],
+        40.0,
+    );
+    assert!(block.base_rtl());
+    let k = block.line_of(Caret::at(at));
+    let line = &block.lines()[k];
+    assert_eq!(line.range, at..at + 3);
+    assert!(
+        !block
+            .layout
+            .get(k)
+            .unwrap()
+            .runs()
+            .any(|r| r.text_range().contains(&at))
+    );
+    let rect = block.boxes()[0].rect;
+    let y = line.top + line.height / 2.0;
+    assert_eq!(block.hit_test(rect.x + rect.w * 0.75, y), Caret::at(at));
+    assert_eq!(
+        block.hit_test(rect.x + rect.w * 0.25, y),
+        Caret {
+            offset: at + 3,
+            affinity: Affinity::Upstream,
+        }
+    );
+}
+
+#[test]
+fn a_hit_on_the_text_side_of_a_hard_break_keeps_its_upstream_affinity() {
+    let mut g = gfx();
+    let text = format!("{ALEF}{BET}{GIMEL} 123\n");
+    let block = shaped(&mut g, &text, 400.0);
+    let end = text.len() - 1;
+    let digit = block.range_rects(&[end - 1..end])[0][0].rect;
+    let hit = block.hit_test(digit.x + digit.w * 0.75, digit.y + digit.h / 2.0);
+    assert_eq!(
+        hit,
+        Caret {
+            offset: end,
+            affinity: Affinity::Upstream
+        }
+    );
+    assert!(near(block.caret_rect(hit).x, digit.x + digit.w));
+    assert!(!near(
+        block.caret_rect(hit).x,
+        block.caret_rect(Caret::at(end)).x
+    ));
+}
+
 fn texts() -> Vec<String> {
     vec![
         format!("{ALEF}{BET}{GIMEL}"),
