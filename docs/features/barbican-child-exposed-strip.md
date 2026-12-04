@@ -56,13 +56,13 @@ no strip, reveal nothing extra and allocate nothing extra. Native children moved
 get `SWP_NOCOPYBITS`.
 
 **Opt-out, with PR #239.** #239 (`PresentOrder::{Reveal, MoveThenPresent}`, per child and per
-frame) is not on `main` yet. This change is built on `main`, so it has no opt-out of its own:
-`Children::plan` calls `plan.add_strips(&moves, &occupied, client, skip)` with `skip` empty. When
-#239 merges, `skip` is its `keep` list (the children that are `MoveThenPresent` or have the
-one-frame request), one line in `Children::plan`: a child in `skip` gets no strip, hence no
-`SWP_NOCOPYBITS`, and keeps exactly the pre-#215 order (move, then present). Other children keep
-the default. Tests for the skip list exist here (`a_child_in_the_skip_list_gets_no_strip...`).
-`NativeChild::fake` is added with the same text and place as in #239, and the test helpers are named so they do not collide (`placements_for_test`, `with_fakes`). Merging #239 by hand was tried on a scratch branch: the conflicts were `Children::plan` (use `Plan::with_orders(changes, client, &keep)` and pass `&keep` to `add_strips`), the two sets of appended tests, `with_fakes` needing `order` and `keep_once` in its `Child`, and the CATALOGUE row; the merged tree passed `host::` (194 tests).
+frame) is on `main`. `Children::plan` builds its `keep` list (the children that are
+`MoveThenPresent`, or that asked `keep_child_order_this_frame` for this frame), plans with
+`Plan::with_orders(changes, client, &keep)` and calls `plan.add_strips(&moves, &occupied, client, &keep)`.
+A child in `keep` gets no strip, hence no `SWP_NOCOPYBITS`, and keeps exactly the pre-#215 order
+(move, then present). Other children keep the default. Test:
+`a_child_that_keeps_the_order_gets_no_strip_standing_or_for_one_frame`, besides the skip-list
+tests on `add_strips`.
 
 ## Tests
 

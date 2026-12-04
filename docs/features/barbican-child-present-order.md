@@ -108,3 +108,60 @@ land in the same composed frame is reasoned (the reveal is flushed with `GdiFlus
 `SetWindowPos`), not measured; other scales and several monitors. Linux and macOS: a Linux
 type-check from Windows stopped at `yeslogic-fontconfig-sys`'s build script, so they are left to
 CI (compiled there, not run; no child can register on them). Not seen by a person.
+
+## Opting out: a child the application primes itself (mdmail, 2026-12-04)
+
+mdmail primes its reader WebView2 itself: it paints the page's picture under the WebView before
+showing or moving it. For that child the reveal is a second write of the same pixels, and the
+present order of before this change was the better one. mdmail measured it with its flicker
+recorder: drag-resizing the assistant panel beside a visible reader flashed 4 of 44 frames on
+toolkit `d9b4e7c` (with the reveal) against 1 or 2 of 44 on `3d1bae2` (before). Opening and
+closing the panel were fine on both. The choice made (mdmail's option b) is an opt-out, per
+child and per frame, with the default unchanged.
+
+**API.** `child_window::PresentOrder` (`#[non_exhaustive]`, default `Reveal`):
+
+- `Reveal`: the order above, draw, plan, reveal, place, present. What every child gets unless
+  told otherwise.
+- `MoveThenPresent`: the order before the reveal, draw, place, present, for this child.
+
+`Cx::set_child_present_order(child, order)` is the standing choice of one child (any time; an
+unknown id is `UnknownChild`). `Cx::keep_child_order_this_frame(child)` asks for
+`MoveThenPresent` for the frame being drawn only (call it in `App::draw`, like `place_child`;
+outside a draw it is `NotDrawing`), and the next frame is back to the child's own setting unless
+it is called again. A request in a frame where the child does not move is spent with that frame.
+
+**What changes, per child.** For a child that takes `MoveThenPresent`, `Plan` adds nothing to
+`reveal.rects` and does not lift it: its placement change is in the plan and `apply_plan` moves
+it in registration order, as always. So in a frame where it is the only child that changes the
+calls are exactly draw, plan, place, present (the reveal is not called, and the present report's
+`reveal_ok` is `None`). Children that do not opt out keep the reveal: in a frame with one of each,
+the reveal covers only the other child's rectangles, then both move, then the present. A
+revealed rectangle still leaves an opted-out child's own pixels alone (it is not lifted, so it
+stays out of the reveal's clip).
+
+**When to use it.** Only for a child whose content is already on screen, or painted under it by
+the application, before the host moves or shows it, and only where a measurement shows the
+reveal costing something, as mdmail's did. For the drag-resize case mdmail calls
+`cx.keep_child_order_this_frame(reader)` in each `draw` while the panel's splitter is being
+dragged, and leaves the default for opening and closing the panel, where the reveal helps. An
+app that does not call either gets the behaviour of #215 unchanged; no signature changed.
+
+**Tests** (`host::`): the default order draw, plan, reveal, move, present; an opted-out child's
+draw, plan, move, present for entering, leaving and moving; one frame's override followed by a
+default frame; one opted-out child and one not in one frame (one reveal, for the other only,
+both moves in order); the frame report's `reveal_ok` `None` when every changing child opted out
+and `Some(true)` otherwise, a failed present still reported failed; and `Children::plan` with two
+placeholder children for the standing choice, the one-frame request being spent, and an unknown
+id.
+
+**What was run** (Windows 11): `cargo fmt --all --check`; release Clippy `-D warnings` for the
+workspace, with `recycle,media-session,notify,a11y,host,term` and with `host`; `cargo test
+--release -p mdshared-ui --features host host::`; the combined-features test command (336 passed, 5 ignored); `check-catalogue.sh`;
+`check-unsafe.sh`; the `child_windows` example (its checks run with the default order, which this change leaves alone).
+
+**Not run or not verified:** a real WebView2 child, mdmail's flicker recorder or any frame
+capture, so that the opt-out brings the drag-resize back to 1 or 2 of 44 is mdmail's to confirm
+after moving its pin; the example does not exercise the opt-out; the Linux and macOS builds
+(compiled by CI only, no child can register there); the whole-workspace tests, the preview
+server and `mdshared-app` checks (nothing outside `host` changed). `host::` ran 177 tests.

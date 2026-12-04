@@ -1438,6 +1438,26 @@ fn a_child_that_moves_has_the_strip_it_uncovers_written_in_the_reveal_before_the
 }
 
 #[test]
+fn a_child_that_keeps_the_order_gets_no_strip_standing_or_for_one_frame() {
+    use crate::child_window::PresentOrder;
+    let mut c = settled(&[at_slot(10.0, 10.0, 40.0, 30.0)], 1.0, CLIENT);
+    let id = c.ids()[0];
+    c.set_order(id, PresentOrder::MoveThenPresent).unwrap();
+    assert_eq!(
+        strip_frame(&mut c, 1.0, CLIENT, &[at_slot(30.0, 10.0, 40.0, 30.0)]),
+        ["draw", "plan", "move [0]", "present"]
+    );
+    c.set_order(id, PresentOrder::Reveal).unwrap();
+    // The one-frame request is made while the frame is drawn, as `keep_child_order_this_frame` does.
+    let mut once = settled(&[at_slot(10.0, 10.0, 40.0, 30.0)], 1.0, CLIENT);
+    once.keep_order_once(once.ids()[0]).unwrap();
+    assert_eq!(
+        strip_frame(&mut once, 1.0, CLIENT, &[at_slot(30.0, 10.0, 40.0, 30.0)]),
+        ["draw", "plan", "move [0]", "present"]
+    );
+}
+
+#[test]
 fn a_child_that_shrinks_has_the_strip_beside_and_below_it_written() {
     let mut c = settled(&[at_slot(10.0, 10.0, 40.0, 30.0)], 1.0, CLIENT);
     assert_eq!(
@@ -1599,6 +1619,157 @@ fn a_frame_with_no_change_or_no_visible_move_writes_no_strip() {
         strip_frame(&mut c, 1.0, CLIENT, &[a])[2],
         "reveal [(10, 10, 50, 40)] strips []"
     );
+}
+
+/// Runs one frame through `draw_place_present` with the given plan and records the calls in
+/// order, and what the reveal was asked to write.
+fn traced_frame(plan: super::children::Plan) -> (Vec<String>, Option<bool>) {
+    use mdshared_text::Bitmap;
+    use std::cell::{Cell, RefCell};
+
+    let trace = RefCell::new(Vec::new());
+    let revealed = Cell::new(None);
+    let mut bmp = Bitmap::new(4, 4);
+    let says = |what: String| trace.borrow_mut().push(what);
+    super::run::draw_place_present(
+        &mut (),
+        &mut bmp,
+        |_, _| says("draw".into()),
+        |_| {
+            says("plan".into());
+            plan
+        },
+        |_, plan, _| {
+            says(format!("reveal {:?}", plan.reveal.rects));
+            revealed.set(Some(true));
+        },
+        |_, plan| {
+            let moved: Vec<_> = plan.changes_for_test();
+            says(format!("move {moved:?}"));
+        },
+        |_| says("present".into()),
+    );
+    (trace.into_inner(), revealed.get())
+}
+
+fn shown_at(x: i32) -> crate::child_window::Placement {
+    crate::child_window::Placement::Shown(crate::child_window::DeviceBounds {
+        x,
+        y: 0,
+        width: 10,
+        height: 10,
+    })
+}
+
+#[test]
+fn the_default_order_is_draw_plan_reveal_move_present() {
+    use super::children::Plan;
+    let plan = Plan::new(vec![(0, None, shown_at(20))], (100, 100));
+    let (trace, revealed) = traced_frame(plan);
+    assert_eq!(
+        trace,
+        [
+            "draw",
+            "plan",
+            "reveal [(20, 0, 30, 10)]",
+            "move [0]",
+            "present"
+        ]
+    );
+    assert_eq!(revealed, Some(true));
+}
+
+#[test]
+fn an_opted_out_child_gets_the_order_from_before_the_reveal_draw_move_present() {
+    use super::children::Plan;
+    use crate::child_window::Placement;
+    // Entering, leaving and moving, each with the child opted out: no reveal call at all.
+    for (from, to) in [
+        (None, shown_at(20)),
+        (Some(shown_at(20)), Placement::Hidden),
+        (Some(shown_at(20)), shown_at(40)),
+    ] {
+        let plan = Plan::with_orders(vec![(0, from, to)], (100, 100), &[0]);
+        let (trace, revealed) = traced_frame(plan);
+        assert_eq!(trace, ["draw", "plan", "move [0]", "present"], "{from:?}");
+        assert_eq!(revealed, None, "the reveal is not called, so no result");
+    }
+}
+
+#[test]
+fn one_frame_of_an_override_leaves_the_next_frame_in_the_default_order() {
+    use super::children::Plan;
+    let first = Plan::with_orders(vec![(0, None, shown_at(20))], (100, 100), &[0]);
+    let second = Plan::with_orders(vec![(0, Some(shown_at(20)), shown_at(40))], (100, 100), &[]);
+    assert_eq!(
+        traced_frame(first).0,
+        ["draw", "plan", "move [0]", "present"]
+    );
+    assert_eq!(
+        traced_frame(second).0,
+        [
+            "draw",
+            "plan",
+            "reveal [(40, 0, 50, 10)]",
+            "move [0]",
+            "present"
+        ]
+    );
+}
+
+#[test]
+fn with_one_child_opted_out_and_one_not_the_frame_reveals_only_for_the_other() {
+    use super::children::Plan;
+    let changes = vec![(0, None, shown_at(20)), (1, None, shown_at(60))];
+    let plan = Plan::with_orders(changes, (100, 100), &[0]);
+    let (trace, revealed) = traced_frame(plan);
+    assert_eq!(
+        trace,
+        [
+            "draw",
+            "plan",
+            "reveal [(60, 0, 70, 10)]",
+            "move [0, 1]",
+            "present"
+        ],
+        "both still move, in registration order, after the one reveal"
+    );
+    assert_eq!(revealed, Some(true));
+}
+
+#[test]
+fn the_present_report_says_no_reveal_when_every_changing_child_opted_out() {
+    use super::children::Plan;
+    use super::presents::{Presents, Sent};
+    use std::time::Instant;
+    let mut presents = Presents::default();
+    for (keep, want) in [
+        (&[0usize, 1][..], None),
+        (&[0][..], Some(true)),
+        (&[][..], Some(true)),
+    ] {
+        let plan = Plan::with_orders(
+            vec![(0, None, shown_at(20)), (1, None, shown_at(60))],
+            (100, 100),
+            keep,
+        );
+        let (_, revealed) = traced_frame(plan);
+        let id = presents.begin();
+        let report = presents.finish(id, Sent::Done, revealed, true, false, Instant::now());
+        assert_eq!(report.reveal_ok, want, "{keep:?}");
+        assert!(report.ok && report.attempted && report.error.is_none());
+    }
+    // A failed present still reports as failed beside an opted-out frame.
+    let id = presents.begin();
+    let report = presents.finish(
+        id,
+        Sent::Failed("present: lost".into()),
+        None,
+        true,
+        false,
+        Instant::now(),
+    );
+    assert!(!report.ok && report.attempted && report.reveal_ok.is_none());
 }
 
 // ---- files from the system ----
