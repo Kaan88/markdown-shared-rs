@@ -60,7 +60,7 @@ The example draws these itself from boxes, lines and text.
 - Cards and dividers.
 - Chips (Safe, Likely, Restorable and so on).
 - A check box with a third, mixed state. `check::Tick` is on or off.
-- A progress stepper.
+- A progress stepper: `stepper` (horizontal; the example's vertical list stays hand-drawn).
 - A determinate ring. `Painter::arc` draws it, but there is no widget.
 - A bar split into several colours (the verdict bar).
 - A small size bar inside a list cell.
