@@ -3,7 +3,7 @@
 
 use super::{TextField, class};
 use crate::gfx::Brush;
-use parley::{Affinity, Layout};
+use parley::{Affinity, InlineBoxKind, Layout, PositionedLayoutItem};
 use std::ops::Range;
 
 struct Cell {
@@ -71,6 +71,103 @@ impl Line {
         }
         let width = x / scale;
         Self { cells, width }
+    }
+
+    /// A line with no cells whose caret stands at `x` (in the same logical px as the cells):
+    /// the line of a block with no text, or the empty line after a final line break.
+    pub(crate) fn blank(x: f32) -> Self {
+        Self {
+            cells: Vec::new(),
+            width: x,
+        }
+    }
+
+    /// The cells of one line of a layout that may hold inline boxes, which [`Line::of`] leaves
+    /// out of the walk and so puts every later cell at the wrong x.
+    ///
+    /// The layout was shaped from a text in which each box sits at a three-byte placeholder
+    /// that shapes to nothing, and the box's parley id is its index in `placeholders`, the
+    /// placeholders' byte ranges. A box becomes one atomic cell over its placeholder's bytes,
+    /// as wide as the box; the placeholder's own zero-width cluster is left out, so no stop
+    /// falls between the box and its bytes. Everything else is as [`Line::of`].
+    pub(crate) fn of_items(
+        line: &parley::Line<'_, Brush>,
+        scale: f32,
+        placeholders: &[Range<usize>],
+    ) -> Self {
+        let metrics = line.metrics();
+        let mut x = metrics.offset + metrics.inline_min_coord;
+        let mut boxes = line.items().filter_map(|item| match item {
+            PositionedLayoutItem::InlineBox(b) => Some(b),
+            PositionedLayoutItem::GlyphRun(_) => None,
+        });
+        let mut runs = line.runs().peekable();
+        let mut cells = Vec::new();
+        for i in 0..line.len() {
+            if runs.peek().is_some_and(|run| run.index() == i) {
+                let Some(run) = runs.next() else { break };
+                let mut at = x;
+                for cluster in run.visual_clusters() {
+                    let bytes = cluster.text_range();
+                    let end = at + cluster.advance();
+                    let hidden = placeholders
+                        .iter()
+                        .any(|p| p.start <= bytes.start && bytes.end <= p.end);
+                    if !hidden {
+                        cells.push(Cell {
+                            bytes,
+                            span: at / scale..end / scale,
+                            rtl: cluster.is_rtl(),
+                        });
+                    }
+                    at = end;
+                }
+                x += run.advance();
+            } else if let Some(b) = boxes.next() {
+                let w = if b.kind == InlineBoxKind::InFlow {
+                    b.width
+                } else {
+                    0.0
+                };
+                if let Some(p) = usize::try_from(b.id).ok().and_then(|k| placeholders.get(k)) {
+                    let rtl = line
+                        .runs()
+                        .find(|run| run.text_range().contains(&p.start))
+                        .is_some_and(|run| run.is_rtl());
+                    cells.push(Cell {
+                        bytes: p.clone(),
+                        span: x / scale..(x + w) / scale,
+                        rtl,
+                    });
+                }
+                x += w;
+            }
+        }
+        Self {
+            cells,
+            width: x / scale,
+        }
+    }
+
+    /// The bytes of the cell that has a glyph or a box under `x`, or `None` when `x` is left of
+    /// the first cell, right of the last, or on a cell with no width (a line break).
+    pub(crate) fn cell_exact(&self, x: f32) -> Option<Range<usize>> {
+        self.cells
+            .iter()
+            .find(|cell| cell.span.start <= x && x < cell.span.end)
+            .map(|cell| cell.bytes.clone())
+    }
+
+    /// Every stop of the line and its x, both edges of every cell, for tests that check each
+    /// against the answers of hit testing.
+    #[cfg(test)]
+    pub(crate) fn stops(&self) -> Vec<(Stop, f32)> {
+        let mut out = Vec::new();
+        for cell in &self.cells {
+            out.push((cell.edge(true), cell.span.start));
+            out.push((cell.edge(false), cell.span.end));
+        }
+        out
     }
 
     fn cell_at(&self, x: f32) -> Option<&Cell> {
