@@ -26,6 +26,7 @@ requests adding different features do not touch the same lines.
 - [barbican-k-mw-k-ibi-menu-width-infobar-icon.md](features/barbican-k-mw-k-ibi-menu-width-infobar-icon.md): A wider menu and an InfoBar's own glyph (`Menu::max_width`, `InfoBar::icon`)
 - [barbican-k-sel-rich-selectable-text.md](features/barbican-k-sel-rich-selectable-text.md): K-sel, mdmail ask M2b of 2026-12-04: one transcript row of rich text as one thing to select, copy, click and scroll (`seltext::rich::RichView`), with `richtext::{lines, draw_decorations, inline_boxes}`
 - [barbican-k-steps-undo-step-ids.md](features/barbican-k-steps-undo-step-ids.md): Stable undo step ids, heads, open and end step and opt-in undo events on `TextArea`, `TextField` and `FramedField`
+- [barbican-k-pop-popover.md](features/barbican-k-pop-popover.md): A light-dismiss popover over a flyout: outside press consumed, Escape and focus loss close, the keyboard back to the anchor (`flyout::popover`, `open_scope_returning`, `Flyout::align`)
 - [barbican-propgrid-typography.md](features/barbican-propgrid-typography.md): Size and colour of a property grid's labels and notes, size and tint of its icons (`propgrid`, opt in)
 - [barbican-q3-toolkit-field-undo.md](features/barbican-q3-toolkit-field-undo.md): Undo and Redo in the toolkit's own fields: a settings form's text rows, the command palette's query box, a menu's filter field (opt in)
 - [barbican-q4-textarea-caret.md](features/barbican-q4-textarea-caret.md): A text area's caret height and anchor, and the line box at the caret (`TextArea::caret_height`, `caret_anchor`, `caret_line_box`)
@@ -160,6 +161,9 @@ requests adding different features do not touch the same lines.
 - [tk12-hatch-and-dashes.md](features/tk12-hatch-and-dashes.md): Hatch fill and dashed stroke in the painter, for Purge's TK-12 (`Painter::hatch`, `frame_dashed`, `stroke_path_dashed`, `tokens::hatch_ink`)
 - [tk14-sheet-scrim.md](features/tk14-sheet-scrim.md): The dimming scrim and the modal sheet model, for Purge's TK-14 (`overlay::{draw_scrim, scrim_alpha, sheet_card, Sheet, SheetOutcome}`)
 - [tk20-stepper.md](features/tk20-stepper.md): A stepper, a row of steps with done, busy, current, pending, warning, failed and skipped marks and a turning ring, for Purge's TK-20 (`stepper`, `a11y::live_text`)
+- [tk21-stackbar.md](features/tk21-stackbar.md): TK-21, a stacked bar and its legend (`controls::stackbar`, `a11y::image`)
+- [tk25-info-fill.md](features/tk25-info-fill.md): A fixed Information fill for InfoBar, an opt-out of the accent's tint, for Purge's TK-25 (`InfoFill`, `InfoBar::info_fill`, `severity_colors_with`)
+- [tk2b-rail-looks.md](features/tk2b-rail-looks.md): TK-2b and TK-2c, the rail's `Look` opt-ins (icon inset, top pad, translucent hover, contrast floor, rule and pill measures) and a tip on labelled rows (`rail`)
 - [tk3-glyphs.md](features/tk3-glyphs.md): Fourteen glyphs for Purge's TK-3: spark, pause, clock, treemap, drive, key, window, half, diamond, shield, lock, filter, box, gear (`glyph`)
 - [tk4-scrollbar-pointer.md](features/tk4-scrollbar-pointer.md): A scrollbar's thumb drag and track paging, for any bar pair and for `ScrollArea` (`scroll::BarPointer`)
 - [tk7-header-tick.md](features/tk7-header-tick.md): A tri-state tick in a table's header, a mixed tick box and the sort direction for UI Automation (`check`, `table`, `a11y`)
