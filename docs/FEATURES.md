@@ -66,6 +66,7 @@ requests adding different features do not touch the same lines.
 - [k-lh-face-ibtn-composer-options.md](features/k-lh-face-ibtn-composer-options.md): Opt-in line height for `TextArea`, a face for `FramedField`, a leading icon for `button::draw_with_icon`
 - [k-rich-block-drawing.md](features/k-rich-block-drawing.md): K-rich, part B of four: drawing a styled block in three passes (background, text, caret) so the caller draws its images between them (`richtext::block::{draw_back, draw_text, draw_caret, draw}`)
 - [k-rich-block-layout-geometry.md](features/k-rich-block-layout-geometry.md): K-rich, part A of four: a styled block of text shaped once and asked for hits, carets, selection rectangles and line metrics (`richtext::block`)
+- [k-rich-block-movement.md](features/k-rich-block-movement.md): K-rich, part C of four: moving a caret in a styled block by what is shown (bidi-aware left and right), by word, line, goal x and grapheme (`richtext::block::{Step, RichBlock::left, right, ...}`)
 - [k-undo-single-line-fields.md](features/k-undo-single-line-fields.md): Undo and redo in single-line fields, opt in (`TextField::set_undo`, `FramedField::with_undo`)
 - [k1-host-timers-hidden-window-damage.md](features/k1-host-timers-hidden-window-damage.md): Named timers, a hidden window and separate damage regions (`host`)
 - [infobar-f-overflow-and-bottom-row.md](features/infobar-f-overflow-and-bottom-row.md): InfoBar F: primary action, "..." overflow menu, bottom row unless one line
