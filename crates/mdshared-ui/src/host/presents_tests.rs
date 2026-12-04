@@ -71,6 +71,9 @@ fn a_repeat_carries_the_last_frames_number_and_takes_no_new_one() {
     assert_eq!(p.next(), 2);
 }
 
+/// This headless test exercises `begin_damage` and the repeat bookkeeping. The call site
+/// in `Host::frame` that skips `presents.begin()` when the damage queue is empty is covered
+/// by code inspection alone.
 #[test]
 fn an_expose_without_damage_only_repeats_the_previous_frame() {
     let mut p = Presents::default();

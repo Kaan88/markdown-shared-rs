@@ -357,6 +357,10 @@ mod win {
 
     /// Takes every visible direct child of `parent` that is not in `lifted` out of `dc`'s clip,
     /// so a reveal leaves its pixels alone. False if the clip could not be set up.
+    ///
+    /// The memory DC test exercises coordinate mapping and clip exclusion. A failed
+    /// `GetWindowRect`, the null-child check at the end of the walk, and the failed reveal
+    /// when this function returns false are covered by code inspection alone.
     fn keep_children(dc: HDC, parent: HWND, lifted: &[HWND]) -> bool {
         // SAFETY: parent was checked on this thread. GetWindow, IsWindowVisible and
         // GetWindowRect query the window list and write only the local RECT. The walk is bounded.

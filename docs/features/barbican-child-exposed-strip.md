@@ -16,9 +16,11 @@ writing the window's picture under it would copy that picture into the child.
 **The strip.** For a change from `Shown(old)` to `Shown(new)`, start with the old rectangle
 minus the new one. Cut out the current rectangles of other shown children, except children
 lifted for leaving, and every other child's shown rectangle after placement. A swap therefore
-has no exposed strips. All rectangles are half-open device px, `(x0, y0, x1, y1)`, cut to the
-client area first (`device_rect`, as for the reveal), so a rectangle partly off the window
-uncovers only what is inside it, and DPI needs
+has no exposed strips. With `RevealWithStrips`, where a strip owner's vacated rectangle overlaps
+an entering child's destination, the overlap can show stale parent pixels until the entering
+child paints, just as with the default order. All rectangles are half-open device px,
+`(x0, y0, x1, y1)`, cut to the client area first (`device_rect`, as for the reveal), so a
+rectangle partly off the window uncovers only what is inside it, and DPI needs
 nothing more: the placement is already resolved at the window's scale (logical 10..50 at 1.5 is
 device 15..75) before any rectangle is taken. The result is a handful of disjoint rectangles
 (`host/strip.rs`: `subtract` gives up to four, `subtract_all`, `exposed`; pure functions, tested
