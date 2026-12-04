@@ -837,6 +837,22 @@ fn tabs_say_where_they_are_and_the_tab_list_how_many_there_are() {
 }
 
 #[test]
+fn a_tab_with_a_count_is_named_by_its_label_and_described_by_the_count() {
+    use crate::segments::Segment;
+    let r = Rect::new(0.0, 0.0, 80.0, 32.0);
+    for (n, text) in [(27, "27"), (0, "0"), (1284, "1,284")] {
+        let seg = Segment::new("Apps").with_count(n);
+        let mut node = tab(seg.label(), "TabApps", r, true, 0);
+        node.set_description(seg.count_text().unwrap());
+        assert_eq!(node.label(), Some("Apps"));
+        assert_eq!(node.description(), Some(text));
+    }
+    // Without a count there is nothing to describe.
+    assert_eq!(Segment::new("Apps").count_text(), None);
+    assert_eq!(tab("Apps", "TabApps", r, true, 0).description(), None);
+}
+
+#[test]
 fn clip_keeps_the_part_inside_and_nothing_of_what_is_outside() {
     let area = Rect::new(100.0, 50.0, 300.0, 200.0);
     let inside = Rect::new(120.0, 60.0, 40.0, 20.0);
@@ -898,4 +914,15 @@ fn clip_agrees_with_cutting_each_axis_on_its_own() {
         };
         assert_eq!(clip(r, a), want, "{r:?} in {a:?}");
     }
+}
+
+#[test]
+fn live_text_is_text_that_a_reader_announces_politely() {
+    let r = Rect::new(0.0, 0.0, 10.0, 10.0);
+    let n = live_text("Review, your turn", "Status", r);
+    assert_eq!(n.role(), Role::Label);
+    assert_eq!(n.value(), Some("Review, your turn"));
+    assert_eq!(n.live(), Some(accesskit::Live::Polite));
+    assert_eq!(n.author_id(), Some("Status"));
+    assert_eq!(text("x", "T", r).live(), None);
 }

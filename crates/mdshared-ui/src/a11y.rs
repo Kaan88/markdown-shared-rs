@@ -150,13 +150,16 @@
 //!   is the same everywhere; the other adapters are a later row.
 //! - **Text ranges.** No UIA Text pattern: text fields expose their value, not their characters.
 //! - **Adding to or removing from a selection** through UIA (see above).
-//! - **Live regions and announcements.** Not needed yet.
+//! - **Live regions and announcements** beyond [`live_text`], one polite node (the stepper's status).
 //! - **The popups' own input**, the query box's private edit menu in the palette, and a popup that
 //!   is a window of its own (roadmap K2). The popup nodes are for popups drawn inside the window.
 
 #[path = "a11y_popup.rs"]
 mod popup;
 pub use popup::*;
+#[path = "a11y_treemap.rs"]
+mod treemap;
+pub use treemap::*;
 
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
@@ -661,6 +664,19 @@ pub fn text(value: &str, author: &str, r: Rect) -> Node {
     n
 }
 
+/// A line of [`text`] that a reader announces when it changes: a status ("Uninstaller, in
+/// progress", from [`stepper::status_text`](crate::stepper::status_text)). It is the same node as
+/// [`text`] with the live setting Polite, so the reader speaks it after what it is saying. AccessKit's
+/// Windows adapter raises UIA's LiveRegionChanged when such a node is first added to the tree and
+/// when its text changes, so it also speaks once when it first appears; a node whose text is
+/// unchanged from frame to frame raises nothing, because [`Tree::end`] sends only the nodes that
+/// changed. The caller puts the node among a group's children, and keeps its author id the same.
+pub fn live_text(value: &str, author: &str, r: Rect) -> Node {
+    let mut n = text(value, author, r);
+    n.set_live(accesskit::Live::Polite);
+    n
+}
+
 /// A single-line text field (`textfield`): UIA Value, settable. The hint the field draws while it
 /// is empty ("Search (Ctrl+F)") is not here: give it with [`Node::set_placeholder`], which UIA
 /// shows as the HelpText a reader says after the name. AccessKit 0.25 reports it whether or not
@@ -712,6 +728,9 @@ pub fn tab_list(label: &str, author: &str, r: Rect, children: Vec<NodeId>) -> No
 
 /// One tab: UIA SelectionItem. `position` is its place among the [`tab_list`]'s children, 0 for
 /// the first; UIA's PositionInSet is one more, and the SizeOfSet comes from the tab list.
+///
+/// A count shown beside the label ([`crate::segments::Segment::count_text`]) is the node's
+/// description, set with [`Node::set_description`]; the name stays the bare label.
 pub fn tab(label: &str, author: &str, r: Rect, selected: bool, position: usize) -> Node {
     let mut n = named(Role::Tab, label, author, r);
     n.set_position_in_set(position);
