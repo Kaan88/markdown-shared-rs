@@ -907,6 +907,51 @@ fn a_lead_icon_alone_moves_the_label_right_and_widens_the_column() {
 }
 
 #[test]
+fn a_narrow_label_column_keeps_the_lead_inside_the_row() {
+    let g = only(0).with_columns(10.0, 4.0);
+    let l = g.layout_parts(0.0, 0.0, 100.0, &[40.0], &[0.0], 18.0, |_, _| 18.0);
+    assert!(g.parts(&l, 0).lead.unwrap().x >= l.place(0).unwrap().row.x);
+}
+
+#[test]
+fn metrics_constructors_keep_the_given_values() {
+    let t = TextMetrics::new(18.0, 14.0);
+    assert_eq!(
+        t,
+        TextMetrics {
+            height: 18.0,
+            baseline: 14.0
+        }
+    );
+    assert_eq!(
+        RowMetrics::new(t, t, t),
+        RowMetrics {
+            value: t,
+            label: t,
+            note: t
+        }
+    );
+}
+
+#[test]
+fn a_wide_label_column_draws_the_lead_at_the_old_pixels() {
+    for scale in [1.0, 1.5] {
+        let g = only(0).with_columns(40.0, 4.0);
+        let l = g.layout_parts(10.0, 20.0, 100.0, &[20.0], &[0.0], 18.0, |_, _| 18.0);
+        let place = l.place(0).unwrap();
+        let new = g.parts(&l, 0).lead.unwrap();
+        let old = Rect::new(place.label.x - g.lead_width(), new.y, new.w, new.h);
+        let mut a = Bitmap::new(200, 100);
+        let mut b = Bitmap::new(200, 100);
+        let mut ga = Gfx::new();
+        let mut gb = Gfx::new();
+        Painter::new(&mut a, &mut ga, scale).icon(MAIL, new.w, new.cx(), new.cy(), LIGHT.text);
+        Painter::new(&mut b, &mut gb, scale).icon(MAIL, old.w, old.cx(), old.cy(), LIGHT.text);
+        assert_eq!(a.pixels, b.pixels);
+    }
+}
+
+#[test]
 fn a_note_alone_narrows_the_value_by_its_width_and_a_gap() {
     let base = plain_one();
     let (place, parts) = one(&only(1));

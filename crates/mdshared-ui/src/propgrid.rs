@@ -264,7 +264,7 @@ impl Tone {
 }
 
 /// The height of one line of a text and where its baseline is below the line's top, in logical
-/// px; see [`Painter::text_metrics`].
+/// px; see [`Painter::text_metrics`]. New fields may be added; use [`TextMetrics::new`].
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct TextMetrics {
     /// The line's height.
@@ -274,6 +274,7 @@ pub struct TextMetrics {
 }
 
 /// The [`TextMetrics`] of the three texts of a row, for [`PropGrid::layout_styled`].
+/// New fields may be added; use [`RowMetrics::new`].
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct RowMetrics {
     /// The value's first line (at [`TEXT`]).
@@ -284,7 +285,19 @@ pub struct RowMetrics {
     pub note: TextMetrics,
 }
 
+impl TextMetrics {
+    /// Makes line metrics from a height and baseline in logical pixels.
+    pub fn new(height: f32, baseline: f32) -> Self {
+        Self { height, baseline }
+    }
+}
+
 impl RowMetrics {
+    /// Makes metrics for the value, label and note, in that order.
+    pub fn new(value: TextMetrics, label: TextMetrics, note: TextMetrics) -> Self {
+        Self { value, label, note }
+    }
+
     /// All three texts as one line `line_h` high with its baseline at four fifths of it: what
     /// [`PropGrid::layout_parts`] assumes. The three being equal, nothing is shifted.
     pub fn uniform(line_h: f32) -> RowMetrics {
@@ -393,7 +406,8 @@ pub struct PropGrid {
 }
 
 /// The rectangles of a row's parts, from [`PropGrid::parts`]. Each is `None` for a part the row
-/// does not have.
+/// does not have. New fields may be added; obtain this from [`PropGrid::parts`] or use
+/// [`RowParts::default`] for an empty set.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct RowParts {
     /// The lead icon's square ([`LEAD_ICON`] on each side).
@@ -852,7 +866,11 @@ impl PropGrid {
         if e.lead.is_some() {
             let side = self.lead_icon_size();
             out.lead = Some(Rect::new(
-                line.x - self.lead_width(),
+                if layout.label_w < self.lead_width() {
+                    place.row.x
+                } else {
+                    line.x - self.lead_width()
+                },
                 line.cy() - side / 2.0,
                 side,
                 side,

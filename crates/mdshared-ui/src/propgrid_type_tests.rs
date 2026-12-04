@@ -378,16 +378,18 @@ fn a_grid_with_no_option_set_is_laid_out_and_drawn_pixel_for_pixel_as_before() {
 }
 
 #[test]
-fn the_parts_of_a_grid_with_no_option_are_where_the_old_arithmetic_put_them() {
+fn the_parts_keep_the_old_arithmetic_except_a_lead_in_a_narrow_column() {
     for width in [400.0, 200.0, 120.0, 40.0, 0.0] {
         let g = contact();
         let (_, l) = render(&LIGHT, &g, 1.0, width, rest);
         for i in 0..g.len() {
-            assert_eq!(
-                g.parts(&l, i),
-                frozen_parts(&g, &l, i),
-                "entry {i} at {width}"
-            );
+            let mut expected = frozen_parts(&g, &l, i);
+            if l.label_w < g.lead_width()
+                && let Some(lead) = &mut expected.lead
+            {
+                lead.x = l.place(i).unwrap().row.x;
+            }
+            assert_eq!(g.parts(&l, i), expected, "entry {i} at {width}");
         }
     }
 }
