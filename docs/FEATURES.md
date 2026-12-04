@@ -18,6 +18,7 @@ requests adding different features do not touch the same lines.
 - [barbican-k-b-field-underline-edge.md](features/barbican-k-b-field-underline-edge.md): A framed field's underline edge (`FramedField::with_underline_edge`)
 - [barbican-k-d-rich-toasts.md](features/barbican-k-d-rich-toasts.md): Rich toasts and a toast stack (`overlay::toast_with`, `toast_stack`)
 - [barbican-k-c-infobar-layout.md](features/barbican-k-c-infobar-layout.md): InfoBar actions on the title row, action kinds, a meta line and a slot (`infobar`)
+- [barbican-k-combo-combo-host.md](features/barbican-k-combo-combo-host.md): The editable combo box routed in one call, with a muted detail per row, a check, undoable commit and a settings combo row (`ComboBox::on_event`, `with_details`, `Form::show_as_combo`)
 - [barbican-blend-over-mica.md](features/barbican-blend-over-mica.md): A fill that fades over frosted chrome without a step (`Painter::rbox_a_over_chrome`, `fill_a_over_chrome`)
 - [barbican-dropdown-reselect.md](features/barbican-dropdown-reselect.md): A drop-down that reports choosing the chosen option again, and one with a placeholder and no choice yet (`Dropdown::reselect`, `with_placeholder`)
 - [barbican-k-e-menu-rows.md](features/barbican-k-e-menu-rows.md): Danger, heading, two-line and multi-check menu rows (`menu`)

@@ -315,6 +315,7 @@ of them in a window yet**.
 | K-route | **Dropdown and menu button routed in one call** (`Dropdown::input_event`, `MenuButton::input_event`, `dropdown::InputOutcome`; `host`) | done; merged in #191 (`752c30a`) |
 | K-menukey | **The Menu/Apps key** (`host::Event::MenuKey`, `keys::is_menu_key`, `keys::opens_context_menu`); text fields and the text area open their edit menu on it as on Shift+F10 | done; merged in #192 (`d95af31`) |
 | K-steps | **Stable undo step ids** on `TextArea`, `TextField` and `FramedField` (`StepId`, `undo_head`, `redo_head`, `open_undo_step`, `end_undo_step`, opt-in `take_undo_events`); mdmail ask 4 of 2026-12-04. Left: the settings form's, the palette's and the menu filter's fields do not report | done; PR #221 (open); draws nothing, so no specimen |
+| K-combo | **The editable combo box**, routed in one call (`ComboBox::on_event`, `on_timer`, `combo::InputOutcome`; `host`), suggestions with a muted detail (`with_details`; a choice puts the detail in the field), a check on the current row, `choose`, `with_undo`, and a settings combo row (`Form::show_as_combo`); mdmail ask M3a of 2026-12-04. Left: the screen reader's node (`a11y::editable_combo_box`), a combo row in the paged form | done; stacked on #221, PR open; specimens looked at by the agent, not seen by a person |
 | K-f | **Rich text in the text area** | open |
 | K-j | **Skin shape tokens** | open |
 
