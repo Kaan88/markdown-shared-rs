@@ -711,6 +711,8 @@ fn set_secret_shown_works_without_a_show_part_and_refuses_what_is_not_a_secret_r
 
 #[test]
 fn a_shown_key_still_refuses_copy_and_cut_and_has_no_undo() {
+    // Paste is enabled only when the clipboard holds text; CI's macOS clipboard is empty.
+    let _clipboard = crate::textfield::paste_fixture("new token");
     let mut t = T::new();
     t.f.set_undo(true);
     t.f.set_secret_shown(KEY, true);
