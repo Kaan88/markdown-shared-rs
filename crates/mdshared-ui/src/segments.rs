@@ -10,13 +10,18 @@
 //! [`draw_selector_animated`]. Both kinds lay their options out with [`segment_rects`], so the
 //! options tile the rectangle in the same way.
 //!
+//! An option of a selector bar may carry a count ("Apps 27"): [`Segment`] and the `_with` forms
+//! of the bar's functions ([`bar_width_with`], [`selector_rects_with`], [`draw_selector_with`],
+//! [`draw_selector_animated_with`]). The `&str` forms are those forms over options without one.
+//!
 //! Deliberately not here: the chosen value itself, the pointer and key events, the focus ring and
 //! the accessibility nodes. The caller keeps the selection, passes the keys through
 //! [`selector_key`], and asks [`selector_rects`] for one rectangle per option, which is what a
 //! tab item will need.
 
 use crate::anim::{Animator, AsId, Id, fluent};
-use crate::gfx::{Face, Painter, Rect, mix};
+use crate::cover::contrast;
+use crate::gfx::{Face, Painter, Rect, Rgb, mix};
 use crate::keys::KeyName;
 use crate::theme::Palette;
 
@@ -37,13 +42,219 @@ pub fn switch_width(p: &mut Painter, labels: &[&str]) -> f32 {
 /// the same measurement [`switch_width`] makes. A bar laid out at this width gives each option its
 /// label's room exactly; a wider one gives the last option the rest.
 pub fn bar_width(p: &mut Painter, labels: &[&str]) -> f32 {
-    labels
-        .iter()
-        .map(|l| p.measure(Face::Semibold, SEGMENT_TEXT, l) + 2.0 * SEGMENT_PAD)
-        .sum()
+    bar_width_with(p, &plain(labels))
 }
 
-/// The rectangle of each segment of a switch that fills `r`, from `widths`, left to right. Each
+/// The gap between an option's label and its count.
+const COUNT_GAP: f32 = 6.0;
+/// How much of the label's ink the count keeps: 80 %, the rest mixed toward the backdrop.
+const COUNT_FADE: f32 = 0.2;
+/// The contrast a count's ink keeps against its backdrop where 80 % would fall below it (WCAG AA
+/// for body text).
+const COUNT_CONTRAST: f32 = 4.5;
+
+/// One option of a selector bar: a label and, optionally, a count shown after it ("Apps 27").
+///
+/// The label is the option's name; the count is not part of it. An application gives the label
+/// to the accessibility layer as the tab's name and [`Segment::count_text`] as its description
+/// (see `a11y::tab`), so a reader says "Apps" and then "27" and not one string.
+///
+/// The count is never capped: 100 000 shows as "100,000", not "99+" as a small badge does. Its
+/// figures are not tabular (the painter has no OpenType features); the option keeps room for
+/// every digit of the count at the width of the widest digit of the face, so the bar's width is
+/// a function of the count's number of digits and changes only when that does (9 to 10, not 11
+/// to 12). The fields are private; build one with [`Segment::new`] or `Segment::from(label)`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Segment<'a> {
+    label: &'a str,
+    count: Option<u64>,
+}
+
+impl<'a> Segment<'a> {
+    /// An option with this label and no count.
+    pub fn new(label: &'a str) -> Self {
+        Segment { label, count: None }
+    }
+
+    /// The same option showing `n` after its label.
+    pub fn with_count(self, n: u64) -> Self {
+        Segment {
+            count: Some(n),
+            ..self
+        }
+    }
+
+    /// The label.
+    pub fn label(&self) -> &'a str {
+        self.label
+    }
+
+    /// The count, if there is one.
+    pub fn count(&self) -> Option<u64> {
+        self.count
+    }
+
+    /// The count as it is drawn ([`mdshared_app::fmt::count`]: "27", "1,284"), for the
+    /// application to give as the tab's description. `None` without a count.
+    pub fn count_text(&self) -> Option<String> {
+        self.count.map(mdshared_app::fmt::count)
+    }
+}
+
+impl<'a> From<&'a str> for Segment<'a> {
+    fn from(label: &'a str) -> Self {
+        Segment::new(label)
+    }
+}
+
+/// Labels as options without counts: how the `&str` functions reach the `_with` ones.
+fn plain<'a>(labels: &[&'a str]) -> Vec<Segment<'a>> {
+    labels.iter().map(|l| Segment::from(*l)).collect()
+}
+
+/// The width an option's count takes: its text with every digit as wide as the widest digit of
+/// the interface face. The figures are not tabular; this keeps the width a function of the
+/// digit count.
+fn count_slot(p: &mut Painter, text: &str) -> f32 {
+    let widest = ('0'..='9')
+        .map(|d| (d, p.measure(Face::Ui, SEGMENT_TEXT, &d.to_string())))
+        .fold(('0', f32::MIN), |a, b| if b.1 > a.1 { b } else { a })
+        .0;
+    let slot: String = text
+        .chars()
+        .map(|c| if c.is_ascii_digit() { widest } else { c })
+        .collect();
+    p.measure(Face::Ui, SEGMENT_TEXT, &slot)
+}
+
+/// The width of each option: the label in the semibold face plus [`SEGMENT_PAD`] on each side,
+/// and with a count the gap and the count's slot. The one place the width is computed.
+fn widths(p: &mut Painter, segs: &[Segment]) -> Vec<f32> {
+    segs.iter()
+        .map(|s| {
+            let mut w = p.measure(Face::Semibold, SEGMENT_TEXT, s.label) + 2.0 * SEGMENT_PAD;
+            if let Some(text) = s.count_text() {
+                w += COUNT_GAP + count_slot(p, &text);
+            }
+            w
+        })
+        .collect()
+}
+
+/// The ink of a count: the label's `ink` 80 % strong over `ground`, moved back toward the
+/// label's ink by the least that reaches 4.5:1 where 80 % would not. A label that does not reach
+/// 4.5:1 itself gives its own ink.
+fn count_ink(ink: Rgb, ground: Rgb) -> Rgb {
+    let faded = mix(ink, ground, COUNT_FADE);
+    if contrast(ink, ground) < COUNT_CONTRAST {
+        return ink;
+    }
+    if contrast(faded, ground) >= COUNT_CONTRAST {
+        return faded;
+    }
+    // The contrast falls as the mix grows: the largest mix that still reaches it, by halving.
+    let (mut lo, mut hi) = (0.0f32, COUNT_FADE);
+    for _ in 0..16 {
+        let mid = (lo + hi) / 2.0;
+        if contrast(mix(ink, ground, mid), ground) >= COUNT_CONTRAST {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    mix(ink, ground, lo)
+}
+
+/// One option's text in `seg`. Without a count it is exactly `text_center` of the label. With
+/// one, the label and count are centred as a pair; when they do not fit, the label is elided
+/// first and the count kept; when even an ellipsis does not fit before the count, the count
+/// goes and the label is centred alone.
+fn draw_one(p: &mut Painter, face: Face, seg: Rect, s: &Segment, ink: Rgb, count: Rgb) {
+    let Some(text) = s.count_text() else {
+        p.text_center(face, SEGMENT_TEXT, seg, s.label, ink);
+        return;
+    };
+    let slot = count_slot(p, &text);
+    let lw = p.measure(face, SEGMENT_TEXT, s.label);
+    let (x0, label_room) = if lw + COUNT_GAP + slot <= seg.w {
+        (seg.x + (seg.w - (lw + COUNT_GAP + slot)) / 2.0, lw)
+    } else {
+        let room = seg.w - COUNT_GAP - slot;
+        if room.is_nan() || room < p.measure(face, SEGMENT_TEXT, "\u{2026}") {
+            p.text_center(face, SEGMENT_TEXT, seg, s.label, ink);
+            return;
+        }
+        (seg.x, room)
+    };
+    let cy = seg.cy();
+    let drawn = p.text(face, SEGMENT_TEXT, x0, cy, s.label, ink, label_room);
+    let x = if label_room == lw {
+        x0 + lw
+    } else {
+        x0 + drawn
+    };
+    p.text(
+        Face::Ui,
+        SEGMENT_TEXT,
+        x + COUNT_GAP,
+        cy,
+        &text,
+        count,
+        slot,
+    );
+}
+
+/// [`bar_width`] for options that may carry a count: each option's label plus [`SEGMENT_PAD`] on
+/// each side, and for an option with a count also a gap of 6 px and room for the count (see
+/// [`Segment`]). With no counts it is exactly [`bar_width`].
+pub fn bar_width_with(p: &mut Painter, segments: &[Segment]) -> f32 {
+    widths(p, segments).iter().sum()
+}
+
+/// [`selector_rects`] for options that may carry a count: [`segment_rects`] over the options'
+/// own widths, counts included. With no counts it is exactly [`selector_rects`].
+pub fn selector_rects_with(p: &mut Painter, r: Rect, segments: &[Segment]) -> Vec<Rect> {
+    let widths = widths(p, segments);
+    segment_rects(r, &widths)
+}
+
+/// [`draw_selector`] for options that may carry a count. The count follows the label after a
+/// gap of 6 px, in the regular face, in 80 % of the label's ink (mixed toward what is behind it,
+/// and moved back toward the label's ink where that would fall under 4.5:1 contrast), written as
+/// [`mdshared_app::fmt::count`] does and never capped. Label and count are centred as a pair;
+/// when the option is too narrow the label is elided first and the count kept, and when not
+/// even an ellipsis and the count fit, the count goes. Returns the options' rectangles, as
+/// [`selector_rects_with`] gives them. With no counts it draws exactly [`draw_selector`].
+pub fn draw_selector_with(
+    p: &mut Painter,
+    pal: &Palette,
+    r: Rect,
+    segments: &[Segment],
+    selected: Option<usize>,
+    hovered: Option<usize>,
+) -> Vec<Rect> {
+    draw_bar(p, pal, r, segments, selected, hovered)
+}
+
+/// [`draw_selector_animated`] for options that may carry a count: the count's ink follows the
+/// label's through the slide and the hover fade. At rest it draws exactly
+/// [`draw_selector_with`], and so on every frame under reduced motion.
+#[allow(clippy::too_many_arguments)] // the arguments of `draw_selector_with`, the animator and a name
+pub fn draw_selector_animated_with(
+    p: &mut Painter,
+    pal: &Palette,
+    anim: &mut Animator,
+    id: impl AsId,
+    r: Rect,
+    segments: &[Segment],
+    selected: Option<usize>,
+    hovered: Option<usize>,
+) -> Vec<Rect> {
+    draw_bar_animated(p, pal, anim, Id::new(id), r, segments, selected, hovered)
+}
+
+/// The rectangle of each segment of a switch that fills
+/// `r`, from `widths`, left to right. Each
 /// segment is as wide as its width and the last one takes whatever is left, so the rectangles
 /// tile `r` with no gap and no overlap; a width past the right edge leaves the segments after it
 /// empty. It lays out and measures nothing, so it can be asked again without a painter.
@@ -78,11 +289,7 @@ pub fn segment_at(rects: &[Rect], x: f32, y: f32) -> Option<usize> {
 ///
 /// No labels give no rectangles. This is the list an accessibility layer reports a tab item for.
 pub fn selector_rects(p: &mut Painter, r: Rect, labels: &[&str]) -> Vec<Rect> {
-    let widths: Vec<f32> = labels
-        .iter()
-        .map(|l| p.measure(Face::Semibold, SEGMENT_TEXT, l) + 2.0 * SEGMENT_PAD)
-        .collect();
-    segment_rects(r, &widths)
+    selector_rects_with(p, r, &plain(labels))
 }
 
 /// Which option of a selector bar a point falls in, or `None` outside it. The options tile the
@@ -146,7 +353,7 @@ pub fn draw_segments(
     selected: Option<usize>,
     hovered: Option<usize>,
 ) -> Vec<Rect> {
-    draw_bar(p, pal, r, labels, selected, hovered)
+    draw_bar(p, pal, r, &plain(labels), selected, hovered)
 }
 
 /// [`draw_segments`] for any number of options: the same frame, the same chosen and hovered
@@ -166,7 +373,7 @@ pub fn draw_selector(
     selected: Option<usize>,
     hovered: Option<usize>,
 ) -> Vec<Rect> {
-    draw_bar(p, pal, r, labels, selected, hovered)
+    draw_bar(p, pal, r, &plain(labels), selected, hovered)
 }
 
 /// [`draw_segments_animated`] for any number of options: the accent fill slides from the option
@@ -192,7 +399,16 @@ pub fn draw_selector_animated(
     selected: Option<usize>,
     hovered: Option<usize>,
 ) -> Vec<Rect> {
-    draw_bar_animated(p, pal, anim, Id::new(id), r, labels, selected, hovered)
+    draw_bar_animated(
+        p,
+        pal,
+        anim,
+        Id::new(id),
+        r,
+        &plain(labels),
+        selected,
+        hovered,
+    )
 }
 
 /// The pixels both plain drawings make: a switch and a selector bar look the same.
@@ -200,28 +416,28 @@ fn draw_bar(
     p: &mut Painter,
     pal: &Palette,
     r: Rect,
-    labels: &[&str],
+    segs: &[Segment],
     selected: Option<usize>,
     hovered: Option<usize>,
 ) -> Vec<Rect> {
-    if labels.is_empty() {
+    if segs.is_empty() {
         return Vec::new();
     }
-    let widths: Vec<f32> = labels
-        .iter()
-        .map(|l| p.measure(Face::Semibold, SEGMENT_TEXT, l) + 2.0 * SEGMENT_PAD)
-        .collect();
+    let widths = widths(p, segs);
     let rects = segment_rects(r, &widths);
     p.frame(r, 6.0, pal.popup, pal.popup_line);
-    for (k, (label, seg)) in labels.iter().zip(&rects).enumerate() {
+    for (k, (s, seg)) in segs.iter().zip(&rects).enumerate() {
         if selected == Some(k) {
             p.rbox(seg.inset(1.0), 5.0, pal.accent);
-            p.text_center(Face::Semibold, SEGMENT_TEXT, *seg, label, pal.on_accent);
+            let count = count_ink(pal.on_accent, pal.accent);
+            draw_one(p, Face::Semibold, *seg, s, pal.on_accent, count);
         } else {
+            let mut ground = pal.popup;
             if hovered == Some(k) {
                 p.rbox(seg.inset(1.0), 5.0, pal.hover);
+                ground = pal.hover;
             }
-            p.text_center(Face::Ui, SEGMENT_TEXT, *seg, label, pal.text);
+            draw_one(p, Face::Ui, *seg, s, pal.text, count_ink(pal.text, ground));
         }
     }
     rects
@@ -251,7 +467,16 @@ pub fn draw_segments_animated(
     selected: Option<usize>,
     hovered: Option<usize>,
 ) -> Vec<Rect> {
-    draw_bar_animated(p, pal, anim, Id::new(id), r, labels, selected, hovered)
+    draw_bar_animated(
+        p,
+        pal,
+        anim,
+        Id::new(id),
+        r,
+        &plain(labels),
+        selected,
+        hovered,
+    )
 }
 
 /// The moving pixels both animated drawings make.
@@ -262,25 +487,24 @@ fn draw_bar_animated(
     anim: &mut Animator,
     id: Id,
     r: Rect,
-    labels: &[&str],
+    segs: &[Segment],
     selected: Option<usize>,
     hovered: Option<usize>,
 ) -> Vec<Rect> {
-    if labels.is_empty() {
+    if segs.is_empty() {
         return Vec::new();
     }
-    let widths: Vec<f32> = labels
-        .iter()
-        .map(|l| p.measure(Face::Semibold, SEGMENT_TEXT, l) + 2.0 * SEGMENT_PAD)
-        .collect();
+    let widths = widths(p, segs);
     let rects = segment_rects(r, &widths);
     p.frame(r, 6.0, pal.popup, pal.popup_line);
+    let mut hovers = Vec::with_capacity(rects.len());
     for (k, seg) in rects.iter().enumerate() {
         let on = hovered == Some(k) && selected != Some(k);
         let hover = anim.toggle(id.with(("hover", k)), on, fluent::FADE);
         if hover > 0.0 {
             p.rbox_a(seg.inset(1.0), 5.0, pal.hover, hover);
         }
+        hovers.push(hover);
     }
     // The fill: how much of it is there, and where, as an offset from the switch's corner.
     let chosen = selected.filter(|&k| k < rects.len());
@@ -304,7 +528,7 @@ fn draw_bar_animated(
     if let Some(fill) = fill {
         p.rbox_a(fill, 5.0, pal.accent, there);
     }
-    for (label, seg) in labels.iter().zip(&rects) {
+    for ((s, seg), hover) in segs.iter().zip(&rects).zip(hovers) {
         // How much of this segment the fill covers, and how solid the fill is.
         let covered = fill.map_or(0.0, |f| {
             let inner = seg.inset(1.0);
@@ -321,7 +545,8 @@ fn draw_bar_animated(
             Face::Ui
         };
         let colour = mix(pal.text, pal.on_accent, covered);
-        p.text_center(face, SEGMENT_TEXT, *seg, label, colour);
+        let ground = mix(mix(pal.popup, pal.hover, hover), pal.accent, covered);
+        draw_one(p, face, *seg, s, colour, count_ink(colour, ground));
     }
     rects
 }
@@ -329,6 +554,10 @@ fn draw_bar_animated(
 #[cfg(test)]
 #[path = "segments_tests.rs"]
 mod selector_tests;
+
+#[cfg(test)]
+#[path = "segments_count_tests.rs"]
+mod count_tests;
 
 #[cfg(test)]
 mod tests {
