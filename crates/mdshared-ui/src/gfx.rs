@@ -19,6 +19,7 @@ mod painted;
 mod rich;
 mod rounding;
 mod shapes;
+mod shaping;
 pub(crate) use painted::prepare_image;
 pub use shapes::{Along, Path};
 mod shadow_scale;
