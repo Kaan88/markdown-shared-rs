@@ -24,7 +24,8 @@
 //!
 //! The ends of a selection are a piece's key and a byte in it. One click puts the caret at the
 //! nearest character edge of the piece under the pointer, two select a word, three the line
-//! between line breaks, and Shift extends from the anchor. A drag runs from the press to the
+//! between line breaks, and Shift extends from the anchor. A drag after a multiple click extends
+//! by whole words or logical lines. A drag runs from the press to the
 //! piece under the pointer, or to the nearest one when the pointer is between pieces (nearest by
 //! the vertical gap, then the horizontal gap), so a drag past the last line lands on the last
 //! piece. The pieces between the two ends in the flow's order are selected whole.
@@ -42,8 +43,8 @@
 //! # Links and controls
 //!
 //! A link ([`Span`]) is hit anywhere its text is, on every line it wraps over. A press on one
-//! arms it for a single click without Shift, and still places the caret; the arm drops when the
-//! pointer leaves the link or the drag selects something, and a release on the armed link answers
+//! arms it for a single click without Shift, and still places the caret; movement of at most four
+//! logical pixels remains a click, and further movement begins a selection drag. A release answers
 //! [`Outcome::Activated`]: the click-or-drag rule of [`propgrid`](crate::propgrid). A press on an
 //! enabled control (a piece made with [`Piece::control`]) arms it, leaves the selection alone and
 //! starts no drag; a release on it activates. A press on either focuses it, and
@@ -60,7 +61,9 @@
 //! Each is scrolled by the wheel ([`wheel`](RichView::wheel)), which takes what the scroller can
 //! use and gives back the rest, so a row inside a scrolling transcript scrolls it when its own
 //! scrollers cannot. The point of every press and drag is in the flow's coordinates, and the
-//! scroll offset is added where a piece sits in a scroller.
+//! scroll offset is added where a piece sits in a scroller. Reads clamp it to the current range
+//! without changing the view. Call [`relayout`](RichView::relayout) when its size or extent
+//! changes to persist that clamp; input events also reconcile it.
 //!
 //! An overflowing scroller has a bar ([`scroll::BarPointer`](crate::scroll::BarPointer): a
 //! thumb that is dragged, a track that pages and repeats while held). The band the bar stands in
@@ -150,6 +153,8 @@ struct Drag {
     scroller: Option<u64>,
     /// Where the pointer was last seen, for the scrolling a drag past a scroller's edge does.
     at: (f32, f32),
+    start: (f32, f32),
+    clicks: u32,
 }
 
 /// The model of one row of rich, selectable text. See the [module](self) for what it does and
@@ -413,8 +418,9 @@ impl RichView {
         self.focused = target;
     }
 
-    /// How far the scroller `id` is scrolled, as last set or moved (not held to the content a
-    /// later flow gives it: the flow's own clamp does that when it is read).
+    /// The saved offset of scroller `id`, as last set, moved or reconciled by
+    /// [`relayout`](Self::relayout) or an input event. Drawing and hit testing clamp this value
+    /// to the current flow without changing the saved value.
     pub fn offset(&self, scroller: u64) -> f32 {
         self.offsets
             .iter()
@@ -554,9 +560,14 @@ impl RichView {
 
     // ---- events ---------------------------------------------------------------------------
 
-    /// Drops what the flow no longer has: a selection whose piece is gone, an arm on a link that
-    /// is not there.
+    /// Clamps saved scroller offsets to this flow and drops what it no longer has: a selection
+    /// whose piece is gone, or an arm on a link that is not there.
     fn sync(&mut self, flow: &Flow) {
+        for (id, offset) in &mut self.offsets {
+            if let Some(scroller) = flow.scrollers.iter().find(|sc| sc.id == *id) {
+                *offset = offset.min(scroller.max_offset());
+            }
+        }
         if self.anchor.is_some() && self.ordered(flow).is_none() {
             self.clear_selection();
         }
@@ -570,6 +581,14 @@ impl RichView {
         {
             self.arm = None;
         }
+    }
+
+    /// Persists the offsets clamped to this layout's scroller sizes and content extents.
+    /// Drawing and hit testing use clamped values without changing this view. Call this on
+    /// relayout to keep them if content grows again. Events also reconcile the offsets. A
+    /// missing scroller retains its offset so it can return later.
+    pub fn relayout(&mut self, flow: &Flow) {
+        self.sync(flow);
     }
 
     /// A press of the main button at `(x, y)` in the flow's coordinates. `clicks` counts the
@@ -641,6 +660,12 @@ impl RichView {
             self.anchor = Some((piece.key, unit.start));
             self.caret = Some((piece.key, unit.end));
             self.unit = Some((piece.key, unit));
+            self.drag = Some(Drag {
+                scroller: piece.scroller,
+                at: (x, y),
+                start: (x, y),
+                clicks,
+            });
             return Outcome::Redraw;
         }
         let at = hit(&lines, text, lx, ly);
@@ -662,6 +687,8 @@ impl RichView {
         self.drag = Some(Drag {
             scroller: piece.scroller,
             at: (x, y),
+            start: (x, y),
+            clicks: 1,
         });
         Outcome::Redraw
     }
@@ -718,7 +745,7 @@ impl RichView {
     }
 
     /// The pointer moved to `(x, y)`: it updates the hovered link or control, extends a held
-    /// drag, and drops an armed link the pointer has left or the drag has selected from.
+    /// drag, and drops an armed link after the pointer moves more than four logical pixels.
     pub fn pointer_move(&mut self, flow: &Flow, x: f32, y: f32, now: Instant) -> Outcome {
         if !flow.usable() || !x.is_finite() || !y.is_finite() {
             return Outcome::Unused;
@@ -730,6 +757,18 @@ impl RichView {
         }
         self.hovered = self.target_at(flow, x, y);
         if let Some(drag) = self.drag {
+            if matches!(self.arm, Some(Target::Link { .. }))
+                && (x - drag.start.0).hypot(y - drag.start.1) <= 4.0
+            {
+                return if before != self.moved_state() {
+                    Outcome::Redraw
+                } else {
+                    Outcome::Taken
+                };
+            }
+            if matches!(self.arm, Some(Target::Link { .. })) {
+                self.arm = None;
+            }
             self.extend_drag(flow, drag.scroller, x, y);
             let previous = self.edge_side(flow, drag);
             let drag = Drag { at: (x, y), ..drag };
@@ -763,12 +802,14 @@ impl RichView {
         Option<Target>,
         Option<Target>,
         Option<End>,
+        Option<End>,
         Vec<(u64, f32)>,
         (bool, bool),
     ) {
         (
             self.hovered,
             self.arm,
+            self.anchor,
             self.caret,
             self.offsets.clone(),
             self.bar.active(),
@@ -782,6 +823,8 @@ impl RichView {
             Drag {
                 scroller,
                 at: (x, y),
+                start: (x, y),
+                clicks: 1,
             },
             x,
             y,
@@ -791,27 +834,56 @@ impl RichView {
         let origin = self.geo(flow).placed(i).map_or((0.0, 0.0), |p| p.origin);
         let piece = &flow.pieces[i];
         let lines = piece.lines(flow.scale);
-        let at = hit(&lines, piece.str(), x - origin.0, y - origin.1);
+        let lx = x - origin.0;
+        let ly = y - origin.1;
+        let clicks = self.drag.map_or(1, |d| d.clicks);
+        let at = if clicks >= 2 {
+            let at = char_at(&lines, piece.str(), lx, ly);
+            let range = if clicks >= 3 {
+                logical_line(piece.str(), at)
+            } else {
+                word_at(piece.str(), at, &edge_table(&lines, piece.str()))
+            };
+            let anchor = self
+                .unit
+                .as_ref()
+                .and_then(|(key, r)| flow.index_of(*key).map(|j| (j, r.start)));
+            if anchor.is_some_and(|a| (i, range.start) < a) {
+                range.start
+            } else {
+                range.end
+            }
+        } else {
+            hit(&lines, piece.str(), lx, ly)
+        };
         self.extend_to(flow, i, at);
     }
 
-    /// The main button went up at `(x, y)`: ends a drag, and activates the link or control the
-    /// press armed when the pointer is still on it (a link also needs the selection to be
-    /// empty).
+    /// The main button went up at `(x, y)`: ends a drag, and activates an armed link within four
+    /// logical pixels of its press when the press point still hits it in this flow, or an armed
+    /// control when the pointer is still on it.
     pub fn release(&mut self, flow: &Flow, x: f32, y: f32) -> Outcome {
-        let held = self.drag.take().is_some();
+        let drag = self.drag.take();
+        let held = drag.is_some();
         let arm = self.arm.take();
         self.edge = None;
         if !flow.usable() || !x.is_finite() || !y.is_finite() {
             self.bar.cancel();
             return Outcome::Unused;
         }
+        self.sync(flow);
         if let Some(outcome) = self.bar_release(flow, x, y) {
             return outcome;
         }
         if let Some(t) = arm
             && self.alive(flow, t)
-            && self.target_at(flow, x, y) == Some(t)
+            && match t {
+                Target::Link { .. } => drag.is_some_and(|d| {
+                    (x - d.start.0).hypot(y - d.start.1) <= 4.0
+                        && self.target_at(flow, d.start.0, d.start.1) == Some(t)
+                }),
+                Target::Control { .. } => self.target_at(flow, x, y) == Some(t),
+            }
             && (matches!(t, Target::Control { .. }) || !self.has_selection())
         {
             self.focused = Some(t);
@@ -853,6 +925,7 @@ impl RichView {
         if mods.alt || !flow.usable() {
             return Outcome::Unused;
         }
+        self.sync(flow);
         match key {
             KeyName::Char('c') if mods.ctrl => {
                 let text = self.selected_text(flow);
@@ -894,7 +967,8 @@ impl RichView {
     /// `(0, dy)` of the rest; a down scroller takes the vertical part only when it moves,
     /// otherwise the whole turn is the rest. Anywhere else, and over a scroller that fits, the
     /// whole turn is the rest, for the caller to scroll the transcript with. A turn that is not
-    /// a number is nothing.
+    /// a number is nothing. A [`Feed`](crate::feed::Feed) takes the vertical remainder as
+    /// `feed.scroll_by(-f64::from(rest.1))`: the host's wheel sign is positive toward the top.
     pub fn wheel(&mut self, flow: &Flow, x: f32, y: f32, dx: f32, dy: f32, shift: bool) -> Wheeled {
         let clean = |v: f32| if v.is_finite() { v } else { 0.0 };
         let (dx, dy) = (clean(dx), clean(dy));
@@ -905,6 +979,7 @@ impl RichView {
         if !flow.usable() || !x.is_finite() || !y.is_finite() {
             return all;
         }
+        self.sync(flow);
         let Some(sc) = self.geo(flow).scroller_at(x, y).filter(|s| s.overflows()) else {
             return all;
         };

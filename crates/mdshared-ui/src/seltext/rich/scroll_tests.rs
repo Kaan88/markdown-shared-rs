@@ -387,3 +387,80 @@ fn a_seeded_random_sequence_keeps_the_selection_inside_the_text() {
         }
     }
 }
+
+#[test]
+fn relayout_clamps_a_saved_scroller_offset_before_content_grows_again() {
+    let mut v = RichView::new();
+    v.set_offset(9, 150.0);
+    let text = Para::new("plain text", None, 1.0);
+    let pieces = [text.piece(1, 0.0, 0.0)];
+    let narrow = [Scroller::across(9, Rect::new(0.0, 0.0, 100.0, 40.0), 300.0)];
+    let wide = [Scroller::across(9, Rect::new(0.0, 0.0, 250.0, 40.0), 300.0)];
+    let flow = Flow::new(1.0, &pieces).scrollers(&wide);
+    v.relayout(&flow);
+    assert_eq!(v.offset(9), 50.0);
+    let flow = Flow::new(1.0, &pieces).scrollers(&narrow);
+    assert_eq!(v.geo(&flow).offset(&narrow[0]), 50.0);
+}
+
+#[test]
+fn wheel_remainder_scrolls_a_feed_up_over_text_and_a_code_edge() {
+    let mut feed = crate::feed::Feed::new(100.0);
+    feed.push(500.0);
+    let mut view = RichView::new();
+    let text = Para::new("plain text", None, 1.0);
+    let code = Para::new("a long code block", None, 1.0);
+    let pieces = [
+        text.piece(1, 0.0, 0.0),
+        code.piece(2, 0.0, 0.0).in_scroller(9),
+    ];
+    let scrollers = [Scroller::across(
+        9,
+        Rect::new(0.0, 40.0, 100.0, 40.0),
+        300.0,
+    )];
+    let flow = Flow::new(1.0, &pieces).scrollers(&scrollers);
+    for y in [10.0, 45.0] {
+        feed.jump_to_latest();
+        let before = feed.scroll();
+        let rest = view.wheel(&flow, 10.0, y, 0.0, 30.0, false).rest;
+        feed.scroll_by(-f64::from(rest.1));
+        assert_eq!(feed.scroll(), before - 30.0);
+    }
+}
+
+#[test]
+fn input_reconciles_stale_offsets_before_the_content_grows() {
+    let pieces = [];
+    let small = [Scroller::across(9, Rect::new(0.0, 0.0, 250.0, 40.0), 300.0)];
+    let flow = Flow::new(1.0, &pieces).scrollers(&small);
+    for event in 0..3 {
+        let mut view = RichView::new();
+        view.set_offset(9, 150.0);
+        match event {
+            0 => {
+                view.wheel(&flow, 1.0, 1.0, 0.0, 0.0, false);
+            }
+            1 => {
+                view.pointer_move(&flow, 1.0, 1.0, now());
+            }
+            _ => {
+                view.key(&flow, &KeyName::Enter, Mods::default());
+            }
+        }
+        assert_eq!(view.offset(9), 50.0);
+    }
+}
+
+#[test]
+fn review_followup_an_unusable_flow_does_not_change_state_on_wheel() {
+    let pieces = [];
+    let scrollers = [Scroller::across(9, Rect::new(0.0, 0.0, 250.0, 40.0), 300.0)];
+    let flow = Flow::new(0.0, &pieces).scrollers(&scrollers);
+    let mut view = RichView::new();
+    view.set_offset(9, 150.0);
+    let before = view.clone();
+    let result = view.wheel(&flow, 1.0, 1.0, 0.0, 30.0, false);
+    assert_eq!(result.rest, (0.0, 30.0));
+    assert_eq!(view, before);
+}

@@ -786,3 +786,66 @@ fn nonsense_input_gives_unused_and_never_panics() {
     w.set_offset(5, -4.0);
     assert_eq!(w.offset(5), 0.0);
 }
+
+#[test]
+fn link_jitter_under_four_logical_pixels_still_activates() {
+    for scale in SCALES {
+        let p = Para::new("a linked phrase", None, scale);
+        let spans = [Span::new(2..8, 4)];
+        let pieces = [p.piece(1, 0.0, 0.0).links(&spans)];
+        let flow = Flow::new(scale, &pieces);
+        let mut v = RichView::new();
+        let (before, y) = p.at(3);
+        let (edge, _) = p.at(4);
+        let x = (before + edge) / 2.0 - 1.0;
+        v.press(&flow, x, y, Mods::default(), 1, now());
+        v.pointer_move(&flow, x + 3.0, y, now());
+        assert_eq!(
+            v.release(&flow, x + 3.0, y),
+            Outcome::Activated(Target::Link { piece: 1, id: 4 })
+        );
+        v.press(&flow, x, y, Mods::default(), 1, now());
+        v.pointer_move(&flow, x + 5.0, y, now());
+        v.pointer_move(&flow, x, y, now());
+        assert!(!matches!(v.release(&flow, x, y), Outcome::Activated(_)));
+    }
+}
+
+#[test]
+fn dragging_a_multiple_click_extends_whole_units_and_handles_release() {
+    let p = Para::new("alpha beta gamma\ndelta epsilon", Some(300.0), 1.0);
+    let pieces = [p.piece(7, 0.0, 0.0)];
+    let flow = Flow::new(1.0, &pieces);
+    let mut v = RichView::new();
+    let a = p.mid(7);
+    let b = p.mid(13);
+    v.press(&flow, a.0, a.1, Mods::default(), 2, now());
+    v.pointer_move(&flow, b.0, b.1, now());
+    assert_eq!(v.selected_text(&flow), "beta gamma");
+    assert!(v.release(&flow, b.0, b.1).taken());
+    let before = p.mid(2);
+    v.press(&flow, a.0, a.1, Mods::default(), 2, now());
+    v.pointer_move(&flow, before.0, before.1, now());
+    assert_eq!(v.selected_text(&flow), "alpha beta");
+    assert!(v.release(&flow, before.0, before.1).taken());
+    let b = p.mid(20);
+    v.press(&flow, a.0, a.1, Mods::default(), 3, now());
+    v.pointer_move(&flow, b.0, b.1, now());
+    assert_eq!(v.selected_text(&flow), "alpha beta gamma\ndelta epsilon");
+    assert!(v.release(&flow, b.0, b.1).taken());
+}
+
+#[test]
+fn review_followup_a_link_moved_after_press_does_not_activate() {
+    let p = Para::new("a linked phrase", None, 1.0);
+    let spans = [Span::new(2..8, 4)];
+    let initial = [p.piece(1, 0.0, 0.0).links(&spans)];
+    let moved = [p.piece(1, 100.0, 0.0).links(&spans)];
+    let mut view = RichView::new();
+    let (x, y) = p.mid(4);
+    view.press(&Flow::new(1.0, &initial), x, y, Mods::default(), 1, now());
+    assert!(!matches!(
+        view.release(&Flow::new(1.0, &moved), x, y),
+        Outcome::Activated(_)
+    ));
+}

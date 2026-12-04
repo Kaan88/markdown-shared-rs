@@ -63,6 +63,9 @@ requests adding different features do not touch the same lines.
 - [f1-dir-listing.md](features/f1-dir-listing.md): A folder's entries as a file manager's list (`dirlist`)
 - [f2-dirwatch.md](features/f2-dirwatch.md): A watcher that says what changed (`dirwatch`)
 - [fable-d-review-fixes.md](features/fable-d-review-fixes.md): Property-grid, submenu, updater and library-pinning review fixes
+- [fable-f-end-tolerance.md](features/fable-f-end-tolerance.md): Feed keeps following within the half-pixel end tolerance
+- [fable-f-follow-up.md](features/fable-f-follow-up.md): Feed reattachment and RichView input review fixes
+- [fable-f-rich-feed.md](features/fable-f-rich-feed.md): RichView and Feed review fixes and wheel hand-off
 - [field-early-keys-and-blink.md](features/field-early-keys-and-blink.md): Input before a field's first draw, and the caret blink of a field drawn without `Cx`
 - [focus-g-inner-glow.md](features/focus-g-inner-glow.md): The default focus look of text fields: accent border and a 2 px inner glow (focus G)
 - [focus-pane-groups.md](features/focus-pane-groups.md): Pane groups: F6 between a window's panes (`focus`)
