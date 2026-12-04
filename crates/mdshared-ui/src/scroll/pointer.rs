@@ -323,9 +323,15 @@ pub struct BarPointer {
     delay: Duration,
     interval: Duration,
     overlap: f64,
+    /// The least a page moves, in px (1 unless `min_page` raised it).
+    least: f64,
     timer: &'static str,
     /// Whether the host timer is set, so that it is cancelled once.
     armed: bool,
+    /// A left press was taken elsewhere and is still down: the bars take no hover meanwhile.
+    elsewhere: bool,
+    /// A right or middle press was taken on a bar and its release is still to come.
+    other_down: bool,
 }
 
 impl Default for BarPointer {
@@ -345,8 +351,11 @@ impl BarPointer {
             delay: REPEAT_DELAY,
             interval: REPEAT_INTERVAL,
             overlap: 0.0,
+            least: 1.0,
             timer: BAR_TIMER,
             armed: false,
+            elsewhere: false,
+            other_down: false,
         }
     }
 
@@ -361,6 +370,13 @@ impl BarPointer {
     /// so a view smaller than the overlap still moves). Not a number or negative is 0.
     pub const fn overlap(mut self, px: f64) -> BarPointer {
         self.overlap = if px.is_finite() && px > 0.0 { px } else { 0.0 };
+        self
+    }
+
+    /// The least a page moves, in px (at least 1): [`ScrollArea`](crate::scrollarea::ScrollArea)
+    /// sets its line so that a track page is never less than Page Down.
+    pub(crate) const fn min_page(mut self, px: f64) -> BarPointer {
+        self.least = if px.is_finite() && px > 1.0 { px } else { 1.0 };
         self
     }
 
@@ -437,7 +453,9 @@ impl BarPointer {
     ) -> BarOutcome {
         self.held = None;
         self.deadline = None;
+        self.elsewhere = false;
         let Some(hit) = bar_at(bars, x, y) else {
+            self.elsewhere = true;
             return BarOutcome::default();
         };
         let bar = hit.bar();
@@ -460,7 +478,7 @@ impl BarPointer {
                     after,
                     at: (x, y),
                 });
-                self.deadline = Some(now + self.delay);
+                self.deadline = now.checked_add(self.delay);
                 let scrolled = self.page(vp, bar, after);
                 BarOutcome::new(true, true, scrolled)
             }
@@ -471,6 +489,23 @@ impl BarPointer {
     /// the bar never reaches the row under it, and nothing else happens.
     pub fn other_press(&self, bars: Bars, x: f32, y: f32) -> BarOutcome {
         BarOutcome::new(bar_at(bars, x, y).is_some(), false, false)
+    }
+
+    /// A press of another button, remembered: when it is on a bar, its release is the bar's
+    /// wherever it lands ([`other_release`](Self::other_release)), so a row under the pointer
+    /// does not act on a release whose press it never saw.
+    pub fn other_press_taken(&mut self, bars: Bars, x: f32, y: f32) -> BarOutcome {
+        let out = self.other_press(bars, x, y);
+        self.other_down = out.over;
+        out
+    }
+
+    /// The release of another button: `over` when its press was taken on a bar
+    /// ([`other_press_taken`](Self::other_press_taken)) wherever it lands, or when it is on a
+    /// bar now.
+    pub fn other_release(&mut self, bars: Bars, x: f32, y: f32) -> BarOutcome {
+        let taken = std::mem::take(&mut self.other_down);
+        BarOutcome::new(taken || bar_at(bars, x, y).is_some(), false, false)
     }
 
     /// The pointer moved to `(x, y)`.
@@ -521,6 +556,11 @@ impl BarPointer {
                 self.held = Some(Held::Track { bar, after, at });
                 BarOutcome::new(true, false, false)
             }
+            None if self.elsewhere => {
+                // Another widget holds the button: the bars stay out of it.
+                let changed = self.hovered.take().is_some();
+                BarOutcome::new(false, changed, false)
+            }
             None => {
                 let now = bar_at(bars, x, y).map(BarHit::bar);
                 let changed = now != self.hovered;
@@ -535,6 +575,7 @@ impl BarPointer {
     /// `changed`. When nothing was held (the press was somewhere else, or [`cancel`](Self::cancel)
     /// dropped it) the release is not the bars' and the answer is nothing.
     pub fn release(&mut self, bars: Bars, x: f32, y: f32) -> BarOutcome {
+        self.elsewhere = false;
         if self.held.take().is_none() {
             return BarOutcome::default();
         }
@@ -554,6 +595,8 @@ impl BarPointer {
     /// whether anything was dropped (draw again).
     pub fn cancel(&mut self) -> bool {
         let had = self.held.is_some() || self.hovered.is_some() || self.deadline.is_some();
+        self.elsewhere = false;
+        self.other_down = false;
         self.held = None;
         self.hovered = None;
         self.deadline = None;
@@ -587,7 +630,7 @@ impl BarPointer {
             self.deadline = None;
             return BarOutcome::new(true, false, false);
         }
-        self.deadline = Some(now + self.interval);
+        self.deadline = now.checked_add(self.interval);
         let scrolled = self.page(vp, bar, after);
         BarOutcome::new(true, scrolled, scrolled)
     }
@@ -597,7 +640,7 @@ impl BarPointer {
     fn page(&self, vp: &mut Viewport, bar: Bar, after: bool) -> bool {
         let view = along(vp.view, bar);
         let view = if view.is_finite() { view.max(0.0) } else { 0.0 };
-        let step = (view - self.overlap).max(1.0);
+        let step = (view - self.overlap).max(self.least);
         let to = along(vp.at(), bar) + if after { step } else { -step };
         set_along(vp, bar, to)
     }

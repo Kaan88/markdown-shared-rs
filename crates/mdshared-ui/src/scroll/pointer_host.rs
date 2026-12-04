@@ -69,10 +69,10 @@ impl BarPointer {
             Event::Release { x, y, button } if *button == Button::Left => {
                 self.release(bars, *x, *y)
             }
-            // A right or middle press, and its release, are the bar's when they are on it.
-            Event::Press { x, y, .. } | Event::Release { x, y, .. } => {
-                self.other_press(bars, *x, *y)
-            }
+            // A right or middle press is the bar's when it is on it, and so is its release,
+            // wherever that lands.
+            Event::Press { x, y, .. } => self.other_press_taken(bars, *x, *y),
+            Event::Release { x, y, .. } => self.other_release(bars, *x, *y),
             Event::PointerMove { x, y } => self.pointer_move(vp, bars, *x, *y),
             Event::PointerLeave => BarOutcome::new(false, self.leave(), false),
             Event::Focus(false) | Event::PressLost { .. } | Event::Scale(_) => {

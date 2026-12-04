@@ -265,6 +265,74 @@ fn a_scroll_areas_track_page_is_what_page_down_moves() {
 }
 
 #[test]
+fn a_default_scroll_area_is_a_new_one_and_pages_as_page_down_does() {
+    assert_eq!(ScrollArea::default(), ScrollArea::new());
+    for view in [200.0, 60.0, 40.0] {
+        let mut a = ScrollArea::default();
+        a.set_view((300.0, view));
+        // Narrow, so that only the vertical bar shows and the track is all there is.
+        a.set_content((100.0, 2000.0));
+        let mut keyed = a;
+        assert!(keyed.key(KeyName::PageDown, Mods::default()));
+        let area = Rect::new(0.0, 0.0, 300.0, view as f32);
+        let (_, after) = beside(a.bars(area), Bar::Down);
+        let out = a.pointer_press(area, after.0, after.1, t0());
+        assert!(out.scrolled, "view {view}");
+        assert_eq!(a.offset().1, keyed.offset().1, "view {view}");
+    }
+}
+
+#[test]
+fn a_timing_too_long_to_add_never_repeats_and_does_not_panic() {
+    let mut v = vp();
+    let (track, _) = down(bars_of(&v));
+    let bs = bars_of(&v);
+    let mut p = BarPointer::new().timing(Duration::MAX, Duration::MAX);
+    let now = t0();
+    let out = p.press(&mut v, bs, track.cx(), track.bottom() - 1.0, now);
+    assert!(out.scrolled);
+    let bs = bars_of(&v);
+    assert_eq!(
+        p.tick(&mut v, bs, now + Duration::from_secs(3600)),
+        BarOutcome::default()
+    );
+    // A zero delay with an interval too long repeats once and then not at all.
+    let mut p = BarPointer::new().timing(Duration::ZERO, Duration::MAX);
+    let bs = bars_of(&v);
+    let _ = p.press(&mut v, bs, track.cx(), track.bottom() - 1.0, now);
+    let bs = bars_of(&v);
+    let _ = p.tick(&mut v, bs, now);
+    let bs = bars_of(&v);
+    let _ = p.tick(&mut v, bs, now + Duration::from_secs(3600));
+}
+
+#[test]
+fn a_press_taken_elsewhere_keeps_the_bars_from_hovering_until_it_is_released() {
+    let mut v = vp();
+    let b = bars_of(&v);
+    let (x, y) = mid(down(b).1);
+    let mut p = BarPointer::new();
+    // Hovered, then a press elsewhere, then the pointer crosses the bar.
+    let _ = p.pointer_move(&mut v, b, x, y);
+    assert_eq!(p.hovered(), Some(Bar::Down));
+    let _ = p.press(&mut v, b, 1.0, 1.0, t0());
+    let out = p.pointer_move(&mut v, b, x, y);
+    assert!(!out.over && out.changed);
+    let out = p.pointer_move(&mut v, b, x, y);
+    assert_eq!(out, BarOutcome::default());
+    assert_eq!(p.hovered(), None);
+    assert_eq!(p.active(), (false, false));
+    // Released, the bar hovers again.
+    let _ = p.release(b, x, y);
+    let out = p.pointer_move(&mut v, b, x, y);
+    assert!(out.over && out.changed);
+    // A cancel ends it too.
+    let _ = p.press(&mut v, b, 1.0, 1.0, t0());
+    let _ = p.cancel();
+    assert!(p.pointer_move(&mut v, b, x, y).over);
+}
+
+#[test]
 fn a_held_track_waits_the_delay_then_repeats_at_the_interval() {
     let mut v = vp();
     let b = bars_of(&v);
@@ -616,7 +684,14 @@ const CARD_H: f32 = 120.0;
 /// Draws both bars active in a card `CARD_W` by `CARD_H` at the top left of an otherwise blank
 /// page, scrolled to `max` or not, and counts the device pixels that lie wholly outside the card
 /// with corners of `radius` and are not the page's colour.
-fn ink_outside_the_corners(radius: f32, ends: f32, dark: bool, scale: f32, at_end: bool) -> usize {
+fn ink_outside_the_corners(
+    radius: f32,
+    ends: f32,
+    dark: bool,
+    scale: f32,
+    at_end: bool,
+    active: bool,
+) -> usize {
     let pal = if dark { DARK } else { LIGHT };
     let card = Rect::new(0.0, 0.0, CARD_W, CARD_H);
     let mut v = Viewport::new((400.0, 800.0), (CARD_W as f64, CARD_H as f64));
@@ -631,7 +706,7 @@ fn ink_outside_the_corners(radius: f32, ends: f32, dark: bool, scale: f32, at_en
     {
         let mut gfx = Gfx::new();
         let mut p = Painter::new(&mut bmp, &mut gfx, scale);
-        draw_pair(&mut p, &pal, v.bars_inset(card, ends), (true, true));
+        draw_pair(&mut p, &pal, v.bars_inset(card, ends), (active, active));
     }
     let mut count = 0;
     for j in 0..h {
@@ -674,8 +749,20 @@ fn a_card_of_radius_12_keeps_every_bar_pixel_inside_its_corners() {
     for scale in [1.0, 1.5] {
         for dark in [false, true] {
             for at_end in [false, true] {
-                let n = ink_outside_the_corners(12.0, corner_ends(12.0), dark, scale, at_end);
-                assert_eq!(n, 0, "scale {scale}, dark {dark}, at the end {at_end}");
+                for active in [false, true] {
+                    let n = ink_outside_the_corners(
+                        12.0,
+                        corner_ends(12.0),
+                        dark,
+                        scale,
+                        at_end,
+                        active,
+                    );
+                    assert_eq!(
+                        n, 0,
+                        "scale {scale}, dark {dark}, at the end {at_end}, active {active}"
+                    );
+                }
             }
         }
     }
@@ -683,17 +770,17 @@ fn a_card_of_radius_12_keeps_every_bar_pixel_inside_its_corners() {
 
 #[test]
 fn a_card_of_radius_20_with_no_ends_has_bar_pixels_over_its_corners() {
-    // The same check, failing: it can tell. (At radius 12 the pill itself stays inside the arc
-    // with no ends; at 20 it does not.)
+    // The same check, failing: it can tell. (With no ends the 8 px active pill stays inside a
+    // radius-12 arc, but the 3 px thumb at rest does not quite; at 20 neither does.)
     for scale in [1.0, 1.5] {
         for dark in [false, true] {
             let bitten = [false, true]
                 .iter()
-                .map(|&at_end| ink_outside_the_corners(20.0, 0.0, dark, scale, at_end))
+                .map(|&at_end| ink_outside_the_corners(20.0, 0.0, dark, scale, at_end, true))
                 .sum::<usize>();
             assert!(bitten > 0, "scale {scale}, dark {dark}");
             // And with the ends for that radius it passes again.
-            let n = ink_outside_the_corners(20.0, corner_ends(20.0), dark, scale, true);
+            let n = ink_outside_the_corners(20.0, corner_ends(20.0), dark, scale, true, true);
             assert_eq!(n, 0);
         }
     }
@@ -942,9 +1029,10 @@ fn a_scroll_area_drags_pages_hovers_and_cancels_through_its_own_methods() {
     assert_eq!(b.bar_timer(), "area");
 }
 
+/// The events through a window host. Named `host` so CI's `host::` filter runs it.
 #[cfg(feature = "host")]
 #[path = "pointer_host_tests.rs"]
-mod hosted;
+mod host;
 
 #[path = "pointer_sheet_tests.rs"]
 mod sheet;

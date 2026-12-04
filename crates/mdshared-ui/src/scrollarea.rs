@@ -73,7 +73,7 @@ pub const LINE: f64 = 24.0;
 /// the view back in the moment it is told, and every answer is about the content as it is now.
 /// A size that is not finite is 0, a negative one is 0, and a component of an offset or a wheel
 /// that is not a number leaves that axis where it is.
-#[derive(Clone, Copy, PartialEq, Debug, Default)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 pub struct ScrollArea {
     viewport: Viewport,
     /// The hash of the focus (`Option<K>`) whose control was last revealed: `None` before the
@@ -84,6 +84,12 @@ pub struct ScrollArea {
     pointer: scroll::BarPointer,
     /// How far each bar stops short of the ends of its area (a card's corners); 0 for none.
     ends: f32,
+}
+
+impl Default for ScrollArea {
+    fn default() -> ScrollArea {
+        ScrollArea::new()
+    }
 }
 
 /// A number that is not negative, and 0 when it is not finite.
@@ -102,7 +108,7 @@ impl ScrollArea {
                 offset: (0.0, 0.0),
             },
             revealed: None,
-            pointer: scroll::BarPointer::new().overlap(LINE),
+            pointer: scroll::BarPointer::new().overlap(LINE).min_page(LINE),
             ends: 0.0,
         }
     }
@@ -496,13 +502,7 @@ impl Scrolled {
 /// ([`Viewport::bars`]). `active` is a bar being hovered or dragged, which draws it wider with a
 /// faint track. Nothing is drawn when the content fits both ways.
 pub fn draw_bars(p: &mut Painter, pal: &Palette, area: Rect, scroll: &ScrollArea, active: bool) {
-    let (down, across) = scroll.bars(area);
-    if let Some((track, thumb)) = down {
-        scroll::draw_scrollbar(p, pal, track, thumb, active);
-    }
-    if let Some((track, thumb)) = across {
-        scroll::draw_hscrollbar(p, pal, track, thumb, active);
-    }
+    scroll::draw_pair(p, pal, scroll.bars(area), (active, active));
 }
 
 /// [`draw_bars`] with motion: each bar widens and its track fades in over a few frames when it
@@ -518,14 +518,7 @@ pub fn draw_bars_animated(
     scroll: &ScrollArea,
     active: bool,
 ) {
-    let id = id.as_id();
-    let (down, across) = scroll.bars(area);
-    if let Some((track, thumb)) = down {
-        scroll::draw_scrollbar_animated(p, pal, anim, id.with("down"), track, thumb, active);
-    }
-    if let Some((track, thumb)) = across {
-        scroll::draw_hscrollbar_animated(p, pal, anim, id.with("across"), track, thumb, active);
-    }
+    scroll::draw_pair_animated(p, pal, anim, id, scroll.bars(area), (active, active));
 }
 
 /// [`draw_bars`] with the bars active as the pointer says: hovered or held, each its own

@@ -92,11 +92,20 @@ draw with `draw_bars_live_animated`. `examples/scroll_dialog.rs` does exactly th
 * The four private bars (`TextArea`, the palette, the plan list, the settings form) are not
   touched or unified. The hold-and-repeat could later serve `NumberBox`; no public helper was
   made for it.
-* The test of the card pixel check at radius 12 uses `corner_ends(12)`. With no ends at radius
-  12 the 8 px pill stays about 0.2 px inside the arc by arithmetic; a companion test shows the
-  check can fail by using radius 20 with no ends.
+* The test of the card pixel check at radius 12 uses `corner_ends(12)`, at rest and active.
+  With no ends at radius 12 the 8 px active pill stays about 0.2 px inside the arc by
+  arithmetic, but the 3 px thumb at rest pokes about 0.8 px past the corner, so ends 0 is not
+  enough there; a companion test shows the check can fail by using radius 20 with no ends.
+* A track page is the view less `LINE`, at least `LINE`, as Page Down is, for `ScrollArea`
+  (`ScrollArea::default()` is `new()`); a bare `BarPointer` floors at 1 px.
+* A right or middle press taken on a bar takes its release wherever it lands
+  (`other_press_taken`, `other_release`; `other_press` is unchanged). While a left press
+  taken elsewhere is down, the bars take no hover and answer `over` false.
+* A `timing` too long to add to the clock never repeats instead of panicking.
 
 ## Verified
+
+Run the specimen sheet with `cargo test -p mdshared-ui scroll_bar_pointer_sheet -- --ignored`.
 
 Tests in `scroll/pointer_tests.rs` (and `pointer_host_tests.rs` for the events): a thumb press
 keeps the offset bit for bit; a drag matches `offset_for_thumb` and `offset_for_hthumb` within

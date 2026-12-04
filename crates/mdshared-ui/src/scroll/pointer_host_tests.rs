@@ -139,3 +139,50 @@ fn a_scroll_area_routes_events_to_its_bars() {
     assert_eq!(a.dragging(), None);
     assert_eq!(a.bar_timer(), BAR_TIMER);
 }
+
+#[test]
+fn a_right_press_taken_on_the_bar_takes_its_release_wherever_it_lands() {
+    let mut v = vp();
+    let b = bars_of(&v);
+    let (x, y) = mid(down(b).1);
+    let mut p = BarPointer::new();
+    for button in [Button::Right, Button::Middle] {
+        let _ = p.route(&mut v, b, t0(), &press(x, y, button));
+        let out = p.route(
+            &mut v,
+            b,
+            t0(),
+            &Event::Release {
+                x: 5.0,
+                y: 5.0,
+                button,
+            },
+        );
+        assert!(out.over, "{button:?}");
+        // Taken once: the next release off the bar is not the bar's.
+        let out = p.route(
+            &mut v,
+            b,
+            t0(),
+            &Event::Release {
+                x: 5.0,
+                y: 5.0,
+                button,
+            },
+        );
+        assert!(!out.over);
+        // A press off the bar leaves its release to the row.
+        let _ = p.route(&mut v, b, t0(), &press(5.0, 5.0, button));
+        let out = p.route(
+            &mut v,
+            b,
+            t0(),
+            &Event::Release {
+                x: 5.0,
+                y: 5.0,
+                button,
+            },
+        );
+        assert!(!out.over);
+    }
+}

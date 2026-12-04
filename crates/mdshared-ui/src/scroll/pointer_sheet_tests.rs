@@ -1,4 +1,5 @@
-//! The specimen sheet of the bar pointer's tests: a picture to look at.
+//! The specimen sheet of the bar pointer's tests: a picture to look at. Run it with
+//! `cargo test -p mdshared-ui scroll_bar_pointer_sheet -- --ignored`.
 
 use super::*;
 
