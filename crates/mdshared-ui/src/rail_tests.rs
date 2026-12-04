@@ -180,6 +180,7 @@ fn the_look_defaults_are_the_shells_and_unusable_numbers_fall_back_to_them() {
         fold_muted: true,
         collapsed_badges: false,
         count_pill: false,
+        ..Look::default()
     };
     assert_eq!(bad.clean(), d);
     let r = sample();
