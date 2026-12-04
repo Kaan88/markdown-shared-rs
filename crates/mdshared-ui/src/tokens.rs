@@ -32,7 +32,7 @@
 //! Windows [`crate::platform::watch_contrast`] wakes the application for it.
 
 use crate::cover::{contrast, luminance};
-use crate::gfx::{Rgb, mix, rgb};
+use crate::gfx::{Hatch, Rgb, mix, rgb};
 use crate::theme::{DARK, LIGHT, Palette};
 use mdshared_app::backdrop::Backdrop;
 
@@ -350,6 +350,22 @@ pub fn selected(pal: &Palette, high_contrast: bool) -> (Rgb, Rgb) {
         (pal.accent, pal.on_accent)
     } else {
         (pal.on, pal.text)
+    }
+}
+
+/// A hatch as it is to be drawn on `pal`: the look `h` itself, except under high contrast,
+/// where thin tinted stripes would vanish or fight the text. Under high contrast (`high_contrast`
+/// from [`crate::platform::system_high_contrast`] or the host's `Cx::high_contrast`, or one of
+/// the toolkit's two high-contrast palettes, recognised by identity as [`selected`] does) it is
+/// `h` with its ink the palette's `text` at full opacity; the pitch, the stroke and the slant
+/// are kept. The painter does not know the palette, so the rule lives here.
+pub fn hatch_ink(pal: &Palette, high_contrast: bool, h: Hatch) -> Hatch {
+    if high_contrast || *pal == HIGH_CONTRAST_LIGHT || *pal == HIGH_CONTRAST_DARK {
+        let mut h = h.alpha(1.0);
+        h.ink = pal.text;
+        h
+    } else {
+        h
     }
 }
 
