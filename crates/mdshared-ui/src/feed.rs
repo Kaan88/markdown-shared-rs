@@ -13,9 +13,8 @@
 //! let i = feed.push(answer_height);           // follows the end if the person was there
 //! feed.set_height(i, answer_height_now);      // the same, while the text streams in
 //! if let host::Event::Wheel { .. } = event {
-//!     // `rest.1` of a wheel step is the part of it the inner scroller left over, positive
-//!     // toward the end: it goes in as it is, without a minus sign.
-//!     feed.scroll_by(rest.1 as f64);
+//!     // RichView returns the host wheel sign: up is positive.
+//!     feed.scroll_by(-f64::from(rest.1));
 //! }
 //! for i in feed.visible() {
 //!     draw_item(feed.rect(area, i), i);
@@ -27,10 +26,12 @@
 //!
 //! The feed is **stuck** when it is within `slop` (and half a pixel) of its end:
 //! `max_scroll() - scroll() <= slop + 0.5`. That is a pure question of the numbers, with no flag
-//! stored, so it is the same after a shrink as after a scroll: a list that is made shorter and
+//! stored by default, so it is the same after a shrink as after a scroll: a list that is made shorter and
 //! so brought within the slop of its end is stuck again. An empty list, or one that fits in the
 //! view, is stuck. With `with_stick_slop(120.0)` this is the rule of a chat log that keeps
 //! following the end while the person is within 120 px of it.
+//! With [`set_unstick_on_any_user_scroll`](Feed::set_unstick_on_any_user_scroll), an upward
+//! scroll instead stops following until a scroll reaches the end; the slop does not reattach it.
 //!
 //! Before every change of content ([`push`](Feed::push), [`set_height`](Feed::set_height),
 //! [`pop`](Feed::pop), [`set_tail`](Feed::set_tail), [`set_view`](Feed::set_view), and a
@@ -51,7 +52,8 @@
 //! The result is kept within the list and written back every time, so a shrink followed by a
 //! growth never brings a stale offset back. The scroll calls ([`scroll_by`](Feed::scroll_by),
 //! [`scroll_to`](Feed::scroll_to), [`jump_to_latest`](Feed::jump_to_latest),
-//! [`reveal`](Feed::reveal)) change only the offset.
+//! [`reveal`](Feed::reveal)) change the offset and, when the opt-in rule is enabled, the
+//! following state.
 //!
 //! # Units and layout
 //!
@@ -102,6 +104,8 @@ pub struct Feed {
     tail: f32,
     slop: f32,
     focus: Option<usize>,
+    unstick_on_scroll: bool,
+    detached: bool,
 }
 
 /// What is taken before a change of content.
@@ -136,6 +140,8 @@ impl Feed {
             tail: 0.0,
             slop: 0.0,
             focus: None,
+            unstick_on_scroll: false,
+            detached: false,
         }
     }
 
@@ -164,6 +170,15 @@ impl Feed {
     pub fn with_stick_slop(mut self, px: f32) -> Feed {
         self.slop = clean(px);
         self
+    }
+
+    /// When enabled, any scroll toward the top stops following until a scroll reaches the end.
+    /// Off by default; disabling it restores the usual distance-based stickiness.
+    pub fn set_unstick_on_any_user_scroll(&mut self, on: bool) {
+        if self.unstick_on_scroll != on {
+            self.unstick_on_scroll = on;
+            self.detached = false;
+        }
     }
 
     /// Adds an item `height` tall at the end and answers its index, which is the number of
@@ -228,6 +243,7 @@ impl Feed {
         self.heights.clear();
         self.focus = None;
         self.list.scroll = 0.0;
+        self.detached = false;
     }
 
     /// Sets the view's height; answers whether it changed. A stuck feed stays at its end,
@@ -310,10 +326,11 @@ impl Feed {
         self.list.clamp_scroll(self.list.scroll)
     }
 
-    /// Whether the feed is within the slop of its end: `max_scroll() - scroll() <= slop + 0.5`.
-    /// False is the state in which an application shows a "jump to latest" button.
+    /// Whether the feed follows its end. Normally this means it is within the slop plus half a
+    /// pixel; with the opt-in any-upward-scroll rule it is also false while detached. False is
+    /// the state in which an application shows a "jump to latest" button.
     pub fn is_stuck(&self) -> bool {
-        self.max_scroll() - self.scroll() <= f64::from(self.slop) + EPS
+        !self.detached && self.max_scroll() - self.scroll() <= f64::from(self.slop) + EPS
     }
 
     /// The items the view touches, in order (their own rectangles, not their gaps, meet the
@@ -323,15 +340,27 @@ impl Feed {
         let s = self.scroll();
         let bottom = s + f64::from(self.view());
         let n = self.heights.len();
-        let shown = self.list.visible();
+        if self.view() <= 0.0 {
+            return 0..0;
+        }
+        let mut lo = 0;
+        let mut hi = n;
+        while lo < hi {
+            let mid = (lo + hi) / 2;
+            let end = self.top(mid) + f64::from(self.heights[mid]);
+            if end < s || (end == s && self.heights[mid] > 0.0) {
+                lo = mid + 1;
+            } else {
+                hi = mid;
+            }
+        }
         let mut first = None;
         let mut last = 0;
-        for e in shown {
-            if e == 0 || e > n {
-                continue;
-            }
-            let i = e - 1;
+        for i in lo..n {
             let top = self.top(i);
+            if top >= bottom {
+                break;
+            }
             let end = top + f64::from(self.heights[i]);
             let inside = top < bottom && (end > s || (self.heights[i] <= 0.0 && top >= s));
             if inside {
@@ -385,8 +414,8 @@ impl Feed {
     }
 
     /// Moves the view by `dy` toward the end (negative toward the top), within the list, and
-    /// answers whether it moved. The unit and sign are those of a wheel step's remainder, so it
-    /// is given without a minus sign. Positive infinity goes to the end and negative infinity
+    /// answers whether it moved. A RichView wheel remainder uses the opposite sign, so pass
+    /// `-f64::from(rest.1)`. Positive infinity goes to the end and negative infinity
     /// to the top (End and Home); NaN changes nothing.
     pub fn scroll_by(&mut self, dy: f64) -> bool {
         if dy.is_nan() {
@@ -404,6 +433,13 @@ impl Feed {
         let old = self.scroll();
         let to = self.list.clamp_scroll(y);
         self.list.scroll = to;
+        if self.unstick_on_scroll {
+            if to < old {
+                self.detached = true;
+            } else if to >= self.max_scroll() {
+                self.detached = false;
+            }
+        }
         moved(old, to)
     }
 

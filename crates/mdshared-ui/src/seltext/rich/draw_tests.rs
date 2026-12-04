@@ -566,3 +566,30 @@ fn sheet(scale: f32, pal: &Palette) -> Bitmap {
         draw(p, pal, &flow, &view, Look::default().rings(true));
     })
 }
+
+#[test]
+fn clamping_scroller_offsets_keeps_in_range_pixels_and_clamps_stale_pixels() {
+    for scale in SCALES {
+        let text = Para::new("A long code line which overflows its window", None, scale);
+        let pieces = [text.piece(1, 0.0, 0.0).in_scroller(9)];
+        let scrollers = [Scroller::across(
+            9,
+            Rect::new(10.0, 10.0, 80.0, 40.0),
+            180.0,
+        )];
+        let flow = Flow::new(scale, &pieces).scrollers(&scrollers);
+        for offset in [40.0, 500.0] {
+            let mut view = RichView::new();
+            view.set_offset(9, offset);
+            let before = paint_with(scale, &LIGHT, SIZE, |p| {
+                draw(p, &LIGHT, &flow, &view, Look::default())
+            });
+            view.relayout(&flow);
+            let after = paint_with(scale, &LIGHT, SIZE, |p| {
+                draw(p, &LIGHT, &flow, &view, Look::default())
+            });
+            assert_eq!(before.pixels, after.pixels);
+            assert_eq!(view.offset(9), offset.min(100.0));
+        }
+    }
+}

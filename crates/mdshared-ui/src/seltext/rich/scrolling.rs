@@ -265,6 +265,7 @@ impl RichView {
             self.edge = None;
             return Outcome::Unused;
         }
+        self.sync(flow);
         let mut due = false;
         let mut moved = false;
         if self.bar.deadline().is_some_and(|at| now >= at)

@@ -598,3 +598,47 @@ fn a_run_of_random_changes_keeps_the_invariants() {
         }
     }
 }
+
+#[test]
+fn a_zero_height_first_item_at_the_top_is_visible() {
+    let mut feed = Feed::new(100.0);
+    feed.push(0.0);
+    feed.push(20.0);
+    assert_eq!(feed.visible(), 0..2);
+    let mut all_zero = Feed::new(100.0);
+    all_zero.push(0.0);
+    all_zero.push(0.0);
+    assert_eq!(all_zero.visible(), 0..2);
+}
+
+#[test]
+fn any_upward_scroll_can_opt_out_of_following_but_the_default_keeps_slop() {
+    for opt_in in [false, true] {
+        let mut f = Feed::new(100.0).with_stick_slop(120.0);
+        f.set_unstick_on_any_user_scroll(opt_in);
+        f.push(500.0);
+        assert!(f.scroll_by(-10.0));
+        assert_eq!(f.is_stuck(), !opt_in);
+        f.set_unstick_on_any_user_scroll(opt_in);
+        assert_eq!(f.is_stuck(), !opt_in);
+        f.set_height(0, 550.0);
+        assert_eq!(f.scroll(), if opt_in { 390.0 } else { 450.0 });
+        f.jump_to_latest();
+        assert!(f.is_stuck());
+        f.set_height(0, 600.0);
+        assert_eq!(f.scroll(), 500.0);
+        f.scroll_by(-10.0);
+        f.scroll_by(f64::INFINITY);
+        assert!(f.is_stuck());
+    }
+}
+
+#[test]
+fn the_default_still_follows_after_a_small_upward_scroll() {
+    let mut f = Feed::new(100.0).with_stick_slop(120.0);
+    f.push(500.0);
+    f.scroll_by(-10.0);
+    assert!(f.is_stuck());
+    f.set_height(0, 550.0);
+    assert_eq!(f.scroll(), 450.0);
+}
