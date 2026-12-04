@@ -24,6 +24,7 @@ requests adding different features do not touch the same lines.
 - [barbican-k-e-menu-rows.md](features/barbican-k-e-menu-rows.md): Danger, heading, two-line and multi-check menu rows (`menu`)
 - [barbican-k-mw-k-ibi-menu-width-infobar-icon.md](features/barbican-k-mw-k-ibi-menu-width-infobar-icon.md): A wider menu and an InfoBar's own glyph (`Menu::max_width`, `InfoBar::icon`)
 - [barbican-k-steps-undo-step-ids.md](features/barbican-k-steps-undo-step-ids.md): Stable undo step ids, heads, open and end step and opt-in undo events on `TextArea`, `TextField` and `FramedField`
+- [barbican-k-pop-popover.md](features/barbican-k-pop-popover.md): A light-dismiss popover over a flyout: outside press consumed, Escape and focus loss close, the keyboard back to the anchor (`flyout::popover`, `open_scope_returning`, `Flyout::align`)
 - [barbican-propgrid-typography.md](features/barbican-propgrid-typography.md): Size and colour of a property grid's labels and notes, size and tint of its icons (`propgrid`, opt in)
 - [barbican-q3-toolkit-field-undo.md](features/barbican-q3-toolkit-field-undo.md): Undo and Redo in the toolkit's own fields: a settings form's text rows, the command palette's query box, a menu's filter field (opt in)
 - [barbican-q4-textarea-caret.md](features/barbican-q4-textarea-caret.md): A text area's caret height and anchor, and the line box at the caret (`TextArea::caret_height`, `caret_anchor`, `caret_line_box`)

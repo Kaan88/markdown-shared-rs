@@ -50,6 +50,7 @@
 //! doing so. A [`Flyout`] is not a menu and keeps its own rule
 //! ([`flyout::Outcome`](crate::flyout::Outcome)): a press outside may go on, a press on the
 //! anchor must not.
+//! A light-dismiss popover consumes it by default: [`flyout::popover`](crate::flyout::popover).
 //!
 //! # Outside the popup
 //!

@@ -70,6 +70,9 @@ pub(super) struct Shared {
     pub(super) on_screen: bool,
     /// The window is kept in the background ([`Config::background`](super::Config::background)).
     pub(super) background: bool,
+    /// The application asked that the next press start a new click count
+    /// ([`Cx::forget_click`]).
+    pub(super) forget_click: bool,
 }
 
 /// The host's side of the loop that an [`App`](super::App) may touch during a call: what it asks
@@ -399,6 +402,18 @@ impl<M: 'static> Cx<'_, M> {
         source: CaptureSource,
     ) -> Result<Image, ChildError> {
         self.st.children.capture(child, source)
+    }
+
+    /// Makes the next press count as a single click, whatever came before it: the presses
+    /// already counted are forgotten. Call it while handling a press that was used up
+    /// dismissing something (a popover, a menu): a second click right after it, at the same
+    /// place and within the double-click time, would otherwise arrive as
+    /// [`Event::Press`](super::Event::Press) with `clicks` 2 and act as a double click on what
+    /// the dismissing click never reached. It has no other effect, and the forgetting ends with
+    /// the next press, so it does not outlive that.
+    /// [`Popover::on_event`](crate::flyout::popover::Popover::on_event) calls it itself.
+    pub fn forget_click(&mut self) {
+        self.st.forget_click = true;
     }
 
     /// Starts moving the window with the pointer: call it from the
