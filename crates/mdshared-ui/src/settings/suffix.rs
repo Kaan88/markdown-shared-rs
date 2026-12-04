@@ -331,7 +331,7 @@ impl Form {
     }
 
     /// Flips what the Show word shows for text row `i`.
-    pub(super) fn flip_secret_shown(&mut self, i: usize) -> Outcome {
+    pub(super) fn toggle_reveal(&mut self, i: usize) -> Outcome {
         match self.rows.get(i).and_then(Row::id) {
             Some(id) => {
                 let on = !self.is_secret_shown(id);
