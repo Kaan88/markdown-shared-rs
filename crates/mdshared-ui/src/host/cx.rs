@@ -16,7 +16,8 @@ use super::presents::{Presented, Presents};
 use super::timers::NamedTimers;
 use crate::anim::Animator;
 use crate::child_window::{
-    CaptureSource, Error as ChildError, Id as ChildId, SetBounds, Visibility as ChildVisibility,
+    CaptureSource, Error as ChildError, Id as ChildId, PresentOrder as ChildPresentOrder,
+    SetBounds, Visibility as ChildVisibility,
 };
 use crate::corners::Corners;
 use crate::cursor::Cursor;
@@ -385,6 +386,31 @@ impl<M: 'static> Cx<'_, M> {
             return Err(ChildError::NotDrawing);
         }
         self.st.children.place(child, slot, visibility)
+    }
+
+    /// Chooses what the host does around `child`'s moves from now on: [`ChildPresentOrder::Reveal`]
+    /// (the default) or [`ChildPresentOrder::MoveThenPresent`], for an application that paints
+    /// the child itself before it shows or moves it (mdmail's reader WebView2) and does not want
+    /// the host's reveal of the window's pixels. It touches only `child`; every other child, and
+    /// a child never given a choice, keeps the default. Callable at any time, not only in `draw`.
+    pub fn set_child_present_order(
+        &mut self,
+        child: ChildId,
+        order: ChildPresentOrder,
+    ) -> Result<(), ChildError> {
+        self.st.children.set_order(child, order)
+    }
+
+    /// During [`App::draw`](super::App::draw), asks for [`ChildPresentOrder::MoveThenPresent`] for
+    /// `child` in this frame only, whatever its setting: the host moves it and presents, writing
+    /// nothing for it first. The next frame is back to the child's own setting unless this is
+    /// called again. Meant for a frame the application knows its own priming covers, such as each
+    /// frame of a drag-resize of a panel beside a visible child.
+    pub fn keep_child_order_this_frame(&mut self, child: ChildId) -> Result<(), ChildError> {
+        if self.drawing.is_none() {
+            return Err(ChildError::NotDrawing);
+        }
+        self.st.children.keep_order_once(child)
     }
 
     /// Prints the still-shown child at its last applied placement, even if this frame has

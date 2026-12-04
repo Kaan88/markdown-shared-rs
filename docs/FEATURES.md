@@ -155,6 +155,7 @@ requests adding different features do not touch the same lines.
 - [tip-shortcut-beside.md](features/tip-shortcut-beside.md): A tooltip with a shortcut placed beside its anchor, to its right or left (`Bubble::tip_shortcut_beside`)
 - [tip-shortcut.md](features/tip-shortcut.md): A tooltip with a greyed keyboard shortcut after its label (`Bubble::tip_shortcut`)
 - [tk1-fixed-font-files.md](features/tk1-fixed-font-files.md): A fixed list of font files (`fixed_fonts`, `Gfx::with_fonts`)
+- [tk10-segment-counts.md](features/tk10-segment-counts.md): A count on each option of a selector bar (`segments::Segment`, `*_with`), Purge's TK-10
 - [tk11-treemap.md](features/tk11-treemap.md): A treemap for Purge's TK-11: squarified or balanced-split layout, hit test, keys, Rest tile, `draw_tile` and the UIA `tile_list` (`treemap`, `a11y::tile_list`)
 - [tk12-hatch-and-dashes.md](features/tk12-hatch-and-dashes.md): Hatch fill and dashed stroke in the painter, for Purge's TK-12 (`Painter::hatch`, `frame_dashed`, `stroke_path_dashed`, `tokens::hatch_ink`)
 - [tk14-sheet-scrim.md](features/tk14-sheet-scrim.md): The dimming scrim and the modal sheet model, for Purge's TK-14 (`overlay::{draw_scrim, scrim_alpha, sheet_card, Sheet, SheetOutcome}`)
