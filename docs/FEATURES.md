@@ -153,6 +153,7 @@ requests adding different features do not touch the same lines.
 - [tk12-hatch-and-dashes.md](features/tk12-hatch-and-dashes.md): Hatch fill and dashed stroke in the painter, for Purge's TK-12 (`Painter::hatch`, `frame_dashed`, `stroke_path_dashed`, `tokens::hatch_ink`)
 - [tk3-glyphs.md](features/tk3-glyphs.md): Fourteen glyphs for Purge's TK-3: spark, pause, clock, treemap, drive, key, window, half, diamond, shield, lock, filter, box, gear (`glyph`)
 - [tk4-scrollbar-pointer.md](features/tk4-scrollbar-pointer.md): A scrollbar's thumb drag and track paging, for any bar pair and for `ScrollArea` (`scroll::BarPointer`)
+- [tk7-header-tick.md](features/tk7-header-tick.md): A tri-state tick in a table's header, a mixed tick box and the sort direction for UI Automation (`check`, `table`, `a11y`)
 - [tk9-status-chip.md](features/tk9-status-chip.md): A status chip with a tone and a leading glyph for Purge's TK-9 (`controls::display::StatusBadge`)
 - [tokenfield.md](features/tokenfield.md): A token field, chips that take the keyboard inside a text field (`tokenfield`)
 - [tray-menu-reentry.md](features/tray-menu-reentry.md): The tray's window entered again while its menu is open
