@@ -8,7 +8,9 @@
 //! anchor's left, flipped above where it would cross the bottom of the area, flipped to the left
 //! where it would cross the right, and pushed inside the area when it fits on neither side, so it
 //! stays on screen at any corner. A flyout can prefer to open above ([`Side::Above`]), and
-//! stands a [`GAP`] away from its anchor ([`Flyout::gap`]).
+//! stands a [`GAP`] away from its anchor ([`Flyout::gap`]). For an anchor at the window's right
+//! edge, [`Flyout::align`] with [`RootAlign::Right`] lines the card's right edge up with the
+//! anchor's instead of its left (and falls back to the left edges level where it does not fit).
 //!
 //! The application owns the content, the events and the time. It lays out and draws the content
 //! inside [`Flyout::content_rect`], the card less its [`PADDING`], after the card itself
@@ -49,6 +51,20 @@
 //! focus to the anchor; an application that wants that calls
 //! [`Focus::focus`](crate::focus::Focus::focus) itself before [`open_scope`].
 //!
+//! A flyout that belongs to a widget (a button that has the focus when it opens, or does not)
+//! can use [`open_scope_returning`] instead, which names the anchor: closing then gives the
+//! focus to the anchor, wherever it was before, or to the stop after it (else before it) when
+//! the anchor is gone or disabled, and the first control of the card takes the focus on open
+//! even when its first widget is not a Tab stop.
+//!
+//! A flyout that closes by itself, light-dismiss style, is [`popover::Popover`]: it wraps a
+//! `Flyout` and applies the usual policy. A press outside closes it and is consumed (opt out
+//! with `pass_through_outside`), as is a press on the anchor; Escape (not while something inside
+//! has its own use for it), the window losing the keyboard and a native child taking it close it
+//! too, and the release of the dismissing press is kept from what is under it. Read its module
+//! documentation for `inner_open`, which the application computes before the content sees an
+//! Escape.
+//!
 //! ```text
 //! // Opening, on the anchor's click, its Enter or a shortcut:
 //! fly = Some(Flyout::new(button, (240.0, 96.0)));
@@ -79,13 +95,17 @@
 //! scrolling (it is cut to the area, and the content is the caller's to fit); right-to-left;
 //! several flyouts open at once beyond what nested focus scopes give; and an `a11y` builder: a
 //! caller reports an open flyout as `a11y::dialog` with `modal` false (a group like a dialog
-//! that is not modal), with its content as children.
+//! that is not modal), with its content as children, and its anchor as a button with
+//! `set_expanded(open)` and `set_has_popup(HasPopup::Dialog)`.
+
+pub mod popover;
 
 use crate::anim::pop;
 use crate::focus::Focus;
 use crate::gfx::{Painter, Rect};
 use crate::keys::KeyName;
 use crate::menu::MENU_DROP;
+use crate::submenu::{RootAlign, RootFit, around_by};
 use crate::theme::Palette;
 
 /// The room between the card's edge and its content, on every side, in logical px.
@@ -140,6 +160,8 @@ pub struct Flyout {
     side: Side,
     gap: f32,
     padding: f32,
+    /// Which edge of the anchor the card lines up with: [`Flyout::align`].
+    align: RootAlign,
     /// Where the last [`place_in`](Flyout::place_in) put the card.
     rect: Rect,
     went_left: bool,
@@ -174,6 +196,7 @@ impl Flyout {
             side: Side::Below,
             gap: GAP,
             padding: PADDING,
+            align: RootAlign::Left,
             rect: Rect::default(),
             went_left: false,
             went_up: false,
@@ -197,6 +220,18 @@ impl Flyout {
     /// infinite and negative paddings are none.
     pub fn padding(mut self, px: f32) -> Self {
         self.padding = length(px);
+        self
+    }
+
+    /// The same flyout lined up with its anchor's `align` edge: `RootAlign::Left`, the default,
+    /// puts the card's left edge at the anchor's left and flips it to the left where it would
+    /// cross the right of the area; `RootAlign::Right` puts the card's right edge at the
+    /// anchor's right (a button at the window's right edge, whose card hangs to its left) and
+    /// falls back to the left edges level where there is no room on the left.
+    /// [`opened_left`](Self::opened_left) says which edge the card ended on. Below and above are
+    /// as before.
+    pub fn align(mut self, align: RootAlign) -> Self {
+        self.align = align;
         self
     }
 
@@ -251,12 +286,19 @@ impl Flyout {
         let (w, h) = self.card_size();
         let (rect, left, above) = match self.side {
             Side::Below => {
-                let placed = crate::submenu::around(w, h, grown, area);
+                let placed = around_by(w, h, grown, area, self.align, RootFit::Flip);
                 (placed.rect, placed.left, placed.above)
             }
             Side::Above => {
                 // Above is below in the area turned upside down.
-                let placed = crate::submenu::around(w, h, mirrored(grown), mirrored(area));
+                let placed = around_by(
+                    w,
+                    h,
+                    mirrored(grown),
+                    mirrored(area),
+                    self.align,
+                    RootFit::Flip,
+                );
                 (mirrored(placed.rect), placed.left, !placed.above)
             }
         };
@@ -337,8 +379,32 @@ pub fn open_scope<K: Copy + Eq>(focus: &mut Focus<K>, scope: K, first: Option<K>
     }
 }
 
+/// [`open_scope`] for a flyout that belongs to a widget, its `anchor` (the button that opened
+/// it): closing it with [`close_scope`] gives the focus to `anchor`, not to whatever had it when
+/// the flyout opened (an editor a shortcut was typed in). Nothing moves now. At the next
+/// [`end_frame`](Focus::end_frame) the focus goes to `first` if the content declares it, else
+/// to the content's first Tab stop (a content widget declared without one is skipped), and Tab
+/// and Shift+Tab visit only the content's widgets, wrapping inside the card. The rings stay as
+/// they were, so a flyout a key opened shows its ring and one a click opened does not.
+///
+/// On closing, the focus goes to `anchor` while it is declared as a Tab stop. When it is not (it
+/// is gone, disabled, or declared without a Tab stop) it goes to the Tab stop that followed the
+/// anchor when the flyout opened, else the one before it, else the first stop of the base. If
+/// the anchor goes in the very next frame after the close, the same two neighbours are tried
+/// first, where [`close_scope`] alone would use a place in the closed scope's order. The
+/// anchor must be declared when the flyout opens for its neighbours to be known.
+pub fn open_scope_returning<K: Copy + Eq>(
+    focus: &mut Focus<K>,
+    scope: K,
+    anchor: K,
+    first: Option<K>,
+) {
+    focus.push_scope_returning(scope, anchor, first);
+}
+
 /// Closes the flyout's focus scope `scope` in `focus`, returning the focus to the widget that
-/// had it when [`open_scope`] opened the scope (nothing, if nothing had it; if that widget is no
+/// had it when [`open_scope`] opened the scope (or to the anchor, for a scope
+/// [`open_scope_returning`] opened) (nothing, if nothing had it; if that widget is no
 /// longer declared, wherever [`Focus::pop_scope`] sends it). It closes only
 /// a scope that is the innermost one open: a scope the content opened inside the flyout (a menu
 /// of its own) is closed by its owner first. Returns whether a scope was closed.

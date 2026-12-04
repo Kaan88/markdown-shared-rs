@@ -16,10 +16,13 @@ use winit::window::{ResizeDirection, Window, WindowId};
 use super::child_focus::ChildFocus;
 use super::children::{Children, Plan};
 use super::cx::{Cx, Shared};
+use super::file_drop::{DropBatch, read_point};
 use super::frame::{
     Damage, Deadlines, Release, Visibility, let_go, minimized, next_wake, present, wants_frame,
 };
-use super::input::{Clicks, Held, button, clean_scale, click_slop, key, logical, wheel};
+use super::input::{
+    Clicks, Held, button, clean_scale, click_slop, count_press, key, logical, wheel,
+};
 use super::presents::Sent;
 use super::timers::NamedTimers;
 use super::{App, Button, Config, Event, Proxy, Wake};
@@ -73,6 +76,8 @@ struct Host<A: App> {
     snap_sent: Option<Option<Rect>>,
     /// The loop asked the window for a redraw and has not had it yet.
     requested: bool,
+    /// The files of the drop that is arriving ([`Config::file_drop_points`]).
+    drops: DropBatch,
     #[cfg(all(feature = "a11y", windows))]
     access: Shared11y,
 }
@@ -148,6 +153,7 @@ pub fn run<A: App>(config: Config, app: A) -> Result<(), winit::error::EventLoop
         presents: Default::default(),
         on_screen: false,
         background: config.background,
+        forget_click: false,
     };
     // With `Config::fonts` the window's text is drawn with those files only (TK-1).
     let gfx = super::gfx_for(&config);
@@ -173,6 +179,7 @@ pub fn run<A: App>(config: Config, app: A) -> Result<(), winit::error::EventLoop
         double_click_size: platform::double_click_size(),
         snap_sent: None,
         requested: false,
+        drops: DropBatch::default(),
         #[cfg(all(feature = "a11y", windows))]
         access,
     };
@@ -1005,7 +1012,15 @@ impl<A: App> Host<A> {
                             return None;
                         }
                         let slop = click_slop(self.double_click_size, scale);
-                        let clicks = self.clicks.press(now, (x, y), b, self.double_click, slop);
+                        let clicks = count_press(
+                            &mut self.clicks,
+                            &mut self.st.forget_click,
+                            now,
+                            (x, y),
+                            b,
+                            self.double_click,
+                            slop,
+                        );
                         self.held.press(b);
                         Event::Press {
                             x,
@@ -1032,6 +1047,16 @@ impl<A: App> Host<A> {
                 event.repeat,
             ),
             WindowEvent::Ime(ime) => return self.st.ime.event(ime),
+            WindowEvent::DroppedFile(path) if self.config.file_drop_points => {
+                // Kept until the turn ends; the point is read for the first file only.
+                #[cfg(windows)]
+                let handle = hwnd(&window);
+                #[cfg(not(windows))]
+                let handle = None;
+                self.drops
+                    .push(path, || read_point(handle, f64::from(scale)));
+                return None;
+            }
             event => return file_event(event),
         })
     }
@@ -1237,6 +1262,10 @@ impl<A: App> ApplicationHandler<Wake<A::Message>> for Host<A> {
         // A show asked for from a draw (where `after` does not run) is done here.
         if std::mem::take(&mut self.st.show) {
             self.show(now);
+        }
+        // The files of a drop that came in this turn go to the application as one event.
+        if let Some(drop) = self.drops.take() {
+            self.call(now, |app, cx| app.event(cx, Event::FilesDropped(drop)));
         }
         let hidden = self.st.vis.hidden();
         let due = self.st.deadlines.take_due(now, hidden);
