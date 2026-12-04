@@ -293,7 +293,15 @@ impl Form {
             label_w,
         );
         if !help.is_empty() {
-            p.text(Face::Ui, 11.5, x, row.cy() + 9.0, help, pal.muted, label_w);
+            p.text(
+                Face::Ui,
+                11.5,
+                x,
+                row.cy() + 9.0,
+                help,
+                self.help_ink(pal, i),
+                label_w,
+            );
         }
         if vw > 0.0 {
             p.text(
@@ -321,6 +329,10 @@ impl Form {
         };
         let c = self.control_rect(i);
         if c.w <= 0.0 || c.h <= 0.0 {
+            return;
+        }
+        if self.is_checkbox(i) {
+            // The box has its own disabled look; a fade on top would fade it twice.
             return;
         }
         let radius = if matches!(self.rows[i], Row::Toggle { .. }) {

@@ -133,8 +133,8 @@ fn plain(mods: Mods) -> bool {
     !mods.ctrl && !mods.alt && !mods.control
 }
 
-const MARK_PAD: f32 = 4.0;
-const MARK_SIDE: f32 = 18.0;
+pub(crate) const MARK_PAD: f32 = 4.0;
+pub(crate) const MARK_SIDE: f32 = 18.0;
 const LABEL_GAP: f32 = 8.0;
 const CHOICE_TEXT: f32 = 13.0;
 

@@ -144,6 +144,13 @@ fn a_form_with_no_mark_in_use_draws_the_pixels_it_drew_without_them() {
             assert!(!f.show_as_value(WRAP));
             assert!(!f.show_as_value(RESET));
             assert!(!f.show_as_value(KEY));
+            // The check box, code and status marks of settings/check_status.rs.
+            assert!(!f.set_row_code(95, "x"));
+            assert!(!f.set_row_code(SIZE, "x"));
+            assert!(f.set_row_code(WRAP, ""));
+            assert!(!f.set_status(94, None));
+            assert!(f.set_status(SIZE, None));
+            assert!(f.show_as_switch(WRAP));
             assert!(drawn(&mut f, pal, scale).pixels == plain);
             // A mark put on and taken off again.
             let mut g = page();
