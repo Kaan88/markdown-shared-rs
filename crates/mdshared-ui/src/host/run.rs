@@ -15,6 +15,7 @@ use winit::window::{ResizeDirection, Window, WindowId};
 
 use super::child_focus::ChildFocus;
 use super::children::{Children, Plan};
+use super::cover::DeviceRect;
 use super::cx::{Cx, Shared};
 use super::file_drop::{DropBatch, read_point};
 use super::frame::{
@@ -253,6 +254,20 @@ fn region_rect(d: (u32, u32, u32, u32), scale: f32) -> Rect {
         (d.2 - d.0) as f32 / scale,
         (d.3 - d.1) as f32 / scale,
     )
+}
+
+/// Queue the exposed area for the next draw and return it for an immediate present if
+/// the visible client still matches the backing bitmap.
+pub(super) fn released_cover_repaint<T>(
+    children: &mut Children<T>,
+    damage: &mut Damage,
+    scale: f32,
+    backed_client: impl FnOnce() -> Option<(u32, u32)>,
+) -> Option<DeviceRect> {
+    let area = children.take_cover_damage()?;
+    damage.add(region_rect(area, scale));
+    let (width, height) = backed_client()?;
+    (area.2 <= width && area.3 <= height).then_some(area)
 }
 
 /// Paints `pieces` (device px) into `bmp`, one call each, with the painter clipped to that
@@ -587,21 +602,22 @@ impl<A: App> Host<A> {
     /// area from the current bitmap in the same turn as the release, and keep it in the
     /// damage in case the application has drawing to do there too.
     fn repaint_released_covers(&mut self) {
-        let Some(area) = self.st.children.take_cover_damage() else {
-            return;
-        };
-        self.st.damage.add(region_rect(area, self.st.scale));
-        if self.st.on_screen
-            && !self.st.vis.hidden()
-            && let Some(win) = self.win.as_mut()
-        {
-            let size = win.window.inner_size();
-            if (size.width, size.height) == (win.bmp.width, win.bmp.height)
-                && area.2 <= size.width
-                && area.3 <= size.height
-            {
-                let _ = present(&mut win.surface, &win.bmp, &[area], self.frost.key());
-            }
+        let area = released_cover_repaint(
+            &mut self.st.children,
+            &mut self.st.damage,
+            self.st.scale,
+            || {
+                if !self.st.on_screen || self.st.vis.hidden() {
+                    return None;
+                }
+                let win = self.win.as_ref()?;
+                let size = win.window.inner_size();
+                let client = (size.width, size.height);
+                (client == (win.bmp.width, win.bmp.height)).then_some(client)
+            },
+        );
+        if let (Some(area), Some(win)) = (area, self.win.as_mut()) {
+            let _ = present(&mut win.surface, &win.bmp, &[area], self.frost.key());
         }
     }
 
@@ -881,7 +897,7 @@ impl<A: App> Host<A> {
             |st| {
                 let plan = st.children.plan(scale, (w, h));
                 if plan.has_covers() || st.children.cover_deadline().is_some() {
-                    st.children.prepare_covers(&plan, Instant::now());
+                    st.children.prepare_covers(&plan);
                 }
                 plan
             },
@@ -903,11 +919,7 @@ impl<A: App> Host<A> {
     /// comes in the next frame. `repeat` is true for the same pixels presented again.
     fn report(&mut self, id: u64, sent: Sent, reveal: Option<bool>, repeat: bool, now: Instant) {
         let on_screen = self.st.on_screen;
-        if sent != Sent::Nothing {
-            self.st
-                .children
-                .parent_presented(sent == Sent::Done && on_screen);
-        }
+        self.st.children.parent_presented(&sent, on_screen);
         let report = self
             .st
             .presents

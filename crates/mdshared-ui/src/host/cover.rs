@@ -24,15 +24,19 @@ pub(super) struct Cover<T> {
     option: Option<CoverUntilReady>,
     active: Option<Active<T>>,
     serial: u64,
-    quiet_until: Option<Instant>,
+    burst: Option<Burst>,
+}
+
+struct Burst {
+    limit: Instant,
+    interval: Duration,
+    last_move: Instant,
 }
 
 struct Active<T> {
     ticket: CoverTicket,
     request: Request,
     deadline: Instant,
-    limit: Instant,
-    interval: Duration,
     window: T,
 }
 
@@ -42,7 +46,7 @@ impl<T> Default for Cover<T> {
             option: None,
             active: None,
             serial: 0,
-            quiet_until: None,
+            burst: None,
         }
     }
 }
@@ -51,7 +55,7 @@ impl<T> Cover<T> {
     pub(super) fn configure(&mut self, option: Option<CoverUntilReady>) -> Option<DeviceRect> {
         self.option = option.filter(|o| !o.timeout.is_zero());
         if self.option.is_none() {
-            self.quiet_until = None;
+            self.burst = None;
             self.clear()
         } else {
             None
@@ -89,16 +93,13 @@ impl<T> Cover<T> {
         now: Instant,
         window: T,
     ) -> Option<DeviceRect> {
-        let previous = self.active.as_ref().map(|a| (a.limit, a.interval));
         let released = self.clear();
-        if let Some((serial, deadline, limit, interval)) = self.timing(now, previous) {
+        if let Some((serial, deadline)) = self.timing(now) {
             self.serial = serial;
             self.active = Some(Active {
                 ticket: CoverTicket(id, serial),
                 request,
                 deadline,
-                limit,
-                interval,
                 window,
             });
         } else {
@@ -119,15 +120,19 @@ impl<T> Cover<T> {
         self.active.as_ref().map(|a| &a.window)
     }
 
-    /// After a burst reaches its limit, wait for one timeout without another move.
+    /// Keep an active cover during a burst. Once it releases, wait for a full interval
+    /// without another move before capturing again.
     pub(super) fn allow_move(&mut self, now: Instant) -> bool {
-        if self.quiet_until.is_some_and(|at| now < at) {
-            self.quiet_until = self.option.and_then(|o| now.checked_add(o.timeout));
-            false
-        } else {
-            self.quiet_until = None;
-            true
+        let Some(burst) = self.burst.as_mut() else {
+            return true;
+        };
+        if self.active.is_none() && now.saturating_duration_since(burst.last_move) >= burst.interval
+        {
+            self.burst = None;
+            return true;
         }
+        burst.last_move = now;
+        self.active.is_some()
     }
 
     pub(super) fn contains(&self, area: DeviceRect) -> bool {
@@ -143,8 +148,8 @@ impl<T> Cover<T> {
         target: DeviceBounds,
         now: Instant,
     ) -> Option<DeviceRect> {
-        let a = self.active.as_ref()?;
-        let Some((serial, deadline, _, _)) = self.timing(now, Some((a.limit, a.interval))) else {
+        self.active.as_ref()?;
+        let Some((serial, deadline)) = self.timing(now) else {
             return self.clear();
         };
         let active = self.active.as_mut().expect("the cover is still active");
@@ -155,18 +160,20 @@ impl<T> Cover<T> {
         None
     }
 
-    fn timing(
-        &self,
-        now: Instant,
-        previous: Option<(Instant, Duration)>,
-    ) -> Option<(u64, Instant, Instant, Duration)> {
+    fn timing(&mut self, now: Instant) -> Option<(u64, Instant)> {
         let interval = self.option?.timeout;
-        let (limit, burst_interval) = match previous {
-            Some(previous) => previous,
-            None => (now.checked_add(interval * 3)?, interval),
-        };
-        let deadline = now.checked_add(interval)?.min(limit);
-        Some((self.serial.checked_add(1)?, deadline, limit, burst_interval))
+        let serial = self.serial.checked_add(1)?;
+        let deadline = now.checked_add(interval)?;
+        if self.burst.is_none() {
+            self.burst = Some(Burst {
+                limit: now.checked_add(interval * 3)?,
+                interval,
+                last_move: now,
+            });
+        }
+        let burst = self.burst.as_mut()?;
+        burst.last_move = now;
+        Some((serial, deadline.min(burst.limit)))
     }
 
     pub(super) fn ready(&mut self, ticket: CoverTicket) -> Option<DeviceRect> {
@@ -182,13 +189,10 @@ impl<T> Cover<T> {
         now: Instant,
         is_visible: impl FnOnce() -> bool,
     ) -> Option<DeviceRect> {
-        if self.active.as_ref().is_some_and(|a| now >= a.limit) {
-            self.quiet_until = self
-                .active
-                .as_ref()
-                .and_then(|a| now.checked_add(a.interval));
-            self.clear()
-        } else if self.deadline().is_some_and(|at| now >= at || !is_visible()) {
+        if self.deadline().is_some_and(|at| now >= at || !is_visible()) {
+            if let Some(burst) = self.burst.as_mut().filter(|burst| now >= burst.limit) {
+                burst.last_move = now;
+            }
             self.clear()
         } else {
             None
@@ -196,7 +200,7 @@ impl<T> Cover<T> {
     }
 
     pub(super) fn cancel(&mut self) -> Option<DeviceRect> {
-        self.quiet_until = None;
+        self.burst = None;
         self.clear()
     }
 

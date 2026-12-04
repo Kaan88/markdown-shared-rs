@@ -40,7 +40,8 @@ frame and has no WebView2 pixels. The host prints the parent for the surrounding
 and prints the reader separately for its old slot. Both calls use `PrintWindow` with
 `PW_CLIENTONLY | PW_RENDERFULLCONTENT`. A parent surface can retain an earlier cover's
 pixels underneath a native child. The host overwrites that part of the parent capture using
-the reader print and requires nonblack pixels from that print before it shows a fresh cover.
+the reader print and requires at least one percent of the old slot's pixels to be nonblack,
+rounded up to a whole pixel, before it shows a fresh cover.
 The capture stays within the host and reader windows. [WebView2 example capture measurements](k3-webview2-layout-slot.md), [Microsoft PrintWindow documentation](https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-printwindow).
 
 The host paints the image into a non-activating child HWND directly above the reader.
@@ -53,8 +54,15 @@ The host flushes GDI and waits for DWM before the existing reveal, bounds adapte
 present proceed. A move whose union fits within the cover already on screen reuses its HWND
 and picture and issues a new ticket and deadline. If the union extends past the existing
 cover, the host captures the additional area and preserves the stored pixels in the overlap.
-A burst can remain covered for up to three times its initial timeout. At that limit the
-reader stays exposed until it goes a timeout without another move.
+The timeout starts after capture, painting and the compositor flush. A burst can remain
+covered for up to three times its initial timeout. Readiness or expiry releases the cover,
+and the burst still blocks a fresh capture until the reader goes one initial timeout
+without another move. This prevents per-frame captures during animation or a splitter drag
+even when the reader responds before the next move.
+
+The move in the same turn as expiry proceeds uncovered. A long animation can also reach
+its final placement uncovered if it ends before the quiet interval has elapsed. The host
+starts a fresh cover on a later move after a quiet interval.
 
 Hidden and parked placements, adapter failure, unregistering, and a parent resize, DPI change,
 occlusion or hide release the cover. When a child HWND disappears or hides independently of
@@ -64,8 +72,9 @@ the host, the next loop turn or cover deadline clears it. [Microsoft hit-test do
 
 The capture is synchronous and the compositor flush can cost a refresh interval on the host
 thread. The existing 64 MiB limit applies to each full print DIB. A failed capture, an
-entirely black capture of the old slot, or failure to paint or flush the cover falls back to
-the regular placement. A genuinely all-black reader falls back too. Windows can return
+insufficiently populated capture of the old slot, or failure to paint or flush the cover
+falls back to the regular placement. A reader with a nearly all-black picture can also
+fall back. Windows can return
 stale or partially missing pixels despite reporting capture success. The cover can include
 other visible content inside the union. GDI paints the cover opaquely, so any keyed-out
 frosted chrome inside it takes on the flat captured colours until release. A new cover is
@@ -77,13 +86,14 @@ and restoring the parent bitmap are separate Windows operations.
 ## Verification
 
 On Windows build 26300 with Rust 1.100.0, formatting, the catalogue and unsafe scripts,
-and release Clippy all passed. Clippy covered the workspace, host only, combined UI
-features, all UI features, the preview server, and `mdshared-app` without default features.
-The release workspace suite passed 4,928 tests with 126 ignored on retry after a library
-artifact was unavailable to doctests in the shared target directory. The host suite passed
-261 tests, the combined UI suite passed 442 with five ignored, and the preview server suite
-passed 22. The two-second `host,a11y` example closed on its timer. The headless cover tests
-use fake windows that record their destruction and a manual clock.
+and release Clippy all passed. Clippy covered the workspace, the separate UI feature sets
+(`recycle`, `media-session`, `notify`, `a11y`, `host`, and `host,a11y`), the combined and all
+UI features, the preview server, and `mdshared-app` without default features. The release
+workspace suite passed 4,929 tests with 126 ignored. The separate feature suites passed,
+including 268 tests for host only and 269 for host with accessibility. The combined UI
+suite passed 449 with five ignored and the preview server suite passed 22. The two-second
+`host,a11y` example closed on its timer. The headless cover tests use fake windows that
+record their destruction and a manual clock.
 
 The ignored Win32 test passed on the desktop. It replaces a cover, moves and repaints the
 reader HWND, checks a displayed pixel where they overlap, and checks z-order, unchanged
@@ -112,6 +122,13 @@ assertion failures across all 15 new headless tests. Some tests caught more than
 | Reusing a contained cover, or retaining the burst limit on reuse or growth | Contained moves issue tickets without capture or flush, and the reader is exposed after the burst limit |
 | Overwriting stale parent pixels with the reader print | A blank reader cannot leave a nonblack earlier picture in its place |
 | Clamping the timeout | An extreme duration still enables a one-second cover |
+
+The burst follow-up added seven headless regressions. Six changes to the same standalone
+build produced all seven expected failures. These tests cover a 200 ms sequence with an
+early acknowledgement, retaining the quiet interval after expiry, the post-flush deadline,
+the nonblack pixel threshold, the uncovered expiry turn, the parent-present gate, and
+queuing released-cover damage. The gate and damage tests call the helpers used by the
+live host. The desktop WebView2 probe exercises the host with an actual window and surface.
 
 ## Not verified
 

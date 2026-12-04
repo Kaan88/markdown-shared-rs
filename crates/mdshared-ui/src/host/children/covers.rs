@@ -4,6 +4,7 @@
 use super::*;
 use crate::host::cover::union;
 use crate::host::frame::{Deadlines, Visibility as HostVisibility, next_wake};
+use crate::host::presents::Sent;
 use crate::host::timers::NamedTimers;
 use winit::event::WindowEvent;
 
@@ -89,8 +90,12 @@ impl<T> Children<T> {
         self.cancel_covers();
     }
 
-    pub(in crate::host) fn parent_presented(&mut self, visible: bool) {
-        self.can_cover = visible;
+    pub(in crate::host) fn parent_presented(&mut self, sent: &Sent, on_screen: bool) {
+        match sent {
+            Sent::Done => self.can_cover = on_screen,
+            Sent::Failed(_) => self.can_cover = false,
+            Sent::Nothing => {}
+        }
     }
 
     pub(in crate::host) fn cover_deadline(&self) -> Option<Instant> {
@@ -109,11 +114,12 @@ impl<T> Children<T> {
     fn prepare_covers_with<P>(
         &mut self,
         plan: &Plan,
-        now: Instant,
+        clock: impl Fn() -> Instant,
         capture: impl Fn(&Child<T>, Request) -> Option<P>,
         show: impl Fn(&Child<T>, P) -> Option<T>,
         flush: impl FnOnce() -> bool,
     ) {
+        let now = clock();
         let mut snapshots = Vec::new();
         let mut reused = Vec::new();
         for &(i, request) in &plan.covers {
@@ -126,11 +132,7 @@ impl<T> Children<T> {
                 continue;
             }
             if child.cover.contains(request.area) {
-                exposed(
-                    &mut self.exposed_cover,
-                    child.cover.retarget(child.id, request.target, now),
-                );
-                reused.push(i);
+                reused.push((i, request.target));
             } else if let Some(pixels) = capture(child, request) {
                 snapshots.push((i, request, pixels));
             }
@@ -138,7 +140,7 @@ impl<T> Children<T> {
         let mut snapshots = snapshots.into_iter().peekable();
         let mut shown = Vec::new();
         for &(i, _) in &plan.changes {
-            if reused.contains(&i) {
+            if reused.iter().any(|&(owner, _)| owner == i) {
                 continue;
             }
             let child = &mut self.children[i];
@@ -154,27 +156,41 @@ impl<T> Children<T> {
             } else {
                 None
             };
-            let area = if let Some((request, window)) = replacement {
-                shown.push(i);
-                child.cover.start(child.id, request, now, window)
+            exposed(&mut self.exposed_cover, child.cover.clear());
+            if let Some((request, window)) = replacement {
+                shown.push((i, request, window));
+            }
+        }
+        if shown.is_empty() && reused.is_empty() {
+            return;
+        }
+        let flushed = shown.is_empty() || flush();
+        let ready_at = clock();
+        for (i, target) in reused {
+            let child = &mut self.children[i];
+            exposed(
+                &mut self.exposed_cover,
+                child.cover.retarget(child.id, target, ready_at),
+            );
+        }
+        for (i, request, window) in shown {
+            let area = if flushed {
+                let child = &mut self.children[i];
+                child.cover.start(child.id, request, ready_at, window)
             } else {
-                child.cover.clear()
+                drop(window);
+                Some(request.area)
             };
             exposed(&mut self.exposed_cover, area);
-        }
-        if !shown.is_empty() && !flush() {
-            for i in shown {
-                exposed(&mut self.exposed_cover, self.children[i].cover.clear());
-            }
         }
     }
 }
 
 impl Children {
-    pub(in crate::host) fn prepare_covers(&mut self, plan: &Plan, now: Instant) {
+    pub(in crate::host) fn prepare_covers(&mut self, plan: &Plan) {
         self.prepare_covers_with(
             plan,
-            now,
+            Instant::now,
             capture_cover,
             |child, (bounds, image)| {
                 NativeCover::show(child.native, bounds, image, child.cover.window())
@@ -256,16 +272,22 @@ fn bounds_from_rect(r: DeviceRect) -> Option<DeviceBounds> {
 }
 
 /// PrintWindow can report success with an undrawn WebView2. Reject a capture with an
-/// entirely black old slot. A genuinely black reader also falls back to the regular move.
+/// reader slot with less than one percent nonblack pixels, rounding up to a whole pixel.
 fn has_old_pixels(image: &Image, request: Request) -> bool {
     let (x0, y0, x1, y1) = request.old;
-    (y0..y1).any(|y| {
-        (x0..x1).any(|x| {
-            image
-                .pixel(x - request.area.0, y - request.area.1)
-                .is_some_and(|[r, g, b, _]| r != 0 || g != 0 || b != 0)
+    let mut needed = (u64::from(x1 - x0) * u64::from(y1 - y0)).div_ceil(100);
+    needed != 0
+        && (y0..y1).any(|y| {
+            (x0..x1).any(|x| {
+                if image
+                    .pixel(x - request.area.0, y - request.area.1)
+                    .is_some_and(|[r, g, b, _]| r != 0 || g != 0 || b != 0)
+                {
+                    needed -= 1;
+                }
+                needed == 0
+            })
         })
-    })
 }
 
 pub(super) fn exposed(damage: &mut Option<DeviceRect>, area: Option<DeviceRect>) {
@@ -305,7 +327,7 @@ mod tests {
         }
         let plan = children.plan(1.0, CLIENT);
         children.settle(&plan);
-        children.parent_presented(true);
+        children.parent_presented(&Sent::Done, true);
         (children, ManualClock::new().now())
     }
 
@@ -323,7 +345,7 @@ mod tests {
         let plan = children.plan(1.0, CLIENT);
         children.prepare_covers_with(
             &plan,
-            now,
+            || now,
             |_, req| Some(req.area),
             |_, area| {
                 assert_eq!(area, AREA);
@@ -340,6 +362,153 @@ mod tests {
         assert_eq!(drops.get(), 1);
         assert_eq!(children.cover_deadline(), None);
         assert_eq!(children.take_cover_damage(), Some(AREA));
+    }
+
+    #[test]
+    fn acknowledging_between_animation_frames_cannot_restart_capture_until_the_reader_is_still() {
+        let (mut children, now, drops) = start_cover();
+        let id = children.ids()[0];
+        assert!(children.ready(id, children.cover_target(id).unwrap().0));
+        assert_released(&mut children, &drops);
+
+        for frame in 1..=12 {
+            move_child(&mut children, 0, 5.0 + frame as f32, 40.0);
+            let plan = children.plan(1.0, CLIENT);
+            children.prepare_covers_with::<()>(
+                &plan,
+                || now + Duration::from_millis(16 * frame),
+                |_, _| panic!("the previous acknowledgement must not permit a new capture"),
+                |_, _| unreachable!(),
+                || unreachable!(),
+            );
+            assert_eq!(children.cover_target(id), None);
+            children.settle(&plan);
+        }
+        move_child(&mut children, 0, 18.0, 40.0);
+        let plan = children.plan(1.0, CLIENT);
+        children.prepare_covers_with(
+            &plan,
+            || now + Duration::from_millis(242),
+            |_, _| Some(()),
+            |_, _| Some(Window(drops.clone())),
+            || true,
+        );
+        assert!(children.cover_target(id).is_some());
+    }
+
+    #[test]
+    fn an_expired_cover_keeps_its_original_quiet_interval() {
+        let (mut children, now, drops) = start_cover();
+        let id = children.ids()[0];
+        children
+            .set_cover(
+                id,
+                Some(CoverUntilReady::default().with_timeout(Duration::from_millis(10))),
+            )
+            .unwrap();
+        move_child(&mut children, 0, 8.0, 20.0);
+        let plan = children.plan(1.0, CLIENT);
+        children.prepare_covers_with::<()>(
+            &plan,
+            || now + Duration::from_millis(20),
+            |_, _| unreachable!(),
+            |_, _| unreachable!(),
+            || unreachable!(),
+        );
+        children.settle(&plan);
+        children.maintain_covers_with(now + Duration::from_millis(30), |_| true);
+        assert_released(&mut children, &drops);
+        move_child(&mut children, 0, 9.0, 20.0);
+        let plan = children.plan(1.0, CLIENT);
+        children.prepare_covers_with::<()>(
+            &plan,
+            || now + Duration::from_millis(35),
+            |_, _| panic!("release must keep the burst's original interval"),
+            |_, _| unreachable!(),
+            || unreachable!(),
+        );
+    }
+
+    #[test]
+    fn a_move_in_the_turn_that_expires_a_cover_stays_uncovered() {
+        let (mut children, now, drops) = start_cover();
+        move_child(&mut children, 0, 8.0, 30.0);
+        let plan = children.plan(1.0, CLIENT);
+        children.prepare_covers_with::<()>(
+            &plan,
+            || now + Duration::from_millis(50),
+            |_, _| panic!("the expiry turn must not replace the cover"),
+            |_, _| unreachable!(),
+            || unreachable!(),
+        );
+        assert_released(&mut children, &drops);
+    }
+
+    #[test]
+    fn capture_and_compositor_wait_do_not_spend_the_new_cover_timeout() {
+        let (mut children, _) = setup(1);
+        let clock = ManualClock::new();
+        let start = clock.now();
+        move_child(&mut children, 0, 5.0, 40.0);
+        let plan = children.plan(1.0, CLIENT);
+        children.prepare_covers_with(
+            &plan,
+            || clock.now(),
+            |_, _| {
+                clock.advance_ms(45);
+                Some(())
+            },
+            |_, _| Some(Window(Rc::new(Cell::new(0)))),
+            || {
+                clock.advance_ms(10);
+                true
+            },
+        );
+        assert_eq!(
+            children.cover_deadline(),
+            Some(start + Duration::from_millis(105))
+        );
+    }
+
+    #[test]
+    fn only_a_successful_visible_parent_present_enables_new_covers() {
+        let (mut children, _) = setup(1);
+        for (sent, on_screen, allowed) in [
+            (Sent::Done, false, false),
+            (Sent::Nothing, true, false),
+            (Sent::Done, true, true),
+            (Sent::Nothing, true, true),
+            (Sent::Failed("present".into()), true, false),
+        ] {
+            children.parent_presented(&sent, on_screen);
+            move_child(&mut children, 0, 5.0, 40.0);
+            assert_eq!(children.plan(1.0, CLIENT).has_covers(), allowed);
+        }
+    }
+
+    #[test]
+    fn released_cover_damage_is_queued_and_presented_once_when_the_bitmap_still_fits() {
+        use crate::host::{frame::Damage, run::released_cover_repaint};
+
+        for (client, expected) in [
+            (Some(CLIENT), Some(AREA)),
+            (None, None),
+            (Some((44, 100)), None),
+        ] {
+            let (mut children, _, _) = start_cover();
+            let id = children.ids()[0];
+            assert!(children.ready(id, children.cover_target(id).unwrap().0));
+            let mut damage = Damage::default();
+            assert_eq!(
+                released_cover_repaint(&mut children, &mut damage, 2.0, || client),
+                expected
+            );
+            assert_eq!(damage.device(2.0, CLIENT.0, CLIENT.1), Some(AREA));
+            assert_eq!(
+                released_cover_repaint(&mut children, &mut damage, 2.0, || unreachable!()),
+                None
+            );
+        }
     }
 
     #[test]
@@ -417,7 +586,7 @@ mod tests {
         let plan = children.plan(1.0, CLIENT);
         children.prepare_covers_with::<()>(
             &plan,
-            now,
+            || now,
             |_, _| panic!("contained move"),
             |_, _| unreachable!(),
             || unreachable!(),
@@ -435,7 +604,7 @@ mod tests {
         let plan = children.plan(1.0, CLIENT);
         children.prepare_covers_with(
             &plan,
-            now,
+            || now,
             |_, _| Some(()),
             |_, _| Some(Window(drops.clone())),
             || false,
@@ -452,7 +621,7 @@ mod tests {
         let plan = children.plan(1.0, CLIENT);
         children.prepare_covers_with(
             &plan,
-            now,
+            || now,
             |_, _| Some(()),
             |_, _| Some(Window(drops.clone())),
             || true,
@@ -464,7 +633,7 @@ mod tests {
         let other = Rc::new(Cell::new(0));
         children.prepare_covers_with(
             &plan,
-            now,
+            || now,
             |child, _| (child.id != first).then_some(child.id),
             |recipient, source| {
                 assert_eq!(recipient.id, second);
@@ -488,7 +657,7 @@ mod tests {
         let plan = children.plan(1.0, CLIENT);
         children.prepare_covers_with(
             &plan,
-            now,
+            || now,
             |_, _| Some(()),
             |child, _| {
                 assert!(child.cover.window().is_some());
@@ -510,7 +679,7 @@ mod tests {
         let plan = children.plan(1.0, CLIENT);
         children.prepare_covers_with::<()>(
             &plan,
-            now,
+            || now,
             |_, _| panic!("hidden placement"),
             |_, _| unreachable!(),
             || unreachable!(),
@@ -525,7 +694,7 @@ mod tests {
         let plan = children.plan(1.0, CLIENT);
         children.prepare_covers_with(
             &plan,
-            now + Duration::from_millis(40),
+            || now + Duration::from_millis(40),
             |_, r| Some(r.area),
             |child, area| {
                 assert!(child.cover.window().is_some());
@@ -542,7 +711,7 @@ mod tests {
             let plan = children.plan(1.0, CLIENT);
             children.prepare_covers_with(
                 &plan,
-                now + Duration::from_millis(elapsed),
+                || now + Duration::from_millis(elapsed),
                 |_, _| Some(()),
                 |_, _| Some(Window(drops.clone())),
                 || true,
@@ -565,7 +734,7 @@ mod tests {
             let plan = children.plan(1.0, CLIENT);
             children.prepare_covers_with::<()>(
                 &plan,
-                now + Duration::from_millis(elapsed),
+                || now + Duration::from_millis(elapsed),
                 |_, _| panic!("contained move captured"),
                 |_, _| unreachable!(),
                 || unreachable!(),
@@ -587,7 +756,7 @@ mod tests {
             let plan = children.plan(1.0, CLIENT);
             children.prepare_covers_with::<()>(
                 &plan,
-                now + Duration::from_millis(elapsed),
+                || now + Duration::from_millis(elapsed),
                 |_, _| panic!("animation should remain uncovered"),
                 |_, _| unreachable!(),
                 || unreachable!(),
@@ -598,7 +767,7 @@ mod tests {
         let plan = children.plan(1.0, CLIENT);
         children.prepare_covers_with(
             &plan,
-            now + Duration::from_millis(252),
+            || now + Duration::from_millis(252),
             |_, _| Some(()),
             |_, _| Some(Window(drops.clone())),
             || true,
@@ -620,7 +789,7 @@ mod tests {
         }
         let first = children.plan(1.0, client);
         children.settle(&first);
-        children.parent_presented(true);
+        children.parent_presented(&Sent::Done, true);
         children
             .set_cover(ids[0], Some(CoverUntilReady::default()))
             .unwrap();
@@ -658,7 +827,7 @@ mod tests {
         }
         let first = children.plan(1.0, client);
         children.settle(&first);
-        children.parent_presented(true);
+        children.parent_presented(&Sent::Done, true);
         children.place(ids[0], new, Visibility::Shown).unwrap();
         children.place(ids[1], other, Visibility::Hidden).unwrap();
         let plan = children.plan(1.0, client);
@@ -702,6 +871,27 @@ mod tests {
         let mut image = Image::new(2, 1, vec![255, 255, 255, 255, 0, 0, 0, 255]).unwrap();
         assert!(!has_old_pixels(&image, request));
         image.rgba[5] = 1;
+        assert!(has_old_pixels(&image, request));
+    }
+
+    #[test]
+    fn stray_nonblack_pixels_must_fill_at_least_one_percent_of_the_old_slot() {
+        let bounds = DeviceBounds {
+            x: 0,
+            y: 0,
+            width: 200,
+            height: 1,
+        };
+        let request = Request {
+            area: (0, 0, 201, 1),
+            old: (0, 0, 200, 1),
+            target: bounds,
+        };
+        let mut image = Image::new(201, 1, [0, 0, 0, 255].repeat(201)).unwrap();
+        image.rgba[800] = 100; // Outside the reader.
+        image.rgba[0] = 1;
+        assert!(!has_old_pixels(&image, request));
+        image.rgba[4] = 1;
         assert!(has_old_pixels(&image, request));
     }
 
