@@ -3,7 +3,7 @@
 //! shaped.
 
 use super::Span;
-use crate::gfx::{Brush, Rect};
+use crate::gfx::{Brush, Rect, Rgb};
 use crate::textfield::line::{Line, Stop};
 use parley::{Cluster, Layout};
 use std::ops::Range;
@@ -146,6 +146,9 @@ pub struct RichBlock {
     /// The ascent and descent of the block's own style with no text, for a caret in an empty
     /// line.
     pub(super) reference: (f32, f32),
+    /// What `Ink::Text` and `Ink::Link` resolved to when the block was shaped, for the
+    /// decorations the drawing adds.
+    pub(super) colours: (Rgb, Rgb),
 }
 
 impl RichBlock {
@@ -163,6 +166,7 @@ impl RichBlock {
             height: 0.0,
             width: 0.0,
             reference: (0.0, 0.0),
+            colours: ([0; 3], [0; 3]),
         }
     }
 

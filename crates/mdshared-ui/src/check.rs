@@ -1,8 +1,20 @@
 //! A tick box: on, off, and a quiet look for a tick that cannot be changed, with a focus mark
 //! that has to know nothing of what is behind the box. Drawing only; the caller owns the value,
 //! the hit and the keyboard.
+//!
+//! The third state, mixed (some of a set are ticked), is [`draw_tick_mixed`], and
+//! [`draw_tick_state`] and [`draw_tick_state_animated`] choose between the three from a
+//! [`State`](crate::controls::checkbox::State), the value type of the labelled check box, so a
+//! caller has one type for a value whichever of the two it draws. [`Tick`] itself has no mixed
+//! field: a public struct built with a literal cannot grow one. The mixed bar of these functions
+//! is snapped to whole device pixels at any scale; the labelled
+//! [`CheckBox`](crate::controls::checkbox::CheckBox) keeps its own, unsnapped bar.
+//!
+//! Deliberately not here: which state a set of rows is in, and what a click on the box does
+//! (see [`State::toggled`](crate::controls::checkbox::State::toggled)).
 
 use crate::anim::{Animator, fluent, pop};
+use crate::controls::checkbox::State;
 use crate::gfx::{Painter, Rect, mix};
 use crate::glyph;
 use crate::theme::Palette;
@@ -60,6 +72,14 @@ impl Tick {
     }
 }
 
+/// The bar of a mixed box whose mark rectangle is `m`, in logical pixels: 0.48 of the box wide
+/// and 2 tall, centred. The labelled check box draws it as it is; the tick's mixed box
+/// ([`draw_tick_mixed`]) takes its size and snaps it to device pixels.
+pub(crate) fn mixed_bar(m: Rect) -> Rect {
+    let size = m.w * 0.72;
+    Rect::new(m.cx() - size / 3.0, m.cy() - 1.0, size * 2.0 / 3.0, 2.0)
+}
+
 /// Draws a tick box in `r`. An on box is the accent fill with the check on it; an off box is the
 /// field with an edge; a disabled box is quiet either way; with the keyboard on it the box's own
 /// edge turns to the accent, or, for a box already filled with the accent, a lighter line runs
@@ -98,6 +118,95 @@ pub fn draw_tick(p: &mut Painter, pal: &Palette, r: Rect, tick: Tick) {
     }
 }
 
+/// Draws a mixed tick box in `r`: the accent fill of an on box (quiet when disabled) with a
+/// bar across it in `on_accent` (the `faint` colour when disabled), so the state does not rest
+/// on colour alone. The keyboard on an enabled box draws the same inner line as an on box. It
+/// reads `tick.enabled` and `tick.focused` and never `tick.on`, and it draws nothing outside
+/// `r`.
+///
+/// The bar is half the box wide and 2 logical pixels thick, snapped to whole device pixels at
+/// any scale: 8 by 2 in the 16 box at 100%, 12 by 3 at 150%, 10 by 3 at 125% (2.5 rounds up),
+/// centred with any odd pixel left to the bottom and the right. It is square-ended.
+pub fn draw_tick_mixed(p: &mut Painter, pal: &Palette, r: Rect, tick: Tick) {
+    let fill = if tick.enabled {
+        pal.accent
+    } else {
+        mix(pal.field, pal.accent, 0.4)
+    };
+    p.rbox(r, RADIUS, fill);
+    if tick.focused && tick.enabled {
+        p.frame(r.inset(1.0), 3.0, fill, mix(pal.accent, pal.on_accent, 0.6));
+    }
+    let ink = if tick.enabled {
+        pal.on_accent
+    } else {
+        pal.faint
+    };
+    let bar = mixed_bar(r);
+    let (x0, y0, x1, y1) = p.dev_rect(r);
+    let (dw, dh) = (x1.saturating_sub(x0), y1.saturating_sub(y0));
+    if dw <= 0 || dh <= 0 {
+        return;
+    }
+    let w = ((bar.w * p.scale).round() as i32).clamp(0, dw);
+    let h = ((bar.h * p.scale).round() as i32).clamp(0, dh);
+    if w == 0 || h == 0 {
+        return;
+    }
+    let (bx, by) = (x0 + (dw - w) / 2, y0 + (dh - h) / 2);
+    p.fill_dev(bx, by, bx + w, by + h, ink, 1.0);
+}
+
+/// Draws a tick box in `r` for `state`: [`State::Checked`] and [`State::Unchecked`] are
+/// [`draw_tick`] with `tick.on` set to match (so `tick.on` is ignored), [`State::Mixed`] is
+/// [`draw_tick_mixed`]. `tick.enabled` and `tick.focused` apply to all three.
+pub fn draw_tick_state(p: &mut Painter, pal: &Palette, r: Rect, state: State, tick: Tick) {
+    match state {
+        State::Mixed => draw_tick_mixed(p, pal, r, tick),
+        State::Checked | State::Unchecked => draw_tick(
+            p,
+            pal,
+            r,
+            Tick {
+                on: state == State::Checked,
+                ..tick
+            },
+        ),
+    }
+}
+
+/// [`draw_tick_state`] with motion. Checked and Unchecked are [`draw_tick_animated`]: they fade
+/// as it does. Mixed is drawn at rest and makes `anim` forget `id`, so a change into or out of
+/// mixed is immediate: Mixed to Checked never flashes empty, because the box seen again is first
+/// seen, and a first-seen box is at rest. `tick.on` is ignored, as in [`draw_tick_state`].
+pub fn draw_tick_state_animated(
+    p: &mut Painter,
+    pal: &Palette,
+    anim: &mut Animator,
+    id: impl crate::anim::AsId,
+    r: Rect,
+    state: State,
+    tick: Tick,
+) {
+    match state {
+        State::Mixed => {
+            anim.forget(id);
+            draw_tick_mixed(p, pal, r, tick);
+        }
+        State::Checked | State::Unchecked => draw_tick_animated(
+            p,
+            pal,
+            anim,
+            id,
+            r,
+            Tick {
+                on: state == State::Checked,
+                ..tick
+            },
+        ),
+    }
+}
+
 /// [`draw_tick`] with motion: the tick and its fill fade in over the empty box when the value
 /// turns on, and out when it turns off. `id` names this box in `anim`. At rest, and on every
 /// frame when the animator does not animate, it draws exactly what [`draw_tick`] draws; a box
@@ -127,6 +236,14 @@ pub fn draw_tick_animated(
         draw_tick(p, pal, r, Tick { on: true, ..tick })
     });
 }
+
+#[cfg(test)]
+#[path = "check_mixed_tests.rs"]
+mod mixed_tests;
+
+#[cfg(test)]
+#[path = "check_state_motion_tests.rs"]
+mod state_motion_tests;
 
 #[cfg(test)]
 mod tests {
