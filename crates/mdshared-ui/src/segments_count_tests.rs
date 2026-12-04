@@ -125,7 +125,11 @@ fn the_str_forms_draw_and_measure_exactly_as_before_light_dark_and_high_contrast
                 let (r, plain_rects, with_rects) = shot_at(&pal, scale, |p| {
                     let r = Rect::new(10.0, 16.0, bar_width(p, labels), SEGMENT_H);
                     assert_eq!(bar_width(p, labels), bar_width_with(p, &segs));
-                    (r, selector_rects(p, r, labels), selector_rects_with(p, r, &segs))
+                    (
+                        r,
+                        selector_rects(p, r, labels),
+                        selector_rects_with(p, r, &segs),
+                    )
                 })
                 .1;
                 assert_eq!(plain_rects, with_rects, "{labels:?}");
