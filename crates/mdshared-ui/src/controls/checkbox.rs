@@ -21,6 +21,18 @@ pub enum State {
     Mixed,
 }
 
+impl State {
+    /// The value after a click or Space: checked becomes unchecked; unchecked and mixed become
+    /// checked. It is the one rule [`CheckBox`] runs, and the one a caller of the table header's
+    /// tick or a group's tick runs for Space and for an assistive technology's Toggle or Click.
+    pub fn toggled(self) -> State {
+        match self {
+            State::Checked => State::Unchecked,
+            State::Mixed | State::Unchecked => State::Checked,
+        }
+    }
+}
+
 /// A check box's value and whether its primary button is held, with no saved layout.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct CheckBox {
@@ -81,10 +93,7 @@ impl CheckBox {
     }
 
     fn toggle(&mut self) {
-        self.state = match self.state {
-            State::Checked => State::Unchecked,
-            State::Mixed | State::Unchecked => State::Checked,
-        };
+        self.state = self.state.toggled();
     }
 }
 
@@ -134,15 +143,10 @@ pub fn draw(p: &mut Painter, pal: &Palette, r: Rect, label: &str, state: State, 
             if active { pal.accent } else { look.fill(pal) },
             if active { pal.accent } else { look.edge(pal) },
         );
-        let size = m.w * 0.72;
         match state {
             State::Unchecked => {}
-            State::Checked => p.icon(glyph::CHECK, size, m.cx(), m.cy(), ink),
-            State::Mixed => p.rbox(
-                Rect::new(m.cx() - size / 3.0, m.cy() - 1.0, size * 2.0 / 3.0, 2.0),
-                1.0,
-                ink,
-            ),
+            State::Checked => p.icon(glyph::CHECK, m.w * 0.72, m.cx(), m.cy(), ink),
+            State::Mixed => p.rbox(crate::check::mixed_bar(m), 1.0, ink),
         }
     }
     let x = m.right() + LABEL_GAP;
@@ -326,3 +330,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "checkbox_toggled_tests.rs"]
+mod toggled_tests;

@@ -11,8 +11,9 @@
 use std::path::Path;
 
 use mdshared_text::bitmap::Bitmap;
-use mdshared_ui::check::{TICK, Tick, draw_tick};
+use mdshared_ui::check::{TICK, Tick, draw_tick, draw_tick_state};
 use mdshared_ui::chrome::{WIN_BTN_W, WinButton, draw_win_button};
+use mdshared_ui::controls::checkbox::State;
 use mdshared_ui::dropdown::{self, DROPDOWN_H, Dropdown, draw_dropdown};
 use mdshared_ui::expander;
 use mdshared_ui::flyout::{self, Flyout, Side};
@@ -199,14 +200,11 @@ fn tick_at(p: &mut Painter, pal: &Palette, x: f32, cy: f32, tick: Tick) {
     draw_tick(p, pal, Rect::new(x, cy - TICK / 2.0, TICK, TICK), tick);
 }
 
-/// A check box with some of its group ticked. `check::Tick` has no such state.
+/// A check box with some of its group ticked, the toolkit's own (radius 4 and a bar snapped to
+/// whole device pixels; the hand-drawn one it replaced had radius 3 and an 8 px bar).
 fn tick_mixed(p: &mut Painter, pal: &Palette, x: f32, cy: f32) {
     let r = Rect::new(x, cy - TICK / 2.0, TICK, TICK);
-    p.rbox(r, 3.0, pal.accent);
-    p.fill(
-        Rect::new(r.x + 4.0, r.cy() - 1.0, r.w - 8.0, 2.0),
-        pal.on_accent,
-    );
+    draw_tick_state(p, pal, r, State::Mixed, Tick::new(false));
 }
 
 fn drop_field(p: &mut Painter, pal: &Palette, r: Rect, options: &[&str], selected: usize) {
