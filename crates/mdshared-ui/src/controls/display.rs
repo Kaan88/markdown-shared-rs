@@ -458,6 +458,185 @@ pub fn draw_avatar(p: &mut Painter, pal: &Palette, r: Rect, avatar: Avatar<'_>) 
     }
 }
 
+/// How round an avatar's square is. See [`Radius::px`] for the numbers it gives.
+///
+/// The name is deliberate: `Corner` would be taken for [`crate::corners::Corners`] or
+/// [`button::Corners`], which pick which corners of a box are round, not how round.
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+#[non_exhaustive]
+pub enum Radius {
+    /// A circle: half the side.
+    #[default]
+    Round,
+    /// This fraction of the side (`Share(0.23)` is a program tile's usual corner).
+    Share(f32),
+    /// This many logical px.
+    Px(f32),
+}
+
+impl Radius {
+    /// The corner radius in logical px for a square of `side`: half the side for
+    /// [`Round`](Self::Round), `side * s` for [`Share`](Self::Share), the value itself for
+    /// [`Px`](Self::Px). The result is kept between 0 and half the side, and a value that is
+    /// not a finite number gives half the side, a circle. This is the rule of
+    /// [`Picture::draw`] and [`Painter::image`], not the cover's. A side that is not a
+    /// positive finite number gives 0.
+    pub fn px(self, side: f32) -> f32 {
+        if !(side.is_finite() && side > 0.0) {
+            return 0.0;
+        }
+        let half = side / 2.0;
+        let v = match self {
+            Self::Round => half,
+            Self::Share(s) => side * s,
+            Self::Px(v) => v,
+        };
+        if v.is_finite() {
+            v.clamp(0.0, half)
+        } else {
+            half
+        }
+    }
+}
+
+/// How [`draw_avatar_with`] draws an avatar: the corner, the colours and the high-contrast
+/// switch. Built with [`new`](Self::new) (or `default()`) and the methods below, so a field
+/// added later breaks no caller; the struct is `#[non_exhaustive]` and cannot be written as a
+/// literal outside this crate. The default is a circle in the palette's accent with on-accent
+/// ink.
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+#[non_exhaustive]
+pub struct AvatarLook {
+    /// The corner; the default is [`Radius::Round`].
+    pub radius: Radius,
+    /// The fill of an initials tile; `None` is the palette's accent.
+    pub fill: Option<Rgb>,
+    /// The ink of the initials; `None` is the palette's on-accent colour.
+    pub ink: Option<Rgb>,
+    /// The palette is a high-contrast one: see [`draw_avatar_with`].
+    pub high_contrast: bool,
+}
+
+impl AvatarLook {
+    /// The default look: a circle, the accent and its ink, no high contrast.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// This look with the corner `radius`.
+    pub fn radius(self, radius: Radius) -> Self {
+        Self { radius, ..self }
+    }
+
+    /// This look with the initials tile filled in `fill` instead of the accent: a publisher's
+    /// or a sender's own colour. The caller picks an ink that reads on it ([`ink`](Self::ink)).
+    pub fn fill(self, fill: Rgb) -> Self {
+        Self {
+            fill: Some(fill),
+            ..self
+        }
+    }
+
+    /// This look with the initials in `ink` instead of the on-accent colour.
+    pub fn ink(self, ink: Rgb) -> Self {
+        Self {
+            ink: Some(ink),
+            ..self
+        }
+    }
+
+    /// This look for a high-contrast palette (`high_contrast` true), for the system's own
+    /// contrast theme; the toolkit's two high-contrast palettes are recognised without it.
+    pub fn high_contrast(self, high_contrast: bool) -> Self {
+        Self {
+            high_contrast,
+            ..self
+        }
+    }
+}
+
+/// [`draw_avatar`] with a corner and colours of the caller's choosing. The square is centred
+/// in `r` with the shorter side as its side; a rectangle that is not valid draws nothing.
+///
+/// - [`Avatar::Picture`] is drawn with [`Picture::draw`] at `look.radius`, in every palette
+///   and in high contrast alike. A [`Picture`] keeps one prepared size, so keep one per drawn
+///   size (it is `Clone`).
+/// - [`Avatar::Initials`] fills the square with `look.fill` (the accent by default) and draws
+///   the text in `look.ink` (on-accent by default, never a fixed white), 46% of the side tall,
+///   its ink centred in the square with [`Painter::text_ink_center`] and clipped to the square
+///   inset by 10% of the side. Use [`initial`] to get one letter from a name. Empty text draws
+///   the tile alone.
+/// - With high contrast (`look.high_contrast`, or one of the toolkit's high-contrast
+///   palettes), an initials tile is the page colour inside a one-device-pixel frame and the
+///   text in the page's text colour; `fill` and `ink` are ignored.
+///
+/// For initials this is not [`draw_avatar`] with the default look: that one draws the text at
+/// 38% of the side (at most 40 px) centred by its line box, which is why `draw_avatar` is left
+/// as it is and does not call this. With a picture, and with the default look, the two draw
+/// the same.
+pub fn draw_avatar_with(
+    p: &mut Painter,
+    pal: &Palette,
+    r: Rect,
+    avatar: Avatar<'_>,
+    look: AvatarLook,
+) {
+    if !sane(r) {
+        return;
+    }
+    let d = r.w.min(r.h);
+    let square = Rect::new(r.cx() - d / 2.0, r.cy() - d / 2.0, d, d);
+    let rad = look.radius.px(d);
+    match avatar {
+        Avatar::Initials(text) => {
+            let ink = if button::high_contrast(pal, look.high_contrast) {
+                p.frame(square, rad, pal.page, pal.text);
+                pal.text
+            } else {
+                p.rbox(square, rad, look.fill.unwrap_or(pal.accent));
+                look.ink.unwrap_or(pal.on_accent)
+            };
+            let inside = square.inset(d * 0.10);
+            let clip = p.clip(inside);
+            // Centred on the square, not on `inside`: the two have one centre, but rounding the
+            // inset's edges to device pixels can move it by a pixel.
+            p.text_ink_center(Face::Semibold, d * 0.46, square, text, ink);
+            p.restore(clip);
+        }
+        Avatar::Picture(picture) => picture.draw(p, square, rad, 1.0),
+    }
+}
+
+/// The letter that stands for `name` on an avatar: the first grapheme (what a reader sees as
+/// one character, so a letter with its combining accent or a family emoji stays whole) whose
+/// first character is a letter or a digit; failing that the first grapheme that is not blank;
+/// failing that an empty string. It is upper-cased only when that leaves one character per
+/// character, so `ǆ` becomes `Ǆ` and `e` with a combining accent keeps it, but `ß` stays `ß`
+/// instead of becoming `SS`.
+///
+/// It allocates; compute it once per name, not on every frame.
+pub fn initial(name: &str) -> String {
+    use unicode_segmentation::UnicodeSegmentation;
+    let mut graphemes = name.graphemes(true);
+    let first = graphemes
+        .clone()
+        .find(|g| g.chars().next().is_some_and(char::is_alphanumeric))
+        .or_else(|| graphemes.find(|g| g.chars().next().is_some_and(|c| !c.is_whitespace())));
+    let Some(g) = first else {
+        return String::new();
+    };
+    let upper: String = g.chars().flat_map(char::to_uppercase).collect();
+    if upper.chars().count() == g.chars().count() {
+        upper
+    } else {
+        g.to_string()
+    }
+}
+
+#[cfg(test)]
+#[path = "avatar_tests.rs"]
+mod avatar_tests;
+
 #[cfg(test)]
 #[path = "badge_tests.rs"]
 mod badge_tests;
