@@ -1641,7 +1641,7 @@ fn tile(name: &str, fill: [u8; 3]) -> Lead {
     }
 }
 
-type SheetState = (&'static str, Search, Option<(f32, f32)>);
+pub(super) type SheetState = (&'static str, Search, Option<(f32, f32)>);
 
 fn sheet_search(text: &str) -> Search {
     let mut s = Search::new(
@@ -1663,7 +1663,7 @@ fn path_marks(title: &str) -> Vec<u32> {
 /// Purge's title-row search as the mockup draws it: the idle list, the typed list with five
 /// groups, a mono title, a disabled row, the current row with all its actions and a hovered one,
 /// and the empty state, in four palettes at 100 % and 150 %.
-fn sheet_states() -> Vec<SheetState> {
+pub(super) fn sheet_states() -> Vec<SheetState> {
     let g = |n: &str| n.to_string();
     let footer = Footer::new()
         .key("↑+↓", "move")
