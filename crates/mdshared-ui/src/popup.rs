@@ -57,6 +57,13 @@
 //! open and lights nothing underneath anywhere; an application that wants that passes `None`
 //! as the hover for as long as the menu is open, and drops the wheel.
 //!
+//! The title-row [`search`](crate::search) is a popup of its own kind: a list anchored under a field
+//! that the page stays alive behind. It routes its own pointer ([`Search::route_pointer`](crate::search::Search::route_pointer),
+//! [`route_wheel`](crate::search::Search::route_wheel)), which answers with this module's
+//! [`PointerOutcome`], and a press outside it closes it and comes back
+//! [`Outcome::Outside`](crate::search::Outcome::Outside): whether that press is used up (the
+//! menu rule above) or goes on to a control with an action under it is the application's choice.
+//!
 //! Popups whose events are already all theirs while open need nothing here: a field's edit
 //! menu ([`FieldInput`](crate::textfield::FieldInput), whose outcomes say `taken`), the command
 //! palette and the settings dialogs.

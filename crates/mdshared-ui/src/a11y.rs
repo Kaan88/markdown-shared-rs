@@ -158,6 +158,10 @@
 mod popup;
 pub use popup::*;
 
+#[path = "a11y_search.rs"]
+mod search_nodes;
+pub use search_nodes::*;
+
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
