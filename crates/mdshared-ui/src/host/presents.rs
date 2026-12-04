@@ -38,6 +38,16 @@ pub struct Presented {
     pub frame: u64,
     /// True only when the pixels were handed to the window and the system took them. False for a
     /// failure (see `error`) and for a frame that presented nothing (`attempted` is false).
+    ///
+    /// On Windows `ok` means "the present was called and softbuffer reported no error", not "the
+    /// pixels landed". softbuffer 0.4.8's win32 present discards the result of its `BitBlt` and
+    /// answers `Ok` whatever GDI said, so `ok` can be true while the old pixels are still shown
+    /// (a lost device context, a locked or switched session). `GdiFlush`, `GetLastError` and
+    /// reading a pixel back cannot tell: see `docs/features/host-present-result.md`.
+    ///
+    /// `ok` has no false negatives: it is false only when the host saw the present not happen,
+    /// either nothing to present (`attempted` false, no `error`) or an error from softbuffer
+    /// (`error` says which step). A present that softbuffer accepted is never reported false.
     pub ok: bool,
     /// False when this frame had nothing to present: its damage fell wholly outside the window
     /// (so nothing was drawn either), or the window had no area. Then `ok` is false and `error`
