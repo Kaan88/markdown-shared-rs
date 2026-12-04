@@ -156,7 +156,7 @@ impl Painter<'_> {
     }
 
     /// Rasterizes a path in a style and blends it.
-    fn draw_path<'s>(
+    pub(super) fn draw_path<'s>(
         &mut self,
         path: &Path,
         style: impl Into<zeno::Style<'s>>,
