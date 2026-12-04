@@ -1,9 +1,16 @@
 //! The overlay scrollbar: geometry (pure functions of rectangles and lengths) and drawing; and
-//! a scroll offset that glides to where the wheel sent it.
+//! a scroll offset that glides to where the wheel sent it; and, in [`BarPointer`], the mouse on
+//! a bar: a thumb that is dragged and a track that pages.
 
 use crate::anim::{Animator, AsId, Motion, Spring, fluent};
 use crate::gfx::{Painter, Rect};
 use crate::theme::Palette;
+
+mod pointer;
+pub use pointer::{
+    BAR_TIMER, Bar, BarHit, BarOutcome, BarPointer, Bars, REPEAT_DELAY, REPEAT_INTERVAL, bar_at,
+    corner_ends, draw_pair, draw_pair_animated, scrollbars_inset,
+};
 
 /// The track and thumb of an overlay scrollbar for `area`, or `None` when everything fits.
 /// `content`, `view` and `offset` may be in any one unit.
