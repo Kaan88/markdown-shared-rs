@@ -58,6 +58,8 @@ impl DropBatch {
 /// client area's top-left and `size` the client area's size, both device px; `scale` is device
 /// px per logical px. A position outside the area, an empty area or a scale that is not a
 /// positive number gives `None`.
+// Only `read_point`'s Windows branch calls it; the tests run it everywhere.
+#[cfg(any(windows, test))]
 pub(super) fn client_point(cursor: (i32, i32), size: (i32, i32), scale: f64) -> Option<(f32, f32)> {
     let inside = cursor.0 >= 0 && cursor.1 >= 0 && cursor.0 < size.0 && cursor.1 < size.1;
     if !inside || !scale.is_finite() || scale <= 0.0 {
