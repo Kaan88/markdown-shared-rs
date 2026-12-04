@@ -349,11 +349,22 @@ pub(crate) mod tests {
         crate::paths::canonical_or_absolute(&dir)
     }
 
-    #[cfg(any(target_vendor = "apple", target_os = "freebsd", target_os = "netbsd"))]
+    #[cfg(any(
+        target_os = "linux",
+        target_os = "android",
+        target_vendor = "apple",
+        target_os = "freebsd",
+        target_os = "netbsd"
+    ))]
     #[test]
     fn a_search_only_ancestor_can_be_crossed_to_pin_a_library() {
-        use std::os::unix::fs::PermissionsExt;
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
         let dir = scratch("search-only");
+        // Root can read a search-only directory, so this cannot exercise the permission check.
+        if std::fs::metadata(&dir).unwrap().uid() == 0 {
+            std::fs::remove_dir_all(&dir).unwrap();
+            return;
+        }
         let ancestor = dir.join("ancestor");
         let library = ancestor.join("library");
         std::fs::create_dir_all(&library).unwrap();

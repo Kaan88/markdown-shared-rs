@@ -4,11 +4,6 @@ Written 2026-11-14 on branch `feat/linux`. Code: `mdshared_app::sister` (finding
 starting, sending), `mdshared_app::single` (the wire), `mdshared_ui::place` (window placement).
 Nothing in it runs unless a hand-off happens.
 
-For the applications' run undo integration, an implementation of `runs::Bin` that keeps
-items recoverable rather than removing them for good must override `recoverable()` to return
-`true`. Otherwise undo of an unsigned record keeps those files and reports them in
-`bin_failures` instead of handing them to the bin.
-
 What the user gets:
 
 - "Edit in mdedit" in the viewer opens the file in the editor at the line being read.
