@@ -439,6 +439,32 @@ impl TextField {
         self.history.clear();
     }
 
+    /// Replaces the whole text as one undoable step and keeps the history, which
+    /// [`TextField::set_text`] forgets: the commit of a combo box's suggestion. The caret is
+    /// at the end with no selection. The step is its own: it neither joins the typing before
+    /// it nor the typing after it (it is recorded as another kind of edit, so even an empty
+    /// field does not merge it with a typing run). When `text` is what the field holds there
+    /// is no step, only the caret at the end. `true` when the text changed. With undo off or
+    /// in a secret field the text is replaced and nothing is recorded.
+    pub(crate) fn replace_as_step(&mut self, text: &str) -> bool {
+        let clean = clean(text);
+        self.scroll = 0.0;
+        if clean == self.text {
+            self.restart = true;
+            self.affinity = None;
+            self.preedit = None;
+            self.caret = self.text.len();
+            self.anchor = self.caret;
+            return false;
+        }
+        self.history.seal();
+        self.anchor = 0;
+        self.caret = self.text.len();
+        self.insert_clean(&clean, Kind::Other);
+        self.history.seal();
+        true
+    }
+
     pub fn clear(&mut self) {
         self.restart = true;
         self.affinity = None;
