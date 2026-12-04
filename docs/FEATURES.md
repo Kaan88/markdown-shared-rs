@@ -154,6 +154,7 @@ requests adding different features do not touch the same lines.
 - [tk14-sheet-scrim.md](features/tk14-sheet-scrim.md): The dimming scrim and the modal sheet model, for Purge's TK-14 (`overlay::{draw_scrim, scrim_alpha, sheet_card, Sheet, SheetOutcome}`)
 - [tk3-glyphs.md](features/tk3-glyphs.md): Fourteen glyphs for Purge's TK-3: spark, pause, clock, treemap, drive, key, window, half, diamond, shield, lock, filter, box, gear (`glyph`)
 - [tk4-scrollbar-pointer.md](features/tk4-scrollbar-pointer.md): A scrollbar's thumb drag and track paging, for any bar pair and for `ScrollArea` (`scroll::BarPointer`)
+- [tk7-header-tick.md](features/tk7-header-tick.md): A tri-state tick in a table's header, a mixed tick box and the sort direction for UI Automation (`check`, `table`, `a11y`)
 - [tokenfield.md](features/tokenfield.md): A token field, chips that take the keyboard inside a text field (`tokenfield`)
 - [tray-menu-reentry.md](features/tray-menu-reentry.md): The tray's window entered again while its menu is open
 - [tray-sturdier-windows.md](features/tray-sturdier-windows.md): A sturdier tray on Windows

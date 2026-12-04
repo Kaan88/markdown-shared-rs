@@ -2,8 +2,9 @@
 //! looks) and a column of check boxes for picking rows. Both are opt-in helpers beside the
 //! header; a table that does not call them draws exactly what it drew before.
 
-use super::{Align, Column};
+use super::{Align, Column, HeaderHit, Table};
 use crate::check::{self, Tick};
+use crate::controls::checkbox::State;
 use crate::gfx::{Painter, Rect};
 use crate::theme::Palette;
 
@@ -166,6 +167,31 @@ pub fn draw_check(p: &mut Painter, pal: &Palette, cell: Rect, tick: Tick) {
     if sane(cell) {
         check::draw_tick(p, pal, check_box(cell), tick);
     }
+}
+
+/// Draws the header's "all rows" box in `cell` for `state`, with [`check::draw_tick_state`] at
+/// [`check_box`]: off, on, or mixed for some rows ticked. It is [`draw_check`] with a third
+/// look, and `tick.on` is ignored. Call it after [`super::draw_header`] (or the styled one), and
+/// use it in any cell. Draws nothing in a cell that is not finite or has no area. Which state
+/// the rows are in is the caller's to say; so is what a press does.
+pub fn draw_header_check(p: &mut Painter, pal: &Palette, cell: Rect, state: State, tick: Tick) {
+    if sane(cell) {
+        check::draw_tick_state(p, pal, check_box(cell), state, tick);
+    }
+}
+
+/// Whether a press at `(x, y)` is on the header box of column `k` of `table`, whose header is
+/// drawn at `header` (`header.x` is the table's left edge). True anywhere in that header cell
+/// except where the press would take hold of a column's edge: a resizable left neighbour's grip
+/// reaches [`super::EDGE_GRIP`] into the cell. False while an edge is in hand, outside the
+/// header's height, for a column that does not exist and for NaN. Ask this before
+/// [`Table::press`]: a press where it is true sorts nothing and resizes nothing, so the caller
+/// need not pass it on.
+pub fn header_check_hit(table: &Table, header: Rect, k: usize, x: f32, y: f32) -> bool {
+    check_hit(table.cell(header, k), x, y)
+        && k < table.columns().len()
+        && table.dragging().is_none()
+        && !matches!(table.hit(header, x, y), Some(HeaderHit::Edge(_)))
 }
 
 /// [`draw_check`] for a check in a row drawn with [`draw_row_fill`]: on a
