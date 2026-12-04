@@ -233,3 +233,25 @@ fn a_clone_continues_the_same_ids_and_copies_the_waiting_events() {
         "the copied queue starts with the first step"
     );
 }
+
+#[test]
+fn a_moved_caret_is_not_an_open_undo_step() {
+    let mut f = TextField::new();
+    f.set_undo(true);
+    type_text(&mut f, "abc");
+    assert!(f.open_undo_step().is_some());
+    f.caret = 1;
+    assert_eq!(f.open_undo_step(), None);
+}
+
+#[test]
+fn replacing_all_as_a_step_restores_the_prior_selection_on_undo() {
+    let mut f = TextField::new();
+    f.set_undo(true);
+    type_text(&mut f, "son");
+    assert!(f.replace_as_step("claude-sonnet-5-5"));
+    assert!(f.undo());
+    assert_eq!(f.text(), "son");
+    assert_eq!(f.caret(), (3, 3));
+    assert!(!f.has_selection());
+}

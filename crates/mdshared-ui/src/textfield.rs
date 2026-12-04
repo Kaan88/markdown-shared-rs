@@ -276,7 +276,11 @@ impl TextField {
         if !self.undo_on || self.secret {
             return None;
         }
-        self.history.open_id()
+        if self.history.last_after() == Some((self.anchor, self.caret)) {
+            self.history.open_id()
+        } else {
+            None
+        }
     }
 
     /// Ends the run that edits could join: the next typing starts a step of its own. Returns the
@@ -458,9 +462,15 @@ impl TextField {
             return false;
         }
         self.history.seal();
-        self.anchor = 0;
+        let before = (self.anchor, self.caret);
+        let removed = self.removed_text(0, self.text.len());
+        self.restart = true;
+        self.affinity = None;
+        self.preedit = None;
+        self.text = clean.clone();
         self.caret = self.text.len();
-        self.insert_clean(&clean, Kind::Other);
+        self.anchor = self.caret;
+        self.record(before, 0, removed, &clean, Kind::Other);
         self.history.seal();
         true
     }

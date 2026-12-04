@@ -221,6 +221,7 @@ impl Form {
             let n = menu.items.len();
             return match key {
                 KeyName::Escape if plain => {
+                    self.combo_escape = true;
                     self.menu = None;
                     Some(Outcome::Redraw)
                 }

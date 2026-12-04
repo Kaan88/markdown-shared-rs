@@ -152,3 +152,28 @@ fn host_other_events_and_keys_without_a_name_are_unused() {
     }
     assert!(p.is_open());
 }
+
+#[test]
+fn a_dismissal_release_belongs_to_its_button_and_a_new_press_clears_it() {
+    let mut p = popover();
+    p.route(&press(OUTSIDE), false);
+    let right = Event::Release {
+        x: OUTSIDE.0,
+        y: OUTSIDE.1,
+        button: Button::Right,
+    };
+    assert_eq!(p.route(&right, false), Outcome::Unused);
+    assert_eq!(p.route(&release(OUTSIDE), false), Outcome::Swallowed);
+    let mut p = popover();
+    p.route(&press(OUTSIDE), false);
+    p.route(
+        &Event::Press {
+            x: OUTSIDE.0,
+            y: OUTSIDE.1,
+            button: Button::Right,
+            clicks: 1,
+        },
+        false,
+    );
+    assert_eq!(p.route(&release(OUTSIDE), false), Outcome::Unused);
+}

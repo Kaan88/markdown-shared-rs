@@ -630,3 +630,35 @@ fn settings_combo_sheet() {
         }
     }
 }
+
+#[test]
+fn repeated_escape_after_closing_a_combo_is_consumed() {
+    let mut f = ready();
+    focus_model(&mut f);
+    open(&mut f);
+    assert!(matches!(
+        f.key_with_repeat(&KeyName::Escape, NONE, None, false),
+        Outcome::Redraw
+    ));
+    assert!(matches!(
+        f.key_with_repeat(&KeyName::Escape, NONE, None, true),
+        Outcome::None
+    ));
+    assert!(matches!(
+        f.key_with_repeat(&KeyName::Escape, NONE, None, false),
+        Outcome::Unused
+    ));
+}
+
+#[test]
+fn undoing_a_combo_choice_restores_the_caret_without_selection() {
+    let mut f = ready();
+    f.set_undo(true);
+    let i = row_of(&f, MODEL);
+    f.fields[i].set_text("son");
+    f.combo_chosen(i, 0);
+    assert!(f.fields[i].undo());
+    assert_eq!(f.fields[i].text(), "son");
+    assert_eq!(f.fields[i].caret(), (3, 3));
+    assert!(!f.fields[i].has_selection());
+}

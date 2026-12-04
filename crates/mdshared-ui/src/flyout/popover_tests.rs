@@ -314,6 +314,7 @@ fn a_seeded_random_sequence_of_events_agrees_with_a_plain_model() {
                     let kind = rng.below(4) as usize;
                     let (x, y) = points[kind];
                     let got = p.press(x, y);
+                    m.owes_release = false;
                     let want = if !m.open {
                         m.owes_escape = false;
                         Outcome::Unused
