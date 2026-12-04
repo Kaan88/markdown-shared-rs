@@ -410,7 +410,8 @@ pub struct PropGrid {
 /// [`RowParts::default`] for an empty set.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct RowParts {
-    /// The lead icon's square ([`LEAD_ICON`] on each side).
+    /// The lead icon's square ([`LEAD_ICON`] on each side by default), reduced to fit a narrow
+    /// label column.
     pub lead: Option<Rect>,
     /// The note's cell: the note is drawn right aligned in it and elided to its width.
     pub note: Option<Rect>,
@@ -864,7 +865,14 @@ impl PropGrid {
         let line = place.label;
         let mut out = RowParts::default();
         if e.lead.is_some() {
-            let side = self.lead_icon_size();
+            let side = if layout.label_w < self.lead_width() {
+                self.lead_icon_size()
+                    .min(layout.label_w.max(0.0))
+                    .min(place.row.w.max(0.0))
+                    .min((place.value.x - place.row.x).max(0.0))
+            } else {
+                self.lead_icon_size()
+            };
             out.lead = Some(Rect::new(
                 if layout.label_w < self.lead_width() {
                     place.row.x
@@ -1574,12 +1582,12 @@ fn draw_parts(p: &mut Painter, pal: &Palette, grid: &PropGrid, layout: &Layout, 
         return;
     };
     let parts = grid.parts(layout, entry);
-    if let (Some(glyph), Some(r)) = (e.lead, parts.lead) {
+    if let (Some(glyph), Some(r)) = (e.lead, parts.lead.filter(|r| r.w > 0.0)) {
         let c = e
             .lead_tone
             .unwrap_or_else(|| grid.lead_icon_tone())
             .ink(pal, grid.high_contrast);
-        p.icon(glyph, grid.lead_icon_size(), r.cx(), r.cy(), c);
+        p.icon(glyph, r.w, r.cx(), r.cy(), c);
     }
     if let Some(r) = parts.note.filter(|r| r.w > 0.0) {
         let size = grid.note_size();

@@ -908,9 +908,31 @@ fn a_lead_icon_alone_moves_the_label_right_and_widens_the_column() {
 
 #[test]
 fn a_narrow_label_column_keeps_the_lead_inside_the_row() {
-    let g = only(0).with_columns(10.0, 4.0);
+    for (width, column, gap) in [(100.0, 10.0, 0.0), (6.0, 10.0, 0.0), (100.0, 0.0, 0.0)] {
+        let g = only(0).with_columns(column, gap);
+        let l = g.layout_parts(0.0, 0.0, width, &[40.0], &[0.0], 18.0, |_, _| 18.0);
+        let place = l.place(0).unwrap();
+        let lead = g.parts(&l, 0).lead.unwrap();
+        assert!(lead.x >= place.row.x);
+        assert!(lead.right() <= place.row.right());
+        assert!(lead.right() <= place.value.x);
+        assert_eq!(lead.w, lead.h);
+    }
+}
+
+#[test]
+fn a_narrow_lead_draws_no_pixels_in_the_value_column() {
+    let g = only(0).with_columns(10.0, 0.0);
     let l = g.layout_parts(0.0, 0.0, 100.0, &[40.0], &[0.0], 18.0, |_, _| 18.0);
-    assert!(g.parts(&l, 0).lead.unwrap().x >= l.place(0).unwrap().row.x);
+    let mut bitmap = Bitmap::new(100, 30);
+    let mut gfx = Gfx::new();
+    {
+        let mut p = Painter::new(&mut bitmap, &mut gfx, 1.0);
+        p.fill(Rect::new(0.0, 0.0, 100.0, 30.0), LIGHT.page);
+        draw_parts(&mut p, &LIGHT, &g, &l, 0);
+    }
+    assert!((0..10).any(|x| (0..30).any(|y| px(&bitmap, x, y) != LIGHT.page)));
+    assert!((10..100).all(|x| (0..30).all(|y| px(&bitmap, x, y) == LIGHT.page)));
 }
 
 #[test]
@@ -936,11 +958,13 @@ fn metrics_constructors_keep_the_given_values() {
 #[test]
 fn a_wide_label_column_draws_the_lead_at_the_old_pixels() {
     for scale in [1.0, 1.5] {
-        let g = only(0).with_columns(40.0, 4.0);
-        let l = g.layout_parts(10.0, 20.0, 100.0, &[20.0], &[0.0], 18.0, |_, _| 18.0);
+        let g = only(0).with_columns(40.0, 4.0).with_lead_icon_size(13.7);
+        let l = g.layout_parts(10.3, 20.0, 100.0, &[20.0], &[0.0], 18.0, |_, _| 18.0);
         let place = l.place(0).unwrap();
         let new = g.parts(&l, 0).lead.unwrap();
         let old = Rect::new(place.label.x - g.lead_width(), new.y, new.w, new.h);
+        assert_ne!(old.x.to_bits(), place.row.x.to_bits());
+        assert_eq!(new.x.to_bits(), old.x.to_bits());
         let mut a = Bitmap::new(200, 100);
         let mut b = Bitmap::new(200, 100);
         let mut ga = Gfx::new();

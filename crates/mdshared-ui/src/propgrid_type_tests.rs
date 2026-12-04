@@ -387,7 +387,16 @@ fn the_parts_keep_the_old_arithmetic_except_a_lead_in_a_narrow_column() {
             if l.label_w < g.lead_width()
                 && let Some(lead) = &mut expected.lead
             {
-                lead.x = l.place(i).unwrap().row.x;
+                let place = l.place(i).unwrap();
+                let side = lead
+                    .w
+                    .min(l.label_w)
+                    .min(place.row.w)
+                    .min((place.value.x - place.row.x).max(0.0));
+                lead.x = place.row.x;
+                lead.y = place.label.cy() - side / 2.0;
+                lead.w = side;
+                lead.h = side;
             }
             assert_eq!(g.parts(&l, i), expected, "entry {i} at {width}");
         }
