@@ -316,5 +316,6 @@ pub(super) fn shape(gfx: &mut Gfx, width: f32, scale: f32, text: &BlockText<'_>)
         height,
         width: right,
         reference: (ref_ascent, ref_descent),
+        colours: style.colours(),
     }
 }
