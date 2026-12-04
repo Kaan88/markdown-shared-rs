@@ -20,6 +20,7 @@ use super::frame::{
     Damage, Deadlines, Release, Visibility, let_go, minimized, next_wake, present, wants_frame,
 };
 use super::input::{Clicks, Held, button, clean_scale, click_slop, key, logical, wheel};
+use super::presents::Sent;
 use super::timers::NamedTimers;
 use super::{App, Button, Config, Event, Proxy, Wake};
 use crate::anim::Animator;
@@ -133,6 +134,8 @@ pub fn run<A: App>(config: Config, app: A) -> Result<(), winit::error::EventLoop
         shown: false,
         no_resize: Vec::new(),
         children: Children::new(config.native_children),
+        presents: Default::default(),
+        on_screen: false,
         background: config.background,
     };
     // With `Config::fonts` the window's text is drawn with those files only (TK-1).
@@ -281,23 +284,24 @@ pub(super) fn paint_regions(
 /// rectangle stale and puts the leaving child's rectangle on screen only after the move, and
 /// the compositor can show a frame in between. The reveal writes both rectangles before the
 /// move ([`Children::reveal`](super::children::Children::reveal)); the present after it is
-/// unchanged. A frame whose plan reveals nothing runs exactly draw, place, present.
-pub(super) fn draw_place_present<S>(
+/// unchanged. A frame whose plan reveals nothing runs exactly draw, place, present. What
+/// `present` answers is what this answers, so the host can report how the present went.
+pub(super) fn draw_place_present<S, R>(
     state: &mut S,
     bmp: &mut Bitmap,
     draw: impl FnOnce(&mut S, &mut Bitmap),
     plan: impl FnOnce(&mut S) -> Plan,
     reveal: impl FnOnce(&S, &Plan, &Bitmap),
     place: impl FnOnce(&mut S, Plan),
-    present: impl FnOnce(&Bitmap),
-) {
+    present: impl FnOnce(&Bitmap) -> R,
+) -> R {
     draw(state, bmp);
     let plan = plan(state);
     if !plan.reveal.rects.is_empty() {
         reveal(state, &plan, bmp);
     }
     place(state, plan);
-    present(bmp);
+    present(bmp)
 }
 
 /// Fires the named timers of one turn: the names due when the turn began (earliest first, set
@@ -466,7 +470,8 @@ impl<A: App> Host<A> {
             let window = &win.window;
             quietly(self.st.background, || window.set_visible(true));
         }
-        self.present_all();
+        self.st.on_screen = true;
+        self.present_all(now);
         let Some(win) = self.win.as_ref() else {
             return;
         };
@@ -738,13 +743,17 @@ impl<A: App> Host<A> {
         let scale = self.st.scale;
         let damage = self.st.damage.take();
         let Some(union) = damage.device(scale, w, h) else {
-            // The damage fell wholly outside the window: no frame, but `after` kept the tree
-            // for one, so it is built now.
+            // The damage fell wholly outside the window: nothing is drawn or presented, but
+            // `after` kept the tree for one, so it is built now. The frame still has its number
+            // and says it presented nothing, so a caller waiting on it is not left waiting.
+            let id = self.st.presents.begin();
+            self.report(id, Sent::Nothing, None, false, now);
             if self.st.touched {
                 self.refresh_tree(false);
             }
             return;
         };
+        let id = self.st.presents.begin();
         let pieces = if damage.collects() {
             damage.pieces(scale, w, h)
         } else {
@@ -772,7 +781,8 @@ impl<A: App> Host<A> {
         );
         let key = self.frost.key().copied();
         let presented: &[(u32, u32, u32, u32)] = if regioned { &pieces } else { &[union] };
-        draw_place_present(
+        let revealed = std::cell::Cell::new(None);
+        let sent = draw_place_present(
             &mut self.st,
             bmp,
             |st, bmp| {
@@ -826,7 +836,7 @@ impl<A: App> Host<A> {
                 st.deadlines.anim = anim.end_frame();
             },
             |st| st.children.plan(scale, (w, h)),
-            |st, plan, bmp| st.children.reveal(plan, bmp, key.as_ref()),
+            |st, plan, bmp| revealed.set(st.children.reveal(plan, bmp, key.as_ref())),
             |st, plan| st.children.apply_plan(plan),
             |bmp| present(surface, bmp, presented, key.as_ref()),
         );
@@ -836,19 +846,31 @@ impl<A: App> Host<A> {
         if self.st.touched {
             self.refresh_tree(false);
         }
+        self.report(id, sent, revealed.get(), false, now);
     }
 
-    /// Presents the whole bitmap again, as it is.
-    fn present_all(&mut self) {
-        if let Some(win) = self.win.as_mut() {
-            let (w, h) = (win.bmp.width, win.bmp.height);
-            present(
-                &mut win.surface,
-                &win.bmp,
-                &[(0, 0, w, h)],
-                self.frost.key(),
-            );
-        }
+    /// Records how frame `id`'s present went and tells the application
+    /// ([`App::presented`]), after everything else the frame did, so a redraw it asks for here
+    /// comes in the next frame. `repeat` is true for the same pixels presented again.
+    fn report(&mut self, id: u64, sent: Sent, reveal: Option<bool>, repeat: bool, now: Instant) {
+        let on_screen = self.st.on_screen;
+        let report = self
+            .st
+            .presents
+            .finish(id, sent, reveal, on_screen, repeat, Instant::now());
+        self.call(now, |app, cx| app.presented(cx, &report));
+    }
+
+    /// Presents the whole bitmap again, as it is, and reports it as a repeat of the last frame.
+    fn present_all(&mut self, now: Instant) {
+        let key = self.frost.key().copied();
+        let Some(win) = self.win.as_mut() else {
+            return;
+        };
+        let (w, h) = (win.bmp.width, win.bmp.height);
+        let sent = present(&mut win.surface, &win.bmp, &[(0, 0, w, h)], key.as_ref());
+        let id = self.st.presents.drawn();
+        self.report(id, sent, None, true, now);
     }
 
     /// winit's event as the toolkit's, after what the host does with it itself. `None` when
@@ -882,7 +904,7 @@ impl<A: App> Host<A> {
                 }
                 self.frame(now);
                 if expose {
-                    self.present_all();
+                    self.present_all(now);
                 }
                 return None;
             }

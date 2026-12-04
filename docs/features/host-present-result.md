@@ -1,0 +1,75 @@
+# Each frame's present result (`host`, mdmail, 2026-12-04)
+
+mdmail's Copy-code preview shows a confirmation for a short time. The wait must start only when
+the frame that shows the confirmation has really reached the screen, not when the code asked for
+the redraw. The host presented every frame and threw the answer away
+(`let _ = buffer.present_with_damage(..)`), so the application could not tell a frame on screen
+from one the system refused. Now the host numbers its frames and says how each present went.
+
+## API added (all in `host`, feature `host`)
+
+- `Presented`, a `#[non_exhaustive]` struct (the application never builds one):
+  `frame: u64` (first frame 1, every frame the host draws takes the next), `ok: bool` (pixels
+  handed over and taken), `attempted: bool` (false: nothing to present), `error: Option<String>`
+  (the step, `resize`, `buffer` or `present`, and softbuffer's message), `reveal_ok:
+  Option<bool>`, `on_screen: bool`, `repeat: bool`, `at: Instant`.
+- `App::presented(&mut self, cx, report: &Presented)`, default body empty. Called on the loop's
+  thread after every frame, when the draw, the present and the tree are done.
+- `Cx::last_present() -> Option<&Presented>`: the same value, polled. The host stores it just
+  before the callback, so the two always agree.
+- `Cx::next_frame() -> u64`: the number the next frame will have.
+
+## How an application waits for "my change is on screen"
+
+1. Where the change is made: `let want = cx.next_frame(); cx.request_redraw(rect);`
+2. In `presented`: when `report.frame >= want && report.ok && report.on_screen`, start the
+   wait. (`frame >= want` because a hidden or minimized window keeps the damage and draws later;
+   any frame drawn after the request carries it.)
+3. A report with `frame >= want` and `!ok` means the change is not shown: `error` says why when
+   `attempted`; ask for the redraw again.
+
+Frames that present nothing say so: a redraw asked for wholly outside the window draws and
+presents nothing, but still takes a number, and its report has `attempted` false, `ok` false and
+no error, so a waiter is answered and does not claim a present. No frame is numbered while the
+window is hidden or minimized (nothing is drawn; the damage waits).
+
+## Design choices
+
+- **A trait method, not an `Event`.** `Event` is `non_exhaustive`, so a variant was allowed, but
+  an application whose `_` arm reacts to unknown events (a redraw, a log) would then change
+  behaviour on every frame. A default method changes nothing for an application that ignores it.
+- **`ok` is about the present; the reveal is apart.** The Windows reveal (PR #215: `GetDCEx`,
+  `BitBlt` per piece, `GdiFlush`, before a native child moves) already returned a `bool` that
+  was dropped. It is now `reveal_ok`: `Some(true)`, `Some(false)` (a GDI call or a piece failed;
+  the frame's own present still ran), or `None` (no reveal: every frame off Windows and every
+  frame without a moving child). It carries no text: the platform calls give none.
+- **`on_screen` and `repeat`.** The launch frame and the first frame after `show_window` are
+  presented to a window that is still hidden, then shown and presented again. The first has
+  `on_screen` false. The second, and the present of an expose (the system asked for the
+  window's pixels), are reports with `repeat` true and the number of the last frame drawn; they
+  take no new number.
+- **`at`** is read just after the present returned. It is not the time the compositor showed it.
+
+## Not done: input timestamps
+
+Native input-queue timestamps for key and mouse events were left out. winit 0.30 does not give
+them (its events carry none), so the host would have to call `GetMessageTime` inside its own
+handlers on Windows and invent a source elsewhere, and `GetMessageTime` is only right inside the
+message that is being handled, which winit's batching does not promise. That is not cheap or
+clean, so no `Event` field or variant was added.
+
+## Tests
+
+`host/presents_tests.rs`, no window: the counter (first number, `next`, `drawn`), success,
+a failure injected through `draw_place_present`'s present closure (which now returns what the
+present returned), the frame with nothing to present, the reveal's result kept apart, a repeat
+taking no number, that `last` equals the value the callback is given, and that a damage
+rectangle with no area gives no softbuffer rectangle.
+
+## What was run, and what was not
+
+Run on Windows: the checks of AGENTS.md named in the commit. Not verified: Linux and macOS (CI
+only); a real window (the glue in `host/run.rs`, `Host::report`, is exercised by no test; a
+failing softbuffer call was never produced, only injected in the seam); that a present that
+returned `Ok` has reached the glass (the compositor may hold it a frame); the reveal's result on
+a real moving WebView2 child. Not seen by a person.

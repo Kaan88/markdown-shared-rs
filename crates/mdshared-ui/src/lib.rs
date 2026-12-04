@@ -6,7 +6,7 @@
 //! everyday controls ([`controls`]: push, icon, menu and split buttons, framed text fields,
 //! check boxes, radio groups, removable chips, badges, cards, dividers and avatars),
 //! expanders, anchored flyouts, a date picker ([`datepicker`]), a label and value grid
-//! ([`propgrid`]), table
+//! ([`propgrid`]), a navigation rail that collapses to icons ([`rail`]), table
 //! columns and splitters, link buttons, the cursors the widgets ask for, the models
 //! of lists, grids and selections, a scroll area ([`scrollarea`]), the keyboard focus over the
 //! widgets a frame declares
@@ -76,6 +76,7 @@ pub mod plan;
 pub mod platform;
 pub mod popup;
 pub mod propgrid;
+pub mod rail;
 pub mod rename;
 pub mod richtext;
 pub mod rows;
