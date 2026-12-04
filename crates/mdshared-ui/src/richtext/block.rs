@@ -51,6 +51,7 @@ pub use cache::RichLayouts;
 pub use compose::Composition;
 pub use draw::{
     BlockColors, draw, draw_back, draw_box_selection, draw_caret, draw_composition, draw_text,
+    draw_text_selected,
 };
 pub use geometry::{Affinity, Caret, Inside, LineMetrics, PlacedBox, RangeRect, RichBlock};
 pub use nav::Step;
@@ -473,6 +474,9 @@ mod draw_tests;
 #[cfg(test)]
 #[path = "block/geometry_tests.rs"]
 mod geometry_tests;
+#[cfg(test)]
+#[path = "block/hc_tests.rs"]
+mod hc_tests;
 #[cfg(test)]
 #[path = "block/nav_tests.rs"]
 mod nav_tests;

@@ -1011,6 +1011,10 @@ fn clean_with(text: &str, unicode_breaks: bool) -> String {
 mod blink_tests;
 
 #[cfg(test)]
+#[path = "textfield/hc_tests.rs"]
+mod hc_tests;
+
+#[cfg(test)]
 #[path = "textfield/undo_tests.rs"]
 mod undo_tests;
 

@@ -23,6 +23,7 @@ requests adding different features do not touch the same lines.
 - [barbican-blend-over-mica.md](features/barbican-blend-over-mica.md): A fill that fades over frosted chrome without a step (`Painter::rbox_a_over_chrome`, `fill_a_over_chrome`)
 - [barbican-dropdown-reselect.md](features/barbican-dropdown-reselect.md): A drop-down that reports choosing the chosen option again, and one with a placeholder and no choice yet (`Dropdown::reselect`, `with_placeholder`)
 - [barbican-file-drop-point.md](features/barbican-file-drop-point.md): A file drop as one event with the client point (`Config::file_drop_points`, `Event::FilesDropped`)
+- [barbican-hc-selection-colours.md](features/barbican-hc-selection-colours.md): A selection in high contrast as an opaque Highlight fill with HighlightText (`tokens::highlight_pair`, `TextField::draw_highlighted`, `TextArea::draw_highlighted`, `BlockColors::high_contrast`)
 - [barbican-ink-over-chrome.md](features/barbican-ink-over-chrome.md): Text and icons on a fill that fades over frosted chrome, with no `finish_premultiplied` (`Painter::over_chrome_ink`, `text_over_chrome`, `icon_over_chrome`)
 - [barbican-k-feed-feed.md](features/barbican-k-feed-feed.md): A feed, a list of items of different heights that follows its end while the person is there and holds still otherwise (`feed::Feed`)
 - [barbican-k-e-menu-rows.md](features/barbican-k-e-menu-rows.md): Danger, heading, two-line and multi-check menu rows (`menu`)

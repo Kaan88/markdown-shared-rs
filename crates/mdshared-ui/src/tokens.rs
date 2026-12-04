@@ -353,6 +353,41 @@ pub fn selected(pal: &Palette, high_contrast: bool) -> (Rgb, Rgb) {
     }
 }
 
+/// What a text selection is drawn in under high contrast, the Windows way: an opaque `fill` and
+/// the `text` the selected glyphs take in place of their own.
+///
+/// Built by [`highlight_pair`]. For the system's contrast theme
+/// ([`Tokens::from_system_colors`]) they are its Highlight and HighlightText; for the toolkit's
+/// own two high-contrast palettes, their `accent` and `on_accent`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HighlightPair {
+    /// The opaque fill behind the selected text.
+    pub fill: Rgb,
+    /// The colour of the selected glyphs, decorations and all.
+    pub text: Rgb,
+}
+
+/// The selection pair for `pal` under high contrast, or `None` outside it.
+///
+/// Normally a selection is the palette's `selection` at 0.35 alpha behind the text, which on
+/// the black of the dark high-contrast look hardly shows. Under high contrast (`high_contrast`
+/// from [`crate::platform::system_high_contrast`] or the host's `Cx::high_contrast`, or one of
+/// the toolkit's two high-contrast palettes, recognised by identity as [`selected`] does) the
+/// answer is [`selected`]'s pair: the palette's `accent` with `on_accent`, Highlight and
+/// HighlightText for the system's theme. The text field, the text area and the rich block take
+/// it in their `*_highlighted` calls (and [`BlockColors::high_contrast`](crate::richtext::block::BlockColors::high_contrast)).
+/// Their plain calls keep the old 0.35 look.
+pub fn highlight_pair(pal: &Palette, high_contrast: bool) -> Option<HighlightPair> {
+    if high_contrast || *pal == HIGH_CONTRAST_LIGHT || *pal == HIGH_CONTRAST_DARK {
+        Some(HighlightPair {
+            fill: pal.accent,
+            text: pal.on_accent,
+        })
+    } else {
+        None
+    }
+}
+
 /// A hatch as it is to be drawn on `pal`: the look `h` itself, except under high contrast,
 /// where thin tinted stripes would vanish or fight the text. Under high contrast (`high_contrast`
 /// from [`crate::platform::system_high_contrast`] or the host's `Cx::high_contrast`, or one of

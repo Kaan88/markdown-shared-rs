@@ -17,6 +17,7 @@ const RED: Rgb = [200, 0, 0];
 const COLOURS: BlockColors = BlockColors {
     selection: SEL,
     caret: [0, 0, 255],
+    highlight: None,
     preedit: [0, 0, 255],
 };
 

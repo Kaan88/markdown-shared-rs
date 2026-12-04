@@ -666,6 +666,9 @@ mod find_tests;
 #[cfg(test)]
 #[path = "textarea/fuzz_tests.rs"]
 mod fuzz_tests;
+#[cfg(test)]
+#[path = "textarea/hc_tests.rs"]
+mod hc_tests;
 #[cfg(all(test, feature = "host"))]
 #[path = "textarea/undo_host_tests.rs"]
 mod host;

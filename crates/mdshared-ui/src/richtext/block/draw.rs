@@ -14,6 +14,10 @@
 //! strike are the run's font's own offsets and thickness, at least one device pixel, kept inside
 //! the line box. An inline box's U+FFFC draws no ink and no decoration runs over it.
 //!
+//! Under high contrast ([`BlockColors::high_contrast`]) a selection is drawn the Windows way: an
+//! opaque fill by [`draw_back`], the selected glyphs again in the highlight text by
+//! [`draw_text_selected`], a frame in place of a tint over a selected inline box.
+//!
 //! Every function takes the block's top left corner `(x, y)` in logical px, honours the
 //! painter's offset and clip, changes nothing it is given, and draws nothing for an origin that
 //! is not a number, or when the painter's scale is not the scale the block was shaped at (the
@@ -35,6 +39,7 @@ use super::Ink;
 use super::geometry::{Caret, RichBlock};
 use crate::gfx::{Painter, Rect, Rgb};
 use crate::theme::Palette;
+use crate::tokens::{HighlightPair, highlight_pair};
 use parley::Cluster;
 use std::ops::Range;
 
@@ -51,6 +56,9 @@ pub struct BlockColors {
     pub selection: Rgb,
     /// The caret.
     pub caret: Rgb,
+    /// Under high contrast, the opaque fill and the text colour of a selection
+    /// ([`BlockColors::high_contrast`]); `None` draws the 0.35 alpha selection.
+    pub highlight: Option<HighlightPair>,
     /// The underline of the input method's preedit ([`draw_composition`]).
     pub preedit: Rgb,
 }
@@ -62,8 +70,18 @@ impl BlockColors {
         Self {
             selection,
             caret,
+            highlight: None,
             preedit: caret,
         }
+    }
+
+    /// These colours with the selection drawn the Windows way when `high_contrast` (or `pal` is
+    /// one of the toolkit's high-contrast palettes): [`crate::tokens::highlight_pair`], an
+    /// opaque fill that [`draw_back`] lays and [`draw_text_selected`] draws the selected glyphs
+    /// over in the highlight text. Outside high contrast the colours are returned as they are.
+    pub fn high_contrast(mut self, pal: &Palette, high_contrast: bool) -> Self {
+        self.highlight = highlight_pair(pal, high_contrast);
+        self
     }
 
     /// The palette's selection colour and its text colour for the caret and the preedit's
@@ -235,7 +253,10 @@ pub fn draw_back(
     }
     for rects in block.range_rects(selection) {
         for r in rects {
-            f.fill(p, r.rect, colors.selection, SELECTION_ALPHA);
+            match colors.highlight {
+                Some(hl) => f.fill(p, r.rect, hl.fill, 1.0),
+                None => f.fill(p, r.rect, colors.selection, SELECTION_ALPHA),
+            }
         }
     }
 }
@@ -250,17 +271,23 @@ pub fn draw_text(p: &mut Painter<'_>, block: &RichBlock, x: f32, y: f32) {
         return;
     };
     p.rich_text(&block.layout, x, y);
+    decorations(p, block, &f, None);
+}
+
+/// The underlines and strike-throughs of the runs that have them, in the run's ink or, with
+/// `over`, in that colour.
+fn decorations(p: &mut Painter<'_>, block: &RichBlock, f: &Frame, over: Option<Rgb>) {
     for span in &block.spans {
         let run = &span.style;
         let underline = run.is_underlined() || run.get_link().is_some();
         if !underline && !run.is_struck() {
             continue;
         }
-        let colour = match run.get_ink() {
+        let colour = over.unwrap_or(match run.get_ink() {
             Ink::Text => block.colours.0,
             Ink::Link => block.colours.1,
             Ink::Rgb(c) => c,
-        };
+        });
         pieces(block, span.range.clone(), true, |s| {
             let line = &block.lines[s.line];
             let (floor, ceiling) = (f.dy(line.top), f.dy(line.top + line.height));
@@ -289,6 +316,42 @@ pub fn draw_text(p: &mut Painter<'_>, block: &RichBlock, x: f32, y: f32) {
                 bar(-s.strike.0, s.strike.1, false);
             }
         });
+    }
+}
+
+/// The text pass with the selection's ink: [`draw_text`], and then, when `colors` carries a
+/// high-contrast highlight ([`BlockColors::high_contrast`]), each of the `selection` ranges
+/// (the same ranges [`draw_back`] was given) filled opaque again and its glyphs, underlines and
+/// strike-throughs drawn over the fill in the highlight text, clipped to the range's line
+/// rectangles. Without a highlight it is [`draw_text`], pixel for pixel. An inline box's place
+/// still draws nothing; the caller's image goes there after.
+pub fn draw_text_selected(
+    p: &mut Painter<'_>,
+    block: &RichBlock,
+    x: f32,
+    y: f32,
+    colors: &BlockColors,
+    selection: &[Range<usize>],
+) {
+    draw_text(p, block, x, y);
+    let Some(hl) = colors.highlight else {
+        return;
+    };
+    let Some(f) = Frame::of(p, block, x, y) else {
+        return;
+    };
+    for rects in block.range_rects(selection) {
+        for r in rects {
+            let (x0, y0) = (f.dx(r.rect.x), f.dy(r.rect.y));
+            let (x1, y1) = (f.dx(r.rect.x + r.rect.w), f.dy(r.rect.y + r.rect.h));
+            f.fill(p, r.rect, hl.fill, 1.0);
+            let old = p.clip_to_dev(x0, y0, x1, y1);
+            // Every glyph of the layout again in the highlight text; the clip keeps it to
+            // this rectangle, and the fill has hidden what was there.
+            p.draw_layout_tinted(&block.layout, x, y, hl.text);
+            decorations(p, block, &f, Some(hl.text));
+            p.restore(old);
+        }
     }
 }
 
@@ -336,9 +399,27 @@ pub fn draw_box_selection(
             .iter()
             .any(|r| r.start <= b.at && b.at + 3 <= r.end)
         {
-            f.fill(p, b.rect, colors.selection, SELECTION_ALPHA);
+            match colors.highlight {
+                Some(hl) => frame(p, &f, b.rect, hl.fill),
+                None => f.fill(p, b.rect, colors.selection, SELECTION_ALPHA),
+            }
         }
     }
+}
+
+/// A frame two device pixels thick, inside `r`, in `c`: a selected inline box under high
+/// contrast, which an opaque fill would hide.
+fn frame(p: &mut Painter<'_>, f: &Frame, r: Rect, c: Rgb) {
+    let (x0, y0, x1, y1) = (f.dx(r.x), f.dy(r.y), f.dx(r.x + r.w), f.dy(r.y + r.h));
+    let t = 2.min((x1 - x0) / 2).min((y1 - y0) / 2).max(0);
+    if t == 0 {
+        p.fill_dev(x0, y0, x1, y1, c, 1.0);
+        return;
+    }
+    p.fill_dev(x0, y0, x1, y0 + t, c, 1.0);
+    p.fill_dev(x0, y1 - t, x1, y1, c, 1.0);
+    p.fill_dev(x0, y0 + t, x0 + t, y1 - t, c, 1.0);
+    p.fill_dev(x1 - t, y0 + t, x1, y1 - t, c, 1.0);
 }
 
 /// The marks of the input method's preedit on a block made by
@@ -385,7 +466,7 @@ pub fn draw_composition(
     }
 }
 
-/// All three passes for a block with no inline images: [`draw_back`], [`draw_text`], the
+/// Passes for a block with no inline images: [`draw_back`], [`draw_text_selected`], the
 /// preedit's underline ([`draw_composition`], nothing for a block that is not composed), then the
 /// caret when one is given as `(caret, on)`. Returns the caret's rectangle as
 /// [`draw_caret`] does.
@@ -399,7 +480,7 @@ pub fn draw(
     caret: Option<(Caret, bool)>,
 ) -> Option<Rect> {
     draw_back(p, block, x, y, colors, selection);
-    draw_text(p, block, x, y);
+    draw_text_selected(p, block, x, y, colors, selection);
     draw_composition(p, block, x, y, colors);
     caret.map(|(c, on)| draw_caret(p, block, x, y, c, colors, on))
 }

@@ -142,3 +142,30 @@ fn a_block_that_is_not_composed_draws_no_marks_and_the_selection_is_in_the_docum
     assert!((0..450).all(|x| magenta_rows(&other, x).is_empty()));
     drop(bmp);
 }
+
+#[test]
+fn high_contrast_draw_keeps_the_composition_after_selected_text() {
+    let mut g = gfx();
+    let (block, _) = compose(&mut g, Some((1, 3)), 1.0);
+    let colors = colors().high_contrast(&crate::theme::LIGHT, true);
+    let selection = [0..TEXT.len()];
+    let mut actual = Bitmap::new(300, 100);
+    let mut expected = Bitmap::new(300, 100);
+    actual.pixels.fill(255);
+    expected.pixels.fill(255);
+    draw(
+        &mut Painter::new(&mut actual, &mut g, 1.0),
+        &block,
+        10.0,
+        10.0,
+        &colors,
+        &selection,
+        None,
+    );
+    let mut p = Painter::new(&mut expected, &mut g, 1.0);
+    draw_back(&mut p, &block, 10.0, 10.0, &colors, &selection);
+    draw_text_selected(&mut p, &block, 10.0, 10.0, &colors, &selection);
+    draw_composition(&mut p, &block, 10.0, 10.0, &colors);
+    assert_eq!(actual.pixels, expected.pixels);
+    assert!((0..300).any(|x| !magenta_rows(&actual, x).is_empty()));
+}
