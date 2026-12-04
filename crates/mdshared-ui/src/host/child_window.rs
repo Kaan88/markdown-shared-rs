@@ -6,9 +6,13 @@
 //! picture: what the application drew under the slot, not older pixels. A child the application
 //! primes itself can opt out of that, for good or for one frame ([`PresentOrder`]).
 //! On Windows it can also take a still picture for the application's scrim or transition.
-//! Deliberately not here: creating children, browser policy, forwarding keys, drawing the
+//! An opted-in child can keep its old picture over a move until it draws at the new size
+//! ([`CoverUntilReady`]).
+//! Deliberately not here: creating the application's children, browser policy, forwarding keys, drawing the
 //! overlay, or choosing the order of overlapping native children. Linux and macOS do not
 //! support registration yet.
+
+use std::time::Duration;
 
 use crate::gfx::Rect;
 
@@ -47,6 +51,39 @@ pub enum PresentOrder {
     /// suppresses Windows' normal bit copy so a plain native child repaints its client area.
     RevealWithStrips,
 }
+
+/// Keep a still picture over a visible child while it moves or resizes. Configure this per
+/// child with [`Cx::set_child_cover`](crate::host::Cx::set_child_cover). The default timeout is
+/// 50 ms. The application can release the cover sooner once the child has drawn at its new size.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CoverUntilReady {
+    pub(crate) timeout: Duration,
+}
+
+impl CoverUntilReady {
+    /// Sets the time allowed for the child to draw before the host releases the cover.
+    /// Zero disables the cover. Durations above one second are clamped to one second.
+    /// The duration applies to subsequent moves.
+    pub fn with_timeout(mut self, timeout: Duration) -> Self {
+        self.timeout = timeout.min(Duration::from_secs(1));
+        self
+    }
+}
+
+impl Default for CoverUntilReady {
+    fn default() -> Self {
+        Self {
+            timeout: Duration::from_millis(50),
+        }
+    }
+}
+
+/// The readiness ticket for one covered placement. Keep it with the child's request to draw at
+/// the target size and give it back with that child's id. A later covered move has a new ticket.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CoverTicket(pub(crate) Id, pub(crate) u64);
 
 /// How to show the child in a frame.
 #[non_exhaustive]

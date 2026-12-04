@@ -546,16 +546,16 @@ fn the_loop_wakes_at_the_earliest_of_the_animator_and_a_named_timer() {
         timer: None,
     };
     // The animator's deadline comes first.
-    assert_eq!(next_wake(&d, &timers, false), Some(anim));
+    assert_eq!(next_wake(&d, &timers, false, None), Some(anim));
     // A named timer sooner than it wins.
     timers.set("caret", t0 + ms(2));
-    assert_eq!(next_wake(&d, &timers, false), Some(t0 + ms(2)));
+    assert_eq!(next_wake(&d, &timers, false, None), Some(t0 + ms(2)));
     // Hidden, the animator's deadline is left out but the named timers stay.
-    assert_eq!(next_wake(&d, &timers, true), Some(t0 + ms(2)));
+    assert_eq!(next_wake(&d, &timers, true, None), Some(t0 + ms(2)));
     timers.cancel("caret");
-    assert_eq!(next_wake(&d, &timers, true), Some(t0 + ms(500)));
+    assert_eq!(next_wake(&d, &timers, true, None), Some(t0 + ms(500)));
     assert_eq!(
-        next_wake(&Deadlines::default(), &NamedTimers::default(), true),
+        next_wake(&Deadlines::default(), &NamedTimers::default(), true, None),
         None
     );
 }

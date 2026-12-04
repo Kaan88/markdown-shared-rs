@@ -155,6 +155,7 @@ use crate::textfield::Preedit;
 mod child_focus;
 pub mod child_window;
 mod children;
+mod cover;
 mod cx;
 mod file_drop;
 mod frame;

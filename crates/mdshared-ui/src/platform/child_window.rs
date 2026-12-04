@@ -1,4 +1,5 @@
-//! The system side of the host's native children. HWNDs are borrowed, never destroyed here.
+//! The system side of the host's native children. The application owns its HWNDs. The host
+//! owns the temporary cover windows it creates over them.
 
 use mdshared_text::image::Image;
 use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -7,6 +8,33 @@ use crate::child_window::{CaptureSource, DeviceBounds, Error, Placement, SetBoun
 
 #[cfg(windows)]
 use self::win::{apply, capture, focus_parent, has_focus, register, reveal};
+
+#[cfg(windows)]
+#[path = "child_window/cover.rs"]
+mod cover;
+#[cfg(windows)]
+pub(crate) use cover::NativeCover;
+
+#[cfg(not(windows))]
+pub(crate) struct NativeCover;
+
+#[cfg(not(windows))]
+impl NativeCover {
+    pub(crate) fn show(
+        _: NativeChild,
+        _: DeviceBounds,
+        _: Image,
+        _: Option<&Self>,
+    ) -> Option<Self> {
+        None
+    }
+
+    pub(crate) fn flush() -> bool {
+        false
+    }
+
+    pub(crate) fn preserve_pixels(&self, _: DeviceBounds, _: &mut Image) {}
+}
 
 /// One rectangle of the window's own pixels to write: device x0, y0, x1, y1 in the parent's
 /// client area, and its pixels, `0xAARRGGBB` in rows of `x1 - x0`.
@@ -108,6 +136,14 @@ impl NativeChild {
         #[cfg(not(windows))]
         false
     }
+
+    /// Whether the borrowed window still exists and can be shown through a cover.
+    pub(crate) fn is_visible(self) -> bool {
+        #[cfg(windows)]
+        return win::is_visible(self);
+        #[cfg(not(windows))]
+        false
+    }
 }
 
 #[cfg(windows)]
@@ -131,8 +167,8 @@ mod win {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         GA_PARENT, GW_CHILD, GW_HWNDNEXT, GWL_STYLE, GetAncestor, GetClientRect,
         GetForegroundWindow, GetWindow, GetWindowLongW, GetWindowRect, GetWindowThreadProcessId,
-        IsChild, IsWindowVisible, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOCOPYBITS, SWP_NOMOVE,
-        SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetWindowPos, WS_CHILD,
+        IsChild, IsIconic, IsWindowVisible, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOCOPYBITS,
+        SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetWindowPos, WS_CHILD,
     };
 
     const PW_RENDERFULLCONTENT: u32 = 2;
@@ -162,7 +198,7 @@ mod win {
     }
 
     impl NativeChild {
-        fn handles(self) -> Result<(HWND, HWND), Error> {
+        pub(super) fn handles(self) -> Result<(HWND, HWND), Error> {
             let hwnd = self.hwnd as HWND;
             let parent = self.parent as HWND;
             // SAFETY: These queries accept HWND values and return zero for a dead window. They
@@ -514,6 +550,13 @@ mod win {
             CaptureSource::Parent => (parent, Some(bounds)),
         };
         print(target, crop).ok_or(Error::CaptureFailed)
+    }
+
+    pub(super) fn is_visible(child: NativeChild) -> bool {
+        child.handles().is_ok_and(|(hwnd, parent)| {
+            // SAFETY: Both handles were checked and these calls only query their state.
+            unsafe { IsWindowVisible(hwnd) != 0 && IsIconic(parent) == 0 }
+        })
     }
 
     fn print(hwnd: HWND, crop: Option<DeviceBounds>) -> Option<Image> {

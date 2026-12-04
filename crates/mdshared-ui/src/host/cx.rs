@@ -16,8 +16,8 @@ use super::presents::{Presented, Presents};
 use super::timers::NamedTimers;
 use crate::anim::Animator;
 use crate::child_window::{
-    CaptureSource, Error as ChildError, Id as ChildId, PresentOrder as ChildPresentOrder,
-    SetBounds, Visibility as ChildVisibility,
+    CaptureSource, CoverTicket, CoverUntilReady, DeviceBounds, Error as ChildError, Id as ChildId,
+    PresentOrder as ChildPresentOrder, SetBounds, Visibility as ChildVisibility,
 };
 use crate::corners::Corners;
 use crate::cursor::Cursor;
@@ -204,7 +204,7 @@ impl<M: 'static> Cx<'_, M> {
             return;
         }
         if !self.st.vis.app_hidden() {
-            self.st.vis.set_app_hidden(true);
+            self.st.children.hide_parent(&mut self.st.vis);
             self.st.show = false;
             let window = self.window;
             super::run::quietly(self.st.background, || window.set_visible(false));
@@ -402,6 +402,33 @@ impl<M: 'static> Cx<'_, M> {
         order: ChildPresentOrder,
     ) -> Result<(), ChildError> {
         self.st.children.set_order(child, order)
+    }
+
+    /// Enables a still cover for a registered Windows child that moves between two shown
+    /// rectangles. Pass `None` to disable it and release any current cover. Each child starts
+    /// with the cover off. The existing present order still applies. Returns
+    /// [`ChildError::UnknownChild`] for an id that is no longer registered.
+    pub fn set_child_cover(
+        &mut self,
+        child: ChildId,
+        option: Option<CoverUntilReady>,
+    ) -> Result<(), ChildError> {
+        self.st.children.set_cover(child, option)
+    }
+
+    /// The current cover's ticket and target bounds in device pixels. Read this in
+    /// [`App::presented`](super::App::presented) after the move and keep the ticket with the
+    /// child's request to draw at those bounds. Gives `None` for an unknown child, an
+    /// uncovered child, or a move the host could not cover.
+    pub fn child_cover_target(&self, child: ChildId) -> Option<(CoverTicket, DeviceBounds)> {
+        self.st.children.cover_target(child)
+    }
+
+    /// Releases the cover and requests a repaint after the child reports that it has drawn
+    /// at the ticket's target size. Returns whether a cover was released. Old tickets,
+    /// repeated acknowledgements and unknown children are ignored.
+    pub fn child_ready(&mut self, child: ChildId, ticket: CoverTicket) -> bool {
+        self.st.children.ready(child, ticket)
     }
 
     /// During [`App::draw`](super::App::draw), asks for [`ChildPresentOrder::MoveThenPresent`] for

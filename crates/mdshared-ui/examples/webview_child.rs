@@ -24,12 +24,14 @@ fn main() {
     use std::cell::RefCell;
     use std::path::PathBuf;
     use std::rc::{Rc, Weak};
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     use mdshared_text::image::{self, Image, Limits};
-    use mdshared_ui::child_window::{CaptureSource, DeviceBounds, Id, SetBounds, Visibility};
+    use mdshared_ui::child_window::{
+        CaptureSource, CoverUntilReady, DeviceBounds, Id, SetBounds, Visibility,
+    };
     use mdshared_ui::gfx::{Face, Painter, Rect, rgb};
-    use mdshared_ui::host::{self, App, Config, Cx, Event};
+    use mdshared_ui::host::{self, App, Config, Cx, Event, Presented};
     use mdshared_ui::layout::{Flex, Insets, Item};
     use mdshared_ui::overlay;
     use mdshared_ui::theme::LIGHT;
@@ -105,6 +107,7 @@ fn main() {
         WaitPreview,
         Scrim,
         LiveAgain,
+        CoverReleased,
     }
 
     struct Demo {
@@ -122,6 +125,9 @@ fn main() {
         page: Vec<String>,
         failures: Rc<RefCell<Vec<String>>>,
         shot: Option<PathBuf>,
+        cover_check: bool,
+        cover_started: Option<Instant>,
+        old_cover_pixels: Option<[[u8; 4]; 2]>,
     }
 
     fn slot(size: (f32, f32), moved: bool) -> (Rect, Rect) {
@@ -213,6 +219,17 @@ fn main() {
     }
 
     impl Demo {
+        fn cover_pixels(&self, cx: &Cx<'_, Msg>) -> Option<[[u8; 4]; 2]> {
+            let old = physical(slot(cx.size(), false).0, cx.scale());
+            let new = physical(slot(cx.size(), true).0, cx.scale());
+            let (parent, _) = self.parent_and_child(cx);
+            let screen = platform::screen_grab(parent)?;
+            Some([
+                screen.pixel((old.x + 10) as u32, (old.y + 10) as u32)?,
+                screen.pixel((new.x + new.width - 30) as u32, (new.y + 10) as u32)?,
+            ])
+        }
+
         fn check(&self, ok: bool, what: &str) {
             println!("{} {what}", if ok { "ok:  " } else { "FAIL:" });
             if !ok {
@@ -363,6 +380,13 @@ fn main() {
             let id = cx
                 .register_child_with_bounds(platform::raw(webview.hwnd()), adapter.clone())
                 .expect("register wry's container");
+            if self.cover_check {
+                cx.set_child_cover(
+                    id,
+                    Some(CoverUntilReady::default().with_timeout(Duration::from_millis(250))),
+                )
+                .expect("cover the reader on a move");
+            }
             self.webview = Some(webview);
             self.adapter = Some(adapter);
             self.id = Some(id);
@@ -403,7 +427,51 @@ fn main() {
             }
         }
 
+        fn presented(&mut self, cx: &mut Cx<'_, Msg>, _: &Presented) {
+            if !self.cover_check || self.phase != Phase::Live1 {
+                return;
+            }
+            let id = self.id.expect("registered");
+            if cx.child_cover_target(id).is_some() {
+                if self.cover_started.is_none() {
+                    self.cover_started = Some(cx.now());
+                    self.check(
+                        platform::composition_ready(),
+                        "the compositor shows the moved reader under the cover",
+                    );
+                    self.check(
+                        self.cover_pixels(cx) == self.old_cover_pixels,
+                        "the cover shows old pixels both outside and above the moved WebView2",
+                    );
+                }
+            } else if let Some(start) = self.cover_started.take() {
+                self.check(
+                    cx.now().duration_since(start) < Duration::from_secs(2),
+                    "the cover deadline wakes an idle host without readiness",
+                );
+                self.phase = Phase::CoverReleased;
+                cx.timer_at("cover-readback", cx.now() + Duration::from_millis(150));
+            } else {
+                self.check(false, "the host installed a cover for the WebView2 move");
+                self.finish(cx);
+            }
+        }
+
         fn timer_fired(&mut self, cx: &mut Cx<'_, Msg>, name: &str) {
+            if name == "cover-readback" {
+                self.check_bounds(cx, true);
+                self.check(
+                    platform::composition_ready(),
+                    "the compositor shows the released cover area",
+                );
+                let pixels = self.cover_pixels(cx);
+                self.check(
+                    pixels.is_some_and(|[old, new]| old[..3] != BLUE && new[..3] == BLUE),
+                    &format!("the exposed parent and the moved reader are both visible after release: {pixels:?}"),
+                );
+                self.finish(cx);
+                return;
+            }
             if name == "watchdog" {
                 self.check(
                     false,
@@ -415,9 +483,20 @@ fn main() {
             let id = self.id.expect("registered");
             let (parent, child) = self.parent_and_child(cx);
             match self.phase {
+                Phase::CoverReleased => unreachable!("handled by the cover readback timer"),
                 Phase::Loading => {
                     println!("\n-- live 1: the first slot");
                     self.check_bounds(cx, false);
+                    if self.cover_check {
+                        self.old_cover_pixels = self.cover_pixels(cx);
+                        self.check(
+                            self.old_cover_pixels.is_some_and(|[old, new]| old[..3] == BLUE && new[..3] != BLUE),
+                            "the old slot shows the WebView2 heading beside the parent's own pixels",
+                        );
+                        self.phase = Phase::Live1;
+                        cx.request_redraw_all();
+                        return;
+                    }
                     let adapter = self.adapter.as_ref().expect("adapter");
                     println!(
                         "adapter: bounds {:?}, shown {:?}",
@@ -694,7 +773,9 @@ fn main() {
     }
 
     let mut args = std::env::args_os().skip(1);
-    let shot = if args.next().as_deref() == Some(std::ffi::OsStr::new("--shot")) {
+    let mode = args.next();
+    let cover_check = mode.as_deref() == Some(std::ffi::OsStr::new("--cover-check"));
+    let shot = if mode.as_deref() == Some(std::ffi::OsStr::new("--shot")) {
         Some(PathBuf::from(args.next().expect("path after --shot")))
     } else {
         None
@@ -720,6 +801,9 @@ fn main() {
             page: Vec::new(),
             failures: failures.clone(),
             shot,
+            cover_check,
+            cover_started: None,
+            old_cover_pixels: None,
         },
     )
     .expect("run the host");
