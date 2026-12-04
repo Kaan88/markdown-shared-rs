@@ -556,7 +556,7 @@ impl TextEngine {
         oy: f32,
         clip: (i32, i32, i32, i32),
     ) {
-        self.draw_runs(fb, layout, (ox, oy), clip, None, false);
+        self.draw_runs(fb, layout, (ox, oy), clip, None, Ground::Opaque);
     }
 
     /// [`draw_layout_clipped`](Self::draw_layout_clipped) with every glyph in the colour `rgb`
@@ -574,7 +574,7 @@ impl TextEngine {
         clip: (i32, i32, i32, i32),
         rgb: [u8; 3],
     ) {
-        self.draw_runs(fb, layout, (ox, oy), clip, Some(rgb), false);
+        self.draw_runs(fb, layout, (ox, oy), clip, Some(rgb), Ground::Opaque);
     }
 
     /// Draws tinted glyphs as [`Self::draw_layout_clipped_tinted`] does on opaque pixels.
@@ -595,7 +595,28 @@ impl TextEngine {
         clip: (i32, i32, i32, i32),
         rgb: [u8; 3],
     ) {
-        self.draw_runs(fb, layout, (ox, oy), clip, Some(rgb), true);
+        self.draw_runs(fb, layout, (ox, oy), clip, Some(rgb), Ground::Premultiplied);
+    }
+
+    /// Draws a layout in its own brushes onto a destination that may hold frosted chrome
+    /// (pixels of alpha `mark`) and pixels that are premultiplied with an alpha below 255
+    /// (what `mdshared_ui`'s over-chrome fills leave). Decided pixel by pixel: an opaque
+    /// pixel (alpha 255) gets exactly the ink [`Self::draw_layout_clipped`] gives; a chrome
+    /// pixel (alpha `mark`) too, so it stays chrome for the key pass; any other translucent
+    /// pixel is blended premultiplied, with a single coverage for all three channels, so
+    /// the ink is as strong over it as over an opaque pixel and the alpha rises with the
+    /// coverage. A result whose alpha would be `mark` is made 255, so the key pass cannot
+    /// take it for chrome. Needs no `finish_premultiplied` afterwards.
+    pub fn draw_layout_clipped_over_chrome(
+        &mut self,
+        fb: &mut Bitmap,
+        layout: &Layout<Brush>,
+        ox: f32,
+        oy: f32,
+        clip: (i32, i32, i32, i32),
+        mark: u8,
+    ) {
+        self.draw_runs(fb, layout, (ox, oy), clip, None, Ground::OverChrome(mark));
     }
 
     /// The drawing of both: each run's brush, or `tint` in its place.
@@ -606,7 +627,7 @@ impl TextEngine {
         (ox, oy): (f32, f32),
         clip: (i32, i32, i32, i32),
         tint: Option<[u8; 3]>,
-        premultiplied: bool,
+        ground: Ground,
     ) {
         let clip = (
             clip.0.max(0),
@@ -693,7 +714,7 @@ impl TextEngine {
                             (floor_x as i32, y as i32),
                             brush,
                             tables,
-                            premultiplied,
+                            ground,
                         );
                         continue;
                     }
@@ -720,7 +741,7 @@ impl TextEngine {
                         (floor_x as i32, y as i32),
                         brush,
                         tables,
-                        premultiplied,
+                        ground,
                     );
                 }
             }
@@ -813,6 +834,40 @@ fn tables_for<'a>(
     [&t[0], &t[1], &t[2]]
 }
 
+/// What a glyph is blended onto.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Ground {
+    /// Opaque pixels: the ink replaces colour bytes only.
+    Opaque,
+    /// Every pixel with alpha below 255 is premultiplied.
+    Premultiplied,
+    /// Alpha 255 and the given chrome mark are as `Opaque`; any other alpha below 255 is
+    /// premultiplied, and a result that lands on the mark becomes 255.
+    OverChrome(u8),
+}
+
+impl Ground {
+    /// Whether a pixel of alpha `a` takes the premultiplied blend.
+    #[inline]
+    fn premultiplied_at(self, a: u8) -> bool {
+        match self {
+            Ground::Opaque => false,
+            Ground::Premultiplied => a < 255,
+            Ground::OverChrome(mark) => a < 255 && a != mark,
+        }
+    }
+
+    /// Moves a freshly blended pixel's alpha off the chrome mark.
+    #[inline]
+    fn unmark(self, d: &mut [u8; 4]) {
+        if let Ground::OverChrome(mark) = self
+            && d[3] == mark
+        {
+            d[3] = 255;
+        }
+    }
+}
+
 #[inline]
 fn blit(
     fb: &mut Bitmap,
@@ -821,7 +876,7 @@ fn blit(
     (gx, gy): (i32, i32),
     brush: Brush,
     [lr, lg, lb]: [&[u8; 256]; 3],
-    premultiplied: bool,
+    ground: Ground,
 ) {
     if entry.w == 0 || entry.h == 0 {
         return;
@@ -855,7 +910,7 @@ fn blit(
                 if a == 0 {
                     continue;
                 }
-                if premultiplied && d[3] < 255 {
+                if ground.premultiplied_at(d[3]) {
                     if entry.pixels == GlyphPixels::PremultipliedRgba {
                         for (dst, src) in d.iter_mut().zip([s[2], s[1], s[0], s[3]]) {
                             let keep = (u32::from(*dst) * (255 - a) + 127) / 255;
@@ -864,6 +919,7 @@ fn blit(
                     } else {
                         crate::bitmap::blend_premultiplied(d, [s[0], s[1], s[2]], s[3]);
                     }
+                    ground.unmark(d);
                     continue;
                 }
                 let ia = 255 - a;
@@ -887,10 +943,11 @@ fn blit(
                     lg[s[1] as usize] as u32,
                     lb[s[2] as usize] as u32,
                 );
-                if premultiplied && d[3] < 255 {
+                if ground.premultiplied_at(d[3]) {
                     // Collapse the effective subpixel mask; LCD fringes assume a known ground.
                     let a = ((ar + ag + ab + 1) / 3) as u8;
                     crate::bitmap::blend_premultiplied(d, [brush[0], brush[1], brush[2]], a);
+                    ground.unmark(d);
                     continue;
                 }
                 d[0] = ((brush[2] as u32 * ab + d[0] as u32 * (255 - ab) + 127) / 255) as u8;
@@ -924,6 +981,23 @@ mod tests {
 
     pub(super) const SAMPLE: &str = "The quick brown fox jumps over the lazy dog. Pack my box with five dozen \
         liquor jugs! 0123456789 (sphinx of black quartz, judge my vow) — Ünïcödé façade, 日本語. ";
+
+    #[test]
+    fn the_over_chrome_ground_blends_premultiplied_only_between_the_mark_and_opaque() {
+        let g = Ground::OverChrome(254);
+        assert!(g.premultiplied_at(0) && g.premultiplied_at(1) && g.premultiplied_at(253));
+        assert!(!g.premultiplied_at(254) && !g.premultiplied_at(255));
+        assert!(Ground::Premultiplied.premultiplied_at(254));
+        assert!(!Ground::Opaque.premultiplied_at(0));
+        let mut d = [1, 2, 3, 254];
+        g.unmark(&mut d);
+        assert_eq!(d, [1, 2, 3, 255]);
+        let mut d = [1, 2, 3, 253];
+        g.unmark(&mut d);
+        assert_eq!(d, [1, 2, 3, 253]);
+        Ground::Premultiplied.unmark(&mut d);
+        assert_eq!(d[3], 253);
+    }
 
     #[test]
     #[cfg(windows)]
@@ -967,7 +1041,7 @@ mod tests {
             at,
             [0; 4],
             engine.lut.tables([0; 4]),
-            true,
+            Ground::Premultiplied,
         );
         let mut edges = 0;
         for (rgba, bgra) in entry
@@ -1023,7 +1097,7 @@ mod tests {
                 (0, 0),
                 [ink[0], ink[1], ink[2], 255],
                 lut.tables([ink[0], ink[1], ink[2], 255]),
-                true,
+                Ground::Premultiplied,
             );
             assert_eq!(&bmp.pixels[..4], &[21, 21, 21, 179]);
             assert_eq!(

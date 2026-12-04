@@ -14,7 +14,7 @@ requests adding different features do not touch the same lines.
 - [animation.md](features/animation.md): Animation (`anim`), and the review's fixes
 - [astra-d-state-fixes.md](features/astra-d-state-fixes.md): Seven state bugs from a review: a card-image panic, popups and stale lists, a secret's history, disabled rows
 - [astra-minor-fixes.md](features/astra-minor-fixes.md): Review's minor findings (C13 to C17, D10 to D25): an overflow id, a huge glow mask, held keys, small state and drawing slips
-- [barbican-child-exposed-strip.md](features/barbican-child-exposed-strip.md): The strip a visible child uncovers by moving or shrinking is refreshed from the frame before the child moves (host present order)
+- [barbican-child-exposed-strip.md](features/barbican-child-exposed-strip.md): Windows children can opt in to refreshing exposed strips before a move or shrink
 - [barbican-child-present-order.md](features/barbican-child-present-order.md): A child leaving or entering its slot no longer shows the window's old pixels for a frame (host present order)
 - [barbican-k-b-field-underline-edge.md](features/barbican-k-b-field-underline-edge.md): A framed field's underline edge (`FramedField::with_underline_edge`)
 - [barbican-k-d-rich-toasts.md](features/barbican-k-d-rich-toasts.md): Rich toasts and a toast stack (`overlay::toast_with`, `toast_stack`)
@@ -24,12 +24,14 @@ requests adding different features do not touch the same lines.
 - [barbican-dropdown-reselect.md](features/barbican-dropdown-reselect.md): A drop-down that reports choosing the chosen option again, and one with a placeholder and no choice yet (`Dropdown::reselect`, `with_placeholder`)
 - [barbican-file-drop-point.md](features/barbican-file-drop-point.md): A file drop as one event with the client point (`Config::file_drop_points`, `Event::FilesDropped`)
 - [barbican-hc-selection-colours.md](features/barbican-hc-selection-colours.md): A selection in high contrast as an opaque Highlight fill with HighlightText (`tokens::highlight_pair`, `TextField::draw_highlighted`, `TextArea::draw_highlighted`, `BlockColors::high_contrast`)
+- [barbican-ink-over-chrome.md](features/barbican-ink-over-chrome.md): Text and icons on a fill that fades over frosted chrome, with no `finish_premultiplied` (`Painter::over_chrome_ink`, `text_over_chrome`, `icon_over_chrome`)
 - [barbican-k-feed-feed.md](features/barbican-k-feed-feed.md): A feed, a list of items of different heights that follows its end while the person is there and holds still otherwise (`feed::Feed`)
 - [barbican-k-e-menu-rows.md](features/barbican-k-e-menu-rows.md): Danger, heading, two-line and multi-check menu rows (`menu`)
 - [barbican-k-mw-k-ibi-menu-width-infobar-icon.md](features/barbican-k-mw-k-ibi-menu-width-infobar-icon.md): A wider menu and an InfoBar's own glyph (`Menu::max_width`, `InfoBar::icon`)
 - [barbican-k-sel-rich-selectable-text.md](features/barbican-k-sel-rich-selectable-text.md): K-sel, mdmail ask M2b of 2026-12-04: one transcript row of rich text as one thing to select, copy, click and scroll (`seltext::rich::RichView`), with `richtext::{lines, draw_decorations, inline_boxes}`
 - [barbican-k-steps-undo-step-ids.md](features/barbican-k-steps-undo-step-ids.md): Stable undo step ids, heads, open and end step and opt-in undo events on `TextArea`, `TextField` and `FramedField`
 - [barbican-k-pop-popover.md](features/barbican-k-pop-popover.md): A light-dismiss popover over a flyout: outside press consumed, Escape and focus loss close, the keyboard back to the anchor (`flyout::popover`, `open_scope_returning`, `Flyout::align`)
+- [barbican-k-suffix-settings-field-suffix.md](features/barbican-k-suffix-settings-field-suffix.md): A Show/Hide word inside and a button after a settings text row (`Form::show_with_suffix`, `FieldSuffix`)
 - [barbican-propgrid-typography.md](features/barbican-propgrid-typography.md): Size and colour of a property grid's labels and notes, size and tint of its icons (`propgrid`, opt in)
 - [barbican-q3-toolkit-field-undo.md](features/barbican-q3-toolkit-field-undo.md): Undo and Redo in the toolkit's own fields: a settings form's text rows, the command palette's query box, a menu's filter field (opt in)
 - [barbican-q4-textarea-caret.md](features/barbican-q4-textarea-caret.md): A text area's caret height and anchor, and the line box at the caret (`TextArea::caret_height`, `caret_anchor`, `caret_line_box`)
@@ -55,6 +57,7 @@ requests adding different features do not touch the same lines.
 - [dnd-card-image.md](features/dnd-card-image.md): A drag image of the application's own beside the pointer (`dnd::Drag::card_image`)
 - [dropdown-and-toggle.md](features/dropdown-and-toggle.md): A drop-down list and a toggle switch on their own (`dropdown`, `toggle`)
 - [dropdown-menubutton-input-event.md](features/dropdown-menubutton-input-event.md): One call routes a window event through a `Dropdown` or a `MenuButton` (`Dropdown::input_event`, `MenuButton::input_event`)
+- [e1-thin-meter-outline.md](features/e1-thin-meter-outline.md): An opt-in outside ring for a thin progress meter in high contrast
 - [f1-dir-listing.md](features/f1-dir-listing.md): A folder's entries as a file manager's list (`dirlist`)
 - [f2-dirwatch.md](features/f2-dirwatch.md): A watcher that says what changed (`dirwatch`)
 - [field-early-keys-and-blink.md](features/field-early-keys-and-blink.md): Input before a field's first draw, and the caret blink of a field drawn without `Cx`
@@ -132,6 +135,7 @@ requests adding different features do not touch the same lines.
 - [purge-tk16-propgrid-lead-tone.md](features/purge-tk16-propgrid-lead-tone.md): TK-16, a property grid as a checklist: a lead icon's tone per row and the success, warning and error inks (`PropGrid::{with_lead_tone, set_lead_tone, lead_tone, set_high_contrast}`, `Tone::{Success, Warning, Error}`)
 - [purge-tk2-rail.md](features/purge-tk2-rail.md): TK-2, a navigation rail that collapses from labels to icons (`rail`)
 - [purge-tk23-title-row-search.md](features/purge-tk23-title-row-search.md): TK-23, the title-row search: a field with a non-modal list of ranked, grouped results and their actions under it (`search`)
+- [purge-tk23b-search-looks.md](features/purge-tk23b-search-looks.md): TK-23b, the search's opt-in looks: a 40 px pill field with room for keycaps, a shaded footer band and caps group headings (`controls::field`, `search`)
 - [purge-tk5-popup-nodes.md](features/purge-tk5-popup-nodes.md): UI Automation nodes for open menus, cascades, drop-down and combo lists and the palette, and refusing requests behind a popup (`a11y`, TK-5)
 - [purge-tk8-cell-meter.md](features/purge-tk8-cell-meter.md): TK-8, a thin proportional bar for a table cell (`slider::draw_progress_with`, `ProgressLook`)
 - [q1-time-cell-width.md](features/q1-time-cell-width.md): A width of the caller's for the date picker's time cell (`datepicker`)
@@ -169,6 +173,7 @@ requests adding different features do not touch the same lines.
 - [tk19-avatar-tile.md](features/tk19-avatar-tile.md): An avatar's look for Purge's TK-19: square or round, filled and inked as the caller says, the initial of a name, ink-centred text (`controls::display::{Radius, AvatarLook, draw_avatar_with, initial}`, `Painter::text_ink_center`)
 - [tk20-stepper.md](features/tk20-stepper.md): A stepper, a row of steps with done, busy, current, pending, warning, failed and skipped marks and a turning ring, for Purge's TK-20 (`stepper`, `a11y::live_text`)
 - [tk21-stackbar.md](features/tk21-stackbar.md): TK-21, a stacked bar and its legend (`controls::stackbar`, `a11y::image`)
+- [tk22-timeline-strip.md](features/tk22-timeline-strip.md): TK-22, a strip of dated points with Earlier and Later paging, for Purge's History card (`timeline`)
 - [tk25-info-fill.md](features/tk25-info-fill.md): A fixed Information fill for InfoBar, an opt-out of the accent's tint, for Purge's TK-25 (`InfoFill`, `InfoBar::info_fill`, `severity_colors_with`)
 - [tk2b-rail-looks.md](features/tk2b-rail-looks.md): TK-2b and TK-2c, the rail's `Look` opt-ins (icon inset, top pad, translucent hover, contrast floor, rule and pill measures) and a tip on labelled rows (`rail`)
 - [tk3-glyphs.md](features/tk3-glyphs.md): Fourteen glyphs for Purge's TK-3: spark, pause, clock, treemap, drive, key, window, half, diamond, shield, lock, filter, box, gear (`glyph`)

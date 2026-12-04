@@ -525,6 +525,9 @@ pub struct Painter<'a> {
     /// True only inside [`rbox_a_over_chrome`](Painter::rbox_a_over_chrome): `span` then mixes
     /// over chrome pixels as the compositor will show them.
     over_chrome: bool,
+    /// True only inside [`over_chrome_ink`](Painter::over_chrome_ink): text and icons are laid
+    /// over translucent premultiplied pixels as such.
+    ink_over_chrome: bool,
 }
 
 impl<'a> Painter<'a> {
@@ -538,6 +541,7 @@ impl<'a> Painter<'a> {
             origin: (0, 0),
             frost: None,
             over_chrome: false,
+            ink_over_chrome: false,
         }
     }
 
@@ -661,8 +665,8 @@ impl<'a> Painter<'a> {
             }
         } else if let Some(key) = self.frost.filter(|_| self.over_chrome) {
             // Over chrome pixels (alpha MARK): mix the keyed chrome with the opaque fill, as the
-            // compositor will show it, so the fill is the opaque fill at alpha 1. Other pixels
-            // blend as ever.
+            // compositor will show it. A blend over an already premultiplied pixel also
+            // composites alpha, using the same weights as the colour channels.
             // A NaN alpha draws nothing, as in the plain blend below.
             let mixed = if a.is_nan() {
                 0
@@ -679,6 +683,10 @@ impl<'a> Painter<'a> {
                     d[0] = ((c[2] as u32 * a + d[0] as u32 * ia) >> 8) as u8;
                     d[1] = ((c[1] as u32 * a + d[1] as u32 * ia) >> 8) as u8;
                     d[2] = ((c[0] as u32 * a + d[2] as u32 * ia) >> 8) as u8;
+                    if d[3] != 255 {
+                        let alpha = ((255 * a + d[3] as u32 * ia) >> 8) as u8;
+                        d[3] = crate::frost::avoid_mark(alpha);
+                    }
                 }
             }
         } else {
@@ -737,17 +745,74 @@ impl<'a> Painter<'a> {
     /// [`Snapshot::crossfade_keyed`](crate::anim::Snapshot::crossfade_keyed) does), so the
     /// fill lets the backdrop through less and less and is exactly the opaque `rbox_a(.., 1.0)`
     /// at alpha 1: no step. It needs the key ([`set_frost_key`](Self::set_frost_key)); with
-    /// none, and for pixels that are not chrome, it is `rbox_a` pixel for pixel.
+    /// none, and over opaque pixels, it is `rbox_a` pixel for pixel. Over premultiplied
+    /// pixels left by an earlier fill, it composites both colour and alpha.
     ///
     /// A chrome pixel it mixed is left premultiplied with its own alpha (below 255 and not
-    /// 254), which [`crate::frost::key_out`] leaves alone. Draw nothing over it with the
-    /// ordinary text calls: text over it needs the premultiplied text path (see
-    /// [`crate::frost::finish_premultiplied`]), as after [`fade`](Self::fade). A caller that
-    /// must draw ordinary text over the fill uses `snapshot` and `fade` instead.
+    /// 254), which [`crate::frost::key_out`] leaves alone. The ordinary text calls are wrong
+    /// over it; draw a label or an icon on the fill inside
+    /// [`over_chrome_ink`](Self::over_chrome_ink) (or with
+    /// [`text_over_chrome`](Self::text_over_chrome) and
+    /// [`icon_over_chrome`](Self::icon_over_chrome)), which lay ink over it correctly.
     pub fn rbox_a_over_chrome(&mut self, r: Rect, radius: f32, c: Rgb, alpha: f32) {
         let was = std::mem::replace(&mut self.over_chrome, true);
         self.rbox_a(r, radius, c, alpha);
         self.over_chrome = was;
+    }
+
+    /// Runs `draw`, in which every text and icon call of this painter ([`text`](Self::text) and
+    /// its siblings, [`paragraph`](Self::paragraph), [`icon`](Self::icon),
+    /// [`icon_rotated`](Self::icon_rotated)) can sit on a fill of
+    /// [`rbox_a_over_chrome`](Self::rbox_a_over_chrome) or
+    /// [`fill_a_over_chrome`](Self::fill_a_over_chrome), with no call to
+    /// [`crate::frost::finish_premultiplied`].
+    ///
+    /// Why it is needed: such a fill leaves a pixel premultiplied with an alpha between 1 and 253
+    /// (the chrome mixed with the fill, as the compositor will show them). Ordinary ink changes
+    /// only the three colour bytes of a pixel and leaves its alpha, so over that pixel the ink
+    /// is only as strong as the pixel's alpha (the backdrop shows through the letters) and its
+    /// colour bytes can exceed the alpha, which is not a premultiplied colour at all.
+    ///
+    /// Inside the scope each pixel is treated by its alpha. At 255 (opaque, which is every pixel
+    /// of a fill at alpha 1, of an opaque button, of everything not on chrome) the ink is the
+    /// ordinary ink, byte for byte. At the chrome mark ([`crate::frost::MARK`]) it is the
+    /// ordinary ink too, so ink on bare chrome still goes through the key pass as before. At any
+    /// other alpha the ink is laid over the premultiplied pixel with one coverage for all three
+    /// channels (so a ClearType mask gives grey edges there, as the premultiplied text of the
+    /// terminal view does) and the alpha rises with the coverage; a result that lands on the
+    /// mark is moved to 255. Outside the scope nothing changes, and calls inside it that draw no
+    /// ink (fills, lines) draw as ever.
+    ///
+    /// Scopes nest, and the mode is restored when `draw` returns. Bare calls
+    /// ([`text_over_chrome`](Self::text_over_chrome), [`icon_over_chrome`](Self::icon_over_chrome))
+    /// cover the common one-label case. Layouts drawn by the rich text and field paths
+    /// (`draw_rich`, text fields) are not covered.
+    pub fn over_chrome_ink<R>(&mut self, draw: impl FnOnce(&mut Painter<'a>) -> R) -> R {
+        let was = std::mem::replace(&mut self.ink_over_chrome, true);
+        let out = draw(self);
+        self.ink_over_chrome = was;
+        out
+    }
+
+    /// [`text`](Self::text) for a label on an over-chrome fill: see
+    /// [`over_chrome_ink`](Self::over_chrome_ink). Returns the width drawn.
+    #[allow(clippy::too_many_arguments)] // as `text`
+    pub fn text_over_chrome(
+        &mut self,
+        face: Face,
+        size: f32,
+        x: f32,
+        cy: f32,
+        text: &str,
+        c: Rgb,
+        max: f32,
+    ) -> f32 {
+        self.over_chrome_ink(|p| p.text(face, size, x, cy, text, c, max))
+    }
+
+    /// [`icon`](Self::icon) on an over-chrome fill: see [`over_chrome_ink`](Self::over_chrome_ink).
+    pub fn icon_over_chrome(&mut self, glyph: &str, size: f32, cx: f32, cy: f32, c: Rgb) {
+        self.over_chrome_ink(|p| p.icon(glyph, size, cx, cy, c));
     }
 
     #[allow(clippy::too_many_arguments)] // drawing call: a rectangle plus style, no natural grouping
@@ -1061,6 +1126,17 @@ impl<'a> Painter<'a> {
         let (xi, yi) = (x.floor() as i32, y.floor() as i32);
         let c = self.clip;
         if xi >= c.2 || yi >= c.3 || xi + w <= c.0 || yi + h <= c.1 {
+            return;
+        }
+        if self.ink_over_chrome {
+            self.gfx.engine.draw_layout_clipped_over_chrome(
+                self.bmp,
+                layout,
+                x,
+                y,
+                self.clip,
+                crate::frost::MARK,
+            );
             return;
         }
         self.gfx
@@ -1465,6 +1541,9 @@ mod metrics;
 #[cfg(test)]
 #[path = "gfx/hatch_tests.rs"]
 mod hatch_tests;
+#[cfg(test)]
+#[path = "gfx/over_chrome_ink_tests.rs"]
+mod over_chrome_ink_tests;
 #[cfg(test)]
 #[path = "gfx/over_chrome_tests.rs"]
 mod over_chrome_tests;

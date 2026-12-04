@@ -145,13 +145,28 @@ fn escape_closes_and_every_other_key_is_the_contents() {
 
 #[test]
 fn hit_is_inside_on_the_card_and_changes_nothing() {
-    let mut s = placed();
-    s.press(150.0, 100.0);
+    let s = placed();
     let before = s;
     assert_eq!(s.hit(150.0, 100.0), SheetOutcome::Inside);
     assert_eq!(s.hit(5.0, 5.0), SheetOutcome::Consumed);
     assert_eq!(s.hit(f32::NAN, 5.0), SheetOutcome::Consumed);
     assert_eq!(s, before);
+}
+
+#[test]
+fn a_card_press_keeps_moves_and_release_inside_until_released_or_cancelled() {
+    let mut s = placed();
+    assert_eq!(s.press(150.0, 100.0), SheetOutcome::Inside);
+    assert_eq!(s.hit(5.0, 5.0), SheetOutcome::Inside);
+    assert_eq!(s.hit(500.0, 5.0), SheetOutcome::Inside);
+    assert_eq!(s.hit(f32::NAN, 5.0), SheetOutcome::Consumed);
+    assert_eq!(s.release(500.0, 5.0), SheetOutcome::Inside);
+    assert_eq!(s.hit(5.0, 5.0), SheetOutcome::Consumed);
+    s.press(150.0, 100.0);
+    s.cancel();
+    assert_eq!(s.hit(5.0, 5.0), SheetOutcome::Consumed);
+    s.press(5.0, 5.0);
+    assert_eq!(s.hit(5.0, 5.0), SheetOutcome::Consumed);
 }
 
 #[test]

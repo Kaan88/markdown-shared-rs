@@ -287,6 +287,8 @@ pub struct Footer {
     pub note: String,
     /// A glyph before the note, or empty.
     pub note_glyph: &'static str,
+    /// Whether the band is shaded: see [`Footer::shaded`].
+    pub shaded: bool,
 }
 
 impl Footer {
@@ -309,6 +311,16 @@ impl Footer {
     /// A glyph before the note.
     pub fn note_glyph(mut self, glyph: &'static str) -> Footer {
         self.note_glyph = glyph;
+        self
+    }
+
+    /// The band is shaded, as the mockup draws it: a fill a little off the card's, over the
+    /// whole footer, with the card's rounded bottom corners, under the line at its top. Off by
+    /// default, when the footer is the card's own colour with only the line. Under a
+    /// high-contrast palette the fill is left out (the line and the card's own colour stay), so
+    /// the keys and the note read at the palette's own contrast.
+    pub fn shaded(mut self) -> Footer {
+        self.shaded = true;
         self
     }
 }
@@ -434,6 +446,8 @@ pub struct Search {
     results: Vec<Found>,
     empty: Option<Empty>,
     footer: Option<Footer>,
+    /// Group headings in capitals: see [`Search::with_caps_headings`].
+    caps_headings: bool,
     open: bool,
     /// The current result, by index.
     current: Option<usize>,
@@ -500,6 +514,7 @@ impl Search {
             results: Vec::new(),
             empty: None,
             footer: None,
+            caps_headings: false,
             open: false,
             current: None,
             action: 0,
@@ -536,6 +551,21 @@ impl Search {
     pub fn with_look(mut self, look: Look) -> Search {
         self.look = look.sane();
         self
+    }
+
+    /// The same search with the group headings in the mockup's caps style: the label in capitals,
+    /// a little smaller and spaced out, in the muted ink. Off by default, when a heading is
+    /// drawn as the caller wrote it. Only the drawing changes: the heading is as tall as before,
+    /// and [`Search::heading_rect`], the rows and the accessible nodes are as without it (the
+    /// nodes keep the label as written, so a screen reader does not spell it out).
+    pub fn with_caps_headings(mut self) -> Search {
+        self.caps_headings = true;
+        self
+    }
+
+    /// Whether the headings are drawn in capitals.
+    pub fn caps_headings(&self) -> bool {
+        self.caps_headings
     }
 
     /// The same search with a card `width` px wide ([`WIDTH`] by default), cut to the area less
@@ -1492,6 +1522,10 @@ impl Search {
 #[cfg(test)]
 #[path = "search_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "search_looks_tests.rs"]
+mod looks_tests;
 
 #[cfg(all(test, feature = "host"))]
 #[path = "search_host_tests.rs"]

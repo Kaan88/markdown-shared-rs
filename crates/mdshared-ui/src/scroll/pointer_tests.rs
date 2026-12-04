@@ -52,6 +52,22 @@ fn across(b: Bars) -> (Rect, Rect) {
     b.1.expect("a horizontal bar")
 }
 
+#[test]
+fn a_disappearing_thumb_keeps_its_release_and_suppresses_hover() {
+    let mut v = vp();
+    let mut p = BarPointer::new();
+    let b = bars_of(&v);
+    let (x, y) = mid(down(b).1);
+    assert!(p.press(&mut v, b, x, y, t0()).over);
+    assert!(p.pointer_move(&mut v, (None, None), x, y).over);
+    assert_eq!(p.held(), None);
+    assert!(!p.pointer_move(&mut v, b, x, y).over);
+    assert_eq!(p.hovered(), None);
+    assert!(p.release(b, x, y).over);
+    assert_eq!(p.hovered(), Some(Bar::Down));
+    assert!(!p.release(b, x, y).over);
+}
+
 // ---- A1: the thumb -----------------------------------------------------------------------
 
 #[test]

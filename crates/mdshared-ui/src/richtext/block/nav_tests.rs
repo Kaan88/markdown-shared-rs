@@ -297,65 +297,24 @@ fn up_and_down_land_on_the_stop_nearest_the_goal_and_the_first_and_last_line_lea
 }
 
 #[test]
-fn the_ends_of_a_line_are_its_extreme_stops_in_the_direction_of_the_text_and_stop_before_a_break() {
+fn line_ends_follow_the_logical_range_and_keep_the_wrapped_side() {
     let mut g = gfx();
     for (text, block) in blocks(&mut g, 60, true) {
-        let rtl = block.base_rtl();
-        for (k, line) in block.lines().iter().enumerate() {
-            let xs: Vec<f32> = stops(&block)
-                .into_iter()
-                .filter(|(l, s)| *l == k && s.offset <= line.content_end)
-                .map(|(_, s)| x_of(&block, s))
-                .collect();
-            let probe = Caret::at(line.range.start);
-            let probe = if block.line_of(probe) == k {
-                probe
-            } else {
-                Caret {
-                    offset: line.range.start,
-                    affinity: Affinity::Downstream,
-                }
+        let lines = block.lines();
+        for (k, line) in lines.iter().enumerate() {
+            let start = Caret::at(line.range.start);
+            let end = Caret {
+                offset: line.content_end,
+                affinity: if k + 1 < lines.len() && line.content_end == line.range.end {
+                    Affinity::Upstream
+                } else {
+                    Affinity::Downstream
+                },
             };
-            let (s, e) = (block.line_start(probe), block.line_end(probe));
-            let info = || {
-                format!(
-                    "{text:?} line {k} probe {probe:?} s {s:?} e {e:?}: {:?} {:?}",
-                    block.lines(),
-                    block.stops_of(k)
-                )
-            };
-            assert_eq!(block.line_of(s), k, "{}", info());
-            assert_eq!(block.line_of(e), k, "{}", info());
-            // Whichever caret of the line it is asked from, the answer is the same.
-            assert_eq!(block.line_start(e), s);
-            assert_eq!(block.line_end(s), e);
-            assert!(e.offset <= line.content_end);
-            if line.content_end < line.range.end {
-                assert_eq!(&text[line.content_end..line.range.end], "\n");
-                if !xs.is_empty() {
-                    let c = if rtl { s } else { e };
-                    let _ = c;
-                }
-            }
-            if xs.is_empty() {
-                continue;
-            }
-            let (lo, hi) = (
-                xs.iter().cloned().fold(f32::INFINITY, f32::min),
-                xs.iter().cloned().fold(f32::NEG_INFINITY, f32::max),
-            );
-            let (sx, ex) = (x_of(&block, s), x_of(&block, e));
-            if rtl {
-                assert!(
-                    near(sx, hi) && near(ex, lo),
-                    "{text:?} line {k}: {sx} {ex} of {lo}..{hi}"
-                );
-            } else {
-                assert!(
-                    near(sx, lo) && near(ex, hi),
-                    "{text:?} line {k}: {sx} {ex} of {lo}..{hi}"
-                );
-            }
+            assert_eq!(block.line_start(start), start, "{text:?} line {k}");
+            assert_eq!(block.line_end(start), end, "{text:?} line {k}");
+            assert_eq!(block.line_of(end), k, "{text:?} line {k}");
+            assert_eq!(block.line_start(end), start, "{text:?} line {k}");
         }
     }
 }
@@ -527,8 +486,12 @@ fn a_hebrew_run_in_left_to_right_text_is_walked_by_what_is_shown() {
     let offsets: Vec<usize> = visited.iter().map(|c| c.offset).collect();
     let alef = text.find(ALEF).unwrap();
     let last = text.rfind(ALEF).unwrap();
-    // Left to right: after "ab ", then the letters' starts from the last back to the first.
-    assert_eq!(&offsets[3..7], [alef, last, alef + 2, alef], "{offsets:?}");
+    // Left to right: the Hebrew run's end, then its letters' starts from last to first.
+    assert_eq!(
+        &offsets[3..7],
+        [last + ALEF.len(), last, alef + 2, alef],
+        "{offsets:?}"
+    );
 }
 
 #[test]

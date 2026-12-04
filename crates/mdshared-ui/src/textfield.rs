@@ -120,6 +120,10 @@ pub struct TextField {
     preedit: Option<Preedit>,
     /// A secret (an API key): drawn as dots, never copied or cut.
     secret: bool,
+    /// A secret drawn as it is, for a moment (a Show button): the text is shown and the
+    /// selection and the caret follow it, but nothing that would let the value leave the field
+    /// (copy, cut, undo, a debug print) is allowed. Kept by the settings form, not by callers.
+    shown: bool,
     /// Set by every call that edits, moves the caret or changes the selection; taken by
     /// [`TextField::blink_caret`], which starts the blink again. Nothing draws by it.
     restart: bool,
@@ -190,11 +194,35 @@ impl TextField {
             self.history.clear();
         }
         self.secret = on;
+        if !on {
+            self.shown = false;
+        }
         self.affinity = None;
     }
 
     pub fn is_secret(&self) -> bool {
         self.secret
+    }
+
+    /// Shows or hides a secret's text without making it any less secret: a shown secret still
+    /// refuses Copy and Cut, keeps no history and redacts its debug print. `pub(crate)` on
+    /// purpose: a public method would give every field that holds a secret a Show button.
+    pub(crate) fn set_secret_shown(&mut self, on: bool) {
+        if self.shown != on {
+            self.shown = on;
+            self.affinity = None;
+        }
+    }
+
+    /// Whether a secret is shown now ([`set_secret_shown`](Self::set_secret_shown)).
+    pub(crate) fn secret_shown(&self) -> bool {
+        self.shown
+    }
+
+    /// Whether the text is drawn as dots: a secret that is not shown. Where a secret only
+    /// HIDES its text this is the test; where the value must not LEAVE the field, `secret` is.
+    fn masks(&self) -> bool {
+        self.secret && !self.shown
     }
 
     /// Turns undo and redo on or off. Off by default, so a field that did not ask keeps passing
@@ -391,7 +419,7 @@ impl TextField {
     /// The text as it is drawn: the text itself, or one dot per char for a secret. Caret stops
     /// are measured on this.
     pub fn display(&self) -> std::borrow::Cow<'_, str> {
-        if self.secret {
+        if self.masks() {
             std::iter::repeat_n(MASK, self.text.chars().count())
                 .collect::<String>()
                 .into()
@@ -769,7 +797,7 @@ impl TextField {
             return;
         }
         // A secret's words are not shown, so a double click takes all of it.
-        if self.secret {
+        if self.masks() {
             self.select_all();
             return;
         }
@@ -879,7 +907,7 @@ impl TextField {
     /// Whether `draw` would show a selection of a focused field: there is one, and no input
     /// method is composing over it.
     fn selection_shown(&self) -> bool {
-        let composing = self.preedit.is_some() && !self.secret;
+        let composing = self.preedit.is_some() && !self.masks();
         self.has_selection() && !composing
     }
 }
@@ -979,6 +1007,10 @@ mod hc_tests;
 #[cfg(test)]
 #[path = "textfield/undo_tests.rs"]
 mod undo_tests;
+
+#[cfg(test)]
+#[path = "textfield/shown_secret_tests.rs"]
+mod shown_secret_tests;
 
 #[cfg(test)]
 #[path = "textfield/undo_step_ids_tests.rs"]

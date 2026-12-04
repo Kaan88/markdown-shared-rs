@@ -1,4 +1,4 @@
-# The strip a visible child exposes when it moves or shrinks is refreshed first (`host`, mdmail ask 7, 2026-12-04)
+# Opt-in refresh for the strip a visible child exposes when it moves or shrinks (`host`, mdmail ask 7, 2026-12-04)
 
 mdmail's follow-up to #215 (`barbican-child-present-order.md`): when a VISIBLE child (the reader's
 WebView2) goes from one shown rectangle to another that does not cover all of it (the assistant
@@ -13,10 +13,14 @@ rectangle. Its old one is still under the child, `Children::reveal` keeps every 
 of its clip (`ExcludeClipRect`), and Windows moves a native child by copying its pixels, so
 writing the window's picture under it would copy that picture into the child.
 
-**The strip.** For a change from `Shown(old)` to `Shown(new)` with `old != new`:
-`strip = clip(old) - clip(new) - { clip(r) : r is another child's shown rectangle now }`. All are
-device px, `(x0, y0, x1, y1)` half open, cut to the client area first (`device_rect`, as for the
-reveal), so a rectangle partly off the window uncovers only what is inside it, and DPI needs
+**The strip.** For a change from `Shown(old)` to `Shown(new)`, start with the old rectangle
+minus the new one. Cut out the current rectangles of other shown children, except children
+lifted for leaving, and every other child's shown rectangle after placement. A swap therefore
+has no exposed strips. With `RevealWithStrips`, where a strip owner's vacated rectangle overlaps
+an entering child's destination, the overlap can show stale parent pixels until the entering
+child paints, just as with the default order. All rectangles are half-open device px,
+`(x0, y0, x1, y1)`, cut to the client area first (`device_rect`, as for the reveal), so a
+rectangle partly off the window uncovers only what is inside it, and DPI needs
 nothing more: the placement is already resolved at the window's scale (logical 10..50 at 1.5 is
 device 15..75) before any rectangle is taken. The result is a handful of disjoint rectangles
 (`host/strip.rs`: `subtract` gives up to four, `subtract_all`, `exposed`; pure functions, tested
@@ -34,43 +38,42 @@ old slot this frame), through `frame::rect_pixels` with the frost key, as the #2
 
 **The Windows calls.** The #215 mechanism, unchanged and a second time: `GetDCEx(parent, NULL,
 DCX_CACHE)`, `ExcludeClipRect` for every visible direct child, `BitBlt` `SRCCOPY` from a DIB,
-`GdiFlush`. The one difference is whom the clip lifts: for the strip write the *mover* is lifted
-out (the strip is under it), every other visible child (registered or not) stays excluded, which
-backs up the rectangle arithmetic. No new `unsafe`; no file added to `unsafe-allowed.txt`.
+`GdiFlush`. The strip pass lifts the movers whose strips are written and the children already
+lifted for leaving. Every other visible child stays excluded, including unregistered children.
 
-**Moving a native child after its strip was written.** The strip is part of the old pixels
-Windows would copy to the new place, so for a child whose strip was written `apply` passes
-`SWP_NOCOPYBITS` (its client area repaints as it would after any resize). An adapter child
-(`SetBounds`) is moved by the adapter and `SetWindowPos` there passes `SWP_NOMOVE | SWP_NOSIZE`,
-so nothing is copied by the toolkit; a WebView2's content is its own visual, not the window's
-bits. An adapter whose window keeps its own GDI bits and copies them on `set_bounds` would show
-the strip's pixels where they land; use the opt-out below for such a child.
+**Moving a child after its strip was written.** The host passes `SWP_NOCOPYBITS` for a child
+whose plan includes a strip. For a plain native child, Windows repaints the client area
+instead of copying its old pixels. An adapter (`SetBounds`) moves its child itself, and the
+toolkit's `SetWindowPos` also passes `SWP_NOMOVE | SWP_NOSIZE`. A WebView2 supplies its
+content as a separate visual. An adapter that copies old GDI pixels during its own move can
+carry the strip into the new rectangle.
 
-## Behaviour change and opt-out
+## Default and per-child opt-in
 
-For an application with visible children that move or shrink, this changes *when* pixels appear:
-the exposed strip shows this frame's picture before the child moves instead of one frame after.
-That is a fix of a one-frame stale strip. An application without such a child, or one whose
-children never go from shown to a different shown rectangle, sees no difference: such frames plan
-no strip, reveal nothing extra and allocate nothing extra. Native children moved after a strip
-get `SWP_NOCOPYBITS`.
+Follow-up measurements in mdmail found no benefit from the strip refresh and more flashes
+when opening the panel. All children default to the pre-#254 behavior: the host reveals the
+new rectangle on a move and leaves the exposed strip to the regular present. It omits
+`SWP_NOCOPYBITS`, preserving Windows' normal bit copying.
+
+Set `PresentOrder::RevealWithStrips` with `Cx::set_child_present_order` to refresh exposed
+strips before moving a particular child. This works for both plain native children and
+children with bounds adapters. A move that leaves no exposed strip uses the normal copy flags.
 
 **Opt-out, with PR #239.** #239 (`PresentOrder::{Reveal, MoveThenPresent}`, per child and per
 frame) is on `main`. `Children::plan` builds its `keep` list (the children that are
 `MoveThenPresent`, or that asked `keep_child_order_this_frame` for this frame), plans with
-`Plan::with_orders(changes, client, &keep)` and calls `plan.add_strips(&moves, &occupied, client, &keep)`.
+`Plan::with_orders(changes, client, &keep)` and omits those children from the strip passes.
 A child in `keep` gets no strip, hence no `SWP_NOCOPYBITS`, and keeps exactly the pre-#215 order
-(move, then present). Other children keep the default. Test:
-`a_child_that_keeps_the_order_gets_no_strip_standing_or_for_one_frame`, besides the skip-list
-tests on `add_strips`.
+(move, then present). Tests cover the standing choice and the one-frame override, including
+an override of `RevealWithStrips`.
 
 ## Tests
 
 `host::strip`: `subtract` against a pixel set for 3000 seeded random pairs, `exposed` for 4000
 seeded random (old, new or none, 0 to 3 others) with disjointness checked, hand cases (grow,
-same place, shrink, L-shape, others). `host::children`: `add_strips` only for shown-to-shown,
-skip list. `host::tests` (the order draw, plan, reveal, move, present with the real
-`Children::plan` on fake children): move, shrink (twice), grow (no strip), move and shrink,
+same place, shrink, L-shape, others). `host::children` covers shown-to-shown eligibility, copy
+flags for both kinds of child, swaps and overlap with a departing child. `host::tests` uses fake children
+to trace draw, plan, reveal, move, present for a move, shrink (twice), grow, move and shrink,
 two children (one under the other, and both shrinking), one hidden, one hidden in the same frame,
 partly off the window, wholly off (becomes parked, #215's reveal), entering from off the window,
 DPI 1.5, and no change (no reveal).
@@ -90,3 +93,7 @@ is reasoned, not measured); a composed-frame capture; a native GDI child's look 
 test command, the preview server and `mdshared-app` checks (nothing there changed); Linux and
 macOS (no child can register; the stub `apply` takes the new flag and ignores it; CI compiles it).
 Not seen by a person.
+
+The review follow-up ran the strip planning tests on Windows with fake children. They cover
+the default and opt-in for both kinds of child, the per-child and per-frame opt-outs, a swap, and a move
+overlapping a departure. The follow-up was headless and did not run a real GDI or WebView2 child.

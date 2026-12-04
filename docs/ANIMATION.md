@@ -337,6 +337,8 @@ it draws. With no key, a fade is the plain `Snapshot::crossfade`.
 A single fill that fades (a hover row) over frosted chrome: `rbox_a` keeps the chrome mark below
 alpha 1 and is opaque at 1, which steps on Mica. Use `Painter::rbox_a_over_chrome` (needs the
 key) or snapshot + `fade`; see [features/barbican-blend-over-mica.md](features/barbican-blend-over-mica.md).
+A label or icon on that fill is drawn inside `Painter::over_chrome_ink(|p| ...)` (or with
+`text_over_chrome`, `icon_over_chrome`): [features/barbican-ink-over-chrome.md](features/barbican-ink-over-chrome.md).
 
 ## Widgets with motion
 

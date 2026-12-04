@@ -520,6 +520,18 @@ pub struct ProgressLook {
     /// The ink of the contrast form. `None` is the palette's text colour. On a selected row
     /// pass the second colour of [`crate::tokens::selected`]. Ignored off contrast.
     pub contrast_ink: Option<Rgb>,
+    /// Ring thin bars in the contrast form as well. Off by default; an explicit
+    /// [`contrast_ring`](Self::contrast_ring) takes precedence.
+    pub thin_outline: bool,
+}
+
+impl ProgressLook {
+    /// Choose whether thin bars get an outside ring in the contrast form. The ring is one
+    /// device pixel wide and leaves the interior available to show the fill's fraction.
+    pub const fn thin_outline(mut self, on: bool) -> Self {
+        self.thin_outline = on;
+        self
+    }
 }
 
 /// The track colour [`draw_progress`] has, and the default of [`ProgressLook::track`].
@@ -547,7 +559,9 @@ fn sane(v: Option<f32>) -> Option<f32> {
 /// (`look.contrast_ink`, else the palette's text colour), and a ring one device pixel wide goes
 /// round the bar when [`ProgressLook::contrast_ring`] says so. The ring sits just outside the
 /// bar, so it reaches one device pixel outside `r` when `look.height` is `None`. A thin bar is
-/// not ringed by default: at 2 px the ring would fill it and every bar would look full.
+/// not ringed by default, preserving the original thin-bar contrast look.
+/// [`ProgressLook::thin_outline`] opts thin bars into the outside ring; an explicit
+/// `contrast_ring` setting takes precedence. The ring can extend beyond the supplied rectangle.
 ///
 /// [`draw_progress`] does not call this function: on a high-contrast palette this one draws the
 /// contrast form, and `draw_progress` must keep drawing what it always drew.
@@ -595,7 +609,10 @@ pub fn draw_progress_with(
     let radius = sane(look.radius).unwrap_or(bar.h / 2.0);
     if let Some(track) = track {
         p.rbox(bar, radius, track);
-    } else if look.contrast_ring.unwrap_or(thick >= 4.0) {
+    } else if look
+        .contrast_ring
+        .unwrap_or(thick >= 4.0 || look.thin_outline)
+    {
         p.outline(bar.inset(-p.px()), radius + p.px(), fill);
     }
     if t > 0.0 && bar.w > 0.0 {

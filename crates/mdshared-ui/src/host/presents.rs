@@ -26,15 +26,17 @@ pub(super) enum Sent {
 /// One frame, one report, except that the host presents a window's whole bitmap again in
 /// three cases that draw nothing: after the first frame is shown, after
 /// [`Cx::show_window`](super::Cx::show_window), and when the system asks for the window's pixels
-/// (an expose). Those reports carry the number of the frame drawn last and `repeat` true.
+/// (an expose). Those reports carry the last frame number and `repeat` true. An expose with
+/// no pending damage emits just that repeat report.
 ///
 /// The struct is `non_exhaustive`: a field added later breaks no application.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Presented {
-    /// The frame's number. The first frame is 1 and every frame the host draws takes the next
-    /// one, so numbers only grow. [`Cx::next_frame`](super::Cx::next_frame) says which number
-    /// the next frame will have.
+    /// The frame's number. Numbering starts at 1, and each frame with damage takes the next
+    /// number, including one whose damage falls wholly outside the window. A repeat retains
+    /// the last number (0 before any frame). [`Cx::next_frame`](super::Cx::next_frame) says
+    /// which number the next frame will have.
     pub frame: u64,
     /// True only when the pixels were handed to the window and the system took them. False for a
     /// failure (see `error`) and for a frame that presented nothing (`attempted` is false).
@@ -45,9 +47,9 @@ pub struct Presented {
     /// (a lost device context, a locked or switched session). `GdiFlush`, `GetLastError` and
     /// reading a pixel back cannot tell: see `docs/features/host-present-result.md`.
     ///
-    /// `ok` has no false negatives: it is false only when the host saw the present not happen,
-    /// either nothing to present (`attempted` false, no `error`) or an error from softbuffer
-    /// (`error` says which step). A present that softbuffer accepted is never reported false.
+    /// On Windows `ok` has no false negatives: it is false when there was nothing to present
+    /// (`attempted` false, no `error`) or when softbuffer refused the present (`error` says
+    /// which step). On X11 and Wayland an error can follow a partial submit.
     pub ok: bool,
     /// False when this frame had nothing to present: its damage fell wholly outside the window
     /// (so nothing was drawn either), or the window had no area. Then `ok` is false and `error`
@@ -95,7 +97,7 @@ impl Presents {
         self.drawn
     }
 
-    /// The number of the frame drawn last, 0 before any.
+    /// The last frame number, 0 before any frame.
     pub(super) fn drawn(&self) -> u64 {
         self.drawn
     }

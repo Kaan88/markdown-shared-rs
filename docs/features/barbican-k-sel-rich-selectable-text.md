@@ -115,6 +115,50 @@ The ends are ordered by the position of their pieces in the slice, never by key 
 - `cursor_at`: the hand on a link, the arrow on a control, the text cursor on text, `None` where
   the view has no opinion.
 
+## Slices C and E: drawing, the bars and the edge scroll (PR 2)
+
+`seltext/rich/draw.rs` and `seltext/rich/scrolling.rs`.
+
+**Drawing.** `draw(p, pal, &flow, &view, look)` with `Look` (`#[non_exhaustive]`, `Default`;
+`.show_selection(bool)`, default true, and `.rings(bool)`, default false: pass
+`Focus::ring_visible`). For each text piece in flow order: the selection behind the text, in
+`pal.selection` at 0.35 alpha, from parley's `Selection::geometry_with` of the selected bytes as
+`draw_preedit` does it (an empty line inside the selection gets a little width so it shows); the
+layout through `Painter::rich_text`; `richtext::draw_decorations`; then, for the hovered link, a
+one-device-pixel underline at the same row under each fragment, only over the glyph runs whose
+style has no underline of their own. A piece in a scroller is clipped to the scroller's window; one
+scrolled wholly out of it is not drawn. After all the text: a focus ring (`focus::draw_ring`,
+radius 3, as a link draws it) for each visible fragment of the focused target, then the
+controls made with `.button(label, kind)` through `button::draw` (hovered; pressed while armed and
+under the pointer; focused with rings; disabled), then each overflowing scroller's bar through
+`scroll::draw_pair`, wide while the pointer is on it or holds it. No press tint: the brush is in
+the layout the caller shaped (left out, documented). `draw` changes nothing.
+
+**Bars.** One `BarPointer` for the whole view and the id of the scroller it is on or holds: a
+`BarPointer` arms and cancels its timer by its single name, so one per scroller would collide.
+Every call builds a `Viewport` from the scroller's rectangle, extent and offset, runs the pointer
+model on it (`press`, `pointer_move`, `tick`, `release`, `cancel`) and keeps the offset it
+leaves. The point in the band belongs to the bar: it never places a caret or starts a drag, and
+the cursor there is the arrow. The bar is 12 px against the far edge of the scroller's rect
+(`hscrollbar` at the bottom, `scrollbar` at the right) whatever `bar_band` is; the band only says
+how much room the text gives up. A thumb drag keeps following the pointer outside the window;
+a press on the track pages by the window's length and repeats after 200 ms and then every 50 ms
+(`scroll::REPEAT_DELAY`, `REPEAT_INTERVAL`), stopping when the thumb reaches the pointer.
+
+**Edge scrolling while dragging.** A drag that started in a scroller and goes past its window
+along its axis scrolls it, by the distance past the edge held to 2..24 px, at once and then every
+16 ms (the text field's rule, `textfield/pointer.rs`), and extends the selection to the piece the
+pointer is on in the content as it moves; a move on the same side within the interval does not
+scroll again; it stops when the pointer comes back, when the content's end is reached, and on
+release or `cancel`.
+
+**One timer.** `deadline() -> Option<Instant>` is the earlier of the edge scroll's and the bar's
+repeat; `tick(&flow, now) -> Outcome` does what is due (`Redraw` if something moved, `Taken` if a
+deadline passed with no change, `Unused` if nothing was due). A hosted view arms one timer from
+`deadline()` (PR 3), named `RICH_TIMER` unless `timer_name` says otherwise. `press` and
+`pointer_move` take the clock for this; PR 1 had them take it already, unused, so that this
+pull request changes no signature.
+
 ## Departures from the brief
 
 - **K-sel, not K-rich** (above).
@@ -125,6 +169,10 @@ The ends are ordered by the position of their pieces in the slice, never by key 
 - **Ctrl+A with `select_across`** selects the whole flow (the brief only says the anchor's
   scroller or the top level).
 - **`Piece::text` rect.** Its size is what a click lands in; the layout is drawn at its top left.
+- **`press` takes `now`** (the brief has it only on `pointer_move`): a press on a bar's track
+  sets the repeat's deadline, and a model reads no clock of its own.
+- **Slices C and E are one commit**: the bars are drawn by `draw` and driven through the same
+  `press`/`pointer_move` paths as the text, so they were not separable after the fact.
 
 ## Left out, on purpose
 
@@ -152,6 +200,31 @@ link is pressed (the colour is in the layout the caller shaped); announcing a ne
   come and go, with and without `select_across`, checks the selection stays ordered, on char
   boundaries and inside its scroller, and the offsets inside their range.
 
-**Not run:** `cargo test --workspace`, the preview-server and no-default-features checks
-(nothing outside `mdshared-ui` and one doc line changed); anything on Linux or macOS (CI only);
-the host example. Nothing here draws yet: the specimen comes with the drawing.
+**Not run (pull request 1):** `cargo test --workspace`, the preview-server and no-defaults
+checks; anything on Linux or macOS (CI only); the host example.
+
+**Pull request 2 (slices C and E):** the same chain; `seltext` 98 tests pass (48 of the view's,
+one ignored), `richtext` 99, `host::` 166. Pixel tests: `draw` with no selection, hover or focus
+is `rich_text` plus `draw_decorations` pixel for pixel, in the four palettes at 1.0 and 1.5; the
+selection's pixels lie inside the lines' rectangles worked out from the layout's stops and a
+bare pixel takes the selection colour at 0.35; a scrolled piece paints nothing outside its
+window and only the bar is in the band; a hovered link adds exactly one device row (and nothing
+when its text is underlined); the ring appears only with `rings(true)` and stays within 5 px of
+the link or control; a button piece is `button::draw` pixel for pixel when at rest, hovered,
+pressed, focused and disabled; the bars are `draw_pair`'s, active while hovered. Behaviour on a
+clock moved by hand: band, thumb drag, cancel, track repeat (200 ms, then 50 ms), edge scroll
+(16 ms, both sides, the end of the content, the throttle, release), a down scroller, a scroller
+that fits, a scroller that leaves the flow while its bar is held.
+
+**Specimen.** `rich_view_sheet` (ignored) wrote `rich_view_{light,dark,hc-light,hc-dark}_{100,150}.png`
+to `C:\Users\kaank\Desktop\toolkit-specimens-2026-12-03\m2b\` (or `RICH_VIEW_SHEET_DIR`). The agent
+looked at light and dark at 150 %, hc-light at 100 % and hc-dark at 100 %: a paragraph with two
+links (one hovered and so underlined, one focused with its ring), struck and muted text, a
+selection from the middle of the paragraph through a table of three cells (the cells are chosen
+by the pointer, not by the line they share) to the start of the reply, the code block scrolled
+by 60 px with its bar in the band and clipped at both edges, the capped details block scrolled
+with its bar at the right, and a primary button drawn by the view. What the agent noticed: under
+high contrast dark the selection (the palette's colour at 0.35) is faint against the page, as it
+is in every other widget (mdmail's "HC selection" item). **Not seen by a person.**
+
+**Not run (pull request 2):** as above; the host's routing and timer are PR 3.

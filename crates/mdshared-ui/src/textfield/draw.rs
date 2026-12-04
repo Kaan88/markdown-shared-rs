@@ -83,7 +83,7 @@ impl TextField {
         // While an input method composes, its text is drawn in place at the caret, underlined,
         // with the input method's caret; the selection is not shown.
         // A secret shows neither its text nor what is being composed for it.
-        let composing = self.preedit.as_ref().filter(|_| focused && !self.secret);
+        let composing = self.preedit.as_ref().filter(|_| focused && !self.masks());
         let shown: std::borrow::Cow<str> = match composing {
             Some(pre) => {
                 let mut s = self.text.clone();
@@ -91,12 +91,12 @@ impl TextField {
                 s.into()
             }
             // Owned, so the scroll below can still change.
-            None if self.secret => self.display().into_owned().into(),
+            None if self.masks() => self.display().into_owned().into(),
             None => self.text.as_str().into(),
         };
         let (caret_b, anchor_b) = match composing {
             Some(pre) => (self.caret + pre.caret(), self.caret + pre.caret()),
-            None if self.secret => (self.masked(self.caret), self.masked(self.anchor)),
+            None if self.masks() => (self.masked(self.caret), self.masked(self.anchor)),
             None => (self.caret, self.anchor),
         };
         let (layout, scale) = p.field_layout(face, size, &shown, colors.text);

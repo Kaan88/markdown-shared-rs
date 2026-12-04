@@ -330,6 +330,8 @@ pub struct BarPointer {
     armed: bool,
     /// A left press was taken elsewhere and is still down: the bars take no hover meanwhile.
     elsewhere: bool,
+    /// A left thumb press whose bar disappeared, awaiting its release.
+    vanished_down: bool,
     /// A right or middle press was taken on a bar and its release is still to come.
     other_down: bool,
 }
@@ -355,6 +357,7 @@ impl BarPointer {
             timer: BAR_TIMER,
             armed: false,
             elsewhere: false,
+            vanished_down: false,
             other_down: false,
         }
     }
@@ -443,6 +446,8 @@ impl BarPointer {
     /// `changed`). On the track it pages once towards the press and holds it, the repeat due
     /// after the delay (`over`, `changed`, and `scrolled` unless the offset was at that end). Anywhere
     /// else it lets go of what was held and answers nothing.
+    /// Forward the matching release even when the bars did not take the press, or call
+    /// [`cancel`](Self::cancel) on capture loss, so later hover works correctly.
     pub fn press(
         &mut self,
         vp: &mut Viewport,
@@ -454,6 +459,7 @@ impl BarPointer {
         self.held = None;
         self.deadline = None;
         self.elsewhere = false;
+        self.vanished_down = false;
         let Some(hit) = bar_at(bars, x, y) else {
             self.elsewhere = true;
             return BarOutcome::default();
@@ -514,7 +520,8 @@ impl BarPointer {
     /// pointer has been anywhere else along the bar than where it was pressed nothing moves; after
     /// that the offset is the thumb's place along the track as a share of the room it has, of the
     /// furthest offset, worked out in `f64` from `bars` as given now. A bar that is gone (the
-    /// content now fits) ends the hold. With a track held the pointer is remembered for the
+    /// content now fits) ends the hold, but the press remains the bar's until release and bars
+    /// do not hover meanwhile. With a track held the pointer is remembered for the
     /// repeat. With nothing held, the hover follows the pointer and `changed` says it changed.
     pub fn pointer_move(&mut self, vp: &mut Viewport, bars: Bars, x: f32, y: f32) -> BarOutcome {
         match self.held {
@@ -526,6 +533,8 @@ impl BarPointer {
             }) => {
                 let Some((track, thumb)) = pair(bars, bar) else {
                     self.held = None;
+                    self.hovered = None;
+                    self.vanished_down = true;
                     return BarOutcome::new(true, true, false);
                 };
                 if !finite(x, y) {
@@ -556,8 +565,8 @@ impl BarPointer {
                 self.held = Some(Held::Track { bar, after, at });
                 BarOutcome::new(true, false, false)
             }
-            None if self.elsewhere => {
-                // Another widget holds the button: the bars stay out of it.
+            None if self.elsewhere || self.vanished_down => {
+                // A press is still down, so the bars do not hover.
                 let changed = self.hovered.take().is_some();
                 BarOutcome::new(false, changed, false)
             }
@@ -572,11 +581,14 @@ impl BarPointer {
 
     /// The left button went up at `(x, y)`. When something was held, it is let go of, the repeat
     /// ends, the hover is worked out again from the point, and the answer is `over` and
-    /// `changed`. When nothing was held (the press was somewhere else, or [`cancel`](Self::cancel)
-    /// dropped it) the release is not the bars' and the answer is nothing.
+    /// `changed`. A vanished thumb's release is also the bars'. When the press was somewhere
+    /// else, or [`cancel`](Self::cancel) dropped it, the answer is nothing.
+    /// Forward every matching release, including one for a press outside the bars; call
+    /// [`cancel`](Self::cancel) instead if capture is lost.
     pub fn release(&mut self, bars: Bars, x: f32, y: f32) -> BarOutcome {
         self.elsewhere = false;
-        if self.held.take().is_none() {
+        let vanished = std::mem::take(&mut self.vanished_down);
+        if self.held.take().is_none() && !vanished {
             return BarOutcome::default();
         }
         self.deadline = None;
@@ -596,6 +608,7 @@ impl BarPointer {
     pub fn cancel(&mut self) -> bool {
         let had = self.held.is_some() || self.hovered.is_some() || self.deadline.is_some();
         self.elsewhere = false;
+        self.vanished_down = false;
         self.other_down = false;
         self.held = None;
         self.hovered = None;
