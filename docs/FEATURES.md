@@ -65,6 +65,7 @@ requests adding different features do not touch the same lines.
 - [k-caret-textarea-caret-height.md](features/k-caret-textarea-caret-height.md): The text area's caret as tall as the text, not the line, when the caller sets a line height
 - [k-ib-infobar-side-actions.md](features/k-ib-infobar-side-actions.md): InfoBar actions in a column beside a message of several lines, opt in (`InfoBar::side_actions`)
 - [k-lh-face-ibtn-composer-options.md](features/k-lh-face-ibtn-composer-options.md): Opt-in line height for `TextArea`, a face for `FramedField`, a leading icon for `button::draw_with_icon`
+- [k-rich-block-layout-geometry.md](features/k-rich-block-layout-geometry.md): K-rich, part A of four: a styled block of text shaped once and asked for hits, carets, selection rectangles and line metrics (`richtext::block`)
 - [k-undo-single-line-fields.md](features/k-undo-single-line-fields.md): Undo and redo in single-line fields, opt in (`TextField::set_undo`, `FramedField::with_undo`)
 - [k1-host-timers-hidden-window-damage.md](features/k1-host-timers-hidden-window-damage.md): Named timers, a hidden window and separate damage regions (`host`)
 - [infobar-f-overflow-and-bottom-row.md](features/infobar-f-overflow-and-bottom-row.md): InfoBar F: primary action, "..." overflow menu, bottom row unless one line
@@ -120,6 +121,7 @@ requests adding different features do not touch the same lines.
 - [purge-fast-track-smaller-pieces.md](features/purge-fast-track-smaller-pieces.md): The Purge fast track's smaller pieces (W5b, X8, P1, P2, P3, P5, P6)
 - [purge-tk2-rail.md](features/purge-tk2-rail.md): TK-2, a navigation rail that collapses from labels to icons (`rail`)
 - [purge-tk5-popup-nodes.md](features/purge-tk5-popup-nodes.md): UI Automation nodes for open menus, cascades, drop-down and combo lists and the palette, and refusing requests behind a popup (`a11y`, TK-5)
+- [purge-tk8-cell-meter.md](features/purge-tk8-cell-meter.md): TK-8, a thin proportional bar for a table cell (`slider::draw_progress_with`, `ProgressLook`)
 - [q1-time-cell-width.md](features/q1-time-cell-width.md): A width of the caller's for the date picker's time cell (`datepicker`)
 - [q8-field-undo-rows.md](features/q8-field-undo-rows.md): Undo and Redo rows in a field's edit menu, opt in (`TextField::edit_menu`, `FieldInput::undo_rows`)
 - [r3-document-and-release-reach.md](features/r3-document-and-release-reach.md): What a document or a release build may reach: developer hooks, hand-over paths, settings saves, private addresses
@@ -152,6 +154,7 @@ requests adding different features do not touch the same lines.
 - [tk12-hatch-and-dashes.md](features/tk12-hatch-and-dashes.md): Hatch fill and dashed stroke in the painter, for Purge's TK-12 (`Painter::hatch`, `frame_dashed`, `stroke_path_dashed`, `tokens::hatch_ink`)
 - [tk3-glyphs.md](features/tk3-glyphs.md): Fourteen glyphs for Purge's TK-3: spark, pause, clock, treemap, drive, key, window, half, diamond, shield, lock, filter, box, gear (`glyph`)
 - [tk4-scrollbar-pointer.md](features/tk4-scrollbar-pointer.md): A scrollbar's thumb drag and track paging, for any bar pair and for `ScrollArea` (`scroll::BarPointer`)
+- [tk7-header-tick.md](features/tk7-header-tick.md): A tri-state tick in a table's header, a mixed tick box and the sort direction for UI Automation (`check`, `table`, `a11y`)
 - [tokenfield.md](features/tokenfield.md): A token field, chips that take the keyboard inside a text field (`tokenfield`)
 - [tray-menu-reentry.md](features/tray-menu-reentry.md): The tray's window entered again while its menu is open
 - [tray-sturdier-windows.md](features/tray-sturdier-windows.md): A sturdier tray on Windows

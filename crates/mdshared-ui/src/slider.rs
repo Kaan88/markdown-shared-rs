@@ -14,7 +14,8 @@
 //! shown as text.
 
 use crate::anim::{Animator, AsId, Easing, Id, fluent};
-use crate::gfx::{Painter, Rect, mix};
+use crate::controls::button::high_contrast;
+use crate::gfx::{Painter, Rect, Rgb, mix};
 pub use crate::splitter::Axis;
 use crate::theme::Palette;
 use std::time::Duration;
@@ -488,6 +489,124 @@ pub fn draw_progress(p: &mut Painter, pal: &Palette, r: Rect, fraction: f32) {
     }
 }
 
+/// How [`draw_progress_with`] draws a determinate bar: every field left at `None` (or `false`)
+/// is what [`draw_progress`] does. Build it as `ProgressLook::default()` and assign the fields
+/// you want; the struct is `#[non_exhaustive]`, so a field added later breaks nobody.
+///
+/// A size, a radius or a minimum that is not finite or is negative counts as `None`.
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+#[non_exhaustive]
+pub struct ProgressLook {
+    /// The bar's thickness in logical px. `None` is as thick as the rectangle is high. `Some(h)`
+    /// is held to the rectangle's height, rounded to whole device pixels (at least one) and
+    /// centred on the rectangle's middle, so a 2 px bar is the same rows at 100, 125 and 150 %.
+    pub height: Option<f32>,
+    /// The corner radius in logical px. `None` is half the bar's (snapped) height.
+    pub radius: Option<f32>,
+    /// The least width of the fill, in logical px, for any fraction above zero. `None` is as
+    /// wide as the bar is high (a round dot), but never wider than the bar. With a `Some`
+    /// height the minimum is rounded to device pixels, at least one.
+    pub min_fill: Option<f32>,
+    /// The track's colour. `None` is the quiet line colour [`draw_progress`] uses.
+    pub track: Option<Rgb>,
+    /// The fill's colour. `None` is the palette's accent.
+    pub fill: Option<Rgb>,
+    /// Draw the contrast form even on a palette that is not a high-contrast one. It is always
+    /// on for the toolkit's two high-contrast palettes.
+    pub high_contrast: bool,
+    /// Whether the contrast form rings the bar. `None` rings a bar 4 logical px or thicker and
+    /// leaves a thinner one alone; `Some(true)` and `Some(false)` decide. Ignored off contrast.
+    pub contrast_ring: Option<bool>,
+    /// The ink of the contrast form. `None` is the palette's text colour. On a selected row
+    /// pass the second colour of [`crate::tokens::selected`]. Ignored off contrast.
+    pub contrast_ink: Option<Rgb>,
+}
+
+/// The track colour [`draw_progress`] has, and the default of [`ProgressLook::track`].
+fn quiet_track(pal: &Palette) -> Rgb {
+    mix(pal.line, pal.text, 0.18)
+}
+
+/// A finite, non-negative size from a look's option, or `None`.
+fn sane(v: Option<f32>) -> Option<f32> {
+    v.filter(|v| v.is_finite() && *v >= 0.0)
+}
+
+/// A determinate progress bar of `r` filled from the left to `fraction`, drawn as `look` says.
+/// A fraction that is not a number or is 0 or less draws the track only; above 1 is 1. The fill
+/// grows from the left inside a track the full width of `r`.
+///
+/// With `look.height` set, the bar is snapped: its edges and its fill's end are whole device
+/// pixels, the track and the fill share the same rows, and the fill is at least
+/// [`ProgressLook::min_fill`] wide for any fraction above zero. Without it the arithmetic is
+/// [`draw_progress`]'s, and [`ProgressLook::default`] draws what it draws on any palette that
+/// is not high contrast.
+///
+/// In the contrast form (`look.high_contrast`, or one of the toolkit's two high-contrast
+/// palettes) `look.track` and `look.fill` are ignored: no track is filled, the fill is the ink
+/// (`look.contrast_ink`, else the palette's text colour), and a ring one device pixel wide goes
+/// round the bar when [`ProgressLook::contrast_ring`] says so. The ring sits just outside the
+/// bar, so it reaches one device pixel outside `r` when `look.height` is `None`. A thin bar is
+/// not ringed by default: at 2 px the ring would fill it and every bar would look full.
+///
+/// [`draw_progress`] does not call this function: on a high-contrast palette this one draws the
+/// contrast form, and `draw_progress` must keep drawing what it always drew.
+pub fn draw_progress_with(
+    p: &mut Painter,
+    pal: &Palette,
+    r: Rect,
+    fraction: f32,
+    look: ProgressLook,
+) {
+    let t = if fraction.is_nan() {
+        0.0
+    } else {
+        fraction.clamp(0.0, 1.0)
+    };
+    let contrast = high_contrast(pal, look.high_contrast);
+    let (track, fill) = if contrast {
+        let ink = look.contrast_ink.unwrap_or(pal.text);
+        (None, ink)
+    } else {
+        (
+            Some(look.track.unwrap_or_else(|| quiet_track(pal))),
+            look.fill.unwrap_or(pal.accent),
+        )
+    };
+    let s = p.scale;
+    let height = sane(look.height).filter(|&h| h > 0.0 && s.is_finite() && s > 0.0);
+    let (bar, fill_w, thick) = match height {
+        None => {
+            let w = (r.w * t).max(sane(look.min_fill).unwrap_or(r.h.min(r.w)));
+            (r, w, r.h)
+        }
+        Some(h) => {
+            let hd = (h.min(r.h) * s).round().max(1.0);
+            let top = (r.cy() * s - hd / 2.0).round();
+            let x0 = (r.x * s).round();
+            let x1 = (r.right() * s).round();
+            let full = (x1 - x0).max(0.0);
+            let least = sane(look.min_fill).map_or(hd, |m| (m * s).round().max(1.0));
+            let wd = (full * t).round().max(least).min(full);
+            let bar = Rect::new(x0 / s, top / s, full / s, hd / s);
+            (bar, wd / s, hd / s)
+        }
+    };
+    let radius = sane(look.radius).unwrap_or(bar.h / 2.0);
+    if let Some(track) = track {
+        p.rbox(bar, radius, track);
+    } else if look.contrast_ring.unwrap_or(thick >= 4.0) {
+        p.outline(bar.inset(-p.px()), radius + p.px(), fill);
+    }
+    if t > 0.0 && bar.w > 0.0 {
+        p.rbox(
+            Rect::new(bar.x, bar.y, fill_w.min(bar.w), bar.h),
+            radius,
+            fill,
+        );
+    }
+}
+
 /// How long one run of the piece of [`draw_progress_indeterminate`] along its track takes.
 pub const PROGRESS_RUN: Duration = Duration::from_millis(1600);
 /// How long one turn of [`draw_spinner`] takes.
@@ -592,6 +711,10 @@ pub fn draw_spinner_at(
     };
     p.arc(cx, cy, r, width, from, from + span, pal.accent, 1.0);
 }
+
+#[cfg(test)]
+#[path = "slider_progress_tests.rs"]
+mod progress_tests;
 
 #[cfg(test)]
 mod tests {
