@@ -23,6 +23,7 @@ requests adding different features do not touch the same lines.
 - [barbican-dropdown-reselect.md](features/barbican-dropdown-reselect.md): A drop-down that reports choosing the chosen option again, and one with a placeholder and no choice yet (`Dropdown::reselect`, `with_placeholder`)
 - [barbican-k-e-menu-rows.md](features/barbican-k-e-menu-rows.md): Danger, heading, two-line and multi-check menu rows (`menu`)
 - [barbican-k-mw-k-ibi-menu-width-infobar-icon.md](features/barbican-k-mw-k-ibi-menu-width-infobar-icon.md): A wider menu and an InfoBar's own glyph (`Menu::max_width`, `InfoBar::icon`)
+- [barbican-k-sel-rich-selectable-text.md](features/barbican-k-sel-rich-selectable-text.md): K-sel, mdmail ask M2b of 2026-12-04: one transcript row of rich text as one thing to select, copy, click and scroll (`seltext::rich::RichView`), with `richtext::{lines, draw_decorations, inline_boxes}`
 - [barbican-k-steps-undo-step-ids.md](features/barbican-k-steps-undo-step-ids.md): Stable undo step ids, heads, open and end step and opt-in undo events on `TextArea`, `TextField` and `FramedField`
 - [barbican-propgrid-typography.md](features/barbican-propgrid-typography.md): Size and colour of a property grid's labels and notes, size and tint of its icons (`propgrid`, opt in)
 - [barbican-q3-toolkit-field-undo.md](features/barbican-q3-toolkit-field-undo.md): Undo and Redo in the toolkit's own fields: a settings form's text rows, the command palette's query box, a menu's filter field (opt in)
