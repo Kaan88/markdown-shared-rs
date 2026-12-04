@@ -120,17 +120,15 @@ fn the_str_forms_draw_and_measure_exactly_as_before_light_dark_and_high_contrast
         for scale in [1.0, 1.5] {
             for labels in [&TABS[..], &TABS[..2], &TABS[..1]] {
                 let segs: Vec<Segment> = labels.iter().map(|l| Segment::from(*l)).collect();
-                let (r, plain_rects) = shot_at(&pal, scale, |p| {
+                // Both forms measured by the same painter, at this scale: a font's widths
+                // differ between scales on some systems (macOS), so a scale-1 probe would not do.
+                let (r, plain_rects, with_rects) = shot_at(&pal, scale, |p| {
                     let r = Rect::new(10.0, 16.0, bar_width(p, labels), SEGMENT_H);
                     assert_eq!(bar_width(p, labels), bar_width_with(p, &segs));
-                    (r, selector_rects(p, r, labels))
+                    (r, selector_rects(p, r, labels), selector_rects_with(p, r, &segs))
                 })
                 .1;
-                assert_eq!(
-                    plain_rects,
-                    probe(|p| selector_rects_with(p, r, &segs)),
-                    "{labels:?}"
-                );
+                assert_eq!(plain_rects, with_rects, "{labels:?}");
                 // The full width and two squeezed ones, where the labels are elided.
                 for w in [r.w, r.w * 0.8, r.w * 0.45] {
                     let r = Rect { w, ..r };
