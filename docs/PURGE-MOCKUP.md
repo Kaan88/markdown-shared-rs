@@ -60,7 +60,7 @@ The example draws these itself from boxes, lines and text.
 - Cards and dividers.
 - Chips (Safe, Likely, Restorable and so on).
 - A check box with a third, mixed state. `check::Tick` is on or off. Closed by TK7: `check::draw_tick_state` and `draw_header_check` take a `State` ([features/tk7-header-tick.md](features/tk7-header-tick.md)).
-- A progress stepper.
+- A progress stepper: `stepper` (horizontal; the example's vertical list stays hand-drawn).
 - A determinate ring. `Painter::arc` draws it, but there is no widget.
 - A bar split into several colours (the verdict bar).
 - A small size bar inside a list cell.
