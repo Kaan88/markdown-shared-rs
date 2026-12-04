@@ -453,7 +453,7 @@ other pieces of this stretch are the K rows above.
 | Fable review, slice a | `mdshared-app`: the key's two "left as it is" sentences; an unknown self is an unknown owner | fixed; merged in #163 (`38ed424`) |
 | Fable review, slice b | The layout cache is bounded by its text; the text area's menu paste is always an edit | fixed; merged in #165 (`1f5e956`) |
 | Fable review, slice c | The splitter strip and the date picker's Control key, with three tests | fixed; merged in #164 (`a131bae`) |
-| Fable review, slice f | RichView link jitter, multi-click drags and relayout; Feed zero-height items and opt-in unfollow; wheel hand-off | implemented on `fix/fable-f`; see [feature notes](features/fable-f-rich-feed.md) and [review follow-up](features/fable-f-follow-up.md) |
+| Fable review, slice f | RichView link jitter, multi-click drags and relayout; Feed zero-height items and opt-in unfollow; wheel hand-off | implemented on `fix/fable-f`; see [feature notes](features/fable-f-rich-feed.md) and [review follow-up](features/fable-f-follow-up.md), and [end tolerance](features/fable-f-end-tolerance.md) |
 | Fable review | `mdshared-md-render`: a paragraph with more styled runs than parley holds is drawn, not a panic | fixed; merged in #166 (`c499ab4`) |
 | Fable review | `mdshared-app`: a line of three backticks with a backtick after them opens no fence | fixed; merged in #167 (`f70174e`) |
 | OH1 | `mdshared-pty`: a batch file named with trailing spaces or dots still runs through `cmd.exe` with its quoting and guard (an argument `x&echo ...` ran a second command; the class of Rust's CVE-2024-43402). Unix untouched | fixed; merged in #171 (`488febb`) |

@@ -59,6 +59,7 @@ requests adding different features do not touch the same lines.
 - [e1-thin-meter-outline.md](features/e1-thin-meter-outline.md): An opt-in outside ring for a thin progress meter in high contrast
 - [f1-dir-listing.md](features/f1-dir-listing.md): A folder's entries as a file manager's list (`dirlist`)
 - [f2-dirwatch.md](features/f2-dirwatch.md): A watcher that says what changed (`dirwatch`)
+- [fable-f-end-tolerance.md](features/fable-f-end-tolerance.md): Feed keeps following within the half-pixel end tolerance
 - [fable-f-follow-up.md](features/fable-f-follow-up.md): Feed reattachment and RichView input review fixes
 - [fable-f-rich-feed.md](features/fable-f-rich-feed.md): RichView and Feed review fixes and wheel hand-off
 - [field-early-keys-and-blink.md](features/field-early-keys-and-blink.md): Input before a field's first draw, and the caret blink of a field drawn without `Cx`

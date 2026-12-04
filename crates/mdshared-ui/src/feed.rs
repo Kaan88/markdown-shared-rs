@@ -436,7 +436,7 @@ impl Feed {
         let to = self.list.clamp_scroll(y);
         self.list.scroll = to;
         if self.unstick_on_scroll {
-            if old - to > 1e-9 {
+            if old - to > 1e-9 && self.max_scroll() - to > EPS {
                 self.detached = true;
             } else if self.max_scroll() - to <= EPS {
                 self.detached = false;

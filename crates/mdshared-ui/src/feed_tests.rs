@@ -697,3 +697,19 @@ fn review_followup_a_thumb_near_the_end_reattaches() {
     feed.set_height(0, 550.0);
     assert_eq!(feed.scroll(), feed.max_scroll());
 }
+
+#[test]
+fn an_upward_thumb_sample_within_half_a_pixel_keeps_following() {
+    let mut feed = Feed::new(100.0).with_stick_slop(120.0);
+    feed.set_unstick_on_any_user_scroll(true);
+    feed.push(500.0);
+    feed.scroll_to(f64::INFINITY);
+    feed.scroll_to(feed.max_scroll() - 0.3);
+    assert!(feed.is_stuck());
+    feed.push(100.0);
+    assert_eq!(feed.scroll(), feed.max_scroll());
+    feed.scroll_to(feed.max_scroll() - 0.5);
+    assert!(feed.is_stuck());
+    feed.scroll_to(feed.max_scroll() - 0.51);
+    assert!(!feed.is_stuck());
+}
