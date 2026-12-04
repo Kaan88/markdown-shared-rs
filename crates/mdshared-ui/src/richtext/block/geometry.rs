@@ -12,6 +12,7 @@ use std::ops::Range;
 /// wrapped line and the start of the next, the seam between left-to-right and right-to-left
 /// text. Hit testing returns the side the point was on; a caret rectangle is drawn on it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum Affinity {
     /// Attached to the character after the offset: at a wrap, the start of the later line.
     #[default]

@@ -9,8 +9,9 @@ under "Part A's code".
 
 ## API (module `mdshared_ui::richtext::block`)
 
-`Step` (exhaustive): `To(Caret)`, `Before` (the move left the block at its start: go on in the
-block before), `After`.
+`Step` has three variants, `To(Caret)`, `Before` (go on in the previous block) and `After`
+(go on in the next block). It is `#[non_exhaustive]`, so matches outside `mdshared-ui` need a
+wildcard arm.
 
 On `RichBlock`:
 

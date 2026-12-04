@@ -35,7 +35,8 @@ Geometry on `RichBlock` (byte offsets, logical px from the block's top left):
 `hit_test(x, y) -> Caret`, `hit_exact(x, y) -> Option<Inside>`, `caret_rect(Caret) -> Rect`,
 `caret_line_box(Caret)`, `range_rects(&[Range]) -> Vec<Vec<RangeRect>>` (batched, in order),
 `lines() -> &[LineMetrics]`, `line_of(Caret)`, `boxes() -> &[PlacedBox]`, `height`, `width`,
-`text_len`. `Caret { offset, affinity: Affinity }`; `Affinity` is `Downstream` or `Upstream`.
+`text_len`. `Caret { offset, affinity: Affinity }` uses a `#[non_exhaustive]` `Affinity` enum
+with two variants, `Downstream` and `Upstream`.
 
 ## How it behaves
 
