@@ -1,11 +1,13 @@
-//! Passive pieces for lists and dashboards: badges, cards, dividers and round avatars. The
+//! Passive pieces for lists and dashboards: badges, status chips, cards, dividers and round avatars. The
 //! caller owns the values, the rectangles and what goes in a card. Deliberately not here:
 //! actions, focus, fetching pictures or a layout that keeps track of children.
 
 use super::{button, sane};
 use crate::gfx::{Face, Painter, Rect, Rgb};
+use crate::infobar::{Severity, SeverityColors, severity_colors_in};
 use crate::picture::Picture;
 use crate::theme::Palette;
+use crate::tokens::{ACCENT_CONTRAST, legible};
 use mdshared_text::image::Image;
 use std::borrow::Cow;
 
@@ -129,6 +131,197 @@ pub fn draw_badge_sized(
     let (text, _) = size.text_and_pad();
     p.text_center(Face::Semibold, text, r, &size.text(badge), ink);
     p.restore(clip);
+}
+
+/// The tone of a [`StatusBadge`]: what the chip says about the thing it labels. Info, success,
+/// warning and error take the colours of the same [`Severity`] in an info bar; neutral is a
+/// quiet fill and outline is the page with a frame. Not [`crate::propgrid::Tone`] and not
+/// `menu::ChipTone`, which have other recipes. More tones may be added.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum StatusTone {
+    /// A quiet chip: the hover fill, the line and the muted ink.
+    Neutral,
+    /// The page's own fill with a frame and the muted ink; nothing is being claimed.
+    Outline,
+    /// Information, in the accent.
+    Info,
+    /// Something worked or is safe.
+    Success,
+    /// Something needs attention.
+    Warning,
+    /// Something failed or is dangerous.
+    Error,
+}
+
+/// A status chip: a short label in a pill, with a tone and optionally a glyph before the label.
+/// Draw it with [`draw_status_badge`] in a rectangle [`STATUS_BADGE_H`] high and
+/// [`status_badge_width`] wide. It is passive: there is no hit, focus or key model. For a
+/// screen reader the caller gives the full label to [`crate::a11y::text`], and a tooltip if it
+/// wants one, since a chip drawn in less than its width elides its label.
+#[derive(Clone, Copy, Debug)]
+pub struct StatusBadge<'a> {
+    label: &'a str,
+    glyph: Option<&'a str>,
+    tone: StatusTone,
+}
+
+impl<'a> StatusBadge<'a> {
+    /// A chip that says `label` in `tone`, with no glyph.
+    pub const fn new(label: &'a str, tone: StatusTone) -> Self {
+        Self {
+            label,
+            glyph: None,
+            tone,
+        }
+    }
+
+    /// The same chip with a glyph (a path from [`crate::glyph`], as [`Painter::icon`] takes it)
+    /// before the label.
+    pub const fn glyph(self, path: &'a str) -> Self {
+        Self {
+            glyph: Some(path),
+            ..self
+        }
+    }
+
+    /// The label, in full.
+    pub const fn label(self) -> &'a str {
+        self.label
+    }
+
+    /// The tone.
+    pub const fn tone(self) -> StatusTone {
+        self.tone
+    }
+}
+
+/// The logical height of a [`StatusBadge`].
+pub const STATUS_BADGE_H: f32 = 20.0;
+const STATUS_TEXT: f32 = 11.5;
+const STATUS_GLYPH: f32 = 12.0;
+const STATUS_GAP: f32 = 4.0;
+const STATUS_PAD: f32 = 8.0;
+
+/// The colours of a status chip of `tone` on `pal`: `fill`, the one-pixel `line`, and `ink` for
+/// the label and the glyph. Info, success, warning and error are
+/// [`severity_colors_in`] of the same severity; neutral is the hover fill, the line and the
+/// muted ink; outline is the page, the popup's line and the muted ink. The ink is then moved
+/// towards black or white until it reads at 4.5:1 on the fill ([`legible`]), because an
+/// application's accent or muted ink can fall short on a fill (the line is not recomputed). On
+/// the toolkit's own light and dark palettes that changes nothing.
+///
+/// Under high contrast (`high_contrast`, or one of the two high-contrast palettes, recognised
+/// by identity) the fill is the page and the line and the ink are the text colour, with no
+/// lift: the system's colours rule, and the tone is carried by the label and the glyph.
+pub fn status_colors(pal: &Palette, tone: StatusTone, high_contrast: bool) -> SeverityColors {
+    if button::high_contrast(pal, high_contrast) {
+        return SeverityColors {
+            ink: pal.text,
+            fill: pal.page,
+            line: pal.text,
+        };
+    }
+    let severity = |s| severity_colors_in(s, pal, false);
+    let SeverityColors { ink, fill, line } = match tone {
+        StatusTone::Info => severity(Severity::Info),
+        StatusTone::Success => severity(Severity::Success),
+        StatusTone::Warning => severity(Severity::Warning),
+        StatusTone::Error => severity(Severity::Error),
+        StatusTone::Outline => SeverityColors {
+            ink: pal.muted,
+            fill: pal.page,
+            line: pal.popup_line,
+        },
+        // Neutral, and any tone added later that this does not know.
+        _ => SeverityColors {
+            ink: pal.muted,
+            fill: pal.hover,
+            line: pal.line,
+        },
+    };
+    SeverityColors {
+        ink: legible(ink, fill, ACCENT_CONTRAST),
+        fill,
+        line,
+    }
+}
+
+/// The width of a status chip: its padding, the glyph and the gap after it when there is a
+/// glyph (and a label for the gap), and the label measured in the chip's font, rounded up and
+/// never below [`STATUS_BADGE_H`]. This is the full width: a chip drawn in less elides its
+/// label, and a caller can give the whole label to a screen reader. An empty label with a
+/// glyph is a round 28 px, and with neither the chip is a 20 px circle.
+pub fn status_badge_width(p: &mut Painter, badge: StatusBadge<'_>) -> f32 {
+    let (lead, text) = status_group(p, badge);
+    (2.0 * STATUS_PAD + lead + text).ceil().max(STATUS_BADGE_H)
+}
+
+/// The width of the glyph with its gap, and of the label, in a chip.
+fn status_group(p: &mut Painter, badge: StatusBadge<'_>) -> (f32, f32) {
+    let text = if badge.label.is_empty() {
+        0.0
+    } else {
+        p.measure(Face::Ui, STATUS_TEXT, badge.label)
+    };
+    let text = if text.is_finite() { text.max(0.0) } else { 0.0 };
+    let gap = if text > 0.0 { STATUS_GAP } else { 0.0 };
+    let lead = if badge.glyph.is_some() {
+        STATUS_GLYPH + gap
+    } else {
+        0.0
+    };
+    (lead, text)
+}
+
+/// Draws a status chip in `r` (as high as [`STATUS_BADGE_H`] and as wide as
+/// [`status_badge_width`] at its natural size) in the colours of [`status_colors`]. The glyph
+/// and the label sit centred between the padding at either end; when the box is narrower than
+/// they are, the glyph stays whole and the label is cut short with an ellipsis, short of the
+/// padding on the right. Nothing is drawn outside `r`. An invalid rectangle draws nothing.
+pub fn draw_status_badge(
+    p: &mut Painter,
+    pal: &Palette,
+    r: Rect,
+    badge: StatusBadge<'_>,
+    high_contrast: bool,
+) {
+    if !sane(r) {
+        return;
+    }
+    let SeverityColors { ink, fill, line } = status_colors(pal, badge.tone, high_contrast);
+    p.frame(r, r.h / 2.0, fill, line);
+    let (lead, text) = status_group(p, badge);
+    let inner = Rect::new(
+        r.x + STATUS_PAD,
+        r.y,
+        (r.w - 2.0 * STATUS_PAD).max(0.0),
+        r.h,
+    );
+    let left = inner.x + ((inner.w - lead - text) / 2.0).max(0.0);
+    let clip = p.clip(r);
+    draw_status_parts(p, r, inner, left, lead, badge, ink);
+    p.restore(clip);
+}
+
+/// The glyph and the label of a status chip, in `ink`, from `left`.
+fn draw_status_parts(
+    p: &mut Painter,
+    r: Rect,
+    inner: Rect,
+    left: f32,
+    lead: f32,
+    badge: StatusBadge<'_>,
+    ink: Rgb,
+) {
+    if let Some(glyph) = badge.glyph {
+        p.icon(glyph, STATUS_GLYPH, left + STATUS_GLYPH / 2.0, r.cy(), ink);
+    }
+    if !badge.label.is_empty() {
+        let x = left + lead;
+        let room = (inner.right() - x).max(0.0);
+        p.text(Face::Ui, STATUS_TEXT, x, r.cy(), badge.label, ink, room);
+    }
 }
 
 /// Where a badge `width` wide and of `size` goes on the top right corner of `icon`, an icon's
@@ -447,6 +640,10 @@ mod avatar_tests;
 #[cfg(test)]
 #[path = "badge_tests.rs"]
 mod badge_tests;
+
+#[cfg(test)]
+#[path = "status_badge_tests.rs"]
+mod status_badge_tests;
 
 #[cfg(test)]
 mod tests {
