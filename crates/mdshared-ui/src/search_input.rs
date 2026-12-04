@@ -150,7 +150,7 @@ impl Search {
                 }
             }
             Event::Press { x, y, .. } if self.open => {
-                if self.card.w <= 0.0 && !field.contains(*x, *y) {
+                if self.results.is_empty() && self.empty.is_none() && !field.contains(*x, *y) {
                     self.close();
                 } else if field.contains(*x, *y) {
                     // The field's own: a right press opens its edit menu, with the list open.

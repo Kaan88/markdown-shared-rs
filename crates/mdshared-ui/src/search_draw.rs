@@ -248,7 +248,7 @@ fn draw_row(
         let shown = s.shown_actions(i);
         for (k, action) in f.actions.iter().enumerate().take(shown) {
             if let Some(b) = s.action_rect(i, k) {
-                let held = matches!(s.held, super::Held::Action(j, l, _) if j == i && l == k);
+                let held = matches!(s.held, super::Held::Action(j, l, _, _) if j == i && l == k);
                 let hot = matches!(s.over, Over::Action(j, l) if j == i && l == k);
                 let focus = current && s.action == k && s.action > 0;
                 draw_button(

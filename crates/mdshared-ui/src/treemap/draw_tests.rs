@@ -666,21 +666,18 @@ fn palette(i: usize) -> &'static Palette {
     [&LIGHT, &DARK, &HIGH_CONTRAST_LIGHT, &HIGH_CONTRAST_DARK][i]
 }
 
-fn old_digest(b: &(usize, f32, f32, bool, bool), explicit_off: bool) -> u64 {
+fn old_digest(b: &(usize, f32, f32, bool, bool)) -> u64 {
     let (pal, scale, hatch, hover, selected) = *b;
     let look = TileLook::new(FILL)
         .hatch(hatch)
         .hover(hover)
         .selected(selected);
-    let look = if explicit_off {
-        look.distinct_high_contrast(false)
-    } else {
-        look
-    };
     digest(&shot(palette(pal), scale, &big(), &look).0)
 }
 
-/// Font-free digests captured on Windows from the default drawing before the new ring option.
+/// Captured on Windows from the default drawing at commit 31665810b92e4693bb24f4d5c74bc7d0402048cf:
+/// FNV-1a over bitmap bytes and dimensions, with an empty label and value. The drawing returns
+/// before measuring or painting text for an empty label, so these pixels do not depend on fonts.
 const OLD: [u64; 72] = [
     13673405924530003021,
     16572995676357500493,
@@ -761,8 +758,127 @@ fn without_the_new_options_a_tile_is_drawn_byte_for_byte_as_before_they_existed(
     let looks = old_looks();
     assert_eq!(looks.len(), OLD.len());
     for (look, want) in looks.iter().zip(OLD) {
-        assert_eq!(old_digest(look, false), want, "{look:?}");
-        assert_eq!(old_digest(look, true), want, "explicit off {look:?}");
+        assert_eq!(old_digest(look), want, "{look:?}");
+    }
+}
+
+/// The original text-bearing pins from the drawing at dabc805ae7dcef8b4e3170f1c131109c894b6f45.
+/// They were captured with Windows system fonts and therefore run only on Windows.
+#[cfg(windows)]
+const OLD_WITH_TEXT: [u64; 72] = [
+    1243418068011933638,
+    1348206610821068810,
+    6342826632230741630,
+    11859255224084407284,
+    17320069477201513392,
+    244698538165241710,
+    13981179887959014684,
+    11648640052911527260,
+    11722388493884941948,
+    11036545213994626954,
+    6315739363427753714,
+    159786097624021706,
+    5047810990614721291,
+    15731417352984621312,
+    15676830493602627313,
+    14141592009688959175,
+    8435960429025372802,
+    18320058289354499150,
+    6199244971860883886,
+    8070619737874381730,
+    5194346997304848438,
+    2999339073752380240,
+    12175616106903301456,
+    8645351603321145054,
+    12377283659951816340,
+    16032927566055630024,
+    311526597767672120,
+    1693828432263263530,
+    6777082733899325354,
+    2812845529820708370,
+    17646547379656854177,
+    9503255794946916,
+    7069287545009818197,
+    4202837868730961267,
+    2833374253002092566,
+    7700118251869750794,
+    10136257010280628917,
+    9668060283633272021,
+    9449322050578611393,
+    6011408191944144400,
+    8106196847953022928,
+    5705639614531864458,
+    3778610503113941285,
+    7436500233369030173,
+    6982008743547160601,
+    18155950247728117650,
+    13003761244898085746,
+    1812580786761652202,
+    8430906156414064311,
+    2340956971168726441,
+    10554825456506910522,
+    11944598564680451154,
+    16145816123745536174,
+    11925484335847627706,
+    8785668794628438261,
+    647987218416979941,
+    14650768262820448205,
+    8783490956958986353,
+    3855552685089679360,
+    16933121977331826789,
+    11791311224585657301,
+    4549149600014885245,
+    2234141199361439617,
+    3471692300284701508,
+    16899724668818745828,
+    12933995870364362280,
+    265340249066599789,
+    13053891096273114483,
+    9991675424322916380,
+    15509558744912401268,
+    2610943808451556380,
+    6927294972823128736,
+];
+
+#[test]
+#[cfg(windows)]
+fn the_original_text_bearing_drawings_still_match_their_windows_pins() {
+    for (look, want) in old_looks().iter().zip(OLD_WITH_TEXT) {
+        let (pal, scale, hatch, hover, selected) = *look;
+        let look = TileLook::new(FILL)
+            .hatch(hatch)
+            .label("Name")
+            .value("1 GB")
+            .hover(hover)
+            .selected(selected);
+        assert_eq!(digest(&shot(palette(pal), scale, &big(), &look).0), want);
+    }
+}
+
+#[test]
+fn the_default_inspected_ring_matches_the_frozen_pre_option_drawing() {
+    for (pal, scale, hatch, hover, selected) in old_looks() {
+        let palette = palette(pal);
+        let tile = big();
+        let look = TileLook::new(FILL)
+            .hatch(hatch)
+            .hover(hover)
+            .selected(selected);
+        let (mut before, _) = shot(palette, scale, &tile, &look);
+        // The original inspected drawing, from 31665810b92e4693bb24f4d5c74bc7d0402048cf:
+        // draw the two-logical-pixel accent ring over the existing tile, one device pixel at a time.
+        let mut gfx = Gfx::new();
+        let mut p = Painter::new(&mut before, &mut gfx, scale);
+        let px = p.px();
+        for k in 0..(2.0 / px).round().max(1.0) as u32 {
+            let d = k as f32 * px;
+            p.outline(tile.rect.inset(d), (5.0 - d).max(0.0), palette.accent);
+        }
+        let after = shot(palette, scale, &tile, &look.inspected(true)).0;
+        assert_eq!(
+            after.pixels, before.pixels,
+            "{pal} {scale} {hatch} {hover} {selected}"
+        );
     }
 }
 

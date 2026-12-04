@@ -1499,11 +1499,7 @@ impl Model {
                     Outcome::Redraw
                 } else {
                     self.open = false;
-                    if self.ids.is_empty() {
-                        Outcome::Leave
-                    } else {
-                        Outcome::Closed
-                    }
+                    Outcome::Closed
                 }
             }
             _ => Outcome::Unused,
@@ -1560,6 +1556,7 @@ fn a_random_sequence_of_keys_and_new_results_follows_a_plain_model() {
         let mut seed = seed0;
         let mut s = Search::default();
         s.set_groups(groups());
+        s.set_empty(Some(Empty::new("No results")));
         let (r, mut m) = random_results(&mut seed);
         s.set_results(r);
         s.open(FIELD, WIN);
@@ -1580,7 +1577,6 @@ fn a_random_sequence_of_keys_and_new_results_follows_a_plain_model() {
                 _ => {
                     let k = &keys[(lcg(&mut seed) % keys.len() as u64) as usize];
                     let shift = *k == KeyName::Tab && lcg(&mut seed).is_multiple_of(2);
-                    lay(&mut s);
                     let expect = m.key(k, shift);
                     let got = s.key(k, if shift { SHIFT } else { NONE });
                     assert_eq!(got, expect, "seed {seed0} step {step}: {k:?}");
@@ -1906,4 +1902,38 @@ fn high_contrast_flag_draws_a_legible_current_and_hover_frame() {
     assert!(crate::cover::contrast(pal.text, pal.popup) >= 7.0);
     s.set_high_contrast(false);
     assert!(!s.high_contrast());
+}
+
+#[test]
+fn a_visible_list_before_first_layout_keeps_its_escape_and_outside_press_behavior() {
+    for with_empty in [false, true] {
+        let mut s = Search::default();
+        if with_empty {
+            s.set_empty(Some(Empty::new("No results")));
+        } else {
+            s.set_results(results(1));
+        }
+        s.open(FIELD, WIN);
+        assert_eq!(key(&mut s, KeyName::Escape), Outcome::Closed);
+        s.open(FIELD, WIN);
+        assert_eq!(s.press(FIELD, 5.0, 500.0), Outcome::Outside);
+        assert!(!s.is_open());
+    }
+}
+
+#[test]
+fn an_action_release_after_scrolling_the_row_does_not_run() {
+    let mut s = search(30);
+    let b = s.action_rect(0, 0).unwrap();
+    let (x, y) = (b.cx(), b.cy());
+    assert_eq!(s.press(FIELD, x, y), Outcome::Redraw);
+    let c = s.card();
+    assert!(s.route_wheel(c.cx(), c.cy(), 45.0).changed);
+    assert_ne!(
+        s.release(x, y),
+        Outcome::Run {
+            found: 0,
+            action: 100
+        }
+    );
 }

@@ -77,13 +77,14 @@ close, press used up; press on a button while open: close, then the button runs"
 
 ## Review fixes (slice E2)
 
-An action keeps its press-time hit rectangle when the press makes its row current. This leaves
-row drawing unchanged. An invisible list closes without consuming an outside press, and Escape
-leaves immediately when the text is empty. A held field press receives pointer moves over the
+An action keeps its press-time hit rectangle when the press makes its row current, and runs only
+if its row remains in the same place. This leaves row drawing unchanged. A list with no results
+and no empty state closes without consuming an outside press, and Escape leaves immediately
+when the text is empty. A list with content retains its usual behavior before its first layout. A held field press receives pointer moves over the
 card. Replacing the empty state remeasures its button labels. Applications can call
 `set_high_contrast` or `with_high_contrast` for visible current and hover frames with system
 colours; the default drawing is unchanged. A shaded footer also honors that flag (`a_shaded_footer_respects_the_search_high_contrast_flag`). On Windows, the headless release search filter passed
-(100 passed, 2 ignored), and the new behavior tests failed when their fixes were temporarily
+(102 passed, 2 ignored), and the new behavior tests failed when their fixes were temporarily
 removed. Linux and macOS were not run; these changes have not been seen by a person.
 
 ## What was run
