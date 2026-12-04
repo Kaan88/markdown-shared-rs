@@ -223,7 +223,8 @@ const CARGO_TAG_READ_LIMIT: u64 = 256;
 /// cargo 1.100 keeps test and build binaries there, `<profile>/build/<package>/<hash>/out`, with
 /// the profile folder either directly in the target directory or one folder lower, in
 /// `<target-triple>`. A profile named `release` or `debug` needs nothing more; a custom profile
-/// has to hold cargo's `.fingerprint` folder, so an arbitrary folder name does not count. The tag
+/// has to hold cargo's `.fingerprint` or `build` folder, so an arbitrary folder name does not
+/// count. Cargo 1.100 can put its build artifacts in `build` without `.fingerprint`. The tag
 /// is looked for only in the target directory itself (the profile folder's parent, or that
 /// parent's parent for a target triple), never in every ancestor: a tag planted higher up a
 /// volume cannot turn off the updates of a program installed below it, and a folder that only
@@ -244,7 +245,7 @@ fn cargo_built(dir: &std::path::Path) -> bool {
     };
     let Some(profile) = profile else { return false };
     let named = matches!(name(profile).as_deref(), Some("release" | "debug"));
-    if !named && !profile.join(".fingerprint").is_dir() {
+    if !named && !profile.join(".fingerprint").is_dir() && !profile.join("build").is_dir() {
         return false;
     }
     let Some(target) = profile.parent() else {

@@ -1021,6 +1021,19 @@ fn a_genuine_cargo_layout_with_cargos_tag_counts_as_built() {
 }
 
 #[test]
+fn a_custom_profile_with_a_build_folder_needs_a_cargo_tag() {
+    let root = cargo_scratch("custom-build");
+    let profile = root.join("custom");
+    let out = profile.join("build/pkg/0123/out");
+    std::fs::create_dir_all(&out).unwrap();
+    assert!(!cargo_built(&profile));
+    cargo_tagged(&root, CARGO_TAG);
+    assert!(cargo_built(&profile));
+    assert!(cargo_built(&out));
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
 fn a_tag_planted_two_levels_above_an_install_does_not_disable_updates() {
     let root = cargo_scratch("planted");
     cargo_tagged(&root, CARGO_TAG);
