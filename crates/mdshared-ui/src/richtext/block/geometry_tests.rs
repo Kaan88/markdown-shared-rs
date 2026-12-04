@@ -239,6 +239,99 @@ fn a_line_break_makes_a_line_and_a_final_one_makes_an_empty_line_after_it() {
 }
 
 #[test]
+fn either_affinity_after_a_hard_break_places_the_caret_on_the_next_line() {
+    let mut g = gfx();
+    for text in ["ab\ncd", "ab\r\ncd", "ab\n"] {
+        let block = shaped(&mut g, text, 400.0);
+        let at = text.find('\n').unwrap() + 1;
+        let upstream = Caret {
+            offset: at,
+            affinity: Affinity::Upstream,
+        };
+        assert_eq!(block.line_of(upstream), 1, "{text:?}");
+        assert_eq!(
+            block.caret_line_box(upstream),
+            block.caret_line_box(Caret::at(at))
+        );
+    }
+}
+
+#[test]
+fn a_trailing_empty_line_from_parley_aligns_in_the_blocks_base_direction_and_width() {
+    let mut g = gfx();
+    for (prefix, rtl) in [("abc", false), ("\u{5d0}\u{5d1}\u{5d2}", true)] {
+        let text = format!("{prefix}\n");
+        for width in [400.0, f32::INFINITY] {
+            for align in [Align::Start, Align::Center, Align::End, Align::Justify] {
+                let src = BlockText::new(&text, style().align(align));
+                let block = RichLayouts::new().layout(&mut g, 1, 1, width, 1.5, &src);
+                assert_eq!(block.base_rtl(), rtl);
+                assert_eq!(block.layout.len(), 2);
+                assert_eq!(block.lines().len(), block.layout.len());
+                let mut uncached = RichLayouts::new();
+                let natural = uncached.layout(
+                    &mut g,
+                    1,
+                    1,
+                    f32::INFINITY,
+                    1.5,
+                    &BlockText::new(prefix, style()),
+                );
+                let span = if width.is_finite() {
+                    width
+                } else {
+                    natural.lines()[0].width
+                };
+                let expected = match (align, rtl) {
+                    (Align::Center, _) => span / 2.0,
+                    (Align::End, false) | (Align::Start | Align::Justify, true) => span,
+                    _ => 0.0,
+                };
+                let blank = &block.lines()[1];
+                assert_eq!(blank.range, text.len()..text.len());
+                assert!(
+                    near(blank.left, expected),
+                    "{align:?}, RTL {rtl}, width {width}: {blank:?}, expected x {expected}"
+                );
+                assert!(near(block.caret_rect(Caret::at(text.len())).x, expected));
+            }
+        }
+    }
+}
+
+#[test]
+fn parley_hard_breaks_are_excluded_from_line_content() {
+    let mut g = gfx();
+    for separator in ["\n", "\r\n", "\r", "\u{2028}", "\u{2029}"] {
+        let after = 2 + separator.len();
+        let text = format!("ab{separator}cd");
+        let block = shaped(&mut g, &text, f32::INFINITY);
+        assert_eq!(block.lines().len(), 2, "{separator:?}");
+        assert_eq!(block.lines()[0].range, 0..after, "{separator:?}");
+        assert_eq!(block.lines()[0].content_end, 2, "{separator:?}");
+        assert!(
+            block.range_rects(&[2..after])[0].is_empty(),
+            "{separator:?}"
+        );
+
+        let trailing = shaped(&mut g, &text[..after], f32::INFINITY);
+        assert_eq!(trailing.lines().len(), 2, "{separator:?}");
+        assert_eq!(trailing.lines()[1].range, after..after, "{separator:?}");
+    }
+}
+
+#[test]
+fn nel_vertical_tab_and_form_feed_do_not_force_a_line_break() {
+    let mut g = gfx();
+    for separator in ['\u{85}', '\u{b}', '\u{c}'] {
+        let text = format!("ab{separator}cd");
+        let block = shaped(&mut g, &text, f32::INFINITY);
+        assert_eq!(block.lines().len(), 1, "{separator:?}");
+        assert_eq!(block.lines()[0].content_end, text.len(), "{separator:?}");
+    }
+}
+
+#[test]
 fn hit_exact_says_what_is_under_the_point_and_whether_it_is_a_link() {
     let mut g = gfx();
     let text = "see this link now";
