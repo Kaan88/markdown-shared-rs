@@ -100,6 +100,9 @@ pub struct ComboBox {
     placeholder: String,
     error: Option<String>,
     suggestions: Vec<String>,
+    /// The muted secondary value of each suggestion, parallel to `suggestions`; empty for a
+    /// suggestion with none ([`ComboBox::with_details`]).
+    details: Vec<String>,
     /// The suggestions the list shows, as indices into `suggestions`, in the list's order.
     shown: Vec<usize>,
     menu: Option<Menu<usize>>,
@@ -111,6 +114,17 @@ pub struct ComboBox {
     all: bool,
     /// The list's rows are drawn in high contrast ([`ComboBox::set_high_contrast`]).
     high_contrast: bool,
+    /// A commit replaces the text as one undoable step ([`ComboBox::with_undo`]).
+    undo_commit: bool,
+    /// The row whose value is the text carries a check ([`ComboBox::with_check`]).
+    check: bool,
+    /// The suggestion the last commit chose, until [`ComboBox::take_chosen`] takes it.
+    #[cfg_attr(not(feature = "host"), allow(dead_code))]
+    chosen: Option<usize>,
+    /// How many times the list was built or closed; the host's damage tells a rebuilt list
+    /// (placed only when drawn) from a moved highlight by it.
+    #[cfg_attr(not(feature = "host"), allow(dead_code))]
+    builds: u32,
 }
 
 impl Default for ComboBox {
@@ -128,14 +142,20 @@ impl ComboBox {
             placeholder: String::new(),
             error: None,
             suggestions: Vec::new(),
+            details: Vec::new(),
             shown: Vec::new(),
             menu: None,
             arrow_held: false,
             menu_pressed: None,
             all: false,
             high_contrast: false,
+            undo_commit: false,
+            check: false,
+            chosen: None,
+            builds: 0,
         };
         c.suggestions = clean(suggestions);
+        c.details = vec![String::new(); c.suggestions.len()];
         c
     }
 
@@ -171,8 +191,142 @@ impl ComboBox {
     /// Empty strings are left out. An open list is filtered again by the text; it closes when
     /// nothing matches.
     pub fn set_suggestions<S: Into<String>>(&mut self, suggestions: impl IntoIterator<Item = S>) {
-        let kept = self.highlighted().map(|i| self.suggestions[i].clone());
-        self.suggestions = clean(suggestions);
+        let list = clean(suggestions);
+        let details = vec![String::new(); list.len()];
+        self.replace_suggestions(list, details);
+    }
+
+    /// [`set_suggestions`](Self::set_suggestions) for suggestions with a muted secondary value
+    /// each, given as `(title, detail)`: the title is the row's label, the detail is drawn
+    /// muted at the right of the row (as a menu draws a shortcut). A pair with an empty title
+    /// is left out; an empty detail is a row with a title only. See
+    /// [`ComboBox::with_details`] for what the field shows and what is searched.
+    pub fn set_suggestions_with_details<S: Into<String>, D: Into<String>>(
+        &mut self,
+        suggestions: impl IntoIterator<Item = (S, D)>,
+    ) {
+        let (list, details): (Vec<String>, Vec<String>) = suggestions
+            .into_iter()
+            .map(|(s, d)| (s.into(), d.into()))
+            .filter(|(s, _)| !s.is_empty())
+            .unzip();
+        self.replace_suggestions(list, details);
+    }
+
+    /// The same combo box with these suggestions, each a `(title, detail)` pair, in place of
+    /// the ones it has ([`set_suggestions_with_details`](Self::set_suggestions_with_details)).
+    ///
+    /// **What the field shows.** A row with a detail is a title for people and a value for the
+    /// program ("Sonnet 5.5" and `claude-sonnet-5-5`). Choosing it puts the *detail* in the
+    /// field, since that is the value that is kept and the one a person types for a model that
+    /// is not listed; the title shows in the list only. A row with no detail puts its title in
+    /// the field, as every row of a list made by [`ComboBox::new`] does
+    /// ([`ComboBox::value`] is the text a row puts). The text is matched against both the
+    /// title and the detail, ignoring case, so "sonnet" and "5-5" each find the row; a row
+    /// whose title or detail begins with the text comes first. The check
+    /// ([`with_check`](Self::with_check)) goes on the row whose value is the text.
+    pub fn with_details<S: Into<String>, D: Into<String>>(
+        mut self,
+        suggestions: impl IntoIterator<Item = (S, D)>,
+    ) -> ComboBox {
+        self.set_suggestions_with_details(suggestions);
+        self
+    }
+
+    /// The text suggestion `i` puts in the field when it is chosen: its detail when it has
+    /// one, else its title. `None` when `i` is out of range.
+    pub fn value(&self, i: usize) -> Option<&str> {
+        let title = self.suggestions.get(i)?;
+        Some(match self.details.get(i).map(String::as_str) {
+            Some(d) if !d.is_empty() => d,
+            _ => title,
+        })
+    }
+
+    /// The muted secondary value of suggestion `i`: empty when it has none or `i` is out of
+    /// range.
+    pub fn detail(&self, i: usize) -> &str {
+        self.details.get(i).map_or("", String::as_str)
+    }
+
+    /// The same combo box with a check on the row whose value ([`ComboBox::value`]) is the
+    /// text in the field, as a drop-down's list ticks the chosen option: the same row height,
+    /// padding and check. Off by default, so a combo box made before this draws as it did; with
+    /// it on, every row keeps room for the check.
+    pub fn with_check(mut self, on: bool) -> ComboBox {
+        self.set_check(on);
+        self
+    }
+
+    /// [`with_check`](Self::with_check) on a combo box already made; an open list is built
+    /// again.
+    pub fn set_check(&mut self, on: bool) {
+        if self.check != on {
+            self.check = on;
+            self.rebuild_open();
+        }
+    }
+
+    /// Makes choosing a suggestion one undoable step, for a field with undo on
+    /// ([`TextField::set_undo`]; this turns it on). Without it a commit puts the text in with
+    /// [`TextField::set_text`], which forgets the history, and the field's undo and redo
+    /// start afresh as before.
+    pub fn with_undo(mut self) -> ComboBox {
+        self.set_undo(true);
+        self
+    }
+
+    /// [`with_undo`](Self::with_undo) as a setter, on or off. Turning it off turns the field's
+    /// undo off, which forgets its history.
+    pub fn set_undo(&mut self, on: bool) {
+        self.undo_commit = on;
+        self.field.set_undo(on);
+    }
+
+    /// Puts suggestion `i`'s value ([`ComboBox::value`]) in the field and closes the list,
+    /// whether or not the list is open and whether or not the row is in
+    /// [`shown`](Self::shown): the answer to a click on a row a screen reader reports.
+    /// [`Outcome::Committed`]; [`Outcome::None`] with nothing changed when `i` is out of
+    /// range. It is what moving the highlight to the row and pressing Enter does. With
+    /// [`with_undo`](Self::with_undo) the text is replaced as one undoable step.
+    pub fn choose(&mut self, i: usize) -> Outcome {
+        if i >= self.suggestions.len() {
+            return Outcome::None;
+        }
+        self.put_value(i);
+        self.close();
+        Outcome::Committed
+    }
+
+    /// The suggestion the last commit put in the field, once: `None` after a commit of the
+    /// typed text, or when it was taken already.
+    #[cfg_attr(not(feature = "host"), allow(dead_code))]
+    pub(crate) fn take_chosen(&mut self) -> Option<usize> {
+        self.chosen.take()
+    }
+
+    /// Takes the open list out of the combo box, leaving it closed: for a host that holds the
+    /// list itself (the settings form keeps it where a drop-down's menu is kept).
+    pub(crate) fn take_list(&mut self) -> Option<Menu<usize>> {
+        self.shown.clear();
+        self.all = false;
+        self.menu_pressed = None;
+        self.menu.take()
+    }
+
+    /// How many times the list was built or closed.
+    #[cfg_attr(not(feature = "host"), allow(dead_code))]
+    pub(crate) fn builds(&self) -> u32 {
+        self.builds
+    }
+
+    fn replace_suggestions(&mut self, list: Vec<String>, details: Vec<String>) {
+        let kept = self
+            .highlighted()
+            .and_then(|i| self.value(i))
+            .map(str::to_owned);
+        self.suggestions = list;
+        self.details = details;
         if let Some(field) = self.menu_field() {
             if self.all {
                 self.show_all(field, None);
@@ -180,7 +334,10 @@ impl ComboBox {
                 self.open_matching(field, None);
             }
             if let Some(text) = kept
-                && let Some(row) = self.shown.iter().position(|&k| self.suggestions[k] == text)
+                && let Some(row) = self
+                    .shown
+                    .iter()
+                    .position(|&k| self.value(k) == Some(text.as_str()))
                 && let Some(menu) = self.menu.as_mut()
             {
                 menu.highlight(row);
@@ -197,9 +354,10 @@ impl ComboBox {
         let mut within = Vec::new();
         for (i, s) in self.suggestions.iter().enumerate() {
             let hay = s.to_lowercase();
-            if hay.starts_with(&needle) {
+            let detail = self.detail(i).to_lowercase();
+            if hay.starts_with(&needle) || (!detail.is_empty() && detail.starts_with(&needle)) {
                 begins.push(i);
-            } else if hay.contains(&needle) {
+            } else if hay.contains(&needle) || (!detail.is_empty() && detail.contains(&needle)) {
                 within.push(i);
             }
         }
@@ -294,10 +452,8 @@ impl ComboBox {
     pub fn open(&mut self, field: Rect) -> Outcome {
         let was_open = self.is_open();
         let text = self.field.text().to_lowercase();
-        let exact = self
-            .suggestions
-            .iter()
-            .position(|s| s.to_lowercase() == text);
+        let exact = (0..self.suggestions.len())
+            .position(|i| self.value(i).is_some_and(|v| v.to_lowercase() == text));
         if exact.is_some() || self.matches(self.field.text()).is_empty() {
             self.show_all(field, exact);
         } else {
@@ -325,7 +481,11 @@ impl ComboBox {
         self.menu_pressed = None;
         self.shown.clear();
         self.all = false;
-        self.menu.take().is_some()
+        let was = self.menu.take().is_some();
+        if was {
+            self.builds = self.builds.wrapping_add(1);
+        }
+        was
     }
 
     /// The field lost the keyboard: the list closes and a held press is let go. `true` when
@@ -582,12 +742,33 @@ impl ComboBox {
     }
 
     fn commit_highlight(&mut self) -> Outcome {
-        if let Some(i) = self.highlighted() {
-            let text = self.suggestions[i].clone();
+        match self.highlighted() {
+            Some(i) => self.choose(i),
+            None => {
+                self.close();
+                self.chosen = None;
+                Outcome::Committed
+            }
+        }
+    }
+
+    /// Puts the value of suggestion `i` in the field, as one undoable step when asked to.
+    fn put_value(&mut self, i: usize) {
+        let text = self.value(i).unwrap_or_default().to_owned();
+        if self.undo_commit {
+            self.field.replace_as_step(&text);
+        } else {
             self.field.set_text(&text);
         }
-        self.close();
-        Outcome::Committed
+        self.chosen = Some(i);
+    }
+
+    /// Builds an open list again from what it shows now, keeping its highlight.
+    fn rebuild_open(&mut self) {
+        if let Some(field) = self.menu_field() {
+            let row = self.menu.as_ref().and_then(|m| m.hover);
+            self.build(field, row);
+        }
     }
 
     /// The field's rectangle an open list was placed by.
@@ -625,10 +806,20 @@ impl ComboBox {
             self.close();
             return;
         }
+        let text = self.field.text();
         let items: Vec<Item<usize>> = self
             .shown
             .iter()
-            .map(|&k| Item::new(k, self.suggestions[k].clone()))
+            .map(|&k| {
+                let mut item = Item::new(k, self.suggestions[k].clone());
+                // The detail is set as it is, not through `Item::hint`, which words a
+                // shortcut the platform's way.
+                item.hint = self.details[k].clone();
+                if self.check {
+                    item = item.checked(self.value(k) == Some(text));
+                }
+                item
+            })
             .collect();
         let mut menu = Menu::new(items, field.x, field.bottom(), false).min_width(field.w);
         menu.set_around(Around::Clear(anchor(field)));
@@ -637,6 +828,7 @@ impl ComboBox {
             menu.highlight(row);
         }
         self.menu_pressed = None;
+        self.builds = self.builds.wrapping_add(1);
         self.menu = Some(menu);
     }
 }
@@ -801,6 +993,16 @@ pub fn draw_combo_menu(p: &mut Painter, pal: &Palette, combo: &mut ComboBox, are
     }
 }
 
+#[cfg(feature = "host")]
+#[path = "combo_input.rs"]
+mod input;
+#[cfg(feature = "host")]
+pub use input::InputOutcome;
+
 #[cfg(test)]
 #[path = "combo_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "combo_details_tests.rs"]
+mod details_tests;
