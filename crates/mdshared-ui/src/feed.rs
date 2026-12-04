@@ -31,7 +31,8 @@
 //! view, is stuck. With `with_stick_slop(120.0)` this is the rule of a chat log that keeps
 //! following the end while the person is within 120 px of it.
 //! With [`set_unstick_on_any_user_scroll`](Feed::set_unstick_on_any_user_scroll), an upward
-//! scroll instead stops following until a scroll reaches the end; the slop does not reattach it.
+//! scroll stops following until a scroll or a layout change brings the view to the end, within
+//! half a pixel. The larger slop does not reattach it.
 //!
 //! Before every change of content ([`push`](Feed::push), [`set_height`](Feed::set_height),
 //! [`pop`](Feed::pop), [`set_tail`](Feed::set_tail), [`set_view`](Feed::set_view), and a
@@ -172,8 +173,9 @@ impl Feed {
         self
     }
 
-    /// When enabled, any scroll toward the top stops following until a scroll reaches the end.
-    /// Off by default; disabling it restores the usual distance-based stickiness.
+    /// When enabled, any scroll toward the top stops following until a scroll or layout change
+    /// brings the view within half a pixel of the end. Off by default; disabling it restores
+    /// the usual distance-based stickiness.
     pub fn set_unstick_on_any_user_scroll(&mut self, on: bool) {
         if self.unstick_on_scroll != on {
             self.unstick_on_scroll = on;
@@ -434,9 +436,9 @@ impl Feed {
         let to = self.list.clamp_scroll(y);
         self.list.scroll = to;
         if self.unstick_on_scroll {
-            if to < old {
+            if old - to > 1e-9 {
                 self.detached = true;
-            } else if to >= self.max_scroll() {
+            } else if self.max_scroll() - to <= EPS {
                 self.detached = false;
             }
         }
@@ -522,6 +524,9 @@ impl Feed {
             self.list.scroll
         };
         self.list.scroll = self.list.clamp_scroll(to);
+        if self.max_scroll() - self.scroll() <= EPS {
+            self.detached = false;
+        }
     }
 }
 

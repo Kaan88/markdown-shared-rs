@@ -418,8 +418,9 @@ impl RichView {
         self.focused = target;
     }
 
-    /// How far the scroller `id` is scrolled, as last set or moved (not held to the content a
-    /// later flow gives it: the flow's own clamp does that when it is read).
+    /// The saved offset of scroller `id`, as last set, moved or reconciled by
+    /// [`relayout`](Self::relayout) or an input event. Drawing and hit testing clamp this value
+    /// to the current flow without changing the saved value.
     pub fn offset(&self, scroller: u64) -> f32 {
         self.offsets
             .iter()
@@ -559,8 +560,8 @@ impl RichView {
 
     // ---- events ---------------------------------------------------------------------------
 
-    /// Drops what the flow no longer has: a selection whose piece is gone, an arm on a link that
-    /// is not there.
+    /// Clamps saved scroller offsets to this flow and drops what it no longer has: a selection
+    /// whose piece is gone, or an arm on a link that is not there.
     fn sync(&mut self, flow: &Flow) {
         for (id, offset) in &mut self.offsets {
             if let Some(scroller) = flow.scrollers.iter().find(|sc| sc.id == *id) {
@@ -859,7 +860,8 @@ impl RichView {
     }
 
     /// The main button went up at `(x, y)`: ends a drag, and activates an armed link within four
-    /// logical pixels of its press, or an armed control when the pointer is still on it.
+    /// logical pixels of its press when the press point still hits it in this flow, or an armed
+    /// control when the pointer is still on it.
     pub fn release(&mut self, flow: &Flow, x: f32, y: f32) -> Outcome {
         let drag = self.drag.take();
         let held = drag.is_some();
@@ -876,9 +878,10 @@ impl RichView {
         if let Some(t) = arm
             && self.alive(flow, t)
             && match t {
-                Target::Link { .. } => {
-                    drag.is_some_and(|d| (x - d.start.0).hypot(y - d.start.1) <= 4.0)
-                }
+                Target::Link { .. } => drag.is_some_and(|d| {
+                    (x - d.start.0).hypot(y - d.start.1) <= 4.0
+                        && self.target_at(flow, d.start.0, d.start.1) == Some(t)
+                }),
                 Target::Control { .. } => self.target_at(flow, x, y) == Some(t),
             }
             && (matches!(t, Target::Control { .. }) || !self.has_selection())
@@ -967,7 +970,6 @@ impl RichView {
     /// a number is nothing. A [`Feed`](crate::feed::Feed) takes the vertical remainder as
     /// `feed.scroll_by(-f64::from(rest.1))`: the host's wheel sign is positive toward the top.
     pub fn wheel(&mut self, flow: &Flow, x: f32, y: f32, dx: f32, dy: f32, shift: bool) -> Wheeled {
-        self.sync(flow);
         let clean = |v: f32| if v.is_finite() { v } else { 0.0 };
         let (dx, dy) = (clean(dx), clean(dy));
         let all = Wheeled {
@@ -977,6 +979,7 @@ impl RichView {
         if !flow.usable() || !x.is_finite() || !y.is_finite() {
             return all;
         }
+        self.sync(flow);
         let Some(sc) = self.geo(flow).scroller_at(x, y).filter(|s| s.overflows()) else {
             return all;
         };

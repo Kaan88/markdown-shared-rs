@@ -451,3 +451,16 @@ fn input_reconciles_stale_offsets_before_the_content_grows() {
         assert_eq!(view.offset(9), 50.0);
     }
 }
+
+#[test]
+fn review_followup_an_unusable_flow_does_not_change_state_on_wheel() {
+    let pieces = [];
+    let scrollers = [Scroller::across(9, Rect::new(0.0, 0.0, 250.0, 40.0), 300.0)];
+    let flow = Flow::new(0.0, &pieces).scrollers(&scrollers);
+    let mut view = RichView::new();
+    view.set_offset(9, 150.0);
+    let before = view.clone();
+    let result = view.wheel(&flow, 1.0, 1.0, 0.0, 30.0, false);
+    assert_eq!(result.rest, (0.0, 30.0));
+    assert_eq!(view, before);
+}

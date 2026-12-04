@@ -834,3 +834,18 @@ fn dragging_a_multiple_click_extends_whole_units_and_handles_release() {
     assert_eq!(v.selected_text(&flow), "alpha beta gamma\ndelta epsilon");
     assert!(v.release(&flow, b.0, b.1).taken());
 }
+
+#[test]
+fn review_followup_a_link_moved_after_press_does_not_activate() {
+    let p = Para::new("a linked phrase", None, 1.0);
+    let spans = [Span::new(2..8, 4)];
+    let initial = [p.piece(1, 0.0, 0.0).links(&spans)];
+    let moved = [p.piece(1, 100.0, 0.0).links(&spans)];
+    let mut view = RichView::new();
+    let (x, y) = p.mid(4);
+    view.press(&Flow::new(1.0, &initial), x, y, Mods::default(), 1, now());
+    assert!(!matches!(
+        view.release(&Flow::new(1.0, &moved), x, y),
+        Outcome::Activated(_)
+    ));
+}

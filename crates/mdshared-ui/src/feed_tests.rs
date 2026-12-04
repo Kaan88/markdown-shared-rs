@@ -642,3 +642,58 @@ fn the_default_still_follows_after_a_small_upward_scroll() {
     f.set_height(0, 550.0);
     assert_eq!(f.scroll(), 450.0);
 }
+
+fn review_followup_detached_feed() -> Feed {
+    let mut feed = Feed::new(100.0).with_stick_slop(120.0);
+    feed.set_unstick_on_any_user_scroll(true);
+    feed.push(500.0);
+    feed.scroll_by(-10.0);
+    assert!(!feed.is_stuck());
+    feed
+}
+
+#[test]
+fn review_followup_popping_to_empty_restores_following() {
+    let mut feed = review_followup_detached_feed();
+    feed.pop();
+    assert!(feed.is_stuck());
+    feed.push(500.0);
+    assert_eq!(feed.scroll(), feed.max_scroll());
+}
+
+#[test]
+fn review_followup_growing_the_view_to_fit_restores_following() {
+    let mut feed = review_followup_detached_feed();
+    feed.set_view(500.0);
+    assert!(feed.is_stuck());
+    feed.push(200.0);
+    assert_eq!(feed.scroll(), feed.max_scroll());
+}
+
+#[test]
+fn review_followup_shrinking_content_to_the_end_restores_following() {
+    let mut feed = review_followup_detached_feed();
+    feed.set_height(0, 490.0);
+    assert_eq!(feed.scroll(), feed.max_scroll());
+    assert!(feed.is_stuck());
+    feed.set_height(0, 510.0);
+    assert_eq!(feed.scroll(), feed.max_scroll());
+}
+
+#[test]
+fn review_followup_a_sub_tolerance_scroll_at_the_end_does_not_detach() {
+    let mut feed = Feed::new(100.0).with_stick_slop(120.0);
+    feed.set_unstick_on_any_user_scroll(true);
+    feed.push(500.0);
+    assert!(!feed.scroll_by(-0.0000000001));
+    assert!(feed.is_stuck());
+}
+
+#[test]
+fn review_followup_a_thumb_near_the_end_reattaches() {
+    let mut feed = review_followup_detached_feed();
+    feed.scroll_to(feed.max_scroll() - 0.25);
+    assert!(feed.is_stuck());
+    feed.set_height(0, 550.0);
+    assert_eq!(feed.scroll(), feed.max_scroll());
+}
