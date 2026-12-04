@@ -18,7 +18,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetWindow, GetWindowLongPtrW, GetWindowLongW, HTTRANSPARENT, HWND_TOP, MA_NOACTIVATE,
     RegisterClassW, SWP_NOACTIVATE, SWP_SHOWWINDOW, SetWindowLongPtrW, SetWindowLongW,
     SetWindowPos, WM_ERASEBKGND, WM_MOUSEACTIVATE, WM_NCHITTEST, WM_PAINT, WM_PRINTCLIENT,
-    WNDCLASSW, WS_CHILD, WS_CLIPSIBLINGS, WS_DISABLED, WS_EX_NOACTIVATE,
+    WNDCLASSW, WS_CHILD, WS_CLIPSIBLINGS, WS_EX_NOACTIVATE,
 };
 use windows_sys::w;
 
@@ -40,6 +40,7 @@ pub(crate) struct NativeCover {
 
 /// GDI drawing by a lower sibling can overwrite a cover unless the lower window clips
 /// siblings above it. Keep the borrowed child's original style outside the cover's lifetime.
+/// The host owns the bit it adds while covered. Apps should wait for release before setting it.
 struct SiblingClip {
     child: NativeChild,
     added: bool,
@@ -130,7 +131,7 @@ impl NativeCover {
                 WS_EX_NOACTIVATE,
                 class as usize as _,
                 w!(""),
-                WS_CHILD | WS_DISABLED | WS_CLIPSIBLINGS,
+                WS_CHILD | WS_CLIPSIBLINGS,
                 area.x,
                 area.y,
                 area.width,
@@ -327,7 +328,7 @@ mod tests {
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetFocus;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         GA_PARENT, GW_HWNDNEXT, GetAncestor, GetForegroundWindow, IsWindow, IsWindowVisible,
-        SendMessageW, WS_CLIPCHILDREN, WS_EX_TOOLWINDOW, WS_POPUP, WS_VISIBLE,
+        WS_CLIPCHILDREN, WS_EX_TOOLWINDOW, WS_POPUP, WS_VISIBLE, WindowFromPoint,
     };
 
     struct Parent(HWND);
@@ -342,7 +343,7 @@ mod tests {
     #[test]
     #[ignore = "requires a Windows desktop to paint real child windows"]
     fn a_cover_paints_its_pixels_above_the_reader_and_does_not_take_input() {
-        // SAFETY: The built-in STATIC class needs no registration. The test owns these
+        // SAFETY: The built-in classes need no registration. The test owns these
         // windows and creates them on this thread. The parent is shown without activation.
         let (parent, reader, focus, foreground) = unsafe {
             let parent = Parent(CreateWindowExW(
@@ -362,7 +363,7 @@ mod tests {
             assert!(!parent.0.is_null());
             let reader = CreateWindowExW(
                 0,
-                w!("STATIC"),
+                w!("BUTTON"),
                 w!(""),
                 WS_CHILD | WS_VISIBLE,
                 10,
@@ -433,16 +434,12 @@ mod tests {
             true,
         ));
         // SAFETY: The replacement and reader still belong to this thread. These calls
-        // query their state or send a pointer-free hit test to the cover's procedure.
+        // query their state or repaint the reader.
         unsafe {
             assert_eq!(IsWindow(replaced), 0);
             assert_eq!(GetAncestor(hwnd, GA_PARENT), parent.0);
             assert_eq!(GetWindow(hwnd, GW_HWNDNEXT), reader);
             assert_ne!(IsWindowVisible(hwnd), 0);
-            assert_eq!(
-                SendMessageW(hwnd, WM_NCHITTEST, 0, 0),
-                HTTRANSPARENT as LRESULT
-            );
             assert_eq!(GetFocus(), focus);
             assert_eq!(GetForegroundWindow(), foreground);
             assert_ne!(
@@ -462,6 +459,11 @@ mod tests {
         let sample = unsafe {
             let mut p = POINT { x: 21, y: 14 };
             assert_ne!(ClientToScreen(hwnd, &mut p), 0);
+            assert_eq!(
+                WindowFromPoint(p),
+                reader,
+                "the actual desktop hit reaches the reader"
+            );
             let dc = GetDC(null_mut());
             assert!(!dc.is_null());
             let sample = GetPixel(dc, p.x, p.y);
