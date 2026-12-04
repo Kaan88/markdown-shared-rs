@@ -314,7 +314,7 @@ of them in a window yet**.
 | K-tamenu | **The text area's open edit menu for the caller** (`TextArea::menu`, `menu_mut`) | done; merged in #190 (`e099826`) |
 | K-route | **Dropdown and menu button routed in one call** (`Dropdown::input_event`, `MenuButton::input_event`, `dropdown::InputOutcome`; `host`) | done; merged in #191 (`752c30a`) |
 | K-menukey | **The Menu/Apps key** (`host::Event::MenuKey`, `keys::is_menu_key`, `keys::opens_context_menu`); text fields and the text area open their edit menu on it as on Shift+F10 | done; merged in #192 (`d95af31`) |
-| K-steps | **Stable undo step ids** on `TextArea`, `TextField` and `FramedField` (`StepId`, `undo_head`, `redo_head`, `open_undo_step`, `end_undo_step`, opt-in `take_undo_events`); mdmail ask 4 of 2026-12-04. Left: the settings form's, the palette's and the menu filter's fields do not report | done on `feat/undo-step-ids`; draws nothing, so no specimen |
+| K-steps | **Stable undo step ids** on `TextArea`, `TextField` and `FramedField` (`StepId`, `undo_head`, `redo_head`, `open_undo_step`, `end_undo_step`, opt-in `take_undo_events`); mdmail ask 4 of 2026-12-04. Left: the settings form's, the palette's and the menu filter's fields do not report | done; PR #221 (open); draws nothing, so no specimen |
 | K-f | **Rich text in the text area** | open |
 | K-j | **Skin shape tokens** | open |
 
