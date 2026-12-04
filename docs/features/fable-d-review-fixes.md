@@ -25,4 +25,6 @@ For the follow-up on Windows, `cargo fmt --all --check`, `check-catalogue.sh`,
 ignored), `cargo test --release -p mdshared-app runs` (225 passed), workspace release clippy and
 UI release clippy with `recycle,media-session,notify,a11y,host,term` passed. The narrow-column
 geometry test failed before the follow-up fix and passed after it. The expanded search-only test
-has not run on Linux, Android, macOS or BSD here; it skips root because root can read the folder.
+was cross-compiled for Linux x86-64 and macOS arm64, and the Windows workspace release tests
+passed. It has not run on Linux, Android, macOS or BSD here; it skips root because root can read
+the folder.
