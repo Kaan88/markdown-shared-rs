@@ -331,7 +331,9 @@ pub fn legend(p: &mut Painter, area: Rect, caption: Option<&str>, parts: &[Part]
         items.push(
             Item::fixed(natural)
                 .shrink(1.0)
-                .min(MARKER + MARKER_GAP + value_w)
+                // Never wider than the area: a value that alone overflows it is clipped in
+                // its own line rather than pushing the item past the area's right edge.
+                .min((MARKER + MARKER_GAP + value_w).min(area.w))
                 .cross(LEGEND_LINE),
         );
     }
@@ -401,14 +403,17 @@ pub fn draw_legend(
         let room = (item.w - MARKER - MARKER_GAP - value_w - gap + SNAP_SLACK).max(0.0);
         let label = p.elide(Face::Ui, LEGEND_TEXT, part.label, room);
         let drawn = p.text(Face::Ui, LEGEND_TEXT, x, item.cy(), &label, pal.muted, room);
+        let value_x = x + drawn + if drawn > 0.0 { gap } else { 0.0 };
+        // A value wider than the area is cut at the item's right edge, never past it.
+        let value_room = (value_w + 2.0).min((item.right() - value_x + SNAP_SLACK).max(0.0));
         p.text(
             Face::Semibold,
             LEGEND_TEXT,
-            x + drawn + if drawn > 0.0 { gap } else { 0.0 },
+            value_x,
             item.cy(),
             part.value,
             pal.text,
-            value_w + 2.0,
+            value_room,
         );
     }
 }
