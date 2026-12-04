@@ -21,6 +21,7 @@ requests adding different features do not touch the same lines.
 - [barbican-k-combo-combo-host.md](features/barbican-k-combo-combo-host.md): The editable combo box routed in one call, with a muted detail per row, a check, undoable commit and a settings combo row (`ComboBox::on_event`, `with_details`, `Form::show_as_combo`)
 - [barbican-blend-over-mica.md](features/barbican-blend-over-mica.md): A fill that fades over frosted chrome without a step (`Painter::rbox_a_over_chrome`, `fill_a_over_chrome`)
 - [barbican-dropdown-reselect.md](features/barbican-dropdown-reselect.md): A drop-down that reports choosing the chosen option again, and one with a placeholder and no choice yet (`Dropdown::reselect`, `with_placeholder`)
+- [barbican-ink-over-chrome.md](features/barbican-ink-over-chrome.md): Text and icons on a fill that fades over frosted chrome, with no `finish_premultiplied` (`Painter::over_chrome_ink`, `text_over_chrome`, `icon_over_chrome`)
 - [barbican-k-e-menu-rows.md](features/barbican-k-e-menu-rows.md): Danger, heading, two-line and multi-check menu rows (`menu`)
 - [barbican-k-mw-k-ibi-menu-width-infobar-icon.md](features/barbican-k-mw-k-ibi-menu-width-infobar-icon.md): A wider menu and an InfoBar's own glyph (`Menu::max_width`, `InfoBar::icon`)
 - [barbican-k-steps-undo-step-ids.md](features/barbican-k-steps-undo-step-ids.md): Stable undo step ids, heads, open and end step and opt-in undo events on `TextArea`, `TextField` and `FramedField`

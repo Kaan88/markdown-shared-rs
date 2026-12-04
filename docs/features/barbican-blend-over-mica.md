@@ -37,8 +37,8 @@ the report would change either). Why not documentation only: the opt-in call is 
 snapshot copy is not needed. `fade_fill` (snapshot + fade) still works and is unchanged.
 
 Caveat, as for `fade`: a mixed pixel is premultiplied with its own alpha, so ordinary text
-drawn over it afterwards is wrong; use the premultiplied text path
-(`frost::finish_premultiplied`) or snapshot + fade for a fill that carries text.
+drawn over it afterwards is wrong; draw the label and icon inside `Painter::over_chrome_ink`
+(see [barbican-ink-over-chrome.md](barbican-ink-over-chrome.md)), or snapshot + fade.
 
 ## Values (test `a_hover_fade_over_chrome_has_no_step_in_light_and_dark`)
 

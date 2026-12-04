@@ -320,6 +320,7 @@ of them in a window yet**.
 | K-italic | **Italic text leans**: parley's synthetic skew is applied in the glyph engine (toolkit rasteriser and DirectWrite), advances unchanged; faces with a real italic use it. Left: synthetic embolden (a faux bold needs wider advances, which moves layout) | PR open |
 | K-rich | **A styled-text editing surface for mdmail's composer**, in four PRs: A layout and geometry (`richtext::block`: `BlockText`, `RichLayouts`, `RichBlock` with hit test, caret and range rectangles, line metrics), B drawing, C movement, D input method. Not the M2b brief's selectable text, which used this id first and needs a new one | PR A (open): geometry and cache, draws nothing; PR B (open, stacked on A): drawing in three passes (`draw_back`, `draw_text`, `draw_caret`); C and D open |
 | K-j | **Skin shape tokens** | open |
+| K-ink | **Text and icons on an over-chrome fill** (mdmail's ask 6): `Painter::over_chrome_ink`, `text_over_chrome`, `icon_over_chrome`; existing text and icon drawing unchanged | done in the pull request that adds [features/barbican-ink-over-chrome.md](features/barbican-ink-over-chrome.md) |
 
 Also wanted by Barbican, already rows here: L5 (rename in place), P8b (the hand-over reaching a
 winit window); L9 (images on the clipboard) after its switch. No longer wanted by Barbican: W9,
