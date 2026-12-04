@@ -15,7 +15,7 @@ use winit::raw_window_handle::RawWindowHandle;
 use winit::window::Window;
 
 use crate::child_window::{
-    CaptureSource, DeviceBounds, Error, Frame, Id, Placement, SetBounds, Visibility,
+    CaptureSource, DeviceBounds, Error, Frame, Id, Placement, PresentOrder, SetBounds, Visibility,
 };
 use crate::frost;
 use crate::gfx::Rect;
@@ -31,6 +31,11 @@ struct Child {
     native: NativeChild,
     adapter: Option<Rc<dyn SetBounds>>,
     frame: Frame,
+    /// The child's standing choice of what the host does around its move.
+    order: PresentOrder,
+    /// Set during a frame's draw to keep [`PresentOrder::MoveThenPresent`] for that frame's
+    /// plan only; `plan` clears it.
+    keep_once: bool,
 }
 
 pub(super) struct Children {
@@ -62,6 +67,8 @@ impl Children {
             native,
             adapter,
             frame: Frame::default(),
+            order: PresentOrder::default(),
+            keep_once: false,
         });
         Ok(id)
     }
@@ -100,6 +107,26 @@ impl Children {
         Ok(())
     }
 
+    /// Sets `id`'s standing [`PresentOrder`].
+    pub(super) fn set_order(&mut self, id: Id, order: PresentOrder) -> Result<(), Error> {
+        self.children
+            .iter_mut()
+            .find(|c| c.id == id)
+            .ok_or(Error::UnknownChild)?
+            .order = order;
+        Ok(())
+    }
+
+    /// Asks for [`PresentOrder::MoveThenPresent`] for `id` in the frame being drawn.
+    pub(super) fn keep_order_once(&mut self, id: Id) -> Result<(), Error> {
+        self.children
+            .iter_mut()
+            .find(|c| c.id == id)
+            .ok_or(Error::UnknownChild)?
+            .keep_once = true;
+        Ok(())
+    }
+
     pub(super) fn capture(&self, id: Id, source: CaptureSource) -> Result<Image, Error> {
         let child = self
             .children
@@ -123,12 +150,17 @@ impl Children {
     /// with no change gives an empty plan, which allocates nothing.
     pub(super) fn plan(&mut self, scale: f32, client: (u32, u32)) -> Plan {
         let mut changes = Vec::new();
+        let mut keep = Vec::new();
         for (i, child) in self.children.iter_mut().enumerate() {
+            let once = std::mem::take(&mut child.keep_once);
             if let Some(to) = child.frame.take_change(scale, client) {
                 changes.push((i, child.frame.applied, to));
+                if once || child.order == PresentOrder::MoveThenPresent {
+                    keep.push(i);
+                }
             }
         }
-        Plan::new(changes, client)
+        Plan::with_orders(changes, client, &keep)
     }
 
     /// Puts this frame's pixels for `plan`'s [`Reveal`] rectangles straight into the window,
@@ -244,9 +276,22 @@ impl Plan {
     ///   the present after the move, as before.
     /// * Parked to hidden, hidden to parked, and parked to parked show nothing in the client
     ///   area: nothing is revealed.
+    #[cfg(test)]
     pub(super) fn new(
         changes: Vec<(usize, Option<Placement>, Placement)>,
         client: (u32, u32),
+    ) -> Plan {
+        Plan::with_orders(changes, client, &[])
+    }
+
+    /// Like [`new`](Self::new), except that the children named in `moves_first` (places in
+    /// registration order) take [`PresentOrder::MoveThenPresent`]: they reveal nothing and are
+    /// not lifted, so for them the frame is exactly move, present. Their placements are still
+    /// in the plan, in order. The other children are planned as `new` does.
+    pub(super) fn with_orders(
+        changes: Vec<(usize, Option<Placement>, Placement)>,
+        client: (u32, u32),
+        moves_first: &[usize],
     ) -> Plan {
         let mut plan = Plan {
             changes: Vec::new(),
@@ -257,6 +302,10 @@ impl Plan {
         }
         let rect = |b: DeviceBounds| device_rect(b, client);
         for (i, from, to) in changes {
+            if moves_first.contains(&i) {
+                plan.changes.push((i, to));
+                continue;
+            }
             let old = match from {
                 Some(Placement::Shown(b)) => Some(b),
                 _ => None,
@@ -277,6 +326,12 @@ impl Plan {
             plan.changes.push((i, to));
         }
         plan
+    }
+
+    /// The children that move, by place in registration order, for a test of the order.
+    #[cfg(test)]
+    pub(super) fn changes_for_test(&self) -> Vec<usize> {
+        self.changes.iter().map(|&(i, _)| i).collect()
     }
 
     /// Whether any placement changes.
@@ -484,6 +539,152 @@ mod tests {
             assert_eq!(plan.reveal.lifted, lifted, "{changes:?}");
             assert_eq!(plan.changes.len(), changes.len());
         }
+    }
+
+    #[test]
+    fn a_child_that_moves_first_reveals_nothing_and_is_not_lifted() {
+        let client = (200, 100);
+        let shown = Placement::Shown(at(10, 20, 40, 30));
+        let parked = Placement::Parked(at(-40, -30, 40, 30));
+        // Leaving, entering and moving: the same placements as the default, no reveal.
+        for (from, to) in [
+            (Some(shown), Placement::Hidden),
+            (Some(shown), parked),
+            (None, shown),
+            (Some(Placement::Hidden), shown),
+            (Some(Placement::Shown(at(0, 0, 40, 30))), shown),
+        ] {
+            let plan = Plan::with_orders(vec![(2, from, to)], client, &[2]);
+            assert_eq!(plan.reveal, Reveal::default(), "{from:?} -> {to:?}");
+            assert_eq!(plan.changes, [(2, to)]);
+            assert_eq!(
+                Plan::with_orders(vec![(2, from, to)], client, &[]),
+                Plan::new(vec![(2, from, to)], client)
+            );
+        }
+    }
+
+    #[test]
+    fn with_one_child_moving_first_the_others_are_planned_as_by_default() {
+        let client = (200, 100);
+        let a = Placement::Shown(at(10, 20, 40, 30));
+        let b = Placement::Shown(at(100, 0, 50, 50));
+        let changes = vec![(0, Some(a), Placement::Hidden), (1, None, b)];
+        let both = Plan::new(changes.clone(), client);
+        assert_eq!(both.reveal.rects, [(10, 20, 50, 50), (100, 0, 150, 50)]);
+        // Child 0 moves first: only child 1's entry is revealed, and 0 is not lifted.
+        let plan = Plan::with_orders(changes.clone(), client, &[0]);
+        assert_eq!(plan.reveal.rects, [(100, 0, 150, 50)]);
+        assert!(plan.reveal.lifted.is_empty());
+        assert_eq!(
+            plan.changes, both.changes,
+            "every child still moves, in order"
+        );
+        // Child 1 moves first: only child 0's departure is revealed, and 0 is lifted.
+        let plan = Plan::with_orders(changes.clone(), client, &[1]);
+        assert_eq!(plan.reveal.rects, [(10, 20, 50, 50)]);
+        assert_eq!(plan.reveal.lifted, [0]);
+        // Both: nothing to reveal.
+        let plan = Plan::with_orders(changes, client, &[0, 1]);
+        assert_eq!(plan.reveal, Reveal::default());
+        assert_eq!(plan.changes, both.changes);
+    }
+
+    fn two_children() -> Children {
+        let mut c = Children::new(false);
+        for n in 1..=2 {
+            let id = c.issue().expect("an id");
+            c.children.push(Child {
+                id,
+                native: NativeChild::fake(n),
+                adapter: None,
+                frame: Frame::default(),
+                order: PresentOrder::default(),
+                keep_once: false,
+            });
+        }
+        c
+    }
+
+    fn submit_both(c: &mut Children) -> [Id; 2] {
+        let ids = [c.children[0].id, c.children[1].id];
+        for (n, id) in ids.into_iter().enumerate() {
+            let slot = Rect::new(10.0 * (n as f32 + 1.0), 0.0, 20.0, 20.0);
+            c.place(id, slot, Visibility::Shown).expect("known");
+        }
+        ids
+    }
+
+    #[test]
+    fn by_default_every_child_is_revealed() {
+        let mut c = two_children();
+        submit_both(&mut c);
+        let plan = c.plan(1.0, (200, 100));
+        assert_eq!(plan.reveal.rects, [(10, 0, 30, 20), (20, 0, 40, 20)]);
+    }
+
+    #[test]
+    fn a_standing_choice_applies_to_that_child_in_every_frame_and_to_no_other() {
+        let mut c = two_children();
+        let [a, b] = submit_both(&mut c);
+        assert_eq!(
+            c.set_order(Id(u64::MAX), PresentOrder::MoveThenPresent),
+            Err(Error::UnknownChild)
+        );
+        c.set_order(a, PresentOrder::MoveThenPresent).unwrap();
+        let plan = c.plan(1.0, (200, 100));
+        assert_eq!(
+            plan.reveal.rects,
+            [(20, 0, 40, 20)],
+            "only the second child"
+        );
+        assert_eq!(plan.changes.len(), 2);
+        for (i, to) in plan.changes {
+            c.children[i].frame.applied = Some(to);
+        }
+        // The next frame moves both again; the choice is still there.
+        c.place(a, Rect::new(50.0, 0.0, 20.0, 20.0), Visibility::Shown)
+            .unwrap();
+        c.place(b, Rect::new(80.0, 0.0, 20.0, 20.0), Visibility::Shown)
+            .unwrap();
+        let plan = c.plan(1.0, (200, 100));
+        assert_eq!(plan.reveal.rects, [(80, 0, 100, 20)]);
+        // Back to the default.
+        c.set_order(a, PresentOrder::Reveal).unwrap();
+        c.place(a, Rect::new(5.0, 0.0, 20.0, 20.0), Visibility::Shown)
+            .unwrap();
+        c.place(b, Rect::new(85.0, 0.0, 20.0, 20.0), Visibility::Shown)
+            .unwrap();
+        assert_eq!(c.plan(1.0, (200, 100)).reveal.rects.len(), 2);
+    }
+
+    #[test]
+    fn a_one_frame_request_holds_for_one_plan_only() {
+        let mut c = two_children();
+        let [a, b] = submit_both(&mut c);
+        assert_eq!(c.keep_order_once(Id(u64::MAX)), Err(Error::UnknownChild));
+        c.keep_order_once(b).unwrap();
+        let plan = c.plan(1.0, (200, 100));
+        assert_eq!(plan.reveal.rects, [(10, 0, 30, 20)], "the first child only");
+        // The next frame is the default again, whatever the first did.
+        c.place(a, Rect::new(50.0, 0.0, 20.0, 20.0), Visibility::Shown)
+            .unwrap();
+        c.place(b, Rect::new(80.0, 0.0, 20.0, 20.0), Visibility::Shown)
+            .unwrap();
+        assert_eq!(c.plan(1.0, (200, 100)).reveal.rects.len(), 2);
+    }
+
+    #[test]
+    fn a_request_for_a_frame_in_which_the_child_does_not_move_is_spent_with_it() {
+        let mut c = two_children();
+        let [a, _] = submit_both(&mut c);
+        c.plan(1.0, (200, 100));
+        c.keep_order_once(a).unwrap();
+        // `a` submits nothing this frame, so nothing moves, and the request ends here.
+        assert!(c.plan(1.0, (200, 100)).is_empty());
+        c.place(a, Rect::new(50.0, 0.0, 20.0, 20.0), Visibility::Shown)
+            .unwrap();
+        assert_eq!(c.plan(1.0, (200, 100)).reveal.rects, [(50, 0, 70, 20)]);
     }
 
     #[test]

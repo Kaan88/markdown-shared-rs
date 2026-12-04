@@ -21,6 +21,17 @@ pub(crate) struct NativeChild {
 }
 
 impl NativeChild {
+    /// A handle that names no window, for tests of the host's planning that never move it.
+    #[cfg(test)]
+    pub(crate) fn fake(n: isize) -> Self {
+        Self {
+            #[cfg(windows)]
+            hwnd: n,
+            #[cfg(windows)]
+            parent: 0,
+        }
+    }
+
     pub(crate) fn new(
         window: &impl HasWindowHandle,
         raw: RawWindowHandle,
