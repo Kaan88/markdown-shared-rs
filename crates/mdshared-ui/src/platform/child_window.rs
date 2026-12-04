@@ -53,12 +53,13 @@ impl NativeChild {
         placement: Placement,
         was_visible: bool,
         adapter: Option<&dyn SetBounds>,
+        copy_bits: bool,
     ) -> bool {
         #[cfg(windows)]
-        return apply(self, placement, was_visible, adapter);
+        return apply(self, placement, was_visible, adapter, copy_bits);
         #[cfg(not(windows))]
         {
-            let _ = (placement, was_visible, adapter);
+            let _ = (placement, was_visible, adapter, copy_bits);
             false
         }
     }
@@ -128,8 +129,8 @@ mod win {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         GA_PARENT, GW_CHILD, GW_HWNDNEXT, GWL_STYLE, GetAncestor, GetClientRect,
         GetForegroundWindow, GetWindow, GetWindowLongW, GetWindowRect, GetWindowThreadProcessId,
-        IsChild, IsWindowVisible, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-        SWP_NOZORDER, SWP_SHOWWINDOW, SetWindowPos, WS_CHILD,
+        IsChild, IsWindowVisible, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOCOPYBITS, SWP_NOMOVE,
+        SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetWindowPos, WS_CHILD,
     };
 
     const PW_RENDERFULLCONTENT: u32 = 2;
@@ -232,6 +233,7 @@ mod win {
         placement: Placement,
         was_visible: bool,
         adapter: Option<&dyn SetBounds>,
+        copy_bits: bool,
     ) -> bool {
         let bounds = match placement {
             Placement::Hidden => return conceal(child, adapter),
@@ -247,6 +249,9 @@ mod win {
             }
         }
         let mut flags = SWP_NOACTIVATE | SWP_NOZORDER | SWP_SHOWWINDOW;
+        if !copy_bits {
+            flags |= SWP_NOCOPYBITS;
+        }
         if let Some(adapter) = adapter {
             if !adapter.set_device_bounds(bounds) {
                 conceal(child, Some(adapter));
