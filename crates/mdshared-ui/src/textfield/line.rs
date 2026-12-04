@@ -4,6 +4,7 @@
 use super::{TextField, class};
 use crate::gfx::Brush;
 use parley::{Affinity, InlineBoxKind, Layout, PositionedLayoutItem};
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 struct Cell {
@@ -89,11 +90,14 @@ impl Line {
     /// that shapes to nothing, and the box's parley id is its index in `placeholders`, the
     /// placeholders' byte ranges. A box becomes one atomic cell over its placeholder's bytes,
     /// as wide as the box; the placeholder's own zero-width cluster is left out, so no stop
-    /// falls between the box and its bytes. Everything else is as [`Line::of`].
+    /// falls between the box and its bytes. A box uses the direction of its placeholder's run,
+    /// even when wrapping moves the placeholder to another line. If there is no run for the
+    /// placeholder, the box uses the layout's base direction. Everything else is as [`Line::of`].
     pub(crate) fn of_items(
         line: &parley::Line<'_, Brush>,
         scale: f32,
         placeholders: &[Range<usize>],
+        layout: &Layout<Brush>,
     ) -> Self {
         let metrics = line.metrics();
         let mut x = metrics.offset + metrics.inline_min_coord;
@@ -130,10 +134,18 @@ impl Line {
                     0.0
                 };
                 if let Some(p) = usize::try_from(b.id).ok().and_then(|k| placeholders.get(k)) {
+                    let contains_placeholder =
+                        |run: &parley::Run<'_, Brush>| run.text_range().contains(&p.start);
                     let rtl = line
                         .runs()
-                        .find(|run| run.text_range().contains(&p.start))
-                        .is_some_and(|run| run.is_rtl());
+                        .find(contains_placeholder)
+                        .or_else(|| {
+                            layout
+                                .lines()
+                                .flat_map(|line| line.runs())
+                                .find(contains_placeholder)
+                        })
+                        .map_or(layout.is_rtl(), |run| run.is_rtl());
                     cells.push(Cell {
                         bytes: p.clone(),
                         span: x / scale..(x + w) / scale,
@@ -212,27 +224,55 @@ impl Line {
     }
 
     /// The places a caret can stand on the line, left to right by x, one for each distinct x:
-    /// the left edge of the first cell and the right edge of every cell, a stop shared by two
-    /// cells at one x (the seam of a change of direction, a cell with no width) counted once and
-    /// given as the earlier cell's right edge. Cells that start at or after `limit` (a line break)
-    /// are left out. What the arrow keys visit.
+    /// the left edge of the first cell and the right edge of every cell. If adjoining edges
+    /// have different offsets at the same x, the next cell's left edge can supply a missing
+    /// offset when the earlier offset has another edge. Cells that start at or after `limit`
+    /// (a line break) are left out. What the arrow keys visit.
     pub(crate) fn positions(&self, limit: usize) -> Vec<(f32, Stop)> {
+        const SAME_X: f32 = 0.005;
         let mut out: Vec<(f32, Stop)> = Vec::new();
-        let mut put = |x: f32, stop: Stop| {
-            if out.last().is_none_or(|(px, _)| (x - px).abs() > 0.005) {
-                out.push((x, stop));
+        let mut alternatives = Vec::new();
+        let mut suppressed = HashSet::new();
+        for cell in self.cells.iter().filter(|c| c.bytes.start < limit) {
+            let left = cell.edge(true);
+            if let Some(&(x, stop)) = out.last() {
+                if left.byte != stop.byte && (x - cell.span.start).abs() <= SAME_X {
+                    alternatives.push((out.len() - 1, left));
+                }
+            } else {
+                out.push((cell.span.start, left));
             }
-        };
-        for (i, cell) in self
-            .cells
-            .iter()
-            .filter(|c| c.bytes.start < limit)
-            .enumerate()
-        {
-            if i == 0 {
-                put(cell.span.start, cell.edge(true));
+            let right = cell.edge(false);
+            if out
+                .last()
+                .is_none_or(|(x, _)| (cell.span.end - x).abs() > SAME_X)
+            {
+                out.push((cell.span.end, right));
+            } else {
+                suppressed.insert(right.byte);
             }
-            put(cell.span.end, cell.edge(false));
+        }
+        if !alternatives.is_empty() {
+            // Count the offsets visited by the walk. An offset with a suppressed edge can
+            // also make room for an unvisited offset at a seam.
+            let mut counts = HashMap::<usize, usize>::new();
+            for (_, stop) in &out {
+                *counts.entry(stop.byte).or_default() += 1;
+            }
+            for (index, alternative) in alternatives {
+                let stop = &mut out[index].1;
+                if counts
+                    .get(&alternative.byte)
+                    .is_none_or(|&count| count == 0)
+                    && let Some(count) = counts
+                        .get_mut(&stop.byte)
+                        .filter(|count| **count > 1 || suppressed.contains(&stop.byte))
+                {
+                    *count -= 1;
+                    counts.insert(alternative.byte, 1);
+                    *stop = alternative;
+                }
+            }
         }
         out
     }
@@ -319,5 +359,47 @@ impl TextField {
             self.anchor = self.caret;
         }
         self.seal_if_moved(from);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn single_direction_lines_keep_their_original_visual_stops() {
+        for rtl in [false, true] {
+            // Include a zero-width cell at a visual edge and another between advancing cells.
+            let spans = [0.0..0.0, 0.0..8.0, 8.0..8.0, 8.0..16.0];
+            let cells = spans
+                .into_iter()
+                .enumerate()
+                .map(|(i, span)| {
+                    let start = if rtl { 3 - i } else { i };
+                    Cell {
+                        bytes: start..start + 1,
+                        span,
+                        rtl,
+                    }
+                })
+                .collect();
+            let line = Line { cells, width: 16.0 };
+            for limit in 0..=4 {
+                let mut expected: Vec<_> = line
+                    .cells
+                    .iter()
+                    .filter(|cell| cell.bytes.start < limit)
+                    .enumerate()
+                    .flat_map(|(i, cell)| {
+                        (i == 0)
+                            .then(|| (cell.span.start, cell.edge(true)))
+                            .into_iter()
+                            .chain(std::iter::once((cell.span.end, cell.edge(false))))
+                    })
+                    .collect();
+                expected.dedup_by(|later, earlier| later.0 == earlier.0);
+                assert_eq!(line.positions(limit), expected, "RTL {rtl}, limit {limit}");
+            }
+        }
     }
 }

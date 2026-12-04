@@ -55,7 +55,7 @@ The example draws these itself from boxes, lines and text.
 - Tooltips on controls. `overlay::Bubble::tip` draws a bubble, but nothing places it by a control
   or times it; Purge gives its icon buttons tooltips. None is drawn here.
 - A navigation rail with icons, counts and badges.
-- A title bar with a pill in it.
+- A title bar with a pill in it. The search's list under the pill is closed by TK23 (`search`: results, actions, footer, empty state); the pill's round ends and the keycaps inside it are not (the optional slice D).
 - A command bar, or an overflow button.
 - Cards and dividers.
 - Chips (Safe, Likely, Restorable and so on).
@@ -64,7 +64,7 @@ The example draws these itself from boxes, lines and text.
 - A determinate ring. `Painter::arc` draws it, but there is no widget.
 - A bar split into several colours (the verdict bar).
 - A small size bar inside a list cell.
-- A timeline strip.
+- A timeline strip. Closed by TK22: `timeline` ([features/tk22-timeline-strip.md](features/tk22-timeline-strip.md)); the example's own hand-drawn strip is left as it was.
 - The program tile with an initial.
 - Wrapping a path at a backslash. The paths and commands in the details cards are `seltext` with
   `Wrap::Anywhere`: a word too wide for the card breaks where the card ends, which can be inside

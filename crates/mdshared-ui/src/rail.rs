@@ -33,6 +33,14 @@
 //! and icons are the palette's `text`, so they keep their contrast over whatever the caller's
 //! background is, as long as it is one the palette's `text` reads on.
 //!
+//! The rest of the mockup's look is opt-in on [`Look`], each off by default so that the default
+//! look draws as it always did: the icon's inset ([`Look::icon_inset`]), the space above the
+//! first row ([`Look::pad_top`]), a hover that is the text colour laid over what is beneath
+//! with an outline under high contrast ([`Look::translucent_hover`]), a contrast floor for muted
+//! text ([`Look::muted_floor`]), the rule's and the pill's measures ([`Look::rule_inset`],
+//! [`Look::pill_h`], [`Look::count_text`], [`Look::fold_icon`]) and a tip on a labelled
+//! expanded row ([`Look::tips_expanded`]).
+//!
 //! A collapsed rail draws no labels. [`Rail::tip`] then gives what a tooltip beside an icon says
 //! (the label, the shortcut and the rectangle to anchor on) for the row under the pointer or on
 //! the keyboard ([`Rail::tip_shown`]); [`Tip::place`] hands it to
@@ -52,8 +60,9 @@ use crate::anim::{Animator, AsId, Id, fluent};
 use crate::controls::display::{
     Badge as Pill, BadgeSize, badge_corner, badge_width_sized, draw_badge_sized,
 };
+use crate::cover::contrast;
 use crate::focus::draw_ring;
-use crate::gfx::{Along, Face, Painter, Rect, Rgb};
+use crate::gfx::{Along, Face, Painter, Rect, Rgb, mix};
 use crate::glyph;
 use crate::keys::KeyName;
 use crate::overlay::{Bubble, ShortcutTip, Side};
@@ -87,6 +96,8 @@ pub enum Background {
 /// The defaults are the shell's: 200 wide with labels, 64 with icons only, rows 36 high with a
 /// radius of 6, 8 from the rail's edges. A value that is NaN, infinite or negative (zero, for the
 /// row height and the text size) is replaced by its default wherever it is read.
+/// Build with `..Look::default()`, or with `Look::default()` and the `with_*` builders: fields
+/// will be added.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Look {
     /// The width of an expanded rail, with labels.
@@ -130,6 +141,50 @@ pub struct Look {
     /// plain muted text as the mockup has it. Off by default. An accent count is a filled pill
     /// either way.
     pub count_pill: bool,
+    /// How far in from a row's leading edge an expanded row's icon starts (the mockup's 12 with a
+    /// 16 icon, which puts its centre 20 in). `None` (the default) keeps the icon's centre where
+    /// a collapsed row has it, half the narrow measure less the padding (24), so it does not
+    /// move between the states; with `Some(inset)` it sits `inset` in while labels show, and the
+    /// label follows it by 12 as before. A collapsed row (or one on its way, below half way) is
+    /// not changed. Unusable numbers are `None`.
+    pub icon_inset: Option<f32>,
+    /// The space above the first row, where the sides and the foot keep [`Look::pad`] (the
+    /// mockup pads the rail 4 above and 8 around). `None` (the default) is [`Look::pad`]. This
+    /// moves the head rows' places in [`Rail::layout`], so hits and accessibility bounds follow.
+    pub pad_top: Option<f32>,
+    /// A hovered or held row is drawn as the text colour laid over whatever is beneath (6 % for a
+    /// hover, 10 % held; the mockup's `color-mix(text 6%, transparent)`), so a wash shows through
+    /// it, not as the palette's opaque `hover` and `press`. Under a contrast palette (or with
+    /// [`Look::high_contrast`]), where so faint a tint would not show, the row is outlined in
+    /// the palette's accent (the system's Highlight) and not filled. Off by default.
+    pub translucent_hover: bool,
+    /// The least contrast, as a ratio (4.5 is WCAG AA for text), that the muted text (a muted
+    /// count and the collapse row) keeps against what it lies on: the background where the row is,
+    /// then the hover or selection fill. Text that already reads is left as the palette has it;
+    /// text that does not is lifted toward the palette's `text`, in twentieths, only as far as it
+    /// needs. With [`Background::None`] what lies beneath is taken to be the palette's `title`
+    /// (the window's own colour for a rail, as in the mockup). `None` (the default) leaves the
+    /// muted ink as it is. A number that is not finite is `None`.
+    pub muted_floor: Option<f32>,
+    /// The accent rule's inset from the row's top and from its bottom (the mockup's 9 on a 36
+    /// row, an 18 high rule). `None` (the default) is the rule 16 high, centred. Its width is
+    /// [`Look::rule`].
+    pub rule_inset: Option<f32>,
+    /// The height of an accent count's pill (the mockup's 16). `None` (the default) is the
+    /// toolkit's badge. With `Some(h)` the pill is `h` high and round, its width the count's
+    /// text and 6 either side (at least `h`, rounded to whole pixels), set 12 in from the row's
+    /// right edge as a muted count is; the framed pill of [`Look::count_pill`] is not changed.
+    pub pill_h: Option<f32>,
+    /// The size of a count's text: a muted count and a pill made by [`Look::pill_h`] (the
+    /// mockup's 11.5). `None` (the default) is [`Look::text`] less 1.5.
+    pub count_text: Option<f32>,
+    /// The size of the collapse row's glyph (the mockup's 15). `None` (the default) is
+    /// [`Look::icon`]. Its label follows it by 12.
+    pub fold_icon: Option<f32>,
+    /// An expanded rail also gives a tip for a labelled row ([`Rail::tip`]): the label and the
+    /// shortcut, as the mockup's `title` "Programs (Ctrl+1)". A collapsed rail's tip is not
+    /// changed. Off by default: an expanded rail has no tip.
+    pub tips_expanded: bool,
 }
 
 impl Default for Look {
@@ -150,16 +205,83 @@ impl Default for Look {
             fold_muted: true,
             collapsed_badges: false,
             count_pill: false,
+            icon_inset: None,
+            pad_top: None,
+            translucent_hover: false,
+            muted_floor: None,
+            rule_inset: None,
+            pill_h: None,
+            count_text: None,
+            fold_icon: None,
+            tips_expanded: false,
         }
     }
 }
 
 impl Look {
+    /// The icon of an expanded row starts `inset` in from the row's edge: see
+    /// [`Look::icon_inset`].
+    pub fn with_icon_inset(mut self, inset: f32) -> Look {
+        self.icon_inset = Some(inset);
+        self
+    }
+
+    /// The space above the first row: see [`Look::pad_top`].
+    pub fn with_pad_top(mut self, pad: f32) -> Look {
+        self.pad_top = Some(pad);
+        self
+    }
+
+    /// Hover and press laid over what is beneath, outlined under high contrast: see
+    /// [`Look::translucent_hover`].
+    pub fn with_translucent_hover(mut self) -> Look {
+        self.translucent_hover = true;
+        self
+    }
+
+    /// Keeps muted text at `ratio` against what it lies on: see [`Look::muted_floor`].
+    pub fn with_muted_floor(mut self, ratio: f32) -> Look {
+        self.muted_floor = Some(ratio);
+        self
+    }
+
+    /// The accent rule's inset from the row's top and bottom: see [`Look::rule_inset`].
+    pub fn with_rule_inset(mut self, inset: f32) -> Look {
+        self.rule_inset = Some(inset);
+        self
+    }
+
+    /// The height of an accent count's pill: see [`Look::pill_h`].
+    pub fn with_pill_h(mut self, h: f32) -> Look {
+        self.pill_h = Some(h);
+        self
+    }
+
+    /// The size of a count's text: see [`Look::count_text`].
+    pub fn with_count_text(mut self, size: f32) -> Look {
+        self.count_text = Some(size);
+        self
+    }
+
+    /// The size of the collapse row's glyph: see [`Look::fold_icon`].
+    pub fn with_fold_icon(mut self, size: f32) -> Look {
+        self.fold_icon = Some(size);
+        self
+    }
+
+    /// An expanded rail gives a tip for a labelled row: see [`Look::tips_expanded`].
+    pub fn with_tips_expanded(mut self) -> Look {
+        self.tips_expanded = true;
+        self
+    }
+
     /// This look with every unusable number replaced by its default.
     fn clean(self) -> Look {
         let d = Look::default();
         let ok = |v: f32, d: f32| if v.is_finite() && v >= 0.0 { v } else { d };
         let pos = |v: f32, d: f32| if v.is_finite() && v > 0.0 { v } else { d };
+        let some_ok = |v: Option<f32>| v.filter(|v| v.is_finite() && *v >= 0.0);
+        let some_pos = |v: Option<f32>| v.filter(|v| v.is_finite() && *v > 0.0);
         Look {
             wide: ok(self.wide, d.wide),
             narrow: ok(self.narrow, d.narrow),
@@ -176,8 +298,67 @@ impl Look {
             fold_muted: self.fold_muted,
             collapsed_badges: self.collapsed_badges,
             count_pill: self.count_pill,
+            icon_inset: some_ok(self.icon_inset),
+            pad_top: some_ok(self.pad_top),
+            translucent_hover: self.translucent_hover,
+            muted_floor: some_pos(self.muted_floor),
+            rule_inset: some_ok(self.rule_inset),
+            pill_h: some_pos(self.pill_h),
+            count_text: some_pos(self.count_text),
+            fold_icon: some_pos(self.fold_icon),
+            tips_expanded: self.tips_expanded,
         }
     }
+}
+
+/// What lies behind text in `row`: the caller's background at the row's top and at its bottom
+/// (a wash differs between them), under the selected row's fill, or the hover or press fill
+/// (a tint of the text colour over the background when [`Look::translucent_hover`], the
+/// palette's own fill when not, the background itself under an outline).
+#[allow(clippy::too_many_arguments)] // a row's place and every thing that decides its fill
+fn row_grounds(
+    pal: &Palette,
+    look: &Look,
+    area: Rect,
+    row: Rect,
+    selected_fill: Rgb,
+    selected: bool,
+    hot: Option<bool>,
+    strong: bool,
+) -> [Rgb; 2] {
+    let at = |y: f32| match look.background {
+        Background::None => pal.title,
+        Background::Flat(c) => c,
+        Background::Wash { top, bottom } => {
+            mix(top, bottom, ((y - area.y) / area.h).clamp(0.0, 1.0))
+        }
+    };
+    [row.y, row.bottom()].map(|y| {
+        let ground = at(y);
+        match hot {
+            _ if selected => selected_fill,
+            None => ground,
+            Some(held) if look.translucent_hover => {
+                if strong || look.high_contrast {
+                    ground
+                } else {
+                    mix(ground, pal.text, if held { 0.10 } else { 0.06 })
+                }
+            }
+            Some(true) => pal.press,
+            Some(false) => pal.hover,
+        }
+    })
+}
+
+/// `base` as it is when it reads at `floor` against both `grounds`, else lifted toward `toward`
+/// in twentieths only as far as it needs (`toward` itself at most). No floor leaves it.
+fn lifted(base: Rgb, toward: Rgb, grounds: [Rgb; 2], floor: Option<f32>) -> Rgb {
+    let Some(floor) = floor else { return base };
+    (0..=20)
+        .map(|i| mix(base, toward, i as f32 / 20.0))
+        .find(|c| grounds.iter().all(|g| contrast(*c, *g) >= floor))
+        .unwrap_or(toward)
 }
 
 /// A count on a row: muted, or filled with the accent (a run that is live).
@@ -268,6 +449,7 @@ impl Item {
 }
 
 /// What an event did to a rail.
+#[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Outcome {
     /// The event was not for the rail, or did nothing: leave it to whoever else wants it.
@@ -502,7 +684,7 @@ impl Rail {
         let w = (area.w - 2.0 * look.pad).max(0.0);
         let x = area.x + look.pad;
         let mut rects = vec![Rect::default(); n];
-        let mut y = area.y + look.pad;
+        let mut y = area.y + look.pad_top.unwrap_or(look.pad);
         for r in rects.iter_mut().take(head) {
             *r = Rect::new(x, y, w, look.row_h);
             y += look.row_h + look.gap;
@@ -633,9 +815,25 @@ impl Rail {
     /// The tooltip of the row `id` while the rail is collapsed: its label, shortcut and anchor.
     /// An expanded rail shows its labels itself and has no tip, and neither does an id that is
     /// not a row's.
+    ///
+    /// With [`Look::tips_expanded`] an expanded rail gives a tip too, for an item whose label is
+    /// not empty (the mockup's `title`, "Programs (Ctrl+1)"): the label as it is, with no count
+    /// (the row shows its own) and the shortcut, anchored as a collapsed row's is. The collapse
+    /// row has none then (its words are on the row), and neither has an item with no label.
     pub fn tip(&self, area: Rect, look: &Look, id: u32) -> Option<Tip> {
         if !self.collapsed {
-            return None;
+            if !look.tips_expanded {
+                return None;
+            }
+            let k = self.index_of(id)?;
+            let it = self.items.get(k).filter(|it| !it.label.trim().is_empty())?;
+            let row = self.layout(area, look)[k];
+            return Some(Tip {
+                id,
+                label: it.label.clone(),
+                shortcut: it.shortcut.clone(),
+                anchor: Rect::new(row.x, row.y, (area.right() - row.x).max(row.w), row.h),
+            });
         }
         let k = self.index_of(id)?;
         let row = self.layout(area, look)[k];
@@ -661,8 +859,8 @@ impl Rail {
     }
 
     /// The tip to show now: that of the row under the pointer, else of the row the keyboard is
-    /// on, so a collapsed row names itself on hover and on focus. `None` when expanded or when
-    /// neither is on a row.
+    /// on, so a collapsed row names itself on hover and on focus. `None` when expanded (unless
+    /// [`Look::tips_expanded`] and the row has a label) or when neither is on a row.
     pub fn tip_shown(&self, area: Rect, look: &Look) -> Option<Tip> {
         self.hovered
             .or(self.focused)
@@ -706,10 +904,19 @@ impl Rail {
         for (k, row) in self.layout(area, &look).into_iter().enumerate() {
             let Some(id) = self.id_at(k) else { break };
             let selected = self.selected == Some(id);
+            let hot = if self.pressed == Some(id) {
+                Some(true)
+            } else {
+                (self.hovered == Some(id)).then_some(false)
+            };
+            let grounds = row_grounds(pal, &look, area, row, fill, selected, hot, strong);
             let (face, colour) = if selected {
                 (Face::Semibold, ink)
             } else if id == COLLAPSE && look.fold_muted {
-                (Face::Ui, pal.muted)
+                (
+                    Face::Ui,
+                    lifted(pal.muted, pal.text, grounds, look.muted_floor),
+                )
             } else {
                 (Face::Ui, pal.text)
             };
@@ -723,20 +930,41 @@ impl Rail {
                 } else {
                     (row.x, pal.accent)
                 };
-                let rule = Rect::new(x, row.cy() - 8.0, look.rule, 16.0);
+                let rule = match look.rule_inset {
+                    Some(v) => Rect::new(x, row.y + v, look.rule, (row.h - 2.0 * v).max(0.0)),
+                    None => Rect::new(x, row.cy() - 8.0, look.rule, 16.0),
+                };
                 p.rbox(rule, look.rule / 2.0, c);
-            } else if self.pressed == Some(id) {
-                p.rbox(row, look.radius, pal.press);
-            } else if self.hovered == Some(id) {
-                p.rbox(row, look.radius, pal.hover);
+            } else if let Some(held) = hot {
+                if look.translucent_hover {
+                    if strong || look.high_contrast {
+                        let outline = crate::focus::rounded_rect(row.inset(0.5), look.radius);
+                        p.stroke_path(&outline, 1.0, pal.accent, 1.0);
+                    } else {
+                        let a = if held { 0.10 } else { 0.06 };
+                        p.rbox_a(row, look.radius, pal.text, a);
+                    }
+                } else {
+                    p.rbox(row, look.radius, if held { pal.press } else { pal.hover });
+                }
             }
-            // The icon's centre is the same in both states: half the collapsed row's width.
+            // The icon's centre is the same in both states: half the collapsed row's width,
+            // unless the caller asked for the mockup's inset while labels show.
             let cx = row.x + (look.narrow - 2.0 * look.pad).max(0.0) / 2.0;
+            let size = if id == COLLAPSE {
+                look.fold_icon.unwrap_or(look.icon)
+            } else {
+                look.icon
+            };
+            let cx = match look.icon_inset {
+                Some(inset) if labels => row.x + inset + size / 2.0,
+                _ => cx,
+            };
             let glyph = match self.items.get(k) {
                 Some(it) => it.glyph,
                 None => glyph::SIDEBAR,
             };
-            p.icon(glyph, look.icon, cx, row.cy(), colour);
+            p.icon(glyph, size, cx, row.cy(), colour);
             let badge = self.items.get(k).and_then(|it| it.badge);
             let invert = selected && strong && badge.is_some_and(|b| b.filled);
             let (bpal, bfilled) = if invert {
@@ -745,10 +973,27 @@ impl Rail {
                 (pal, badge.is_some_and(|b| b.filled))
             };
             if labels {
-                let x = cx + look.icon / 2.0 + 12.0;
+                let x = cx + size / 2.0 + 12.0;
                 let mut right = row.right() - 10.0;
+                let count_size = look.count_text.unwrap_or(look.text - 1.5);
                 if let Some(b) = badge {
-                    if b.filled || look.count_pill {
+                    if let (true, Some(h)) = (b.filled, look.pill_h) {
+                        let text = mdshared_app::fmt::count(b.count);
+                        let w = (p.measure(Face::Semibold, count_size, &text) + 12.0)
+                            .max(h)
+                            .round();
+                        let pill =
+                            Rect::new(row.right() - 12.0 - w, (row.cy() - h / 2.0).round(), w, h);
+                        let ink = if bfilled {
+                            p.rbox(pill, h / 2.0, bpal.accent);
+                            bpal.on_accent
+                        } else {
+                            p.frame(pill, h / 2.0, bpal.field, bpal.line);
+                            bpal.text
+                        };
+                        p.text_center(Face::Semibold, count_size, pill, &text, ink);
+                        right = pill.x - 8.0;
+                    } else if b.filled || look.count_pill {
                         let size = BadgeSize::Normal;
                         let count = Pill::Count(b.count);
                         let w = badge_width_sized(p, count, size);
@@ -760,11 +1005,22 @@ impl Rail {
                         // The mockup's muted count: plain text whose right edge is on the
                         // row's padding, so counts of any width end on one line.
                         let text = mdshared_app::fmt::count(b.count);
-                        let size = look.text - 1.5;
-                        let w = p.measure(Face::Ui, size, &text);
-                        let tone = if selected && strong { ink } else { pal.muted };
+                        let w = p.measure(Face::Ui, count_size, &text);
+                        let tone = if selected && strong {
+                            ink
+                        } else {
+                            lifted(pal.muted, pal.text, grounds, look.muted_floor)
+                        };
                         let edge = row.right() - 12.0;
-                        p.text(Face::Ui, size, edge - w, row.cy(), &text, tone, w + 2.0);
+                        p.text(
+                            Face::Ui,
+                            count_size,
+                            edge - w,
+                            row.cy(),
+                            &text,
+                            tone,
+                            w + 2.0,
+                        );
                         right = edge - w - 8.0;
                     }
                 }
@@ -901,3 +1157,7 @@ pub struct RailNodes {
 #[cfg(test)]
 #[path = "rail_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "rail_looks_tests.rs"]
+mod looks_tests;

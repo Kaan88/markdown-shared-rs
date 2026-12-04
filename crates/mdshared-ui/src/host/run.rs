@@ -16,13 +16,14 @@ use winit::window::{ResizeDirection, Window, WindowId};
 use super::child_focus::ChildFocus;
 use super::children::{Children, Plan};
 use super::cx::{Cx, Shared};
+use super::file_drop::{DropBatch, read_point};
 use super::frame::{
     Damage, Deadlines, Release, Visibility, let_go, minimized, next_wake, present, wants_frame,
 };
 use super::input::{
     Clicks, Held, button, clean_scale, click_slop, count_press, key, logical, wheel,
 };
-use super::presents::Sent;
+use super::presents::{Presents, Sent};
 use super::timers::NamedTimers;
 use super::{App, Button, Config, Event, Proxy, Wake};
 use crate::anim::Animator;
@@ -75,6 +76,8 @@ struct Host<A: App> {
     snap_sent: Option<Option<Rect>>,
     /// The loop asked the window for a redraw and has not had it yet.
     requested: bool,
+    /// The files of the drop that is arriving ([`Config::file_drop_points`]).
+    drops: DropBatch,
     #[cfg(all(feature = "a11y", windows))]
     access: Shared11y,
 }
@@ -176,6 +179,7 @@ pub fn run<A: App>(config: Config, app: A) -> Result<(), winit::error::EventLoop
         double_click_size: platform::double_click_size(),
         snap_sent: None,
         requested: false,
+        drops: DropBatch::default(),
         #[cfg(all(feature = "a11y", windows))]
         access,
     };
@@ -278,6 +282,12 @@ pub(super) fn paint_regions(
     }
 }
 
+/// Numbers a draw request even if it clips away, so a caller waiting for it gets a report.
+/// An expose with no draw request can repeat the bitmap without taking a new number.
+pub(super) fn begin_damage(presents: &mut Presents, damage: &Damage) -> Option<u64> {
+    (!damage.is_empty()).then(|| presents.begin())
+}
+
 /// One frame's order: draw every damage piece, work out the children's changes (`plan`), put
 /// this frame's pixels for what those changes uncover and cover on screen (`reveal`, only when
 /// the plan has any), move the children (`place`), then present the damage as always.
@@ -304,7 +314,7 @@ pub(super) fn draw_place_present<S, R>(
 ) -> R {
     draw(state, bmp);
     let plan = plan(state);
-    if !plan.reveal.rects.is_empty() {
+    if !plan.reveal.is_empty() {
         reveal(state, &plan, bmp);
     }
     place(state, plan);
@@ -749,18 +759,19 @@ impl<A: App> Host<A> {
         }
         let scale = self.st.scale;
         let damage = self.st.damage.take();
+        let Some(id) = begin_damage(&mut self.st.presents, &damage) else {
+            return;
+        };
         let Some(union) = damage.device(scale, w, h) else {
             // The damage fell wholly outside the window: nothing is drawn or presented, but
             // `after` kept the tree for one, so it is built now. The frame still has its number
             // and says it presented nothing, so a caller waiting on it is not left waiting.
-            let id = self.st.presents.begin();
             self.report(id, Sent::Nothing, None, false, now);
             if self.st.touched {
                 self.refresh_tree(false);
             }
             return;
         };
-        let id = self.st.presents.begin();
         let pieces = if damage.collects() {
             damage.pieces(scale, w, h)
         } else {
@@ -1043,6 +1054,16 @@ impl<A: App> Host<A> {
                 event.repeat,
             ),
             WindowEvent::Ime(ime) => return self.st.ime.event(ime),
+            WindowEvent::DroppedFile(path) if self.config.file_drop_points => {
+                // Kept until the turn ends; the point is read for the first file only.
+                #[cfg(windows)]
+                let handle = hwnd(&window);
+                #[cfg(not(windows))]
+                let handle = None;
+                self.drops
+                    .push(path, || read_point(handle, f64::from(scale)));
+                return None;
+            }
             event => return file_event(event),
         })
     }
@@ -1248,6 +1269,10 @@ impl<A: App> ApplicationHandler<Wake<A::Message>> for Host<A> {
         // A show asked for from a draw (where `after` does not run) is done here.
         if std::mem::take(&mut self.st.show) {
             self.show(now);
+        }
+        // The files of a drop that came in this turn go to the application as one event.
+        if let Some(drop) = self.drops.take() {
+            self.call(now, |app, cx| app.event(cx, Event::FilesDropped(drop)));
         }
         let hidden = self.st.vis.hidden();
         let due = self.st.deadlines.take_due(now, hidden);

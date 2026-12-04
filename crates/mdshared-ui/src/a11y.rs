@@ -161,6 +161,10 @@ pub use popup::*;
 mod treemap;
 pub use treemap::*;
 
+#[path = "a11y_search.rs"]
+mod search_nodes;
+pub use search_nodes::*;
+
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
@@ -640,6 +644,13 @@ pub fn menu_button(label: &str, author: &str, r: Rect, open: bool, disabled: boo
         n.add_action(Action::Collapse);
     }
     n
+}
+
+/// A picture that is described rather than operated: a stacked bar (`controls::stackbar`),
+/// named by `label`, which a caller makes with `stackbar::describe`. It has no value and no
+/// children, so a reader says the label and the bar is not a stop.
+pub fn image(label: &str, author: &str, r: Rect) -> Node {
+    named(Role::Image, label, author, r)
 }
 
 /// A progress bar (`slider::draw_progress`): UIA RangeValue from 0 to 100. `None` is an

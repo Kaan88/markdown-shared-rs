@@ -20,9 +20,16 @@
 //! glyphs would be the wrong size; ask [`RichLayouts`](super::RichLayouts) again at the scale
 //! being drawn at).
 //!
+//! A block made by [`RichLayouts::compose`](super::RichLayouts::compose) has the input method's
+//! preedit in its text, so the passes above draw it as text (in the run it stands in, selection
+//! and caret in the document's offsets); [`draw_composition`] adds what marks it: a thin
+//! underline under the whole preedit and a thick one under the clause the input method selects,
+//! which [`draw`] does after the text. A caller that draws the passes itself calls it after
+//! [`draw_text`].
+//!
 //! Deliberately not here: spelling squiggles (the caller draws them with
-//! [`Painter::wavy_underline`] from [`RichBlock::range_rects`] and [`LineMetrics`]), the images,
-//! the blink (the caller says whether the caret shows) and the input method's preedit.
+//! [`Painter::wavy_underline`] from [`RichBlock::range_rects`] and [`LineMetrics`]), the images
+//! and the blink (the caller says whether the caret shows).
 
 use super::Ink;
 use super::geometry::{Caret, RichBlock};
@@ -44,18 +51,31 @@ pub struct BlockColors {
     pub selection: Rgb,
     /// The caret.
     pub caret: Rgb,
+    /// The underline of the input method's preedit ([`draw_composition`]).
+    pub preedit: Rgb,
 }
 
 impl BlockColors {
-    /// These two colours.
+    /// These two colours, with the caret's colour for the preedit's underline too (change it
+    /// with [`with_preedit`](Self::with_preedit)).
     pub fn new(selection: Rgb, caret: Rgb) -> Self {
-        Self { selection, caret }
+        Self {
+            selection,
+            caret,
+            preedit: caret,
+        }
     }
 
-    /// The palette's selection colour and its text colour for the caret, as the toolkit's text
-    /// fields use them.
+    /// The palette's selection colour and its text colour for the caret and the preedit's
+    /// underline, as the toolkit's text fields use them.
     pub fn from_palette(pal: &Palette) -> Self {
         Self::new(pal.selection, pal.text)
+    }
+
+    /// These colours with `preedit` as the underline of the input method's preedit.
+    pub fn with_preedit(mut self, preedit: Rgb) -> Self {
+        self.preedit = preedit;
+        self
     }
 }
 
@@ -311,7 +331,7 @@ pub fn draw_box_selection(
     let Some(f) = Frame::of(p, block, x, y) else {
         return;
     };
-    for b in &block.boxes {
+    for b in block.boxes() {
         if selection
             .iter()
             .any(|r| r.start <= b.at && b.at + 3 <= r.end)
@@ -321,7 +341,52 @@ pub fn draw_box_selection(
     }
 }
 
-/// All three passes for a block with no inline images: [`draw_back`], [`draw_text`], then the
+/// The marks of the input method's preedit on a block made by
+/// [`RichLayouts::compose`](super::RichLayouts::compose): a thin underline (a logical pixel,
+/// at least one device pixel) under the whole preedit and, where the input method selects a
+/// clause, a thick one (two logical pixels) under that, in `colors.preedit`, on the font's
+/// underline position held inside the line box, and across every line a wrapped preedit
+/// touches. Draws nothing for a block that is not composed or whose preedit is empty. Call it
+/// after [`draw_text`] and before [`draw_caret`].
+pub fn draw_composition(
+    p: &mut Painter<'_>,
+    block: &RichBlock,
+    x: f32,
+    y: f32,
+    colors: &BlockColors,
+) {
+    let (Some(f), Some(c)) = (Frame::of(p, block, x, y), &block.composed) else {
+        return;
+    };
+    let thin = (f.scale.round() as i32).max(1);
+    let thick = ((2.0 * f.scale).round() as i32).max(thin + 1);
+    let mut underline = |range: Range<usize>, size: i32| {
+        pieces(block, range, false, |s| {
+            let line = &block.lines[s.line];
+            let (floor, ceiling) = (f.dy(line.top), f.dy(line.top + line.height));
+            let base = f.y.saturating_add((line.baseline * f.scale).round() as i32);
+            let top = ((-s.underline.0).round() as i32)
+                .saturating_add(base)
+                .max(base.saturating_add(1));
+            let top = top.min(ceiling - size).max(floor);
+            p.fill_dev(
+                f.dx(s.x0),
+                top,
+                f.dx(s.x1),
+                (top + size).min(ceiling.max(top + 1)),
+                colors.preedit,
+                1.0,
+            );
+        });
+    };
+    underline(c.preedit(), thin);
+    if let Some(clause) = c.clause.clone() {
+        underline(clause, thick);
+    }
+}
+
+/// All three passes for a block with no inline images: [`draw_back`], [`draw_text`], the
+/// preedit's underline ([`draw_composition`], nothing for a block that is not composed), then the
 /// caret when one is given as `(caret, on)`. Returns the caret's rectangle as
 /// [`draw_caret`] does.
 pub fn draw(
@@ -335,5 +400,6 @@ pub fn draw(
 ) -> Option<Rect> {
     draw_back(p, block, x, y, colors, selection);
     draw_text(p, block, x, y);
+    draw_composition(p, block, x, y, colors);
     caret.map(|(c, on)| draw_caret(p, block, x, y, c, colors, on))
 }

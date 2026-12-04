@@ -193,13 +193,19 @@ fn reference(gfx: &mut Gfx, style: &BlockStyle, scale: f32) -> (f32, f32, f32, f
     }
 }
 
-/// How many bytes of line break end `line` (`\n` or `\r\n`), 0 when it ends in no break.
-fn break_len(line: &str) -> usize {
-    if line.ends_with("\r\n") {
-        2
-    } else {
-        usize::from(line.ends_with('\n'))
+/// Where the line's text ends, using the last logical cluster when Parley forced a break.
+fn content_end(line: &parley::Line<'_, Brush>, range: &Range<usize>) -> usize {
+    if line.break_reason() != parley::BreakReason::Explicit || range.is_empty() {
+        return range.end;
     }
+    let last = range.end - 1;
+    line.runs()
+        .find(|run| run.text_range().contains(&last))
+        .and_then(|run| run.clusters().last())
+        .filter(|cluster| cluster.is_hard_line_break())
+        .map_or(range.end, |cluster| {
+            cluster.text_range().start.max(range.start)
+        })
 }
 
 /// Shapes `text` at the wrap width `width` (logical px; infinity for none) and `scale`. The
@@ -245,7 +251,7 @@ pub(super) fn shape(gfx: &mut Gfx, width: f32, scale: f32, text: &BlockText<'_>)
         // of boxes alone has the range `usize::MAX..0`, and a box at the end of a line has its
         // placeholder in the next line's first run.
         let mut on_line: Option<Range<usize>> = None;
-        let line_cells = Line::of_items(&line, scale, &placeholders);
+        let line_cells = Line::of_items(&line, scale, &placeholders, &layout);
         let left = (m.offset + m.inline_min_coord) / scale;
         for item in line.items() {
             let PositionedLayoutItem::InlineBox(b) = item else {
@@ -273,8 +279,7 @@ pub(super) fn shape(gfx: &mut Gfx, width: f32, scale: f32, text: &BlockText<'_>)
         // The lines tile the text: one that starts inside the box bytes the line before took
         // starts where that one ends.
         range.start = range.start.max(before.min(range.end));
-        let own = text.text.get(range.clone()).unwrap_or("");
-        let content_end = range.end - break_len(own);
+        let content_end = content_end(&line, &range);
         right = right.max(line_cells.width);
         lines.push(LineMetrics {
             range,
@@ -297,6 +302,8 @@ pub(super) fn shape(gfx: &mut Gfx, width: f32, scale: f32, text: &BlockText<'_>)
     }
 
     let (ref_height, ref_baseline, ref_ascent, ref_descent) = reference(gfx, style, scale);
+    // Parley supplies and aligns the trailing empty line after a final hard break.
+    // Only a blank line made here uses this fallback alignment.
     let needs_blank = lines
         .last()
         .is_none_or(|l| l.content_end < l.range.end && l.range.end == text.text.len());
@@ -335,5 +342,6 @@ pub(super) fn shape(gfx: &mut Gfx, width: f32, scale: f32, text: &BlockText<'_>)
         width: right,
         reference: (ref_ascent, ref_descent),
         colours: style.colours(),
+        composed: None,
     }
 }

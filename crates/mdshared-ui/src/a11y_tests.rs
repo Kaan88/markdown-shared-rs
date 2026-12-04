@@ -497,6 +497,62 @@ fn a_plain_list_carries_the_size_of_the_set_its_items_need() {
 }
 
 #[test]
+fn a_checklist_item_carries_its_state_sentence_and_figure_in_its_name_and_the_basis_on_the_list() {
+    // Purge's recipe for a property grid used as a checklist (the grid has no nodes of its own):
+    // a plain list whose items are named "State: sentence, figure", and a description added to
+    // the list through `get_mut`.
+    let mut tree = Tree::new(id("W"));
+    tree.begin();
+    let rows = [
+        ("Expected", "Removes its program folder", "12 MB"),
+        (
+            "Note",
+            "Windows features it enabled are not Purge's to remove",
+            "",
+        ),
+    ];
+    let items = rows
+        .iter()
+        .enumerate()
+        .map(|(r, (state, sentence, figure))| Item {
+            key: r,
+            label: if figure.is_empty() {
+                format!("{state}: {sentence}")
+            } else {
+                format!("{state}: {sentence}, {figure}")
+            },
+            author: format!("Expect_{r}"),
+            bounds: None,
+        });
+    let l = plain_list(&mut tree, "What Purge expects", "ExpectList", None, items);
+    tree.get_mut(l)
+        .unwrap()
+        .set_description("from its record, estimate");
+    tree.get_mut(item_id(l, 0))
+        .unwrap()
+        .set_description("expected, 12 MB");
+    tree.add(tree.root(), window("W", 1.0, vec![l]));
+    let u = tree.end(tree.root());
+    assert_eq!(node(&u, l).description(), Some("from its record, estimate"));
+    let first = node(&u, item_id(l, 0));
+    assert_eq!(first.role(), Role::ListItem);
+    assert_eq!(
+        first.label(),
+        Some("Expected: Removes its program folder, 12 MB")
+    );
+    assert_eq!(first.description(), Some("expected, 12 MB"));
+    assert_eq!(first.position_in_set(), Some(0));
+    assert_eq!(node(&u, l).size_of_set(), Some(2));
+    let second = node(&u, item_id(l, 1));
+    assert_eq!(
+        second.label(),
+        Some("Note: Windows features it enabled are not Purge's to remove"),
+        "no trailing comma without a figure"
+    );
+    assert_eq!(second.position_in_set(), Some(1));
+}
+
+#[test]
 fn nan_and_infinities_give_numbers() {
     let nan = Rect::new(f32::NAN, f32::INFINITY, f32::NAN, f32::NEG_INFINITY);
     let b = bounds(nan);
@@ -858,6 +914,17 @@ fn clip_agrees_with_cutting_each_axis_on_its_own() {
         };
         assert_eq!(clip(r, a), want, "{r:?} in {a:?}");
     }
+}
+
+#[test]
+fn an_image_node_has_its_role_name_and_bounds_and_no_value() {
+    let r = Rect::new(4.0, 6.0, 200.0, 8.0);
+    let n = image("Scan: Safe 12 GB, Weak 1 GB", "ScanBar", r);
+    assert_eq!(n.role(), Role::Image);
+    assert_eq!(n.label(), Some("Scan: Safe 12 GB, Weak 1 GB"));
+    assert_eq!(n.numeric_value(), None);
+    assert_eq!(n.bounds(), Some(bounds(r)));
+    assert_eq!(image("", "", r).label(), None);
 }
 
 #[test]
