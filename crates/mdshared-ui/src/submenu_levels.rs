@@ -124,6 +124,31 @@ impl<T: Clone> Cascade<T> {
             .map_or(0, |m| (0..m.items.len()).filter(|&i| m.is_shown(i)).count())
     }
 
+    /// Lights row `row` of the menu at `level` and gives that level the keys, as an
+    /// assistive technology's request for the row needs (the accessibility tree, feature
+    /// `a11y`, names rows by their level and place). The submenus after `level` close, the rows
+    /// that opened the submenus up to `level` are lit again, the row is brought into view at the
+    /// next placement, and a change the pointer asked for that still waits is dropped. Then the
+    /// application acts as it would for the keyboard: [`key`](Self::key) with Enter chooses the
+    /// row, or opens its submenu and moves into it; Right opens the submenu only.
+    ///
+    /// Returns false, and changes nothing, for a level that is not open, a row past the last
+    /// one, a disabled row (a heading, a lazy row's placeholder) and a row a filter hides.
+    pub fn highlight(&mut self, level: usize, row: usize) -> bool {
+        let Some(menu) = self.menus.get(level) else {
+            return false;
+        };
+        if !menu.items.get(row).is_some_and(|i| i.enabled) || !menu.is_shown(row) {
+            return false;
+        }
+        self.pending = None;
+        self.close_after(level);
+        self.hold_path(level);
+        self.focus = level;
+        self.by_key = true;
+        self.menus[level].highlight(row)
+    }
+
     /// The node of the row at the end of `path`.
     fn node_at(&self, path: &[usize]) -> Option<&MarkedNode<T>> {
         let (&last, parents) = path.split_last()?;

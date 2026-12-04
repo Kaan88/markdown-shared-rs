@@ -309,6 +309,26 @@ impl<T: Clone> Menu<T> {
         !cache.1.split_whitespace().all(|w| label.contains(w))
     }
 
+    /// The part of the menu below its header: where a row can be hit, as
+    /// [`body_contains`](Self::body_contains) says for a point. For the accessibility tree, which
+    /// cuts each row's bounds to it.
+    #[cfg(feature = "a11y")]
+    pub(crate) fn body_rect(&self) -> Rect {
+        let head = self.header_h().min(self.rect.h.max(0.0));
+        Rect::new(
+            self.rect.x,
+            self.rect.y + head,
+            self.rect.w,
+            self.rect.h - head,
+        )
+    }
+
+    /// The hint the filter field shows while it is empty; empty without a filter.
+    #[cfg(feature = "a11y")]
+    pub(crate) fn filter_hint(&self) -> &str {
+        self.filter.as_ref().map_or("", |f| f.field.placeholder())
+    }
+
     /// Whether a point is in the menu below its header: where a row can be hit.
     pub(crate) fn body_contains(&self, x: f32, y: f32) -> bool {
         let head = self.header_h();

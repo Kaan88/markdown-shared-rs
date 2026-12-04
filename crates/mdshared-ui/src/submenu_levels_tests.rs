@@ -936,3 +936,116 @@ fn q7b_cascade_sheet() {
         }
     }
 }
+
+// ---- lighting a row by its level and place (for the accessibility tree) -----------------------
+
+/// New, Open recent (a.md, b.md), a disabled Export, Quit, placed at (100, 100).
+fn by_place() -> Cascade<u8> {
+    let mut c = Cascade::at(
+        vec![
+            Node::new(Item::new(1, "New")),
+            Node::submenu(
+                Item::new(2, "Open recent"),
+                vec![
+                    Node::new(Item::new(20, "a.md")),
+                    Node::new(Item::new(21, "b.md")),
+                ],
+            ),
+            Node::new(Item::new(3, "Export").enabled(false)),
+            Node::new(Item::new(4, "Quit")),
+        ],
+        100.0,
+        100.0,
+    );
+    place(&mut c, AREA);
+    c
+}
+
+#[test]
+fn highlight_then_enter_gives_what_a_click_on_that_row_gives() {
+    for (level, row) in [(0, 0), (0, 3), (1, 0), (1, 1)] {
+        let mut by_key = by_place();
+        let mut by_click = by_place();
+        // The submenu rows need their submenu open on both.
+        if level == 1 {
+            let (x, y) = on(&by_click, 0, 1);
+            by_click.click(x, y);
+            place(&mut by_click, AREA);
+            let (x, y) = on(&by_key, 0, 1);
+            by_key.click(x, y);
+            place(&mut by_key, AREA);
+        }
+        let (x, y) = on(&by_click, level, row);
+        let clicked = by_click.click(x, y);
+        assert!(by_key.highlight(level, row));
+        let keyed = press(&mut by_key, KeyName::Enter);
+        assert_eq!(keyed, clicked, "level {level} row {row}");
+        assert!(matches!(keyed, Outcome::Chosen(_)));
+    }
+}
+
+#[test]
+fn highlight_then_right_opens_the_submenu_and_moves_into_it() {
+    let mut c = by_place();
+    assert!(c.highlight(0, 1));
+    assert_eq!(c.depth(), 1);
+    assert_eq!(press(&mut c, KeyName::Right), Outcome::Changed);
+    assert_eq!(c.depth(), 2);
+    assert_eq!(c.path(), &[1]);
+    assert_eq!(c.focus(), 1);
+    assert!(c.menu(1).unwrap().hover.is_some());
+}
+
+#[test]
+fn highlight_closes_the_submenus_after_its_level_and_gives_that_level_the_keys() {
+    let mut c = by_place();
+    assert!(c.highlight(0, 1));
+    press(&mut c, KeyName::Right);
+    assert_eq!(c.depth(), 2);
+    assert!(c.highlight(0, 3));
+    assert_eq!(c.depth(), 1);
+    assert_eq!(c.focus(), 0);
+    assert_eq!(c.menu(0).unwrap().hover, Some(3));
+    // Lighting a row of the submenu keeps the row that opened it lit.
+    assert!(c.highlight(0, 1));
+    press(&mut c, KeyName::Right);
+    assert!(c.highlight(1, 1));
+    assert_eq!(c.depth(), 2);
+    assert_eq!(c.focus(), 1);
+    assert_eq!(c.menu(0).unwrap().hover, Some(1));
+    assert_eq!(c.menu(1).unwrap().hover, Some(1));
+}
+
+#[test]
+fn highlight_drops_a_change_the_pointer_still_waits_to_make() {
+    let mut c = by_place();
+    let now = Instant::now();
+    let (x, y) = on(&c, 0, 1);
+    c.pointer(x, y, now);
+    assert!(c.deadline().is_some());
+    assert!(c.highlight(0, 0));
+    assert!(c.deadline().is_none());
+    assert_eq!(c.menu(0).unwrap().hover, Some(0));
+}
+
+#[test]
+fn highlight_refuses_a_missing_level_row_a_disabled_row_and_a_hidden_row_and_changes_nothing() {
+    let mut c = by_place();
+    assert!(c.highlight(0, 1));
+    press(&mut c, KeyName::Right);
+    let before = (c.depth(), c.path().to_vec(), c.focus());
+    let hover = (c.menu(0).unwrap().hover, c.menu(1).unwrap().hover);
+    for (level, row) in [(2, 0), (usize::MAX, 0), (0, 99), (0, usize::MAX), (0, 2)] {
+        assert!(!c.highlight(level, row), "level {level} row {row}");
+    }
+    assert_eq!(before, (c.depth(), c.path().to_vec(), c.focus()));
+    assert_eq!(hover, (c.menu(0).unwrap().hover, c.menu(1).unwrap().hover));
+
+    // A row the filter hides, and the heading a query hides.
+    let mut f = move_to();
+    type_text(&mut f, "ar");
+    let hidden = (0..6).find(|&i| !f.menu(0).unwrap().is_shown(i)).unwrap();
+    assert!(!f.highlight(0, hidden));
+    let shown = (0..6).find(|&i| f.menu(0).unwrap().is_shown(i)).unwrap();
+    assert!(f.highlight(0, shown));
+}
