@@ -14,7 +14,7 @@ requests adding different features do not touch the same lines.
 - [animation.md](features/animation.md): Animation (`anim`), and the review's fixes
 - [astra-d-state-fixes.md](features/astra-d-state-fixes.md): Seven state bugs from a review: a card-image panic, popups and stale lists, a secret's history, disabled rows
 - [astra-minor-fixes.md](features/astra-minor-fixes.md): Review's minor findings (C13 to C17, D10 to D25): an overflow id, a huge glow mask, held keys, small state and drawing slips
-- [barbican-child-exposed-strip.md](features/barbican-child-exposed-strip.md): The strip a visible child uncovers by moving or shrinking is refreshed from the frame before the child moves (host present order)
+- [barbican-child-exposed-strip.md](features/barbican-child-exposed-strip.md): Windows children can opt in to refreshing exposed strips before a move or shrink
 - [barbican-child-present-order.md](features/barbican-child-present-order.md): A child leaving or entering its slot no longer shows the window's old pixels for a frame (host present order)
 - [barbican-k-b-field-underline-edge.md](features/barbican-k-b-field-underline-edge.md): A framed field's underline edge (`FramedField::with_underline_edge`)
 - [barbican-k-d-rich-toasts.md](features/barbican-k-d-rich-toasts.md): Rich toasts and a toast stack (`overlay::toast_with`, `toast_stack`)

@@ -6,8 +6,10 @@ use std::cell::Cell;
 use std::time::Instant;
 
 use super::{Presents, Sent};
+use crate::gfx::Rect;
 use crate::host::children::Plan;
-use crate::host::frame::softbuffer_damage;
+use crate::host::frame::{Damage, softbuffer_damage};
+use crate::host::run::begin_damage;
 use mdshared_text::Bitmap;
 
 fn finish(p: &mut Presents, sent: Sent) -> super::Presented {
@@ -67,6 +69,28 @@ fn a_repeat_carries_the_last_frames_number_and_takes_no_new_one() {
     let r = p.finish(id, Sent::Done, None, true, true, Instant::now());
     assert_eq!((r.frame, r.repeat), (1, true));
     assert_eq!(p.next(), 2);
+}
+
+#[test]
+fn an_expose_without_damage_only_repeats_the_previous_frame() {
+    let mut p = Presents::default();
+    let previous = finish(&mut p, Sent::Done);
+    let mut damage = Damage::with_pieces(true);
+    assert_eq!(begin_damage(&mut p, &damage.take()), None);
+    assert_eq!(p.last(), Some(&previous));
+    let repeat = p.finish(p.drawn(), Sent::Done, None, true, true, Instant::now());
+    assert_eq!((repeat.frame, repeat.repeat, p.next()), (1, true, 2));
+
+    damage.add(Rect::new(40.0, 40.0, 10.0, 10.0));
+    let id = begin_damage(&mut p, &damage).unwrap();
+    assert!(damage.device(1.0, 20, 20).is_none());
+    let outside = p.finish(id, Sent::Nothing, None, true, false, Instant::now());
+    assert_eq!(
+        (outside.frame, outside.attempted, outside.repeat),
+        (2, false, false)
+    );
+    damage.all();
+    assert_eq!(begin_damage(&mut p, &damage), Some(3));
 }
 
 #[test]

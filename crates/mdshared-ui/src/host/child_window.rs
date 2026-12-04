@@ -32,11 +32,16 @@ pub struct Id(pub(crate) u64);
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum PresentOrder {
     /// Write the frame's pixels for the rectangle the child leaves or enters straight into the
-    /// window before the child moves, then move it, then present.
+    /// window before the child moves, then move it, then present. The regular present
+    /// refreshes the exposed strip after a move or shrink.
     #[default]
     Reveal,
     /// Move the child, then present: nothing is written for this child before it moves.
     MoveThenPresent,
+    /// Use the usual reveal and also refresh the strips exposed by a move or shrink. This
+    /// works with or without a bounds adapter. When the move exposes a strip, the host
+    /// suppresses Windows' normal bit copy so a plain native child repaints its client area.
+    RevealWithStrips,
 }
 
 /// How to show the child in a frame.

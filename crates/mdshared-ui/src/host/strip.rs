@@ -45,7 +45,7 @@ pub(super) fn subtract_all(rects: Vec<R>, cuts: &[R]) -> Vec<R> {
 }
 
 /// The strip of `old` a child uncovers by moving or shrinking to `new`: `old` without `new`
-/// and without any of `others` (the rectangles other visible children occupy now). `new` is
+/// and without any of `others` (the rectangles kept clear for other children). `new` is
 /// `None` when the child has no rectangle in the client area afterwards, so all of `old`
 /// is uncovered. Both are cut to the client area first, so a rectangle partly off the window
 /// uncovers only what is inside it. Empty when `new` covers `old` (a child that grows).

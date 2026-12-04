@@ -647,8 +647,8 @@ impl<'a> Painter<'a> {
             }
         } else if let Some(key) = self.frost.filter(|_| self.over_chrome) {
             // Over chrome pixels (alpha MARK): mix the keyed chrome with the opaque fill, as the
-            // compositor will show it, so the fill is the opaque fill at alpha 1. Other pixels
-            // blend as ever.
+            // compositor will show it. A blend over an already premultiplied pixel also
+            // composites alpha, using the same weights as the colour channels.
             // A NaN alpha draws nothing, as in the plain blend below.
             let mixed = if a.is_nan() {
                 0
@@ -665,6 +665,10 @@ impl<'a> Painter<'a> {
                     d[0] = ((c[2] as u32 * a + d[0] as u32 * ia) >> 8) as u8;
                     d[1] = ((c[1] as u32 * a + d[1] as u32 * ia) >> 8) as u8;
                     d[2] = ((c[0] as u32 * a + d[2] as u32 * ia) >> 8) as u8;
+                    if d[3] != 255 {
+                        let alpha = ((255 * a + d[3] as u32 * ia) >> 8) as u8;
+                        d[3] = crate::frost::avoid_mark(alpha);
+                    }
                 }
             }
         } else {
@@ -723,7 +727,8 @@ impl<'a> Painter<'a> {
     /// [`Snapshot::crossfade_keyed`](crate::anim::Snapshot::crossfade_keyed) does), so the
     /// fill lets the backdrop through less and less and is exactly the opaque `rbox_a(.., 1.0)`
     /// at alpha 1: no step. It needs the key ([`set_frost_key`](Self::set_frost_key)); with
-    /// none, and for pixels that are not chrome, it is `rbox_a` pixel for pixel.
+    /// none, and over opaque pixels, it is `rbox_a` pixel for pixel. Over premultiplied
+    /// pixels left by an earlier fill, it composites both colour and alpha.
     ///
     /// A chrome pixel it mixed is left premultiplied with its own alpha (below 255 and not
     /// 254), which [`crate::frost::key_out`] leaves alone. Draw nothing over it with the

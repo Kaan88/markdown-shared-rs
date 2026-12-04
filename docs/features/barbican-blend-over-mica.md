@@ -28,8 +28,9 @@ last two frames the fill goes from "chrome tinted towards grey, backdrop showing
 chrome pixel it mixes the keyed chrome with the opaque fill as the compositor will show them,
 with the same `anim::region::mix_pixel` that `Snapshot::crossfade_keyed` uses, so it is what
 `snapshot` + `fade` gives, without the snapshot. It needs `set_frost_key`. At alpha 1 it is the
-opaque fill exactly; at 0 nothing is drawn. Without a key, and for every pixel that is not
-chrome, it is `rbox_a` pixel for pixel.
+opaque fill exactly; at 0 nothing is drawn. Without a key, and on opaque pixels, it is
+`rbox_a` pixel for pixel. Over a pixel already premultiplied by an earlier fill, it composites
+all four bytes, keeping the colour channels within the resulting alpha.
 
 Why this and not changing `rbox_a`: shadows, dimming and a menu's translucent edges rely on
 blended-over-chrome keeping the mark, and an opaque fill must stay opaque (options a and b of
@@ -50,7 +51,7 @@ Hover fade of 20 frames, chrome keyed out and laid over Mica, largest step in an
 | dark | 252935 -> 3a3a3a | 9 or more | at most 3 |
 
 Unchanged: `rbox_a`, `fill_a`, `rbox`, `fill`, shadows, text, `fade`; an opaque fill over
-chrome (same pixels, tested); fills over non-chrome pixels.
+chrome (same pixels, tested); fills without a key or over opaque pixels.
 
 ## Verified
 
@@ -61,3 +62,7 @@ with `--features recycle,media-session,notify,a11y,host,term` and `--features ho
 commands, the host-feature test lines, Linux and macOS. Not seen by a person; not run in mdmail.
 Rounded corners: edge pixels of a rounded fill are partial coverage, so they are mixed like any
 blend and are premultiplied; only the interior is bit-identical to `rbox_a` at alpha 1.
+
+The review follow-up ran pixel tests on Windows. These covered stacked fills, the reserved
+chrome alpha value, and byte-for-byte compatibility for the plain blend and single fills over
+chrome. The follow-up did not use a window or a backdrop compositor.

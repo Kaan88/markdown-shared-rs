@@ -82,15 +82,16 @@ impl NativeChild {
     /// away, without the clip around its children that the window's present has, except that
     /// every visible direct child of the parent that is not in `lifted` keeps its pixels. Then
     /// flushes GDI, so the writes reach the window before any child moves. A piece whose pixels
-    /// do not fill its rectangle is skipped. False when anything failed (Windows; elsewhere,
-    /// where no child registers, nothing is written and the answer is false).
-    pub(crate) fn reveal(self, lifted: &[NativeChild], pieces: &[Piece]) -> bool {
+    /// do not fill its rectangle is skipped. `Some(false)` means a write or its setup failed.
+    /// `None` means this child's handles did not resolve, so another child can supply the
+    /// parent (or the platform has no native children).
+    pub(crate) fn reveal(self, lifted: &[NativeChild], pieces: &[Piece]) -> Option<bool> {
         #[cfg(windows)]
         return reveal(self, lifted, pieces);
         #[cfg(not(windows))]
         {
             let _ = (lifted, pieces);
-            false
+            None
         }
     }
 
@@ -117,11 +118,12 @@ mod win {
 
     use super::*;
     use crate::child_window::{capture_len, crop_rgba};
-    use windows_sys::Win32::Foundation::{HWND, POINT, RECT};
+    use windows_sys::Win32::Foundation::{GetLastError, HWND, POINT, RECT, SetLastError};
     use windows_sys::Win32::Graphics::Gdi::{
         BI_BITFIELDS, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CreateCompatibleDC,
-        CreateDIBSection, DCX_CACHE, DIB_RGB_COLORS, DeleteDC, DeleteObject, ExcludeClipRect,
-        GdiFlush, GetDCEx, HDC, MapWindowPoints, RGBQUAD, ReleaseDC, SRCCOPY, SelectObject,
+        CreateDIBSection, DCX_CACHE, DIB_RGB_COLORS, DeleteDC, DeleteObject, ERROR,
+        ExcludeClipRect, GdiFlush, GetDCEx, HDC, MapWindowPoints, RGBQUAD, ReleaseDC, SRCCOPY,
+        SelectObject,
     };
     use windows_sys::Win32::Storage::Xps::{PW_CLIENTONLY, PrintWindow};
     use windows_sys::Win32::System::Threading::GetCurrentThreadId;
@@ -322,10 +324,12 @@ mod win {
         masks: [RGBQUAD; 3],
     }
 
-    pub(super) fn reveal(any: NativeChild, lifted: &[NativeChild], pieces: &[Piece]) -> bool {
-        let Ok((_, parent)) = any.handles() else {
-            return false;
-        };
+    pub(super) fn reveal(
+        any: NativeChild,
+        lifted: &[NativeChild],
+        pieces: &[Piece],
+    ) -> Option<bool> {
+        let (_, parent) = any.handles().ok()?;
         let lifted: Vec<HWND> = lifted
             .iter()
             .filter_map(|c| c.handles().ok().map(|(hwnd, _)| hwnd))
@@ -334,12 +338,13 @@ mod win {
         // the cache DC does not clip the children out; it is released below on every path.
         let dc = unsafe { GetDCEx(parent, null_mut(), DCX_CACHE) };
         if dc.is_null() {
-            return false;
+            return Some(false);
         }
-        keep_children(dc, parent, &lifted);
-        let mut ok = true;
-        for piece in pieces {
-            ok &= blit(dc, piece);
+        let mut ok = keep_children(dc, parent, &lifted);
+        if ok {
+            for piece in pieces {
+                ok &= blit(dc, piece);
+            }
         }
         // SAFETY: dc came from GetDCEx for parent above and is released once. GdiFlush sends
         // this thread's batched GDI calls now, before the caller moves any child.
@@ -347,17 +352,14 @@ mod win {
             GdiFlush();
             ReleaseDC(parent, dc);
         }
-        ok
+        Some(ok)
     }
 
     /// Takes every visible direct child of `parent` that is not in `lifted` out of `dc`'s clip,
-    /// so a reveal leaves its pixels alone.
-    fn keep_children(dc: HDC, parent: HWND, lifted: &[HWND]) {
+    /// so a reveal leaves its pixels alone. False if the clip could not be set up.
+    fn keep_children(dc: HDC, parent: HWND, lifted: &[HWND]) -> bool {
         // SAFETY: parent was checked on this thread. GetWindow, IsWindowVisible and
-        // GetWindowRect only read the window list and write the local RECT; MapWindowPoints
-        // writes the two POINTs of that RECT, which is laid out as two POINTs. ExcludeClipRect
-        // changes only the clip of dc, a DC of parent this thread holds. No call here sends a
-        // message, so the list does not change while it is walked; the walk is bounded anyway.
+        // GetWindowRect query the window list and write only the local RECT. The walk is bounded.
         unsafe {
             let mut child = GetWindow(parent, GW_CHILD);
             let mut seen = 0;
@@ -369,15 +371,51 @@ mod win {
                         right: 0,
                         bottom: 0,
                     };
-                    if GetWindowRect(child, &mut r) != 0 {
-                        MapWindowPoints(null_mut(), parent, (&raw mut r).cast::<POINT>(), 2);
-                        ExcludeClipRect(dc, r.left, r.top, r.right, r.bottom);
+                    if GetWindowRect(child, &mut r) == 0 || !exclude_rect(dc, parent, r) {
+                        return false;
                     }
                 }
                 child = GetWindow(child, GW_HWNDNEXT);
                 seen += 1;
             }
+            child.is_null()
         }
+    }
+
+    fn exclude_rect(dc: HDC, parent: HWND, mut rect: RECT) -> bool {
+        // SAFETY: MapWindowPoints writes two POINTs into the local RECT, which has that
+        // layout. ExcludeClipRect changes only the clip of dc. Both reject invalid handles.
+        unsafe {
+            // A zero offset can be a successful map, including when the client starts at (0, 0).
+            SetLastError(0);
+            let offset = MapWindowPoints(null_mut(), parent, (&raw mut rect).cast::<POINT>(), 2);
+            (offset != 0 || GetLastError() == 0)
+                && ExcludeClipRect(dc, rect.left, rect.top, rect.right, rect.bottom) != ERROR
+        }
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn a_kept_rectangle_reports_mapping_and_clipping_failures() {
+        let rect = RECT {
+            left: 0,
+            top: 0,
+            right: 1,
+            bottom: 1,
+        };
+        // SAFETY: The memory DC has no backing window, stays on this thread and is deleted once.
+        let dc = unsafe { CreateCompatibleDC(null_mut()) };
+        assert!(!dc.is_null());
+        let zero_offset = exclude_rect(dc, null_mut(), rect);
+        let bad_mapping = exclude_rect(dc, isize::MIN as HWND, rect);
+        // SAFETY: The DC came from CreateCompatibleDC above and is no longer used.
+        unsafe { DeleteDC(dc) };
+        assert!(
+            zero_offset,
+            "mapping screen coordinates to themselves is valid"
+        );
+        assert!(!bad_mapping);
+        assert!(!exclude_rect(null_mut(), null_mut(), rect));
     }
 
     /// Copies one piece into `dc` the way softbuffer presents: a 32-bit DIB section with
