@@ -22,6 +22,7 @@ use parley::{Affinity, Cluster, Cursor, Layout, PositionedLayoutItem, Selection}
 use std::ops::Range;
 
 pub mod block;
+pub mod ime;
 
 /// Draws `layout` at `(x, y)` like [`Painter::rich_text`] and puts a one-device-pixel
 /// underline under the temporary input-method text at `bytes`. Shape the preedit into a
