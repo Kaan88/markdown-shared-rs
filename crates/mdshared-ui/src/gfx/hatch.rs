@@ -85,6 +85,11 @@ impl Hatch {
 /// The most a device length from a caller is allowed to be, so a rounding to `i32` is exact.
 const MOST: f32 = (1 << 20) as f32;
 
+/// The distance between device edges, without overflowing at the coordinate limits.
+pub(super) fn extent(lo: i32, hi: i32) -> i64 {
+    i64::from(hi) - i64::from(lo)
+}
+
 impl Painter<'_> {
     /// Stripes inside the rounded rectangle `r` (corner `radius` in logical px), in the look
     /// `h`. It draws no base fill: draw the tint with [`rbox`](Self::rbox) first.
@@ -121,14 +126,16 @@ impl Painter<'_> {
         let pitch = along(h.pitch).max(2);
         let stroke = along(h.stroke).clamp(1, pitch - 1);
         let rad = (radius * self.scale)
-            .min((x1 - x0) as f32 / 2.0)
-            .min((y1 - y0) as f32 / 2.0)
+            .min(extent(x0, x1) as f32 / 2.0)
+            .min(extent(y0, y1) as f32 / 2.0)
             .max(0.0);
         let band = rad.ceil() as i32;
         let (ox, oy) = self.origin;
         let (lo, hi) = (x0.max(self.clip.0), x1.min(self.clip.2));
         for y in y0.max(self.clip.1)..y1.min(self.clip.3) {
-            let rim = rad > 0.0 && (y < y0 + band || y >= y1 - band);
+            let rim = rad > 0.0
+                && (i64::from(y) < i64::from(y0) + i64::from(band)
+                    || i64::from(y) >= i64::from(y1) - i64::from(band));
             // The phase of the pattern at x = 0 on this row, from the origin.
             let dy = y as i64 - oy as i64;
             let base = if h.rising {
@@ -211,7 +218,10 @@ impl Painter<'_> {
         let w = ((width * s).round().min(MOST) as i32).max(1);
         let half = w as f32 / 2.0;
         // The centre line of the stroke, in device px.
-        let (cw, ch) = ((x1 - x0 - w) as f32, (y1 - y0 - w) as f32);
+        let (cw, ch) = (
+            (extent(x0, x1) - i64::from(w)) as f32,
+            (extent(y0, y1) - i64::from(w)) as f32,
+        );
         // A frame wider than any bitmap would only make zeno cut an endless path.
         if cw <= 0.0 || ch <= 0.0 || cw > MOST || ch > MOST {
             return;

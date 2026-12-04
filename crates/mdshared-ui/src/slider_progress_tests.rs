@@ -248,6 +248,54 @@ fn a_thin_bar_in_the_contrast_form_is_the_fill_alone_with_the_track_blank() {
 }
 
 #[test]
+fn thin_outline_shows_zero_and_a_partial_fill_without_changing_the_default() {
+    let bar = Rect::new(20.0, 20.0, 200.0, 10.0);
+    for pal in [HIGH_CONTRAST_LIGHT, HIGH_CONTRAST_DARK] {
+        let mut look = ProgressLook::default();
+        look.height = Some(2.0);
+        let draw = |fraction, look| {
+            shot_at(pal.pane, 1.0, (260.0, 60.0), |p| {
+                draw_progress_with(p, &pal, bar, fraction, look)
+            })
+        };
+        let zero_default = draw(0.0, look);
+        assert_eq!(count(&zero_default, pal.text), 0);
+        let partial_default = draw(0.3, look);
+        assert_eq!(dev(&partial_default, 180, 23), pal.pane);
+        assert_eq!(dev(&partial_default, 60, 24), pal.text);
+        assert_eq!(dev(&partial_default, 180, 24), pal.pane);
+
+        let outlined = look.thin_outline(true);
+        let zero = draw(0.0, outlined);
+        let partial = draw(0.3, outlined);
+        assert_eq!(dev(&zero, 180, 23), pal.text);
+        assert_eq!(dev(&zero, 60, 24), pal.pane);
+        assert_eq!(dev(&partial, 180, 23), pal.text);
+        assert_eq!(dev(&partial, 60, 24), pal.text);
+        assert_eq!(dev(&partial, 180, 24), pal.pane);
+        assert_ne!(partial.pixels, draw(1.0, outlined).pixels);
+        let mut disabled = outlined;
+        disabled.contrast_ring = Some(false);
+        assert_eq!(draw(0.3, disabled).pixels, partial_default.pixels);
+        assert_eq!(
+            draw(0.3, outlined.thin_outline(false)).pixels,
+            partial_default.pixels
+        );
+        for scale in [1.25_f32, 1.5, 2.0] {
+            let top = (bar.cy() * scale - (2.0 * scale).round() / 2.0).round() as i32;
+            let x = (180.0 * scale).round() as i32;
+            for fraction in [0.0, 0.3] {
+                let bmp = shot_at(pal.pane, scale, (260.0, 60.0), |p| {
+                    draw_progress_with(p, &pal, bar, fraction, outlined)
+                });
+                assert_eq!(dev(&bmp, x, top - 1), pal.text, "ring at {scale}");
+                assert_eq!(dev(&bmp, x, top), pal.pane, "empty interior at {scale}");
+            }
+        }
+    }
+}
+
+#[test]
 fn the_two_high_contrast_palettes_are_the_contrast_form_without_the_flag() {
     let bar = Rect::new(20.3, 20.0, 200.0, 6.0);
     for pal in [HIGH_CONTRAST_LIGHT, HIGH_CONTRAST_DARK] {
