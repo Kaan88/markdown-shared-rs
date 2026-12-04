@@ -129,6 +129,13 @@ pub const PAD: f32 = 10.0;
 /// The corner radius of the frame, in logical px.
 pub const RADIUS: f32 = 5.0;
 
+/// The height of a field with round ends ([`FramedField::with_round_ends`]), in logical px.
+pub const PILL_HEIGHT: f32 = 40.0;
+
+/// How far a field with round ends draws its icon, clear button and text in from the ends,
+/// in logical px, so they sit inside the curve.
+pub const PILL_INSET: f32 = 8.0;
+
 /// The size of the text, in logical px. The same as a button's label.
 pub const TEXT: f32 = 13.0;
 
@@ -178,6 +185,10 @@ pub struct FramedField {
     underline_edge: bool,
     /// The opt-in quiet edge: see [`FramedField::with_quiet_edge`].
     quiet_edge: bool,
+    /// The opt-in pill shape: see [`FramedField::with_round_ends`].
+    round_ends: bool,
+    /// The opt-in room kept at the right: see [`FramedField::with_trailing_room`].
+    trailing_room: f32,
 }
 
 impl FramedField {
@@ -249,6 +260,89 @@ impl FramedField {
     pub fn with_quiet_edge(mut self) -> FramedField {
         self.quiet_edge = true;
         self
+    }
+
+    /// The same field as a pill: the ends are half circles ([`PILL_HEIGHT`] tall, so a 20 px
+    /// radius), the icon, the text and the clear button sit [`PILL_INSET`] in from them, and
+    /// [`height`](Self::height) answers [`PILL_HEIGHT`]. Off by default, so a field that does not
+    /// ask draws as it always did.
+    ///
+    /// The frame, the focus glow and the clear button's hover fill follow the curve; the error
+    /// state and the high-contrast edge are as without it. The underline edge
+    /// ([`with_underline_edge`](Self::with_underline_edge)) is ignored by a pill: the whole
+    /// frame is drawn. The caller still passes the rectangle: a rectangle of another height gets
+    /// half that height for its radius.
+    pub fn with_round_ends(mut self) -> FramedField {
+        self.round_ends = true;
+        self
+    }
+
+    /// Turns the pill of [`FramedField::with_round_ends`] on or off.
+    pub fn set_round_ends(&mut self, on: bool) {
+        self.round_ends = on;
+    }
+
+    /// Whether the field is drawn with round ends.
+    pub fn round_ends(&self) -> bool {
+        self.round_ends
+    }
+
+    /// The same field with `room` logical px kept free at the right end, for something the
+    /// caller draws there (the keycaps of a shortcut such as Ctrl K). The text stops short of the
+    /// room and the clear button sits left of it; [`trailing_rect`](Self::trailing_rect) says
+    /// where it is. The room is also kept while the field has text. Nothing is drawn in it here.
+    /// A value that is not a number or is negative is 0, which is the default.
+    pub fn with_trailing_room(mut self, room: f32) -> FramedField {
+        self.set_trailing_room(room);
+        self
+    }
+
+    /// Sets the room of [`FramedField::with_trailing_room`].
+    pub fn set_trailing_room(&mut self, room: f32) {
+        self.trailing_room = if room.is_finite() && room > 0.0 {
+            room
+        } else {
+            0.0
+        };
+    }
+
+    /// The room kept free at the right end, in logical px; 0 by default.
+    pub fn trailing_room(&self) -> f32 {
+        self.trailing_room
+    }
+
+    /// The room [`with_trailing_room`](Self::with_trailing_room) keeps, inside `r`: as high as
+    /// `r`, the room wide and as far in from the right edge as the clear button is. `None` when
+    /// there is no room. The caller draws its keycaps in it.
+    pub fn trailing_rect(&self, r: Rect) -> Option<Rect> {
+        (self.trailing_room > 0.0).then(|| {
+            let right = r.right() - self.end_pad(r);
+            Rect::new(
+                (right - self.trailing_room).max(r.x),
+                r.y,
+                self.trailing_room.min(r.w),
+                r.h,
+            )
+        })
+    }
+
+    /// The room between the clear button and the right edge: [`CLEAR_PAD`], and in a pill the
+    /// distance that centres the button in the curve.
+    fn end_pad(&self, r: Rect) -> f32 {
+        if self.round_ends {
+            ((r.h - CLEAR) / 2.0).max(CLEAR_PAD)
+        } else {
+            CLEAR_PAD
+        }
+    }
+
+    /// The corner radius of the frame in `r`.
+    fn radius(&self, r: Rect) -> f32 {
+        if self.round_ends {
+            (r.h / 2.0).min(r.w / 2.0)
+        } else {
+            RADIUS
+        }
     }
 
     /// Turns on undo and redo in the field's [`TextField`] ([`TextField::set_undo`]): Ctrl+Z
@@ -356,24 +450,28 @@ impl FramedField {
         self.escape_clears = on;
     }
 
-    /// The height the field wants: [`HEIGHT`], plus [`ERROR_H`] when there is an error message.
+    /// The height the field wants: [`HEIGHT`] ([`PILL_HEIGHT`] with round ends), plus [`ERROR_H`] when there is an error message.
     /// See the module's note on the error band for how to lay out around it.
     pub fn height(&self) -> f32 {
-        HEIGHT + if self.error.is_some() { ERROR_H } else { 0.0 }
+        let base = if self.round_ends { PILL_HEIGHT } else { HEIGHT };
+        base + if self.error.is_some() { ERROR_H } else { 0.0 }
     }
 
     /// Where the leading icon is drawn: [`ICON_W`] wide at the left of `r`, or `None` when the
     /// field has no icon.
     pub fn icon_rect(&self, r: Rect) -> Option<Rect> {
-        self.icon.map(|_| Rect::new(r.x, r.y, ICON_W.min(r.w), r.h))
+        let inset = if self.round_ends { PILL_INSET } else { 0.0 };
+        self.icon
+            .map(|_| Rect::new(r.x + inset, r.y, ICON_W.min(r.w), r.h))
     }
 
     /// Where the text is drawn: beside the icon (or at [`PAD`] from the left) and short of the
     /// clear button's reserved room at the right. The same rectangle whether or not there is
     /// text, so the text does not shift when the clear button appears or goes.
     pub fn text_rect(&self, r: Rect) -> Rect {
-        let left = if self.icon.is_some() { ICON_W } else { PAD };
-        let right = PAD + CLEAR + CLEAR_PAD;
+        let inset = if self.round_ends { PILL_INSET } else { 0.0 };
+        let left = inset + if self.icon.is_some() { ICON_W } else { PAD };
+        let right = PAD + CLEAR + self.end_pad(r) + self.trailing_room;
         Rect::new(r.x + left, r.y, (r.w - left - right).max(0.0), r.h)
     }
 
@@ -409,7 +507,7 @@ impl FramedField {
     pub fn clear_rect(&self, r: Rect) -> Option<Rect> {
         (!self.field.is_empty()).then(|| {
             Rect::new(
-                r.right() - CLEAR_PAD - CLEAR,
+                r.right() - self.end_pad(r) - self.trailing_room - CLEAR,
                 r.cy() - CLEAR / 2.0,
                 CLEAR,
                 CLEAR,
@@ -849,7 +947,8 @@ pub fn draw(
     } else {
         crate::tokens::legible(mix(pal.line, pal.text, 0.3), pal.field, 3.0)
     };
-    if field.underline_edge && !look.disabled && !error && !hc {
+    let radius = field.radius(r);
+    if field.underline_edge && !field.round_ends && !look.disabled && !error && !hc {
         // The underline edge: a calm `line` frame, the contrast carried by the bottom alone.
         p.frame(r, RADIUS, pal.field, pal.line);
         let corner = RADIUS.min(r.w / 2.0);
@@ -876,9 +975,9 @@ pub fn draw(
         } else {
             quiet
         };
-        p.frame(r, RADIUS, pal.field, edge);
+        p.frame(r, radius, pal.field, edge);
         if look.focused && !look.disabled {
-            focus_glow(p, r, edge, hc);
+            focus_glow_round(p, r, radius, edge, hc);
         }
     }
     if let Some(icon) = field.icon
@@ -890,10 +989,11 @@ pub fn draw(
     if let Some(c) = field.clear_rect(r)
         && !look.disabled
     {
+        let round = if field.round_ends { CLEAR / 2.0 } else { 4.0 };
         if look.pressed_clear {
-            p.rbox(c, 4.0, pal.press);
+            p.rbox(c, round, pal.press);
         } else if look.hovered_clear {
-            p.rbox(c, 4.0, pal.hover);
+            p.rbox(c, round, pal.hover);
         }
         let ink = if look.hovered_clear || look.pressed_clear {
             pal.text
