@@ -38,6 +38,15 @@ written down after it (2026-11-25):
   hidden helper, class `Winit Thread Event Target`, with no name. `purge_shape.ps1` finds the
   window by its title and leaves that class out as well, and checks that the helper is there and
   is not what it found.
+- **Popups (TK-5).** An open menu, cascade, drop-down list, combo list and the palette have
+  nodes since TK-5 ([purge-tk5-popup-nodes.md](purge-tk5-popup-nodes.md)). Their limits: the
+  keyboard shortcut and the access key do not reach UIA with `accesskit_windows` 0.35 (it maps
+  neither AcceleratorKey nor AccessKey), so the shortcut is also in the description; choosing the
+  option or radio row that is already selected sends no request, because AccessKit sends a click
+  only when the state would change; a check menu item reads as a UIA CheckBox and a radio menu
+  item as a RadioButton; a palette row is invocable and never selected (a selected row cannot be
+  invoked); through UIA the palette closes only by choosing (Escape closes it by keyboard); the
+  palette's query box's own edit menu is not exposed.
 
 The script needs Windows PowerShell 5.1 (`powershell.exe`): it makes the interop assembly for
 UIA's COM client with `TypeLibConverter` and `AssemblyBuilder.Save`, which only .NET Framework

@@ -80,11 +80,11 @@ struct Host<A: App> {
 /// The accessibility tree, shared with the adapter's activation handler, which asks for it
 /// inside the window procedure (on Windows, the window's own thread).
 #[cfg(all(feature = "a11y", windows))]
-type Shared11y = std::sync::Arc<std::sync::Mutex<Access>>;
+pub(super) type Shared11y = std::sync::Arc<std::sync::Mutex<Access>>;
 
 #[cfg(all(feature = "a11y", windows))]
-struct Access {
-    tree: crate::a11y::Tree,
+pub(super) struct Access {
+    pub(super) tree: crate::a11y::Tree,
     /// The node with the keyboard, as the application last answered.
     focus: accesskit::NodeId,
     /// The application was not asked while nobody listened: the tree may be behind.
@@ -108,7 +108,18 @@ pub fn run<A: App>(config: Config, app: A) -> Result<(), winit::error::EventLoop
     let event_loop = builder.build()?;
     event_loop.set_control_flow(ControlFlow::Wait);
     let proxy = Proxy(event_loop.create_proxy());
+    #[cfg(all(feature = "a11y", windows))]
+    let access: Shared11y = {
+        let root = crate::a11y::id("mdshared-ui host window");
+        std::sync::Arc::new(std::sync::Mutex::new(Access {
+            tree: crate::a11y::Tree::new(root),
+            focus: root,
+            stale: true,
+        }))
+    };
     let st = Shared {
+        #[cfg(all(feature = "a11y", windows))]
+        access: access.clone(),
         title: config.title.clone(),
         scale: 1.0,
         size: config.size,
@@ -163,14 +174,7 @@ pub fn run<A: App>(config: Config, app: A) -> Result<(), winit::error::EventLoop
         snap_sent: None,
         requested: false,
         #[cfg(all(feature = "a11y", windows))]
-        access: {
-            let root = crate::a11y::id("mdshared-ui host window");
-            std::sync::Arc::new(std::sync::Mutex::new(Access {
-                tree: crate::a11y::Tree::new(root),
-                focus: root,
-                stale: true,
-            }))
-        },
+        access,
     };
     event_loop.run_app(&mut host)
 }

@@ -5,6 +5,8 @@
 //! [`scrollarea::ScrollArea::scrolled`]. The wheel over the body, Page Up and Page Down, Home
 //! and End scroll it; Tab and Shift+Tab move the focus from row to row and the area brings the
 //! focused row into view; a click on a row focuses it; Escape and the Close button end the run.
+//! The bars are driven by the mouse too: drag the thumb, click the track to page (hold it to
+//! repeat), and a press on a bar never reaches the row under it.
 //! Each frame prints the offset, so a run with nobody looking still shows the arithmetic.
 
 use std::time::{Duration, Instant};
@@ -113,10 +115,13 @@ impl App for Demo {
     }
 
     fn event(&mut self, cx: &mut Cx<'_, ()>, event: Event) {
+        // The bars first: what is on a bar is not the row's, and the area asks the host for its
+        // own redraws and its repeat timer.
+        let bar = self.area.input_event(cx, self.body, &event);
         match event {
             Event::PointerMove { x, y } => {
                 self.pointer = Some((x, y));
-                let over = self.over(x, y);
+                let over = bar.underneath(self.over(x, y));
                 if over != self.hover {
                     self.hover = over;
                     cx.request_redraw_all();
@@ -132,7 +137,7 @@ impl App for Demo {
                 y,
                 button: Button::Left,
                 ..
-            } => {
+            } if !bar.over => {
                 if self.close.contains(x, y) {
                     cx.exit();
                     return;
@@ -143,7 +148,7 @@ impl App for Demo {
                     cx.request_redraw_all();
                 }
             }
-            Event::Release { .. } => {
+            Event::Release { .. } if !bar.over => {
                 self.pressed = false;
                 cx.request_redraw_all();
             }
@@ -192,6 +197,10 @@ impl App for Demo {
             Event::CloseRequested => cx.exit(),
             _ => {}
         }
+    }
+
+    fn timer_fired(&mut self, cx: &mut Cx<'_, ()>, name: &str) {
+        let _ = self.area.on_timer(cx, self.body, name);
     }
 
     fn draw(&mut self, cx: &mut Cx<'_, ()>, p: &mut Painter, damage: Rect) {
@@ -259,7 +268,8 @@ impl App for Demo {
             }
         }
         saved.restore(p);
-        scrollarea::draw_bars(p, &pal, body, &self.area, self.hover.is_some());
+        scrollarea::draw_bars_live_animated(p, &pal, cx.anim(), "bars", body, &self.area);
+        cx.animating(body);
 
         let footer = footer_of(card);
         let bw = dialog_button_w(p, "Close");

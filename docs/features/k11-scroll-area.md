@@ -91,9 +91,10 @@ Known limits for later:
   the logical offset.
 - The overlay bars are drawn over the body: the right edge of the rows (about 9 px where the
   thumb is) and, when both show, the bottom 12 px are covered.
-- The example's own rough edges: a press on a scrollbar focuses the row under it, the bars are
-  drawn active whenever a row is hovered, and the hovered row stays as it was after a wheel
-  turn until the pointer moves.
+- The example's own rough edges: the hovered row stays as it was after a wheel turn until the
+  pointer moves. (A press on a scrollbar focusing the row under it, and the bars drawn active
+  whenever a row was hovered, are gone since TK4: the example gives its events to
+  `ScrollArea::input_event` first.)
 - If an application stops calling `reveal_focus` while its area is hidden, the area cannot see
   the focus leave; when it reopens with the focus still on the same control, that control is
   not revealed. Call `reveal` directly when the area reopens, or keep offering the controls
@@ -107,8 +108,6 @@ moved out of its `mod tests` wrapper unchanged but for one level of indentation,
 `host` and `a11y`; and the workspace tests with `--skip explorer_tests`, 1139 passed and 34
 ignored in `mdshared-ui`. Not run on Linux or macOS.
 
-Left for later: momentum and rubber-banding at the ends; dragging a thumb and the bar's hover
-fade (`scroll::draw_scrollbar_animated` is ready for it, `draw_bars_animated` takes `active`
-from the caller); a scroll area that also reports how much is left to a screen reader (roadmap
+Left for later: momentum and rubber-banding at the ends; a scroll area that also reports how much is left to a screen reader (roadmap
 K12); and an application or Barbican screen using it, which is what would show it to a person
 first.

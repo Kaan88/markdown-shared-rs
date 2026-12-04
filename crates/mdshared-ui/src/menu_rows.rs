@@ -144,7 +144,7 @@ impl<T> MarkedItem<T> {
 }
 
 impl<T: Clone> Menu<T> {
-    pub(super) fn rich(&self, index: usize) -> Option<&Rich> {
+    pub(crate) fn rich(&self, index: usize) -> Option<&Rich> {
         if index < self.items.len() {
             self.rich.get(index)
         } else {
