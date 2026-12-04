@@ -7,7 +7,7 @@ use super::*;
 use crate::combo::{ComboBox, draw_combo_menu};
 use crate::dropdown::{Dropdown, draw_dropdown_menu};
 use crate::gfx::{Gfx, Painter};
-use crate::keys::{KeyName, Mods};
+use crate::keys::{KeyName, Mods, label};
 use crate::menu::{Item, MarkedItem};
 use crate::palette::Entry;
 use crate::submenu::{MarkedNode, Outcome as CascadeOutcome};
@@ -118,9 +118,9 @@ fn every_shown_row_of_a_placed_menu_is_a_menu_item_named_as_drawn_with_bounds_in
     assert_eq!(row(&u, 1).role(), Role::MenuItem);
     assert_eq!(row(&u, 1).label(), Some("Save"));
     assert_eq!(row(&u, 1).access_key(), Some("S"));
-    assert_eq!(row(&u, 1).keyboard_shortcut(), Some("Ctrl+S"));
+    assert_eq!(row(&u, 1).keyboard_shortcut(), Some(label("Ctrl+S")));
     // The shortcut also reaches a reader through the description, and nothing else does.
-    assert_eq!(row(&u, 1).description(), Some("Ctrl+S"));
+    assert_eq!(row(&u, 1).description(), Some(label("Ctrl+S")));
     // Checks and radios.
     assert_eq!(row(&u, 2).role(), Role::MenuItemCheckBox);
     assert_eq!(row(&u, 2).toggled(), Some(Toggled::True));
@@ -132,7 +132,8 @@ fn every_shown_row_of_a_placed_menu_is_a_menu_item_named_as_drawn_with_bounds_in
     assert_eq!(row(&u, 7).description(), None);
     assert_eq!(row(&u, 7).keyboard_shortcut(), None);
     // The detail line comes first, then the shortcut.
-    assert_eq!(row(&u, 6).description(), Some("to a folder, Ctrl+H"));
+    let folder = format!("to a folder, {}", label("Ctrl+H"));
+    assert_eq!(row(&u, 6).description(), Some(folder.as_str()));
     // A heading is a label with no actions; a disabled row is disabled with none.
     assert_eq!(row(&u, 0).role(), Role::Label);
     assert!(!row(&u, 0).supports_action(Action::Click));
@@ -158,7 +159,7 @@ fn a_detail_line_that_holds_the_shortcut_is_not_followed_by_it_again() {
         vec![
             Item::new(1u8, "Share")
                 .hint("Ctrl+H")
-                .two_line("by mail, Ctrl+H"),
+                .two_line(format!("by mail, {}", label("Ctrl+H"))),
         ],
         20.0,
         10.0,
@@ -166,7 +167,9 @@ fn a_detail_line_that_holds_the_shortcut_is_not_followed_by_it_again() {
     );
     with_painter(|p| m.place_in(p, AREA));
     let (u, _) = menu_frame(&m);
-    assert_eq!(row(&u, 0).description(), Some("by mail, Ctrl+H"));
+    // The detail holds the shortcut as the platform prints it ("⌘H" on macOS).
+    let want = format!("by mail, {}", label("Ctrl+H"));
+    assert_eq!(row(&u, 0).description(), Some(want.as_str()));
 }
 
 #[test]
@@ -562,7 +565,7 @@ fn the_palette_gives_query_results_groups_message_and_footer() {
     // Rows: the highlight is not `selected`, the hint is the description, disabled is disabled.
     let open = get(&u, item_id(results_id, 1));
     assert_eq!(open.role(), Role::ListBoxOption);
-    assert_eq!(open.description(), Some("Ctrl+O"));
+    assert_eq!(open.description(), Some(label("Ctrl+O")));
     assert_eq!(open.is_selected(), None);
     assert!(open.supports_action(Action::Click));
     let save = get(&u, item_id(results_id, 2));
