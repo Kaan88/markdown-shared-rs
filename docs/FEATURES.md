@@ -24,6 +24,7 @@ requests adding different features do not touch the same lines.
 - [barbican-k-feed-feed.md](features/barbican-k-feed-feed.md): A feed, a list of items of different heights that follows its end while the person is there and holds still otherwise (`feed::Feed`)
 - [barbican-k-e-menu-rows.md](features/barbican-k-e-menu-rows.md): Danger, heading, two-line and multi-check menu rows (`menu`)
 - [barbican-k-mw-k-ibi-menu-width-infobar-icon.md](features/barbican-k-mw-k-ibi-menu-width-infobar-icon.md): A wider menu and an InfoBar's own glyph (`Menu::max_width`, `InfoBar::icon`)
+- [barbican-k-sel-rich-selectable-text.md](features/barbican-k-sel-rich-selectable-text.md): K-sel, mdmail ask M2b of 2026-12-04: one transcript row of rich text as one thing to select, copy, click and scroll (`seltext::rich::RichView`), with `richtext::{lines, draw_decorations, inline_boxes}`
 - [barbican-k-steps-undo-step-ids.md](features/barbican-k-steps-undo-step-ids.md): Stable undo step ids, heads, open and end step and opt-in undo events on `TextArea`, `TextField` and `FramedField`
 - [barbican-k-pop-popover.md](features/barbican-k-pop-popover.md): A light-dismiss popover over a flyout: outside press consumed, Escape and focus loss close, the keyboard back to the anchor (`flyout::popover`, `open_scope_returning`, `Flyout::align`)
 - [barbican-propgrid-typography.md](features/barbican-propgrid-typography.md): Size and colour of a property grid's labels and notes, size and tint of its icons (`propgrid`, opt in)
