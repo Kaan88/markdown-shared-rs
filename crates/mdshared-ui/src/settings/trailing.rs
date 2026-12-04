@@ -505,7 +505,7 @@ impl Form {
                 Outcome::Redraw
             }
             Slot::Field => Outcome::None,
-            Slot::ShowSecret => self.flip_secret_shown(i),
+            Slot::ShowSecret => self.toggle_reveal(i),
             Slot::Button | Slot::Pill => {
                 self.control_press = Some(ControlPress {
                     id,
