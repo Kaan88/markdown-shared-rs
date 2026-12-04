@@ -672,6 +672,34 @@ fn no_children_shows_the_callers_words_for_empty_and_failure_in_a_disabled_row()
 }
 
 #[test]
+fn reopening_a_failed_row_after_refresh_does_not_request_twice() {
+    let mut c = mail();
+    open_account(&mut c, AREA, 0);
+    c.take_wanted();
+    assert!(c.set_failed(&[1, 0], "Failed"));
+    press(&mut c, KeyName::Left);
+    assert!(c.refresh(&[1, 0]));
+    assert_eq!(c.take_wanted().len(), 1);
+    open_account(&mut c, AREA, 0);
+    assert!(c.take_wanted().is_empty());
+}
+
+#[test]
+fn answers_for_a_reordered_row_require_the_matching_id() {
+    let mut c = mail();
+    open_account(&mut c, AREA, 0);
+    let wanted = c.take_wanted().pop().unwrap();
+    let mut reordered = accounts().remove(1).children;
+    reordered.swap(0, 1);
+    assert!(c.set_children(&[1], reordered));
+    assert!(!c.set_children_for(&wanted.path, &wanted.id, folder_items(&["wrong"])));
+    assert!(!c.set_failed_for(&wanted.path, &wanted.id, "wrong"));
+    assert!(c.set_children_for(&[1, 1], &wanted.id, folder_items(&["right"])));
+    assert!(c.set_failed_for(&[1, 1], &wanted.id, "failed"));
+    assert!(!c.set_failed_for(&[], &wanted.id, "invalid"));
+}
+
+#[test]
 fn the_keyboard_that_entered_the_placeholder_lights_the_first_row_when_they_arrive() {
     let mut c = mail();
     press(&mut c, KeyName::Down);

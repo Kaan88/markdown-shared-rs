@@ -195,7 +195,6 @@ impl<T: Clone> Cascade<T> {
         };
         if matches!(lazy.state, State::Failed(_)) {
             lazy.state = State::Loading;
-            lazy.requested = false;
         }
         if lazy.state != State::Loading || lazy.requested {
             return;
@@ -228,6 +227,7 @@ impl<T: Clone> Cascade<T> {
     /// nothing, when `path` names no row that opens a submenu, or when it names a row that is not
     /// lazy and `children` is empty (a plain submenu cannot be emptied, as [`MarkedNode::submenu`]
     /// of no children is a leaf).
+    /// For a delayed answer, [`set_children_for`](Self::set_children_for) also checks the id.
     ///
     /// The children are stored in the tree whether the submenu is open or not: closed, they show
     /// the next time it opens, with no request. Open, the submenu is rebuilt in place: submenus
@@ -259,10 +259,42 @@ impl<T: Clone> Cascade<T> {
         true
     }
 
+    /// Sets children only if the row at `path` still has `id`. This is safer than
+    /// [`set_children`](Self::set_children) when rows can be reordered during a load. Returns
+    /// false without changing anything on an id mismatch or invalid path.
+    pub fn set_children_for<N: Into<MarkedNode<T>>>(
+        &mut self,
+        path: &[usize],
+        id: &T,
+        children: impl IntoIterator<Item = N>,
+    ) -> bool
+    where
+        T: PartialEq,
+    {
+        if !self.node_at(path).is_some_and(|node| node.item.id() == id) {
+            return false;
+        }
+        self.set_children(path, children)
+    }
+
+    /// Shows a failure only if the row at `path` still has `id`. This is safer than
+    /// [`set_failed`](Self::set_failed) when rows can be reordered during a load. Returns
+    /// false without changing anything on an id mismatch or invalid path.
+    pub fn set_failed_for(&mut self, path: &[usize], id: &T, words: impl Into<String>) -> bool
+    where
+        T: PartialEq,
+    {
+        if !self.node_at(path).is_some_and(|node| node.item.id() == id) {
+            return false;
+        }
+        self.set_failed(path, words)
+    }
+
     /// Shows `words` in the disabled row of the lazy row at `path`, for a load that failed:
     /// its children are dropped. The next time the submenu opens it is asked for again. False
     /// when `path` names no lazy row. An open submenu is rebuilt as in
-    /// [`set_children`](Self::set_children).
+    /// [`set_children`](Self::set_children). For a delayed answer,
+    /// [`set_failed_for`](Self::set_failed_for) also checks the id.
     pub fn set_failed(&mut self, path: &[usize], words: impl Into<String>) -> bool {
         let Some(node) = self.node_at_mut(path) else {
             return false;
@@ -271,7 +303,7 @@ impl<T: Clone> Cascade<T> {
             return false;
         };
         lazy.state = State::Failed(words.into());
-        lazy.requested = true;
+        lazy.requested = false;
         node.children.clear();
         self.wanted.retain(|w| w.path != path);
         self.rebuild(path);
