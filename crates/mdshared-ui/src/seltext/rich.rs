@@ -62,15 +62,39 @@
 //! scrollers cannot. The point of every press and drag is in the flow's coordinates, and the
 //! scroll offset is added where a piece sits in a scroller.
 //!
+//! An overflowing scroller has a bar ([`scroll::BarPointer`](crate::scroll::BarPointer): a
+//! thumb that is dragged, a track that pages and repeats while held). The band the bar stands in
+//! belongs to the bar and not to the text under it, so a press there never places a caret. One
+//! pointer holds one bar at a time, so the view keeps one `BarPointer` and the id of the scroller
+//! it is on, and gives it a viewport built for that call from the scroller's rectangle, extent
+//! and offset. A drag that started in a scroller and goes past its window along its axis scrolls
+//! it, a step every 16 ms while the pointer stays out (the text field's rule), and extends the
+//! selection as it goes. The view arms one timer for both: [`deadline`](RichView::deadline) is
+//! the earlier of the two, and [`tick`](RichView::tick) does what is due.
+//!
+//! # Drawing
+//!
+//! [`draw`] paints the row from the same flow: for each piece the selection behind the text, the
+//! text ([`Painter::rich_text`](crate::gfx::Painter::rich_text)), its underlines and strikes
+//! ([`richtext::draw_decorations`](crate::richtext::draw_decorations)), and a one-pixel underline
+//! under a hovered link whose text has none; then the focus rings (when the [`Look`] asks for
+//! them), the controls made with [`Piece::button`] and each bar. A piece in a scroller is clipped
+//! to its window. Drawing changes nothing and keeps nothing.
+//!
 //! Deliberately not here: the Tab order, opening an address or deciding whether it is safe, the
 //! approval guard of a command, the clipboard, a caret and the arrow keys, the highlight of
 //! right-to-left text beyond what a line's one rectangle gives, the UI Automation text pattern,
 //! a tint while a link is pressed (the colour is in the layout the caller shaped), and
 //! announcing a new message (that is the window's announcement, not this view's).
 
+mod draw;
 mod flow;
+mod outcome;
+mod scrolling;
 
+pub use draw::{Look, draw};
 pub use flow::{Axis, BAR_BAND, Flow, Piece, Scroller, Span};
+pub use outcome::{Outcome, Target, TargetAt, Wheeled};
 
 use self::flow::{Geo, union};
 use super::{bounds, content_end, edge_table, logical_line, offset_in_line, word_at};
@@ -79,6 +103,7 @@ use crate::cursor::Cursor;
 use crate::gfx::{Line, Rect};
 use crate::keys::{KeyName, Mods};
 use crate::menu::Item;
+use crate::scroll::BarPointer;
 use crate::viewport::wheel_delta;
 use std::ops::Range;
 use std::time::Instant;
@@ -89,91 +114,6 @@ use std::time::Instant;
 /// that did not set the timer neither cancels it nor answers to it.
 pub const RICH_TIMER: &str = "mdshared-ui.seltext.rich";
 
-/// A link or a control that can be pressed and focused: what [`Outcome::Activated`] names and
-/// [`RichView::targets`] lists.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-#[non_exhaustive]
-pub enum Target {
-    /// The link of `id` in the text piece called `piece`.
-    Link {
-        /// The key of the piece the link is in.
-        piece: u64,
-        /// The id of its [`Span`].
-        id: u64,
-    },
-    /// The control piece called `piece`.
-    Control {
-        /// The key of the control.
-        piece: u64,
-    },
-}
-
-impl Target {
-    /// The key of the piece this target is in.
-    pub fn piece(self) -> u64 {
-        match self {
-            Target::Link { piece, .. } | Target::Control { piece } => piece,
-        }
-    }
-}
-
-/// A [`Target`] and where it is.
-#[derive(Clone, Debug, PartialEq)]
-#[non_exhaustive]
-pub struct TargetAt {
-    /// What it is.
-    pub target: Target,
-    /// Where it shows, in the flow's coordinates: one rectangle for each line of a link that
-    /// wraps, cut to the window of the scroller the link is in. Empty while the target is
-    /// scrolled out of sight.
-    pub rects: Vec<Rect>,
-    /// The rectangle that holds them: where a focus ring or a screen reader's box goes. While
-    /// the target is scrolled out of sight, where it would be.
-    pub bounds: Rect,
-}
-
-/// What an event meant to a [`RichView`]. The caller acts on it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum Outcome {
-    /// Not the view's: nothing changed, and the event may go to what is under it.
-    Unused,
-    /// The view took the event and nothing it draws changed.
-    Taken,
-    /// The view took the event and what it draws changed: draw again.
-    Redraw,
-    /// Put this text on the clipboard.
-    Copy(String),
-    /// A click or a key activated this link or control.
-    Activated(Target),
-}
-
-impl Outcome {
-    /// Whether the view took the event: everything but [`Outcome::Unused`].
-    pub fn taken(&self) -> bool {
-        !matches!(self, Outcome::Unused)
-    }
-
-    /// Whether the row must be drawn again: [`Outcome::Redraw`], and [`Outcome::Activated`],
-    /// which moves the focus.
-    pub fn redraw(&self) -> bool {
-        matches!(self, Outcome::Redraw | Outcome::Activated(_))
-    }
-}
-
-/// What a turn of the wheel did to a row: whether a scroller moved, and what is left of the turn
-/// for whatever holds the row.
-#[derive(Clone, Copy, Debug, PartialEq)]
-#[non_exhaustive]
-pub struct Wheeled {
-    /// A scroller of the row moved: draw it again.
-    pub moved: bool,
-    /// The part of the turn the row did not use, `(across, down)` in the sign and the px of
-    /// [`Event::Wheel`](crate::host::Event::Wheel). The `down` part is what a feed's `scroll_by`
-    /// takes for the scroll of the transcript.
-    pub rest: (f32, f32),
-}
-
 /// An end of a selection: a piece's key and a byte of its text.
 type End = (u64, usize);
 
@@ -181,6 +121,8 @@ type End = (u64, usize);
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Drag {
     scroller: Option<u64>,
+    /// Where the pointer was last seen, for the scrolling a drag past a scroller's edge does.
+    at: (f32, f32),
 }
 
 /// The model of one row of rich, selectable text. See the [module](self) for what it does and
@@ -201,6 +143,12 @@ pub struct RichView {
     focused: Option<Target>,
     /// How far each scroller was scrolled, by id.
     offsets: Vec<(u64, f32)>,
+    /// The pointer's part in the bars: one for the whole row, since a pointer holds one bar at a
+    /// time, and the scroller whose bar it is on or holds.
+    bar: BarPointer,
+    bar_owner: Option<u64>,
+    /// When a drag past a scroller's edge scrolls it again.
+    edge: Option<Instant>,
     across: bool,
     timer: &'static str,
 }
@@ -285,6 +233,9 @@ impl RichView {
             hovered: None,
             focused: None,
             offsets: Vec::new(),
+            bar: BarPointer::new(),
+            bar_owner: None,
+            edge: None,
             across: false,
             timer: RICH_TIMER,
         }
@@ -348,11 +299,27 @@ impl RichView {
     /// `"\n"`. The empty string when nothing is selected. Pieces in other scrollers than the
     /// first end's are left out unless [`select_across`](Self::select_across) is on.
     pub fn selected_text(&self, flow: &Flow) -> String {
+        let parts: Vec<&str> = self
+            .parts(flow)
+            .into_iter()
+            .map(|(i, r)| flow.pieces[i].str().get(r).unwrap_or(""))
+            .collect();
+        parts.join(
+            "
+",
+        )
+    }
+
+    /// The selected part of each text piece the selection covers, by the piece's index in the
+    /// flow, in reading order: what a copy joins and what the drawing highlights. A piece
+    /// between the ends that is empty is listed with an empty range; pieces of another scroller
+    /// than the first end's are left out unless [`select_across`](Self::select_across) is on.
+    pub(super) fn parts(&self, flow: &Flow) -> Vec<(usize, Range<usize>)> {
         let Some(((i, a), (j, b))) = self.ordered(flow) else {
-            return String::new();
+            return Vec::new();
         };
         if i == j && a == b {
-            return String::new();
+            return Vec::new();
         }
         let home = flow.pieces[i].scroller;
         let mut parts = Vec::new();
@@ -360,12 +327,11 @@ impl RichView {
             if !piece.is_text() || !(self.across || piece.scroller == home) {
                 continue;
             }
-            let text = piece.str();
             let from = if k == i { a } else { 0 };
-            let to = if k == j { b } else { text.len() };
-            parts.push(text.get(from..to).unwrap_or(""));
+            let to = if k == j { b } else { piece.str().len() };
+            parts.push((k, from..to));
         }
-        parts.join("\n")
+        parts
     }
 
     /// Selects every text piece of the scroller the selection is in, or of the top level when
@@ -518,6 +484,9 @@ impl RichView {
         if !flow.usable() || !x.is_finite() || !y.is_finite() {
             return None;
         }
+        if self.bar_hit(flow, x, y).is_some() {
+            return Some(Cursor::Default);
+        }
         let geo = self.geo(flow);
         let i = geo.piece_at(x, y)?;
         match self.target_at(flow, x, y) {
@@ -585,13 +554,16 @@ impl RichView {
         clicks: u32,
         now: Instant,
     ) -> Outcome {
-        let _ = now; // read by the bars and the edge scroll of the next pull request
         self.drag = None;
         self.arm = None;
+        self.edge = None;
         if !flow.usable() || !x.is_finite() || !y.is_finite() {
             return Outcome::Unused;
         }
         self.sync(flow);
+        if let Some(outcome) = self.bar_press(flow, x, y, now) {
+            return outcome;
+        }
         let (found, placed) = {
             let geo = self.geo(flow);
             let found = geo.piece_at(x, y);
@@ -657,6 +629,7 @@ impl RichView {
         }
         self.drag = Some(Drag {
             scroller: piece.scroller,
+            at: (x, y),
         });
         Outcome::Redraw
     }
@@ -715,29 +688,33 @@ impl RichView {
     /// The pointer moved to `(x, y)`: it updates the hovered link or control, extends a held
     /// drag, and drops an armed link the pointer has left or the drag has selected from.
     pub fn pointer_move(&mut self, flow: &Flow, x: f32, y: f32, now: Instant) -> Outcome {
-        let _ = now; // read by the edge scroll of the next pull request
         if !flow.usable() || !x.is_finite() || !y.is_finite() {
             return Outcome::Unused;
         }
         self.sync(flow);
-        let before = (self.hovered, self.arm, self.caret);
+        let before = self.moved_state();
+        if let Some(outcome) = self.bar_move(flow, x, y) {
+            return outcome;
+        }
         self.hovered = self.target_at(flow, x, y);
-        if let Some(drag) = self.drag
-            && let Some(i) = self.drag_piece(flow, drag, x, y)
-        {
-            let geo = self.geo(flow);
-            let origin = geo.placed(i).map_or((0.0, 0.0), |p| p.origin);
-            let piece = &flow.pieces[i];
-            let lines = piece.lines(flow.scale);
-            let at = hit(&lines, piece.str(), x - origin.0, y - origin.1);
-            self.extend_to(flow, i, at);
+        if let Some(drag) = self.drag {
+            self.extend_drag(flow, drag.scroller, x, y);
+            let previous = self.edge_side(flow, drag);
+            let drag = Drag { at: (x, y), ..drag };
+            self.drag = Some(drag);
+            let side = self.edge_side(flow, drag);
+            if side == 0 {
+                self.edge = None;
+            } else if side != previous || self.edge.is_none_or(|due| now >= due) {
+                self.edge_step(flow, now);
+            }
         }
         if let Some(t @ Target::Link { .. }) = self.arm
             && (self.has_selection() || self.target_at(flow, x, y) != Some(t))
         {
             self.arm = None;
         }
-        if before != (self.hovered, self.arm, self.caret) {
+        if before != self.moved_state() {
             Outcome::Redraw
         } else if self.drag.is_some() || self.arm.is_some() {
             Outcome::Taken
@@ -746,14 +723,59 @@ impl RichView {
         }
     }
 
+    /// What a move can change, to tell whether to draw again.
+    #[allow(clippy::type_complexity)] // a tuple compared with itself, nothing more
+    fn moved_state(
+        &self,
+    ) -> (
+        Option<Target>,
+        Option<Target>,
+        Option<End>,
+        Vec<(u64, f32)>,
+        (bool, bool),
+    ) {
+        (
+            self.hovered,
+            self.arm,
+            self.caret,
+            self.offsets.clone(),
+            self.bar.active(),
+        )
+    }
+
+    /// Extends the selection of a held drag to the piece at `(x, y)`.
+    fn extend_drag(&mut self, flow: &Flow, scroller: Option<u64>, x: f32, y: f32) {
+        let Some(i) = self.drag_piece(
+            flow,
+            Drag {
+                scroller,
+                at: (x, y),
+            },
+            x,
+            y,
+        ) else {
+            return;
+        };
+        let origin = self.geo(flow).placed(i).map_or((0.0, 0.0), |p| p.origin);
+        let piece = &flow.pieces[i];
+        let lines = piece.lines(flow.scale);
+        let at = hit(&lines, piece.str(), x - origin.0, y - origin.1);
+        self.extend_to(flow, i, at);
+    }
+
     /// The main button went up at `(x, y)`: ends a drag, and activates the link or control the
     /// press armed when the pointer is still on it (a link also needs the selection to be
     /// empty).
     pub fn release(&mut self, flow: &Flow, x: f32, y: f32) -> Outcome {
         let held = self.drag.take().is_some();
         let arm = self.arm.take();
+        self.edge = None;
         if !flow.usable() || !x.is_finite() || !y.is_finite() {
+            self.bar.cancel();
             return Outcome::Unused;
+        }
+        if let Some(outcome) = self.bar_release(flow, x, y) {
+            return outcome;
         }
         if let Some(t) = arm
             && self.alive(flow, t)
@@ -772,16 +794,21 @@ impl RichView {
 
     /// The pointer left the window: nothing is hovered. Returns whether that changed anything.
     pub fn leave(&mut self) -> bool {
-        self.hovered.take().is_some()
+        let bar = self.bar.leave();
+        self.bar_owner = None;
+        self.hovered.take().is_some() || bar
     }
 
     /// A press that will never be released (the window lost the keyboard): drops the arm and the
     /// drag and keeps the selection. Returns whether there was anything to drop.
     pub fn cancel(&mut self) -> bool {
-        let had = self.drag.is_some() || self.arm.is_some();
+        let had = self.drag.is_some() || self.arm.is_some() || self.edge.is_some();
         self.drag = None;
         self.arm = None;
-        had
+        self.edge = None;
+        let held = self.bar.cancel();
+        self.bar_owner = None;
+        had || held
     }
 
     /// A key, for a row that has the keyboard. Ctrl+C answers [`Outcome::Copy`] of the selected
@@ -877,6 +904,12 @@ impl RichView {
     }
 }
 
+#[cfg(test)]
+#[path = "rich/bar_tests.rs"]
+mod bar_tests;
+#[cfg(test)]
+#[path = "rich/draw_tests.rs"]
+mod draw_tests;
 #[cfg(test)]
 #[path = "rich/scroll_tests.rs"]
 mod scroll_tests;
