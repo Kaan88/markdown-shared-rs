@@ -491,6 +491,7 @@ pub struct Search {
     footer: Option<Footer>,
     /// Group headings in capitals: see [`Search::with_caps_headings`].
     caps_headings: bool,
+    action_column: bool,
     open: bool,
     /// The current result, by index.
     current: Option<usize>,
@@ -520,6 +521,7 @@ pub struct Search {
     /// Each result's action widths, the Enter keycap's width, the empty state's button widths,
     /// and the scale they were measured at.
     action_w: Vec<Vec<f32>>,
+    primary_w: f32,
     keycap_w: f32,
     button_w: Vec<f32>,
     button_rects: Vec<Rect>,
@@ -561,6 +563,7 @@ impl Search {
             empty: None,
             footer: None,
             caps_headings: false,
+            action_column: false,
             open: false,
             current: None,
             action: 0,
@@ -579,6 +582,7 @@ impl Search {
             lines: Vec::new(),
             result_line: Vec::new(),
             action_w: Vec::new(),
+            primary_w: 0.0,
             keycap_w: 0.0,
             button_w: Vec::new(),
             button_rects: Vec::new(),
@@ -599,6 +603,13 @@ impl Search {
     /// Returns this search with high-contrast row drawing enabled or disabled.
     pub fn with_high_contrast(mut self, on: bool) -> Search {
         self.set_high_contrast(on);
+        self
+    }
+
+    /// Aligns primary actions at a shared right edge when enabled. The Enter keycap's
+    /// space is reserved on every row, and further actions extend to the left. Off by default.
+    pub fn with_action_column(mut self, on: bool) -> Search {
+        self.action_column = on;
         self
     }
 
@@ -1016,7 +1027,8 @@ impl Search {
     }
 
     /// Where result `i`'s action `k` is drawn now, if its row shows it. The Enter keycap, when
-    /// the row is current, is right of the last one.
+    /// the row is current, is right of the actions. With the action column enabled, the primary
+    /// is nearest the keycap and the other actions extend leftward.
     pub fn action_rect(&self, i: usize, k: usize) -> Option<Rect> {
         if k >= self.shown_actions(i) {
             return None;
@@ -1038,8 +1050,18 @@ impl Search {
             return None;
         }
         let mut right = row.right() - self.right_inset();
-        if self.current == Some(i) {
+        if self.action_column || self.current == Some(i) {
             right -= self.keycap_w + 6.0;
+        }
+        if self.action_column {
+            for (j, &w) in widths.iter().take(n).enumerate() {
+                let w = if j == 0 { self.primary_w } else { w };
+                if j == k {
+                    return Some(Rect::new(right - w, row.cy() - BUTTON_H / 2.0, w, BUTTON_H));
+                }
+                right -= w + 4.0;
+            }
+            return None;
         }
         for j in (0..n).rev() {
             let w = widths[j];
@@ -1224,6 +1246,11 @@ impl Search {
                     .collect()
             })
             .collect();
+        self.primary_w = self
+            .action_w
+            .iter()
+            .filter_map(|row| row.first().copied())
+            .fold(0.0, f32::max);
         self.keycap_w = (m(Face::Ui, 12.0, "Enter") + 14.0).max(24.0).round();
         self.button_w = self
             .empty
