@@ -45,8 +45,9 @@ impl Look {
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct Drawn {
-    /// The strip's clip in the painter's logical coordinates, with room for the focus ring
-    /// above and below. Pass this rectangle to [`Painter::clip`] under the same outer clip.
+    /// The strip's clip in logical coordinates relative to the painter's origin at draw time,
+    /// with room for the focus ring above and below. Pass it to [`Painter::clip`] with that same
+    /// origin and outer clip.
     pub clip: Rect,
     /// The visible column indices and their drawn parts in drawing order. Empty when the strip
     /// has no visible columns. [`Parts::title_cut`] reports which titles were elided.

@@ -17,8 +17,8 @@ the gap between the selected marker and its ring.
 `Drawn { clip, parts }`. The callback's painter already has the strip clip applied.
 To use Purge's second pass, pass an empty callback, apply `drawn.clip` with `Painter::clip`,
 draw tiles and chips from `drawn.parts`, then restore the earlier clip. The returned clip
-includes the strip's existing vertical room for the focus ring. Applying it under the same
-outer clip also preserves the card's intersection with any surrounding viewport.
+includes the strip's existing vertical room for the focus ring and is relative to the painter
+origin at draw time. Reapply it with that same origin and outer clip.
 
 The `Parts::title_cut` flag in the callback and returned parts comes from the same elision
 decision that draws the title, with the painter's font and scale. Match the hovered point
