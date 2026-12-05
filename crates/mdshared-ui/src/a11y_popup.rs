@@ -323,7 +323,7 @@ fn list_popup(
     selected: impl Fn(usize) -> bool,
 ) -> PopupNodes {
     let list_id = id(author);
-    let body = m.body_rect();
+    let body = m.option_viewport();
     let mut kids = Vec::with_capacity(m.items.len());
     for (row, item) in m.items.iter().enumerate().filter(|(i, _)| m.is_shown(*i)) {
         let rid = item_id(list_id, item.id);

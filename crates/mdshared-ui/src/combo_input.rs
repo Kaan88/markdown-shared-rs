@@ -147,7 +147,8 @@ impl ComboBox {
     /// 6. **The release** of a row click is [`Chosen`](InputOutcome::Chosen).
     /// 7. **Keys**, while `focused` or the list is open: plain Up and Down, Alt+Up and
     ///    Alt+Down, F4, Enter, and, with the list open, Escape, Tab, Page Up and Page Down are
-    ///    the list's ([`ComboBox::key`]). Enter chooses the lit row
+    ///    the list's ([`ComboBox::key`]). Plain Home and End also go to an open grouped list.
+    ///    Enter chooses the lit row
     ///    ([`Chosen`](InputOutcome::Chosen)) or, with none lit, enters the typed text
     ///    ([`Entered`](InputOutcome::Entered)). Escape closes the list and keeps the text;
     ///    with the list closed it is [`Unused`](InputOutcome::Unused), as is Tab, and Up or
@@ -416,6 +417,7 @@ impl ComboBox {
             KeyName::Enter => plain,
             KeyName::Escape => plain && open,
             KeyName::PageUp | KeyName::PageDown | KeyName::Tab => open,
+            KeyName::Home | KeyName::End => plain && open && !self.groups.is_empty(),
             _ => false,
         }
     }

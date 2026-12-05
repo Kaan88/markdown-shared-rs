@@ -324,7 +324,6 @@ impl<T: Clone> Menu<T> {
     /// The part of the menu below its header: where a row can be hit, as
     /// [`body_contains`](Self::body_contains) says for a point. For the accessibility tree, which
     /// cuts each row's bounds to it.
-    #[cfg(feature = "a11y")]
     pub(crate) fn body_rect(&self) -> Rect {
         let head = self.header_h().min(self.rect.h.max(0.0));
         Rect::new(

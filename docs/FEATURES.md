@@ -153,6 +153,7 @@ requests adding different features do not touch the same lines.
 - [purge-tk23d-search-action-column.md](features/purge-tk23d-search-action-column.md): align search result actions across groups (`search`)
 - [purge-tk27-windowed-long-text.md](features/purge-tk27-windowed-long-text.md): TK-27, windowed wrapping of very long selectable source lines (`SelectableText::with_windowed_wrap`)
 - [purge-tk28-textarea-hit-clip.md](features/purge-tk28-textarea-hit-clip.md): TK-28, clip a text area's input to a scrolling pane (`Area::with_hit_clip`, `InputArea`, the `*_in` routes)
+- [purge-tk29-grouped-combo.md](features/purge-tk29-grouped-combo.md) covers TK-29 named suggestion groups and sticky combo headings.
 - [purge-tk5-popup-nodes.md](features/purge-tk5-popup-nodes.md): UI Automation nodes for open menus, cascades, drop-down and combo lists and the palette, and refusing requests behind a popup (`a11y`, TK-5)
 - [purge-tk8-cell-meter.md](features/purge-tk8-cell-meter.md): TK-8, a thin proportional bar for a table cell (`slider::draw_progress_with`, `ProgressLook`)
 - [q1-time-cell-width.md](features/q1-time-cell-width.md): A width of the caller's for the date picker's time cell (`datepicker`)
