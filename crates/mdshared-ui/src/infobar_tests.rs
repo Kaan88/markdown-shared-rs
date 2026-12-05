@@ -79,6 +79,232 @@ fn a_long_message_makes_the_bar_taller_and_a_narrow_one_taller_still() {
 }
 
 #[test]
+fn a_disabled_action_keeps_its_space_but_leaves_pointer_and_keyboard_targets() {
+    let mut bar = sample().action(1, "Retry").action(2, "Details");
+    let (mut bmp, mut gfx) = scratch();
+    let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
+    let rect = Rect::new(0.0, 0.0, 400.0, bar.height(&mut p, 400.0));
+    let before = bar.parts(&mut p, rect);
+    let (id, _) = before.actions[0];
+    let (next, next_button) = before.actions[1];
+    assert!(bar.action_enabled(id));
+    bar.set_action_enabled(id, false);
+
+    assert_eq!(bar.height(&mut p, 400.0), rect.h);
+    let button = bar.layout(&mut p, rect).actions[0].1;
+    assert_eq!(bar.hit(&mut p, rect, button.cx(), button.cy()), None);
+    assert!(
+        !bar.action_enabled(id),
+        "a saved keyboard target is disabled"
+    );
+    assert!(!bar.action_enabled(12345));
+    assert_eq!(bar.parts(&mut p, rect).actions, vec![(next, next_button)]);
+    assert_eq!(
+        bar.hit(&mut p, rect, next_button.cx(), next_button.cy()),
+        Some(Hit::Action(next))
+    );
+
+    bar.set_action_enabled(id, true);
+    assert!(bar.action_enabled(id));
+    assert_eq!(bar.parts(&mut p, rect), before);
+    let button = before.actions[0].1;
+    assert_eq!(
+        bar.hit(&mut p, rect, button.cx(), button.cy()),
+        Some(Hit::Action(id))
+    );
+}
+
+#[test]
+fn a_disabled_action_draws_like_a_disabled_button_even_with_stale_input() {
+    let rect = Rect::new(10.0, 10.0, 400.0, 130.0);
+    for pal in [&LIGHT, &DARK] {
+        for kind in [
+            ActionKind::Accent,
+            ActionKind::Secondary,
+            ActionKind::Subtle,
+        ] {
+            let bare = InfoBar::new(Severity::Info, "Purge", "Working");
+            let original = bare.clone().action_with(7, "Retry", kind);
+            let mut bar = original.clone();
+            bar.set_action_enabled(7, false);
+            let active = Look {
+                hover: Some(Hit::Action(7)),
+                pressed: Some(Hit::Action(7)),
+                focused: Some(Hit::Action(7)),
+                ..Look::default()
+            };
+            let expected = shot(pal, 430, 150, |p| {
+                let button = bar.layout(p, rect).actions[0].1;
+                draw_infobar(p, pal, rect, &bare, None);
+                button::draw(
+                    p,
+                    pal,
+                    button,
+                    "Retry",
+                    button::Kind::Secondary,
+                    button::Look {
+                        disabled: true,
+                        ..button::Look::default()
+                    },
+                );
+            });
+            let actual = shot(pal, 430, 150, |p| {
+                draw_infobar_with(p, pal, rect, &bar, active)
+            });
+            assert_eq!(actual.pixels, expected.pixels);
+
+            bar.set_action_enabled(7, true);
+            let restored = shot(pal, 430, 150, |p| {
+                draw_infobar_with(p, pal, rect, &bar, active)
+            });
+            let default = shot(pal, 430, 150, |p| {
+                draw_infobar_with(p, pal, rect, &original, active)
+            });
+            assert_eq!(restored.pixels, default.pixels);
+            assert_ne!(actual.pixels, default.pixels);
+        }
+    }
+}
+
+#[test]
+fn a_long_disabled_label_has_room_for_the_face_the_button_draws() {
+    let label = "W".repeat(64);
+    let bar = sample().action(1, &label);
+    let rect = Rect::new(0.0, 0.0, 1400.0, 140.0);
+    let (mut bmp, mut gfx) = scratch();
+    let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
+    let enabled = bar.layout(&mut p, rect).actions[0].1;
+    let mut bar = bar;
+    bar.set_action_enabled(1, false);
+    let disabled = bar.layout(&mut p, rect).actions[0].1;
+    let label_width = p.measure(Face::Semibold, 13.0, &label);
+    assert!(
+        enabled.w < label_width,
+        "the old width would clip this label"
+    );
+    assert_eq!(disabled.w, (label_width + 2.0 * button::PAD).round());
+    assert_eq!(disabled.right(), enabled.right());
+}
+
+#[test]
+fn both_action_builders_enable_a_new_action_even_if_its_id_was_disabled() {
+    let mut bar = sample().action(1, "Retry");
+    bar.set_action_enabled(1, false);
+    bar.set_action_enabled(2, false);
+    let other = bar.clone().action(2, "Details");
+    assert!(other.action_enabled(2));
+    assert!(!other.action_enabled(1));
+    let plain = bar.clone().action(1, "Retry now");
+    let kinded = bar.action_with(1, "Retry now", ActionKind::Secondary);
+    for mut added in [plain, kinded] {
+        assert_eq!(added.actions().len(), 2);
+        assert!(added.action_enabled(1));
+        added.set_action_enabled(1, false);
+        let full = added.action(1, "Retry later");
+        assert_eq!(full.actions().len(), 2);
+        assert!(!full.action_enabled(1));
+    }
+}
+
+#[test]
+fn equality_depends_on_which_actions_are_disabled_regardless_of_order() {
+    let mut lhs = sample().action(1, "Retry").action(2, "Details");
+    let mut rhs = lhs.clone();
+    lhs.set_action_enabled(1, false);
+    lhs.set_action_enabled(2, false);
+    lhs.set_action_enabled(1, false);
+    rhs.set_action_enabled(2, false);
+    assert_ne!(lhs, rhs);
+    rhs.set_action_enabled(1, false);
+    assert_eq!(lhs, rhs);
+}
+
+#[test]
+fn the_overflow_button_is_disabled_while_every_hidden_action_is_disabled() {
+    let rect = Rect::new(10.0, 10.0, 460.0, 160.0);
+    let original = overflowing();
+    let mut bar = original.clone();
+    bar.set_action_enabled(3, false);
+    bar.set_action_enabled(4, false);
+    let (mut bmp, mut gfx) = scratch();
+    let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
+    let (_, dots) = *bar.layout(&mut p, rect).overflow_button().unwrap();
+    let mut without_dots = original.clone();
+    without_dots.actions.clear();
+    without_dots.kinds.clear();
+    let look = Look {
+        hover: Some(Hit::Action(OVERFLOW_ID)),
+        pressed: Some(Hit::Action(OVERFLOW_ID)),
+        focused: Some(Hit::Action(OVERFLOW_ID)),
+        ..Look::default()
+    };
+    for pal in [&LIGHT, &DARK] {
+        let expected = shot(pal, 480, 180, |p| {
+            draw_infobar(p, pal, rect, &without_dots, None);
+            button::draw(
+                p,
+                pal,
+                dots,
+                "",
+                button::Kind::Secondary,
+                button::Look {
+                    disabled: true,
+                    ..button::Look::default()
+                },
+            );
+            p.icon(glyph::MORE, 16.0, dots.cx(), dots.cy(), pal.faint);
+        });
+        let actual = shot(pal, 480, 180, |p| {
+            draw_infobar_with(p, pal, rect, &bar, look)
+        });
+        assert_eq!(
+            pixels_in(&actual, dots, 1.0),
+            pixels_in(&expected, dots, 1.0)
+        );
+        let rest = shot(pal, 480, 180, |p| draw_infobar(p, pal, rect, &bar, None));
+        assert_eq!(actual.pixels, rest.pixels);
+    }
+    assert_eq!(bar.hit(&mut p, rect, dots.cx(), dots.cy()), None);
+    assert!(
+        bar.parts(&mut p, rect)
+            .actions
+            .iter()
+            .all(|&(id, _)| id != OVERFLOW_ID)
+    );
+    assert!(bar.overflow_menu(&mut p, rect).is_none());
+
+    bar.set_action_enabled(4, true);
+    assert_eq!(
+        bar.hit(&mut p, rect, dots.cx(), dots.cy()),
+        Some(Hit::Action(OVERFLOW_ID))
+    );
+    assert_eq!(bar.parts(&mut p, rect), original.parts(&mut p, rect));
+    assert!(bar.overflow_menu(&mut p, rect).is_some());
+}
+
+#[test]
+fn a_disabled_overflow_action_cannot_be_highlighted_or_chosen() {
+    let mut bar = overflowing();
+    let id = bar.overflowed()[0].id;
+    bar.set_action_enabled(id, false);
+    let (mut bmp, mut gfx) = scratch();
+    let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
+    let mut menu = bar
+        .overflow_menu(&mut p, Rect::new(0.0, 0.0, 460.0, 160.0))
+        .unwrap();
+    menu.place_in(&mut p, Rect::new(0.0, 0.0, 460.0, 400.0));
+    let row = menu.row_rect(0);
+    assert!(!menu.highlight(0));
+    assert_eq!(menu.chosen(), None);
+    assert_eq!(
+        menu.click(row.cx(), row.cy()),
+        crate::submenu::Outcome::Nothing
+    );
+    menu.step(true);
+    assert_eq!(menu.chosen(), Some(bar.overflowed()[1].id));
+}
+
+#[test]
 fn hit_finds_both_actions_the_close_button_and_nothing_else() {
     let (mut bmp, mut gfx) = scratch();
     let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
