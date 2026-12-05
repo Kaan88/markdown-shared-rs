@@ -14,6 +14,7 @@ requests adding different features do not touch the same lines.
 - [animation.md](features/animation.md): Animation (`anim`), and the review's fixes
 - [astra-d-state-fixes.md](features/astra-d-state-fixes.md): Seven state bugs from a review: a card-image panic, popups and stale lists, a secret's history, disabled rows
 - [astra-minor-fixes.md](features/astra-minor-fixes.md): Review's minor findings (C13 to C17, D10 to D25): an overflow id, a huge glow mask, held keys, small state and drawing slips
+- [focus-registry-index.md](features/focus-registry-index.md): Opt-in indexed focus declarations and indexed accessibility node lookup
 - [barbican-blend-over-mica.md](features/barbican-blend-over-mica.md): A fill that fades over frosted chrome without a step (`Painter::rbox_a_over_chrome`, `fill_a_over_chrome`)
 - [barbican-child-cover.md](features/barbican-child-cover.md): A Windows child can keep its old picture visible until it has drawn at a new size
 - [barbican-child-exposed-strip.md](features/barbican-child-exposed-strip.md): Windows children can opt in to refreshing exposed strips before a move or shrink

@@ -41,6 +41,8 @@
 
 use crate::gfx::{Painter, Path, Rect};
 use crate::theme::Palette;
+use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
 
 /// The thickness of the focus ring in logical px. It runs one px outside the rectangle it
 /// marks, so it reaches three px outside it.
@@ -112,19 +114,36 @@ struct Pending<K> {
     first_stop: bool,
 }
 
+#[derive(Clone, Debug)]
+struct Index<K> {
+    hash: fn(&K) -> u64,
+    heads: HashMap<u64, usize>,
+    next: Vec<Option<usize>>,
+    last_heads: HashMap<u64, usize>,
+    last_next: Vec<Option<usize>>,
+}
+
+fn hash_id<K: Hash>(id: &K) -> u64 {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    id.hash(&mut hasher);
+    hasher.finish()
+}
+
 /// The keyboard focus over the widgets an application declares each frame, the Tab order, the
 /// ring's visibility and the stack of open scopes.
 ///
 /// The id type is the application's: any `Copy + Eq` type, so a `u32`, an enum or a newtype.
 /// A `Focus` holds no widget, no rectangle and no event; the application asks it where the
 /// focus is and tells it what the user did. Its cost is one small entry per declared widget and
-/// one per open scope.
+/// one per open scope; the opt-in index keeps additional entries for the current and previous
+/// frame's IDs.
 #[derive(Clone, Debug)]
 pub struct Focus<K> {
     /// What the last [`begin_frame`](Focus::begin_frame)..[`end_frame`](Focus::end_frame)
     /// declared, in declaration order. A widget is declared once: a second call with the same
     /// id in one frame is ignored, and the first call's options stand.
     declared: Vec<Decl<K>>,
+    index: Option<Index<K>>,
     current: Option<K>,
     /// Lets hosted controls detect a focus change between the events they receive.
     #[cfg(feature = "host")]
@@ -147,6 +166,7 @@ impl<K> Default for Focus<K> {
     fn default() -> Focus<K> {
         Focus {
             declared: Vec::new(),
+            index: None,
             current: None,
             #[cfg(feature = "host")]
             current_revision: 0,
@@ -167,6 +187,24 @@ impl<K> Focus<K> {
     }
 }
 
+impl<K: Hash> Focus<K> {
+    /// Creates a focus model with an index for IDs implementing `Hash`. The index is reused
+    /// across frames, and equality still decides duplicate IDs even when hashes collide.
+    /// The ordinary [`Focus::new`] remains available for IDs that implement only `Copy + Eq`.
+    pub fn new_indexed() -> Focus<K> {
+        Focus {
+            index: Some(Index {
+                hash: hash_id::<K>,
+                heads: HashMap::new(),
+                next: Vec::new(),
+                last_heads: HashMap::new(),
+                last_next: Vec::new(),
+            }),
+            ..Focus::default()
+        }
+    }
+}
+
 impl<K: Copy + Eq> Focus<K> {
     // ---- declaration ---------------------------------------------------------------------
 
@@ -175,6 +213,10 @@ impl<K: Copy + Eq> Focus<K> {
     /// the adds and the drawing that records what exists.
     pub fn begin_frame(&mut self) {
         self.declared.clear();
+        if let Some(index) = &mut self.index {
+            index.heads.clear();
+            index.next.clear();
+        }
     }
 
     /// Declares a widget in the base scope as a Tab stop, after everything declared before it.
@@ -223,8 +265,13 @@ impl<K: Copy + Eq> Focus<K> {
     }
 
     fn declare_in(&mut self, scope: Option<K>, group: Option<K>, id: K, options: Options) {
-        if self.declared.iter().any(|d| d.id == id) {
+        if self.slot(id).is_some() {
             return;
+        }
+        if let Some(index) = &mut self.index {
+            let hash = (index.hash)(&id);
+            let previous = index.heads.insert(hash, self.declared.len());
+            index.next.push(previous);
         }
         self.declared.push(Decl {
             id,
@@ -232,6 +279,36 @@ impl<K: Copy + Eq> Focus<K> {
             group,
             tab_stop: options.tab_stop,
         });
+    }
+
+    fn slot(&self, id: K) -> Option<usize> {
+        if let Some(index) = &self.index {
+            let mut slot = index.heads.get(&(index.hash)(&id)).copied();
+            while let Some(i) = slot {
+                if self.declared[i].id == id {
+                    return Some(i);
+                }
+                slot = index.next[i];
+            }
+            None
+        } else {
+            self.declared.iter().position(|d| d.id == id)
+        }
+    }
+
+    fn last_slot(&self, id: K) -> Option<usize> {
+        if let Some(index) = &self.index {
+            let mut slot = index.last_heads.get(&(index.hash)(&id)).copied();
+            while let Some(i) = slot {
+                if self.last_order[i] == id {
+                    return Some(i);
+                }
+                slot = index.last_next[i];
+            }
+            None
+        } else {
+            self.last_order.iter().position(|&x| x == id)
+        }
     }
 
     /// Ends the frame's declaration and settles the focus.
@@ -267,7 +344,10 @@ impl<K: Copy + Eq> Focus<K> {
                 named = Some(
                     pending
                         .on
-                        .filter(|id| order.iter().any(|&(x, _)| x == *id))
+                        .filter(|&id| {
+                            self.slot(id)
+                                .is_some_and(|i| self.declared[i].scope == active)
+                        })
                         .unwrap_or(first),
                 );
             }
@@ -285,9 +365,12 @@ impl<K: Copy + Eq> Focus<K> {
         if !settled
             && let Some((target, next, previous)) = returning
             && self.current == Some(target)
-            && !self.declared.iter().any(|d| d.id == target)
+            && self.slot(target).is_none()
         {
-            let stop = |id: K| order.iter().any(|&(x, tab_stop)| x == id && tab_stop);
+            let stop = |id: K| {
+                self.slot(id)
+                    .is_some_and(|i| self.declared[i].scope == active && self.declared[i].tab_stop)
+            };
             let found = next
                 .filter(|&id| stop(id))
                 .or_else(|| previous.filter(|&id| stop(id)));
@@ -299,7 +382,7 @@ impl<K: Copy + Eq> Focus<K> {
 
         if !settled
             && let Some(current) = self.current
-            && !self.declared.iter().any(|d| d.id == current)
+            && self.slot(current).is_none()
         {
             // The widget is gone: take its place in the order, else the last stop left.
             let stops: Vec<K> = order
@@ -307,11 +390,7 @@ impl<K: Copy + Eq> Focus<K> {
                 .filter(|&&(_, tab_stop)| tab_stop)
                 .map(|&(id, _)| id)
                 .collect();
-            let at = self
-                .last_order
-                .iter()
-                .position(|&id| id == current)
-                .unwrap_or(self.last_order.len());
+            let at = self.last_slot(current).unwrap_or(self.last_order.len());
             // `at` counts every widget of the order, Tab stop or not, so the place is looked up
             // in the whole order and the first Tab stop from there takes it.
             let landing = order
@@ -322,17 +401,31 @@ impl<K: Copy + Eq> Focus<K> {
             self.set_current(landing);
         }
 
-        self.last_order = order.iter().map(|&(id, _)| id).collect();
+        self.last_order.clear();
+        if let Some(index) = &mut self.index {
+            index.last_heads.clear();
+            index.last_next.clear();
+            for &(id, _) in &order {
+                let previous = index
+                    .last_heads
+                    .insert((index.hash)(&id), self.last_order.len());
+                index.last_next.push(previous);
+                self.last_order.push(id);
+            }
+        } else {
+            self.last_order.extend(order.iter().map(|&(id, _)| id));
+        }
 
         // Remember where the focus is, then forget what this frame no longer declares in its
         // group: a removed widget, or a whole group that went away.
         self.remember();
-        let declared = &self.declared;
-        self.remembered.retain(|&(group, id)| {
-            declared
-                .iter()
-                .any(|d| d.id == id && d.scope.is_none() && d.group == Some(group))
+        let mut remembered = std::mem::take(&mut self.remembered);
+        remembered.retain(|&(group, id)| {
+            self.slot(id).is_some_and(|i| {
+                self.declared[i].scope.is_none() && self.declared[i].group == Some(group)
+            })
         });
+        self.remembered = remembered;
     }
 
     // ---- questions -----------------------------------------------------------------------
@@ -358,9 +451,8 @@ impl<K: Copy + Eq> Focus<K> {
     /// Whether the current scope declares this widget as a Tab stop.
     pub(crate) fn is_tab_stop(&self, id: K) -> bool {
         let active = self.active_scope();
-        self.declared
-            .iter()
-            .any(|d| d.id == id && d.scope == active && d.tab_stop)
+        self.slot(id)
+            .is_some_and(|i| self.declared[i].scope == active && self.declared[i].tab_stop)
     }
 
     /// Changes the focused widget and records whether it changed since the last event.
@@ -395,30 +487,23 @@ impl<K: Copy + Eq> Focus<K> {
     /// is gone, traversal starts at the first or last stop, according to the direction.
     pub(crate) fn tab_from(&mut self, anchor: Option<K>, shift: bool) -> bool {
         self.ring = true;
-        let order = self.order(self.active_scope());
-        let stops: Vec<usize> = order
-            .iter()
-            .enumerate()
-            .filter(|(_, entry)| entry.1)
-            .map(|(i, _)| i)
-            .collect();
-        if stops.is_empty() {
+        let active = self.active_scope();
+        let at = anchor
+            .and_then(|id| self.slot(id))
+            .filter(|&i| self.declared[i].scope == active);
+        let is_stop = |d: &&Decl<K>| d.scope == active && d.tab_stop;
+        let next = if shift {
+            at.and_then(|i| self.declared[..i].iter().rev().find(is_stop))
+                .or_else(|| self.declared.iter().rev().find(is_stop))
+        } else {
+            at.and_then(|i| self.declared[i + 1..].iter().find(is_stop))
+                .or_else(|| self.declared.iter().find(is_stop))
+        }
+        .map(|d| d.id);
+        let Some(next) = next else {
             return false;
-        }
-        let at = anchor.and_then(|id| order.iter().position(|&(x, _)| x == id));
-        let next = match at {
-            Some(i) if shift => stops.iter().rev().find(|&&s| s < i).copied(),
-            Some(i) => stops.iter().find(|&&s| s > i).copied(),
-            None => None,
-        }
-        .unwrap_or_else(|| {
-            if shift {
-                stops[stops.len() - 1]
-            } else {
-                stops[0]
-            }
-        });
-        self.set_current(Some(order[next].0));
+        };
+        self.set_current(Some(next));
         self.remember();
         true
     }
@@ -544,10 +629,10 @@ impl<K: Copy + Eq> Focus<K> {
     /// The group `id` was declared in by the last frame, or `None` when it is in no group, in
     /// a scope, or not declared.
     pub fn group_of(&self, id: K) -> Option<K> {
-        self.declared
-            .iter()
-            .find(|d| d.id == id && d.scope.is_none())
-            .and_then(|d| d.group)
+        self.slot(id).and_then(|i| {
+            let d = &self.declared[i];
+            if d.scope.is_none() { d.group } else { None }
+        })
     }
 
     /// The group of the focused widget: the pane to draw as the active one. `None` when
@@ -605,22 +690,27 @@ impl<K: Copy + Eq> Focus<K> {
 
     fn open(&mut self, scope: K, on: Option<K>, returning: Option<K>) {
         let active = self.active_scope();
-        let order = self.order(active);
         let before = if returning.is_some() {
             returning
         } else {
             self.current
         };
-        let at = before.and_then(|id| order.iter().position(|&(x, _)| x == id));
-        let stops: Vec<(usize, K)> = order
-            .iter()
-            .enumerate()
-            .filter(|(_, entry)| entry.1)
-            .map(|(i, &(id, _))| (i, id))
-            .collect();
-        let next = at.and_then(|i| stops.iter().find(|&&(s, _)| s > i).map(|&(_, id)| id));
-        let previous =
-            at.and_then(|i| stops.iter().rev().find(|&&(s, _)| s < i).map(|&(_, id)| id));
+        let at = before
+            .and_then(|id| self.slot(id))
+            .filter(|&i| self.declared[i].scope == active);
+        let next = at.and_then(|i| {
+            self.declared[i + 1..]
+                .iter()
+                .find(|d| d.scope == active && d.tab_stop)
+                .map(|d| d.id)
+        });
+        let previous = at.and_then(|i| {
+            self.declared[..i]
+                .iter()
+                .rev()
+                .find(|d| d.scope == active && d.tab_stop)
+                .map(|d| d.id)
+        });
         self.scopes.push(Scope {
             id: scope,
             before,
@@ -662,9 +752,15 @@ impl<K: Copy + Eq> Focus<K> {
             .filter(|&&(_, tab_stop)| tab_stop)
             .map(|&(id, _)| id)
             .collect();
-        let declared = |id: K| order.iter().any(|&(x, _)| x == id);
+        let declared = |id: K| {
+            self.slot(id)
+                .is_some_and(|i| self.declared[i].scope == active)
+        };
         if scope.returning {
-            let stop = |id: K| order.iter().any(|&(x, tab_stop)| x == id && tab_stop);
+            let stop = |id: K| {
+                self.slot(id)
+                    .is_some_and(|i| self.declared[i].scope == active && self.declared[i].tab_stop)
+            };
             let to = scope.before.filter(|&id| stop(id));
             let fallback = || {
                 let next = scope.next.filter(|&id| stop(id));

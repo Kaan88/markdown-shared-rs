@@ -3,6 +3,25 @@
 use super::*;
 
 #[test]
+fn duplicate_nodes_keep_the_last_node_and_get_mut_changes_that_node() {
+    let root = id("root");
+    let child = id("child");
+    let mut tree = Tree::new(root);
+    tree.begin();
+    tree.add(child, text("first", "child", BUTTON));
+    tree.add(child, text("second", "child", BUTTON));
+    tree.get_mut(child).unwrap().set_label("changed");
+    tree.add(root, window("window", 1.0, vec![child]));
+    let update = tree.end(root);
+    assert_eq!(node(&update, child).label(), Some("changed"));
+    assert!(tree.get_mut(child).is_none());
+    tree.begin();
+    assert!(tree.get_mut(child).is_none());
+    tree.add(child, text("new frame", "child", BUTTON));
+    assert!(tree.get_mut(child).is_some());
+}
+
+#[test]
 fn an_author_id_gives_the_same_id_every_time_and_different_ones_differ() {
     assert_eq!(id("UninstallButton"), id("UninstallButton"));
     assert_ne!(id("UninstallButton"), id("MoveButton"));

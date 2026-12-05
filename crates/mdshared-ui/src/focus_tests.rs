@@ -3,6 +3,143 @@ use crate::gfx::Gfx;
 use crate::theme::{DARK, LIGHT};
 use mdshared_text::Bitmap;
 
+#[test]
+fn duplicate_ids_keep_the_first_scope_and_options() {
+    for mut f in [Focus::new(), Focus::new_indexed()] {
+        f.begin_frame();
+        f.add_with(1, Options::no_tab_stop());
+        f.add_in(9, 1);
+        f.add(2);
+        f.add(1);
+        f.end_frame();
+        assert_eq!(f.declared.len(), 2);
+        assert_eq!(f.declared[0].scope, None);
+        assert!(!f.declared[0].tab_stop);
+        assert!(f.tab(false));
+        assert_eq!(f.focused(), Some(2));
+    }
+}
+
+#[test]
+fn indexed_ids_compare_equal_even_when_their_hashes_collide() {
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    struct Id(u32);
+    impl std::hash::Hash for Id {
+        fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+            0_u8.hash(state);
+        }
+    }
+    let mut f = Focus::new_indexed();
+    f.add(Id(1));
+    f.add(Id(2));
+    f.add(Id(1));
+    assert_eq!(f.declared.len(), 2);
+    assert_eq!(f.slot(Id(1)), Some(0));
+    assert_eq!(f.slot(Id(2)), Some(1));
+    f.end_frame();
+    assert_eq!(f.last_slot(Id(1)), Some(0));
+    assert_eq!(f.last_slot(Id(2)), Some(1));
+    f.focus(Id(1));
+    f.begin_frame();
+    assert_eq!(f.slot(Id(1)), None);
+    f.add(Id(2));
+    f.end_frame();
+    assert_eq!(f.focused(), Some(Id(2)));
+}
+
+#[test]
+fn indexed_focus_matches_the_original_for_scopes_groups_and_tab() {
+    let mut linear = Focus::new();
+    let mut indexed = Focus::new_indexed();
+    for f in [&mut linear, &mut indexed] {
+        f.begin_frame();
+        f.add_in_group(50, 1);
+        f.add_in_group(51, 2);
+        f.add_with(3, Options::no_tab_stop());
+        f.add(4);
+        f.end_frame();
+    }
+    for shift in [false, false, true, true] {
+        assert_eq!(linear.tab(shift), indexed.tab(shift));
+        assert_eq!(linear.focused(), indexed.focused());
+    }
+    assert_eq!(linear.next_group(false), indexed.next_group(false));
+    assert_eq!(linear.focused(), indexed.focused());
+    for f in [&mut linear, &mut indexed] {
+        f.push_scope_on(90, 11);
+        f.begin_frame();
+        f.add_in_group(50, 1);
+        f.add_in_group(51, 2);
+        f.add_in(90, 10);
+        f.add_in(90, 11);
+        f.end_frame();
+    }
+    assert_eq!(linear.focused(), indexed.focused());
+    assert_eq!(linear.tab(true), indexed.tab(true));
+    assert_eq!(linear.focused(), indexed.focused());
+    assert_eq!(linear.pop_scope(), indexed.pop_scope());
+    assert_eq!(linear.focused(), indexed.focused());
+}
+
+#[test]
+fn indexed_registration_uses_few_equality_checks_for_three_thousand_ids() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static COMPARISONS: AtomicUsize = AtomicUsize::new(0);
+    #[derive(Clone, Copy, Debug)]
+    struct Id(u32);
+    impl std::hash::Hash for Id {
+        fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+            self.0.hash(state);
+        }
+    }
+    impl PartialEq for Id {
+        fn eq(&self, other: &Self) -> bool {
+            COMPARISONS.fetch_add(1, Ordering::Relaxed);
+            self.0 == other.0
+        }
+    }
+    impl Eq for Id {}
+    let mut f = Focus::new_indexed();
+    COMPARISONS.store(0, Ordering::Relaxed);
+    for id in 0..3_000 {
+        f.add(Id(id));
+    }
+    assert!(COMPARISONS.load(Ordering::Relaxed) < 30_000);
+    let mut linear = Focus::new();
+    COMPARISONS.store(0, Ordering::Relaxed);
+    for id in 0..3_000 {
+        linear.add(Id(id));
+    }
+    assert!(COMPARISONS.load(Ordering::Relaxed) > 4_000_000);
+}
+
+#[test]
+#[ignore = "release timing experiment"]
+fn registration_time_for_large_frames() {
+    use std::hint::black_box;
+    use std::time::Instant;
+
+    for count in [3_000, 10_000] {
+        for (label, mut focus) in [("linear", Focus::new()), ("indexed", Focus::new_indexed())] {
+            for id in 0..count {
+                focus.add(id);
+            }
+            let start = Instant::now();
+            for _ in 0..10 {
+                focus.begin_frame();
+                for id in 0..count {
+                    focus.add(black_box(id));
+                }
+                black_box(&focus);
+            }
+            eprintln!(
+                "focus {label} {count}: {:?} per frame",
+                start.elapsed() / 10
+            );
+        }
+    }
+}
+
 /// Declares `ids` in the base scope and ends the frame.
 fn frame(f: &mut Focus<u32>, ids: &[u32]) {
     f.begin_frame();
