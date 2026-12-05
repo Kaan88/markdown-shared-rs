@@ -953,30 +953,29 @@ impl<T: Clone> Cascade<T> {
 
     /// For an editor's context menu. Activation follows the current highlight even if a
     /// submenu is waiting to close, and shared access keys cycle until the user chooses.
+    /// An activation key that finds nothing leaves the pending pointer action in place.
     pub(crate) fn context_key(&mut self, key: &KeyName) -> Outcome<T> {
-        if !matches!(key, KeyName::Enter | KeyName::Space | KeyName::Char(_)) {
-            return self.key(key);
-        }
         let level = self.focus;
-        let closed = self.pending.take().is_some()
-            && self
-                .path
-                .get(level)
-                .is_some_and(|&row| self.menus[level].hover != Some(row));
-        if closed {
-            self.close_after(level);
-        }
         let outcome = match key {
             KeyName::Char(c) => {
                 let matched = self.menus[level].cycle_access_key(*c);
                 self.choose_access(level, matched)
             }
-            _ => self.key(key),
+            KeyName::Enter | KeyName::Space => self.activate_highlight(level),
+            _ => return self.key(key),
         };
-        if closed && matches!(outcome, Outcome::Nothing | Outcome::Ignored) {
-            Outcome::Changed
-        } else {
-            outcome
+        if matches!(outcome, Outcome::Changed | Outcome::Chosen(_)) {
+            self.pending = None;
+        }
+        outcome
+    }
+
+    fn activate_highlight(&mut self, level: usize) -> Outcome<T> {
+        match self.menus[level].hover {
+            None => Outcome::Nothing,
+            Some(_) => self
+                .enter(level)
+                .unwrap_or_else(|| self.choose(level).map_or(Outcome::Nothing, Outcome::Chosen)),
         }
     }
 
@@ -1045,12 +1044,7 @@ impl<T: Clone> Cascade<T> {
                 Outcome::Changed
             }
             KeyName::Right => self.enter(k).unwrap_or(Outcome::Ignored),
-            KeyName::Enter | KeyName::Space => match self.menus[k].hover {
-                None => Outcome::Nothing,
-                Some(_) => self
-                    .enter(k)
-                    .unwrap_or_else(|| self.choose(k).map_or(Outcome::Nothing, Outcome::Chosen)),
-            },
+            KeyName::Enter | KeyName::Space => self.activate_highlight(k),
             KeyName::Left if self.keys_cancel_wait && self.menus.len() > 1 => {
                 self.close_after(self.menus.len() - 2);
                 self.hold_path(self.menus.len() - 1);

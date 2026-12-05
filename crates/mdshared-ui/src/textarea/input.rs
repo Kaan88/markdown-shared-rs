@@ -486,12 +486,17 @@ impl TextArea {
                 ("Undo", "Redo")
             });
         let hint = |text| if configured { text } else { "" };
+        let redo_shortcut = if cfg!(target_os = "macos") {
+            "Ctrl+Shift+Z"
+        } else {
+            "Ctrl+Y"
+        };
         vec![
             Item::new(MenuAction::Undo, undo)
                 .hint(hint("Ctrl+Z"))
                 .enabled(self.can_undo()),
             Item::new(MenuAction::Redo, redo)
-                .hint(hint("Ctrl+Y"))
+                .hint(hint(redo_shortcut))
                 .enabled(self.can_redo()),
             Item::new(MenuAction::Cut, word(C::Cut, "Cu&t"))
                 .hint(hint("Ctrl+X"))
@@ -537,10 +542,6 @@ impl TextArea {
     /// right press. If the press already opened a popup, set the new menu then replace it
     /// at the press point with [`open_context_menu_at`](Self::open_context_menu_at).
     pub fn set_context_menu(&mut self, menu: Option<ContextMenu>) {
-        #[cfg(debug_assertions)]
-        if let Some(menu) = &menu {
-            menu.assert_unique_ids();
-        }
         self.context_menu = menu;
     }
 

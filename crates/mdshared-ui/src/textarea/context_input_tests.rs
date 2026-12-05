@@ -61,16 +61,10 @@ fn configured_edit_rows_have_mnemonics_and_hints_but_stock_rows_keep_plain_label
         .fold(ContextMenu::new(vec![], vec![]), |menu, (i, action)| {
             menu.report_edit(action, i as u32, Some(true))
         });
-    let rows = [
-        ("&Undo", "Ctrl+Z", 'u'),
-        ("&Redo", "Ctrl+Y", 'r'),
-        ("Cu&t", "Ctrl+X", 't'),
-        ("&Copy", "Ctrl+C", 'c'),
-        ("&Paste", "Ctrl+V", 'p'),
-        ("Select &all", "Ctrl+A", 'a'),
-    ];
+    let labels = ["&Undo", "&Redo", "Cu&t", "&Copy", "&Paste", "Select &all"];
+    let rows: Vec<_> = labels.into_iter().zip(EDIT_HINTS).collect();
     r.a.set_context_menu(Some(cfg));
-    for (i, (_, _, key)) in rows.into_iter().enumerate() {
+    for (i, key) in ['u', 'r', 't', 'c', 'p', 'a'].into_iter().enumerate() {
         r.key(KeyName::F(10), shift());
         assert_eq!(
             root(&r)
@@ -78,7 +72,7 @@ fn configured_edit_rows_have_mnemonics_and_hints_but_stock_rows_keep_plain_label
                 .iter()
                 .map(|row| (row.label.as_str(), row.hint.as_str()))
                 .collect::<Vec<_>>(),
-            rows.map(|(label, hint, _)| (label, hint)),
+            rows,
         );
         assert_eq!(
             r.key(KeyName::Char(key), none()),
@@ -128,7 +122,7 @@ fn explicit_edit_labels_win_even_when_the_word_equals_the_default() {
             "Tümünü seç"
         ],
     );
-    assert_eq!(root(&r).items[0].hint, "Ctrl+Z");
+    assert_eq!(root(&r).items[0].hint, EDIT_HINTS[0]);
     assert_eq!(r.key(KeyName::Char('u'), none()), Outcome::Taken);
     assert_eq!(r.key(KeyName::Char('r'), none()), Outcome::Taken);
     assert_eq!(r.key(KeyName::Char('g'), none()), Outcome::AppMenu(1));
@@ -230,6 +224,22 @@ fn hit_test_matches_the_pending_scroll_of_a_press_without_applying_it() {
 }
 
 #[test]
+fn a_point_over_the_scrollbar_hits_the_text_under_the_track_like_a_right_press() {
+    let mut r = Rig::new(&"first line\n".repeat(30));
+    r.area.rect.h = 85.0;
+    let y = r.caret_rect().cy();
+    let (down, _) = r.a.bars(&mut r.gfx, r.area);
+    let (track, _) = down.expect("the text needs a scrollbar");
+    let at = (track.cx(), y);
+    assert!(track.contains(at.0, at.1));
+    let offset = "first line".len();
+    assert_eq!(r.a.hit_test(&mut r.gfx, r.area, at), Some(offset));
+    assert_eq!(r.a.caret(), (0, 0));
+    assert_eq!(right_press(&mut r, at), Outcome::Focus);
+    assert_eq!(r.a.caret(), (offset, offset));
+}
+
+#[test]
 fn a_keyboard_opening_clamps_to_the_top_and_left_when_the_area_is_scrolled_offscreen() {
     for tree in [false, true] {
         let mut r = Rig::new("abc");
@@ -272,6 +282,53 @@ fn activation_uses_the_root_highlight_during_a_pending_submenu_close() {
         assert_eq!(r.key(key, none()), Outcome::AppMenu(20));
         assert!(!r.a.menu_open());
         assert_eq!(r.a.deadline(), None);
+    }
+}
+
+#[test]
+fn an_unmatched_letter_leaves_the_submenu_opening_on_its_deadline() {
+    let mut r = Rig::new("");
+    configure(&mut r, vec![], vec![writing("")]);
+    r.a.open_context_menu_at((50.0, 35.0));
+    show(&mut r, &LIGHT, 1.0);
+    let parent = center(root(&r).row_rect(6));
+    let clock = ManualClock::new();
+    r.a.pointer_move(&mut r.gfx, r.area, parent, clock.now());
+    let deadline = r.a.deadline();
+    assert_eq!(deadline, Some(clock.now() + DELAY));
+    assert_eq!(r.key(KeyName::Char('q'), none()), Outcome::Taken);
+    assert_eq!(r.a.deadline(), deadline);
+    assert!(child(&r).is_none());
+    clock.advance(DELAY);
+    assert_eq!(r.a.tick(&mut r.gfx, r.area, clock.now()), Outcome::Redraw);
+    assert!(child(&r).is_some());
+}
+
+#[test]
+fn enter_space_and_unmatched_letters_on_padding_keep_the_submenu_close_pending() {
+    for key in [KeyName::Enter, KeyName::Space, KeyName::Char('q')] {
+        let mut r = Rig::new("");
+        configure(&mut r, vec![], vec![writing("")]);
+        r.a.open_context_menu_at((50.0, 35.0));
+        assert_eq!(r.key(KeyName::Char('w'), none()), Outcome::Redraw);
+        show(&mut r, &LIGHT, 1.0);
+        let rect = root(&r).rect();
+        let clock = ManualClock::new();
+        r.a.pointer_move(
+            &mut r.gfx,
+            r.area,
+            (rect.x + 1.0, rect.y + 1.0),
+            clock.now(),
+        );
+        assert_eq!(root(&r).hover, None);
+        let deadline = r.a.deadline();
+        assert_eq!(deadline, Some(clock.now() + DELAY));
+        assert_eq!(r.key(key, none()), Outcome::Taken);
+        assert_eq!(r.a.deadline(), deadline);
+        assert!(child(&r).is_some());
+        clock.advance(DELAY);
+        assert_eq!(r.a.tick(&mut r.gfx, r.area, clock.now()), Outcome::Redraw);
+        assert!(r.a.menu_open() && child(&r).is_none());
     }
 }
 
@@ -334,30 +391,56 @@ fn plain_key_events_can_pass_repeat_without_cycling_or_choosing_menu_rows() {
     assert_eq!(r.a.text(), "ab");
 }
 
-fn duplicate_id_config() -> ContextMenu {
-    ContextMenu::new(
-        vec![ContextSection::new().submenu(Item::new(20, "&Tools"), vec![Item::new(21, "&Check")])],
-        vec![],
-    )
-    .report_edit(MenuAction::Undo, 21, Some(true))
-}
-
-#[cfg(debug_assertions)]
 #[test]
-#[should_panic(expected = "duplicate id in TextArea context menu")]
-fn registration_detects_duplicate_ids_between_submenus_and_reported_edit_rows() {
-    TextArea::new().set_context_menu(Some(duplicate_id_config()));
-}
-
-#[cfg(not(debug_assertions))]
-#[test]
-fn colliding_app_and_delegated_ids_have_the_same_outcome_in_release() {
-    let mut r = Rig::new("");
-    r.a.set_context_menu(Some(duplicate_id_config()));
-    r.a.open_context_menu_at((50.0, 35.0));
-    assert_eq!(r.key(KeyName::Char('u'), none()), Outcome::AppMenu(21));
-    r.a.open_context_menu_at((50.0, 35.0));
-    // The disabled Cut row also uses T, so Tools is the only enabled T match.
+fn duplicate_command_ids_keep_the_first_in_menu_order_and_leave_later_edits_disabled() {
+    let before = ContextSection::new()
+        .submenu(
+            Item::new(20, "&Tools"),
+            vec![Item::new(21, "&Check"), Item::new(21, "Duplicate child")],
+        )
+        .item(Item::new(23, "Disabled first").enabled(false));
+    let after = ContextSection::new()
+        .item(Item::new(22, "Duplicate of Redo"))
+        .item(Item::new(23, "Duplicate of disabled first"))
+        .submenu(
+            Item::new(24, "Empty after filtering"),
+            vec![Item::new(21, "Duplicate")],
+        )
+        .item(Item::new(20, "&Quick"));
+    let config = ContextMenu::new(vec![before], vec![after])
+        .report_edit(MenuAction::Undo, 21, Some(true))
+        .report_edit(MenuAction::Redo, 22, Some(true))
+        .report_edit(MenuAction::Copy, 22, Some(true));
+    let mut r = Rig::new("abc");
+    r.typed("x");
+    assert!(r.a.can_undo());
+    r.a.set_context_menu(Some(config));
+    r.key(KeyName::F(10), shift());
+    let rows = &root(&r).items;
+    assert_eq!(
+        rows.iter()
+            .map(|row| row.label.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "&Tools",
+            "Disabled first",
+            "&Undo",
+            "&Redo",
+            "Cu&t",
+            "&Copy",
+            "&Paste",
+            "Select &all",
+            "&Quick"
+        ],
+    );
+    assert!(!rows[2].enabled && rows[3].enabled && !rows[5].enabled);
+    assert_eq!(r.key(KeyName::Char('u'), none()), Outcome::Taken);
+    assert_eq!(r.a.text(), "xabc", "a conflicted Undo never edits the area");
+    assert_eq!(r.key(KeyName::Char('r'), none()), Outcome::AppMenu(22));
+    r.key(KeyName::F(10), shift());
     assert_eq!(r.key(KeyName::Char('t'), none()), Outcome::Redraw);
+    assert_eq!(child(&r).unwrap().items.len(), 1);
     assert_eq!(r.key(KeyName::Char('c'), none()), Outcome::AppMenu(21));
+    r.key(KeyName::F(10), shift());
+    assert_eq!(r.key(KeyName::Char('q'), none()), Outcome::AppMenu(20));
 }

@@ -156,10 +156,11 @@ impl TextArea {
         moved
     }
 
-    /// The UTF-8 byte offset where a pointer press at `at` would land, in logical pixels.
+    /// The UTF-8 byte offset under `at`, measured in logical pixels as for a right press.
     /// Within the area, a point past a line lands at its nearest end and one below the
-    /// text lands at the end of the text. Returns `None` outside the area, for an invalid
-    /// point or if the area cannot show text.
+    /// text lands at the end of the text. Over a scrollbar this gives the text offset under
+    /// its track. Returns `None` outside the area, for an invalid point or if the area
+    /// cannot show text.
     ///
     /// Use this to find the word before building the menu for a right press. It uses the
     /// same layout as the press and may fill layout caches. The text, caret, selection,

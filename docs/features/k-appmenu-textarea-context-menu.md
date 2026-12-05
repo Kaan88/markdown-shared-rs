@@ -39,7 +39,8 @@ body.set_context_menu(Some(
 ```
 
 Use `TextArea::hit_test` to get the byte offset under a right press before building the
-configuration and forwarding the press. For keyboard openings, pass an empty spelling
+configuration and forwarding the press. Over a scrollbar it reports the text offset under
+the track, as a right press does. For keyboard openings, pass an empty spelling
 section. If the press already opened a popup, call `set_context_menu` and then
 `open_context_menu_at((x, y))` at the press point to replace it using the new rows.
 The selection stays where the press put it. If repainting by parts, keep the old popup's
@@ -52,9 +53,10 @@ then Select all. `report_edit` can delegate any of the six under an application 
 run in the text area. Handle `Outcome::Edited` for text changes made by TextArea and
 `Outcome::AppMenu(id)` for a command the app should run. Both outcomes request a redraw through
 the hosted route. Revalidate the draft and word range before applying a spelling replacement.
-App commands and delegated built-ins share an ID space. Equal IDs return the same
-`Outcome::AppMenu(id)`. Use unique IDs throughout one configuration. Debug builds catch
-duplicates when the configuration is registered.
+App commands and delegated built-ins share an ID space. If an ID is repeated, its first
+command in menu order wins, even when disabled. Submenu commands count at their parent's
+position and the parent itself reserves no ID. Later app commands with that ID are omitted.
+Later delegated built-ins stay visible and are disabled.
 
 ### Interaction and drawing
 
@@ -68,10 +70,13 @@ duplicates when the configuration is registered.
 - Enter and Space choose the highlighted row on key-down. A mnemonic chooses a unique
   enabled match or cycles the highlight through several matches. In labels, use `&` before
   the mnemonic and `&&` for a literal ampersand. The configured edit rows have default
-  Windows mnemonics and Ctrl shortcut hints. Label overrides keep their own wording and
+  mnemonics and platform shortcut hints. Redo shows Ctrl+Y on Windows and ⇧⌘Z on macOS.
+  Label overrides keep their own wording and
   mnemonic marks. A submenu parent can show an `Item::hint` next to its arrow.
 - Home and End move to the first and last enabled rows. When a submenu is about to close,
-  activation follows the current highlight. Both popup forms fit inside the drawing area.
+  activation follows the current highlight. An unmatched mnemonic or activation with no
+  highlighted command leaves the pending hover action in place. Both popup forms fit inside
+  the drawing area.
 - Hosted routing consumes repeated Enter, Space and letter events while the configured
   popup is open. With plain input, pass the repeat flag to `key_with_repeat` or suppress
   those repeats before calling `key`.
@@ -86,9 +91,10 @@ Windows tests cover command dispatch, popup snapshots, both opening gestures, di
 and damage, submenu timing, and pixel comparisons for stock and configured menus. The
 review regressions also cover mnemonic clashes, pending submenu closes, scrolled opening
 points and both ways to build a menu for the word under the pointer. All 13 Windows CI
-commands passed on Rust 1.99.1. The release workspace run passed 5,010 tests and the focused
-debug run passed 26, including duplicate-ID validation. The catalogue and unsafe-list
-scripts passed. The light and dark specimens were
-generated and checked at scales 1 and 1.5. To reproduce them, run
+commands passed on Rust 1.99.1. The release workspace run passed 5,013 tests and the focused
+debug run passed 29, with duplicate IDs exercised in both builds. The catalogue and
+unsafe-list scripts passed. The light and dark specimens were generated and checked at
+scales 1 and 1.5. To reproduce them, run
 `cargo test -p mdshared-ui textarea_context_menu_sheet -- --ignored`.
-Linux and macOS were not run locally. The menu was not seen by a person.
+The UI crate and its tests type-checked for Intel macOS from Windows. Linux and macOS
+were not run locally. The menu was not seen by a person.

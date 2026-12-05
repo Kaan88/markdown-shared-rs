@@ -24,6 +24,11 @@ const ACTIONS: [MenuAction; 6] = [
     MenuAction::Paste,
     MenuAction::SelectAll,
 ];
+const EDIT_HINTS: [&str; 6] = if cfg!(target_os = "macos") {
+    ["⌘Z", "⇧⌘Z", "⌘X", "⌘C", "⌘V", "⌘A"]
+} else {
+    ["Ctrl+Z", "Ctrl+Y", "Ctrl+X", "Ctrl+C", "Ctrl+V", "Ctrl+A"]
+};
 const WRITING: [&str; 7] = [
     "Imp&rove writing",
     "Fix spelling",
@@ -120,7 +125,10 @@ fn spelling_and_writing_surround_the_six_edit_rows_in_each_opening() {
         if spell_len > 0 {
             assert_eq!(rows[0].label, "Suggestion 1");
             assert_eq!(rows[spell_len - 2].label, "&Add to dictionary");
-            assert_eq!(rows[spell_len - 2].hint, "Ctrl+Alt+D");
+            assert_eq!(
+                rows[spell_len - 2].hint,
+                crate::keys::label_owned("Ctrl+Alt+D")
+            );
             assert_eq!(rows[spell_len - 1].label, "&Ignore");
         }
         assert_eq!(
@@ -152,7 +160,7 @@ fn spelling_and_writing_surround_the_six_edit_rows_in_each_opening() {
         if ai {
             let parent = &rows[spell_len + 6];
             assert_eq!(parent.label, "AI &writing help");
-            assert_eq!(parent.hint, "Alt+W");
+            assert_eq!(parent.hint, crate::keys::label_owned("Alt+W"));
             assert_eq!(r.key(KeyName::Char('w'), none()), Outcome::Redraw);
             let sub = child(&r).unwrap();
             assert_eq!(
@@ -551,21 +559,16 @@ fn configured_flat_and_tree_menus_match_the_clamped_cascade_placement() {
                 if tree { vec![writing("")] } else { vec![] },
             );
             r.a.open_context_menu_at_with(at, &mut r.clip);
-            let items = [
-                ("&Undo", "Ctrl+Z"),
-                ("&Redo", "Ctrl+Y"),
-                ("Cu&t", "Ctrl+X"),
-                ("&Copy", "Ctrl+C"),
-                ("&Paste", "Ctrl+V"),
-                ("Select &all", "Ctrl+A"),
-            ]
-            .into_iter()
-            .enumerate()
-            .map(|(i, (label, hint))| {
-                let mut item = Item::new(i as u32, label).hint(hint).enabled(false);
-                item.separator_before = matches!(i, 2 | 5);
-                Node::new(item)
-            });
+            let items = ["&Undo", "&Redo", "Cu&t", "&Copy", "&Paste", "Select &all"]
+                .into_iter()
+                .zip(EDIT_HINTS)
+                .enumerate()
+                .map(|(i, (label, hint))| {
+                    let mut item = Item::new(i as u32, label).enabled(false);
+                    item.hint = hint.to_owned();
+                    item.separator_before = matches!(i, 2 | 5);
+                    Node::new(item)
+                });
             let mut nodes: Vec<_> = items.collect();
             let bmp = show(&mut r, pal, scale);
             let mut expected = Bitmap::new(bmp.width, bmp.height);

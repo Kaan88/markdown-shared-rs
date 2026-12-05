@@ -2,6 +2,7 @@
 //! The caller supplies commands and handles their ids. Spelling and writing tools live in the
 //! application.
 
+use std::collections::HashSet;
 use std::time::Instant;
 
 use super::MenuAction;
@@ -56,9 +57,10 @@ fn plain(mut row: Item<u32>) -> Item<u32> {
 }
 
 /// Sections and edit-command overrides for future openings of a text area's context menu.
-/// Give rows and reported edits unique ids within this configuration. A row and a reported
-/// edit with the same id both return the same [super::Outcome::AppMenu]. Registering a menu
-/// with duplicate ids triggers a debug assertion.
+/// For a repeated command id, the first occurrence in menu order owns it, even if disabled.
+/// The children of a submenu count at the parent's place in that order. Later application
+/// commands with that id are omitted, and later delegated edit rows stay visible but disabled.
+/// Submenu parents only open their children and their ids do not count as command ids.
 #[derive(Clone, Debug)]
 pub struct ContextMenu {
     before: Vec<ContextSection>,
@@ -81,40 +83,31 @@ impl ContextMenu {
     /// [super::Outcome::AppMenu] with `id` and leaves the edit to the caller.
     /// `enabled` overrides the normal state when supplied. The row stays visible even
     /// when disabled, and calling this again for the same command replaces its override.
-    /// The id shares the same space as the ids of application rows.
+    /// The id shares the same space as the ids of application commands. If it already belongs
+    /// to an earlier command in menu order, the edit row is disabled.
     pub fn report_edit(mut self, action: MenuAction, id: u32, enabled: Option<bool>) -> Self {
         self.reported[edit_index(action)] = Some((id, enabled));
         self
     }
 
-    #[cfg(debug_assertions)]
-    pub(super) fn assert_unique_ids(&self) {
-        let mut ids = self
-            .before
-            .iter()
-            .chain(&self.after)
-            .flat_map(|section| &section.rows)
-            .flat_map(|row| std::iter::once(row).chain(&row.children))
-            .map(|row| row.item.id)
-            .chain(self.reported.iter().flatten().map(|&(id, _)| id));
-        let mut seen = std::collections::HashSet::new();
-        debug_assert!(
-            ids.all(|id| seen.insert(id)),
-            "duplicate id in TextArea context menu",
-        );
-    }
-
     pub(super) fn popup(&self, edits: Vec<Item<MenuAction>>, at: (f32, f32), look: Look) -> Popup {
         let mut rows = Vec::new();
+        let mut seen = HashSet::new();
         for section in &self.before {
-            append(&mut rows, section.rows.iter().cloned().map(app_node));
+            append(
+                &mut rows,
+                section
+                    .rows
+                    .iter()
+                    .filter_map(|row| app_node(row, &mut seen)),
+            );
         }
         append(
             &mut rows,
             edits.into_iter().map(|mut row| {
                 let choice = match self.reported[edit_index(row.id)] {
                     Some((id, enabled)) => {
-                        row.enabled = enabled.unwrap_or(row.enabled);
+                        row.enabled = seen.insert(id) && enabled.unwrap_or(row.enabled);
                         Choice::App(id)
                     }
                     None => Choice::Edit(row.id),
@@ -123,7 +116,13 @@ impl ContextMenu {
             }),
         );
         for section in &self.after {
-            append(&mut rows, section.rows.iter().cloned().map(app_node));
+            append(
+                &mut rows,
+                section
+                    .rows
+                    .iter()
+                    .filter_map(|row| app_node(row, &mut seen)),
+            );
         }
         if rows.iter().any(Node::opens) {
             let mut tree = Cascade::at(rows, at.0, at.1)
@@ -167,12 +166,18 @@ fn append(rows: &mut Vec<Node<Choice>>, group: impl IntoIterator<Item = Node<Cho
     }
 }
 
-fn app_node(node: Node<u32>) -> Node<Choice> {
+fn app_node(node: &Node<u32>, seen: &mut HashSet<u32>) -> Option<Node<Choice>> {
     let id = node.item.id;
-    Node::submenu(
-        with_choice(node.item, Choice::App(id)),
-        node.children.into_iter().map(app_node).collect(),
-    )
+    let item = || with_choice(node.item.clone(), Choice::App(id));
+    if node.children.is_empty() {
+        return seen.insert(id).then(|| Node::new(item()));
+    }
+    let children: Vec<_> = node
+        .children
+        .iter()
+        .filter_map(|child| app_node(child, seen))
+        .collect();
+    (!children.is_empty()).then(|| Node::submenu(item(), children))
 }
 
 fn with_choice<T>(row: Item<T>, id: Choice) -> Item<Choice> {
