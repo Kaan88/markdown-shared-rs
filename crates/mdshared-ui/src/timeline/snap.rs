@@ -12,7 +12,7 @@ use super::{EPS, Layout, Rows, Timeline};
 #[derive(Debug)]
 pub(super) struct SnapMotion {
     pub(super) active: bool,
-    pub(super) wheel_glide: bool,
+    wheel_glide: bool,
     shown: AtomicU32,
     restart: AtomicU32,
     wheel_origin: AtomicU32,
@@ -62,18 +62,24 @@ impl SnapMotion {
         }
     }
 
-    /// A new target or a notch finished before drawing glides from the last frame.
-    /// A finished gesture that already drew all its deltas can run out the original glide.
+    /// Whether wheel input has taken over the glide or still has a shift for the next frame.
+    pub(super) fn follows_wheel(&mut self) -> bool {
+        self.wheel_glide || *self.wheel_origin.get_mut() != UNSET
+    }
+
+    /// A new target supersedes wheel input and glides from the last drawing.
+    /// When the target stays put, keep any undrawn shift and the original glide.
     pub(super) fn end_wheel_glide(&mut self, retarget: bool) {
-        let pending = std::mem::replace(self.wheel_origin.get_mut(), UNSET) != UNSET;
-        if std::mem::take(&mut self.wheel_glide) && (retarget || pending) {
+        if retarget && self.follows_wheel() {
+            *self.wheel_origin.get_mut() = UNSET;
             *self.restart.get_mut() = *self.shown.get_mut();
         }
+        self.wheel_glide = false;
     }
 
     /// Preserve the last drawing for the ordinary glide when snapping is turned off.
     pub(super) fn reset_for_toggle(&mut self) {
-        let restart = if self.wheel_glide {
+        let restart = if self.follows_wheel() {
             *self.shown.get_mut()
         } else {
             UNSET

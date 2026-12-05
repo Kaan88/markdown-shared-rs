@@ -904,11 +904,11 @@ impl<K: Clone + Eq + Hash> Timeline<K> {
     /// along, as a sideways turn does. Returns whether the strip moved. With snapping enabled,
     /// pass all the deltas in a gesture here and then call [`finish_wheel`](Self::finish_wheel).
     /// During a glide, each delta moves the target and the shown offset together without
-    /// restarting the ease. Call [`Self::finish_wheel`] immediately for a discrete
-    /// notch to start a snap glide to its resting place.
+    /// restarting the ease. Call [`Self::finish_wheel`] immediately for a discrete notch
+    /// to settle it at a resting place.
     pub fn wheel(&mut self, across: f64, down: f64) -> bool {
         let before = self.scroll.offset().0;
-        let glide = self.snap_motion.wheel_glide || self.shown_while_gliding().is_some();
+        let glide = self.snap_motion.follows_wheel() || self.shown_while_gliding().is_some();
         let moved = self.scroll.wheel(across, down, true);
         if moved {
             if glide {
@@ -930,8 +930,9 @@ impl<K: Clone + Eq + Hash> Timeline<K> {
     /// notch. See [`snap_to_columns`](Self::snap_to_columns) for the minimum net movement that
     /// advances from the starting edge.
     ///
-    /// Returns `false` if snapping is off or there is no wheel movement to finish. A pan or
-    /// another scroll such as a page supersedes pending wheel movement. Handled navigation,
+    /// Returns `false` if snapping did not move the offset. If the wheel already reached its
+    /// resting place, any glide keeps its timing. A pan or another scroll such as a page
+    /// supersedes pending wheel movement. Handled navigation,
     /// explicit selection and selection clicks end it as in [`Self::select`].
     pub fn finish_wheel(&mut self) -> bool {
         let Some(start) = self.wheel_start.take() else {

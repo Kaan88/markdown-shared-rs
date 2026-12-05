@@ -27,7 +27,8 @@ reveal offset that keeps it in view. Reselecting the same point uses the wheel's
 place if the entire column fits there, and reveals it otherwise. A narrow view shows the
 column from its left edge or the scroll limit. A failed lookup or a points update that
 moves the selected key to a new index settles as `finish_wheel()` does. A points update
-that keeps the selected key at the same index and an unused key leave the gesture active.
+that keeps the key at the same index leaves the gesture active unless the new scroll range
+clamps the offset. An unused navigation key leaves the gesture active.
 Replacing the points refreshes the column width and scroll range from the last view, so a
 gesture can snap correctly before the next layout. If the new points move the source of
 an active pan, or another press replaces the pan, the pan ends with the same snap as an
@@ -44,30 +45,31 @@ A new pan during a snap glide starts where the last frame drew the strip. During
 snap glide, precision wheel deltas move the strip by the distance available before its
 scroll limits. The remaining distance eases away on the original curve and timing. Turning
 snapping off mid-gesture, or changing the points so that the target falls outside the new
-scroll range, glides from the last drawn position to the new target. Finishing each mouse
-notch immediately glides from the last drawn position to the new resting place, counted
-from the preceding notch's snapped edge. If the target is already at a resting place and
-the latest wheel deltas have been drawn, finishing the gesture lets the glide run to its
-original end.
+scroll range, glides from the last drawn position to the new target. Finishing a mouse
+notch immediately counts from the preceding notch's snapped edge. If that snap changes
+the target, the strip glides from the last drawn position to the new resting place. If the
+wheel has already reached its resting place, the glide keeps its timing even when finishing
+before the next frame.
 Snapping is off by default, and the free offsets and drawing are the same with it off.
 
 ## Verification
 
-On Windows with Rust 1.99.1, the release Timeline suite passed 111 tests with default features
-and 116 with all UI features used in CI. The headless tests cover wheel jitter and reversals,
+On Windows with Rust 1.99.1, the release Timeline suite passed 110 tests with default features
+and 115 with all UI features used in CI. The headless tests cover wheel jitter and reversals,
 navigation with pending wheel movement, pan cancellation when points or input change, and
 selection and missed lookups that settle pending notches. Manual-clock tests send wheel
 deltas through Earlier, Later and snap glides and compare the remaining motion with an
-uninterrupted glide. They cover wheel reversal, the scroll limit, a smaller points list, and
-turning snapping off in flight. Press tests check that a press during a held pan preserves
-the selection and refreshes both paging buttons, and a fresh press after a pan still selects.
+uninterrupted glide. They cover wheel reversal, finishing at the scroll limit before drawing,
+a smaller points list that keeps the selected key in place, and turning snapping off in
+flight. Press tests check that a press during a held pan preserves the selection and refreshes
+both paging buttons, and a fresh press after a pan still selects.
 Other tests cover narrow views and the scroll report from presses, points updates and
 unavailable selections.
 Pixel tests compare an aligned strip to a snapped one at scales 1, 1.25 and 1.5. At 1.25 each 118 logical-pixel
 column spans 147.5 device pixels. With snapping disabled, a test compares the reveal's
 offset, glide and pixels against the implementation from before it shared the paging helper.
 
-The Windows release workspace suite passed 5,099 tests. Formatting, workspace and
+The Windows release workspace suite passed 5,098 tests. Formatting, workspace and
 feature-specific Clippy, the filtered UI and host suites, the preview server suite, the
 Windows example tests and host smoke run, and the catalogue and unsafe checks passed.
 

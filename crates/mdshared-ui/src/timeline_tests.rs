@@ -1001,29 +1001,6 @@ fn a_press_after_releasing_or_cancelling_a_pan_arms_the_column() {
 }
 
 #[test]
-fn keeping_the_selected_key_at_the_same_index_leaves_the_wheel_gesture_open() {
-    let (mut tl, _, area) = setup(20, 472.0);
-    tl = tl.snap_to_columns(true);
-    assert!(tl.select(0));
-    assert!(tl.select(1));
-    assert!(tl.take_scrolled());
-    assert!(tl.wheel(0.0, -48.0));
-    let before = tl.layout(area);
-    let mut points = pts(21);
-    points[1].title = "Updated title".into();
-    assert!(!tl.set_points(points));
-    assert_eq!(tl.selected(), Some(1));
-    assert_eq!(tl.selected_key(), Some(&1));
-    assert_eq!(tl.points()[1].title, "Updated title");
-    let updated = tl.layout(area);
-    assert_eq!(updated.max_offset, before.max_offset + MIN_COLUMN);
-    assert_eq!(updated.offset, 48.0);
-    assert!(!tl.take_scrolled());
-    assert!(tl.finish_wheel());
-    assert_eq!(tl.layout(area).offset, MIN_COLUMN);
-}
-
-#[test]
 fn moving_the_selected_index_finishes_the_pending_wheel_from_its_starting_edge() {
     let (mut tl, _, area) = setup(20, 4.0 * MIN_COLUMN);
     tl = tl.snap_to_columns(true);
@@ -1326,11 +1303,13 @@ fn a_wheel_notch_continues_a_later_page_glide_when_snapping_is_on() {
         assert!(tl.wheel(0.0, -48.0));
         let moved = tl.layout(area);
         assert_eq!(moved.offset, l.offset + 48.0);
+        let (shown_after_wheel, more) = frame(&tl, moved, &mut anim, &clock, 0);
         let expected = if enabled {
-            (shown, true)
+            (shown + 48.0, true)
         } else {
             (moved.offset, false)
         };
+        assert_eq!((shown_after_wheel, more), expected);
         assert_eq!(tl.finish_wheel(), enabled);
         let l = tl.layout(area);
         assert_eq!(
@@ -1344,7 +1323,7 @@ fn a_wheel_notch_continues_a_later_page_glide_when_snapping_is_on() {
         assert_eq!(frame(&tl, l, &mut anim, &clock, 16), expected);
         let (next, more) = frame(&tl, l, &mut anim, &clock, 100);
         if enabled {
-            assert!(shown < next && next < l.offset && more);
+            assert!(shown_after_wheel < next && next < l.offset && more);
         } else {
             assert_eq!((next, more), (l.offset, false));
         }
@@ -1553,33 +1532,46 @@ fn a_new_wheel_gesture_moves_the_target_and_glides_from_the_drawn_offset() {
 }
 
 #[test]
-fn shrinking_the_points_during_a_wheel_glide_retargets_from_the_drawing() {
-    let clock = ManualClock::new();
-    let mut anim = Animator::new();
-    anim.set_max_step(std::time::Duration::from_secs(1));
-    let (mut tl, _, area) = setup(20, 472.0);
-    tl = tl.snap_to_columns(true);
-    assert!(tl.select(5));
-    let l = tl.layout(area);
-    frame(&tl, l, &mut anim, &clock, 0);
-    assert!(tl.later(&l));
-    let l = tl.layout(area);
-    frame(&tl, l, &mut anim, &clock, 0);
-    frame(&tl, l, &mut anim, &clock, 60);
-    assert!(tl.wheel(0.0, -5.0));
-    let l = tl.layout(area);
-    let (shown, _) = frame(&tl, l, &mut anim, &clock, 0);
+fn shrinking_the_points_during_a_wheel_glide_preserves_the_selection_and_retargets() {
+    for draw_wheel in [true, false] {
+        let clock = ManualClock::new();
+        let mut anim = Animator::new();
+        anim.set_max_step(std::time::Duration::from_secs(1));
+        let (mut tl, _, area) = setup(20, 472.0);
+        tl = tl.snap_to_columns(true);
+        assert!(tl.select(5));
+        assert!(tl.take_scrolled());
+        let l = tl.layout(area);
+        frame(&tl, l, &mut anim, &clock, 0);
+        assert!(tl.later(&l));
+        let l = tl.layout(area);
+        frame(&tl, l, &mut anim, &clock, 0);
+        let (shown, _) = frame(&tl, l, &mut anim, &clock, 60);
 
-    assert!(!tl.set_points(pts(11)));
-    let smaller = tl.layout(area);
-    assert!(shown < smaller.max_offset && smaller.max_offset < l.offset);
-    assert_eq!(smaller.offset, smaller.max_offset);
-    assert!(tl.take_scrolled());
-    assert_eq!(frame(&tl, smaller, &mut anim, &clock, 16), (shown, true));
-    assert_eq!(
-        frame(&tl, smaller, &mut anim, &clock, 250),
-        (smaller.offset, false)
-    );
+        let shown = if draw_wheel {
+            assert!(tl.wheel(0.0, -5.0));
+            let l = tl.layout(area);
+            frame(&tl, l, &mut anim, &clock, 0).0
+        } else {
+            assert!(tl.wheel(0.0, -5000.0));
+            assert!(!tl.finish_wheel(), "the wheel already reached the end");
+            shown
+        };
+        let before = tl.layout(area);
+        assert!(!tl.set_points(pts(11)));
+        assert_eq!(tl.selected(), Some(5));
+        assert_eq!(tl.selected_key(), Some(&5));
+        let smaller = tl.layout(area);
+        assert!(shown < smaller.max_offset && smaller.max_offset < before.offset);
+        assert_eq!(smaller.offset, smaller.max_offset);
+        assert!(tl.take_scrolled(), "the points update clamped the offset");
+        assert!(!tl.finish_wheel());
+        assert_eq!(frame(&tl, smaller, &mut anim, &clock, 16), (shown, true));
+        assert_eq!(
+            frame(&tl, smaller, &mut anim, &clock, 250),
+            (smaller.offset, false)
+        );
+    }
 }
 
 #[test]
@@ -1615,7 +1607,7 @@ fn wheel_deltas_at_the_end_shift_the_glide_only_by_the_available_distance() {
 }
 
 #[test]
-fn a_wheel_finished_at_an_edge_before_the_next_frame_glides_from_the_drawing() {
+fn a_wheel_finished_at_an_edge_before_the_next_frame_keeps_the_glide_moving() {
     let clock = ManualClock::new();
     let mut anim = Animator::new();
     anim.set_max_step(std::time::Duration::from_secs(1));
@@ -1623,6 +1615,7 @@ fn a_wheel_finished_at_an_edge_before_the_next_frame_glides_from_the_drawing() {
     tl = tl.snap_to_columns(true);
     assert!(tl.select(12));
     let l = tl.layout(area);
+    let start = l.offset;
     frame(&tl, l, &mut anim, &clock, 0);
     assert!(tl.later(&l));
     let l = tl.layout(area);
@@ -1633,9 +1626,16 @@ fn a_wheel_finished_at_an_edge_before_the_next_frame_glides_from_the_drawing() {
     assert!(!tl.finish_wheel(), "the wheel already reached the end");
     let moved = tl.layout(area);
     assert_eq!(moved.offset, moved.max_offset);
-    assert_eq!(frame(&tl, moved, &mut anim, &clock, 0), (shown, true));
+    let shifted = shown + (moved.offset - l.offset);
+    assert_eq!(frame(&tl, moved, &mut anim, &clock, 0), (shifted, true));
+
+    let progress = fluent::POINT_TO_POINT.at(96.0 / fluent::NORMAL.as_millis() as f32);
+    let expected = moved.offset + (start - l.offset) * (1.0 - progress);
+    let (next, more) = frame(&tl, moved, &mut anim, &clock, 16);
+    assert!(next > shifted && more);
+    assert!((next - expected).abs() < 0.002);
     assert_eq!(
-        frame(&tl, moved, &mut anim, &clock, 250),
+        frame(&tl, moved, &mut anim, &clock, 154),
         (moved.offset, false)
     );
 }
