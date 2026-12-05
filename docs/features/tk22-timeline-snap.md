@@ -33,6 +33,7 @@ gesture can snap correctly before the next layout. If the new points move the so
 an active pan, or another press replaces the pan, the pan ends with the same snap as an
 explicit cancellation. A replacement press shows the snap immediately and refreshes hover
 and paging availability. The second press and its release leave the selection where it is.
+A press after release or cancellation hits and arms the strip as usual.
 With snapping enabled, use `take_scrolled()` after a press, points update, or selection
 call to learn whether it moved the strip. The flag stays set until it is read or snapping
 is turned off.
@@ -40,27 +41,33 @@ is turned off.
 `glided` uses the paging animation to draw the move to the resting place. With reduced
 motion or when drawing directly from `layout`, the strip moves to the resting place at once.
 A new pan during a snap glide starts where the last frame drew the strip. During a page or
-snap glide, each precision wheel delta moves the strip while the remaining difference
-between the shown and target offsets eases away. The easing continues as new deltas arrive.
-Finishing each mouse notch immediately glides from the last drawn position to the new
-resting place, counted from the preceding notch's snapped edge.
+snap glide, precision wheel deltas move the strip by the distance available before its
+scroll limits. The remaining distance eases away on the original curve and timing. Turning
+snapping off mid-gesture, or changing the points so that the target falls outside the new
+scroll range, glides from the last drawn position to the new target. Finishing each mouse
+notch immediately glides from the last drawn position to the new resting place, counted
+from the preceding notch's snapped edge. If the target is already at a resting place and
+the latest wheel deltas have been drawn, finishing the gesture lets the glide run to its
+original end.
 Snapping is off by default, and the free offsets and drawing are the same with it off.
 
 ## Verification
 
-On Windows with Rust 1.99.1, the release Timeline suite passed 106 tests with default features
-and 111 with all UI features used in CI. The headless tests cover wheel jitter and reversals,
+On Windows with Rust 1.99.1, the release Timeline suite passed 111 tests with default features
+and 116 with all UI features used in CI. The headless tests cover wheel jitter and reversals,
 navigation with pending wheel movement, pan cancellation when points or input change, and
 selection and missed lookups that settle pending notches. Manual-clock tests send wheel
-deltas on each frame of a page or snap glide and check forward and reverse motion against
-the easing step and input distance. Replacement press tests check that cancellation preserves
-the selection and refreshes both paging buttons. Other tests check the final scroll limit,
-narrow views and the scroll report from presses, points updates and unavailable selections.
+deltas through Earlier, Later and snap glides and compare the remaining motion with an
+uninterrupted glide. They cover wheel reversal, the scroll limit, a smaller points list, and
+turning snapping off in flight. Press tests check that a press during a held pan preserves
+the selection and refreshes both paging buttons, and a fresh press after a pan still selects.
+Other tests cover narrow views and the scroll report from presses, points updates and
+unavailable selections.
 Pixel tests compare an aligned strip to a snapped one at scales 1, 1.25 and 1.5. At 1.25 each 118 logical-pixel
 column spans 147.5 device pixels. With snapping disabled, a test compares the reveal's
 offset, glide and pixels against the implementation from before it shared the paging helper.
 
-The Windows release workspace suite passed 5,094 tests. Formatting, workspace and
+The Windows release workspace suite passed 5,099 tests. Formatting, workspace and
 feature-specific Clippy, the filtered UI and host suites, the preview server suite, the
 Windows example tests and host smoke run, and the catalogue and unsafe checks passed.
 

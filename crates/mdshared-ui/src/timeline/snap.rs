@@ -12,10 +12,10 @@ use super::{EPS, Layout, Rows, Timeline};
 #[derive(Debug)]
 pub(super) struct SnapMotion {
     pub(super) active: bool,
-    /// The animator carries the shown-minus-target residual towards zero during wheel input.
-    pub(super) wheel_residual: bool,
+    pub(super) wheel_glide: bool,
     shown: AtomicU32,
     restart: AtomicU32,
+    wheel_origin: AtomicU32,
 }
 
 const UNSET: u32 = f32::NAN.to_bits();
@@ -24,9 +24,10 @@ impl Default for SnapMotion {
     fn default() -> Self {
         Self {
             active: false,
-            wheel_residual: false,
+            wheel_glide: false,
             shown: AtomicU32::new(UNSET),
             restart: AtomicU32::new(UNSET),
+            wheel_origin: AtomicU32::new(UNSET),
         }
     }
 }
@@ -35,9 +36,10 @@ impl Clone for SnapMotion {
     fn clone(&self) -> Self {
         Self {
             active: self.active,
-            wheel_residual: self.wheel_residual,
+            wheel_glide: self.wheel_glide,
             shown: AtomicU32::new(self.shown.load(Relaxed)),
             restart: AtomicU32::new(self.restart.load(Relaxed)),
+            wheel_origin: AtomicU32::new(self.wheel_origin.load(Relaxed)),
         }
     }
 }
@@ -51,11 +53,38 @@ impl SnapMotion {
         *self.restart.get_mut() = (shown as f32).to_bits();
     }
 
-    /// A new page or snap glides in absolute coordinates from the last drawing.
-    pub(super) fn end_wheel_residual(&mut self) {
-        if std::mem::take(&mut self.wheel_residual) {
+    /// Use the target before the first wheel delta since drawing to translate the glide.
+    pub(super) fn follow_wheel_from(&mut self, previous: f32) {
+        self.wheel_glide = true;
+        let origin = self.wheel_origin.get_mut();
+        if *origin == UNSET {
+            *origin = previous.to_bits();
+        }
+    }
+
+    /// A new target or a notch finished before drawing glides from the last frame.
+    /// A finished gesture that already drew all its deltas can run out the original glide.
+    pub(super) fn end_wheel_glide(&mut self, retarget: bool) {
+        let pending = std::mem::replace(self.wheel_origin.get_mut(), UNSET) != UNSET;
+        if std::mem::take(&mut self.wheel_glide) && (retarget || pending) {
             *self.restart.get_mut() = *self.shown.get_mut();
         }
+    }
+
+    /// Preserve the last drawing for the ordinary glide when snapping is turned off.
+    pub(super) fn reset_for_toggle(&mut self) {
+        let restart = if self.wheel_glide {
+            *self.shown.get_mut()
+        } else {
+            UNSET
+        };
+        *self = Self::default();
+        *self.restart.get_mut() = restart;
+    }
+
+    pub(super) fn take_wheel_origin(&self) -> Option<f32> {
+        let origin = f32::from_bits(self.wheel_origin.swap(UNSET, Relaxed));
+        origin.is_finite().then_some(origin)
     }
 
     pub(super) fn take_restart(&self) -> Option<f32> {
@@ -118,6 +147,7 @@ impl<K: Clone + Eq + Hash> Timeline<K> {
     pub(super) fn snap_scroll(&mut self, wheel_start: Option<f64>) -> bool {
         let width = f64::from(self.column_w);
         if width <= 0.0 {
+            self.snap_motion.end_wheel_glide(false);
             return false;
         }
         let target = self.snap_target(width, self.scroll.offset().0, wheel_start);
@@ -207,6 +237,9 @@ impl<K: Clone + Eq + Hash> Timeline<K> {
 
     fn snap_to(&mut self, target: f64) -> bool {
         let moved = self.page_to(target);
+        if !moved {
+            self.snap_motion.end_wheel_glide(false);
+        }
         self.snap_motion.active |= moved;
         moved
     }
