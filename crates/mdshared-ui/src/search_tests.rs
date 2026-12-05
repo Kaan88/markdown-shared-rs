@@ -36,9 +36,195 @@ thread_local! {
     static GFX: RefCell<Gfx> = RefCell::new(Gfx::new());
 }
 
+fn draw_cut_test(s: &mut Search, scale: f32) {
+    let mut bmp = Bitmap::new((900.0 * scale) as u32, (600.0 * scale) as u32);
+    let mut gfx = Gfx::new();
+    let mut p = Painter::new(&mut bmp, &mut gfx, scale);
+    draw_search_list(&mut p, &LIGHT, s, FIELD, WIN, &mut |_, _, _| false);
+}
+
+fn cut_test_search(scale: f32) -> Search {
+    let mut s = Search::default().with_width(400.0);
+    s.set_results(
+        (0..30)
+            .map(|i| Found::new(i, 0, format!("{i} {}", "long title ".repeat(40))))
+            .collect(),
+    );
+    s.open(FIELD, WIN);
+    draw_cut_test(&mut s, scale);
+    s
+}
+
+#[test]
+fn a_current_row_needs_keyboard_navigation_before_it_offers_a_tooltip() {
+    for scale in [1.0, 1.25, 1.5] {
+        let mut s = cut_test_search(scale);
+        assert!(s.cut_tooltip().is_none());
+        let _ = s.key(&KeyName::Down, NONE);
+        draw_cut_test(&mut s, scale);
+        assert!(s.cut_tooltip().unwrap().text.starts_with("1 "));
+        let _ = s.route_pointer(1.0, 1.0);
+        assert!(s.cut_tooltip().is_none());
+        let _ = s.key(&KeyName::Down, NONE);
+        draw_cut_test(&mut s, scale);
+        assert!(s.cut_tooltip().is_some());
+        s.set_results(vec![Found::new(50, 0, "replacement ".repeat(100))]);
+        draw_cut_test(&mut s, scale);
+        assert!(s.cut_tooltip().is_none());
+    }
+}
+
+#[test]
+fn replacing_results_gives_a_new_tooltip_identity_and_clears_keyboard_intent() {
+    for scale in [1.0, 1.25, 1.5] {
+        let mut s = cut_test_search(scale);
+        let row = s.row_rect(0).unwrap();
+        let _ = s.route_pointer(row.x + 20.0, row.cy());
+        draw_cut_test(&mut s, scale);
+        let before = s.cut_tooltip().unwrap().key;
+        s.set_results(vec![Found::new(900, 0, "different ".repeat(100))]);
+        draw_cut_test(&mut s, scale);
+        let row = s.row_rect(0).unwrap();
+        let _ = s.route_pointer(row.x + 20.0, row.cy());
+        draw_cut_test(&mut s, scale);
+        assert_ne!(before, s.cut_tooltip().unwrap().key);
+    }
+}
+
+#[test]
+fn scrolling_retargets_the_tooltip_to_the_row_under_the_pointer() {
+    for scale in [1.0, 1.25, 1.5] {
+        let mut s = cut_test_search(scale);
+        let row = s.row_rect(1).unwrap();
+        let x = row.x + 20.0;
+        let y = row.cy();
+        let _ = s.route_pointer(x, y);
+        draw_cut_test(&mut s, scale);
+        assert!(s.cut_tooltip().unwrap().text.starts_with("1 "));
+        let _ = s.route_wheel(x, y, ROW_H * 3.0);
+        draw_cut_test(&mut s, scale);
+        assert!(s.cut_tooltip().is_some());
+        let tip = s.cut_tooltip().unwrap();
+        assert!(tip.text.starts_with("4 "));
+        assert!(tip.anchor.contains(x, y));
+    }
+}
+
+#[test]
+fn closing_a_search_forgets_the_cut_answers() {
+    for scale in [1.0, 1.25, 1.5] {
+        let mut s = cut_test_search(scale);
+        assert!(s.cut(0).unwrap().0.title);
+        s.close();
+        assert!(s.cut(0).is_none());
+    }
+}
+
+#[test]
+fn a_partially_visible_row_anchors_its_tooltip_inside_the_list() {
+    for scale in [1.0, 1.25, 1.5] {
+        let mut s = cut_test_search(scale);
+        let row = s.row_rect(0).unwrap();
+        let _ = s.route_pointer(row.x + 20.0, row.cy());
+        let _ = s.route_wheel(row.x + 20.0, row.cy(), ROW_H / 2.0);
+        draw_cut_test(&mut s, scale);
+        let tip = s.cut_tooltip().unwrap();
+        assert!(tip.anchor.y >= s.list.y);
+        assert!(tip.anchor.bottom() <= s.list.bottom());
+    }
+}
+
+#[test]
+fn a_partially_visible_keyboard_current_row_anchors_inside_the_list() {
+    for scale in [1.0, 1.25, 1.5] {
+        let mut s = cut_test_search(scale);
+        let _ = s.key(&KeyName::Down, NONE);
+        draw_cut_test(&mut s, scale);
+        let _ = s.set_scroll(f64::from(ROW_H * 1.5));
+        draw_cut_test(&mut s, scale);
+        let row = s.row_rect(1).unwrap();
+        assert!(row.y < s.list.y);
+        let tip = s.cut_tooltip().unwrap();
+        assert_eq!(tip.anchor.y, s.list.y);
+        assert!(tip.anchor.bottom() <= s.list.bottom());
+    }
+}
+
+#[test]
+fn a_new_result_generation_restarts_the_tooltip_delay() {
+    use crate::anim::{Clock, ManualClock};
+    use std::time::Duration;
+    for scale in [1.0, 1.25, 1.5] {
+        let mut s = cut_test_search(scale);
+        let row = s.row_rect(0).unwrap();
+        let _ = s.route_pointer(row.x + 20.0, row.cy());
+        draw_cut_test(&mut s, scale);
+        let clock = ManualClock::new();
+        let mut tip = crate::tooltip::Tooltip::new().with_delay(Duration::from_secs(1));
+        s.update_cut_tooltip(&mut tip, clock.now());
+        clock.advance(Duration::from_secs(1));
+        assert!(tip.tick(clock.now()));
+        s.set_results(vec![Found::new(50, 0, "replacement ".repeat(100))]);
+        draw_cut_test(&mut s, scale);
+        let row = s.row_rect(0).unwrap();
+        let _ = s.route_pointer(row.x + 20.0, row.cy());
+        draw_cut_test(&mut s, scale);
+        assert!(s.update_cut_tooltip(&mut tip, clock.now()));
+        assert!(tip.shown().is_none());
+        assert!(tip.waiting().is_some());
+        assert!(!tip.tick(clock.now()));
+        clock.advance(Duration::from_secs(1));
+        assert!(tip.tick(clock.now()));
+        s.set_groups(vec![(0, "group".into())]);
+        assert!(s.update_cut_tooltip(&mut tip, clock.now()));
+        assert!(tip.shown().is_none());
+    }
+}
+
+#[test]
+fn the_drawn_ellipsis_agrees_with_the_cut_answer() {
+    for scale in [1.0, 1.25, 1.5] {
+        let title = "A long title for an ellipsis ".repeat(30);
+        let mut s = Search::default().with_width(400.0);
+        s.set_results(vec![Found::new(1, 0, &title)]);
+        s.open(FIELD, WIN);
+        draw_cut_test(&mut s, scale);
+        let row = s.row_rect(0).unwrap();
+        let room = (row.right() - s.right_inset() - 12.0 - (row.x + 14.0)).max(0.0);
+        let mut gfx = Gfx::new();
+        let mut scratch = Bitmap::new(1, 1);
+        let shown = Painter::new(&mut scratch, &mut gfx, scale).elide(Face::Ui, 13.5, &title, room);
+        assert!(shown.ends_with('…'));
+        assert!(s.cut(0).unwrap().0.title);
+        let mut a = Bitmap::new((900.0 * scale) as u32, (600.0 * scale) as u32);
+        let mut b = Bitmap::new((900.0 * scale) as u32, (600.0 * scale) as u32);
+        draw_search_list(
+            &mut Painter::new(&mut a, &mut gfx, scale),
+            &LIGHT,
+            &mut s,
+            FIELD,
+            WIN,
+            &mut |_, _, _| false,
+        );
+        let mut reference = Search::default().with_width(400.0);
+        reference.set_results(vec![Found::new(1, 0, shown)]);
+        reference.open(FIELD, WIN);
+        draw_search_list(
+            &mut Painter::new(&mut b, &mut gfx, scale),
+            &LIGHT,
+            &mut reference,
+            FIELD,
+            WIN,
+            &mut |_, _, _| false,
+        );
+        assert!(!reference.cut(0).unwrap().0.title);
+        assert_eq!(a.pixels, b.pixels);
+    }
+}
+
 #[test]
 fn reporting_cut_keeps_marked_title_pixels_unchanged() {
-    for scale in [1.0, 1.5] {
+    for scale in [1.0, 1.25, 1.5] {
         for max in [0.0, 40.0, 300.0] {
             let mut old = Bitmap::new(600, 100);
             let mut new = Bitmap::new(600, 100);
@@ -99,7 +285,7 @@ fn reporting_cut_keeps_marked_title_pixels_unchanged() {
 
 #[test]
 fn cut_results_offer_the_whole_text_for_the_hovered_or_current_row() {
-    for scale in [1.0, 1.5] {
+    for scale in [1.0, 1.25, 1.5] {
         let mut s = Search::default().with_width(400.0);
         let long = "A very long result title ".repeat(20);
         let detail = "A very long detail ".repeat(20);
@@ -128,12 +314,15 @@ fn cut_results_offer_the_whole_text_for_the_hovered_or_current_row() {
                 "short"
             ))
         );
+        let row = s.row_rect(0).unwrap();
+        let _ = s.route_pointer(row.x + 20.0, row.cy());
+        draw(&mut s);
         let tip = s.cut_tooltip().unwrap();
-        assert_eq!(tip.key, 0);
+        assert_eq!(tip.key.index, 0);
         assert_eq!(tip.text, format!("{long}\nshort"));
         let now = crate::anim::Clock::now(&crate::anim::ManualClock::new());
         let mut tooltip = crate::tooltip::Tooltip::new().with_delay(std::time::Duration::ZERO);
-        tooltip.hover(now, Some(tip));
+        tooltip.hover(now, Some(tip.into_over()));
         assert!(tooltip.tick(now));
         assert_eq!(tooltip.shown().unwrap().text, format!("{long}\nshort"));
         assert!(s.close());
