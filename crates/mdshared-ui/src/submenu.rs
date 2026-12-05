@@ -1144,8 +1144,9 @@ impl<T: Clone> Cascade<T> {
     }
 
     /// The wheel turned by `dy` logical px over `x`, `y`: scrolls the menu under the point
-    /// ([`Menu::scroll_by`]); its submenu follows its row at the next placement. Returns true
-    /// if a menu moved.
+    /// ([`Menu::scroll_by`]); an ordinary submenu follows its row at the next placement.
+    /// An open folder picker keeps its anchor until its placement area or scale changes.
+    /// Returns true if a menu moved.
     pub fn wheel(&mut self, x: f32, y: f32, dy: f32) -> bool {
         if !dy.is_finite() {
             return false;
@@ -1158,18 +1159,26 @@ impl<T: Clone> Cascade<T> {
 
     /// Places every open menu inside `area`: the root by its anchor, each submenu beside the
     /// row that opened it (kept within its menu when that row is scrolled out of view), and to
-    /// the left when the menu before it went to the left. Called by the draws; call it before
-    /// to know the menus' rectangles.
+    /// the left when the menu before it went to the left. An open folder picker keeps its
+    /// initial anchor until its placement area or scale changes. Called by the draws; call it
+    /// before to know the menus' rectangles.
     pub fn place_in(&mut self, p: &mut Painter, area: Rect) {
         self.menus[0].place_in(p, area);
         for k in 1..self.menus.len() {
-            let parent = &self.menus[k - 1];
-            let outer = parent.rect();
-            let row = parent.row_rect(self.path[k - 1]);
-            let y = row.y.min(outer.bottom() - row.h).max(outer.y);
-            let item = Rect::new(outer.x, y, outer.w, row.h);
-            let leftward = parent.opened_left();
-            self.menus[k].set_around(Around::Beside(item, leftward));
+            let space = (area, p.scale);
+            let anchor_changed = self.menus[k]
+                .picker
+                .as_mut()
+                .is_none_or(|picker| picker.anchor_space.replace(space) != Some(space));
+            if anchor_changed {
+                let parent = &self.menus[k - 1];
+                let outer = parent.rect();
+                let row = parent.row_rect(self.path[k - 1]);
+                let y = row.y.min(outer.bottom() - row.h).max(outer.y);
+                let item = Rect::new(outer.x, y, outer.w, row.h);
+                let leftward = parent.opened_left();
+                self.menus[k].set_around(Around::Beside(item, leftward));
+            }
             self.menus[k].place_in(p, area);
         }
     }

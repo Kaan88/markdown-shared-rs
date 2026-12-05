@@ -68,8 +68,9 @@ impl FolderPickerInput {
     }
 
     /// Routes an event before what lies behind the cascade. Act on [Outcome::Chosen],
-    /// [Outcome::Close] or [Outcome::Outside] and drop the cascade. After an outside press,
-    /// keep this input through the paired release and call [Self::take_dismiss_release].
+    /// [Outcome::Close] or [Outcome::Outside] and drop the cascade, except when a choice
+    /// says [Cascade::keeps_open]. After an outside press, keep this input through the
+    /// paired release and call [Self::take_dismiss_release].
     /// The next cascade can use the same companion, even before its picker level opens.
     /// A fresh Tab or Shift+Tab in the picker leaves traversal to the application. Send its
     /// repeats here as long as the cascade remains open, even if the picker level closed.
@@ -311,7 +312,9 @@ impl FolderPickerInput {
         } else {
             out
         };
-        if matches!(out, Outcome::Outside | Outcome::Close | Outcome::Chosen(_)) {
+        if matches!(out, Outcome::Outside | Outcome::Close)
+            || matches!(out, Outcome::Chosen(_)) && !cascade.keeps_open()
+        {
             cascade.picker_preedit(None);
             self.dismiss();
         }

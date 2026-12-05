@@ -386,6 +386,59 @@ fn a_fresh_tab_leaves_focus_to_the_caller_once_even_if_the_picker_then_closes() 
 }
 
 #[test]
+fn typing_keeps_a_picker_near_the_bottom_in_place_until_the_area_changes() {
+    let mut c = many();
+    c.anchor.y = AREA.bottom() - 48.0;
+    c.reset();
+    open(&mut c);
+    place(&mut c, AREA);
+    let rects = |c: &Cascade<usize>| {
+        let menu = c.menu(1).unwrap();
+        (menu.rect(), menu.filter_rect())
+    };
+    let opening = rects(&c);
+    assert!(opening.0.y < c.menu(0).unwrap().row_rect(0).y);
+    for (text, matches) in [("Folder 3", 6), ("4", 1), ("x", 0)] {
+        assert_eq!(c.picker_commit(text), Outcome::Changed);
+        place(&mut c, AREA);
+        assert_eq!(c.matches(1), matches);
+        assert_eq!(rects(&c), opening);
+    }
+
+    let smaller = Rect::new(0.0, 0.0, AREA.w, 300.0);
+    place(&mut c, smaller);
+    let resized = rects(&c);
+    assert_ne!(resized.0.y, opening.0.y);
+    assert!(resized.0.bottom() <= smaller.bottom());
+    assert_eq!(resized.0.h, smaller.h * 0.60);
+    assert_eq!(c.key(&KeyName::Escape), Outcome::Changed);
+    place(&mut c, smaller);
+    assert_eq!(rects(&c), resized);
+}
+
+#[test]
+fn scrolling_the_parent_menu_keeps_the_open_picker_in_place() {
+    let mut c = many();
+    let opener = c.nodes.remove(0);
+    c.nodes
+        .extend((0..24).map(|id| Item::new(id, "Command").into()));
+    c.nodes.insert(6, opener);
+    c.reset();
+    place(&mut c, AREA);
+    assert!(c.highlight(0, 6));
+    assert_eq!(c.key(&KeyName::Right), Outcome::Changed);
+    place(&mut c, AREA);
+
+    let parent = c.menu(0).unwrap().rect();
+    let old_row = c.menu(0).unwrap().row_rect(6);
+    let old_picker = c.menu(1).unwrap().rect();
+    assert!(c.wheel(parent.cx(), parent.cy(), 96.0));
+    place(&mut c, AREA);
+    assert_ne!(c.menu(0).unwrap().row_rect(6), old_row);
+    assert_eq!(c.menu(1).unwrap().rect(), old_picker);
+}
+
+#[test]
 fn placeholders_stale_hits_and_stale_highlights_cannot_choose_a_destination() {
     let p = FolderPicker::new([], None, "").when_empty("Choose another account");
     let mut empty = Cascade::new_marked(vec![node(p)], ANCHOR);

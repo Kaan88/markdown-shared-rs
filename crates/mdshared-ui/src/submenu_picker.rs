@@ -156,6 +156,8 @@ pub(crate) struct Level<T> {
     query: String,
     shown: Vec<Row<usize>>,
     pub(crate) pointer: Option<usize>,
+    /// The placement area and scale at which the cascade last anchored this picker.
+    pub(crate) anchor_space: Option<(Rect, f32)>,
     // A new opening owns new field gestures. A new row mapping invalidates a held result,
     // even if the same source is still at the same coordinates after an edit.
     #[cfg(feature = "host")]
@@ -180,6 +182,7 @@ impl<T: Clone> Level<T> {
             query: String::new(),
             shown: Vec::new(),
             pointer: None,
+            anchor_space: None,
             #[cfg(feature = "host")]
             opening: std::sync::Arc::new(()),
             #[cfg(feature = "host")]
@@ -193,6 +196,11 @@ impl<T: Clone> Level<T> {
 
     pub(crate) fn count(&self) -> usize {
         self.shown.len()
+    }
+
+    /// The full tree's row count for sizing the card, including room for its empty row.
+    pub(crate) fn card_rows(&self) -> usize {
+        self.picker.items.len().max(1)
     }
 
     fn source(&self, row: usize) -> Option<usize> {
