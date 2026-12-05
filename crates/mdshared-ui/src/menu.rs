@@ -468,6 +468,8 @@ pub struct Menu<T> {
     reveal: Option<usize>,
     /// Labels are read for access keys ([`parse_access`]).
     pub(crate) access: bool,
+    /// The configured text area's root can show both a shortcut hint and a submenu arrow.
+    pub(crate) submenu_hints: bool,
     /// Whether the marked letters are drawn underlined.
     access_visible: bool,
     /// Placed by a rectangle ([`around`](Self::around), [`beside`](Self::beside)) rather than
@@ -542,6 +544,7 @@ impl<T: Clone> Menu<T> {
             content: 0.0,
             reveal: None,
             access: false,
+            submenu_hints: false,
             access_visible: !crate::keys::MAC,
             around: None,
             went_left: false,
@@ -816,9 +819,8 @@ impl<T: Clone> Menu<T> {
         };
         let mut w: f32 = 180.0;
         for (i, item) in self.items.iter().enumerate() {
-            let hint = if self.opens_submenu(i) {
-                ARROW
-            } else if item.hint.is_empty() {
+            let arrow = self.opens_submenu(i);
+            let hint = if (arrow && !self.submenu_hints) || item.hint.is_empty() {
                 0.0
             } else if self.has_hint_pill(i) {
                 // The pill is drawn at its own text size with padding, so it takes the room
@@ -827,6 +829,7 @@ impl<T: Clone> Menu<T> {
             } else {
                 p.measure(Face::Ui, 12.0, &item.hint) + 28.0
             };
+            let hint = hint + if arrow { ARROW } else { 0.0 };
             if let Some(rich) = self.rich_width(p, i, hint) {
                 w = w.max(rich);
                 continue;

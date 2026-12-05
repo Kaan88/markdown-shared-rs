@@ -3,10 +3,11 @@
 
 use std::time::Instant;
 
+use super::context::Popup;
 use super::{Area, Outcome, TextArea};
 use crate::gfx::{Gfx, Rect};
 use crate::host::{Button, Cx, Event};
-use crate::keys::Mods;
+use crate::keys::{KeyName, Mods};
 
 impl TextArea {
     /// Routes one event of a [`crate::host`] window: pointer moves, presses and releases of
@@ -107,6 +108,16 @@ impl TextArea {
     ) -> (Outcome, bool) {
         let menu = self.menu.is_some();
         let (outcome, mut redraw) = match event {
+            Event::Key(k)
+                if k.repeat
+                    && self.menu.as_ref().is_some_and(Popup::configured)
+                    && matches!(
+                        k.name,
+                        Some(KeyName::Enter | KeyName::Space | KeyName::Char(_))
+                    ) =>
+            {
+                (Outcome::Taken, false)
+            }
             Event::ImeEnabled | Event::ImeDisabled if managed => (Outcome::Unused, false),
             Event::Text(_) | Event::Preedit(_) if menu => (Outcome::Taken, false),
             Event::Key(k) if k.name.is_none() && menu => (Outcome::Taken, false),
@@ -144,7 +155,11 @@ impl TextArea {
             Event::PointerMove { x, y } => self.pointer_move(gfx, area, (*x, *y), now),
             Event::Press { x, y, button, .. } => match button {
                 Button::Left => self.press(gfx, area, (*x, *y), mods, now),
-                Button::Right => self.secondary_press(gfx, area, (*x, *y)),
+                Button::Right => {
+                    let configured = self.menu.as_ref().is_some_and(Popup::configured);
+                    let outcome = self.secondary_press(gfx, area, (*x, *y));
+                    return (outcome, configured && !outcome.taken());
+                }
                 _ => self.other_press((*x, *y)),
             },
             Event::Release {
@@ -160,14 +175,13 @@ impl TextArea {
                 Some(name) => self.key(gfx, area, name, k.mods, k.text.as_deref()),
                 None => Outcome::Unused,
             },
-            // The Menu key is Shift+F10: it opens the menu at the caret, and with the menu open
-            // it is one more key the menu takes.
+            // The Menu key follows Shift+F10, including the configured menu's anchor.
             Event::MenuKey { .. } if focused || self.menu.is_some() => {
                 let shift = Mods {
                     shift: true,
                     ..Mods::default()
                 };
-                self.key(gfx, area, &crate::keys::KeyName::F(10), shift, None)
+                self.key(gfx, area, &KeyName::F(10), shift, None)
             }
             Event::Text(t) if focused => self.text_input(t),
             Event::Preedit(p) if focused => self.preedit_input(p.clone()),

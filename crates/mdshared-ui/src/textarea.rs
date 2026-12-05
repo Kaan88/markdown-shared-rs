@@ -10,9 +10,9 @@
 //! its caret placed by [`crate::textfield`]'s shaped line (the same clusters and bidi sides),
 //! Ctrl+arrows and Ctrl+Backspace use the field's word rule, the edit menu is worded by
 //! [`EditLabels`] and reads and writes the clipboard through the field's calls, a preedit is a
-//! [`Preedit`], clicks are counted by [`crate::clicks`], the menu is a [`crate::submenu`]
-//! cascade, and the scrollbars are [`crate::scroll`]'s overlay bars. Paragraphs are shaped by
-//! the painter's own [`Gfx`](crate::gfx::Gfx) (parley), in its layout cache.
+//! [`Preedit`], clicks are counted by [`crate::clicks`], popups use [`crate::menu`] and
+//! [`crate::submenu`], and the scrollbars are [`crate::scroll`]'s overlay bars. Paragraphs are
+//! shaped by the painter's own [`Gfx`](crate::gfx::Gfx) (parley), in its layout cache.
 //!
 //! # Text, paragraphs and visual lines
 //!
@@ -58,8 +58,8 @@
 //!   which moves the focus. Shift+Tab and Ctrl+Tab are always the caller's.
 //! * Ctrl+C, Ctrl+X and Ctrl+V copy, cut and paste plain text; a paste is read up to
 //!   [`MAX_PASTE_BYTES`] and cleaned as above. Ctrl+Z undoes, Ctrl+Y and Ctrl+Shift+Z redo.
-//! * Shift+F10 opens the edit menu at the caret; with `host`, so does the Menu key
-//!   ([`Event::MenuKey`](crate::host::Event)) in `on_event`.
+//! * Shift+F10 opens the stock edit menu at the caret or the configured menu 16 logical pixels
+//!   from the area's top and left edges. With `host`, the Menu key follows the same rule.
 //! * Ctrl+F is answered [`Outcome::Find`]: the application opens its find bar, with
 //!   [`TextArea::find_seed`] as the query if it likes. F3 and Shift+F3 go to the next and
 //!   previous match of the query set with [`TextArea::set_find`] (and are the caller's when there
@@ -75,6 +75,15 @@
 //! line's ends. So a Mac has no key that scrolls a line and leaves the caret.
 //!
 //! A read-only area moves, selects, copies and finds, and refuses every edit.
+//!
+//! # Context menus
+//!
+//! An application can register [`ContextMenu`] with [`TextArea::set_context_menu`] for later
+//! openings. Sections can go on both sides of the six built-in edit commands. A section can
+//! contain commands and parents with one level of children. Application commands, including
+//! built-ins delegated with [`ContextMenu::report_edit`], return [`Outcome::AppMenu`].
+//! Configured menus choose on primary release, Enter, Space or a label's access key. Use
+//! [`TextArea::open_context_menu_at`] when the caller supplies the point and selection.
 //!
 //! # Undo
 //!
@@ -139,11 +148,11 @@ use parley::Affinity;
 use crate::anim::{Animator, AsId};
 use crate::gfx::{Face, Rect, Rgb};
 use crate::menu::Look;
-use crate::submenu::Cascade;
 use crate::textfield::{EditLabels, Preedit};
 use crate::theme::Palette;
 
 mod buffer;
+mod context;
 mod draw;
 mod edit;
 mod find;
@@ -158,6 +167,8 @@ mod options;
 mod pointer;
 mod view;
 
+use context::Popup;
+pub use context::{ContextMenu, ContextSection};
 pub use find::{FindOptions, FindStatus};
 pub use history::{DropReason, MAX_UNDO_BYTES, MAX_UNDO_STEPS, StepId, UndoEvent};
 pub use options::CaretAnchor;
@@ -286,6 +297,8 @@ pub enum Outcome {
     Edited,
     /// Ctrl+F: the caller opens its find bar (seeded with [`TextArea::find_seed`] if it likes).
     Find,
+    /// The context menu closed after choosing the application command with this id.
+    AppMenu(u32),
 }
 
 impl Outcome {
@@ -298,7 +311,11 @@ impl Outcome {
     pub fn redraw(self) -> bool {
         matches!(
             self,
-            Outcome::Redraw | Outcome::Focus | Outcome::Edited | Outcome::Find
+            Outcome::Redraw
+                | Outcome::Focus
+                | Outcome::Edited
+                | Outcome::Find
+                | Outcome::AppMenu(_)
         )
     }
 }
@@ -348,7 +365,8 @@ pub struct TextArea {
     reveal: bool,
     measure: Measure,
     pointer: PointerState,
-    menu: Option<Cascade<MenuAction>>,
+    context_menu: Option<ContextMenu>,
+    menu: Option<Popup>,
     /// A host timer was set and not yet cancelled or fired.
     #[cfg_attr(not(feature = "host"), allow(dead_code))]
     armed: bool,
@@ -393,6 +411,7 @@ impl TextArea {
             reveal: false,
             measure: Measure::default(),
             pointer: PointerState::default(),
+            context_menu: None,
             menu: None,
             armed: false,
             restart: true,
@@ -654,6 +673,9 @@ mod buffer_tests;
 #[cfg(test)]
 #[path = "textarea/caret_tests.rs"]
 mod caret_tests;
+#[cfg(test)]
+#[path = "textarea/context_tests.rs"]
+mod context_tests;
 #[cfg(test)]
 #[path = "textarea/draw_tests.rs"]
 mod draw_tests;
