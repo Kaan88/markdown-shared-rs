@@ -26,6 +26,9 @@ mod rows;
 pub use rows::{DETAIL_TEXT, HEADING_H, HEADING_PAD, HEADING_TEXT, LEAD_SIZE, Lead, TWO_LINE_H};
 pub(crate) use rows::{DOT_SIZE, draw_dot, draw_lead};
 
+#[path = "menu_groups.rs"]
+mod groups;
+
 #[path = "menu_kmail.rs"]
 mod kmail;
 pub use kmail::{ChipTone, FILTER_H, FilterKey};
@@ -457,6 +460,9 @@ pub struct Menu<T> {
     /// Danger, heading, multi-check and two-line rows ([`rows`]), keyed by row; empty in a
     /// menu of plain rows.
     rich: Vec<rows::Rich>,
+    /// Block boundaries keyed by the ordinal of their first option. A missing name
+    /// still marks the end of the previous heading's sticky region.
+    option_groups: Vec<(usize, Option<String>)>,
     /// Where the menu hangs from: its top-left corner, or its top-right when `align_right`.
     anchor: (f32, f32),
     align_right: bool,
@@ -541,6 +547,7 @@ impl<T: Clone> Menu<T> {
             items,
             radio_rows: Vec::new(),
             rich: Vec::new(),
+            option_groups: Vec::new(),
             anchor: (x, y),
             align_right,
             above: false,
@@ -887,13 +894,15 @@ impl<T: Clone> Menu<T> {
                 let (label, _) = self.shown(&item.label);
                 w = w.max(lead + p.measure(Face::Ui, look.text, &label) + hint + 16.0);
             }
-            w
+            self.option_group_width(p, w)
         };
         let w = w.max(self.min_w).min(self.max_w).min(area.w - 8.0);
         let content: f32 = head
             + 2.0 * look.pad
             + (0..self.items.len())
-                .map(|n| self.row_h(n, &look) + self.before(n, &look, first))
+                .map(|n| {
+                    self.row_h(n, &look) + self.before(n, &look, first) + self.option_heading_h(n)
+                })
                 .sum::<f32>();
         let h = if let Some(picker) = &self.picker {
             let count = picker.card_rows();
@@ -968,23 +977,33 @@ impl<T: Clone> Menu<T> {
             self.reveal = self.hover;
         }
         let w = if self.picker.is_some() { w.max(0.0) } else { w };
+        if !self.option_groups.is_empty() && shown < self.rect.h {
+            self.reveal = self.hover;
+        }
         self.rect = Rect::new(x.round(), stands.unwrap_or(y.round()), w.round(), shown);
         self.content = content;
         let max = (content - shown).max(0.0);
         if let Some(i) = self.reveal.take() {
             let (off, row) = self.span(i, &look);
             let view = (shown - head).max(0.0);
-            if off - look.pad < self.scroll {
+            if !self.option_groups.is_empty() {
+                self.scroll = self.option_reveal_scroll(i, off, row);
+            } else if off - look.pad < self.scroll {
                 self.scroll = off - look.pad;
             } else if off + row + look.pad > self.scroll + view {
                 self.scroll = off + row + look.pad - view;
             }
         }
-        self.scroll = self.scroll.clamp(0.0, max).round().min(max);
+        self.scroll = self.clamped_scroll(self.scroll, max);
+        self.layout_rows(first);
+    }
+
+    fn layout_rows(&mut self, first: usize) {
+        let look = self.look;
         self.rows.clear();
-        let mut ry = self.rect.y + head + look.pad - self.scroll;
+        let mut ry = self.rect.y + self.header_h() + look.pad - self.scroll;
         for i in 0..self.items.len() {
-            ry += self.before(i, &look, first);
+            ry += self.before(i, &look, first) + self.option_heading_h(i);
             let row = self.row_h(i, &look);
             self.rows.push(Rect::new(
                 self.rect.x + look.inset,
@@ -1049,7 +1068,11 @@ impl<T: Clone> Menu<T> {
             self.rect.w,
             (self.rect.h - head).max(0.0),
         );
-        let old = p.clip(body);
+        let old = p.clip(if self.option_groups.is_empty() {
+            body
+        } else {
+            self.option_viewport()
+        });
         for (i, item) in self.items.iter().enumerate() {
             if self.hidden(i) {
                 continue;
@@ -1173,6 +1196,7 @@ impl<T: Clone> Menu<T> {
             }
         }
         p.restore(old);
+        self.draw_option_headings(p, pal);
         if let Some((track, thumb)) =
             scroll::scrollbar(body, self.content - head, body.h, self.scroll)
         {
@@ -1332,10 +1356,14 @@ impl<T: Clone> Menu<T> {
 
     /// Updates the hovered row. Returns true if it changed.
     pub fn pointer(&mut self, x: f32, y: f32) -> bool {
-        let hit = self
-            .rows
-            .iter()
-            .position(|r| r.contains(x, y) && self.body_contains(x, y))
+        let in_options = if self.option_groups.is_empty() {
+            self.body_contains(x, y)
+        } else {
+            self.option_viewport().contains(x, y)
+        };
+        let hit = in_options
+            .then(|| self.rows.iter().position(|r| r.contains(x, y)))
+            .flatten()
             .filter(|&i| self.items.get(i).is_some_and(|item| item.enabled) && !self.hidden(i));
         let changed = hit != self.hover;
         if changed {
@@ -1381,13 +1409,20 @@ impl<T: Clone> Menu<T> {
     /// Scrolls the rows down the list by `dy` logical px (negative goes back up) and moves the
     /// placed rows with it. Returns true if the menu moved. A menu that fits does not move.
     pub fn scroll_by(&mut self, dy: f32) -> bool {
+        if !self.option_groups.is_empty() && !dy.is_finite() {
+            return false;
+        }
         let max = (self.content - self.rect.h).max(0.0);
-        let next = (self.scroll + dy).clamp(0.0, max).round().min(max);
+        let next = self.clamped_scroll(self.scroll + dy, max);
         let moved = next != self.scroll;
         let d = next - self.scroll;
         self.scroll = next;
-        for r in &mut self.rows {
-            r.y -= d;
+        if self.option_groups.is_empty() {
+            for r in &mut self.rows {
+                r.y -= d;
+            }
+        } else if moved && !self.rows.is_empty() {
+            self.layout_rows(self.first_shown());
         }
         moved
     }

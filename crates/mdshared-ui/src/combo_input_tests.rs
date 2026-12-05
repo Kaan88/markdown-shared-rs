@@ -10,6 +10,9 @@ use crate::host::KeyPress;
 use crate::textarea::history::UndoEvent;
 use mdshared_text::Bitmap;
 
+#[path = "combo_groups_host_tests.rs"]
+mod grouped;
+
 const FIELD: Rect = Rect::new(10.0, 10.0, 220.0, crate::combo::HEIGHT);
 const WINDOW: Rect = Rect::new(0.0, 0.0, 400.0, 400.0);
 

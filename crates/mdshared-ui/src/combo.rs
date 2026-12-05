@@ -14,7 +14,10 @@
 //!   Nothing is highlighted by typing, so Enter still commits what was typed.
 //! - **Arrows choose.** Closed, Down, Up, Alt+Down, Alt+Up and F4 open the list (all the
 //!   suggestions when the text is one of them, with it highlighted; else the matches). Open, Up
-//!   and Down move the highlight and stop at the ends, Home and End stay with the text's caret.
+//!   and Down move the highlight and stop at the ends. In a list made with
+//!   [`ComboBox::with_groups`], Home and End go to the first and last options, and the page
+//!   keys move by the number of fully exposed options (at least one). Otherwise Home and End
+//!   stay with the text's caret and the page keys are taken without moving.
 //!   The highlighted suggestion is shown in the list only; the text changes when it is chosen.
 //! - **Enter commits**: the highlighted suggestion, put in the field, or with none highlighted
 //!   the typed text, and closes the list ([`Outcome::Committed`]; read [`ComboBox::text`]).
@@ -94,6 +97,17 @@ pub enum Hit {
     Arrow,
 }
 
+struct Group {
+    end: usize,
+    name: Option<String>,
+}
+
+#[derive(Clone, Copy)]
+enum MenuPress {
+    Option(usize),
+    Background,
+}
+
 /// An editable combo box's text, suggestions and open list. See the module doc.
 pub struct ComboBox {
     field: TextField,
@@ -103,13 +117,15 @@ pub struct ComboBox {
     /// The muted secondary value of each suggestion, parallel to `suggestions`; empty for a
     /// suggestion with none ([`ComboBox::with_details`]).
     details: Vec<String>,
+    /// Source blocks in declaration order. Empty when the data has no named block.
+    groups: Vec<Group>,
     /// The suggestions the list shows, as indices into `suggestions`, in the list's order.
     shown: Vec<usize>,
     menu: Option<Menu<usize>>,
     /// A press on the arrow button is held.
     arrow_held: bool,
-    /// The row a press in the open list went down on.
-    menu_pressed: Option<usize>,
+    /// The option or background a press in the open list went down on.
+    menu_pressed: Option<MenuPress>,
     /// The open list shows every suggestion, not the matches ([`ComboBox::open`]).
     all: bool,
     /// The list's rows are drawn in high contrast ([`ComboBox::set_high_contrast`]).
@@ -147,6 +163,7 @@ impl ComboBox {
             error: None,
             suggestions: Vec::new(),
             details: Vec::new(),
+            groups: Vec::new(),
             shown: Vec::new(),
             menu: None,
             arrow_held: false,
@@ -201,7 +218,7 @@ impl ComboBox {
     pub fn set_suggestions<S: Into<String>>(&mut self, suggestions: impl IntoIterator<Item = S>) {
         let list = clean(suggestions);
         let details = vec![String::new(); list.len()];
-        self.replace_suggestions(list, details);
+        self.replace_suggestions(list, details, Vec::new());
     }
 
     /// [`set_suggestions`](Self::set_suggestions) for suggestions with a muted secondary value
@@ -218,7 +235,7 @@ impl ComboBox {
             .map(|(s, d)| (s.into(), d.into()))
             .filter(|(s, _)| !s.is_empty())
             .unzip();
-        self.replace_suggestions(list, details);
+        self.replace_suggestions(list, details, Vec::new());
     }
 
     /// The same combo box with these suggestions, each a `(title, detail)` pair, in place of
@@ -239,6 +256,65 @@ impl ComboBox {
     ) -> ComboBox {
         self.set_suggestions_with_details(suggestions);
         self
+    }
+
+    /// The same combo box with ordered groups of `(title, detail)` suggestions. See
+    /// [`set_suggestions_with_groups`](Self::set_suggestions_with_groups) for how the
+    /// groups are displayed and how their options are numbered.
+    pub fn with_groups<N, I, S, D>(mut self, groups: impl IntoIterator<Item = (N, I)>) -> Self
+    where
+        N: Into<String>,
+        I: IntoIterator<Item = (S, D)>,
+        S: Into<String>,
+        D: Into<String>,
+    {
+        self.set_suggestions_with_groups(groups);
+        self
+    }
+
+    /// Replaces all suggestions with ordered blocks. Suggestion indices count options across
+    /// blocks in the order given, skipping empty titles. Each nonempty block with a name
+    /// gets a heading when it has a visible option. Repeated names label separate blocks,
+    /// and empty or whitespace-only names leave their blocks unlabelled. If no named block
+    /// survives, the box behaves as a flat list.
+    ///
+    /// [`matches`](Self::matches) still ranks titles and details across the full list before
+    /// applying the cap. [`shown`](Self::shown) puts those matches in block order and keeps
+    /// their rank within each block. An open list keeps its mode and the first displayed
+    /// match for the previously highlighted value, if there is one.
+    pub fn set_suggestions_with_groups<N, I, S, D>(
+        &mut self,
+        groups: impl IntoIterator<Item = (N, I)>,
+    ) where
+        N: Into<String>,
+        I: IntoIterator<Item = (S, D)>,
+        S: Into<String>,
+        D: Into<String>,
+    {
+        let mut list = Vec::new();
+        let mut details = Vec::new();
+        let mut blocks = Vec::new();
+        for (name, options) in groups {
+            let start = list.len();
+            for (title, detail) in options {
+                let (title, detail) = (title.into(), detail.into());
+                if !title.is_empty() {
+                    list.push(title);
+                    details.push(detail);
+                }
+            }
+            if start < list.len() {
+                let name = name.into();
+                blocks.push(Group {
+                    end: list.len(),
+                    name: (!name.trim().is_empty()).then_some(name),
+                });
+            }
+        }
+        if blocks.iter().all(|group| group.name.is_none()) {
+            blocks.clear();
+        }
+        self.replace_suggestions(list, details, blocks);
     }
 
     /// The text suggestion `i` puts in the field when it is chosen: its detail when it has
@@ -328,13 +404,14 @@ impl ComboBox {
         self.builds
     }
 
-    fn replace_suggestions(&mut self, list: Vec<String>, details: Vec<String>) {
+    fn replace_suggestions(&mut self, list: Vec<String>, details: Vec<String>, groups: Vec<Group>) {
         let kept = self
             .highlighted()
             .and_then(|i| self.value(i))
             .map(str::to_owned);
         self.suggestions = list;
         self.details = details;
+        self.groups = groups;
         if let Some(field) = self.menu_field() {
             if self.all {
                 self.show_all(field, None);
@@ -562,6 +639,16 @@ impl ComboBox {
                     self.close();
                     return Outcome::Committed;
                 }
+                KeyName::Up
+                | KeyName::Down
+                | KeyName::Home
+                | KeyName::End
+                | KeyName::PageUp
+                | KeyName::PageDown
+                    if plain && !self.groups.is_empty() =>
+                {
+                    return self.grouped_key(key);
+                }
                 KeyName::Up | KeyName::Down if plain => {
                     let n = self.shown.len();
                     let Some(menu) = self.menu.as_mut() else {
@@ -602,6 +689,31 @@ impl ComboBox {
                 Some(false) => Outcome::Edited(false),
                 None => Outcome::Unused,
             },
+        }
+    }
+
+    fn grouped_key(&mut self, key: &KeyName) -> Outcome {
+        let Some(menu) = &mut self.menu else {
+            return Outcome::None;
+        };
+        let last = self.shown.len().saturating_sub(1);
+        let to = match key {
+            KeyName::Home => 0,
+            KeyName::End => last,
+            KeyName::Up => menu.hover.map_or(last, |i| i.saturating_sub(1)),
+            KeyName::Down => menu.hover.map_or(0, |i| i.saturating_add(1).min(last)),
+            KeyName::PageUp => menu
+                .hover
+                .map_or(last, |i| i.saturating_sub(menu.exposed_page())),
+            KeyName::PageDown => menu
+                .hover
+                .map_or(0, |i| i.saturating_add(menu.exposed_page()).min(last)),
+            _ => return Outcome::Unused,
+        };
+        if menu.reveal_option(to) {
+            Outcome::Redraw
+        } else {
+            Outcome::None
         }
     }
 
@@ -668,7 +780,10 @@ impl ComboBox {
             && menu.contains(x, y)
         {
             menu.pointer(x, y);
-            self.menu_pressed = menu.hover;
+            self.menu_pressed = menu
+                .hover
+                .map(MenuPress::Option)
+                .or_else(|| (!self.groups.is_empty()).then_some(MenuPress::Background));
             return Outcome::Redraw;
         }
         match self.hit(field, x, y) {
@@ -700,13 +815,18 @@ impl ComboBox {
     pub fn release(&mut self, x: f32, y: f32) -> Outcome {
         let pressed = self.menu_pressed.take();
         if let Some(menu) = &mut self.menu
-            && pressed.is_some()
+            && let Some(pressed) = pressed
         {
-            if x.is_finite() && y.is_finite() {
-                menu.pointer(x, y);
-            }
-            if menu.hover == pressed {
+            let grouped = !self.groups.is_empty();
+            let valid = x.is_finite() && y.is_finite();
+            let changed = (valid || grouped) && menu.pointer(x, y);
+            if let MenuPress::Option(row) = pressed
+                && menu.hover == Some(row)
+            {
                 return self.commit_highlight();
+            }
+            if grouped && changed {
+                return Outcome::Redraw;
             }
             return Outcome::None;
         }
@@ -802,6 +922,11 @@ impl ComboBox {
     fn open_matching(&mut self, field: Rect, highlight: Option<usize>) {
         self.all = false;
         self.shown = self.matches(self.field.text());
+        if !self.groups.is_empty() {
+            // Stable sort leaves the search rank within a block intact, after the search cap.
+            let groups = &self.groups;
+            self.shown.sort_by_key(|&i| group_of(groups, i));
+        }
         if self.shown.is_empty() {
             self.close();
         } else {
@@ -830,6 +955,17 @@ impl ComboBox {
             })
             .collect();
         let mut menu = Menu::new(items, field.x, field.bottom(), false).min_width(field.w);
+        if !self.groups.is_empty() {
+            let mut previous = None;
+            let boundaries = self.shown.iter().enumerate().filter_map(|(row, &i)| {
+                let block = group_of(&self.groups, i);
+                if previous.replace(block) == Some(block) {
+                    return None;
+                }
+                Some((row, self.groups[block].name.clone()))
+            });
+            menu.set_option_groups(boundaries.collect());
+        }
         menu.set_around(Around::Clear(anchor(field)));
         menu.set_high_contrast(self.high_contrast);
         if let Some(row) = highlight {
@@ -839,6 +975,10 @@ impl ComboBox {
         self.builds = self.builds.wrapping_add(1);
         self.menu = Some(menu);
     }
+}
+
+fn group_of(groups: &[Group], option: usize) -> usize {
+    groups.partition_point(|group| group.end <= option)
 }
 
 fn clean<S: Into<String>>(suggestions: impl IntoIterator<Item = S>) -> Vec<String> {
@@ -1014,3 +1154,7 @@ mod tests;
 #[cfg(test)]
 #[path = "combo_details_tests.rs"]
 mod details_tests;
+
+#[cfg(test)]
+#[path = "combo_groups_tests.rs"]
+mod groups_tests;

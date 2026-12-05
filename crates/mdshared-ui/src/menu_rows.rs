@@ -205,13 +205,17 @@ impl<T: Clone> Menu<T> {
     /// Where row `index` sits below the menu's top and its height: [`row_span_with`] for a
     /// menu of plain rows, and the rows' own heights otherwise.
     pub(crate) fn span(&self, index: usize, look: &Look) -> (f32, f32) {
-        if self.rich.is_empty() && self.row_gap == 0.0 && self.filter.is_none() {
+        if self.rich.is_empty()
+            && self.row_gap == 0.0
+            && self.filter.is_none()
+            && self.option_groups.is_empty()
+        {
             return row_span_with(&self.items, index, look);
         }
         let first = self.first_shown();
         let mut y = look.pad;
         for i in 0..self.items.len() {
-            y += self.before(i, look, first);
+            y += self.before(i, look, first) + self.option_heading_h(i);
             if i == index {
                 return (y, self.row_h(i, look));
             }
@@ -226,7 +230,7 @@ impl<T: Clone> Menu<T> {
         let item = &self.items[index];
         if r.heading {
             let (label, _) = self.shown(&item.label);
-            return Some(2.0 * HEADING_PAD + p.measure(Face::Semibold, HEADING_TEXT, &label));
+            return Some(heading_width(p, &label));
         }
         let detail = r.detail.as_ref()?;
         let (label, _) = self.shown(&item.label);
@@ -262,18 +266,8 @@ impl<T: Clone> Menu<T> {
         };
         let item = &self.items[index];
         if rich.heading {
-            let x = self.rect.x + HEADING_PAD;
-            let room = self.rect.right() - HEADING_PAD - x;
             let (label, _) = self.shown(&item.label);
-            p.text(
-                Face::Semibold,
-                HEADING_TEXT,
-                x,
-                r.cy(),
-                &label,
-                pal.muted,
-                room,
-            );
+            draw_heading(p, pal, self.rect, r.cy(), &label);
             return true;
         }
         let Some(detail) = &rich.detail else {
@@ -323,6 +317,16 @@ impl<T: Clone> Menu<T> {
         }
         true
     }
+}
+
+pub(super) fn heading_width(p: &mut Painter, label: &str) -> f32 {
+    2.0 * HEADING_PAD + p.measure(Face::Semibold, HEADING_TEXT, label)
+}
+
+pub(super) fn draw_heading(p: &mut Painter, pal: &Palette, card: Rect, cy: f32, label: &str) {
+    let x = card.x + HEADING_PAD;
+    let room = card.right() - HEADING_PAD - x;
+    p.text(Face::Semibold, HEADING_TEXT, x, cy, label, pal.muted, room);
 }
 
 /// The side of a [`Lead::Dot`] as the menu draws it, and so as a drop-down's field does.
