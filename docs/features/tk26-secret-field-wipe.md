@@ -14,26 +14,37 @@ The existing first-line paste limit, Unicode handling, masking, selection and un
 apply. Normal fields keep their existing string editing and allocation behavior. There is no
 public API change or new dependency.
 
-Enable secret mode before supplying a credential. Turning it on clears any resident undo and
-redo text and zeros the spare space in the value and preedit allocations. Turning it off restores
-ordinary display, export and undo behavior. The field still wipes its storage when it is released.
+Enable secret mode before supplying a credential. Turning it on wipes resident undo and redo
+text and zeros spare space in the value and preedit allocations. Turning it off restores ordinary
+display and export. The current value still uses wiping buffers for typing, IME and both Paste
+routes, and undo stays paused. Calling `clear` or using `set_text` with a different value wipes
+the old storage and resumes ordinary editing and cached shaping if secret mode is off.
 
-The application owns any copies it makes through `text`, `selected_text` or settings values.
-The field also borrows typed and committed text from events and leaves those source buffers to
-their owners, including winit and hosted event callers. System clipboard and IME copies, copies
-inside clipboard libraries, and allocations already released before secret mode started are
-outside the field's control. Showing a secret through Settings uses a temporary shaping context
-and skips the shared layout cache. The shaping library's scratch storage and glyph data, and
-pixels from deliberately showing a secret, have their own lifetimes. Wiping owned heap storage
-does not erase transient stack or register values, swap, or earlier dumps of process memory.
+A settings form also owns its row's current value. Both forms wipe released row bytes on edits,
+value replacement, row or page replacement, and drop. A shown secret uses uncached shaping for
+drawing, pointer hits and caret-stop measurement. The form saves the stop positions without
+saving the displayed key as a cache key. Opening and choosing a field menu can detect a text
+change without a snapshot of the key. Colour, combo and read-only value presentations wait
+until a reused row has a new public value before taking copies for their own use.
+
+Each `Outcome::Changed { value, .. }` hands the application a fresh owned copy of the new value,
+including on each keystroke that edits a secret settings row. The application owns that `String`
+and any values it obtains through `Form::value` or by copying `rows`, `pages`, `text` or
+`selected_text`. It also owns raw `Row` values that it keeps outside a form. Typed and committed
+source events remain with winit or the event caller. Other copies outside this wipe include
+system clipboard and IME data, clipboard library buffers, and allocations freed before secret
+mode started. A shown value can leave shaping scratch, glyph data and rendered pixels. Stack
+and register values, swap and earlier process dumps are outside the owned heap wipe.
 
 ## Verification
 
-The tests inspect the bytes immediately after the volatile writes, while the allocations are
-still live. Pixel comparisons cover a hidden secret against literal mask characters and a shown
-composition against a plain field. Both comparisons use the repository's fixed test font.
+Tests inspect bytes immediately after the volatile writes. A Windows test allocator also looks
+for synthetic credentials in released allocations during caret-stop layout, field menus, and
+settings row edits and teardown. Pixel comparisons cover a hidden secret against literal mask
+characters and a shown composition against a plain field, using the repository's fixed font.
+Eight review regressions failed on the original PR code and passed with the fixes.
 
-All 13 Windows CI commands passed with Rust 1.99.1, including 5,148 workspace tests, 508
+All 13 Windows CI commands passed with Rust 1.99.1, including 5,159 workspace tests, 508
 tests with the combined UI features and 327 with `host` alone. The preview server tests, the
 minimal `mdshared-app` Clippy check, the DirectWrite and WebView example tests, and the
 two-second host smoke run passed. The catalogue and unsafe checks passed in Git Bash.

@@ -85,10 +85,9 @@ impl Form {
     /// the form has such a row now: false for an id it lacks, a toggle, an action and a secret
     /// text row.
     pub fn show_as_value(&mut self, id: u32) -> bool {
-        let secret = self
-            .rows
-            .iter()
-            .any(|r| matches!(r, Row::Text { id: k, secret: true, .. } if *k == id));
+        let secret = self.rows.iter().enumerate().any(|(i, r)| {
+            matches!(r, Row::Text { id: k, secret, .. } if *k == id && (*secret || self.protects_row_value(i)))
+        });
         if secret {
             return false;
         }
@@ -200,6 +199,7 @@ impl Form {
             Some(Row::Text { secret: false, .. } | Row::Number { .. } | Row::Choice { .. })
         ) && self.id_in(i, &self.marks.values)
             && !self.is_note(i)
+            && !self.protects_row_value(i)
     }
 
     /// Whether row `i` is a note or a value: a line with no control.

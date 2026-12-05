@@ -137,6 +137,9 @@ impl Default for EditLabels {
 pub(crate) trait Clipboard {
     fn may_have_text(&mut self) -> bool;
     fn read(&mut self, limit: usize) -> Option<String>;
+    fn read_protected(&mut self, limit: usize) -> Option<String> {
+        self.read(limit)
+    }
     fn read_first_line(&mut self, limit: usize, secret: bool) -> Option<String>;
     fn write(&mut self, text: &str) -> bool;
 }
@@ -175,6 +178,14 @@ impl Clipboard for SystemClipboard {
             return (text.len() <= limit).then(|| text.to_owned());
         }
         platform::clipboard_text_bounded(limit)
+    }
+
+    fn read_protected(&mut self, limit: usize) -> Option<String> {
+        #[cfg(test)]
+        if let Some(text) = PASTE_FIXTURE.get() {
+            return (text.len() <= limit).then(|| text.to_owned());
+        }
+        platform::clipboard_text_bounded_protected(limit)
     }
 
     fn read_first_line(&mut self, limit: usize, secret: bool) -> Option<String> {
@@ -354,16 +365,28 @@ impl TextField {
     /// selection. Only secret fields keep Unicode separators.
     pub(super) fn paste_first_line(&mut self, clipboard: &mut impl Clipboard) -> bool {
         let secret = self.is_secret();
-        let Some(first) = clipboard.read_first_line(MAX_PASTE_BYTES, secret) else {
+        let protected = self.protects_storage();
+        let Some(first) = clipboard.read_first_line(MAX_PASTE_BYTES, protected) else {
             return false;
         };
-        let first = super::EditBuffer::new(first, secret);
+        let first = super::EditBuffer::new(first, protected);
         self.insert_filtered(&first.text, Kind::Other, !secret)
     }
 
     fn paste_from_menu(&mut self, clipboard: &mut impl Clipboard) -> bool {
         if self.is_secret() {
             return self.paste_first_line(clipboard);
+        }
+        if self.protects_storage() {
+            let Some(text) = clipboard.read_protected(MAX_PASTE_BYTES) else {
+                return false;
+            };
+            let text = super::EditBuffer::new(text, true);
+            if text.text.len() > MAX_PASTE_BYTES {
+                return false;
+            }
+            let clean = super::EditBuffer::new(super::clean(&text.text), true);
+            return !clean.text.is_empty() && self.insert_clean(&clean.text, Kind::Other);
         }
         let Some(text) = read_paste(clipboard) else {
             return false;

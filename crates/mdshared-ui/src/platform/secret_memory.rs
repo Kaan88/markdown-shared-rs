@@ -2,6 +2,10 @@
 //! survive optimization even when the allocator is the next user of the storage.
 //! This does not cover copies made by the system, a caller or a dependency.
 
+#[cfg(all(test, windows))]
+#[path = "secret_memory/allocator.rs"]
+pub(crate) mod allocator;
+
 /// Replaces a validated range in an allocation with enough room for the result.
 /// All movement stays in that allocation. On a shrink the vacated tail is erased.
 pub(crate) fn replace_in_place(text: &mut String, a: usize, b: usize, inserted: &str) {
@@ -40,6 +44,18 @@ pub(crate) fn wipe_spare(text: &mut String, end: usize) {
 pub(crate) fn wipe_string(text: &mut String) {
     text.clear();
     wipe_spare(text, text.capacity());
+}
+
+/// Updates an owned copy of a protected value. A larger allocation is made before the
+/// old one is erased and released. In-place updates erase any bytes past the new end.
+pub(crate) fn update_string(text: &mut String, value: &str) {
+    if value.len() <= text.capacity() {
+        replace_in_place(text, 0, text.len(), value);
+    } else {
+        let replacement = value.to_owned();
+        wipe_string(text);
+        *text = replacement;
+    }
 }
 
 fn wipe_string_bytes(text: &mut String, start: usize, end: usize) {

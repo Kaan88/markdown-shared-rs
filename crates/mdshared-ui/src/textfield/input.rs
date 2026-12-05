@@ -696,13 +696,9 @@ impl FieldInput {
         match outcome {
             Outcome::Chosen(action) => {
                 self.edit = None;
-                let before = field.text().to_owned();
-                field.apply_edit_action(action);
-                if field.text() != before {
-                    FieldOutcome::Edited
-                } else {
-                    FieldOutcome::Redraw
-                }
+                menu_edit(field, |field| {
+                    field.apply_edit_action(action);
+                })
             }
             Outcome::Close | Outcome::Outside => {
                 self.edit = None;
@@ -721,13 +717,9 @@ impl FieldInput {
         match outcome {
             Outcome::Chosen(action) => {
                 self.menu = None;
-                let before = field.text().to_owned();
-                field.apply_context_action(action);
-                if field.text() != before {
-                    FieldOutcome::Edited
-                } else {
-                    FieldOutcome::Redraw
-                }
+                menu_edit(field, |field| {
+                    field.apply_context_action(action);
+                })
             }
             Outcome::Close | Outcome::Outside => {
                 self.menu = None;
@@ -736,6 +728,22 @@ impl FieldInput {
             Outcome::Changed => FieldOutcome::Redraw,
             _ => FieldOutcome::Taken,
         }
+    }
+}
+
+fn menu_edit(field: &mut TextField, apply: impl FnOnce(&mut TextField)) -> FieldOutcome {
+    let edited = if let Some(before) = field.protected_edit_count() {
+        apply(field);
+        field.protected_edit_count() != Some(before)
+    } else {
+        let before = field.text().to_owned();
+        apply(field);
+        field.text() != before
+    };
+    if edited {
+        FieldOutcome::Edited
+    } else {
+        FieldOutcome::Redraw
     }
 }
 

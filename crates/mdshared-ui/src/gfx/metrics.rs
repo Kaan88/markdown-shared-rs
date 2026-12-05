@@ -90,10 +90,21 @@ impl Gfx {
         text: &str,
         scale: f32,
     ) -> Vec<f32> {
+        self.caret_stops_impl(face, size, text, scale, false)
+    }
+
+    fn caret_stops_impl(
+        &mut self,
+        face: Face,
+        size: f32,
+        text: &str,
+        scale: f32,
+        protected: bool,
+    ) -> Vec<f32> {
         if text.is_empty() {
             return vec![0.0];
         }
-        let layout = self.field_layout(face, size, text, scale, [0; 3], false);
+        let layout = self.field_layout(face, size, text, scale, [0; 3], protected);
         // Runs arrive in visual order. Record their edges by byte, then return them in the
         // character order the field uses. At a bidi boundary prefer the following cluster.
         let mut xs = vec![0.0; text.len() + 1];
@@ -128,6 +139,11 @@ impl Gfx {
 }
 
 impl Painter<'_> {
+    pub(crate) fn protected_caret_stops(&mut self, face: Face, size: f32, text: &str) -> Vec<f32> {
+        self.gfx
+            .caret_stops_impl(face, size, text, self.scale, true)
+    }
+
     /// The height and line count of a paragraph, without building the per-line caret stops.
     pub(crate) fn paragraph_metrics_wrapped(
         &mut self,

@@ -224,6 +224,13 @@ mod imp {
         })
     }
 
+    pub(super) fn clipboard_text_bounded_protected(limit: usize) -> Option<String> {
+        read_clipboard(Some(limit), |units| {
+            let end = units.iter().position(|&u| u == 0).unwrap_or(units.len());
+            super::decode_protected_utf16(&units[..end], limit)
+        })
+    }
+
     fn read_clipboard(
         limit: Option<usize>,
         decode: impl FnOnce(&[u16]) -> Option<String>,
@@ -1044,24 +1051,42 @@ mod imp {
         return super::first_clipboard_line_owned(clipboard_text()?, limit, secret);
         #[cfg(target_os = "macos")]
         {
-            use objc2_app_kit::NSPasteboardTypeString;
-            use objc2_foundation::NSRange;
-            // SAFETY: AppKit exports a live, immutable NSString for this type.
-            let string = unsafe { NSPasteboardTypeString };
-            let units = with_pasteboard(|board| {
-                let value = board.stringForType(string)?;
-                let len = value.length().min(limit.saturating_add(1));
-                let mut input = super::secret_memory::WideClipboard {
-                    units: vec![0; len],
-                    wipe: secret,
-                };
-                let ptr = std::ptr::NonNull::from(input.units.as_mut_slice()).cast();
-                // SAFETY: the range is inside the string, and `units` has room for every unit.
-                unsafe { value.getCharacters_range(ptr, NSRange::new(0, len)) };
-                Some(input)
-            })?;
+            let units = clipboard_units(limit, secret)?;
             super::first_clipboard_line_utf16(&units.units, limit, false, secret)
         }
+    }
+
+    pub(super) fn clipboard_text_bounded_protected(limit: usize) -> Option<String> {
+        #[cfg(not(target_os = "macos"))]
+        {
+            let input = super::secret_memory::EditBuffer::new(clipboard_text()?, true);
+            (input.text.len() <= limit).then(|| input.into_text())
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let input = clipboard_units(limit, true)?;
+            super::decode_protected_utf16(&input.units, limit)
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn clipboard_units(limit: usize, secret: bool) -> Option<super::secret_memory::WideClipboard> {
+        use objc2_app_kit::NSPasteboardTypeString;
+        use objc2_foundation::NSRange;
+        // SAFETY: AppKit exports a live, immutable NSString for this type.
+        let string = unsafe { NSPasteboardTypeString };
+        with_pasteboard(|board| {
+            let value = board.stringForType(string)?;
+            let len = value.length().min(limit.saturating_add(1));
+            let mut input = super::secret_memory::WideClipboard {
+                units: vec![0; len],
+                wipe: secret,
+            };
+            let ptr = std::ptr::NonNull::from(input.units.as_mut_slice()).cast();
+            // SAFETY: the range is inside the string, and `units` has room for every unit.
+            unsafe { value.getCharacters_range(ptr, NSRange::new(0, len)) };
+            Some(input)
+        })
     }
 
     pub fn set_clipboard_text(text: &str) -> bool {
@@ -1525,6 +1550,10 @@ pub(crate) fn clipboard_text_bounded(limit: usize) -> Option<String> {
     imp::clipboard_text_with_limit(limit)
 }
 
+pub(crate) fn clipboard_text_bounded_protected(limit: usize) -> Option<String> {
+    imp::clipboard_text_bounded_protected(limit)
+}
+
 /// Takes one line, with one unit of look-ahead to distinguish a line at the limit
 /// from a longer one. Windows and macOS read a prefix; arboard supplies all the text.
 pub(crate) fn clipboard_first_line(limit: usize, secret: bool) -> Option<String> {
@@ -1564,23 +1593,31 @@ fn first_clipboard_line_utf16(
         return None;
     }
     if secret {
-        // A UTF-16 unit contributes at most three UTF-8 bytes, including for an
-        // unpaired surrogate. Stop before an append would exceed the bound or grow.
-        let mut out = secret_memory::EditBuffer::new(
-            String::with_capacity(end.saturating_mul(3).min(limit)),
-            true,
-        );
-        for c in char::decode_utf16(units[..end].iter().copied()) {
-            let c = c.unwrap_or(char::REPLACEMENT_CHARACTER);
-            if c.len_utf8() > limit - out.text.len() {
-                return None;
-            }
-            out.text.push(c);
-        }
-        return Some(out.into_text());
+        return decode_protected_utf16(&units[..end], limit);
     }
     let text = String::from_utf16_lossy(&units[..end]);
     (text.len() <= limit).then_some(text)
+}
+
+#[cfg(any(windows, target_os = "macos", test))]
+fn decode_protected_utf16(units: &[u16], limit: usize) -> Option<String> {
+    if units.len() > limit {
+        return None;
+    }
+    // A UTF-16 unit contributes at most three UTF-8 bytes, including for an unpaired
+    // surrogate. Reject an append that would exceed the bound before adding it.
+    let mut out = secret_memory::EditBuffer::new(
+        String::with_capacity(units.len().saturating_mul(3).min(limit)),
+        true,
+    );
+    for c in char::decode_utf16(units.iter().copied()) {
+        let c = c.unwrap_or(char::REPLACEMENT_CHARACTER);
+        if c.len_utf8() > limit - out.text.len() {
+            return None;
+        }
+        out.text.push(c);
+    }
+    Some(out.into_text())
 }
 
 #[cfg(test)]

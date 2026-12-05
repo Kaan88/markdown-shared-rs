@@ -238,3 +238,85 @@ fn a_plain_field_still_uses_ordinary_edit_buffers() {
     });
     assert!(wipes.is_empty());
 }
+
+#[test]
+fn turning_secret_off_keeps_edit_buffers_wiping_and_keeps_the_old_value_out_of_undo() {
+    let mut field = secret("sensitive text with space reserved for edits");
+    field.set_undo(true);
+    field.set_secret(false);
+    field.select_all();
+    let (_, wipes) = during(|| assert!(field.insert("typed")));
+    assert!(wipes.iter().any(|w| w.range == (0..5)));
+    assert!(!field.can_undo());
+    let (_, wipes) = during(|| assert!(field.commit_ime("IME")));
+    assert!(wipes.iter().any(|w| w.range == (0..3)));
+    let _clipboard = paste_fixture("one\r\ntwo");
+    let (_, wipes) = during(|| assert!(field.apply_context_action(ContextAction::Paste)));
+    assert_eq!(field.text(), "typedIMEone two");
+    assert_eq!(wipes.iter().filter(|w| w.range.start == 0).count(), 2);
+    field.select_all();
+    let ctrl = Mods {
+        ctrl: true,
+        ..Mods::default()
+    };
+    let (_, wipes) = during(|| {
+        assert_eq!(
+            field.handle_key(&KeyName::Char('v'), ctrl, None, true),
+            Some(true)
+        )
+    });
+    assert_eq!(field.text(), "one");
+    assert_eq!(wipes.iter().filter(|w| w.range == (0..3)).count(), 2);
+    assert!(!field.undo());
+    let (_, wipes) = during(|| assert!(!field.replace_as_step("one")));
+    assert_eq!(wipes.iter().filter(|w| w.range == (0..3)).count(), 1);
+}
+
+#[test]
+fn replacing_a_previously_secret_value_restores_plain_undo_and_layout_for_the_new_value() {
+    let mut field = secret("credential");
+    field.set_undo(true);
+    field.set_secret(false);
+    field.set_text("credential");
+    assert!(field.shows_protected_text());
+    let old = field.text.as_ptr() as usize;
+    let capacity = field.text.capacity();
+    let (_, wipes) = during(|| field.set_text("public"));
+    assert!(saw(&wipes, old, 0..capacity));
+    assert!(!field.shows_protected_text());
+    let (_, wipes) = during(|| assert!(field.insert("!")));
+    assert!(wipes.is_empty());
+    assert!(field.undo());
+    assert_eq!(field.text(), "public");
+}
+
+#[test]
+fn a_protected_fields_clear_replacement_and_drop_even_wipe_resident_undo_strings() {
+    let actions: [fn(TextField); 3] = [
+        |mut field| field.clear(),
+        |mut field| field.set_text("public"),
+        drop,
+    ];
+    for action in actions {
+        let mut field = secret("text");
+        field.set_secret(false);
+        // Leave a step behind the protection guard to exercise cleanup itself.
+        let removed = "residual edit".to_owned();
+        let address = removed.as_ptr() as usize;
+        let capacity = removed.capacity();
+        field.history.record(
+            Step::many(
+                vec![Edit {
+                    at: 0,
+                    removed,
+                    inserted: String::new(),
+                }],
+                (0, 0),
+                (0, 0),
+            ),
+            Kind::Other,
+        );
+        let (_, wipes) = during(|| action(field));
+        assert!(saw(&wipes, address, 0..capacity));
+    }
+}

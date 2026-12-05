@@ -3,6 +3,41 @@
 //! by hand. The clipboard is the test fixture's; nothing touches the desktop's.
 
 use super::*;
+
+#[cfg(windows)]
+#[test]
+fn choosing_either_field_menu_does_not_release_a_snapshot_of_the_secret() {
+    use crate::platform::secret_memory::allocator::releases_containing;
+
+    const KEY: &str = "TK26-Synthetic-Field-Menu-Credential";
+    let _clipboard = crate::textfield::paste_fixture(KEY);
+    let mut input = FieldInput::new();
+    let mut field = TextField::new();
+    field.set_secret(true);
+    field.set_text(KEY);
+    let (outcome, releases) = releases_containing(KEY, || {
+        input.menu_outcome(&mut field, Outcome::Chosen(ContextAction::SelectAll))
+    });
+    assert_eq!(outcome, FieldOutcome::Redraw);
+    assert_eq!(releases, 0);
+    let (outcome, releases) = releases_containing(KEY, || {
+        input.edit_outcome(&mut field, Outcome::Chosen(MenuAction::Paste))
+    });
+    assert_eq!(
+        outcome,
+        FieldOutcome::Redraw,
+        "an identical paste only moves the caret"
+    );
+    assert_eq!(releases, 0);
+    assert!(!field.has_selection());
+    let _replacement = crate::textfield::paste_fixture("different");
+    field.select_all();
+    let (outcome, releases) = releases_containing(KEY, || {
+        input.menu_outcome(&mut field, Outcome::Chosen(ContextAction::Paste))
+    });
+    assert_eq!(outcome, FieldOutcome::Edited);
+    assert_eq!(releases, 0);
+}
 use crate::anim::{Clock, ManualClock};
 use crate::gfx::Face;
 use crate::textfield::paste_fixture;

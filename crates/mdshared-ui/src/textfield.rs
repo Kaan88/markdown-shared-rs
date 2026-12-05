@@ -123,6 +123,9 @@ pub struct TextField {
     secret: bool,
     /// Keep wiping adopted allocations even if the caller turns secret mode off.
     wipe_storage: bool,
+    /// Counts changes to the text during protected edits so menus can tell an identical
+    /// paste from a new value without copying the text before the edit.
+    protected_edits: u64,
     /// A secret drawn as it is, for a moment (a Show button): the text is shown and the
     /// selection and the caret follow it, but nothing that would let the value leave the field
     /// (copy, cut, undo, a debug print) is allowed. Kept by the settings form, not by callers.
@@ -174,6 +177,7 @@ impl Drop for TextField {
         if self.wipe_storage {
             wipe_string(&mut self.text);
             self.replace_preedit(None);
+            self.clear_history();
         }
     }
 }
@@ -200,8 +204,10 @@ impl TextField {
     /// Makes the field a secret one: its text is drawn as dots and cannot be copied or cut.
     /// The field overwrites its released text and preedit storage, and erases any history
     /// still held when secret mode starts. Enable secret mode before supplying a credential
-    /// so every edit is protected. Wiping the field's storage continues if secret mode is
-    /// later turned off. The caller owns the lifetime of any copies it makes or supplies.
+    /// so every edit is protected. Turning secret mode off restores ordinary display and
+    /// export. Wiping and the pause in undo continue until [`Self::clear`] or until
+    /// [`Self::set_text`] replaces the value with different text. The caller owns copies it
+    /// makes or supplies.
     pub fn set_secret(&mut self, on: bool) {
         if on && !self.secret {
             self.wipe_storage = true;
@@ -211,7 +217,7 @@ impl TextField {
                 let end = pre.text.capacity();
                 wipe_spare(&mut pre.text, end);
             }
-            self.history.clear_wiping_text();
+            self.clear_history();
         }
         self.secret = on;
         if !on {
@@ -245,8 +251,29 @@ impl TextField {
         self.secret && !self.shown
     }
 
-    fn shows_protected_text(&self) -> bool {
+    pub(crate) fn shows_protected_text(&self) -> bool {
         self.wipe_storage && !self.masks()
+    }
+
+    /// Whether the field still holds text that needs the secret storage rules.
+    pub(crate) fn protects_storage(&self) -> bool {
+        self.wipe_storage
+    }
+
+    fn protected_edit_count(&self) -> Option<u64> {
+        self.wipe_storage.then_some(self.protected_edits)
+    }
+
+    fn undo_active(&self) -> bool {
+        self.undo_on && !self.secret && !self.wipe_storage
+    }
+
+    fn clear_history(&mut self) {
+        if self.wipe_storage {
+            self.history.clear_wiping_text();
+        } else {
+            self.history.clear();
+        }
     }
 
     /// Turns undo and redo on or off. Off by default, so a field that did not ask keeps passing
@@ -257,12 +284,12 @@ impl TextField {
     /// a run of Backspace or of Delete is one step; paste, cut and deleting a selection are a
     /// step each. [`TextField::handle_key`] then takes Ctrl+Z (undo), Ctrl+Y and Ctrl+Shift+Z
     /// (redo). [`TextField::set_text`] and [`TextField::clear`] forget the history, as the text
-    /// area's `set_text` does. A secret field records nothing, so no removed part of a secret is
-    /// kept. Turning undo off forgets the history.
+    /// area's `set_text` does. While secret storage is active, the field records nothing.
+    /// Turning undo off forgets the history.
     pub fn set_undo(&mut self, on: bool) {
         self.undo_on = on;
         if !on {
-            self.history.clear();
+            self.clear_history();
         }
     }
 
@@ -274,12 +301,12 @@ impl TextField {
     /// Whether there is a step to undo: false while undo is off, the field is secret, or
     /// nothing was recorded.
     pub fn can_undo(&self) -> bool {
-        self.undo_on && !self.secret && self.history.can_undo()
+        self.undo_active() && self.history.can_undo()
     }
 
     /// Whether there is an undone step to redo: false while undo is off or the field is secret.
     pub fn can_redo(&self) -> bool {
-        self.undo_on && !self.secret && self.history.can_redo()
+        self.undo_active() && self.history.can_redo()
     }
 
     /// Turns the reports of what happens to undo steps on or off. Off by default. Ids are given
@@ -325,7 +352,7 @@ impl TextField {
     /// [`crate::textarea::TextArea::open_undo_step`]). `None` while undo is off or the field is
     /// secret.
     pub fn open_undo_step(&self) -> Option<StepId> {
-        if !self.undo_on || self.secret {
+        if !self.undo_active() {
             return None;
         }
         if self.history.last_after() == Some((self.anchor, self.caret)) {
@@ -347,7 +374,7 @@ impl TextField {
     /// True when there was a step (never while undo is off or the field is secret: a secret
     /// field neither records nor replays, so nothing changes unseen behind its dots).
     pub fn undo(&mut self) -> bool {
-        if !self.undo_on || self.secret {
+        if !self.undo_active() {
             return false;
         }
         let Some(step) = self.history.take_undo() else {
@@ -362,7 +389,7 @@ impl TextField {
     /// Redoes the last undone step. True when there was one (never while undo is off or the
     /// field is secret).
     pub fn redo(&mut self) -> bool {
-        if !self.undo_on || self.secret {
+        if !self.undo_active() {
             return false;
         }
         let Some(step) = self.history.take_redo() else {
@@ -410,7 +437,7 @@ impl TextField {
     /// A copy of `text[a..b]` for an undo step, or nothing while no step is recorded (undo off,
     /// or the field secret): the text a secret field removes is not kept anywhere.
     fn removed_text(&self, a: usize, b: usize) -> String {
-        if !self.undo_on || self.secret {
+        if !self.undo_active() {
             return String::new();
         }
         #[cfg(test)]
@@ -429,7 +456,7 @@ impl TextField {
         inserted: &str,
         kind: Kind,
     ) {
-        if !self.undo_on || self.secret {
+        if !self.undo_active() {
             return;
         }
         if self.history.last_after() != Some(before) {
@@ -489,7 +516,7 @@ impl TextField {
     /// An empty or control-only commit leaves the text and selection alone. Returns true
     /// when text was inserted; a preedit can disappear even when this returns false.
     pub fn commit_ime(&mut self, text: &str) -> bool {
-        let clean = EditBuffer::new(clean(text), self.secret);
+        let clean = EditBuffer::new(clean(text), self.wipe_storage);
         if clean.text.is_empty() {
             self.set_preedit(None);
             return false;
@@ -501,12 +528,17 @@ impl TextField {
     pub fn set_text(&mut self, text: &str) {
         self.restart = true;
         self.affinity = None;
-        self.replace_text(clean(text));
+        let clean = clean(text);
+        let release_protection = self.wipe_storage && !self.secret && clean != self.text;
+        self.replace_text(clean);
         self.caret = self.text.len();
         self.anchor = self.caret;
         self.scroll = 0.0;
         self.replace_preedit(None);
-        self.history.clear();
+        self.clear_history();
+        if release_protection {
+            self.wipe_storage = false;
+        }
     }
 
     /// Replaces the whole text as one undoable step and keeps the history, which
@@ -517,7 +549,7 @@ impl TextField {
     /// is no step, only the caret at the end. `true` when the text changed. With undo off or
     /// in a secret field the text is replaced and nothing is recorded.
     pub(crate) fn replace_as_step(&mut self, text: &str) -> bool {
-        let clean = EditBuffer::new(clean(text), self.secret);
+        let clean = EditBuffer::new(clean(text), self.wipe_storage);
         self.scroll = 0.0;
         if clean.text == self.text {
             self.restart = true;
@@ -535,7 +567,7 @@ impl TextField {
         self.replace_preedit(None);
         self.caret = clean.text.len();
         self.anchor = self.caret;
-        if self.secret {
+        if self.wipe_storage {
             self.replace_text(clean.into_text());
         } else {
             self.replace_text(clean.text.clone());
@@ -557,7 +589,8 @@ impl TextField {
         self.caret = 0;
         self.anchor = 0;
         self.scroll = 0.0;
-        self.history.clear();
+        self.clear_history();
+        self.wipe_storage = self.secret;
     }
 
     pub fn select_all(&mut self) {
@@ -596,7 +629,7 @@ impl TextField {
     }
 
     fn insert_filtered(&mut self, text: &str, kind: Kind, unicode_breaks: bool) -> bool {
-        let clean = EditBuffer::new(clean_with(text, unicode_breaks), self.secret);
+        let clean = EditBuffer::new(clean_with(text, unicode_breaks), self.wipe_storage);
         self.insert_clean(&clean.text, kind)
     }
 
@@ -611,6 +644,10 @@ impl TextField {
         if !self.wipe_storage {
             self.text.replace_range(a..b, inserted);
             return;
+        }
+
+        if &self.text[a..b] != inserted {
+            self.protected_edits = self.protected_edits.wrapping_add(1);
         }
 
         let old_len = self.text.len();
