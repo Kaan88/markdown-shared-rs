@@ -141,6 +141,7 @@ requests adding different features do not touch the same lines.
 - [pty-batch-guard-2.md](features/pty-batch-guard-2.md): How a Windows batch file is started, second guard: its full path, the system's `cmd.exe`, `/v:off`, no `%` in its path (`mdshared-pty`, review C1 to C6)
 - [purge-fast-track-smaller-pieces.md](features/purge-fast-track-smaller-pieces.md): The Purge fast track's smaller pieces (W5b, X8, P1, P2, P3, P5, P6)
 - [purge-p1-controls.md](features/purge-p1-controls.md): Disabled InfoBar actions, compact stacked bars and leading glyphs on status chips
+- [purge-p2-timeline.md](features/purge-p2-timeline.md): Selected fill, elided titles and clip for caller drawing in the History strip (`timeline`)
 - [purge-tk16-propgrid-lead-tone.md](features/purge-tk16-propgrid-lead-tone.md): TK-16, a property grid as a checklist: a lead icon's tone per row and the success, warning and error inks (`PropGrid::{with_lead_tone, set_lead_tone, lead_tone, set_high_contrast}`, `Tone::{Success, Warning, Error}`)
 - [purge-tk2-rail.md](features/purge-tk2-rail.md): TK-2, a navigation rail that collapses from labels to icons (`rail`)
 - [purge-tk23-title-row-search.md](features/purge-tk23-title-row-search.md): TK-23, the title-row search: a field with a non-modal list of ranked, grouped results and their actions under it (`search`)

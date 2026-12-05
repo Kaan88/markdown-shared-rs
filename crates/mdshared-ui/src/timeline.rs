@@ -21,6 +21,8 @@
 //! marker, the ring round the selected one, the date and the title. The tile in the marker's
 //! square and the chip under the title are the caller's: [`draw_timeline`] calls a closure with
 //! each visible column's [`Parts`], whose `marker` and `chip` are the rectangles to draw in.
+//! [`draw_timeline_with`] also reports elided titles and shares the clip with the caller,
+//! including when the caller draws its tiles after the timeline.
 //!
 //! **Selecting and panning.** A press and a release on the same point select it. A press that
 //! moves more than [`dnd::THRESHOLD`](crate::dnd::THRESHOLD) (4 px) before it is released is a drag: it pans the strip
@@ -50,17 +52,20 @@ use std::hash::Hash;
 use std::ops::Range;
 
 use crate::anim::{Animator, AsId, fluent};
-use crate::controls::button;
+
 use crate::controls::icon_button::{self, IconButton};
 use crate::dnd::{Drag, Release, Step};
-use crate::focus::{draw_ring, rounded_rect};
-use crate::gfx::{Face, Painter, Rect, Rgb};
+
+use crate::gfx::Rect;
 use crate::glyph;
 use crate::keys::{KeyName, Mods};
 use crate::rows::{Nav, Rows};
 use crate::scrollarea::ScrollArea;
-use crate::theme::Palette;
-use crate::tokens::{HIGH_CONTRAST_DARK, HIGH_CONTRAST_LIGHT};
+
+mod draw;
+mod snap;
+pub use draw::{DrawLook, Drawn, draw_timeline, draw_timeline_with};
+use snap::SnapMotion;
 
 #[cfg(feature = "a11y")]
 #[path = "timeline_a11y.rs"]
@@ -200,7 +205,7 @@ pub struct Look {
     pub high_contrast: bool,
 }
 
-/// The rectangles of one column, on screen, with the scroll applied.
+/// The rectangles of one column, with the scroll applied, and whether its title was elided.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct Parts {
@@ -215,6 +220,9 @@ pub struct Parts {
     /// The row for the chip, [`CHIP_H`] tall and a little narrower than the column: the caller
     /// centres its chip in it.
     pub chip: Rect,
+    /// Whether the title was shortened with an ellipsis by [`draw_timeline_with`].
+    /// Geometry from [`Layout::parts`] and the [`draw_timeline`] callback report `false`.
+    pub title_cut: bool,
 }
 
 /// Where everything of the strip is for one frame. Made by [`Timeline::layout`]; every question
@@ -267,6 +275,7 @@ impl Layout {
         let marker_y = column.y + TOP + DATE_H + ROW_GAP;
         let title_y = marker_y + MARKER + ROW_GAP;
         Parts {
+            title_cut: false,
             column,
             date: Rect::new(column.x, column.y + TOP, w, DATE_H),
             marker: Rect::new(column.cx() - MARKER / 2.0, marker_y, MARKER, MARKER),
@@ -330,6 +339,8 @@ pub struct Timeline<K> {
     /// The last scroll was a jump to glide over; direct input clears it.
     glide: bool,
     snap_to_columns: bool,
+    snap_motion: SnapMotion,
+    scrolled: bool,
     /// The offset before the first movement of a wheel gesture that is still in progress.
     wheel_start: Option<f64>,
     earlier_button: IconButton,
@@ -424,6 +435,8 @@ impl<K: Clone + Eq + Hash> Timeline<K> {
             column_w: 0.0,
             glide: false,
             snap_to_columns: false,
+            snap_motion: SnapMotion::default(),
+            scrolled: false,
             wheel_start: None,
             earlier_button: IconButton::new(glyph::BACK, "Earlier"),
             later_button: IconButton::new(glyph::FORWARD, "Later"),
@@ -457,6 +470,8 @@ impl<K: Clone + Eq + Hash> Timeline<K> {
     pub fn snap_to_columns(mut self, enabled: bool) -> Self {
         if enabled != self.snap_to_columns {
             self.snap_to_columns = enabled;
+            self.snap_motion = SnapMotion::default();
+            self.scrolled = false;
             self.wheel_start = None;
             if enabled {
                 self.update_scroll_content();
@@ -474,9 +489,11 @@ impl<K: Clone + Eq + Hash> Timeline<K> {
     /// Replaces the points. The selection follows its key to the point's new place; when the
     /// selected key is no longer there the selection is gone and the answer is `true` (there is
     /// no [`Outcome::Selected`] for it: the caller learns it here). `false` otherwise. A press
-    /// or drag on a point that moved is dropped. When the list was empty and no longer is, the
-    /// next layout with room scrolls to the newest point again.
+    /// or drag on a point that moved is cancelled as in [`Self::cancel`]. When points first
+    /// fill an empty list, the next layout with room scrolls to the newest point again.
+    /// With snapping on, use [`Self::take_scrolled`] to see whether this call moved the strip.
     pub fn set_points(&mut self, points: Vec<Point<K>>) -> bool {
+        let before = self.scroll.offset().0;
         let mut index: HashMap<&K, usize> = HashMap::with_capacity(points.len());
         for (i, p) in points.iter().enumerate() {
             index.entry(&p.key).or_insert(i);
@@ -503,13 +520,16 @@ impl<K: Clone + Eq + Hash> Timeline<K> {
             self.fresh = true;
         }
         self.points = points;
-        self.set_selected(selected);
+        let settle_wheel = self.set_selected(selected) && self.wheel_start.take().is_some();
         self.hover = Hit::Nothing;
-        if !keep_press {
-            self.drag.cancel();
-            self.pressed = Hit::Nothing;
-        }
         self.update_scroll_content();
+        if !keep_press {
+            self.cancel();
+        }
+        if settle_wheel {
+            self.snap_scroll(None);
+        }
+        self.record_scroll(before);
         lost
     }
 
@@ -529,29 +549,31 @@ impl<K: Clone + Eq + Hash> Timeline<K> {
 
     fn set_selected(&mut self, selected: Option<usize>) -> bool {
         let changed = self.selected != selected;
-        if changed {
-            self.selected = selected;
-            self.wheel_start = None;
-        }
+        self.selected = selected;
         changed
     }
 
     /// Selects point `i` and brings it into view (as far as the last layout knows the width).
     /// Returns whether the selection changed; `false` for an index past the last point.
-    /// Clears any pending wheel snap.
+    /// A reveal that moves, or ends a pending wheel gesture, uses the nearest resting place
+    /// that keeps the point in view when snapping is on. An unknown point settles a pending
+    /// wheel gesture at the nearest edge. Use [`Self::take_scrolled`] to tell if it moved.
     pub fn select(&mut self, i: usize) -> bool {
-        self.wheel_start = None;
-        if i >= self.points.len() {
-            return false;
-        }
-        let changed = self.set_selected(Some(i));
-        self.reveal(i);
+        let before = self.scroll.offset().0;
+        let changed = if i < self.points.len() {
+            self.select_with(self.current_rows(), i).0
+        } else {
+            self.snap_pending_wheel();
+            false
+        };
+        self.record_scroll(before);
         changed
     }
 
     /// Selects the point with `key` and brings it into view, for a list the application shows
     /// beside the strip, or a new list of the same points. Returns whether there is such a
-    /// point; the key of the first one counts when keys repeat. Clears any pending wheel snap.
+    /// point; the key of the first one counts when keys repeat. Finishes a pending wheel
+    /// gesture as [`Self::select`] does, and reports scrolling through [`Self::take_scrolled`].
     pub fn select_key(&mut self, key: &K) -> bool {
         match self.points.iter().position(|p| &p.key == key) {
             Some(i) => {
@@ -559,7 +581,9 @@ impl<K: Clone + Eq + Hash> Timeline<K> {
                 true
             }
             None => {
-                self.wheel_start = None;
+                let before = self.scroll.offset().0;
+                self.snap_pending_wheel();
+                self.record_scroll(before);
                 false
             }
         }
@@ -600,6 +624,7 @@ impl<K: Clone + Eq + Hash> Timeline<K> {
                 self.reveal(i);
             }
             self.glide = false;
+            self.snap_motion = SnapMotion::default();
         } else if strip.w != self.seen_w {
             self.seen_w = strip.w;
             if let Some(i) = self.selected {
@@ -628,21 +653,33 @@ impl<K: Clone + Eq + Hash> Timeline<K> {
 
     /// `layout` with the offset the columns are drawn at carried by `anim` under the name `id`:
     /// after paging, revealing a point or snapping, the offset glides to its new value
-    /// ([`fluent::MOVE_LARGE`]). While the strip follows drag or wheel input, it shows the offset
-    /// itself. Under reduced motion it is always the offset itself. Draw and hit-test the layout
-    /// this returns. The caller keeps its animator's frames (`begin_frame`, `end_frame`) and
-    /// asks for the next frame while it says so.
+    /// ([`fluent::MOVE_LARGE`]). Under reduced motion the shown offset is always the target.
+    /// Draw and hit-test the layout this returns. The caller keeps its animator's frames
+    /// (`begin_frame`, `end_frame`) and asks for the next frame while it says so.
+    /// With snapping enabled, a wheel turn during a glide moves the target and the drawing
+    /// continues from the last shown offset. A new pan during a snap glide starts from the
+    /// last shown offset and then follows the pointer.
     pub fn glided(&self, layout: Layout, anim: &mut Animator, id: impl AsId) -> Layout {
+        let id = id.as_id();
+        let restart = if self.snap_to_columns {
+            self.snap_motion.take_restart()
+        } else {
+            None
+        };
         let shown = if self.glide {
+            if let Some(restart) = restart {
+                anim.set(id, restart);
+            }
             anim.value(id, layout.offset, fluent::MOVE_LARGE)
         } else {
             anim.set(id, layout.offset);
             layout.offset
         };
-        Layout {
-            shown: finite(shown).clamp(0.0, layout.max_offset.max(0.0)),
-            ..layout
+        let shown = finite(shown).clamp(0.0, layout.max_offset.max(0.0));
+        if self.snap_to_columns {
+            self.snap_motion.record(shown);
         }
+        Layout { shown, ..layout }
     }
 
     /// What is at `x, y` in `layout`: [`Layout::hit`].
@@ -671,26 +708,34 @@ impl<K: Clone + Eq + Hash> Timeline<K> {
     /// The button went down at `x, y`. Remembers what it went down on and, on a column or the
     /// bare strip, arms a pan. Returns what was hit, for the caller to take the focus on; a
     /// press on a disabled button is still [`Hit::Earlier`] or [`Hit::Later`], and does nothing
-    /// when it is released.
+    /// when it is released. A press that replaces a held pan cancels it before arming the
+    /// new press. Use [`Self::take_scrolled`] to tell whether it snapped the strip.
     pub fn press(&mut self, layout: &Layout, x: f32, y: f32) -> Hit {
+        let before = self.scroll.offset().0;
         let hit = layout.hit(x, y);
-        self.drag.cancel();
-        self.pressed = Hit::Nothing;
+        let was_panning = self.snap_to_columns && self.panning();
+        self.cancel();
+        let pan_offset = if was_panning {
+            self.scroll.offset().0
+        } else {
+            f64::from(layout.offset)
+        };
         match hit {
             Hit::Point(i) => {
                 self.drag.press(x, y, i, layout.parts(i).column);
-                self.pan = (x, f64::from(layout.offset));
+                self.pan = (x, pan_offset);
                 self.pressed = hit;
             }
             Hit::Strip => {
                 self.drag.press(x, y, NO_POINT, layout.strip);
-                self.pan = (x, f64::from(layout.offset));
+                self.pan = (x, pan_offset);
                 self.pressed = hit;
             }
             Hit::Earlier | Hit::Later => self.pressed = hit,
             _ => {}
         }
         self.hover = hovering(layout, hit);
+        self.record_scroll(before);
         hit
     }
 
@@ -702,12 +747,22 @@ impl<K: Clone + Eq + Hash> Timeline<K> {
     /// the caller tracks a pointer with no button down with [`hover`](Self::hover).
     pub fn move_to(&mut self, layout: &Layout, x: f32, y: f32) -> Outcome {
         match self.drag.move_to(x, y) {
-            Step::Started | Step::Moved => {
+            step @ (Step::Started | Step::Moved) => {
+                let shown = if step == Step::Started && self.snap_motion.active {
+                    self.shown_while_gliding()
+                } else {
+                    None
+                };
+                if let Some(shown) = shown {
+                    self.pan.1 = shown;
+                    self.snap_motion.restart_from(shown);
+                }
                 self.glide = false;
+                self.snap_motion.active = false;
                 self.wheel_start = None;
                 self.hover = Hit::Nothing;
                 let to = self.pan.1 - f64::from(x - self.pan.0);
-                if self.scroll.set_offset((to, 0.0)) {
+                if self.scroll.set_offset((to, 0.0)) || shown.is_some() {
                     Outcome::Scrolled
                 } else {
                     Outcome::Handled
@@ -728,7 +783,8 @@ impl<K: Clone + Eq + Hash> Timeline<K> {
     /// The button went up at `x, y`. A press that never passed the threshold and is released on
     /// the column it began on selects that point ([`Outcome::Selected`], or
     /// [`Outcome::Handled`] when it was selected already); released on another column or off
-    /// the strip, it selects nothing. A pan ends with no selection change. If the strip snaps
+    /// the strip, it selects nothing. A click that changes the selection ends any pending
+    /// wheel gesture as [`Self::select`] does. A pan ends with no selection change. If the strip snaps
     /// to a column edge, it returns [`Outcome::Scrolled`]. A press on Earlier or Later
     /// released on the same button pages the strip ([`Outcome::Scrolled`]), or
     /// [`Outcome::Handled`] when the button is disabled. With no press held it is
@@ -741,6 +797,9 @@ impl<K: Clone + Eq + Hash> Timeline<K> {
             Release::Click(source) => {
                 if source != NO_POINT && source < self.points.len() && hit == Hit::Point(source) {
                     if self.set_selected(Some(source)) {
+                        if self.wheel_start.is_some() {
+                            self.reveal(source);
+                        }
                         Outcome::Selected
                     } else {
                         Outcome::Handled
@@ -794,7 +853,8 @@ impl<K: Clone + Eq + Hash> Timeline<K> {
     /// With no selection the first of these selects the first or the last point as
     /// [`Rows::nav`] says. The selection stops at the ends ([`Outcome::Handled`]). A key with
     /// Ctrl, Alt or Control held, Up, Down and every other key are [`Outcome::Unused`], and so
-    /// is every key with no points. A key the timeline handles clears any pending wheel snap.
+    /// is every key with no points. A handled key ends a pending wheel gesture as
+    /// [`Self::select`] does.
     pub fn key(&mut self, layout: &Layout, key: KeyName, mods: Mods) -> Outcome {
         if mods.ctrl || mods.alt || mods.control || self.points.is_empty() {
             return Outcome::Unused;
@@ -814,9 +874,7 @@ impl<K: Clone + Eq + Hash> Timeline<K> {
         let Some(to) = rows.nav(self.selected, nav) else {
             return Outcome::Unused;
         };
-        self.wheel_start = None;
-        let changed = self.set_selected(Some(to));
-        let moved = self.reveal_with(rows, to);
+        let (changed, moved) = self.select_with(rows, to);
         if changed {
             Outcome::Selected
         } else if moved {
@@ -829,11 +887,18 @@ impl<K: Clone + Eq + Hash> Timeline<K> {
     /// A wheel turn, `(across, down)` as the host gives it: a notch down scrolls the strip
     /// along, as a sideways turn does. Returns whether the strip moved. With snapping enabled,
     /// pass all the deltas in a gesture here and then call [`finish_wheel`](Self::finish_wheel).
+    /// With snapping enabled, the deltas move a glide's target so each notch can advance
+    /// from the preceding target. The drawing glides from the last shown offset.
     pub fn wheel(&mut self, across: f64, down: f64) -> bool {
         let before = self.scroll.offset().0;
+        let shown = self.shown_while_gliding();
         let moved = self.scroll.wheel(across, down, true);
         if moved {
-            self.glide = false;
+            self.glide = shown.is_some();
+            self.snap_motion.active = self.glide;
+            if let Some(shown) = shown {
+                self.snap_motion.restart_from(shown);
+            }
             if self.snap_to_columns && !self.panning() {
                 self.wheel_start.get_or_insert(before);
             }
@@ -848,37 +913,14 @@ impl<K: Clone + Eq + Hash> Timeline<K> {
     /// notch. See [`snap_to_columns`](Self::snap_to_columns) for the minimum net movement that
     /// advances from the starting edge.
     ///
-    /// Returns `false` if snapping is off or there is no wheel movement to finish. A pan, a
-    /// handled navigation key, a call to [`select`](Self::select) or [`select_key`](Self::select_key),
-    /// a selection change, or another scroll such as a page supersedes pending wheel movement.
+    /// Returns `false` if snapping is off or there is no wheel movement to finish. A pan or
+    /// another scroll such as a page supersedes pending wheel movement. Handled navigation,
+    /// explicit selection and a click that changes the selection end it as in [`Self::select`].
     pub fn finish_wheel(&mut self) -> bool {
         let Some(start) = self.wheel_start.take() else {
             return false;
         };
         self.snap_scroll(Some(start))
-    }
-
-    fn snap_scroll(&mut self, wheel_start: Option<f64>) -> bool {
-        let width = f64::from(self.column_w);
-        if width <= 0.0 {
-            return false;
-        }
-        let offset = self.scroll.offset().0;
-        let lower = (offset / width).floor() * width;
-        let upper = (lower + width).min(self.scroll.max().0);
-        let nearest = if offset - lower < upper - offset {
-            lower
-        } else {
-            upper
-        };
-        let movement = offset - nearest;
-        let threshold = (width / 10.0).max(8.0);
-        let target = if wheel_start == Some(nearest) && movement.abs() >= threshold {
-            if movement > 0.0 { upper } else { lower }
-        } else {
-            nearest
-        };
-        self.page_to(target)
     }
 
     /// Pages towards the oldest: the strip moves back by a viewful of columns less one (at
@@ -918,173 +960,31 @@ impl<K: Clone + Eq + Hash> Timeline<K> {
         let moved = self.scroll.scroll_to((to, 0.0));
         if moved {
             self.glide = true;
+            self.snap_motion.active = false;
             self.wheel_start = None;
         }
         moved
     }
 
+    fn select_with(&mut self, rows: Rows, i: usize) -> (bool, bool) {
+        let changed = self.set_selected(Some(i));
+        let moved = self.reveal_with(rows, i);
+        (changed, moved)
+    }
+
     /// Brings column `i` wholly into view using the current scroll geometry.
     fn reveal(&mut self, i: usize) {
-        let rows = Rows {
+        self.reveal_with(self.current_rows(), i);
+    }
+
+    fn current_rows(&self) -> Rows {
+        Rows {
             row_h: self.column_w,
             view: self.scroll.view().0 as f32,
             count: self.points.len(),
             scroll: self.scroll.offset().0 as f32,
-        };
-        self.reveal_with(rows, i);
-    }
-
-    fn reveal_with(&mut self, rows: Rows, i: usize) -> bool {
-        if rows.row_h.is_nan() || rows.row_h <= 0.0 || rows.view.is_nan() || rows.view <= 0.0 {
-            return false;
-        }
-        self.page_to(f64::from(rows.reveal(i)))
-    }
-}
-
-/// Draws the timeline: its two buttons, then, inside the strip, the fills of the selected,
-/// hovered and pressed columns, the line through the markers, the halo of each marker (in
-/// `card`, the colour of what the strip lies on, which cuts the line round the marker), the
-/// ring of the selected point, the focus ring, and each column's date and title. For every
-/// visible column it then calls `draw_point` with the column's index and [`Parts`], to draw the
-/// tile in `parts.marker` and the chip in `parts.chip`; the painter is clipped to the strip.
-/// Nothing is changed in `tl`.
-///
-/// Under high contrast ([`Look::high_contrast`], or `pal` being [`HIGH_CONTRAST_LIGHT`] or
-/// [`HIGH_CONTRAST_DARK`]) the selected column has no fill: it is a 2 px accent outline round
-/// the column. With no points only the two disabled buttons are drawn.
-pub fn draw_timeline<K>(
-    p: &mut Painter,
-    pal: &Palette,
-    tl: &Timeline<K>,
-    layout: &Layout,
-    card: Rgb,
-    look: Look,
-    mut draw_point: impl FnMut(&mut Painter, usize, &Parts),
-) {
-    let contrast = look.high_contrast || *pal == HIGH_CONTRAST_LIGHT || *pal == HIGH_CONTRAST_DARK;
-    for (r, icon, hit, can) in [
-        (
-            layout.earlier,
-            glyph::BACK,
-            Hit::Earlier,
-            layout.can_earlier,
-        ),
-        (layout.later, glyph::FORWARD, Hit::Later, layout.can_later),
-    ] {
-        let hovered = tl.hover == hit;
-        icon_button::draw(
-            p,
-            pal,
-            r,
-            icon,
-            button::Look {
-                hovered,
-                pressed: hovered && tl.pressed == hit,
-                disabled: !can,
-                ..button::Look::default()
-            },
-        );
-    }
-    let visible = layout.visible();
-    if visible.is_empty() || layout.strip.w <= 0.0 {
-        return;
-    }
-    // A little taller than the strip, so a focus ring is not cut at the top and the bottom.
-    let clip = p.clip(Rect::new(
-        layout.strip.x,
-        layout.strip.y - 4.0,
-        layout.strip.w,
-        layout.strip.h + 8.0,
-    ));
-    let selected = tl.selected.filter(|&i| i < layout.count);
-    let panning = tl.panning();
-    // The fills, under the line.
-    for i in visible.clone() {
-        let column = layout.parts(i).column;
-        if selected == Some(i) {
-            if contrast {
-                p.stroke_path(
-                    &rounded_rect(column.inset(1.0), COLUMN_RADIUS - 1.0),
-                    2.0,
-                    pal.accent,
-                    1.0,
-                );
-            } else {
-                p.rbox(column, COLUMN_RADIUS, pal.on);
-            }
-        } else if !panning && tl.hover == Hit::Point(i) {
-            let c = if tl.pressed == Hit::Point(i) {
-                pal.press
-            } else {
-                pal.hover
-            };
-            p.rbox(column, COLUMN_RADIUS, c);
         }
     }
-    // The line: one rectangle from the first marker's centre to the last one's, so no seam
-    // shows where two columns meet at a fraction of a pixel.
-    if layout.count >= 2 {
-        let first = layout.parts(0).marker;
-        let last = layout.parts(layout.count - 1).marker;
-        let x0 = first.cx().max(layout.strip.x);
-        let x1 = last.cx().min(layout.strip.right());
-        if x1 > x0 {
-            p.fill(
-                Rect::new(x0, first.cy() - LINE / 2.0, x1 - x0, LINE),
-                pal.line,
-            );
-        }
-    }
-    // The halos, and the ring of the selected point.
-    for i in visible.clone() {
-        let marker = layout.parts(i).marker;
-        p.rbox(marker.inset(-HALO), MARKER_RADIUS + HALO, card);
-        if selected == Some(i) {
-            let ring = RING_GAP + RING;
-            p.rbox(marker.inset(-ring), MARKER_RADIUS + ring, pal.accent);
-            p.rbox(
-                marker.inset(-RING_GAP),
-                MARKER_RADIUS + RING_GAP,
-                if contrast { card } else { pal.on },
-            );
-        }
-    }
-    if look.focused {
-        let at = selected
-            .filter(|i| visible.contains(i))
-            .unwrap_or(visible.start);
-        draw_ring(p, pal, layout.parts(at).column, COLUMN_RADIUS);
-    }
-    for i in visible {
-        let parts = layout.parts(i);
-        if let Some(point) = tl.points.get(i) {
-            let max = (parts.column.w - 2.0 * SIDE).max(0.0);
-            let w = p.measure(Face::Ui, DATE_SIZE, &point.date).min(max);
-            p.text(
-                Face::Ui,
-                DATE_SIZE,
-                parts.date.cx() - w / 2.0,
-                parts.date.cy(),
-                &point.date,
-                pal.muted,
-                max,
-            );
-            let max = parts.title.w;
-            let w = p.measure(Face::Semibold, TITLE_SIZE, &point.title).min(max);
-            p.text(
-                Face::Semibold,
-                TITLE_SIZE,
-                parts.title.cx() - w / 2.0,
-                parts.title.cy(),
-                &point.title,
-                pal.text,
-                max,
-            );
-        }
-        draw_point(p, i, &parts);
-    }
-    p.restore(clip);
 }
 
 #[cfg(test)]
