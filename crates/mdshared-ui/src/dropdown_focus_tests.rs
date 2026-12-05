@@ -394,6 +394,104 @@ fn model_tab_leaves_a_covered_list_open_until_the_nested_scope_closes() {
     assert_eq!(d.selected(), Some(1));
 }
 
+fn scoped_key(d: &mut Dropdown<char>, focus: &mut Focus<&str>, key: KeyName) -> Outcome {
+    d.key_with_focus(
+        FIELD,
+        &key,
+        Mods::default(),
+        false,
+        focus,
+        BUTTON,
+        Some(LIST),
+    )
+}
+
+#[test]
+fn model_tab_before_the_scope_is_pushed_dismisses_and_moves_focus_from_the_button() {
+    let mut d = choices();
+    d.open_menu(FIELD).unwrap();
+    let mut focus = dialog_focus();
+
+    assert_eq!(
+        scoped_key(&mut d, &mut focus, KeyName::Tab),
+        Outcome::Closed
+    );
+    assert!(!d.is_open());
+    assert!(d.has_pending_dismissal());
+    assert_eq!(d.selected(), Some(1));
+    assert_eq!(focus.scope(), Some(DIALOG));
+    assert!(focus.ring_visible(AFTER));
+}
+
+#[test]
+fn model_escape_after_a_seen_scope_disappears_takes_the_key_without_a_focus_dismissal() {
+    let mut d = choices();
+    d.open_menu(FIELD).unwrap();
+    let mut focus = dialog_focus();
+    list_scope(&mut focus);
+    assert_eq!(scoped_key(&mut d, &mut focus, KeyName::F(1)), Outcome::None);
+    assert!(d.is_open());
+    assert!(focus.pop_scope());
+    assert!(focus.focus(AFTER));
+
+    assert_eq!(
+        scoped_key(&mut d, &mut focus, KeyName::Escape),
+        Outcome::Redraw
+    );
+    assert!(!d.is_open());
+    assert!(!d.has_pending_dismissal());
+    assert_eq!(d.selected(), Some(1));
+    assert_eq!(focus.scope(), Some(DIALOG));
+    assert!(focus.is_focused(AFTER));
+}
+
+#[test]
+fn a_list_closes_after_its_scope_was_first_seen_covered_and_then_disappeared() {
+    let mut d = choices();
+    d.open_menu(FIELD).unwrap();
+    let mut focus = dialog_focus();
+    list_scope(&mut focus);
+    focus.push_scope("nested");
+
+    assert_eq!(
+        scoped_key(&mut d, &mut focus, KeyName::F(1)),
+        Outcome::Unused
+    );
+    assert!(d.is_open());
+    assert!(focus.pop_scope());
+    assert!(focus.pop_scope());
+
+    scoped_key(&mut d, &mut focus, KeyName::F(1));
+    assert!(!d.is_open());
+    assert_eq!(d.selected(), Some(1));
+    assert_eq!(focus.scope(), Some(DIALOG));
+    assert!(focus.is_focused(BUTTON));
+}
+
+#[test]
+fn reopening_an_open_list_lets_it_wait_for_its_scope_again() {
+    let mut d = choices();
+    d.open_menu(FIELD).unwrap();
+    let mut focus = dialog_focus();
+    list_scope(&mut focus);
+    assert_eq!(scoped_key(&mut d, &mut focus, KeyName::F(1)), Outcome::None);
+    assert!(focus.pop_scope());
+    assert!(d.is_open());
+    d.open_menu(FIELD).unwrap();
+
+    assert_eq!(scoped_key(&mut d, &mut focus, KeyName::F(1)), Outcome::None);
+    assert!(d.is_open());
+    assert_eq!(focus.scope(), Some(DIALOG));
+    list_scope(&mut focus);
+    assert_eq!(
+        scoped_key(&mut d, &mut focus, KeyName::Escape),
+        Outcome::Closed
+    );
+    assert!(!d.is_open());
+    assert_eq!(focus.scope(), Some(DIALOG));
+    assert!(focus.ring_visible(BUTTON));
+}
+
 #[test]
 fn without_a_list_scope_tab_uses_the_first_or_last_stop_when_the_button_disappeared() {
     for (mods, target) in [(Mods::default(), BEFORE), (shift(), "last")] {

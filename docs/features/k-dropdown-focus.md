@@ -45,14 +45,19 @@ chooses the fallback in the direction of travel. Escape uses the usual returning
 scope fallback.
 
 Both scope-aware routes let input reach the list while its returning scope is waiting to
-be pushed, including when the form pushes it on the next frame. If input dismisses the
-list first, focus follows the unscoped rules. Once the helper has seen the list scope,
-it closes the list if that scope disappears. A scope on top with a wrong or missing
-return anchor also closes the list. Both cases preserve the choice and focus and log a
-diagnostic in debug builds. The model route reports `Closed`, and the host requests a
-redraw and returns `Unused` so the form can handle the triggering event. A covered list
-stays open and lets the covering popup handle the event. The form owns any remaining
-scope and unwinds scopes for programmatic closes.
+be pushed, including when the form pushes it on the next frame. Route to a waiting list
+only while the list's containing scope is active. If input dismisses the list first,
+focus follows the unscoped rules. Calling `open_menu` again starts a new wait for the
+scope if it is missing.
+
+Once the helper sees the list's scope, including underneath another scope, it closes
+the list if that scope disappears. A scope on top with a wrong or missing return anchor
+also closes the list. Both cases preserve the choice and focus and log a diagnostic in
+debug builds. The model takes the triggering key with `Redraw`. The host also returns
+`Redraw` to take the event, except that `PointerMove`, `Wheel`, `Focus` and `PressLost`
+return `Unused` and still request a redraw. A covered list stays open and lets the
+covering popup handle the event. The form owns any remaining scope and unwinds scopes
+for programmatic closes.
 In model routing, the form also unwinds the list scope after a pointer choice, outside
 dismissal or window deactivation. In host routing, window focus loss and capture loss
 still cancel a held press.
@@ -78,5 +83,14 @@ focus tests and the latch getter assertions. All 13 Windows CI commands passed o
 1.99.1, including 5,063 workspace release tests, 483 combined UI feature tests, 302
 host-only tests, and the two-second host example. The catalogue and unsafe-list checks
 passed under Git Bash.
+
+The follow-up to #281 failed five tests on the original Windows code. The failures
+covered keys escaping through the host route, an invalid-scope Escape returning
+`Closed` on the model route, and reopening with scope tracking from the previous
+menu. Removing the waiting-state allowance and removing the covered-scope tracking
+assignment each failed its own test. All 35 focused tests passed after the fixes
+and the removal of the temporary mutations. Both Windows check lists passed on Rust
+1.99.1, including 5,085 workspace release tests, the standalone feature tests, and the
+two-second host smoke run. The catalogue and unsafe-list scripts passed under Git Bash.
 
 Linux, macOS and live mdmail integration were outside the local run.
