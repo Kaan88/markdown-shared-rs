@@ -468,3 +468,78 @@ fn status_badge_sheet() {
         }
     }
 }
+
+#[test]
+fn fixed_info_fill_is_drawn_for_every_tone() {
+    for pal in [LIGHT, DARK] {
+        for tone in TONES {
+            let r = Rect::new(20.0, 20.0, 70.0, STATUS_BADGE_H);
+            let badge =
+                StatusBadge::new("Available", tone).info_fill(crate::infobar::InfoFill::Fixed);
+            let bmp = page(&pal, 1.0, |p| draw_status_badge(p, &pal, r, badge, false));
+            let expected = if pal.dark {
+                [0x1b, 0x2a, 0x33]
+            } else {
+                [0xee, 0xf5, 0xfc]
+            };
+            assert_eq!(pixel(&bmp, 24, 30), expected, "{tone:?}");
+        }
+    }
+}
+
+#[test]
+fn default_badges_draw_as_before_for_every_tone() {
+    for pal in PALETTES {
+        for scale in [1.0, 1.5] {
+            for tone in TONES {
+                for hc in [false, true] {
+                    let badge = StatusBadge::new("Available", tone).glyph(glyph::CHECK);
+                    let r = Rect::new(20.0, 20.0, 100.0, STATUS_BADGE_H);
+                    let now = page(&pal, scale, |p| draw_status_badge(p, &pal, r, badge, hc));
+                    // The drawing before the fill option, kept here for comparison.
+                    let before = page(&pal, scale, |p| {
+                        let SeverityColors { ink, fill, line } = status_colors(&pal, tone, hc);
+                        p.frame(r, r.h / 2.0, fill, line);
+                        let (lead, text) = status_group(p, badge);
+                        let inner = Rect::new(
+                            r.x + STATUS_PAD,
+                            r.y,
+                            (r.w - 2.0 * STATUS_PAD).max(0.0),
+                            r.h,
+                        );
+                        let left = inner.x + ((inner.w - lead - text) / 2.0).max(0.0);
+                        let clip = p.clip(r);
+                        draw_status_parts(p, r, inner, left, lead, badge, ink);
+                        p.restore(clip);
+                    });
+                    assert_eq!(
+                        now.pixels, before.pixels,
+                        "{tone:?}, scale={scale}, hc={hc}"
+                    );
+                    let accent = page(&pal, scale, |p| {
+                        draw_status_badge(
+                            p,
+                            &pal,
+                            r,
+                            badge.info_fill(crate::infobar::InfoFill::Accent),
+                            hc,
+                        )
+                    });
+                    assert_eq!(accent.pixels, before.pixels);
+                    if hc {
+                        let fixed = page(&pal, scale, |p| {
+                            draw_status_badge(
+                                p,
+                                &pal,
+                                r,
+                                badge.info_fill(crate::infobar::InfoFill::Fixed),
+                                hc,
+                            )
+                        });
+                        assert_eq!(fixed.pixels, before.pixels);
+                    }
+                }
+            }
+        }
+    }
+}

@@ -4,7 +4,9 @@
 
 use super::{button, sane};
 use crate::gfx::{Face, Painter, Rect, Rgb};
-use crate::infobar::{Severity, SeverityColors, severity_colors_in};
+use crate::infobar::{
+    InfoFill, Severity, SeverityColors, severity_colors_in, severity_colors_with,
+};
 use crate::picture::Picture;
 use crate::theme::Palette;
 use crate::tokens::{ACCENT_CONTRAST, legible};
@@ -164,6 +166,7 @@ pub struct StatusBadge<'a> {
     label: &'a str,
     glyph: Option<&'a str>,
     tone: StatusTone,
+    info_fill: InfoFill,
 }
 
 impl<'a> StatusBadge<'a> {
@@ -173,6 +176,7 @@ impl<'a> StatusBadge<'a> {
             label,
             glyph: None,
             tone,
+            info_fill: InfoFill::Accent,
         }
     }
 
@@ -181,6 +185,16 @@ impl<'a> StatusBadge<'a> {
     pub const fn glyph(self, path: &'a str) -> Self {
         Self {
             glyph: Some(path),
+            ..self
+        }
+    }
+
+    /// Chooses the fill for this chip. `Fixed` uses the fixed Information blue for any tone;
+    /// `Accent` keeps the tone's usual fill. The tone still supplies the line and ink, with
+    /// the ink adjusted for legibility on the chosen fill. High contrast keeps its own colours.
+    pub const fn info_fill(self, fill: InfoFill) -> Self {
+        Self {
+            info_fill: fill,
             ..self
         }
     }
@@ -275,7 +289,8 @@ fn status_group(p: &mut Painter, badge: StatusBadge<'_>) -> (f32, f32) {
 }
 
 /// Draws a status chip in `r` (as high as [`STATUS_BADGE_H`] and as wide as
-/// [`status_badge_width`] at its natural size) in the colours of [`status_colors`]. The glyph
+/// [`status_badge_width`] at its natural size) in the colours of [`status_colors`], unless
+/// [`StatusBadge::info_fill`] selects a fixed Information fill. The glyph
 /// and the label sit centred between the padding at either end; when the box is narrower than
 /// they are, the glyph stays whole and the label is cut short with an ellipsis, short of the
 /// padding on the right. Nothing is drawn outside `r`. An invalid rectangle draws nothing.
@@ -289,7 +304,15 @@ pub fn draw_status_badge(
     if !sane(r) {
         return;
     }
-    let SeverityColors { ink, fill, line } = status_colors(pal, badge.tone, high_contrast);
+    let SeverityColors {
+        mut ink,
+        mut fill,
+        line,
+    } = status_colors(pal, badge.tone, high_contrast);
+    if badge.info_fill == InfoFill::Fixed && !button::high_contrast(pal, high_contrast) {
+        fill = severity_colors_with(Severity::Info, pal, false, InfoFill::Fixed).fill;
+        ink = legible(ink, fill, ACCENT_CONTRAST);
+    }
     p.frame(r, r.h / 2.0, fill, line);
     let (lead, text) = status_group(p, badge);
     let inner = Rect::new(
