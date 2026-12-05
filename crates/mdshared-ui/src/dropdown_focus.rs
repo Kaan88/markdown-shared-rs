@@ -78,6 +78,21 @@ impl FocusAfter {
         focus.key_used();
         true
     }
+
+    /// Handles focus after the list has closed. Ordinary choices and outside dismissals
+    /// return focus through the owned scope, while keyboard dismissals also act on the key.
+    fn finish_list_close<K: Copy + Eq>(
+        self,
+        focus: &mut Focus<K>,
+        button: K,
+        list_scope: Option<K>,
+    ) {
+        if self != Self::Stay {
+            self.apply(focus, button, list_scope);
+        } else if let Some(scope) = list_scope {
+            focus.pop_returning_scope(scope, button, None);
+        }
+    }
 }
 
 impl<T> Dropdown<T> {
@@ -87,13 +102,18 @@ impl<T> Dropdown<T> {
     /// same route as [key](Self::key), with no focus instruction. A closed list leaves Tab
     /// and Escape to its caller.
     ///
-    /// An open list consumes repeats of the focus dismissal chords without closing. After
-    /// a fresh dismissal, repeats of that key are taken even with the list closed, until
-    /// a fresh key anywhere in the form, window focus loss, or focus returning to the
-    /// button. Before dispatching any fresh key, clear the previous dismissal with
-    /// [reset_key_repeat](Self::reset_key_repeat), even if another control takes that key.
-    /// Do the same on window focus loss or a return of focus. Route remaining dismissal
-    /// repeats before ordinary form navigation, even after focus moved. Repeated
+    /// Use [key_with_focus](Self::key_with_focus) if the list owns a returning focus scope.
+    /// This method changes only the dropdown, so it cannot check whether that scope is
+    /// currently covered.
+    ///
+    /// An open list takes repeated dismissal keys without closing. After a fresh
+    /// dismissal, it also takes repeats with the list closed until the latch clears.
+    /// Automatic clearing on focus returning to the button belongs to the hosted route.
+    /// For model routing, before dispatching every fresh key the form must call
+    /// [reset_key_repeat](Self::reset_key_repeat) on every dropdown with a pending
+    /// dismissal, even if another control takes the key. Clear those latches on
+    /// window focus loss and when the button regains focus in a later event.
+    /// Offer remaining dismissal repeats before ordinary form navigation. Repeated
     /// activation follows the host route's rules, and repeated navigation and
     /// first-letter search work as in [key](Self::key).
     pub fn key_with_repeat(
@@ -139,15 +159,80 @@ impl<T> Dropdown<T> {
         FocusKeyOutcome { outcome, after }
     }
 
-    /// Forgets the dismissal key held on the repeat-aware route. The form calls this
-    /// before dispatching each fresh key, including keys handled by other widgets, and
-    /// on window focus loss or when focus returns to the button.
+    /// Handles a model key and applies its focus instruction in one call. Pass the original
+    /// event's repeat bit and either the list's returning scope or None. Use this method
+    /// for a list opened with [open_scope_returning](crate::flyout::open_scope_returning).
+    ///
+    /// A covered list stays open and returns [Outcome::Unused] so the covering popup can
+    /// handle the key. If the scope is absent or is on top but is not a returning scope for
+    /// this button, the list closes with [Outcome::Closed], leaves the choice and focus as
+    /// they were, and pops no scope. Debug builds log the invalid pairing. The owner of
+    /// any remaining scope is responsible for closing it.
+    ///
+    /// The form handles repeat expiry as in [key_with_repeat](Self::key_with_repeat).
+    #[allow(clippy::too_many_arguments)] // The key and field plus the caller's focus context.
+    pub fn key_with_focus<K: Copy + Eq>(
+        &mut self,
+        field: Rect,
+        key: &KeyName,
+        mods: Mods,
+        repeat: bool,
+        focus: &mut Focus<K>,
+        button: K,
+        list_scope: Option<K>,
+    ) -> Outcome {
+        let open = self.is_open();
+        if let Some(outcome) = self.intercept_scope_input(focus, button, list_scope) {
+            if !repeat {
+                self.reset_key_repeat();
+            }
+            return outcome;
+        }
+        let result = self.key_with_repeat(field, key, mods, repeat);
+        if open && !self.is_open() {
+            result.after.finish_list_close(focus, button, list_scope);
+        }
+        result.outcome
+    }
+
+    /// Forgets the dismissal key held on the repeat-aware route. Before dispatching
+    /// each fresh key, the form calls this on every dropdown with a pending dismissal,
+    /// including when another widget handles the key. Also call on window focus loss or
+    /// when the button regains focus in a later event.
     pub fn reset_key_repeat(&mut self) {
         self.dismissed_by = None;
         #[cfg(feature = "host")]
         {
             self.dismissal_focus_revision = None;
         }
+    }
+
+    /// Keeps a covered list open. A supplied scope that cannot belong to the list closes
+    /// only the list, with no choice or focus change. None means input can be routed.
+    fn intercept_scope_input<K: Copy + Eq>(
+        &mut self,
+        focus: &Focus<K>,
+        button: K,
+        list_scope: Option<K>,
+    ) -> Option<Outcome> {
+        let scope = list_scope.filter(|_| self.is_open())?;
+        if focus.has_top_returning_scope(scope, button) {
+            return None;
+        }
+        if focus.scope_is_covered(scope) {
+            return Some(Outcome::Unused);
+        }
+        #[cfg(debug_assertions)]
+        {
+            use std::io::Write as _;
+            let _ = writeln!(
+                std::io::stderr().lock(),
+                "mdshared-ui dropdown: closing the list because the supplied focus scope is missing or does not return to its button"
+            );
+        }
+        self.close();
+        self.reset_key_repeat();
+        Some(Outcome::Closed)
     }
 
     fn is_dismissal_repeat(&self, key: &KeyName) -> bool {
@@ -175,10 +260,10 @@ mod host {
 
     impl<T> Dropdown<T> {
         /// Clears a pending dismissal repeat on a fresh key or window focus loss.
-        /// Observe those events on the last dropdown that dismissed its list before
-        /// dispatching them, even when another control will handle them. This does not
-        /// route input or affect focus. The hosted input route also observes events it
-        /// receives and detects when focus returns to the button between calls.
+        /// Observe those events on every dropdown with a pending dismissal before
+        /// dispatching them, even when another control will handle them. This leaves
+        /// input and focus for the form to route. The hosted input route observes events
+        /// it receives and detects when focus returns to the button between calls.
         pub fn observe_key_event(&mut self, event: &Event) {
             if matches!(event, Event::Key(k) if !k.repeat)
                 || matches!(
@@ -194,17 +279,19 @@ mod host {
         /// Call first for the topmost open list, then offer key events to the dropdown that
         /// just dismissed its list so it can take any repeat, then route to the focused
         /// control. Before routing a fresh key anywhere in the form, call
-        /// [observe_key_event](Self::observe_key_event) on the pending dropdown. Stop on a
-        /// taken event. A focus dismissal returns [InputOutcome::Redraw],
+        /// [observe_key_event](Self::observe_key_event) on every dropdown with a pending
+        /// dismissal. Stop on a taken event. A focus dismissal returns [InputOutcome::Redraw],
         /// and a press on the field focuses the button with pointer modality and returns
         /// [InputOutcome::Focus].
         ///
         /// Give the field's current rectangle, the button's id, and the optional returning
         /// list scope described by [FocusAfter::apply]. An event that closes the list also
-        /// closes its returning scope. If the supplied scope is covered or returns to a
-        /// different widget, events leave the list open and are unused. Window focus loss
-        /// and capture loss still cancel any held press. The caller opens the scope and
-        /// unwinds it for programmatic closes. For a resize, give the new field rectangle
+        /// closes its returning scope. A covered scope keeps the list open and events are
+        /// unused. A missing scope or an invalid top scope closes the list without popping
+        /// any scope or moving focus, and logs a diagnostic in debug builds. The owner of
+        /// any remaining scope closes it. Window focus loss and capture loss still cancel
+        /// any held press. The caller opens the scope and unwinds it for programmatic
+        /// closes. For a resize, give the new field rectangle
         /// and place the menu before its next pointer hit. Broadcast window focus loss and
         /// lost presses from the innermost scope out. Like [input_event](Self::input_event)
         /// this call asks for redraw when needed.
@@ -247,18 +334,18 @@ mod host {
                 self.set_field(field);
             }
             let open = self.is_open();
-            if open
-                && let Some(scope) = list_scope
-                && !focus.has_top_returning_scope(scope, button)
-            {
-                let redraw = matches!(
-                    event,
+            if let Some(outcome) = self.intercept_scope_input(focus, button, list_scope) {
+                let closed = outcome == Outcome::Closed;
+                return match event {
                     Event::Focus(false)
-                        | Event::PressLost {
-                            button: Button::Left
-                        }
-                ) && self.cancel();
-                return (InputOutcome::Unused, redraw);
+                    | Event::PressLost {
+                        button: Button::Left,
+                    } => (InputOutcome::Unused, self.cancel() || closed),
+                    Event::Focus(true) | Event::PressLost { .. } | Event::Resize { .. } => {
+                        (InputOutcome::Unused, closed)
+                    }
+                    _ => (key_outcome(outcome), false),
+                };
             }
             let mut after = FocusAfter::Stay;
             let (outcome, redraw) = match event {
@@ -274,14 +361,11 @@ mod host {
             };
             if outcome == InputOutcome::Focus {
                 focus.focus(button);
-            } else if after != FocusAfter::Stay {
-                after.apply(focus, button, list_scope);
-                self.dismissal_focus_revision = Some(focus.current_revision());
-            } else if open
-                && !self.is_open()
-                && let Some(scope) = list_scope
-            {
-                focus.pop_returning_scope(scope, button, None);
+            } else if open && !self.is_open() {
+                after.finish_list_close(focus, button, list_scope);
+                if after != FocusAfter::Stay {
+                    self.dismissal_focus_revision = Some(focus.current_revision());
+                }
             }
             (outcome, redraw)
         }

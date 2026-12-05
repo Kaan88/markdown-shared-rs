@@ -346,6 +346,68 @@ fn a_returning_list_with_an_unavailable_button_preserves_traversal_direction() {
 }
 
 #[test]
+fn model_tab_leaves_a_covered_list_open_until_the_nested_scope_closes() {
+    let mut d = choices();
+    d.open_menu(FIELD).unwrap();
+    let mut focus = dialog_focus();
+    list_scope(&mut focus);
+    focus.push_scope("nested");
+
+    assert_eq!(
+        d.key_with_focus(
+            FIELD,
+            &KeyName::Tab,
+            Mods::default(),
+            false,
+            &mut focus,
+            BUTTON,
+            Some(LIST)
+        ),
+        Outcome::Unused
+    );
+    assert!(d.is_open());
+    assert_eq!(focus.scope(), Some("nested"));
+    assert!(focus.is_focused(ROW));
+
+    assert!(focus.pop_scope());
+    assert_eq!(
+        d.key_with_focus(
+            FIELD,
+            &KeyName::Tab,
+            Mods::default(),
+            false,
+            &mut focus,
+            BUTTON,
+            Some(LIST)
+        ),
+        Outcome::Closed
+    );
+    assert!(!d.is_open());
+    assert_eq!(focus.scope(), Some(DIALOG));
+    assert!(focus.ring_visible(AFTER));
+    assert_eq!(d.selected(), Some(1));
+}
+
+#[test]
+fn without_a_list_scope_tab_uses_the_first_or_last_stop_when_the_button_disappeared() {
+    for (mods, target) in [(Mods::default(), BEFORE), (shift(), "last")] {
+        let mut d = choices();
+        d.open_menu(FIELD).unwrap();
+        let mut focus = dialog_focus();
+        declare_dialog(&mut focus, None, false);
+
+        assert_eq!(
+            d.key_with_focus(FIELD, &KeyName::Tab, mods, false, &mut focus, BUTTON, None),
+            Outcome::Closed
+        );
+        assert!(!d.is_open());
+        assert_eq!(focus.scope(), Some(DIALOG));
+        assert!(focus.ring_visible(target));
+        assert_eq!(d.selected(), Some(1));
+    }
+}
+
+#[test]
 fn closing_before_the_first_list_frame_cancels_the_pending_focus() {
     for (after, target) in [(FocusAfter::Next, AFTER), (FocusAfter::Button, BUTTON)] {
         let mut focus = dialog_focus();

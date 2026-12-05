@@ -699,6 +699,13 @@ impl<K: Copy + Eq> Focus<K> {
             .is_some_and(|s| s.id == scope && s.returning && s.before == Some(anchor))
     }
 
+    /// Whether a different open scope currently covers this one.
+    pub(crate) fn scope_is_covered(&self, scope: K) -> bool {
+        self.scopes
+            .split_last()
+            .is_some_and(|(top, below)| top.id != scope && below.iter().any(|s| s.id == scope))
+    }
+
     /// Closes the top returning scope for the named anchor. For a Tab dismissal, the
     /// fallback when its anchor is gone follows the requested direction.
     pub(crate) fn pop_returning_scope(

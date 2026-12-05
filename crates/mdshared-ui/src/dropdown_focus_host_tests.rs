@@ -184,7 +184,7 @@ fn returning_focus_to_the_button_expires_a_held_escape_after_focus_left() {
 }
 
 #[test]
-fn a_list_stays_open_when_its_scope_is_covered_or_belongs_to_a_different_button() {
+fn a_list_stays_open_when_its_scope_is_covered() {
     for event in [
         key(KeyName::Tab, Mods::default(), false),
         key(KeyName::Enter, Mods::default(), false),
@@ -202,13 +202,6 @@ fn a_list_stays_open_when_its_scope_is_covered_or_belongs_to_a_different_button(
         assert!(focus.pop_scope());
 
         assert_eq!(
-            d.route_with_focus(FIELD, &mut focus, BEFORE, Some(LIST), &event),
-            (InputOutcome::Unused, false)
-        );
-        assert!(d.is_open());
-        assert_eq!(focus.scope(), Some(LIST));
-
-        assert_eq!(
             d.route_with_focus(
                 FIELD,
                 &mut focus,
@@ -224,6 +217,72 @@ fn a_list_stays_open_when_its_scope_is_covered_or_belongs_to_a_different_button(
         assert!(focus.tab(false));
         assert!(focus.is_focused(AFTER));
     }
+}
+
+#[test]
+fn a_list_closes_without_popping_a_scope_returning_to_another_button() {
+    let (mut d, mut focus) = scoped_dropdown();
+    let plain = Mods::default();
+    assert_eq!(
+        d.route_with_focus(
+            FIELD,
+            &mut focus,
+            BEFORE,
+            Some(LIST),
+            &key(KeyName::Tab, plain, false)
+        ),
+        (InputOutcome::Redraw, false)
+    );
+    assert!(!d.is_open());
+    assert_eq!(d.selected(), Some(1));
+    assert_eq!(focus.scope(), Some(LIST));
+    assert!(focus.is_focused(ROW));
+    assert_eq!(
+        d.route_with_focus(
+            FIELD,
+            &mut focus,
+            BEFORE,
+            Some(LIST),
+            &key(KeyName::Tab, plain, true)
+        ),
+        (InputOutcome::Unused, false)
+    );
+}
+
+#[test]
+fn a_list_closes_without_popping_a_scope_that_does_not_return() {
+    let mut d = choices();
+    d.open_menu(FIELD).unwrap();
+    let mut focus = dialog_focus();
+    focus.push_scope(LIST);
+    assert_eq!(
+        d.route_with_focus(
+            FIELD,
+            &mut focus,
+            BUTTON,
+            Some(LIST),
+            &key(KeyName::Tab, Mods::default(), false)
+        ),
+        (InputOutcome::Redraw, false)
+    );
+    assert!(!d.is_open());
+    assert_eq!(d.selected(), Some(1));
+    assert_eq!(focus.scope(), Some(LIST));
+    assert!(focus.is_focused(BUTTON));
+}
+
+#[test]
+fn an_absent_list_scope_is_invalid_even_when_another_scope_is_open() {
+    let mut d = choices();
+    d.open_menu(FIELD).unwrap();
+    let mut focus = dialog_focus();
+    assert_eq!(
+        d.route_with_focus(FIELD, &mut focus, BUTTON, Some(LIST), &Event::Focus(false)),
+        (InputOutcome::Unused, true)
+    );
+    assert!(!d.is_open());
+    assert_eq!(focus.scope(), Some(DIALOG));
+    assert!(focus.is_focused(BUTTON));
 }
 
 #[test]
