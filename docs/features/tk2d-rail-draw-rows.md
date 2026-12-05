@@ -17,13 +17,20 @@ its underlying ground. The same contrast calculation serves both draw methods.
 The pixel tests cover a wash preserved in the side padding and row gaps, above the foot rows, and
 across the whole bitmap for an empty rail. They also compare a rail-painted wash with a prepainted
 wash pixel for pixel, including the muted count and collapse glyph, and check muted counts under
-opaque and translucent hover and press. The rail is offset and tested at scales 1 and 1.5.
+opaque and translucent hover and press. The rail is offset and tested at scales 1 and 1.5; background preservation and the empty rail
+with a collapse row are also tested at scale 1.25.
 
-On Windows with Rust 1.99.1, all ten checks in `AGENTS.md` passed, including workspace release
-tests and Clippy, the full UI feature set, the host-only build, the preview server, and the app
-crate without default features. The dedicated rail run passed 85 tests, including the existing
-default-rendering comparison, with two specimen tests ignored. The catalogue and unsafe checks
+On Windows with Rust 1.99.1, the checks run were formatting, workspace release Clippy and tests,
+combined UI feature Clippy and tests, host-only Clippy and tests, preview server Clippy and tests,
+and app Clippy without default features. All passed. The dedicated rail run passed 85 tests,
+including the existing default-rendering comparison, with two specimen tests ignored. The catalogue and unsafe checks
 also passed.
+
+For the follow-up, Windows with Rust 1.100.0 passed formatting, workspace release Clippy and
+tests, individual UI feature Clippy and tests for recycle, media-session, notify, a11y, host,
+and host with a11y, combined UI feature Clippy and tests, preview server Clippy and tests, app
+Clippy without default features, and the catalogue and unsafe scripts. The rail drawing tests
+passed, including the empty collapse row and fractional-scale preservation cases.
 
 Purge integration and a human visual review of its frosted rail are pending. Linux and macOS
 verification is left to CI.
