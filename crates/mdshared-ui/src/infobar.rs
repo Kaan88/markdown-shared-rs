@@ -93,7 +93,7 @@ pub const ACTION_H: f32 = 24.0;
 /// actions by its place in the layout, not by this id: an action of the caller with the id
 /// `u32::MAX` is drawn and hit as any other (only the answer of [`InfoBar::hit`] is then the
 /// same number as the "..." button's). When a bar has an overflow button, querying this id
-/// with [`InfoBar::action_enabled`] checks the overflow button.
+/// with [`InfoBar::action_enabled`] or [`InfoBar::action_rect`] refers to the overflow button.
 pub const OVERFLOW_ID: u32 = u32::MAX;
 /// The width of the "..." button ([`InfoBar::overflow_after`]); its height is [`ACTION_H`].
 pub const OVERFLOW_W: f32 = 30.0;
@@ -336,8 +336,9 @@ impl InfoBar {
 
     /// Sets whether an existing action can be used. Actions start enabled. A disabled action
     /// keeps its position and size, and draws in the disabled style without hover, press or
-    /// focus. It is left out of [`Self::parts`] and [`Self::hit`], and any overflow menu item for it
-    /// is disabled. An unknown id changes nothing. If actions share an id, this sets them all.
+    /// focus. Its button rectangle is available through [`Self::action_rect`]. It is left out of
+    /// [`Self::parts`] and [`Self::hit`], and any overflow menu item for it is disabled. An unknown
+    /// id changes nothing. If actions share an id, this sets them all.
     pub fn set_action_enabled(&mut self, id: u32, enabled: bool) {
         if enabled {
             self.disabled_actions.remove(&id);
@@ -573,6 +574,26 @@ impl InfoBar {
             actions: l.actions,
             close: l.close,
         }
+    }
+
+    /// The drawn button's rectangle in logical pixels when the bar is drawn in `rect`, even
+    /// while the button is disabled. Returns `None` if the id has no button on the bar, including
+    /// when it belongs only to actions in the overflow menu. When visible actions share an id,
+    /// this gives the first button in layout order.
+    ///
+    /// As with [`Self::action_enabled`], [`OVERFLOW_ID`] refers to the "..." button when present.
+    /// A bar without that button looks up the id as an ordinary action id.
+    pub fn action_rect(&self, p: &mut Painter, rect: Rect, id: u32) -> Option<Rect> {
+        let layout = self.layout(p, rect);
+        if id == OVERFLOW_ID
+            && let Some(&(_, button)) = layout.overflow_button()
+        {
+            return Some(button);
+        }
+        layout
+            .app_buttons()
+            .iter()
+            .find_map(|&(action_id, button)| (action_id == id).then_some(button))
     }
 
     fn layout(&self, p: &mut Painter, rect: Rect) -> Layout {

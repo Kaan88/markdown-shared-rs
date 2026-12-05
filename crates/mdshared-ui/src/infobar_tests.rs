@@ -116,6 +116,68 @@ fn disabling_the_right_action_preserves_layout_and_leaves_only_the_left_action_i
 }
 
 #[test]
+fn a_disabled_inline_action_keeps_its_button_rectangle() {
+    let mut bar = InfoBar::new(Severity::Info, "Title", "")
+        .action(1, "Retry")
+        .action(2, "Details")
+        .inline_actions(true);
+    let (mut bmp, mut gfx) = scratch();
+    let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
+    let rect = Rect::new(10.0, 20.0, 460.0, bar.height(&mut p, 460.0));
+    assert!(bar.actions_inline(&mut p, rect));
+    let button = bar.parts(&mut p, rect).actions[1].1;
+    assert_eq!(bar.action_rect(&mut p, rect, 2), Some(button));
+
+    bar.set_action_enabled(2, false);
+    assert_eq!(bar.action_rect(&mut p, rect, 2), Some(button));
+    assert_eq!(bar.hit(&mut p, rect, button.cx(), button.cy()), None);
+    assert_eq!(bar.action_rect(&mut p, rect, 99), None);
+    assert_eq!(bar.action_rect(&mut p, rect, OVERFLOW_ID), None);
+}
+
+#[test]
+fn an_overflowed_bar_reports_disabled_visible_buttons_but_has_no_rect_for_hidden_actions() {
+    let mut bar = overflowing();
+    let (mut bmp, mut gfx) = scratch();
+    let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
+    let rect = Rect::new(10.0, 20.0, 460.0, bar.height(&mut p, 460.0));
+    let parts = bar.parts(&mut p, rect);
+    let button = parts.actions[1].1;
+    let dots = parts.actions[2].1;
+    assert_eq!(bar.action_rect(&mut p, rect, 2), Some(button));
+    assert_eq!(bar.action_rect(&mut p, rect, 3), None);
+    assert!(bar.action_enabled(OVERFLOW_ID));
+    assert_eq!(bar.action_rect(&mut p, rect, OVERFLOW_ID), Some(dots));
+
+    bar.set_action_enabled(2, false);
+    bar.set_action_enabled(3, false);
+    bar.set_action_enabled(4, false);
+    assert_eq!(bar.action_rect(&mut p, rect, 2), Some(button));
+    assert_eq!(bar.hit(&mut p, rect, button.cx(), button.cy()), None);
+    assert_eq!(bar.action_rect(&mut p, rect, 3), None);
+    assert!(!bar.action_enabled(OVERFLOW_ID));
+    assert_eq!(bar.action_rect(&mut p, rect, OVERFLOW_ID), Some(dots));
+    assert_eq!(bar.hit(&mut p, rect, dots.cx(), dots.cy()), None);
+}
+
+#[test]
+fn the_overflow_id_names_the_dots_button_when_present_and_an_app_action_otherwise() {
+    let bar = sample().action(OVERFLOW_ID, "Retry").action(2, "Details");
+    let (mut bmp, mut gfx) = scratch();
+    let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
+    let rect = Rect::new(10.0, 20.0, 460.0, bar.height(&mut p, 460.0));
+    let retry = bar.parts(&mut p, rect).actions[0].1;
+    assert_eq!(bar.action_rect(&mut p, rect, OVERFLOW_ID), Some(retry));
+
+    let mut bar = bar.overflow_after(1);
+    let dots = bar.parts(&mut p, rect).actions[1].1;
+    assert_eq!(bar.action_rect(&mut p, rect, OVERFLOW_ID), Some(dots));
+    bar.set_action_enabled(2, false);
+    assert!(!bar.action_enabled(OVERFLOW_ID));
+    assert_eq!(bar.action_rect(&mut p, rect, OVERFLOW_ID), Some(dots));
+}
+
+#[test]
 fn a_disabled_action_draws_the_disabled_frame_with_the_bar_font_even_with_stale_input() {
     let rect = Rect::new(10.0, 10.0, 400.0, 130.0);
     for pal in [&LIGHT, &DARK] {
