@@ -174,6 +174,11 @@ pub struct Dropdown<T> {
     /// Whether an option is chosen. True from the start, unless a placeholder was given; the
     /// first pick (or [`select`](Dropdown::select)) makes it true.
     chosen: bool,
+    /// The key whose fresh press dismissed the list on the repeat-aware route.
+    dismissed_by: Option<KeyName>,
+    /// The hosted form's focus revision after the dismissal and its focus movement.
+    #[cfg(feature = "host")]
+    dismissal_focus_revision: Option<u64>,
 }
 
 impl<T> Dropdown<T> {
@@ -197,6 +202,9 @@ impl<T> Dropdown<T> {
             reselect: false,
             placeholder: None,
             chosen: true,
+            dismissed_by: None,
+            #[cfg(feature = "host")]
+            dismissal_focus_revision: None,
         }
     }
 
@@ -827,6 +835,10 @@ fn field_in(
 fn usable(r: Rect) -> bool {
     [r.x, r.y, r.w, r.h].iter().all(|v| v.is_finite()) && r.w > 0.0 && r.h > 0.0
 }
+
+#[path = "dropdown_focus.rs"]
+mod focus;
+pub use focus::{FocusAfter, FocusKeyOutcome};
 
 #[cfg(feature = "host")]
 #[path = "dropdown_input.rs"]

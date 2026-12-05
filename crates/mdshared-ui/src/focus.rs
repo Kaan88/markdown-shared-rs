@@ -126,6 +126,9 @@ pub struct Focus<K> {
     /// id in one frame is ignored, and the first call's options stand.
     declared: Vec<Decl<K>>,
     current: Option<K>,
+    /// Lets hosted controls detect a focus change between the events they receive.
+    #[cfg(feature = "host")]
+    current_revision: u64,
     /// Rings show: the last input that moved the focus or was typed was the keyboard.
     ring: bool,
     scopes: Vec<Scope<K>>,
@@ -145,6 +148,8 @@ impl<K> Default for Focus<K> {
         Focus {
             declared: Vec::new(),
             current: None,
+            #[cfg(feature = "host")]
+            current_revision: 0,
             ring: false,
             scopes: Vec::new(),
             pending: None,
@@ -248,7 +253,7 @@ impl<K: Copy + Eq> Focus<K> {
             && Some(pending.scope) == active
         {
             if order.is_empty() {
-                self.current = None;
+                self.set_current(None);
                 settled = true;
             } else {
                 let first = if pending.first_stop {
@@ -268,7 +273,7 @@ impl<K: Copy + Eq> Focus<K> {
             }
         }
         if let Some(id) = named {
-            self.current = Some(id);
+            self.set_current(Some(id));
             self.pending = None;
             settled = true;
         }
@@ -287,7 +292,7 @@ impl<K: Copy + Eq> Focus<K> {
                 .filter(|&id| stop(id))
                 .or_else(|| previous.filter(|&id| stop(id)));
             if found.is_some() {
-                self.current = found;
+                self.set_current(found);
                 settled = true;
             }
         }
@@ -309,11 +314,12 @@ impl<K: Copy + Eq> Focus<K> {
                 .unwrap_or(self.last_order.len());
             // `at` counts every widget of the order, Tab stop or not, so the place is looked up
             // in the whole order and the first Tab stop from there takes it.
-            self.current = order
+            let landing = order
                 .get(at..)
                 .and_then(|rest| rest.iter().find(|&&(_, tab_stop)| tab_stop))
                 .map(|&(id, _)| id)
                 .or_else(|| stops.last().copied());
+            self.set_current(landing);
         }
 
         self.last_order = order.iter().map(|&(id, _)| id).collect();
@@ -349,6 +355,31 @@ impl<K: Copy + Eq> Focus<K> {
         self.ring && self.current == Some(id)
     }
 
+    /// Whether the current scope declares this widget as a Tab stop.
+    pub(crate) fn is_tab_stop(&self, id: K) -> bool {
+        let active = self.active_scope();
+        self.declared
+            .iter()
+            .any(|d| d.id == id && d.scope == active && d.tab_stop)
+    }
+
+    /// Changes the focused widget and records whether it changed since the last event.
+    fn set_current(&mut self, current: Option<K>) -> bool {
+        let changed = self.current != current;
+        #[cfg(feature = "host")]
+        if changed {
+            self.current_revision = self.current_revision.wrapping_add(1);
+        }
+        self.current = current;
+        changed
+    }
+
+    /// The revision of the focused widget, which changes whenever focus moves.
+    #[cfg(feature = "host")]
+    pub(crate) fn current_revision(&self) -> u64 {
+        self.current_revision
+    }
+
     // ---- input ---------------------------------------------------------------------------
 
     /// Moves the focus to the next Tab stop in the active scope (the previous one with
@@ -357,6 +388,12 @@ impl<K: Copy + Eq> Focus<K> {
     /// focus stays where it is and the answer is `false`, so the application may let Tab do
     /// something else (move between panes, leave the window).
     pub fn tab(&mut self, shift: bool) -> bool {
+        self.tab_from(self.current, shift)
+    }
+
+    /// Traverses from an explicit anchor, which can be declared without a Tab stop. When it
+    /// is gone, traversal starts at the first or last stop, according to the direction.
+    pub(crate) fn tab_from(&mut self, anchor: Option<K>, shift: bool) -> bool {
         self.ring = true;
         let order = self.order(self.active_scope());
         let stops: Vec<usize> = order
@@ -368,9 +405,7 @@ impl<K: Copy + Eq> Focus<K> {
         if stops.is_empty() {
             return false;
         }
-        let at = self
-            .current
-            .and_then(|id| order.iter().position(|&(x, _)| x == id));
+        let at = anchor.and_then(|id| order.iter().position(|&(x, _)| x == id));
         let next = match at {
             Some(i) if shift => stops.iter().rev().find(|&&s| s < i).copied(),
             Some(i) => stops.iter().find(|&&s| s > i).copied(),
@@ -383,7 +418,7 @@ impl<K: Copy + Eq> Focus<K> {
                 stops[0]
             }
         });
-        self.current = Some(order[next].0);
+        self.set_current(Some(order[next].0));
         self.remember();
         true
     }
@@ -393,8 +428,7 @@ impl<K: Copy + Eq> Focus<K> {
     /// is what an application needs to know to redraw. `id` need not be declared here: a press
     /// usually arrives after the frame that drew the widget.
     pub fn focus(&mut self, id: K) -> bool {
-        let changed = self.current != Some(id);
-        self.current = Some(id);
+        let changed = self.set_current(Some(id));
         self.ring = false;
         self.remember();
         changed
@@ -403,7 +437,7 @@ impl<K: Copy + Eq> Focus<K> {
     /// Takes the focus off every widget, hiding the rings. Nothing has the focus until a Tab or
     /// a [`focus`](Focus::focus) gives it back.
     pub fn blur(&mut self) {
-        self.current = None;
+        self.set_current(None);
         self.ring = false;
     }
 
@@ -503,7 +537,7 @@ impl<K: Copy + Eq> Focus<K> {
         if landing.is_none() {
             return false;
         }
-        self.current = landing;
+        self.set_current(landing);
         true
     }
 
@@ -609,6 +643,10 @@ impl<K: Copy + Eq> Focus<K> {
     /// The widgets are those declared in the last ended frame, because a scope usually closes
     /// between frames, while the application handles the key or click that closes it.
     pub fn pop_scope(&mut self) -> bool {
+        self.pop_scope_with_fallback(None)
+    }
+
+    fn pop_scope_with_fallback(&mut self, backwards: Option<bool>) -> bool {
         let Some(scope) = self.scopes.pop() else {
             return false;
         };
@@ -628,14 +666,20 @@ impl<K: Copy + Eq> Focus<K> {
         if scope.returning {
             let stop = |id: K| order.iter().any(|&(x, tab_stop)| x == id && tab_stop);
             let to = scope.before.filter(|&id| stop(id));
-            self.current = to
-                .or_else(|| scope.next.filter(|&id| stop(id)))
-                .or_else(|| scope.previous.filter(|&id| stop(id)))
-                .or_else(|| stops.first().copied());
+            let fallback = || {
+                let next = scope.next.filter(|&id| stop(id));
+                let previous = scope.previous.filter(|&id| stop(id));
+                match backwards {
+                    Some(true) => previous.or_else(|| stops.last().copied()),
+                    Some(false) => next.or_else(|| stops.first().copied()),
+                    None => next.or(previous).or_else(|| stops.first().copied()),
+                }
+            };
+            self.set_current(to.or_else(fallback));
             self.returning = to.map(|to| (to, scope.next, scope.previous));
             return true;
         }
-        self.current = match scope.before {
+        let landing = match scope.before {
             Some(before) if declared(before) => Some(before),
             Some(_) => scope
                 .next
@@ -644,7 +688,33 @@ impl<K: Copy + Eq> Focus<K> {
                 .or_else(|| stops.first().copied()),
             None => None,
         };
+        self.set_current(landing);
         true
+    }
+
+    /// Whether the top scope is this scope and was opened to return to this anchor.
+    pub(crate) fn has_top_returning_scope(&self, scope: K, anchor: K) -> bool {
+        self.scopes
+            .last()
+            .is_some_and(|s| s.id == scope && s.returning && s.before == Some(anchor))
+    }
+
+    /// Whether a different open scope currently covers this one.
+    pub(crate) fn scope_is_covered(&self, scope: K) -> bool {
+        self.scopes
+            .split_last()
+            .is_some_and(|(top, below)| top.id != scope && below.iter().any(|s| s.id == scope))
+    }
+
+    /// Closes the top returning scope for the named anchor. For a Tab dismissal, the
+    /// fallback when its anchor is gone follows the requested direction.
+    pub(crate) fn pop_returning_scope(
+        &mut self,
+        scope: K,
+        anchor: K,
+        backwards: Option<bool>,
+    ) -> bool {
+        self.has_top_returning_scope(scope, anchor) && self.pop_scope_with_fallback(backwards)
     }
 
     /// The innermost open scope, or `None` when only the base is open.

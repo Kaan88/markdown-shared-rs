@@ -5,7 +5,7 @@ use super::*;
 use crate::dropdown::Look;
 use crate::gfx::{Gfx, Painter};
 use crate::host::KeyPress;
-use crate::keys::Mods;
+use crate::keys::{KeyName, Mods};
 use crate::theme::{DARK, LIGHT};
 use mdshared_text::Bitmap;
 
