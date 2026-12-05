@@ -18,7 +18,6 @@
 use super::{Dropdown, Outcome};
 use crate::gfx::Rect;
 use crate::host::{Button, Cx, Event};
-use crate::keys::{KeyName, Mods};
 
 /// What a window event did to a control that opens a list: a [`Dropdown`] or a
 /// [`MenuButton`](crate::controls::menu_button::MenuButton). Match it with a `_` arm: more may be
@@ -70,22 +69,7 @@ impl<T> InputOutcome<T> {
     }
 }
 
-/// Whether a key is one that opens or chooses, which a held key must not repeat.
-pub(crate) fn one_shot(name: &KeyName, alt: bool) -> bool {
-    matches!(name, KeyName::Enter | KeyName::Space | KeyName::F(4))
-        || (alt && matches!(name, KeyName::Up | KeyName::Down))
-}
-
 impl<T> Dropdown<T> {
-    /// Whether the closed field opens its list on this key, as [`Dropdown::key`] decides it.
-    fn opens_closed(&self, name: &KeyName, mods: Mods) -> bool {
-        let plain = !mods.ctrl && !mods.alt && !mods.control && !mods.shift;
-        let alt_arrow = mods.alt && !mods.ctrl && matches!(name, KeyName::Up | KeyName::Down);
-        let swing = alt_arrow || (*name == KeyName::F(4) && !mods.alt && !mods.ctrl);
-        !self.options.is_empty()
-            && (swing || (plain && matches!(name, KeyName::Space | KeyName::Enter)))
-    }
-
     /// Routes a host event through the drop-down and says what it did, in one call: the field's
     /// press and release, the open list's hover, rows, wheel and keys, the keys of the closed
     /// field, a press outside, and the window losing the keyboard or a held press.
@@ -228,21 +212,10 @@ impl<T> Dropdown<T> {
                 };
                 // Whether the key opens or chooses is decided before its repeat is dropped: a
                 // key the closed field does not act on (Ctrl+Enter) stays unused when held.
-                if k.repeat
-                    && one_shot(name, k.mods.alt)
-                    && (open || self.opens_closed(name, k.mods))
-                {
+                if k.repeat && self.suppresses_activation_repeat(name, k.mods) {
                     return (InputOutcome::Taken, false);
                 }
-                (
-                    match self.key(field, name, k.mods) {
-                        Outcome::Unused => InputOutcome::Unused,
-                        Outcome::None => InputOutcome::Taken,
-                        Outcome::Changed(i) => InputOutcome::Chosen(i),
-                        _ => InputOutcome::Redraw,
-                    },
-                    false,
-                )
+                (key_outcome(self.key(field, name, k.mods)), false)
             }
             // The open list takes the context-menu key and typed or composed text, so an editor
             // under it neither opens a second menu nor receives them.
@@ -255,6 +228,16 @@ impl<T> Dropdown<T> {
             } if pressed => (InputOutcome::Unused, self.cancel()),
             _ => (InputOutcome::Unused, false),
         }
+    }
+}
+
+/// Translates a model key outcome for either host route.
+pub(super) fn key_outcome(outcome: Outcome) -> InputOutcome<usize> {
+    match outcome {
+        Outcome::Unused => InputOutcome::Unused,
+        Outcome::None => InputOutcome::Taken,
+        Outcome::Changed(i) => InputOutcome::Chosen(i),
+        _ => InputOutcome::Redraw,
     }
 }
 

@@ -349,6 +349,14 @@ impl<K: Copy + Eq> Focus<K> {
         self.ring && self.current == Some(id)
     }
 
+    /// Whether the current scope declares this widget as a Tab stop.
+    pub(crate) fn is_tab_stop(&self, id: K) -> bool {
+        let active = self.active_scope();
+        self.declared
+            .iter()
+            .any(|d| d.id == id && d.scope == active && d.tab_stop)
+    }
+
     // ---- input ---------------------------------------------------------------------------
 
     /// Moves the focus to the next Tab stop in the active scope (the previous one with
@@ -645,6 +653,14 @@ impl<K: Copy + Eq> Focus<K> {
             None => None,
         };
         true
+    }
+
+    /// Closes the top scope only if it was opened to return to this anchor.
+    pub(crate) fn pop_returning_scope(&mut self, scope: K, anchor: K) -> bool {
+        self.scopes
+            .last()
+            .is_some_and(|s| s.id == scope && s.returning && s.before == Some(anchor))
+            && self.pop_scope()
     }
 
     /// The innermost open scope, or `None` when only the base is open.

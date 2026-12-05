@@ -1,0 +1,307 @@
+use super::*;
+use crate::dropdown::focus::tests::*;
+use crate::gfx::{Gfx, Painter};
+use crate::host::{Button, KeyPress};
+use crate::textfield::Preedit;
+use mdshared_text::Bitmap;
+
+fn key(name: KeyName, mods: Mods, repeat: bool) -> Event {
+    Event::Key(KeyPress {
+        name: Some(name),
+        mods,
+        text: None,
+        repeat,
+    })
+}
+
+fn press(x: f32, y: f32) -> Event {
+    Event::Press {
+        x,
+        y,
+        button: Button::Left,
+        clicks: 1,
+    }
+}
+
+fn release(x: f32, y: f32) -> Event {
+    Event::Release {
+        x,
+        y,
+        button: Button::Left,
+    }
+}
+
+fn place(d: &mut Dropdown<char>) {
+    let mut bitmap = Bitmap::new(500, 400);
+    let mut gfx = Gfx::new();
+    let mut p = Painter::new(&mut bitmap, &mut gfx, 1.0);
+    if let Some(menu) = d.menu_mut() {
+        menu.place_in(&mut p, Rect::new(0.0, 0.0, 500.0, 400.0));
+    }
+}
+
+fn scoped_dropdown() -> (Dropdown<char>, Focus<&'static str>) {
+    let mut d = choices();
+    d.open_menu(FIELD).unwrap();
+    place(&mut d);
+    let mut focus = dialog_focus();
+    list_scope(&mut focus);
+    (d, focus)
+}
+
+#[test]
+fn held_escape_is_consumed_after_returning_to_the_button_and_fresh_escape_is_unused() {
+    let (mut d, mut focus) = scoped_dropdown();
+    let mut send = |focus: &mut Focus<&str>, repeat| {
+        d.route_with_focus(
+            FIELD,
+            focus,
+            BUTTON,
+            Some(LIST),
+            &key(KeyName::Escape, Mods::default(), repeat),
+        )
+    };
+    assert_eq!(send(&mut focus, false), (InputOutcome::Redraw, false));
+    assert_eq!(focus.scope(), Some(DIALOG));
+    assert!(focus.ring_visible(BUTTON));
+    assert_eq!(send(&mut focus, true), (InputOutcome::Taken, false));
+    assert_eq!(send(&mut focus, false), (InputOutcome::Unused, false));
+    assert_eq!(send(&mut focus, true), (InputOutcome::Unused, false));
+    assert!(!d.is_open());
+    assert_eq!(d.selected(), Some(1));
+}
+
+#[test]
+fn held_tab_in_either_direction_moves_focus_once_even_after_the_button_loses_focus() {
+    for (mods, target) in [(Mods::default(), AFTER), (shift(), BEFORE)] {
+        let (mut d, mut focus) = scoped_dropdown();
+        let mut send = |focus: &mut Focus<&str>, mods, repeat| {
+            d.route_with_focus(
+                FIELD,
+                focus,
+                BUTTON,
+                Some(LIST),
+                &key(KeyName::Tab, mods, repeat),
+            )
+        };
+        assert_eq!(send(&mut focus, mods, true), (InputOutcome::Taken, false));
+        assert!(focus.is_focused(ROW));
+        assert_eq!(send(&mut focus, mods, false), (InputOutcome::Redraw, false));
+        assert!(focus.ring_visible(target));
+        assert_eq!(
+            send(&mut focus, Mods::default(), true),
+            (InputOutcome::Taken, false)
+        );
+        assert!(focus.ring_visible(target));
+        assert_eq!(send(&mut focus, mods, false), (InputOutcome::Unused, false));
+        assert_eq!(send(&mut focus, mods, true), (InputOutcome::Unused, false));
+        assert_eq!(focus.scope(), Some(DIALOG));
+    }
+}
+
+#[test]
+fn dismissing_while_a_row_is_held_drops_the_press_before_its_release() {
+    let (mut d, mut focus) = scoped_dropdown();
+    let row = d.menu().unwrap().row_rect(2);
+    let mut send = |event| d.route_with_focus(FIELD, &mut focus, BUTTON, Some(LIST), &event);
+    assert_eq!(
+        send(press(row.cx(), row.cy())),
+        (InputOutcome::Redraw, false)
+    );
+    assert_eq!(
+        send(key(KeyName::Tab, Mods::default(), false)),
+        (InputOutcome::Redraw, false)
+    );
+    assert_eq!(
+        send(release(row.cx(), row.cy())),
+        (InputOutcome::Unused, false)
+    );
+    assert!(focus.ring_visible(AFTER));
+    assert_eq!(d.selected(), Some(1));
+}
+
+#[test]
+fn focus_loss_clears_repeats_and_unwinds_the_list_while_capture_loss_only_drops_the_press() {
+    let (mut d, mut focus) = scoped_dropdown();
+    let row = d.menu().unwrap().row_rect(2);
+    let lost_press = Event::PressLost {
+        button: Button::Left,
+    };
+    for (event, expected) in [
+        (press(row.cx(), row.cy()), (InputOutcome::Redraw, false)),
+        (lost_press.clone(), (InputOutcome::Unused, true)),
+        (release(row.cx(), row.cy()), (InputOutcome::Taken, false)),
+    ] {
+        assert_eq!(
+            d.route_with_focus(FIELD, &mut focus, BUTTON, Some(LIST), &event),
+            expected
+        );
+        assert_eq!(focus.scope(), Some(LIST));
+        assert!(d.is_open());
+        assert_eq!(d.selected(), Some(1));
+    }
+    assert_eq!(
+        d.route_with_focus(FIELD, &mut focus, BUTTON, Some(LIST), &Event::Focus(false)),
+        (InputOutcome::Unused, true)
+    );
+    assert_eq!(focus.scope(), Some(DIALOG));
+    assert_eq!(focus.focused(), Some(BUTTON));
+    assert!(!d.is_open());
+
+    d.open_menu(FIELD).unwrap();
+    let mut send = |event| d.route_with_focus(FIELD, &mut focus, BUTTON, None, &event);
+    let repeat = key(KeyName::Escape, Mods::default(), true);
+    assert_eq!(
+        send(key(KeyName::Escape, Mods::default(), false)),
+        (InputOutcome::Redraw, false)
+    );
+    assert_eq!(send(lost_press), (InputOutcome::Unused, false));
+    assert_eq!(send(repeat.clone()), (InputOutcome::Taken, false));
+    assert_eq!(send(Event::Focus(false)), (InputOutcome::Unused, false));
+    assert_eq!(send(repeat), (InputOutcome::Unused, false));
+}
+
+#[test]
+fn a_fresh_key_without_a_name_or_a_fresh_menu_key_also_releases_dismissal_repeats() {
+    let plain = Mods::default();
+    for fresh in [
+        Event::Key(KeyPress {
+            name: None,
+            mods: plain,
+            text: None,
+            repeat: false,
+        }),
+        Event::MenuKey {
+            mods: plain,
+            repeat: false,
+        },
+    ] {
+        let (mut d, mut focus) = scoped_dropdown();
+        let mut send = |event| d.route_with_focus(FIELD, &mut focus, BUTTON, Some(LIST), &event);
+        assert_eq!(
+            send(key(KeyName::Tab, plain, false)),
+            (InputOutcome::Redraw, false)
+        );
+        assert_eq!(send(fresh), (InputOutcome::Unused, false));
+        assert_eq!(
+            send(key(KeyName::Tab, plain, true)),
+            (InputOutcome::Unused, false)
+        );
+        assert!(focus.ring_visible(AFTER));
+    }
+}
+
+#[test]
+fn the_resized_list_takes_ime_events_and_a_pointer_choice_restores_its_button() {
+    let (mut d, mut focus) = scoped_dropdown();
+    d.menu_mut().unwrap().highlight(2);
+    let old = d.menu().unwrap().rect();
+    let new = Rect::new(260.0, 120.0, 190.0, FIELD.h);
+    assert_eq!(
+        d.route_with_focus(
+            new,
+            &mut focus,
+            BUTTON,
+            Some(LIST),
+            &Event::Resize { w: 500.0, h: 400.0 }
+        ),
+        (InputOutcome::Unused, false)
+    );
+    place(&mut d);
+    let menu = d.menu().unwrap();
+    assert!(old.right() < menu.rect().x);
+    assert_eq!(menu.rect().x, new.x);
+    assert!(menu.rect().w >= new.w);
+    assert_eq!(menu.hover, Some(2));
+    let row = menu.row_rect(2);
+    for text in [
+        Event::Text("é".into()),
+        Event::Preedit(Preedit::new("é".into(), Some((0, 2)))),
+    ] {
+        assert_eq!(
+            d.route_with_focus(new, &mut focus, BUTTON, Some(LIST), &text),
+            (InputOutcome::Taken, false)
+        );
+    }
+    for (event, out) in [
+        (press(row.cx(), row.cy()), InputOutcome::Redraw),
+        (release(row.cx(), row.cy()), InputOutcome::Chosen(2)),
+    ] {
+        assert_eq!(
+            d.route_with_focus(new, &mut focus, BUTTON, Some(LIST), &event),
+            (out, false)
+        );
+    }
+    assert!(!d.is_open());
+    assert_eq!(d.selected(), Some(2));
+    assert_eq!(focus.scope(), Some(DIALOG));
+    assert_eq!(focus.focused(), Some(BUTTON));
+}
+
+#[test]
+fn an_enter_choice_and_an_outside_press_close_only_the_list_scope() {
+    for (event, out, selected) in [
+        (
+            key(KeyName::Enter, Mods::default(), false),
+            InputOutcome::Chosen(2),
+            2,
+        ),
+        (press(480.0, 360.0), InputOutcome::Redraw, 1),
+    ] {
+        let (mut d, mut focus) = scoped_dropdown();
+        d.menu_mut().unwrap().highlight(2);
+        assert_eq!(
+            d.route_with_focus(FIELD, &mut focus, BUTTON, Some(LIST), &event),
+            (out, false)
+        );
+        assert!(!d.is_open());
+        assert_eq!(d.selected(), Some(selected));
+        assert_eq!(focus.scope(), Some(DIALOG));
+        assert_eq!(focus.focused(), Some(BUTTON));
+    }
+}
+
+#[test]
+fn ordinary_host_events_keep_the_same_outcomes_redraws_and_broadcasts() {
+    let mut old = choices();
+    let mut new = choices();
+    let mut focus = dialog_focus();
+    focus.focus(BEFORE);
+    focus.key_used();
+    let plain = Mods::default();
+    for event in [
+        press(FIELD.cx(), FIELD.cy()),
+        Event::PressLost {
+            button: Button::Left,
+        },
+        release(FIELD.cx(), FIELD.cy()),
+        key(KeyName::Enter, plain, true),
+        key(KeyName::Enter, plain, false),
+        key(KeyName::Down, plain, true),
+        Event::Wheel {
+            dx: 0.0,
+            dy: -4.0,
+            precise: true,
+        },
+        Event::PointerMove { x: 320.0, y: 30.0 },
+        Event::Text("text".into()),
+        Event::Preedit(None),
+        Event::Focus(false),
+        Event::PressLost {
+            button: Button::Left,
+        },
+    ] {
+        let expected = old.route(FIELD, focus.is_focused(BUTTON), &event);
+        let actual = new.route_with_focus(FIELD, &mut focus, BUTTON, None, &event);
+        assert_eq!(actual, expected, "{event:?}");
+        if actual.0 == InputOutcome::Focus {
+            assert!(focus.is_focused(BUTTON));
+            assert!(!focus.ring_visible(BUTTON));
+        }
+        assert_eq!(new.is_open(), old.is_open());
+        assert_eq!(new.selected(), old.selected());
+        assert_eq!(new.menu().map(|m| m.hover), old.menu().map(|m| m.hover));
+        place(&mut new);
+        place(&mut old);
+    }
+}
