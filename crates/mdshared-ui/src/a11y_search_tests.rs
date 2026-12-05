@@ -178,6 +178,27 @@ fn an_action_is_a_button_child_named_by_its_label_and_a_disabled_row_is_disabled
 }
 
 #[test]
+fn action_column_nodes_follow_screen_order_and_keep_their_action_indices() {
+    let mut s = open(rows(2)).with_action_column(true);
+    let mut gfx = crate::gfx::Gfx::new();
+    s.layout(&mut gfx, FIELD, WIN, 1.0);
+    let (u, _) = frame(&s);
+    let option = search_option_id("Results", 10);
+    let children = get(&u, option).children();
+    assert_eq!(children, &[item_id(option, 1), item_id(option, 0)]);
+    assert_eq!(get(&u, children[0]).label(), Some("Show"));
+    assert!(get(&u, children[0]).bounds().unwrap().x0 < get(&u, children[1]).bounds().unwrap().x0);
+    assert_eq!(
+        search_entry("Results", &s, children[0]),
+        Some((10, Some(1)))
+    );
+    assert_eq!(
+        search_entry("Results", &s, children[1]),
+        Some((10, Some(0)))
+    );
+}
+
+#[test]
 fn the_rows_are_bounded_to_the_list_and_ids_stay_with_the_result_not_its_place() {
     let s = open(rows(60));
     let (u, list) = frame(&s);
