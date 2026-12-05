@@ -378,6 +378,20 @@ impl History {
         self.sealed = false;
     }
 
+    /// A field became secret. Erase the edit strings still held here before dropping the
+    /// steps, with the same ids and reports as an ordinary clear.
+    pub(crate) fn clear_wiping_text(&mut self) {
+        use crate::platform::secret_memory::wipe_string;
+
+        for step in self.undo.iter_mut().chain(&mut self.redo) {
+            for edit in &mut step.edits {
+                wipe_string(&mut edit.removed);
+                wipe_string(&mut edit.inserted);
+            }
+        }
+        self.clear();
+    }
+
     /// The anchor and caret after the last step, or `None` with nothing to undo.
     pub(crate) fn last_after(&self) -> Option<(usize, usize)> {
         self.undo.back().map(|s| s.after)
