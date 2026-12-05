@@ -8,6 +8,13 @@ use crate::focus::Focus;
 use crate::gfx::Rect;
 use crate::keys::{KeyName, Mods};
 
+enum ListScopeIssue {
+    /// Another scope covers the list, which stays open.
+    Covered,
+    /// The scope was missing or had the wrong anchor, so the list closed.
+    Invalid,
+}
+
 /// Where the keyboard goes after a key that closes the list without choosing an option.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -172,8 +179,10 @@ impl<T> Dropdown<T> {
     /// can handle the key.
     /// If a previously seen scope disappears or the top scope has the wrong or a missing
     /// return anchor, the list closes and takes the key with [Outcome::Redraw].
-    /// The choice and focus stay as they were. Debug builds log the invalid pairing.
-    /// The owner of any remaining scope is responsible for closing it.
+    /// Check [is_open](Self::is_open) after a redraw to tell whether the list closed.
+    /// The choice and focus stay as they were, and repeats of that key are taken until
+    /// the dismissal latch clears. Debug builds log the invalid pairing. The owner of
+    /// any remaining scope is responsible for closing it.
     ///
     /// The form handles repeat expiry as in [key_with_repeat](Self::key_with_repeat).
     #[allow(clippy::too_many_arguments)] // The key and field plus the caller's focus context.
@@ -190,11 +199,15 @@ impl<T> Dropdown<T> {
         let open = self.is_open();
         let list_scope = match self.list_scope_for_input(focus, button, list_scope) {
             Ok(scope) => scope,
-            Err(outcome) => {
+            Err(ListScopeIssue::Covered) => {
                 if !repeat {
                     self.reset_key_repeat();
                 }
-                return outcome;
+                return Outcome::Unused;
+            }
+            Err(ListScopeIssue::Invalid) => {
+                self.dismissed_by = Some(key.clone());
+                return Outcome::Redraw;
             }
         };
         let result = self.key_with_repeat(field, key, mods, repeat);
@@ -231,7 +244,7 @@ impl<T> Dropdown<T> {
         focus: &Focus<K>,
         button: K,
         list_scope: Option<K>,
-    ) -> Result<Option<K>, Outcome> {
+    ) -> Result<Option<K>, ListScopeIssue> {
         let Some(scope) = list_scope.filter(|_| self.is_open()) else {
             return Ok(None);
         };
@@ -241,7 +254,7 @@ impl<T> Dropdown<T> {
         }
         if focus.scope_is_covered(scope) {
             self.list_scope_seen = true;
-            return Err(Outcome::Unused);
+            return Err(ListScopeIssue::Covered);
         }
         if !self.list_scope_seen && focus.scope() != Some(scope) {
             return Ok(None);
@@ -256,7 +269,7 @@ impl<T> Dropdown<T> {
         }
         self.close();
         self.reset_key_repeat();
-        Err(Outcome::Redraw)
+        Err(ListScopeIssue::Invalid)
     }
 
     fn is_dismissal_repeat(&self, key: &KeyName) -> bool {
@@ -317,10 +330,11 @@ mod host {
         /// containing scope is active. Closing the list also closes its valid returning
         /// scope. A covered scope keeps the list open and events are unused. If a seen
         /// scope disappears or the top scope has an invalid return anchor, the helper
-        /// closes just the list and takes the event with [InputOutcome::Redraw]. Pointer
-        /// motion, wheel, focus and lost-press events still pass through as
-        /// [InputOutcome::Unused] with a redraw request. Debug builds log a diagnostic. The owner
-        /// of any remaining scope closes it. Window focus loss and capture loss still cancel
+        /// closes just the list. It takes key, Menu key, text, preedit and left-button
+        /// press or release events with [InputOutcome::Redraw], and latches a named key
+        /// so its repeats are taken. Other events pass through as [InputOutcome::Unused]
+        /// with a redraw request. Debug builds log a diagnostic. The owner of any
+        /// remaining scope closes it. Window focus loss and capture loss still cancel
         /// any held press. The caller opens the scope and unwinds it for programmatic
         /// closes. For a resize, give the new field rectangle
         /// and place the menu before its next pointer hit. Broadcast window focus loss and
@@ -367,19 +381,33 @@ mod host {
             let open = self.is_open();
             let list_scope = match self.list_scope_for_input(focus, button, list_scope) {
                 Ok(scope) => scope,
-                Err(outcome) => {
-                    let closed = outcome == Outcome::Redraw;
+                Err(issue) => {
+                    let closed = matches!(issue, ListScopeIssue::Invalid);
+                    if closed
+                        && let Event::Key(k) = event
+                        && let Some(key) = &k.name
+                    {
+                        self.dismissed_by = Some(key.clone());
+                        self.dismissal_focus_revision = Some(focus.current_revision());
+                    }
                     return match event {
                         Event::Focus(false)
                         | Event::PressLost {
                             button: Button::Left,
                         } => (InputOutcome::Unused, self.cancel() || closed),
-                        Event::PointerMove { .. }
-                        | Event::Wheel { .. }
-                        | Event::Focus(true)
-                        | Event::PressLost { .. } => (InputOutcome::Unused, closed),
-                        _ if closed => (InputOutcome::Redraw, false),
-                        _ => (InputOutcome::Unused, false),
+                        Event::Key(_)
+                        | Event::MenuKey { .. }
+                        | Event::Text(_)
+                        | Event::Preedit(_)
+                        | Event::Press {
+                            button: Button::Left,
+                            ..
+                        }
+                        | Event::Release {
+                            button: Button::Left,
+                            ..
+                        } if closed => (InputOutcome::Redraw, false),
+                        _ => (InputOutcome::Unused, closed),
                     };
                 }
             };

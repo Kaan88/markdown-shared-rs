@@ -53,11 +53,15 @@ scope if it is missing.
 Once the helper sees the list's scope, including underneath another scope, it closes
 the list if that scope disappears. A scope on top with a wrong or missing return anchor
 also closes the list. Both cases preserve the choice and focus and log a diagnostic in
-debug builds. The model takes the triggering key with `Redraw`. The host also returns
-`Redraw` to take the event, except that `PointerMove`, `Wheel`, `Focus` and `PressLost`
-return `Unused` and still request a redraw. A covered list stays open and lets the
-covering popup handle the event. The form owns any remaining scope and unwinds scopes
-for programmatic closes.
+debug builds. The model takes the triggering key with `Redraw`. Read `is_open()` after
+a redraw to tell whether the list closed. The host returns `Redraw` for key, Menu key,
+text, preedit and left-button press or release events. It returns `Unused` and still
+requests a redraw for other events, including resize and window close requests.
+
+Both routes latch the named key that triggered an invalid-scope close and take its
+repeats until the latch clears. A covered list stays open and lets the covering popup
+handle the event. The form owns any remaining scope and unwinds scopes for programmatic
+closes.
 In model routing, the form also unwinds the list scope after a pointer choice, outside
 dismissal or window deactivation. In host routing, window focus loss and capture loss
 still cancel a held press.
@@ -92,5 +96,12 @@ assignment each failed its own test. All 35 focused tests passed after the fixes
 and the removal of the temporary mutations. Both Windows check lists passed on Rust
 1.99.1, including 5,085 workspace release tests, the standalone feature tests, and the
 two-second host smoke run. The catalogue and unsafe-list scripts passed under Git Bash.
+
+The follow-up to #285 failed six tests on the original Windows code. The tests
+reproduced swallowed window and right-button events, along with repeats of the keys
+that closed lists with invalid scopes. All 38 focused tests passed in debug and release
+after the fix. All 13 Windows CI commands passed on Rust 1.99.1, including 5,093
+workspace release tests and the two-second host smoke run. The catalogue and unsafe-list
+scripts passed under Git Bash.
 
 Linux, macOS and live mdmail integration were outside the local run.

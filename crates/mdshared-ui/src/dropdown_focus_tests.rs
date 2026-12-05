@@ -424,7 +424,7 @@ fn model_tab_before_the_scope_is_pushed_dismisses_and_moves_focus_from_the_butto
 }
 
 #[test]
-fn model_escape_after_a_seen_scope_disappears_takes_the_key_without_a_focus_dismissal() {
+fn model_escape_after_a_seen_scope_disappears_takes_the_key_and_its_repeats_without_moving_focus() {
     let mut d = choices();
     d.open_menu(FIELD).unwrap();
     let mut focus = dialog_focus();
@@ -439,7 +439,25 @@ fn model_escape_after_a_seen_scope_disappears_takes_the_key_without_a_focus_dism
         Outcome::Redraw
     );
     assert!(!d.is_open());
-    assert!(!d.has_pending_dismissal());
+    for (repeat, expected) in [
+        (true, Outcome::None),
+        (false, Outcome::Unused),
+        (true, Outcome::Unused),
+    ] {
+        assert_eq!(
+            d.key_with_focus(
+                FIELD,
+                &KeyName::Escape,
+                Mods::default(),
+                repeat,
+                &mut focus,
+                BUTTON,
+                Some(LIST)
+            ),
+            expected
+        );
+        assert_eq!(d.has_pending_dismissal(), expected == Outcome::None);
+    }
     assert_eq!(d.selected(), Some(1));
     assert_eq!(focus.scope(), Some(DIALOG));
     assert!(focus.is_focused(AFTER));
@@ -461,7 +479,10 @@ fn a_list_closes_after_its_scope_was_first_seen_covered_and_then_disappeared() {
     assert!(focus.pop_scope());
     assert!(focus.pop_scope());
 
-    scoped_key(&mut d, &mut focus, KeyName::F(1));
+    assert_eq!(
+        scoped_key(&mut d, &mut focus, KeyName::F(1)),
+        Outcome::Redraw
+    );
     assert!(!d.is_open());
     assert_eq!(d.selected(), Some(1));
     assert_eq!(focus.scope(), Some(DIALOG));
