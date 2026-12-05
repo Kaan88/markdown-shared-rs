@@ -523,6 +523,36 @@ fn the_wheel_is_only_the_fields_while_its_menu_is_open() {
 }
 
 #[test]
+fn wheeling_down_reveals_later_rows_in_an_overflowing_edit_menu() {
+    for undo_rows in [false, true] {
+        let Some(mut r) = Rig::new("alpha") else {
+            return;
+        };
+        r.field.set_undo(true);
+        r.input.set_undo_rows(undo_rows);
+        r.right(r.at(1));
+        let window = Rect::new(0.0, 0.0, 200.0, 80.0);
+        let mut bitmap = Bitmap::new(200, 80);
+        let mut p = Painter::new(&mut bitmap, &mut r.gfx, 1.0);
+        r.input.draw_menu(&mut p, &LIGHT, window);
+        let geometry = |input: &FieldInput| {
+            if undo_rows {
+                let menu = input.edit_menu().unwrap().menu(0).unwrap();
+                (menu.scrolls(), menu.row_rect(3).y, menu.rect())
+            } else {
+                let menu = input.menu().unwrap().menu(0).unwrap();
+                (menu.scrolls(), menu.row_rect(3).y, menu.rect())
+            }
+        };
+        let (scrolls, before, rect) = geometry(&r.input);
+        assert!(scrolls);
+        let at = (rect.cx(), rect.cy());
+        assert!(r.input.wheel(at, -40.0).taken());
+        assert!(geometry(&r.input).1 < before);
+    }
+}
+
+#[test]
 fn the_cursor_is_the_arrow_on_a_menu_the_i_beam_on_the_field_and_through_a_drag() {
     let Some(mut r) = Rig::new("alpha") else {
         return;

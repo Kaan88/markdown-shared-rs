@@ -472,10 +472,10 @@ impl FieldInput {
     /// menu scrolls when it is too long for the window, and takes the wheel either way.
     pub fn wheel(&mut self, at: (f32, f32), dy: f32) -> FieldOutcome {
         if let Some(menu) = &mut self.menu {
-            return changed(menu.wheel(at.0, at.1, dy));
+            return changed(menu.wheel(at.0, at.1, -dy));
         }
         match &mut self.edit {
-            Some(menu) => changed(menu.wheel(at.0, at.1, dy)),
+            Some(menu) => changed(menu.wheel(at.0, at.1, -dy)),
             None => FieldOutcome::Unused,
         }
     }
