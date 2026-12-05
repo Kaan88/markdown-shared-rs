@@ -490,6 +490,22 @@ fn a_list_closes_after_its_scope_was_first_seen_covered_and_then_disappeared() {
 }
 
 #[test]
+fn opening_a_list_again_forgets_the_held_key_that_dismissed_it() {
+    let mut d = choices();
+    d.open_menu(FIELD).unwrap();
+    assert_eq!(
+        d.key_with_repeat(FIELD, &KeyName::Escape, Mods::default(), false)
+            .outcome,
+        Outcome::Closed
+    );
+    assert!(d.has_pending_dismissal());
+
+    d.open_menu(FIELD).unwrap();
+    assert!(d.is_open());
+    assert!(!d.has_pending_dismissal());
+}
+
+#[test]
 fn reopening_an_open_list_lets_it_wait_for_its_scope_again() {
     let mut d = choices();
     d.open_menu(FIELD).unwrap();

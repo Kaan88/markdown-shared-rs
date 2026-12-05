@@ -301,14 +301,9 @@ fn pointer_motion_before_the_list_scope_is_pushed_leaves_the_list_open() {
 }
 
 #[test]
-fn motion_wheel_and_focus_or_press_loss_pass_through_when_an_invalid_scope_closes_the_list() {
+fn motion_outside_and_focus_or_press_loss_pass_through_when_an_invalid_scope_closes_the_list() {
     assert_invalid_close_passes_through([
         Event::PointerMove { x: 480.0, y: 360.0 },
-        Event::Wheel {
-            dx: 0.0,
-            dy: -4.0,
-            precise: true,
-        },
         Event::Focus(true),
         Event::Focus(false),
         Event::PressLost {
@@ -331,25 +326,18 @@ fn window_events_pass_through_when_an_invalid_scope_closes_the_list() {
 }
 
 #[test]
-fn non_left_button_events_pass_through_when_an_invalid_scope_closes_the_list() {
-    assert_invalid_close_passes_through([
-        Event::Release {
-            x: FIELD.cx(),
-            y: FIELD.cy(),
-            button: Button::Right,
-        },
-        Event::Press {
-            x: FIELD.cx(),
-            y: FIELD.cy(),
-            button: Button::Right,
-            clicks: 1,
-        },
-    ]);
+fn a_non_left_release_passes_through_when_an_invalid_scope_closes_the_list() {
+    assert_invalid_close_passes_through([Event::Release {
+        x: FIELD.cx(),
+        y: FIELD.cy(),
+        button: Button::Right,
+    }]);
 }
 
 fn assert_invalid_close_passes_through(events: impl IntoIterator<Item = Event>) {
     for event in events {
         let (mut d, mut focus) = scoped_dropdown();
+        d.pointer(480.0, 360.0);
         assert_eq!(
             d.route_with_focus(FIELD, &mut focus, BEFORE, Some(LIST), &event),
             (InputOutcome::Unused, true),
@@ -360,6 +348,70 @@ fn assert_invalid_close_passes_through(events: impl IntoIterator<Item = Event>) 
         assert_eq!(focus.scope(), Some(LIST));
         assert!(focus.is_focused(ROW));
         assert!(!d.has_pending_dismissal());
+    }
+}
+
+#[test]
+fn presses_of_every_button_are_taken_when_an_invalid_scope_closes_the_list() {
+    for button in [
+        Button::Left,
+        Button::Right,
+        Button::Middle,
+        Button::Back,
+        Button::Forward,
+    ] {
+        let (mut d, mut focus) = scoped_dropdown();
+        let event = Event::Press {
+            x: FIELD.cx(),
+            y: FIELD.cy(),
+            button,
+            clicks: 1,
+        };
+        assert_eq!(
+            d.route_with_focus(FIELD, &mut focus, BEFORE, Some(LIST), &event),
+            (InputOutcome::Redraw, false),
+            "{button:?}"
+        );
+        assert!(!d.is_open());
+        assert_eq!(d.selected(), Some(1));
+        assert_eq!(focus.scope(), Some(LIST));
+        assert!(focus.is_focused(ROW));
+    }
+}
+
+#[test]
+fn the_wheel_is_taken_when_an_invalid_scope_closes_the_list() {
+    let (mut d, mut focus) = scoped_dropdown();
+    let event = Event::Wheel {
+        dx: 0.0,
+        dy: -4.0,
+        precise: true,
+    };
+    assert_eq!(
+        d.route_with_focus(FIELD, &mut focus, BEFORE, Some(LIST), &event),
+        (InputOutcome::Redraw, false)
+    );
+    assert!(!d.is_open());
+    assert_eq!(d.selected(), Some(1));
+    assert!(!d.has_pending_dismissal());
+    assert!(focus.is_focused(ROW));
+}
+
+#[test]
+fn pointer_motion_uses_the_open_lists_hit_and_hover_change_when_an_invalid_scope_closes_it() {
+    let (d, _) = scoped_dropdown();
+    let row = d.menu().unwrap().row_rect(1);
+    for (x, y) in [(row.cx(), row.cy()), (480.0, 360.0)] {
+        let (mut healthy, _) = scoped_dropdown();
+        let (mut d, mut focus) = scoped_dropdown();
+        let event = Event::PointerMove { x, y };
+        assert!(healthy.route(FIELD, true, &event).0.taken());
+        assert_eq!(
+            d.route_with_focus(FIELD, &mut focus, BEFORE, Some(LIST), &event),
+            (InputOutcome::Redraw, false)
+        );
+        assert!(!d.is_open());
+        assert!(focus.is_focused(ROW));
     }
 }
 
@@ -399,10 +451,45 @@ fn keys_and_presses_are_taken_when_an_invalid_scope_closes_the_list() {
         assert!(focus.is_focused(ROW));
         assert_eq!(
             d.has_pending_dismissal(),
-            matches!(event, Event::Key(KeyPress { name: Some(_), .. })),
+            matches!(event, Event::Key(_) | Event::MenuKey { .. }),
             "{event:?}"
         );
     }
+}
+
+#[test]
+fn held_menu_key_is_taken_after_invalid_scope_closure_until_a_fresh_key() {
+    assert_invalid_close_takes_key_repeats(|repeat| Event::MenuKey {
+        mods: Mods::default(),
+        repeat,
+    });
+}
+
+#[test]
+fn held_keys_without_a_name_are_taken_after_invalid_scope_closure_until_a_fresh_key() {
+    for text in [Some("é"), None] {
+        assert_invalid_close_takes_key_repeats(|repeat| {
+            Event::Key(KeyPress {
+                name: None,
+                mods: Mods::default(),
+                text: text.map(str::to_owned),
+                repeat,
+            })
+        });
+    }
+}
+
+fn assert_invalid_close_takes_key_repeats(key_event: impl Fn(bool) -> Event) {
+    let (mut d, mut focus) = scoped_dropdown();
+    let mut send = |event| d.route_with_focus(FIELD, &mut focus, BEFORE, Some(LIST), &event);
+    assert_eq!(send(key_event(false)), (InputOutcome::Redraw, false));
+    assert_eq!(send(key_event(true)), (InputOutcome::Taken, false));
+    assert_eq!(send(key_event(false)), (InputOutcome::Unused, false));
+    assert_eq!(send(key_event(true)), (InputOutcome::Unused, false));
+    assert!(!d.is_open());
+    assert!(!d.has_pending_dismissal());
+    assert_eq!(d.selected(), Some(1));
+    assert!(focus.is_focused(ROW));
 }
 
 #[test]

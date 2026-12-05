@@ -47,21 +47,24 @@ scope fallback.
 Both scope-aware routes let input reach the list while its returning scope is waiting to
 be pushed, including when the form pushes it on the next frame. Route to a waiting list
 only while the list's containing scope is active. If input dismisses the list first,
-focus follows the unscoped rules. Calling `open_menu` again starts a new wait for the
-scope if it is missing.
+focus follows the unscoped rules. A successful `open_menu` clears the held dismissal
+key and starts a new wait for the scope if it is missing.
 
 Once the helper sees the list's scope, including underneath another scope, it closes
 the list if that scope disappears. A scope on top with a wrong or missing return anchor
 also closes the list. Both cases preserve the choice and focus and log a diagnostic in
 debug builds. The model takes the triggering key with `Redraw`. Read `is_open()` after
-a redraw to tell whether the list closed. The host returns `Redraw` for key, Menu key,
-text, preedit and left-button press or release events. It returns `Unused` and still
-requests a redraw for other events, including resize and window close requests.
+a redraw to tell whether the list closed. The host returns `Redraw` when a healthy
+open list would take the event. That includes presses of any button, wheel events,
+left-button releases, keys, text, preedit and pointer motion that hits the list or
+changes its hover. Other events, including non-left releases, resize and window close
+requests, return `Unused` and still request a redraw.
 
-Both routes latch the named key that triggered an invalid-scope close and take its
-repeats until the latch clears. A covered list stays open and lets the covering popup
-handle the event. The form owns any remaining scope and unwinds scopes for programmatic
-closes.
+Both routes latch the key that triggered an invalid-scope close and take its repeats
+until the latch clears. The host distinguishes named keys and the Menu key. It groups
+keys without a name for repeat suppression because the host event gives them no stable
+key identity. A covered list stays open and lets the covering popup handle the event.
+The form owns any remaining scope and unwinds scopes for programmatic closes.
 In model routing, the form also unwinds the list scope after a pointer choice, outside
 dismissal or window deactivation. In host routing, window focus loss and capture loss
 still cancel a held press.
@@ -103,5 +106,12 @@ that closed lists with invalid scopes. All 38 focused tests passed in debug and 
 after the fix. All 13 Windows CI commands passed on Rust 1.99.1, including 5,093
 workspace release tests and the two-second host smoke run. The catalogue and unsafe-list
 scripts passed under Git Bash.
+
+The review of #287 exposed seven failing assertions on Windows, including the
+right-button press, wheel and pointer routing, repeats of the Menu key and of
+the text-only key `é`, and a dismissal key that survived reopening. All 44
+focused tests passed in debug and release. All 13 Windows CI commands passed
+with Rust 1.99.1, including 5,094 workspace release tests and the host smoke run.
+The catalogue and unsafe-list scripts passed under Git Bash.
 
 Linux, macOS and live mdmail integration were outside the local run.
