@@ -63,10 +63,10 @@ Later delegated built-ins stay visible and are disabled.
 - The Menu key in a hosted window and Shift+F10 open 16 logical pixels from the area's left
   and top edges. A right press inside the area moves the caret unless the point falls
   in the selection, seals the undo step, and opens at the press.
-- The configured popup takes primary press and chooses on release. Pressing outside dismisses
-  it. A right press outside also goes to the target. With plain input, repaint the old
-  `edit_menu_bounds()` when a dismissal returns `Unused`. With `host`, `on_event` requests
-  that damage and `route` reports it in its second return value.
+- The configured popup chooses on primary release after a press inside the same opening.
+  A press outside dismisses it. A right press outside also goes to the target. With plain
+  input, repaint the old `edit_menu_bounds()` when a dismissal returns `Unused`. With
+  `host`, `on_event` requests that damage and `route` reports it in its second return value.
 - Enter and Space choose the highlighted row on key-down. A mnemonic chooses a unique
   enabled match or cycles the highlight through several matches. In labels, use `&` before
   the mnemonic and `&&` for a literal ampersand. The configured edit rows have default
@@ -78,8 +78,9 @@ Later delegated built-ins stay visible and are disabled.
   highlighted command leaves the pending hover action in place. Both popup forms fit inside
   the drawing area.
 - Hosted routing consumes repeated Enter, Space and letter events while the configured
-  popup is open. With plain input, pass the repeat flag to `key_with_repeat` or suppress
-  those repeats before calling `key`.
+  popup is open. After a choice, repeats of the choosing key are consumed until a fresh
+  key-down. With plain input, pass the repeat flag to `key_with_repeat`. Each call to
+  `key` is treated as a fresh key-down.
 - Draw either popup with `TextArea::draw_menu`. The existing `menu` and `menu_mut` accessors
   expose the stock cascade. Use `menu_open`, `close_menu` and `edit_menu_bounds` with either
   popup. Apps that leave the configuration unset keep the stock keyboard anchor and
@@ -90,11 +91,16 @@ Later delegated built-ins stay visible and are disabled.
 Windows tests cover command dispatch, popup snapshots, both opening gestures, dismissal
 and damage, submenu timing, and pixel comparisons for stock and configured menus. The
 review regressions also cover mnemonic clashes, pending submenu closes, scrolled opening
-points and both ways to build a menu for the word under the pointer. All 13 Windows CI
-commands passed on Rust 1.99.1. The release workspace run passed 5,013 tests and the focused
-debug run passed 29, with duplicate IDs exercised in both builds. The catalogue and
-unsafe-list scripts passed. The light and dark specimens were generated and checked at
-scales 1 and 1.5. To reproduce them, run
+points and both ways to build a menu for the word under the pointer. The input follow-up
+reproduced both failures before the fix and tests a held letter, Space and Enter, a release
+after a text drag, and pressing inside a popup that is replaced before release.
+
+All 13 Windows CI commands passed on Rust 1.99.1, including 5,051 release workspace tests.
+The focused release and debug runs passed 175 TextArea tests and 32 context menu tests,
+respectively. The broader debug run hit an existing underflow in the empty-text range
+fixture. That test passed in release.
+The catalogue and unsafe-list scripts passed. To regenerate the light and dark specimens
+at scales 1 and 1.5, run
 `cargo test -p mdshared-ui textarea_context_menu_sheet -- --ignored`.
-The UI crate and its tests type-checked for Intel macOS from Windows. Linux and macOS
-were not run locally. The menu was not seen by a person.
+The UI crate and its tests type-checked for Intel macOS from Windows for #274. The
+follow-up ran on Windows. The menu was not seen by a person.

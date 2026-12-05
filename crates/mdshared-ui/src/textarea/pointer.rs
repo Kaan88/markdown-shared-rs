@@ -42,6 +42,8 @@ pub(super) struct PointerState {
     clicks: ClickCounter,
     timing: Option<(Duration, (f32, f32))>,
     held: Option<Held>,
+    /// A primary press taken by the current configured popup. A new opening cancels it.
+    menu_pressed: bool,
     deadline: Option<Instant>,
     /// Where the pointer last was, for the wheel (the host's wheel has no position).
     pub last_at: Option<(f32, f32)>,
@@ -73,6 +75,7 @@ impl PointerState {
     /// Ends a held press and breaks the run of clicks.
     pub(super) fn cancel(&mut self) {
         self.held = None;
+        self.menu_pressed = false;
         self.deadline = None;
         self.clicks.reset();
     }
@@ -97,7 +100,8 @@ impl TextArea {
         self.pointer.last_at = Some(at);
         if let Some(menu) = &mut self.menu {
             if menu.configured() {
-                return if menu.contains(at) {
+                self.pointer.menu_pressed = menu.contains(at);
+                return if self.pointer.menu_pressed {
                     Outcome::Taken
                 } else {
                     self.close_menu();
@@ -256,10 +260,12 @@ impl TextArea {
     /// The primary button went up at `at`: ends a held press there, extending the selection to
     /// `at` first. The run of clicks goes on, so the next press can be a double press. An open
     /// menu takes the release. A configured menu chooses the enabled row under the release
-    /// point, if any. A release outside the menu leaves it open.
+    /// point only when it took the press during that same opening. A release outside leaves
+    /// the menu open.
     pub fn release(&mut self, gfx: &mut Gfx, area: Area, at: (f32, f32), now: Instant) -> Outcome {
+        let menu_pressed = std::mem::take(&mut self.pointer.menu_pressed);
         if let Some(menu) = &mut self.menu {
-            if menu.configured() && menu.contains(at) {
+            if menu.configured() && menu_pressed && menu.contains(at) {
                 self.pointer.last_at = Some(at);
                 let outcome = menu.click(at);
                 return self.menu_outcome(outcome);
