@@ -7,7 +7,7 @@ use parley::Affinity;
 
 use super::layout::{Geo, Shaped};
 use super::options::{CARET_TEXT_HEIGHT, CaretAnchor};
-use super::{Area, TextArea};
+use super::{Area, InputArea, TextArea};
 use crate::gfx::{Gfx, Rect};
 
 impl TextArea {
@@ -166,7 +166,19 @@ impl TextArea {
     /// same layout as the press and may fill layout caches. The text, caret, selection,
     /// scroll, menu and undo state are left alone.
     pub fn hit_test(&mut self, gfx: &mut Gfx, area: Area, at: (f32, f32)) -> Option<usize> {
-        if !(at.0.is_finite() && at.1.is_finite() && area.rect.contains(at.0, at.1)) {
+        self.hit_test_in(gfx, area.unclipped(), at)
+    }
+
+    /// Finds the byte under a visible point, including over a scrollbar track, in the full
+    /// text layout. Hidden points give `None`. Selection, scroll and undo state stay as they were.
+    pub fn hit_test_in(
+        &mut self,
+        gfx: &mut Gfx,
+        input: InputArea,
+        at: (f32, f32),
+    ) -> Option<usize> {
+        let area = input.layout;
+        if !input.contains(at) {
             return None;
         }
         let geo = self.geo(area)?;

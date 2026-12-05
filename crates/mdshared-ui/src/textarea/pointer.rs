@@ -7,8 +7,9 @@ use std::time::{Duration, Instant};
 
 use parley::Affinity;
 
+use super::hit_clip::Bounds;
 use super::layout::Geo;
-use super::{Area, Outcome, TextArea};
+use super::{Area, InputArea, Outcome, TextArea};
 use crate::clicks::{ClickCounter, click_slop, within};
 use crate::gfx::{Gfx, Rect};
 use crate::keys::Mods;
@@ -97,6 +98,20 @@ impl TextArea {
         mods: Mods,
         now: Instant,
     ) -> Outcome {
+        self.press_in(gfx, area.unclipped(), at, mods, now)
+    }
+
+    /// Starts a press only in the visible area. An open popup gets the press first. A press
+    /// outside the visible area ends the grab and breaks the run of clicks.
+    pub fn press_in(
+        &mut self,
+        gfx: &mut Gfx,
+        input: InputArea,
+        at: (f32, f32),
+        mods: Mods,
+        now: Instant,
+    ) -> Outcome {
+        let area = input.layout;
         self.pointer.last_at = Some(at);
         if let Some(menu) = &mut self.menu {
             if menu.configured() {
@@ -115,9 +130,12 @@ impl TextArea {
             self.pointer.cancel();
             return Outcome::Unused;
         };
-        if !(at.0.is_finite() && at.1.is_finite() && area.rect.contains(at.0, at.1)) {
+        if !input.contains(at) {
             self.pointer.held = None;
             self.pointer.clicks.reset();
+            if input.clip.is_some() {
+                self.pointer.deadline = None;
+            }
             return Outcome::Unused;
         }
         self.settle(gfx, &geo);
@@ -218,6 +236,30 @@ impl TextArea {
         at: (f32, f32),
         now: Instant,
     ) -> Outcome {
+        self.pointer_move_in(gfx, area.unclipped(), at, now)
+    }
+
+    /// Moves a held grab using the current pane and full layout. Replay the current pointer
+    /// position once when the pane moves. An open menu takes motion throughout the window.
+    pub fn pointer_move_in(
+        &mut self,
+        gfx: &mut Gfx,
+        input: InputArea,
+        at: (f32, f32),
+        now: Instant,
+    ) -> Outcome {
+        self.move_pointer(gfx, input, at, now, false)
+    }
+
+    fn move_pointer(
+        &mut self,
+        gfx: &mut Gfx,
+        input: InputArea,
+        at: (f32, f32),
+        now: Instant,
+        releasing: bool,
+    ) -> Outcome {
+        let area = input.layout;
         self.pointer.last_at = Some(at);
         if let Some(menu) = &mut self.menu {
             return changed(menu.pointer(at, now));
@@ -225,34 +267,58 @@ impl TextArea {
         let Some(mut held) = self.pointer.held else {
             return Outcome::Unused;
         };
-        let Some(geo) = self.geo(area) else {
+        let geo = self.geo(area);
+        if geo.is_none() && input.clip.is_none() {
+            return Outcome::Taken;
+        }
+        let finite = at.0.is_finite() && at.1.is_finite();
+        if finite {
+            let (_, slop) = self.pointer.timing(area.scale);
+            if !within(at, held.start, slop) {
+                held.moved = true;
+                self.pointer.clicks.reset();
+            }
+            held.at = at;
+            self.pointer.held = Some(held);
+        }
+        let Some(geo) = geo.filter(|_| input.clip.is_none() || input.bounds().is_some()) else {
+            self.pointer.deadline = None;
             return Outcome::Taken;
         };
-        if !(at.0.is_finite() && at.1.is_finite()) {
-            return Outcome::Taken;
-        }
-        let (_, slop) = self.pointer.timing(area.scale);
-        if !within(at, held.start, slop) {
-            held.moved = true;
-            self.pointer.clicks.reset();
-        }
-        held.at = at;
-        self.pointer.held = Some(held);
         let moved = match held.grab {
-            Grab::Down(grab) => self.drag_thumb(gfx, &geo, area, at.1 - grab, true),
-            Grab::Across(grab) => self.drag_thumb(gfx, &geo, area, at.0 - grab, false),
+            Grab::Down(grab) if finite => self.drag_thumb(gfx, &geo, area, at.1 - grab, true),
+            Grab::Across(grab) if finite => self.drag_thumb(gfx, &geo, area, at.0 - grab, false),
             Grab::Text { base } => {
-                if !held.moved && base.is_some() {
+                let Some(edges) = DragEdges::new(&geo, input) else {
+                    self.pointer.deadline = None;
+                    return Outcome::Taken;
+                };
+                if !finite {
                     return Outcome::Taken;
                 }
-                // Past an edge, the deadline scrolls; a move that stays past the same edge before
-                // it does not scroll faster.
-                let outside = edge(&geo, at) != (0.0, 0.0);
-                if outside && self.pointer.deadline.is_some_and(|d| now < d) {
+                let overshoot = edges.overshoot(&geo, at);
+                if !held.moved
+                    && base.is_some()
+                    && self.pointer.deadline.is_none()
+                    && (!edges.cut() || overshoot == (0.0, 0.0))
+                {
                     return Outcome::Taken;
                 }
-                self.drag_step(gfx, &geo, now)
+                // Moves past the edge before the timer fires must not speed up scrolling.
+                let early =
+                    overshoot != (0.0, 0.0) && self.pointer.deadline.is_some_and(|d| now < d);
+                if early && !(releasing && edges.cut()) {
+                    return Outcome::Taken;
+                }
+                self.drag_step(
+                    gfx,
+                    &geo,
+                    edges,
+                    if early { (0.0, 0.0) } else { overshoot },
+                    now,
+                )
             }
+            _ => false,
         };
         changed(moved)
     }
@@ -263,6 +329,18 @@ impl TextArea {
     /// point only when it took the press during that same opening. A release outside leaves
     /// the menu open.
     pub fn release(&mut self, gfx: &mut Gfx, area: Area, at: (f32, f32), now: Instant) -> Outcome {
+        self.release_in(gfx, area.unclipped(), at, now)
+    }
+
+    /// Ends a held grab using the current pane. A text release uses the final visible endpoint
+    /// and respects the pending scroll deadline. An open popup keeps its usual release rules.
+    pub fn release_in(
+        &mut self,
+        gfx: &mut Gfx,
+        input: InputArea,
+        at: (f32, f32),
+        now: Instant,
+    ) -> Outcome {
         let menu_pressed = std::mem::take(&mut self.pointer.menu_pressed);
         if let Some(menu) = &mut self.menu {
             if menu.configured() && menu_pressed && menu.contains(at) {
@@ -275,7 +353,7 @@ impl TextArea {
         if self.pointer.held.is_none() {
             return Outcome::Unused;
         }
-        let outcome = self.pointer_move(gfx, area, at, now);
+        let outcome = self.move_pointer(gfx, input, at, now, true);
         self.pointer.held = None;
         self.pointer.deadline = None;
         match outcome {
@@ -295,13 +373,26 @@ impl TextArea {
         at: (f32, f32),
         (dx, dy): (f32, f32),
     ) -> Outcome {
+        self.wheel_in(gfx, area.unclipped(), at, (dx, dy))
+    }
+
+    /// Scrolls when the pointer is in the visible area, or forwards the wheel to an open
+    /// popup. An unused turn at the editor's scroll limit can go to the pane.
+    pub fn wheel_in(
+        &mut self,
+        gfx: &mut Gfx,
+        input: InputArea,
+        at: (f32, f32),
+        (dx, dy): (f32, f32),
+    ) -> Outcome {
+        let area = input.layout;
         if let Some(menu) = &mut self.menu {
             return changed(menu.wheel(at, dy));
         }
         let Some(geo) = self.geo(area) else {
             return Outcome::Unused;
         };
-        if !(at.0.is_finite() && at.1.is_finite() && area.rect.contains(at.0, at.1)) {
+        if !input.contains(at) {
             return Outcome::Unused;
         }
         self.settle(gfx, &geo);
@@ -316,7 +407,14 @@ impl TextArea {
 
     /// One step of a held text drag: the caret to the pointer, the edge scroll when it is past
     /// the view, the next deadline. True when something moved.
-    fn drag_step(&mut self, gfx: &mut Gfx, geo: &Geo, now: Instant) -> bool {
+    fn drag_step(
+        &mut self,
+        gfx: &mut Gfx,
+        geo: &Geo,
+        edges: DragEdges,
+        (ex, ey): (f32, f32),
+        now: Instant,
+    ) -> bool {
         let Some(Held {
             at,
             grab: Grab::Text { base },
@@ -327,17 +425,12 @@ impl TextArea {
         };
         self.pointer.deadline = None;
         let before = (self.caret, self.anchor, self.scroll);
-        let (ex, ey) = edge(geo, at);
         let pitch = geo.pitch();
         let step = |d: f32| d.signum() * (d.abs() * 0.5).clamp(2.0, 2.0 * pitch);
-        let mut scrolled = false;
-        if ey != 0.0 {
-            scrolled |= self.scroll_y(gfx, geo, step(ey));
-        }
-        if ex != 0.0 {
-            scrolled |= self.scroll_x(geo, step(ex));
-        }
-        let (hit, affinity) = self.hit_point(gfx, geo, at);
+        let down = ey != 0.0 && self.scroll_y(gfx, geo, step(ey));
+        let across = ex != 0.0 && self.scroll_x(geo, step(ex));
+        let point = edges.visible.project_on_cut_sides(at, Some(edges.full));
+        let (hit, affinity) = self.hit_point(gfx, geo, point);
         self.caret = hit;
         self.affinity = affinity;
         if let Some((lo, hi)) = base {
@@ -354,7 +447,9 @@ impl TextArea {
             }
         }
         self.restart = true;
-        if scrolled {
+        let more_y = down && (!edges.cut() || self.can_scroll_y(gfx, geo, ey));
+        let more_x = across && (!edges.cut() || self.can_scroll_x(geo, ex));
+        if more_y || more_x {
             self.pointer.deadline = now.checked_add(SCROLL_INTERVAL);
         }
         before != (self.caret, self.anchor, self.scroll)
@@ -427,37 +522,71 @@ impl TextArea {
     }
 
     /// Advances a drag held past the view's edge once its deadline came. True when it moved.
-    pub(super) fn drag_tick(&mut self, gfx: &mut Gfx, area: Area, now: Instant) -> bool {
-        if !self.pointer.deadline.is_some_and(|d| now >= d) {
-            return false;
-        }
-        let Some(geo) = self.geo(area) else {
+    pub(super) fn drag_tick(&mut self, gfx: &mut Gfx, input: InputArea, now: Instant) -> bool {
+        let Some(due) = self.pointer.deadline() else {
             return false;
         };
-        self.drag_step(gfx, &geo, now)
+        if now < due {
+            return false;
+        }
+        let Some(geo) = self.geo(input.layout) else {
+            if input.clip.is_some() {
+                self.pointer.deadline = None;
+            }
+            return false;
+        };
+        let Some(edges) = DragEdges::new(&geo, input) else {
+            self.pointer.deadline = None;
+            return false;
+        };
+        let Some(held) = self.pointer.held else {
+            return false;
+        };
+        self.drag_step(gfx, &geo, edges, edges.overshoot(&geo, held.at), now)
     }
 }
 
-/// How far `at` is past the view's edges: negative above or left, positive below or right.
-fn edge(geo: &Geo, (x, y): (f32, f32)) -> (f32, f32) {
-    let v = geo.view;
-    let dy = if y < v.y {
-        y - v.y
-    } else if y >= v.bottom() {
-        y - v.bottom() + 1.0
-    } else {
-        0.0
-    };
-    let dx = if geo.wrap.is_some() {
-        0.0
-    } else if x < v.x {
-        x - v.x
-    } else if x >= v.right() {
-        x - v.right() + 1.0
-    } else {
-        0.0
-    };
-    (dx, dy)
+/// The full viewport and the part the pane exposes for a held text press.
+#[derive(Clone, Copy)]
+struct DragEdges {
+    full: Bounds,
+    visible: Bounds,
+}
+
+impl DragEdges {
+    fn new(geo: &Geo, input: InputArea) -> Option<Self> {
+        let full = Bounds::of(geo.view);
+        let visible = if input.clip.is_some() {
+            full.intersect(input.bounds()?)?
+        } else {
+            full
+        };
+        Some(Self { full, visible })
+    }
+
+    fn cut(self) -> bool {
+        self.visible != self.full
+    }
+
+    /// Negative above or left, positive below or right. Wrapped text scrolls only vertically.
+    fn overshoot(self, geo: &Geo, (x, y): (f32, f32)) -> (f32, f32) {
+        let v = self.visible;
+        let past = |at, near, far| {
+            if at < near {
+                at - near
+            } else if at >= far {
+                at - far + 1.0
+            } else {
+                0.0
+            }
+        };
+        let dx = if geo.wrap.is_some() {
+            0.0
+        } else {
+            past(x, v.left, v.right)
+        };
+        (dx, past(y, v.top, v.bottom))
+    }
 }
 
 fn changed(moved: bool) -> Outcome {

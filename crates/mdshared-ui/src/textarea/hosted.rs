@@ -4,7 +4,7 @@
 use std::time::Instant;
 
 use super::context::Popup;
-use super::{Area, Outcome, TextArea};
+use super::{Area, InputArea, Outcome, TextArea};
 use crate::gfx::{Gfx, Rect};
 use crate::host::{Button, Cx, Event};
 use crate::keys::{KeyName, Mods};
@@ -38,14 +38,28 @@ impl TextArea {
         focused: bool,
         event: &Event,
     ) -> Outcome {
+        self.on_event_in(cx, area.unclipped(), focused, event)
+    }
+
+    /// Routes a hosted event with the current pane. Pass all pointer motion here, including
+    /// a replay of the current pointer when the pane moves under a held press. The caller
+    /// keeps keyboard and IME focus and invalidates the old and new pane positions.
+    pub fn on_event_in<M: 'static>(
+        &mut self,
+        cx: &mut Cx<'_, M>,
+        input: InputArea,
+        focused: bool,
+        event: &Event,
+    ) -> Outcome {
         let (managed, mods, now) = (cx.ime_managed(), cx.mods(), cx.now());
         let before = self.edit_menu_bounds();
         let Some(gfx) = cx.gfx() else {
             return Outcome::Unused;
         };
-        let (outcome, redraw) = self.route_for(managed, gfx, area, focused, mods, now, event);
+        let (outcome, redraw) =
+            self.route_for_input(managed, gfx, input, focused, mods, now, event);
         self.apply_timer(cx);
-        self.damage(area.rect, before, redraw || outcome.redraw())
+        self.damage(input.layout.rect, before, redraw || outcome.redraw())
             .ask(cx);
         outcome
     }
@@ -56,6 +70,17 @@ impl TextArea {
     /// [`Outcome::Redraw`] or [`Outcome::Taken`]. Any other name, and a call during a draw,
     /// answers [`Outcome::Unused`].
     pub fn on_timer<M: 'static>(&mut self, cx: &mut Cx<'_, M>, area: Area, name: &str) -> Outcome {
+        self.on_timer_in(cx, area.unclipped(), name)
+    }
+
+    /// Runs this area's hosted timer with the layout and pane at the time of firing. Other
+    /// names and calls outside an event are unused, as in [`on_timer`](Self::on_timer).
+    pub fn on_timer_in<M: 'static>(
+        &mut self,
+        cx: &mut Cx<'_, M>,
+        input: InputArea,
+        name: &str,
+    ) -> Outcome {
         if name != self.timer {
             return Outcome::Unused;
         }
@@ -65,12 +90,13 @@ impl TextArea {
             return Outcome::Unused;
         };
         self.armed = false;
-        let outcome = match self.tick(gfx, area, now) {
+        let outcome = match self.tick_in(gfx, input, now) {
             Outcome::Unused => Outcome::Taken,
             moved => moved,
         };
         self.apply_timer(cx);
-        self.damage(area.rect, before, outcome.redraw()).ask(cx);
+        self.damage(input.layout.rect, before, outcome.redraw())
+            .ask(cx);
         outcome
     }
 
@@ -93,6 +119,21 @@ impl TextArea {
         self.route_for(false, gfx, area, focused, mods, now, event)
     }
 
+    /// The clipped host event route without a window. Supply the current pane for each call,
+    /// including positionless wheel events. The caller sets timers from the area's deadline.
+    #[allow(clippy::too_many_arguments)]
+    pub fn route_in(
+        &mut self,
+        gfx: &mut Gfx,
+        input: InputArea,
+        focused: bool,
+        mods: Mods,
+        now: Instant,
+        event: &Event,
+    ) -> (Outcome, bool) {
+        self.route_for_input(false, gfx, input, focused, mods, now, event)
+    }
+
     /// The managed (host input method) or plain route of one event, and whether a menu or a
     /// preedit went away on an event that is still the application's.
     #[allow(clippy::too_many_arguments)]
@@ -101,6 +142,20 @@ impl TextArea {
         managed: bool,
         gfx: &mut Gfx,
         area: Area,
+        focused: bool,
+        mods: Mods,
+        now: Instant,
+        event: &Event,
+    ) -> (Outcome, bool) {
+        self.route_for_input(managed, gfx, area.unclipped(), focused, mods, now, event)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn route_for_input(
+        &mut self,
+        managed: bool,
+        gfx: &mut Gfx,
+        input: InputArea,
         focused: bool,
         mods: Mods,
         now: Instant,
@@ -128,7 +183,7 @@ impl TextArea {
                 };
                 (outcome, false)
             }
-            _ => self.route_plain(gfx, area, focused, mods, now, event),
+            _ => self.route_plain(gfx, input, focused, mods, now, event),
         };
         if managed && (!focused || self.menu.is_some() || matches!(event, Event::ImeDisabled)) {
             redraw |= self.set_preedit(None);
@@ -140,19 +195,19 @@ impl TextArea {
     fn route_plain(
         &mut self,
         gfx: &mut Gfx,
-        area: Area,
+        input: InputArea,
         focused: bool,
         mods: Mods,
         now: Instant,
         event: &Event,
     ) -> (Outcome, bool) {
         let outcome = match event {
-            Event::PointerMove { x, y } => self.pointer_move(gfx, area, (*x, *y), now),
+            Event::PointerMove { x, y } => self.pointer_move_in(gfx, input, (*x, *y), now),
             Event::Press { x, y, button, .. } => match button {
-                Button::Left => self.press(gfx, area, (*x, *y), mods, now),
+                Button::Left => self.press_in(gfx, input, (*x, *y), mods, now),
                 Button::Right => {
                     let configured = self.menu.as_ref().is_some_and(Popup::configured);
-                    let outcome = self.secondary_press(gfx, area, (*x, *y));
+                    let outcome = self.secondary_press_in(gfx, input, (*x, *y));
                     return (outcome, configured && !outcome.taken());
                 }
                 _ => self.other_press((*x, *y)),
@@ -161,14 +216,14 @@ impl TextArea {
                 x,
                 y,
                 button: Button::Left,
-            } => self.release(gfx, area, (*x, *y), now),
+            } => self.release_in(gfx, input, (*x, *y), now),
             Event::Wheel { dx, dy, .. } => match self.pointer.last_at {
-                Some(at) => self.wheel(gfx, area, at, (*dx, *dy)),
+                Some(at) => self.wheel_in(gfx, input, at, (*dx, *dy)),
                 None => Outcome::Unused,
             },
             Event::Key(k) if focused || self.menu.is_some() => match &k.name {
                 Some(name) => {
-                    self.key_with_repeat(gfx, area, name, k.mods, k.text.as_deref(), k.repeat)
+                    self.key_with_repeat_in(gfx, input, name, k.mods, k.text.as_deref(), k.repeat)
                 }
                 None => Outcome::Unused,
             },
@@ -178,7 +233,7 @@ impl TextArea {
                     shift: true,
                     ..Mods::default()
                 };
-                self.key_with_repeat(gfx, area, &KeyName::F(10), shift, None, *repeat)
+                self.key_with_repeat_in(gfx, input, &KeyName::F(10), shift, None, *repeat)
             }
             Event::Text(t) if focused => self.text_input(t),
             Event::Preedit(p) if focused => self.preedit_input(p.clone()),
