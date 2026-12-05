@@ -23,6 +23,7 @@ impl Gfx {
                 text,
                 Wrap::Words,
                 PARAGRAPH_LINE,
+                parley::BaseDirection::Auto,
                 true,
             );
         }
@@ -57,6 +58,7 @@ impl Gfx {
             text,
             Wrap::Anywhere,
             line,
+            parley::BaseDirection::Auto,
         )
     }
 
@@ -72,6 +74,27 @@ impl Gfx {
         wrap: Wrap,
     ) -> Rc<Layout<Brush>> {
         self.layout_wrapped(face, size, ink, width, text, wrap)
+    }
+
+    /// A neutral wrapped slice with the enclosing paragraph's base direction.
+    pub(crate) fn window_layout(
+        &mut self,
+        face: Face,
+        size: f32,
+        width: f32,
+        text: &str,
+        direction: parley::BaseDirection,
+    ) -> Rc<Layout<Brush>> {
+        self.layout_lined(
+            face,
+            size,
+            [0; 3],
+            width,
+            text,
+            Wrap::Anywhere,
+            super::PARAGRAPH_LINE,
+            direction,
+        )
     }
 
     pub(crate) fn measure_at(&mut self, face: Face, size: f32, text: &str, scale: f32) -> f32 {

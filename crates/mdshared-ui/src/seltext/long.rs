@@ -59,8 +59,10 @@
 //! above it are measured, and the later lines of a wrapped paragraph may be one device px away
 //! (the whole layout rounds a running sum of line heights, a paragraph rounds its own).
 //!
-//! The unit of work is a paragraph. **A text with no line break is one paragraph and is shaped
-//! whole**, as before: a megabyte on one line costs what it cost, once for each width.
+//! By default the unit of work is a paragraph, even for a megabyte on one line.
+//! [`SelectableText::with_windowed_wrap`] lets a paragraph over [`WHOLE_TEXT_LIMIT`] use
+//! smaller source slices instead. Each starts on its own visual row. The paragraph count,
+//! source offsets, and copying still refer to the original text.
 //!
 //! Deliberately not here: scrolling itself (the offset is the caller's), find, a caret to draw,
 //! and keeping its own layouts (they are the painter's cache, shared with every label).
@@ -69,6 +71,9 @@ use super::{SelectableText, highlight, is_break, x_of};
 use crate::gfx::{Face, Line, Painter, Rect, Wrap, layout_lines};
 use crate::textarea::estimated_lines;
 use crate::theme::Palette;
+
+#[path = "windowed.rs"]
+mod windowed;
 
 /// A text of at most this many bytes is laid out whole by [`LongText`], exactly as
 /// [`draw`](super::draw) lays it out.
@@ -84,7 +89,7 @@ pub struct Frame {
     /// as much as the heights above the view changed. Give it back to the scroll offset. It is
     /// negative only when the offset asked for was (something above the text shows).
     pub top: f64,
-    /// The height of the whole text, with estimates for the paragraphs never shaped.
+    /// The height of the whole text, with estimates for unmeasured paragraphs or windows.
     pub height: f64,
 }
 
@@ -112,6 +117,7 @@ struct Anchor {
 /// model; it notices a new text, width, face, size, wrap or scale by itself.
 #[derive(Clone, Debug, Default)]
 pub struct LongText {
+    windowed: Option<Box<windowed::Windowed>>,
     key: Option<Key>,
     /// The first byte of each paragraph. A paragraph runs to the next one's start, its line
     /// break included.
@@ -164,13 +170,27 @@ impl LongText {
     /// The number of paragraphs of the text last given; 0 before the first call, and for a
     /// text of at most [`WHOLE_TEXT_LIMIT`] bytes, which is not split.
     pub fn paragraphs(&self) -> usize {
-        self.starts.len()
+        self.windowed
+            .as_ref()
+            .map_or(self.starts.len(), |w| w.paragraphs())
     }
 
     /// How many of those paragraphs have been shaped at the current width, face, size, wrap
-    /// and scale: the work done so far.
+    /// and scale. A paragraph laid out in windows counts once all its windows are measured.
     pub fn shaped_paragraphs(&self) -> usize {
-        self.measured
+        self.windowed
+            .as_ref()
+            .map_or(self.measured, |w| w.complete())
+    }
+
+    fn empty(&mut self, model: &SelectableText) -> bool {
+        if !model.text.is_empty() {
+            return false;
+        }
+        if model.windowed.is_some() || self.windowed.is_some() {
+            *self = Self::default();
+        }
+        true
     }
 
     /// Forgets the measurements when what shaped them changed, and splits a new text. True
@@ -193,6 +213,29 @@ impl LongText {
             wrap: model.wrap,
         };
         let long = model.text.len() > WHOLE_TEXT_LIMIT;
+        let same_source = self.windowed.as_ref().map_or_else(
+            || self.key.is_some_and(|old| old.stamp == key.stamp),
+            |w| w.same_source(key),
+        );
+        if let Some(index) = model.window_index() {
+            if !same_source {
+                self.anchor = None;
+                self.last = None;
+            }
+            if self.key.take().is_some() {
+                self.starts.clear();
+                self.heights.clear();
+                self.measured = 0;
+            }
+            self.windowed
+                .get_or_insert_with(Box::default)
+                .sync(key, p, model, index.clone());
+            return true;
+        }
+        let was_active = self.windowed.take().is_some();
+        if was_active {
+            model.save_hit_rows(Vec::new());
+        }
         if self.key == Some(key) {
             return long;
         }
@@ -201,12 +244,17 @@ impl LongText {
             .is_none_or(|k| k.stamp != key.stamp || k.len != key.len);
         if new_text {
             self.starts = if long {
-                paragraphs(&model.text)
+                model.source_index().map_or_else(
+                    || paragraphs(&model.text),
+                    |index| index.paragraphs.iter().map(|p| p.content.start).collect(),
+                )
             } else {
                 Vec::new()
             };
-            self.anchor = None;
-            self.last = None;
+            if !was_active || !same_source {
+                self.anchor = None;
+                self.last = None;
+            }
         }
         self.heights = vec![f64::NAN; self.starts.len()];
         self.measured = 0;
@@ -409,9 +457,10 @@ impl LongText {
         top: f64,
         view_h: f64,
     ) -> Frame {
-        if !valid(width, size, p.scale) || model.text.is_empty() {
+        if !valid(width, size, p.scale) || self.empty(model) {
             return Frame::default();
         }
+        let asked = top;
         let top = if top.is_finite() {
             top
         } else {
@@ -434,6 +483,18 @@ impl LongText {
             );
             let height = f64::from(layout.height()) / scale;
             return Frame { top, height };
+        }
+        if let Some(windowed) = &mut self.windowed {
+            let top = if asked.is_finite() {
+                top
+            } else {
+                self.last.map_or(0.0, |f| f.top)
+            };
+            let f = windowed.frame(p, model, top, view_h, self.last, &mut self.anchor);
+            if view_h > 0.0 {
+                self.last = Some(f);
+            }
+            return f;
         }
         let view = view_h * scale;
         let want = top * scale;
@@ -504,13 +565,16 @@ impl LongText {
         size: f32,
         model: &SelectableText,
     ) -> f64 {
-        if !valid(width, size, p.scale) || model.text.is_empty() {
+        if !valid(width, size, p.scale) || self.empty(model) {
             return 0.0;
         }
         if !self.sync(p, width, face, size, model) {
             return self
                 .frame(p, pal, width, face, size, model, 0.0, 0.0)
                 .height;
+        }
+        if let Some(windowed) = &mut self.windowed {
+            return windowed.exact_height(p, model);
         }
         for i in 0..self.starts.len() {
             self.height(p, model, i);
@@ -524,6 +588,8 @@ impl LongText {
     /// from the top of the text. For a text of at most [`WHOLE_TEXT_LIMIT`] bytes they are
     /// [`lines`](super::lines). A point above or below the text gives its first or last lines;
     /// a `y` that is not a number counts as 0. Nothing for empty text or nonsense geometry.
+    /// With windowed wrapping these are the rows near the pointer, located at the origins
+    /// used by the last draw if the pointer is in its clip.
     #[allow(clippy::too_many_arguments)] // as `lines`, and the height
     pub fn lines_at(
         &mut self,
@@ -535,11 +601,14 @@ impl LongText {
         model: &SelectableText,
         y: f32,
     ) -> Vec<Line> {
-        if !valid(width, size, p.scale) || model.text.is_empty() {
+        if !valid(width, size, p.scale) || self.empty(model) {
             return Vec::new();
         }
         if !self.sync(p, width, face, size, model) {
             return super::lines(p, pal, width, face, size, model);
+        }
+        if let Some(windowed) = &mut self.windowed {
+            return windowed.lines_at(p, model, y);
         }
         let y = if y.is_nan() { 0.0 } else { f64::from(y) };
         let (para, _) = self.find(y * f64::from(p.scale));
@@ -548,6 +617,8 @@ impl LongText {
 
     /// The lines around the caret, for [`SelectableText::set_lines`] before a key: those of
     /// its paragraph and the two neighbours, as [`lines_at`](Self::lines_at) gives them.
+    /// Windowed wrapping returns the caret's row with its adjacent rows and includes a
+    /// successor when available so that a move to the end of the next row keeps its affinity.
     pub fn lines_at_caret(
         &mut self,
         p: &mut Painter,
@@ -557,11 +628,14 @@ impl LongText {
         size: f32,
         model: &SelectableText,
     ) -> Vec<Line> {
-        if !valid(width, size, p.scale) || model.text.is_empty() {
+        if !valid(width, size, p.scale) || self.empty(model) {
             return Vec::new();
         }
         if !self.sync(p, width, face, size, model) {
             return super::lines(p, pal, width, face, size, model);
+        }
+        if let Some(windowed) = &mut self.windowed {
+            return windowed.lines_at_caret(p, model);
         }
         let para = self.para_of(model.caret);
         self.around(p, model, para, true)
@@ -662,11 +736,15 @@ impl LongText {
         focused: bool,
     ) {
         let finite = area.x.is_finite() && area.y.is_finite() && area.h > 0.0;
-        if !finite || !valid(area.w, size, p.scale) || model.text.is_empty() {
+        if !finite || !valid(area.w, size, p.scale) || self.empty(model) {
             return;
         }
         if !self.sync(p, area.w, face, size, model) {
             super::draw(p, pal, area, face, size, model, focused);
+            return;
+        }
+        if let Some(windowed) = &mut self.windowed {
+            windowed.draw(p, pal, area, model, focused);
             return;
         }
         let old = p.clip(area);

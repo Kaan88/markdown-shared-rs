@@ -48,6 +48,7 @@ impl Gfx {
         let mut engine = TextEngine::new(2 << 20);
         engine.set_subpixel(crate::platform::subpixel_order());
         Gfx {
+            context_id: Self::next_context_id(),
             fonts: fonts.font_context(),
             fixed: Some(fonts.families()),
             layouts: LayoutContext::new(),
