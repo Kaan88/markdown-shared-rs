@@ -423,6 +423,29 @@ fn repeats_of_the_choosing_letter_space_and_enter_do_not_edit_after_dismissal() 
 }
 
 #[test]
+fn repeats_of_the_stock_menu_choosing_key_keep_the_text_selected() {
+    for (key, typed, inserted) in [(KeyName::Enter, "\r", "\n"), (KeyName::Space, " ", " ")] {
+        let mut r = Rig::new("abc");
+        assert_eq!(r.key(KeyName::F(10), shift()), Outcome::Redraw);
+        assert_eq!(r.key(KeyName::End, none()), Outcome::Redraw);
+        assert_eq!(r.a.menu().unwrap().menu(0).unwrap().hover, Some(5));
+        let send = |r: &mut Rig, repeat| {
+            r.a.key_with_repeat(&mut r.gfx, r.area, &key, none(), Some(typed), repeat)
+        };
+        assert_eq!(send(&mut r, false), Outcome::Redraw);
+        assert!(!r.a.menu_open());
+        assert_eq!(r.a.selection(), 0..3);
+        for _ in 0..3 {
+            assert_eq!(send(&mut r, true), Outcome::Taken, "held {key:?}");
+        }
+        assert_eq!(r.a.text(), "abc");
+        assert_eq!(r.a.selection(), 0..3);
+        assert_eq!(send(&mut r, false), Outcome::Edited);
+        assert_eq!(r.a.text(), inserted);
+    }
+}
+
+#[test]
 fn another_held_key_can_repeat_but_only_a_fresh_key_ends_menu_repeat_suppression() {
     let mut r = Rig::new("abc");
     r.a.set_caret(3);

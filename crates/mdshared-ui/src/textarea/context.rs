@@ -273,7 +273,7 @@ impl Popup {
 
     pub(super) fn wheel(&mut self, (x, y): (f32, f32), dy: f32) -> bool {
         match self {
-            Self::Stock(menu) => menu.wheel(x, y, dy),
+            Self::Stock(menu) => menu.wheel(x, y, -dy),
             Self::Flat(menu) => menu.route_wheel(x, y, -dy).changed,
             Self::Tree(menu) => menu.route_wheel(x, y, -dy).changed,
         }
