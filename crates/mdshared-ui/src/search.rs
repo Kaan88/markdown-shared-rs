@@ -437,6 +437,15 @@ enum Over {
     Bar,
 }
 
+/// Which lines were shortened or hidden in the last drawing of a result.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Cut {
+    /// The title did not fit.
+    pub title: bool,
+    /// The detail did not fit.
+    pub detail: bool,
+}
+
 /// The title-row search's text, results and open list. See the [module](self).
 pub struct Search {
     field: FramedField,
@@ -445,6 +454,7 @@ pub struct Search {
     width: f32,
     groups: Vec<(u8, String)>,
     results: Vec<Found>,
+    cuts: Vec<Option<Cut>>,
     empty: Option<Empty>,
     footer: Option<Footer>,
     /// Group headings in capitals: see [`Search::with_caps_headings`].
@@ -514,6 +524,7 @@ impl Search {
             width: WIDTH,
             groups: Vec::new(),
             results: Vec::new(),
+            cuts: Vec::new(),
             empty: None,
             footer: None,
             caps_headings: false,
@@ -705,6 +716,7 @@ impl Search {
     pub fn set_results(&mut self, mut results: Vec<Found>) {
         results.truncate(MAX_RESULTS);
         self.results = results;
+        self.cuts.clear();
         self.results_version += 1;
         self.rebuild();
         self.current = if self.results.is_empty() {
@@ -855,6 +867,41 @@ impl Search {
     /// How many rows the last draw laid out and drew.
     pub fn drawn_rows(&self) -> usize {
         self.drawn
+    }
+
+    /// The lines cut in the last drawing of visible result `i`, and its complete text. Returns
+    /// `None` before drawing, after replacing results, or when the row was off screen.
+    pub fn cut(&self, i: usize) -> Option<(Cut, &str, &str)> {
+        let cut = self.cuts.get(i).copied().flatten()?;
+        let found = self.results.get(i)?;
+        Some((cut, &found.title, &found.detail))
+    }
+
+    /// The hovered row's tooltip candidate, or the keyboard-current row's when no row is
+    /// hovered. Call after drawing, pass it to `Tooltip::hover`, and draw the shown text with
+    /// `Bubble::tip_wrapped`. The caller owns the timing, redrawing and keyboard focus.
+    pub fn cut_tooltip(&self) -> Option<crate::tooltip::Over<usize>> {
+        if !self.open {
+            return None;
+        }
+        let i = match self.over {
+            Over::Row(i) | Over::Action(i, _) => i,
+            _ => self.current?,
+        };
+        let (cut, title, detail) = self.cut(i)?;
+        if !cut.title && !cut.detail {
+            return None;
+        }
+        let text = if detail.is_empty() {
+            title.to_string()
+        } else {
+            format!("{title}\n{detail}")
+        };
+        Some(crate::tooltip::Over {
+            key: i,
+            text,
+            anchor: self.row_rect(i)?,
+        })
     }
 
     /// Where result `i`'s row is at the current scroll, whether or not it is in view. `None`

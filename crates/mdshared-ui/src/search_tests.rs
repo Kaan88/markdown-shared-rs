@@ -36,6 +36,130 @@ thread_local! {
     static GFX: RefCell<Gfx> = RefCell::new(Gfx::new());
 }
 
+#[test]
+fn reporting_cut_keeps_marked_title_pixels_unchanged() {
+    for scale in [1.0, 1.5] {
+        for max in [0.0, 40.0, 300.0] {
+            let mut old = Bitmap::new(600, 100);
+            let mut new = Bitmap::new(600, 100);
+            let mut gfx = Gfx::new();
+            let label = "A marked search title that may be cut";
+            let marks = [0, 2, 3, 10];
+            {
+                let mut p = Painter::new(&mut old, &mut gfx, scale);
+                let mut x = 5.0;
+                let end = x + max;
+                let mut run = String::new();
+                let mut hi = false;
+                let mut at = 0;
+                let flush = |p: &mut Painter, run: &mut String, hi: bool, x: &mut f32| {
+                    if !run.is_empty() && end - *x > 0.0 {
+                        *x += p.text(
+                            if hi { Face::Semibold } else { Face::Ui },
+                            13.5,
+                            *x,
+                            20.0,
+                            run,
+                            LIGHT.text,
+                            end - *x,
+                        );
+                    }
+                    run.clear();
+                };
+                for (i, ch) in label.chars().enumerate() {
+                    let next = marks.get(at) == Some(&(i as u32));
+                    if next {
+                        at += 1;
+                    }
+                    if next != hi {
+                        flush(&mut p, &mut run, hi, &mut x);
+                        hi = next;
+                    }
+                    run.push(ch);
+                }
+                flush(&mut p, &mut run, hi, &mut x);
+            }
+            {
+                let mut p = Painter::new(&mut new, &mut gfx, scale);
+                crate::palette::draw_marked_with_cut(
+                    &mut p,
+                    5.0,
+                    20.0,
+                    label,
+                    &marks,
+                    max,
+                    (Face::Ui, 13.5, LIGHT.text),
+                    (Face::Semibold, LIGHT.text),
+                );
+            }
+            assert_eq!(old.pixels, new.pixels);
+        }
+    }
+}
+
+#[test]
+fn cut_results_offer_the_whole_text_for_the_hovered_or_current_row() {
+    for scale in [1.0, 1.5] {
+        let mut s = Search::default().with_width(400.0);
+        let long = "A very long result title ".repeat(20);
+        let detail = "A very long detail ".repeat(20);
+        s.set_results(vec![
+            Found::new(1, 0, &long).detail("short").marks(vec![0, 1, 4]),
+            Found::new(2, 0, "short").detail(&detail),
+            Found::new(3, 0, "short").detail("short"),
+        ]);
+        s.open(FIELD, WIN);
+        assert!(s.cut(0).is_none());
+        let mut bmp = Bitmap::new((900.0 * scale) as u32, (600.0 * scale) as u32);
+        let mut gfx = Gfx::new();
+        let mut draw = |s: &mut Search| {
+            let mut p = Painter::new(&mut bmp, &mut gfx, scale);
+            draw_search_list(&mut p, &LIGHT, s, FIELD, WIN, &mut |_, _, _| false);
+        };
+        draw(&mut s);
+        assert_eq!(
+            s.cut(0),
+            Some((
+                Cut {
+                    title: true,
+                    detail: false
+                },
+                long.as_str(),
+                "short"
+            ))
+        );
+        let tip = s.cut_tooltip().unwrap();
+        assert_eq!(tip.key, 0);
+        assert_eq!(tip.text, format!("{long}\nshort"));
+        let now = crate::anim::Clock::now(&crate::anim::ManualClock::new());
+        let mut tooltip = crate::tooltip::Tooltip::new().with_delay(std::time::Duration::ZERO);
+        tooltip.hover(now, Some(tip));
+        assert!(tooltip.tick(now));
+        assert_eq!(tooltip.shown().unwrap().text, format!("{long}\nshort"));
+        assert!(s.close());
+        assert!(s.cut_tooltip().is_none());
+        s.open(FIELD, WIN);
+        draw(&mut s);
+        let row = s.row_rect(1).unwrap();
+        let _ = s.route_pointer(row.x + 20.0, row.cy());
+        draw(&mut s);
+        assert_eq!(
+            s.cut(1).unwrap().0,
+            Cut {
+                title: false,
+                detail: true
+            }
+        );
+        assert_eq!(s.cut_tooltip().unwrap().text, format!("short\n{detail}"));
+        let row = s.row_rect(2).unwrap();
+        let _ = s.route_pointer(row.x + 20.0, row.cy());
+        draw(&mut s);
+        assert!(s.cut_tooltip().is_none());
+        s.set_results(vec![]);
+        assert!(s.cut(0).is_none());
+    }
+}
+
 /// Lays `s` out under [`FIELD`] in [`WIN`] at scale 1.
 pub(super) fn lay(s: &mut Search) {
     lay_at(s, FIELD, WIN, 1.0);
