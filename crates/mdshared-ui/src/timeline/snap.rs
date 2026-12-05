@@ -54,7 +54,7 @@ impl SnapMotion {
 }
 
 impl<K: Clone + Eq + Hash> Timeline<K> {
-    /// If a snap is still on its way, direct input starts from the frame the person saw.
+    /// The last drawn position, when a snap is still on its way to its target.
     pub(super) fn interrupted_snap_offset(&self) -> Option<f64> {
         if !self.snap_motion.active {
             return None;
@@ -64,33 +64,67 @@ impl<K: Clone + Eq + Hash> Timeline<K> {
         (shown.is_finite() && shown != f64::from(self.scroll.offset().0 as f32)).then_some(shown)
     }
 
+    /// Reports and clears scrolling done by [`Self::press`], [`Self::set_points`],
+    /// [`Self::select`] or [`Self::select_key`]. With snapping enabled, redraw if this
+    /// returns `true` even when the call's own result only reports a hit or selection.
+    /// The flag stays set until it is read or snapping is turned off.
+    pub fn take_scrolled(&mut self) -> bool {
+        std::mem::take(&mut self.scrolled)
+    }
+
+    pub(super) fn record_scroll(&mut self, before: f64) {
+        self.scrolled |= self.snap_to_columns && self.scroll.offset().0 != before;
+    }
+
+    pub(super) fn snap_pending_wheel(&mut self) -> bool {
+        self.wheel_start.take().is_some() && self.snap_scroll(None)
+    }
+
     pub(super) fn snap_scroll(&mut self, wheel_start: Option<f64>) -> bool {
         let width = f64::from(self.column_w);
         if width <= 0.0 {
             return false;
         }
-        let target = self.snap_target(width, wheel_start);
+        let target = self.snap_target(width, self.scroll.offset().0, wheel_start);
         self.snap_to(target)
     }
 
-    /// Keep the newly revealed column whole. The first usable edge puts its right end inside
-    /// the view. The last usable edge is its left end. The scroll limit can also be an edge.
-    pub(super) fn snap_revealed(&mut self, rows: Rows, i: usize) -> bool {
+    pub(super) fn reveal_with(&mut self, rows: Rows, i: usize) -> bool {
+        if rows.row_h.is_nan() || rows.row_h <= 0.0 || rows.view.is_nan() || rows.view <= 0.0 {
+            return self.snap_pending_wheel();
+        }
+        let to = f64::from(rows.reveal(i));
+        if self.snap_to_columns
+            && (self.wheel_start.take().is_some() || to != self.scroll.offset().0)
+        {
+            self.snap_revealed(rows, i, to)
+        } else {
+            self.page_to(to)
+        }
+    }
+
+    /// Project the ordinary reveal onto resting places, keeping the selected column in view.
+    /// For a narrow view only the column's left edge or the scroll limit can show the column.
+    fn snap_revealed(&mut self, rows: Rows, i: usize, to: f64) -> bool {
         let (width, view) = (f64::from(rows.row_h), f64::from(rows.view));
-        if !(width.is_finite() && width > 0.0 && view.is_finite() && view >= width) {
-            return false;
+        if !(width.is_finite() && view.is_finite()) {
+            return self.snap_scroll(None);
         }
         let left = i as f64 * width;
-        let first = ((left + width - view) / width).ceil().max(0.0) * width;
+        let right = left + width;
         let max = self.scroll.max().0;
-        let target = self
-            .snap_target(width, None)
-            .clamp(first.min(left).min(max), left.min(max));
-        self.snap_to(target)
+        let left = left.min(max);
+        let (first, last) = if view < width {
+            (left, if max < right { max } else { left })
+        } else {
+            let first = ((right - view) / width).ceil().max(0.0) * width;
+            (first.min(left), left)
+        };
+        let nearest = self.snap_target(width, to.clamp(0.0, max), None);
+        self.snap_to(nearest.clamp(first, last))
     }
 
-    fn snap_target(&self, width: f64, wheel_start: Option<f64>) -> f64 {
-        let offset = self.scroll.offset().0;
+    fn snap_target(&self, width: f64, offset: f64, wheel_start: Option<f64>) -> f64 {
         let lower = (offset / width).floor() * width;
         let upper = (lower + width).min(self.scroll.max().0);
         let nearest = if offset - lower < upper - offset {

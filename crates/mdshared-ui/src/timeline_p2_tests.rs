@@ -257,7 +257,7 @@ fn deferred_content_uses_the_same_clip_and_parts_as_content_drawn_in_the_callbac
     let wash = Rect::new(0.0, 0.0, l.area.right() + MARGIN, l.area.bottom() + MARGIN);
     let ink = [23, 84, 132];
 
-    for scale in [1.0, 1.5] {
+    for scale in [1.0, 1.25, 1.5] {
         let mut called = Vec::new();
         let mut in_callback = None;
         let immediate = frame_at(&l, scale, |p| {

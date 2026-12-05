@@ -33,7 +33,8 @@ call with the default fill draw the same pixels.
 
 The headless tests compare both default draw calls with the original renderer, check the
 optional fill, compare actual title pixels with their expected elision, and compare in-callback
-and deferred drawing under an outer clip. The tests exercise scales 1 and 1.5. The
+and deferred drawing under an outer clip. The tests exercise scales 1 and 1.5, with the clip
+also tested at 1.25. The
 `timeline_p2_sheet` test writes light and dark specimens at both scales.
 
 On Windows with Rust 1.99.1, the release Timeline tests passed 84 with default features
