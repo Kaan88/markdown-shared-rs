@@ -247,13 +247,16 @@ fn draw_row(
     }
     // The right side: the actions (or the reason), and the Enter keycap on the current row.
     let mut right = r.right() - s.right_inset();
+    if s.action_column && !enabled {
+        right -= s.keycap_w + 6.0;
+    }
     if enabled {
         let shown = s.shown_actions(i);
         for (k, action) in f.actions.iter().enumerate().take(shown) {
             if let Some(b) = s.action_rect(i, k) {
                 let held = matches!(s.held, super::Held::Action(j, l, _, _) if j == i && l == k);
                 let hot = matches!(s.over, Over::Action(j, l) if j == i && l == k);
-                let focus = current && s.action == k && s.action > 0;
+                let focus = current && s.action == k && (s.action > 0 || s.primary_focus);
                 draw_button(
                     p,
                     pal,
