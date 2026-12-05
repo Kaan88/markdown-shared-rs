@@ -77,6 +77,7 @@ requests adding different features do not touch the same lines.
 - [html-md-rich-text-paste.md](features/html-md-rich-text-paste.md): Rich text pasted as Markdown (`html_md`, `clipboard_html`)
 - [i14-signed-run-records.md](features/i14-signed-run-records.md): Signed run records: undo acts only on a record this account wrote (`runs`, `moves`)
 - [i14-undo-folder-link-refused.md](features/i14-undo-folder-link-refused.md): Undo of an unsigned run holds the library folder from before its plan, and on Unix refuses a link under a folder's name (review A1, A2)
+- [k-appmenu-textarea-context-menu.md](features/k-appmenu-textarea-context-menu.md): App commands in the text area's context menu (`ContextSection`, `ContextMenu`)
 - [k-caret-textarea-caret-height.md](features/k-caret-textarea-caret-height.md): The text area's caret as tall as the text, not the line, when the caller sets a line height
 - [k-ib-infobar-side-actions.md](features/k-ib-infobar-side-actions.md): InfoBar actions in a column beside a message of several lines, opt in (`InfoBar::side_actions`)
 - [k-italic-synthetic-slant.md](features/k-italic-synthetic-slant.md): K-italic: italic text leans, a real italic face when the family has one, parley's synthetic slant (advances unchanged) when it does not

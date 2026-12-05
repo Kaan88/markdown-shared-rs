@@ -313,6 +313,7 @@ of them in a window yet**.
 | K-more | **Full menu items in a settings row's "…" menu, or the press reported** (`RowControls::more_items_full`, `more_reported`) | done; merged in #188 (`755a042`) |
 | K-link | **Link values in a property grid** (`PropGrid::link_row`, `set_link`, `link_at`, `take_link_click`) | done; merged in #189 (`1ccac9e`) |
 | K-tamenu | **The text area's open edit menu for the caller** (`TextArea::menu`, `menu_mut`) | done; merged in #190 (`e099826`) |
+| K-appmenu | **App items in the text area's context menu** (mdmail ask 1): sections around the six edit commands, with an option for the app to handle individual edit commands | implemented on `feat/textarea-app-menu` ([feature](features/k-appmenu-textarea-context-menu.md)) |
 | K-route | **Dropdown and menu button routed in one call** (`Dropdown::input_event`, `MenuButton::input_event`, `dropdown::InputOutcome`; `host`) | done; merged in #191 (`752c30a`) |
 | K-menukey | **The Menu/Apps key** (`host::Event::MenuKey`, `keys::is_menu_key`, `keys::opens_context_menu`); text fields and the text area open their edit menu on it as on Shift+F10 | done; merged in #192 (`d95af31`) |
 | K-steps | **Stable undo step ids** on `TextArea`, `TextField` and `FramedField` (`StepId`, `undo_head`, `redo_head`, `open_undo_step`, `end_undo_step`, opt-in `take_undo_events`); mdmail ask 4 of 2026-12-04. Left: the settings form's, the palette's and the menu filter's fields do not report | done; PR #221 (open); draws nothing, so no specimen |

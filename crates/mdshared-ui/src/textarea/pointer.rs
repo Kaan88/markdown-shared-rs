@@ -79,8 +79,9 @@ impl PointerState {
 }
 
 impl TextArea {
-    /// A primary (left) press at `at`. In the open menu it chooses an item, and outside it closes
-    /// it and goes no further. On the text it places the caret (with Shift, extends the
+    /// A primary (left) press at `at`. The stock menu chooses on press. A configured menu
+    /// takes the press and waits for release. A press outside either menu closes it and goes
+    /// no further. On the text it places the caret (with Shift, extends the
     /// selection), selects a word on a double press and a paragraph on a triple one, drops a
     /// preedit, and answers [`Outcome::Focus`]; on a scrollbar it grabs the thumb or pages
     /// toward the press ([`Outcome::Redraw`]). Elsewhere it ends a drag and answers
@@ -95,7 +96,15 @@ impl TextArea {
     ) -> Outcome {
         self.pointer.last_at = Some(at);
         if let Some(menu) = &mut self.menu {
-            let outcome = menu.click(at.0, at.1);
+            if menu.configured() {
+                return if menu.contains(at) {
+                    Outcome::Taken
+                } else {
+                    self.close_menu();
+                    Outcome::Redraw
+                };
+            }
+            let outcome = menu.click(at);
             return self.menu_outcome(outcome);
         }
         let Some(geo) = self.geo(area) else {
@@ -207,7 +216,7 @@ impl TextArea {
     ) -> Outcome {
         self.pointer.last_at = Some(at);
         if let Some(menu) = &mut self.menu {
-            return changed(menu.pointer(at.0, at.1, now));
+            return changed(menu.pointer(at, now));
         }
         let Some(mut held) = self.pointer.held else {
             return Outcome::Unused;
@@ -246,9 +255,15 @@ impl TextArea {
 
     /// The primary button went up at `at`: ends a held press there, extending the selection to
     /// `at` first. The run of clicks goes on, so the next press can be a double press. An open
-    /// menu takes the release.
+    /// menu takes the release. A configured menu chooses the enabled row under the release
+    /// point, if any. A release outside the menu leaves it open.
     pub fn release(&mut self, gfx: &mut Gfx, area: Area, at: (f32, f32), now: Instant) -> Outcome {
-        if self.menu.is_some() {
+        if let Some(menu) = &mut self.menu {
+            if menu.configured() && menu.contains(at) {
+                self.pointer.last_at = Some(at);
+                let outcome = menu.click(at);
+                return self.menu_outcome(outcome);
+            }
             return Outcome::Taken;
         }
         if self.pointer.held.is_none() {
@@ -275,7 +290,7 @@ impl TextArea {
         (dx, dy): (f32, f32),
     ) -> Outcome {
         if let Some(menu) = &mut self.menu {
-            return changed(menu.wheel(at.0, at.1, dy));
+            return changed(menu.wheel(at, dy));
         }
         let Some(geo) = self.geo(area) else {
             return Outcome::Unused;

@@ -13,7 +13,7 @@ use crate::gfx::{Gfx, Rect};
 impl TextArea {
     /// The caret's rectangle in the area, logical px, at the current scroll: one pixel wide.
     /// This is the one rectangle the caret is drawn as, the input method's candidate window
-    /// and the Shift+F10 menu are placed by, and [`draw`](TextArea::draw) returns.
+    /// and the stock Shift+F10 menu are placed by, and [`draw`](TextArea::draw) returns.
     ///
     /// Its height and place, in the order that decides them:
     ///
@@ -154,6 +154,28 @@ impl TextArea {
             moved |= self.scroll.x != before;
         }
         moved
+    }
+
+    /// The UTF-8 byte offset under `at`, measured in logical pixels as for a right press.
+    /// Within the area, a point past a line lands at its nearest end and one below the
+    /// text lands at the end of the text. Over a scrollbar this gives the text offset under
+    /// its track. Returns `None` outside the area, for an invalid point or if the area
+    /// cannot show text.
+    ///
+    /// Use this to find the word before building the menu for a right press. It uses the
+    /// same layout as the press and may fill layout caches. The text, caret, selection,
+    /// scroll, menu and undo state are left alone.
+    pub fn hit_test(&mut self, gfx: &mut Gfx, area: Area, at: (f32, f32)) -> Option<usize> {
+        if !(at.0.is_finite() && at.1.is_finite() && area.rect.contains(at.0, at.1)) {
+            return None;
+        }
+        let geo = self.geo(area)?;
+        let (scroll, reveal) = (self.scroll, self.reveal);
+        self.settle(gfx, &geo);
+        let (offset, _) = self.hit_point(gfx, &geo, at);
+        self.scroll = scroll;
+        self.reveal = reveal;
+        Some(offset)
     }
 
     /// The byte and side under the point `(x, y)` of the area: above the text its start, below

@@ -21,4 +21,4 @@ let bounds = area.edit_menu_bounds(); // as before, for damage
 - `draw_menu` is unchanged and is the menu's `Cascade::draw_in`; drawing through `menu_mut` with `draw_in` gives the same pixels (tested, light at 1x and dark at 1.5x).
 - The area still owns the menu: it opens it on a right press or Shift+F10, routes keys and the pointer to it, and closes it. The caller only places and draws it.
 - The shadow's strength comes from the menu's `Look` (`TextArea::menu_look`) and the process-wide `gfx::set_shadow_scale`, as for every other menu.
-- Not covered: items of the caller's own in this menu (use `context_menu` and `apply_menu` with a menu of your own for that).
+- For app commands in TextArea's popup, see [configured context menus](k-appmenu-textarea-context-menu.md). These typed accessors expose the stock cascade.

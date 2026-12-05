@@ -93,7 +93,7 @@ use std::time::{Duration, Instant};
 use crate::anim::{Animator, AsId, fluent, pop};
 use crate::gfx::{Painter, Rect};
 use crate::keys::{KeyName, Mods};
-use crate::menu::{Around, Item, Look, MENU_DROP, Menu};
+use crate::menu::{AccessMatch, Around, Item, Look, MENU_DROP, Menu};
 use crate::theme::Palette;
 
 #[path = "submenu_marks.rs"]
@@ -951,6 +951,50 @@ impl<T: Clone> Cascade<T> {
         self.key_typed(key, Mods::default(), None, false)
     }
 
+    /// For an editor's context menu. Activation follows the current highlight even if a
+    /// submenu is waiting to close, and shared access keys cycle until the user chooses.
+    /// An activation key that finds nothing leaves the pending pointer action in place.
+    pub(crate) fn context_key(&mut self, key: &KeyName) -> Outcome<T> {
+        let level = self.focus;
+        let outcome = match key {
+            KeyName::Char(c) => {
+                let matched = self.menus[level].cycle_access_key(*c);
+                self.choose_access(level, matched)
+            }
+            KeyName::Enter | KeyName::Space => self.activate_highlight(level),
+            _ => return self.key(key),
+        };
+        if matches!(outcome, Outcome::Changed | Outcome::Chosen(_)) {
+            self.pending = None;
+        }
+        outcome
+    }
+
+    fn activate_highlight(&mut self, level: usize) -> Outcome<T> {
+        match self.menus[level].hover {
+            None => Outcome::Nothing,
+            Some(_) => self
+                .enter(level)
+                .unwrap_or_else(|| self.choose(level).map_or(Outcome::Nothing, Outcome::Chosen)),
+        }
+    }
+
+    /// Acts on an access key after its menu has moved the highlight.
+    fn choose_access(&mut self, level: usize, matched: Option<AccessMatch<T>>) -> Outcome<T> {
+        let Some(matched) = matched else {
+            return Outcome::Ignored;
+        };
+        if self.path.get(level) != self.menus[level].hover.as_ref() {
+            self.close_after(level);
+        }
+        match matched {
+            AccessMatch::Unique(id) => self
+                .enter(level)
+                .unwrap_or_else(|| Outcome::Chosen(self.choose(level).unwrap_or(id))),
+            AccessMatch::Highlighted => Outcome::Changed,
+        }
+    }
+
     /// [`key`](Self::key) for a cascade with a filtered level ([`Cascade::root_filter`],
     /// [`MarkedNode::with_filter`]): `mods` are the modifiers held, `typed` the text the key
     /// produced and `repeat` the event's repeat flag, as [`Menu::filter_key`] takes them. With
@@ -1000,12 +1044,7 @@ impl<T: Clone> Cascade<T> {
                 Outcome::Changed
             }
             KeyName::Right => self.enter(k).unwrap_or(Outcome::Ignored),
-            KeyName::Enter | KeyName::Space => match self.menus[k].hover {
-                None => Outcome::Nothing,
-                Some(_) => self
-                    .enter(k)
-                    .unwrap_or_else(|| self.choose(k).map_or(Outcome::Nothing, Outcome::Chosen)),
-            },
+            KeyName::Enter | KeyName::Space => self.activate_highlight(k),
             KeyName::Left if self.keys_cancel_wait && self.menus.len() > 1 => {
                 self.close_after(self.menus.len() - 2);
                 self.hold_path(self.menus.len() - 1);
@@ -1023,16 +1062,10 @@ impl<T: Clone> Cascade<T> {
                 Outcome::Changed
             }
             KeyName::Escape => Outcome::Close,
-            KeyName::Char(c) => match self.menus[k].access_key(*c) {
-                Some(id) => {
-                    if self.path.get(k) != self.menus[k].hover.as_ref() {
-                        self.close_after(k);
-                    }
-                    self.enter(k)
-                        .unwrap_or_else(|| Outcome::Chosen(self.choose(k).unwrap_or(id)))
-                }
-                None => Outcome::Ignored,
-            },
+            KeyName::Char(c) => {
+                let matched = self.menus[k].access_key(*c).map(AccessMatch::Unique);
+                self.choose_access(k, matched)
+            }
             _ => Outcome::Ignored,
         }
     }

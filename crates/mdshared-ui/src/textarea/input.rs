@@ -3,8 +3,9 @@
 
 use std::time::Instant;
 
+use super::context::{Choice, Popup};
 use super::nav::Nav;
-use super::{Area, MAX_PASTE_BYTES, MenuAction, Outcome, TabKey, TextArea};
+use super::{Area, ContextMenu, MAX_PASTE_BYTES, MenuAction, Outcome, TabKey, TextArea};
 use crate::cursor::Cursor;
 use crate::gfx::{Gfx, Painter, Rect};
 use crate::keys::{KeyName, Mods};
@@ -17,7 +18,9 @@ impl TextArea {
     /// A key, for the area that has the keyboard: see the [module](super) for what each does.
     /// `typed` is the text the key produced. An open menu takes every key first (its own: Up,
     /// Down, Enter, Escape, an access key; the rest it drops). The keys the area does not use
-    /// come back [`Outcome::Unused`].
+    /// come back [`Outcome::Unused`]. When a configured menu is open, drop repeated Enter,
+    /// Space and letter keys before calling this method, or use
+    /// [`key_with_repeat`](Self::key_with_repeat) to pass through the repeat flag.
     pub fn key(
         &mut self,
         gfx: &mut Gfx,
@@ -27,6 +30,27 @@ impl TextArea {
         typed: Option<&str>,
     ) -> Outcome {
         self.key_with(gfx, area, key, mods, typed, &mut SystemClipboard)
+    }
+
+    /// Routes a key as [`key`](Self::key) does, with the event's repeat flag. An open
+    /// configured menu consumes repeated Enter, Space and letter keys without acting on them.
+    /// Repeated navigation and ordinary text editing still work.
+    pub fn key_with_repeat(
+        &mut self,
+        gfx: &mut Gfx,
+        area: Area,
+        key: &KeyName,
+        mods: Mods,
+        typed: Option<&str>,
+        repeat: bool,
+    ) -> Outcome {
+        if repeat
+            && matches!(key, KeyName::Enter | KeyName::Space | KeyName::Char(_))
+            && self.menu.as_ref().is_some_and(Popup::configured)
+        {
+            return Outcome::Taken;
+        }
+        self.key(gfx, area, key, mods, typed)
     }
 
     pub(super) fn key_with(
@@ -39,11 +63,15 @@ impl TextArea {
         clip: &mut impl Clipboard,
     ) -> Outcome {
         if let Some(menu) = &mut self.menu {
-            let outcome = menu.key(key);
+            let outcome = menu.key(key, mods);
             return self.menu_outcome_with(outcome, clip);
         }
         let geo = self.geo(area);
         if *key == KeyName::F(10) && mods.shift && !mods.ctrl && !mods.control && !mods.alt {
+            if self.context_menu.is_some() {
+                let at = (area.rect.x + 16.0, area.rect.y + 16.0);
+                return self.open_context_menu_at_with(at, clip);
+            }
             self.pointer.cancel();
             let at = match &geo {
                 Some(geo) => {
@@ -296,8 +324,11 @@ impl TextArea {
 
     /// A secondary (right) press at `at`. On the area it ends a drag, moves the caret to the
     /// press when it is outside the selection, and opens the edit menu there
-    /// ([`Outcome::Focus`]). A menu open before is closed first; a right press elsewhere then
-    /// answers [`Outcome::Redraw`], and with no menu open [`Outcome::Unused`].
+    /// ([`Outcome::Focus`]). The stock menu closes first and answers [`Outcome::Redraw`] when
+    /// closed by a press off the area. A configured menu takes a press inside it. Outside it
+    /// closes and the press goes on to its target, answering [`Outcome::Unused`] off the area.
+    /// In that case repaint the old [`edit_menu_bounds`](Self::edit_menu_bounds) if placed.
+    /// With `host`, [`on_event`](Self::on_event) takes care of that damage.
     pub fn secondary_press(&mut self, gfx: &mut Gfx, area: Area, at: (f32, f32)) -> Outcome {
         self.secondary_press_with(gfx, area, at, &mut SystemClipboard)
     }
@@ -310,11 +341,18 @@ impl TextArea {
         clip: &mut impl Clipboard,
     ) -> Outcome {
         self.pointer.last_at = Some(at);
-        let was_open = self.menu.take().is_some();
+        if self
+            .menu
+            .as_ref()
+            .is_some_and(|m| m.configured() && m.contains(at))
+        {
+            return Outcome::Taken;
+        }
+        let stock_was_open = matches!(self.menu.take(), Some(Popup::Stock(_)));
         self.pointer.cancel();
         let inside = at.0.is_finite() && at.1.is_finite() && area.rect.contains(at.0, at.1);
         let Some(geo) = self.geo(area).filter(|_| inside) else {
-            return if was_open {
+            return if stock_was_open {
                 Outcome::Redraw
             } else {
                 Outcome::Unused
@@ -327,8 +365,12 @@ impl TextArea {
             self.set_selection(hit, hit);
             self.affinity = affinity;
         }
-        self.set_preedit(None);
-        self.open_menu_with(at, clip);
+        if self.context_menu.is_some() {
+            self.open_context_menu_at_with(at, clip);
+        } else {
+            self.set_preedit(None);
+            self.open_menu_with(at, clip);
+        }
         Outcome::Focus
     }
 
@@ -362,7 +404,7 @@ impl TextArea {
     /// wake-up.
     pub fn deadline(&self) -> Option<Instant> {
         let drag = self.pointer.deadline();
-        let menu = self.menu.as_ref().and_then(|m| m.deadline());
+        let menu = self.menu.as_ref().and_then(Popup::deadline);
         match (drag, menu) {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),
@@ -414,23 +456,60 @@ impl TextArea {
     /// of its own (and passes the chosen one to [`apply_menu`](Self::apply_menu)): Undo, Redo,
     /// Cut, Copy, Paste and Select all, worded as the area was told.
     pub fn context_menu(&self) -> Vec<Item<MenuAction>> {
-        self.context_menu_with(&mut SystemClipboard)
+        self.context_menu_with(&mut SystemClipboard, false)
     }
 
-    fn context_menu_with(&self, clip: &mut impl Clipboard) -> Vec<Item<MenuAction>> {
-        use crate::textfield::ContextAction as C;
+    fn context_menu_with(
+        &self,
+        clip: &mut impl Clipboard,
+        configured: bool,
+    ) -> Vec<Item<MenuAction>> {
+        use crate::textfield::{ContextAction as C, EditLabels};
         let editable = !self.read_only;
         let sel = self.has_selection();
-        let word = |a| self.labels.label(a).to_owned();
+        let english = EditLabels::ENGLISH;
+        let labels = self.labels.as_ref().unwrap_or(&english);
+        let word = |action, mnemonic: &'static str| {
+            if configured && self.labels.is_none() {
+                mnemonic
+            } else {
+                labels.label(action)
+            }
+        };
+        let (undo, redo) = self
+            .undo_words
+            .as_ref()
+            .map(|(undo, redo)| (undo.as_ref(), redo.as_ref()))
+            .unwrap_or(if configured {
+                ("&Undo", "&Redo")
+            } else {
+                ("Undo", "Redo")
+            });
+        let hint = |text| if configured { text } else { "" };
+        let redo_shortcut = if cfg!(target_os = "macos") {
+            "Ctrl+Shift+Z"
+        } else {
+            "Ctrl+Y"
+        };
         vec![
-            Item::new(MenuAction::Undo, self.undo_words.0.as_ref()).enabled(self.can_undo()),
-            Item::new(MenuAction::Redo, self.undo_words.1.as_ref()).enabled(self.can_redo()),
-            Item::new(MenuAction::Cut, word(C::Cut))
+            Item::new(MenuAction::Undo, undo)
+                .hint(hint("Ctrl+Z"))
+                .enabled(self.can_undo()),
+            Item::new(MenuAction::Redo, redo)
+                .hint(hint(redo_shortcut))
+                .enabled(self.can_redo()),
+            Item::new(MenuAction::Cut, word(C::Cut, "Cu&t"))
+                .hint(hint("Ctrl+X"))
                 .enabled(editable && sel)
                 .sep(),
-            Item::new(MenuAction::Copy, word(C::Copy)).enabled(sel),
-            Item::new(MenuAction::Paste, word(C::Paste)).enabled(editable && clip.may_have_text()),
-            Item::new(MenuAction::SelectAll, word(C::SelectAll))
+            Item::new(MenuAction::Copy, word(C::Copy, "&Copy"))
+                .hint(hint("Ctrl+C"))
+                .enabled(sel),
+            Item::new(MenuAction::Paste, word(C::Paste, "&Paste"))
+                .hint(hint("Ctrl+V"))
+                .enabled(editable && clip.may_have_text()),
+            Item::new(MenuAction::SelectAll, word(C::SelectAll, "Select &all"))
+                .hint(hint("Ctrl+A"))
                 .enabled(!self.is_empty())
                 .sep(),
         ]
@@ -457,31 +536,68 @@ impl TextArea {
         }
     }
 
-    fn open_menu_with(&mut self, at: (f32, f32), clip: &mut impl Clipboard) {
-        let nodes = self
-            .context_menu_with(clip)
-            .into_iter()
-            .map(Into::into)
-            .collect();
-        let sane = |v: f32| if v.is_finite() { v } else { 0.0 };
-        let mut menu = Cascade::at(nodes, sane(at.0), sane(at.1));
-        if let Some(look) = self.look {
-            menu = menu.with_look(look);
-        }
-        self.menu = Some(menu);
+    /// Sets the menu for subsequent openings. The visible menu keeps the rows, enabled states
+    /// and commands it opened with. `None` restores the stock menu for the next opening.
+    /// Use [`hit_test`](Self::hit_test) to choose rows based on the point before forwarding a
+    /// right press. If the press already opened a popup, set the new menu then replace it
+    /// at the press point with [`open_context_menu_at`](Self::open_context_menu_at).
+    pub fn set_context_menu(&mut self, menu: Option<ContextMenu>) {
+        self.context_menu = menu;
     }
 
-    pub(super) fn menu_outcome(&mut self, outcome: MenuOutcome<MenuAction>) -> Outcome {
+    /// Opens or replaces the context menu at a logical point, preserving the selection. Ends
+    /// a drag, any preedit and the current undo step. A non-finite coordinate is treated as zero.
+    /// An open popup is replaced using the latest [`set_context_menu`](Self::set_context_menu)
+    /// registration. Returns [`Outcome::Redraw`]. Use the old menu's bounds as well when
+    /// repainting by parts.
+    pub fn open_context_menu_at(&mut self, at: (f32, f32)) -> Outcome {
+        self.open_context_menu_at_with(at, &mut SystemClipboard)
+    }
+
+    pub(super) fn open_context_menu_at_with(
+        &mut self,
+        at: (f32, f32),
+        clip: &mut impl Clipboard,
+    ) -> Outcome {
+        self.pointer.cancel();
+        self.set_preedit(None);
+        self.end_undo_step();
+        self.open_menu_with(at, clip);
+        Outcome::Redraw
+    }
+
+    fn open_menu_with(&mut self, at: (f32, f32), clip: &mut impl Clipboard) {
+        let sane = |v: f32| if v.is_finite() { v } else { 0.0 };
+        let at = (sane(at.0), sane(at.1));
+        let edits = self.context_menu_with(clip, self.context_menu.is_some());
+        let popup = if let Some(config) = &self.context_menu {
+            config.popup(edits, at, self.look.unwrap_or(crate::menu::Look::ROUNDED))
+        } else {
+            let nodes = edits.into_iter().map(Into::into).collect();
+            let mut menu = Cascade::at(nodes, at.0, at.1);
+            if let Some(look) = self.look {
+                menu = menu.with_look(look);
+            }
+            Popup::Stock(menu)
+        };
+        self.menu = Some(popup);
+    }
+
+    pub(super) fn menu_outcome(&mut self, outcome: MenuOutcome<Choice>) -> Outcome {
         self.menu_outcome_with(outcome, &mut SystemClipboard)
     }
 
     fn menu_outcome_with(
         &mut self,
-        outcome: MenuOutcome<MenuAction>,
+        outcome: MenuOutcome<Choice>,
         clip: &mut impl Clipboard,
     ) -> Outcome {
         match outcome {
-            MenuOutcome::Chosen(action) => {
+            MenuOutcome::Chosen(Choice::App(id)) => {
+                self.menu = None;
+                Outcome::AppMenu(id)
+            }
+            MenuOutcome::Chosen(Choice::Edit(action)) => {
                 self.menu = None;
                 // What the action itself says, not a comparison of lengths and step counts:
                 // with the history full, a paste as long as the selection it replaces changes
@@ -516,35 +632,36 @@ impl TextArea {
         self.menu.take().is_some()
     }
 
-    /// The open edit menu, for a caller that places or draws it its own way: with its own
-    /// shadow strength or area ([`Cascade::draw_in_presence`], [`Cascade::draw_animated`],
-    /// [`Cascade::place_in`]), or that needs its rectangles. `None` when the menu is closed.
-    /// [`draw_menu`](Self::draw_menu) is this menu's [`Cascade::draw_in`]; the area still routes
-    /// the keys and the pointer to it, as it does when it draws the menu itself.
+    /// The open stock edit menu, for a caller that places or draws it its own way
+    /// ([`Cascade::draw_in_presence`], [`Cascade::draw_animated`], [`Cascade::place_in`]).
+    /// `None` when closed or a configured popup is open. [`draw_menu`](Self::draw_menu)
+    /// draws either popup, and the area routes the keys and pointer to it.
     pub fn menu(&self) -> Option<&Cascade<MenuAction>> {
-        self.menu.as_ref()
+        match &self.menu {
+            Some(Popup::Stock(menu)) => Some(menu),
+            _ => None,
+        }
     }
 
-    /// The open edit menu, mutable, for drawing it (see [`menu`](Self::menu)).
+    /// The open stock edit menu, mutable, for drawing it (see [`menu`](Self::menu)).
     pub fn menu_mut(&mut self) -> Option<&mut Cascade<MenuAction>> {
-        self.menu.as_mut()
+        match &mut self.menu {
+            Some(Popup::Stock(menu)) => Some(menu),
+            _ => None,
+        }
     }
 
     /// Places the open menu inside `window` and draws it. Call it last, after everything else,
     /// every frame the menu is open. Nothing when it is closed.
     pub fn draw_menu(&mut self, p: &mut Painter, pal: &Palette, window: Rect) {
         if let Some(menu) = &mut self.menu {
-            menu.draw_in(p, pal, window);
+            menu.draw(p, pal, window);
         }
     }
 
     /// A rectangle covering the open menu and its shadow as last placed, or `None` when it is
     /// closed or not placed yet. Keep the old one to repaint it when the menu closes or moves.
     pub fn edit_menu_bounds(&self) -> Option<Rect> {
-        let menu = self.menu.as_ref()?;
-        if menu.menu(0)?.rect() == Rect::default() {
-            return None;
-        }
-        Some(menu.presence_bounds())
+        self.menu.as_ref().and_then(Popup::bounds)
     }
 }

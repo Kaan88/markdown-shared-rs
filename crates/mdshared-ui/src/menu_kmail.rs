@@ -567,7 +567,7 @@ impl<T: Clone> Menu<T> {
         p.measure(Face::Ui, PILL_TEXT, hint) + 2.0 * PILL_PAD
     }
 
-    /// Draws the arrow of a row that opens a submenu, or its hint (a pill when asked) at the
+    /// Draws the arrow of a row that opens a submenu, its hint (a pill when asked), or both at the
     /// right of `r`, and answers the room it takes. `strong` is the high-contrast highlight.
     pub(super) fn draw_trailing(
         &self,
@@ -579,15 +579,22 @@ impl<T: Clone> Menu<T> {
     ) -> f32 {
         let item = &self.items[index];
         let ink = |c| if strong { pal.on_accent } else { c };
-        if self.opens_submenu(index) {
+        let arrow = if self.opens_submenu(index) {
             let c = ink(if item.enabled { pal.muted } else { pal.faint });
             p.icon(crate::glyph::RIGHT, 12.0, r.right() - 12.0, r.cy(), c);
+            if !self.submenu_hints {
+                return ARROW - 2.0;
+            }
             ARROW - 2.0
-        } else if item.hint.is_empty() {
+        } else {
+            0.0
+        };
+        let right = r.right() - arrow;
+        let hint = if item.hint.is_empty() {
             0.0
         } else if self.has_hint_pill(index) {
             let w = self.pill_width(p, &item.hint);
-            let pill = Rect::new(r.right() - 10.0 - w, r.cy() - PILL_H / 2.0, w, PILL_H);
+            let pill = Rect::new(right - 10.0 - w, r.cy() - PILL_H / 2.0, w, PILL_H);
             let (fill, text) = if strong {
                 (mix(pal.accent, pal.on_accent, 0.25), pal.on_accent)
             } else {
@@ -602,12 +609,13 @@ impl<T: Clone> Menu<T> {
             p.text_right(
                 Face::Ui,
                 12.0,
-                r.right() - 10.0,
+                right - 10.0,
                 r.cy(),
                 &item.hint,
                 ink(pal.faint),
             ) + 18.0
-        }
+        };
+        arrow + hint
     }
 
     /// The width of row `index`'s chip and the gap before it, `detail` being the line it follows.

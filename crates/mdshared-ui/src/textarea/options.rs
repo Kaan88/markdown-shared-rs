@@ -191,7 +191,7 @@ impl TextArea {
 
     /// The same area with its menu worded by `labels` (Cut, Copy, Paste, Select all).
     pub fn labels(mut self, labels: EditLabels) -> TextArea {
-        self.labels = labels;
+        self.labels = Some(labels);
         self
     }
 
@@ -201,7 +201,7 @@ impl TextArea {
         undo: impl Into<Cow<'static, str>>,
         redo: impl Into<Cow<'static, str>>,
     ) -> TextArea {
-        self.undo_words = (undo.into(), redo.into());
+        self.undo_words = Some((undo.into(), redo.into()));
         self
     }
 
