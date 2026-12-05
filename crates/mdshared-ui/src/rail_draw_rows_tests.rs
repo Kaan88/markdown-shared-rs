@@ -43,6 +43,16 @@ fn paint_wash(p: &mut Painter) {
     p.gradient(AREA, 0.0, TOP, BOTTOM, Along::Y, 1.0);
 }
 
+// The caller's wash has the described ends and its own lighter middle.
+fn paint_lighter_middle(p: &mut Painter) {
+    let half = AREA.h / 2.0;
+    let lighter = [104; 3];
+    let top = Rect::new(AREA.x, AREA.y, AREA.w, half);
+    let bottom = Rect::new(AREA.x, AREA.cy(), AREA.w, half);
+    p.gradient(top, 0.0, TOP, lighter, Along::Y, 1.0);
+    p.gradient(bottom, 0.0, lighter, BOTTOM, Along::Y, 1.0);
+}
+
 fn render(scale: f32, draw: impl FnOnce(&mut Painter)) -> Bitmap {
     let canvas = Rect::new(0.0, 0.0, 236.0, 308.0);
     let mut bmp = Bitmap::new((canvas.w * scale) as u32, (canvas.h * scale) as u32);
@@ -70,18 +80,8 @@ fn count_region(row: Rect) -> Rect {
 
 #[test]
 fn drawing_rows_leaves_the_callers_wash_in_the_padding_and_between_rows() {
-    let rail = rail();
     let look = wash_look();
-    let rows = rail.layout(AREA, &look);
-    // The caller's wash has the described ends and its own lighter middle.
-    let paint = |p: &mut Painter| {
-        let half = AREA.h / 2.0;
-        let lighter = [104; 3];
-        let top = Rect::new(AREA.x, AREA.y, AREA.w, half);
-        let bottom = Rect::new(AREA.x, AREA.cy(), AREA.w, half);
-        p.gradient(top, 0.0, TOP, lighter, Along::Y, 1.0);
-        p.gradient(bottom, 0.0, lighter, BOTTOM, Along::Y, 1.0);
-    };
+    let rows = rail().layout(AREA, &look);
     let regions = [
         Rect::new(AREA.x, AREA.y, look.pad, AREA.h),
         Rect::new(AREA.right() - look.pad, AREA.y, look.pad, AREA.h),
@@ -94,10 +94,15 @@ fn drawing_rows_leaves_the_callers_wash_in_the_padding_and_between_rows() {
         ),
         Rect::new(AREA.x, rows[2].bottom(), AREA.w, look.gap),
     ];
-    for scale in [1.0, 1.25, 1.5] {
-        let before = render(scale, paint);
+    for scale in [1.25, 1.0, 1.5] {
+        let mut rail = rail();
+        if scale == 1.25 {
+            assert!(rail.set_selected(1));
+            assert!(rail.hover(AREA, &look, rows[1].cx(), rows[1].cy()));
+        }
+        let before = render(scale, paint_lighter_middle);
         let after = render(scale, |p| {
-            paint(p);
+            paint_lighter_middle(p);
             rail.draw_rows(p, &PAL, AREA, &look);
         });
         for region in regions {
@@ -107,7 +112,7 @@ fn drawing_rows_leaves_the_callers_wash_in_the_padding_and_between_rows() {
             );
         }
         let empty = render(scale, |p| {
-            paint(p);
+            paint_lighter_middle(p);
             Rail::new(Vec::new()).draw_rows(p, &PAL, AREA, &look);
         });
         assert!(before.pixels == empty.pixels, "empty, x{scale}");
@@ -120,9 +125,9 @@ fn an_empty_rail_with_a_collapse_row_draws_only_that_row() {
     let look = wash_look();
     let row = rail.layout(AREA, &look)[0];
     for scale in [1.0, 1.25, 1.5] {
-        let before = render(scale, paint_wash);
+        let before = render(scale, paint_lighter_middle);
         let after = render(scale, |p| {
-            paint_wash(p);
+            paint_lighter_middle(p);
             rail.draw_rows(p, &PAL, AREA, &look);
         });
         assert!(
