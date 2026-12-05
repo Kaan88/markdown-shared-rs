@@ -229,6 +229,7 @@ pub struct Tree {
     toolkit_version: Option<String>,
     last: HashMap<NodeId, Node>,
     building: Vec<(NodeId, Node)>,
+    building_index: HashMap<NodeId, usize>,
     sent_info: bool,
     /// The top-level node every other one is hidden behind ([`Tree::hide_behind`]), for the
     /// frame being built.
@@ -245,6 +246,7 @@ impl Tree {
             toolkit_version: None,
             last: HashMap::new(),
             building: Vec::new(),
+            building_index: HashMap::new(),
             sent_info: false,
             front: None,
             live: HashSet::new(),
@@ -259,6 +261,7 @@ impl Tree {
     /// Starts the nodes of a new frame.
     pub fn begin(&mut self) {
         self.building.clear();
+        self.building_index.clear();
         self.front = None;
     }
 
@@ -290,18 +293,16 @@ impl Tree {
     /// node that no parent names is dropped by [`end`](Self::end), so add the parent too. Adding
     /// the same id twice keeps the second node.
     pub fn add(&mut self, id: NodeId, node: Node) {
+        self.building_index.insert(id, self.building.len());
         self.building.push((id, node));
     }
 
     /// The node `id` as last added in this frame, to change it after a helper added it (to hide
     /// a [`list`] behind a modal dialog). `None` when it was not added since [`begin`](Self::begin).
-    /// The search starts at the last node added.
+    /// If the same id was added more than once, this is the last node added.
     pub fn get_mut(&mut self, id: NodeId) -> Option<&mut Node> {
-        self.building
-            .iter_mut()
-            .rev()
-            .find(|(i, _)| *i == id)
-            .map(|(_, n)| n)
+        let slot = *self.building_index.get(&id)?;
+        Some(&mut self.building[slot].1)
     }
 
     /// Ends the frame: the update with every node that is new or changed since the last frame,
@@ -316,6 +317,7 @@ impl Tree {
     /// list, or makes an empty window the root). A `focus` that is not in the frame is the same
     /// kind of mistake, and a release build sends the root as the focus instead.
     pub fn end(&mut self, focus: NodeId) -> TreeUpdate {
+        self.building_index.clear();
         let mut built: HashMap<NodeId, Node> = self.building.drain(..).collect();
         if let std::collections::hash_map::Entry::Vacant(e) = built.entry(self.root) {
             debug_assert!(false, "a11y: the root {:?} was not added", self.root);
