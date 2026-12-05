@@ -437,6 +437,47 @@ enum Over {
     Bar,
 }
 
+/// Which lines were shortened or hidden in the last drawing of a result.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Cut {
+    /// The title did not fit.
+    pub title: bool,
+    /// The detail did not fit.
+    pub detail: bool,
+}
+
+/// Identifies a result in one generation of a search's results.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct CutTooltipKey {
+    generation: u64,
+    index: usize,
+}
+
+/// The complete text and visible anchor of a shortened search result.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct CutTooltip {
+    /// The result's identity, which changes when the results or groups are replaced.
+    pub key: CutTooltipKey,
+    /// The complete title and, when present, detail on a second line.
+    pub text: String,
+    /// The visible part of the row, in logical pixels.
+    pub anchor: Rect,
+}
+
+impl CutTooltip {
+    /// Converts this candidate to the tooltip model's input.
+    pub fn into_over(self) -> crate::tooltip::Over<CutTooltipKey> {
+        crate::tooltip::Over {
+            key: self.key,
+            text: self.text,
+            anchor: self.anchor,
+        }
+    }
+}
+
 /// The title-row search's text, results and open list. See the [module](self).
 pub struct Search {
     field: FramedField,
@@ -445,6 +486,7 @@ pub struct Search {
     width: f32,
     groups: Vec<(u8, String)>,
     results: Vec<Found>,
+    cuts: Vec<Option<Cut>>,
     empty: Option<Empty>,
     footer: Option<Footer>,
     /// Group headings in capitals: see [`Search::with_caps_headings`].
@@ -460,6 +502,7 @@ pub struct Search {
     button: Option<usize>,
     held: Held,
     over: Over,
+    keyboard_tip: bool,
     /// The next layout brings the current row into view.
     reveal: bool,
 
@@ -514,6 +557,7 @@ impl Search {
             width: WIDTH,
             groups: Vec::new(),
             results: Vec::new(),
+            cuts: Vec::new(),
             empty: None,
             footer: None,
             caps_headings: false,
@@ -523,6 +567,7 @@ impl Search {
             button: None,
             held: Held::None,
             over: Over::None,
+            keyboard_tip: false,
             reveal: false,
             field_rect: Rect::default(),
             area: Rect::default(),
@@ -651,6 +696,7 @@ impl Search {
             Some(0)
         };
         self.action = 0;
+        self.keyboard_tip = false;
         self.button = None;
         self.reveal = true;
         self.sections.scroll = 0.0;
@@ -664,6 +710,8 @@ impl Search {
         }
         self.held = Held::None;
         self.over = Over::None;
+        self.keyboard_tip = false;
+        self.cuts.clear();
         self.action = 0;
         self.button = None;
         self.card = Rect::default();
@@ -677,6 +725,7 @@ impl Search {
     /// list opens if it was closed, the action goes back to 0, and the answer is
     /// [`Outcome::Edited`], which is the caller's cue to rank again.
     pub fn edited(&mut self) -> Outcome {
+        self.keyboard_tip = false;
         if !self.open {
             self.open = true;
             self.builds = self.builds.wrapping_add(1);
@@ -695,6 +744,9 @@ impl Search {
     /// dotted i would break).
     pub fn set_groups(&mut self, groups: Vec<(u8, String)>) {
         self.groups = groups;
+        self.results_version = self.results_version.wrapping_add(1);
+        self.cuts.clear();
+        self.keyboard_tip = false;
         let keep = self.current;
         self.rebuild();
         self.current = keep.filter(|&i| i < self.results.len());
@@ -705,7 +757,8 @@ impl Search {
     pub fn set_results(&mut self, mut results: Vec<Found>) {
         results.truncate(MAX_RESULTS);
         self.results = results;
-        self.results_version += 1;
+        self.cuts.clear();
+        self.results_version = self.results_version.wrapping_add(1);
         self.rebuild();
         self.current = if self.results.is_empty() {
             None
@@ -716,6 +769,7 @@ impl Search {
         self.button = None;
         self.held = Held::None;
         self.over = Over::None;
+        self.keyboard_tip = false;
         self.sections.scroll = 0.0;
         self.reveal = true;
     }
@@ -855,6 +909,76 @@ impl Search {
     /// How many rows the last draw laid out and drew.
     pub fn drawn_rows(&self) -> usize {
         self.drawn
+    }
+
+    /// The lines cut in the last drawing of visible result `i`, and its complete text. Returns
+    /// `None` before drawing, after replacing results, or when the row was off screen.
+    pub fn cut(&self, i: usize) -> Option<(Cut, &str, &str)> {
+        let cut = self.cuts.get(i).copied().flatten()?;
+        let found = self.results.get(i)?;
+        Some((cut, &found.title, &found.detail))
+    }
+
+    /// The hovered row's tooltip candidate, or the keyboard-current row's after navigation.
+    /// Call after drawing. The candidate's anchor is clipped to the visible list. Use
+    /// [`Self::update_cut_tooltip`] to reset the delay when results change, and draw the shown
+    /// text with `Bubble::tip_wrapped`. The caller owns the clock, redraws and keyboard focus.
+    pub fn cut_tooltip(&self) -> Option<CutTooltip> {
+        if !self.open {
+            return None;
+        }
+        let i = if self.keyboard_tip {
+            self.current?
+        } else {
+            match self.over {
+                Over::Row(i) | Over::Action(i, _) => i,
+                _ => return None,
+            }
+        };
+        let (cut, title, detail) = self.cut(i)?;
+        if !cut.title && !cut.detail {
+            return None;
+        }
+        let text = if detail.is_empty() {
+            title.to_string()
+        } else {
+            format!("{title}\n{detail}")
+        };
+        let row = self.row_rect(i)?;
+        let x = row.x.max(self.list.x);
+        let y = row.y.max(self.list.y);
+        let right = row.right().min(self.list.right());
+        let bottom = row.bottom().min(self.list.bottom());
+        if right <= x || bottom <= y {
+            return None;
+        }
+        Some(CutTooltip {
+            key: CutTooltipKey {
+                generation: self.results_version,
+                index: i,
+            },
+            text,
+            anchor: Rect::new(x, y, right - x, bottom - y),
+        })
+    }
+
+    /// Updates a tooltip from the last draw. Replacing results or groups restarts its delay,
+    /// including when the previous tooltip was already shown. Moving between rows in the same
+    /// generation keeps the tooltip model's usual warm-neighbour behavior. Returns whether
+    /// the visible tooltip changed, so the caller can redraw it.
+    pub fn update_cut_tooltip(
+        &self,
+        tip: &mut crate::tooltip::Tooltip<CutTooltipKey>,
+        now: std::time::Instant,
+    ) -> bool {
+        let old = tip.shown().or_else(|| tip.waiting()).map(|over| over.key);
+        let candidate = self.cut_tooltip();
+        let changed_generation = old.is_some_and(|key| key.generation != self.results_version);
+        let was_shown = changed_generation && tip.shown().is_some();
+        if changed_generation {
+            tip.hide();
+        }
+        tip.hover(now, candidate.map(CutTooltip::into_over)) || was_shown
     }
 
     /// Where result `i`'s row is at the current scroll, whether or not it is in view. `None`
@@ -1175,6 +1299,7 @@ impl Search {
             return match key {
                 KeyName::Down | KeyName::Up => {
                     self.open(self.field_rect, self.area);
+                    self.keyboard_tip = true;
                     Outcome::Opened
                 }
                 KeyName::Escape => Outcome::Leave,
@@ -1203,6 +1328,7 @@ impl Search {
             }
             KeyName::Down | KeyName::Up => {
                 self.button = None;
+                self.keyboard_tip = true;
                 let nav = if *key == KeyName::Down {
                     Nav::Down
                 } else {
@@ -1213,6 +1339,7 @@ impl Search {
             }
             KeyName::PageDown | KeyName::PageUp => {
                 self.button = None;
+                self.keyboard_tip = true;
                 let nav = if *key == KeyName::PageDown {
                     Nav::PageDown
                 } else {
@@ -1358,15 +1485,16 @@ impl Search {
     /// ([`popup`](crate::popup)) is not lit. The field is not the card: its hover is the
     /// field's own.
     pub fn route_pointer(&mut self, x: f32, y: f32) -> PointerOutcome {
+        let keyboard_tip = std::mem::replace(&mut self.keyboard_tip, false);
         if !x.is_finite() || !y.is_finite() || !self.open {
-            return PointerOutcome::default();
+            return PointerOutcome::new(false, keyboard_tip);
         }
         if let Held::Bar(grab) = self.held {
             let changed = self.drag_bar(y - grab);
             return PointerOutcome::new(true, changed);
         }
         let now = self.hit(x, y);
-        let changed = now != self.over;
+        let changed = now != self.over || keyboard_tip;
         self.over = now;
         PointerOutcome::new(self.card.contains(x, y), changed)
     }
@@ -1395,12 +1523,16 @@ impl Search {
     /// The wheel turned by `dy` logical px (positive towards the end) over `x`, `y`: over the
     /// card it scrolls the rows and the turn is the card's, whether or not it could move.
     pub fn route_wheel(&mut self, x: f32, y: f32, dy: f32) -> PointerOutcome {
+        let keyboard_tip = std::mem::replace(&mut self.keyboard_tip, false);
         if !x.is_finite() || !y.is_finite() || !self.open || !self.card.contains(x, y) {
-            return PointerOutcome::default();
+            return PointerOutcome::new(false, keyboard_tip);
         }
         let changed = dy.is_finite()
             && self.set_scroll(self.sections.clamp_scroll(self.sections.scroll) + f64::from(dy));
-        PointerOutcome::new(true, changed)
+        let over = self.hit(x, y);
+        let hover_changed = over != self.over;
+        self.over = over;
+        PointerOutcome::new(true, changed || hover_changed || keyboard_tip)
     }
 
     /// A left press at `x`, `y`, by the last layout. On the field it is [`Outcome::Focus`] (pass
