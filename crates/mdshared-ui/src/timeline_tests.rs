@@ -828,13 +828,92 @@ fn small_wheel_deltas_accumulate_until_the_gesture_ends_and_snaps() {
 }
 
 #[test]
+fn each_small_wheel_notch_advances_a_column_even_when_finished_separately() {
+    let (mut tl, _, area) = setup(20, 4.0 * MIN_COLUMN);
+    tl = tl.snap_to_columns(true);
+    tl.scroll.scroll_to((236.0, 0.0));
+
+    for (delta, during, after) in [
+        (-48.0, 284.0, 354.0),
+        (-48.0, 402.0, 472.0),
+        (48.0, 424.0, 354.0),
+        (48.0, 306.0, 236.0),
+    ] {
+        assert!(tl.wheel(0.0, delta));
+        assert_eq!(tl.layout(area).offset, during);
+        assert!(tl.finish_wheel());
+        assert_eq!(tl.layout(area).offset, after);
+    }
+
+    // A reversal within one gesture can bring it back to where it began.
+    assert!(tl.wheel(0.0, -48.0));
+    assert!(tl.wheel(0.0, 48.0));
+    assert!(!tl.finish_wheel());
+    assert_eq!(tl.layout(area).offset, 236.0);
+}
+
+#[test]
+fn cancelling_a_pan_snaps_only_when_enabled_and_keeps_the_selection() {
+    for (enabled, after) in [(true, 708.0), (false, 750.0)] {
+        let (mut tl, l, area) = panned();
+        tl = tl.snap_to_columns(enabled);
+        assert!(tl.select(9));
+        let (x, y) = over(&l, 9);
+        tl.press(&l, x, y);
+        assert_eq!(tl.move_to(&l, x + 50.0, y), Outcome::Scrolled);
+        assert_eq!(tl.layout(area).offset, 750.0);
+        assert!(tl.cancel());
+        assert!(!tl.panning());
+        assert_eq!(tl.pressed(), Hit::Nothing);
+        assert_eq!(tl.selected(), Some(9));
+        assert_eq!(tl.layout(area).offset, after);
+        assert!(!tl.cancel());
+    }
+}
+
+#[test]
+fn changing_the_selection_clears_a_pending_wheel_snap_even_when_reveal_does_not_scroll() {
+    for select in [
+        (|tl: &mut Timeline<u32>, l: &Layout| {
+            assert_eq!(tl.key(l, KeyName::Right, NONE), Outcome::Selected)
+        }) as fn(&mut Timeline<u32>, &Layout),
+        |tl, _| assert!(tl.select(1)),
+        |tl, _| assert!(tl.select_key(&1)),
+    ] {
+        let (mut tl, _, area) = setup(20, 220.0);
+        tl = tl.snap_to_columns(true);
+        assert!(tl.select(0));
+        assert!(tl.wheel(0.0, -17.0));
+        let l = tl.layout(area);
+        assert_eq!(l.offset, 17.0);
+        assert!(whole(&l, 1));
+        select(&mut tl, &l);
+        assert_eq!(tl.selected(), Some(1));
+        assert_eq!(tl.scroll_area().offset().0, 17.0);
+        assert!(!tl.finish_wheel());
+        let l = tl.layout(area);
+        assert_eq!(l.offset, 17.0);
+        assert!(whole(&l, 1));
+    }
+}
+
+#[test]
+fn wheel_snapping_uses_the_new_column_width_before_the_next_layout() {
+    let (mut tl, l, area) = setup(2, 472.0);
+    tl = tl.snap_to_columns(true);
+    assert_eq!(l.column_w, 236.0);
+    tl.set_points(pts(8));
+    assert!(tl.wheel(0.0, -160.0));
+    assert!(tl.finish_wheel());
+    assert_eq!(tl.scroll_area().offset().0, 118.0);
+    assert_eq!(tl.layout(area).offset, 118.0);
+}
+
+#[test]
 fn revealing_a_point_supersedes_a_pending_wheel_snap() {
     let (mut tl, _, area) = setup(20, 220.0);
     tl = tl.snap_to_columns(true);
     tl.scroll.scroll_to((0.0, 0.0));
-    assert!(tl.wheel(0.0, -7.0));
-    assert!(tl.finish_wheel());
-    assert_eq!(tl.layout(area).offset, 0.0);
     assert!(tl.wheel(0.0, -7.0));
     assert!(tl.select(1));
     assert!(!tl.finish_wheel());
@@ -1025,6 +1104,50 @@ fn snapped_columns_draw_at_the_same_pixels_as_an_aligned_strip_at_both_scales() 
             &mut Vec::new(),
         );
         assert!(drawn.pixels == aligned.pixels, "scale {scale}");
+    }
+}
+
+#[test]
+fn revealing_a_point_with_snapping_off_matches_the_original_reveal() {
+    // Copy of reveal_with from before it called page_to.
+    fn original(tl: &mut Timeline<u32>, rows: Rows, i: usize) -> bool {
+        if rows.row_h.is_nan() || rows.row_h <= 0.0 || rows.view.is_nan() || rows.view <= 0.0 {
+            return false;
+        }
+        let to = rows.reveal(i);
+        let moved = tl.scroll.scroll_to((f64::from(to), 0.0));
+        if moved {
+            tl.glide = true;
+        }
+        moved
+    }
+
+    for strip_w in [220.0, 4.0 * MIN_COLUMN] {
+        for i in [0, 6, 19] {
+            let (mut tl, _) = laid(20, strip_w);
+            let area = drawn_area(strip_w);
+            tl.scroll.scroll_to((710.0, 0.0));
+            let before = tl.layout(area);
+            let rows = before.rows();
+            let mut reference = tl.clone();
+            assert_eq!(tl.reveal_with(rows, i), original(&mut reference, rows, i));
+            assert_eq!(tl.scroll_area().offset(), reference.scroll_area().offset());
+            assert_eq!(tl.glide, reference.glide);
+            let l = tl.layout(area);
+            let expected = reference.layout(area);
+            for scale in [1.0, 1.5] {
+                let drawn = shot(&tl, &l, &LIGHT, scale, Look::default(), &mut Vec::new());
+                let original = shot(
+                    &reference,
+                    &expected,
+                    &LIGHT,
+                    scale,
+                    Look::default(),
+                    &mut Vec::new(),
+                );
+                assert!(drawn.pixels == original.pixels, "scale {scale}");
+            }
+        }
     }
 }
 
