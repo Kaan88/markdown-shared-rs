@@ -5,7 +5,7 @@ use std::time::Instant;
 
 use super::context::{Choice, Popup};
 use super::nav::Nav;
-use super::{Area, ContextMenu, MAX_PASTE_BYTES, MenuAction, Outcome, TabKey, TextArea};
+use super::{Area, ContextMenu, InputArea, MAX_PASTE_BYTES, MenuAction, Outcome, TabKey, TextArea};
 use crate::cursor::Cursor;
 use crate::gfx::{Gfx, Painter, Rect};
 use crate::keys::{KeyName, Mods};
@@ -44,6 +44,33 @@ impl TextArea {
         typed: Option<&str>,
         repeat: bool,
     ) -> Outcome {
+        self.key_with_repeat_in(gfx, area.unclipped(), key, mods, typed, repeat)
+    }
+
+    /// Routes a fresh key, with the caret and editing tied to the full layout. A new keyboard
+    /// menu opens at a visible anchor, or the opening is unused when the pane hides the area.
+    pub fn key_in(
+        &mut self,
+        gfx: &mut Gfx,
+        input: InputArea,
+        key: &KeyName,
+        mods: Mods,
+        typed: Option<&str>,
+    ) -> Outcome {
+        self.key_with_repeat_in(gfx, input, key, mods, typed, false)
+    }
+
+    /// Routes a key with its repeat flag, using the current pane for a fresh menu anchor.
+    /// An existing popup and focused editing still receive keys while the area is hidden.
+    pub fn key_with_repeat_in(
+        &mut self,
+        gfx: &mut Gfx,
+        input: InputArea,
+        key: &KeyName,
+        mods: Mods,
+        typed: Option<&str>,
+        repeat: bool,
+    ) -> Outcome {
         if !repeat {
             self.menu_choice_key = None;
         } else if self.menu_choice_key.as_ref() == Some(key)
@@ -52,9 +79,10 @@ impl TextArea {
         {
             return Outcome::Taken;
         }
-        self.key_with(gfx, area, key, mods, typed, &mut SystemClipboard)
+        self.key_in_with(gfx, input, key, mods, typed, &mut SystemClipboard)
     }
 
+    #[cfg(test)]
     pub(super) fn key_with(
         &mut self,
         gfx: &mut Gfx,
@@ -64,6 +92,19 @@ impl TextArea {
         typed: Option<&str>,
         clip: &mut impl Clipboard,
     ) -> Outcome {
+        self.key_in_with(gfx, area.unclipped(), key, mods, typed, clip)
+    }
+
+    fn key_in_with(
+        &mut self,
+        gfx: &mut Gfx,
+        input: InputArea,
+        key: &KeyName,
+        mods: Mods,
+        typed: Option<&str>,
+        clip: &mut impl Clipboard,
+    ) -> Outcome {
+        let area = input.layout;
         if let Some(menu) = &mut self.menu {
             let outcome = menu.key(key, mods);
             if matches!(outcome, MenuOutcome::Chosen(_)) {
@@ -73,9 +114,16 @@ impl TextArea {
         }
         let geo = self.geo(area);
         if *key == KeyName::F(10) && mods.shift && !mods.ctrl && !mods.control && !mods.alt {
+            let visible = input.bounds();
+            if input.clip.is_some() && visible.is_none() {
+                return Outcome::Unused;
+            }
+            // Keep the original preferred point when the pane encloses the layout.
+            let cut = visible.filter(|r| *r != super::hit_clip::Bounds::of(area.rect));
+            let anchor = |at| cut.map_or(at, |r| r.project(at));
             if self.context_menu.is_some() {
                 let at = (area.rect.x + 16.0, area.rect.y + 16.0);
-                return self.open_context_menu_at_with(at, clip);
+                return self.open_context_menu_at_with(anchor(at), clip);
             }
             self.pointer.cancel();
             let at = match &geo {
@@ -86,7 +134,7 @@ impl TextArea {
                 }
                 None => (area.rect.x, area.rect.y),
             };
-            self.open_menu_with(at, clip);
+            self.open_menu_with(anchor(at), clip);
             return Outcome::Redraw;
         }
         if self.preedit.is_some() && matches!(key, KeyName::Enter | KeyName::Escape) {
@@ -335,9 +383,21 @@ impl TextArea {
     /// In that case repaint the old [`edit_menu_bounds`](Self::edit_menu_bounds) if placed.
     /// With `host`, [`on_event`](Self::on_event) takes care of that damage.
     pub fn secondary_press(&mut self, gfx: &mut Gfx, area: Area, at: (f32, f32)) -> Outcome {
-        self.secondary_press_with(gfx, area, at, &mut SystemClipboard)
+        self.secondary_press_in(gfx, area.unclipped(), at)
     }
 
+    /// Opens a menu from a visible point at the real pointer position. A popup already open
+    /// keeps its window-wide dismissal and pass-through rules.
+    pub fn secondary_press_in(
+        &mut self,
+        gfx: &mut Gfx,
+        input: InputArea,
+        at: (f32, f32),
+    ) -> Outcome {
+        self.secondary_press_in_with(gfx, input, at, &mut SystemClipboard)
+    }
+
+    #[cfg(test)]
     pub(super) fn secondary_press_with(
         &mut self,
         gfx: &mut Gfx,
@@ -345,6 +405,17 @@ impl TextArea {
         at: (f32, f32),
         clip: &mut impl Clipboard,
     ) -> Outcome {
+        self.secondary_press_in_with(gfx, area.unclipped(), at, clip)
+    }
+
+    fn secondary_press_in_with(
+        &mut self,
+        gfx: &mut Gfx,
+        input: InputArea,
+        at: (f32, f32),
+        clip: &mut impl Clipboard,
+    ) -> Outcome {
+        let area = input.layout;
         self.pointer.last_at = Some(at);
         if self
             .menu
@@ -355,7 +426,7 @@ impl TextArea {
         }
         let stock_was_open = matches!(self.menu.take(), Some(Popup::Stock(_)));
         self.pointer.cancel();
-        let inside = at.0.is_finite() && at.1.is_finite() && area.rect.contains(at.0, at.1);
+        let inside = input.contains(at);
         let Some(geo) = self.geo(area).filter(|_| inside) else {
             return if stock_was_open {
                 Outcome::Redraw
@@ -420,11 +491,17 @@ impl TextArea {
     /// repeated calls do nothing. [`Outcome::Redraw`] when something moved, else
     /// [`Outcome::Unused`].
     pub fn tick(&mut self, gfx: &mut Gfx, area: Area, now: Instant) -> Outcome {
+        self.tick_in(gfx, area.unclipped(), now)
+    }
+
+    /// Advances due edge scrolling at the current pane and any independent popup timer.
+    /// A due text drag with no visible text pauses until the caller replays its pointer.
+    pub fn tick_in(&mut self, gfx: &mut Gfx, input: InputArea, now: Instant) -> Outcome {
         let mut moved = false;
         if let Some(menu) = &mut self.menu {
             moved |= menu.tick(now);
         }
-        moved |= self.drag_tick(gfx, area, now);
+        moved |= self.drag_tick(gfx, input, now);
         if moved {
             Outcome::Redraw
         } else {
@@ -435,6 +512,18 @@ impl TextArea {
     /// The cursor at `at`: the arrow while the menu is open and over a scrollbar, the I-beam
     /// over the text and during a text drag, `None` (the caller's choice) elsewhere.
     pub fn cursor_at(&mut self, gfx: &mut Gfx, area: Area, at: (f32, f32)) -> Option<Cursor> {
+        self.cursor_at_in(gfx, area.unclipped(), at)
+    }
+
+    /// A cursor for the visible area. An open menu offers the default cursor, and a held grab
+    /// offers the text cursor, even outside the pane. Otherwise hidden points give `None`.
+    pub fn cursor_at_in(
+        &mut self,
+        gfx: &mut Gfx,
+        input: InputArea,
+        at: (f32, f32),
+    ) -> Option<Cursor> {
+        let area = input.layout;
         if self.menu.is_some() {
             return Some(Cursor::Default);
         }
@@ -442,7 +531,7 @@ impl TextArea {
             return Some(Cursor::Text);
         }
         let geo = self.geo(area)?;
-        if !(at.0.is_finite() && at.1.is_finite() && area.rect.contains(at.0, at.1)) {
+        if !input.contains(at) {
             return None;
         }
         let (down, across) = self.bars_in(gfx, &geo, area);

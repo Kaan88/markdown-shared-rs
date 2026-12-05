@@ -160,6 +160,7 @@ mod draw;
 mod edit;
 mod find;
 pub(crate) mod history;
+mod hit_clip;
 #[cfg(feature = "host")]
 mod hosted;
 mod input;
@@ -174,6 +175,7 @@ use context::Popup;
 pub use context::{ContextMenu, ContextSection};
 pub use find::{FindOptions, FindStatus};
 pub use history::{DropReason, MAX_UNDO_BYTES, MAX_UNDO_STEPS, StepId, UndoEvent};
+pub use hit_clip::InputArea;
 pub use options::CaretAnchor;
 
 use buffer::Buffer;
@@ -697,12 +699,12 @@ mod fuzz_tests;
 #[cfg(test)]
 #[path = "textarea/hc_tests.rs"]
 mod hc_tests;
-#[cfg(all(test, feature = "host"))]
-#[path = "textarea/undo_host_tests.rs"]
-mod host;
+#[cfg(test)]
+#[path = "textarea/hit_clip_tests.rs"]
+mod hit_clip_tests;
 #[cfg(all(test, feature = "host"))]
 #[path = "textarea/hosted_tests.rs"]
-mod hosted_tests;
+mod host;
 #[cfg(test)]
 #[path = "textarea/line_height_tests.rs"]
 mod line_height_tests;

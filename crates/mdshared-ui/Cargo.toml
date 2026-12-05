@@ -8,6 +8,8 @@ publish.workspace = true
 mdshared-app = { path = "../mdshared-app" }
 mdshared-text = { path = "../mdshared-text" }
 parley = "=0.12.0"
+# Strong bidi classes for windowed selectable text, from the Unicode tables Parley uses.
+icu_properties = "=2.4.0"
 # The rasterizer swash already brings in; it strokes the icons.
 zeno = "=0.3.3"
 # Grapheme clusters for the text area's caret and deletes (`textarea`): a cluster of "e" and its

@@ -1,0 +1,23 @@
+# Search action column
+
+`Search::with_action_column(true)` opts into a common right edge for primary actions across
+results and groups. It reserves the Enter keycap's space on every row, places additional actions
+to the left, and aligns disabled reasons to the same edge. Drawing, pointer hits and accessibility
+use the same action rectangles. The keycap itself is still shown only for the current row. The
+default layout remains unchanged. Primary buttons share the widest primary's width.
+
+Right from the query enters the leftmost extra action when the caret is at the end. Right then
+moves toward the primary, and Left moves toward the leftmost extra. Accessibility action nodes
+also follow left-to-right order while retaining their original action indices. The primary can
+take keyboard focus independently of the query, so Left moves back from it to an extra action.
+
+Windows: formatting, both repository scripts, the release workspace and feature-specific lint
+and test checks, and focused geometry, pointer and cut tests passed. The workspace tests were
+rerun outside the sandbox after account-protection and process tests failed inside it. The
+requested D: target directory was full, so checks used a target directory in the worktree. Linux
+and macOS were not run. The layout has not been seen by a person.
+
+Review follow-up: the focused keyboard, accessibility and cut regressions and all ten Windows
+checks passed using `D:/cargo-target/search-action-column`. The keyboard and accessibility tests
+failed before their fixes, and the cut test failed with the opt-in removed. Linux and macOS were
+not run; the layout has not been seen by a person.
