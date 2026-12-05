@@ -176,6 +176,8 @@ pub struct Dropdown<T> {
     chosen: bool,
     /// The key whose fresh press dismissed the list on the repeat-aware route.
     dismissed_by: Option<KeyName>,
+    /// Whether the focus adapter has seen the list's scope during this opening.
+    list_scope_seen: bool,
     /// The hosted form's focus revision after the dismissal and its focus movement.
     #[cfg(feature = "host")]
     dismissal_focus_revision: Option<u64>,
@@ -203,6 +205,7 @@ impl<T> Dropdown<T> {
             placeholder: None,
             chosen: true,
             dismissed_by: None,
+            list_scope_seen: false,
             #[cfg(feature = "host")]
             dismissal_focus_revision: None,
         }
@@ -461,6 +464,7 @@ impl<T> Dropdown<T> {
     /// Closes the menu with no change. Returns true if it was open.
     pub fn close(&mut self) -> bool {
         self.menu_pressed = None;
+        self.list_scope_seen = false;
         self.menu.take().is_some()
     }
 
