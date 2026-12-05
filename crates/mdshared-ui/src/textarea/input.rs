@@ -18,9 +18,8 @@ impl TextArea {
     /// A key, for the area that has the keyboard: see the [module](super) for what each does.
     /// `typed` is the text the key produced. An open menu takes every key first (its own: Up,
     /// Down, Enter, Escape, an access key; the rest it drops). The keys the area does not use
-    /// come back [`Outcome::Unused`]. When a configured menu is open, drop repeated Enter,
-    /// Space and letter keys before calling this method, or use
-    /// [`key_with_repeat`](Self::key_with_repeat) to pass through the repeat flag.
+    /// come back [`Outcome::Unused`]. This treats the event as a fresh key-down. Use
+    /// [`key_with_repeat`](Self::key_with_repeat) when the caller forwards held keys too.
     pub fn key(
         &mut self,
         gfx: &mut Gfx,
@@ -29,12 +28,13 @@ impl TextArea {
         mods: Mods,
         typed: Option<&str>,
     ) -> Outcome {
-        self.key_with(gfx, area, key, mods, typed, &mut SystemClipboard)
+        self.key_with_repeat(gfx, area, key, mods, typed, false)
     }
 
     /// Routes a key as [`key`](Self::key) does, with the event's repeat flag. An open
     /// configured menu consumes repeated Enter, Space and letter keys without acting on them.
-    /// Repeated navigation and ordinary text editing still work.
+    /// Repeats of the choosing key stay consumed after the menu closes, until a fresh
+    /// key-down. Other keys can still repeat for navigation and editing.
     pub fn key_with_repeat(
         &mut self,
         gfx: &mut Gfx,
@@ -44,13 +44,15 @@ impl TextArea {
         typed: Option<&str>,
         repeat: bool,
     ) -> Outcome {
-        if repeat
-            && matches!(key, KeyName::Enter | KeyName::Space | KeyName::Char(_))
-            && self.menu.as_ref().is_some_and(Popup::configured)
+        if !repeat {
+            self.menu_choice_key = None;
+        } else if self.menu_choice_key.as_ref() == Some(key)
+            || (matches!(key, KeyName::Enter | KeyName::Space | KeyName::Char(_))
+                && self.menu.as_ref().is_some_and(Popup::configured))
         {
             return Outcome::Taken;
         }
-        self.key(gfx, area, key, mods, typed)
+        self.key_with(gfx, area, key, mods, typed, &mut SystemClipboard)
     }
 
     pub(super) fn key_with(
@@ -64,6 +66,9 @@ impl TextArea {
     ) -> Outcome {
         if let Some(menu) = &mut self.menu {
             let outcome = menu.key(key, mods);
+            if menu.configured() && matches!(outcome, MenuOutcome::Chosen(_)) {
+                self.menu_choice_key = Some(key.clone());
+            }
             return self.menu_outcome_with(outcome, clip);
         }
         let geo = self.geo(area);

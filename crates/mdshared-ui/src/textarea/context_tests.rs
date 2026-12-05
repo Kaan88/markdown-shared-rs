@@ -745,6 +745,8 @@ fn hosted_menu_key_repeat_focus_and_outside_press_route_with_popup_damage() {
         route(&mut r, key('r', false), true),
         (Outcome::AppMenu(9), false)
     );
+    assert_eq!(route(&mut r, key('r', true), true), (Outcome::Taken, false));
+    assert_eq!(r.a.text(), "abc");
     assert_eq!(
         r.a.damage(r.area.rect, Some(with_child), true),
         Damage::Rects([Some(r.area.rect), Some(with_child), None]),

@@ -149,6 +149,7 @@ use parley::Affinity;
 
 use crate::anim::{Animator, AsId};
 use crate::gfx::{Face, Rect, Rgb};
+use crate::keys::KeyName;
 use crate::menu::Look;
 use crate::textfield::{EditLabels, Preedit};
 use crate::theme::Palette;
@@ -369,6 +370,8 @@ pub struct TextArea {
     pointer: PointerState,
     context_menu: Option<ContextMenu>,
     menu: Option<Popup>,
+    /// The key that chose from a configured menu, held until the next fresh key-down.
+    menu_choice_key: Option<KeyName>,
     /// A host timer was set and not yet cancelled or fired.
     #[cfg_attr(not(feature = "host"), allow(dead_code))]
     armed: bool,
@@ -415,6 +418,7 @@ impl TextArea {
             pointer: PointerState::default(),
             context_menu: None,
             menu: None,
+            menu_choice_key: None,
             armed: false,
             restart: true,
         }

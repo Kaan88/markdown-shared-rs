@@ -392,6 +392,105 @@ fn plain_key_events_can_pass_repeat_without_cycling_or_choosing_menu_rows() {
 }
 
 #[test]
+fn repeats_of_the_choosing_letter_space_and_enter_do_not_edit_after_dismissal() {
+    for (key, typed, inserted) in [
+        (KeyName::Char('c'), "c", "c"),
+        (KeyName::Space, " ", " "),
+        (KeyName::Enter, "\r", "\n"),
+    ] {
+        let mut r = Rig::new("abc");
+        r.a.set_caret(3);
+        r.a.set_context_menu(Some(ContextMenu::new(vec![], vec![]).report_edit(
+            MenuAction::Copy,
+            20,
+            Some(true),
+        )));
+        r.a.open_context_menu_at_with((50.0, 35.0), &mut r.clip);
+        if !matches!(key, KeyName::Char(_)) {
+            assert_eq!(r.key(KeyName::Down, none()), Outcome::Redraw);
+        }
+        let mut send = |repeat| {
+            r.a.key_with_repeat(&mut r.gfx, r.area, &key, none(), Some(typed), repeat)
+        };
+        assert_eq!(send(false), Outcome::AppMenu(20));
+        for _ in 0..3 {
+            assert_eq!(send(true), Outcome::Taken, "held {key:?}");
+        }
+        assert_eq!(send(false), Outcome::Edited, "a fresh {key:?}");
+        assert_eq!(send(true), Outcome::Edited);
+        assert_eq!(r.a.text(), format!("abc{inserted}{inserted}"));
+    }
+}
+
+#[test]
+fn another_held_key_can_repeat_but_only_a_fresh_key_ends_menu_repeat_suppression() {
+    let mut r = Rig::new("abc");
+    r.a.set_caret(3);
+    configure(
+        &mut r,
+        vec![ContextSection::new().item(Item::new(20, "&Command"))],
+        vec![],
+    );
+    r.a.open_context_menu_at_with((50.0, 35.0), &mut r.clip);
+    let send = |r: &mut Rig, key, typed, repeat| {
+        r.a.key_with_repeat(&mut r.gfx, r.area, &key, none(), Some(typed), repeat)
+    };
+    assert_eq!(
+        send(&mut r, KeyName::Char('c'), "c", false),
+        Outcome::AppMenu(20)
+    );
+    assert_eq!(send(&mut r, KeyName::Left, "", true), Outcome::Redraw);
+    assert_eq!(send(&mut r, KeyName::Char('c'), "c", true), Outcome::Taken);
+    assert_eq!(r.a.text(), "abc");
+    assert_eq!(send(&mut r, KeyName::Right, "", false), Outcome::Redraw);
+    assert_eq!(send(&mut r, KeyName::Char('c'), "c", true), Outcome::Edited);
+    assert_eq!(r.a.text(), "abcc");
+}
+
+#[test]
+fn a_release_chooses_only_after_a_press_inside_the_same_configured_popup() {
+    let mut r = Rig::new("alpha beta");
+    r.a.set_context_menu(Some(ContextMenu::new(vec![], vec![]).report_edit(
+        MenuAction::Cut,
+        20,
+        None,
+    )));
+    assert_eq!(r.press((1.0, 8.0), none()), Outcome::Focus);
+    assert_eq!(r.drag((75.0, 8.0)), Outcome::Redraw);
+    let selected = r.a.selection();
+    assert!(!selected.is_empty());
+    assert!(r.a.is_dragging());
+    assert_eq!(r.key(KeyName::F(10), shift()), Outcome::Redraw);
+    show(&mut r, &LIGHT, 1.0);
+    assert!(root(&r).items[2].enabled);
+    let cut = center(root(&r).row_rect(2));
+    assert_eq!(
+        r.release(cut),
+        Outcome::Taken,
+        "the press started in the text"
+    );
+    assert!(r.a.menu_open());
+    assert_eq!(r.a.selection(), selected);
+
+    let at = (r.area.rect.x + 16.0, r.area.rect.y + 16.0);
+    assert_eq!(r.press(cut, none()), Outcome::Taken);
+    r.a.open_context_menu_at_with(at, &mut r.clip);
+    show(&mut r, &LIGHT, 1.0);
+    assert_eq!(
+        r.release(cut),
+        Outcome::Taken,
+        "the press belonged to the old popup"
+    );
+    assert!(r.a.menu_open());
+    assert_eq!(r.a.selection(), selected);
+
+    assert_eq!(r.press(cut, none()), Outcome::Taken);
+    assert_eq!(r.release(cut), Outcome::AppMenu(20));
+    assert!(!r.a.menu_open());
+    assert_eq!(r.a.text(), "alpha beta");
+}
+
+#[test]
 fn duplicate_command_ids_keep_the_first_in_menu_order_and_leave_later_edits_disabled() {
     let before = ContextSection::new()
         .submenu(

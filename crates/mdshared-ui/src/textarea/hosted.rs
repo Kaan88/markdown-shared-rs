@@ -110,17 +110,22 @@ impl TextArea {
         let (outcome, mut redraw) = match event {
             Event::ImeEnabled | Event::ImeDisabled if managed => (Outcome::Unused, false),
             Event::Text(_) | Event::Preedit(_) if menu => (Outcome::Taken, false),
-            Event::Key(k) if k.name.is_none() && menu => (Outcome::Taken, false),
-            Event::Key(k) if focused && k.name.is_none() => {
-                let outcome = k
-                    .text
-                    .as_deref()
-                    .filter(|t| {
-                        !t.is_empty()
-                            && crate::keys::types_text(k.mods)
-                            && !t.chars().any(char::is_control)
-                    })
-                    .map_or(Outcome::Unused, |t| self.text_input(t));
+            Event::Key(k) if k.name.is_none() && (focused || menu) => {
+                if !k.repeat {
+                    self.menu_choice_key = None;
+                }
+                let outcome = if menu {
+                    Outcome::Taken
+                } else {
+                    k.text
+                        .as_deref()
+                        .filter(|t| {
+                            !t.is_empty()
+                                && crate::keys::types_text(k.mods)
+                                && !t.chars().any(char::is_control)
+                        })
+                        .map_or(Outcome::Unused, |t| self.text_input(t))
+                };
                 (outcome, false)
             }
             _ => self.route_plain(gfx, area, focused, mods, now, event),
@@ -168,12 +173,12 @@ impl TextArea {
                 None => Outcome::Unused,
             },
             // The Menu key follows Shift+F10, including the configured menu's anchor.
-            Event::MenuKey { .. } if focused || self.menu.is_some() => {
+            Event::MenuKey { repeat, .. } if focused || self.menu.is_some() => {
                 let shift = Mods {
                     shift: true,
                     ..Mods::default()
                 };
-                self.key(gfx, area, &KeyName::F(10), shift, None)
+                self.key_with_repeat(gfx, area, &KeyName::F(10), shift, None, *repeat)
             }
             Event::Text(t) if focused => self.text_input(t),
             Event::Preedit(p) if focused => self.preedit_input(p.clone()),
