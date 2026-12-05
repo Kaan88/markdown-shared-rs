@@ -250,6 +250,7 @@ impl Form {
         !self.colours.ids.is_empty()
             && !self.is_plain(i)
             && matches!(self.rows.get(i), Some(Row::Text { id, secret: false, .. }) if self.colours.ids.contains(id))
+            && !self.protects_row_value(i)
     }
 
     /// The text field of colour row `i`, after its swatch; `None` for any other row.
@@ -783,6 +784,9 @@ impl Form {
     /// The application set the value of row `i`: an open picker on it follows a colour, and
     /// takes the text as reported.
     pub(super) fn colour_value_set(&mut self, i: usize) {
+        if self.protects_row_value(i) {
+            return;
+        }
         let Some(Row::Text { value, .. }) = self.rows.get(i) else {
             return;
         };

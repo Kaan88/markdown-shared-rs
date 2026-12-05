@@ -7,6 +7,7 @@ use crate::cursor::Cursor;
 use crate::gfx::{Face, Gfx, Rect};
 use crate::keys::Mods;
 use crate::menu::Item;
+use crate::platform::secret_memory::{EditBuffer, update_string, wipe_string};
 use crate::textarea::MenuAction;
 use crate::textfield::{ContextAction, EditLabels, FieldHit, Pointer, TextField};
 use std::time::Instant;
@@ -47,8 +48,56 @@ pub(super) fn hit(area: Rect, scale: f32) -> FieldHit {
     }
 }
 
+/// The form owns the value inside a row while the row is installed. `Row` stays movable
+/// so callers can continue to take strings out of it by matching its public variants.
+pub(super) fn wipe_row_value(row: &mut Row, field: &TextField) {
+    if let Row::Text { value, secret, .. } = row
+        && (*secret || field.protects_storage())
+    {
+        wipe_string(value);
+    }
+}
+
+pub(super) fn set_value(value: &mut String, field: &mut TextField, input: String) {
+    let protected = field.protects_storage();
+    let input = EditBuffer::new(input, protected);
+    field.set_text(&input.text);
+    if protected {
+        update_string(value, field.text());
+    } else {
+        *value = field.text().to_owned();
+    }
+}
+
+/// Synchronizes the form's copy and passes a new owned value to its caller. The two plain
+/// edit routes keep their existing allocation behavior. The keyboard reuses the row's
+/// buffer and a menu edit replaces it.
+pub(super) fn report_edit(row: &mut Row, field: &TextField, keyboard: bool) -> Outcome {
+    let Row::Text {
+        id, value, secret, ..
+    } = row
+    else {
+        return Outcome::Redraw;
+    };
+    let text = if *secret || field.protects_storage() {
+        update_string(value, field.text());
+        value.clone()
+    } else if keyboard {
+        let text = field.text().to_owned();
+        value.clone_from(&text);
+        text
+    } else {
+        *value = field.text().to_owned();
+        value.clone()
+    };
+    Outcome::Changed {
+        id: *id,
+        value: Value::Text(text),
+    }
+}
+
 pub(super) fn apply(row: &mut Row, field: &mut TextField, action: ContextAction) -> Outcome {
-    let Row::Text { id, value, .. } = row else {
+    let Row::Text { value, .. } = row else {
         return Outcome::None;
     };
     if !field.apply_context_action(action) {
@@ -60,18 +109,14 @@ pub(super) fn apply(row: &mut Row, field: &mut TextField, action: ContextAction)
         _ if value == field.text() => return Outcome::Redraw,
         _ => {}
     }
-    *value = field.text().to_owned();
-    Outcome::Changed {
-        id: *id,
-        value: Value::Text(value.clone()),
-    }
+    report_edit(row, field, false)
 }
 
 /// [`apply`] for an item of the edit menu with Undo and Redo ([`MenuAction`]). The reporting is
 /// the same: `Changed` for a new text value (an undo that brought the text back to what the row
 /// holds is `Redraw`), nothing when the field refused (undo off, a secret, no step).
 pub(super) fn apply_edit(row: &mut Row, field: &mut TextField, action: MenuAction) -> Outcome {
-    let Row::Text { id, value, .. } = row else {
+    let Row::Text { value, .. } = row else {
         return Outcome::None;
     };
     if !field.apply_edit_action(action) {
@@ -83,11 +128,7 @@ pub(super) fn apply_edit(row: &mut Row, field: &mut TextField, action: MenuActio
         _ if value == field.text() => return Outcome::Redraw,
         _ => {}
     }
-    *value = field.text().to_owned();
-    Outcome::Changed {
-        id: *id,
-        value: Value::Text(value.clone()),
-    }
+    report_edit(row, field, false)
 }
 
 /// The same items under [`MenuAction`], for a menu whose rows are the closed four.

@@ -91,6 +91,9 @@
 //! line to the x of the last: right on a line of one direction, wrong on a line that mixes
 //! directions, where the selected chars are not one span on screen and the rectangle covers some
 //! that are not selected and misses some that are.
+//!
+//! Opted-in windows resolve bidi within each window. In that path, hits use visual clusters
+//! and selection fills each selected visual run. Left and Right still follow source order.
 
 use crate::gfx::{Face, Line, Painter, Rect, Wrap};
 use crate::keys::{KeyName, Mods};
@@ -99,8 +102,14 @@ use crate::textfield::{Class, class};
 use crate::theme::Palette;
 use std::ops::Range;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 
 mod long;
+mod window_heights;
+mod window_index;
+mod window_rows;
+#[cfg(test)]
+pub(crate) mod window_tests;
 pub use long::{Frame, LongText, WHOLE_TEXT_LIMIT};
 pub mod rich;
 pub use rich::RichView;
@@ -145,6 +154,34 @@ pub struct SelectableText {
     wrap: Wrap,
     /// Which text this is, so [`LongText`] knows when to forget what it measured.
     stamp: Stamp,
+    windowed: Option<Box<WindowInteraction>>,
+}
+
+/// Geometry and source indexing are caches. The presence of this state is the opt-in.
+#[derive(Debug, Default)]
+struct WindowInteraction {
+    index: OnceLock<Arc<window_index::Index>>,
+    hit_rows: Mutex<Vec<window_rows::HitRow>>,
+}
+
+impl PartialEq for WindowInteraction {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Clone for WindowInteraction {
+    fn clone(&self) -> Self {
+        Self {
+            index: self.index.clone(),
+            hit_rows: Mutex::new(
+                self.hit_rows
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone(),
+            ),
+        }
+    }
 }
 
 /// A number [`SelectableText::set_text`] takes anew each time, so that no two texts given to
@@ -180,10 +217,84 @@ impl SelectableText {
         self
     }
 
+    /// Selects [Wrap::Anywhere] and lets [LongText] shape source windows of a logical line
+    /// longer than [WHOLE_TEXT_LIMIT]. It may end a visual row at a window boundary. The
+    /// source text, its real line breaks, and the bytes handed back when copying stay exact.
+    ///
+    /// Call before or after [Self::set_text]. Use [LongText] for the frame, drawing, pointer
+    /// and caret lines, and caret rectangle. The plain [draw] and [lines] still lay out the
+    /// whole text. [Self::set_wrap] with [Wrap::Words] uses ordinary word wrapping, and
+    /// setting [Wrap::Anywhere] again turns windowed wrapping back on.
+    pub fn with_windowed_wrap(mut self) -> Self {
+        self.wrap = Wrap::Anywhere;
+        self.windowed.get_or_insert_with(Box::default);
+        self
+    }
+
+    fn source_index(&self) -> Option<&Arc<window_index::Index>> {
+        if self.text.len() <= WHOLE_TEXT_LIMIT {
+            return None;
+        }
+        let state = self.windowed.as_ref()?;
+        Some(
+            state
+                .index
+                .get_or_init(|| Arc::new(window_index::Index::new(&self.text))),
+        )
+    }
+
+    fn window_index(&self) -> Option<&Arc<window_index::Index>> {
+        if self.wrap != Wrap::Anywhere {
+            return None;
+        }
+        self.source_index().filter(|index| index.split)
+    }
+
+    fn save_hit_rows(&self, rows: Vec<window_rows::HitRow>) {
+        if let Some(state) = &self.windowed {
+            *state.hit_rows.lock().unwrap_or_else(|e| e.into_inner()) = rows;
+        }
+    }
+
+    fn with_hit_row<T>(&self, line: &Line, f: impl FnOnce(&window_rows::HitRow) -> T) -> Option<T> {
+        if self.wrap != Wrap::Anywhere {
+            return None;
+        }
+        let rows = self
+            .windowed
+            .as_ref()?
+            .hit_rows
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        rows.iter().find(|row| row.matches(line)).map(f)
+    }
+
+    fn indexed_logical_line(&self, at: usize) -> Range<usize> {
+        self.window_index().map_or_else(
+            || logical_line(&self.text, at),
+            |index| index.logical_line(&self.text, at),
+        )
+    }
+
+    fn row_offset(&self, line: &Line, x: f32) -> usize {
+        self.with_hit_row(line, |row| {
+            row.cluster_at(x).map(|cluster| {
+                cluster
+                    .edge_at(x)
+                    .min(content_end(&self.text, line.range.clone()))
+            })
+        })
+        .flatten()
+        .unwrap_or_else(|| offset_in_line(line, &self.text, x))
+    }
+
     /// Changes where the paragraph breaks its lines, as [`with_wrap`](Self::with_wrap) sets it.
     /// The selection stays. The lines the model has are of the old wrapping, as after a resize:
     /// give it the new ones with [`set_lines`](Self::set_lines) before passing keys again.
     pub fn set_wrap(&mut self, wrap: Wrap) {
+        if self.wrap != wrap {
+            self.save_hit_rows(Vec::new());
+        }
         self.wrap = wrap;
     }
 
@@ -203,6 +314,9 @@ impl SelectableText {
     pub fn set_text(&mut self, text: &str) {
         self.text = text.to_string();
         self.stamp = Stamp::next();
+        if let Some(windowed) = &mut self.windowed {
+            **windowed = WindowInteraction::default();
+        }
         self.caret = 0;
         self.anchor = 0;
         self.upstream = false;
@@ -299,7 +413,9 @@ impl SelectableText {
         if clicks >= 2 {
             let at = self.char_at(x, y);
             let unit = if clicks >= 3 {
-                logical_line(&self.text, at)
+                self.indexed_logical_line(at)
+            } else if let Some(index) = self.window_index() {
+                index.word_at(&self.text, at)
             } else {
                 word_at(&self.text, at, &edge_table(&self.lines, &self.text))
             };
@@ -464,7 +580,10 @@ impl SelectableText {
         let Some(i) = self.line_at_y(y) else {
             return (0, false);
         };
-        let at = offset_in_line(&self.lines[i], &self.text, x);
+        let at = self.row_offset(&self.lines[i], x);
+        let at = self
+            .window_index()
+            .map_or(at, |index| index.nearest_edge(at));
         (at, self.soft_end(i, at))
     }
 
@@ -477,6 +596,13 @@ impl SelectableText {
         };
         let line = &self.lines[i];
         let limit = content_end(&self.text, line.range.clone());
+        if let Some(Some(at)) = self.with_hit_row(line, |row| {
+            row.cluster_at(x)
+                .map(|cluster| cluster.source.start)
+                .filter(|&at| at < limit)
+        }) {
+            return at;
+        }
         let edges: Vec<(usize, f32)> = bounds(line, &self.text)
             .filter(|&(i, b)| line.edges[i] && b <= limit)
             .map(|(i, b)| (b, line.stops[i]))
@@ -518,7 +644,10 @@ impl SelectableText {
     /// same offset is also the start of the next line.
     fn soft_end(&self, i: usize, at: usize) -> bool {
         let line = &self.lines[i];
-        i + 1 < self.lines.len() && at == line.range.end && at > line.range.start
+        i + 1 < self.lines.len()
+            && at == line.range.end
+            && at > line.range.start
+            && (self.window_index().is_none() || self.lines[i + 1].range.start == at)
     }
 
     /// The start and end of the wrapped line the caret is on, for Home and End, and whether the
@@ -526,7 +655,7 @@ impl SelectableText {
     /// line break, so End does not land on the next line. With no lines, the line between line
     /// breaks around the caret.
     fn line_ends(&self) -> (usize, usize, bool) {
-        let logical = logical_line(&self.text, self.caret);
+        let logical = self.indexed_logical_line(self.caret);
         if self.lines.is_empty() {
             return (logical.start, logical.end, false);
         }
@@ -537,6 +666,9 @@ impl SelectableText {
         }
         let start = line.range.start.max(logical.start);
         let end = content_end(&self.text, line.range.clone()).min(logical.end);
+        let (start, end) = self.window_index().map_or((start, end), |index| {
+            (index.snap(start, false), index.snap(end, true))
+        });
         (start, end, self.soft_end(i, end))
     }
 
@@ -562,6 +694,9 @@ impl SelectableText {
     /// Never the middle of a `\r\n`, which parley marks as an edge on a line that is only the
     /// line break.
     fn next_edge(&self, at: usize) -> usize {
+        if let Some(to) = self.window_index().and_then(|index| index.step(at, true)) {
+            return to;
+        }
         let Some(line) = self
             .lines
             .iter()
@@ -577,6 +712,9 @@ impl SelectableText {
     /// The cluster edge before `at`, by the lines; one char back with no line holding it. Never
     /// the middle of a `\r\n`.
     fn prev_edge(&self, at: usize) -> usize {
+        if let Some(to) = self.window_index().and_then(|index| index.step(at, false)) {
+            return to;
+        }
         let Some(line) = self
             .lines
             .iter()
@@ -614,7 +752,25 @@ impl SelectableText {
         let x = self
             .goal_x
             .unwrap_or_else(|| x_of(&self.lines[here], &self.text, self.caret));
-        let at = offset_in_line(&self.lines[there], &self.text, x);
+        let at = self.row_offset(&self.lines[there], x);
+        let at = self.window_index().map_or(at, |index| {
+            // When a fragment would leave the caret at the same endpoint, continue
+            // through the whole cluster in the direction of the vertical move.
+            let range = &self.lines[there].range;
+            index
+                .interior(at)
+                .or_else(|| {
+                    index
+                        .interior(range.start)
+                        .filter(|g| g.start == self.caret || g.end == self.caret)
+                })
+                .or_else(|| {
+                    index
+                        .interior(range.end)
+                        .filter(|g| g.start == self.caret || g.end == self.caret)
+                })
+                .map_or(at, |g| if down { g.end } else { g.start })
+        });
         self.caret = at;
         self.upstream = self.soft_end(there, at);
         if !extend {
@@ -709,12 +865,7 @@ fn highlight(
             std::mem::swap(&mut x0, &mut x1);
         }
         if content_end(&model.text, line.range.clone()) == line.range.start {
-            let w = *space.get_or_insert_with(|| {
-                p.caret_stops(face, size, " ")
-                    .last()
-                    .copied()
-                    .unwrap_or(0.0)
-            });
+            let w = *space.get_or_insert_with(|| selection_space(p, face, size));
             x1 = x1.max(x0 + w);
         }
         p.fill_a(
@@ -728,6 +879,13 @@ fn highlight(
             0.35,
         );
     }
+}
+
+fn selection_space(p: &mut Painter, face: Face, size: f32) -> f32 {
+    p.caret_stops(face, size, " ")
+        .last()
+        .copied()
+        .unwrap_or(0.0)
 }
 
 /// Whether `line` can be read against `text`: its range lies in the text on char boundaries,
@@ -822,6 +980,8 @@ fn kind(c: char) -> Option<Class> {
 /// For every byte offset of `text` and its end, whether a caret may stand there by `lines`:
 /// `false` for the chars inside a cluster, `true` everywhere else.
 fn edge_table(lines: &[Line], text: &str) -> Vec<bool> {
+    #[cfg(test)]
+    window_tests::record(|work| work.edge_table += text.len() + 1);
     let mut table = vec![true; text.len() + 1];
     for line in lines {
         for (i, b) in bounds(line, text) {
@@ -867,6 +1027,8 @@ fn word_at(text: &str, at: usize, edge: &[bool]) -> Range<usize> {
 /// The line that holds `at`, between the line breaks around it: the whole logical line, not one
 /// wrapped piece. The line breaks are left out.
 fn logical_line(text: &str, at: usize) -> Range<usize> {
+    #[cfg(test)]
+    window_tests::record(|work| work.logical_scan += 1);
     let mut at = at.min(text.len());
     while !text.is_char_boundary(at) {
         at -= 1;

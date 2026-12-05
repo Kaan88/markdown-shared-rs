@@ -1,6 +1,6 @@
 //! Text measurements shared by painting and input. No pixels are drawn.
 
-use super::{Brush, Face, Gfx, Painter, Rgb, Wrap};
+use super::{Brush, Face, Gfx, PARAGRAPH_LINE, Painter, Rgb, Wrap};
 use parley::Layout;
 use std::rc::Rc;
 
@@ -12,7 +12,21 @@ impl Gfx {
         text: &str,
         scale: f32,
         ink: Rgb,
+        secret: bool,
     ) -> Rc<Layout<Brush>> {
+        if secret {
+            return self.shape_layout(
+                face,
+                size * scale,
+                ink,
+                0.0,
+                text,
+                Wrap::Words,
+                PARAGRAPH_LINE,
+                parley::BaseDirection::Auto,
+                true,
+            );
+        }
         self.layout(face, size * scale, ink, 0.0, text)
     }
     /// The layout of one paragraph of [`crate::textarea`]: shaped at `size * scale` device px
@@ -44,6 +58,7 @@ impl Gfx {
             text,
             Wrap::Anywhere,
             line,
+            parley::BaseDirection::Auto,
         )
     }
 
@@ -59,6 +74,27 @@ impl Gfx {
         wrap: Wrap,
     ) -> Rc<Layout<Brush>> {
         self.layout_wrapped(face, size, ink, width, text, wrap)
+    }
+
+    /// A neutral wrapped slice with the enclosing paragraph's base direction.
+    pub(crate) fn window_layout(
+        &mut self,
+        face: Face,
+        size: f32,
+        width: f32,
+        text: &str,
+        direction: parley::BaseDirection,
+    ) -> Rc<Layout<Brush>> {
+        self.layout_lined(
+            face,
+            size,
+            [0; 3],
+            width,
+            text,
+            Wrap::Anywhere,
+            super::PARAGRAPH_LINE,
+            direction,
+        )
     }
 
     pub(crate) fn measure_at(&mut self, face: Face, size: f32, text: &str, scale: f32) -> f32 {
@@ -77,10 +113,21 @@ impl Gfx {
         text: &str,
         scale: f32,
     ) -> Vec<f32> {
+        self.caret_stops_impl(face, size, text, scale, false)
+    }
+
+    fn caret_stops_impl(
+        &mut self,
+        face: Face,
+        size: f32,
+        text: &str,
+        scale: f32,
+        protected: bool,
+    ) -> Vec<f32> {
         if text.is_empty() {
             return vec![0.0];
         }
-        let layout = self.field_layout(face, size, text, scale, [0; 3]);
+        let layout = self.field_layout(face, size, text, scale, [0; 3], protected);
         // Runs arrive in visual order. Record their edges by byte, then return them in the
         // character order the field uses. At a bidi boundary prefer the following cluster.
         let mut xs = vec![0.0; text.len() + 1];
@@ -115,6 +162,11 @@ impl Gfx {
 }
 
 impl Painter<'_> {
+    pub(crate) fn protected_caret_stops(&mut self, face: Face, size: f32, text: &str) -> Vec<f32> {
+        self.gfx
+            .caret_stops_impl(face, size, text, self.scale, true)
+    }
+
     /// The height and line count of a paragraph, without building the per-line caret stops.
     pub(crate) fn paragraph_metrics_wrapped(
         &mut self,
@@ -141,9 +193,11 @@ impl Painter<'_> {
         size: f32,
         text: &str,
         ink: Rgb,
+        secret: bool,
     ) -> (Rc<Layout<Brush>>, f32) {
         (
-            self.gfx.field_layout(face, size, text, self.scale, ink),
+            self.gfx
+                .field_layout(face, size, text, self.scale, ink, secret),
             self.scale,
         )
     }

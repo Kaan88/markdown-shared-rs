@@ -756,7 +756,21 @@ pub struct Form {
     high_contrast: bool,
 }
 
+impl Drop for Form {
+    fn drop(&mut self) {
+        self.wipe_row_values();
+    }
+}
+
 impl Form {
+    fn wipe_row_values(&mut self) {
+        for (page, slots) in self.pages.iter_mut().zip(&self.slots) {
+            for (item, slot) in page.items.iter_mut().zip(slots) {
+                super::text_edit::wipe_row_value(&mut item.row, &slot.field);
+            }
+        }
+    }
+
     pub fn new(title: impl Into<String>, pages: Vec<Page>) -> Form {
         let mut f = Form {
             title: title.into(),
@@ -808,6 +822,7 @@ impl Form {
     pub fn set_pages(&mut self, pages: Vec<Page>) {
         self.cancel_text_pointer();
         let focus_id = self.focus_id();
+        self.wipe_row_values();
         let mut old: Vec<(u32, TextField)> = Vec::new();
         for (c, page) in self.pages.iter().enumerate() {
             for (i, it) in page.items.iter().enumerate() {
@@ -906,9 +921,7 @@ impl Form {
                 Value::Number(v),
             ) => *value = v.clamp(*min, *max),
             (Row::Text { value, .. }, Value::Text(v)) => {
-                let field = &mut self.slots[c][i].field;
-                field.set_text(&v);
-                *value = field.text().to_string();
+                super::text_edit::set_value(value, &mut self.slots[c][i].field, v);
             }
             _ => return false,
         }
@@ -1010,7 +1023,10 @@ impl Form {
                     if matches!(it.row, Row::Text { .. }) {
                         let slot = &mut self.slots[self.current][i];
                         let shown = slot.field.display();
-                        if slot.shown != shown {
+                        if slot.field.shows_protected_text() {
+                            slot.stops = p.protected_caret_stops(Face::Ui, CONTROL_SIZE, &shown);
+                            slot.shown.clear();
+                        } else if slot.shown != shown {
                             slot.stops = p.caret_stops(Face::Ui, CONTROL_SIZE, &shown);
                             slot.shown = shown.into_owned();
                         }
@@ -1541,20 +1557,11 @@ impl Form {
             let c = self.current;
             // Up and Down leave the box; everything else is the box's.
             return match self.slots[c][i].field.handle_key(key, mods, typed, true) {
-                Some(true) => {
-                    let text = self.slots[c][i].field.text().to_string();
-                    let id = match self.row_mut(i) {
-                        Some(Row::Text { id, value, .. }) => {
-                            value.clone_from(&text);
-                            *id
-                        }
-                        _ => return Outcome::Redraw,
-                    };
-                    Outcome::Changed {
-                        id,
-                        value: Value::Text(text),
-                    }
-                }
+                Some(true) => super::text_edit::report_edit(
+                    &mut self.pages[c].items[i].row,
+                    &self.slots[c][i].field,
+                    true,
+                ),
                 Some(false) => Outcome::Redraw,
                 None => match key {
                     KeyName::Up | KeyName::Down => {

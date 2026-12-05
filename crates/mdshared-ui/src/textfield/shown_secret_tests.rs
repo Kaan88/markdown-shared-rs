@@ -58,6 +58,13 @@ fn pixels(f: &mut TextField, gfx: &mut Gfx, scale: f32) -> Vec<u8> {
     bmp.pixels
 }
 
+fn fixed_gfx() -> Gfx {
+    let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../mdshared-text/testdata/fonts/fixed-regular.ttf");
+    let fonts = mdshared_text::fixed_fonts(&[&file]).expect("the test font loads");
+    Gfx::with_fonts(&fonts)
+}
+
 #[test]
 fn a_shown_secret_draws_as_a_plain_field_with_the_same_text_caret_and_selection() {
     let mut gfx = Gfx::new();
@@ -86,6 +93,58 @@ fn a_hidden_secret_draws_dots_and_a_shown_one_does_not() {
     assert_eq!(shown_px, pixels(&mut plain, &mut gfx, 1.0));
     assert_eq!(shown.display().chars().count(), KEY.chars().count());
     assert!(shown.display().chars().all(|c| c == MASK));
+}
+
+#[test]
+fn shown_composition_matches_plain_pixels_and_releases_its_temporary_text() {
+    let mut gfx = fixed_gfx();
+    let key = "Axé-key";
+    let composition = "Bé";
+    for scale in [1.0, 1.5] {
+        let (mut plain, mut shown) = pair(key);
+        select(&mut plain, 2, 4);
+        select(&mut shown, 2, 4);
+        let at_rest = pixels(&mut plain, &mut gfx, scale);
+        let preedit = || Preedit::new(composition.into(), Some((0, 1)));
+        plain.set_preedit(preedit());
+        shown.set_preedit(preedit());
+        let before = gfx.cached_layouts();
+        let (shown_pixels, wipes) =
+            crate::platform::secret_memory::audit::during(|| pixels(&mut shown, &mut gfx, scale));
+        assert_eq!(gfx.cached_layouts(), before);
+        assert_eq!(wipes.len(), 1);
+        assert_eq!(wipes[0].range, 0..key.len() + composition.len());
+        assert_eq!(shown_pixels, pixels(&mut plain, &mut gfx, scale));
+        assert_ne!(shown_pixels, at_rest);
+
+        let before = gfx.cached_layouts();
+        let mut pointer = Pointer::new(Duration::from_millis(500), (2.0, 3.0));
+        let at = (40.0, hit().area.cy());
+        let now = Instant::now();
+        assert!(pointer.press(&mut shown, &mut gfx, hit(), at, Mods::default(), now));
+        assert_eq!(gfx.cached_layouts(), before);
+    }
+}
+
+#[test]
+fn masked_composition_and_selection_match_the_pixels_of_the_literal_mask() {
+    let mut gfx = fixed_gfx();
+    let key = "Axé-key";
+    let (mut plain, mut secret) = pair(key);
+    secret.set_secret_shown(false);
+    let mask = MASK.to_string().repeat(key.chars().count());
+    for scale in [1.0, 1.5] {
+        plain.set_text(key);
+        select(&mut plain, 2, 5);
+        let revealed = pixels(&mut plain, &mut gfx, scale);
+        plain.set_text(&mask);
+        select(&mut plain, 2, 5);
+        select(&mut secret, 2, 5);
+        secret.set_preedit(Preedit::new("Bé".into(), Some((0, 1))));
+        let masked = pixels(&mut secret, &mut gfx, scale);
+        assert_eq!(masked, pixels(&mut plain, &mut gfx, scale));
+        assert_ne!(masked, revealed);
+    }
 }
 
 fn hit() -> FieldHit {
@@ -120,7 +179,7 @@ fn click_at(f: &mut TextField, gfx: &mut Gfx, x: f32, clicks: u32, shift: bool) 
 #[test]
 fn a_shaped_click_and_a_double_click_on_a_shown_secret_land_as_on_a_plain_field() {
     let mut gfx = Gfx::new();
-    if hit().line(KEY, &mut gfx).width <= 0.0 {
+    if hit().line(KEY, &mut gfx, false).width <= 0.0 {
         return;
     }
     for x in [14.0, 40.0, 75.0, 120.0, 400.0] {
