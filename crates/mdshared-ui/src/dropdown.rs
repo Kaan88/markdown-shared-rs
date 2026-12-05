@@ -174,8 +174,8 @@ pub struct Dropdown<T> {
     /// Whether an option is chosen. True from the start, unless a placeholder was given; the
     /// first pick (or [`select`](Dropdown::select)) makes it true.
     chosen: bool,
-    /// The key whose fresh press dismissed the list on the repeat-aware route.
-    dismissed_by: Option<KeyName>,
+    /// The key held when the list was dismissed on the repeat-aware route.
+    dismissed_by: Option<focus::DismissalKey>,
     /// Whether the focus adapter has seen the list's scope during this opening.
     list_scope_seen: bool,
     /// The hosted form's focus revision after the dismissal and its focus movement.
@@ -406,7 +406,8 @@ impl<T> Dropdown<T> {
     /// and highlighted (nothing, while [nothing is chosen](Self::has_choice)), placed as [`Menu::around`] places a menu round `field` grown by
     /// [`MENU_GAP`] above and below, but not over the field unless no row would show beside it
     /// (see the module doc), and at least as wide as `field` (up to the menu's widest). An open menu is opened again in the new place.
-    /// Each successful opening starts a new wait for a scope on the focus-aware routes.
+    /// Each successful opening clears any held dismissal key and starts a new wait
+    /// for a scope on the focus-aware routes.
     /// With no options, or a `field` that is not finite or has no area, nothing opens and the
     /// answer is None.
     pub fn open_menu(&mut self, field: Rect) -> Option<&mut Menu<usize>> {
@@ -434,6 +435,7 @@ impl<T> Dropdown<T> {
         self.pressed = false;
         self.menu_pressed = None;
         self.list_scope_seen = false;
+        self.reset_key_repeat();
         self.menu = Some(menu);
         self.menu.as_mut()
     }
