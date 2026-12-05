@@ -2,7 +2,7 @@ use super::*;
 use crate::dropdown::focus::tests::*;
 use crate::gfx::{Gfx, Painter};
 use crate::host::{Button, KeyPress};
-use crate::textfield::Preedit;
+use crate::textfield::{Preedit, TextField};
 use mdshared_text::Bitmap;
 
 fn key(name: KeyName, mods: Mods, repeat: bool) -> Event {
@@ -96,6 +96,165 @@ fn held_tab_in_either_direction_moves_focus_once_even_after_the_button_loses_foc
         assert_eq!(send(&mut focus, mods, false), (InputOutcome::Unused, false));
         assert_eq!(send(&mut focus, mods, true), (InputOutcome::Unused, false));
         assert_eq!(focus.scope(), Some(DIALOG));
+    }
+}
+
+#[test]
+fn returning_to_the_button_after_typing_elsewhere_does_not_swallow_the_new_tabs_repeats() {
+    let (mut d, mut focus) = scoped_dropdown();
+    let plain = Mods::default();
+    assert_eq!(
+        d.route_with_focus(
+            FIELD,
+            &mut focus,
+            BUTTON,
+            Some(LIST),
+            &key(KeyName::Tab, plain, false)
+        ),
+        (InputOutcome::Redraw, false)
+    );
+    assert!(focus.is_focused(AFTER));
+    let mut following_field = TextField::new();
+    // The field after the dropdown handles this key without offering it to the dropdown.
+    assert_eq!(
+        following_field.handle_key(&KeyName::Char('x'), plain, Some("x"), false),
+        Some(true)
+    );
+    assert_eq!(following_field.text(), "x");
+    assert!(focus.tab(true));
+    assert!(focus.is_focused(BUTTON));
+
+    // The fresh Shift+Tab was handled by the form while the other field had focus.
+    let repeat = key(KeyName::Tab, shift(), true);
+    assert_eq!(
+        d.route_with_focus(FIELD, &mut focus, BUTTON, None, &repeat),
+        (InputOutcome::Unused, false)
+    );
+    assert!(focus.tab(true));
+    assert!(focus.ring_visible(BEFORE));
+}
+
+#[test]
+fn observing_a_new_key_elsewhere_expires_the_dismissal_repeat_before_focus_moves_again() {
+    let (mut d, mut focus) = scoped_dropdown();
+    let plain = Mods::default();
+    let tab = key(KeyName::Tab, plain, false);
+    let repeat = key(KeyName::Tab, plain, true);
+    assert_eq!(
+        d.route_with_focus(FIELD, &mut focus, BUTTON, Some(LIST), &tab),
+        (InputOutcome::Redraw, false)
+    );
+    assert!(focus.ring_visible(AFTER));
+
+    d.observe_key_event(&key(KeyName::Char('x'), plain, true));
+    assert_eq!(
+        d.route_with_focus(FIELD, &mut focus, BUTTON, None, &repeat),
+        (InputOutcome::Taken, false)
+    );
+    d.observe_key_event(&key(KeyName::Char('x'), plain, false));
+    assert_eq!(
+        d.route_with_focus(FIELD, &mut focus, BUTTON, None, &repeat),
+        (InputOutcome::Unused, false)
+    );
+    assert!(focus.ring_visible(AFTER));
+}
+
+#[test]
+fn returning_focus_to_the_button_expires_a_held_escape_after_focus_left() {
+    let (mut d, mut focus) = scoped_dropdown();
+    let plain = Mods::default();
+    let escape = key(KeyName::Escape, plain, false);
+    let repeat = key(KeyName::Escape, plain, true);
+    assert_eq!(
+        d.route_with_focus(FIELD, &mut focus, BUTTON, Some(LIST), &escape),
+        (InputOutcome::Redraw, false)
+    );
+    assert!(focus.is_focused(BUTTON));
+    assert_eq!(
+        d.route_with_focus(FIELD, &mut focus, BUTTON, None, &repeat),
+        (InputOutcome::Taken, false)
+    );
+
+    assert!(focus.focus(AFTER));
+    assert!(focus.focus(BUTTON));
+    assert_eq!(
+        d.route_with_focus(FIELD, &mut focus, BUTTON, None, &repeat),
+        (InputOutcome::Unused, false)
+    );
+}
+
+#[test]
+fn a_list_stays_open_when_its_scope_is_covered_or_belongs_to_a_different_button() {
+    for event in [
+        key(KeyName::Tab, Mods::default(), false),
+        key(KeyName::Enter, Mods::default(), false),
+        press(480.0, 360.0),
+        Event::Focus(false),
+    ] {
+        let (mut d, mut focus) = scoped_dropdown();
+        focus.push_scope("nested");
+        assert_eq!(
+            d.route_with_focus(FIELD, &mut focus, BUTTON, Some(LIST), &event),
+            (InputOutcome::Unused, false)
+        );
+        assert!(d.is_open());
+        assert_eq!(focus.scope(), Some("nested"));
+        assert!(focus.pop_scope());
+
+        assert_eq!(
+            d.route_with_focus(FIELD, &mut focus, BEFORE, Some(LIST), &event),
+            (InputOutcome::Unused, false)
+        );
+        assert!(d.is_open());
+        assert_eq!(focus.scope(), Some(LIST));
+
+        assert_eq!(
+            d.route_with_focus(
+                FIELD,
+                &mut focus,
+                BUTTON,
+                Some(LIST),
+                &key(KeyName::Escape, Mods::default(), false)
+            ),
+            (InputOutcome::Redraw, false)
+        );
+        assert!(!d.is_open());
+        assert_eq!(focus.scope(), Some(DIALOG));
+        assert!(focus.is_focused(BUTTON));
+        assert!(focus.tab(false));
+        assert!(focus.is_focused(AFTER));
+    }
+}
+
+#[test]
+fn a_covered_list_still_cancels_its_held_row_on_window_or_capture_loss() {
+    for event in [
+        Event::Focus(false),
+        Event::PressLost {
+            button: Button::Left,
+        },
+    ] {
+        let (mut d, mut focus) = scoped_dropdown();
+        let row = d.menu().unwrap().row_rect(2);
+        let press = press(row.cx(), row.cy());
+        assert_eq!(
+            d.route_with_focus(FIELD, &mut focus, BUTTON, Some(LIST), &press),
+            (InputOutcome::Redraw, false)
+        );
+        focus.push_scope("nested");
+        assert_eq!(
+            d.route_with_focus(FIELD, &mut focus, BUTTON, Some(LIST), &event),
+            (InputOutcome::Unused, true)
+        );
+        assert!(d.is_open());
+        assert!(focus.pop_scope());
+        let release = release(row.cx(), row.cy());
+        assert_eq!(
+            d.route_with_focus(FIELD, &mut focus, BUTTON, Some(LIST), &release),
+            (InputOutcome::Taken, false)
+        );
+        assert_eq!(d.selected(), Some(1));
+        assert_eq!(focus.scope(), Some(LIST));
     }
 }
 

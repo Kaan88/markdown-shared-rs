@@ -39,9 +39,12 @@ impl FocusAfter {
     ///
     /// A supplied scope must be the innermost one and must return to the named button. If
     /// it cannot be closed, focus stays where it is and the answer is false. If closing it
-    /// picks a fallback because the button is gone or no longer a Tab stop, that fallback
-    /// keeps focus. With no scope, the button must be a Tab stop in the active scope. A
-    /// handled instruction shows the keyboard ring, even if the button is the only stop.
+    /// picks a fallback because the button is gone or no longer a Tab stop, traversal lands
+    /// in the requested direction and stops there. With no list scope, Tab uses the button's
+    /// place in the form even if it is no longer a Tab stop. If the button is gone, Tab
+    /// starts at the first or last stop, and if there are no stops it returns false. Escape
+    /// with no list scope returns false when the button cannot take Tab focus. A handled
+    /// instruction shows the keyboard ring, even if the button is the only stop.
     /// [Stay](Self::Stay) does nothing and returns false.
     pub fn apply<K: Copy + Eq>(
         self,
@@ -49,29 +52,30 @@ impl FocusAfter {
         button: K,
         list_scope: Option<K>,
     ) -> bool {
-        if self == Self::Stay {
-            return false;
-        }
+        let backwards = match self {
+            Self::Stay => return false,
+            Self::Button => None,
+            Self::Next => Some(false),
+            Self::Previous => Some(true),
+        };
         if let Some(scope) = list_scope {
-            if !focus.pop_returning_scope(scope, button) {
+            if !focus.pop_returning_scope(scope, button, backwards) {
                 return false;
             }
             if !focus.is_focused(button) {
                 focus.key_used();
                 return true;
             }
-        } else if !focus.is_tab_stop(button) {
-            return false;
         }
 
+        if let Some(backwards) = backwards {
+            return focus.tab_from(Some(button), backwards);
+        }
+        if !focus.is_tab_stop(button) {
+            return false;
+        }
         focus.focus(button);
         focus.key_used();
-        match self {
-            Self::Next | Self::Previous => {
-                focus.tab(self == Self::Previous);
-            }
-            Self::Button | Self::Stay => {}
-        }
         true
     }
 }
@@ -85,9 +89,13 @@ impl<T> Dropdown<T> {
     ///
     /// An open list consumes repeats of the focus dismissal chords without closing. After
     /// a fresh dismissal, repeats of that key are taken even with the list closed, until
-    /// another fresh key or window focus loss. Route those repeats before ordinary form
-    /// navigation, even after focus moved. Repeated activation keys follow the host route's
-    /// rules, and repeated navigation and first-letter search work as in [key](Self::key).
+    /// a fresh key anywhere in the form, window focus loss, or focus returning to the
+    /// button. Before dispatching any fresh key, clear the previous dismissal with
+    /// [reset_key_repeat](Self::reset_key_repeat), even if another control takes that key.
+    /// Do the same on window focus loss or a return of focus. Route remaining dismissal
+    /// repeats before ordinary form navigation, even after focus moved. Repeated
+    /// activation follows the host route's rules, and repeated navigation and
+    /// first-letter search work as in [key](Self::key).
     pub fn key_with_repeat(
         &mut self,
         field: Rect,
@@ -131,11 +139,15 @@ impl<T> Dropdown<T> {
         FocusKeyOutcome { outcome, after }
     }
 
-    /// Forgets the dismissal key held on the repeat-aware route. Call on window focus loss
-    /// when routing keys yourself, or for a fresh key without a name. The host adapter does
-    /// this as part of handling those events.
+    /// Forgets the dismissal key held on the repeat-aware route. The form calls this
+    /// before dispatching each fresh key, including keys handled by other widgets, and
+    /// on window focus loss or when focus returns to the button.
     pub fn reset_key_repeat(&mut self) {
         self.dismissed_by = None;
+        #[cfg(feature = "host")]
+        {
+            self.dismissal_focus_revision = None;
+        }
     }
 
     fn is_dismissal_repeat(&self, key: &KeyName) -> bool {
@@ -159,23 +171,43 @@ impl<T> Dropdown<T> {
 mod host {
     use super::*;
     use crate::dropdown::{InputOutcome, input::key_outcome};
-    use crate::host::{Cx, Event};
+    use crate::host::{Button, Cx, Event};
 
     impl<T> Dropdown<T> {
+        /// Clears a pending dismissal repeat on a fresh key or window focus loss.
+        /// Observe those events on the last dropdown that dismissed its list before
+        /// dispatching them, even when another control will handle them. This does not
+        /// route input or affect focus. The hosted input route also observes events it
+        /// receives and detects when focus returns to the button between calls.
+        pub fn observe_key_event(&mut self, event: &Event) {
+            if matches!(event, Event::Key(k) if !k.repeat)
+                || matches!(
+                    event,
+                    Event::MenuKey { repeat: false, .. } | Event::Focus(false)
+                )
+            {
+                self.reset_key_repeat();
+            }
+        }
+
         /// Routes a host event like [input_event](Self::input_event), with focus handling.
         /// Call first for the topmost open list, then offer key events to the dropdown that
         /// just dismissed its list so it can take any repeat, then route to the focused
-        /// control. Stop on a taken event. A focus dismissal returns [InputOutcome::Redraw],
+        /// control. Before routing a fresh key anywhere in the form, call
+        /// [observe_key_event](Self::observe_key_event) on the pending dropdown. Stop on a
+        /// taken event. A focus dismissal returns [InputOutcome::Redraw],
         /// and a press on the field focuses the button with pointer modality and returns
         /// [InputOutcome::Focus].
         ///
         /// Give the field's current rectangle, the button's id, and the optional returning
-        /// list scope described by [FocusAfter::apply]. An event that closes the list closes
-        /// that scope if it is on top. The caller opens the scope and unwinds it for
-        /// programmatic closes. For a resize, give the new field rectangle and place the
-        /// menu before its next pointer hit. Broadcast window focus loss and lost presses
-        /// even when another control has focus. Like [input_event](Self::input_event) this
-        /// call asks for redraw when needed.
+        /// list scope described by [FocusAfter::apply]. An event that closes the list also
+        /// closes its returning scope. If the supplied scope is covered or returns to a
+        /// different widget, events leave the list open and are unused. Window focus loss
+        /// and capture loss still cancel any held press. The caller opens the scope and
+        /// unwinds it for programmatic closes. For a resize, give the new field rectangle
+        /// and place the menu before its next pointer hit. Broadcast window focus loss and
+        /// lost presses from the innermost scope out. Like [input_event](Self::input_event)
+        /// this call asks for redraw when needed.
         pub fn input_event_with_focus<K: Copy + Eq, M: 'static>(
             &mut self,
             cx: &mut Cx<'_, M>,
@@ -201,16 +233,33 @@ mod host {
             list_scope: Option<K>,
             event: &Event,
         ) -> (InputOutcome<usize>, bool) {
-            let open = self.is_open();
-            match event {
-                Event::Key(k) if !k.repeat => self.reset_key_repeat(),
-                Event::MenuKey { repeat: false, .. } | Event::Focus(false) => {
-                    self.reset_key_repeat();
-                }
-                Event::Resize { .. } => self.set_field(field),
-                _ => {}
-            }
+            self.observe_key_event(event);
             let focused = focus.is_focused(button);
+            if focused
+                && self
+                    .dismissal_focus_revision
+                    .is_some_and(|revision| revision != focus.current_revision())
+            {
+                self.reset_key_repeat();
+            }
+
+            if matches!(event, Event::Resize { .. }) {
+                self.set_field(field);
+            }
+            let open = self.is_open();
+            if open
+                && let Some(scope) = list_scope
+                && !focus.has_top_returning_scope(scope, button)
+            {
+                let redraw = matches!(
+                    event,
+                    Event::Focus(false)
+                        | Event::PressLost {
+                            button: Button::Left
+                        }
+                ) && self.cancel();
+                return (InputOutcome::Unused, redraw);
+            }
             let mut after = FocusAfter::Stay;
             let (outcome, redraw) = match event {
                 Event::Key(k)
@@ -227,11 +276,12 @@ mod host {
                 focus.focus(button);
             } else if after != FocusAfter::Stay {
                 after.apply(focus, button, list_scope);
+                self.dismissal_focus_revision = Some(focus.current_revision());
             } else if open
                 && !self.is_open()
                 && let Some(scope) = list_scope
             {
-                focus.pop_returning_scope(scope, button);
+                focus.pop_returning_scope(scope, button, None);
             }
             (outcome, redraw)
         }

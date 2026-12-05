@@ -176,6 +176,9 @@ pub struct Dropdown<T> {
     chosen: bool,
     /// The key whose fresh press dismissed the list on the repeat-aware route.
     dismissed_by: Option<KeyName>,
+    /// The hosted form's focus revision after the dismissal and its focus movement.
+    #[cfg(feature = "host")]
+    dismissal_focus_revision: Option<u64>,
 }
 
 impl<T> Dropdown<T> {
@@ -200,6 +203,8 @@ impl<T> Dropdown<T> {
             placeholder: None,
             chosen: true,
             dismissed_by: None,
+            #[cfg(feature = "host")]
+            dismissal_focus_revision: None,
         }
     }
 

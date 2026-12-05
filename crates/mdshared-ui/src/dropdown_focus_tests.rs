@@ -282,13 +282,29 @@ fn traversal_uses_the_declared_order_wraps_and_handles_a_single_stop() {
     assert!(FocusAfter::Next.apply(&mut focus, BUTTON, None));
     assert!(focus.ring_visible(BUTTON));
     assert!(!FocusAfter::Stay.apply(&mut focus, BUTTON, None));
-    focus.begin_frame();
-    focus.add_with(BUTTON, Options::no_tab_stop());
-    focus.add(AFTER);
-    focus.end_frame();
-    focus.focus(AFTER);
-    assert!(!FocusAfter::Next.apply(&mut focus, BUTTON, None));
-    assert_eq!(focus.focused(), Some(AFTER));
+}
+
+#[test]
+fn tab_from_an_unscoped_button_that_lost_its_tab_stop_moves_in_the_requested_direction() {
+    for (after, target) in [(FocusAfter::Next, AFTER), (FocusAfter::Previous, BEFORE)] {
+        let mut d = choices();
+        d.open_menu(FIELD).unwrap();
+        let mut focus = Focus::new();
+        focus.add(BEFORE);
+        focus.add_with(BUTTON, Options::no_tab_stop());
+        focus.add(AFTER);
+        focus.end_frame();
+        focus.focus(BUTTON);
+        let mods = if after == FocusAfter::Previous {
+            shift()
+        } else {
+            Mods::default()
+        };
+        let dismissal = d.key_with_repeat(FIELD, &KeyName::Tab, mods, false);
+        assert_eq!(dismissal.outcome, Outcome::Closed);
+        assert!(dismissal.after.apply(&mut focus, BUTTON, None));
+        assert!(focus.ring_visible(target));
+    }
 }
 
 #[test]
@@ -309,14 +325,23 @@ fn only_the_own_returning_scope_is_popped_and_its_fallback_is_kept() {
     assert!(!FocusAfter::Button.apply(&mut focus, BUTTON, Some(DIALOG)));
     assert_eq!(focus.scope(), Some(DIALOG));
     assert!(focus.ring_visible(AFTER));
+}
 
+#[test]
+fn a_returning_list_with_an_unavailable_button_preserves_traversal_direction() {
     for unavailable in [None, Some(Options::no_tab_stop())] {
-        let mut focus = dialog_focus();
-        list_scope(&mut focus);
-        declare_dialog(&mut focus, unavailable, true);
-        assert!(FocusAfter::Previous.apply(&mut focus, BUTTON, Some(LIST)));
-        assert_eq!(focus.scope(), Some(DIALOG));
-        assert!(focus.ring_visible(AFTER));
+        for (after, target) in [
+            (FocusAfter::Previous, BEFORE),
+            (FocusAfter::Next, AFTER),
+            (FocusAfter::Button, AFTER),
+        ] {
+            let mut focus = dialog_focus();
+            list_scope(&mut focus);
+            declare_dialog(&mut focus, unavailable, true);
+            assert!(after.apply(&mut focus, BUTTON, Some(LIST)));
+            assert_eq!(focus.scope(), Some(DIALOG));
+            assert!(focus.ring_visible(target));
+        }
     }
 }
 
