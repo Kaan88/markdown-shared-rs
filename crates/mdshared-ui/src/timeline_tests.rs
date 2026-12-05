@@ -9,8 +9,9 @@
 use super::*;
 use crate::anim::{Animator, Clock, ManualClock};
 use crate::dnd;
-use crate::gfx::Gfx;
-use crate::theme::{DARK, LIGHT};
+use crate::gfx::{Face, Gfx, Painter, Rgb};
+use crate::theme::{DARK, LIGHT, Palette};
+use crate::tokens::{HIGH_CONTRAST_DARK, HIGH_CONTRAST_LIGHT};
 use mdshared_text::Bitmap;
 
 fn pts(n: u32) -> Vec<Point<u32>> {
@@ -2025,3 +2026,6 @@ fn timeline_sheet() {
         }
     }
 }
+
+#[path = "timeline_p2_tests.rs"]
+mod p2;

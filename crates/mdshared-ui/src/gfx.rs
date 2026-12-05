@@ -1157,19 +1157,35 @@ impl<'a> Painter<'a> {
         c: Rgb,
         max: f32,
     ) -> f32 {
+        self.text_with_cut(face, size, x, cy, text, c, max).0
+    }
+
+    /// The same drawing as [`Self::text`], with whether it shortened the text.
+    #[allow(clippy::too_many_arguments)] // the same arguments as text
+    pub(crate) fn text_with_cut(
+        &mut self,
+        face: Face,
+        size: f32,
+        x: f32,
+        cy: f32,
+        text: &str,
+        c: Rgb,
+        max: f32,
+    ) -> (f32, bool) {
         if text.is_empty() || max <= 0.0 {
-            return 0.0;
+            return (0.0, false);
         }
         let shown;
         let mut text = text;
-        if max.is_finite() && self.measure(face, size, text) > max {
+        let cut = max.is_finite() && self.measure(face, size, text) > max;
+        if cut {
             shown = self.elide(face, size, text, max);
             text = &shown;
         }
         let layout = self.gfx.layout(face, size * self.scale, c, 0.0, text);
         let y = (cy * self.scale - layout.height() / 2.0).round();
         self.draw_layout(&layout, (x * self.scale).round(), y);
-        layout.width() / self.scale
+        (layout.width() / self.scale, cut)
     }
 
     /// The height of one line of `face` text at `size`, and how far its baseline is below the

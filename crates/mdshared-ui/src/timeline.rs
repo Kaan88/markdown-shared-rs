@@ -21,6 +21,8 @@
 //! marker, the ring round the selected one, the date and the title. The tile in the marker's
 //! square and the chip under the title are the caller's: [`draw_timeline`] calls a closure with
 //! each visible column's [`Parts`], whose `marker` and `chip` are the rectangles to draw in.
+//! [`draw_timeline_with`] also reports elided titles and shares the clip with the caller,
+//! including when the caller draws its tiles after the timeline.
 //!
 //! **Selecting and panning.** A press and a release on the same point select it. A press that
 //! moves more than [`dnd::THRESHOLD`](crate::dnd::THRESHOLD) (4 px) before it is released is a drag: it pans the strip
@@ -50,17 +52,18 @@ use std::hash::Hash;
 use std::ops::Range;
 
 use crate::anim::{Animator, AsId, fluent};
-use crate::controls::button;
+
 use crate::controls::icon_button::{self, IconButton};
 use crate::dnd::{Drag, Release, Step};
-use crate::focus::{draw_ring, rounded_rect};
-use crate::gfx::{Face, Painter, Rect, Rgb};
+
+use crate::gfx::Rect;
 use crate::glyph;
 use crate::keys::{KeyName, Mods};
 use crate::rows::{Nav, Rows};
 use crate::scrollarea::ScrollArea;
-use crate::theme::Palette;
-use crate::tokens::{HIGH_CONTRAST_DARK, HIGH_CONTRAST_LIGHT};
+
+mod draw;
+pub use draw::{DrawLook, Drawn, draw_timeline, draw_timeline_with};
 
 #[cfg(feature = "a11y")]
 #[path = "timeline_a11y.rs"]
@@ -200,7 +203,7 @@ pub struct Look {
     pub high_contrast: bool,
 }
 
-/// The rectangles of one column, on screen, with the scroll applied.
+/// The rectangles of one column, with the scroll applied, and whether its title was elided.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct Parts {
@@ -215,6 +218,9 @@ pub struct Parts {
     /// The row for the chip, [`CHIP_H`] tall and a little narrower than the column: the caller
     /// centres its chip in it.
     pub chip: Rect,
+    /// Whether the title was shortened with an ellipsis by [`draw_timeline_with`].
+    /// Geometry from [`Layout::parts`] and the [`draw_timeline`] callback report `false`.
+    pub title_cut: bool,
 }
 
 /// Where everything of the strip is for one frame. Made by [`Timeline::layout`]; every question
@@ -267,6 +273,7 @@ impl Layout {
         let marker_y = column.y + TOP + DATE_H + ROW_GAP;
         let title_y = marker_y + MARKER + ROW_GAP;
         Parts {
+            title_cut: false,
             column,
             date: Rect::new(column.x, column.y + TOP, w, DATE_H),
             marker: Rect::new(column.cx() - MARKER / 2.0, marker_y, MARKER, MARKER),
@@ -940,151 +947,6 @@ impl<K: Clone + Eq + Hash> Timeline<K> {
         }
         self.page_to(f64::from(rows.reveal(i)))
     }
-}
-
-/// Draws the timeline: its two buttons, then, inside the strip, the fills of the selected,
-/// hovered and pressed columns, the line through the markers, the halo of each marker (in
-/// `card`, the colour of what the strip lies on, which cuts the line round the marker), the
-/// ring of the selected point, the focus ring, and each column's date and title. For every
-/// visible column it then calls `draw_point` with the column's index and [`Parts`], to draw the
-/// tile in `parts.marker` and the chip in `parts.chip`; the painter is clipped to the strip.
-/// Nothing is changed in `tl`.
-///
-/// Under high contrast ([`Look::high_contrast`], or `pal` being [`HIGH_CONTRAST_LIGHT`] or
-/// [`HIGH_CONTRAST_DARK`]) the selected column has no fill: it is a 2 px accent outline round
-/// the column. With no points only the two disabled buttons are drawn.
-pub fn draw_timeline<K>(
-    p: &mut Painter,
-    pal: &Palette,
-    tl: &Timeline<K>,
-    layout: &Layout,
-    card: Rgb,
-    look: Look,
-    mut draw_point: impl FnMut(&mut Painter, usize, &Parts),
-) {
-    let contrast = look.high_contrast || *pal == HIGH_CONTRAST_LIGHT || *pal == HIGH_CONTRAST_DARK;
-    for (r, icon, hit, can) in [
-        (
-            layout.earlier,
-            glyph::BACK,
-            Hit::Earlier,
-            layout.can_earlier,
-        ),
-        (layout.later, glyph::FORWARD, Hit::Later, layout.can_later),
-    ] {
-        let hovered = tl.hover == hit;
-        icon_button::draw(
-            p,
-            pal,
-            r,
-            icon,
-            button::Look {
-                hovered,
-                pressed: hovered && tl.pressed == hit,
-                disabled: !can,
-                ..button::Look::default()
-            },
-        );
-    }
-    let visible = layout.visible();
-    if visible.is_empty() || layout.strip.w <= 0.0 {
-        return;
-    }
-    // A little taller than the strip, so a focus ring is not cut at the top and the bottom.
-    let clip = p.clip(Rect::new(
-        layout.strip.x,
-        layout.strip.y - 4.0,
-        layout.strip.w,
-        layout.strip.h + 8.0,
-    ));
-    let selected = tl.selected.filter(|&i| i < layout.count);
-    let panning = tl.panning();
-    // The fills, under the line.
-    for i in visible.clone() {
-        let column = layout.parts(i).column;
-        if selected == Some(i) {
-            if contrast {
-                p.stroke_path(
-                    &rounded_rect(column.inset(1.0), COLUMN_RADIUS - 1.0),
-                    2.0,
-                    pal.accent,
-                    1.0,
-                );
-            } else {
-                p.rbox(column, COLUMN_RADIUS, pal.on);
-            }
-        } else if !panning && tl.hover == Hit::Point(i) {
-            let c = if tl.pressed == Hit::Point(i) {
-                pal.press
-            } else {
-                pal.hover
-            };
-            p.rbox(column, COLUMN_RADIUS, c);
-        }
-    }
-    // The line: one rectangle from the first marker's centre to the last one's, so no seam
-    // shows where two columns meet at a fraction of a pixel.
-    if layout.count >= 2 {
-        let first = layout.parts(0).marker;
-        let last = layout.parts(layout.count - 1).marker;
-        let x0 = first.cx().max(layout.strip.x);
-        let x1 = last.cx().min(layout.strip.right());
-        if x1 > x0 {
-            p.fill(
-                Rect::new(x0, first.cy() - LINE / 2.0, x1 - x0, LINE),
-                pal.line,
-            );
-        }
-    }
-    // The halos, and the ring of the selected point.
-    for i in visible.clone() {
-        let marker = layout.parts(i).marker;
-        p.rbox(marker.inset(-HALO), MARKER_RADIUS + HALO, card);
-        if selected == Some(i) {
-            let ring = RING_GAP + RING;
-            p.rbox(marker.inset(-ring), MARKER_RADIUS + ring, pal.accent);
-            p.rbox(
-                marker.inset(-RING_GAP),
-                MARKER_RADIUS + RING_GAP,
-                if contrast { card } else { pal.on },
-            );
-        }
-    }
-    if look.focused {
-        let at = selected
-            .filter(|i| visible.contains(i))
-            .unwrap_or(visible.start);
-        draw_ring(p, pal, layout.parts(at).column, COLUMN_RADIUS);
-    }
-    for i in visible {
-        let parts = layout.parts(i);
-        if let Some(point) = tl.points.get(i) {
-            let max = (parts.column.w - 2.0 * SIDE).max(0.0);
-            let w = p.measure(Face::Ui, DATE_SIZE, &point.date).min(max);
-            p.text(
-                Face::Ui,
-                DATE_SIZE,
-                parts.date.cx() - w / 2.0,
-                parts.date.cy(),
-                &point.date,
-                pal.muted,
-                max,
-            );
-            let max = parts.title.w;
-            let w = p.measure(Face::Semibold, TITLE_SIZE, &point.title).min(max);
-            p.text(
-                Face::Semibold,
-                TITLE_SIZE,
-                parts.title.cx() - w / 2.0,
-                parts.title.cy(),
-                &point.title,
-                pal.text,
-                max,
-            );
-        }
-        draw_point(p, i, &parts);
-    }
-    p.restore(clip);
 }
 
 #[cfg(test)]
