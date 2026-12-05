@@ -932,3 +932,6 @@ fn exact_height_matches_the_sum_of_windows_and_only_explicit_measurement_visits_
 
 #[path = "window_timing_tests.rs"]
 mod timing;
+
+#[path = "window_review_tests.rs"]
+mod review;

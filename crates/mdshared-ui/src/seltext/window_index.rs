@@ -2,6 +2,8 @@
 //! geometry. It does not measure, reshape, or replace the source.
 
 use super::{WHOLE_TEXT_LIMIT, content_end, is_break, kind};
+use icu_properties::{CodePointMapData, props::BidiClass};
+use parley::BaseDirection;
 use std::ops::Range;
 use unicode_segmentation::{GraphemeCursor, UnicodeSegmentation};
 
@@ -21,6 +23,41 @@ pub(super) struct Window {
 pub(super) struct Paragraph {
     pub content: Range<usize>,
     pub windows: Range<usize>,
+    pub direction: BaseDirection,
+}
+
+/// Follows Parley's first-strong rule using the same Unicode data. A directional isolate
+/// carries its own direction, so characters within it do not decide the paragraph's direction.
+#[derive(Default)]
+struct FirstStrong {
+    direction: Option<BaseDirection>,
+    isolates: usize,
+}
+
+impl FirstStrong {
+    fn observe(&mut self, grapheme: &str) {
+        if self.direction.is_some() {
+            return;
+        }
+        let bidi = CodePointMapData::<BidiClass>::new();
+        for ch in grapheme.chars() {
+            match bidi.get(ch) {
+                BidiClass::LeftToRightIsolate
+                | BidiClass::RightToLeftIsolate
+                | BidiClass::FirstStrongIsolate => self.isolates += 1,
+                BidiClass::PopDirectionalIsolate => self.isolates = self.isolates.saturating_sub(1),
+                BidiClass::LeftToRight if self.isolates == 0 => {
+                    self.direction = Some(BaseDirection::Ltr);
+                    break;
+                }
+                BidiClass::RightToLeft | BidiClass::ArabicLetter if self.isolates == 0 => {
+                    self.direction = Some(BaseDirection::Rtl);
+                    break;
+                }
+                _ => {}
+            }
+        }
+    }
 }
 
 #[derive(Debug, Default)]
@@ -42,6 +79,7 @@ impl Index {
         let mut start = 0;
         let mut preferred = 0;
         let mut previous = 0;
+        let mut first_strong = FirstStrong::default();
         for (at, grapheme) in text.grapheme_indices(true) {
             let end = at + grapheme.len();
             #[cfg(test)]
@@ -49,6 +87,7 @@ impl Index {
                 visits += grapheme.len();
             }
             let breaks = grapheme.chars().next().is_some_and(is_break);
+            first_strong.observe(grapheme);
             if grapheme.len() > CAP {
                 if start < at {
                     index.push(start..at);
@@ -113,11 +152,13 @@ impl Index {
             }
             if breaks || end == text.len() {
                 let content = paragraph_start..if breaks { at } else { end };
+                let mut direction = BaseDirection::Auto;
                 if content.len() <= WHOLE_TEXT_LIMIT {
                     index.windows.truncate(first_window);
                     index.oversized.truncate(first_exception);
                     index.push(paragraph_start..end);
                 } else {
+                    direction = first_strong.direction.unwrap_or(BaseDirection::Ltr);
                     index.split = true;
                     if start < end {
                         index.push(start..end);
@@ -129,7 +170,9 @@ impl Index {
                 index.paragraphs.push(Paragraph {
                     content,
                     windows: first_window..index.windows.len(),
+                    direction,
                 });
+                first_strong = FirstStrong::default();
                 paragraph_start = end;
                 first_window = index.windows.len();
                 first_exception = index.oversized.len();

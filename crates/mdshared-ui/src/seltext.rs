@@ -865,12 +865,7 @@ fn highlight(
             std::mem::swap(&mut x0, &mut x1);
         }
         if content_end(&model.text, line.range.clone()) == line.range.start {
-            let w = *space.get_or_insert_with(|| {
-                p.caret_stops(face, size, " ")
-                    .last()
-                    .copied()
-                    .unwrap_or(0.0)
-            });
+            let w = *space.get_or_insert_with(|| selection_space(p, face, size));
             x1 = x1.max(x0 + w);
         }
         p.fill_a(
@@ -884,6 +879,13 @@ fn highlight(
             0.35,
         );
     }
+}
+
+fn selection_space(p: &mut Painter, face: Face, size: f32) -> f32 {
+    p.caret_stops(face, size, " ")
+        .last()
+        .copied()
+        .unwrap_or(0.0)
 }
 
 /// Whether `line` can be read against `text`: its range lies in the text on char boundaries,

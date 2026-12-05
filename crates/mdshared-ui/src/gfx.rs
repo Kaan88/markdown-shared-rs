@@ -314,7 +314,16 @@ impl Gfx {
         text: &str,
         mode: Wrap,
     ) -> Rc<Layout<Brush>> {
-        self.layout_lined(face, size, color, wrap, text, mode, PARAGRAPH_LINE)
+        self.layout_lined(
+            face,
+            size,
+            color,
+            wrap,
+            text,
+            mode,
+            PARAGRAPH_LINE,
+            parley::BaseDirection::Auto,
+        )
     }
 
     /// [`layout_wrapped`](Self::layout_wrapped) with the line height of a wrapped layout given
@@ -329,10 +338,19 @@ impl Gfx {
         text: &str,
         mode: Wrap,
         line: f32,
+        direction: parley::BaseDirection,
     ) -> Rc<Layout<Brush>> {
         #[cfg(test)]
         crate::seltext::window_tests::lookup(text.len());
         let k = layout_key_lined(face, size, color, wrap, text, mode, line);
+        let k = if direction == parley::BaseDirection::Auto {
+            k
+        } else {
+            use std::hash::{Hash, Hasher};
+            let mut hash = std::collections::hash_map::DefaultHasher::new();
+            (k, direction == parley::BaseDirection::Rtl).hash(&mut hash);
+            hash.finish()
+        };
         if let Some(l) = self.cache.get(&k) {
             return l.clone();
         }
@@ -350,6 +368,7 @@ impl Gfx {
         let mut b = self
             .layouts
             .ranged_builder(&mut self.fonts, text, 1.0, true);
+        b.set_base_direction(direction);
         let family = if face == Face::Mono {
             MONO_FAMILY
         } else {

@@ -52,8 +52,9 @@ impl Heights {
     }
 
     pub fn find(&self, mut y: f64) -> (usize, f64) {
+        let last = self.len - 1;
+        let wanted = y;
         if y >= self.total() {
-            let last = self.len - 1;
             return (last, y - self.top(last));
         }
         let mut i = 1;
@@ -64,6 +65,29 @@ impl Heights {
                 i += 1;
             }
         }
-        (i - self.leaves, y)
+        let index = i - self.leaves;
+        if index > last {
+            // Subtracting prefix heights can round onto the first padding leaf.
+            // Keep the offset relative to the last real window.
+            (last, wanted - self.top(last))
+        } else {
+            (index, y)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Heights;
+
+    #[test]
+    fn rounding_just_below_the_total_never_selects_a_padding_leaf() {
+        // The total rounds up and the root's subtraction rounds onto the last
+        // window's end. This is still a seek into the third of three windows.
+        let last = 2_f64.powi(53) + 4.0;
+        let heights = Heights::new([1.0, 2.0, last].into_iter());
+        let (index, local) = heights.find(heights.total().next_down());
+        assert_eq!(index, 2);
+        assert!(local >= last.next_down() && local <= last);
     }
 }

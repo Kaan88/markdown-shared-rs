@@ -2,11 +2,11 @@
 //! outlive a frame. The painter owns all shaped layouts, and the caller owns scrolling.
 
 use super::{Anchor, Frame, Key, LINE};
-use crate::gfx::{Brush, Painter, Rect, Wrap, layout_line};
+use crate::gfx::{Brush, Painter, Rect, layout_line};
 use crate::seltext::window_heights::Heights;
 use crate::seltext::window_index::Index;
 use crate::seltext::window_rows::{self, HitRow};
-use crate::seltext::{Line, Palette, SelectableText};
+use crate::seltext::{Line, Palette, SelectableText, content_end, selection_space};
 use crate::textarea::estimated_lines;
 use parley::Layout;
 use std::ops::Range;
@@ -124,13 +124,12 @@ impl Windowed {
         let range = window.range.clone();
         #[cfg(test)]
         crate::seltext::window_tests::record(|work| work.windows.push(range.clone()));
-        let layout = p.gfx.block_layout(
+        let layout = p.gfx.window_layout(
             key.face,
             key.size * key.scale,
-            [0; 3],
             (key.width * key.scale).max(1.0),
             &model.text()[range.clone()],
-            Wrap::Anywhere,
+            self.index.paragraphs[window.paragraph].direction,
         );
         let mut rows = layout.len();
         if range.end < model.text().len()
@@ -453,6 +452,7 @@ impl Windowed {
         if y0 < y1 {
             let (mut i, _) = self.heights.find(y0);
             let selection = model.selection();
+            let mut space = None;
             while i < self.index.windows.len() {
                 let top = self.heights.top(i).round();
                 if top >= y1 {
@@ -467,19 +467,37 @@ impl Windowed {
                     continue;
                 }
                 let corner = (corner.0 / p.scale, (corner.1 + top as f32) / p.scale);
+                let folded_end = self
+                    .index
+                    .windows
+                    .get(i + 1)
+                    .filter(|next| next.terminator_only)
+                    .map(|next| next.range.end);
                 if focused
-                    && selection.start < shaped.range.end
+                    && selection.start < folded_end.unwrap_or(shaped.range.end)
                     && selection.end > shaped.range.start
                 {
                     let first = shaped.at_y(y0 - top);
-                    for row in shaped.layout.lines().take(shaped.rows).skip(first) {
+                    for (n, row) in shaped
+                        .layout
+                        .lines()
+                        .take(shaped.rows)
+                        .enumerate()
+                        .skip(first)
+                    {
                         if top + f64::from(row.metrics().block_min_coord) >= y1 {
                             break;
                         }
                         let range = row.text_range();
                         let start = shaped.range.start + range.start;
                         let end = shaped.range.start + range.end;
-                        if selection.start < end && start < selection.end {
+                        let selected = selection.start < end && start < selection.end;
+                        let blank = selected && content_end(model.text(), start..end) == start;
+                        let folded = n + 1 == shaped.rows
+                            && folded_end.is_some_and(|break_end| {
+                                selection.start < break_end && shaped.range.end < selection.end
+                            });
+                        if selected && !blank {
                             let exception = self.index.interior(start).is_some()
                                 || self.index.interior(end).is_some();
                             window_rows::highlight(
@@ -490,6 +508,25 @@ impl Windowed {
                                 corner,
                                 &selection,
                                 exception,
+                            );
+                        }
+                        if blank || folded {
+                            let key = self.key();
+                            let width = *space
+                                .get_or_insert_with(|| selection_space(p, key.face, key.size));
+                            let byte = if folded {
+                                range.end
+                            } else {
+                                selection.start.max(start) - shaped.range.start
+                            };
+                            window_rows::highlight_break(
+                                p,
+                                pal,
+                                row,
+                                &model.text()[shaped.range.clone()],
+                                byte,
+                                corner,
+                                width,
                             );
                         }
                     }

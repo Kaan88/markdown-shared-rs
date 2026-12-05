@@ -1,8 +1,8 @@
 //! Row geometry from a window's positioned clusters. The window supplies the source offset
 //! and the painter supplies the origin. This module owns neither selection nor layouts.
 
-use super::{Line, Painter, Palette, Rect};
-use crate::gfx::Brush;
+use super::{Line, Painter, Palette, Rect, x_of};
+use crate::gfx::{Brush, layout_line};
 use std::ops::Range;
 
 #[derive(Clone, Debug)]
@@ -98,17 +98,8 @@ pub(super) fn highlight(
     selected: &Range<usize>,
     exception: bool,
 ) {
-    let metrics = row.metrics();
     let scale = p.scale;
-    let y = origin.1 + metrics.block_min_coord / scale;
-    let height = metrics.line_height / scale;
-    let mut fill = |span: Range<f32>| {
-        p.fill_a(
-            Rect::new(origin.0 + span.start, y, span.end - span.start, height),
-            pal.selection,
-            0.35,
-        );
-    };
+    let mut fill = |span| fill_band(p, pal, row, origin, span);
     let mut span: Option<Range<f32>> = None;
     let mut fallback = None;
     clusters(row, start, scale, |cluster| {
@@ -134,4 +125,40 @@ pub(super) fn highlight(
         let x = fallback.unwrap_or(0.0);
         fill(x..x + 1.0 / scale);
     }
+}
+
+/// Marks a selected real line break that has no visible cluster of its own.
+pub(super) fn highlight_break(
+    p: &mut Painter,
+    pal: &Palette,
+    row: parley::Line<'_, Brush>,
+    text: &str,
+    byte: usize,
+    origin: (f32, f32),
+    width: f32,
+) {
+    if let Some(line) = layout_line(row, text, p.scale) {
+        let x = x_of(&line, text, byte);
+        fill_band(p, pal, &row, origin, x..x + width);
+    }
+}
+
+fn fill_band(
+    p: &mut Painter,
+    pal: &Palette,
+    row: &parley::Line<'_, Brush>,
+    origin: (f32, f32),
+    span: Range<f32>,
+) {
+    let metrics = row.metrics();
+    p.fill_a(
+        Rect::new(
+            origin.0 + span.start,
+            origin.1 + metrics.block_min_coord / p.scale,
+            span.end - span.start,
+            (metrics.block_max_coord - metrics.block_min_coord) / p.scale,
+        ),
+        pal.selection,
+        0.35,
+    );
 }

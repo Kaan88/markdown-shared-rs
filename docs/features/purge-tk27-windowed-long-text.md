@@ -12,13 +12,17 @@ let mut long = LongText::new();
 
 The builder can also follow `set_text`. Use `LongText` for `frame`, `draw`, `lines_at`, `lines_at_caret` and `caret_rect`. Give the corrected `Frame::top` back to the scroller, and give the model fresh caret lines before a key. `set_wrap(Wrap::Words)` restores ordinary word wrapping. Setting `Wrap::Anywhere` again resumes windowed wrapping. Calling plain `seltext::draw` or `seltext::lines` still lays out the whole text.
 
-`LongText` uses the whole-text path through 16 KiB. In larger texts, a logical line whose content exceeds 16 KiB is split at grapheme boundaries into slices of up to 4,096 source bytes. The split prefers ASCII whitespace, comma, closing bracket or closing brace near the end of the slice. Each slice starts on a fresh visual row, so a row at the seam can be short. The seam adds no text, line break or caret stop. Parley resolves shaping and bidi direction inside each slice. Some joining, ligatures or punctuation placement can therefore differ from a whole-line layout. Left and Right follow the original logical order, and a mixed-direction selection fills the selected clusters in visual order.
+`LongText` uses the whole-text path through 16 KiB. In larger texts, a logical line whose content exceeds 16 KiB is split at grapheme boundaries into slices of up to 4,096 source bytes. The split prefers ASCII whitespace, comma, closing bracket or closing brace near the end of the slice. Each slice starts on a fresh visual row, so a row at the seam can be short. The seam adds no text, line break or caret stop.
+
+Every slice uses the logical line's base direction, determined during source indexing from its first strong character outside directional isolates. A line without a strong character defaults to left-to-right. A slice starting inside an Arabic or Hebrew JSON value therefore keeps the alignment of the surrounding JSON line. Parley still resolves joining, ligatures and the order of runs within each slice, so some punctuation can differ from a whole-line layout. Left and Right follow the original logical order, and a mixed-direction selection fills the selected clusters in visual order. A selected blank line or a line break folded into the preceding row carries a space-wide selection band.
 
 A grapheme longer than a slice is displayed in fragments cut at UTF-8 character boundaries. The marks in those fragments may look different when shaped separately. Clicking and keyboard movement still treat the whole grapheme as one unit. Dragging and Shift selection work across slices that have never been drawn. Copy takes the exact original byte range.
 
 The source index is built once per replacement. A height tree lets a cold jump start with the destination and its margins, including a jump to the end. `paragraphs()` counts source paragraphs and `shaped_paragraphs()` counts those whose slices have all been measured. `exact_height()` explicitly measures every slice. Width, face, size, scale and font context changes rebuild height estimates while keeping the source ranges and scroll anchor. Purge's 2 MiB request limit is a benchmark fixture.
 
 ## Verification
+
+### Initial TK-27 benchmark
 
 The TK-27 tests were run against a temporary builder that selected ordinary `Wrap::Anywhere`. All eleven failed at their regression assertions. The P7 tests and pixel comparisons cover the default drawing path. The ignored release test writes light and dark PNGs at scales 1 and 1.5 under the Cargo target directory's `specimen` folder.
 
@@ -48,3 +52,7 @@ Each cell gives p50 / p95 in milliseconds.
 The highest p95 was 4.067 ms for first paint or a cold jump, and 2.216 ms for a stationary redraw. Both met the 16 ms and 4 ms targets respectively. The deterministic checks also passed, including the 32 KiB budget for distinct source windows touched by a cold frame and draw.
 
 All Windows checks in `AGENTS.md` passed, as did the full Windows CI command list, the catalogue and unsafe scripts, and the ignored release benchmark. The release workspace run passed 5,145 tests. The combined UI-feature run passed 508 tests, the host-only run passed 327, and the preview server run passed 22. The Windows example tests passed and the host sample drew and exited on its two-second timer. Linux and macOS were not run locally. The specimens have not been seen by a person.
+
+### PR review follow-up
+
+Four regression tests reproduce the review findings on the previous implementation and pass with the fixes. They cover a cut inside an Arabic and Hebrew JSON value and an opposite-direction control case, the selection bands on a blank row and a folded CRLF, and a seek just below the total in a height tree with three windows. The Windows release workspace run passed 5,149 tests, including the P7 controls and legacy pixel comparisons. All ten Windows checks in `AGENTS.md`, both repository scripts, the Windows example tests and the two-second host smoke test passed. The benchmark and specimens above are from the initial run. Linux and macOS were not run locally for the follow-up.
