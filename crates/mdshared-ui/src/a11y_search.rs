@@ -37,7 +37,8 @@ pub fn search_option_id(author: &str, found: u32) -> NodeId {
 /// (the disabled reason when that is empty), carrying their place among all the results; the
 /// rows of a labelled group are children of a `Group` named for it (`"{author}Group{n}"`); an
 /// action is a `Button` child named by its label (`"{author}Action{id}_{k}"`), with the place the
-/// row gives it while it is current. A disabled result is disabled, so Click on it does nothing.
+/// row gives it while it is current. Action children follow left-to-right order; their ids still
+/// identify the original action indices. A disabled result is disabled, so Click on it does nothing.
 /// With no results the card holds the empty state: its text and its buttons.
 ///
 /// [`PopupNodes::popup`] is the card, to put among the window's children and to hand to
@@ -147,6 +148,9 @@ pub fn search_list(
                 }
                 tree.add(bid, b);
                 buttons.push(bid);
+            }
+            if s.action_column() {
+                buttons.reverse();
             }
             node.set_children(buttons);
             if s.current_index() == Some(i) {

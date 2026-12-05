@@ -805,6 +805,35 @@ fn right_enters_the_actions_only_with_the_caret_at_the_end_and_no_selection() {
 }
 
 #[test]
+fn action_column_arrows_follow_screen_order_from_the_query() {
+    let mut s = three_actions().with_action_column(true);
+    let mut input = FieldInput::new();
+    input.text(s.field_mut().field_mut(), "abc");
+    assert_eq!(key(&mut s, KeyName::Right), Outcome::Redraw);
+    assert_eq!(s.current(), Some((1, 2)));
+    assert_eq!(key(&mut s, KeyName::Left), Outcome::Taken);
+    assert_eq!(key(&mut s, KeyName::Right), Outcome::Redraw);
+    assert_eq!(s.current(), Some((1, 1)));
+    assert_eq!(key(&mut s, KeyName::Left), Outcome::Redraw);
+    assert_eq!(s.current(), Some((1, 2)));
+    key(&mut s, KeyName::Right);
+    assert_eq!(key(&mut s, KeyName::Right), Outcome::Redraw);
+    assert_eq!(s.current(), Some((1, 0)));
+    assert!(s.action_focus());
+    assert_eq!(key(&mut s, KeyName::Right), Outcome::Taken);
+    assert_eq!(key(&mut s, KeyName::Left), Outcome::Redraw);
+    assert_eq!(s.current(), Some((1, 1)));
+    assert_eq!(key(&mut s, KeyName::Right), Outcome::Redraw);
+    assert_eq!(key(&mut s, KeyName::Escape), Outcome::Redraw);
+    assert!(!s.action_focus());
+    s.field_mut()
+        .field_mut()
+        .handle_key(&KeyName::Left, NONE, None, false);
+    assert_eq!(key(&mut s, KeyName::Right), Outcome::Unused);
+    assert_eq!(key(&mut s, KeyName::Left), Outcome::Unused);
+}
+
+#[test]
 fn escape_closes_and_empties_and_a_second_escape_leaves() {
     let mut s = search(3);
     let mut input = FieldInput::new();
@@ -1035,16 +1064,22 @@ fn action_column_aligns_primaries_across_groups_and_keeps_pointer_hits() {
 fn action_column_cut_tracks_the_actions_actually_shown() {
     for scale in [1.0, 1.25, 1.5] {
         let mut s = Search::default().with_width(400.0).with_action_column(true);
-        s.set_results(vec![
+        let results = vec![
             found(0, 0),
             Found::new(1, 0, "Medium length title for item")
                 .detail("Medium length detail for item")
                 .action(Action::new(10, "Open"))
-                .action(Action::new(11, "An extra long action")),
-        ]);
+                .action(Action::new(11, "An exceptionally long extra action label")),
+        ];
+        s.set_results(results.clone());
+        let mut default = Search::default().with_width(400.0);
+        default.set_results(results);
+        default.open(FIELD, WIN);
+        draw_cut_test(&mut default, scale);
         s.open(FIELD, WIN);
         draw_cut_test(&mut s, scale);
         let before = s.cut(1).unwrap().0;
+        assert_ne!(before, default.cut(1).unwrap().0);
         let row = s.row_rect(1).unwrap();
         let _ = s.route_pointer(row.x + 20.0, row.cy());
         draw_cut_test(&mut s, scale);

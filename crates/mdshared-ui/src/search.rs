@@ -53,7 +53,9 @@
 //! the last action (or on a row with one) goes back to the field and is [`Outcome::Unused`], so
 //! the caller's focus order moves on; Shift+Tab steps back and from the first action returns to
 //! the field; Right enters the actions only with the caret at the end of the text, no selection
-//! and a second action; Left steps back; Escape inside the actions returns to the field,
+//! and a second action; Left steps back. With the action column, Right enters the leftmost
+//! action and moves toward the primary, while Left moves toward the other actions. The primary
+//! can have keyboard focus separately from the query. Escape inside the actions returns to the field,
 //! otherwise closes and empties. Home, End, Ctrl+A and everything else are never taken: they
 //! belong to the text. With the list closed, Down and Up open it ([`Outcome::Opened`]) and
 //! Escape is [`Outcome::Leave`]. In the empty state its buttons are stops of Tab and Right, like
@@ -498,8 +500,8 @@ pub struct Search {
     /// The current action of the current result; 0 is the default, and while the keyboard is in
     /// the field.
     action: usize,
-    /// Whether Tab or Right has put the keyboard on `action` (so 0 may be a stop too, never: see
-    /// [`Search::action_focus`]); the empty state's button the keyboard is on.
+    primary_focus: bool,
+    /// The empty state's button the keyboard is on; action focus is tracked separately.
     button: Option<usize>,
     held: Held,
     over: Over,
@@ -567,6 +569,7 @@ impl Search {
             open: false,
             current: None,
             action: 0,
+            primary_focus: false,
             button: None,
             held: Held::None,
             over: Over::None,
@@ -610,7 +613,13 @@ impl Search {
     /// space is reserved on every row, and further actions extend to the left. Off by default.
     pub fn with_action_column(mut self, on: bool) -> Search {
         self.action_column = on;
+        self.primary_focus = false;
         self
+    }
+
+    #[cfg(feature = "a11y")]
+    pub(crate) fn action_column(&self) -> bool {
+        self.action_column
     }
 
     /// Whether high-contrast row drawing was requested.
@@ -707,6 +716,7 @@ impl Search {
             Some(0)
         };
         self.action = 0;
+        self.primary_focus = false;
         self.keyboard_tip = false;
         self.button = None;
         self.reveal = true;
@@ -724,6 +734,7 @@ impl Search {
         self.keyboard_tip = false;
         self.cuts.clear();
         self.action = 0;
+        self.primary_focus = false;
         self.button = None;
         self.card = Rect::default();
         self.list = Rect::default();
@@ -743,6 +754,7 @@ impl Search {
             self.reveal = true;
         }
         self.action = 0;
+        self.primary_focus = false;
         self.button = None;
         self.held = Held::None;
         Outcome::Edited
@@ -777,6 +789,7 @@ impl Search {
             Some(0)
         };
         self.action = 0;
+        self.primary_focus = false;
         self.button = None;
         self.held = Held::None;
         self.over = Over::None;
@@ -868,10 +881,10 @@ impl Search {
         Some((f.id, self.action.min(f.actions.len().saturating_sub(1))))
     }
 
-    /// Whether the keyboard is on an action other than the default (it was put there by Tab or
-    /// Right) or on an empty-state button, rather than in the field.
+    /// Whether the keyboard is on an action or an empty-state button, rather than in the field.
+    /// The default action can be focused separately from the field in action-column mode.
     pub fn action_focus(&self) -> bool {
-        self.action > 0 || self.button.is_some()
+        self.action > 0 || self.primary_focus || self.button.is_some()
     }
 
     /// The empty state's button the keyboard is on, if any.
@@ -1305,6 +1318,7 @@ impl Search {
         let moved = self.current != Some(i);
         self.current = Some(i);
         self.action = 0;
+        self.primary_focus = false;
         self.reveal = true;
         if let Some(s) = self.result_line.get(i) {
             self.sections.scroll = self.sections.reveal(*s);
@@ -1346,6 +1360,7 @@ impl Search {
                 }
                 if self.action_focus() {
                     self.action = 0;
+                    self.primary_focus = false;
                     self.button = None;
                     return Outcome::Redraw;
                 }
@@ -1416,9 +1431,11 @@ impl Search {
                 let n = self.action_count();
                 if self.action + 1 < n {
                     self.action += 1;
+                    self.primary_focus = false;
                     Outcome::Redraw
                 } else {
                     self.action = 0;
+                    self.primary_focus = false;
                     Outcome::Unused
                 }
             }
@@ -1429,6 +1446,10 @@ impl Search {
                 }
                 if self.action > 0 {
                     self.action -= 1;
+                    return Outcome::Redraw;
+                }
+                if self.primary_focus {
+                    self.primary_focus = false;
                     return Outcome::Redraw;
                 }
                 Outcome::Unused
@@ -1442,10 +1463,18 @@ impl Search {
                     return Outcome::Taken;
                 }
                 if self.action > 0 {
+                    if self.action_column {
+                        self.action -= 1;
+                        self.primary_focus = self.action == 0;
+                        return Outcome::Redraw;
+                    }
                     if self.action + 1 < self.action_count() {
                         self.action += 1;
                         return Outcome::Redraw;
                     }
+                    return Outcome::Taken;
+                }
+                if self.primary_focus {
                     return Outcome::Taken;
                 }
                 if !self.caret_at_end() {
@@ -1456,7 +1485,11 @@ impl Search {
                     return Outcome::Redraw;
                 }
                 if self.action_count() >= 2 {
-                    self.action = 1;
+                    self.action = if self.action_column {
+                        self.action_count() - 1
+                    } else {
+                        1
+                    };
                     return Outcome::Redraw;
                 }
                 Outcome::Unused
@@ -1466,7 +1499,19 @@ impl Search {
                     self.button = k.checked_sub(1);
                     return Outcome::Redraw;
                 }
+                if self.primary_focus {
+                    self.primary_focus = false;
+                    self.action = 1;
+                    return Outcome::Redraw;
+                }
                 if self.action > 0 {
+                    if self.action_column {
+                        if self.action + 1 < self.action_count() {
+                            self.action += 1;
+                            return Outcome::Redraw;
+                        }
+                        return Outcome::Taken;
+                    }
                     self.action -= 1;
                     return Outcome::Redraw;
                 }
@@ -1603,6 +1648,7 @@ impl Search {
             Over::Row(i) => {
                 self.current = Some(i);
                 self.action = 0;
+                self.primary_focus = false;
                 self.held = Held::Row(i);
             }
             Over::Action(i, k) => {
@@ -1610,6 +1656,7 @@ impl Search {
                 let row = self.row_rect(i).unwrap_or_default();
                 self.current = Some(i);
                 self.action = k;
+                self.primary_focus = false;
                 self.held = Held::Action(i, k, rect, row);
             }
             Over::Button(k) => {
