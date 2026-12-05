@@ -81,6 +81,7 @@ requests adding different features do not touch the same lines.
 - [k-appmenu-textarea-context-menu.md](features/k-appmenu-textarea-context-menu.md): App commands in the text area's context menu (`ContextSection`, `ContextMenu`)
 - [k-caret-textarea-caret-height.md](features/k-caret-textarea-caret-height.md): The text area's caret as tall as the text, not the line, when the caller sets a line height
 - [k-dropdown-focus.md](features/k-dropdown-focus.md): Leave an open dropdown with Tab or Shift+Tab, or return to its button with Escape
+- [k-folder-picker.md](features/k-folder-picker.md): A filtered folder tree in one cascade level, with a hosted field, edit menu and input method (`submenu::FolderPicker`, `FolderPickerInput`)
 - [k-ib-infobar-side-actions.md](features/k-ib-infobar-side-actions.md): InfoBar actions in a column beside a message of several lines, opt in (`InfoBar::side_actions`)
 - [k-italic-synthetic-slant.md](features/k-italic-synthetic-slant.md): K-italic: italic text leans, a real italic face when the family has one, parley's synthetic slant (advances unchanged) when it does not
 - [k-lh-face-ibtn-composer-options.md](features/k-lh-face-ibtn-composer-options.md): Opt-in line height for `TextArea`, a face for `FramedField`, a leading icon for `button::draw_with_icon`

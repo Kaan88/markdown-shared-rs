@@ -119,9 +119,10 @@ impl<T: Clone> Cascade<T> {
     /// How many rows of the menu at `level` the query leaves on show (every row, with no
     /// filter or no query); 0 past the last open level.
     pub fn matches(&self, level: usize) -> usize {
-        self.menus
-            .get(level)
-            .map_or(0, |m| (0..m.items.len()).filter(|&i| m.is_shown(i)).count())
+        self.menus.get(level).map_or(0, |m| match &m.picker {
+            Some(picker) => picker.count(),
+            None => (0..m.items.len()).filter(|&i| m.is_shown(i)).count(),
+        })
     }
 
     /// Lights row `row` of the menu at `level` and gives that level the keys, as an
@@ -146,7 +147,11 @@ impl<T: Clone> Cascade<T> {
         self.hold_path(level);
         self.focus = level;
         self.by_key = true;
-        self.menus[level].highlight(row)
+        if self.menus[level].picker.is_some() {
+            self.picker_select(level, row)
+        } else {
+            self.menus[level].highlight(row)
+        }
     }
 
     /// The node of the row at the end of `path`.
@@ -168,6 +173,11 @@ impl<T: Clone> Cascade<T> {
     /// of a lazy node that has none, in the words of what it is waiting for.
     pub(super) fn submenu_at(&self, path: &[usize]) -> Menu<T> {
         let node = self.node_at(path);
+        if let Some(n) = node
+            && let Some(picker) = &n.picker
+        {
+            return self.picker_menu(picker, n.item.id().clone());
+        }
         if let Some(n) = node
             && n.children.is_empty()
             && let Some(lazy) = &n.lazy
@@ -246,7 +256,7 @@ impl<T: Clone> Cascade<T> {
         let Some(node) = self.node_at_mut(path) else {
             return false;
         };
-        if !node.opens() || (children.is_empty() && node.lazy.is_none()) {
+        if node.picker.is_some() || !node.opens() || (children.is_empty() && node.lazy.is_none()) {
             return false;
         }
         node.children = children;
@@ -318,7 +328,7 @@ impl<T: Clone> Cascade<T> {
         let Some(node) = self.node_at_mut(path) else {
             return false;
         };
-        if !node.opens() {
+        if node.picker.is_some() || !node.opens() {
             return false;
         }
         if let Some(lazy) = node.lazy.as_mut() {

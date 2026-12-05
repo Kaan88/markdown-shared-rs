@@ -503,6 +503,7 @@ pub struct Menu<T> {
     cols: Option<(f32, f32, f32)>,
     /// The filter field in the header ([`with_filter`](Self::with_filter)).
     filter: Option<Box<kmail::Filter>>,
+    pub(crate) picker: Option<Box<crate::submenu::picker::Level<T>>>,
 }
 
 /// The width of the check-mark column in a menu that also has icons.
@@ -564,6 +565,7 @@ impl<T: Clone> Menu<T> {
             row_gap: 0.0,
             cols: None,
             filter: None,
+            picker: None,
         }
     }
 
@@ -841,7 +843,13 @@ impl<T: Clone> Menu<T> {
     /// title row, say), with a margin of a few px. The menu never rises above the area; one
     /// taller than the area is as tall as fits and scrolls ([`scroll_by`](Self::scroll_by)).
     pub fn place_in(&mut self, p: &mut Painter, area: Rect) {
-        let (marks, icons) = self.mark_columns();
+        if self.picker.is_some() {
+            crate::submenu::picker::refilter(self);
+        }
+        let (marks, icons) = self
+            .picker
+            .as_ref()
+            .map_or_else(|| self.mark_columns(), |picker| (false, picker.has_icons()));
         let look = self.look;
         if self.hover.is_some_and(|i| self.hidden(i)) {
             self.hover = None;
@@ -856,32 +864,46 @@ impl<T: Clone> Menu<T> {
         } else {
             (if marks || icons { 40.0 } else { 14.0 }) + if marks && icons { MARK } else { 0.0 }
         };
-        let mut w: f32 = 180.0;
-        for (i, item) in self.items.iter().enumerate() {
-            let arrow = self.opens_submenu(i);
-            let hint = if (arrow && !self.submenu_hints) || item.hint.is_empty() {
-                0.0
-            } else if self.has_hint_pill(i) {
-                // The pill is drawn at its own text size with padding, so it takes the room
-                // `draw_trailing` takes, with the same 10 px to spare.
-                self.pill_width(p, &item.hint) + 28.0
-            } else {
-                p.measure(Face::Ui, 12.0, &item.hint) + 28.0
-            };
-            let hint = hint + if arrow { ARROW } else { 0.0 };
-            if let Some(rich) = self.rich_width(p, i, hint) {
-                w = w.max(rich);
-                continue;
+        let w = if let Some(picker) = &self.picker {
+            picker.natural_width(p, look.text, lead)
+        } else {
+            let mut w: f32 = 180.0;
+            for (i, item) in self.items.iter().enumerate() {
+                let arrow = self.opens_submenu(i);
+                let hint = if (arrow && !self.submenu_hints) || item.hint.is_empty() {
+                    0.0
+                } else if self.has_hint_pill(i) {
+                    // The pill is drawn at its own text size with padding, so it takes the room
+                    // `draw_trailing` takes, with the same 10 px to spare.
+                    self.pill_width(p, &item.hint) + 28.0
+                } else {
+                    p.measure(Face::Ui, 12.0, &item.hint) + 28.0
+                };
+                let hint = hint + if arrow { ARROW } else { 0.0 };
+                if let Some(rich) = self.rich_width(p, i, hint) {
+                    w = w.max(rich);
+                    continue;
+                }
+                let (label, _) = self.shown(&item.label);
+                w = w.max(lead + p.measure(Face::Ui, look.text, &label) + hint + 16.0);
             }
-            let (label, _) = self.shown(&item.label);
-            w = w.max(lead + p.measure(Face::Ui, look.text, &label) + hint + 16.0);
-        }
+            w
+        };
         let w = w.max(self.min_w).min(self.max_w).min(area.w - 8.0);
-        let h: f32 = head
+        let content: f32 = head
             + 2.0 * look.pad
             + (0..self.items.len())
                 .map(|n| self.row_h(n, &look) + self.before(n, &look, first))
                 .sum::<f32>();
+        let h = if self.picker.is_some() {
+            content.min(if area.h.is_finite() {
+                (area.h * 0.60).max(0.0)
+            } else {
+                0.0
+            })
+        } else {
+            content
+        };
         // The top of a menu that stands on its anchor's top, kept as it is (not rounded again).
         let mut stands = None;
         let (x, y, shown) = match self.around {
@@ -938,9 +960,14 @@ impl<T: Clone> Menu<T> {
                 (x, y, h.min(bottom - top))
             }
         };
+        // Replacing the picker rows clears their rectangles and sets its own scroll rule.
+        if self.picker.is_some() && !self.rows.is_empty() && shown < self.rect.h {
+            self.reveal = self.hover;
+        }
+        let w = if self.picker.is_some() { w.max(0.0) } else { w };
         self.rect = Rect::new(x.round(), stands.unwrap_or(y.round()), w.round(), shown);
-        self.content = h;
-        let max = (h - shown).max(0.0);
+        self.content = content;
+        let max = (content - shown).max(0.0);
         if let Some(i) = self.reveal.take() {
             let (off, row) = self.span(i, &look);
             let view = (shown - head).max(0.0);
@@ -966,6 +993,41 @@ impl<T: Clone> Menu<T> {
         }
     }
 
+    pub(crate) fn picker_body_height(&self) -> f32 {
+        (self.rect.h - self.header_h() - 2.0 * self.look.pad).max(0.0)
+    }
+
+    pub(crate) fn replace_picker_rows(
+        &mut self,
+        items: Vec<Item<T>>,
+        selected: Option<usize>,
+        scroll: crate::submenu::picker::ScrollAfterRows,
+    ) {
+        use crate::submenu::picker::ScrollAfterRows;
+        self.items = items;
+        self.hover = selected;
+        self.reveal = if scroll == ScrollAfterRows::Reveal {
+            selected
+        } else {
+            None
+        };
+        if scroll == ScrollAfterRows::Top {
+            self.scroll = 0.0;
+        }
+        self.rows.clear();
+    }
+
+    #[cfg(feature = "host")]
+    pub(crate) fn invalidate_picker_position(&mut self) {
+        if let Some(picker) = &mut self.picker {
+            picker.caret = None;
+            picker.pointer = None;
+        }
+        self.rect = Rect::default();
+        self.rows.clear();
+        self.reveal = self.hover;
+    }
+
     pub fn draw(&mut self, p: &mut Painter, pal: &Palette, width: f32, height: f32) {
         self.draw_in(p, pal, Rect::new(0.0, 0.0, width, height));
     }
@@ -989,6 +1051,19 @@ impl<T: Clone> Menu<T> {
                 continue;
             }
             let r = self.rows[i];
+            if let Some(picker) = &self.picker {
+                if r.y < body.bottom() && r.bottom() > body.y && body.h > 0.0 {
+                    if self.hover == Some(i) || picker.pointer == Some(i) {
+                        if self.hover == Some(i) {
+                            p.rbox(r, look.hover_radius, pal.hover);
+                        } else {
+                            p.rbox_a(r, look.hover_radius, pal.hover, 0.5);
+                        }
+                    }
+                    picker.draw_row(p, pal, i, r, look.text);
+                }
+                continue;
+            }
             if item.separator_before && !self.filtering() {
                 let line = Rect::new(
                     self.rect.x + 1.0,

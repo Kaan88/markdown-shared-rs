@@ -250,24 +250,33 @@ impl<T: Clone> Menu<T> {
         self.filter.as_ref().map_or("", |f| f.field.text())
     }
 
-    /// Replaces the query (a saved one, or a test's). The lit row is let go.
+    /// Replaces the query (a saved one, or a test's). The lit row is let go in an ordinary
+    /// filter. In a folder picker a changed query selects the first match, if any.
     pub fn set_query(&mut self, text: &str) {
         if let Some(f) = self.filter.as_mut() {
             f.field.field_mut().set_text(text);
+            if self.picker.is_some() {
+                crate::submenu::picker::refilter(self);
+                return;
+            }
             f.key_lit = false;
             f.parked = None;
             self.hover = None;
         }
     }
 
-    /// Whether the keyboard is in the filter field: the menu has one and no row is lit.
+    /// Whether the keyboard is in the filter field. A folder picker keeps the field focused
+    /// while a match is selected. An ordinary filtered menu gives the keys to its lit row.
     pub fn filter_focused(&self) -> bool {
-        self.filter.is_some() && self.hover.is_none()
+        self.filter.is_some() && (self.picker.is_some() || self.hover.is_none())
     }
 
     /// Where the filter field was last placed, or an empty rectangle without a filter or before
     /// the first draw. It does not move with the rows' scroll.
     pub fn filter_rect(&self) -> Rect {
+        if self.picker.is_some() {
+            return self.header_field_rect(true);
+        }
         self.filter.as_ref().map(|f| f.rect).unwrap_or_default()
     }
 
@@ -286,6 +295,9 @@ impl<T: Clone> Menu<T> {
     /// Whether the query hides row `index`: a heading while there is a query, and a row whose
     /// label lacks a word of it. False with no filter or an empty query.
     pub(crate) fn hidden(&self, index: usize) -> bool {
+        if self.picker.is_some() {
+            return false;
+        }
         let Some(f) = &self.filter else {
             return false;
         };
@@ -509,24 +521,38 @@ impl<T: Clone> Menu<T> {
 
     /// Places the filter field in the menu just placed, and draws it with the line under it.
     pub(super) fn draw_header(&mut self, p: &mut Painter, pal: &Palette) {
-        let (rect, focused, hc) = (self.rect, self.hover.is_none(), self.high_contrast);
+        let (rect, focused, hc) = (self.rect, self.filter_focused(), self.high_contrast);
+        let field_rect = self.header_field_rect(false);
         let Some(f) = self.filter.as_mut() else {
             return;
         };
-        f.rect = Rect::new(
-            rect.x + FILTER_PAD,
-            rect.y + FILTER_PAD,
-            (rect.w - 2.0 * FILTER_PAD).max(0.0),
-            field::HEIGHT,
-        );
+        f.rect = field_rect;
         let look = field::Look {
             focused,
             high_contrast: hc,
             ..field::Look::default()
         };
-        field::draw(p, pal, f.rect, &mut f.field, look, true);
+        let _caret = field::draw_with_caret(p, pal, f.rect, &mut f.field, look, true);
+        #[cfg(feature = "host")]
+        if let Some(picker) = &mut self.picker {
+            picker.caret = _caret;
+        }
         let line = Rect::new(rect.x + 1.0, rect.y + FILTER_H - 1.0, rect.w - 2.0, 1.0);
         p.fill(line, pal.popup_line);
+    }
+
+    fn header_field_rect(&self, clip: bool) -> Rect {
+        let rect = self.rect;
+        Rect::new(
+            rect.x + FILTER_PAD,
+            rect.y + FILTER_PAD,
+            (rect.w - 2.0 * FILTER_PAD).max(0.0),
+            if clip {
+                field::HEIGHT.min((rect.h - FILTER_PAD).max(0.0))
+            } else {
+                field::HEIGHT
+            },
+        )
     }
 
     /// Whether row `index` is the current one ([`Item::current`]). False past the last row.

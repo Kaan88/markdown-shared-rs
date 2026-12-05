@@ -2022,6 +2022,7 @@ dependencies = [
  "rustix 1.1.6",
  "softbuffer",
  "trash",
+ "unicode-normalization",
  "unicode-segmentation",
  "wayland-backend",
  "wayland-client",

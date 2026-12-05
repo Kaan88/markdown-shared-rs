@@ -16,6 +16,7 @@ pub struct MarkedNode<T> {
     pub(super) filter: Option<String>,
     /// Children to be loaded ([`MarkedNode::lazy`]).
     pub(super) lazy: Option<super::levels::Lazy>,
+    pub(super) picker: Option<Box<super::FolderPicker<T>>>,
 }
 
 impl<T> MarkedNode<T> {
@@ -33,12 +34,13 @@ impl<T> MarkedNode<T> {
             children,
             filter: None,
             lazy: None,
+            picker: None,
         }
     }
 
     /// Whether the node opens a submenu: it has children, or its children are to be loaded.
     pub(super) fn opens(&self) -> bool {
-        !self.children.is_empty() || self.lazy.is_some()
+        !self.children.is_empty() || self.lazy.is_some() || self.picker.is_some()
     }
 }
 
@@ -77,6 +79,10 @@ impl<T: Clone> Cascade<T> {
             access: false,
             access_visible: true,
             keys_cancel_wait: false,
+            picker_escape_closed: false,
+            picker_tab_forwarded: false,
+            #[cfg(feature = "host")]
+            hosted_picker_session: None,
             look: Look::ROUNDED,
             keep_open: false,
             min_w: 0.0,

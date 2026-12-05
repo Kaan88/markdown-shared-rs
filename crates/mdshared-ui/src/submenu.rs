@@ -80,6 +80,9 @@
 //! with a placeholder row until they arrive. The notes are in `submenu_levels.rs`'s module
 //! documentation (`levels`).
 //!
+//! [`MarkedNode::folder_picker`] opens a filter and a foldable tree together in one level.
+//! A folder's label chooses it and its disclosure changes the tree inside the level.
+//!
 //! Deliberately not here: right-to-left (submenus open to the right first and the arrow
 //! points right); changing the tree of an open cascade other than the children of a row
 //! ([`Cascade::set_children`]; otherwise make a new one); a submenu leaving with an animation (it goes at once, as on Windows; only
@@ -103,6 +106,12 @@ pub use marks::MarkedNode;
 #[path = "submenu_levels.rs"]
 mod levels;
 pub use levels::ChildrenWanted;
+
+#[path = "submenu_picker.rs"]
+pub(crate) mod picker;
+#[cfg(feature = "host")]
+pub use picker::host::FolderPickerInput;
+pub use picker::{FolderPicker, FolderRow};
 
 #[path = "submenu_place.rs"]
 mod place;
@@ -407,6 +416,10 @@ pub struct Cascade<T> {
     access: bool,
     access_visible: bool,
     keys_cancel_wait: bool,
+    picker_escape_closed: bool,
+    picker_tab_forwarded: bool,
+    #[cfg(feature = "host")]
+    hosted_picker_session: Option<std::sync::Arc<()>>,
     look: Look,
     /// Whether the item last chosen keeps the cascade open ([`Cascade::keeps_open`]).
     keep_open: bool,
@@ -556,6 +569,8 @@ impl<T: Clone> Cascade<T> {
     }
 
     fn reset(&mut self) {
+        self.picker_escape_closed = false;
+        self.picker_tab_forwarded = false;
         self.menus = vec![self.root()];
         self.path.clear();
         self.focus = 0;
@@ -725,6 +740,9 @@ impl<T: Clone> Cascade<T> {
         let mut menu = self.submenu_at(&path);
         menu.set_around(Around::Beside(Rect::default(), false));
         self.menus.push(menu);
+        if self.menus[level + 1].picker.is_some() {
+            self.focus = level + 1;
+        }
         self.menus[level].hover = Some(row);
         true
     }
@@ -770,11 +788,29 @@ impl<T: Clone> Cascade<T> {
         self.by_key = false;
         let before = self.lit();
         let point = (x, y);
-        match self.level_at(x, y) {
+        let hit = self.level_at(x, y);
+        let mut picker_changed = false;
+        if let Some(k) = self.folder_picker_level() {
+            let row = (hit == Some(k)).then(|| self.row_at(k, x, y)).flatten();
+            let picker = self.menus[k].picker.as_mut().expect("folder picker level");
+            picker_changed = picker.pointer != row;
+            picker.pointer = row;
+            if hit == Some(k) {
+                self.focus = k;
+                self.hold_path(k);
+                self.pending = None;
+                self.apex = Some(point);
+                self.last = Some(point);
+                return picker_changed || before != self.lit();
+            }
+        }
+        match hit {
             None => {
                 self.pending = None;
                 let last = self.menus.len() - 1;
-                self.menus[last].hover = None;
+                if self.menus[last].picker.is_none() {
+                    self.menus[last].hover = None;
+                }
                 self.hold_path(last);
                 self.apex = Some(point);
             }
@@ -782,7 +818,7 @@ impl<T: Clone> Cascade<T> {
                 if self.pending.is_some_and(|p| p.level != k) {
                     self.pending = None;
                 }
-                self.focus = k;
+                self.focus = self.folder_picker_level().unwrap_or(k);
                 self.hold_path(k);
                 let row = self.row_at(k, x, y);
                 let open = self.path.get(k).copied();
@@ -812,7 +848,7 @@ impl<T: Clone> Cascade<T> {
             }
         }
         self.last = Some(point);
-        before != self.lit()
+        picker_changed || before != self.lit()
     }
 
     /// Makes the change the pointer asked for if it is due at `now`: opens, closes or replaces
@@ -857,6 +893,18 @@ impl<T: Clone> Cascade<T> {
     /// after its menu, for an application that keeps the cascade open (a check mark turned on).
     pub fn click(&mut self, x: f32, y: f32) -> Outcome<T> {
         self.by_key = false;
+        if let Some(k) = self.folder_picker_level()
+            && self.level_at(x, y) == Some(k)
+        {
+            let restored = self.cancel_wait();
+            self.focus = k;
+            let out = self.picker_click(k, x, y);
+            return if restored && matches!(out, Outcome::Nothing) {
+                Outcome::Changed
+            } else {
+                out
+            };
+        }
         let applied = self.pending.take().is_some_and(|p| self.apply(p));
         let nothing = if applied {
             Outcome::Changed
@@ -866,8 +914,11 @@ impl<T: Clone> Cascade<T> {
         let Some(k) = self.level_at(x, y) else {
             return Outcome::Outside;
         };
-        self.focus = k;
+        self.focus = self.folder_picker_level().unwrap_or(k);
         self.hold_path(k);
+        if self.menus[k].picker.is_some() {
+            return self.picker_click(k, x, y);
+        }
         let Some(row) = self.row_at(k, x, y) else {
             return nothing;
         };
@@ -1011,6 +1062,8 @@ impl<T: Clone> Cascade<T> {
     /// the cascade's Left. Right opens the lit row's submenu, as always. Letters never choose
     /// by access key in a filtered level, they are typed. When `typed` is `None` a letter key
     /// is taken as the text it names.
+    /// A folder picker leaves a fresh Tab or Shift+Tab to the caller for focus traversal.
+    /// Keep routing its repeats here even if the traversal closed the picker level.
     pub fn key_typed(
         &mut self,
         key: &KeyName,
@@ -1018,11 +1071,31 @@ impl<T: Clone> Cascade<T> {
         typed: Option<&str>,
         repeat: bool,
     ) -> Outcome<T> {
+        if !repeat {
+            self.picker_tab_forwarded = false;
+        } else if self.picker_tab_forwarded && picker::is_focus_tab(key, mods) {
+            return Outcome::Nothing;
+        }
+        if self.picker_escape_closed && *key == KeyName::Escape {
+            if repeat {
+                return Outcome::Nothing;
+            }
+            self.picker_escape_closed = false;
+        }
+        if let Some(k) = self.folder_picker_level() {
+            return self.picker_key_typed(k, key, mods, typed, repeat);
+        }
         let closing = matches!(key, KeyName::Escape | KeyName::Left);
         if self.keys_cancel_wait && closing {
             self.cancel_wait();
         } else if let Some(p) = self.pending.take() {
             self.apply(p);
+        }
+        if let Some(k) = self.folder_picker_level() {
+            if matches!(key, KeyName::Enter | KeyName::Space | KeyName::Right) {
+                return Outcome::Changed;
+            }
+            return self.picker_key_typed(k, key, mods, typed, repeat);
         }
         let k = self.focus.min(self.menus.len() - 1);
         self.focus = k;

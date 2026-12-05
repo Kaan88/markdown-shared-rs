@@ -172,6 +172,35 @@ impl<K: Clone + Eq + Hash> Outline<K> {
         }
     }
 
+    /// Builds loaded nodes in preorder with all branches open, then flattens the tree once.
+    /// The caller supplies unique ids and puts every parent before its children.
+    pub(crate) fn from_expanded_preorder(rows: impl IntoIterator<Item = (K, Option<K>)>) -> Self {
+        let mut tree = Self::new();
+        for (id, parent) in rows {
+            if let Some(parent) = &parent {
+                tree.nodes
+                    .get_mut(parent)
+                    .expect("parent precedes child")
+                    .children
+                    .push(id.clone());
+                tree.expanded.insert(parent.clone());
+            } else {
+                tree.roots.push(id.clone());
+            }
+            tree.nodes.insert(
+                id,
+                Entry {
+                    parent,
+                    children: Vec::new(),
+                    claims: false,
+                    loaded: true,
+                },
+            );
+        }
+        tree.rebuild();
+        tree
+    }
+
     /// Forgets every node, what was open and what was selected.
     pub fn clear(&mut self) {
         *self = Outline::new();
