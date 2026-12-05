@@ -281,6 +281,76 @@ fn menu_key(repeat: bool) -> Event {
     }
 }
 
+/// Chooses a configured command with C and returns a repeat of that same key.
+fn held_menu_choice(r: &mut Rig, managed: bool) -> Event {
+    r.a.set_caret(3);
+    r.a.set_context_menu(Some(ContextMenu::new(vec![], vec![]).report_edit(
+        MenuAction::Copy,
+        20,
+        Some(true),
+    )));
+    r.a.open_context_menu_at_with((50.0, 35.0), &mut r.clip);
+    let name = Some(KeyName::Char('c'));
+    assert_eq!(
+        route(r, managed, true, key(name.clone(), Some("c"))).0,
+        Outcome::AppMenu(20)
+    );
+    Event::Key(KeyPress {
+        name,
+        mods: none(),
+        text: Some("c".into()),
+        repeat: true,
+    })
+}
+
+#[test]
+fn only_a_fresh_nameless_key_releases_menu_choice_suppression() {
+    for managed in [false, true] {
+        let mut r = Rig::new("abc");
+        let held = held_menu_choice(&mut r, managed);
+        let nameless_repeat = Event::Key(KeyPress {
+            name: None,
+            mods: none(),
+            text: None,
+            repeat: true,
+        });
+        assert_eq!(
+            route(&mut r, managed, true, nameless_repeat).0,
+            Outcome::Unused
+        );
+        assert_eq!(route(&mut r, managed, true, held.clone()).0, Outcome::Taken);
+        assert_eq!(
+            route(&mut r, managed, true, key(None, None)).0,
+            Outcome::Unused
+        );
+        assert_eq!(route(&mut r, managed, true, held).0, Outcome::Edited);
+        assert_eq!(r.a.text(), "abcc");
+    }
+}
+
+#[test]
+fn only_a_fresh_menu_key_releases_menu_choice_suppression() {
+    for managed in [false, true] {
+        for repeat in [false, true] {
+            let mut r = Rig::new("abc");
+            let held = held_menu_choice(&mut r, managed);
+            assert_eq!(
+                route(&mut r, managed, true, menu_key(repeat)).0,
+                Outcome::Redraw
+            );
+            assert!(r.a.menu_open());
+            // Close by method so a fresh Escape or pointer input cannot mask the reset.
+            r.a.close_menu();
+            let expected = if repeat {
+                Outcome::Taken
+            } else {
+                Outcome::Edited
+            };
+            assert_eq!(route(&mut r, managed, true, held).0, expected);
+        }
+    }
+}
+
 /// Draws the open edit menu once, so it is placed, and returns where.
 fn placed_menu(r: &mut Rig) -> Rect {
     let mut bmp = mdshared_text::Bitmap::new(600, 400);

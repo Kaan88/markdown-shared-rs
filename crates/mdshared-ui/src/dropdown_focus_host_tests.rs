@@ -231,7 +231,7 @@ fn a_list_closes_without_popping_a_scope_returning_to_another_button() {
             Some(LIST),
             &key(KeyName::Tab, plain, false)
         ),
-        (InputOutcome::Redraw, false)
+        (InputOutcome::Unused, true)
     );
     assert!(!d.is_open());
     assert_eq!(d.selected(), Some(1));
@@ -263,7 +263,7 @@ fn a_list_closes_without_popping_a_scope_that_does_not_return() {
             Some(LIST),
             &key(KeyName::Tab, Mods::default(), false)
         ),
-        (InputOutcome::Redraw, false)
+        (InputOutcome::Unused, true)
     );
     assert!(!d.is_open());
     assert_eq!(d.selected(), Some(1));
@@ -272,17 +272,71 @@ fn a_list_closes_without_popping_a_scope_that_does_not_return() {
 }
 
 #[test]
-fn an_absent_list_scope_is_invalid_even_when_another_scope_is_open() {
+fn pointer_motion_before_the_list_scope_is_pushed_leaves_the_list_open() {
     let mut d = choices();
     d.open_menu(FIELD).unwrap();
+    place(&mut d);
+    d.pointer(480.0, 360.0);
     let mut focus = dialog_focus();
+    let motion = Event::PointerMove { x: 480.0, y: 360.0 };
     assert_eq!(
-        d.route_with_focus(FIELD, &mut focus, BUTTON, Some(LIST), &Event::Focus(false)),
+        d.route_with_focus(FIELD, &mut focus, BUTTON, Some(LIST), &motion),
+        (InputOutcome::Unused, false)
+    );
+    assert!(d.is_open());
+    list_scope(&mut focus);
+    assert_eq!(
+        d.route_with_focus(
+            FIELD,
+            &mut focus,
+            BUTTON,
+            Some(LIST),
+            &key(KeyName::Escape, Mods::default(), false),
+        ),
+        (InputOutcome::Redraw, false)
+    );
+    assert!(!d.is_open());
+    assert_eq!(focus.scope(), Some(DIALOG));
+}
+
+#[test]
+fn pointer_motion_passes_through_when_an_invalid_scope_closes_the_list() {
+    let (mut d, mut focus) = scoped_dropdown();
+    let motion = Event::PointerMove { x: 480.0, y: 360.0 };
+    assert_eq!(
+        d.route_with_focus(FIELD, &mut focus, BEFORE, Some(LIST), &motion),
+        (InputOutcome::Unused, true)
+    );
+    assert!(!d.is_open());
+    assert_eq!(focus.scope(), Some(LIST));
+    assert!(focus.is_focused(ROW));
+}
+
+#[test]
+fn a_list_closes_when_its_previously_seen_scope_disappears() {
+    let (mut d, mut focus) = scoped_dropdown();
+    d.pointer(480.0, 360.0);
+    let motion = Event::PointerMove { x: 480.0, y: 360.0 };
+    assert_eq!(
+        d.route_with_focus(FIELD, &mut focus, BUTTON, Some(LIST), &motion),
+        (InputOutcome::Unused, false)
+    );
+    assert!(focus.pop_scope());
+    assert_eq!(
+        d.route_with_focus(FIELD, &mut focus, BUTTON, Some(LIST), &motion),
         (InputOutcome::Unused, true)
     );
     assert!(!d.is_open());
     assert_eq!(focus.scope(), Some(DIALOG));
     assert!(focus.is_focused(BUTTON));
+    d.open_menu(FIELD).unwrap();
+    place(&mut d);
+    d.pointer(480.0, 360.0);
+    assert_eq!(
+        d.route_with_focus(FIELD, &mut focus, BUTTON, Some(LIST), &motion),
+        (InputOutcome::Unused, false)
+    );
+    assert!(d.is_open());
 }
 
 #[test]

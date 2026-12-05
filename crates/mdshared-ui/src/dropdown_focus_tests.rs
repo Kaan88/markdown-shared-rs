@@ -174,25 +174,31 @@ fn repeated_dismissals_wait_for_a_fresh_key_and_the_caller_can_reset_on_blur() {
             after: FocusAfter::Stay,
         };
         d.open_menu(FIELD).unwrap();
+        assert!(!d.has_pending_dismissal());
         assert_eq!(d.key_with_repeat(FIELD, &key, mods, true), swallowed);
         assert!(d.is_open());
+        assert!(!d.has_pending_dismissal());
         assert_eq!(
             d.key_with_repeat(FIELD, &key, mods, false).outcome,
             Outcome::Closed
         );
+        assert!(d.has_pending_dismissal());
         assert_eq!(
             d.key_with_repeat(FIELD, &key, Mods::default(), true),
             swallowed
         );
         assert!(!d.is_open());
         d.key_with_repeat(FIELD, &KeyName::Char('z'), Mods::default(), false);
+        assert!(!d.has_pending_dismissal());
         assert_eq!(
             d.key_with_repeat(FIELD, &key, mods, true).outcome,
             Outcome::Unused
         );
         d.open_menu(FIELD).unwrap();
         d.key_with_repeat(FIELD, &key, mods, false);
+        assert!(d.has_pending_dismissal());
         d.reset_key_repeat();
+        assert!(!d.has_pending_dismissal());
         assert_eq!(
             d.key_with_repeat(FIELD, &key, mods, true).outcome,
             Outcome::Unused

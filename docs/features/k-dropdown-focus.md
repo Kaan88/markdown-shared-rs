@@ -12,9 +12,10 @@ For model input, pass the original event's repeat bit to [`Dropdown::key_with_fo
 the form's Tab and Escape handlers. This entry point checks the list scope and applies the
 focus instruction in the same call. When the list has no scope of its own, the form can use
 `Dropdown::key_with_repeat` and apply its `FocusKeyOutcome::after` with `FocusAfter::apply`.
+Callers can read both fields of the non-exhaustive `FocusKeyOutcome` returned by the helper.
 
-Before dispatching **every fresh key**, call `Dropdown::reset_key_repeat` on **every
-dropdown with a pending dismissal**, including when another control will take that key.
+Before dispatching **every fresh key**, call `Dropdown::reset_key_repeat` on each dropdown
+whose `has_pending_dismissal()` returns true, including when another control will take that key.
 For model routing, the form also clears latches on window focus loss or when the button
 gains focus in a later event. Keep the latch set by a dismissal while applying that same
 event's focus instruction. Give any remaining dismissal repeats first refusal before
@@ -24,10 +25,10 @@ pending mdmail's confirmation.
 
 [`Dropdown::key_with_focus`]: ../../crates/mdshared-ui/src/dropdown_focus.rs
 
-With the `host` feature, call `Dropdown::observe_key_event` on every dropdown with a
-pending dismissal before dispatching keys, including when an editor or popup will consume
-the event. Route to the topmost open list, any dropdown with a pending dismissal repeat,
-and the focused control in that order. Stop on a taken outcome. The hosted
+With the `host` feature, call `Dropdown::observe_key_event` on each dropdown whose
+`has_pending_dismissal()` returns true before dispatching keys, including when an editor or
+popup will consume the event. Route to the topmost open list, any dropdown with a pending
+dismissal repeat, and the focused control in that order. Stop on a taken outcome. The hosted
 `Dropdown::input_event_with_focus` clears latches automatically on fresh keys it receives
 or when focus returns to the button between calls. A dismissal returns `Redraw`, a
 swallowed repeat returns `Taken`, and an explicit choice uses the usual
@@ -43,11 +44,15 @@ the containing form. If the button disappears or loses its Tab stop, closing the
 chooses the fallback in the direction of travel. Escape uses the usual returning
 scope fallback.
 
-Both scope-aware routes leave a genuinely covered list open and let the covering popup
-handle the event. If the supplied scope is missing from the stack, or is on top and
-either returns to a different button or was opened without a return anchor, the helper
-closes just the list and leaves the choice and focus as they were. Debug builds log a
-diagnostic. The form owns any remaining scope and unwinds scopes for programmatic closes.
+Both scope-aware routes let input reach the list while its returning scope is waiting to
+be pushed, including when the form pushes it on the next frame. If input dismisses the
+list first, focus follows the unscoped rules. Once the helper has seen the list scope,
+it closes the list if that scope disappears. A scope on top with a wrong or missing
+return anchor also closes the list. Both cases preserve the choice and focus and log a
+diagnostic in debug builds. The model route reports `Closed`, and the host requests a
+redraw and returns `Unused` so the form can handle the triggering event. A covered list
+stays open and lets the covering popup handle the event. The form owns any remaining
+scope and unwinds scopes for programmatic closes.
 In model routing, the form also unwinds the list scope after a pointer choice, outside
 dismissal or window deactivation. In host routing, window focus loss and capture loss
 still cancel a held press.
@@ -64,5 +69,14 @@ ignored. The combined UI feature run passed 481 tests and the host-only run pass
 Both ran all 16 dropdown host routing tests. The wrong-anchor and non-returning-scope
 debug tests both emitted the expected diagnostic. The catalogue and unsafe checks passed
 under Git Bash.
+
+The post-merge Windows regression run reproduced three failures on the original code.
+Pointer motion closed a list waiting for its first scope, invalid-scope closure consumed
+the pointer motion, and the event that revealed a previously seen scope had disappeared
+was also consumed. All three passed after the fix, along with the existing dropdown
+focus tests and the latch getter assertions. All 13 Windows CI commands passed on Rust
+1.99.1, including 5,063 workspace release tests, 483 combined UI feature tests, 302
+host-only tests, and the two-second host example. The catalogue and unsafe-list checks
+passed under Git Bash.
 
 Linux, macOS and live mdmail integration were outside the local run.

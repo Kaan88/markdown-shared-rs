@@ -99,6 +99,13 @@ All 13 Windows CI commands passed on Rust 1.99.1, including 5,051 release worksp
 The focused release and debug runs passed 175 TextArea tests and 32 context menu tests,
 respectively. The broader debug run hit an existing underflow in the empty-text range
 fixture. That test passed in release.
+
+The post-merge review added hosted tests for repeat suppression after a configured menu
+choice. On Windows, reversing the nameless-key repeat check failed its new test, and
+passing `false` for the Menu key's repeat flag failed the other. Both passed with the
+original routing restored. The debug range fixture still underflows in `many_ranges`
+when given empty text (ROADMAP K-range-fixture).
+
 The catalogue and unsafe-list scripts passed. To regenerate the light and dark specimens
 at scales 1 and 1.5, run
 `cargo test -p mdshared-ui textarea_context_menu_sheet -- --ignored`.
