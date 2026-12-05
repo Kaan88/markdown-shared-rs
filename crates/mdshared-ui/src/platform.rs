@@ -16,6 +16,7 @@ pub(crate) mod cursor;
 pub(crate) mod ime;
 #[cfg(feature = "recycle")]
 mod recycle;
+pub(crate) mod secret_memory;
 #[cfg(feature = "recycle")]
 pub use recycle::{BinRefusal, open_recycle_bin, recycle, recycle_refusal};
 
@@ -217,9 +218,9 @@ mod imp {
         })
     }
 
-    pub(super) fn clipboard_first_line(limit: usize) -> Option<String> {
+    pub(super) fn clipboard_first_line(limit: usize, secret: bool) -> Option<String> {
         read_clipboard(Some(limit), |units| {
-            super::first_clipboard_line_utf16(units, limit, true)
+            super::first_clipboard_line_utf16(units, limit, true, secret)
         })
     }
 
@@ -1038,10 +1039,9 @@ mod imp {
         }
     }
 
-    pub(super) fn clipboard_first_line(limit: usize) -> Option<String> {
+    pub(super) fn clipboard_first_line(limit: usize, secret: bool) -> Option<String> {
         #[cfg(not(target_os = "macos"))]
-        return clipboard_text()
-            .and_then(|s| super::first_clipboard_line(&s, limit).map(str::to_owned));
+        return super::first_clipboard_line_owned(clipboard_text()?, limit, secret);
         #[cfg(target_os = "macos")]
         {
             use objc2_app_kit::NSPasteboardTypeString;
@@ -1051,13 +1051,16 @@ mod imp {
             let units = with_pasteboard(|board| {
                 let value = board.stringForType(string)?;
                 let len = value.length().min(limit.saturating_add(1));
-                let mut units = vec![0; len];
-                let ptr = std::ptr::NonNull::from(units.as_mut_slice()).cast();
+                let mut input = super::secret_memory::WideClipboard {
+                    units: vec![0; len],
+                    wipe: secret,
+                };
+                let ptr = std::ptr::NonNull::from(input.units.as_mut_slice()).cast();
                 // SAFETY: the range is inside the string, and `units` has room for every unit.
                 unsafe { value.getCharacters_range(ptr, NSRange::new(0, len)) };
-                Some(units)
+                Some(input)
             })?;
-            super::first_clipboard_line_utf16(&units, limit, false)
+            super::first_clipboard_line_utf16(&units.units, limit, false, secret)
         }
     }
 
@@ -1524,8 +1527,14 @@ pub(crate) fn clipboard_text_bounded(limit: usize) -> Option<String> {
 
 /// Takes one line, with one unit of look-ahead to distinguish a line at the limit
 /// from a longer one. Windows and macOS read a prefix; arboard supplies all the text.
-pub(crate) fn clipboard_first_line(limit: usize) -> Option<String> {
-    imp::clipboard_first_line(limit)
+pub(crate) fn clipboard_first_line(limit: usize, secret: bool) -> Option<String> {
+    imp::clipboard_first_line(limit, secret)
+}
+
+#[cfg(any(test, not(any(windows, target_os = "macos"))))]
+fn first_clipboard_line_owned(text: String, limit: usize, secret: bool) -> Option<String> {
+    let input = secret_memory::EditBuffer::new(text, secret);
+    first_clipboard_line(&input.text, limit).map(str::to_owned)
 }
 
 #[cfg(any(test, not(any(windows, target_os = "macos"))))]
@@ -1541,7 +1550,12 @@ pub(crate) fn first_clipboard_line(text: &str, limit: usize) -> Option<&str> {
 }
 
 #[cfg(any(windows, target_os = "macos", test))]
-fn first_clipboard_line_utf16(units: &[u16], limit: usize, nul_ends: bool) -> Option<String> {
+fn first_clipboard_line_utf16(
+    units: &[u16],
+    limit: usize,
+    nul_ends: bool,
+    secret: bool,
+) -> Option<String> {
     let end = units
         .iter()
         .position(|&u| matches!(u, 10 | 13) || nul_ends && u == 0)
@@ -1549,13 +1563,30 @@ fn first_clipboard_line_utf16(units: &[u16], limit: usize, nul_ends: bool) -> Op
     if end > limit {
         return None;
     }
+    if secret {
+        // A UTF-16 unit contributes at most three UTF-8 bytes, including for an
+        // unpaired surrogate. Stop before an append would exceed the bound or grow.
+        let mut out = secret_memory::EditBuffer::new(
+            String::with_capacity(end.saturating_mul(3).min(limit)),
+            true,
+        );
+        for c in char::decode_utf16(units[..end].iter().copied()) {
+            let c = c.unwrap_or(char::REPLACEMENT_CHARACTER);
+            if c.len_utf8() > limit - out.text.len() {
+                return None;
+            }
+            out.text.push(c);
+        }
+        return Some(out.into_text());
+    }
     let text = String::from_utf16_lossy(&units[..end]);
     (text.len() <= limit).then_some(text)
 }
 
 #[cfg(test)]
 mod clipboard_prefix_tests {
-    use super::{first_clipboard_line, first_clipboard_line_utf16};
+    use super::secret_memory::audit::during;
+    use super::{first_clipboard_line, first_clipboard_line_owned, first_clipboard_line_utf16};
 
     #[test]
     fn a_clipboard_prefix_stops_at_cr_or_lf_and_respects_the_utf8_limit() {
@@ -1570,14 +1601,41 @@ mod clipboard_prefix_tests {
             assert_eq!(first_clipboard_line(text, limit), expected);
             let units: Vec<_> = text.encode_utf16().take(limit + 1).collect();
             assert_eq!(
-                first_clipboard_line_utf16(&units, limit, false).as_deref(),
+                first_clipboard_line_utf16(&units, limit, false, false).as_deref(),
                 expected
             );
         }
         assert_eq!(
-            first_clipboard_line_utf16(&[65, 0, 66], 1, true).as_deref(),
+            first_clipboard_line_utf16(&[65, 0, 66], 1, true, false).as_deref(),
             Some("A")
         );
+    }
+
+    #[test]
+    fn a_secret_clipboard_decode_keeps_lossy_utf16_and_wipes_a_rejected_partial_result() {
+        let units = [b'a' as u16, 0xD800, 0xD83D, 0xDC51, 10, b'z' as u16];
+        assert_eq!(
+            first_clipboard_line_utf16(&units, 8, true, true).as_deref(),
+            Some("a�👑")
+        );
+        let (rejected, wipes) = during(|| first_clipboard_line_utf16(&units, 7, true, true));
+        assert!(rejected.is_none());
+        assert_eq!(wipes.len(), 1);
+        assert_eq!(wipes[0].range, 0..7);
+    }
+
+    #[test]
+    fn a_secret_clipboard_read_wipes_the_whole_owned_input_even_when_the_prefix_is_refused() {
+        for (limit, expected) in [(1, None), (2, Some("é"))] {
+            let full = "é\nrest of clipboard".to_owned();
+            let address = full.as_ptr() as usize;
+            let capacity = full.capacity();
+            let (prefix, wipes) = during(|| first_clipboard_line_owned(full, limit, true));
+            assert_eq!(prefix.as_deref(), expected);
+            assert_eq!(wipes.len(), 1);
+            assert_eq!(wipes[0].address, address);
+            assert_eq!(wipes[0].range, 0..capacity);
+        }
     }
 }
 

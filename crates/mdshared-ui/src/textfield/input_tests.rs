@@ -47,7 +47,7 @@ impl Rig {
             size: 16.0,
             scale: 1.0,
         };
-        if hit.line(&field.display(), &mut gfx).width <= 0.0 {
+        if hit.line(&field.display(), &mut gfx, false).width <= 0.0 {
             eprintln!("skipped: no advancing glyph for the test text in the system fonts");
             return None;
         }
@@ -69,7 +69,7 @@ impl Rig {
             .char_indices()
             .nth(index)
             .map_or(shown.len(), |(b, _)| b);
-        let line = hit.line(&shown, &mut self.measure.borrow_mut());
+        let line = hit.line(&shown, &mut self.measure.borrow_mut(), false);
         let x = line.x(super::super::line::Stop {
             byte,
             affinity: parley::Affinity::Downstream,

@@ -13,7 +13,7 @@ impl Clipboard for Clip {
     fn read(&mut self, _limit: usize) -> Option<String> {
         self.0.clone()
     }
-    fn read_first_line(&mut self, _limit: usize) -> Option<String> {
+    fn read_first_line(&mut self, _limit: usize, _secret: bool) -> Option<String> {
         self.0
             .as_deref()
             .map(|t| t.lines().next().unwrap_or("").to_owned())

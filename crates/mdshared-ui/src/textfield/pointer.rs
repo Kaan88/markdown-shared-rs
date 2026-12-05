@@ -48,8 +48,8 @@ impl FieldHit {
         (self.valid() && self.area.contains(at.0, at.1)).then_some(Cursor::Text)
     }
 
-    pub(super) fn line(self, shown: &str, gfx: &mut Gfx) -> Line {
-        let layout = gfx.field_layout(self.face, self.size, shown, self.scale, [0; 3]);
+    pub(super) fn line(self, shown: &str, gfx: &mut Gfx, protected: bool) -> Line {
+        let layout = gfx.field_layout(self.face, self.size, shown, self.scale, [0; 3], protected);
         Line::new(&layout, self.scale)
     }
 }
@@ -162,7 +162,7 @@ impl Pointer {
         }
         field.set_preedit(None);
         let shown = field.display();
-        let line = hit.line(&shown, gfx);
+        let line = hit.line(&shown, gfx, field.shows_protected_text());
         let scroll = field
             .scroll
             .clamp(0.0, (line.width + 1.0 - hit.area.w).max(0.0));
@@ -295,7 +295,7 @@ impl Pointer {
         if !hit.valid() {
             return false;
         }
-        let line = hit.line(&field.display(), gfx);
+        let line = hit.line(&field.display(), gfx, field.shows_protected_text());
         let before = (field.caret(), field.scroll, field.affinity);
         let x = held.at.0 - hit.area.x;
         let width = hit.area.w;
