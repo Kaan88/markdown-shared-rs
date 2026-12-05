@@ -193,6 +193,68 @@ fn at_one_and_a_half_scale_an_action_rectangle_matches_parts_and_hits_at_its_cen
 }
 
 #[test]
+fn at_one_and_a_half_scale_a_disabled_buttons_frame_is_painted_in_its_returned_rectangle() {
+    let mut bar = sample().action(7, "Retry");
+    let mut bmp = Bitmap::new(750, 300);
+    let mut gfx = Gfx::new();
+    let button;
+    {
+        let mut p = Painter::new(&mut bmp, &mut gfx, 1.5);
+        let rect = Rect::new(10.0, 20.0, 460.0, bar.height(&mut p, 460.0));
+        let enabled = bar.parts(&mut p, rect).actions[0].1;
+        bar.set_action_enabled(7, false);
+        button = bar.action_rect(&mut p, rect, 7).unwrap();
+        assert_eq!(button, enabled);
+        assert!(bar.parts(&mut p, rect).actions.is_empty());
+        assert_eq!(bar.hit(&mut p, rect, button.cx(), button.cy()), None);
+        draw_infobar(&mut p, &LIGHT, rect, &bar, None);
+    }
+    // At the top centre the snapped, square section of the frame is the palette line.
+    let x = (button.cx() * 1.5).round();
+    let y = (button.y * 1.5).round();
+    assert_eq!(at(&bmp, x, y), LIGHT.line);
+    assert_eq!(at(&bmp, x, y + 3.0), LIGHT.field);
+}
+
+#[test]
+fn an_id_shared_by_a_visible_and_a_hidden_action_returns_the_visible_button() {
+    let bar = sample()
+        .action_with(7, "Visible", ActionKind::Secondary)
+        .action_with(7, "Hidden", ActionKind::Secondary)
+        .overflow_after(1);
+    let (mut bmp, mut gfx) = scratch();
+    let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
+    let rect = Rect::new(10.0, 20.0, 460.0, bar.height(&mut p, 460.0));
+    assert_eq!(bar.overflowed()[0].id, 7);
+    let visible = bar.parts(&mut p, rect).actions[0];
+    assert_eq!(visible.0, 7);
+    assert_eq!(bar.action_rect(&mut p, rect, 7), Some(visible.1));
+}
+
+#[test]
+fn a_short_bar_reports_the_unclipped_button_rectangle_but_draws_within_the_bar() {
+    let bar = sample().action(7, "Retry");
+    let rect = Rect::new(10.0, 20.0, 300.0, 15.0);
+    let (mut bmp, mut gfx) = scratch();
+    let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
+    let button = bar.action_rect(&mut p, rect, 7).unwrap();
+    assert_eq!(bar.parts(&mut p, rect).actions[0].1, button);
+    assert!(button.bottom() > rect.bottom());
+    let bmp = shot(&LIGHT, 400, 200, |p| {
+        draw_infobar(p, &LIGHT, rect, &bar, None)
+    });
+    assert_eq!(
+        count_in(
+            &bmp,
+            Rect::new(0.0, rect.bottom(), 400.0, 165.0),
+            LIGHT.page,
+            0
+        ),
+        400 * 165
+    );
+}
+
+#[test]
 fn shared_action_ids_return_the_first_button_even_when_it_is_disabled() {
     let mut bar = sample().action(7, "Retry").action(7, "Details");
     let (mut bmp, mut gfx) = scratch();

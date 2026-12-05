@@ -576,8 +576,12 @@ impl InfoBar {
         }
     }
 
-    /// The drawn button's rectangle in logical pixels when the bar is drawn in `rect`, even
-    /// while the button is disabled. Returns `None` if the id has no button on the bar, including
+    /// The button's layout rectangle in logical pixels when the bar is drawn in `rect`, even
+    /// while the button is disabled. Like [`Self::parts`], this rectangle is not clipped: if
+    /// the bar is shorter than its buttons, it can extend outside `rect`, where nothing is
+    /// drawn. Intersect it with `rect` when the visible area is needed.
+    ///
+    /// Returns `None` if the id has no button on the bar, including
     /// when it belongs only to actions in the overflow menu. When visible actions share an id,
     /// this gives the first button in layout order.
     ///

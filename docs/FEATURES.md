@@ -77,7 +77,7 @@ requests adding different features do not touch the same lines.
 - [html-md-rich-text-paste.md](features/html-md-rich-text-paste.md): Rich text pasted as Markdown (`html_md`, `clipboard_html`)
 - [i14-signed-run-records.md](features/i14-signed-run-records.md): Signed run records: undo acts only on a record this account wrote (`runs`, `moves`)
 - [i14-undo-folder-link-refused.md](features/i14-undo-folder-link-refused.md): Undo of an unsigned run holds the library folder from before its plan, and on Unix refuses a link under a folder's name (review A1, A2)
-- [infobar-action-rects.md](features/infobar-action-rects.md) gives callers the drawn rectangle of an InfoBar action, including disabled buttons (`InfoBar::action_rect`).
+- [infobar-action-rects.md](features/infobar-action-rects.md): The layout rectangle of an InfoBar action, including disabled buttons (`InfoBar::action_rect`)
 - [k-appmenu-textarea-context-menu.md](features/k-appmenu-textarea-context-menu.md): App commands in the text area's context menu (`ContextSection`, `ContextMenu`)
 - [k-caret-textarea-caret-height.md](features/k-caret-textarea-caret-height.md): The text area's caret as tall as the text, not the line, when the caller sets a line height
 - [k-dropdown-focus.md](features/k-dropdown-focus.md): Leave an open dropdown with Tab or Shift+Tab, or return to its button with Escape
