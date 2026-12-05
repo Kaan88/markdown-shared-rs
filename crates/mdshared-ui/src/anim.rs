@@ -913,7 +913,10 @@ impl Animator {
     /// moves), a spring keeps its speed. `motion` is read when the target changes; a different
     /// motion with the same target changes nothing in flight.
     pub fn value<T: Animatable>(&mut self, id: impl AsId, target: T, motion: Motion) -> T {
-        T::from_parts(self.track(id.as_id(), None, target.parts(), motion, T::precision()))
+        T::from_parts(
+            self.track(id.as_id(), None, target.parts(), motion, T::precision())
+                .value,
+        )
     }
 
     /// As [`value`](Self::value), but the first time `id` is seen the value is `initial` and
@@ -925,13 +928,34 @@ impl Animator {
         target: T,
         motion: Motion,
     ) -> T {
-        T::from_parts(self.track(
-            id.as_id(),
-            Some(initial.parts()),
-            target.parts(),
-            motion,
-            T::precision(),
-        ))
+        T::from_parts(
+            self.track(
+                id.as_id(),
+                Some(initial.parts()),
+                target.parts(),
+                motion,
+                T::precision(),
+            )
+            .value,
+        )
+    }
+
+    /// Moves a scalar track and its target by the same distance. The current motion keeps
+    /// its start time and velocity. First account for the old target in case it was never
+    /// drawn, for example when wheel input follows a page command before the next frame.
+    pub(crate) fn value_with_shifted_target(
+        &mut self,
+        id: Id,
+        previous: f32,
+        target: f32,
+        motion: Motion,
+    ) -> f32 {
+        let track = self.track(id, None, previous.parts(), motion, f32::precision());
+        let shift = f64::from(target) - f64::from(previous);
+        track.from[0] += shift;
+        track.value[0] += shift;
+        track.target[0] = f64::from(target);
+        track.value[0] as f32
     }
 
     /// A switch as a number: on its way to 1 while `on`, to 0 while not. For a hover or press
@@ -1041,7 +1065,7 @@ impl Animator {
         target: [f64; 4],
         motion: Motion,
         precision: f64,
-    ) -> [f64; 4] {
+    ) -> &mut Track {
         let (now, frame, group) = (self.time, self.frame, self.group);
         let in_frame = self.frame_at.is_some();
         // A target that is not a number cannot be moved to, nor waited for: it is taken as it
@@ -1138,7 +1162,7 @@ impl Animator {
                 t.advance(now);
             }
         }
-        t.value
+        t
     }
 }
 
