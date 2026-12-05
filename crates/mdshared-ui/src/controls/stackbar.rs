@@ -152,16 +152,22 @@ impl StackLook {
         self
     }
 
-    /// The same look with the bar drawn at `height` logical pixels, starting at the supplied
-    /// rectangle's top edge. Use 4.0 for a compact bar. By default the bar uses the rectangle's
-    /// height, typically 8.0. A nonpositive or nonfinite height restores that default.
+    /// The same look with the bar drawn up to `height` logical pixels high, starting at the
+    /// supplied rectangle's top edge and limited by its height. Use 4.0 for a compact bar.
+    /// A nonpositive or nonfinite height restores the default of using the rectangle's height.
+    /// An invalid rectangle gives no drawing or part rectangles.
     pub fn height(mut self, height: f32) -> StackLook {
         self.height = (height.is_finite() && height > 0.0).then_some(height);
         self
     }
 
     fn bar_rect(&self, r: Rect) -> Rect {
-        Rect::new(r.x, r.y, r.w, self.height.unwrap_or(r.h))
+        if let Some(height) = self.height
+            && sane(r)
+        {
+            return Rect::new(r.x, r.y, r.w, height.min(r.h));
+        }
+        r
     }
 }
 

@@ -322,6 +322,41 @@ fn a_four_dip_bar_has_that_height_in_its_pixels_and_part_rects_at_three_scales()
 }
 
 #[test]
+fn a_height_override_cannot_draw_past_the_supplied_rectangle() {
+    let r = Rect::new(10.0, 10.0, 60.0, 8.0);
+    let parts = [Part::new(1.0, SAFE, "Safe", "")];
+    let look = StackLook::default().height(12.0);
+    for scale in [1.0, 1.5, 2.0] {
+        let actual = canvas(160, 60, scale, &LIGHT, |p| {
+            draw_with(p, &LIGHT, r, &parts, &look)
+        });
+        let expected = canvas(160, 60, scale, &LIGHT, |p| {
+            draw(p, &LIGHT, r, &parts, false)
+        });
+        assert_eq!(actual.pixels, expected.pixels);
+        assert_eq!(
+            bar_rects_with_look(r, &parts, scale, &look),
+            bar_rects(r, &parts, scale)
+        );
+    }
+}
+
+#[test]
+fn a_height_override_still_draws_nothing_for_an_invalid_rectangle() {
+    let parts = [Part::new(1.0, SAFE, "Safe", "")];
+    let look = StackLook::default().height(4.0);
+    let blank = canvas(160, 60, 1.5, &LIGHT, |_| {});
+    for h in [0.0, -1.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        let r = Rect::new(10.0, 10.0, 60.0, h);
+        let actual = canvas(160, 60, 1.5, &LIGHT, |p| {
+            draw_with(p, &LIGHT, r, &parts, &look)
+        });
+        assert_eq!(actual.pixels, blank.pixels, "height {h}");
+        assert_eq!(bar_rects_with_look(r, &parts, 1.5, &look), vec![None]);
+    }
+}
+
+#[test]
 fn the_default_bar_draws_the_original_pill_at_the_supplied_height() {
     let parts = [Part::new(1.0, SAFE, "Safe", "")];
     for scale in [1.0, 1.5, 2.0] {
