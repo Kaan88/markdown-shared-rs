@@ -23,6 +23,10 @@ struct Test {
 
 impl Test {
     fn new() -> Self {
+        Self::with_last_row(Item::new(91, "Another command").into())
+    }
+
+    fn with_last_row(last: MarkedNode<usize>) -> Self {
         let rows = [
             FolderRow::new(1, "Alpha", 0),
             FolderRow::new(2, "Child", 1),
@@ -36,7 +40,7 @@ impl Test {
             c: Cascade::new_marked(
                 vec![
                     MarkedNode::folder_picker(Item::new(90, "Move to folder"), picker),
-                    Item::new(91, "Another command").into(),
+                    last,
                 ],
                 Rect::new(30.0, 30.0, 0.0, 0.0),
             ),
@@ -172,6 +176,27 @@ fn a_single_click_chooses_on_release_after_the_same_row_and_part_were_pressed() 
     let row = t.row(1, 0);
     assert_eq!(t.press(row, Button::Left), Outcome::Nothing);
     assert_eq!(t.release(row), Outcome::Chosen(1));
+}
+
+#[test]
+fn a_keep_open_choice_leaves_hosted_input_available_for_the_same_cascade() {
+    let mut t = Test::with_last_row(MarkedNode::new(
+        Item::new(91, "Toggle option").multi_check(false),
+    ));
+    t.open();
+    t.draw();
+    let toggle = t.row(0, 1);
+    assert_eq!(t.press(toggle, Button::Left), Outcome::Chosen(91));
+    assert!(t.c.keeps_open());
+    assert!(t.c.menu(0).unwrap().items[1].checked);
+    assert_eq!(t.c.folder_picker_level(), None);
+
+    assert_eq!(t.key(KeyName::Up), Outcome::Changed);
+    assert_eq!(t.key(KeyName::Right), Outcome::Changed);
+    assert_eq!(t.event(Event::Text("Beta".into())), Outcome::Changed);
+    assert_eq!(t.key(KeyName::Enter), Outcome::Chosen(3));
+    assert!(!t.c.keeps_open());
+    assert_eq!(t.key(KeyName::Down), Outcome::Ignored);
 }
 
 #[test]

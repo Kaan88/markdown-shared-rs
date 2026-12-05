@@ -27,10 +27,11 @@ label. With an empty query, clicking a disclosure folds or opens that branch
 in the same level and keeps the scroll offset within the new scroll limits.
 Escape first clears the raw field, including spaces, then
 a fresh Escape closes the picker and relights its opener. The card uses the
-cascade's row height and fixed filter header and takes up to 60 percent of the
-placement area's height. The width uses the full tree and the empty label, so a
-query or a fold keeps the field in the same horizontal position. The existing
-placement chooses which side to open on.
+cascade's row height and fixed filter header. Its size is based on the full
+tree, with up to 60 percent of the placement area's height and room for the
+empty label. The result rows still determine the scroll limits. The card
+stays where it opened while the query or tree changes, even near the bottom
+of the window. It is placed again when the area or scale changes.
 
 ## Event wiring
 
@@ -56,6 +57,8 @@ drawn caret. The edit menu gets events first, then a held field gesture, then
 the cascade. A result press must still name the same row and part on release.
 Refiltering, folding, replacing the level, resizing, and lost capture invalidate
 that press. The application moves the messages after `Outcome::Chosen(id)`.
+If another cascade row returns `Chosen` with `Cascade::keeps_open()` true,
+the cascade stays open and the companion still routes its input.
 On outside dismissal, keep the companion through the paired release and pass
 it to `take_dismiss_release` even if the cascade has already been dropped.
 
@@ -83,6 +86,14 @@ host also exercised fresh and repeated Tab and Shift+Tab through `on_event`
 with and without an opener focus ID. Eight ordinary and ordinary-filtered
 frames matched the fixed-font hashes from `28700687` at both scales and in
 both palettes.
+
+The post-merge tests for typing, scrolling the parent, and a keep-open
+choice failed on `3beddd6` and passed after the fixes. The full Windows
+matrix passed on Rust 1.99.1 with 5,135 workspace tests, 508 combined UI
+feature tests, 327 standalone host tests, and 22 preview server tests.
+The focused picker run passed 37 checks including the specimens, and the
+eight base-commit menu hashes still matched. Both Windows example test runs
+and the two-second host smoke run passed.
 
 The four specimens were inspected by the agent. Human visual review, a live
 mdmail run, native IME candidate interaction, and Linux and macOS runs are

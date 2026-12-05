@@ -895,8 +895,11 @@ impl<T: Clone> Menu<T> {
             + (0..self.items.len())
                 .map(|n| self.row_h(n, &look) + self.before(n, &look, first))
                 .sum::<f32>();
-        let h = if self.picker.is_some() {
-            content.min(if area.h.is_finite() {
+        let h = if let Some(picker) = &self.picker {
+            let count = picker.card_rows();
+            let card =
+                head + 2.0 * look.pad + count as f32 * look.row + (count - 1) as f32 * self.row_gap;
+            card.min(if area.h.is_finite() {
                 (area.h * 0.60).max(0.0)
             } else {
                 0.0
@@ -1020,6 +1023,7 @@ impl<T: Clone> Menu<T> {
     #[cfg(feature = "host")]
     pub(crate) fn invalidate_picker_position(&mut self) {
         if let Some(picker) = &mut self.picker {
+            picker.anchor_space = None;
             picker.caret = None;
             picker.pointer = None;
         }
