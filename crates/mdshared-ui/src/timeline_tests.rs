@@ -960,9 +960,15 @@ fn moving_the_selected_index_finishes_the_pending_wheel_at_the_nearest_edge() {
     let (mut tl, _, area) = setup(20, 4.0 * MIN_COLUMN);
     tl = tl.snap_to_columns(true);
     assert!(tl.select(0));
+    assert!(
+        tl.take_scrolled(),
+        "read the earlier selection's scroll report"
+    );
     assert!(tl.wheel(0.0, -30.0));
     let points = std::iter::once(Point::new(20, "0 Dec", "Older")).chain(pts(20));
     assert!(!tl.set_points(points.collect()));
+    assert!(tl.take_scrolled(), "the points update settled the wheel");
+    assert!(!tl.take_scrolled(), "the report is consumed once");
     assert_eq!(tl.selected(), Some(1));
     assert_eq!(tl.selected_key(), Some(&0));
     assert_eq!(tl.layout(area).offset, 0.0);
@@ -1014,6 +1020,26 @@ fn revealing_the_last_column_can_snap_to_a_limit_before_the_first_whole_edge() {
     assert_eq!(l.offset, l.max_offset);
     assert!(whole(&l, 2));
     assert!(!tl.finish_wheel());
+}
+
+#[test]
+fn clicking_another_column_finishes_pending_wheel_movement_when_snapping_is_on() {
+    for (enabled, after) in [(true, 0.0), (false, 30.0)] {
+        let (mut tl, _, area) = setup(20, 472.0);
+        tl = tl.snap_to_columns(enabled);
+        assert!(tl.select(0));
+        assert!(tl.wheel(0.0, -30.0));
+        let l = tl.layout(area);
+        assert_eq!(l.offset, 30.0);
+        let (x, y) = over(&l, 2);
+        assert_eq!(tl.press(&l, x, y), Hit::Point(2));
+        assert_eq!(tl.release(&l, x, y), Outcome::Selected);
+        assert_eq!(tl.selected(), Some(2));
+        assert!(!tl.finish_wheel());
+        let l = tl.layout(area);
+        assert_eq!(l.offset, after);
+        assert!(whole(&l, 2));
+    }
 }
 
 #[test]
@@ -1148,6 +1174,48 @@ fn a_page_glides_between_the_two_offsets_and_then_asks_for_no_frame() {
     let (shown, more) = frame(&tl, l, &mut anim, &clock, 400);
     assert_eq!(shown, l.offset);
     assert!(!more);
+}
+
+#[test]
+fn a_wheel_notch_continues_a_later_page_glide_when_snapping_is_on() {
+    for enabled in [true, false] {
+        let clock = ManualClock::new();
+        let mut anim = Animator::new();
+        anim.set_max_step(std::time::Duration::from_secs(1));
+        let (mut tl, _, area) = setup(20, 472.0);
+        tl = tl.snap_to_columns(enabled);
+        assert!(tl.select(0));
+        let l = tl.layout(area);
+        assert_eq!(frame(&tl, l, &mut anim, &clock, 0), (0.0, false));
+        assert!(tl.later(&l));
+        let l = tl.layout(area);
+        assert_eq!(l.offset, 3.0 * MIN_COLUMN);
+        assert_eq!(frame(&tl, l, &mut anim, &clock, 0), (0.0, true));
+        let (shown, more) = frame(&tl, l, &mut anim, &clock, 100);
+        assert!(shown > 0.0 && shown < l.offset && more);
+
+        assert!(tl.wheel(0.0, -48.0));
+        let moved = tl.layout(area);
+        assert_eq!(moved.offset, l.offset + 48.0);
+        let expected = if enabled {
+            (shown, true)
+        } else {
+            (moved.offset, false)
+        };
+        assert_eq!(frame(&tl, moved, &mut anim, &clock, 16), expected);
+        assert_eq!(tl.finish_wheel(), enabled);
+        let l = tl.layout(area);
+        assert_eq!(
+            l.offset,
+            if enabled {
+                4.0 * MIN_COLUMN
+            } else {
+                moved.offset
+            }
+        );
+        assert_eq!(frame(&tl, l, &mut anim, &clock, 0), expected);
+        assert_eq!(frame(&tl, l, &mut anim, &clock, 400), (l.offset, false));
+    }
 }
 
 #[test]

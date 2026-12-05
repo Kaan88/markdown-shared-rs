@@ -54,9 +54,9 @@ impl SnapMotion {
 }
 
 impl<K: Clone + Eq + Hash> Timeline<K> {
-    /// The last drawn position, when a snap is still on its way to its target.
-    pub(super) fn interrupted_snap_offset(&self) -> Option<f64> {
-        if !self.snap_motion.active {
+    /// The last drawn position, when an opt-in Timeline glide is still on its way.
+    pub(super) fn shown_while_gliding(&self) -> Option<f64> {
+        if !(self.snap_to_columns && self.glide) {
             return None;
         }
         let shown = f64::from(f32::from_bits(self.snap_motion.shown.load(Relaxed)));
