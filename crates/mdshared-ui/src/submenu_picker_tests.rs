@@ -666,6 +666,10 @@ fn a_card_shorter_than_its_header_or_with_invalid_sizes_has_no_row_hits() {
 }
 
 #[test]
+#[cfg_attr(
+    target_os = "macos",
+    ignore = "fixed pixel hashes are recorded on Windows; macOS rasterizes the test font differently"
+)]
 fn an_ordinary_sibling_with_or_without_the_ordinary_filter_keeps_its_pixels() {
     use mdshared_app::update::sha256_hex;
     use mdshared_text::text::{Experiment, Subpixel};
