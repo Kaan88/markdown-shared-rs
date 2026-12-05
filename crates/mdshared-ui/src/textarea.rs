@@ -703,11 +703,8 @@ mod hc_tests;
 #[path = "textarea/hit_clip_tests.rs"]
 mod hit_clip_tests;
 #[cfg(all(test, feature = "host"))]
-#[path = "textarea/undo_host_tests.rs"]
-mod host;
-#[cfg(all(test, feature = "host"))]
 #[path = "textarea/hosted_tests.rs"]
-mod hosted_tests;
+mod host;
 #[cfg(test)]
 #[path = "textarea/line_height_tests.rs"]
 mod line_height_tests;

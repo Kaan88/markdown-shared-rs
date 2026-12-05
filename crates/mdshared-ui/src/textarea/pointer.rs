@@ -33,6 +33,8 @@ enum Grab {
 struct Held {
     start: (f32, f32),
     at: (f32, f32),
+    /// The last text-edge overshoot at `at`, absent while the pane hides the text.
+    overshoot: Option<(f32, f32)>,
     moved: bool,
     grab: Grab,
 }
@@ -71,6 +73,13 @@ impl PointerState {
 
     pub(super) fn deadline(&self) -> Option<Instant> {
         self.held.and(self.deadline)
+    }
+
+    fn pause_drag(&mut self) {
+        self.deadline = None;
+        if let Some(held) = &mut self.held {
+            held.overshoot = None;
+        }
     }
 
     /// Ends a held press and breaks the run of clicks.
@@ -178,6 +187,7 @@ impl TextArea {
             self.pointer.held = Some(Held {
                 start: at,
                 at,
+                overshoot: None,
                 moved: false,
                 grab: if vertical {
                     Grab::Down(grab)
@@ -219,6 +229,7 @@ impl TextArea {
         self.pointer.held = Some(Held {
             start: at,
             at,
+            overshoot: DragEdges::new(&geo, input).map(|edges| edges.overshoot(&geo, at)),
             moved: false,
             grab: Grab::Text { base },
         });
@@ -271,6 +282,7 @@ impl TextArea {
         if geo.is_none() && input.clip.is_none() {
             return Outcome::Taken;
         }
+        let stationary = at == held.at;
         let finite = at.0.is_finite() && at.1.is_finite();
         if finite {
             let (_, slop) = self.pointer.timing(area.scale);
@@ -282,7 +294,7 @@ impl TextArea {
             self.pointer.held = Some(held);
         }
         let Some(geo) = geo.filter(|_| input.clip.is_none() || input.bounds().is_some()) else {
-            self.pointer.deadline = None;
+            self.pointer.pause_drag();
             return Outcome::Taken;
         };
         let moved = match held.grab {
@@ -290,23 +302,32 @@ impl TextArea {
             Grab::Across(grab) if finite => self.drag_thumb(gfx, &geo, area, at.0 - grab, false),
             Grab::Text { base } => {
                 let Some(edges) = DragEdges::new(&geo, input) else {
-                    self.pointer.deadline = None;
+                    self.pointer.pause_drag();
                     return Outcome::Taken;
                 };
                 if !finite {
                     return Outcome::Taken;
                 }
                 let overshoot = edges.overshoot(&geo, at);
-                if !held.moved
-                    && base.is_some()
-                    && self.pointer.deadline.is_none()
-                    && (!edges.cut() || overshoot == (0.0, 0.0))
-                {
+                // With the pointer still at the same point, changed overshoot comes from the
+                // viewport moving. Record it even for jitter so a duplicate move stays a no-op.
+                let outside = overshoot != (0.0, 0.0);
+                let replay = stationary
+                    && edges.cut()
+                    && outside
+                    && held.overshoot != Some(overshoot)
+                    && !releasing;
+                held.overshoot = Some(overshoot);
+                self.pointer.held = Some(held);
+                let finishing_scroll = releasing && self.pointer.deadline.is_some();
+                if !held.moved && base.is_some() && !(replay || finishing_scroll) {
+                    if !outside {
+                        self.pointer.deadline = None;
+                    }
                     return Outcome::Taken;
                 }
                 // Moves past the edge before the timer fires must not speed up scrolling.
-                let early =
-                    overshoot != (0.0, 0.0) && self.pointer.deadline.is_some_and(|d| now < d);
+                let early = outside && self.pointer.deadline.is_some_and(|d| now < d);
                 if early && !(releasing && edges.cut()) {
                     return Outcome::Taken;
                 }
@@ -531,18 +552,20 @@ impl TextArea {
         }
         let Some(geo) = self.geo(input.layout) else {
             if input.clip.is_some() {
-                self.pointer.deadline = None;
+                self.pointer.pause_drag();
             }
             return false;
         };
         let Some(edges) = DragEdges::new(&geo, input) else {
-            self.pointer.deadline = None;
+            self.pointer.pause_drag();
             return false;
         };
-        let Some(held) = self.pointer.held else {
+        let Some(held) = &mut self.pointer.held else {
             return false;
         };
-        self.drag_step(gfx, &geo, edges, edges.overshoot(&geo, held.at), now)
+        let overshoot = edges.overshoot(&geo, held.at);
+        held.overshoot = Some(overshoot);
+        self.drag_step(gfx, &geo, edges, overshoot, now)
     }
 }
 

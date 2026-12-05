@@ -26,6 +26,10 @@ its timer disarms. Replay the stationary pointer once through `pointer_move_in`,
 pane for release and timer events as well. Release uses the final visible endpoint,
 respects a pending scroll deadline and ends the timer.
 
+A word or paragraph grab ignores pointer jitter within click slop, including across a
+clipped edge. Replaying a stationary pointer can start an edge scroll when the pane moves
+the edge under it.
+
 Right-click menus open at the visible pointer position. The Menu key and Shift+F10
 project their usual anchor into the pane when it cuts the editor. A fresh keyboard menu
 opening returns `Unused` when the editor is fully covered. An open menu routes
@@ -50,10 +54,13 @@ Purge's inline composers keep their single-line fields until they adopt this API
 ## Verification
 
 On Windows with Rust 1.99.1, all ten acceptance tests failed against forwarding stubs
-that ignored the clip. The final hosted TextArea run passed all ten acceptance tests
-and the 179 existing tests. Pixel comparisons covered light and dark at scales 1 and 1.5.
+that ignored the clip. The jitter regression failed against the first TK-28 implementation.
+The updated hosted TextArea suite passed 190 tests, including the ten acceptance tests
+and the regression. Both Windows CI commands using `host::` ran all four hosted acceptance
+cases and the existing hosted TextArea tests. Pixel comparisons covered light and dark at
+scales 1 and 1.5.
 
-All ten Windows checks from `AGENTS.md` passed, including 5,151 workspace tests.
+All ten Windows checks from `AGENTS.md` passed, including 5,152 workspace tests.
 The catalogue and unsafe scripts passed. The host smoke example drew frames and
 closed on its two-second timer.
 

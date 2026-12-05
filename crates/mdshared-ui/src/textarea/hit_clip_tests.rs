@@ -9,7 +9,7 @@ use mdshared_text::Bitmap;
 
 #[cfg(feature = "host")]
 #[path = "hit_clip_host_tests.rs"]
-mod hosted;
+mod host;
 
 const OVERFLOW: &str = "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu";
 
@@ -318,6 +318,44 @@ fn a_text_drag_scrolls_at_each_cut_edge_and_selects_the_visible_endpoint() {
     assert_eq!(r.a.deadline(), None);
     let endpoint = hit(&mut r, (130.0_f32.next_down(), 50.0));
     assert_eq!(r.caret(), endpoint);
+}
+
+#[test]
+fn a_multiclick_ignores_jitter_past_the_pane_edge_but_follows_a_stationary_replay() {
+    for clicks in [2, 3] {
+        let mut r = Rig::new(&long_text());
+        r.area = sized(160.0, 130.0);
+        let input = |bottom| r.area.with_hit_clip(Rect::new(0.0, 0.0, 160.0, bottom));
+        let (initial, narrower, narrowest, wider) =
+            (input(90.0), input(88.0), input(82.0), input(110.0));
+        for _ in 0..clicks {
+            assert_eq!(press(&mut r, initial, (70.0, 89.0)), Outcome::Focus);
+        }
+        assert!(r.a.has_selection());
+        let before = (r.a.caret(), r.a.scroll);
+        let jitter = (70.0, 90.5);
+        assert_eq!(pointer(&mut r, initial, jitter, 1), Outcome::Taken);
+        assert_eq!((r.a.caret(), r.a.scroll), before);
+        assert_eq!(r.a.deadline(), None);
+        assert_eq!(pointer(&mut r, initial, jitter, 1), Outcome::Taken);
+
+        // Even when the pane moves, a changed pointer position inside click slop is jitter.
+        let at = (70.5, jitter.1);
+        assert_eq!(pointer(&mut r, narrower, at, 1), Outcome::Taken);
+        assert_eq!(pointer(&mut r, narrower, at, 1), Outcome::Taken);
+        assert_eq!(tick(&mut r, narrower, 32), Outcome::Unused);
+        assert_eq!((r.a.caret(), r.a.scroll), before);
+        assert_eq!(r.a.deadline(), None);
+
+        // The pointer stays put as the pane moves again. This starts the held edge scroll.
+        assert_eq!(pointer(&mut r, narrowest, at, 1), Outcome::Redraw);
+        assert_ne!(r.a.scroll, before.1);
+        assert!(r.a.deadline().is_some());
+        assert_eq!(tick(&mut r, narrowest, 16), Outcome::Redraw);
+        pointer(&mut r, wider, at, 1);
+        assert_eq!(r.a.deadline(), None);
+        assert!(release(&mut r, wider, at).taken());
+    }
 }
 
 #[test]
