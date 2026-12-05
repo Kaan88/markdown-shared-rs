@@ -487,6 +487,80 @@ fn fixed_info_fill_is_drawn_for_every_tone() {
     }
 }
 
+fn original_ink(pal: &Palette, tone: StatusTone) -> Rgb {
+    match tone {
+        StatusTone::Info => severity_colors_in(Severity::Info, pal, false).ink,
+        StatusTone::Success => severity_colors_in(Severity::Success, pal, false).ink,
+        StatusTone::Warning => severity_colors_in(Severity::Warning, pal, false).ink,
+        StatusTone::Error => severity_colors_in(Severity::Error, pal, false).ink,
+        _ => pal.muted,
+    }
+}
+
+#[test]
+fn fixed_fill_uses_the_original_ink_adjusted_once_for_that_fill() {
+    let mut palettes = vec![LIGHT, DARK];
+    for dark in [false, true] {
+        for accent in accents() {
+            palettes.push(Tokens::new(dark).with_accent(accent).palette);
+        }
+    }
+    for pal in palettes {
+        let fill = severity_colors_with(Severity::Info, &pal, false, InfoFill::Fixed).fill;
+        for tone in TONES {
+            let ink = legible(original_ink(&pal, tone), fill, ACCENT_CONTRAST);
+            assert!(contrast(ink, fill) >= ACCENT_CONTRAST, "{tone:?}");
+            let r = Rect::new(20.0, 20.0, 28.0, STATUS_BADGE_H);
+            let badge = StatusBadge::new("", tone)
+                .glyph(glyph::CHECK)
+                .info_fill(InfoFill::Fixed);
+            let actual = page(&pal, 1.0, |p| draw_status_badge(p, &pal, r, badge, false));
+            let expected = page(&pal, 1.0, |p| {
+                p.fill(r, fill);
+                p.icon(glyph::CHECK, 12.0, r.x + 14.0, r.cy(), ink);
+            });
+            for y in 24..36 {
+                for x in 28..40 {
+                    assert_eq!(
+                        pixel(&actual, x, y),
+                        pixel(&expected, x, y),
+                        "{tone:?} accent={:?} dark={}",
+                        pal.accent,
+                        pal.dark
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn fixed_fill_line_mixes_the_drawn_fill_with_the_original_tone_ink() {
+    for dark in [false, true] {
+        for accent in [
+            [0x91, 0x42, 0xd5],
+            if dark { DARK.accent } else { LIGHT.accent },
+        ] {
+            let pal = Tokens::new(dark).with_accent(accent).palette;
+            let info = severity_colors_with(Severity::Info, &pal, false, InfoFill::Fixed);
+            for tone in TONES {
+                let line = mix(info.fill, original_ink(&pal, tone), 0.45);
+                if tone == StatusTone::Info {
+                    assert_eq!(line, info.line);
+                }
+                let r = Rect::new(20.0, 20.0, 70.0, STATUS_BADGE_H);
+                let badge = StatusBadge::new("Available", tone).info_fill(InfoFill::Fixed);
+                let bmp = page(&pal, 1.0, |p| draw_status_badge(p, &pal, r, badge, false));
+                assert_eq!(
+                    pixel(&bmp, 55, 20),
+                    line,
+                    "{tone:?} accent={accent:?} dark={dark}"
+                );
+            }
+        }
+    }
+}
+
 #[test]
 fn default_badges_draw_as_before_for_every_tone() {
     for pal in PALETTES {
