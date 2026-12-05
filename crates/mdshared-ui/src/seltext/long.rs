@@ -49,6 +49,9 @@
 //! is walked from the text at the top through the paragraphs passed. A larger one (a thumb
 //! dragged far) is looked up in the estimates, and only where it lands is shaped. The offset 0
 //! is the start and an offset that reaches the end of the content shows the end of the text.
+//! With [`SmoothScroll`](crate::scroll::SmoothScroll), pass the difference between
+//! `Frame::top` and the requested top to [`shift_by`](crate::scroll::SmoothScroll::shift_by)
+//! to carry the correction through the rest of the glide.
 //!
 //! # Small text, and one enormous paragraph
 //!

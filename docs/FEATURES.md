@@ -152,7 +152,7 @@ requests adding different features do not touch the same lines.
 - [purge-tk23b-search-looks.md](features/purge-tk23b-search-looks.md): TK-23b, the search's opt-in looks: a 40 px pill field with room for keycaps, a shaded footer band and caps group headings (`controls::field`, `search`)
 - [purge-tk23c-search-cut.md](features/purge-tk23c-search-cut.md): TK-23c, report shortened search rows and offer their full text to a tooltip (`search`)
 - [purge-tk23d-search-action-column.md](features/purge-tk23d-search-action-column.md): align search result actions across groups (`search`)
-- [purge-tk27-windowed-long-text.md](features/purge-tk27-windowed-long-text.md): TK-27, windowed wrapping of very long selectable source lines (`SelectableText::with_windowed_wrap`)
+- [purge-tk27-windowed-long-text.md](features/purge-tk27-windowed-long-text.md): TK-27, windowed wrapping of very long selectable source lines (`SelectableText::with_windowed_wrap`), with guidance for applying height corrections during a glide
 - [purge-tk28-textarea-hit-clip.md](features/purge-tk28-textarea-hit-clip.md): TK-28, clip a text area's input to a scrolling pane (`Area::with_hit_clip`, `InputArea`, the `*_in` routes)
 - [purge-tk29-grouped-combo.md](features/purge-tk29-grouped-combo.md) covers TK-29 named suggestion groups and sticky combo headings.
 - [purge-tk5-popup-nodes.md](features/purge-tk5-popup-nodes.md): UI Automation nodes for open menus, cascades, drop-down and combo lists and the palette, and refusing requests behind a popup (`a11y`, TK-5)
@@ -167,6 +167,7 @@ requests adding different features do not touch the same lines.
 - [roadmap-foundations-and-music-player-pieces.md](features/roadmap-foundations-and-music-player-pieces.md): The roadmap's foundations and music-player pieces (2026-11-24)
 - [row-controls-more-menu.md](features/row-controls-more-menu.md): The settings row's overflow button with full menu items (checks, separators, danger, disabled) or a press only reported for the application's own menu
 - [runs-undo-confine-2.md](features/runs-undo-confine-2.md): Undo reads and removes a file through one handle, writes an unsigned record through the held library, pins the library where its path says, and asks a bin what it can give back (review C7 to C10)
+- [scroll-shift-by.md](features/scroll-shift-by.md) covers correcting a `SmoothScroll` offset during a glide.
 - [settings-edit-menu-labels.md](features/settings-edit-menu-labels.md): Edit menu words for a settings form (`settings::Form::set_edit_labels`)
 - [settings-text-rows-mouse-editing.md](features/settings-text-rows-mouse-editing.md): Mouse editing in settings text rows
 - [shadow-scale-exact.md](features/shadow-scale-exact.md): Shadows at a scale below 1 are that share as dark, on light and dark alike (`gfx::set_shadow_scale`, `Painter::shadow_with`)
