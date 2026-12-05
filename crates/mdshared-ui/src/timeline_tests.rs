@@ -900,7 +900,41 @@ fn cancelling_a_pan_snaps_only_when_enabled_and_keeps_the_selection() {
 }
 
 #[test]
-fn changing_the_selection_clears_a_pending_wheel_snap_even_when_reveal_does_not_scroll() {
+fn prepending_points_during_a_pan_snaps_when_the_pan_source_moves() {
+    for (enabled, after) in [(true, 708.0), (false, 750.0)] {
+        let (mut tl, l, area) = panned();
+        tl = tl.snap_to_columns(enabled);
+        let (x, y) = over(&l, 9);
+        tl.press(&l, x, y);
+        assert_eq!(tl.move_to(&l, x + 50.0, y), Outcome::Scrolled);
+        assert_eq!(tl.layout(area).offset, 750.0);
+        let points = std::iter::once(Point::new(20, "0 Dec", "Older")).chain(pts(20));
+        assert!(!tl.set_points(points.collect()));
+        assert!(!tl.panning());
+        assert_eq!(tl.pressed(), Hit::Nothing);
+        assert_eq!(tl.layout(area).offset, after);
+    }
+}
+
+#[test]
+fn a_second_press_ends_the_current_pan_and_snaps_before_arming_the_button() {
+    for (enabled, after) in [(true, 708.0), (false, 750.0)] {
+        let (mut tl, l, area) = panned();
+        tl = tl.snap_to_columns(enabled);
+        let (x, y) = over(&l, 9);
+        tl.press(&l, x, y);
+        assert_eq!(tl.move_to(&l, x + 50.0, y), Outcome::Scrolled);
+        let l = tl.layout(area);
+        assert_eq!(l.offset, 750.0);
+        assert_eq!(tl.press(&l, l.later.cx(), l.later.cy()), Hit::Later);
+        assert!(!tl.panning());
+        assert_eq!(tl.pressed(), Hit::Later);
+        assert_eq!(tl.layout(area).offset, after);
+    }
+}
+
+#[test]
+fn changing_the_selection_finishes_a_pending_wheel_on_an_edge_that_keeps_the_point_visible() {
     for select in [
         (|tl: &mut Timeline<u32>, l: &Layout| {
             assert_eq!(tl.key(l, KeyName::Right, NONE), Outcome::Selected)
@@ -917,10 +951,9 @@ fn changing_the_selection_clears_a_pending_wheel_snap_even_when_reveal_does_not_
         assert!(whole(&l, 1));
         select(&mut tl, &l);
         assert_eq!(tl.selected(), Some(1));
-        assert_eq!(tl.scroll_area().offset().0, 17.0);
         assert!(!tl.finish_wheel());
         let l = tl.layout(area);
-        assert_eq!(l.offset, 17.0);
+        assert_eq!(l.offset, MIN_COLUMN);
         assert!(whole(&l, 1));
     }
 }
@@ -944,7 +977,7 @@ fn an_unused_key_keeps_a_pending_wheel_snap_but_right_at_the_end_clears_it() {
 }
 
 #[test]
-fn selecting_the_same_point_clears_a_pending_wheel_snap_even_when_reveal_does_not_scroll() {
+fn selecting_the_same_point_finishes_a_pending_wheel_on_an_edge() {
     for select in [
         (|tl: &mut Timeline<u32>| assert!(!tl.select(1))) as fn(&mut Timeline<u32>),
         |tl| assert!(tl.select_key(&1)),
@@ -958,9 +991,10 @@ fn selecting_the_same_point_clears_a_pending_wheel_snap_even_when_reveal_does_no
         assert_eq!(l.offset, 17.0);
         assert!(whole(&l, 1));
         select(&mut tl);
-        assert_eq!(tl.scroll_area().offset().0, 17.0);
         assert!(!tl.finish_wheel());
-        assert!(whole(&tl.layout(area), 1));
+        let l = tl.layout(area);
+        assert_eq!(l.offset, MIN_COLUMN);
+        assert!(whole(&l, 1));
     }
 }
 
@@ -1084,6 +1118,81 @@ fn a_wheel_snap_glides_from_the_last_drawn_offset_and_settles_like_a_page() {
 }
 
 #[test]
+fn a_new_wheel_gesture_starts_from_the_drawn_offset_during_a_snap_glide() {
+    let clock = ManualClock::new();
+    let mut anim = Animator::new();
+    anim.set_max_step(std::time::Duration::from_secs(1));
+    let (mut tl, _, area) = setup(20, 4.0 * MIN_COLUMN);
+    tl = tl.snap_to_columns(true);
+    assert!(tl.wheel(0.0, 80.0));
+    let l = tl.layout(area);
+    frame(&tl, l, &mut anim, &clock, 0);
+    assert!(tl.finish_wheel());
+    let l = tl.layout(area);
+    frame(&tl, l, &mut anim, &clock, 0);
+    let (shown, more) = frame(&tl, l, &mut anim, &clock, 100);
+    assert!(shown > l.offset && more);
+    assert!(!tl.wheel(0.0, 0.0));
+    assert!(tl.wheel(0.0, 12.0));
+    let l = tl.layout(area);
+    assert_eq!(l.offset, shown - 12.0);
+    assert_eq!(frame(&tl, l, &mut anim, &clock, 16), (l.offset, false));
+}
+
+#[test]
+fn a_wheel_that_ends_before_the_next_frame_restarts_its_glide_from_the_drawn_offset() {
+    let clock = ManualClock::new();
+    let mut anim = Animator::new();
+    anim.set_max_step(std::time::Duration::from_secs(1));
+    let (mut tl, _, area) = setup(20, 4.0 * MIN_COLUMN);
+    tl = tl.snap_to_columns(true);
+    assert!(tl.wheel(0.0, 80.0));
+    let l = tl.layout(area);
+    frame(&tl, l, &mut anim, &clock, 0);
+    assert!(tl.finish_wheel());
+    let l = tl.layout(area);
+    frame(&tl, l, &mut anim, &clock, 0);
+    let (shown, more) = frame(&tl, l, &mut anim, &clock, 100);
+    assert!(shown > l.offset && more);
+
+    assert!(tl.wheel(0.0, -80.0));
+    assert!(tl.finish_wheel());
+    let l = tl.layout(area);
+    assert_eq!(l.offset, l.max_offset);
+    assert_eq!(frame(&tl, l, &mut anim, &clock, 32), (shown, true));
+    assert_eq!(frame(&tl, l, &mut anim, &clock, 400), (l.offset, false));
+}
+
+#[test]
+fn a_pan_that_starts_during_a_snap_glide_uses_the_drawn_offset_at_the_drag_threshold() {
+    let clock = ManualClock::new();
+    let mut anim = Animator::new();
+    anim.set_max_step(std::time::Duration::from_secs(1));
+    let (mut tl, _, area) = setup(20, 4.0 * MIN_COLUMN);
+    tl = tl.snap_to_columns(true);
+    assert!(tl.wheel(0.0, 80.0));
+    let l = tl.layout(area);
+    frame(&tl, l, &mut anim, &clock, 0);
+    assert!(tl.finish_wheel());
+    let l = tl.layout(area);
+    frame(&tl, l, &mut anim, &clock, 0);
+
+    clock.advance_ms(60);
+    anim.begin_frame(clock.now());
+    let shown_at_press = tl.glided(l, &mut anim, "history");
+    anim.end_frame();
+    let (x, y) = (l.strip.cx(), l.strip.cy());
+    tl.press(&shown_at_press, x, y);
+    let (shown, more) = frame(&tl, l, &mut anim, &clock, 40);
+    assert!(shown < shown_at_press.shown && shown > l.offset && more);
+
+    assert_eq!(tl.move_to(&l, x + 12.0, y), Outcome::Scrolled);
+    let l = tl.layout(area);
+    assert_eq!(l.offset, shown - 12.0);
+    assert_eq!(frame(&tl, l, &mut anim, &clock, 16), (l.offset, false));
+}
+
+#[test]
 fn a_glided_layout_stays_inside_the_scroll_and_hits_where_it_draws() {
     let clock = ManualClock::new();
     let mut anim = Animator::new();
@@ -1146,7 +1255,7 @@ fn drawn_area(strip_w: f32) -> Rect {
 }
 
 #[test]
-fn snapped_columns_draw_at_the_same_pixels_as_an_aligned_strip_at_both_scales() {
+fn a_wheel_snap_draws_like_a_strip_already_at_the_same_offset() {
     let area = drawn_area(4.0 * MIN_COLUMN);
     let (mut tl, _, _) = setup(20, 4.0 * MIN_COLUMN);
     tl = tl.snap_to_columns(true);
@@ -1160,7 +1269,8 @@ fn snapped_columns_draw_at_the_same_pixels_as_an_aligned_strip_at_both_scales() 
         .scroll
         .scroll_to((15.0 * f64::from(MIN_COLUMN), 0.0));
     let expected = reference.layout(area);
-    for scale in [1.0, 1.5] {
+    assert_eq!((MIN_COLUMN * 1.25).fract(), 0.5);
+    for scale in [1.0, 1.25, 1.5] {
         let drawn = shot(&tl, &l, &LIGHT, scale, Look::default(), &mut Vec::new());
         let aligned = shot(
             &reference,
