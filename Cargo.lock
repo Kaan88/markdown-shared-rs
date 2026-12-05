@@ -2011,6 +2011,7 @@ dependencies = [
  "accesskit",
  "accesskit_winit",
  "arboard",
+ "icu_properties",
  "mdshared-app",
  "mdshared-term",
  "mdshared-text",

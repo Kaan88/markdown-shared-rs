@@ -515,14 +515,35 @@ impl TextArea {
     /// Scrolls the view across by `dx` (only without wrapping). True when it moved.
     pub(super) fn scroll_x(&mut self, geo: &Geo, dx: f32) -> bool {
         let before = self.scroll.x;
-        let max = if geo.wrap.is_some() {
-            0.0
-        } else {
-            (self.total_width() + 1.0 - geo.view.w).max(0.0)
-        };
+        let max = self.max_scroll_x(geo);
         let x = if dx.is_finite() { before + dx } else { before };
         self.scroll.x = x.clamp(0.0, max);
         self.scroll.x != before
+    }
+
+    fn max_scroll_x(&self, geo: &Geo) -> f32 {
+        if geo.wrap.is_some() {
+            0.0
+        } else {
+            (self.total_width() + 1.0 - geo.view.w).max(0.0)
+        }
+    }
+
+    pub(super) fn can_scroll_x(&self, geo: &Geo, direction: f32) -> bool {
+        if direction < 0.0 {
+            self.scroll.x > 0.0
+        } else {
+            self.scroll.x < self.max_scroll_x(geo)
+        }
+    }
+
+    pub(super) fn can_scroll_y(&mut self, gfx: &mut Gfx, geo: &Geo, direction: f32) -> bool {
+        let top = self.top(gfx, geo);
+        if direction < 0.0 {
+            top > (0, 0.0)
+        } else {
+            top < self.bottom_top(gfx, geo)
+        }
     }
 
     /// Where the caret is: its paragraph, its visual line, its x from the text's left edge and

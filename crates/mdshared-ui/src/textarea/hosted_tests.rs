@@ -8,6 +8,9 @@ use crate::host::{Button, Event, KeyPress};
 use crate::keys::KeyName;
 use crate::textfield::Preedit;
 
+#[path = "undo_host_tests.rs"]
+mod undo;
+
 fn route(r: &mut Rig, managed: bool, focused: bool, e: Event) -> (Outcome, bool) {
     let now = r.clock.later(10);
     r.a.route_for(managed, &mut r.gfx, r.area, focused, none(), now, &e)

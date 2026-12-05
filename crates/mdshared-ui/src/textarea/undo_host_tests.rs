@@ -1,7 +1,7 @@
 //! A window host's events and the undo steps: what ends a typing run and what does not.
 
-use super::test_util::{Rig, none};
-use super::*;
+use super::super::test_util::{Rig, none};
+use super::super::{Outcome, TextArea, UndoEvent};
 use crate::host::{Button, Event};
 
 fn route(r: &mut Rig, focused: bool, e: Event) -> (Outcome, bool) {

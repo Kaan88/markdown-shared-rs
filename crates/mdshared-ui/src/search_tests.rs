@@ -805,6 +805,35 @@ fn right_enters_the_actions_only_with_the_caret_at_the_end_and_no_selection() {
 }
 
 #[test]
+fn action_column_arrows_follow_screen_order_from_the_query() {
+    let mut s = three_actions().with_action_column(true);
+    let mut input = FieldInput::new();
+    input.text(s.field_mut().field_mut(), "abc");
+    assert_eq!(key(&mut s, KeyName::Right), Outcome::Redraw);
+    assert_eq!(s.current(), Some((1, 2)));
+    assert_eq!(key(&mut s, KeyName::Left), Outcome::Taken);
+    assert_eq!(key(&mut s, KeyName::Right), Outcome::Redraw);
+    assert_eq!(s.current(), Some((1, 1)));
+    assert_eq!(key(&mut s, KeyName::Left), Outcome::Redraw);
+    assert_eq!(s.current(), Some((1, 2)));
+    key(&mut s, KeyName::Right);
+    assert_eq!(key(&mut s, KeyName::Right), Outcome::Redraw);
+    assert_eq!(s.current(), Some((1, 0)));
+    assert!(s.action_focus());
+    assert_eq!(key(&mut s, KeyName::Right), Outcome::Taken);
+    assert_eq!(key(&mut s, KeyName::Left), Outcome::Redraw);
+    assert_eq!(s.current(), Some((1, 1)));
+    assert_eq!(key(&mut s, KeyName::Right), Outcome::Redraw);
+    assert_eq!(key(&mut s, KeyName::Escape), Outcome::Redraw);
+    assert!(!s.action_focus());
+    s.field_mut()
+        .field_mut()
+        .handle_key(&KeyName::Left, NONE, None, false);
+    assert_eq!(key(&mut s, KeyName::Right), Outcome::Unused);
+    assert_eq!(key(&mut s, KeyName::Left), Outcome::Unused);
+}
+
+#[test]
 fn escape_closes_and_empties_and_a_second_escape_leaves() {
     let mut s = search(3);
     let mut input = FieldInput::new();
@@ -977,6 +1006,97 @@ fn a_click_on_an_action_runs_that_action_and_not_the_default() {
     let cap = s.keycap_rect().unwrap();
     assert!(b.right() <= cap.x);
     assert!(s.row_rect(0).unwrap().right() >= cap.right());
+}
+
+#[test]
+fn action_column_aligns_primaries_across_groups_and_keeps_pointer_hits() {
+    for scale in [1.0, 1.25, 1.5] {
+        for count in [4, 30] {
+            let mut s = Search::default().with_action_column(true);
+            s.set_groups(groups());
+            s.set_results(
+                (0..count)
+                    .map(|i| {
+                        let label = if i % 2 == 0 { "Open" } else { "Open item" };
+                        let mut f = Found::new(i, (i / 2) as u8, format!("Result {i}"))
+                            .action(Action::new(100 + i, label));
+                        for k in 1..=(i % 4) {
+                            f = f.action(Action::new(1000 + k, "Extra"));
+                        }
+                        f
+                    })
+                    .collect(),
+            );
+            s.open(FIELD, WIN);
+            lay_at(&mut s, FIELD, WIN, scale);
+            let primary = s.action_rect(0, 0).unwrap();
+            for i in 0..4 {
+                let a = s.action_rect(i, 0).unwrap();
+                assert_eq!(a.x, primary.x);
+                assert_eq!(a.right(), primary.right());
+                for k in 1..=i {
+                    assert!(s.action_rect_any(i, k).unwrap().right() < a.x);
+                }
+            }
+            let target = s.action_rect(2, 0).unwrap();
+            assert_eq!(s.press(FIELD, target.cx(), target.cy()), Outcome::Redraw);
+            assert_eq!(s.action_rect(2, 0).unwrap().x, primary.x);
+            assert_eq!(
+                s.release(target.cx(), target.cy()),
+                Outcome::Run {
+                    found: 2,
+                    action: 102
+                }
+            );
+            let extra = s.action_rect(2, 2).unwrap();
+            assert_eq!(
+                click(&mut s, extra.cx(), extra.cy()),
+                Outcome::Run {
+                    found: 2,
+                    action: 1002
+                }
+            );
+        }
+    }
+}
+
+#[test]
+fn action_column_cut_tracks_the_actions_actually_shown() {
+    for scale in [1.0, 1.25, 1.5] {
+        let mut s = Search::default().with_width(400.0).with_action_column(true);
+        let results = vec![
+            found(0, 0),
+            Found::new(1, 0, "Medium length title for item")
+                .detail("Medium length detail for item")
+                .action(Action::new(10, "Open"))
+                .action(Action::new(11, "An exceptionally long extra action label")),
+        ];
+        s.set_results(results.clone());
+        let mut default = Search::default().with_width(400.0);
+        default.set_results(results);
+        default.open(FIELD, WIN);
+        draw_cut_test(&mut default, scale);
+        s.open(FIELD, WIN);
+        draw_cut_test(&mut s, scale);
+        let before = s.cut(1).unwrap().0;
+        assert_ne!(before, default.cut(1).unwrap().0);
+        let row = s.row_rect(1).unwrap();
+        let _ = s.route_pointer(row.x + 20.0, row.cy());
+        draw_cut_test(&mut s, scale);
+        let after = s.cut(1).unwrap().0;
+        assert_eq!(
+            before,
+            Cut {
+                title: false,
+                detail: false
+            }
+        );
+        assert!(after.title || after.detail);
+        assert!(s.cut_tooltip().is_some());
+        let _ = s.route_pointer(5.0, 590.0);
+        draw_cut_test(&mut s, scale);
+        assert_eq!(s.cut(1).unwrap().0, before);
+    }
 }
 
 #[test]
