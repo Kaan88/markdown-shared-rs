@@ -846,7 +846,10 @@ impl<T: Clone> Menu<T> {
         if self.picker.is_some() {
             crate::submenu::picker::refilter(self);
         }
-        let (marks, icons) = self.mark_columns();
+        let (marks, icons) = self
+            .picker
+            .as_ref()
+            .map_or_else(|| self.mark_columns(), |picker| (false, picker.has_icons()));
         let look = self.look;
         if self.hover.is_some_and(|i| self.hidden(i)) {
             self.hover = None;
@@ -861,30 +864,31 @@ impl<T: Clone> Menu<T> {
         } else {
             (if marks || icons { 40.0 } else { 14.0 }) + if marks && icons { MARK } else { 0.0 }
         };
-        let mut w: f32 = 180.0;
-        for (i, item) in self.items.iter().enumerate() {
-            let arrow = self.opens_submenu(i);
-            let hint = if (arrow && !self.submenu_hints) || item.hint.is_empty() {
-                0.0
-            } else if self.has_hint_pill(i) {
-                // The pill is drawn at its own text size with padding, so it takes the room
-                // `draw_trailing` takes, with the same 10 px to spare.
-                self.pill_width(p, &item.hint) + 28.0
-            } else {
-                p.measure(Face::Ui, 12.0, &item.hint) + 28.0
-            };
-            let hint = hint + if arrow { ARROW } else { 0.0 };
-            if let Some(rich) = self.rich_width(p, i, hint) {
-                w = w.max(rich);
-                continue;
+        let w = if let Some(picker) = &self.picker {
+            picker.natural_width(p, look.text, lead)
+        } else {
+            let mut w: f32 = 180.0;
+            for (i, item) in self.items.iter().enumerate() {
+                let arrow = self.opens_submenu(i);
+                let hint = if (arrow && !self.submenu_hints) || item.hint.is_empty() {
+                    0.0
+                } else if self.has_hint_pill(i) {
+                    // The pill is drawn at its own text size with padding, so it takes the room
+                    // `draw_trailing` takes, with the same 10 px to spare.
+                    self.pill_width(p, &item.hint) + 28.0
+                } else {
+                    p.measure(Face::Ui, 12.0, &item.hint) + 28.0
+                };
+                let hint = hint + if arrow { ARROW } else { 0.0 };
+                if let Some(rich) = self.rich_width(p, i, hint) {
+                    w = w.max(rich);
+                    continue;
+                }
+                let (label, _) = self.shown(&item.label);
+                w = w.max(lead + p.measure(Face::Ui, look.text, &label) + hint + 16.0);
             }
-            let (label, _) = self.shown(&item.label);
-            let indent = self
-                .picker
-                .as_ref()
-                .map_or(0.0, |picker| picker.extra_width(i));
-            w = w.max(lead + indent + p.measure(Face::Ui, look.text, &label) + hint + 16.0);
-        }
+            w
+        };
         let w = w.max(self.min_w).min(self.max_w).min(area.w - 8.0);
         let content: f32 = head
             + 2.0 * look.pad
@@ -956,7 +960,8 @@ impl<T: Clone> Menu<T> {
                 (x, y, h.min(bottom - top))
             }
         };
-        if self.picker.is_some() && shown < self.rect.h {
+        // Replacing the picker rows clears their rectangles and sets its own scroll rule.
+        if self.picker.is_some() && !self.rows.is_empty() && shown < self.rect.h {
             self.reveal = self.hover;
         }
         let w = if self.picker.is_some() { w.max(0.0) } else { w };
@@ -996,12 +1001,17 @@ impl<T: Clone> Menu<T> {
         &mut self,
         items: Vec<Item<T>>,
         selected: Option<usize>,
-        reset: bool,
+        scroll: crate::submenu::picker::ScrollAfterRows,
     ) {
+        use crate::submenu::picker::ScrollAfterRows;
         self.items = items;
         self.hover = selected;
-        self.reveal = if reset { None } else { selected };
-        if reset {
+        self.reveal = if scroll == ScrollAfterRows::Reveal {
+            selected
+        } else {
+            None
+        };
+        if scroll == ScrollAfterRows::Top {
             self.scroll = 0.0;
         }
         self.rows.clear();

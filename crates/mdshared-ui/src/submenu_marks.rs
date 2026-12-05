@@ -80,6 +80,9 @@ impl<T: Clone> Cascade<T> {
             access_visible: true,
             keys_cancel_wait: false,
             picker_escape_closed: false,
+            picker_tab_forwarded: false,
+            #[cfg(feature = "host")]
+            hosted_picker_session: None,
             look: Look::ROUNDED,
             keep_open: false,
             min_w: 0.0,

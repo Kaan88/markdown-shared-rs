@@ -89,10 +89,14 @@ impl<T: PartialEq> FolderPicker<T> {
             }
         }
         let keys = items.iter().map(|row| row.name.to_lowercase()).collect();
+        let tree = Outline::from_expanded_preorder(parents);
+        for row in tree.visible() {
+            items[row.id].depth = row.depth;
+        }
         Self {
             items,
             keys,
-            tree: Outline::from_expanded_preorder(parents),
+            tree,
             placeholder: placeholder.into(),
             empty: "No folders".into(),
             fold: false,
@@ -183,7 +187,7 @@ impl<T: Clone> Level<T> {
             #[cfg(feature = "host")]
             caret: None,
         }));
-        refresh(&mut menu, true);
+        refresh(&mut menu, ScrollAfterRows::Top);
         menu
     }
 
@@ -217,10 +221,20 @@ impl<T: Clone> Level<T> {
             .then(|| Rect::new(r.x + indent(r, row.depth), r.y, DISCLOSURE.min(r.w), r.h))
     }
 
-    pub(crate) fn extra_width(&self, row: usize) -> f32 {
-        self.shown.get(row).map_or(0.0, |row| {
-            DISCLOSURE + ICON + (row.depth as f32 * INDENT).min(100.0)
-        })
+    pub(crate) fn has_icons(&self) -> bool {
+        self.picker.items.iter().any(|item| !item.icon.is_empty())
+    }
+
+    /// Uses every destination's effective depth, including rows hidden by a query or fold.
+    pub(crate) fn natural_width(&self, p: &mut Painter, text: f32, lead: f32) -> f32 {
+        let empty = lead + p.measure(Face::Ui, text, &self.picker.empty) + 16.0;
+        self.picker
+            .items
+            .iter()
+            .fold(180.0_f32.max(empty), |width, item| {
+                let indent = DISCLOSURE + ICON + (item.depth as f32 * INDENT).min(100.0);
+                width.max(lead + indent + p.measure(Face::Ui, text, &item.name) + 16.0)
+            })
     }
 
     pub(crate) fn draw_row(&self, p: &mut Painter, pal: &Palette, i: usize, r: Rect, text: f32) {
@@ -268,7 +282,15 @@ fn indent(r: Rect, depth: usize) -> f32 {
     (depth as f32 * INDENT).min((r.w - DISCLOSURE - ICON - LABEL_ROOM).max(0.0))
 }
 
-fn refresh<T: Clone>(menu: &mut Menu<T>, reset: bool) {
+/// How placement treats the viewport after the picker replaces its result rows.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ScrollAfterRows {
+    Top,
+    Clamp,
+    Reveal,
+}
+
+fn refresh<T: Clone>(menu: &mut Menu<T>, scroll: ScrollAfterRows) {
     let level = menu.picker.as_mut().expect("folder picker level");
     level.shown = level
         .picker
@@ -278,7 +300,7 @@ fn refresh<T: Clone>(menu: &mut Menu<T>, reset: bool) {
         .filter(|row| level.query.is_empty() || level.picker.keys[row.id].contains(&level.query))
         .cloned()
         .collect();
-    if (reset || level.selected().is_none()) && !level.select(0) {
+    if (scroll == ScrollAfterRows::Top || level.selected().is_none()) && !level.select(0) {
         level.picker.tree.deselect();
     }
     level.pointer = None;
@@ -299,7 +321,7 @@ fn refresh<T: Clone>(menu: &mut Menu<T>, reset: bool) {
             .collect()
     };
     let selected = level.selected();
-    menu.replace_picker_rows(items, selected, reset);
+    menu.replace_picker_rows(items, selected, scroll);
 }
 
 pub(crate) fn refilter<T: Clone>(menu: &mut Menu<T>) -> bool {
@@ -311,7 +333,7 @@ pub(crate) fn refilter<T: Clone>(menu: &mut Menu<T>) -> bool {
     let level = menu.picker.as_mut().expect("folder picker level");
     level.query = search_key(raw.trim(), level.picker.fold);
     level.raw = raw;
-    refresh(menu, true);
+    refresh(menu, ScrollAfterRows::Top);
     true
 }
 
@@ -319,6 +341,7 @@ pub(crate) fn refilter<T: Clone>(menu: &mut Menu<T>) -> bool {
 pub(super) enum PickerKey {
     Field,
     Taken,
+    Tab,
     Enter,
     Escape,
     Move(Nav),
@@ -329,6 +352,13 @@ fn picker_key<T: Clone>(menu: &mut Menu<T>, key: &KeyName, mods: Mods, repeat: b
     let field = menu.filter_field_mut().expect("folder picker field");
     if field.field().preedit().is_some() {
         return PickerKey::Taken;
+    }
+    if is_focus_tab(key, mods) {
+        return if repeat {
+            PickerKey::Taken
+        } else {
+            PickerKey::Tab
+        };
     }
     if matches!(key, KeyName::Escape | KeyName::Enter) && repeat {
         return PickerKey::Taken;
@@ -349,6 +379,10 @@ fn picker_key<T: Clone>(menu: &mut Menu<T>, key: &KeyName, mods: Mods, repeat: b
         KeyName::Right if field.text().trim().is_empty() => PickerKey::Branch(Key::Right),
         _ => PickerKey::Field,
     }
+}
+
+pub(super) fn is_focus_tab(key: &KeyName, mods: Mods) -> bool {
+    *key == KeyName::Tab && !mods.ctrl && !mods.control && !mods.alt
 }
 
 impl<T: Clone> Cascade<T> {
@@ -433,7 +467,7 @@ impl<T: Clone> Cascade<T> {
             && let Some(source) = level.source(row)
         {
             level.picker.tree.toggle(&source);
-            refresh(menu, false);
+            refresh(menu, ScrollAfterRows::Clamp);
             return Outcome::Changed;
         }
         self.picker_choose(k, row)
@@ -487,6 +521,10 @@ impl<T: Clone> Cascade<T> {
         match action {
             PickerKey::Field => Outcome::Ignored,
             PickerKey::Taken => Outcome::Nothing,
+            PickerKey::Tab => {
+                self.picker_tab_forwarded = true;
+                Outcome::Ignored
+            }
             PickerKey::Escape if menu.query().is_empty() => {
                 let opener = self.path[k - 1];
                 self.close_after(k - 1);
@@ -525,7 +563,7 @@ impl<T: Clone> Cascade<T> {
                     return Outcome::Nothing;
                 }
                 if before != tree.visible().len() {
-                    refresh(menu, false);
+                    refresh(menu, ScrollAfterRows::Reveal);
                 } else if let Some(row) = level.selected() {
                     menu.highlight(row);
                 }

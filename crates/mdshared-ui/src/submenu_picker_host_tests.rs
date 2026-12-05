@@ -175,6 +175,64 @@ fn a_single_click_chooses_on_release_after_the_same_row_and_part_were_pressed() 
 }
 
 #[test]
+fn held_tab_leaves_focus_to_the_caller_once_with_or_without_an_opener_scope() {
+    for opener in [None, Some(1)] {
+        for shift in [false, true] {
+            let mut t = Test::new();
+            t.open();
+            let mut focus = Focus::new();
+            focus.begin_frame();
+            for id in [1, 2, 3] {
+                focus.add(id);
+            }
+            focus.end_frame();
+            focus.focus(1);
+            t.input.sync_focus(&t.c, &mut focus, 10, 11, opener);
+            focus.end_frame();
+            assert_eq!(focus.focused(), Some(if opener.is_some() { 11 } else { 1 }));
+
+            let tab = |repeat| {
+                Event::Key(KeyPress {
+                    name: Some(KeyName::Tab),
+                    mods: Mods {
+                        shift,
+                        ..Mods::default()
+                    },
+                    text: None,
+                    repeat,
+                })
+            };
+            assert_eq!(t.event(tab(false)), Outcome::Ignored);
+            assert_eq!(t.event(tab(true)), Outcome::Nothing);
+            t.c.close_after(0);
+            t.input.sync_focus(&t.c, &mut focus, 10, 11, opener);
+            assert!(focus.tab(shift));
+            assert_eq!(focus.focused(), Some(if shift { 3 } else { 2 }));
+            assert_eq!(t.event(tab(true)), Outcome::Nothing);
+            assert_eq!(focus.focused(), Some(if shift { 3 } else { 2 }));
+        }
+    }
+}
+
+#[test]
+fn the_same_input_routes_a_new_cascade_after_outside_dismissal() {
+    let mut t = Test::new();
+    t.open();
+    t.draw();
+    let outside = Rect::new(700.0, 300.0, 2.0, 2.0);
+    assert_eq!(t.press(outside, Button::Left), Outcome::Outside);
+    assert_eq!(t.key(KeyName::Down), Outcome::Ignored);
+
+    t.c = Test::new().c;
+    assert_eq!(t.key(KeyName::Down), Outcome::Changed);
+    assert_eq!(t.key(KeyName::Right), Outcome::Changed);
+    assert_eq!(t.c.folder_picker_level(), Some(1));
+    assert_eq!(t.release(outside), Outcome::Nothing);
+    assert_eq!(t.event(Event::Text("Beta".into())), Outcome::Changed);
+    assert_eq!(t.key(KeyName::Enter), Outcome::Chosen(3));
+}
+
+#[test]
 fn dwell_opens_with_the_field_owning_keys_and_the_returning_scope_is_a_single_tab_stop() {
     let mut t = Test::new();
     let mut focus = Focus::new();

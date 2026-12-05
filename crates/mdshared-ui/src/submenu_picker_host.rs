@@ -44,6 +44,7 @@ pub struct FolderPickerInput {
     pointer: Option<(f32, f32)>,
     row_press: Option<RowPress>,
     dismiss_button: Option<Button>,
+    cascade_session: Option<Arc<()>>,
     opening: Option<Arc<()>>,
     owns_ime: bool,
     dismissed: bool,
@@ -59,6 +60,7 @@ impl FolderPickerInput {
             pointer: None,
             row_press: None,
             dismiss_button: None,
+            cascade_session: None,
             opening: None,
             owns_ime: false,
             dismissed: false,
@@ -68,6 +70,9 @@ impl FolderPickerInput {
     /// Routes an event before what lies behind the cascade. Act on [Outcome::Chosen],
     /// [Outcome::Close] or [Outcome::Outside] and drop the cascade. After an outside press,
     /// keep this input through the paired release and call [Self::take_dismiss_release].
+    /// The next cascade can use the same companion, even before its picker level opens.
+    /// A fresh Tab or Shift+Tab in the picker leaves traversal to the application. Send its
+    /// repeats here as long as the cascade remains open, even if the picker level closed.
     /// Focus loss closes the cascade. Resize and scale changes invalidate row hits until placement.
     pub fn on_event<T: Clone, M: 'static>(
         &mut self,
@@ -177,7 +182,7 @@ impl FolderPickerInput {
         field: K,
         opener: Option<K>,
     ) {
-        if self.dismissed || cascade.folder_picker_level().is_none() {
+        if self.is_dismissed(cascade) || cascade.folder_picker_level().is_none() {
             crate::flyout::close_scope(focus, scope);
         } else if focus.scope() == Some(scope) {
             focus.add_in(scope, field);
@@ -258,10 +263,15 @@ impl FolderPickerInput {
         if self.take_dismiss_release(event) {
             return Outcome::Nothing;
         }
+        self.adopt(cascade);
         if self.dismissed {
             return Outcome::Ignored;
         }
-        self.adopt(cascade);
+        if matches!(event, Event::Key(key) if !key.repeat)
+            || matches!(event, Event::MenuKey { repeat: false, .. })
+        {
+            cascade.picker_tab_forwarded = false;
+        }
         match *event {
             Event::PointerMove { x, y }
             | Event::Press { x, y, .. }
@@ -524,12 +534,32 @@ impl FolderPickerInput {
         }
     }
 
-    fn adopt<T: Clone>(&mut self, cascade: &Cascade<T>) {
+    fn adopt<T: Clone>(&mut self, cascade: &mut Cascade<T>) {
+        // The cascade can receive input before it opens the picker. Its identity therefore
+        // lives on the root cascade and lasts through the picker level closing and reopening.
+        let session = cascade
+            .hosted_picker_session
+            .get_or_insert_with(Arc::default);
+        let fresh = !same_opening(self.cascade_session.as_ref(), Some(session));
+        if fresh {
+            self.cascade_session = Some(session.clone());
+            self.pointer = None;
+            self.row_press = None;
+            self.dismissed = false;
+        }
         let next = cascade.picker_opening();
-        if !same_opening(self.opening.as_ref(), next.as_ref()) {
+        if fresh || !same_opening(self.opening.as_ref(), next.as_ref()) {
             self.field.cancel();
             self.opening = next;
         }
+    }
+
+    fn is_dismissed<T>(&self, cascade: &Cascade<T>) -> bool {
+        self.dismissed
+            && same_opening(
+                self.cascade_session.as_ref(),
+                cascade.hosted_picker_session.as_ref(),
+            )
     }
 
     fn let_go<T: Clone>(&mut self, cascade: &mut Cascade<T>) {
@@ -613,7 +643,7 @@ impl FolderPickerInput {
     fn update_ime<T: Clone, M: 'static>(&mut self, cx: &mut Cx<'_, M>, cascade: &Cascade<T>) {
         if let Some(k) = cascade
             .folder_picker_level()
-            .filter(|_| !self.dismissed && !self.field.menu_open())
+            .filter(|_| !self.is_dismissed(cascade) && !self.field.menu_open())
         {
             let menu = &cascade.menus[k];
             let caret = menu

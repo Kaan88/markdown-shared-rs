@@ -417,6 +417,9 @@ pub struct Cascade<T> {
     access_visible: bool,
     keys_cancel_wait: bool,
     picker_escape_closed: bool,
+    picker_tab_forwarded: bool,
+    #[cfg(feature = "host")]
+    hosted_picker_session: Option<std::sync::Arc<()>>,
     look: Look,
     /// Whether the item last chosen keeps the cascade open ([`Cascade::keeps_open`]).
     keep_open: bool,
@@ -567,6 +570,7 @@ impl<T: Clone> Cascade<T> {
 
     fn reset(&mut self) {
         self.picker_escape_closed = false;
+        self.picker_tab_forwarded = false;
         self.menus = vec![self.root()];
         self.path.clear();
         self.focus = 0;
@@ -1058,6 +1062,8 @@ impl<T: Clone> Cascade<T> {
     /// the cascade's Left. Right opens the lit row's submenu, as always. Letters never choose
     /// by access key in a filtered level, they are typed. When `typed` is `None` a letter key
     /// is taken as the text it names.
+    /// A folder picker leaves a fresh Tab or Shift+Tab to the caller for focus traversal.
+    /// Keep routing its repeats here even if the traversal closed the picker level.
     pub fn key_typed(
         &mut self,
         key: &KeyName,
@@ -1065,6 +1071,11 @@ impl<T: Clone> Cascade<T> {
         typed: Option<&str>,
         repeat: bool,
     ) -> Outcome<T> {
+        if !repeat {
+            self.picker_tab_forwarded = false;
+        } else if self.picker_tab_forwarded && picker::is_focus_tab(key, mods) {
+            return Outcome::Nothing;
+        }
         if self.picker_escape_closed && *key == KeyName::Escape {
             if repeat {
                 return Outcome::Nothing;

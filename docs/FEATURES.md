@@ -81,6 +81,7 @@ requests adding different features do not touch the same lines.
 - [k-appmenu-textarea-context-menu.md](features/k-appmenu-textarea-context-menu.md): App commands in the text area's context menu (`ContextSection`, `ContextMenu`)
 - [k-caret-textarea-caret-height.md](features/k-caret-textarea-caret-height.md): The text area's caret as tall as the text, not the line, when the caller sets a line height
 - [k-dropdown-focus.md](features/k-dropdown-focus.md): Leave an open dropdown with Tab or Shift+Tab, or return to its button with Escape
+- [k-folder-picker.md](features/k-folder-picker.md): A filtered folder tree in one cascade level, with a hosted field, edit menu and input method (`submenu::FolderPicker`, `FolderPickerInput`)
 - [k-ib-infobar-side-actions.md](features/k-ib-infobar-side-actions.md): InfoBar actions in a column beside a message of several lines, opt in (`InfoBar::side_actions`)
 - [k-italic-synthetic-slant.md](features/k-italic-synthetic-slant.md): K-italic: italic text leans, a real italic face when the family has one, parley's synthetic slant (advances unchanged) when it does not
 - [k-lh-face-ibtn-composer-options.md](features/k-lh-face-ibtn-composer-options.md): Opt-in line height for `TextArea`, a face for `FramedField`, a leading icon for `button::draw_with_icon`
@@ -88,7 +89,6 @@ requests adding different features do not touch the same lines.
 - [k-rich-block-ime.md](features/k-rich-block-ime.md): K-rich, part D of four: an input method's preedit shaped into a styled block in place of the range a commit replaces, the candidate area that follows caret, scroll and scale, and the `Composer` for both orders of the end of a composition (`richtext::block::{Composition, RichLayouts::compose, draw_composition}`, `richtext::ime`)
 - [k-rich-block-layout-geometry.md](features/k-rich-block-layout-geometry.md): K-rich, part A of four: a styled block of text shaped once and asked for hits, carets, selection rectangles and line metrics (`richtext::block`)
 - [k-rich-block-movement.md](features/k-rich-block-movement.md): K-rich, part C of four: moving a caret in a styled block by what is shown (bidi-aware left and right), by word, line, goal x and grapheme (`richtext::block::{Step, RichBlock::left, right, ...}`)
-- [k-folder-picker.md](features/k-folder-picker.md): A filtered folder tree in one cascade level, with a hosted field, edit menu and input method (`submenu::FolderPicker`, `FolderPickerInput`)
 - [k-undo-single-line-fields.md](features/k-undo-single-line-fields.md): Undo and redo in single-line fields, opt in (`TextField::set_undo`, `FramedField::with_undo`)
 - [k1-host-timers-hidden-window-damage.md](features/k1-host-timers-hidden-window-damage.md): Named timers, a hidden window and separate damage regions (`host`)
 - [infobar-f-overflow-and-bottom-row.md](features/infobar-f-overflow-and-bottom-row.md): InfoBar F: primary action, "..." overflow menu, bottom row unless one line

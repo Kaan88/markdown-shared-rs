@@ -277,8 +277,112 @@ fn six_movement_keys_clamp_in_the_shown_list_using_the_body_page_size() {
     c.key_typed(&KeyName::Home, shift, None, false);
     c.key_typed(&KeyName::Char('2'), Mods::default(), Some("2"), false);
     assert_eq!(c.menu(1).unwrap().query(), "2");
+    query(&mut c, " 2");
+    c.key(&KeyName::Left);
     c.key_typed(&KeyName::End, shift, None, false);
-    assert_eq!(c.matches(1), 13);
+    assert_eq!(
+        c.menu_mut(1)
+            .unwrap()
+            .filter_field_mut()
+            .unwrap()
+            .field()
+            .selected_text(),
+        "2"
+    );
+    assert_eq!(c.key(&KeyName::Enter), Outcome::Chosen(2));
+}
+
+#[test]
+fn disclosure_clicks_preserve_scroll_except_for_clamping_to_the_new_end() {
+    let area = Rect::new(0.0, 0.0, 720.0, 240.0);
+    for tail in [0, 10] {
+        let rows: Vec<_> = (0..27 + tail)
+            .map(|i| (i, "Folder", usize::from((15..27).contains(&i))))
+            .collect();
+        let mut c = cascade(&rows);
+        open(&mut c);
+        place(&mut c, area);
+        let m = c.menu(1).unwrap();
+        let scroll = m.row_rect(14).y - m.row_rect(0).y;
+        let anchor = m.row_rect(0);
+        let card = m.rect();
+        let pad = m.look().pad;
+        assert!(c.wheel(anchor.cx(), anchor.cy(), scroll));
+
+        let branch = c.menu(1).unwrap().row_rect(14);
+        assert_eq!(c.click(branch.x + 6.0, branch.cy()), Outcome::Changed);
+        place(&mut c, area);
+        let m = c.menu(1).unwrap();
+        let max = crate::menu::FILTER_H + 2.0 * pad + (15 + tail) as f32 * anchor.h - card.h;
+        assert_eq!(m.scroll(), scroll.min(max));
+
+        let branch = m.row_rect(14);
+        assert_eq!(c.click(branch.x + 6.0, branch.cy()), Outcome::Changed);
+        place(&mut c, area);
+        assert_eq!(c.menu(1).unwrap().scroll(), scroll.min(max));
+        assert_eq!(c.key(&KeyName::Enter), Outcome::Chosen(0));
+    }
+}
+
+#[test]
+fn a_query_or_fold_cannot_narrow_the_picker_or_move_the_field_sideways() {
+    let longest = "Wide folder label ".repeat(10);
+    let mut c = cascade(&[(1, "Parent", 0), (2, &longest, 1), (3, "Short", 0)]);
+    c.anchor.x = 400.0;
+    c.reset();
+    let area = Rect::new(0.0, 0.0, 850.0, 420.0);
+    open(&mut c);
+    place(&mut c, area);
+    let placement = |c: &Cascade<usize>| {
+        let m = c.menu(1).unwrap();
+        (m.rect().w, m.filter_rect().x, m.opened_left())
+    };
+    let wide = placement(&c);
+    assert!(wide.0 > 260.0 && wide.2);
+    for text in ["Short", "No match", ""] {
+        query(&mut c, text);
+        place(&mut c, area);
+        assert_eq!(placement(&c), wide);
+    }
+    let branch = c.menu(1).unwrap().row_rect(0);
+    assert_eq!(c.click(branch.x + 6.0, branch.cy()), Outcome::Changed);
+    place(&mut c, area);
+    assert_eq!(placement(&c), wide);
+}
+
+#[test]
+fn a_fresh_tab_leaves_focus_to_the_caller_once_even_if_the_picker_then_closes() {
+    let mut c = cascade(&[(1, "Folder", 0)]);
+    let mut ordinary = Cascade::new_marked(vec![Item::new(1, "Ordinary").into()], ANCHOR);
+    for shift in [false, true] {
+        let mods = Mods {
+            shift,
+            ..Mods::default()
+        };
+        assert_eq!(
+            ordinary.key_typed(&KeyName::Tab, mods, None, true),
+            Outcome::Ignored
+        );
+        open(&mut c);
+        assert_eq!(
+            c.key_typed(&KeyName::Tab, mods, None, false),
+            Outcome::Ignored
+        );
+        assert_eq!(
+            c.key_typed(&KeyName::Tab, mods, None, true),
+            Outcome::Nothing
+        );
+        c.close_after(0);
+        assert_eq!(
+            c.key_typed(&KeyName::Tab, mods, None, true),
+            Outcome::Nothing
+        );
+        c.key(&KeyName::Down);
+        assert_eq!(
+            c.key_typed(&KeyName::Tab, mods, None, true),
+            Outcome::Ignored
+        );
+    }
 }
 
 #[test]
@@ -510,53 +614,102 @@ fn a_card_shorter_than_its_header_or_with_invalid_sizes_has_no_row_hits() {
 
 #[test]
 fn an_ordinary_sibling_with_or_without_the_ordinary_filter_keeps_its_pixels() {
-    for filtered in [false, true] {
-        let build = |picker| {
-            let mut sibling = MarkedNode::submenu(
-                Item::new(3, "Ordinary"),
-                vec![
-                    Item::new(31, "East &West").into(),
-                    Item::new(32, "East").into(),
-                ],
-            );
-            if filtered {
-                sibling = sibling.with_filter("Search");
-            }
-            let rows = if picker {
-                vec![
-                    sibling,
-                    node(FolderPicker::new(
-                        [FolderRow::new(1, "Folder", 0)],
-                        None,
-                        "Find",
-                    )),
-                ]
-            } else {
-                vec![
-                    sibling,
-                    MarkedNode::submenu(
-                        Item::new(99999, "Move to folder"),
-                        vec![Item::new(1, "Folder").into()],
-                    ),
-                ]
-            };
-            Cascade::new_marked(rows, ANCHOR).access_keys(true)
-        };
-        let mut before = build(false);
-        let mut after = build(true);
-        for c in [&mut before, &mut after] {
-            c.key(&KeyName::Down);
-            c.key(&KeyName::Right);
-            if filtered {
-                c.key_typed(&KeyName::Char('E'), Mods::default(), Some("East"), false);
-            }
+    use mdshared_app::update::sha256_hex;
+    use mdshared_text::text::{Experiment, Subpixel};
+
+    // Frames from 28700687, before folder pickers. Use the repository font and grayscale
+    // rasterization so the comparison is independent of installed fonts and LCD settings.
+    let cases = [
+        (
+            false,
+            &LIGHT,
+            1.0,
+            "2e36b67b38a94af997154b59a3f1839f184420dd505489e14820bc153aeda126",
+        ),
+        (
+            false,
+            &LIGHT,
+            1.5,
+            "26ba858f8f6440ebe510380f4084895e116b5fef400d656b42b5b82912c28bd3",
+        ),
+        (
+            false,
+            &DARK,
+            1.0,
+            "548ef13d926e46668c378b0f9eba2732e6cd69bba29845285a200d33c1fd1d6a",
+        ),
+        (
+            false,
+            &DARK,
+            1.5,
+            "e5b7866710aa6da395d3265478c6773c85a583052553416d8a49b1bc64c08c7c",
+        ),
+        (
+            true,
+            &LIGHT,
+            1.0,
+            "31f56adb320714f63eb311328cdae281701fefa2fcf8cbe3818725a1d679eb8e",
+        ),
+        (
+            true,
+            &LIGHT,
+            1.5,
+            "e04958bb6be05347e9ef15d5139393c8f12cd2c21fb5eba2a18e40b200d574d7",
+        ),
+        (
+            true,
+            &DARK,
+            1.0,
+            "6c453e9ffa9cf20ba788ad1c5098a35193b7e9ebbd9969d8bc6c1e7bebfa0f8b",
+        ),
+        (
+            true,
+            &DARK,
+            1.5,
+            "87ff757b67ea1ae6b6a7709f296b3068b81a5a2cb6478eec88eccb22afb73863",
+        ),
+    ];
+    let font = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../mdshared-text/testdata/fonts/fixed-regular.ttf");
+    let fonts = mdshared_text::fixed_fonts(&[font.as_path()]).expect("the base test font loads");
+    for (filtered, pal, scale, expected) in cases {
+        let mut sibling = MarkedNode::submenu(
+            Item::new(3, "Ordinary"),
+            vec![
+                Item::new(31, "East &West").into(),
+                Item::new(32, "East").into(),
+            ],
+        );
+        if filtered {
+            sibling = sibling.with_filter("Search");
         }
-        for pal in [&LIGHT, &DARK] {
-            assert_eq!(
-                shot(&mut before, pal, AREA, 1.0).pixels,
-                shot(&mut after, pal, AREA, 1.0).pixels
-            );
+        let picker = node(FolderPicker::new(
+            [FolderRow::new(1, "Folder", 0)],
+            None,
+            "Find",
+        ));
+        let mut c = Cascade::new_marked(vec![sibling, picker], ANCHOR).access_keys(true);
+        c.key(&KeyName::Down);
+        c.key(&KeyName::Right);
+        if filtered {
+            c.key_typed(&KeyName::Char('W'), Mods::default(), Some("West"), false);
         }
+        let mut gfx = Gfx::with_fonts(&fonts);
+        gfx.set_directwrite(false);
+        gfx.set_text_experiment(Experiment {
+            subpixel: Some(Subpixel::None),
+            ..Experiment::default()
+        });
+        let mut bitmap = Bitmap::new((AREA.w * scale) as u32, (AREA.h * scale) as u32);
+        let mut p = Painter::new(&mut bitmap, &mut gfx, scale);
+        p.fill(AREA, pal.page);
+        c.draw_in(&mut p, pal, AREA);
+        assert_eq!(
+            sha256_hex(&bitmap.pixels),
+            expected,
+            "filtered={filtered}, dark={}, scale={scale}",
+            pal.dark
+        );
     }
 }
 
