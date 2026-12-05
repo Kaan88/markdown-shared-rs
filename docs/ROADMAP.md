@@ -315,6 +315,7 @@ of them in a window yet**.
 | K-link | **Link values in a property grid** (`PropGrid::link_row`, `set_link`, `link_at`, `take_link_click`) | done; merged in #189 (`1ccac9e`) |
 | K-tamenu | **The text area's open edit menu for the caller** (`TextArea::menu`, `menu_mut`) | done; merged in #190 (`e099826`) |
 | K-appmenu | **App items in the text area's context menu** (mdmail ask 1): sections around the six edit commands, with an option for the app to handle individual edit commands | done; merged in #274 (`97fee57`) |
+| K-stock-menu | **Stock TextArea edit menu wheel and repeat fixes**. Wheel down reaches later rows in a short window, and repeats of the key that chose a row are consumed after dismissal (owner approved 2026-12-05). | awaiting merge from `fix/stock-menu-wheel-enter` ([feature](features/k-stock-menu-textarea-wheel-repeat.md)) |
 | K-range-fixture | **Fix a debug-only underflow in the TextArea range test fixture** when `many_ranges_give_what_each_single_range_gives` passes empty text to `many_ranges`. See the [verification notes](features/k-appmenu-textarea-context-menu.md#verification). | open |
 | K-route | **Dropdown and menu button routed in one call** (`Dropdown::input_event`, `MenuButton::input_event`, `dropdown::InputOutcome`; `host`) | done; merged in #191 (`752c30a`) |
 | K-menukey | **The Menu/Apps key** (`host::Event::MenuKey`, `keys::is_menu_key`, `keys::opens_context_menu`); text fields and the text area open their edit menu on it as on Shift+F10 | done; merged in #192 (`d95af31`) |

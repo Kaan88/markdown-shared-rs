@@ -478,6 +478,36 @@ fn the_configured_wheel_scrolls_an_overflowing_menu_in_the_mdmail_direction() {
 }
 
 #[test]
+fn wheel_down_reveals_later_rows_in_an_overflowing_stock_menu() {
+    let mut r = Rig::new("abc");
+    let window = Rect::new(0.0, 0.0, 300.0, 100.0);
+    r.area.rect = window;
+    r.a.open_context_menu_at_with((10.0, 10.0), &mut r.clip);
+    let mut bmp = Bitmap::new(300, 100);
+    let mut painter = Painter::new(&mut bmp, &mut r.gfx, 1.0);
+    r.a.draw_menu(&mut painter, &LIGHT, window);
+
+    let menu = r.a.menu().unwrap().menu(0).unwrap();
+    let menu_rect = menu.rect();
+    let point = center(menu_rect);
+    let last_row = |r: &Rig| r.a.menu().unwrap().menu(0).unwrap().row_rect(5);
+    assert!(menu.scrolls());
+    let initial_y = last_row(&r).y;
+    assert!(initial_y >= menu_rect.bottom());
+    let wheel = last_row(&r).bottom() - menu_rect.y;
+    assert_eq!(
+        r.a.wheel(&mut r.gfx, r.area, point, (0.0, -wheel)),
+        Outcome::Redraw
+    );
+    assert!(last_row(&r).bottom() <= menu_rect.bottom());
+    assert_eq!(
+        r.a.wheel(&mut r.gfx, r.area, point, (0.0, wheel)),
+        Outcome::Redraw
+    );
+    assert_eq!(last_row(&r).y, initial_y);
+}
+
+#[test]
 fn the_stock_menu_matches_the_old_rows_geometry_pixels_and_click_outcomes() {
     for restored in [false, true] {
         for keyboard in [false, true] {

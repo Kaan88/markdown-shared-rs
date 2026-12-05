@@ -33,8 +33,8 @@ impl TextArea {
 
     /// Routes a key as [`key`](Self::key) does, with the event's repeat flag. An open
     /// configured menu consumes repeated Enter, Space and letter keys without acting on them.
-    /// Repeats of the choosing key stay consumed after the menu closes, until a fresh
-    /// key-down. Other keys can still repeat for navigation and editing.
+    /// After either menu closes from a key choice, repeats of that key stay consumed until
+    /// a fresh key-down. Other keys can still repeat for navigation and editing.
     pub fn key_with_repeat(
         &mut self,
         gfx: &mut Gfx,
@@ -66,7 +66,7 @@ impl TextArea {
     ) -> Outcome {
         if let Some(menu) = &mut self.menu {
             let outcome = menu.key(key, mods);
-            if menu.configured() && matches!(outcome, MenuOutcome::Chosen(_)) {
+            if matches!(outcome, MenuOutcome::Chosen(_)) {
                 self.menu_choice_key = Some(key.clone());
             }
             return self.menu_outcome_with(outcome, clip);
