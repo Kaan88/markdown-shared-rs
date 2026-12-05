@@ -759,7 +759,7 @@ fn caret_point(field: &TextField, gfx: &mut Gfx, area: FieldArea) -> (f32, f32) 
     if !hit.valid() {
         return (area.frame.x, area.frame.bottom());
     }
-    let line = hit.line(&field.display(), gfx);
+    let line = hit.line(&field.display(), gfx, field.shows_protected_text());
     let x = pointer::snapped_origin(hit, field.scroll) + line.x(field.shaped_stop(field.caret));
     let right = hit.area.right().max(hit.area.x);
     (x.clamp(hit.area.x, right), hit.area.bottom())

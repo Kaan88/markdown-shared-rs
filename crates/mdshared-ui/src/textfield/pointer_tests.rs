@@ -27,7 +27,7 @@ impl Rig {
             size: 16.0,
             scale: 1.5,
         };
-        if hit.line(&field.display(), &mut gfx).width <= 0.0 {
+        if hit.line(&field.display(), &mut gfx, false).width <= 0.0 {
             eprintln!("skipped: no advancing glyph for the test text in the system fonts");
             return None;
         }
@@ -46,7 +46,7 @@ impl Rig {
             .char_indices()
             .nth(index)
             .map_or(shown.len(), |(b, _)| b);
-        let line = self.hit.line(&shown, &mut self.gfx);
+        let line = self.hit.line(&shown, &mut self.gfx, false);
         let x = line.x(super::super::line::Stop {
             byte,
             affinity: parley::Affinity::Downstream,
@@ -216,7 +216,7 @@ fn the_secret_uses_masked_stops_and_double_click_does_not_expose_word_boundaries
         return;
     };
     r.field.set_secret(true);
-    if r.hit.line(&r.field.display(), &mut r.gfx).width <= 0.0 {
+    if r.hit.line(&r.field.display(), &mut r.gfx, false).width <= 0.0 {
         eprintln!("skipped: no advancing bullet glyph in the system fonts");
         return;
     }

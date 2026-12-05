@@ -25,7 +25,7 @@ fn old_draw(
 ) {
     let shown = f.text.clone();
     let (caret_b, anchor_b) = (f.caret, f.anchor);
-    let (layout, scale) = p.field_layout(face, size, &shown, colors.text);
+    let (layout, scale) = p.field_layout(face, size, &shown, colors.text, false);
     let line = Line::new(&layout, scale);
     let cx = line.x(Stop {
         byte: caret_b,

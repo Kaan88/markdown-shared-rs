@@ -137,7 +137,7 @@ impl Default for EditLabels {
 pub(crate) trait Clipboard {
     fn may_have_text(&mut self) -> bool;
     fn read(&mut self, limit: usize) -> Option<String>;
-    fn read_first_line(&mut self, limit: usize) -> Option<String>;
+    fn read_first_line(&mut self, limit: usize, secret: bool) -> Option<String>;
     fn write(&mut self, text: &str) -> bool;
 }
 
@@ -177,12 +177,12 @@ impl Clipboard for SystemClipboard {
         platform::clipboard_text_bounded(limit)
     }
 
-    fn read_first_line(&mut self, limit: usize) -> Option<String> {
+    fn read_first_line(&mut self, limit: usize, secret: bool) -> Option<String> {
         #[cfg(test)]
         if let Some(text) = PASTE_FIXTURE.get() {
             return platform::first_clipboard_line(text, limit).map(str::to_owned);
         }
-        platform::clipboard_first_line(limit)
+        platform::clipboard_first_line(limit, secret)
     }
 
     fn write(&mut self, text: &str) -> bool {
@@ -353,11 +353,12 @@ impl TextField {
     /// text, ending at the first CR or LF. A line that cleans to nothing still replaces a
     /// selection. Only secret fields keep Unicode separators.
     pub(super) fn paste_first_line(&mut self, clipboard: &mut impl Clipboard) -> bool {
-        clipboard
-            .read_first_line(MAX_PASTE_BYTES)
-            .is_some_and(|first| {
-                self.insert_clean(&super::clean_with(&first, !self.is_secret()), Kind::Other)
-            })
+        let secret = self.is_secret();
+        let Some(first) = clipboard.read_first_line(MAX_PASTE_BYTES, secret) else {
+            return false;
+        };
+        let first = super::EditBuffer::new(first, secret);
+        self.insert_filtered(&first.text, Kind::Other, !secret)
     }
 
     fn paste_from_menu(&mut self, clipboard: &mut impl Clipboard) -> bool {
@@ -404,7 +405,7 @@ mod tests {
             self.text.clone()
         }
 
-        fn read_first_line(&mut self, limit: usize) -> Option<String> {
+        fn read_first_line(&mut self, limit: usize, _secret: bool) -> Option<String> {
             self.reads += 1;
             self.requested_limit = Some(limit);
             platform::first_clipboard_line(self.text.as_deref()?, limit).map(str::to_owned)

@@ -1,6 +1,6 @@
 //! Text measurements shared by painting and input. No pixels are drawn.
 
-use super::{Brush, Face, Gfx, Painter, Rgb, Wrap};
+use super::{Brush, Face, Gfx, PARAGRAPH_LINE, Painter, Rgb, Wrap};
 use parley::Layout;
 use std::rc::Rc;
 
@@ -12,7 +12,20 @@ impl Gfx {
         text: &str,
         scale: f32,
         ink: Rgb,
+        secret: bool,
     ) -> Rc<Layout<Brush>> {
+        if secret {
+            return self.shape_layout(
+                face,
+                size * scale,
+                ink,
+                0.0,
+                text,
+                Wrap::Words,
+                PARAGRAPH_LINE,
+                true,
+            );
+        }
         self.layout(face, size * scale, ink, 0.0, text)
     }
     /// The layout of one paragraph of [`crate::textarea`]: shaped at `size * scale` device px
@@ -80,7 +93,7 @@ impl Gfx {
         if text.is_empty() {
             return vec![0.0];
         }
-        let layout = self.field_layout(face, size, text, scale, [0; 3]);
+        let layout = self.field_layout(face, size, text, scale, [0; 3], false);
         // Runs arrive in visual order. Record their edges by byte, then return them in the
         // character order the field uses. At a bidi boundary prefer the following cluster.
         let mut xs = vec![0.0; text.len() + 1];
@@ -141,9 +154,11 @@ impl Painter<'_> {
         size: f32,
         text: &str,
         ink: Rgb,
+        secret: bool,
     ) -> (Rc<Layout<Brush>>, f32) {
         (
-            self.gfx.field_layout(face, size, text, self.scale, ink),
+            self.gfx
+                .field_layout(face, size, text, self.scale, ink, secret),
             self.scale,
         )
     }

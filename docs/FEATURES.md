@@ -192,6 +192,7 @@ requests adding different features do not touch the same lines.
 - [tk22-timeline-snap.md](features/tk22-timeline-snap.md): TK-22 follow-up, opt-in column snapping after a drag or wheel gesture in Purge's History strip (`timeline`)
 - [tk22-timeline-strip.md](features/tk22-timeline-strip.md): TK-22, a strip of dated points with Earlier and Later paging, for Purge's History card (`timeline`)
 - [tk25-info-fill.md](features/tk25-info-fill.md): A fixed Information fill for InfoBar, an opt-out of the accent's tint, for Purge's TK-25 (`InfoFill`, `InfoBar::info_fill`, `severity_colors_with`)
+- Purge's TK-26 wipes released text in a secret `TextField`, including composition and paste. [tk26-secret-field-wipe.md](features/tk26-secret-field-wipe.md)
 - [tk2b-rail-looks.md](features/tk2b-rail-looks.md): TK-2b and TK-2c, the rail's `Look` opt-ins (icon inset, top pad, translucent hover, contrast floor, rule and pill measures) and a tip on labelled rows (`rail`)
 - [tk2d-rail-draw-rows.md](features/tk2d-rail-draw-rows.md): TK-2d, draw rail rows over a caller-painted background and use that ground for muted ink (`rail::Rail::draw_rows`)
 - [tk3-glyphs.md](features/tk3-glyphs.md): Fourteen glyphs for Purge's TK-3: spark, pause, clock, treemap, drive, key, window, half, diamond, shield, lock, filter, box, gear (`glyph`)

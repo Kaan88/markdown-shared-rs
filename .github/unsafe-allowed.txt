@@ -41,6 +41,7 @@ crates/mdshared-ui/src/platform/clipboard_owner.rs
 crates/mdshared-ui/src/platform/cursor.rs
 crates/mdshared-ui/src/platform/ime.rs
 crates/mdshared-ui/src/platform/recycle.rs
+crates/mdshared-ui/src/platform/secret_memory.rs
 crates/mdshared-ui/src/shadow/wl.rs
 crates/mdshared-ui/src/snap.rs
 crates/mdshared-ui/src/taskbar/win.rs
