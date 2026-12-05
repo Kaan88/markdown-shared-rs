@@ -108,16 +108,6 @@ impl TextArea {
     ) -> (Outcome, bool) {
         let menu = self.menu.is_some();
         let (outcome, mut redraw) = match event {
-            Event::Key(k)
-                if k.repeat
-                    && self.menu.as_ref().is_some_and(Popup::configured)
-                    && matches!(
-                        k.name,
-                        Some(KeyName::Enter | KeyName::Space | KeyName::Char(_))
-                    ) =>
-            {
-                (Outcome::Taken, false)
-            }
             Event::ImeEnabled | Event::ImeDisabled if managed => (Outcome::Unused, false),
             Event::Text(_) | Event::Preedit(_) if menu => (Outcome::Taken, false),
             Event::Key(k) if k.name.is_none() && menu => (Outcome::Taken, false),
@@ -172,7 +162,9 @@ impl TextArea {
                 None => Outcome::Unused,
             },
             Event::Key(k) if focused || self.menu.is_some() => match &k.name {
-                Some(name) => self.key(gfx, area, name, k.mods, k.text.as_deref()),
+                Some(name) => {
+                    self.key_with_repeat(gfx, area, name, k.mods, k.text.as_deref(), k.repeat)
+                }
                 None => Outcome::Unused,
             },
             // The Menu key follows Shift+F10, including the configured menu's anchor.

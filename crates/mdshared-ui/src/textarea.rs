@@ -83,7 +83,9 @@
 //! contain commands and parents with one level of children. Application commands, including
 //! built-ins delegated with [`ContextMenu::report_edit`], return [`Outcome::AppMenu`].
 //! Configured menus choose on primary release, Enter, Space or a label's access key. Use
-//! [`TextArea::open_context_menu_at`] when the caller supplies the point and selection.
+//! [`TextArea::hit_test`] to look up the word under a right press before passing it in.
+//! [`TextArea::open_context_menu_at`] opens or replaces the popup when the caller supplies
+//! the point and selection.
 //!
 //! # Undo
 //!
@@ -354,8 +356,8 @@ pub struct TextArea {
     placeholder: String,
     read_only: bool,
     max_chars: Option<usize>,
-    labels: EditLabels,
-    undo_words: (Cow<'static, str>, Cow<'static, str>),
+    labels: Option<EditLabels>,
+    undo_words: Option<(Cow<'static, str>, Cow<'static, str>)>,
     look: Option<Look>,
     timer: &'static str,
     history: History,
@@ -401,8 +403,8 @@ impl TextArea {
             placeholder: String::new(),
             read_only: false,
             max_chars: None,
-            labels: EditLabels::ENGLISH,
-            undo_words: (Cow::Borrowed("Undo"), Cow::Borrowed("Redo")),
+            labels: None,
+            undo_words: None,
             look: None,
             timer: TEXTAREA_TIMER,
             history: History::default(),

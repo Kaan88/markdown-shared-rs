@@ -12,6 +12,9 @@ use crate::textfield::EditLabels;
 use crate::theme::{DARK, LIGHT, Palette};
 use mdshared_text::Bitmap;
 
+#[path = "context_input_tests.rs"]
+mod context_input_tests;
+
 const WINDOW: Rect = Rect::new(0.0, 0.0, 620.0, 560.0);
 const ACTIONS: [MenuAction; 6] = [
     MenuAction::Undo,
@@ -34,7 +37,7 @@ const WRITING: [&str; 7] = [
 fn spelling(count: u32) -> ContextSection {
     let mut section = ContextSection::new();
     for i in 0..count {
-        section = section.item(Item::new(i, format!("Suggestion {}", i + 1)));
+        section = section.item(Item::new(100 + i, format!("Suggestion {}", i + 1)));
     }
     section
         .item(Item::new(6, "&Add to dictionary").hint("Ctrl+Alt+D"))
@@ -204,13 +207,13 @@ fn the_opening_keeps_its_rows_and_ids_until_it_closes() {
     r.a.select_range(0..4);
     configure(
         &mut r,
-        vec![ContextSection::new().item(Item::new(0, "&Change"))],
+        vec![ContextSection::new().item(Item::new(0, "&Modify"))],
         vec![],
     );
     assert_eq!(r.a.open_context_menu_at((50.0, 35.0)), Outcome::Redraw);
     assert!(r.a.menu().is_none() && r.a.menu_mut().is_none());
     r.a.set_context_menu(Some(ContextMenu::new(
-        vec![ContextSection::new().item(Item::new(u32::MAX, "&Change"))],
+        vec![ContextSection::new().item(Item::new(u32::MAX, "&Modify"))],
         vec![],
     )));
     show(&mut r, &LIGHT, 1.0);
@@ -231,7 +234,7 @@ fn the_opening_keeps_its_rows_and_ids_until_it_closes() {
     r.a.open_context_menu_at((50.0, 35.0));
     r.a.set_context_menu(None);
     assert_eq!(
-        r.key(KeyName::Char('C'), none()),
+        r.key(KeyName::Char('M'), none()),
         Outcome::AppMenu(u32::MAX)
     );
     r.a.open_context_menu_at((50.0, 35.0));
@@ -331,7 +334,7 @@ fn disabled_items_and_parents_stay_visible_and_never_activate() {
             vec![Item::new(5, "&Blocked").enabled(false)],
         );
     configure(&mut r, vec![section], vec![]);
-    r.a.open_context_menu_at((40.0, 25.0));
+    r.a.open_context_menu_at_with((40.0, 25.0), &mut r.clip);
     show(&mut r, &LIGHT, 1.0);
     for (i, ch) in [(0, 'e'), (1, 'p')] {
         let point = center(root(&r).row_rect(i));
@@ -537,7 +540,7 @@ fn the_stock_menu_matches_the_old_rows_geometry_pixels_and_click_outcomes() {
 }
 
 #[test]
-fn configured_flat_and_tree_menus_match_the_existing_point_placement() {
+fn configured_flat_and_tree_menus_match_the_clamped_cascade_placement() {
     let at = (WINDOW.right() - 5.0, WINDOW.bottom() - 5.0);
     for tree in [false, true] {
         for (pal, scale) in [(&LIGHT, 1.0), (&DARK, 1.5)] {
@@ -548,21 +551,27 @@ fn configured_flat_and_tree_menus_match_the_existing_point_placement() {
                 if tree { vec![writing("")] } else { vec![] },
             );
             r.a.open_context_menu_at_with(at, &mut r.clip);
-            let items: Vec<_> = ["Undo", "Redo", "Cut", "Copy", "Paste", "Select all"]
-                .into_iter()
-                .enumerate()
-                .map(|(i, label)| {
-                    let mut item = Item::new(i as u32, label).enabled(false);
-                    item.separator_before = matches!(i, 2 | 5);
-                    item
-                })
-                .collect();
+            let items = [
+                ("&Undo", "Ctrl+Z"),
+                ("&Redo", "Ctrl+Y"),
+                ("Cu&t", "Ctrl+X"),
+                ("&Copy", "Ctrl+C"),
+                ("&Paste", "Ctrl+V"),
+                ("Select &all", "Ctrl+A"),
+            ]
+            .into_iter()
+            .enumerate()
+            .map(|(i, (label, hint))| {
+                let mut item = Item::new(i as u32, label).hint(hint).enabled(false);
+                item.separator_before = matches!(i, 2 | 5);
+                Node::new(item)
+            });
+            let mut nodes: Vec<_> = items.collect();
             let bmp = show(&mut r, pal, scale);
             let mut expected = Bitmap::new(bmp.width, bmp.height);
             let mut p = Painter::new(&mut expected, &mut r.gfx, scale);
             p.fill(WINDOW, pal.page);
-            let expected_rect = if tree {
-                let mut nodes: Vec<_> = items.into_iter().map(Node::new).collect();
+            if tree {
                 nodes.push(Node::submenu(
                     Item::new(8, "AI &writing help").sep(),
                     WRITING
@@ -571,17 +580,12 @@ fn configured_flat_and_tree_menus_match_the_existing_point_placement() {
                         .map(|(label, id)| Node::new(Item::new(id, label)))
                         .collect(),
                 ));
-                let mut menu = Cascade::at(nodes, at.0, at.1)
-                    .access_keys(true)
-                    .slide_to_fit();
-                menu.draw_in(&mut p, pal, WINDOW);
-                menu.menu(0).unwrap().rect()
-            } else {
-                let mut menu = Menu::new(items, at.0, at.1, false).access_keys(true);
-                menu.draw_in(&mut p, pal, WINDOW);
-                menu.rect()
-            };
-            assert_eq!(root(&r).rect(), expected_rect);
+            }
+            let mut menu = Cascade::at(nodes, at.0, at.1)
+                .access_keys(true)
+                .slide_to_fit();
+            menu.draw_in(&mut p, pal, WINDOW);
+            assert_eq!(root(&r).rect(), menu.menu(0).unwrap().rect());
             assert_eq!(bmp.pixels, expected.pixels);
         }
     }

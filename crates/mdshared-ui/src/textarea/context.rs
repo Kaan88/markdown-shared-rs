@@ -7,8 +7,8 @@ use std::time::Instant;
 use super::MenuAction;
 use crate::gfx::{Painter, Rect};
 use crate::keys::{KeyName, Mods};
-use crate::menu::{Item, Look, Menu};
-use crate::submenu::{Cascade, Node, Outcome};
+use crate::menu::{AccessMatch, Around, Item, Look, Menu};
+use crate::submenu::{Cascade, Node, Outcome, RootAlign, RootFit};
 use crate::theme::Palette;
 
 /// A group of application rows. A section is separated from the previous group by a line
@@ -56,6 +56,9 @@ fn plain(mut row: Item<u32>) -> Item<u32> {
 }
 
 /// Sections and edit-command overrides for future openings of a text area's context menu.
+/// Give rows and reported edits unique ids within this configuration. A row and a reported
+/// edit with the same id both return the same [super::Outcome::AppMenu]. Registering a menu
+/// with duplicate ids triggers a debug assertion.
 #[derive(Clone, Debug)]
 pub struct ContextMenu {
     before: Vec<ContextSection>,
@@ -78,9 +81,27 @@ impl ContextMenu {
     /// [super::Outcome::AppMenu] with `id` and leaves the edit to the caller.
     /// `enabled` overrides the normal state when supplied. The row stays visible even
     /// when disabled, and calling this again for the same command replaces its override.
+    /// The id shares the same space as the ids of application rows.
     pub fn report_edit(mut self, action: MenuAction, id: u32, enabled: Option<bool>) -> Self {
         self.reported[edit_index(action)] = Some((id, enabled));
         self
+    }
+
+    #[cfg(debug_assertions)]
+    pub(super) fn assert_unique_ids(&self) {
+        let mut ids = self
+            .before
+            .iter()
+            .chain(&self.after)
+            .flat_map(|section| &section.rows)
+            .flat_map(|row| std::iter::once(row).chain(&row.children))
+            .map(|row| row.item.id)
+            .chain(self.reported.iter().flatten().map(|&(id, _)| id));
+        let mut seen = std::collections::HashSet::new();
+        debug_assert!(
+            ids.all(|id| seen.insert(id)),
+            "duplicate id in TextArea context menu",
+        );
     }
 
     pub(super) fn popup(&self, edits: Vec<Item<MenuAction>>, at: (f32, f32), look: Look) -> Popup {
@@ -116,11 +137,12 @@ impl ContextMenu {
             Popup::Tree(tree)
         } else {
             let items = rows.into_iter().map(|node| node.item).collect();
-            Popup::Flat(
-                Menu::new(items, at.0, at.1, false)
-                    .access_keys(true)
-                    .with_look(look),
-            )
+            let mut menu = Menu::new(items, at.0, at.1, false)
+                .access_keys(true)
+                .with_look(look);
+            let anchor = Rect::new(at.0, at.1, 0.0, 0.0);
+            menu.set_around(Around::By(anchor, RootAlign::Left, RootFit::Slide));
+            Popup::Flat(menu)
         }
     }
 }
@@ -203,24 +225,26 @@ impl Popup {
         }
         match self {
             Self::Stock(menu) => stock_outcome(menu.key(key)),
-            Self::Tree(menu) => {
-                if matches!(key, KeyName::Enter | KeyName::Space | KeyName::Char(_)) {
-                    menu.cancel_wait();
-                }
-                menu.key(key)
-            }
+            Self::Tree(menu) => menu.context_key(key),
             Self::Flat(menu) => match key {
                 KeyName::Escape => Outcome::Close,
                 KeyName::Up | KeyName::Down => {
                     menu.step(*key == KeyName::Down);
                     Outcome::Changed
                 }
+                KeyName::Home | KeyName::End => {
+                    menu.hover = None;
+                    menu.step(*key == KeyName::Home);
+                    Outcome::Changed
+                }
                 KeyName::Enter | KeyName::Space => {
                     menu.chosen().map_or(Outcome::Nothing, Outcome::Chosen)
                 }
-                KeyName::Char(c) => menu
-                    .access_key(*c)
-                    .map_or(Outcome::Nothing, Outcome::Chosen),
+                KeyName::Char(c) => match menu.cycle_access_key(*c) {
+                    Some(AccessMatch::Unique(id)) => Outcome::Chosen(id),
+                    Some(AccessMatch::Highlighted) => Outcome::Changed,
+                    None => Outcome::Ignored,
+                },
                 _ => Outcome::Ignored,
             },
         }
