@@ -192,7 +192,8 @@ impl<'a> StatusBadge<'a> {
     /// Chooses the fill for this chip. `Fixed` uses the fixed Information blue for any tone;
     /// `Accent` keeps the tone's usual colours. With `Fixed`, the line mixes the fixed fill
     /// 45% towards the tone's original ink, and the ink is adjusted for legibility on that
-    /// fill. High contrast keeps its own colours.
+    /// fill. Neutral and Outline have the same colours with `Fixed`, since both use the muted
+    /// ink. High contrast keeps its own colours.
     pub const fn info_fill(self, fill: InfoFill) -> Self {
         Self {
             info_fill: fill,
@@ -225,6 +226,8 @@ const STATUS_PAD: f32 = 8.0;
 /// towards black or white until it reads at 4.5:1 on the fill ([`legible`]), because an
 /// application's accent or muted ink can fall short on a fill (the line is not recomputed). On
 /// the toolkit's own light and dark palettes that changes nothing.
+/// These are the default colours; a badge with [`InfoFill::Fixed`] uses a different fill and
+/// line and may use a different ink, so this function does not describe that badge's colours.
 ///
 /// Under high contrast (`high_contrast`, or one of the two high-contrast palettes, recognised
 /// by identity) the fill is the page and the line and the ink are the text colour, with no

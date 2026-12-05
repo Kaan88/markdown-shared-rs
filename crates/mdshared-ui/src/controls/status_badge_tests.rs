@@ -561,6 +561,39 @@ fn fixed_fill_line_mixes_the_drawn_fill_with_the_original_tone_ink() {
     }
 }
 
+// The status colour calculation before #282, kept independent of the extracted helper.
+fn original_status_colors(pal: &Palette, tone: StatusTone, high_contrast: bool) -> SeverityColors {
+    if button::high_contrast(pal, high_contrast) {
+        return SeverityColors {
+            ink: pal.text,
+            fill: pal.page,
+            line: pal.text,
+        };
+    }
+    let severity = |s| severity_colors_in(s, pal, false);
+    let SeverityColors { ink, fill, line } = match tone {
+        StatusTone::Info => severity(Severity::Info),
+        StatusTone::Success => severity(Severity::Success),
+        StatusTone::Warning => severity(Severity::Warning),
+        StatusTone::Error => severity(Severity::Error),
+        StatusTone::Outline => SeverityColors {
+            ink: pal.muted,
+            fill: pal.page,
+            line: pal.popup_line,
+        },
+        _ => SeverityColors {
+            ink: pal.muted,
+            fill: pal.hover,
+            line: pal.line,
+        },
+    };
+    SeverityColors {
+        ink: legible(ink, fill, ACCENT_CONTRAST),
+        fill,
+        line,
+    }
+}
+
 #[test]
 fn default_badges_draw_as_before_for_every_tone() {
     for pal in PALETTES {
@@ -572,7 +605,8 @@ fn default_badges_draw_as_before_for_every_tone() {
                     let now = page(&pal, scale, |p| draw_status_badge(p, &pal, r, badge, hc));
                     // The drawing before the fill option, kept here for comparison.
                     let before = page(&pal, scale, |p| {
-                        let SeverityColors { ink, fill, line } = status_colors(&pal, tone, hc);
+                        let SeverityColors { ink, fill, line } =
+                            original_status_colors(&pal, tone, hc);
                         p.frame(r, r.h / 2.0, fill, line);
                         let (lead, text) = status_group(p, badge);
                         let inner = Rect::new(

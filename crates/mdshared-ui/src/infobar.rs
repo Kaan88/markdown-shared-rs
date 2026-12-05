@@ -814,8 +814,8 @@ fn finite(v: f32) -> f32 {
     if v.is_finite() { v.max(0.0) } else { 0.0 }
 }
 
-/// Where an Information bar's fill comes from, for [`InfoBar::info_fill`] and
-/// [`severity_colors_with`].
+/// Where an Information fill comes from, for [`InfoBar::info_fill`],
+/// [`severity_colors_with`] and [`crate::controls::display::StatusBadge::info_fill`].
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Hash)]
 #[non_exhaustive]
 pub enum InfoFill {
@@ -824,7 +824,8 @@ pub enum InfoFill {
     #[default]
     Accent,
     /// The blue `#EEF5FC` (light) or `#1B2A33` (dark) whatever the accent is; the border is
-    /// still the fill mixed 45% towards the accent and the glyph is the accent.
+    /// the fill mixed 45% towards the original ink. An Info bar or an Info-tone status badge
+    /// uses the accent as its original ink; other badge tones use their own ink.
     Fixed,
 }
 

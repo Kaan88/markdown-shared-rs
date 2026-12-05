@@ -133,7 +133,7 @@ motion ([ANIMATION.md](ANIMATION.md)).
 - **Let F6 move between a window's panes:** [`focus`](#widgets-mdshared-ui)'s `Focus::add_in_group` and `next_group`.
 - **Draw a dashboard tile, divider, status badge, count, or a round or rounded-square avatar / program tile with an initial:** [`controls::display`](#widgets-mdshared-ui).
 - **Draw a stacked bar with a legend (a drive or a scan split by category):** [`controls::stackbar`](#widgets-mdshared-ui): `Part::new(weight, fill, label, value)` (`.hatched()` for an estimate), `draw`, then `legend` and `draw_legend`; name it with `describe` and, with the feature `a11y`, `a11y::image`. For a compact bar, pass `StackLook::default().height(4.0)` to `draw_with`. The requested height is limited by the supplied rectangle.
-- **Show a status chip with a tone and a leading glyph ("Clean", "Likely", "Signed by ..."):** [`controls::display::{StatusBadge, StatusTone, draw_status_badge}`](#widgets-mdshared-ui), with `StatusBadge::new(label, tone).glyph(glyph::CHECK)`, `status_badge_width` for its full width and `status_colors` for its inks. Use `.info_fill(mdshared_ui::infobar::InfoFill::Fixed)` for the fixed Information blue fill with any tone.
+- **Show a status chip with a tone and a leading glyph ("Clean", "Likely", "Signed by ..."):** [`controls::display::{StatusBadge, StatusTone, draw_status_badge}`](#widgets-mdshared-ui), with `StatusBadge::new(label, tone).glyph(glyph::CHECK)`, `status_badge_width` for its full width and `status_colors` for its default inks (not necessarily those drawn with `InfoFill::Fixed`). Use `.info_fill(mdshared_ui::infobar::InfoFill::Fixed)` for the fixed Information blue fill with any tone.
 - **Find the rectangle of a visible InfoBar action.** Use [`InfoBar::action_rect`](#widgets-mdshared-ui) for enabled and disabled buttons, including the "..." button with `OVERFLOW_ID`.
 - **Keep an InfoBar action visible while it is unavailable:** [`infobar`](#widgets-mdshared-ui), with `InfoBar::set_action_enabled` to keep the layout fixed and `action_enabled` for saved keyboard focus, including `OVERFLOW_ID`. The overflow button is disabled when all its actions are disabled.
 - **Put a small count on the corner of an icon (unread mail on a rail's icon):** [`controls::display::draw_badge_sized` with `BadgeSize::Small`, placed by `badge_corner`](#widgets-mdshared-ui).
@@ -532,7 +532,7 @@ manifest test reads the update manifest as mdedit 1.0.6 does. It is not a pin to
 |---|---|
 | [markdown-editor-rs](https://github.com/Kaan88/markdown-editor-rs) | `d920b9d12e6b61cfed148303b40c9696ad7a5dc5` |
 | [mdmix](https://github.com/Kaan88/mdmix) (Rust port on `f/g0-proto`, not `main`) | `adb10855c95a5f2b39c10da05f214827da6f5a29` |
-| [purge](https://github.com/Kaan88/purge) (UI port on `ui/rust`, toolkit pin `34a3da2`) | `766f2e3b75842a6c5de5a15671e507f266a0b734` |
+| [purge](https://github.com/Kaan88/purge) (UI port on `ui/rust`, toolkit pin `34a3da2`) | `766f2e3` |
 | [claude-switch](https://github.com/Kaan88/claude-switch) | `deefd9df0761cf819b73758157608b34b7feac23` |
 | [mdhub](https://github.com/Kaan88/mdhub) | `1dcd99a1ea482d29f33f8536149d9f1f0818cdf1` |
 
@@ -552,7 +552,7 @@ manifest test reads the update manifest as mdedit 1.0.6 does. It is not a pin to
 | mdhub | `hub-core` | `crates/hub-core` | Hub app catalogue, install detection and updates | `15f0138` (`mdshared-app` and `mdshared-fetch`) |
 
 The app pins are separate: mdmix's `g6-gui` pins `48eedb8` (since `27c7d36` on `f/g0-proto`,
-mdmix#9), Purge's UI pins `34a3da2` (at `766f2e3b` on `ui/rust`; timeline `snap_to_columns` and `finish_wheel`, `InfoBar::set_action_enabled`, `StackLook::height` on History drive bars, and `StatusBadge` glyphs on History and Uninstall), and Claude Switch's UI pins
+mdmix#9), Purge's UI pins `34a3da2` (at `766f2e3` on `ui/rust`; timeline `snap_to_columns` and `finish_wheel`, `InfoBar::set_action_enabled`, `StackLook::height` on History drive bars, and `StatusBadge` glyphs on History and Uninstall), and Claude Switch's UI pins
 `48eedb8` (at `deefd9d`). None of those pins is inherited by the libraries in the table. Bumps of mdhub, Claude Switch and mdmix to `7613c96` are open (mdhub#13,
 claude-switch#6, mdmix#10); their rows above stay as they are until those merge. Barbican, now [mdmail](https://github.com/Kaan88/mdmail), has no separate Rust library or
 toolkit pin on the `main` surveyed. [Sözlük](https://github.com/Kaan88/tdk-sozluk-rs), an app with
