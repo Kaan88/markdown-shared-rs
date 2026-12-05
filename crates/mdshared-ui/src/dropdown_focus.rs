@@ -24,6 +24,7 @@ pub enum FocusAfter {
 
 /// What the drop-down did with a key, and where the caller should put the focus.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct FocusKeyOutcome {
     /// The ordinary drop-down outcome, including whether the key was taken or chose an option.
     pub outcome: Outcome,
@@ -110,8 +111,9 @@ impl<T> Dropdown<T> {
     /// dismissal, it also takes repeats with the list closed until the latch clears.
     /// Automatic clearing on focus returning to the button belongs to the hosted route.
     /// For model routing, before dispatching every fresh key the form must call
-    /// [reset_key_repeat](Self::reset_key_repeat) on every dropdown with a pending
-    /// dismissal, even if another control takes the key. Clear those latches on
+    /// [reset_key_repeat](Self::reset_key_repeat) on each dropdown whose
+    /// [has_pending_dismissal](Self::has_pending_dismissal) returns true, even if
+    /// another control takes the key. Clear those latches on
     /// window focus loss and when the button regains focus in a later event.
     /// Offer remaining dismissal repeats before ordinary form navigation. Repeated
     /// activation follows the host route's rules, and repeated navigation and
@@ -163,11 +165,13 @@ impl<T> Dropdown<T> {
     /// event's repeat bit and either the list's returning scope or None. Use this method
     /// for a list opened with [open_scope_returning](crate::flyout::open_scope_returning).
     ///
-    /// A covered list stays open and returns [Outcome::Unused] so the covering popup can
-    /// handle the key. If the scope is absent or is on top but is not a returning scope for
-    /// this button, the list closes with [Outcome::Closed], leaves the choice and focus as
-    /// they were, and pops no scope. Debug builds log the invalid pairing. The owner of
-    /// any remaining scope is responsible for closing it.
+    /// Use the same scope id throughout an opening. Until the helper first sees that
+    /// scope on the stack, a missing scope is treated like `None`. A covered list stays
+    /// open and returns [Outcome::Unused] so the covering popup can handle the key.
+    /// If a previously seen scope disappears or the top scope has the wrong or a missing
+    /// return anchor, the list closes with [Outcome::Closed] and leaves the choice and
+    /// focus as they were. Debug builds log the invalid pairing. The owner of any
+    /// remaining scope is responsible for closing it.
     ///
     /// The form handles repeat expiry as in [key_with_repeat](Self::key_with_repeat).
     #[allow(clippy::too_many_arguments)] // The key and field plus the caller's focus context.
@@ -182,17 +186,27 @@ impl<T> Dropdown<T> {
         list_scope: Option<K>,
     ) -> Outcome {
         let open = self.is_open();
-        if let Some(outcome) = self.intercept_scope_input(focus, button, list_scope) {
-            if !repeat {
-                self.reset_key_repeat();
+        let list_scope = match self.list_scope_for_input(focus, button, list_scope) {
+            Ok(scope) => scope,
+            Err(outcome) => {
+                if !repeat {
+                    self.reset_key_repeat();
+                }
+                return outcome;
             }
-            return outcome;
-        }
+        };
         let result = self.key_with_repeat(field, key, mods, repeat);
         if open && !self.is_open() {
             result.after.finish_list_close(focus, button, list_scope);
         }
         result.outcome
+    }
+
+    /// Reports whether a held dismissal key can still be taken on the repeat-aware
+    /// route. The form can use this to find which dropdowns to notify before dispatching
+    /// a fresh key or when the window loses focus. Reading it leaves the latch as it was.
+    pub fn has_pending_dismissal(&self) -> bool {
+        self.dismissed_by.is_some()
     }
 
     /// Forgets the dismissal key held on the repeat-aware route. Before dispatching
@@ -207,20 +221,27 @@ impl<T> Dropdown<T> {
         }
     }
 
-    /// Keeps a covered list open. A supplied scope that cannot belong to the list closes
-    /// only the list, with no choice or focus change. None means input can be routed.
-    fn intercept_scope_input<K: Copy + Eq>(
+    /// Finds the scope to use for this event. A covered list leaves the event unused.
+    /// An invalid scope closes only the list, with no choice or focus change.
+    fn list_scope_for_input<K: Copy + Eq>(
         &mut self,
         focus: &Focus<K>,
         button: K,
         list_scope: Option<K>,
-    ) -> Option<Outcome> {
-        let scope = list_scope.filter(|_| self.is_open())?;
+    ) -> Result<Option<K>, Outcome> {
+        let Some(scope) = list_scope.filter(|_| self.is_open()) else {
+            return Ok(None);
+        };
         if focus.has_top_returning_scope(scope, button) {
-            return None;
+            self.list_scope_seen = true;
+            return Ok(Some(scope));
         }
         if focus.scope_is_covered(scope) {
-            return Some(Outcome::Unused);
+            self.list_scope_seen = true;
+            return Err(Outcome::Unused);
+        }
+        if !self.list_scope_seen && focus.scope() != Some(scope) {
+            return Ok(None);
         }
         #[cfg(debug_assertions)]
         {
@@ -232,7 +253,7 @@ impl<T> Dropdown<T> {
         }
         self.close();
         self.reset_key_repeat();
-        Some(Outcome::Closed)
+        Err(Outcome::Closed)
     }
 
     fn is_dismissal_repeat(&self, key: &KeyName) -> bool {
@@ -260,7 +281,8 @@ mod host {
 
     impl<T> Dropdown<T> {
         /// Clears a pending dismissal repeat on a fresh key or window focus loss.
-        /// Observe those events on every dropdown with a pending dismissal before
+        /// Observe those events on each dropdown whose
+        /// [has_pending_dismissal](Self::has_pending_dismissal) returns true before
         /// dispatching them, even when another control will handle them. This leaves
         /// input and focus for the form to route. The hosted input route observes events
         /// it receives and detects when focus returns to the button between calls.
@@ -279,17 +301,21 @@ mod host {
         /// Call first for the topmost open list, then offer key events to the dropdown that
         /// just dismissed its list so it can take any repeat, then route to the focused
         /// control. Before routing a fresh key anywhere in the form, call
-        /// [observe_key_event](Self::observe_key_event) on every dropdown with a pending
-        /// dismissal. Stop on a taken event. A focus dismissal returns [InputOutcome::Redraw],
+        /// [observe_key_event](Self::observe_key_event) on each dropdown whose
+        /// [has_pending_dismissal](Self::has_pending_dismissal) returns true.
+        /// Stop on a taken event. A focus dismissal returns [InputOutcome::Redraw],
         /// and a press on the field focuses the button with pointer modality and returns
         /// [InputOutcome::Focus].
         ///
         /// Give the field's current rectangle, the button's id, and the optional returning
-        /// list scope described by [FocusAfter::apply]. An event that closes the list also
-        /// closes its returning scope. A covered scope keeps the list open and events are
-        /// unused. A missing scope or an invalid top scope closes the list without popping
-        /// any scope or moving focus, and logs a diagnostic in debug builds. The owner of
-        /// any remaining scope closes it. Window focus loss and capture loss still cancel
+        /// list scope described by [FocusAfter::apply]. Use the same scope id throughout
+        /// an opening. Until the helper first sees the scope on the stack, a missing
+        /// scope is treated like `None`. Closing the list also closes its valid returning
+        /// scope. A covered scope keeps the list open and events are unused. If a seen
+        /// scope disappears or the top scope has an invalid return anchor, the helper
+        /// closes just the list, requests a redraw, and returns [InputOutcome::Unused]
+        /// so the caller can route the event. Debug builds log a diagnostic. The owner
+        /// of any remaining scope closes it. Window focus loss and capture loss still cancel
         /// any held press. The caller opens the scope and unwinds it for programmatic
         /// closes. For a resize, give the new field rectangle
         /// and place the menu before its next pointer hit. Broadcast window focus loss and
@@ -334,19 +360,20 @@ mod host {
                 self.set_field(field);
             }
             let open = self.is_open();
-            if let Some(outcome) = self.intercept_scope_input(focus, button, list_scope) {
-                let closed = outcome == Outcome::Closed;
-                return match event {
-                    Event::Focus(false)
-                    | Event::PressLost {
-                        button: Button::Left,
-                    } => (InputOutcome::Unused, self.cancel() || closed),
-                    Event::Focus(true) | Event::PressLost { .. } | Event::Resize { .. } => {
-                        (InputOutcome::Unused, closed)
-                    }
-                    _ => (key_outcome(outcome), false),
-                };
-            }
+            let list_scope = match self.list_scope_for_input(focus, button, list_scope) {
+                Ok(scope) => scope,
+                Err(outcome) => {
+                    let lost_press = matches!(
+                        event,
+                        Event::Focus(false)
+                            | Event::PressLost {
+                                button: Button::Left,
+                            }
+                    );
+                    let redraw = (lost_press && self.cancel()) || outcome == Outcome::Closed;
+                    return (InputOutcome::Unused, redraw);
+                }
+            };
             let mut after = FocusAfter::Stay;
             let (outcome, redraw) = match event {
                 Event::Key(k)

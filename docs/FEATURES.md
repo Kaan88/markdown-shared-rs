@@ -142,6 +142,7 @@ requests adding different features do not touch the same lines.
 - [pty-batch-guard-2.md](features/pty-batch-guard-2.md): How a Windows batch file is started, second guard: its full path, the system's `cmd.exe`, `/v:off`, no `%` in its path (`mdshared-pty`, review C1 to C6)
 - [purge-fast-track-smaller-pieces.md](features/purge-fast-track-smaller-pieces.md): The Purge fast track's smaller pieces (W5b, X8, P1, P2, P3, P5, P6)
 - [purge-p1-controls.md](features/purge-p1-controls.md): Disabled InfoBar actions, compact stacked bars and leading glyphs on status chips
+- [purge-p2-timeline.md](features/purge-p2-timeline.md): Selected fill, elided titles and clip for caller drawing in the History strip (`timeline`)
 - [purge-tk16-propgrid-lead-tone.md](features/purge-tk16-propgrid-lead-tone.md): TK-16, a property grid as a checklist: a lead icon's tone per row and the success, warning and error inks (`PropGrid::{with_lead_tone, set_lead_tone, lead_tone, set_high_contrast}`, `Tone::{Success, Warning, Error}`)
 - [purge-tk2-rail.md](features/purge-tk2-rail.md): TK-2, a navigation rail that collapses from labels to icons (`rail`)
 - [purge-tk23-title-row-search.md](features/purge-tk23-title-row-search.md): TK-23, the title-row search: a field with a non-modal list of ranked, grouped results and their actions under it (`search`)
@@ -166,6 +167,7 @@ requests adding different features do not touch the same lines.
 - [splitter-collapses-to.md](features/splitter-collapses-to.md): A splitter pane that folds to a strip (`Splitter::collapses_to`)
 - [submenu-escape-closes-submenu.md](features/submenu-escape-closes-submenu.md): Escape closes the submenu, not the menu (`submenu::Cascade`)
 - [t1-terminal-grid.md](features/t1-terminal-grid.md): Terminal grid (`termview`)
+- [status-badge-info-fill.md](features/status-badge-info-fill.md): A fixed Information fill for status badges of any tone (`StatusBadge::info_fill`)
 - [t2-pty.md](features/t2-pty.md): A pseudo-terminal (`mdshared-pty`)
 - [t6-selection-follows-text.md](features/t6-selection-follows-text.md): A selection that follows its text, and words across a soft wrap (`mdshared_term::select`)
 - [table-rows-and-check-column.md](features/table-rows-and-check-column.md): A table's row fill with a marked selection, and a check box column (`table`)
