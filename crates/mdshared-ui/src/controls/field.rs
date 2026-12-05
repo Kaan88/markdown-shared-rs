@@ -936,8 +936,20 @@ pub fn draw(
     look: Look,
     caret_on: bool,
 ) {
+    draw_with_caret(p, pal, r, field, look, caret_on);
+}
+
+/// Draws the frame and reports the text caret at the horizontal scroll used to draw it.
+pub(crate) fn draw_with_caret(
+    p: &mut Painter,
+    pal: &Palette,
+    r: Rect,
+    field: &mut FramedField,
+    look: Look,
+    caret_on: bool,
+) -> Option<Rect> {
     if !sane(r) {
-        return;
+        return None;
     }
     let hc = crate::controls::button::high_contrast(pal, look.high_contrast);
     let error = field.error.is_some();
@@ -1016,7 +1028,7 @@ pub fn draw(
         placeholder,
         ..
     } = &mut *field;
-    tf.draw(p, area, face, TEXT, &colors, placeholder, focused, caret_on);
+    let caret = tf.draw_with_caret(p, area, face, TEXT, &colors, placeholder, focused, caret_on);
     if let Some(message) = field.error.as_deref() {
         let cy = r.bottom() + ERROR_H / 2.0;
         p.icon(glyph::WARN, 12.0, r.x + 7.0, cy, ink);
@@ -1030,6 +1042,7 @@ pub fn draw(
             (r.w - 17.0).max(0.0),
         );
     }
+    Some(caret)
 }
 
 /// [`draw`] with a caret that blinks at the system's rate: `caret_on` is
