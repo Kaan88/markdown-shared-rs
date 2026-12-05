@@ -107,7 +107,7 @@ impl Form {
         matches!(
             self.rows.get(i),
             Some(Row::Text { id, secret: false, .. }) if self.combos.0.iter().any(|(k, _)| k == id)
-        )
+        ) && !self.protects_row_value(i)
     }
 
     /// The combo row whose list is the open menu.

@@ -1,7 +1,7 @@
 //! Drawing a single-line field into the caller's text rectangle.
 
 use super::{
-    FieldColors, TextField,
+    EditBuffer, FieldColors, TextField,
     line::{Line, Stop},
 };
 use crate::gfx::{Face, Painter, Rect};
@@ -84,7 +84,17 @@ impl TextField {
         // with the input method's caret; the selection is not shown.
         // A secret shows neither its text nor what is being composed for it.
         let composing = self.preedit.as_ref().filter(|_| focused && !self.masks());
+        let protected = self.shows_protected_text();
+        let composed_secret;
         let shown: std::borrow::Cow<str> = match composing {
+            Some(pre) if protected => {
+                let mut text = String::with_capacity(self.text.len() + pre.text.len());
+                text.push_str(&self.text[..self.caret]);
+                text.push_str(&pre.text);
+                text.push_str(&self.text[self.caret..]);
+                composed_secret = EditBuffer::new(text, true);
+                composed_secret.text.as_str().into()
+            }
             Some(pre) => {
                 let mut s = self.text.clone();
                 s.insert_str(self.caret, &pre.text);
@@ -99,7 +109,7 @@ impl TextField {
             None if self.masks() => (self.masked(self.caret), self.masked(self.anchor)),
             None => (self.caret, self.anchor),
         };
-        let (layout, scale) = p.field_layout(face, size, &shown, colors.text);
+        let (layout, scale) = p.field_layout(face, size, &shown, colors.text, protected);
         let line = Line::new(&layout, scale);
         let cx = line.x(Stop {
             byte: caret_b,

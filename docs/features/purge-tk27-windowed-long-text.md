@@ -56,3 +56,5 @@ All Windows checks in `AGENTS.md` passed, as did the full Windows CI command lis
 ### PR review follow-up
 
 Four regression tests reproduce the review findings on the previous implementation and pass with the fixes. They cover a cut inside an Arabic and Hebrew JSON value and an opposite-direction control case, the selection bands on a blank row and a folded CRLF, and a seek just below the total in a height tree with three windows. The Windows release workspace run passed 5,149 tests, including the P7 controls and legacy pixel comparisons. All ten Windows checks in `AGENTS.md`, both repository scripts, the Windows example tests and the two-second host smoke test passed. The benchmark and specimens above are from the initial run. Linux and macOS were not run locally for the follow-up.
+
+The Windows release workspace run after merging `main` passed 5,183 tests, including the four review regressions.

@@ -1500,24 +1500,44 @@ pub(crate) fn draw_marked(
     base: (Face, f32, Rgb),
     mark: (Face, Rgb),
 ) {
+    draw_marked_with_cut(p, x, cy, label, positions, max, base, mark);
+}
+
+/// Draws the same marked text and reports whether a run was shortened or hidden.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_marked_with_cut(
+    p: &mut Painter,
+    x: f32,
+    cy: f32,
+    label: &str,
+    positions: &[u32],
+    max: f32,
+    base: (Face, f32, Rgb),
+    mark: (Face, Rgb),
+) -> bool {
     let (base_face, size, color) = base;
     if positions.is_empty() {
-        p.text(base_face, size, x, cy, label, color, max);
-        return;
+        return (!label.is_empty() && max <= 0.0)
+            | p.text_with_cut(base_face, size, x, cy, label, color, max).1;
     }
     let mut x = x;
     let end = x + max;
     let mut run = String::new();
     let mut run_hi = false;
     let mut at = 0usize; // next position index
-    let flush = |p: &mut Painter, run: &mut String, hi: bool, x: &mut f32| {
+    let mut cut = false;
+    let flush = |p: &mut Painter, run: &mut String, hi: bool, x: &mut f32, cut: &mut bool| {
         if run.is_empty() {
             return;
         }
         let (face, c) = if hi { mark } else { (base_face, color) };
         let room = end - *x;
         if room > 0.0 {
-            *x += p.text(face, size, *x, cy, run, c, room);
+            let (width, shortened) = p.text_with_cut(face, size, *x, cy, run, c, room);
+            *x += width;
+            *cut |= shortened;
+        } else {
+            *cut = true;
         }
         run.clear();
     };
@@ -1527,12 +1547,13 @@ pub(crate) fn draw_marked(
             at += 1;
         }
         if hi != run_hi {
-            flush(p, &mut run, run_hi, &mut x);
+            flush(p, &mut run, run_hi, &mut x, &mut cut);
             run_hi = hi;
         }
         run.push(ch);
     }
-    flush(p, &mut run, run_hi, &mut x);
+    flush(p, &mut run, run_hi, &mut x, &mut cut);
+    cut
 }
 
 #[cfg(test)]

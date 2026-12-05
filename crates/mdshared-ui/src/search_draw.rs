@@ -9,7 +9,7 @@ use crate::controls::field;
 use crate::gfx::{Face, Painter, Rect, Rgb, mix};
 use crate::glyph;
 use crate::overlay::{draw_keycaps, keycaps_width};
-use crate::palette::draw_marked;
+use crate::palette::draw_marked_with_cut;
 use crate::theme::Palette;
 
 /// What the caller draws for a [`Lead::Picture`]: the lead's square and the picture's key; true
@@ -76,6 +76,7 @@ pub fn draw_search_list(
     let scale = 1.0 / p.px();
     search.layout_with(&mut |f, s, t| p.measure(f, s, t), scale, field_rect, area);
     search.drawn = 0;
+    search.cuts = vec![None; search.results.len()];
     if search.card.w <= 0.0 {
         return;
     }
@@ -104,6 +105,7 @@ pub fn draw_search_presence(
     let scale = 1.0 / p.px();
     search.layout_with(&mut |f, s, t| p.measure(f, s, t), scale, field_rect, area);
     search.drawn = 0;
+    search.cuts = vec![None; search.results.len()];
     if search.card.w <= 0.0 {
         return;
     }
@@ -157,7 +159,8 @@ fn draw_card(p: &mut Painter, pal: &Palette, s: &mut Search, pictures: &mut Pict
                 }
             }
             Some(Line::Row(i)) => {
-                draw_row(p, pal, s, i, r, pictures);
+                let cut = draw_row(p, pal, s, i, r, pictures);
+                s.cuts[i] = Some(cut);
                 drawn += 1;
             }
             None => {}
@@ -205,7 +208,7 @@ fn draw_row(
     i: usize,
     r: Rect,
     pictures: &mut Pictures<'_>,
-) {
+) -> super::Cut {
     let f: &Found = &s.results[i];
     let hc = high_contrast(pal, s.high_contrast);
     let current = s.current == Some(i);
@@ -285,8 +288,8 @@ fn draw_row(
     let max = (right - 12.0 - x).max(0.0);
     let two = !f.detail.is_empty();
     let ty = if two { r.cy() - 8.0 } else { r.cy() };
-    if f.mono {
-        draw_marked(
+    let title = if f.mono {
+        draw_marked_with_cut(
             p,
             x,
             ty,
@@ -295,9 +298,9 @@ fn draw_row(
             max,
             (Face::Mono, MONO, text),
             (Face::Mono, if enabled { pal.accent } else { pal.faint }),
-        );
+        )
     } else {
-        draw_marked(
+        draw_marked_with_cut(
             p,
             x,
             ty,
@@ -306,11 +309,15 @@ fn draw_row(
             max,
             (Face::Ui, TITLE, text),
             (Face::Semibold, text),
-        );
-    }
-    if two {
-        p.text(Face::Ui, SMALL, x, r.cy() + 9.0, &f.detail, muted, max);
-    }
+        )
+    };
+    let detail = if two {
+        let (_, cut) = p.text_with_cut(Face::Ui, SMALL, x, r.cy() + 9.0, &f.detail, muted, max);
+        cut || max <= 0.0
+    } else {
+        false
+    };
+    super::Cut { title, detail }
 }
 
 fn draw_lead(

@@ -40,7 +40,7 @@ impl Clipboard for Fake {
         self.text.clone().filter(|t| t.len() <= limit)
     }
 
-    fn read_first_line(&mut self, limit: usize) -> Option<String> {
+    fn read_first_line(&mut self, limit: usize, _secret: bool) -> Option<String> {
         self.read(limit)
             .map(|t| t.lines().next().unwrap_or("").to_owned())
     }

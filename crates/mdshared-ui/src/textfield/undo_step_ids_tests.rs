@@ -14,7 +14,7 @@ impl Clipboard for NoClip {
     fn read(&mut self, _limit: usize) -> Option<String> {
         None
     }
-    fn read_first_line(&mut self, _limit: usize) -> Option<String> {
+    fn read_first_line(&mut self, _limit: usize, _secret: bool) -> Option<String> {
         None
     }
     fn write(&mut self, _text: &str) -> bool {

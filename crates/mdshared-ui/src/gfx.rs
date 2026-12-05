@@ -365,9 +365,35 @@ impl Gfx {
         }
         #[cfg(test)]
         crate::seltext::window_tests::miss(text.len());
-        let mut b = self
-            .layouts
-            .ranged_builder(&mut self.fonts, text, 1.0, true);
+        let layout = self.shape_layout(face, size, color, wrap, text, mode, line, direction, false);
+        self.cache.insert(k, layout.clone());
+        self.cache_text = self.cache_text.saturating_add(text.len());
+        layout
+    }
+
+    #[allow(clippy::too_many_arguments)] // a layout's whole style
+    fn shape_layout(
+        &mut self,
+        face: Face,
+        size: f32,
+        color: Rgb,
+        wrap: f32,
+        text: &str,
+        mode: Wrap,
+        line: f32,
+        direction: parley::BaseDirection,
+        secret: bool,
+    ) -> Rc<Layout<Brush>> {
+        // Keep the shaping library's scratch data for a shown secret out of the
+        // window's long-lived context, just as the resulting layout stays out of its cache.
+        let mut temporary;
+        let layouts = if secret {
+            temporary = LayoutContext::new();
+            &mut temporary
+        } else {
+            &mut self.layouts
+        };
+        let mut b = layouts.ranged_builder(&mut self.fonts, text, 1.0, true);
         b.set_base_direction(direction);
         let family = if face == Face::Mono {
             MONO_FAMILY
@@ -395,10 +421,7 @@ impl Gfx {
         let mut layout = b.build(text);
         layout.break_all_lines(if wrap > 0.0 { Some(wrap) } else { None });
         layout.align(Alignment::Start, AlignmentOptions::default());
-        let layout = Rc::new(layout);
-        self.cache.insert(k, layout.clone());
-        self.cache_text = self.cache_text.saturating_add(text.len());
-        layout
+        Rc::new(layout)
     }
 
     /// Whether this painter's text is rasterised by DirectWrite (see

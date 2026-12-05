@@ -94,6 +94,9 @@ mod pickers_tests;
 #[cfg(test)]
 #[path = "settings/row_marks_tests.rs"]
 mod row_marks_tests;
+#[cfg(all(test, windows))]
+#[path = "settings/secret_storage_tests.rs"]
+mod secret_storage_tests;
 #[cfg(test)]
 #[path = "settings/style_tests.rs"]
 mod style_tests;
@@ -314,7 +317,8 @@ pub enum Outcome {
     None,
     /// The view changed (focus, hover, scroll, an open dropdown); nothing for the application.
     Redraw,
-    /// A setting changed: apply it and save it. The form's own row already shows it.
+    /// A setting changed. The form's own row already shows it. A text change gives the
+    /// application a fresh owned copy of the value, including when the row is secret.
     Changed { id: u32, value: Value },
     /// An action button was pressed, or the button after a text row's box ([`Form::show_with_suffix`]).
     Action(u32),
@@ -592,7 +596,23 @@ pub struct Form {
     inline_cards: Vec<(usize, usize)>,
 }
 
+impl Drop for Form {
+    fn drop(&mut self) {
+        self.wipe_row_values();
+    }
+}
+
 impl Form {
+    fn wipe_row_values(&mut self) {
+        for (row, field) in self.rows.iter_mut().zip(&self.fields) {
+            text_edit::wipe_row_value(row, field);
+        }
+    }
+
+    fn protects_row_value(&self, i: usize) -> bool {
+        self.fields.get(i).is_some_and(TextField::protects_storage)
+    }
+
     pub fn new(title: impl Into<String>, rows: Vec<Row>) -> Form {
         let mut f = Form {
             title: title.into(),
@@ -694,6 +714,7 @@ impl Form {
         self.slot_focus = None;
         self.control_press = None;
         let old_ids: Vec<Option<u32>> = self.rows.iter().map(Row::id).collect();
+        self.wipe_row_values();
         let mut old_fields = std::mem::take(&mut self.fields);
         let focus_id = self.focus.and_then(|f| self.rows.get(f)).and_then(Row::id);
         let was_close = self.focus == Some(self.rows.len()) && !self.rows.is_empty();
@@ -775,8 +796,7 @@ impl Form {
                 Value::Number(v),
             ) => *value = v.clamp(*min, *max),
             (Row::Text { value, .. }, Value::Text(v)) => {
-                self.fields[i].set_text(&v);
-                *value = self.fields[i].text().to_string();
+                text_edit::set_value(value, &mut self.fields[i], v);
                 self.close_combo_of(i);
             }
             _ => return false,
@@ -882,7 +902,10 @@ impl Form {
         for i in 0..self.rows.len() {
             if matches!(self.rows[i], Row::Text { .. }) {
                 let shown = self.fields[i].display();
-                if self.stops_text[i] != shown {
+                if self.fields[i].shows_protected_text() {
+                    self.stops[i] = p.protected_caret_stops(Face::Ui, 13.0, &shown);
+                    self.stops_text[i].clear();
+                } else if self.stops_text[i] != shown {
                     self.stops[i] = p.caret_stops(Face::Ui, 13.0, &shown);
                     self.stops_text[i] = shown.into_owned();
                 }
@@ -1528,21 +1551,13 @@ impl Form {
             // The keyboard is on the Show word or the button, not in the box.
             return o;
         }
-        if f < self.rows.len()
-            && let Row::Text { id, .. } = self.rows[f]
-        {
+        if f < self.rows.len() && matches!(self.rows[f], Row::Text { .. }) {
             // Up and Down leave the box; everything else is the box's.
             return match self.fields[f].handle_key(key, mods, typed, true) {
                 Some(true) => {
-                    let text = self.fields[f].text().to_string();
-                    if let Row::Text { value, .. } = &mut self.rows[f] {
-                        value.clone_from(&text);
-                    }
+                    let outcome = text_edit::report_edit(&mut self.rows[f], &self.fields[f], true);
                     self.combo_follow(f);
-                    Outcome::Changed {
-                        id,
-                        value: Value::Text(text),
-                    }
+                    outcome
                 }
                 Some(false) => Outcome::Redraw,
                 None => match key {
