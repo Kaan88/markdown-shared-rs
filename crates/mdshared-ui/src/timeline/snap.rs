@@ -4,7 +4,7 @@
 use std::hash::Hash;
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
-use super::{Rows, Timeline};
+use super::{EPS, Layout, Rows, Timeline};
 
 /// Keeps the last shown offset without making the read-only drawing call borrow the model
 /// mutably. Each value is independent. The atomics preserve Timeline's thread-safety and
@@ -12,6 +12,8 @@ use super::{Rows, Timeline};
 #[derive(Debug)]
 pub(super) struct SnapMotion {
     pub(super) active: bool,
+    /// The animator carries the shown-minus-target residual towards zero during wheel input.
+    pub(super) wheel_residual: bool,
     shown: AtomicU32,
     restart: AtomicU32,
 }
@@ -22,6 +24,7 @@ impl Default for SnapMotion {
     fn default() -> Self {
         Self {
             active: false,
+            wheel_residual: false,
             shown: AtomicU32::new(UNSET),
             restart: AtomicU32::new(UNSET),
         }
@@ -32,6 +35,7 @@ impl Clone for SnapMotion {
     fn clone(&self) -> Self {
         Self {
             active: self.active,
+            wheel_residual: self.wheel_residual,
             shown: AtomicU32::new(self.shown.load(Relaxed)),
             restart: AtomicU32::new(self.restart.load(Relaxed)),
         }
@@ -47,13 +51,48 @@ impl SnapMotion {
         *self.restart.get_mut() = (shown as f32).to_bits();
     }
 
+    /// A new page or snap glides in absolute coordinates from the last drawing.
+    pub(super) fn end_wheel_residual(&mut self) {
+        if std::mem::take(&mut self.wheel_residual) {
+            *self.restart.get_mut() = *self.shown.get_mut();
+        }
+    }
+
     pub(super) fn take_restart(&self) -> Option<f32> {
         let shown = f32::from_bits(self.restart.swap(UNSET, Relaxed));
         shown.is_finite().then_some(shown)
     }
 }
 
+pub(super) fn page_availability(count: usize, offset: f32, max_offset: f32) -> (bool, bool) {
+    (
+        count > 0 && offset > EPS,
+        count > 0 && offset < max_offset - EPS,
+    )
+}
+
 impl<K: Clone + Eq + Hash> Timeline<K> {
+    /// A second press finishes a pan and refreshes where the pointer is, without arming it.
+    pub(super) fn cancel_replacement_press(&mut self, layout: &Layout, x: f32, y: f32) {
+        let before = self.scroll.offset().0;
+        self.cancel();
+        let offset = self.scroll.offset().0 as f32;
+        let max_offset = self.scroll.max().0 as f32;
+        let (can_earlier, can_later) = page_availability(layout.count, offset, max_offset);
+        let layout = Layout {
+            offset,
+            max_offset,
+            shown: offset,
+            can_earlier,
+            can_later,
+            ..*layout
+        };
+        self.glide = false;
+        self.snap_motion.active = false;
+        self.hover(&layout, x, y);
+        self.record_scroll(before);
+    }
+
     /// The last drawn position, when an opt-in Timeline glide is still on its way.
     pub(super) fn shown_while_gliding(&self) -> Option<f64> {
         if !(self.snap_to_columns && self.glide) {
@@ -87,8 +126,8 @@ impl<K: Clone + Eq + Hash> Timeline<K> {
 
     pub(super) fn select_with(&mut self, rows: Rows, i: usize) -> (bool, bool) {
         let changed = self.set_selected(Some(i));
-        let moved = if !changed && self.wheel_start.is_some() {
-            self.finish_wheel()
+        let moved = if !changed && let Some(start) = self.wheel_start.take() {
+            self.snap_revealed(rows, i, f64::from(rows.reveal(i)), Some(start))
         } else {
             self.reveal_with(rows, i)
         };
@@ -116,7 +155,7 @@ impl<K: Clone + Eq + Hash> Timeline<K> {
         }
         let to = f64::from(rows.reveal(i));
         if self.snap_to_columns && (pending || to != self.scroll.offset().0) {
-            self.snap_revealed(rows, i, to)
+            self.snap_revealed(rows, i, to, None)
         } else {
             self.page_to(to)
         }
@@ -124,10 +163,10 @@ impl<K: Clone + Eq + Hash> Timeline<K> {
 
     /// Project the ordinary reveal onto resting places, keeping the selected column in view.
     /// For a narrow view only the column's left edge or the scroll limit can show the column.
-    fn snap_revealed(&mut self, rows: Rows, i: usize, to: f64) -> bool {
+    fn snap_revealed(&mut self, rows: Rows, i: usize, to: f64, wheel_start: Option<f64>) -> bool {
         let (width, view) = (f64::from(rows.row_h), f64::from(rows.view));
-        if !(width.is_finite() && view.is_finite()) {
-            return self.snap_scroll(None);
+        if !(width.is_finite() && width > 0.0 && view.is_finite() && view > 0.0) {
+            return self.snap_scroll(wheel_start);
         }
         let left = i as f64 * width;
         let right = left + width;
@@ -139,6 +178,12 @@ impl<K: Clone + Eq + Hash> Timeline<K> {
             let first = ((right - view) / width).ceil().max(0.0) * width;
             (first.min(left), left)
         };
+        if view >= width && wheel_start.is_some() {
+            let target = self.snap_target(width, self.scroll.offset().0, wheel_start);
+            if (first..=last).contains(&target) {
+                return self.snap_to(target);
+            }
+        }
         let nearest = self.snap_target(width, to.clamp(0.0, max), None);
         self.snap_to(nearest.clamp(first, last))
     }
