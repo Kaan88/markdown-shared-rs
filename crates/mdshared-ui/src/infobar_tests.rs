@@ -79,19 +79,21 @@ fn a_long_message_makes_the_bar_taller_and_a_narrow_one_taller_still() {
 }
 
 #[test]
-fn a_disabled_action_keeps_its_space_but_leaves_pointer_and_keyboard_targets() {
+fn disabling_the_right_action_preserves_layout_and_leaves_only_the_left_action_interactive() {
     let mut bar = sample().action(1, "Retry").action(2, "Details");
     let (mut bmp, mut gfx) = scratch();
     let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
     let rect = Rect::new(0.0, 0.0, 400.0, bar.height(&mut p, 400.0));
     let before = bar.parts(&mut p, rect);
-    let (id, _) = before.actions[0];
-    let (next, next_button) = before.actions[1];
+    let layout = bar.layout(&mut p, rect);
+    let (next, next_button) = before.actions[0];
+    let (id, button) = before.actions[1];
     assert!(bar.action_enabled(id));
     bar.set_action_enabled(id, false);
 
     assert_eq!(bar.height(&mut p, 400.0), rect.h);
-    let button = bar.layout(&mut p, rect).actions[0].1;
+    assert_eq!(bar.layout(&mut p, rect).actions, layout.actions);
+    assert_eq!(bar.parts(&mut p, rect).close, before.close);
     assert_eq!(bar.hit(&mut p, rect, button.cx(), button.cy()), None);
     assert!(
         !bar.action_enabled(id),
@@ -107,7 +109,6 @@ fn a_disabled_action_keeps_its_space_but_leaves_pointer_and_keyboard_targets() {
     bar.set_action_enabled(id, true);
     assert!(bar.action_enabled(id));
     assert_eq!(bar.parts(&mut p, rect), before);
-    let button = before.actions[0].1;
     assert_eq!(
         bar.hit(&mut p, rect, button.cx(), button.cy()),
         Some(Hit::Action(id))
@@ -115,7 +116,7 @@ fn a_disabled_action_keeps_its_space_but_leaves_pointer_and_keyboard_targets() {
 }
 
 #[test]
-fn a_disabled_action_draws_like_a_disabled_button_even_with_stale_input() {
+fn a_disabled_action_draws_the_disabled_frame_with_the_bar_font_even_with_stale_input() {
     let rect = Rect::new(10.0, 10.0, 400.0, 130.0);
     for pal in [&LIGHT, &DARK] {
         for kind in [
@@ -134,19 +135,10 @@ fn a_disabled_action_draws_like_a_disabled_button_even_with_stale_input() {
                 ..Look::default()
             };
             let expected = shot(pal, 430, 150, |p| {
-                let button = bar.layout(p, rect).actions[0].1;
+                let button = original.parts(p, rect).actions[0].1;
                 draw_infobar(p, pal, rect, &bare, None);
-                button::draw(
-                    p,
-                    pal,
-                    button,
-                    "Retry",
-                    button::Kind::Secondary,
-                    button::Look {
-                        disabled: true,
-                        ..button::Look::default()
-                    },
-                );
+                p.frame(button, button::RADIUS, pal.field, pal.line);
+                p.text_center(Face::Ui, 12.5, button, "Retry", pal.faint);
             });
             let actual = shot(pal, 430, 150, |p| {
                 draw_infobar_with(p, pal, rect, &bar, active)
@@ -177,13 +169,41 @@ fn a_long_disabled_label_has_room_for_the_face_the_button_draws() {
     let mut bar = bar;
     bar.set_action_enabled(1, false);
     let disabled = bar.layout(&mut p, rect).actions[0].1;
-    let label_width = p.measure(Face::Semibold, 13.0, &label);
-    assert!(
-        enabled.w < label_width,
-        "the old width would clip this label"
-    );
-    assert_eq!(disabled.w, (label_width + 2.0 * button::PAD).round());
-    assert_eq!(disabled.right(), enabled.right());
+    let label_width = p.measure(Face::Ui, 12.5, &label);
+    assert!(disabled.w > label_width);
+    assert_eq!(disabled, enabled);
+}
+
+#[test]
+fn disabling_an_action_keeps_a_title_that_just_fits_on_the_inline_row() {
+    let mut bar = InfoBar::new(Severity::Info, "W".repeat(28), "")
+        .action(1, "Retry")
+        .action(2, "Details")
+        .inline_actions(true);
+    let (mut bmp, mut gfx) = scratch();
+    let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
+    let title_width = p.measure(Face::Semibold, TITLE_TEXT, bar.title());
+    assert!(title_width >= MIN_INLINE_TEXT);
+    let width = title_width.ceil()
+        + PAD * 2.0
+        + ICON
+        + GAP * 3.0
+        + CLOSE_SIZE
+        + 4.0
+        + bar_button_w(&mut p, "Retry")
+        + bar_button_w(&mut p, "Details");
+    let height = bar.height(&mut p, width);
+    let rect = Rect::new(0.0, 0.0, width, height);
+    let before = bar.layout(&mut p, rect);
+    assert!(before.inline);
+    assert!(!bar.actions_inline(&mut p, Rect::new(0.0, 0.0, width - 1.0, height)));
+
+    bar.set_action_enabled(2, false);
+    let after = bar.layout(&mut p, rect);
+    assert!(after.inline);
+    assert_eq!(after.title, before.title);
+    assert_eq!(after.actions, before.actions);
+    assert_eq!(bar.height(&mut p, width), height);
 }
 
 #[test]
@@ -280,6 +300,40 @@ fn the_overflow_button_is_disabled_while_every_hidden_action_is_disabled() {
     );
     assert_eq!(bar.parts(&mut p, rect), original.parts(&mut p, rect));
     assert!(bar.overflow_menu(&mut p, rect).is_some());
+}
+
+#[test]
+fn action_enabled_reports_whether_saved_focus_can_open_overflow() {
+    let mut bar = overflowing();
+    assert!(bar.action_enabled(OVERFLOW_ID));
+    bar.set_action_enabled(3, false);
+    assert!(bar.action_enabled(OVERFLOW_ID));
+    bar.set_action_enabled(4, false);
+    assert!(!bar.action_enabled(OVERFLOW_ID));
+    bar.set_action_enabled(3, true);
+    assert!(bar.action_enabled(OVERFLOW_ID));
+    assert!(!bar.overflow_after(4).action_enabled(OVERFLOW_ID));
+}
+
+#[test]
+fn an_overflow_menu_item_with_the_overflow_id_keeps_its_own_state() {
+    let mut bar = sample()
+        .action_with(1, "Open", ActionKind::Accent)
+        .action_with(OVERFLOW_ID, "Retry", ActionKind::Secondary)
+        .action_with(3, "Details", ActionKind::Secondary);
+    assert!(bar.action_enabled(OVERFLOW_ID));
+    bar.set_action_enabled(OVERFLOW_ID, false);
+    assert!(!bar.action_enabled(OVERFLOW_ID));
+
+    let bar = bar.overflow_after(1);
+    assert!(bar.action_enabled(OVERFLOW_ID));
+    let (mut bmp, mut gfx) = scratch();
+    let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
+    let rect = Rect::new(0.0, 0.0, 460.0, 160.0);
+    let menu = bar.overflow_menu(&mut p, rect).unwrap();
+    assert_eq!(menu.items[0].id, OVERFLOW_ID);
+    assert!(!menu.items[0].enabled);
+    assert!(menu.items[1].enabled);
 }
 
 #[test]

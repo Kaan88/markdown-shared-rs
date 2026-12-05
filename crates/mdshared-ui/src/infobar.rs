@@ -56,7 +56,7 @@ use crate::focus::draw_ring;
 use crate::gfx::{Face, Painter, Rect, Rgb, mix, rgb};
 use crate::glyph;
 use crate::menu::{Item as MenuItem, Menu};
-use crate::notice::{bar_button, bar_button_w};
+use crate::notice::{BAR_BUTTON_TEXT, bar_button, bar_button_w};
 use crate::theme::Palette;
 use crate::tokens::{HIGH_CONTRAST_DARK, HIGH_CONTRAST_LIGHT};
 
@@ -92,7 +92,8 @@ pub const ACTION_H: f32 = 24.0;
 /// [`InfoBar::overflow_after`], in [`Parts::actions`] too. The button is told from the caller's
 /// actions by its place in the layout, not by this id: an action of the caller with the id
 /// `u32::MAX` is drawn and hit as any other (only the answer of [`InfoBar::hit`] is then the
-/// same number as the "..." button's).
+/// same number as the "..." button's). When a bar has an overflow button, querying this id
+/// with [`InfoBar::action_enabled`] checks the overflow button.
 pub const OVERFLOW_ID: u32 = u32::MAX;
 /// The width of the "..." button ([`InfoBar::overflow_after`]); its height is [`ACTION_H`].
 pub const OVERFLOW_W: f32 = 30.0;
@@ -334,9 +335,8 @@ impl InfoBar {
     }
 
     /// Sets whether an existing action can be used. Actions start enabled. A disabled action
-    /// stays visible and is measured and drawn in the disabled button style, without hover,
-    /// press or focus.
-    /// It is left out of [`Self::parts`] and [`Self::hit`], and any overflow menu item for it
+    /// keeps its position and size, and draws in the disabled style without hover, press or
+    /// focus. It is left out of [`Self::parts`] and [`Self::hit`], and any overflow menu item for it
     /// is disabled. An unknown id changes nothing. If actions share an id, this sets them all.
     pub fn set_action_enabled(&mut self, id: u32, enabled: bool) {
         if enabled {
@@ -348,8 +348,12 @@ impl InfoBar {
 
     /// Whether an action with this id exists and is enabled. Check this before invoking an
     /// action from saved keyboard focus or a held press, since it may have become disabled.
-    /// This checks the app's actions, including any in the overflow menu.
+    /// If the bar has an overflow button, [`OVERFLOW_ID`] checks that button, which is enabled
+    /// when at least one hidden action is enabled. Otherwise the id checks an app's action.
     pub fn action_enabled(&self, id: u32) -> bool {
+        if id == OVERFLOW_ID && !self.overflowed().is_empty() {
+            return self.overflow_enabled();
+        }
         !self.disabled_actions.contains(&id) && self.actions.iter().any(|a| a.id == id)
     }
 
@@ -414,7 +418,9 @@ impl InfoBar {
         let button = l.overflow_button()?.1;
         let items = hidden
             .iter()
-            .map(|a| MenuItem::new(a.id, a.label.clone()).enabled(self.action_enabled(a.id)))
+            .map(|a| {
+                MenuItem::new(a.id, a.label.clone()).enabled(!self.disabled_actions.contains(&a.id))
+            })
             .collect();
         Some(Menu::new(items, button.x, button.bottom(), false).around(button))
     }
@@ -605,15 +611,7 @@ impl InfoBar {
         };
         let mut buttons: Vec<(u32, f32)> = self.actions[..shown]
             .iter()
-            .map(|a| {
-                let width = if self.disabled_actions.contains(&a.id) {
-                    // The disabled button draws in the same semibold face as a primary button.
-                    button::width(p, &a.label, button::Kind::Primary)
-                } else {
-                    bar_button_w(p, &a.label)
-                };
-                (a.id, width)
-            })
+            .map(|a| (a.id, bar_button_w(p, &a.label)))
             .collect();
         if shown < self.actions.len() {
             buttons.push((OVERFLOW_ID, OVERFLOW_W));
@@ -1006,14 +1004,11 @@ pub fn draw_infobar_with(p: &mut Painter, pal: &Palette, rect: Rect, bar: &InfoB
     };
     for (k, (action, (_, button))) in bar.actions.iter().zip(l.app_buttons()).enumerate() {
         if bar.disabled_actions.contains(&action.id) {
-            button::draw(
-                p,
-                pal,
-                *button,
-                &action.label,
-                button::Kind::Secondary,
-                disabled,
-            );
+            if let (Some(_), ink) =
+                button::draw_box(p, pal, *button, button::Kind::Secondary, disabled)
+            {
+                p.text_center(Face::Ui, BAR_BUTTON_TEXT, *button, &action.label, ink);
+            }
             continue;
         }
         let id = Some(Hit::Action(action.id));
@@ -1027,7 +1022,7 @@ pub fn draw_infobar_with(p: &mut Painter, pal: &Palette, rect: Rect, bar: &InfoB
                     let lift = if pressed { CLOSE_PRESS } else { CLOSE_HOVER };
                     p.rbox(*button, BUTTON_RADIUS, mix(colors.fill, pal.text, lift));
                 }
-                p.text_center(Face::Ui, 12.5, *button, &action.label, pal.text);
+                p.text_center(Face::Ui, BAR_BUTTON_TEXT, *button, &action.label, pal.text);
             }
             kind => {
                 bar_button(
@@ -1058,14 +1053,7 @@ pub fn draw_infobar_with(p: &mut Painter, pal: &Palette, rect: Rect, bar: &InfoB
             p.rbox(button, BUTTON_RADIUS, mix(pal.bar, pal.text, lift));
             pal.text
         } else {
-            let (_, ink) = button::draw_box_corners(
-                p,
-                pal,
-                button,
-                button::Kind::Secondary,
-                disabled,
-                button::Corners::ALL,
-            );
+            let (_, ink) = button::draw_box(p, pal, button, button::Kind::Secondary, disabled);
             ink
         };
         p.icon(glyph::MORE, 16.0, button.cx(), button.cy(), ink);
