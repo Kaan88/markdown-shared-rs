@@ -520,14 +520,18 @@ impl<K: Clone + Eq + Hash> Timeline<K> {
             self.fresh = true;
         }
         self.points = points;
-        let settle_wheel = self.set_selected(selected) && self.wheel_start.take().is_some();
+        let wheel_start = if self.set_selected(selected) {
+            self.wheel_start.take()
+        } else {
+            None
+        };
         self.hover = Hit::Nothing;
         self.update_scroll_content();
         if !keep_press {
             self.cancel();
         }
-        if settle_wheel {
-            self.snap_scroll(None);
+        if let Some(start) = wheel_start {
+            self.snap_scroll((!lost).then_some(start));
         }
         self.record_scroll(before);
         lost
@@ -555,15 +559,16 @@ impl<K: Clone + Eq + Hash> Timeline<K> {
 
     /// Selects point `i` and brings it into view (as far as the last layout knows the width).
     /// Returns whether the selection changed; `false` for an index past the last point.
-    /// A reveal that moves, or ends a pending wheel gesture, uses the nearest resting place
-    /// that keeps the point in view when snapping is on. An unknown point settles a pending
-    /// wheel gesture at the nearest edge. Use [`Self::take_scrolled`] to tell if it moved.
+    /// With snapping enabled, revealing a different point settles at a resting place that
+    /// keeps it in view. Selecting the same point again or asking for an unknown point ends
+    /// a pending wheel gesture as [`Self::finish_wheel`] does. With snapping on, use
+    /// [`Self::take_scrolled`] to tell whether the call moved the strip.
     pub fn select(&mut self, i: usize) -> bool {
         let before = self.scroll.offset().0;
         let changed = if i < self.points.len() {
             self.select_with(self.current_rows(), i).0
         } else {
-            self.snap_pending_wheel();
+            self.finish_wheel();
             false
         };
         self.record_scroll(before);
@@ -573,7 +578,8 @@ impl<K: Clone + Eq + Hash> Timeline<K> {
     /// Selects the point with `key` and brings it into view, for a list the application shows
     /// beside the strip, or a new list of the same points. Returns whether there is such a
     /// point; the key of the first one counts when keys repeat. Finishes a pending wheel
-    /// gesture as [`Self::select`] does, and reports scrolling through [`Self::take_scrolled`].
+    /// gesture as [`Self::select`] does. When snapping is on, [`Self::take_scrolled`] reports
+    /// whether the call moved the strip.
     pub fn select_key(&mut self, key: &K) -> bool {
         match self.points.iter().position(|p| &p.key == key) {
             Some(i) => {
@@ -582,7 +588,7 @@ impl<K: Clone + Eq + Hash> Timeline<K> {
             }
             None => {
                 let before = self.scroll.offset().0;
-                self.snap_pending_wheel();
+                self.finish_wheel();
                 self.record_scroll(before);
                 false
             }
@@ -656,9 +662,9 @@ impl<K: Clone + Eq + Hash> Timeline<K> {
     /// ([`fluent::MOVE_LARGE`]). Under reduced motion the shown offset is always the target.
     /// Draw and hit-test the layout this returns. The caller keeps its animator's frames
     /// (`begin_frame`, `end_frame`) and asks for the next frame while it says so.
-    /// With snapping enabled, a wheel turn during a glide moves the target and the drawing
-    /// continues from the last shown offset. A new pan during a snap glide starts from the
-    /// last shown offset and then follows the pointer.
+    /// With snapping enabled, the first delta of a wheel gesture during a glide retargets it
+    /// from the last shown offset. Further deltas in that gesture follow the target directly.
+    /// A new pan during a snap glide starts from the last shown offset and follows the pointer.
     pub fn glided(&self, layout: Layout, anim: &mut Animator, id: impl AsId) -> Layout {
         let id = id.as_id();
         let restart = if self.snap_to_columns {
@@ -709,10 +715,10 @@ impl<K: Clone + Eq + Hash> Timeline<K> {
     /// bare strip, arms a pan. Returns what was hit, for the caller to take the focus on; a
     /// press on a disabled button is still [`Hit::Earlier`] or [`Hit::Later`], and does nothing
     /// when it is released. A press that replaces a held pan cancels it before arming the
-    /// new press. Use [`Self::take_scrolled`] to tell whether it snapped the strip.
+    /// new press. With snapping on, the new press tests the strip after the snap, and
+    /// [`Self::take_scrolled`] reports whether the snap moved the strip.
     pub fn press(&mut self, layout: &Layout, x: f32, y: f32) -> Hit {
         let before = self.scroll.offset().0;
-        let hit = layout.hit(x, y);
         let was_panning = self.snap_to_columns && self.panning();
         self.cancel();
         let pan_offset = if was_panning {
@@ -720,6 +726,15 @@ impl<K: Clone + Eq + Hash> Timeline<K> {
         } else {
             f64::from(layout.offset)
         };
+        let mut layout = *layout;
+        if was_panning && before != pan_offset {
+            // Show the snapped position immediately so the new press and its release
+            // see the same column, including when the caller draws through glided.
+            layout.shown = pan_offset as f32;
+            self.glide = false;
+            self.snap_motion.active = false;
+        }
+        let hit = layout.hit(x, y);
         match hit {
             Hit::Point(i) => {
                 self.drag.press(x, y, i, layout.parts(i).column);
@@ -734,7 +749,7 @@ impl<K: Clone + Eq + Hash> Timeline<K> {
             Hit::Earlier | Hit::Later => self.pressed = hit,
             _ => {}
         }
-        self.hover = hovering(layout, hit);
+        self.hover = hovering(&layout, hit);
         self.record_scroll(before);
         hit
     }
@@ -781,11 +796,12 @@ impl<K: Clone + Eq + Hash> Timeline<K> {
     }
 
     /// The button went up at `x, y`. A press that never passed the threshold and is released on
-    /// the column it began on selects that point ([`Outcome::Selected`], or
-    /// [`Outcome::Handled`] when it was selected already); released on another column or off
-    /// the strip, it selects nothing. A click that changes the selection ends any pending
-    /// wheel gesture as [`Self::select`] does. A pan ends with no selection change. If the strip snaps
-    /// to a column edge, it returns [`Outcome::Scrolled`]. A press on Earlier or Later
+    /// the column it began on selects that point ([`Outcome::Selected`]); released on
+    /// another column or off the strip, it selects nothing. A click on the same column ends a
+    /// pending wheel gesture as [`Self::select`] does. When the point was already selected,
+    /// the result is [`Outcome::Scrolled`] if the offset moved and [`Outcome::Handled`] otherwise.
+    /// A pan keeps the selection and returns [`Outcome::Scrolled`] when the strip snaps to an
+    /// edge. A press on Earlier or Later
     /// released on the same button pages the strip ([`Outcome::Scrolled`]), or
     /// [`Outcome::Handled`] when the button is disabled. With no press held it is
     /// [`Outcome::Unused`].
@@ -801,6 +817,8 @@ impl<K: Clone + Eq + Hash> Timeline<K> {
                             self.reveal(source);
                         }
                         Outcome::Selected
+                    } else if self.finish_wheel() {
+                        Outcome::Scrolled
                     } else {
                         Outcome::Handled
                     }
@@ -887,11 +905,16 @@ impl<K: Clone + Eq + Hash> Timeline<K> {
     /// A wheel turn, `(across, down)` as the host gives it: a notch down scrolls the strip
     /// along, as a sideways turn does. Returns whether the strip moved. With snapping enabled,
     /// pass all the deltas in a gesture here and then call [`finish_wheel`](Self::finish_wheel).
-    /// With snapping enabled, the deltas move a glide's target so each notch can advance
-    /// from the preceding target. The drawing glides from the last shown offset.
+    /// With snapping enabled, each notch moves the target of an active glide and continues
+    /// from the last shown offset. If another delta arrives before the gesture ends, the
+    /// drawing follows the target directly so a stream of input can keep it moving.
     pub fn wheel(&mut self, across: f64, down: f64) -> bool {
         let before = self.scroll.offset().0;
-        let shown = self.shown_while_gliding();
+        let shown = if self.wheel_start.is_none() {
+            self.shown_while_gliding()
+        } else {
+            None
+        };
         let moved = self.scroll.wheel(across, down, true);
         if moved {
             self.glide = shown.is_some();
@@ -915,7 +938,7 @@ impl<K: Clone + Eq + Hash> Timeline<K> {
     ///
     /// Returns `false` if snapping is off or there is no wheel movement to finish. A pan or
     /// another scroll such as a page supersedes pending wheel movement. Handled navigation,
-    /// explicit selection and a click that changes the selection end it as in [`Self::select`].
+    /// explicit selection and selection clicks end it as in [`Self::select`].
     pub fn finish_wheel(&mut self) -> bool {
         let Some(start) = self.wheel_start.take() else {
             return false;
@@ -964,26 +987,6 @@ impl<K: Clone + Eq + Hash> Timeline<K> {
             self.wheel_start = None;
         }
         moved
-    }
-
-    fn select_with(&mut self, rows: Rows, i: usize) -> (bool, bool) {
-        let changed = self.set_selected(Some(i));
-        let moved = self.reveal_with(rows, i);
-        (changed, moved)
-    }
-
-    /// Brings column `i` wholly into view using the current scroll geometry.
-    fn reveal(&mut self, i: usize) {
-        self.reveal_with(self.current_rows(), i);
-    }
-
-    fn current_rows(&self) -> Rows {
-        Rows {
-            row_h: self.column_w,
-            view: self.scroll.view().0 as f32,
-            count: self.points.len(),
-            scroll: self.scroll.offset().0 as f32,
-        }
     }
 }
 
