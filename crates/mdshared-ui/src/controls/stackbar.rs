@@ -156,8 +156,12 @@ impl StackLook {
     /// supplied rectangle's top edge and limited by its height. Use 4.0 for a compact bar.
     /// A nonpositive or nonfinite height restores the default of using the rectangle's height.
     /// An invalid rectangle gives no drawing or part rectangles.
-    pub fn height(mut self, height: f32) -> StackLook {
-        self.height = (height.is_finite() && height > 0.0).then_some(height);
+    pub const fn height(mut self, height: f32) -> StackLook {
+        self.height = if height.is_finite() && height > 0.0 {
+            Some(height)
+        } else {
+            None
+        };
         self
     }
 

@@ -303,7 +303,10 @@ fn the_bars_outer_ends_are_round_and_the_edges_between_parts_are_square() {
 fn a_four_dip_bar_has_that_height_in_its_pixels_and_part_rects_at_three_scales() {
     let r = Rect::new(10.0, 10.0, 60.0, 8.0);
     let parts = [Part::new(1.0, SAFE, "Safe", "")];
-    let look = StackLook::default().height(4.0);
+    const fn compact(look: StackLook) -> StackLook {
+        look.height(4.0)
+    }
+    let look = compact(StackLook::default());
     for scale in [1.0, 1.5, 2.0] {
         let bmp = canvas(160, 60, scale, &LIGHT, |p| {
             draw_with(p, &LIGHT, r, &parts, &look)

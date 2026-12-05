@@ -8,6 +8,8 @@ use crate::theme::Palette;
 use mdshared_app::relaunch::RESTART;
 use mdshared_app::updater::{App, GO, Stage, Updates};
 
+pub(crate) const BAR_BUTTON_TEXT: f32 = 12.5;
+
 /// A text button on a bar, its left edge at `x` and centred on `cy`: quiet until hovered, or
 /// filled with the accent when `primary`. Returns its rectangle.
 #[allow(clippy::too_many_arguments)] // a bar-button call: position, label and state flags
@@ -39,13 +41,13 @@ pub fn bar_button(
         (mix(pal.bar, pal.text, lift), pal.text)
     };
     p.rbox(b, 5.0, fill);
-    p.text_center(Face::Ui, 12.5, b, label, text);
+    p.text_center(Face::Ui, BAR_BUTTON_TEXT, b, label, text);
     b
 }
 
 /// The width [`bar_button`] gives `label`.
 pub fn bar_button_w(p: &mut Painter, label: &str) -> f32 {
-    (p.measure(Face::Ui, 12.5, label) + 22.0).round()
+    (p.measure(Face::Ui, BAR_BUTTON_TEXT, label) + 22.0).round()
 }
 
 /// Which of the update bar's controls the pointer is over or holds down.
