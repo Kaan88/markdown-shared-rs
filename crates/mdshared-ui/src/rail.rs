@@ -23,7 +23,9 @@
 //! when Tab leaves it calls `focus(None)`. Until then Enter and Space answer
 //! [`Outcome::Ignored`].
 //!
-//! [`Rail::draw`] draws the rows in the palette passed in. The selected row has the palette's
+//! [`Rail::draw`] paints the requested background and draws the rows in the palette passed in.
+//! [`Rail::draw_rows`] draws only the rows over a background painted by the caller.
+//! The selected row has the palette's
 //! `on` fill ([`tokens::selected`], which gives the accent under a high-contrast palette; set
 //! [`Look::high_contrast`] when the palette is the system's contrast theme), a
 //! 3 DIP accent rule at its leading edge and the semibold face; a row under the pointer or held
@@ -890,7 +892,8 @@ impl Rail {
     /// Set [`Look::background`] to describe the ground across `area`, such as a [`Background::Wash`]
     /// with the colours at its top and bottom. The rail uses that ground and each row's fill to
     /// choose muted ink when [`Look::muted_floor`] is set. [`Background::None`] uses the palette's
-    /// `title` colour for this calculation.
+    /// `title` colour for this calculation: muted ink is lifted against `pal.title`. An app
+    /// that paints its own wash must describe it in `Look::background`.
     pub fn draw_rows(&self, p: &mut Painter, pal: &Palette, area: Rect, look: &Look) {
         self.draw_impl(p, pal, area, look, false);
     }

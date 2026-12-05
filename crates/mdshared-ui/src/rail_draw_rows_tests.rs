@@ -94,7 +94,7 @@ fn drawing_rows_leaves_the_callers_wash_in_the_padding_and_between_rows() {
         ),
         Rect::new(AREA.x, rows[2].bottom(), AREA.w, look.gap),
     ];
-    for scale in SCALES {
+    for scale in [1.0, 1.25, 1.5] {
         let before = render(scale, paint);
         let after = render(scale, |p| {
             paint(p);
@@ -111,6 +111,32 @@ fn drawing_rows_leaves_the_callers_wash_in_the_padding_and_between_rows() {
             Rail::new(Vec::new()).draw_rows(p, &PAL, AREA, &look);
         });
         assert!(before.pixels == empty.pixels, "empty, x{scale}");
+    }
+}
+
+#[test]
+fn an_empty_rail_with_a_collapse_row_draws_only_that_row() {
+    let rail = Rail::new(Vec::new()).collapse_row("Collapse", "Expand");
+    let look = wash_look();
+    let row = rail.layout(AREA, &look)[0];
+    for scale in [1.0, 1.25, 1.5] {
+        let before = render(scale, paint_wash);
+        let after = render(scale, |p| {
+            paint_wash(p);
+            rail.draw_rows(p, &PAL, AREA, &look);
+        });
+        assert!(
+            !same_region(&before, &after, scale, row),
+            "collapse row x{scale}"
+        );
+        let mut expected = before.pixels.clone();
+        let device = |v: f32| (v * scale).round() as usize;
+        for y in device(row.y)..device(row.bottom()) {
+            let start = 4 * (y * before.width as usize + device(row.x));
+            let end = 4 * (y * before.width as usize + device(row.right()));
+            expected[start..end].copy_from_slice(&after.pixels[start..end]);
+        }
+        assert!(expected == after.pixels, "outside collapse row x{scale}");
     }
 }
 
