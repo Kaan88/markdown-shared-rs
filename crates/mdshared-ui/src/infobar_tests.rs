@@ -116,6 +116,101 @@ fn disabling_the_right_action_preserves_layout_and_leaves_only_the_left_action_i
 }
 
 #[test]
+fn a_disabled_inline_action_keeps_its_button_rectangle() {
+    let mut bar = InfoBar::new(Severity::Info, "Title", "")
+        .action(1, "Retry")
+        .action(2, "Details")
+        .inline_actions(true);
+    let (mut bmp, mut gfx) = scratch();
+    let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
+    let rect = Rect::new(10.0, 20.0, 460.0, bar.height(&mut p, 460.0));
+    assert!(bar.actions_inline(&mut p, rect));
+    let button = bar.parts(&mut p, rect).actions[1].1;
+    assert_eq!(bar.action_rect(&mut p, rect, 2), Some(button));
+
+    bar.set_action_enabled(2, false);
+    assert_eq!(bar.action_rect(&mut p, rect, 2), Some(button));
+    assert_eq!(bar.hit(&mut p, rect, button.cx(), button.cy()), None);
+    assert_eq!(bar.action_rect(&mut p, rect, 99), None);
+    assert_eq!(bar.action_rect(&mut p, rect, OVERFLOW_ID), None);
+}
+
+#[test]
+fn an_overflowed_bar_reports_disabled_visible_buttons_but_has_no_rect_for_hidden_actions() {
+    let mut bar = overflowing();
+    let (mut bmp, mut gfx) = scratch();
+    let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
+    let rect = Rect::new(10.0, 20.0, 460.0, bar.height(&mut p, 460.0));
+    let parts = bar.parts(&mut p, rect);
+    let button = parts.actions[1].1;
+    let dots = parts.actions[2].1;
+    assert_eq!(bar.action_rect(&mut p, rect, 2), Some(button));
+    assert_eq!(bar.action_rect(&mut p, rect, 3), None);
+    assert!(bar.action_enabled(OVERFLOW_ID));
+    assert_eq!(bar.action_rect(&mut p, rect, OVERFLOW_ID), Some(dots));
+
+    bar.set_action_enabled(2, false);
+    bar.set_action_enabled(3, false);
+    bar.set_action_enabled(4, false);
+    assert_eq!(bar.action_rect(&mut p, rect, 2), Some(button));
+    assert_eq!(bar.hit(&mut p, rect, button.cx(), button.cy()), None);
+    assert_eq!(bar.action_rect(&mut p, rect, 3), None);
+    assert!(!bar.action_enabled(OVERFLOW_ID));
+    assert_eq!(bar.action_rect(&mut p, rect, OVERFLOW_ID), Some(dots));
+    assert_eq!(bar.hit(&mut p, rect, dots.cx(), dots.cy()), None);
+}
+
+#[test]
+fn the_overflow_id_names_the_dots_button_when_present_and_an_app_action_otherwise() {
+    let bar = sample().action(OVERFLOW_ID, "Retry").action(2, "Details");
+    let (mut bmp, mut gfx) = scratch();
+    let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
+    let rect = Rect::new(10.0, 20.0, 460.0, bar.height(&mut p, 460.0));
+    let retry = bar.parts(&mut p, rect).actions[0].1;
+    assert_eq!(bar.action_rect(&mut p, rect, OVERFLOW_ID), Some(retry));
+
+    let mut bar = bar.overflow_after(1);
+    let dots = bar.parts(&mut p, rect).actions[1].1;
+    assert_eq!(bar.action_rect(&mut p, rect, OVERFLOW_ID), Some(dots));
+    bar.set_action_enabled(2, false);
+    assert!(!bar.action_enabled(OVERFLOW_ID));
+    assert_eq!(bar.action_rect(&mut p, rect, OVERFLOW_ID), Some(dots));
+}
+
+#[test]
+fn at_one_and_a_half_scale_an_action_rectangle_matches_parts_and_hits_at_its_centre() {
+    let bar = sample().action(7, "Retry");
+    let (mut bmp, mut gfx) = scratch();
+    let mut p = Painter::new(&mut bmp, &mut gfx, 1.5);
+    let rect = Rect::new(10.25, 20.5, 460.0, bar.height(&mut p, 460.0));
+    let button = bar.action_rect(&mut p, rect, 7).unwrap();
+
+    assert_eq!(bar.parts(&mut p, rect).actions, vec![(7, button)]);
+    assert_eq!(
+        bar.hit(&mut p, rect, button.cx(), button.cy()),
+        Some(Hit::Action(7))
+    );
+}
+
+#[test]
+fn shared_action_ids_return_the_first_button_even_when_it_is_disabled() {
+    let mut bar = sample().action(7, "Retry").action(7, "Details");
+    let (mut bmp, mut gfx) = scratch();
+    let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
+    let rect = Rect::new(10.0, 20.0, 460.0, bar.height(&mut p, 460.0));
+    let parts = bar.parts(&mut p, rect);
+    let [(7, first), (7, second)] = parts.actions.as_slice() else {
+        panic!("expected two buttons sharing id 7");
+    };
+    assert!(first.right() < second.x);
+    assert_eq!(bar.action_rect(&mut p, rect, 7), Some(*first));
+
+    bar.set_action_enabled(7, false);
+    assert!(bar.parts(&mut p, rect).actions.is_empty());
+    assert_eq!(bar.action_rect(&mut p, rect, 7), Some(*first));
+}
+
+#[test]
 fn a_disabled_action_draws_the_disabled_frame_with_the_bar_font_even_with_stale_input() {
     let rect = Rect::new(10.0, 10.0, 400.0, 130.0);
     for pal in [&LIGHT, &DARK] {
@@ -1219,6 +1314,7 @@ fn up_to_six_kinded_actions_wrap_into_right_aligned_rows_inside_the_bar() {
         let parts = bar.parts(&mut p, rect);
         assert_eq!(parts.actions.len(), MAX_KIND_ACTIONS);
         for (i, (id, a)) in parts.actions.iter().enumerate() {
+            assert_eq!(bar.action_rect(&mut p, rect, *id), Some(*a));
             assert!(a.x >= rect.x + PAD - 0.01 && a.right() <= rect.right() - PAD + 0.01);
             assert!(
                 a.bottom() <= rect.bottom() - PAD + 0.01,
@@ -1248,6 +1344,10 @@ fn up_to_six_kinded_actions_wrap_into_right_aligned_rows_inside_the_bar() {
         }
         if w < 400.0 {
             assert!(rows.len() > 1, "six actions in one row at {w}");
+            let &(id, last) = parts.actions.last().unwrap();
+            let mut disabled = bar.clone();
+            disabled.set_action_enabled(id, false);
+            assert_eq!(disabled.action_rect(&mut p, rect, id), Some(last));
         }
     }
 }
@@ -2035,7 +2135,7 @@ fn remote_images() -> InfoBar {
 fn side_actions_sit_beside_a_wrapped_message_centred_on_it_and_left_of_the_close_button() {
     let (mut bmp, mut gfx) = scratch();
     let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
-    let side = remote_images().side_actions(true);
+    let mut side = remote_images().side_actions(true);
     let below = remote_images();
     let w = 760.0;
     let r = Rect::new(10.0, 20.0, w, side.height(&mut p, w));
@@ -2070,7 +2170,39 @@ fn side_actions_sit_beside_a_wrapped_message_centred_on_it_and_left_of_the_close
     for (id, a) in &parts.actions {
         assert!(a.bottom() <= r.bottom() - PAD + 0.01, "inside the card");
         assert_eq!(side.hit(&mut p, r, a.cx(), a.cy()), Some(Hit::Action(*id)));
+        assert_eq!(side.action_rect(&mut p, r, *id), Some(*a));
     }
+    let (id, button) = parts.actions[0];
+    side.set_action_enabled(id, false);
+    assert!(side.actions_beside(&mut p, r));
+    assert_eq!(side.action_rect(&mut p, r, id), Some(button));
+}
+
+#[test]
+fn a_side_action_rectangle_follows_the_bottom_row_when_the_side_column_would_be_taller() {
+    let mut bar = InfoBar::new(Severity::Warning, "Remote images", "Warning ".repeat(128))
+        .action_with(1, "Load images", ActionKind::Secondary)
+        .action_with(2, "Always for this sender", ActionKind::Subtle)
+        .side_actions(true);
+    let (mut bmp, mut gfx) = scratch();
+    let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
+    let button_widths: f32 = bar
+        .actions()
+        .iter()
+        .map(|action| bar_button_w(&mut p, &action.label))
+        .sum();
+    let width = 300.0 + button_widths;
+    let rect = Rect::new(10.0, 20.0, width, bar.height(&mut p, width));
+    let beside = bar.layout_with(&mut p, rect, true);
+    assert!(beside.side && beside.height > rect.h);
+    assert!(!bar.actions_beside(&mut p, rect));
+    let bottom_row = bar.layout_with(&mut p, rect, false);
+    let (id, button) = bottom_row.actions[0];
+    assert!(button.y > bottom_row.message.bottom());
+    assert_eq!(bar.action_rect(&mut p, rect, id), Some(button));
+
+    bar.set_action_enabled(id, false);
+    assert_eq!(bar.action_rect(&mut p, rect, id), Some(button));
 }
 
 #[test]
