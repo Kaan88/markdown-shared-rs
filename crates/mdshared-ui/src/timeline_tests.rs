@@ -853,6 +853,33 @@ fn each_small_wheel_notch_advances_a_column_even_when_finished_separately() {
 }
 
 #[test]
+fn wheel_jitter_snaps_back_to_the_starting_edge() {
+    let (mut tl, _, area) = setup(20, 4.0 * MIN_COLUMN);
+    tl = tl.snap_to_columns(true);
+    tl.scroll.scroll_to((236.0, 0.0));
+    for delta in [1.0, -1.0, 11.0, -11.0] {
+        assert!(tl.wheel(0.0, delta));
+        assert_eq!(tl.layout(area).offset, 236.0 - delta as f32);
+        assert!(tl.finish_wheel());
+        assert_eq!(tl.layout(area).offset, 236.0);
+    }
+}
+
+#[test]
+fn a_wheel_reversal_with_small_net_movement_snaps_back_to_the_starting_edge() {
+    let (mut tl, _, area) = setup(20, 4.0 * MIN_COLUMN);
+    tl = tl.snap_to_columns(true);
+    tl.scroll.scroll_to((236.0, 0.0));
+    for direction in [-1.0, 1.0] {
+        assert!(tl.wheel(0.0, -100.0 * direction));
+        assert!(tl.wheel(0.0, 95.0 * direction));
+        assert_eq!(tl.layout(area).offset, 236.0 + 5.0 * direction as f32);
+        assert!(tl.finish_wheel());
+        assert_eq!(tl.layout(area).offset, 236.0);
+    }
+}
+
+#[test]
 fn cancelling_a_pan_snaps_only_when_enabled_and_keeps_the_selection() {
     for (enabled, after) in [(true, 708.0), (false, 750.0)] {
         let (mut tl, l, area) = panned();
@@ -894,6 +921,45 @@ fn changing_the_selection_clears_a_pending_wheel_snap_even_when_reveal_does_not_
         let l = tl.layout(area);
         assert_eq!(l.offset, 17.0);
         assert!(whole(&l, 1));
+    }
+}
+
+#[test]
+fn an_unused_key_keeps_a_pending_wheel_snap_but_right_at_the_end_clears_it() {
+    let (mut tl, l, area) = setup(6, 220.0);
+    tl = tl.snap_to_columns(true);
+    assert!(tl.select(5));
+    tl.scroll.scroll_to((f64::from(l.max_offset) - 12.0, 0.0));
+    assert!(tl.wheel(0.0, -12.0));
+    let l = tl.layout(area);
+    assert_eq!(tl.key(&l, KeyName::Up, NONE), Outcome::Unused);
+    assert!(
+        tl.wheel_start.is_some(),
+        "the unsupported key leaves the gesture active"
+    );
+    assert_eq!(tl.key(&l, KeyName::Right, NONE), Outcome::Handled);
+    assert_eq!(tl.layout(area).offset, l.max_offset);
+    assert!(tl.wheel_start.is_none(), "the handled key ends the gesture");
+}
+
+#[test]
+fn selecting_the_same_point_clears_a_pending_wheel_snap_even_when_reveal_does_not_scroll() {
+    for select in [
+        (|tl: &mut Timeline<u32>| assert!(!tl.select(1))) as fn(&mut Timeline<u32>),
+        |tl| assert!(tl.select_key(&1)),
+    ] {
+        let (mut tl, _, area) = setup(20, 220.0);
+        tl = tl.snap_to_columns(true);
+        assert!(tl.select(0));
+        assert!(tl.select(1));
+        assert!(tl.wheel(0.0, -1.0));
+        let l = tl.layout(area);
+        assert_eq!(l.offset, 17.0);
+        assert!(whole(&l, 1));
+        select(&mut tl);
+        assert_eq!(tl.scroll_area().offset().0, 17.0);
+        assert!(!tl.finish_wheel());
+        assert!(whole(&tl.layout(area), 1));
     }
 }
 

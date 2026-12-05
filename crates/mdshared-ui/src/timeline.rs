@@ -448,8 +448,9 @@ impl<K: Clone + Eq + Hash> Timeline<K> {
     /// nearest column's left edge or at the scroll limit, whichever is closer. The scroll
     /// limit is a resting place even when the strip's width leaves a partial column. Exactly
     /// halfway between two resting places, the strip settles towards the newer points. If the
-    /// nearest place is where the wheel gesture started, a net movement advances to the next
-    /// resting place in that direction.
+    /// nearest place is where the wheel gesture started, a net movement of at least 8 logical
+    /// pixels or a tenth of a column width, whichever is larger, advances to the next resting
+    /// place in that direction.
     ///
     /// Snapping is off by default. [`glided`](Self::glided) animates the move with the same
     /// motion as a page. Without it, the strip moves to the edge at once.
@@ -537,7 +538,9 @@ impl<K: Clone + Eq + Hash> Timeline<K> {
 
     /// Selects point `i` and brings it into view (as far as the last layout knows the width).
     /// Returns whether the selection changed; `false` for an index past the last point.
+    /// Clears any pending wheel snap.
     pub fn select(&mut self, i: usize) -> bool {
+        self.wheel_start = None;
         if i >= self.points.len() {
             return false;
         }
@@ -548,14 +551,17 @@ impl<K: Clone + Eq + Hash> Timeline<K> {
 
     /// Selects the point with `key` and brings it into view, for a list the application shows
     /// beside the strip, or a new list of the same points. Returns whether there is such a
-    /// point; the key of the first one counts when keys repeat.
+    /// point; the key of the first one counts when keys repeat. Clears any pending wheel snap.
     pub fn select_key(&mut self, key: &K) -> bool {
         match self.points.iter().position(|p| &p.key == key) {
             Some(i) => {
                 self.select(i);
                 true
             }
-            None => false,
+            None => {
+                self.wheel_start = None;
+                false
+            }
         }
     }
 
@@ -788,7 +794,7 @@ impl<K: Clone + Eq + Hash> Timeline<K> {
     /// With no selection the first of these selects the first or the last point as
     /// [`Rows::nav`] says. The selection stops at the ends ([`Outcome::Handled`]). A key with
     /// Ctrl, Alt or Control held, Up, Down and every other key are [`Outcome::Unused`], and so
-    /// is every key with no points.
+    /// is every key with no points. A key the timeline handles clears any pending wheel snap.
     pub fn key(&mut self, layout: &Layout, key: KeyName, mods: Mods) -> Outcome {
         if mods.ctrl || mods.alt || mods.control || self.points.is_empty() {
             return Outcome::Unused;
@@ -808,6 +814,7 @@ impl<K: Clone + Eq + Hash> Timeline<K> {
         let Some(to) = rows.nav(self.selected, nav) else {
             return Outcome::Unused;
         };
+        self.wheel_start = None;
         let changed = self.set_selected(Some(to));
         let moved = self.reveal_with(rows, to);
         if changed {
@@ -838,10 +845,12 @@ impl<K: Clone + Eq + Hash> Timeline<K> {
     /// source reports the end of scrolling, or after a short idle period measured by the
     /// caller, for example 120 ms after the last wheel event. The timeline receives only the
     /// deltas and keeps no timer. A discrete wheel can pass its usual deltas and finish each
-    /// notch, because a short movement that would snap back instead advances in its direction.
+    /// notch. See [`snap_to_columns`](Self::snap_to_columns) for the minimum net movement that
+    /// advances from the starting edge.
     ///
     /// Returns `false` if snapping is off or there is no wheel movement to finish. A pan, a
-    /// selection change, or another scroll such as a page supersedes pending wheel movement.
+    /// handled navigation key, a call to [`select`](Self::select) or [`select_key`](Self::select_key),
+    /// a selection change, or another scroll such as a page supersedes pending wheel movement.
     pub fn finish_wheel(&mut self) -> bool {
         let Some(start) = self.wheel_start.take() else {
             return false;
@@ -862,8 +871,10 @@ impl<K: Clone + Eq + Hash> Timeline<K> {
         } else {
             upper
         };
-        let target = if wheel_start == Some(nearest) && offset != nearest {
-            if offset > nearest { upper } else { lower }
+        let movement = offset - nearest;
+        let threshold = (width / 10.0).max(8.0);
+        let target = if wheel_start == Some(nearest) && movement.abs() >= threshold {
+            if movement > 0.0 { upper } else { lower }
         } else {
             nearest
         };
