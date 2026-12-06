@@ -335,6 +335,8 @@ const NAV_W: f32 = 176.0;
 const NAV_ITEM: f32 = 34.0;
 const BODY_TOP: f32 = DIALOG_PAD + 36.0;
 const MAX_CARD_H: f32 = 640.0;
+/// Keep paged dialogs steady when moving between short and long groups.
+const PAGE_CARD_H: f32 = 500.0;
 /// The single-page form's headings are tighter and its card may be a little taller, so a form of
 /// a dozen rows needs no scrolling in an ordinary window.
 const SINGLE_HEADER_H: f32 = 32.0;
@@ -359,6 +361,7 @@ enum Target {
     Text(usize),
     Button(usize),
     Category(usize),
+    FooterAction,
     Close,
     /// The track and thumb of a slider row.
     Slider(usize),
@@ -534,6 +537,12 @@ pub struct Form {
     pending_jump: Option<usize>,
     /// One page: the groups are headings in the scrolling body, with no category list.
     single_page: bool,
+    /// A selected category in the dialog's paged mode.
+    page: Option<usize>,
+    paged: bool,
+    visible_rows: std::ops::Range<usize>,
+    footer_action: Option<(u32, String)>,
+    footer_button: Rect,
     style: Style,
     /// Highlights change at once in [`Form::draw_animated`]: the system's contrast theme.
     high_contrast: bool,
@@ -613,6 +622,11 @@ impl Form {
             pin: None,
             pending_jump: None,
             single_page: false,
+            page: None,
+            paged: false,
+            visible_rows: 0..0,
+            footer_action: None,
+            footer_button: Rect::default(),
             style: Style::CLASSIC,
             high_contrast: false,
             sliders: Vec::new(),
@@ -657,9 +671,67 @@ impl Form {
     /// never a category list, and the card is 600 px wide however many groups there are. The
     /// default is the list, which [`new`](Self::new) keeps.
     pub fn single_page(mut self) -> Form {
+        self.page = None;
+        self.paged = false;
         self.single_page = true;
         self.laid = false;
         self
+    }
+
+    /// Shows just the selected group on wide dialogs, with the category list at its left.
+    /// Below 700 logical px the headings and all rows share one scroll. An inline form
+    /// continues to lay out all rows. Without this opt-in, categories remain scroll jumps.
+    pub fn category_pages(mut self) -> Self {
+        self.single_page = false;
+        self.page = Some(0);
+        self.paged = self.header_rows().len() > 1;
+        self.update_visible_rows();
+        if self.paged {
+            self.focus = Some(self.nav_stop());
+            self.slot_focus = None;
+        }
+        self.laid = false;
+        self
+    }
+
+    /// Places an optional secondary action beside the left edge of the dialog footer.
+    /// It has its own keyboard stop and reports [`Outcome::Action`] with the given id.
+    pub fn set_footer_action(&mut self, action: Option<(u32, String)>) {
+        self.footer_action = action;
+        if self.footer_action.is_none() {
+            self.footer_button = Rect::default();
+            if self.focus == Some(self.footer_stop()) {
+                self.focus = Some(self.rows.len());
+            }
+        }
+    }
+
+    /// The last placement of the footer action, if one is present.
+    pub fn footer_action_rect(&self) -> Rect {
+        self.footer_button
+    }
+
+    fn footer_stop(&self) -> usize {
+        self.rows.len() + 1
+    }
+
+    fn nav_stop(&self) -> usize {
+        self.rows.len() + 2
+    }
+
+    fn update_visible_rows(&mut self) {
+        self.visible_rows = 0..self.rows.len();
+        if let Some(page) = self.page.filter(|_| self.paged) {
+            let heads = self.header_rows();
+            if let Some(&start) = heads.get(page) {
+                self.visible_rows =
+                    start + 1..heads.get(page + 1).copied().unwrap_or(self.rows.len());
+            }
+        }
+    }
+
+    pub(super) fn row_on_page(&self, row: usize) -> bool {
+        !self.paged || self.visible_rows.contains(&row)
     }
 
     /// Draws the form in `style` ([`Style`]); a form given none draws [`Style::CLASSIC`].
@@ -697,6 +769,8 @@ impl Form {
         let mut old_fields = std::mem::take(&mut self.fields);
         let focus_id = self.focus.and_then(|f| self.rows.get(f)).and_then(Row::id);
         let was_close = self.focus == Some(self.rows.len()) && !self.rows.is_empty();
+        let was_footer = self.focus == Some(self.footer_stop());
+        let was_nav = self.focus == Some(self.nav_stop());
         let undo = self.undo;
         self.fields = rows
             .iter()
@@ -723,6 +797,16 @@ impl Form {
             })
             .collect();
         self.rows = rows;
+        if let Some(page) = &mut self.page {
+            let heads = self
+                .rows
+                .iter()
+                .filter(|r| matches!(r, Row::Header(_)))
+                .count();
+            *page = (*page).min(heads.saturating_sub(1));
+            self.paged &= heads > 1;
+        }
+        self.update_visible_rows();
         // The row under a held pointer may now be a different row, or gone.
         self.drag = Drag::None;
         self.pressed = None;
@@ -730,7 +814,11 @@ impl Form {
         self.stops = vec![Vec::new(); self.rows.len()];
         self.stops_text = vec![String::new(); self.rows.len()];
         self.menu = None;
-        self.focus = if was_close {
+        self.focus = if was_footer {
+            Some(self.footer_stop())
+        } else if was_nav {
+            Some(self.nav_stop())
+        } else if was_close {
             Some(self.rows.len())
         } else {
             focus_id.and_then(|id| self.rows.iter().position(|r| r.id() == Some(id)))
@@ -869,17 +957,38 @@ impl Form {
     /// in its column, and returns `window`.
     pub fn layout(&mut self, p: &mut Painter, window: Rect) -> Rect {
         self.window = window;
+        let groups = self.header_rows().len();
+        let paged =
+            self.page.is_some() && self.inline.is_none() && groups > 1 && window.w >= NAV_MIN_CARD;
+        if self.paged != paged {
+            if self.paged {
+                self.pending_jump = self.page.filter(|&page| page > 0);
+            }
+            self.paged = paged;
+            self.scroll = 0.0;
+            self.hover = None;
+            self.pressed = None;
+            self.drag = Drag::None;
+            self.menu = None;
+            self.close_colour();
+            self.cancel_text_pointer();
+            if !paged && self.focus == Some(self.nav_stop()) {
+                self.focus = None;
+            }
+        }
+        self.update_visible_rows();
+        self.drop_inert_focus();
         // Rows and their controls' widths.
         self.offs.clear();
+        self.offs.resize(self.rows.len(), (0.0, 0.0));
+        self.looks.clear();
+        self.looks.resize_with(self.rows.len(), || Look::None);
         let mut y = 4.0;
-        for i in 0..self.rows.len() {
+        for i in self.visible_rows.clone() {
             let h = self.row_height(i);
-            self.offs.push((y, h));
+            self.offs[i] = (y, h);
+            self.looks[i] = self.look(p, i);
             y += h;
-        }
-        self.content = y + 8.0;
-        self.looks = (0..self.rows.len()).map(|i| self.look(p, i)).collect();
-        for i in 0..self.rows.len() {
             if matches!(self.rows[i], Row::Text { .. }) {
                 let shown = self.fields[i].display();
                 if self.stops_text[i] != shown {
@@ -888,11 +997,11 @@ impl Form {
                 }
             }
         }
+        self.content = y + 8.0;
 
         if self.inline.is_some() {
             return self.layout_inline(window);
         }
-        let groups = self.header_rows().len();
         let want_w = if groups > 1 && !self.single_page {
             780.0
         } else {
@@ -903,7 +1012,11 @@ impl Form {
         } else {
             MAX_CARD_H
         };
-        let want_h = (BODY_TOP + self.content + 4.0 + DIALOG_FOOTER).min(max_h);
+        let want_h = if self.paged {
+            PAGE_CARD_H
+        } else {
+            (BODY_TOP + self.content + 4.0 + DIALOG_FOOTER).min(max_h)
+        };
         let c = dialog_card(want_w, want_h, window.w, window.h);
         self.card = Rect::new(window.x + c.x, window.y + c.y, c.w, c.h);
         let r = self.card;
@@ -920,9 +1033,18 @@ impl Form {
             bw,
             32.0,
         );
+        self.footer_button = self
+            .footer_action
+            .as_ref()
+            .map_or(Rect::default(), |(_, label)| {
+                let x = r.x + DIALOG_PAD;
+                let width = dialog_button_w(p, label).min((self.close.x - x - 6.0).max(0.0));
+                Rect::new(x, self.close.y, width, self.close.h)
+            });
         let top = r.y + BODY_TOP;
         let bottom = self.footer.y - 4.0;
-        self.nav = (groups > 1 && !self.single_page && r.w >= NAV_MIN_CARD)
+        self.nav = (self.paged
+            || (self.page.is_none() && groups > 1 && !self.single_page && r.w >= NAV_MIN_CARD))
             .then(|| Rect::new(r.x + 12.0, top, NAV_W, (bottom - top).max(0.0)));
         let bx = match self.nav {
             Some(n) => n.right() + 8.0,
@@ -1012,6 +1134,9 @@ impl Form {
     }
 
     fn row_rect(&self, i: usize) -> Rect {
+        if !self.row_on_page(i) {
+            return Rect::default();
+        }
         if self.inline.is_some() {
             return self.inline_row_rect(i);
         }
@@ -1037,7 +1162,7 @@ impl Form {
         let Some(row) = self.rows.get(i) else {
             return Rect::default();
         };
-        if self.is_plain(i) {
+        if self.is_plain(i) || !self.row_on_page(i) {
             return Rect::default();
         }
         // The button of a text row's suffix takes the room at the right; the box is the same size.
@@ -1056,7 +1181,14 @@ impl Form {
                 (vw + slider_row::GAP + slider_row::TRACK_W, CONTROL_H)
             }
             (Row::Number { .. }, Some(Look::Stepper(vw))) => (STEP_W * 2.0 + vw + 8.0, CONTROL_H),
-            (Row::Text { .. }, _) => (TEXT_W, CONTROL_H),
+            (Row::Text { .. }, _) => {
+                let width = if self.page.is_some() {
+                    TEXT_W.min((r.w * 0.46).max(64.0))
+                } else {
+                    TEXT_W
+                };
+                (width, CONTROL_H)
+            }
             (Row::Action { .. }, Some(Look::Button(w))) => (*w, CONTROL_H),
             (Row::Action { .. }, Some(Look::Trailing(..))) => return self.trailing_control(i, r),
             _ => return Rect::default(),
@@ -1084,10 +1216,23 @@ impl Form {
         self.body
     }
 
+    fn nav_item_height(&self, nav: Rect) -> f32 {
+        if self.paged {
+            NAV_ITEM.min(nav.h / self.header_rows().len().max(1) as f32)
+        } else {
+            NAV_ITEM
+        }
+    }
+
     /// The category list item `c`, if the list is showing.
     pub fn category_rect(&self, c: usize) -> Rect {
         match self.nav {
-            Some(n) => Rect::new(n.x, n.y + c as f32 * NAV_ITEM, n.w, NAV_ITEM),
+            Some(n) => Rect::new(
+                n.x,
+                n.y + c as f32 * self.nav_item_height(n),
+                n.w,
+                self.nav_item_height(n),
+            ),
             None => Rect::default(),
         }
     }
@@ -1099,6 +1244,9 @@ impl Form {
 
     /// The part of a stepper: its minus, its value, its plus.
     pub fn stepper_parts(&self, i: usize) -> (Rect, Rect, Rect) {
+        if !self.row_on_page(i) {
+            return (Rect::default(), Rect::default(), Rect::default());
+        }
         let c = self.control_rect(i);
         (
             Rect::new(c.x, c.y, STEP_W, c.h),
@@ -1111,7 +1259,7 @@ impl Form {
     pub fn segment_rect(&self, i: usize, k: usize) -> Rect {
         let c = self.control_rect(i);
         match self.looks.get(i) {
-            Some(Look::Segmented(ws)) if k < ws.len() => Rect::new(
+            Some(Look::Segmented(ws)) if self.row_on_page(i) && k < ws.len() => Rect::new(
                 c.x + 2.0 + ws[..k].iter().sum::<f32>(),
                 c.y + 2.0,
                 ws[k],
@@ -1150,13 +1298,16 @@ impl Form {
         if !self.laid || !self.card.contains(x, y) {
             return None;
         }
+        if self.footer_action.is_some() && self.footer_button.contains(x, y) {
+            return Some(Target::FooterAction);
+        }
         if self.close.contains(x, y) {
             return Some(Target::Close);
         }
         if let Some(n) = self.nav
             && n.contains(x, y)
         {
-            let c = ((y - n.y) / NAV_ITEM).floor() as usize;
+            let c = ((y - n.y) / self.nav_item_height(n)).floor() as usize;
             return (c < self.header_rows().len()).then_some(Target::Category(c));
         }
         if !self.body.contains(x, y) {
@@ -1166,7 +1317,7 @@ impl Form {
             // The page beside the column.
             return None;
         }
-        for i in 0..self.rows.len() {
+        for i in self.visible_rows.clone() {
             let r = self.row_rect(i);
             if y < r.y || y >= r.bottom() {
                 continue;
@@ -1319,6 +1470,16 @@ impl Form {
         if i == self.rows.len() {
             return Outcome::Closed;
         }
+        if i == self.footer_stop() {
+            return self
+                .footer_action
+                .as_ref()
+                .map_or(Outcome::None, |(id, _)| Outcome::Action(*id));
+        }
+        if i == self.nav_stop() {
+            self.move_focus(true);
+            return Outcome::Redraw;
+        }
         match &self.rows[i] {
             Row::Toggle { .. } => self.toggle(i, None),
             Row::Choice { .. } if self.is_segmented(i) => self.pick_by(i, 1, true),
@@ -1339,10 +1500,19 @@ impl Form {
     // ---- focus -------------------------------------------------------------------------------
 
     fn stops_list(&self) -> Vec<usize> {
-        let mut v: Vec<usize> = (0..self.rows.len())
-            .filter(|&i| self.rows[i].focusable() && self.has_stop(i) && !self.is_inert(i))
-            .collect();
+        let mut v = Vec::new();
+        if self.paged {
+            v.push(self.nav_stop());
+        }
+        v.extend(
+            self.visible_rows
+                .clone()
+                .filter(|&i| self.rows[i].focusable() && self.has_stop(i) && !self.is_inert(i)),
+        );
         if self.inline.is_none() {
+            if self.footer_action.is_some() {
+                v.push(self.footer_stop());
+            }
             v.push(self.rows.len());
         }
         v
@@ -1377,7 +1547,7 @@ impl Form {
         let Some(f) = self.focus.filter(|&f| f < self.rows.len()) else {
             return;
         };
-        if !self.laid {
+        if !self.laid || !self.row_on_page(f) {
             return;
         }
         let (mut top, h) = self.offs[f];
@@ -1553,6 +1723,24 @@ impl Form {
                     _ => Outcome::Unused,
                 },
             };
+        }
+        if self.paged
+            && f == self.nav_stop()
+            && matches!(
+                key,
+                KeyName::Up | KeyName::Down | KeyName::Home | KeyName::End
+            )
+        {
+            let last = self.header_rows().len().saturating_sub(1);
+            let current = self.current_category();
+            let next = match key {
+                KeyName::Up => current.saturating_sub(1),
+                KeyName::Down => (current + 1).min(last),
+                KeyName::Home => 0,
+                _ => last,
+            };
+            self.jump_to_category(next);
+            return Outcome::Redraw;
         }
         let step = if mods.ctrl { 10 } else { 1 };
         match key {
@@ -1770,7 +1958,16 @@ impl Form {
                 self.focus = Some(self.rows.len());
                 Outcome::Redraw
             }
-            Some(Target::Category(_)) => Outcome::Redraw,
+            Some(Target::FooterAction) => {
+                self.focus = Some(self.footer_stop());
+                Outcome::Redraw
+            }
+            Some(Target::Category(_)) => {
+                if self.paged {
+                    self.focus = Some(self.nav_stop());
+                }
+                Outcome::Redraw
+            }
             Some(Target::Slider(i)) => self.slider_press(i, x, y),
             Some(Target::Row(i))
                 if self.controls_of(i).is_none() && self.control_rect(i).contains(x, y) =>
@@ -1833,6 +2030,7 @@ impl Form {
                 None => Outcome::None,
             },
             Target::Control(i, slot) => self.activate_slot(i, slot, false),
+            Target::FooterAction => self.activate(self.footer_stop()),
             Target::Close => Outcome::Closed,
             Target::Category(c) => {
                 self.jump_to_category(c);
@@ -1901,6 +2099,23 @@ impl Form {
         if c >= self.header_rows().len() {
             return;
         }
+        if self.paged {
+            if self.page != Some(c) {
+                self.page = Some(c);
+                self.update_visible_rows();
+                self.cancel_text_pointer();
+                self.close_colour();
+                self.menu = None;
+                self.menu_pressed = None;
+                self.pressed = None;
+                self.hover = None;
+                self.drag = Drag::None;
+                self.scroll = 0.0;
+                self.laid = false;
+                self.drop_inert_focus();
+            }
+            return;
+        }
         if !self.geometry_ready() {
             self.pending_jump = Some(c);
             self.pin = None;
@@ -1917,6 +2132,9 @@ impl Form {
 
     /// The category the body shows at its top.
     pub fn current_category(&self) -> usize {
+        if let Some(page) = self.page.filter(|_| self.paged) {
+            return page;
+        }
         if let Some(c) = self.pending_jump.filter(|&c| c < self.header_rows().len()) {
             return c;
         }
@@ -2003,6 +2221,9 @@ impl Form {
                     None => f32::from(u8::from(hovered)),
                 };
                 if c == cur {
+                    if self.paged && self.focus_visible && self.focus == Some(self.nav_stop()) {
+                        ring(p, pal, it.inset(2.0), 6.0, pal.popup);
+                    }
                     p.rbox(it.inset(1.0), 6.0, pal.on);
                     p.rbox(
                         Rect::new(it.x + 3.0, it.cy() - 8.0, 3.0, 16.0),
@@ -2032,7 +2253,7 @@ impl Form {
 
         // The rows.
         let old = p.clip(self.body);
-        for i in 0..self.rows.len() {
+        for i in self.visible_rows.clone() {
             let row = self.row_rect(i);
             if row.bottom() < self.body.y || row.y > self.body.bottom() {
                 continue;
@@ -2041,6 +2262,21 @@ impl Form {
         }
         p.restore(old);
         self.draw_bar(p, pal, fx.as_deref_mut());
+
+        if let Some((_, label)) = &self.footer_action {
+            if self.focus_visible && self.focus == Some(self.footer_stop()) {
+                ring(p, pal, self.footer_button, 5.0, footer_bg(pal));
+            }
+            draw_dialog_button(
+                p,
+                pal,
+                self.footer_button,
+                label,
+                false,
+                self.hover == Some(Target::FooterAction),
+                self.pressed == Some(Target::FooterAction),
+            );
+        }
 
         // The footer's Close button, primary as in the other dialogs.
         let close_focus = self.focus_visible && self.focus == Some(self.rows.len());
@@ -2778,6 +3014,105 @@ mod tests {
         // None at all is fine too.
         let none = vec![Row::toggle(1, "A", true)];
         assert!(!T::new(none, 1000.0, 600.0).f.has_nav());
+    }
+
+    #[test]
+    fn a_category_page_excludes_other_rows_from_layout_drawing_input_and_focus() {
+        let window = Rect::new(0.0, 0.0, 860.0, 650.0);
+        let page_rows = |hidden| {
+            vec![
+                Row::header("One"),
+                Row::toggle(1, "Shown", false),
+                Row::header("Two"),
+                Row::toggle(2, hidden, true),
+            ]
+        };
+        let render = |f: &mut Form| {
+            let mut bitmap = Bitmap::new(860, 650);
+            f.draw(
+                &mut Painter::new(&mut bitmap, &mut Gfx::new(), 1.0),
+                &crate::theme::DARK,
+                window,
+                false,
+            );
+            bitmap.pixels
+        };
+        let mut form = Form::new("Settings", page_rows("Hidden")).category_pages();
+        let mut other = Form::new("Settings", page_rows("Different hidden text")).category_pages();
+        assert_eq!(render(&mut form), render(&mut other));
+        assert_eq!(form.rect_of_row(3), Rect::default());
+        assert_eq!(form.control_rect(3), Rect::default());
+        assert!(!form.focus_row(2));
+
+        assert!(form.focus_row(1));
+        for _ in 0..10 {
+            form.key(&KeyName::Tab, NONE, None);
+            assert_ne!(form.focus_id(), Some(2));
+        }
+
+        let first = form.control_rect(1);
+        assert_eq!(
+            form.target_at(first.cx(), first.cy()),
+            Some(Target::Toggle(1))
+        );
+        let second_page = form.category_rect(1);
+        form.press(second_page.cx(), second_page.cy(), NONE, 1);
+        assert_eq!(
+            form.release(second_page.cx(), second_page.cy()),
+            Outcome::Redraw
+        );
+        assert_ne!(render(&mut form), render(&mut other));
+        assert_eq!(form.rect_of_row(1), Rect::default());
+        assert!(!form.focus_row(1));
+        let second = form.control_rect(3);
+        assert_eq!(
+            form.target_at(second.cx(), second.cy()),
+            Some(Target::Toggle(3))
+        );
+        form.press(second.cx(), second.cy(), NONE, 1);
+        assert_eq!(
+            form.release(second.cx(), second.cy()),
+            changed(2, Value::Bool(false))
+        );
+    }
+
+    #[test]
+    fn category_pages_share_a_scroll_at_narrow_width_and_return_to_the_selected_page() {
+        let mut t = T::new(rows(), 860.0, 650.0);
+        t.f = t.f.category_pages();
+        t.lay(860.0, 650.0);
+        t.f.jump_to_category(1);
+        t.lay(860.0, 650.0);
+        assert!(t.f.has_nav());
+        assert!(!t.f.focus_row(WRAP));
+        t.lay(650.0, 520.0);
+        assert!(!t.f.has_nav());
+        assert!(t.f.focus_row(WRAP));
+        assert!(t.f.focus_row(NAME));
+        assert!(t.f.rect_of_row(0).h > 0.0);
+        assert!(t.f.rect_of_row(3).h > 0.0);
+        t.lay(860.0, 650.0);
+        assert_eq!(t.f.current_category(), 1);
+        assert!(!t.f.focus_row(WRAP));
+        assert!(t.f.focus_row(NAME));
+    }
+
+    #[test]
+    fn the_footer_action_reports_its_id_by_pointer_and_keyboard() {
+        let mut t = T::new(rows(), 860.0, 650.0);
+        assert_eq!(t.f.footer_action_rect(), Rect::default());
+        t.f.set_footer_action(Some((42, "Reset to defaults".into())));
+        t.lay(860.0, 650.0);
+        let button = t.f.footer_action_rect();
+        assert!(button.w > 0.0 && button.right() < t.f.close_rect().x);
+        t.f.press(button.cx(), button.cy(), NONE, 1);
+        assert_eq!(t.f.release(button.cx(), button.cy()), Outcome::Action(42));
+        t.f.set_footer_action(Some((43, "Undo".into())));
+        assert_eq!(t.f.key(&KeyName::Enter, NONE, None), Outcome::Action(43));
+        t.f.key(&KeyName::Tab, NONE, None);
+        assert!(t.f.focus_on_close());
+        t.f.set_footer_action(None);
+        assert_eq!(t.f.footer_action_rect(), Rect::default());
     }
 
     #[test]

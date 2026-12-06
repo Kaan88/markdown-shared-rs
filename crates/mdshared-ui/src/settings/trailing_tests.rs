@@ -1141,3 +1141,47 @@ fn no_full_items_are_no_controls_at_all_as_no_plain_items_are() {
         "the row is the plain action row, not a row with empty controls"
     );
 }
+
+#[test]
+fn a_reported_dropdown_opens_with_live_items_and_keeps_the_secondary_button() {
+    let mut f = Form::new("Settings", vec![Row::action(1, "Preset", "")]);
+    f.show_with_controls(
+        1,
+        RowControls::new()
+            .dropdown_label("Default")
+            .more_reported()
+            .button("Save as…"),
+    );
+    let mut bmp = mdshared_text::Bitmap::new(800, 600);
+    let mut gfx = crate::gfx::Gfx::new();
+    let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
+    let window = Rect::new(0.0, 0.0, 800.0, 600.0);
+    let pal = &crate::theme::DARK;
+    f.draw(&mut p, pal, window, true);
+    let dropdown = f.slot_rect(0, Slot::More);
+    let save = f.slot_rect(0, Slot::Button);
+    assert!(dropdown.w > save.w && dropdown.right() < save.x);
+    assert!(f.set_reported_dropdown_label(1, "Default (modified)"));
+    assert_eq!(f.slot_rect(0, Slot::More), dropdown);
+    assert!(f.focus_row(1));
+    assert_eq!(f.focus_slot(), Some((1, Slot::More)));
+    let mods = crate::keys::Mods::default();
+    f.press(dropdown.cx(), dropdown.cy(), mods, 1);
+    assert_eq!(f.release(dropdown.cx(), dropdown.cy()), Outcome::Action(1));
+    assert_eq!(f.take_control_press().unwrap().item, None);
+    assert!(f.open_reported_menu(
+        1,
+        vec![
+            crate::menu::Item::new(5, "Default"),
+            crate::menu::Item::new(8, "Other").sep(),
+        ],
+        Some(1)
+    ));
+    f.draw(&mut p, pal, window, true);
+    assert_eq!(f.key(&KeyName::Enter, mods, None), Outcome::Action(1));
+    let press = f.take_control_press().unwrap();
+    assert_eq!((press.slot, press.item), (Slot::More, Some(8)));
+    f.press(save.cx(), save.cy(), mods, 1);
+    assert_eq!(f.release(save.cx(), save.cy()), Outcome::Action(1));
+    assert_eq!(f.take_control_press().unwrap().slot, Slot::Button);
+}

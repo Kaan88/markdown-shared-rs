@@ -112,6 +112,7 @@ pub struct RowControls {
     more_full: Option<Vec<MarkedItem<usize>>>,
     /// The overflow button only reports its press ([`RowControls::more_reported`]).
     more_reported: bool,
+    dropdown_label: Option<String>,
 }
 
 impl RowControls {
@@ -138,6 +139,13 @@ impl RowControls {
     pub fn button(mut self, text: impl Into<String>) -> RowControls {
         let text = text.into();
         self.button = (!text.is_empty()).then_some(text);
+        self
+    }
+
+    /// Draws the menu control as a labeled dropdown to the left of the secondary button.
+    /// Set the menu items or ask the form to report its opening with [`Self::more_reported`].
+    pub fn dropdown_label(mut self, text: impl Into<String>) -> Self {
+        self.dropdown_label = Some(text.into());
         self
     }
 
@@ -297,20 +305,20 @@ impl Form {
         else {
             return Slots::default();
         };
-        if !self.geometry_ready() {
+        if !self.geometry_ready() || !self.row_on_page(i) {
             return Slots::default();
         }
         let row = self.row_rect(i);
         let right = row.right() - 14.0;
         let y = (row.cy() - super::CONTROL_H / 2.0).round();
         let more_x = (right - TRAILING_MORE_W).round();
-        let more = if !c.has_more() {
+        let mut more = if !c.has_more() {
             Rect::default()
         } else {
             Rect::new(more_x, y, TRAILING_MORE_W, super::CONTROL_H)
         };
         // The overflow slot is held whether or not it is filled: the button stays where it was.
-        let button = if c.button.is_none() {
+        let mut button = if c.button.is_none() {
             Rect::default()
         } else {
             Rect::new(
@@ -320,6 +328,21 @@ impl Form {
                 super::CONTROL_H,
             )
         };
+        if c.dropdown_label.is_some() {
+            if button.w > 0.0 {
+                button.x = right - button.w;
+            }
+            let edge = if button.w > 0.0 {
+                button.x - TRAILING_GAP
+            } else {
+                right
+            };
+            let room = (edge - self.trailing_label_x(i, row) - LABEL_MIN - 12.0).max(0.0);
+            if c.has_more() {
+                let width = room.min(200.0);
+                more = Rect::new(edge - width, y, width, super::CONTROL_H);
+            }
+        }
         let lead = [button, more]
             .iter()
             .filter(|r| r.w > 0.0)
@@ -416,10 +439,13 @@ impl Form {
         if c.pill.is_some() && c.pill_pressable && (!ready || s.pill.w > 0.0) {
             v.push(Slot::Pill);
         }
+        if c.has_more() && c.dropdown_label.is_some() {
+            v.push(Slot::More);
+        }
         if c.button.is_some() {
             v.push(Slot::Button);
         }
-        if c.has_more() {
+        if c.has_more() && c.dropdown_label.is_none() {
             v.push(Slot::More);
         }
         v
@@ -578,6 +604,62 @@ impl Form {
         true
     }
 
+    /// Changes a reported dropdown's displayed label. Its width is independent of its
+    /// label, so the current placement and any open menu remain usable.
+    pub fn set_reported_dropdown_label(&mut self, id: u32, label: &str) -> bool {
+        let Some((_, controls)) = self
+            .trailing
+            .iter_mut()
+            .find(|(key, controls)| *key == id && controls.more_reported)
+        else {
+            return false;
+        };
+        let Some(text) = &mut controls.dropdown_label else {
+            return false;
+        };
+        if text == label {
+            return false;
+        }
+        label.clone_into(text);
+        true
+    }
+
+    /// Opens a reported menu with the given items at its own button. Use this after a
+    /// [`RowControls::more_reported`] action to populate items at the moment of opening.
+    /// The items' ids come back in [`ControlPress::item`]. Returns false for an inactive row
+    /// or an empty menu.
+    pub fn open_reported_menu(
+        &mut self,
+        id: u32,
+        items: Vec<Item<usize>>,
+        selected: Option<usize>,
+    ) -> bool {
+        let Some(i) = self.rows.iter().position(|r| r.id() == Some(id)) else {
+            return false;
+        };
+        let anchor = self.slots(i).more;
+        if anchor.w <= 0.0
+            || self.is_inert(i)
+            || items.is_empty()
+            || !self.controls_of(i).is_some_and(|c| c.more_reported)
+        {
+            return false;
+        }
+        let mut menu = Menu::new(items, anchor.x, anchor.bottom() + 4.0, false)
+            .around(anchor)
+            .min_width(anchor.w);
+        if let Some(index) = selected {
+            menu.highlight(index);
+        } else {
+            menu.step(true);
+        }
+        self.focus = Some(i);
+        self.slot_focus = Some((i, Slot::More));
+        self.menu = Some((i, menu));
+        self.menu_pressed = None;
+        true
+    }
+
     /// What the last control that acted was, once: `None` if nothing has since the last call.
     /// Taken after an [`Outcome::Action`] for a row marked with
     /// [`show_with_controls`](Self::show_with_controls), or for the button of a text row marked
@@ -640,8 +722,28 @@ impl Form {
                 focused: on == Some(Slot::More),
                 ..button::Look::default()
             };
-            button::draw(p, pal, s.more, "", button::Kind::Subtle, look);
-            p.icon(glyph::MORE, 16.0, s.more.cx(), s.more.cy(), pal.text);
+            if let Some(label) = &c.dropdown_label {
+                button::draw(p, pal, s.more, "", button::Kind::Secondary, look);
+                p.text(
+                    Face::Ui,
+                    13.0,
+                    s.more.x + 10.0,
+                    s.more.cy(),
+                    label,
+                    pal.text,
+                    s.more.w - 32.0,
+                );
+                p.icon(
+                    glyph::DOWN,
+                    12.0,
+                    s.more.right() - 13.0,
+                    s.more.cy(),
+                    pal.muted,
+                );
+            } else {
+                button::draw(p, pal, s.more, "", button::Kind::Subtle, look);
+                p.icon(glyph::MORE, 16.0, s.more.cx(), s.more.cy(), pal.text);
+            }
         }
         if let Some(text) = c.pill.as_deref().filter(|_| s.pill.w > 0.0) {
             let pressable = c.pill_pressable;
