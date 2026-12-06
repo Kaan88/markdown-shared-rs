@@ -54,8 +54,11 @@
 //! the caller's focus order moves on; Shift+Tab steps back and from the first action returns to
 //! the field; Right enters the actions only with the caret at the end of the text, no selection
 //! and a second action; Left steps back. With the action column, Right enters the leftmost
-//! action and moves toward the primary, while Left moves toward the other actions. The primary
-//! can have keyboard focus separately from the query. Escape inside the actions returns to the field,
+//! extra action and moves toward the primary, while Left moves toward the other actions when
+//! there are any. Tab walks from the leftmost action to the primary, including on a row with
+//! just the primary.
+//! Tab from the primary is [`Outcome::Unused`]. Shift+Tab walks back in screen order and
+//! returns to the query from the leftmost action. Escape inside the actions returns to the field,
 //! otherwise closes and empties. Home, End, Ctrl+A and everything else are never taken: they
 //! belong to the text. With the list closed, Down and Up open it ([`Outcome::Opened`]) and
 //! Escape is [`Outcome::Leave`]. In the empty state its buttons are stops of Tab and Right, like
@@ -1429,13 +1432,21 @@ impl Search {
                     };
                 }
                 let n = self.action_count();
+                if self.action_column {
+                    if self.primary_focus || n == 0 {
+                        self.action = 0;
+                        self.primary_focus = false;
+                        return Outcome::Unused;
+                    }
+                    self.action = self.action.checked_sub(1).unwrap_or(n - 1);
+                    self.primary_focus = self.action == 0;
+                    return Outcome::Redraw;
+                }
                 if self.action + 1 < n {
                     self.action += 1;
-                    self.primary_focus = false;
                     Outcome::Redraw
                 } else {
                     self.action = 0;
-                    self.primary_focus = false;
                     Outcome::Unused
                 }
             }
@@ -1444,12 +1455,18 @@ impl Search {
                     self.button = k.checked_sub(1);
                     return Outcome::Redraw;
                 }
-                if self.action > 0 {
-                    self.action -= 1;
+                if self.action_column && self.action_focus() {
+                    let previous = self.action + 1;
+                    self.action = if previous < self.action_count() {
+                        previous
+                    } else {
+                        0
+                    };
+                    self.primary_focus = false;
                     return Outcome::Redraw;
                 }
-                if self.primary_focus {
-                    self.primary_focus = false;
+                if self.action > 0 {
+                    self.action -= 1;
                     return Outcome::Redraw;
                 }
                 Outcome::Unused
@@ -1500,6 +1517,9 @@ impl Search {
                     return Outcome::Redraw;
                 }
                 if self.primary_focus {
+                    if self.action_count() < 2 {
+                        return Outcome::Taken;
+                    }
                     self.primary_focus = false;
                     self.action = 1;
                     return Outcome::Redraw;
