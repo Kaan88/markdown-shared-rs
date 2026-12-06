@@ -62,6 +62,7 @@ browser input, parent motion with the browser focused, parent click and key deli
 hide, park, restore and recovery after an out-of-range placement. A timeout exits with
 a failure. The `linux-child-x11` job runs the example at scales 1 and 2 under Xvfb and
 Openbox, and runs its `--wayland` fallback case with Weston and `DISPLAY` unset.
+It also runs winit and GDK on separate Xvfb servers and checks that embedding is refused.
 
 Linux is cross-checked from Windows against a pkg-config stub. Runtime results come from
 Linux CI. XWayland on a desktop, mixed-DPI monitors, and the mdmail integration have not

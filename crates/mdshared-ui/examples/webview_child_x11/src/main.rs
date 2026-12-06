@@ -23,8 +23,28 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .min_size(400.0, 270.0)
         .native_children(true);
     let finished = Rc::new(Cell::new(false));
-    if std::env::args_os().any(|arg| arg == "--wayland") {
-        host::run(config, Fallback(finished.clone()))?;
+    let mode = std::env::args().nth(1);
+    if mode.as_deref() == Some("--wayland") {
+        host::run(
+            config,
+            Fallback {
+                finished: finished.clone(),
+                wayland: true,
+            },
+        )?;
+    } else if mode.as_deref() == Some("--mismatched-display") {
+        gtk::init()?;
+        let name = std::env::var("MDSHARED_GDK_DISPLAY")?;
+        assert_ne!(std::env::var("DISPLAY")?, name);
+        let display = gtk::gdk::Display::open(&name).expect("open the second X server");
+        gtk::gdk::DisplayManager::get().set_default_display(&display);
+        host::run_gtk(
+            config,
+            Fallback {
+                finished: finished.clone(),
+                wayland: false,
+            },
+        )?;
     } else {
         host::run_gtk(config, x11::Probe::new(finished.clone()))?;
     }
@@ -34,15 +54,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-struct Fallback(Rc<Cell<bool>>);
+struct Fallback {
+    finished: Rc<Cell<bool>>,
+    wayland: bool,
+}
 
 impl App for Fallback {
     type Message = ();
 
     fn start(&mut self, cx: &mut Cx<'_, ()>) {
-        assert!(std::env::var_os("DISPLAY").is_none());
         let raw = cx.window().window_handle().unwrap().as_raw();
-        assert!(matches!(raw, RawWindowHandle::Wayland(_)));
+        if self.wayland {
+            assert!(std::env::var_os("DISPLAY").is_none());
+            assert!(matches!(raw, RawWindowHandle::Wayland(_)));
+        } else {
+            assert!(matches!(
+                raw,
+                RawWindowHandle::Xlib(_) | RawWindowHandle::Xcb(_)
+            ));
+        }
         assert_eq!(cx.child_window_capabilities(), Capabilities::default());
         assert_eq!(
             cx.create_x11_child_container().err(),
@@ -61,8 +91,15 @@ impl App for Fallback {
     fn presented(&mut self, cx: &mut Cx<'_, ()>, result: &Presented) {
         assert!(result.ok);
         if result.on_screen {
-            println!("Native Wayland declined X11 children and presented the fallback");
-            self.0.set(true);
+            println!(
+                "{} declined X11 children and presented the fallback",
+                if self.wayland {
+                    "Native Wayland"
+                } else {
+                    "Separate X servers"
+                }
+            );
+            self.finished.set(true);
             cx.exit();
         }
     }

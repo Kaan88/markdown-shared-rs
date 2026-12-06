@@ -316,6 +316,16 @@ pub(crate) struct NativeChild {
     live: Rc<Cell<bool>>,
 }
 
+#[cfg(test)]
+impl std::fmt::Debug for NativeChild {
+    fn fmt(&self, fmt: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        fmt.debug_struct("NativeChild")
+            .field("window", &self.window)
+            .field("live", &self.live.get())
+            .finish_non_exhaustive()
+    }
+}
+
 impl PartialEq for NativeChild {
     fn eq(&self, other: &Self) -> bool {
         self.window == other.window

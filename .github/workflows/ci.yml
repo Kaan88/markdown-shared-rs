@@ -125,7 +125,6 @@ jobs:
           key: linux-child-x11
           workspaces: crates/mdshared-ui/examples/webview_child_x11 -> ../../../../target
       - name: Check and build the WebKitGTK example
-        id: build
         run: |
           cargo fmt --check --manifest-path "$EXAMPLE"
           cargo clippy --locked --release --manifest-path "$EXAMPLE" -- -D warnings
@@ -146,6 +145,13 @@ jobs:
             done
             test -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY"
             target/release/webview-child-x11 --wayland
+          '
+      - name: Reject winit and GDK on different X servers
+        run: |
+          timeout 40s dbus-run-session -- xvfb-run -a bash -euc '
+            export MDSHARED_GDK_DISPLAY=$DISPLAY
+            exec xvfb-run -a -f "$XAUTHORITY" env GDK_BACKEND=x11 \
+              target/release/webview-child-x11 --mismatched-display
           '
       - name: Embed and exercise two WebKitGTK views at scales 1 and 2
         run: |
