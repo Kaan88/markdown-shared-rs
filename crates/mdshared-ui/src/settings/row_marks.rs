@@ -221,7 +221,7 @@ impl Form {
     /// Whether row `i` is no control: a note, a value or a disabled row. The keyboard does not
     /// stop on it and the pointer does not find it.
     pub(super) fn is_inert(&self, i: usize) -> bool {
-        self.is_plain(i) || self.is_off(i)
+        !self.row_on_page(i) || self.is_plain(i) || self.is_off(i)
     }
 
     /// Whether choice row `i` was marked by [`show_as_dropdown`](Self::show_as_dropdown).
