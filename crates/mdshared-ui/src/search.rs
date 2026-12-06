@@ -54,8 +54,9 @@
 //! the caller's focus order moves on; Shift+Tab steps back and from the first action returns to
 //! the field; Right enters the actions only with the caret at the end of the text, no selection
 //! and a second action; Left steps back. With the action column, Right enters the leftmost
-//! extra action and moves toward the primary, while Left moves toward the other actions. Tab
-//! walks from the leftmost action to the primary, including on a row with just the primary.
+//! extra action and moves toward the primary, while Left moves toward the other actions when
+//! there are any. Tab walks from the leftmost action to the primary, including on a row with
+//! just the primary.
 //! Tab from the primary is [`Outcome::Unused`]. Shift+Tab walks back in screen order and
 //! returns to the query from the leftmost action. Escape inside the actions returns to the field,
 //! otherwise closes and empties. Home, End, Ctrl+A and everything else are never taken: they
@@ -1516,6 +1517,9 @@ impl Search {
                     return Outcome::Redraw;
                 }
                 if self.primary_focus {
+                    if self.action_count() < 2 {
+                        return Outcome::Taken;
+                    }
                     self.primary_focus = false;
                     self.action = 1;
                     return Outcome::Redraw;

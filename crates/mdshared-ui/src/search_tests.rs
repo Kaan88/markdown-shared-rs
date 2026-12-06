@@ -889,6 +889,22 @@ fn action_column_tab_can_focus_a_rows_only_action() {
 }
 
 #[test]
+fn action_column_left_keeps_the_only_action_focused() {
+    let mut s = three_actions().with_action_column(true);
+    key(&mut s, KeyName::Down);
+    assert_eq!(key(&mut s, KeyName::Tab), Outcome::Redraw);
+    assert_eq!(key(&mut s, KeyName::Left), Outcome::Taken);
+    assert!(s.action_focus());
+    assert_eq!(
+        key(&mut s, KeyName::Enter),
+        Outcome::Run {
+            found: 2,
+            action: 20,
+        }
+    );
+}
+
+#[test]
 fn escape_closes_and_empties_and_a_second_escape_leaves() {
     let mut s = search(3);
     let mut input = FieldInput::new();
