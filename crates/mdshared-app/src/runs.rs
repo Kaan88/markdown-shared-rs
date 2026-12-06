@@ -31,7 +31,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 mod confined;
 #[cfg(windows)]
-mod file_id_windows;
+pub(crate) mod file_id_windows;
 mod key;
 mod seal;
 

@@ -30,6 +30,9 @@ use crate::update::{self, Download, Platform, UpdateManifest, Version};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+mod guarded;
+pub use guarded::{Guarded, InstallError};
+
 const MANIFEST_TIMEOUT: Duration = Duration::from_secs(10);
 /// For every file of a release on a slow line.
 const FILE_TIMEOUT: Duration = Duration::from_secs(10 * 60);
@@ -412,34 +415,8 @@ pub fn restore_engine(
     platform: Platform,
     fetch: Fetch,
 ) -> Result<bool, String> {
-    let engine = files.engine.as_ref().filter(|p| !p.exists());
-    let extras: Vec<(usize, &PathBuf)> = files
-        .extras
-        .iter()
-        .enumerate()
-        .filter(|(_, p)| !p.exists())
-        .collect();
-    if engine.is_none() && extras.is_empty() {
-        return Ok(false);
-    }
-    let manifest = UpdateManifest::parse(manifest).map_err(|e| e.to_string())?;
-    if manifest.version != app.current_version() {
-        return Ok(false);
-    }
-    let Some(asset) = manifest.asset(platform) else {
-        return Ok(false);
-    };
-    let mut wanted: Vec<(&Download, &PathBuf)> = Vec::new();
-    if let (Some(target), Some(download)) = (engine, asset.engine.as_ref()) {
-        wanted.push((download, target));
-    }
-    for (i, target) in extras {
-        if let Some(download) = app.extras.get(i).and_then(|stem| asset.extra(stem)) {
-            wanted.push((download, target));
-        }
-    }
     let mut restored = false;
-    for (download, target) in wanted {
+    for (download, target) in missing_companions(app, files, manifest, platform)? {
         let bytes = fetch(&download.url, MAX_FILE_BYTES, FILE_TIMEOUT)?;
         if !update::verify_sha256(&bytes, &download.sha256) {
             return Err(format!(
@@ -457,6 +434,41 @@ pub fn restore_engine(
         restored = true;
     }
     Ok(restored)
+}
+
+fn missing_companions<'a>(
+    app: &App,
+    files: &'a Files,
+    manifest: &[u8],
+    platform: Platform,
+) -> Result<Vec<(Download, &'a PathBuf)>, String> {
+    let engine = files.engine.as_ref().filter(|p| !p.exists());
+    let extras: Vec<(usize, &PathBuf)> = files
+        .extras
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| !p.exists())
+        .collect();
+    if engine.is_none() && extras.is_empty() {
+        return Ok(Vec::new());
+    }
+    let manifest = UpdateManifest::parse(manifest).map_err(|e| e.to_string())?;
+    if manifest.version != app.current_version() {
+        return Ok(Vec::new());
+    }
+    let Some(asset) = manifest.asset(platform) else {
+        return Ok(Vec::new());
+    };
+    let mut wanted = Vec::new();
+    if let (Some(target), Some(download)) = (engine, asset.engine.as_ref()) {
+        wanted.push((download.clone(), target));
+    }
+    for (i, target) in extras {
+        if let Some(download) = app.extras.get(i).and_then(|stem| asset.extra(stem)) {
+            wanted.push((download.clone(), target));
+        }
+    }
+    Ok(wanted)
 }
 
 /// Fetches the manifest and reads it.
@@ -678,12 +690,34 @@ fn stage_and_swap<'a>(
 /// lets a release build honour through [`allow_manifest_env`]). Returns
 /// the process exit code: 0 when the new version was installed or there was nothing newer.
 pub fn install_and_restart(app: &App, fetch: Fetch) -> i32 {
+    install_and_restart_with(app, fetch, false)
+}
+
+/// Runs `--install-update` with a guarded session captured before the manifest is fetched.
+/// Busy, installer-required and changed installations print their reason and exit with 1.
+/// Uses the ordinary command-line update on other platforms.
+pub fn install_and_restart_guarded(app: &App, fetch: Fetch) -> i32 {
+    install_and_restart_with(app, fetch, cfg!(windows))
+}
+
+fn install_and_restart_with(app: &App, fetch: Fetch, guarded: bool) -> i32 {
     // The person asked for this run on the command line, so a release build honours the
     // manifest named in its environment here, as the runners' trial needs.
     allow_manifest_env();
     let Some(files) = installed_files(app) else {
         eprintln!("{}: {NOT_INSTALLED}", app.name);
         return 1;
+    };
+    let session = if guarded {
+        match Guarded::new(*app, files.clone()) {
+            Ok(session) => Some(session),
+            Err(e) => {
+                eprintln!("the update failed: {e}");
+                return 1;
+            }
+        }
+    } else {
+        None
     };
     eprintln!(
         "{} {}; manifest {}",
@@ -703,11 +737,14 @@ pub fn install_and_restart(app: &App, fetch: Fetch) -> i32 {
         }
     };
     let target = crate::relaunch::target(Some(&files));
-    if let Err(e) = install(&offer, &files, fetch) {
+    let result = match session {
+        Some(session) => session.install(&offer, fetch).map_err(|e| e.to_string()),
+        None => install(&offer, &files, fetch).map(|()| record_version(app, &offer.version)),
+    };
+    if let Err(e) = result {
         eprintln!("the update failed: {e}");
         return 1;
     }
-    record_version(app, &offer.version);
     eprintln!(
         "installed {} {} at {}",
         app.name,
@@ -835,23 +872,29 @@ pub fn spawn_at_launch(
     spawn(&app, move || {
         clean_up(&files);
         if due {
-            let result = fetch(
-                &app.manifest_url(),
-                update::MAX_MANIFEST_BYTES,
-                MANIFEST_TIMEOUT,
-            )
-            .and_then(|bytes| {
-                if let Some(platform) = Platform::current() {
-                    _ = restore_engine(&app, &files, &bytes, platform, &fetch);
-                }
-                offer(&app, &bytes, &app.current_version())
-            });
-            post(Event::Checked {
-                manual: false,
-                result,
-            });
+            post(launch_check(&app, fetch, |bytes, platform| {
+                _ = restore_engine(&app, &files, bytes, platform, &fetch);
+            }));
         }
     });
+}
+
+fn launch_check(app: &App, fetch: FetchFn, restore: impl FnOnce(&[u8], Platform)) -> Event {
+    let result = fetch(
+        &app.manifest_url(),
+        update::MAX_MANIFEST_BYTES,
+        MANIFEST_TIMEOUT,
+    )
+    .and_then(|bytes| {
+        if let Some(platform) = Platform::current() {
+            restore(&bytes, platform);
+        }
+        offer(app, &bytes, &app.current_version())
+    });
+    Event::Checked {
+        manual: false,
+        result,
+    }
 }
 
 /// Looks for a newer version now and posts the answer.
