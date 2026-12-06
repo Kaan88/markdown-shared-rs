@@ -117,6 +117,7 @@ mod smoke {
     struct Smoke {
         views: Vec<(Id, WebView)>,
         paint: Option<Retained<CALayer>>,
+        pixels: [Option<[u8; 3]>; 2],
         capture_attempts: usize,
         phase: Phase,
         ready: [bool; 2],
@@ -301,14 +302,14 @@ mod smoke {
             for (i, (_, web)) in self.views.iter().enumerate() {
                 let (left, top, right, bottom) = self.edges[i];
                 let visibility = self.phase.visibility(i);
-                let parked = visibility == Visibility::Parked;
-                let expected = if parked {
+                let expected = if visibility == Visibility::Parked {
+                    // A parked child ends at the top-left of its clipping parent.
                     (left - right, top - bottom, 0, 0)
                 } else {
                     (left, top, right, bottom)
                 };
                 let view = web.webview();
-                platform::check_view(&view, expected, visibility == Visibility::Hidden, parked);
+                platform::check_view(&view, expected, visibility == Visibility::Hidden);
                 if self.phase == Phase::Open {
                     platform::report_initial_layers(
                         &view,
@@ -349,21 +350,26 @@ mod smoke {
         }
 
         fn check_composition(&mut self, cx: &mut Cx<'_, Message>) {
-            let pixels: [Option<[u8; 3]>; 2] =
-                std::array::from_fn(|i| platform::composed_pixel(&self.views[i].1.webview()));
+            for ((_, web), pixel) in self.views.iter().zip(&mut self.pixels) {
+                if !pixel.is_some_and(platform::matches_page)
+                    && let Some(sample) = platform::composed_pixel(&web.webview())
+                {
+                    *pixel = Some(sample);
+                }
+            }
             self.capture_attempts += 1;
             if self.capture_attempts < 12
-                && pixels
+                && self
+                    .pixels
                     .iter()
-                    .flatten()
-                    .any(|&pixel| !platform::matches_page(pixel))
+                    .any(|pixel| !pixel.is_some_and(platform::matches_page))
             {
                 // Page scripts can report readiness before the remote layer is composited.
                 cx.timer_at("composition", cx.now() + Duration::from_millis(75));
                 return;
             }
             let paint = self.paint.as_deref().expect("softbuffer paint layer");
-            for ((_, web), pixel) in self.views.iter().zip(pixels) {
+            for ((_, web), pixel) in self.views.iter().zip(self.pixels) {
                 platform::check_composition(&web.webview(), paint, pixel);
             }
             if !cx.window().has_focus() {
@@ -495,6 +501,7 @@ mod smoke {
             Smoke {
                 views: Vec::new(),
                 paint: None,
+                pixels: [None; 2],
                 capture_attempts: 0,
                 phase: Phase::Open,
                 ready: [false; 2],

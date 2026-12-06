@@ -63,8 +63,8 @@ cargo run --release -p mdshared-ui --features host --example webview_child_appki
 The example checks the native backing-pixel edges of two WKWebView slots against the
 painter. It records softbuffer's layer before creating the children, then checks window
 pixels in both slots after the pages are ready. At the first present, neither WKWebView's
-layer had joined the host's Core Animation tree. Once the pages were ready, the runner showed softbuffer
-at sibling index 0 and the two WKWebViews at indices 1 and 2, all with z position 0.
+layer had joined the host's Core Animation tree. Once the pages were ready, the runner showed
+softbuffer at sibling index 0 and the two WKWebViews at indices 1 and 2, all with z position 0.
 The window capture sampled the teal page through the display's color profile. When a window
 capture is unavailable, the probe checks the sibling branches in the Core Animation tree.
 A failed probe prints each layer's class, sibling index, z position and superlayer.
@@ -84,8 +84,9 @@ Otherwise it checks the registered tracking area and calls its owner's AppKit mo
 handler in the same process. It simulates a forwarded key and composition and checks
 that both reach winit and are filtered from toolkit events. A Quartz right press exercises
 the host's focus hand-back and the example checks that the host receives a key again afterward.
-It also checks focus hand-back on hide and park, that the parked page can
-still answer a script, that both views restore, and that a detached view leaves a stale id.
+It also checks focus hand-back on hide and park. The parked frame ends at its parent's
+top-left clipping boundary, and the page can still answer a script. The example checks
+that both views restore and that a detached view leaves a stale id.
 It checks that the tracking area persists for one child and is removed with the last one.
 It catches check failures inside the host callbacks so the panic message reaches the output
 and the event loop can exit with a failing status. A dedicated Apple Silicon CI job runs
@@ -99,5 +100,5 @@ two-second host smoke run and the `text_sheet` and `webview_child` example tests
 From Windows, Rust 1.100.0 passed release `cargo check` and Clippy with warnings denied for
 `aarch64-apple-darwin`, with all UI targets under `host` and under the combined CI features.
 These checks included the AppKit tests and the WKWebView example. They used the Objective-C
-exception helper's `DOCS_RS=1` path for Rust type-checking without native linking. Native
-execution on macOS and visual review are pending.
+exception helper's `DOCS_RS=1` path for Rust type-checking without native linking. The native
+diagnostic run above verified composition in both slots. Visual review is pending.

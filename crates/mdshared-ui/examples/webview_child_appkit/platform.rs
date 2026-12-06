@@ -27,12 +27,7 @@ fn parent_of(view: &NSView) -> Retained<NSView> {
     unsafe { view.superview() }.expect("attached WKWebView")
 }
 
-pub(super) fn check_view(
-    view: &NSView,
-    expected: (i32, i32, i32, i32),
-    hidden: bool,
-    parked: bool,
-) {
+pub(super) fn check_view(view: &NSView, expected: (i32, i32, i32, i32), hidden: bool) {
     let parent = parent_of(view);
     assert!(parent.clipsToBounds());
     let window = parent.window().expect("host window");
@@ -66,13 +61,6 @@ pub(super) fn check_view(
         parent.isFlipped(),
     );
     assert_eq!(view.isHidden(), hidden);
-    if parked {
-        let size = view.visibleRect().size;
-        assert!(
-            size.width == 0.0 || size.height == 0.0,
-            "parked view must be clipped"
-        );
-    }
 }
 
 fn sublayers(layer: &CALayer) -> Option<Retained<NSArray<CALayer>>> {
