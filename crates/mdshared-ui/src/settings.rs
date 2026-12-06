@@ -683,8 +683,10 @@ impl Form {
     /// continues to lay out all rows. Without this opt-in, categories remain scroll jumps.
     pub fn category_pages(mut self) -> Self {
         self.single_page = false;
-        self.page = Some(0);
-        self.paged = self.header_rows().len() > 1;
+        // A jump still waiting becomes the starting page.
+        let heads = self.header_rows().len();
+        self.page = Some(self.pending_jump.take().filter(|&c| c < heads).unwrap_or(0));
+        self.paged = heads > 1;
         self.update_visible_rows();
         if self.paged {
             self.focus = Some(self.nav_stop());
@@ -724,8 +726,9 @@ impl Form {
         if let Some(page) = self.page.filter(|_| self.paged) {
             let heads = self.header_rows();
             if let Some(&start) = heads.get(page) {
-                self.visible_rows =
-                    start + 1..heads.get(page + 1).copied().unwrap_or(self.rows.len());
+                // Rows before the first header belong to the first page.
+                let first = if page == 0 { 0 } else { start + 1 };
+                self.visible_rows = first..heads.get(page + 1).copied().unwrap_or(self.rows.len());
             }
         }
     }
@@ -975,6 +978,12 @@ impl Form {
             if !paged && self.focus == Some(self.nav_stop()) {
                 self.focus = None;
             }
+        }
+        // In paged mode a waiting jump picks the page before any row is placed.
+        if self.paged
+            && let Some(c) = self.pending_jump.take()
+        {
+            self.jump_to_category(c);
         }
         self.update_visible_rows();
         self.drop_inert_focus();
@@ -3095,6 +3104,43 @@ mod tests {
         assert_eq!(t.f.current_category(), 1);
         assert!(!t.f.focus_row(WRAP));
         assert!(t.f.focus_row(NAME));
+    }
+
+    #[test]
+    fn rows_before_the_first_header_are_on_the_first_page() {
+        let mut v = vec![Row::toggle(WRAP, "Word wrap", false)];
+        v.extend(rows());
+        let mut t = T::new(v, 860.0, 650.0);
+        t.f = t.f.category_pages();
+        t.lay(860.0, 650.0);
+        assert!(t.f.has_nav());
+        assert!(t.f.rect_of_row(0).h > 0.0, "the ungrouped row is placed");
+        assert!(t.f.rect_of_row(1).h > 0.0, "the first header too");
+        assert_eq!(t.f.rect_of_row(4), Rect::default(), "other pages stay off");
+        t.f.jump_to_category(1);
+        t.lay(860.0, 650.0);
+        assert_eq!(t.f.rect_of_row(0), Rect::default());
+        assert!(t.f.rect_of_row(5).h > 0.0);
+    }
+
+    #[test]
+    fn a_waiting_jump_picks_the_page_before_rows_are_placed() {
+        // Waiting jump made while not paged, then a wide layout in paged mode.
+        let mut t = T::new(rows(), 860.0, 650.0);
+        t.f = t.f.category_pages();
+        t.f.jump_to_category(2);
+        assert_eq!(t.f.current_category(), 2);
+        t.lay(860.0, 650.0);
+        assert_eq!(t.f.current_category(), 2);
+        let r = t.f.rect_of_row(8);
+        assert!(r.h > 0.0, "the page's rows are placed in the same layout");
+        assert_eq!(t.f.rect_of_row(1), Rect::default());
+        assert!(t.f.rect_of_row(8).y > t.f.rect().y);
+        // category_pages folds a waiting jump into the first page.
+        let mut f = Form::new("Settings", rows());
+        f.jump_to_category(1);
+        let f = f.category_pages();
+        assert_eq!(f.current_category(), 1);
     }
 
     #[test]
