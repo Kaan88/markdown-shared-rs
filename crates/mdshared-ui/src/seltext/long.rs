@@ -539,11 +539,13 @@ impl LongText {
             i -= 1;
             above += self.height(p, model, i);
         }
-        let (byte, line_y) = self.line_where(p, model, para, |_, bottom| dy < bottom);
-        self.anchor = Some(Anchor {
-            byte,
-            into: (dy - line_y) / scale,
-        });
+        if !still || self.anchor.is_none() {
+            let (byte, line_y) = self.line_where(p, model, para, |_, bottom| dy < bottom);
+            self.anchor = Some(Anchor {
+                byte,
+                into: (dy - line_y) / scale,
+            });
+        }
         let frame = Frame {
             top: (self.para_y(para) + dy) / scale,
             height: self.total() / scale,

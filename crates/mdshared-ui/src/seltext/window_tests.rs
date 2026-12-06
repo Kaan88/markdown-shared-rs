@@ -935,3 +935,19 @@ mod timing;
 
 #[path = "window_review_tests.rs"]
 mod review;
+
+#[test]
+fn resizing_back_to_the_original_width_keeps_the_first_visible_row() {
+    let text = request(300 * 1024, false, 7);
+    let m = model(&text);
+    let mut r = Rig::new(1.0);
+    let mut long = LongText::new();
+    let mut f = r.frame(&mut long, &m, 15000.0, VIEW);
+    let first = r.near(&mut long, &m, f.top as f32)[0].range.start;
+    for width in (250..350).rev().chain(250..=350) {
+        r.width = (width * 2) as f32;
+        f = r.frame(&mut long, &m, f.top, VIEW);
+    }
+    let last = r.near(&mut long, &m, f.top as f32)[0].range.start;
+    assert_eq!(last, first);
+}

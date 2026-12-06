@@ -245,8 +245,9 @@ impl Windowed {
         let total = last.map_or_else(|| self.heights.total(), |f| f.height * scale);
         let moved = last.map(|f| (top - f.top) * scale);
         let bottom = want > 0.0 && want + view >= total - 0.5;
+        let still = moved.is_some_and(|d| d.abs() < 0.01);
         let (i, dy) = match *anchor {
-            Some(a) if moved.is_some_and(|d| d.abs() < 0.01) => self.place(p, model, a),
+            Some(a) if still => self.place(p, model, a),
             _ if want <= 0.0 => (0, want),
             _ if bottom => {
                 let h = self.height(p, model, tail);
@@ -287,13 +288,15 @@ impl Windowed {
             top
         };
         let dy = top * scale - origin;
-        let shaped = self.layout(p, model, i);
-        let row = shaped.at_y(dy);
-        let line_top = shaped.row_top(row);
-        *anchor = Some(Anchor {
-            byte: shaped.range.start + shaped.row(row).text_range().start,
-            into: (dy - line_top) / scale,
-        });
+        if !still || anchor.is_none() {
+            let shaped = self.layout(p, model, i);
+            let row = shaped.at_y(dy);
+            let line_top = shaped.row_top(row);
+            *anchor = Some(Anchor {
+                byte: shaped.range.start + shaped.row(row).text_range().start,
+                into: (dy - line_top) / scale,
+            });
+        }
         Frame { top, height }
     }
 

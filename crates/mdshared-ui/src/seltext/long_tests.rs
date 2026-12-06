@@ -888,3 +888,28 @@ fn a_press_finds_the_line_drawn_there_though_the_paragraph_before_was_never_meas
         "the test asks something: a measure moved a top"
     );
 }
+
+#[test]
+fn resizing_back_to_the_original_width_keeps_the_first_visible_paragraph_row() {
+    let text = (0..30)
+        .map(|i| format!("paragraph {i} {}\n", "words ".repeat(500)))
+        .collect::<String>();
+    let m = model(&text, Wrap::Words);
+    let mut r = Rig::new(1.0);
+    let mut long = LongText::new();
+    let mut f = frame(&mut r, &mut long, &m, 400.0, 15000.0);
+    let first = near(&mut r, &mut long, &m, 400.0, f.top as f32)[0]
+        .range
+        .start;
+    let anchor = long.anchor.unwrap();
+    for width in (100..200).rev().chain(100..=200) {
+        let width = (width * 2) as f32;
+        f = frame(&mut r, &mut long, &m, width, f.top);
+        let kept = long.anchor.unwrap();
+        assert_eq!((kept.byte, kept.into), (anchor.byte, anchor.into));
+    }
+    let last = near(&mut r, &mut long, &m, 400.0, f.top as f32)[0]
+        .range
+        .start;
+    assert_eq!(last, first);
+}
