@@ -33,7 +33,10 @@ app's macOS SDK. [AppKit release notes](https://developer.apple.com/documentatio
 `Hidden` hides the view in place.
 `Parked` moves the view's far edges to the top-left of the client, preserving its size and
 native visibility. Hide or park children that intersect a menu, scrim or modal, and paint a
-placeholder in each affected slot beneath the overlay.
+placeholder in each affected slot beneath the overlay. Lay out every painted popup first,
+including field edit menus, then test its final bounds against the child slots. In mdmail,
+checking earlier let WKWebView paint over the title-bar search field's edit menu.
+For a [native context menu](k-native-menu.md), leave the web view shown.
 
 The key window's first responder can be the child or a WebKit descendant. The host reports
 these transfers as `Event::ChildFocus`, keeping the host active. Pressing the parent, hiding

@@ -43,10 +43,17 @@ pub(super) const CAPABILITIES: Capabilities = Capabilities {
 unsafe extern "C" {
     fn gdk_x11_display_get_xdisplay(display: *mut gtk::gdk::ffi::GdkDisplay) -> *mut c_void;
     fn gdk_x11_window_get_xid(window: *mut gtk::gdk::ffi::GdkWindow) -> c_ulong;
+    fn gdk_x11_window_foreign_new_for_display(
+        display: *mut gtk::gdk::ffi::GdkDisplay,
+        window: c_ulong,
+    ) -> *mut gtk::gdk::ffi::GdkWindow;
 }
 
 pub(crate) struct Server {
     key_filter: OnceCell<keyboard::Filter>,
+    // The raw key filter must leave input to a tracking popup, even when X11
+    // delivers the grabbed key to a registered GTK descendant under the pointer.
+    pub(crate) popup_menu: gtk::glib::WeakRef<gtk::Menu>,
     connection: RustConnection,
     gdk: gtk::gdk::Display,
     parent: Window,
@@ -107,6 +114,7 @@ impl Server {
         }
         let server = Rc::new(Self {
             key_filter: OnceCell::new(),
+            popup_menu: Default::default(),
             connection,
             gdk,
             parent,
@@ -117,6 +125,22 @@ impl Server {
             .key_filter
             .get_or_init(|| keyboard::Filter::new(&server, gdk_xlib.cast()));
         Ok(server)
+    }
+
+    pub(crate) fn gdk_parent(&self) -> Option<gtk::gdk::Window> {
+        // SAFETY: Server::new checked the host XID and this GdkX11Display are on
+        // the same server. GDK gives us an owned wrapper, or null on failure.
+        let parent: Option<gtk::gdk::Window> = unsafe {
+            gtk::glib::translate::from_glib_full(gdk_x11_window_foreign_new_for_display(
+                self.gdk.as_ptr(),
+                self.parent.into(),
+            ))
+        };
+        let parent = parent?;
+        // GDK caches foreign wrappers by XID. Keep its geometry and lifetime in
+        // sync when winit resizes or destroys the native window between menus.
+        parent.set_events(parent.events() | gtk::gdk::EventMask::STRUCTURE_MASK);
+        Some(parent)
     }
 
     pub(crate) fn fd(&self) -> RawFd {
@@ -197,6 +221,28 @@ impl Server {
 
     fn focused_window(&self) -> Option<Window> {
         Some(self.connection.get_input_focus().ok()?.reply().ok()?.focus)
+    }
+
+    /// Keyboard focus for a host with no registered children. With the X11
+    /// PointerRoot policy (common without a window manager) the keyboard follows
+    /// the pointer. Walk the visible window tree so an overlapping window counts.
+    pub(crate) fn host_has_focus(&self) -> Option<bool> {
+        let focus = self.focused_window()?;
+        if focus != u32::from(InputFocus::POINTER_ROOT) {
+            return Some(self.branch_under(self.parent, focus).is_some());
+        }
+        let mut at = tree(&self.connection, self.parent)?.root;
+        for _ in 0..256 {
+            if at == self.parent {
+                return Some(true);
+            }
+            let next = self.connection.query_pointer(at).ok()?.reply().ok()?.child;
+            if next == 0 {
+                return Some(false);
+            }
+            at = next;
+        }
+        None
     }
 
     fn branch_under(&self, root: Window, mut window: Window) -> Option<Window> {

@@ -79,6 +79,13 @@ impl App for Fallback {
             Some(Error::Unsupported)
         );
         assert_eq!(cx.register_x11_child(raw, None), Err(Error::Unsupported));
+        let item = mdshared_ui::menu::Item::new(7, "Reply").into();
+        assert_eq!(
+            cx.show_native_context_menu(Rect::default(), &[item])
+                .unwrap_err()
+                .kind(),
+            std::io::ErrorKind::Unsupported
+        );
         cx.timer_at("timeout", cx.now() + DEADLINE);
     }
 

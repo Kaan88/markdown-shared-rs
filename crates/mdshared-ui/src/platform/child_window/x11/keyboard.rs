@@ -147,6 +147,14 @@ unsafe fn decode_key(event: &xlib::XEvent, xi_opcode: Option<i32>) -> Option<Key
 }
 
 fn forward_key(server: &Server, mut event: KeyPressEvent) -> bool {
+    use gtk::prelude::WidgetExt;
+    if server
+        .popup_menu
+        .upgrade()
+        .is_some_and(|menu| menu.is_mapped())
+    {
+        return false;
+    }
     if server.focused_window() != Some(server.parent) {
         return false;
     }

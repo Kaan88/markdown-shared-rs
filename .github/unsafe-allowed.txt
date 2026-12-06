@@ -30,6 +30,7 @@ crates/mdshared-ui/examples/webview_child_appkit/platform.rs
 crates/mdshared-ui/src/blur/wl.rs
 crates/mdshared-ui/src/corners.rs
 crates/mdshared-ui/src/handover.rs
+crates/mdshared-ui/src/host/native_menu/appkit.rs
 crates/mdshared-ui/src/media_session/smtc.rs
 crates/mdshared-ui/src/menu_bar.rs
 crates/mdshared-ui/src/notify/toast.rs

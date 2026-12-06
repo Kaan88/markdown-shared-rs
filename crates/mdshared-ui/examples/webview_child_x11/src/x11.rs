@@ -280,6 +280,19 @@ impl Probe {
                 server.move_pointer(a.x + (28.0 * scale) as i32, a.y + (15.0 * scale) as i32);
                 assert_eq!(server.pointer_child(), first.window);
                 assert_eq!(server.focused(), server.parent);
+                // Leave the pointer over the live child while Escape goes to the
+                // popup's grab. The following 'b' must go to the parent again.
+                let observer = server.clone();
+                let child = first.window;
+                gtk::glib::idle_add_local_once(move || {
+                    assert_eq!(observer.state(child), MapState::VIEWABLE);
+                    assert!(gtk::grab_get_current().is_some_and(|w| w.is::<gtk::Menu>()));
+                    observer.key(0xff1b_u32); // XK_Escape
+                });
+                let anchor = Rect::new(MOVED[0].x + 50.0, MOVED[0].y + 30.0, 0.0, 0.0);
+                let item = mdshared_ui::menu::Item::new(7, "Reply").into();
+                assert_eq!(cx.show_native_context_menu(anchor, &[item]).unwrap(), None);
+                assert_eq!(server.focused(), server.parent);
                 server.key(b'b');
                 Stage::ParentKey
             }
@@ -708,7 +721,8 @@ impl Observer {
         self.input(BUTTON_RELEASE_EVENT, 1, 0, 0);
     }
 
-    fn key(&self, ascii: u8) {
+    fn key(&self, keysym: impl Into<u32>) {
+        let keysym = keysym.into();
         let setup = self.c.setup();
         let mapping = self
             .c
@@ -719,7 +733,7 @@ impl Observer {
         let code = mapping
             .keysyms
             .chunks_exact(usize::from(mapping.keysyms_per_keycode))
-            .position(|symbols| symbols[0] == u32::from(ascii))
+            .position(|symbols| symbols[0] == keysym)
             .unwrap();
         let code = setup.min_keycode + u8::try_from(code).unwrap();
         self.input(KEY_PRESS_EVENT, code, 0, 0);

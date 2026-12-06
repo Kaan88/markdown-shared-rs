@@ -19,6 +19,12 @@ the next present, even if it is not submitted again. Invalidate the old and new 
 they need repainting, and submit `Hidden` on leaving a page. A press in the parent returns
 keyboard focus from a registered child or its descendants; parking and hiding do too.
 
+For a toolkit overlay, lay out all field edit menus and popups before computing which
+child slots they overlap. Compare their final rectangles, including any submenu that
+flipped at a screen edge. An earlier test in mdmail missed a title-bar search field's
+edit menu and WKWebView painted over it. On AppKit and GTK X11, a
+[native context menu](k-native-menu.md) lets the child stay shown.
+
 `Event::ChildFocus` tells the application which registered child has the keyboard.
 The parent keeps its active look (`Cx::focused()` stays true), and a move into a child does
 not send `Focus(false)`, `PressLost` or winit's empty modifier reset as toolkit events.

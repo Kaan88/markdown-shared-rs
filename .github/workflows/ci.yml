@@ -253,5 +253,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: macos-appkit-smoke
-      - name: AppKit child WebView smoke test
-        run: cargo run --release -p mdshared-ui --features host --example webview_child_appkit
+      - run: cargo build --release -p mdshared-ui --features host --example webview_child_appkit
+      - name: AppKit child WebView and native context menu smoke test
+        timeout-minutes: 2
+        run: target/release/examples/webview_child_appkit
