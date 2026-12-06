@@ -3,8 +3,9 @@
 //! A frame in which a child's placement changes runs in three steps (see
 //! [`draw_place_present`](super::run::draw_place_present)): [`Children::plan`] works out every
 //! change and what it uncovers or covers ([`Reveal`]), [`Children::reveal`] puts this frame's
-//! pixels for those rectangles on screen, and [`Children::apply_plan`] moves the children. A
-//! frame with no change plans nothing, reveals nothing and allocates nothing.
+//! pixels for those rectangles on screen when the backend supports reveal, and
+//! [`Children::apply_plan`] moves the children. The host then presents the frame. A frame with
+//! no change plans nothing, reveals nothing and allocates nothing.
 
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -12,16 +13,16 @@ use std::time::Instant;
 
 use mdshared_text::Bitmap;
 use mdshared_text::image::Image;
-use winit::raw_window_handle::RawWindowHandle;
+use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use winit::window::Window;
 
 use crate::child_window::{
-    CaptureSource, CoverTicket, CoverUntilReady, DeviceBounds, Error, Frame, Id, Placement,
-    PresentOrder, SetBounds, Visibility,
+    Capabilities, CaptureSource, CoverTicket, CoverUntilReady, DeviceBounds, Error, Frame, Id,
+    Placement, PresentOrder, SetBounds, Visibility,
 };
 use crate::frost;
 use crate::gfx::Rect;
-use crate::platform::child_window::{NativeChild, NativeCover, Piece};
+use crate::platform::child_window::{self, NativeChild, NativeCover, Piece};
 
 use super::cover::{Cover, DeviceRect, Request};
 
@@ -49,6 +50,7 @@ struct Child<T> {
 
 pub(super) struct Children<T = NativeCover> {
     enabled: bool,
+    capabilities: Capabilities,
     children: Vec<Child<T>>,
     can_cover: bool,
     exposed_cover: Option<DeviceRect>,
@@ -73,10 +75,19 @@ impl<T> Children<T> {
     fn empty(enabled: bool) -> Self {
         Self {
             enabled,
+            capabilities: Capabilities::default(),
             children: Vec::new(),
             can_cover: false,
             exposed_cover: None,
         }
+    }
+
+    pub(super) fn attach(&mut self, window: &impl HasWindowHandle) {
+        self.capabilities = child_window::capabilities(window);
+    }
+
+    pub(super) fn capabilities(&self) -> Capabilities {
+        self.capabilities
     }
 
     pub(super) fn register(
@@ -86,6 +97,14 @@ impl<T> Children<T> {
         adapter: Option<Rc<dyn SetBounds>>,
     ) -> Result<Id, Error> {
         let native = NativeChild::new(window, raw, self.enabled)?;
+        self.register_native(native, adapter)
+    }
+
+    fn register_native(
+        &mut self,
+        native: NativeChild,
+        adapter: Option<Rc<dyn SetBounds>>,
+    ) -> Result<Id, Error> {
         if self.children.iter().any(|c| c.native == native) {
             return Err(Error::AlreadyRegistered);
         }
@@ -189,10 +208,14 @@ impl<T> Children<T> {
             if let Some(to) = child.frame.take_change(scale, client) {
                 let from = child.frame.applied;
                 changes.push((i, from, to));
-                if self.can_cover
+                if self.capabilities.move_cover
+                    && self.can_cover
                     && let Some(request) = child.cover.request(from, to, client)
                 {
                     covers.push((i, request));
+                }
+                if !self.capabilities.reveal {
+                    continue;
                 }
                 if once || child.order == PresentOrder::MoveThenPresent {
                     keep.push(i);
@@ -201,6 +224,13 @@ impl<T> Children<T> {
                     moves.push((i, from, to));
                 }
             }
+        }
+        if !self.capabilities.reveal {
+            return Plan {
+                changes: changes.into_iter().map(|(i, _, to)| (i, to)).collect(),
+                covers,
+                ..Plan::default()
+            };
         }
         let mut plan = Plan::with_orders(changes, client, &keep);
         plan.covers = covers;
@@ -221,8 +251,7 @@ impl<T> Children<T> {
 
     /// Puts this frame's pixels for `plan`'s [`Reveal`] rectangles straight into the window,
     /// before any child moves. The clip protects each visible child unless it is leaving the
-    /// client area or owns a strip in the strip pass (Windows; nothing elsewhere, where no
-    /// child registers). `key` takes the frosted
+    /// client area or owns a strip in the strip pass. `key` takes the frosted
     /// chrome's flat colour out, as the present does. Nothing at all for a plan that reveals
     /// nothing. `Some(ok)` is the platform's answer when a reveal was needed (false when no
     /// child's handles resolve or when a call or piece fails).
@@ -320,17 +349,11 @@ impl<T> Children<T> {
     #[cfg(test)]
     fn fake_children(n: usize) -> Self {
         let mut c = Self::empty(false);
+        c.capabilities.reveal = true;
+        c.capabilities.move_cover = true;
         for k in 0..n {
-            let id = c.issue().expect("an id");
-            c.children.push(Child {
-                id,
-                native: NativeChild::fake(k as isize + 1),
-                adapter: None,
-                frame: Frame::default(),
-                order: PresentOrder::default(),
-                keep_once: false,
-                cover: Cover::default(),
-            });
+            c.register_native(NativeChild::fake(k as isize + 1), None)
+                .expect("a distinct child and an available id");
         }
         c
     }
@@ -594,6 +617,121 @@ mod tests {
         }
     }
 
+    #[test]
+    fn duplicate_registration_and_stale_ids_do_not_affect_live_children() {
+        let mut children = Children::with_fakes(1);
+        let other = Children::with_fakes(1);
+        let stale = children.ids()[0];
+        let native = children.children[0].native;
+        assert_eq!(
+            children.register_native(native, None),
+            Err(Error::AlreadyRegistered)
+        );
+        assert_eq!(children.ids(), [stale]);
+        assert!(children.remove(stale));
+        let current = children.register_native(native, None).unwrap();
+        assert_ne!(stale, current);
+        for id in [stale, other.ids()[0]] {
+            assert!(!children.remove(id));
+            assert_eq!(
+                children.place(id, Rect::default(), Visibility::Hidden),
+                Err(Error::UnknownChild)
+            );
+            assert_eq!(
+                children.capture(id, CaptureSource::Child),
+                Err(Error::UnknownChild)
+            );
+        }
+        assert_eq!(children.ids(), [current]);
+    }
+
+    #[test]
+    fn a_backend_without_reveal_moves_in_order_and_skips_all_reveal_work() {
+        let mut children = two_children();
+        let [a, b] = submit_both(&mut children);
+        let plan = children.plan(1.0, (200, 100));
+        children.settle(&plan);
+        children.capabilities = Capabilities {
+            embedding: true,
+            ..Capabilities::default()
+        };
+        children.can_cover = true;
+        children
+            .set_cover(a, Some(CoverUntilReady::default()))
+            .unwrap();
+        children
+            .set_order(a, PresentOrder::RevealWithStrips)
+            .unwrap();
+        children
+            .place(a, Rect::new(50.0, 0.0, 20.0, 20.0), Visibility::Shown)
+            .unwrap();
+        children
+            .place(b, Rect::default(), Visibility::Hidden)
+            .unwrap();
+        let plan = children.plan(1.0, (200, 100));
+        assert_eq!(
+            plan.changes,
+            [(0, shown(50, 0, 20, 20)), (1, Placement::Hidden)]
+        );
+        assert_eq!(plan.reveal, Reveal::default());
+        assert!(!plan.has_covers());
+        assert_eq!(
+            children.reveal_with(&plan, &Bitmap::new(1, 1), None, |_, _, _| {
+                panic!("no native reveal")
+            }),
+            None
+        );
+        children.apply_plan_with(plan, |_, _, was_visible, _, copy_bits| {
+            assert!(was_visible && copy_bits);
+            true
+        });
+        assert_eq!(
+            children.children[0].frame.applied,
+            Some(shown(50, 0, 20, 20))
+        );
+        assert_eq!(children.children[1].frame.applied, Some(Placement::Hidden));
+    }
+
+    #[test]
+    fn a_failed_move_can_be_retried_and_an_unchanged_slot_does_no_native_work() {
+        let mut children = Children::with_fakes(1);
+        let id = children.ids()[0];
+        let client = (100, 100);
+        let slot = Rect::new(20.0, 10.0, 30.0, 25.0);
+        let expected = shown(20, 10, 30, 25);
+        children.settle(&Plan::new(vec![(0, None, shown(0, 0, 30, 25))], client));
+        children.place(id, slot, Visibility::Shown).unwrap();
+        let plan = children.plan(1.0, client);
+        children.apply_plan_with(plan, |_, placement, was_visible, _, _| {
+            assert_eq!(placement, expected);
+            assert!(was_visible);
+            false
+        });
+        assert_eq!(
+            children.capture(id, CaptureSource::Child),
+            Err(Error::NotShown)
+        );
+
+        children.place(id, slot, Visibility::Shown).unwrap();
+        let plan = children.plan(1.0, client);
+        assert_eq!(plan.changes, [(0, expected)]);
+        children.apply_plan_with(plan, |_, placement, was_visible, _, _| {
+            assert_eq!(placement, expected);
+            assert!(!was_visible);
+            true
+        });
+        children.place(id, slot, Visibility::Shown).unwrap();
+        let plan = children.plan(1.0, client);
+        assert_eq!(plan, Plan::default());
+        assert_eq!(
+            children.reveal_with(&plan, &Bitmap::new(1, 1), None, |_, _, _| {
+                panic!("no native reveal")
+            }),
+            None
+        );
+        children.apply_plan_with(plan, |_, _, _, _, _| panic!("no native move"));
+    }
+
     fn at(x: i32, y: i32, width: i32, height: i32) -> DeviceBounds {
         DeviceBounds {
             x,
@@ -853,20 +991,7 @@ mod tests {
     }
 
     fn two_children() -> Children {
-        let mut c = Children::new(false);
-        for n in 1..=2 {
-            let id = c.issue().expect("an id");
-            c.children.push(Child {
-                id,
-                native: NativeChild::fake(n),
-                adapter: None,
-                frame: Frame::default(),
-                order: PresentOrder::default(),
-                keep_once: false,
-                cover: Cover::default(),
-            });
-        }
-        c
+        Children::with_fakes(2)
     }
 
     fn submit_both(c: &mut Children) -> [Id; 2] {

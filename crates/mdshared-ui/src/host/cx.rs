@@ -16,8 +16,8 @@ use super::presents::{Presented, Presents};
 use super::timers::NamedTimers;
 use crate::anim::Animator;
 use crate::child_window::{
-    CaptureSource, CoverTicket, CoverUntilReady, DeviceBounds, Error as ChildError, Id as ChildId,
-    PresentOrder as ChildPresentOrder, SetBounds, Visibility as ChildVisibility,
+    Capabilities, CaptureSource, CoverTicket, CoverUntilReady, DeviceBounds, Error as ChildError,
+    Id as ChildId, PresentOrder as ChildPresentOrder, SetBounds, Visibility as ChildVisibility,
 };
 use crate::corners::Corners;
 use crate::cursor::Cursor;
@@ -345,6 +345,15 @@ impl<M: 'static> Cx<'_, M> {
         self.st.ime.managed()
     }
 
+    /// Reports what this window's backend can do with native children. Available from
+    /// [`App::start`](super::App::start), before creating or registering a child. A Win32
+    /// window supports all five operations. macOS, X11, Wayland and unavailable handles
+    /// report no support today. Registration still requires opting in with
+    /// [`Config::native_children`](super::Config::native_children).
+    pub fn child_window_capabilities(&self) -> Capabilities {
+        self.st.children.capabilities()
+    }
+
     /// Registers a Win32 child of [`window`](Self::window) on this thread, without taking
     /// ownership or changing the window yet. Enable [`Config::native_children`](super::Config::native_children)
     /// first and create the child hidden or already outside the client area. Give it a slot in
@@ -396,6 +405,7 @@ impl<M: 'static> Cx<'_, M> {
     /// the child itself before it shows or moves it (mdmail's reader WebView2) and does not want
     /// the host's reveal of the window's pixels. It touches only `child`; every other child, and
     /// a child never given a choice, keeps the default. Callable at any time, not only in `draw`.
+    /// On a backend without reveal support, all children move before the regular present.
     pub fn set_child_present_order(
         &mut self,
         child: ChildId,

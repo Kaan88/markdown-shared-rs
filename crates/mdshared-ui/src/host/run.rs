@@ -1199,6 +1199,7 @@ impl<A: App> ApplicationHandler<Wake<A::Message>> for Host<A> {
                 return;
             }
         };
+        self.st.children.attach(&*window);
         self.win = Some(Win {
             window: window.clone(),
             surface,
