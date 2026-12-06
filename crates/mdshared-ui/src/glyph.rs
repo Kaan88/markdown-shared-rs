@@ -168,6 +168,11 @@ pub const FILTER: &str = "M2.5 3h11L9.5 8v5l-3-1.5V8z";
 pub const BOX: &str = "M2 3h12v3H2zM3 6v7h10V6M6.500 8.500h3";
 /// A cog drawn as a ring with eight ticks: settings.
 pub const GEAR: &str = "M5.800 8a2.200 2.200 0 1 0 4.400 0a2.200 2.200 0 1 0-4.400 0zM8 1.500v2M8 12.500v2M1.500 8h2M12.500 8h2M3.400 3.400l1.400 1.400M11.200 11.200l1.400 1.400M3.400 12.600l1.400-1.400M11.200 4.800l1.400-1.400";
+/// A loudspeaker with two sound waves: play a recording, or the sound is on. The box and cone
+/// sit on half units on the left; the waves are arcs about the cone's mouth, of radius 3.5 and
+/// 6.5. Sözlük's speaker for a word's pronunciation, moved here.
+pub const SPEAKER: &str =
+    "M2.5 6h2.5L8.5 3v10L5 10H2.5zM10.5 5.5a3.5 3.5 0 0 1 0 5M12.5 3.5a6.5 6.5 0 0 1 0 9";
 
 /// Every icon with its name, for the tests and the specimen sheet.
 pub const ALL: &[(&str, &str)] = &[
@@ -291,6 +296,7 @@ pub const ALL: &[(&str, &str)] = &[
     ("FILTER", FILTER),
     ("BOX", BOX),
     ("GEAR", GEAR),
+    ("SPEAKER", SPEAKER),
 ];
 
 // ---- the tree's disclosure ---------------------------------------------------------------------

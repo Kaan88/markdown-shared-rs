@@ -520,3 +520,68 @@ fn tk3_sheet() {
         bmp.write_png(&out.join(file)).unwrap();
     }
 }
+
+// ---- SPEAKER, the loudspeaker ------------------------------------------------------------------
+
+#[test]
+fn speaker_is_in_the_list_of_icons_under_its_name() {
+    assert!(ALL.contains(&("SPEAKER", SPEAKER)));
+    assert_eq!(ALL.iter().filter(|(n, _)| *n == "SPEAKER").count(), 1);
+    assert!(
+        SPEAKER
+            .bytes()
+            .all(|b| b" .,-+0123456789MmLlHhVvAaZz".contains(&b)),
+        "only the path commands the other icons use"
+    );
+}
+
+#[test]
+fn speaker_stays_inside_the_grid_with_its_cone_on_the_left_and_waves_on_the_right() {
+    let bmp = drawn(1.0, [255, 255, 255], |p| {
+        p.icon(SPEAKER, 16.0, 16.0, 16.0, [0, 0, 0])
+    });
+    let (mut x0, mut x1, mut y0, mut y1) = (usize::MAX, 0, usize::MAX, 0);
+    for y in 0..32 {
+        for x in 0..32 {
+            if coverage(&bmp, x, y) > 0.3 {
+                (x0, x1) = (x0.min(x), x1.max(x));
+                (y0, y1) = (y0.min(y), y1.max(y));
+            }
+        }
+    }
+    // The grid's corner is at 8, 8: the box starts at 2.5, the cone runs 3..13 down and the outer
+    // wave reaches 12.5 + 3.25 across, so the ink stays in columns 1..=15 and rows 2..=13.
+    assert!(x0 > 8 && x1 <= 8 + 15, "columns {x0}..={x1}");
+    assert!(y0 >= 8 + 2 && y1 <= 8 + 13, "rows {y0}..={y1}");
+    // Along the middle row: the cone's mouth (x 8.5) in column 8, the inner wave's crest (x 11.55)
+    // in column 11, the outer one's (x 14.3) in column 14, and clear columns between them.
+    let row = |x: usize| coverage(&bmp, 8 + x, 8 + 8);
+    assert!(row(8) > 0.3, "the cone: {}", row(8));
+    assert!(row(11) > 0.3, "the inner wave: {}", row(11));
+    assert!(row(14) > 0.3, "the outer wave: {}", row(14));
+    assert!(
+        row(9) < 0.2 && row(12) < 0.2,
+        "the gaps: {} {}",
+        row(9),
+        row(12)
+    );
+}
+
+#[test]
+fn speaker_draws_at_the_sizes_and_scales_the_toolkit_uses_and_in_both_themes() {
+    for scale in [1.0, 1.5, 2.0] {
+        for size in [12.0, 16.0, 20.0] {
+            for pal in [&LIGHT, &DARK] {
+                let bmp = drawn(scale, pal.page, |p| {
+                    p.icon(SPEAKER, size, 16.0, 16.0, pal.text)
+                });
+                let ground = [pal.page[2], pal.page[1], pal.page[0]];
+                let inked = bmp.pixels.chunks(4).filter(|px| px[..3] != ground).count();
+                assert!(
+                    inked > 20,
+                    "scale {scale}, size {size}: {inked} pixels of ink"
+                );
+            }
+        }
+    }
+}
