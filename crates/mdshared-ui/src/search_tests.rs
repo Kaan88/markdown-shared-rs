@@ -834,6 +834,61 @@ fn action_column_arrows_follow_screen_order_from_the_query() {
 }
 
 #[test]
+fn action_column_tab_walks_left_to_right_and_leaves_from_the_primary() {
+    let mut s = three_actions().with_action_column(true);
+    for action in [2, 1, 0] {
+        assert_eq!(key(&mut s, KeyName::Tab), Outcome::Redraw);
+        assert_eq!(s.current(), Some((1, action)));
+        assert!(s.action_focus());
+    }
+    assert_eq!(key(&mut s, KeyName::Tab), Outcome::Unused);
+    assert!(!s.action_focus());
+}
+
+#[test]
+fn action_column_shift_tab_walks_from_the_primary_back_to_the_query() {
+    let mut s = three_actions().with_action_column(true);
+    for _ in 0..3 {
+        assert_eq!(key(&mut s, KeyName::Right), Outcome::Redraw);
+    }
+    assert_eq!(s.current(), Some((1, 0)));
+    assert!(s.action_focus());
+    for action in [1, 2] {
+        assert_eq!(s.key(&KeyName::Tab, SHIFT), Outcome::Redraw);
+        assert_eq!(s.current(), Some((1, action)));
+        assert!(s.action_focus());
+    }
+    assert_eq!(s.key(&KeyName::Tab, SHIFT), Outcome::Redraw);
+    assert_eq!(s.current(), Some((1, 0)));
+    assert!(!s.action_focus());
+    assert_eq!(s.key(&KeyName::Tab, SHIFT), Outcome::Unused);
+}
+
+#[test]
+fn action_column_tab_leaves_from_the_primary_reached_by_right() {
+    let mut s = three_actions().with_action_column(true);
+    for _ in 0..3 {
+        assert_eq!(key(&mut s, KeyName::Right), Outcome::Redraw);
+    }
+    assert_eq!(s.current(), Some((1, 0)));
+    assert!(s.action_focus());
+    assert_eq!(key(&mut s, KeyName::Tab), Outcome::Unused);
+    assert_eq!(s.current(), Some((1, 0)));
+    assert!(!s.action_focus());
+}
+
+#[test]
+fn action_column_tab_can_focus_a_rows_only_action() {
+    let mut s = three_actions().with_action_column(true);
+    key(&mut s, KeyName::Down);
+    assert_eq!(key(&mut s, KeyName::Tab), Outcome::Redraw);
+    assert_eq!(s.current(), Some((2, 0)));
+    assert!(s.action_focus());
+    assert_eq!(s.key(&KeyName::Tab, SHIFT), Outcome::Redraw);
+    assert!(!s.action_focus());
+}
+
+#[test]
 fn escape_closes_and_empties_and_a_second_escape_leaves() {
     let mut s = search(3);
     let mut input = FieldInput::new();

@@ -11,6 +11,11 @@ moves toward the primary, and Left moves toward the leftmost extra. Accessibilit
 also follow left-to-right order while retaining their original action indices. The primary can
 take keyboard focus independently of the query, so Left moves back from it to an extra action.
 
+Tab follows the actions from left to right, starting at the leftmost action and ending at the
+primary. Tab from the primary returns `Outcome::Unused` so the caller can move focus on.
+Shift+Tab walks the actions from right to left and returns focus to the query from the leftmost
+action. When the primary is the only action, it is the row's only Tab stop.
+
 Windows: formatting, both repository scripts, the release workspace and feature-specific lint
 and test checks, and focused geometry, pointer and cut tests passed. The workspace tests were
 rerun outside the sandbox after account-protection and process tests failed inside it. The
@@ -21,3 +26,8 @@ Review follow-up: the focused keyboard, accessibility and cut regressions and al
 checks passed using `D:/cargo-target/search-action-column`. The keyboard and accessibility tests
 failed before their fixes, and the cut test failed with the opt-in removed. Linux and macOS were
 not run; the layout has not been seen by a person.
+
+Tab follow-up: four keyboard regressions failed before the fix and passed afterward. All ten
+Windows Cargo checks and both repository scripts passed with Rust 1.99.1, using
+`D:/cargo-target/action-column-tab` for Cargo. Linux and macOS were not run locally. The search
+interaction was not inspected visually.
