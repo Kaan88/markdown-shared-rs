@@ -173,6 +173,7 @@ fn updater_process() {
         .unwrap()
         .as_str()
     {
+        "hold-image" => gate(),
         action @ ("hold" | "slow") => {
             let slow = action == "slow";
             let paused_url = if slow { APP_URL } else { ENGINE_URL };
@@ -419,6 +420,57 @@ fn a_failed_swap_restores_the_main_file_and_keeps_a_missing_companions_backup() 
             .iter()
             .all(|target| !staged(target).exists())
     );
+}
+
+#[test]
+fn a_guarded_update_can_roll_back_and_then_replace_a_running_image_and_its_companions() {
+    let dir = Scratch::new();
+    let app = dir.0.join("app.exe");
+    let original = fs::read(std::env::current_exe().unwrap()).unwrap();
+    fs::write(&app, &original).unwrap();
+    let mut replacement = original.clone();
+    replacement.push(0xA5);
+    let mut running = Updater::start_as(&dir, "hold-image", &app);
+    running.signal("paused");
+
+    let session = dir.session();
+    let engine = session.files.engine.as_ref().unwrap();
+    let extra = &session.files.extras[0];
+    fs::write(engine, b"engine 1").unwrap();
+    fs::write(extra, b"extra 1").unwrap();
+    let deny_rename = File::options()
+        .read(true)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+        .open(extra)
+        .unwrap();
+    let offer = release("2.0.0", &replacement);
+    let fetch = |url: &str, _, _| fetch_for(url, &replacement);
+    assert!(matches!(
+        session.install(&offer, &fetch),
+        Err(InstallError::Failed(_))
+    ));
+    assert!(fs::read(&app).unwrap() == original);
+    assert_eq!(fs::read(engine).unwrap(), b"engine 1");
+    assert!(!retired(&app).exists());
+    assert!(!retired(engine).exists());
+    assert!(running.child.try_wait().unwrap().is_none());
+
+    drop(deny_rename);
+    session.install(&offer, &fetch).unwrap();
+    assert!(fs::read(&app).unwrap() == replacement);
+    assert!(fs::read(retired(&app)).unwrap() == original);
+    assert_eq!(fs::read(engine).unwrap(), b"engine");
+    assert_eq!(fs::read(retired(engine)).unwrap(), b"engine 1");
+    assert_eq!(fs::read(extra).unwrap(), b"extra");
+    assert_eq!(fs::read(retired(extra)).unwrap(), b"extra 1");
+    let mut restarted = Updater::start_as(&dir, "hold-image", &app);
+    restarted.signal("paused");
+    restarted.resume();
+    restarted.finish();
+    running.resume();
+    running.finish();
+    dir.session().clean_up();
+    assert!(!retired(&app).exists());
 }
 
 #[test]
