@@ -132,6 +132,8 @@ windows-numerics = "=0.3.1"
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 softbuffer = { version = "=0.4.8", default-features = false, features = ["x11", "wayland", "wayland-dlopen"] }
+# The GTK host smoke reads a pixel from a separate X11 connection.
+x11rb = { version = "=0.13.2", default-features = false, features = ["image"] }
 
 [features]
 # The client-drawn shadow margin (Wayland any compositor, X11): needs the patched winit (a content

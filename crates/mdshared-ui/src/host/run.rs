@@ -57,6 +57,9 @@ pub(super) struct Host<A: App> {
     /// The same deadline given to winit, for the GLib loop that waits outside it.
     #[cfg(all(target_os = "linux", feature = "host-gtk"))]
     pub(super) next_deadline: Option<Instant>,
+    /// This pump delivered events or ran host work that may have touched the X11 connection.
+    #[cfg(all(target_os = "linux", feature = "host-gtk"))]
+    pub(super) gtk_pump_work: bool,
     st: Shared,
     child_focus: ChildFocus,
     cursor: CursorState,
@@ -123,7 +126,8 @@ pub fn run<A: App>(config: Config, app: A) -> Result<(), winit::error::EventLoop
 /// XWayland. GTK is ready before [`App::start`]. A GTK callback can post an application message
 /// through [`Cx::proxy`] while the host is idle. Call this once per process, with the feature
 /// `host-gtk` on Linux. Returns an error if winit or GTK cannot start on X11 or winit reports
-/// a failed exit. Use [`run`] for the usual host, including native Wayland.
+/// a failed exit. Before GTK starts, a set `GDK_BACKEND` must allow `x11` or `*`.
+/// Use [`run`] for the usual host, including native Wayland.
 #[cfg(all(target_os = "linux", feature = "host-gtk"))]
 pub fn run_gtk<A: App>(config: Config, app: A) -> Result<(), Box<dyn std::error::Error>> {
     use winit::platform::x11::EventLoopBuilderExtX11;
@@ -201,6 +205,8 @@ fn make_host<A: App>(
         timers: NamedTimers::default(),
         #[cfg(all(target_os = "linux", feature = "host-gtk"))]
         next_deadline: None,
+        #[cfg(all(target_os = "linux", feature = "host-gtk"))]
+        gtk_pump_work: false,
         st,
         child_focus: ChildFocus::default(),
         cursor: CursorState::new(),
@@ -1178,6 +1184,10 @@ impl<A: App> ApplicationHandler<Wake<A::Message>> for Host<A> {
         if self.win.is_some() {
             return;
         }
+        #[cfg(all(target_os = "linux", feature = "host-gtk"))]
+        {
+            self.gtk_pump_work = true;
+        }
         let c = &self.config;
         #[allow(unused_mut)]
         let mut attrs = Window::default_attributes()
@@ -1283,6 +1293,10 @@ impl<A: App> ApplicationHandler<Wake<A::Message>> for Host<A> {
     }
 
     fn user_event(&mut self, el: &ActiveEventLoop, wake: Wake<A::Message>) {
+        #[cfg(all(target_os = "linux", feature = "host-gtk"))]
+        {
+            self.gtk_pump_work = true;
+        }
         if self.st.exit {
             // Winding down: what arrives now is dropped (`Proxy::send`'s doc).
             return;
@@ -1325,6 +1339,10 @@ impl<A: App> ApplicationHandler<Wake<A::Message>> for Host<A> {
     }
 
     fn window_event(&mut self, el: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+        #[cfg(all(target_os = "linux", feature = "host-gtk"))]
+        {
+            self.gtk_pump_work = true;
+        }
         let Some(win) = self.win.as_mut() else {
             return;
         };
@@ -1365,6 +1383,10 @@ impl<A: App> ApplicationHandler<Wake<A::Message>> for Host<A> {
         self.settle_child_focus(now);
         // A show asked for from a draw (where `after` does not run) is done here.
         if std::mem::take(&mut self.st.show) {
+            #[cfg(all(target_os = "linux", feature = "host-gtk"))]
+            {
+                self.gtk_pump_work = true;
+            }
             self.show(now);
         }
         // The files of a drop that came in this turn go to the application as one event.
@@ -1446,6 +1468,7 @@ impl<A: App> ApplicationHandler<Wake<A::Message>> for Host<A> {
         });
         #[cfg(all(target_os = "linux", feature = "host-gtk"))]
         {
+            self.gtk_pump_work |= due.timer || fired;
             self.next_deadline = next;
         }
     }

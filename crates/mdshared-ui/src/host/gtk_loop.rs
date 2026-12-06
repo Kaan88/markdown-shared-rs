@@ -1,6 +1,7 @@
 //! Wait for X11 host work on GTK's main context. The host still owns event handling and deadlines.
 //! Deliberately outside this loop are WebKit views and their native window placement.
 
+use std::ffi::OsStr;
 use std::os::fd::AsRawFd;
 use std::time::{Duration, Instant};
 
@@ -15,6 +16,9 @@ use super::{App, Wake};
 
 pub(super) fn init() -> Result<(), glib::BoolError> {
     if !gtk::is_initialized() {
+        if !allows_x11(std::env::var_os("GDK_BACKEND").as_deref()) {
+            return Err(glib::bool_error!("GDK_BACKEND must allow x11 or *"));
+        }
         gtk::gdk::set_allowed_backends("x11");
     } else if !gtk::is_initialized_main_thread() {
         return Err(glib::bool_error!("GTK was initialized on another thread"));
@@ -27,6 +31,15 @@ pub(super) fn init() -> Result<(), glib::BoolError> {
     Ok(())
 }
 
+fn allows_x11(backends: Option<&OsStr>) -> bool {
+    backends.is_none_or(|backends| {
+        backends
+            .as_encoded_bytes()
+            .split(|byte| *byte == b',')
+            .any(|name| matches!(name, b"x11" | b"*"))
+    })
+}
+
 pub(super) fn run<A: App>(
     event_loop: &mut EventLoop<Wake<A::Message>>,
     host: &mut Host<A>,
@@ -34,12 +47,20 @@ pub(super) fn run<A: App>(
     let context = MainContext::default();
     let glib_loop = MainLoop::new(Some(&context), false);
     loop {
-        // The initial pump opens the window. Later pumps run only after one of our sources
-        // fires. Winit callbacks run outside GLib dispatch, with no host sources still armed.
-        match event_loop.pump_app_events(Some(Duration::ZERO), host) {
-            PumpStatus::Exit(0) => return Ok(()),
-            PumpStatus::Exit(code) => return Err(EventLoopError::ExitFailure(code)),
-            PumpStatus::Continue => {}
+        // Each pump starts by checking XPending, which flushes the shared X connection and
+        // checks events already buffered by Xlib. After host work (including a softbuffer
+        // present), pump again before sleeping: buffered X requests and events do not make
+        // the descriptor readable. Keep GTK callbacks moving during a stream of winit events.
+        loop {
+            host.gtk_pump_work = false;
+            match event_loop.pump_app_events(Some(Duration::ZERO), host) {
+                PumpStatus::Exit(0) => return Ok(()),
+                PumpStatus::Exit(code) => return Err(EventLoopError::ExitFailure(code)),
+                PumpStatus::Continue if !host.gtk_pump_work => break,
+                PumpStatus::Continue => {
+                    context.iteration(false);
+                }
+            }
         }
 
         let wake = glib_loop.clone();
@@ -91,6 +112,23 @@ fn timeout_delay(at: Instant, now: Instant) -> Duration {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gdk_backends_must_include_x11_or_the_wildcard_when_set() {
+        assert!(allows_x11(None));
+        for list in ["x11", "*", "wayland,x11", "wayland,*"] {
+            assert!(allows_x11(Some(OsStr::new(list))), "{list:?}");
+        }
+        for list in [
+            "",
+            "wayland",
+            "wayland,broadway",
+            "x11-extra",
+            "wayland, x11",
+        ] {
+            assert!(!allows_x11(Some(OsStr::new(list))), "{list:?}");
+        }
+    }
 
     #[test]
     fn glib_timeouts_round_up_and_fit_its_millisecond_range() {

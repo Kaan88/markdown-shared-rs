@@ -38,7 +38,7 @@ in the editor, none for ASCII.
 
 | Backend | Entry point | Runtime coverage for GTK integration |
 |---|---|---|
-| X11 | `host::run_gtk` with feature `host-gtk` and GTK3 | The `linux-host-gtk` CI job uses Xvfb and a session bus. It checks a GTK-only wake, a host timer, idle UI thread activity and clean exit. |
+| X11 | `host::run_gtk` with feature `host-gtk` and GTK3 | The `linux-host-gtk` CI job uses Xvfb and a session bus. It checks a GTK-only wake, the resulting frame on the X server, a host timer, idle UI thread activity, clean exit and the error for a Wayland-only `GDK_BACKEND`. |
 | XWayland | `host::run_gtk` uses the same X11 route against XWayland | XWayland runtime and WebKitGTK are pending. |
 | Native Wayland | `host::run` uses winit's own loop | GTK integration is X11-only. Native Wayland was outside this run. |
 

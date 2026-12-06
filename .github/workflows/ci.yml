@@ -96,6 +96,8 @@ jobs:
         run: |
           cargo build --locked --release -p mdshared-ui --features host-gtk --example host_gtk_smoke
           timeout 15s dbus-run-session -- xvfb-run -a target/release/examples/host_gtk_smoke
+      - name: Reject a Wayland-only GTK backend on the X11 host
+        run: timeout 15s dbus-run-session -- xvfb-run -a env GDK_BACKEND=wayland target/release/examples/host_gtk_smoke --reject-gdk-backend
 
   windows:
     runs-on: windows-latest
