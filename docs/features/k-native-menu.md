@@ -50,7 +50,8 @@ opens a menu over a focused WKWebView, cancels it during native tracking, then
 reopens it and triggers a submenu leaf. It checks the returned id, pending host
 timer, redraw and focus hand-back. It also opens a menu from a right press and
 checks that the widget receives `PressLost` before its next timer. With Quartz
-event-posting permission it selects a leaf by mouse click in this popup.
+event-posting permission a separate popup checks selection by clicking the displayed
+row over the child.
 The Xvfb GTK smoke activates a native item in a childless window and checks its
 returned id, the next presented frame and a host timer. It checks that selection
 keeps keyboard focus, then moves X input focus away and checks for a genuine blur.
@@ -66,6 +67,6 @@ On Windows with Rust 1.99.1, formatting, all release Clippy configurations, the
 combined features (534 tests), host alone (350), preview server (22), the DirectWrite
 and webview example tests, and the two-second host run passed. Both host builds ran
 the mapping tests. The catalogue and unsafe-list scripts passed. The full Windows
-workspace passed with Rust 1.100.0. On 1.99.1 the local clipboard round-trip tests
-returned empty reads, including in isolation. The native menus have not been seen by
+workspace passed with Rust 1.100.0 and on the review rerun with Rust 1.99.1,
+including the clipboard round-trip tests. The native menus have not been seen by
 a person.

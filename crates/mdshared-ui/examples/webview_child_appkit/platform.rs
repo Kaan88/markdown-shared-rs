@@ -6,15 +6,19 @@ use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
 };
+use std::{cell::RefCell, rc::Rc};
 
 use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2::{AnyThread, Message, msg_send};
 use objc2_app_kit::{
-    NSBitmapImageRep, NSColorSpace, NSEvent, NSEventModifierFlags, NSEventType, NSMenu,
-    NSMenuDidBeginTrackingNotification, NSTrackingAreaOptions, NSView, NSWindow,
+    NSAccessibilityElementProtocol, NSBitmapImageRep, NSColorSpace, NSEvent, NSEventModifierFlags,
+    NSEventType, NSMenu, NSMenuDidBeginTrackingNotification, NSTrackingAreaOptions, NSView,
+    NSWindow,
 };
-use objc2_core_foundation::{CFRunLoop, kCFRunLoopCommonModes};
+use objc2_core_foundation::{
+    CFAbsoluteTimeGetCurrent, CFRetained, CFRunLoop, CFRunLoopTimer, kCFRunLoopCommonModes,
+};
 use objc2_core_graphics::{
     CGDisplayBounds, CGEvent, CGEventField, CGEventTapLocation, CGEventType, CGMainDisplayID,
     CGMouseButton, CGPreflightPostEventAccess, CGWindowImageOption, CGWindowListOption,
@@ -34,13 +38,65 @@ pub(super) const PAINT_COLOR: u32 = 0xc03872;
 pub(super) enum MenuInput {
     Dismiss,
     ChooseSubmenu,
-    Click(NSPoint),
+    Click,
+}
+
+// Wait for AppKit to place the menu, then click the center of its actual row in
+// display coordinates. Keep a timeout in tracking mode so a missing row fails the test.
+fn click_when_visible(menu: Retained<NSMenu>) -> CFRetained<CFRunLoopTimer> {
+    let start = CFAbsoluteTimeGetCurrent();
+    let posted = std::cell::Cell::new(false);
+    let click = RcBlock::new(move |_: *mut CFRunLoopTimer| {
+        if CFAbsoluteTimeGetCurrent() - start > 3.0 {
+            menu.cancelTrackingWithoutAnimation();
+            return;
+        }
+        if posted.get() {
+            return;
+        }
+        let Some(item) = menu.itemAtIndex(0) else {
+            return;
+        };
+        let frame = item.accessibilityFrame();
+        if frame.size.width <= 0.0 || frame.size.height <= 0.0 {
+            return;
+        }
+        let point = NSPoint::new(
+            frame.origin.x + frame.size.width / 2.0,
+            CGDisplayBounds(CGMainDisplayID()).size.height
+                - frame.origin.y
+                - frame.size.height / 2.0,
+        );
+        println!("Clicking menu row {frame:?} at Quartz point {point:?}");
+        posted.set(true);
+        for kind in [
+            CGEventType::MouseMoved,
+            CGEventType::LeftMouseDown,
+            CGEventType::LeftMouseUp,
+        ] {
+            if let Some(event) = CGEvent::new_mouse_event(None, kind, point, CGMouseButton::Left) {
+                CGEvent::post(CGEventTapLocation::HIDEventTap, Some(&event));
+            }
+        }
+    });
+    // SAFETY: Core Foundation copies this block. The main loop runs it in menu
+    // tracking mode, and track_menu invalidates the timer before returning.
+    unsafe {
+        let timer =
+            CFRunLoopTimer::with_handler(None, start + 0.2, 0.05, 0, 0, Some(&click)).unwrap();
+        CFRunLoop::main()
+            .unwrap()
+            .add_timer(Some(&timer), kCFRunLoopCommonModes);
+        timer
+    }
 }
 
 /// Drive the real tracking loop. A host timer cannot run until the App callback returns.
 pub(super) fn track_menu<T>(input: MenuInput, open: impl FnOnce() -> T) -> T {
     let tracked = Arc::new(AtomicBool::new(false));
     let seen = tracked.clone();
+    let timer = Rc::new(RefCell::new(None));
+    let click_timer = timer.clone();
     let observer = RcBlock::new(move |notification: ptr::NonNull<NSNotification>| {
         // SAFETY: The notification center lends the notification throughout this call.
         let Some(menu) = (unsafe { notification.as_ref() })
@@ -49,25 +105,14 @@ pub(super) fn track_menu<T>(input: MenuInput, open: impl FnOnce() -> T) -> T {
         else {
             return;
         };
+        if matches!(input, MenuInput::Click) {
+            seen.store(true, Ordering::Relaxed);
+            *click_timer.borrow_mut() = Some(click_when_visible(menu));
+            return;
+        }
         let seen = seen.clone();
         let act = RcBlock::new(move || {
             seen.store(true, Ordering::Relaxed);
-            if let MenuInput::Click(point) = input {
-                for kind in [
-                    CGEventType::MouseMoved,
-                    CGEventType::LeftMouseDown,
-                    CGEventType::LeftMouseUp,
-                ] {
-                    let Some(event) =
-                        CGEvent::new_mouse_event(None, kind, point, CGMouseButton::Left)
-                    else {
-                        menu.cancelTrackingWithoutAnimation();
-                        return;
-                    };
-                    CGEvent::post(CGEventTapLocation::HIDEventTap, Some(&event));
-                }
-                return;
-            }
             if matches!(input, MenuInput::ChooseSubmenu)
                 && let Some(sub) = menu.itemAtIndex(0).and_then(|item| item.submenu())
                 && sub.numberOfItems() > 0
@@ -96,6 +141,9 @@ pub(super) fn track_menu<T>(input: MenuInput, open: impl FnOnce() -> T) -> T {
         )
     };
     let result = open();
+    if let Some(timer) = timer.take() {
+        timer.invalidate();
+    }
     // SAFETY: This is the observer token returned by this notification center.
     unsafe { center.removeObserver((*token).as_ref()) };
     assert!(
@@ -372,18 +420,6 @@ fn point_in_window(parent: &NSView, (left, top): (f32, f32)) -> NSPoint {
         NSPoint::new(bounds.origin.x + left, bounds.origin.y + y),
         None,
     )
-}
-
-/// Aim inside the first row of the single-item popup in the middle of the
-/// test window. Runners without Quartz posting permission still test cancellation.
-pub(super) fn click_menu(view: &NSView, anchor: mdshared_ui::gfx::Rect) -> MenuInput {
-    if !CGPreflightPostEventAccess() {
-        println!("Quartz posting unavailable; dismissing the press-opened menu in process");
-        return MenuInput::Dismiss;
-    }
-    let parent = parent_of(view);
-    let point = point_in_window(&parent, (anchor.x + 24.0, anchor.bottom() + 13.0));
-    MenuInput::Click(quartz_point(&parent.window().expect("host window"), point))
 }
 
 fn mouse_event(kind: NSEventType, location: NSPoint, number: isize) -> Retained<NSEvent> {

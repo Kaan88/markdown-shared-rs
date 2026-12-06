@@ -223,6 +223,14 @@ mod smoke {
                         });
                         assert_eq!(result.unwrap(), expected);
                     }
+                    if objc2_core_graphics::CGPreflightPostEventAccess() {
+                        let item = mdshared_ui::menu::Item::new(7, "Reply to message").into();
+                        let result = platform::track_menu(platform::MenuInput::Click, || {
+                            cx.show_native_context_menu(anchor, &[item])
+                        });
+                        assert_eq!(result.unwrap(), Some(7), "Quartz click selection");
+                        println!("Quartz clicked the native Reply to message item");
+                    }
                     assert!(platform::child_is_first_responder(
                         &self.views[0].1.webview()
                     ));
@@ -447,16 +455,11 @@ mod smoke {
                     self.pressed = true;
                     cx.timer_at("press cancelled", cx.now());
                     let anchor = Rect::new(40.0, 100.0, 0.0, 0.0);
-                    let input = platform::click_menu(&self.views[0].1.webview(), anchor);
                     let item = mdshared_ui::menu::Item::new(7, "Reply to message").into();
-                    let result = platform::track_menu(input, || {
+                    let result = platform::track_menu(platform::MenuInput::Dismiss, || {
                         cx.show_native_context_menu(anchor, &[item])
                     });
-                    let expected = matches!(input, platform::MenuInput::Click(_)).then_some(7);
-                    assert_eq!(result.unwrap(), expected);
-                    if expected.is_some() {
-                        println!("Quartz clicked the native Reply to message item");
-                    }
+                    assert_eq!(result.unwrap(), None);
                 }
                 Event::PressLost {
                     button: Button::Right,
