@@ -17,7 +17,11 @@ public API change or new dependency.
 Enable secret mode before supplying a credential. Turning it on wipes resident undo and redo
 text and zeros spare space in the value and preedit allocations. Turning it off restores ordinary
 display and export. The current value still uses wiping buffers for typing, IME and both Paste
-routes, and undo stays paused. Calling `clear` or using `set_text` with a different value wipes
+routes, and undo records edits while the field is not secret. Re-enabling secret mode wipes
+resident undo and redo text. While the field is not secret, history can hold copies of edits,
+and ordinary history operations can release copies before it is cleared. An empty value with no
+preedit releases protection when secret mode
+ends. Calling `clear` or using `set_text` with a different value wipes
 the old storage and resumes ordinary editing and cached shaping if secret mode is off.
 
 A settings form also owns its row's current value. Both forms wipe released row bytes on edits,
@@ -50,3 +54,8 @@ minimal `mdshared-app` Clippy check, the DirectWrite and WebView example tests, 
 two-second host smoke run passed. The catalogue and unsafe checks passed in Git Bash.
 Linux and macOS were not run locally. The clipboard and IME regressions use test input, and
 the field was not seen by a person.
+
+The follow-up restores undo when secret mode is off and checks that hiding again wipes resident
+history. The empty-field and shown-field undo regressions failed before the fix. The Windows
+release workspace and feature checks, formatting, catalogue and unsafe checks passed; Linux
+and macOS were not run. The field was not seen by a person.

@@ -240,14 +240,14 @@ fn a_plain_field_still_uses_ordinary_edit_buffers() {
 }
 
 #[test]
-fn turning_secret_off_keeps_edit_buffers_wiping_and_keeps_the_old_value_out_of_undo() {
+fn turning_secret_off_keeps_edit_buffers_wiping_and_restores_undo() {
     let mut field = secret("sensitive text with space reserved for edits");
     field.set_undo(true);
     field.set_secret(false);
     field.select_all();
     let (_, wipes) = during(|| assert!(field.insert("typed")));
     assert!(wipes.iter().any(|w| w.range == (0..5)));
-    assert!(!field.can_undo());
+    assert!(field.can_undo());
     let (_, wipes) = during(|| assert!(field.commit_ime("IME")));
     assert!(wipes.iter().any(|w| w.range == (0..3)));
     let _clipboard = paste_fixture("one\r\ntwo");
@@ -267,7 +267,8 @@ fn turning_secret_off_keeps_edit_buffers_wiping_and_keeps_the_old_value_out_of_u
     });
     assert_eq!(field.text(), "one");
     assert_eq!(wipes.iter().filter(|w| w.range == (0..3)).count(), 2);
-    assert!(!field.undo());
+    assert!(field.undo());
+    assert!(field.redo());
     let (_, wipes) = during(|| assert!(!field.replace_as_step("one")));
     assert_eq!(wipes.iter().filter(|w| w.range == (0..3)).count(), 1);
 }
@@ -288,6 +289,20 @@ fn replacing_a_previously_secret_value_restores_plain_undo_and_layout_for_the_ne
     assert!(wipes.is_empty());
     assert!(field.undo());
     assert_eq!(field.text(), "public");
+}
+
+#[test]
+fn hiding_again_wipes_the_history_recorded_while_the_field_was_shown() {
+    let mut field = secret("credential");
+    field.set_undo(true);
+    field.set_secret(false);
+    field.select_all();
+    field.insert("replacement");
+    let (_, wipes) = during(|| field.set_secret(true));
+    assert!(wipes.iter().any(|w| w.range == (0.."credential".len())));
+    assert!(wipes.iter().any(|w| w.range == (0.."replacement".len())));
+    field.set_secret(false);
+    assert!(!field.can_undo());
 }
 
 #[test]

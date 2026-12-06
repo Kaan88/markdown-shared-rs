@@ -205,9 +205,9 @@ impl TextField {
     /// The field overwrites its released text and preedit storage, and erases any history
     /// still held when secret mode starts. Enable secret mode before supplying a credential
     /// so every edit is protected. Turning secret mode off restores ordinary display and
-    /// export. Wiping and the pause in undo continue until [`Self::clear`] or until
-    /// [`Self::set_text`] replaces the value with different text. The caller owns copies it
-    /// makes or supplies.
+    /// export and undo. Storage continues to be wiped until [`Self::clear`] or until
+    /// [`Self::set_text`] replaces the value with different text. An empty field releases
+    /// protection when secret mode ends. The caller owns copies it makes or supplies.
     pub fn set_secret(&mut self, on: bool) {
         if on && !self.secret {
             self.wipe_storage = true;
@@ -222,6 +222,9 @@ impl TextField {
         self.secret = on;
         if !on {
             self.shown = false;
+            if self.text.is_empty() && self.preedit.is_none() {
+                self.wipe_storage = false;
+            }
         }
         self.affinity = None;
     }
@@ -265,7 +268,7 @@ impl TextField {
     }
 
     fn undo_active(&self) -> bool {
-        self.undo_on && !self.secret && !self.wipe_storage
+        self.undo_on && !self.secret
     }
 
     fn clear_history(&mut self) {
@@ -567,7 +570,7 @@ impl TextField {
         self.replace_preedit(None);
         self.caret = clean.text.len();
         self.anchor = self.caret;
-        if self.wipe_storage {
+        if self.secret {
             self.replace_text(clean.into_text());
         } else {
             self.replace_text(clean.text.clone());
