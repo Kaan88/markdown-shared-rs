@@ -62,9 +62,14 @@ cargo run --release -p mdshared-ui --features host --example webview_child_appki
 
 The example checks the native backing-pixel edges of two WKWebView slots against the
 painter. It records softbuffer's layer before creating the children, then checks window
-pixels in both slots after the pages are ready. When a window capture is unavailable, the
-probe checks the sibling branches in the Core Animation tree. A failed probe prints each
-layer's class, sibling index, z position and superlayer. It converts the parent
+pixels in both slots after the pages are ready. The native diagnostic run showed softbuffer
+at sibling index 0 and the two WKWebViews at indices 1 and 2, all with z position 0.
+The window capture sampled the teal page through the display's color profile. When a window
+capture is unavailable, the probe checks the sibling branches in the Core Animation tree.
+A failed probe prints each layer's class, sibling index, z position and superlayer.
+[Native diagnostic run](https://github.com/Kaan88/markdown-shared-rs/actions/runs/47638245115/job/146046352601)
+
+The geometry probe converts the parent
 bounds and the child frame through window coordinates to measure both from the same top
 edge. The previous probe read a bottom-up backing rectangle as top-down. In the 380-pixel
 CI client, the reported Y edges of 68 and 305 correspond to the expected 75 and 312.

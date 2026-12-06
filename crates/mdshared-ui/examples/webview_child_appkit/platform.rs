@@ -4,7 +4,7 @@
 use std::ptr;
 
 use objc2::rc::Retained;
-use objc2::{AnyThread, MainThreadMarker, msg_send};
+use objc2::{AnyThread, MainThreadMarker, Message, msg_send};
 use objc2_app_kit::{
     NSApplication, NSBitmapImageRep, NSColorSpace, NSEvent, NSEventModifierFlags, NSEventType,
     NSTrackingAreaOptions, NSView,
@@ -141,13 +141,14 @@ fn dump_layer(layer: &CALayer, index: usize, depth: usize, paint: &CALayer, web:
     }
 }
 
-pub(super) fn check_composition(view: &NSView, paint: &CALayer, pixel: Option<[u8; 3]>) {
-    let parent = parent_of(view);
-    let root = parent.layer().expect("layer-backed host view");
-    let web = view.layer();
-    let child = web.clone().and_then(|layer| branch(&root, layer));
+fn layer_order(
+    root: &CALayer,
+    web: Option<&CALayer>,
+    paint: &CALayer,
+) -> (Option<usize>, Option<usize>, bool) {
+    let child = web.and_then(|layer| branch(root, layer.retain()));
     let index = |needle: &CALayer| {
-        sublayers(&root)?
+        sublayers(root)?
             .iter()
             .position(|layer| ptr::eq(&*layer, needle))
     };
@@ -160,6 +161,22 @@ pub(super) fn check_composition(view: &NSView, paint: &CALayer, pixel: Option<[u
             child.zPosition() > paint.zPosition()
                 || (child.zPosition() == paint.zPosition() && child_index > paint_index)
         });
+    (child_index, paint_index, in_front)
+}
+
+pub(super) fn report_initial_layers(view: &NSView, paint: &CALayer) {
+    let root = parent_of(view).layer().expect("layer-backed host view");
+    let web = view.layer();
+    let (child_index, paint_index, in_front) = layer_order(&root, web.as_deref(), paint);
+    println!(
+        "First present layer order. WebKit branch {child_index:?}, softbuffer {paint_index:?}, WebKit above paint {in_front}"
+    );
+}
+
+pub(super) fn check_composition(view: &NSView, paint: &CALayer, pixel: Option<[u8; 3]>) {
+    let root = parent_of(view).layer().expect("layer-backed host view");
+    let web = view.layer();
+    let (child_index, paint_index, in_front) = layer_order(&root, web.as_deref(), paint);
     let visible = pixel.map(matches_page).unwrap_or(in_front);
     println!(
         "Composited slot pixel {pixel:?}, WebKit branch index {child_index:?}, softbuffer index {paint_index:?}"
@@ -176,15 +193,17 @@ pub(super) fn check_composition(view: &NSView, paint: &CALayer, pixel: Option<[u
     }
     assert!(
         visible,
-        "WKWebView is obscured or its composition could not be verified. +         Expected page RGB {PAGE_COLOR:?}, sampled {pixel:?}, host fallback #{PAINT_COLOR:06x}"
+        "Could not verify the visible WKWebView. Expected page RGB {PAGE_COLOR:?}, sampled {pixel:?}, host fallback #{PAINT_COLOR:06x}"
     );
 }
 
 pub(super) fn matches_page(pixel: [u8; 3]) -> bool {
+    // WindowServer captures go through the runner's display color profile. Keep enough
+    // tolerance for that conversion, far less than the distance to the magenta fallback.
     pixel
         .into_iter()
         .zip(PAGE_COLOR)
-        .all(|(actual, want)| actual.abs_diff(want) <= 12)
+        .all(|(actual, want)| actual.abs_diff(want) <= 24)
 }
 
 // This example only captures its own window. The Quartz window-list API supplies the

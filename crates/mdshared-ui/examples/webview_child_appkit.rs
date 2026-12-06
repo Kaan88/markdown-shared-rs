@@ -307,12 +307,14 @@ mod smoke {
                 } else {
                     (left, top, right, bottom)
                 };
-                platform::check_view(
-                    &web.webview(),
-                    expected,
-                    visibility == Visibility::Hidden,
-                    parked,
-                );
+                let view = web.webview();
+                platform::check_view(&view, expected, visibility == Visibility::Hidden, parked);
+                if self.phase == Phase::Open {
+                    platform::report_initial_layers(
+                        &view,
+                        self.paint.as_deref().expect("softbuffer paint layer"),
+                    );
+                }
             }
             if self.phase == Phase::Park {
                 self.views[1]
