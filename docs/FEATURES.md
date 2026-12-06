@@ -45,6 +45,7 @@ requests adding different features do not touch the same lines.
 - [barbican-textarea-ranges.md](features/barbican-textarea-ranges.md): `TextArea::visible_range` and `range_rects_many`, marks over many words without shaping the paragraph for each
 - [blur-kde-plasma-backdrop.md](features/blur-kde-plasma-backdrop.md): Window backdrop on KDE Plasma (Wayland) (`blur`)
 - [cascade-marked-rows.md](features/cascade-marked-rows.md): Rich rows at every level of a cascade, and `Cascade::keeps_open` (`submenu::Cascade`)
+- [child-window-capabilities.md](features/child-window-capabilities.md): Query the host window's native child capabilities before registering a child
 - [colour-picker-apply-cancel.md](features/colour-picker-apply-cancel.md): Apply and Cancel in a colour picker popup
 - [colour-picker-explicit-apply.md](features/colour-picker-explicit-apply.md): An explicit Apply told apart from a dismissal
 - [colour-picker-focus.md](features/colour-picker-focus.md): The colour picker's focus for the application, and an outside press that changes nothing

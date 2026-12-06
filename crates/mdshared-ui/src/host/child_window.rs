@@ -16,6 +16,24 @@ use std::time::Duration;
 
 use crate::gfx::Rect;
 
+/// Native child operations the host's window backend supports. Query the window with
+/// [`Cx::child_window_capabilities`](crate::host::Cx::child_window_capabilities).
+/// The default has no supported operations.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Capabilities {
+    /// The host can register and place a native child in a layout slot.
+    pub embedding: bool,
+    /// A child can stay visible to its engine while placed outside the parent's client area.
+    pub parking: bool,
+    /// The host can synchronously capture a shown child for an overlay or transition.
+    pub synchronous_capture: bool,
+    /// The host can write the frame's pixels directly to the window before moving a child.
+    pub reveal: bool,
+    /// The host can keep a still picture over a child while it draws at its new size.
+    pub move_cover: bool,
+}
+
 /// A child registered with a host. The value is not a native handle and is not reused in the
 /// process: not by another host, nor by a later run of the host, so an id that outlived its
 /// host names nothing anywhere.
@@ -36,6 +54,8 @@ pub struct Id(pub(crate) u64);
 /// [`RevealWithStrips`](Self::RevealWithStrips) also refreshes the strips the child exposes
 /// when moving or shrinking. It is the only order that sets `SWP_NOCOPYBITS`, and it does
 /// so when the plan includes a strip for the child.
+/// A window without the reveal capability uses [`MoveThenPresent`](Self::MoveThenPresent)
+/// for every child.
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum PresentOrder {

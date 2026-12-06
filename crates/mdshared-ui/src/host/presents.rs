@@ -63,8 +63,8 @@ pub struct Presented {
     /// before a native child moves (Windows only, [`Cx::register_child`](super::Cx::register_child)):
     /// `Some(true)` when every piece was drawn and GDI flushed, `Some(false)` when a GDI call or
     /// a piece failed (the frame's own present still ran, and `ok` is about that), `None` when
-    /// the frame had no reveal, which is every frame off Windows and every one without a moving
-    /// child. A failed reveal has no text: the answer is the platform call's own yes or no.
+    /// the frame had no reveal, including every frame on a backend without reveal support.
+    /// A failed reveal has no text: the answer is the platform call's own yes or no.
     pub reveal_ok: Option<bool>,
     /// False for the first frame (and a frame after `show_window`), which are presented to a
     /// window that is still hidden and then shown and presented again as a `repeat`; true once
