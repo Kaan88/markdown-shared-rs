@@ -57,21 +57,21 @@ impl NativeChild {
     }
 
     pub(crate) fn apply(
-        self,
+        &self,
         placement: Placement,
         was_visible: bool,
         adapter: Option<&dyn SetBounds>,
         copy_bits: bool,
     ) -> bool {
-        apply(self, placement, was_visible, adapter, copy_bits)
+        apply(*self, placement, was_visible, adapter, copy_bits)
     }
 
     pub(crate) fn capture(
-        self,
+        &self,
         bounds: DeviceBounds,
         source: CaptureSource,
     ) -> Result<Image, Error> {
-        capture(self, bounds, source)
+        capture(*self, bounds, source)
     }
 
     /// Writes `pieces` into the parent window's client area (this child's parent) straight
@@ -81,21 +81,21 @@ impl NativeChild {
     /// do not fill its rectangle is skipped. `Some(false)` means a write or its setup failed.
     /// `None` means this child's handles did not resolve, so another child can supply the
     /// parent.
-    pub(crate) fn reveal(self, lifted: &[NativeChild], pieces: &[Piece]) -> Option<bool> {
-        reveal(self, lifted, pieces)
+    pub(crate) fn reveal(&self, lifted: &[&NativeChild], pieces: &[Piece]) -> Option<bool> {
+        reveal(*self, lifted, pieces)
     }
 
-    pub(crate) fn focus_parent(self) -> bool {
-        focus_parent(self)
+    pub(crate) fn focus_parent(&self) -> bool {
+        focus_parent(*self)
     }
 
-    pub(crate) fn has_focus(self) -> bool {
-        has_focus(self)
+    pub(crate) fn has_focus(&self) -> bool {
+        has_focus(*self)
     }
 
     /// Whether the borrowed window still exists and can be shown through a cover.
-    pub(crate) fn is_visible(self) -> bool {
-        is_visible(self)
+    pub(crate) fn is_visible(&self) -> bool {
+        is_visible(*self)
     }
 }
 
@@ -288,7 +288,7 @@ struct MaskedInfo {
     masks: [RGBQUAD; 3],
 }
 
-fn reveal(any: NativeChild, lifted: &[NativeChild], pieces: &[Piece]) -> Option<bool> {
+fn reveal(any: NativeChild, lifted: &[&NativeChild], pieces: &[Piece]) -> Option<bool> {
     let (_, parent) = any.handles().ok()?;
     let lifted: Vec<HWND> = lifted
         .iter()

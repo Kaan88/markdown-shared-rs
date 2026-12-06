@@ -13,9 +13,10 @@ application can query it before creating or registering a child. Registration st
 | `reveal` | Write frame pixels directly to the parent before a native move. |
 | `move_cover` | Hold a still image over a moving child until it draws at the new size. |
 
-Win32 reports all five flags. macOS, X11 (including XWayland), native Wayland and unavailable
-handles report false for every flag today. AppKit support and the Linux GTK event loop and X11
-backend follow in later changes. Native Wayland embedding stays unsupported. Linux applications
+Win32 reports all five flags. The [AppKit backend](k3-appkit-child-windows.md) reports
+embedding and parking. X11 (including XWayland), native Wayland and unavailable handles
+report false for every flag. The Linux GTK event loop and X11 backend follow in later changes.
+Native Wayland embedding stays unsupported. Linux applications
 that need embedding in a Wayland session will start with the X11 backend under XWayland.
 
 The Windows backend owns the existing native operations. The host collects placements in

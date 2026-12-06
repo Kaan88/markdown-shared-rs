@@ -103,6 +103,16 @@ softbuffer = { version = "=0.4.8", default-features = false, optional = true }
 # (src/tray/mac.rs). The versions winit's AppKit side and rfd already bring in.
 objc2 = "0.6.5"
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSString", "NSUserDefaults", "NSAppleEventManager", "NSAppleEventDescriptor", "NSURL", "NSValue", "NSDictionary", "NSGeometry", "NSNotification", "NSData", "NSThread", "objc2-core-services"] }
+# The native child focus observer runs at the end of an AppKit run-loop turn.
+objc2-core-foundation = { version = "=0.3.2", default-features = false, features = ["std", "CFRunLoop", "CFString", "block2"], optional = true }
+block2 = { version = "=0.6.2", optional = true }
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+# examples/webview_child_appkit.rs only: a real WKWebView in a host layout slot.
+wry = { version = "=0.57.2", default-features = false }
+objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["NSColorSpace", "NSGraphicsContext", "objc2-core-graphics", "objc2-quartz-core"] }
+objc2-core-graphics = { version = "=0.3.2", default-features = false, features = ["CGDirectDisplay", "CGEvent", "CGEventSource", "CGEventTypes", "CGImage", "CGWindow"] }
+objc2-quartz-core = { version = "=0.3.2", default-features = false, features = ["CALayer"] }
 
 # The window of examples/purge_shape.rs; the applications bring their own.
 [target.'cfg(windows)'.dev-dependencies]
@@ -149,7 +159,7 @@ a11y = ["dep:accesskit", "dep:accesskit_winit"]
 # hands the application the toolkit's own events (roadmap W1, at Purge's scope). Off: the module
 # is not built, and softbuffer is not a dependency. With `a11y` too, the host serves the
 # application's AccessKit tree to UI Automation.
-host = ["dep:softbuffer", "windows-sys/Win32_Storage_Xps", "windows-sys/Win32_UI_Input_Ime"]
+host = ["dep:softbuffer", "dep:objc2-core-foundation", "dep:block2", "objc2-app-kit/NSTrackingArea", "objc2-app-kit/NSWindow", "windows-sys/Win32_Storage_Xps", "windows-sys/Win32_UI_Input_Ime"]
 # A terminal's screen drawn into a rectangle: `termview` (roadmap T1), over `mdshared-term`'s
 # `Screen`. Off: the module is not built, and mdshared-term is not a dependency.
 term = ["dep:mdshared-term"]
@@ -195,6 +205,10 @@ name = "webview_child"
 required-features = ["host"]
 # Its platform edge has unit tests (the capture cap, the PNG stream read).
 test = true
+
+[[example]]
+name = "webview_child_appkit"
+required-features = ["host"]
 
 [[example]]
 name = "textarea"

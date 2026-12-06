@@ -26,27 +26,27 @@ impl NativeChild {
         Err(Error::Unsupported)
     }
 
-    pub(crate) fn apply(self, _: Placement, _: bool, _: Option<&dyn SetBounds>, _: bool) -> bool {
+    pub(crate) fn apply(&self, _: Placement, _: bool, _: Option<&dyn SetBounds>, _: bool) -> bool {
         false
     }
 
-    pub(crate) fn capture(self, _: DeviceBounds, _: CaptureSource) -> Result<Image, Error> {
+    pub(crate) fn capture(&self, _: DeviceBounds, _: CaptureSource) -> Result<Image, Error> {
         Err(Error::Unsupported)
     }
 
-    pub(crate) fn reveal(self, _: &[Self], _: &[Piece]) -> Option<bool> {
+    pub(crate) fn reveal(&self, _: &[&Self], _: &[Piece]) -> Option<bool> {
         None
     }
 
-    pub(crate) fn focus_parent(self) -> bool {
+    pub(crate) fn focus_parent(&self) -> bool {
         false
     }
 
-    pub(crate) fn has_focus(self) -> bool {
+    pub(crate) fn has_focus(&self) -> bool {
         false
     }
 
-    pub(crate) fn is_visible(self) -> bool {
+    pub(crate) fn is_visible(&self) -> bool {
         false
     }
 }
@@ -55,7 +55,7 @@ pub(crate) struct NativeCover;
 
 impl NativeCover {
     pub(crate) fn show(
-        _: NativeChild,
+        _: &NativeChild,
         _: DeviceBounds,
         _: Image,
         _: Option<&Self>,

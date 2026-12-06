@@ -44,8 +44,9 @@ the container and the WebView2 controller resize. Prefer a weak reference to the
 If the controller starts hidden, implement the optional `set_visible` method to update
 the controller: native visibility alone does not turn it on. The adapter hears `false`
 on a hide or a failed move; a parked child still counts as shown.
-This does not forward browser input or make policy for showing mail. Registration returns
-`Unsupported` on Linux and macOS.
+This does not forward browser input or make policy for showing mail. The raw Win32
+registration methods return `Unsupported` on Linux and macOS. For macOS, use
+[typed AppKit registration](k3-appkit-child-windows.md).
 
 The self-closing Windows example `child_windows` moves one of two plain native controls,
 captures both, parks one and hides the other under a scrim, and restores them. An adapter

@@ -14,25 +14,20 @@ impl<T> Children<T> {
         id: Id,
         option: Option<CoverUntilReady>,
     ) -> Result<(), Error> {
-        let child = self
-            .children
-            .iter_mut()
-            .find(|c| c.id == id)
-            .ok_or(Error::UnknownChild)?;
+        let i = self.index(id).ok_or(Error::UnknownChild)?;
+        let child = &mut self.children[i];
         exposed(&mut self.exposed_cover, child.cover.configure(option));
         Ok(())
     }
 
     pub(in crate::host) fn cover_target(&self, id: Id) -> Option<(CoverTicket, DeviceBounds)> {
-        self.children.iter().find(|c| c.id == id)?.cover.target()
+        self.children[self.index(id)?].cover.target()
     }
 
     pub(in crate::host) fn ready(&mut self, id: Id, ticket: CoverTicket) -> bool {
         let area = self
-            .children
-            .iter_mut()
-            .find(|c| c.id == id)
-            .and_then(|c| c.cover.ready(ticket));
+            .index(id)
+            .and_then(|i| self.children[i].cover.ready(ticket));
         exposed(&mut self.exposed_cover, area);
         area.is_some()
     }
@@ -53,7 +48,7 @@ impl<T> Children<T> {
         deadlines: &Deadlines,
         timers: &NamedTimers,
         hidden: bool,
-        is_visible: impl Fn(NativeChild) -> bool,
+        is_visible: impl Fn(&NativeChild) -> bool,
     ) -> Option<Instant> {
         self.maintain_covers_with(now, is_visible);
         next_wake(deadlines, timers, hidden, self.cover_deadline())
@@ -62,12 +57,12 @@ impl<T> Children<T> {
     pub(in crate::host) fn maintain_covers_with(
         &mut self,
         now: Instant,
-        is_visible: impl Fn(NativeChild) -> bool,
+        is_visible: impl Fn(&NativeChild) -> bool,
     ) {
         for child in &mut self.children {
             exposed(
                 &mut self.exposed_cover,
-                child.cover.maintain(now, || is_visible(child.native)),
+                child.cover.maintain(now, || is_visible(&child.native)),
             );
         }
     }
@@ -193,7 +188,7 @@ impl Children {
             Instant::now,
             capture_cover,
             |child, (bounds, image)| {
-                NativeCover::show(child.native, bounds, image, child.cover.window())
+                NativeCover::show(&child.native, bounds, image, child.cover.window())
             },
             NativeCover::flush,
         );
@@ -201,7 +196,7 @@ impl Children {
 }
 
 fn capture_cover(child: &Child<NativeCover>, request: Request) -> Option<(DeviceBounds, Image)> {
-    let native = child.native;
+    let native = &child.native;
     if !native.is_visible() {
         return None;
     }

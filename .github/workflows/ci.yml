@@ -135,3 +135,18 @@ jobs:
         with:
           name: mac-tray-${{ matrix.arch }}
           path: target/mac-tray
+
+  # Keep the real-window probe independent of the workspace release tests.
+  macos-appkit-smoke:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: macos-appkit-smoke
+      - name: AppKit child WebView smoke test
+        run: cargo run --release -p mdshared-ui --features host --example webview_child_appkit

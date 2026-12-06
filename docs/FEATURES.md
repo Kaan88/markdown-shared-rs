@@ -98,6 +98,7 @@ requests adding different features do not touch the same lines.
 - [k10-ime.md](features/k10-ime.md): Input-method focus and preedit
 - [k11-scroll-area.md](features/k11-scroll-area.md): A scroll area, and a dialog whose body scrolls (`scrollarea`)
 - [k14-pictures.md](features/k14-pictures.md): Pictures kept at their drawn size (`picture`)
+- [k3-appkit-child-windows.md](features/k3-appkit-child-windows.md): AppKit views in host layout slots and a WKWebView smoke test
 - [k3-child-windows.md](features/k3-child-windows.md): Native children in the layout (K3 / BT4)
 - [k3-webview2-layout-slot.md](features/k3-webview2-layout-slot.md): A WebView2 in a layout slot (`host` child windows, K3 follow-up)
 - [k4-controls-review-fixes.md](features/k4-controls-review-fixes.md): Review of the controls (0b64318): the fixes
