@@ -335,3 +335,25 @@ fn a_protected_fields_clear_replacement_and_drop_even_wipe_resident_undo_strings
         assert!(saw(&wipes, address, 0..capacity));
     }
 }
+
+#[test]
+fn showing_an_empty_secret_keeps_typing_and_teardown_storage_protected() {
+    for clear in [true, false] {
+        let mut field = TextField::new();
+        field.set_secret(true);
+        field.set_secret(false);
+        let (_, wipes) = during(|| assert!(field.insert("credential")));
+        assert!(field.protects_storage());
+        assert!(wipes.iter().any(|w| w.range == (0.."credential".len())));
+        let address = field.text.as_ptr() as usize;
+        let capacity = field.text.capacity();
+        let (_, wipes) = during(|| {
+            if clear {
+                field.clear();
+            } else {
+                drop(field);
+            }
+        });
+        assert!(saw(&wipes, address, 0..capacity));
+    }
+}

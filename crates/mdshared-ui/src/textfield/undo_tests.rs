@@ -380,7 +380,7 @@ fn undo_returns_when_secret_mode_is_disabled_and_hide_forgets_it() {
 }
 
 #[test]
-fn empty_fields_release_protection_and_record_undo_after_secret_mode() {
+fn empty_fields_record_undo_after_secret_mode() {
     for clear_first in [false, true] {
         let mut f = field();
         f.set_secret(true);
@@ -391,7 +391,6 @@ fn empty_fields_release_protection_and_record_undo_after_secret_mode() {
         if clear_first {
             f.set_text("");
         }
-        assert!(!f.protects_storage());
         f.insert("plain");
         assert!(f.can_undo());
         assert!(f.undo());

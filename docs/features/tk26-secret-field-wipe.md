@@ -19,9 +19,8 @@ text and zeros spare space in the value and preedit allocations. Turning it off 
 display and export. The current value still uses wiping buffers for typing, IME and both Paste
 routes, and undo records edits while the field is not secret. Re-enabling secret mode wipes
 resident undo and redo text. While the field is not secret, history can hold copies of edits,
-and ordinary history operations can release copies before it is cleared. An empty value with no
-preedit releases protection when secret mode
-ends. Calling `clear` or using `set_text` with a different value wipes
+and ordinary history operations can release copies before it is cleared. Calling `clear` or
+using `set_text` with a different value wipes
 the old storage and resumes ordinary editing and cached shaping if secret mode is off.
 
 A settings form also owns its row's current value. Both forms wipe released row bytes on edits,
@@ -59,3 +58,7 @@ The follow-up restores undo when secret mode is off and checks that hiding again
 history. The empty-field and shown-field undo regressions failed before the fix. The Windows
 release workspace and feature checks, formatting, catalogue and unsafe checks passed; Linux
 and macOS were not run. The field was not seen by a person.
+
+The review follow-up keeps protection when an empty field is revealed before typing; its wipe
+regression failed before the correction. All ten Windows checks and the catalogue and unsafe
+scripts passed. Linux and macOS were not run; the field was not seen by a person.

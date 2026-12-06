@@ -206,8 +206,8 @@ impl TextField {
     /// still held when secret mode starts. Enable secret mode before supplying a credential
     /// so every edit is protected. Turning secret mode off restores ordinary display and
     /// export and undo. Storage continues to be wiped until [`Self::clear`] or until
-    /// [`Self::set_text`] replaces the value with different text. An empty field releases
-    /// protection when secret mode ends. The caller owns copies it makes or supplies.
+    /// [`Self::set_text`] replaces the value with different text. The caller owns copies it
+    /// makes or supplies.
     pub fn set_secret(&mut self, on: bool) {
         if on && !self.secret {
             self.wipe_storage = true;
@@ -222,9 +222,6 @@ impl TextField {
         self.secret = on;
         if !on {
             self.shown = false;
-            if self.text.is_empty() && self.preedit.is_none() {
-                self.wipe_storage = false;
-            }
         }
         self.affinity = None;
     }
@@ -287,7 +284,7 @@ impl TextField {
     /// a run of Backspace or of Delete is one step; paste, cut and deleting a selection are a
     /// step each. [`TextField::handle_key`] then takes Ctrl+Z (undo), Ctrl+Y and Ctrl+Shift+Z
     /// (redo). [`TextField::set_text`] and [`TextField::clear`] forget the history, as the text
-    /// area's `set_text` does. While secret storage is active, the field records nothing.
+    /// area's `set_text` does. While the field is secret, it records nothing.
     /// Turning undo off forgets the history.
     pub fn set_undo(&mut self, on: bool) {
         self.undo_on = on;
