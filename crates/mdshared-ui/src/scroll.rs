@@ -175,8 +175,9 @@ pub fn draw_hscrollbar_animated(
 /// input handlers call [`scroll_by`](Self::scroll_by) (a wheel notch, an arrow key, Page Down)
 /// or [`scroll_to`](Self::scroll_to) (bring a line into view), and [`jump_to`](Self::jump_to)
 /// for what must not glide: a thumb that is being dragged, a document opened at a heading. Its
-/// drawing asks [`offset`](Self::offset) once a frame and draws there. Everything is in one
-/// unit of the caller's choice, as the functions above are.
+/// drawing asks [`offset`](Self::offset) once a frame and draws there. If layout corrects that
+/// offset, [`shift_by`](Self::shift_by) moves the glide by the same amount. Everything is in
+/// one unit of the caller's choice, as the functions above are.
 ///
 /// The offset is kept as an `f64`, and every number given may be an `f32` or an `f64`. A view
 /// whose content is a few screens long loses nothing by reading it back as an `f32`
@@ -282,6 +283,22 @@ impl SmoothScroll {
         self.jump = true;
     }
 
+    /// Moves the current offset and target by the same `delta`, keeping the remaining
+    /// glide distance and timing. Use the same animator and ID as for [`offset`](Self::offset).
+    /// When layout corrects the top of a view, pass the corrected top minus the offset
+    /// given to layout. Use [`jump_to`](Self::jump_to) for an immediate move that ends a glide.
+    ///
+    /// The next offset sample applies the content and view limits. A shift of zero, a
+    /// non-finite delta, or a shift that would make an offset non-finite leaves it alone.
+    pub fn shift_by(&mut self, anim: &mut Animator, id: impl AsId, delta: impl Into<f64>) {
+        let delta = delta.into();
+        let target = self.target + delta;
+        if delta != 0.0 && target.is_finite() && (self.jump || anim.shift_scalar(id.as_id(), delta))
+        {
+            self.target = target;
+        }
+    }
+
     /// The offset to draw at this frame. `id` names it in `anim`. `content` and `view` are
     /// this frame's: a target left past the end by content that shrank is pulled in (and
     /// glides there), and the offset given is never outside them.
@@ -314,12 +331,10 @@ impl SmoothScroll {
         anim.value(id, self.target, self.motion).clamp(0.0, max)
     }
 
-    /// The offset as it is now, between frames: what the last [`offset`](Self::offset) gave
-    /// (or where a jump made since will put it), without asking the animator for anything, so
-    /// no frame is asked for and the glide is not touched. For hit testing during a glide: a
-    /// click lands on the row that is drawn under the pointer, not on the row that will be
-    /// there once the glide ends, which is what [`target`](Self::target) would give. Before
-    /// the first frame it is the target.
+    /// The offset as it is now, between frames, including any jump or shift since the last
+    /// [`offset`](Self::offset). It asks for no frame and leaves the glide alone. Use it
+    /// for hit testing during a glide so that clicks land on the row drawn under the
+    /// pointer. Before the first frame it is the target.
     pub fn current(&self, anim: &Animator, id: impl AsId) -> f32 {
         self.current_f64(anim, id) as f32
     }
@@ -445,6 +460,70 @@ mod tests {
             y = r.frame(16, 2000.0).0;
         }
         assert_eq!(y, 240.0);
+    }
+
+    #[test]
+    fn a_layout_correction_keeps_the_remaining_wheel_travel_and_timing() {
+        for scroll in [
+            SmoothScroll::new(),
+            SmoothScroll::new().with_motion(fluent::MOVE),
+        ] {
+            let mut reference = Rig::new();
+            let mut corrected = Rig::new();
+            for r in [&mut reference, &mut corrected] {
+                r.scroll = scroll;
+                r.scroll.jump_to(1600.0, 2000.0, 400.0);
+                assert_eq!(r.frame(0, 2000.0), (1600.0, false));
+                for _ in 0..3 {
+                    r.scroll.scroll_by(-120.0, 2000.0, 400.0);
+                }
+                r.frame(0, 2000.0);
+                assert!(r.frame(32, 2000.0).1);
+            }
+
+            let before = corrected.scroll.current_f64(&corrected.anim, "page");
+            let delta = -24.5;
+            corrected
+                .scroll
+                .shift_by(&mut corrected.anim, "page", delta);
+            let remaining = corrected.scroll.current_f64(&corrected.anim, "page")
+                - corrected.scroll.target_f64();
+            assert!((remaining - (before - 1240.0)).abs() < 1e-9);
+            for _ in 0..60 {
+                let (y, more) = reference.frame(16, 2000.0);
+                let (shifted, shifted_more) = corrected.frame(16, 2000.0);
+                assert!((shifted - (y + delta as f32)).abs() < 0.001);
+                assert_eq!(shifted_more, more);
+                if !more {
+                    assert_eq!(shifted, 1215.5);
+                    assert!(corrected.scroll.at_rest(&corrected.anim, "page"));
+                    break;
+                }
+            }
+            assert!(corrected.scroll.at_rest(&corrected.anim, "page"));
+        }
+    }
+
+    #[test]
+    fn a_layout_correction_also_moves_pending_jumps_and_respects_the_next_frames_limits() {
+        let mut r = Rig::new();
+        r.scroll.jump_to(300.0, 2000.0, 400.0);
+        r.scroll.shift_by(&mut r.anim, "page", 12.0_f32);
+        assert_eq!(r.frame(0, 2000.0), (312.0, false));
+
+        r.scroll.shift_by(&mut r.anim, "page", -0.5);
+        for delta in [0.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            r.scroll.shift_by(&mut r.anim, "page", delta);
+        }
+        assert_eq!(r.scroll.current_f64(&r.anim, "page"), 311.5);
+        assert!(r.scroll.at_rest(&r.anim, "page"));
+
+        r.scroll.scroll_to(1500.0, 2000.0, 400.0);
+        r.scroll.shift_by(&mut r.anim, "page", 240.0);
+        assert_eq!(r.scroll.current_f64(&r.anim, "page"), 551.5);
+        assert_eq!(r.scroll.target_f64(), 1740.0);
+        assert_eq!(r.frame(16, 2000.0), (551.5, true));
+        assert_eq!(r.scroll.target_f64(), 1600.0);
     }
 
     #[test]

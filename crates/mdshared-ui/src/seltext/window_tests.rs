@@ -2,7 +2,9 @@
 //! test, which can be run with request_line_release_timings -- --ignored --nocapture.
 
 use super::*;
+use crate::anim::{Animator, Clock, ManualClock};
 use crate::gfx::{Gfx, layout_lines};
+use crate::scroll::SmoothScroll;
 use crate::theme::{DARK, LIGHT};
 use mdshared_text::Bitmap;
 use std::cell::RefCell;
@@ -508,6 +510,67 @@ fn a_cold_seek_shapes_only_the_destination_and_its_view_margin() {
                 .all(|w| w.start.abs_diff(m.caret) <= CAP * 2)
         );
     }
+}
+
+#[test]
+fn wheeling_up_from_the_end_keeps_travelling_after_a_window_height_correction() {
+    let m = model(&request(64 * 1024, false, 7));
+    let mut rig = Rig::new(1.0);
+    let mut long = LongText::new();
+    let mut anim = Animator::new();
+    let mut scroll = SmoothScroll::new();
+    let clock = ManualClock::new();
+    let view = 180.0;
+    let id = "request";
+    let estimate = rig.frame(&mut long, &m, 0.0, 0.0);
+
+    scroll.jump_to(estimate.height - view, estimate.height, view);
+    anim.begin_frame(clock.now());
+    let asked = scroll.offset_f64(&mut anim, id, estimate.height, view);
+    let mut layout = rig.frame(&mut long, &m, asked, view);
+    scroll.jump_to(layout.top, layout.height, view);
+    anim.end_frame();
+    clock.advance_ms(16);
+    anim.begin_frame(clock.now());
+    assert_eq!(
+        scroll.offset_f64(&mut anim, id, layout.height, view),
+        layout.top
+    );
+    anim.end_frame();
+
+    let notches = 8;
+    let step = -120.0;
+    let mut expected = layout.top + f64::from(notches) * step;
+    for _ in 0..notches {
+        assert!(scroll.scroll_by(step, layout.height, view));
+    }
+
+    let mut saw_correction = false;
+    for _ in 0..60 {
+        clock.advance_ms(16);
+        anim.begin_frame(clock.now());
+        let asked = scroll.offset_f64(&mut anim, id, layout.height, view);
+        layout = rig.frame(&mut long, &m, asked, view);
+        let delta = layout.top - asked;
+        if delta.abs() > 1e-8 {
+            expected += delta;
+            saw_correction |= delta.abs() > 1.0 && !scroll.at_rest(&anim, id);
+            scroll.shift_by(&mut anim, id, delta);
+        }
+        if anim.end_frame().is_none() {
+            break;
+        }
+    }
+    assert!(
+        saw_correction,
+        "a window above the view must be measured during the glide"
+    );
+    assert!(scroll.at_rest(&anim, id));
+    assert!(
+        (layout.top - expected).abs() < 1e-8,
+        "{} vs {expected}",
+        layout.top
+    );
 }
 
 #[test]

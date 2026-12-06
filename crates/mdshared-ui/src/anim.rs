@@ -605,6 +605,13 @@ impl Track {
         self.velocity = [0.0; 4];
         self.settled = true;
     }
+
+    /// Translates a scalar motion while keeping its timing and spring velocity.
+    fn shift_scalar(&mut self, delta: f64, target: f64) {
+        self.from[0] += delta;
+        self.value[0] += delta;
+        self.target[0] = target;
+    }
 }
 
 /// The values in flight of one window, and the time they move in. See the [module](self).
@@ -952,10 +959,25 @@ impl Animator {
     ) -> f32 {
         let track = self.track(id, None, previous.parts(), motion, f32::precision());
         let shift = f64::from(target) - f64::from(previous);
-        track.from[0] += shift;
-        track.value[0] += shift;
-        track.target[0] = f64::from(target);
+        track.shift_scalar(shift, f64::from(target));
         track.value[0] as f32
+    }
+
+    /// Shifts an existing scalar track in place, leaving an unknown ID alone. Returns false
+    /// if the shift would leave any part of the track outside the finite range.
+    pub(crate) fn shift_scalar(&mut self, id: Id, delta: f64) -> bool {
+        let Some(track) = self.tracks.get_mut(&id.0) else {
+            return true;
+        };
+        let target = track.target[0] + delta;
+        if ![target, track.from[0] + delta, track.value[0] + delta]
+            .into_iter()
+            .all(f64::is_finite)
+        {
+            return false;
+        }
+        track.shift_scalar(delta, target);
+        true
     }
 
     /// A switch as a number: on its way to 1 while `on`, to 0 while not. For a hover or press
