@@ -1,0 +1,17 @@
+[package]
+name = "webview-child-x11"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99.1"
+publish = false
+
+# The example has its own workspace so normal toolkit builds and CI jobs never build
+# WebKitGTK. The application's browser is not a dependency of mdshared-ui.
+[workspace]
+
+[dependencies]
+gtk = "=0.18.2"
+mdshared-ui = { path = "../..", features = ["host-gtk"] }
+winit = { version = "=0.30.13", default-features = false, features = ["rwh_06"] }
+wry = { version = "=0.57.2", default-features = false, features = ["os-webview", "x11"] }
+x11rb = { version = "=0.13.2", default-features = false, features = ["image", "xtest"] }

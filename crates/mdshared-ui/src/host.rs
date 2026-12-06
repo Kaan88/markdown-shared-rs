@@ -700,8 +700,8 @@ fn positive(v: f32, default: f32) -> f32 {
 /// What reaches the loop from outside it.
 enum Wake<M> {
     Message(M),
-    /// AppKit changed the first responder within the host's window.
-    #[cfg(target_os = "macos")]
+    /// AppKit or GTK changed the native focus owner within the host's window.
+    #[cfg(any(target_os = "macos", all(target_os = "linux", feature = "host-gtk")))]
     ChildFocus,
     /// The contrast watch saw high contrast switch, or its colours change (Windows).
     Contrast,

@@ -56,8 +56,13 @@ pub(super) fn run<A: App>(
             match event_loop.pump_app_events(Some(Duration::ZERO), host) {
                 PumpStatus::Exit(0) => return Ok(()),
                 PumpStatus::Exit(code) => return Err(EventLoopError::ExitFailure(code)),
-                PumpStatus::Continue if !host.gtk_pump_work => break,
                 PumpStatus::Continue => {
+                    // Checked child requests can already have read focus events off the
+                    // fd after this turn's focus query. Reconcile on another pump.
+                    let child_work = host.drain_x11_child_events();
+                    if !host.gtk_pump_work && !child_work {
+                        break;
+                    }
                     context.iteration(false);
                 }
             }
@@ -75,6 +80,22 @@ pub(super) fn run<A: App>(
             },
         );
         fd.attach(Some(&context));
+
+        let child_fd = host.x11_child_fd().map(|fd| {
+            let wake = glib_loop.clone();
+            let source = source::unix_fd_source_new(
+                fd,
+                IOCondition::IN | IOCondition::HUP | IOCondition::ERR,
+                Some("mdshared-ui X11 child events"),
+                Priority::DEFAULT,
+                move |_, _| {
+                    wake.quit();
+                    glib::ControlFlow::Break
+                },
+            );
+            source.attach(Some(&context));
+            source
+        });
 
         let deadline = host.next_deadline.map(|at| {
             let wake = glib_loop.clone();
@@ -95,6 +116,9 @@ pub(super) fn run<A: App>(
         // this wait; remove both before pumping so the next turn can set a fresh deadline.
         glib_loop.run();
         fd.destroy();
+        if let Some(source) = child_fd {
+            source.destroy();
+        }
         if let Some(source) = deadline {
             source.destroy();
         }

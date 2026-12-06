@@ -4,7 +4,8 @@ Enable `mdshared-ui`'s `host-gtk` feature on Linux and call `host::run_gtk(confi
 main thread. The entry point selects winit's X11 backend and initializes GTK3 on X11 before
 `App::start`. It also works with a Wayland desktop's XWayland display. A GTK callback can post a
 message to the host through the `Proxy` from `Cx::proxy()`. The application owns its GTK and
-WebKitGTK objects and callbacks. The host's native child registration on X11 is a follow-up.
+WebKitGTK objects and callbacks. [X11 child registration](k3-x11-child-windows.md) gives
+their native containers layout slots.
 If `GDK_BACKEND` is set before startup, its list must include `x11` or `*`. `run_gtk` returns
 an error before initializing GTK when the list excludes both.
 
@@ -19,7 +20,8 @@ and proxy messages. A one-shot GLib timeout mirrors the host's next `WaitUntil` 
 source ends the wait so winit can be pumped with a zero timeout. The sources are removed before
 the pump chooses the next deadline. After a pump delivers events or runs host work, the loop
 pumps again before sleeping. Winit's X11 check flushes queued presents and sees events Xlib
-already read off the socket. An idle host arms only the file descriptor and GLib can
+already read off the socket. When children are registered, a second descriptor wakes
+the host for native child events. An idle host waits on the descriptors and GLib can
 still dispatch callbacks of its own. This allows a GTK completion that arrives after the host
 has gone to sleep to be delivered. `Cx::exit` ends the winit pump and returns to the caller.
 
@@ -47,4 +49,5 @@ From Windows, Rust 1.99.1 passed release `cargo check` and Clippy with warnings 
 allowed type-checking without linking the Linux system libraries. The Linux dependency tree
 for plain `host` contained neither GTK3 nor GLib.
 
-XWayland, a real WebKitGTK page, and visual review are pending.
+The [X11 child job](k3-x11-child-windows.md) exercises real WebKitGTK pages. A desktop
+XWayland run and visual review remain pending.

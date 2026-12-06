@@ -43,6 +43,10 @@ The separate `linux-host-gtk` job installs GTK3, Xvfb and a D-Bus session daemon
 `host-gtk`, runs the headless deadline test, and runs `host_gtk_smoke` under Xvfb and a session
 bus with a 15-second watchdog. The `linux` workspace job builds without GTK3.
 
+The `linux-child-x11` job builds the isolated WebKitGTK 4.1 example. It runs two
+embedded pages at scales 1 and 2 under Xvfb and Openbox, tests winit and GDK on
+separate Xvfb servers, and checks the native Wayland fallback under headless Weston.
+
 The two applications (mdedit, mdview) pin these crates by commit, so a change here reaches them
 only when their pin moves; their own CI builds against the pinned commit.
 

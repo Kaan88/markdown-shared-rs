@@ -2330,6 +2330,7 @@ dependencies = [
  "windows-sys 0.59.0",
  "winit",
  "wry",
+ "x11-dl",
  "x11rb",
  "zbus",
  "zeno",
