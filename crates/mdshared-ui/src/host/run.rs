@@ -45,7 +45,7 @@ struct Win {
     adapter: accesskit_winit::Adapter,
 }
 
-struct Host<A: App> {
+pub(super) struct Host<A: App> {
     app: A,
     config: Config,
     proxy: Proxy<A::Message>,
@@ -54,6 +54,9 @@ struct Host<A: App> {
     anim: Animator,
     /// The application's named timers ([`Cx::timer_at`]).
     timers: NamedTimers,
+    /// The same deadline given to winit, for the GLib loop that waits outside it.
+    #[cfg(all(target_os = "linux", feature = "host-gtk"))]
+    pub(super) next_deadline: Option<Instant>,
     st: Shared,
     child_focus: ChildFocus,
     cursor: CursorState,
@@ -112,6 +115,35 @@ pub fn run<A: App>(config: Config, app: A) -> Result<(), winit::error::EventLoop
         builder.with_activate_ignoring_other_apps(false);
     }
     let event_loop = builder.build()?;
+    let mut host = make_host(&event_loop, config, app, collect);
+    event_loop.run_app(&mut host)
+}
+
+/// Runs an X11 host and GTK3 together on the main thread, including when X11 is provided by
+/// XWayland. GTK is ready before [`App::start`]. A GTK callback can post an application message
+/// through [`Cx::proxy`] while the host is idle. Call this once per process, with the feature
+/// `host-gtk` on Linux. Returns an error if winit or GTK cannot start on X11 or winit reports
+/// a failed exit. Use [`run`] for the usual host, including native Wayland.
+#[cfg(all(target_os = "linux", feature = "host-gtk"))]
+pub fn run_gtk<A: App>(config: Config, app: A) -> Result<(), Box<dyn std::error::Error>> {
+    use winit::platform::x11::EventLoopBuilderExtX11;
+
+    let collect = app.damage_regions();
+    let mut event_loop = EventLoop::<Wake<A::Message>>::with_user_event()
+        .with_x11()
+        .build()?;
+    super::gtk_loop::init()?;
+    let mut host = make_host(&event_loop, config, app, collect);
+    super::gtk_loop::run(&mut event_loop, &mut host)?;
+    Ok(())
+}
+
+fn make_host<A: App>(
+    event_loop: &EventLoop<Wake<A::Message>>,
+    config: Config,
+    app: A,
+    collect: bool,
+) -> Host<A> {
     event_loop.set_control_flow(ControlFlow::Wait);
     let proxy = Proxy(event_loop.create_proxy());
     #[cfg(all(feature = "a11y", windows))]
@@ -159,7 +191,7 @@ pub fn run<A: App>(config: Config, app: A) -> Result<(), winit::error::EventLoop
     // With `Config::fonts` the window's text is drawn with those files only (TK-1).
     let gfx = super::gfx_for(&config);
     let release = Release::new(config.release_when_hidden);
-    let mut host = Host {
+    Host {
         app,
         config,
         proxy,
@@ -167,6 +199,8 @@ pub fn run<A: App>(config: Config, app: A) -> Result<(), winit::error::EventLoop
         gfx,
         anim: Animator::new(),
         timers: NamedTimers::default(),
+        #[cfg(all(target_os = "linux", feature = "host-gtk"))]
+        next_deadline: None,
         st,
         child_focus: ChildFocus::default(),
         cursor: CursorState::new(),
@@ -183,8 +217,7 @@ pub fn run<A: App>(config: Config, app: A) -> Result<(), winit::error::EventLoop
         drops: DropBatch::default(),
         #[cfg(all(feature = "a11y", windows))]
         access,
-    };
-    event_loop.run_app(&mut host)
+    }
 }
 
 /// Serves the whole tree at once when an assistive technology first asks, inside the window
@@ -1411,5 +1444,9 @@ impl<A: App> ApplicationHandler<Wake<A::Message>> for Host<A> {
             Some(t) => ControlFlow::WaitUntil(t),
             None => ControlFlow::Wait,
         });
+        #[cfg(all(target_os = "linux", feature = "host-gtk"))]
+        {
+            self.next_deadline = next;
+        }
     }
 }

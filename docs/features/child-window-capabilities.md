@@ -15,7 +15,8 @@ application can query it before creating or registering a child. Registration st
 
 Win32 reports all five flags. The [AppKit backend](k3-appkit-child-windows.md) reports
 embedding and parking. X11 (including XWayland), native Wayland and unavailable handles
-report false for every flag. The Linux GTK event loop and X11 backend follow in later changes.
+report false for every flag. The [GTK host loop](k3-host-gtk.md) runs on X11. Native child
+registration for X11 is a separate follow-up.
 Native Wayland embedding stays unsupported. Linux applications
 that need embedding in a Wayland session will start with the X11 backend under XWayland.
 

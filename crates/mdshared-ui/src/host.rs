@@ -54,6 +54,8 @@
 //! frame said was moving ([`Cx::animating`]; the whole window if it said nothing). When a timer
 //! comes, the application gets [`Event::Wake`] or [`App::timer_fired`] and decides. A named
 //! timer can be moved or cancelled by its name; two due together are told together.
+//! On Linux, `host-gtk` adds `run_gtk` for applications that need GTK3 on the same thread as
+//! the host. It starts both toolkits on X11 and lets GLib wait for winit events and deadlines.
 //!
 //! **The window.** Undecorated, with the size and the minimum size of the [`Config`], the
 //! system's shadow on Windows, and the dark title-bar mode and corners of the config. A press
@@ -163,6 +165,8 @@ mod cover;
 mod cx;
 mod file_drop;
 mod frame;
+#[cfg(all(target_os = "linux", feature = "host-gtk"))]
+mod gtk_loop;
 mod ime;
 mod input;
 mod presents;
@@ -175,6 +179,8 @@ pub use file_drop::FileDrop;
 pub use cx::Cx;
 pub use presents::Presented;
 pub use run::run;
+#[cfg(all(target_os = "linux", feature = "host-gtk"))]
+pub use run::run_gtk;
 
 /// One notch of a mouse wheel, in logical px: what a wheel that reports lines (winit's
 /// `LineDelta`) moves per line. mdview counts a notch as this much too.

@@ -75,6 +75,8 @@ zbus = { version = "5.19", default-features = false, features = ["async-io", "bl
 arboard = { version = "3", default-features = false, features = ["wayland-data-control"] }
 # The window host's present (feature `host`), with the window systems winit uses here.
 softbuffer = { version = "=0.4.8", default-features = false, features = ["x11", "wayland", "wayland-dlopen"], optional = true }
+# GTK3 initialization and the GLib main context for the X11 host (the same GTK as wry 0.57).
+gtk = { version = "=0.18.2", optional = true }
 
 # The compositor-drawn shadow of undecorated windows (src/shadow.rs). KDE's own protocol: the same
 # crates winit and softbuffer already bring in, here named so the shadow can talk to the
@@ -160,6 +162,8 @@ a11y = ["dep:accesskit", "dep:accesskit_winit"]
 # is not built, and softbuffer is not a dependency. With `a11y` too, the host serves the
 # application's AccessKit tree to UI Automation.
 host = ["dep:softbuffer", "dep:objc2-core-foundation", "dep:block2", "objc2-app-kit/NSTrackingArea", "objc2-app-kit/NSWindow", "windows-sys/Win32_Storage_Xps", "windows-sys/Win32_UI_Input_Ime"]
+# Drive GTK3 and the X11 host on the same thread through `host::run_gtk` (Linux only).
+host-gtk = ["host", "dep:gtk"]
 # A terminal's screen drawn into a rectangle: `termview` (roadmap T1), over `mdshared-term`'s
 # `Screen`. Off: the module is not built, and mdshared-term is not a dependency.
 term = ["dep:mdshared-term"]
@@ -187,6 +191,10 @@ required-features = ["host"]
 [[example]]
 name = "host_regions"
 required-features = ["host"]
+
+[[example]]
+name = "host_gtk_smoke"
+required-features = ["host-gtk"]
 
 [[example]]
 name = "popup_access"

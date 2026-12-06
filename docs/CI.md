@@ -6,7 +6,7 @@ concurrency group: a newer run cancels the older one. Other runs have a group of
 pushes to `main` neither cancel an active run nor replace a pending one. Permissions:
 `contents: read`; no secrets.
 
-Three jobs, `linux` (ubuntu-latest), `windows` (windows-latest, MSVC, natively) and `macos`.
+The workspace jobs are `linux` (ubuntu-latest), `windows` (windows-latest, MSVC) and `macos`.
 The Mac matrix always runs `macos-15` (Apple Silicon) and adds `macos-15-intel` (x86_64) only on
 pushes to `main`. Each runner starts with:
 
@@ -38,6 +38,10 @@ The Rust toolchain is pinned in the workflow (`RUST_TOOLCHAIN`, 1.99.1, `dtolnay
 there is no `rust-toolchain.toml`. `Swatinem/rust-cache` caches the registry and `target`. The
 Linux job installs the system packages the windowing crates link against (fontconfig, freetype,
 X11/xcb, xkbcommon, cmake).
+
+The separate `linux-host-gtk` job installs GTK3, Xvfb and a D-Bus session daemon. It lints
+`host-gtk`, runs the headless deadline test, and runs `host_gtk_smoke` under Xvfb and a session
+bus with a 15-second watchdog. The `linux` workspace job builds without GTK3.
 
 The two applications (mdedit, mdview) pin these crates by commit, so a change here reaches them
 only when their pin moves; their own CI builds against the pinned commit.
