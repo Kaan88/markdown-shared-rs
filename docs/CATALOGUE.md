@@ -582,8 +582,8 @@ toolkit pin on the `main` surveyed. [Sözlük](https://github.com/Kaan88/tdk-soz
 no reusable crate, pins `0ac71897ed1158e97754e056751fb8fb99146150` on its `main`
 ([`a0ccc77`](https://github.com/Kaan88/tdk-sozluk-rs/commit/a0ccc7773a202f65f8bdcd68c520e07665024026)).
 Its search, line check and name fields use `textfield::FieldInput` with Turkish or English edit
-labels, the Menu key and Shift+F10, and undo and redo. [mdplay](https://github.com/Kaan88/mdplay) pins `01d2213`
-(since `7ba4db6`), in `ui-rs` and `mockup`, but `ui-rs` builds a static library for the
+labels, the Menu key and Shift+F10, and undo and redo. [mdplay](https://github.com/Kaan88/mdplay) pins `7d4b9d4d`
+(since `f8d7328`), in `ui-rs` and `mockup`, but `ui-rs` builds a static library for the
 foobar2000 C++ shim, not a Rust library for another toolkit app. It has moved its palette to the
 pointer routes (with the edit menu on the query box), its playlist rename field to `FieldInput`,
 and its Look dialog to the settings form's `pointer_press` route, so #71's colour hex field
