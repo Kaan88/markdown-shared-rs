@@ -60,6 +60,8 @@ pub(super) struct Host<A: App> {
     /// This pump delivered events or ran host work that may have touched the X11 connection.
     #[cfg(all(target_os = "linux", feature = "host-gtk"))]
     pub(super) gtk_pump_work: bool,
+    #[cfg(all(target_os = "linux", feature = "host-gtk"))]
+    use_gtk: bool,
     st: Shared,
     child_focus: ChildFocus,
     cursor: CursorState,
@@ -138,6 +140,7 @@ pub fn run_gtk<A: App>(config: Config, app: A) -> Result<(), Box<dyn std::error:
         .build()?;
     super::gtk_loop::init()?;
     let mut host = make_host(&event_loop, config, app, collect);
+    host.use_gtk = true;
     super::gtk_loop::run(&mut event_loop, &mut host)?;
     Ok(())
 }
@@ -207,6 +210,8 @@ fn make_host<A: App>(
         next_deadline: None,
         #[cfg(all(target_os = "linux", feature = "host-gtk"))]
         gtk_pump_work: false,
+        #[cfg(all(target_os = "linux", feature = "host-gtk"))]
+        use_gtk: false,
         st,
         child_focus: ChildFocus::default(),
         cursor: CursorState::new(),
@@ -598,13 +603,21 @@ impl<A: App> Host<A> {
     }
 
     fn settle_child_focus(&mut self, now: Instant) {
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", all(target_os = "linux", feature = "host-gtk")))]
         self.st.children.forget_detached();
         if !self.has_child_focus_tracking() {
             return;
         }
-        let child = self.st.children.focused();
-        let parent = self.win.as_ref().is_some_and(|w| w.window.has_focus());
+        let winit_focus = || {
+            (
+                self.st.children.focused(),
+                self.win.as_ref().is_some_and(|w| w.window.has_focus()),
+            )
+        };
+        #[cfg(all(target_os = "linux", feature = "host-gtk"))]
+        let (child, parent) = self.st.children.x11_focus().unwrap_or_else(winit_focus);
+        #[cfg(not(all(target_os = "linux", feature = "host-gtk")))]
+        let (child, parent) = winit_focus();
         let changes = self
             .child_focus
             .settle(child, parent, self.st.focused, self.st.mods);
@@ -622,6 +635,16 @@ impl<A: App> Host<A> {
         if let Some(child) = changes.child {
             self.call(now, |app, cx| app.event(cx, Event::ChildFocus(child)));
         }
+    }
+
+    #[cfg(all(target_os = "linux", feature = "host-gtk"))]
+    pub(super) fn x11_child_fd(&self) -> Option<std::os::fd::RawFd> {
+        self.st.children.x11_fd()
+    }
+
+    #[cfg(all(target_os = "linux", feature = "host-gtk"))]
+    pub(super) fn drain_x11_child_events(&self) -> bool {
+        self.st.children.drain_x11_events()
     }
 
     /// Released covers, cursor, snap rectangle and input method, after a call or a frame.
@@ -1070,7 +1093,10 @@ impl<A: App> Host<A> {
                         self.child_focus.losing();
                         return None;
                     }
-                    if self.child_focus.gained(self.st.focused) {
+                    let regained = self.child_focus.gained(self.st.focused);
+                    #[cfg(all(target_os = "linux", feature = "host-gtk"))]
+                    let regained = regained || (self.use_gtk && self.st.focused);
+                    if regained {
                         self.settle_child_focus(now);
                         return None;
                     }
@@ -1135,9 +1161,9 @@ impl<A: App> Host<A> {
                 }
             }
             WindowEvent::MouseWheel { delta, .. } => wheel(delta, scale, self.st.mods.shift),
-            // WebKit can forward unhandled keyboard input up the AppKit responder chain.
+            // Native children can forward input to the parent.
             // Check the native owner now, since ChildFocus may settle later in this turn.
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", all(target_os = "linux", feature = "host-gtk")))]
             WindowEvent::KeyboardInput { .. } | WindowEvent::Ime(_)
                 if self.st.children.focused().is_some() =>
             {
@@ -1255,6 +1281,13 @@ impl<A: App> ApplicationHandler<Wake<A::Message>> for Host<A> {
             }
         };
         self.st.children.attach(&*window);
+        #[cfg(all(target_os = "linux", feature = "host-gtk"))]
+        if self.use_gtk {
+            let proxy = self.proxy.0.clone();
+            self.st.children.attach_x11(&window, move || {
+                let _ = proxy.send_event(Wake::ChildFocus);
+            });
+        }
         self.win = Some(Win {
             window: window.clone(),
             surface,
@@ -1304,7 +1337,7 @@ impl<A: App> ApplicationHandler<Wake<A::Message>> for Host<A> {
         let now = Instant::now();
         match wake {
             Wake::Message(m) => self.call(now, |app, cx| app.message(cx, m)),
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", all(target_os = "linux", feature = "host-gtk")))]
             Wake::ChildFocus => self.settle_child_focus(now),
             Wake::Contrast => self.read_contrast(now, true),
             Wake::Motion => {

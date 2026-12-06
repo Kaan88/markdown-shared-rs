@@ -9,6 +9,7 @@ crates/mdshared-app/src/runs/confined/windows.rs
 crates/mdshared-app/src/runs/file_id_windows.rs
 crates/mdshared-app/src/runs/key/unix.rs
 crates/mdshared-app/src/runs/key/windows.rs
+crates/mdshared-app/src/selfupdate/windows.rs
 crates/mdshared-app/src/single/overlap_tests.rs
 crates/mdshared-app/src/single/private_unix.rs
 crates/mdshared-app/src/single/private_windows.rs
@@ -39,6 +40,8 @@ crates/mdshared-ui/src/platform/background.rs
 crates/mdshared-ui/src/platform/child_window/appkit.rs
 crates/mdshared-ui/src/platform/child_window/cover.rs
 crates/mdshared-ui/src/platform/child_window/win32.rs
+crates/mdshared-ui/src/platform/child_window/x11.rs
+crates/mdshared-ui/src/platform/child_window/x11/keyboard.rs
 crates/mdshared-ui/src/platform/clipboard_owner.rs
 crates/mdshared-ui/src/platform/cursor.rs
 crates/mdshared-ui/src/platform/ime.rs
@@ -51,3 +54,4 @@ crates/mdshared-ui/src/taskbar/win.rs
 crates/mdshared-ui/src/tray/mac.rs
 crates/mdshared-ui/src/tray/win.rs
 crates/mdshared-ui/src/window_state.rs
+tests/windows_running_exe_replace.rs

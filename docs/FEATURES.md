@@ -54,6 +54,7 @@ requests adding different features do not touch the same lines.
 - [controls-small-badge.md](features/controls-small-badge.md): A small badge for an icon's corner (`controls::display::BadgeSize`)
 - [cs1-translucent-terminal-background.md](features/cs1-translucent-terminal-background.md): A translucent terminal background (`termview`)
 - [cs19-windows-update-lock.md](features/cs19-windows-update-lock.md): One Windows install lock for staging, swapping, cleanup and companion recovery (`updater::Guarded`)
+- [cs20-windows-executable-replacement.md](features/cs20-windows-executable-replacement.md): Replace the running executable without leaving the installed name empty (`selfupdate`)
 - [cs2-terminal-cursor-style.md](features/cs2-terminal-cursor-style.md): A cursor style the application chooses (`termview`)
 - [cs9-propgrid.md](features/cs9-propgrid.md): A label and value grid (`propgrid`)
 - [d4-title-row-hover-flash.md](features/d4-title-row-hover-flash.md): No one-frame hover flash on the title row (`chrome`)
@@ -103,6 +104,7 @@ requests adding different features do not touch the same lines.
 - [k3-child-windows.md](features/k3-child-windows.md): Native children in the layout (K3 / BT4)
 - [k3-host-gtk.md](features/k3-host-gtk.md): GTK3 and the X11 host on one UI thread
 - [k3-webview2-layout-slot.md](features/k3-webview2-layout-slot.md): A WebView2 in a layout slot (`host` child windows, K3 follow-up)
+- [k3-x11-child-windows.md](features/k3-x11-child-windows.md): X11 and XWayland layout slots for WebKitGTK, with a native Wayland fallback
 - [k4-controls-review-fixes.md](features/k4-controls-review-fixes.md): Review of the controls (0b64318): the fixes
 - [k4-everyday-controls-second-slice.md](features/k4-everyday-controls-second-slice.md): Everyday controls, second slice (K4/BT2 and L16): labelled choices and dashboard tiles
 - [k4-everyday-controls.md](features/k4-everyday-controls.md): Everyday controls, first slice (`controls`)

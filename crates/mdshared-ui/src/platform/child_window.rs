@@ -23,9 +23,22 @@ mod appkit;
 #[cfg(target_os = "macos")]
 pub(crate) use appkit::{InputWatch, NativeChild, NativeCover};
 
+#[cfg(all(target_os = "linux", feature = "host-gtk"))]
+mod x11;
+#[cfg(all(target_os = "linux", feature = "host-gtk"))]
+pub(crate) use unsupported::NativeCover;
+#[cfg(all(target_os = "linux", feature = "host-gtk"))]
+pub use x11::X11ChildContainer;
+#[cfg(all(target_os = "linux", feature = "host-gtk"))]
+pub(crate) use x11::{NativeChild, Server as X11Server};
+
 #[cfg(not(any(windows, target_os = "macos")))]
 mod unsupported;
-#[cfg(not(any(windows, target_os = "macos")))]
+#[cfg(not(any(
+    windows,
+    target_os = "macos",
+    all(target_os = "linux", feature = "host-gtk")
+)))]
 pub(crate) use unsupported::{NativeChild, NativeCover};
 
 /// One rectangle of the window's own pixels to write: device x0, y0, x1, y1 in the parent's
@@ -34,6 +47,11 @@ pub(crate) type Piece = ((u32, u32, u32, u32), Vec<u32>);
 
 pub(crate) fn capabilities(window: &impl HasWindowHandle) -> Capabilities {
     capabilities_for_handle(window.window_handle().ok().map(|h| h.as_raw()))
+}
+
+#[cfg(all(target_os = "linux", feature = "host-gtk"))]
+pub(crate) fn x11_capabilities() -> Capabilities {
+    x11::CAPABILITIES
 }
 
 fn capabilities_for_handle(handle: Option<RawWindowHandle>) -> Capabilities {
@@ -78,7 +96,7 @@ mod tests {
     }
 
     #[test]
-    fn x11_wayland_and_missing_handles_report_no_child_operations() {
+    fn bare_x11_wayland_and_missing_handles_report_no_child_operations() {
         for handle in [
             XlibWindowHandle::new(1).into(),
             XcbWindowHandle::new(std::num::NonZeroU32::MIN).into(),

@@ -1,17 +1,24 @@
 //! Backend for windows that cannot embed native children. It owns no native resources.
 
 use mdshared_text::image::Image;
+#[cfg(not(all(target_os = "linux", feature = "host-gtk")))]
 use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
+use super::NativeChild as BackendChild;
+#[cfg(not(all(target_os = "linux", feature = "host-gtk")))]
 use super::Piece;
-use crate::child_window::{CaptureSource, DeviceBounds, Error, Placement, SetBounds};
+use crate::child_window::DeviceBounds;
+#[cfg(not(all(target_os = "linux", feature = "host-gtk")))]
+use crate::child_window::{CaptureSource, Error, Placement, SetBounds};
 
+#[cfg(not(all(target_os = "linux", feature = "host-gtk")))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct NativeChild {
     #[cfg(test)]
     id: isize,
 }
 
+#[cfg(not(all(target_os = "linux", feature = "host-gtk")))]
 impl NativeChild {
     #[cfg(test)]
     pub(crate) fn fake(id: isize) -> Self {
@@ -55,7 +62,7 @@ pub(crate) struct NativeCover;
 
 impl NativeCover {
     pub(crate) fn show(
-        _: &NativeChild,
+        _: &BackendChild,
         _: DeviceBounds,
         _: Image,
         _: Option<&Self>,

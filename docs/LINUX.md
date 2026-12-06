@@ -39,10 +39,12 @@ in the editor, none for ASCII.
 | Backend | Entry point | Runtime coverage for GTK integration |
 |---|---|---|
 | X11 | `host::run_gtk` with feature `host-gtk` and GTK3 | The `linux-host-gtk` CI job uses Xvfb and a session bus. It checks a GTK-only wake, the resulting frame on the X server, a host timer, idle UI thread activity, clean exit and the error for a Wayland-only `GDK_BACKEND`. |
-| XWayland | `host::run_gtk` uses the same X11 route against XWayland | XWayland runtime and WebKitGTK are pending. |
-| Native Wayland | `host::run` uses winit's own loop | GTK integration is X11-only. Native Wayland was outside this run. |
+| XWayland | `host::run_gtk` uses the same X11 route against XWayland | XWayland desktop runtime remains unverified. |
+| Native Wayland | `host::run` uses winit's own loop | GTK embedded children are unavailable. The `linux-child-x11` CI job tests the host's fallback under headless Weston with no X11 display. |
 
 See [GTK3 and the X11 host](features/k3-host-gtk.md) for the event sources and test command.
+See [X11 children in a host layout slot](features/k3-x11-child-windows.md) for WebKitGTK embedding
+and the Xvfb and Weston probes.
 
 ## What is not implemented or not verified
 

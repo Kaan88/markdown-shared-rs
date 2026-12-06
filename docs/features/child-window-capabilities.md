@@ -14,11 +14,10 @@ application can query it before creating or registering a child. Registration st
 | `move_cover` | Hold a still image over a moving child until it draws at the new size. |
 
 Win32 reports all five flags. The [AppKit backend](k3-appkit-child-windows.md) reports
-embedding and parking. X11 (including XWayland), native Wayland and unavailable handles
-report false for every flag. The [GTK host loop](k3-host-gtk.md) runs on X11. Native child
-registration for X11 is a separate follow-up.
-Native Wayland embedding stays unsupported. Linux applications
-that need embedding in a Wayland session will start with the X11 backend under XWayland.
+embedding and parking. The [GTK host's X11 backend](k3-x11-child-windows.md) reports
+embedding and parking on X11 and XWayland when winit and GDK share an X server. Native
+Wayland and unavailable handles report false for every flag. Linux applications that
+need embedding in a Wayland session can start with the X11 backend under XWayland.
 
 The Windows backend owns the existing native operations. The host collects placements in
 registration order and plans its reveal from the window's capabilities. A backend without

@@ -348,7 +348,8 @@ impl<M: 'static> Cx<'_, M> {
     /// Reports what this window's backend can do with native children. Available from
     /// [`App::start`](super::App::start), before creating or registering a child. A Win32
     /// window supports all five operations. AppKit supports embedding and parking.
-    /// X11, Wayland and unavailable handles report no support. Registration requires
+    /// The GTK host on X11 or XWayland supports embedding and parking when both toolkits
+    /// are on the same X server. Native Wayland and unavailable handles report no support. Registration requires
     /// [`Config::native_children`](super::Config::native_children).
     pub fn child_window_capabilities(&self) -> Capabilities {
         self.st.children.capabilities()
@@ -388,6 +389,39 @@ impl<M: 'static> Cx<'_, M> {
             })
     }
 
+    /// Creates a hidden, application-owned X11 container directly inside the host window.
+    /// Pass its borrowed Xlib handle to wry's `build_as_child`, then register this outer
+    /// window with [`Self::register_x11_child`]. Keep the owner alive until the engine has
+    /// been dropped and the container unregistered. Returns [`ChildError::Unsupported`]
+    /// outside a GTK host on X11 or XWayland, and [`ChildError::Disabled`] if child
+    /// management is off.
+    #[cfg(all(target_os = "linux", feature = "host-gtk"))]
+    pub fn create_x11_child_container(
+        &self,
+    ) -> Result<crate::child_window::X11ChildContainer, ChildError> {
+        self.st.children.create_x11_container()
+    }
+
+    /// Registers a borrowed, initially hidden or offscreen, direct X11 child. The host
+    /// validates the XID on its X server and owns the container's bounds and mapping while
+    /// registered. For an engine with a separate inner window, supply an adapter that
+    /// sizes it at container-local (0, 0) in device pixels. If its sizing API only accepts
+    /// integer logical pixels, round the size up and let the outer window clip it.
+    ///
+    /// Use [`Self::place_child`] during draw. A destroyed or reparented window makes the
+    /// id stale. Unregister before destroying or reparenting the container yourself.
+    /// Returns [`ChildError::Unsupported`] outside the GTK X11 host or for a non-X11 handle,
+    /// [`ChildError::Disabled`] if child management is off, or [`ChildError::InvalidWindow`]
+    /// for an XID that does not name a live direct X11 child.
+    #[cfg(all(target_os = "linux", feature = "host-gtk"))]
+    pub fn register_x11_child(
+        &mut self,
+        child: RawWindowHandle,
+        bounds: Option<Rc<dyn SetBounds>>,
+    ) -> Result<ChildId, ChildError> {
+        self.st.children.register_x11(child, bounds)
+    }
+
     /// Like [`register_child`](Self::register_child), with the OS bounds method of an engine
     /// that needs to resize its own contents as well as its outer window. The host uses this
     /// method instead of moving the HWND itself; the host still manages native visibility.
@@ -401,6 +435,7 @@ impl<M: 'static> Cx<'_, M> {
     }
 
     /// Stops managing `child` and forgets any pending placement, without hiding or destroying it.
+    /// On X11, returns keyboard focus to the host if the child subtree owns it.
     /// Returns false if it was not registered.
     pub fn unregister_child(&mut self, child: ChildId) -> bool {
         self.st.children.remove(child)
