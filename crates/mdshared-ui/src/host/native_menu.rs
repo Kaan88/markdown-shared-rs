@@ -23,6 +23,10 @@ impl<M: 'static> Cx<'_, M> {
     /// the GTK X11 host track the menu synchronously above embedded views. Host events,
     /// pending redraws and due timers resume when the current callback returns. The
     /// menu takes no ownership of the child's keyboard focus.
+    /// On X11, open from the button release. During the press winit holds an
+    /// implicit pointer grab and GTK returns [`io::ErrorKind::Unsupported`].
+    /// On macOS, when the callback returns the host sends [`PressLost`](super::Event::PressLost)
+    /// for each press interrupted by menu tracking.
     ///
     /// An unavailable backend returns [`io::ErrorKind::Unsupported`]. In that case
     /// the caller can open a [`Cascade`](crate::submenu::Cascade) with the same nodes.
@@ -34,7 +38,11 @@ impl<M: 'static> Cx<'_, M> {
         items: &[Node<T>],
     ) -> io::Result<Option<T>> {
         #[cfg(target_os = "macos")]
-        let popup = |rows: &[mapping::Row]| appkit::popup(self.window, anchor, rows);
+        let popup = |rows: &[mapping::Row]| {
+            let selection = appkit::popup(self.window, anchor, rows)?;
+            self.st.menu_closed = true;
+            Ok(selection)
+        };
         #[cfg(all(target_os = "linux", feature = "host-gtk"))]
         let popup = {
             let server = self

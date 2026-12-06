@@ -223,6 +223,28 @@ impl Server {
         Some(self.connection.get_input_focus().ok()?.reply().ok()?.focus)
     }
 
+    /// Keyboard focus for a host with no registered children. With the X11
+    /// PointerRoot policy (common without a window manager) the keyboard follows
+    /// the pointer. Walk the visible window tree so an overlapping window counts.
+    pub(crate) fn host_has_focus(&self) -> Option<bool> {
+        let focus = self.focused_window()?;
+        if focus != u32::from(InputFocus::POINTER_ROOT) {
+            return Some(self.branch_under(self.parent, focus).is_some());
+        }
+        let mut at = tree(&self.connection, self.parent)?.root;
+        for _ in 0..256 {
+            if at == self.parent {
+                return Some(true);
+            }
+            let next = self.connection.query_pointer(at).ok()?.reply().ok()?.child;
+            if next == 0 {
+                return Some(false);
+            }
+            at = next;
+        }
+        None
+    }
+
     fn branch_under(&self, root: Window, mut window: Window) -> Option<Window> {
         // A live X tree has no cycles, but another client can reparent between replies.
         for _ in 0..256 {

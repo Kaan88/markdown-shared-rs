@@ -74,6 +74,10 @@ pub(super) struct Shared {
     /// The application asked that the next press start a new click count
     /// ([`Cx::forget_click`]).
     pub(super) forget_click: bool,
+    /// AppKit tracked a menu while the host callback was on the stack. Its
+    /// tracking loop may have consumed releases for presses held by the host.
+    #[cfg(target_os = "macos")]
+    pub(super) menu_closed: bool,
 }
 
 /// The host's side of the loop that an [`App`](super::App) may touch during a call: what it asks

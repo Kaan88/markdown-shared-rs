@@ -30,11 +30,17 @@ pub(super) const PARENT_POINT: (f32, f32) = (50.0, 48.0);
 pub(super) const PAGE_COLOR: [u8; 3] = [0x38, 0xa4, 0x82];
 pub(super) const PAINT_COLOR: u32 = 0xc03872;
 
-/// Complete a real tracking session, optionally sending the first submenu's leaf
-/// action before dismissal. A host timer cannot run until the App callback returns.
-pub(super) fn track_menu<T>(choose_leaf: bool, open: impl FnOnce() -> T) -> T {
-    let dismissed = Arc::new(AtomicBool::new(false));
-    let seen = dismissed.clone();
+#[derive(Clone, Copy)]
+pub(super) enum MenuInput {
+    Dismiss,
+    ChooseSubmenu,
+    Click(NSPoint),
+}
+
+/// Drive the real tracking loop. A host timer cannot run until the App callback returns.
+pub(super) fn track_menu<T>(input: MenuInput, open: impl FnOnce() -> T) -> T {
+    let tracked = Arc::new(AtomicBool::new(false));
+    let seen = tracked.clone();
     let observer = RcBlock::new(move |notification: ptr::NonNull<NSNotification>| {
         // SAFETY: The notification center lends the notification throughout this call.
         let Some(menu) = (unsafe { notification.as_ref() })
@@ -44,14 +50,30 @@ pub(super) fn track_menu<T>(choose_leaf: bool, open: impl FnOnce() -> T) -> T {
             return;
         };
         let seen = seen.clone();
-        let cancel = RcBlock::new(move || {
-            if choose_leaf
+        let act = RcBlock::new(move || {
+            seen.store(true, Ordering::Relaxed);
+            if let MenuInput::Click(point) = input {
+                for kind in [
+                    CGEventType::MouseMoved,
+                    CGEventType::LeftMouseDown,
+                    CGEventType::LeftMouseUp,
+                ] {
+                    let Some(event) =
+                        CGEvent::new_mouse_event(None, kind, point, CGMouseButton::Left)
+                    else {
+                        menu.cancelTrackingWithoutAnimation();
+                        return;
+                    };
+                    CGEvent::post(CGEventTapLocation::HIDEventTap, Some(&event));
+                }
+                return;
+            }
+            if matches!(input, MenuInput::ChooseSubmenu)
                 && let Some(sub) = menu.itemAtIndex(0).and_then(|item| item.submenu())
                 && sub.numberOfItems() > 0
             {
                 sub.performActionForItemAtIndex(0);
             }
-            seen.store(true, Ordering::Relaxed);
             menu.cancelTrackingWithoutAnimation();
         });
         // SAFETY: AppKit posts menu tracking on the main thread. The main run loop
@@ -59,7 +81,7 @@ pub(super) fn track_menu<T>(choose_leaf: bool, open: impl FnOnce() -> T) -> T {
         unsafe {
             CFRunLoop::main()
                 .unwrap()
-                .perform_block(Some(kCFRunLoopCommonModes.unwrap()), Some(&cancel));
+                .perform_block(Some(kCFRunLoopCommonModes.unwrap()), Some(&act));
         }
     });
     let center = NSNotificationCenter::defaultCenter();
@@ -77,7 +99,7 @@ pub(super) fn track_menu<T>(choose_leaf: bool, open: impl FnOnce() -> T) -> T {
     // SAFETY: This is the observer token returned by this notification center.
     unsafe { center.removeObserver((*token).as_ref()) };
     assert!(
-        dismissed.load(Ordering::Relaxed),
+        tracked.load(Ordering::Relaxed),
         "AppKit did not track the popup"
     );
     result
@@ -338,8 +360,7 @@ pub(super) fn parent_is_first_responder(view: &NSView) -> bool {
             .is_some_and(|responder| ptr::eq(&*responder, &**parent))
 }
 
-fn point_in_window(parent: &NSView) -> NSPoint {
-    let (left, top) = PARENT_POINT;
+fn point_in_window(parent: &NSView, (left, top): (f32, f32)) -> NSPoint {
     let (left, top) = (f64::from(left), f64::from(top));
     let bounds = parent.bounds();
     let y = if parent.isFlipped() {
@@ -351,6 +372,18 @@ fn point_in_window(parent: &NSView) -> NSPoint {
         NSPoint::new(bounds.origin.x + left, bounds.origin.y + y),
         None,
     )
+}
+
+/// Aim inside the first row of the single-item popup in the middle of the
+/// test window. Runners without Quartz posting permission still test cancellation.
+pub(super) fn click_menu(view: &NSView, anchor: mdshared_ui::gfx::Rect) -> MenuInput {
+    if !CGPreflightPostEventAccess() {
+        println!("Quartz posting unavailable; dismissing the press-opened menu in process");
+        return MenuInput::Dismiss;
+    }
+    let parent = parent_of(view);
+    let point = point_in_window(&parent, (anchor.x + 24.0, anchor.bottom() + 13.0));
+    MenuInput::Click(quartz_point(&parent.window().expect("host window"), point))
 }
 
 fn mouse_event(kind: NSEventType, location: NSPoint, number: isize) -> Retained<NSEvent> {
@@ -378,7 +411,7 @@ pub(super) fn move_over_parent(view: &NSView) {
     check_tracking(view, 1);
     let parent = parent_of(view);
     let window = parent.window().expect("host window");
-    let location = point_in_window(&parent);
+    let location = point_in_window(&parent, PARENT_POINT);
     if CGPreflightPostEventAccess() {
         let event = CGEvent::new_mouse_event(
             None,
@@ -405,7 +438,7 @@ pub(super) fn move_over_parent(view: &NSView) {
 pub(super) fn press_parent(view: &NSView) {
     let parent = parent_of(view);
     let window = parent.window().expect("host window");
-    let location = point_in_window(&parent);
+    let location = point_in_window(&parent, PARENT_POINT);
     if CGPreflightPostEventAccess() {
         for kind in [CGEventType::RightMouseDown, CGEventType::RightMouseUp] {
             let event = CGEvent::new_mouse_event(

@@ -16,6 +16,7 @@ mod linux {
     use mdshared_ui::theme::LIGHT;
     use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use x11rb::image::Image;
+    use x11rb::protocol::xproto::{ConnectionExt, InputFocus};
 
     const QUIET: Duration = Duration::from_millis(650);
     const LATE: Duration = Duration::from_millis(250);
@@ -61,6 +62,8 @@ mod linux {
 
     struct Probe {
         changed_colour: bool,
+        focused_window: bool,
+        requested_blur: bool,
         frame_to_read: Option<u64>,
         timer: Option<Instant>,
         finished: Rc<Cell<bool>>,
@@ -91,7 +94,17 @@ mod linux {
             });
         }
 
-        fn event(&mut self, _: &mut Cx<'_, Message>, _: Event) {}
+        fn event(&mut self, cx: &mut Cx<'_, Message>, event: Event) {
+            if event == Event::Focus(false) && self.changed_colour {
+                assert!(
+                    self.requested_blur,
+                    "the GTK menu grab sent a spurious focus loss"
+                );
+                assert!(!cx.focused());
+                self.finished.set(true);
+                cx.exit();
+            }
+        }
 
         fn draw(&mut self, _: &mut Cx<'_, Message>, p: &mut Painter, damage: Rect) {
             let colour = if self.changed_colour {
@@ -118,6 +131,10 @@ mod linux {
                     assert!(sleeps <= 4, "the idle UI thread woke repeatedly");
                     assert!(cpu < Duration::from_millis(50), "the idle UI thread spun");
 
+                    assert!(
+                        cx.focused(),
+                        "the childless host has keyboard focus before the menu"
+                    );
                     self.changed_colour = true;
                     self.frame_to_read = Some(cx.next_frame());
                     cx.request_redraw_all();
@@ -156,6 +173,11 @@ mod linux {
         }
 
         fn presented(&mut self, cx: &mut Cx<'_, Message>, report: &Presented) {
+            if !self.focused_window && report.ok && report.on_screen {
+                // Xvfb runs this probe without a window manager to activate the host.
+                set_focus(xid(cx));
+                self.focused_window = true;
+            }
             if self
                 .frame_to_read
                 .is_some_and(|frame| report.frame >= frame)
@@ -163,11 +185,7 @@ mod linux {
                 && report.on_screen
             {
                 self.frame_to_read = None;
-                let window = match cx.window().window_handle().unwrap().as_raw() {
-                    RawWindowHandle::Xlib(handle) => u32::try_from(handle.window).unwrap(),
-                    RawWindowHandle::Xcb(handle) => handle.window.get(),
-                    _ => unreachable!("the host opened an X11 window"),
-                };
+                let window = xid(cx);
                 let proxy = cx.proxy();
                 // The read uses a separate X connection and runs before sending the next host
                 // message. It cannot flush the present or wake winit before taking the sample.
@@ -187,9 +205,31 @@ mod linux {
                 late.is_some_and(|late| late < LATE),
                 "host timer missed its deadline"
             );
-            self.finished.set(true);
-            cx.exit();
+            assert!(
+                cx.focused(),
+                "the command kept keyboard focus after selection"
+            );
+            // A real transfer still has to reach the app after the grab events drain.
+            self.requested_blur = true;
+            set_focus(x11rb::NONE);
         }
+    }
+
+    fn xid(cx: &Cx<'_, Message>) -> u32 {
+        match cx.window().window_handle().unwrap().as_raw() {
+            RawWindowHandle::Xlib(handle) => u32::try_from(handle.window).unwrap(),
+            RawWindowHandle::Xcb(handle) => handle.window.get(),
+            _ => unreachable!("the host opened an X11 window"),
+        }
+    }
+
+    fn set_focus(window: u32) {
+        let (observer, _) = x11rb::connect(None).unwrap();
+        observer
+            .set_input_focus(InputFocus::NONE, window, x11rb::CURRENT_TIME)
+            .unwrap()
+            .check()
+            .unwrap();
     }
 
     fn server_pixel(window: u32) -> Result<u32, Box<dyn std::error::Error>> {
@@ -202,6 +242,8 @@ mod linux {
         let finished = Rc::new(Cell::new(false));
         let app = Probe {
             changed_colour: false,
+            focused_window: false,
+            requested_blur: false,
             frame_to_read: None,
             timer: None,
             finished: finished.clone(),

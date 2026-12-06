@@ -292,6 +292,8 @@ pub enum Event {
     /// press. Each drops the press without acting on what is under the pointer, which a
     /// release would do. A release that does come later anyway is still sent, as winit sends
     /// it; a widget that has let go ignores it.
+    /// On macOS a native context menu can consume the mouse-up in its own tracking loop.
+    /// The host also sends this event for each held press when the menu callback returns.
     ///
     /// An application whose `match` has a `_` arm and ignores it behaves as before.
     PressLost { button: Button },

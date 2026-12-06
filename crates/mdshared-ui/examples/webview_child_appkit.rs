@@ -91,6 +91,8 @@ mod smoke {
         Hover,
         ChildInput,
         Press,
+        PressMenu,
+        PressCancelled,
         ParentKey,
         FocusForHide,
         Hide,
@@ -212,8 +214,11 @@ mod smoke {
                         mdshared_ui::menu::Item::new(1, "Message"),
                         vec![leaf],
                     )];
-                    for expected in [None, Some(42)] {
-                        let result = platform::track_menu(expected.is_some(), || {
+                    for (input, expected) in [
+                        (platform::MenuInput::Dismiss, None),
+                        (platform::MenuInput::ChooseSubmenu, Some(42)),
+                    ] {
+                        let result = platform::track_menu(input, || {
                             cx.show_native_context_menu(anchor, &nodes)
                         });
                         assert_eq!(result.unwrap(), expected);
@@ -229,8 +234,10 @@ mod smoke {
                     self.phase = Phase::Hover;
                     platform::move_over_parent(&self.views[0].1.webview());
                 }
-                Phase::Press if self.pressed && self.parent_has_focus(cx) => {
-                    println!("The parent right press took focus back from WebKit");
+                Phase::PressCancelled if self.parent_has_focus(cx) => {
+                    println!(
+                        "The press-opened menu released the widget and the parent has keyboard focus"
+                    );
                     self.phase = Phase::ParentKey;
                     platform::forward_escape(&self.views[0].1.webview());
                 }
@@ -436,7 +443,27 @@ mod smoke {
                     button: Button::Right,
                     ..
                 } if self.phase == Phase::Press => {
+                    self.phase = Phase::PressMenu;
                     self.pressed = true;
+                    cx.timer_at("press cancelled", cx.now());
+                    let anchor = Rect::new(40.0, 100.0, 0.0, 0.0);
+                    let input = platform::click_menu(&self.views[0].1.webview(), anchor);
+                    let item = mdshared_ui::menu::Item::new(7, "Reply to message").into();
+                    let result = platform::track_menu(input, || {
+                        cx.show_native_context_menu(anchor, &[item])
+                    });
+                    let expected = matches!(input, platform::MenuInput::Click(_)).then_some(7);
+                    assert_eq!(result.unwrap(), expected);
+                    if expected.is_some() {
+                        println!("Quartz clicked the native Reply to message item");
+                    }
+                }
+                Event::PressLost {
+                    button: Button::Right,
+                } => {
+                    assert_eq!(self.phase, Phase::PressMenu);
+                    assert!(std::mem::take(&mut self.pressed));
+                    self.phase = Phase::PressCancelled;
                 }
                 Event::Focus(false)
                     if !matches!(self.phase, Phase::Open | Phase::Composition | Phase::Narrow) =>
@@ -506,7 +533,11 @@ mod smoke {
         }
 
         fn timer_fired(&mut self, cx: &mut Cx<'_, Message>, name: &str) {
-            if name == "composition" && self.phase == Phase::Composition {
+            if name == "press cancelled" {
+                self.checked(cx, |app, _| {
+                    assert!(!app.pressed, "PressLost must precede the next timer")
+                });
+            } else if name == "composition" && self.phase == Phase::Composition {
                 self.checked(cx, Smoke::check_composition);
             } else if name == "menu" && self.phase == Phase::MenuTimer {
                 self.phase = Phase::MenuFrame;

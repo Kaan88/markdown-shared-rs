@@ -194,6 +194,8 @@ fn make_host<A: App>(
         on_screen: false,
         background: config.background,
         forget_click: false,
+        #[cfg(target_os = "macos")]
+        menu_closed: false,
     };
     // With `Config::fonts` the window's text is drawn with those files only (TK-1).
     let gfx = super::gfx_for(&config);
@@ -475,6 +477,10 @@ impl<A: App> Host<A> {
     /// After a call: the cursor, the snap rectangle, the accessibility tree. The tree waits for
     /// the frame when one is coming, so that it reads the layout that frame draws.
     fn after(&mut self) {
+        #[cfg(target_os = "macos")]
+        if std::mem::take(&mut self.st.menu_closed) {
+            self.tell_lost(Instant::now());
+        }
         self.sync_window();
         if std::mem::take(&mut self.st.show) {
             self.show(Instant::now());
@@ -575,8 +581,8 @@ impl<A: App> Host<A> {
         }
     }
 
-    /// After a `Focus(false)`: an [`Event::PressLost`] for each button still held, which are
-    /// then held no more. Nothing when none is.
+    /// Tell the application once for each held press interrupted by focus loss or
+    /// native menu tracking. Clear the set before calling the application again.
     fn tell_lost(&mut self, now: Instant) {
         for button in self.held.take() {
             self.call(now, |app, cx| app.event(cx, Event::PressLost { button }));
@@ -1087,6 +1093,23 @@ impl<A: App> Host<A> {
                 return None;
             }
             WindowEvent::Focused(focused) => {
+                #[cfg(all(target_os = "linux", feature = "host-gtk"))]
+                let focused = if !self.has_child_focus_tracking()
+                    && let Some(active) = self
+                        .st
+                        .children
+                        .menu_server()
+                        .and_then(|s| s.host_has_focus())
+                {
+                    // A GTK seat grab sends winit a FocusOut/FocusIn pair while X
+                    // still directs keyboard input to the very same host window.
+                    if active == self.st.focused {
+                        return None;
+                    }
+                    active
+                } else {
+                    focused
+                };
                 if self.has_child_focus_tracking() {
                     if !focused {
                         // winit can call us inside WM_KILLFOCUS, before its new owner has focus.
