@@ -30,23 +30,36 @@ pub(super) fn check_view(
 ) {
     let parent = parent_of(view);
     assert!(parent.clipsToBounds());
-    let client = parent.convertRectToBacking(parent.bounds());
-    let frame = parent.convertRectToBacking(view.frame());
-    let x = frame.origin.x - client.origin.x;
-    let y = frame.origin.y - client.origin.y;
-    let top = if parent.isFlipped() {
-        y
-    } else {
-        client.size.height - y - frame.size.height
-    };
-    let edges = [x, top, x + frame.size.width, top + frame.size.height];
+    let window = parent.window().expect("host window");
+    // A flipped view's backing rectangle can still have an upward Y axis. Convert both
+    // rectangles through the same bottom-up window coordinates, then measure from the top
+    // of the parent's backing rectangle. The window decoration offset cancels out.
+    let backing = |rect| window.convertRectToBacking(parent.convertRect_toView(rect, None));
+    let bounds = parent.bounds();
+    let frame_in_parent = view.frame();
+    let client = backing(bounds);
+    let frame = backing(frame_in_parent);
+    let client_top = client.origin.y + client.size.height;
+    let edges = [
+        frame.origin.x - client.origin.x,
+        client_top - (frame.origin.y + frame.size.height),
+        frame.origin.x + frame.size.width - client.origin.x,
+        client_top - frame.origin.y,
+    ];
     let (left, top, right, bottom) = expected;
     for (actual, wanted) in edges.into_iter().zip([left, top, right, bottom]) {
         assert!(
             (actual - f64::from(wanted)).abs() < 0.001,
-            "backing edges {edges:?}, expected {expected:?}"
+            "backing edges {edges:?}, expected {expected:?}; parent bounds {bounds:?}, +             child frame {frame_in_parent:?}, flipped {}, backing scale {}",
+            parent.isFlipped(),
+            window.backingScaleFactor(),
         );
     }
+    println!(
+        "Backing edges {edges:?} matched at {}× (parent flipped: {}, child frame: {frame_in_parent:?})",
+        window.backingScaleFactor(),
+        parent.isFlipped(),
+    );
     assert_eq!(view.isHidden(), hidden);
     if parked {
         let size = view.visibleRect().size;

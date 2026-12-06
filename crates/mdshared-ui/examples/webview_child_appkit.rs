@@ -6,8 +6,8 @@
 mod platform;
 
 #[cfg(target_os = "macos")]
-fn main() {
-    smoke::run();
+fn main() -> std::process::ExitCode {
+    smoke::run()
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -18,6 +18,8 @@ fn main() {
 #[cfg(target_os = "macos")]
 mod smoke {
     use std::cell::Cell;
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    use std::process::ExitCode;
     use std::rc::Rc;
     use std::time::Duration;
 
@@ -89,7 +91,6 @@ mod smoke {
         FocusForPark,
         Park,
         Restore,
-        Done,
     }
 
     impl Phase {
@@ -100,6 +101,13 @@ mod smoke {
                 _ => Visibility::Shown,
             }
         }
+    }
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Outcome {
+        Running,
+        Passed,
+        Failed,
     }
 
     struct Smoke {
@@ -115,10 +123,25 @@ mod smoke {
         edges: [Edges; 2],
         frame: u64,
         presented: bool,
-        passed: Rc<Cell<bool>>,
+        outcome: Rc<Cell<Outcome>>,
     }
 
     impl Smoke {
+        /// A callback can run inside AppKit, across a boundary Rust cannot unwind through.
+        fn checked(
+            &mut self,
+            cx: &mut Cx<'_, Message>,
+            callback: impl FnOnce(&mut Self, &mut Cx<'_, Message>),
+        ) {
+            if self.outcome.get() == Outcome::Running
+                && catch_unwind(AssertUnwindSafe(|| callback(self, cx))).is_err()
+            {
+                // The panic hook has already printed the failure at its source.
+                self.outcome.set(Outcome::Failed);
+                cx.exit();
+            }
+        }
+
         fn redraw(&mut self, cx: &mut Cx<'_, Message>, phase: Phase) {
             self.phase = phase;
             self.presented = false;
@@ -207,8 +230,7 @@ mod smoke {
                     assert!(cx.unregister_child(*first_id));
                     platform::check_tracking(&first_web.webview(), 0);
                     println!("Both slots restored and the detached id became stale");
-                    self.phase = Phase::Done;
-                    self.passed.set(true);
+                    self.outcome.set(Outcome::Passed);
                     cx.exit();
                 }
                 _ => {}
@@ -216,9 +238,7 @@ mod smoke {
         }
     }
 
-    impl App for Smoke {
-        type Message = Message;
-
+    impl Smoke {
         fn start(&mut self, cx: &mut Cx<'_, Message>) {
             let caps = cx.child_window_capabilities();
             assert!(caps.embedding && caps.parking);
@@ -357,9 +377,7 @@ mod smoke {
                 } if self.phase == Phase::Press => {
                     self.pressed = true;
                 }
-                Event::Focus(false)
-                    if !matches!(self.phase, Phase::Open | Phase::Narrow | Phase::Done) =>
-                {
+                Event::Focus(false) if !matches!(self.phase, Phase::Open | Phase::Narrow) => {
                     panic!("the host lost window focus in {:?}", self.phase);
                 }
                 Event::Wake(_) => panic!(
@@ -391,9 +409,37 @@ mod smoke {
         }
     }
 
-    pub(super) fn run() {
-        let passed = Rc::new(Cell::new(false));
-        host::run(
+    impl App for Smoke {
+        type Message = Message;
+
+        fn start(&mut self, cx: &mut Cx<'_, Message>) {
+            self.checked(cx, Smoke::start);
+        }
+
+        fn draw(&mut self, cx: &mut Cx<'_, Message>, p: &mut Painter, area: Rect) {
+            self.checked(cx, |app, cx| app.draw(cx, p, area));
+        }
+
+        fn presented(&mut self, cx: &mut Cx<'_, Message>, report: &Presented) {
+            self.checked(cx, |app, cx| app.presented(cx, report));
+        }
+
+        fn message(&mut self, cx: &mut Cx<'_, Message>, message: Message) {
+            self.checked(cx, |app, cx| app.message(cx, message));
+        }
+
+        fn event(&mut self, cx: &mut Cx<'_, Message>, event: Event) {
+            self.checked(cx, |app, cx| app.event(cx, event));
+        }
+
+        fn raw(&mut self, cx: &mut Cx<'_, Message>, event: &WindowEvent) {
+            self.checked(cx, |app, cx| app.raw(cx, event));
+        }
+    }
+
+    pub(super) fn run() -> ExitCode {
+        let outcome = Rc::new(Cell::new(Outcome::Running));
+        if let Err(error) = host::run(
             Config::new("WKWebView child slots")
                 .size(700.0, 380.0)
                 .native_children(true),
@@ -410,10 +456,19 @@ mod smoke {
                 edges: [(0, 0, 0, 0); 2],
                 frame: 1,
                 presented: false,
-                passed: passed.clone(),
+                outcome: outcome.clone(),
             },
-        )
-        .expect("run the window host");
-        assert!(passed.get(), "the test window closed before verification");
+        ) {
+            eprintln!("Could not run the window host: {error}");
+            return ExitCode::FAILURE;
+        }
+        match outcome.get() {
+            Outcome::Passed => ExitCode::SUCCESS,
+            Outcome::Failed => ExitCode::FAILURE,
+            Outcome::Running => {
+                eprintln!("The test window closed before verification");
+                ExitCode::FAILURE
+            }
+        }
     }
 }

@@ -61,7 +61,14 @@ cargo run --release -p mdshared-ui --features host --example webview_child_appki
 ```
 
 The example checks the native backing-pixel edges of two WKWebView slots against the
-painter and checks that their layers sit above softbuffer's layer. It waits for the pages,
+painter and checks that their layers sit above softbuffer's layer. It converts the parent
+bounds and the child frame through window coordinates to measure both from the same top
+edge. The previous probe read a bottom-up backing rectangle as top-down. In the 380-pixel
+CI client, the reported Y edges of 68 and 305 correspond to the expected 75 and 312.
+AppKit converts view rectangles to window coordinates when the target view is omitted.
+[AppKit coordinate conversion](https://developer.apple.com/documentation/appkit/nsview/convert%28_%3Ato%3A%29-3cqqt)
+
+The example waits for the pages,
 narrows a slot until its DOM reflows, then checks a pointer move over the parent with
 WebKit focused. It posts a Quartz mouse move when the session allows event posting.
 Otherwise it checks the registered tracking area and calls its owner's AppKit mouse-move
@@ -71,8 +78,9 @@ host's focus hand-back and the example checks that the host receives a key again
 It also checks focus hand-back on hide and park, that the parked page can
 still answer a script, that both views restore, and that a detached view leaves a stale id.
 It checks that the tracking area persists for one child and is removed with the last one.
-It exits with an error if a check fails or the sequence times out. The Apple Silicon CI
-job runs it in the runner's AppKit session.
+It catches check failures inside the host callbacks so the panic message reaches the output
+and the event loop can exit with a failing status. The Apple Silicon CI job runs it in the
+runner's AppKit session.
 
 All ten checks in `AGENTS.md` passed on Windows with Rust 1.99.1. The workspace ran
 5,220 tests, the combined UI features ran 532, `host` alone ran 348, and the preview
