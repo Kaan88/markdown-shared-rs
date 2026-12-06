@@ -41,10 +41,13 @@ with the private GTK toplevel's GDK window and the button event's timestamp. Thi
 focuses the embedded window directly while the host owns focus, including with
 window managers that only activate desktop toplevels.
 Moves between the host and a registered subtree produce `Event::ChildFocus`. A parent
-press, hide or park returns focus to winit only when the engine's descendant owns it.
+press, hide, park, unregister, or container drop returns focus to winit when the child
+subtree owns it. GTK focus changes wake the host even when a checked X request has
+already read the notification off the socket.
 The host filters keyboard and IME toolkit events while the child owns focus and still
-delivers the underlying winit events through `App::raw`. X11 pointer motion over the
-parent uses winit's normal route.
+delivers the underlying winit events through `App::raw`. When the parent owns X focus
+but X delivers a key to GTK under the pointer, a GDK filter forwards that key to winit
+and keeps it out of the page. X11 pointer motion over the parent uses winit's normal route.
 
 ## Verification
 
@@ -59,8 +62,11 @@ their viewports, checks the outer and inner X geometries, changes both slots, ch
 CSS reflow and reads the page colour at the last pixel of each slot using X11 GetImage
 on a separate connection. It checks registration, destroyed and reparented XIDs,
 browser input, parent motion with the browser focused, parent click and key delivery,
-hide, park, restore and recovery after an out-of-range placement. A timeout exits with
-a failure. The `linux-child-x11` job runs the example at scales 1 and 2 under Xvfb and
+hide, park, restore and recovery after an out-of-range placement. It types with the pointer
+over a child while the parent owns focus, checks a child-to-child focus notification
+without host timer polling, and verifies that keys reach the parent after a focused child
+is unregistered or its container is destroyed. A timeout exits with a failure.
+The `linux-child-x11` job runs the example at scales 1 and 2 under Xvfb and
 Openbox, and runs its `--wayland` fallback case with Weston and `DISPLAY` unset.
 It also runs winit and GDK on separate Xvfb servers and checks that embedding is refused.
 

@@ -642,6 +642,11 @@ impl<A: App> Host<A> {
         self.st.children.x11_fd()
     }
 
+    #[cfg(all(target_os = "linux", feature = "host-gtk"))]
+    pub(super) fn drain_x11_child_events(&self) -> bool {
+        self.st.children.drain_x11_events()
+    }
+
     /// Released covers, cursor, snap rectangle and input method, after a call or a frame.
     fn sync_window(&mut self) {
         self.repaint_released_covers();
@@ -1278,7 +1283,10 @@ impl<A: App> ApplicationHandler<Wake<A::Message>> for Host<A> {
         self.st.children.attach(&*window);
         #[cfg(all(target_os = "linux", feature = "host-gtk"))]
         if self.use_gtk {
-            self.st.children.attach_x11(&window);
+            let proxy = self.proxy.0.clone();
+            self.st.children.attach_x11(&window, move || {
+                let _ = proxy.send_event(Wake::ChildFocus);
+            });
         }
         self.win = Some(Win {
             window: window.clone(),
@@ -1329,7 +1337,7 @@ impl<A: App> ApplicationHandler<Wake<A::Message>> for Host<A> {
         let now = Instant::now();
         match wake {
             Wake::Message(m) => self.call(now, |app, cx| app.message(cx, m)),
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", all(target_os = "linux", feature = "host-gtk")))]
             Wake::ChildFocus => self.settle_child_focus(now),
             Wake::Contrast => self.read_contrast(now, true),
             Wake::Motion => {

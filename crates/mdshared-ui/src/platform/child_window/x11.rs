@@ -2,7 +2,7 @@
 //! may own its own X window or use the container below. Deliberately outside this backend
 //! are GTK widget layout, browser policy, XEmbed, and native Wayland subsurfaces.
 
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashMap;
 use std::ffi::{c_ulong, c_void};
 use std::os::fd::{AsRawFd, RawFd};
@@ -30,6 +30,8 @@ use x11rb::{COPY_DEPTH_FROM_PARENT, CURRENT_TIME};
 use super::Piece;
 use crate::child_window::{Capabilities, CaptureSource, DeviceBounds, Error, Placement, SetBounds};
 
+mod keyboard;
+
 pub(super) const CAPABILITIES: Capabilities = Capabilities {
     embedding: true,
     parking: true,
@@ -44,15 +46,18 @@ unsafe extern "C" {
 }
 
 pub(crate) struct Server {
+    key_filter: OnceCell<keyboard::Filter>,
     connection: RustConnection,
     gdk: gtk::gdk::Display,
     parent: Window,
     watched: RefCell<HashMap<Window, Weak<Cell<bool>>>>,
+    wake_focus: Box<dyn Fn()>,
 }
 
 impl Server {
     pub(crate) fn new(
         window: &(impl HasWindowHandle + HasDisplayHandle),
+        wake_focus: impl Fn() + 'static,
     ) -> Result<Rc<Self>, Error> {
         let parent = xid(window
             .window_handle()
@@ -79,8 +84,9 @@ impl Server {
         }
         .ok_or(Error::Unsupported)?;
         // SAFETY: The GDK object is a live GdkX11Display and stays borrowed throughout.
-        let gdk_xlib = NonNull::new(unsafe { gdk_x11_display_get_xdisplay(gdk.as_ptr()) });
-        let gtk = gdk_xlib.and_then(xcb).ok_or(Error::Unsupported)?;
+        let gdk_xlib = NonNull::new(unsafe { gdk_x11_display_get_xdisplay(gdk.as_ptr()) })
+            .ok_or(Error::Unsupported)?;
+        let gtk = xcb(gdk_xlib).ok_or(Error::Unsupported)?;
         // SAFETY: The winit and GDK handles remain live. These wrappers borrow their
         // connections for checked requests only; they never consume either event queue.
         let (host, gtk) = unsafe {
@@ -99,38 +105,60 @@ impl Server {
         if !same_server(&connection, root, [&host, &gtk]) || tree(&connection, parent).is_none() {
             return Err(Error::Unsupported);
         }
-        Ok(Rc::new(Self {
+        let server = Rc::new(Self {
+            key_filter: OnceCell::new(),
             connection,
             gdk,
             parent,
             watched: RefCell::new(HashMap::new()),
-        }))
+            wake_focus: Box::new(wake_focus),
+        });
+        server
+            .key_filter
+            .get_or_init(|| keyboard::Filter::new(&server, gdk_xlib.cast()));
+        Ok(server)
     }
 
     pub(crate) fn fd(&self) -> RawFd {
         self.connection.stream().as_raw_fd()
     }
 
-    pub(crate) fn drain(&self) {
+    /// Read both the socket and events already queued by a reply or checked request.
+    /// True asks the host to reconcile focus or remove stale registrations before it sleeps.
+    pub(crate) fn drain(&self) -> bool {
+        let mut changed = false;
         loop {
             let event = match self.connection.poll_for_event() {
                 Ok(Some(event)) => event,
                 Ok(None) => break,
                 Err(_) => {
                     for live in self.watched.borrow().values().filter_map(Weak::upgrade) {
-                        live.set(false);
+                        changed |= live.replace(false);
                     }
                     break;
                 }
             };
             let window = match event {
+                Event::FocusIn(_) | Event::FocusOut(_) => {
+                    changed = true;
+                    continue;
+                }
                 Event::DestroyNotify(event) => event.window,
                 Event::ReparentNotify(event) if event.parent != self.parent => event.window,
                 _ => continue,
             };
             if let Some(live) = self.watched.borrow().get(&window).and_then(Weak::upgrade) {
-                live.set(false);
+                changed |= live.replace(false);
             }
+        }
+        changed
+    }
+
+    // GTK may call the container or key filter while GLib waits for the host's fd.
+    // Requests from those callbacks can consume the socket readiness themselves.
+    fn wake_after_gtk_requests(&self, focus_changed: bool) {
+        if self.drain() || focus_changed {
+            (self.wake_focus)();
         }
     }
 
@@ -193,6 +221,13 @@ impl Server {
         self.connection
             .set_input_focus(InputFocus::PARENT, window, timestamp)
             .is_ok_and(|cookie| cookie.check().is_ok())
+    }
+
+    fn restore_parent_focus(&self, branch: Window) -> bool {
+        let restored =
+            self.focused_branch() == Some(branch) && self.focus(self.parent, CURRENT_TIME);
+        self.wake_after_gtk_requests(restored);
+        restored
     }
 }
 
@@ -284,12 +319,14 @@ impl X11ChildContainer {
         let Ok(target) = Window::try_from(raw) else {
             return false;
         };
-        self.server.focused_branch().is_some()
+        let focused = self.server.focused_branch().is_some()
             && tree(&self.server.connection, self.window)
                 .is_some_and(|t| t.parent == self.server.parent)
             && self.server.branch_under(self.window, target).is_some()
             && self.server.focus(target, timestamp)
-            && self.server.focused_window() == Some(target)
+            && self.server.focused_window() == Some(target);
+        self.server.wake_after_gtk_requests(focused);
+        focused
     }
 }
 
@@ -304,11 +341,13 @@ impl HasWindowHandle for X11ChildContainer {
 
 impl Drop for X11ChildContainer {
     fn drop(&mut self) {
+        self.server.restore_parent_focus(self.window);
         let _ = self
             .server
             .connection
             .destroy_window(self.window)
             .map(|cookie| cookie.check());
+        self.server.wake_after_gtk_requests(false);
     }
 }
 
@@ -479,10 +518,10 @@ impl NativeChild {
     }
 
     pub(crate) fn focus_parent(&self) -> bool {
-        let Some(server) = self.server.as_ref().filter(|_| self.has_focus()) else {
+        let Some(server) = self.server.as_ref().filter(|_| self.is_attached()) else {
             return false;
         };
-        server.focus(server.parent, CURRENT_TIME)
+        server.restore_parent_focus(self.window)
     }
 
     pub(crate) fn has_focus(&self) -> bool {
@@ -516,6 +555,9 @@ impl NativeChild {
 impl Drop for NativeChild {
     fn drop(&mut self) {
         let Some(server) = &self.server else { return };
+        if self.live.get() {
+            server.restore_parent_focus(self.window);
+        }
         server.watched.borrow_mut().remove(&self.window);
         let _ = server
             .connection

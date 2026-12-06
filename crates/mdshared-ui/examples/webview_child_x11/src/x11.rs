@@ -46,6 +46,7 @@ addEventListener("load", measure);
 addEventListener("resize", measure);
 field.addEventListener("input", () => ipc.postMessage("typed:" + field.value));
 addEventListener("keydown", event => ipc.postMessage("key:" + event.key));
+addEventListener("keyup", event => ipc.postMessage("up:" + event.key));
 </script>"#;
 
 const INITIAL: [Rect; 2] = [
@@ -118,8 +119,10 @@ enum Stage {
     OutOfRange,
     Recovered,
     SwitchChild,
+    AwaitChildSwitch,
     ReleaseFocused,
     KeyAfterRelease,
+    KeyAfterContainerDrop,
 }
 
 pub(super) struct Probe {
@@ -133,6 +136,7 @@ pub(super) struct Probe {
     parent_pressed: bool,
     parent_typed: bool,
     parent_typed_after_release: bool,
+    parent_typed_after_drop: bool,
     child_typed: bool,
     switch_clicked: Rc<Cell<Option<Instant>>>,
 }
@@ -150,6 +154,7 @@ impl Probe {
             parent_pressed: false,
             parent_typed: false,
             parent_typed_after_release: false,
+            parent_typed_after_drop: false,
             child_typed: false,
             switch_clicked: Rc::default(),
         }
@@ -178,19 +183,47 @@ impl Probe {
     }
 
     fn advance(&mut self, cx: &mut Cx<'_, (usize, String)>) {
-        if self.stage == Stage::KeyAfterRelease {
-            if self.parent_typed_after_release && self.owner.is_none() {
-                println!("X11 child probe passed at host scale {}", cx.scale());
-                self.finished.set(true);
-                cx.exit();
-            }
-            return;
-        }
         let server = self.server.as_ref().unwrap();
+        let scale = cx.scale();
+        let parent = ((20.0 * scale) as i32, (37.0 * scale) as i32);
+        match self.stage {
+            Stage::KeyAfterRelease => {
+                if self.parent_typed_after_release && self.owner.is_none() {
+                    let Child {
+                        _web,
+                        _container,
+                        id,
+                        window,
+                        ..
+                    } = self.children.pop().unwrap();
+                    server.focus(server.inner(window).unwrap());
+                    drop(_web);
+                    gtk::gdk::Display::default().unwrap().sync();
+                    // Exercise the owned container's Drop independently of unregistration.
+                    drop(_container);
+                    assert_eq!(server.focused(), server.parent);
+                    assert!(
+                        !cx.unregister_child(id),
+                        "destroying the container retires its registration"
+                    );
+                    server.key(b'd');
+                    self.stage = Stage::KeyAfterContainerDrop;
+                }
+                return;
+            }
+            Stage::KeyAfterContainerDrop => {
+                if self.parent_typed_after_drop {
+                    println!("X11 child probe passed at host scale {scale}");
+                    self.finished.set(true);
+                    cx.exit();
+                }
+                return;
+            }
+            _ => {}
+        }
         let [first, second] = self.children.as_slice() else {
             panic!("expected two children")
         };
-        let scale = cx.scale();
         let slots = self.slots();
         let visibility = self.visibility();
         let [a, b] = slots.map(|slot| edges(slot, scale));
@@ -202,7 +235,6 @@ impl Probe {
                 CHROME,
             )
         };
-        let parent = ((20.0 * scale) as i32, (37.0 * scale) as i32);
         let next = match self.stage {
             Stage::Initial if self.painted && ready(first, a, false) && ready(second, b, true) => {
                 Stage::Reflow
@@ -277,9 +309,7 @@ impl Probe {
                 server.focus(server.inner(first.window).unwrap());
                 Stage::SwitchChild
             }
-            Stage::SwitchChild
-                if self.owner == Some(first.id) && self.switch_clicked.get().is_none() =>
-            {
+            Stage::SwitchChild if self.owner == Some(first.id) => {
                 server.move_pointer(b.x + (28.0 * scale) as i32, b.y + (15.0 * scale) as i32);
                 let server = server.clone();
                 let clicked = self.switch_clicked.clone();
@@ -289,7 +319,7 @@ impl Probe {
                     clicked.set(Some(Instant::now()));
                     server.click();
                 });
-                return;
+                Stage::AwaitChildSwitch
             }
             Stage::ReleaseFocused if self.owner == Some(second.id) => {
                 let Child {
@@ -299,13 +329,14 @@ impl Probe {
                     ..
                 } = self.children.pop().unwrap();
                 drop(_web);
+                gtk::gdk::Display::default().unwrap().sync();
                 assert!(cx.unregister_child(id));
-                drop(_container);
                 assert_eq!(
                     server.focused(),
                     server.parent,
                     "releasing a focused child must return X focus to the host"
                 );
+                drop(_container);
                 server.move_pointer(parent.0, parent.1);
                 server.key(b'c');
                 Stage::KeyAfterRelease
@@ -382,19 +413,20 @@ impl App for Probe {
         match event {
             Event::ChildFocus(owner) => {
                 self.owner = owner;
-                if self.stage == Stage::SwitchChild {
-                    if owner == Some(self.children[1].id) {
-                        let clicked = self
-                            .switch_clicked
-                            .get()
-                            .expect("second child focused before its click");
-                        assert!(
-                            clicked.elapsed() < Duration::from_secs(1),
-                            "child switch did not promptly wake the host"
-                        );
-                        println!("X11 child probe: SwitchChild -> ReleaseFocused");
-                        self.stage = Stage::ReleaseFocused;
-                    }
+                if self.stage == Stage::SwitchChild && owner == Some(self.children[0].id) {
+                    cx.timer_at("probe", cx.now());
+                }
+                if self.stage == Stage::AwaitChildSwitch && owner == Some(self.children[1].id) {
+                    let clicked = self
+                        .switch_clicked
+                        .get()
+                        .expect("second child focused before its click");
+                    assert!(
+                        clicked.elapsed() < Duration::from_secs(1),
+                        "child switch did not promptly wake the host"
+                    );
+                    println!("X11 child probe: AwaitChildSwitch -> ReleaseFocused");
+                    self.stage = Stage::ReleaseFocused;
                     cx.timer_at("probe", cx.now());
                 }
             }
@@ -407,9 +439,15 @@ impl App for Probe {
             Event::Key(key) if key.text.as_deref() == Some("a") => {
                 panic!("browser key reached host")
             }
-            Event::Key(key) if key.text.as_deref() == Some("b") => self.parent_typed = true,
+            Event::Key(key) if key.text.as_deref() == Some("b") => {
+                assert!(!self.parent_typed, "host received its key twice");
+                self.parent_typed = true;
+            }
             Event::Key(key) if key.text.as_deref() == Some("c") => {
                 self.parent_typed_after_release = true
+            }
+            Event::Key(key) if key.text.as_deref() == Some("d") => {
+                self.parent_typed_after_drop = true
             }
             _ => {}
         }
@@ -429,7 +467,7 @@ impl App for Probe {
 
     fn message(&mut self, _: &mut Cx<'_, Self::Message>, (index, msg): Self::Message) {
         assert!(
-            !matches!(msg.as_str(), "key:b" | "key:c"),
+            !matches!(msg.as_str(), "key:b" | "up:b" | "key:c" | "key:d"),
             "host key reached page {index}: {msg}"
         );
         if msg == "typed:a" && index == 0 {
@@ -470,7 +508,7 @@ impl App for Probe {
             cx.exit();
         } else {
             self.advance(cx);
-            if !matches!(self.stage, Stage::SwitchChild) {
+            if !matches!(self.stage, Stage::SwitchChild | Stage::AwaitChildSwitch) {
                 cx.timer_at("probe", cx.now() + Duration::from_millis(35));
             }
         }

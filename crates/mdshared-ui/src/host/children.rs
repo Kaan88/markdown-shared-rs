@@ -95,8 +95,8 @@ impl<T> Children<T> {
     }
 
     #[cfg(all(target_os = "linux", feature = "host-gtk"))]
-    pub(super) fn attach_x11(&mut self, window: &Window) {
-        if let Ok(server) = child_window::X11Server::new(window) {
+    pub(super) fn attach_x11(&mut self, window: &Window, wake: impl Fn() + 'static) {
+        if let Ok(server) = child_window::X11Server::new(window, wake) {
             self.x11 = Some(server);
             self.capabilities = child_window::x11_capabilities();
         }
@@ -105,6 +105,11 @@ impl<T> Children<T> {
     #[cfg(all(target_os = "linux", feature = "host-gtk"))]
     pub(super) fn x11_fd(&self) -> Option<std::os::fd::RawFd> {
         self.x11.as_ref().filter(|_| self.any()).map(|s| s.fd())
+    }
+
+    #[cfg(all(target_os = "linux", feature = "host-gtk"))]
+    pub(super) fn drain_x11_events(&self) -> bool {
+        self.x11.as_ref().is_some_and(|server| server.drain())
     }
 
     #[cfg(all(target_os = "linux", feature = "host-gtk"))]

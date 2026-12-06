@@ -56,8 +56,13 @@ pub(super) fn run<A: App>(
             match event_loop.pump_app_events(Some(Duration::ZERO), host) {
                 PumpStatus::Exit(0) => return Ok(()),
                 PumpStatus::Exit(code) => return Err(EventLoopError::ExitFailure(code)),
-                PumpStatus::Continue if !host.gtk_pump_work => break,
                 PumpStatus::Continue => {
+                    // Checked child requests can already have read focus events off the
+                    // fd after this turn's focus query. Reconcile on another pump.
+                    let child_work = host.drain_x11_child_events();
+                    if !host.gtk_pump_work && !child_work {
+                        break;
+                    }
                     context.iteration(false);
                 }
             }

@@ -435,6 +435,7 @@ impl<M: 'static> Cx<'_, M> {
     }
 
     /// Stops managing `child` and forgets any pending placement, without hiding or destroying it.
+    /// On X11, returns keyboard focus to the host if the child subtree owns it.
     /// Returns false if it was not registered.
     pub fn unregister_child(&mut self, child: ChildId) -> bool {
         self.st.children.remove(child)
