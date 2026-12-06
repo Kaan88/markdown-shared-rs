@@ -76,6 +76,22 @@ pub(super) fn run<A: App>(
         );
         fd.attach(Some(&context));
 
+        let child_fd = host.x11_child_fd().map(|fd| {
+            let wake = glib_loop.clone();
+            let source = source::unix_fd_source_new(
+                fd,
+                IOCondition::IN | IOCondition::HUP | IOCondition::ERR,
+                Some("mdshared-ui X11 child events"),
+                Priority::DEFAULT,
+                move |_, _| {
+                    wake.quit();
+                    glib::ControlFlow::Break
+                },
+            );
+            source.attach(Some(&context));
+            source
+        });
+
         let deadline = host.next_deadline.map(|at| {
             let wake = glib_loop.clone();
             let source = source::timeout_source_new(
@@ -95,6 +111,9 @@ pub(super) fn run<A: App>(
         // this wait; remove both before pumping so the next turn can set a fresh deadline.
         glib_loop.run();
         fd.destroy();
+        if let Some(source) = child_fd {
+            source.destroy();
+        }
         if let Some(source) = deadline {
             source.destroy();
         }

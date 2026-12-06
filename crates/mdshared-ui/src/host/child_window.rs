@@ -9,12 +9,15 @@
 //! An opted-in child can keep its old picture over a move until it draws at the new size
 //! ([`CoverUntilReady`]).
 //! Deliberately not here: creating the application's children, browser policy, forwarding keys, drawing the
-//! overlay, or choosing the order of overlapping native children. On macOS, hide or park
+//! overlay, or choosing the order of overlapping native children. On macOS and X11, hide or park
 //! any child that intersects an overlay and paint a placeholder in its slot.
 
 use std::time::Duration;
 
 use crate::gfx::Rect;
+
+#[cfg(all(target_os = "linux", feature = "host-gtk"))]
+pub use crate::platform::child_window::X11ChildContainer;
 
 /// Native child operations the host's window backend supports. Query the window with
 /// [`Cx::child_window_capabilities`](crate::host::Cx::child_window_capabilities).

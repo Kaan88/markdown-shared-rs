@@ -88,6 +88,8 @@ rustix = { version = "1.1", default-features = false, features = ["std", "fs"] }
 # The X11 route of the client-drawn margin (src/shadow/x11.rs): a second connection that sets
 # `_GTK_FRAME_EXTENTS` and the input shape. The same x11rb winit already brings in.
 x11rb = { version = "0.13.2", optional = true, default-features = false, features = ["shape"] }
+# The GTK child backend checks the real Xlib and XCB display connections before embedding.
+x11-dl = { version = "=2.21.0", optional = true }
 
 # macOS: AppKit through winit and rfd; the colour scheme comes from winit's theme.
 [target.'cfg(target_os = "macos")'.dependencies]
@@ -165,7 +167,7 @@ a11y = ["dep:accesskit", "dep:accesskit_winit"]
 # application's AccessKit tree to UI Automation.
 host = ["dep:softbuffer", "dep:objc2-core-foundation", "dep:block2", "objc2-app-kit/NSTrackingArea", "objc2-app-kit/NSWindow", "windows-sys/Win32_Storage_Xps", "windows-sys/Win32_UI_Input_Ime"]
 # Drive GTK3 and the X11 host on the same thread through `host::run_gtk` (Linux only).
-host-gtk = ["host", "dep:gtk"]
+host-gtk = ["host", "dep:gtk", "dep:x11-dl", "dep:x11rb", "x11rb/dl-libxcb"]
 # A terminal's screen drawn into a rectangle: `termview` (roadmap T1), over `mdshared-term`'s
 # `Screen`. Off: the module is not built, and mdshared-term is not a dependency.
 term = ["dep:mdshared-term"]

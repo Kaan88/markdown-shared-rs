@@ -99,6 +99,73 @@ jobs:
       - name: Reject a Wayland-only GTK backend on the X11 host
         run: timeout 15s dbus-run-session -- xvfb-run -a env GDK_BACKEND=wayland target/release/examples/host_gtk_smoke --reject-gdk-backend
 
+  linux-child-x11:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
+      CARGO_PROFILE_RELEASE_OPT_LEVEL: 1
+      EXAMPLE: crates/mdshared-ui/examples/webview_child_x11/Cargo.toml
+    steps:
+      - uses: actions/checkout@v7
+      - name: System packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake pkg-config fonts-dejavu-core libfontconfig1-dev libfreetype6-dev \
+            libx11-dev libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
+            libxkbcommon-dev libxkbcommon-x11-dev libx11-xcb-dev \
+            libgtk-3-dev libwebkit2gtk-4.1-dev dbus-daemon xvfb xauth x11-utils openbox weston
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: linux-child-x11
+          workspaces: crates/mdshared-ui/examples/webview_child_x11 -> ../../../../target
+      - name: Check and build the WebKitGTK example
+        id: build
+        run: |
+          cargo fmt --check --manifest-path "$EXAMPLE"
+          cargo clippy --locked --release --manifest-path "$EXAMPLE" -- -D warnings
+          cargo build --locked --release --manifest-path "$EXAMPLE"
+          cargo test --locked --release -p mdshared-ui --lib --features host-gtk platform::child_window
+      - name: Check native Wayland fallback with no X11 display
+        run: |
+          timeout 40s dbus-run-session -- env -u DISPLAY bash -euc '
+            export XDG_RUNTIME_DIR=$(mktemp -d)
+            export WAYLAND_DISPLAY=mdshared-wayland
+            weston --backend=headless-backend.so --socket="$WAYLAND_DISPLAY" --idle-time=0 > weston.log 2>&1 &
+            wm=$!
+            trap "kill $wm 2>/dev/null || true; cat weston.log" EXIT
+            for i in {1..50}; do
+              [[ -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ]] && break
+              kill -0 "$wm"
+              sleep .1
+            done
+            test -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY"
+            target/release/webview-child-x11 --wayland
+          '
+      - name: Embed and exercise two WebKitGTK views at scales 1 and 2
+        run: |
+          for scale in 1 2; do
+            timeout 45s dbus-run-session -- xvfb-run -a -s "-screen 0 1280x900x24" \
+              env GDK_BACKEND=x11 GDK_SCALE="$scale" WINIT_X11_SCALE_FACTOR="$scale" \
+              WEBKIT_DISABLE_COMPOSITING_MODE=1 LIBGL_ALWAYS_SOFTWARE=1 bash -euc '
+                openbox > openbox.log 2>&1 &
+                wm=$!
+                trap "kill $wm 2>/dev/null || true; cat openbox.log" EXIT
+                for i in {1..50}; do
+                  xprop -root _NET_SUPPORTING_WM_CHECK | grep -q "window id #" && break
+                  kill -0 "$wm"
+                  sleep .1
+                done
+                xprop -root _NET_SUPPORTING_WM_CHECK | grep -q "window id #"
+                target/release/webview-child-x11
+              '
+          done
+
   windows:
     runs-on: windows-latest
     timeout-minutes: 90

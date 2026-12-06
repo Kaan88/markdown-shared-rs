@@ -102,6 +102,7 @@ requests adding different features do not touch the same lines.
 - [k3-child-windows.md](features/k3-child-windows.md): Native children in the layout (K3 / BT4)
 - [k3-host-gtk.md](features/k3-host-gtk.md): GTK3 and the X11 host on one UI thread
 - [k3-webview2-layout-slot.md](features/k3-webview2-layout-slot.md): A WebView2 in a layout slot (`host` child windows, K3 follow-up)
+- [k3-x11-child-windows.md](features/k3-x11-child-windows.md): X11 and XWayland layout slots for WebKitGTK, with a native Wayland fallback
 - [k4-controls-review-fixes.md](features/k4-controls-review-fixes.md): Review of the controls (0b64318): the fixes
 - [k4-everyday-controls-second-slice.md](features/k4-everyday-controls-second-slice.md): Everyday controls, second slice (K4/BT2 and L16): labelled choices and dashboard tiles
 - [k4-everyday-controls.md](features/k4-everyday-controls.md): Everyday controls, first slice (`controls`)

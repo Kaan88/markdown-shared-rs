@@ -56,6 +56,8 @@ pub(super) struct Children<T = NativeCover> {
     exposed_cover: Option<DeviceRect>,
     #[cfg(target_os = "macos")]
     input_watch: Option<child_window::InputWatch>,
+    #[cfg(all(target_os = "linux", feature = "host-gtk"))]
+    x11: Option<Rc<child_window::X11Server>>,
 }
 
 impl Children {
@@ -83,11 +85,56 @@ impl<T> Children<T> {
             exposed_cover: None,
             #[cfg(target_os = "macos")]
             input_watch: None,
+            #[cfg(all(target_os = "linux", feature = "host-gtk"))]
+            x11: None,
         }
     }
 
     pub(super) fn attach(&mut self, window: &impl HasWindowHandle) {
         self.capabilities = child_window::capabilities(window);
+    }
+
+    #[cfg(all(target_os = "linux", feature = "host-gtk"))]
+    pub(super) fn attach_x11(&mut self, window: &Window) {
+        if let Ok(server) = child_window::X11Server::new(window) {
+            self.x11 = Some(server);
+            self.capabilities = child_window::x11_capabilities();
+        }
+    }
+
+    #[cfg(all(target_os = "linux", feature = "host-gtk"))]
+    pub(super) fn x11_fd(&self) -> Option<std::os::fd::RawFd> {
+        self.x11.as_ref().filter(|_| self.any()).map(|s| s.fd())
+    }
+
+    #[cfg(all(target_os = "linux", feature = "host-gtk"))]
+    pub(super) fn create_x11_container(&self) -> Result<child_window::X11ChildContainer, Error> {
+        self.x11_server()?.container()
+    }
+
+    #[cfg(all(target_os = "linux", feature = "host-gtk"))]
+    pub(super) fn register_x11(
+        &mut self,
+        raw: RawWindowHandle,
+        adapter: Option<Rc<dyn SetBounds>>,
+    ) -> Result<Id, Error> {
+        self.forget_detached();
+        let native = NativeChild::from_handle(self.x11_server()?, raw)?;
+        self.register_native(native, adapter)
+    }
+
+    #[cfg(all(target_os = "linux", feature = "host-gtk"))]
+    fn x11_server(&self) -> Result<&Rc<child_window::X11Server>, Error> {
+        let server = self.x11.as_ref().ok_or(Error::Unsupported)?;
+        self.enabled.then_some(server).ok_or(Error::Disabled)
+    }
+
+    #[cfg(all(target_os = "linux", feature = "host-gtk"))]
+    pub(super) fn forget_detached(&mut self) {
+        if let Some(server) = &self.x11 {
+            server.drain();
+            self.children.retain(|c| c.native.is_live());
+        }
     }
 
     pub(super) fn capabilities(&self) -> Capabilities {
@@ -136,7 +183,7 @@ impl<T> Children<T> {
 
     fn index(&self, id: Id) -> Option<usize> {
         let index = self.children.iter().position(|c| c.id == id)?;
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", all(target_os = "linux", feature = "host-gtk")))]
         if !self.children[index].native.is_attached() {
             return None;
         }
@@ -175,7 +222,7 @@ impl<T> Children<T> {
     }
 
     pub(super) fn remove(&mut self, id: Id) -> bool {
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", all(target_os = "linux", feature = "host-gtk")))]
         self.forget_detached();
         if let Some(i) = self.index(id) {
             let mut child = self.children.remove(i);
@@ -432,10 +479,28 @@ impl<T> Children<T> {
     }
 
     pub(super) fn focused(&self) -> Option<Id> {
+        #[cfg(all(target_os = "linux", feature = "host-gtk"))]
+        if let Some((owner, _)) = self.x11_focus() {
+            return owner;
+        }
         self.children
             .iter()
             .find(|c| c.native.has_focus())
             .map(|c| c.id)
+    }
+
+    #[cfg(all(target_os = "linux", feature = "host-gtk"))]
+    pub(super) fn x11_focus(&self) -> Option<(Option<Id>, bool)> {
+        let server = self.x11.as_ref()?;
+        server.drain();
+        let branch = server.focused_branch();
+        let owner = branch.and_then(|window| {
+            self.children
+                .iter()
+                .find(|c| c.native.contains_branch(window))
+                .map(|c| c.id)
+        });
+        Some((owner, branch.is_some()))
     }
 }
 
