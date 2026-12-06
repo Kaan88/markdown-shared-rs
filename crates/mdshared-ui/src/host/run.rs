@@ -559,6 +559,8 @@ impl<A: App> Host<A> {
     }
 
     fn settle_child_focus(&mut self, now: Instant) {
+        #[cfg(target_os = "macos")]
+        self.st.children.forget_detached();
         if !self.has_child_focus_tracking() {
             return;
         }
@@ -977,6 +979,8 @@ impl<A: App> Host<A> {
             }
             WindowEvent::Resized(_) => {
                 self.read_window();
+                #[cfg(target_os = "macos")]
+                self.st.children.resize_appkit();
                 if self.st.vis.hidden() {
                     // Minimized or covered: nothing to lay out, and the size kept is the last
                     // real one. A tree kept for a frame that will not come now is built at
@@ -1245,6 +1249,8 @@ impl<A: App> ApplicationHandler<Wake<A::Message>> for Host<A> {
         let now = Instant::now();
         match wake {
             Wake::Message(m) => self.call(now, |app, cx| app.message(cx, m)),
+            #[cfg(target_os = "macos")]
+            Wake::ChildFocus => self.settle_child_focus(now),
             Wake::Contrast => self.read_contrast(now, true),
             Wake::Motion => {
                 self.anim.set_system_reduced(platform::motion_reduced());

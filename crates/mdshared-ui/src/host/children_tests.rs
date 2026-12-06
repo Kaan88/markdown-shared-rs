@@ -129,11 +129,11 @@ fn a_movers_strip_covers_the_overlap_with_a_leaving_child_and_lifts_both() {
     let mut pass = 0;
     let result = children.reveal_with(&plan, &bmp, None, |_, lifted, pieces| {
         match pass {
-            0 => assert_eq!(lifted, &[children.children[1].native]),
+            0 => assert_eq!(lifted, &[&children.children[1].native]),
             1 => {
                 assert_eq!(lifted.len(), 2);
-                assert!(lifted.contains(&children.children[0].native));
-                assert!(lifted.contains(&children.children[1].native));
+                assert!(lifted.contains(&&children.children[0].native));
+                assert!(lifted.contains(&&children.children[1].native));
                 assert_eq!(pieces[0].0, (30, 10, 50, 40));
             }
             _ => unreachable!(),
@@ -150,12 +150,12 @@ fn a_reveal_skips_a_child_whose_handles_no_longer_resolve() {
     let children = Children::with_fakes(3);
     let plan = Plan::new(vec![(1, None, shown(0, 0, 5, 5))], (10, 10));
     let bmp = Bitmap::new(10, 10);
-    let first = children.children[0].native;
-    let second = children.children[1].native;
+    let first = &children.children[0].native;
+    let second = &children.children[1].native;
     for wrote in [true, false] {
         let mut visited = Vec::new();
         let result = children.reveal_with(&plan, &bmp, None, |native, lifted, pieces| {
-            visited.push(native);
+            visited.push(*native);
             if native == first {
                 native.reveal(lifted, pieces)
             } else {
@@ -163,7 +163,7 @@ fn a_reveal_skips_a_child_whose_handles_no_longer_resolve() {
                 Some(wrote)
             }
         });
-        assert_eq!(visited, [first, second]);
+        assert_eq!(visited, [*first, *second]);
         assert_eq!(result, Some(wrote));
     }
 }

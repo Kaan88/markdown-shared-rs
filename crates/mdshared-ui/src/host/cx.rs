@@ -347,8 +347,8 @@ impl<M: 'static> Cx<'_, M> {
 
     /// Reports what this window's backend can do with native children. Available from
     /// [`App::start`](super::App::start), before creating or registering a child. A Win32
-    /// window supports all five operations. macOS, X11, Wayland and unavailable handles
-    /// report no support today. Registration still requires opting in with
+    /// window supports all five operations. AppKit supports embedding and parking.
+    /// X11, Wayland and unavailable handles report no support. Registration requires
     /// [`Config::native_children`](super::Config::native_children).
     pub fn child_window_capabilities(&self) -> Capabilities {
         self.st.children.capabilities()
@@ -362,6 +362,30 @@ impl<M: 'static> Cx<'_, M> {
     /// Linux and macOS return [`ChildError::Unsupported`].
     pub fn register_child(&mut self, child: RawWindowHandle) -> Result<ChildId, ChildError> {
         self.st.children.register(self.window, child, None)
+    }
+
+    /// Registers a borrowed macOS view, such as wry's `WebViewExtMacOS::webview()`, after
+    /// it was built as a child of [`window`](Self::window). Enable
+    /// [`Config::native_children`](super::Config::native_children) and create the child
+    /// hidden or offscreen. The view must be a direct subview of winit's view on the main
+    /// thread, or this returns [`ChildError::InvalidWindow`]. A live view can be registered
+    /// once. Returns [`ChildError::Disabled`] if native child management is off.
+    ///
+    /// The host keeps a weak reference and owns the view's frame while registered. A view
+    /// found detached or destroyed makes its id stale. Give the child a logical slot in
+    /// `draw` with [`Self::place_child`]. To draw a menu or modal across the slot, hide or
+    /// park the child and draw a placeholder beneath the overlay.
+    #[cfg(target_os = "macos")]
+    pub fn register_appkit_child(
+        &mut self,
+        child: &objc2_app_kit::NSView,
+    ) -> Result<ChildId, ChildError> {
+        let proxy = self.proxy.0.clone();
+        self.st
+            .children
+            .register_appkit(self.window, child, move || {
+                let _ = proxy.send_event(super::Wake::ChildFocus);
+            })
     }
 
     /// Like [`register_child`](Self::register_child), with the OS bounds method of an engine
@@ -459,6 +483,7 @@ impl<M: 'static> Cx<'_, M> {
     /// the overlay, or it may already be in the image. The native call is synchronous and may fail or return
     /// incomplete pixels for some children; the application decides its fallback. Never
     /// captures implicitly. An input bitmap over 64 MiB is refused, including for a parent crop.
+    /// Returns [`ChildError::Unsupported`] for a registered child on AppKit.
     pub fn capture_child(
         &self,
         child: ChildId,

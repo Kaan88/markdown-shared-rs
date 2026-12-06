@@ -9,8 +9,8 @@
 //! An opted-in child can keep its old picture over a move until it draws at the new size
 //! ([`CoverUntilReady`]).
 //! Deliberately not here: creating the application's children, browser policy, forwarding keys, drawing the
-//! overlay, or choosing the order of overlapping native children. Linux and macOS do not
-//! support registration yet.
+//! overlay, or choosing the order of overlapping native children. On macOS, hide or park
+//! any child that intersects an overlay and paint a placeholder in its slot.
 
 use std::time::Duration;
 
@@ -172,7 +172,7 @@ pub enum CaptureSource {
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
-    /// This system has no native child-window backend.
+    /// This backend or registration method does not support the requested operation.
     Unsupported,
     /// The host was not configured to manage native children.
     Disabled,
@@ -182,7 +182,7 @@ pub enum Error {
     AlreadyRegistered,
     /// The process has exhausted the supply of child ids.
     TooManyChildren,
-    /// The child is no longer registered, or the id does not belong to this host.
+    /// The child is no longer registered, its native view detached, or the id is foreign.
     UnknownChild,
     /// A placement may only be submitted during the host's draw.
     NotDrawing,
@@ -280,6 +280,16 @@ impl Frame {
 
     pub(crate) fn rescale(&mut self) {
         self.pending = self.pending.or(self.last);
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn parent_changed(&mut self) {
+        // The same backing-pixel rectangle can move in points when the backing scale or
+        // an unflipped parent's height changes.
+        if self.applied != Some(Placement::Hidden) {
+            self.applied = None;
+        }
+        self.rescale();
     }
 
     pub(crate) fn take_change(&mut self, scale: f32, client: (u32, u32)) -> Option<Placement> {
@@ -474,6 +484,18 @@ mod tests {
         frame.rescale();
         frame.queue(Rect::default(), Visibility::Hidden);
         assert_eq!(frame.take_change(1.5, (150, 150)), Some(Placement::Hidden));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_parent_change_reapplies_a_slot_even_if_its_backing_pixels_are_unchanged() {
+        let mut frame = Frame::default();
+        frame.queue(Rect::new(10.0, 20.0, 20.0, 30.0), Visibility::Shown);
+        let placement = frame.take_change(2.0, (200, 200));
+        assert!(matches!(placement, Some(Placement::Shown(_))));
+        frame.applied = placement;
+        frame.parent_changed();
+        assert_eq!(frame.take_change(2.0, (200, 220)), placement);
     }
 
     #[test]

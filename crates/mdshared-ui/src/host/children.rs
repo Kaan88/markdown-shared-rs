@@ -54,6 +54,8 @@ pub(super) struct Children<T = NativeCover> {
     children: Vec<Child<T>>,
     can_cover: bool,
     exposed_cover: Option<DeviceRect>,
+    #[cfg(target_os = "macos")]
+    focus_watch: Option<child_window::FocusWatch>,
 }
 
 impl Children {
@@ -79,6 +81,8 @@ impl<T> Children<T> {
             children: Vec::new(),
             can_cover: false,
             exposed_cover: None,
+            #[cfg(target_os = "macos")]
+            focus_watch: None,
         }
     }
 
@@ -98,6 +102,45 @@ impl<T> Children<T> {
     ) -> Result<Id, Error> {
         let native = NativeChild::new(window, raw, self.enabled)?;
         self.register_native(native, adapter)
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn register_appkit(
+        &mut self,
+        window: &Window,
+        view: &objc2_app_kit::NSView,
+        wake: impl Fn() + 'static,
+    ) -> Result<Id, Error> {
+        let native = NativeChild::from_view(window, view, self.enabled)?;
+        let watch = if self.focus_watch.is_none() {
+            Some(child_window::FocusWatch::new(&native, wake).ok_or(Error::InvalidWindow)?)
+        } else {
+            None
+        };
+        let id = self.register_native(native, None)?;
+        if let Some(watch) = watch {
+            self.focus_watch = Some(watch);
+        }
+        self.children.last_mut().unwrap().native.manage_frame();
+        Ok(id)
+    }
+
+    /// Retires a detached view's id even if the application later reattaches that view.
+    #[cfg(target_os = "macos")]
+    pub(super) fn forget_detached(&mut self) {
+        self.children.retain(|c| c.native.is_attached());
+        if self.children.is_empty() {
+            self.focus_watch = None;
+        }
+    }
+
+    fn index(&self, id: Id) -> Option<usize> {
+        let index = self.children.iter().position(|c| c.id == id)?;
+        #[cfg(target_os = "macos")]
+        if !self.children[index].native.is_attached() {
+            return None;
+        }
+        Some(index)
     }
 
     fn register_native(
@@ -132,9 +175,13 @@ impl<T> Children<T> {
     }
 
     pub(super) fn remove(&mut self, id: Id) -> bool {
-        if let Some(i) = self.children.iter().position(|c| c.id == id) {
+        if let Some(i) = self.index(id) {
             let mut child = self.children.remove(i);
             exposed(&mut self.exposed_cover, child.cover.clear());
+            #[cfg(target_os = "macos")]
+            if self.children.is_empty() {
+                self.focus_watch = None;
+            }
             true
         } else {
             false
@@ -147,41 +194,31 @@ impl<T> Children<T> {
         slot: Rect,
         visibility: Visibility,
     ) -> Result<(), Error> {
-        let child = self
-            .children
-            .iter_mut()
-            .find(|c| c.id == id)
-            .ok_or(Error::UnknownChild)?;
-        child.frame.queue(slot, visibility);
+        let i = self.index(id).ok_or(Error::UnknownChild)?;
+        self.children[i].frame.queue(slot, visibility);
         Ok(())
     }
 
     /// Sets `id`'s standing [`PresentOrder`].
     pub(super) fn set_order(&mut self, id: Id, order: PresentOrder) -> Result<(), Error> {
-        self.children
-            .iter_mut()
-            .find(|c| c.id == id)
-            .ok_or(Error::UnknownChild)?
-            .order = order;
+        let i = self.index(id).ok_or(Error::UnknownChild)?;
+        self.children[i].order = order;
         Ok(())
     }
 
     /// Asks for [`PresentOrder::MoveThenPresent`] for `id` in the frame being drawn.
     pub(super) fn keep_order_once(&mut self, id: Id) -> Result<(), Error> {
-        self.children
-            .iter_mut()
-            .find(|c| c.id == id)
-            .ok_or(Error::UnknownChild)?
-            .keep_once = true;
+        let i = self.index(id).ok_or(Error::UnknownChild)?;
+        self.children[i].keep_once = true;
         Ok(())
     }
 
     pub(super) fn capture(&self, id: Id, source: CaptureSource) -> Result<Image, Error> {
-        let child = self
-            .children
-            .iter()
-            .find(|c| c.id == id)
-            .ok_or(Error::UnknownChild)?;
+        let i = self.index(id).ok_or(Error::UnknownChild)?;
+        let child = &self.children[i];
+        if !self.capabilities.synchronous_capture {
+            return Err(Error::Unsupported);
+        }
         let Some(Placement::Shown(bounds)) = child.frame.applied else {
             return Err(Error::NotShown);
         };
@@ -191,7 +228,17 @@ impl<T> Children<T> {
     pub(super) fn rescale(&mut self) {
         self.cancel_covers();
         for child in &mut self.children {
+            #[cfg(not(target_os = "macos"))]
             child.frame.rescale();
+            #[cfg(target_os = "macos")]
+            child.frame.parent_changed();
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn resize_appkit(&mut self) {
+        for child in &mut self.children {
+            child.frame.parent_changed();
         }
     }
 
@@ -269,18 +316,18 @@ impl<T> Children<T> {
         plan: &Plan,
         bmp: &Bitmap,
         key: Option<&frost::Key>,
-        mut write: impl FnMut(NativeChild, &[NativeChild], &[Piece]) -> Option<bool>,
+        mut write: impl FnMut(&NativeChild, &[&NativeChild], &[Piece]) -> Option<bool>,
     ) -> Option<bool> {
         if plan.reveal.is_empty() {
             return None;
         }
-        let mut write = |lifted: &[NativeChild], pieces: &[Piece]| {
+        let mut write = |lifted: &[&NativeChild], pieces: &[Piece]| {
             self.children
                 .iter()
-                .find_map(|child| write(child.native, lifted, pieces))
+                .find_map(|child| write(&child.native, lifted, pieces))
                 .unwrap_or(false)
         };
-        let native = |&i: &usize| self.children.get(i).map(|c| c.native);
+        let native = |&i: &usize| self.children.get(i).map(|c| &c.native);
         let mut ok = true;
         if !plan.reveal.rects.is_empty() {
             let pieces: Vec<_> = plan
@@ -289,7 +336,7 @@ impl<T> Children<T> {
                 .iter()
                 .filter_map(|&r| super::frame::rect_pixels(bmp, r, key))
                 .collect();
-            let lifted: Vec<NativeChild> = plan.reveal.lifted.iter().filter_map(native).collect();
+            let lifted: Vec<_> = plan.reveal.lifted.iter().filter_map(native).collect();
             ok &= write(&lifted, &pieces);
         }
         if !plan.reveal.strips.is_empty() {
@@ -302,7 +349,7 @@ impl<T> Children<T> {
                 .collect();
             let mut owners: Vec<usize> = plan.reveal.strips.iter().map(|&(i, _)| i).collect();
             owners.dedup();
-            let lifted: Vec<NativeChild> = plan
+            let lifted: Vec<_> = plan
                 .reveal
                 .lifted
                 .iter()
@@ -319,7 +366,7 @@ impl<T> Children<T> {
     fn apply_plan_with(
         &mut self,
         plan: Plan,
-        apply: impl Fn(NativeChild, Placement, bool, Option<&dyn SetBounds>, bool) -> bool,
+        apply: impl Fn(&NativeChild, Placement, bool, Option<&dyn SetBounds>, bool) -> bool,
     ) {
         for (i, placement) in plan.changes {
             let Some(child) = self.children.get_mut(i) else {
@@ -330,7 +377,7 @@ impl<T> Children<T> {
             // its new place: the strip is part of them.
             let copy = plan.reveal.copy_bits(i);
             child.frame.applied = apply(
-                child.native,
+                &child.native,
                 placement,
                 was_visible,
                 child.adapter.as_deref(),
@@ -351,6 +398,7 @@ impl<T> Children<T> {
         let mut c = Self::empty(false);
         c.capabilities.reveal = true;
         c.capabilities.move_cover = true;
+        c.capabilities.synchronous_capture = true;
         for k in 0..n {
             c.register_native(NativeChild::fake(k as isize + 1), None)
                 .expect("a distinct child and an available id");
@@ -622,14 +670,16 @@ mod tests {
         let mut children = Children::with_fakes(1);
         let other = Children::with_fakes(1);
         let stale = children.ids()[0];
-        let native = children.children[0].native;
+        let native = NativeChild::fake(1);
         assert_eq!(
             children.register_native(native, None),
             Err(Error::AlreadyRegistered)
         );
         assert_eq!(children.ids(), [stale]);
         assert!(children.remove(stale));
-        let current = children.register_native(native, None).unwrap();
+        let current = children
+            .register_native(NativeChild::fake(1), None)
+            .unwrap();
         assert_ne!(stale, current);
         for id in [stale, other.ids()[0]] {
             assert!(!children.remove(id));

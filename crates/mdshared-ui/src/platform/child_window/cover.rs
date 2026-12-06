@@ -83,7 +83,7 @@ impl Drop for SiblingClip {
 
 impl NativeCover {
     pub(crate) fn show(
-        child: NativeChild,
+        child: &NativeChild,
         area: DeviceBounds,
         mut image: Image,
         previous: Option<&Self>,
@@ -121,7 +121,7 @@ impl NativeCover {
         }
         let clip = match previous {
             Some(old) => Rc::clone(&old.clip),
-            None => Rc::new(SiblingClip::new(child)?),
+            None => Rc::new(SiblingClip::new(*child)?),
         };
         let (reader, parent) = child.handles().ok()?;
         // SAFETY: parent belongs to this thread, the class is our registered atom, and the
@@ -407,7 +407,7 @@ mod tests {
             }
         }
         let image = Image::new(area.width as u32, area.height as u32, pixels).unwrap();
-        let cover = NativeCover::show(child, area, image.clone(), None).expect("painted cover");
+        let cover = NativeCover::show(&child, area, image.clone(), None).expect("painted cover");
         let next = DeviceBounds {
             x: area.x + 4,
             ..area
@@ -417,7 +417,7 @@ mod tests {
         cover.preserve_pixels(next, &mut capture);
         assert_eq!(capture.pixel(0, 0), image.pixel(4, 0));
         assert_eq!(capture.pixel(image.width - 1, 0), Some([80; 4]));
-        let replacement = NativeCover::show(child, next, capture, Some(&cover))
+        let replacement = NativeCover::show(&child, next, capture, Some(&cover))
             .expect("replacement painted over the previous cover");
         let replaced = cover.hwnd;
         drop(cover);

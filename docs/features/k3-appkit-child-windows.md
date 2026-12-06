@@ -1,0 +1,72 @@
+# AppKit children in a host layout slot (K3 follow-up)
+
+mdmail can use a WKWebView in a toolkit window on macOS. Enable the `host` feature and
+`Config::native_children(true)`. Check `cx.child_window_capabilities().embedding` before
+calling wry's `build_as_child(cx.window())`. Create the web view hidden and unfocused,
+then register it on the main thread.
+
+```rust,ignore
+use wry::{WebViewBuilder, WebViewExtMacOS};
+
+let web = WebViewBuilder::new()
+    .with_visible(false)
+    .with_focused(false)
+    .with_html(html)
+    .build_as_child(cx.window())?;
+let child = cx.register_appkit_child(&web.webview())?;
+// Keep `web` and `child` in the application. In draw, submit the reader's slot.
+cx.place_child(child, reader_slot, mdshared_ui::child_window::Visibility::Shown)?;
+```
+
+`Cx::register_appkit_child(&NSView)` borrows the view and checks its direct superview against
+winit's view. The host holds a weak reference and checks the attachment again before use.
+When the host finds that the view was detached or destroyed, the old id becomes stale.
+The host manages the view's frame and suspends AppKit autoresizing. Unregister while the
+view is attached to restore its autoresizing mask before reparenting it.
+
+Both logical edges snap to backing pixels before the host converts them to AppKit points.
+The conversion uses the parent's bounds and coordinate direction. At scale 2, an odd backing
+coordinate lands on a half point. A partly outside slot keeps its size and the parent clips it
+at the client bounds. The host enables clipping explicitly because the default depends on the
+app's macOS SDK. [AppKit release notes](https://developer.apple.com/documentation/macos-release-notes/appkit-release-notes-for-macos-14)
+
+`Hidden` hides the view in place.
+`Parked` moves the view's far edges to the top-left of the client, preserving its size and
+native visibility. Hide or park children that intersect a menu, scrim or modal, and paint a
+placeholder in each affected slot beneath the overlay.
+
+The key window's first responder can be the child or a WebKit descendant. The host reports
+these transfers as `Event::ChildFocus`, keeping the host active. Pressing the parent, hiding
+the child or parking it gives focus back to winit's view. A main-run-loop observer wakes the
+host when the responder changes, including changes made in a WebKit callback.
+
+AppKit reports embedding and parking. It uses move-then-present and
+`Presented::reveal_ok` is `None`. Synchronous capture and move covers are unavailable.
+The Core Foundation observer uses the bindings already in the lockfile. wry is a macOS
+dev-dependency for the example.
+
+## Verification
+
+In a macOS desktop session, run:
+
+```sh
+cargo run --release -p mdshared-ui --features host --example webview_child_appkit
+```
+
+The example checks the native backing-pixel edges of two WKWebView slots against the
+painter, waits for both pages to report readiness, narrows a slot until its DOM reflows,
+and checks focus hand-back on a press, hide and park. It checks that a parked page can
+still answer a script, that both views restore, and that a detached view leaves a stale id.
+It exits with an error if any check fails or the sequence times out. The Apple Silicon CI
+job runs it in the runner's AppKit session.
+
+All ten checks in `AGENTS.md` passed on Windows with Rust 1.99.1. The workspace ran
+5,220 tests, the combined UI features ran 532, `host` alone ran 348, and the preview
+server ran 22. The catalogue and unsafe allow-list scripts passed, as did the
+two-second host smoke run and the `text_sheet` and `webview_child` example tests.
+
+From Windows, Rust 1.100.0 passed release `cargo check` and Clippy with warnings denied for
+`aarch64-apple-darwin`, with all UI targets under `host` and under the combined CI features.
+These checks included the AppKit tests and the WKWebView example. They used the Objective-C
+exception helper's `DOCS_RS=1` path for Rust type-checking without native linking. Native
+execution on macOS and visual review are pending.

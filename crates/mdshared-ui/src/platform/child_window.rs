@@ -18,9 +18,14 @@ mod win32;
 #[cfg(windows)]
 pub(crate) use win32::NativeChild;
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+mod appkit;
+#[cfg(target_os = "macos")]
+pub(crate) use appkit::{FocusWatch, NativeChild, NativeCover};
+
+#[cfg(not(any(windows, target_os = "macos")))]
 mod unsupported;
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 pub(crate) use unsupported::{NativeChild, NativeCover};
 
 /// One rectangle of the window's own pixels to write: device x0, y0, x1, y1 in the parent's
@@ -36,7 +41,11 @@ fn capabilities_for_handle(handle: Option<RawWindowHandle>) -> Capabilities {
     if let Some(RawWindowHandle::Win32(_)) = handle {
         return win32::CAPABILITIES;
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    if let Some(RawWindowHandle::AppKit(_)) = handle {
+        return appkit::CAPABILITIES;
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     let _ = handle;
     Capabilities::default()
 }
@@ -52,9 +61,25 @@ mod tests {
     use super::*;
 
     #[test]
-    fn appkit_x11_and_wayland_report_no_child_operations_yet() {
+    fn appkit_reports_embedding_and_parking_on_macos() {
+        let appkit = AppKitWindowHandle::new(NonNull::dangling()).into();
+        let caps = capabilities_for_handle(Some(appkit));
+        #[cfg(target_os = "macos")]
+        assert_eq!(
+            caps,
+            Capabilities {
+                embedding: true,
+                parking: true,
+                ..Capabilities::default()
+            }
+        );
+        #[cfg(not(target_os = "macos"))]
+        assert_eq!(caps, Capabilities::default());
+    }
+
+    #[test]
+    fn x11_wayland_and_missing_handles_report_no_child_operations() {
         for handle in [
-            AppKitWindowHandle::new(NonNull::dangling()).into(),
             XlibWindowHandle::new(1).into(),
             XcbWindowHandle::new(std::num::NonZeroU32::MIN).into(),
             WaylandWindowHandle::new(NonNull::dangling()).into(),

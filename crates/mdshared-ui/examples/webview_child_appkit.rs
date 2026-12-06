@@ -1,0 +1,345 @@
+//! Self-closing AppKit smoke test. Run with `cargo run -p mdshared-ui --features host
+//! --example webview_child_appkit` in a macOS desktop session.
+
+#[cfg(target_os = "macos")]
+#[path = "webview_child_appkit/platform.rs"]
+mod platform;
+
+#[cfg(target_os = "macos")]
+fn main() {
+    smoke::run();
+}
+
+#[cfg(not(target_os = "macos"))]
+fn main() {
+    eprintln!("webview_child_appkit requires a macOS desktop session");
+}
+
+#[cfg(target_os = "macos")]
+mod smoke {
+    use std::cell::Cell;
+    use std::rc::Rc;
+    use std::time::Duration;
+
+    use mdshared_ui::child_window::{CaptureSource, Error, Id, Visibility};
+    use mdshared_ui::gfx::{Painter, Rect};
+    use mdshared_ui::host::{self, App, Config, Cx, Event, Presented};
+    use mdshared_ui::theme::LIGHT;
+    use wry::{WebView, WebViewBuilder, WebViewExtMacOS};
+
+    use super::platform;
+
+    const PAGE: &str = r#"<!doctype html>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  body { font: 16px system-ui; background: #e3edff; margin: 12px; overflow: hidden }
+  #columns { display: grid; grid-template-columns: 1fr 1fr; gap: 8px }
+  @media (max-width: 300px) { #columns { grid-template-columns: 1fr } }
+</style>
+<h2>Mail preview</h2>
+<div id="columns"><span id="first">From</span><span id="second">Subject</span></div>
+<p><input id="entry" aria-label="Reply" placeholder="Reply"></p>
+<script>
+  const send = message => window.ipc.postMessage(message);
+  const entry = document.getElementById('entry');
+  const layout = () => {
+    const wrapped = document.getElementById('second').offsetTop >
+                    document.getElementById('first').offsetTop;
+    send('layout ' + innerWidth + ' ' + Number(wrapped));
+  };
+  const reportFocus = () => {
+    if (document.hasFocus() && document.activeElement === entry) send('focused');
+  };
+  window.focusReply = () => { entry.focus(); requestAnimationFrame(reportFocus); };
+  window.addEventListener('focus', () => requestAnimationFrame(reportFocus));
+  window.addEventListener('load', () => {
+    send('ready');
+    new ResizeObserver(layout).observe(document.documentElement);
+    layout();
+  });
+</script>"#;
+
+    type Message = (usize, String);
+    type Edges = (i32, i32, i32, i32);
+
+    // The fractional origins and right edges yield odd backing coordinates at scale 2.
+    const WIDE: [Rect; 2] = [
+        Rect::new(18.26, 75.26, 382.5, 236.5),
+        Rect::new(418.26, 75.26, 240.5, 236.5),
+    ];
+    const NARROW: [Rect; 2] = [
+        Rect::new(18.26, 75.26, 198.5, 236.5),
+        Rect::new(238.26, 75.26, 240.5, 236.5),
+    ];
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Phase {
+        Open,
+        Narrow,
+        FocusForPress,
+        Press,
+        FocusForHide,
+        Hide,
+        FocusForPark,
+        Park,
+        Restore,
+        Done,
+    }
+
+    impl Phase {
+        fn visibility(self, slot: usize) -> Visibility {
+            match (self, slot) {
+                (Self::Hide | Self::FocusForPark | Self::Park, 0) => Visibility::Hidden,
+                (Self::Park, 1) => Visibility::Parked,
+                _ => Visibility::Shown,
+            }
+        }
+    }
+
+    struct Smoke {
+        views: Vec<(Id, WebView)>,
+        phase: Phase,
+        ready: [bool; 2],
+        layout: [Option<(f64, bool)>; 2],
+        focused: Option<Id>,
+        page_focused: [bool; 2],
+        pressed: bool,
+        parked_reply: bool,
+        edges: [Edges; 2],
+        frame: u64,
+        presented: bool,
+        passed: Rc<Cell<bool>>,
+    }
+
+    impl Smoke {
+        fn redraw(&mut self, cx: &mut Cx<'_, Message>, phase: Phase) {
+            self.phase = phase;
+            self.presented = false;
+            self.frame = cx.next_frame();
+            cx.request_redraw_all();
+        }
+
+        fn give_page_focus(&mut self, phase: Phase, i: usize) {
+            self.phase = phase;
+            self.page_focused[i] = false;
+            let (_, web) = &self.views[i];
+            web.focus().expect("make the web view first responder");
+            web.evaluate_script("focusReply()")
+                .expect("focus the reply field");
+        }
+
+        fn page_has_focus(&self, i: usize) -> bool {
+            self.focused == Some(self.views[i].0) && self.page_focused[i]
+        }
+
+        fn parent_has_focus(&self, cx: &Cx<'_, Message>) -> bool {
+            self.focused.is_none()
+                && cx.focused()
+                && platform::parent_is_first_responder(&self.views[0].1.webview())
+        }
+
+        fn reflowed(&self, cx: &Cx<'_, Message>, page: usize, wrapped: bool) -> bool {
+            let (left, _, right, _) = self.edges[page];
+            let points = f64::from(right - left) / cx.window().scale_factor();
+            self.layout[page]
+                .is_some_and(|(width, stack)| (width - points).abs() <= 1.0 && stack == wrapped)
+        }
+
+        fn advance(&mut self, cx: &mut Cx<'_, Message>) {
+            match self.phase {
+                Phase::Open
+                    if self.presented
+                        && self.ready == [true; 2]
+                        && self.reflowed(cx, 0, false)
+                        && self.reflowed(cx, 1, true) =>
+                {
+                    println!("Both pages ready in their backing-pixel slots");
+                    if !cx.window().has_focus() {
+                        cx.window().focus_window();
+                    }
+                    self.redraw(cx, Phase::Narrow);
+                }
+                Phase::Narrow
+                    if self.presented && self.reflowed(cx, 0, true) && cx.window().has_focus() =>
+                {
+                    println!("The narrower slot reflowed to one column");
+                    self.give_page_focus(Phase::FocusForPress, 0);
+                }
+                Phase::FocusForPress if self.page_has_focus(0) => {
+                    assert!(cx.focused());
+                    self.phase = Phase::Press;
+                    platform::press_parent(&self.views[0].1.webview());
+                }
+                Phase::Press if self.pressed && self.parent_has_focus(cx) => {
+                    println!("WebKit received focus and the parent press took it back");
+                    self.give_page_focus(Phase::FocusForHide, 0);
+                }
+                Phase::FocusForHide if self.page_has_focus(0) => self.redraw(cx, Phase::Hide),
+                Phase::Hide if self.presented && self.parent_has_focus(cx) => {
+                    println!("Hiding kept the old frame and returned focus");
+                    self.give_page_focus(Phase::FocusForPark, 1);
+                }
+                Phase::FocusForPark if self.page_has_focus(1) => self.redraw(cx, Phase::Park),
+                Phase::Park if self.presented && self.parent_has_focus(cx) && self.parked_reply => {
+                    println!("Parking clipped the live page and returned focus");
+                    self.redraw(cx, Phase::Restore);
+                }
+                Phase::Restore if self.presented => {
+                    let (id, web) = &self.views[1];
+                    let view = web.webview();
+                    view.removeFromSuperview();
+                    assert_eq!(
+                        cx.capture_child(*id, CaptureSource::Parent),
+                        Err(Error::UnknownChild)
+                    );
+                    assert!(!cx.unregister_child(*id));
+                    assert_eq!(cx.register_appkit_child(&view), Err(Error::InvalidWindow));
+                    println!("Both slots restored and the detached id became stale");
+                    self.phase = Phase::Done;
+                    self.passed.set(true);
+                    cx.exit();
+                }
+                _ => {}
+            }
+        }
+    }
+
+    impl App for Smoke {
+        type Message = Message;
+
+        fn start(&mut self, cx: &mut Cx<'_, Message>) {
+            let caps = cx.child_window_capabilities();
+            assert!(caps.embedding && caps.parking);
+            assert!(!caps.reveal && !caps.move_cover && !caps.synchronous_capture);
+            for i in 0..2 {
+                let proxy = cx.proxy();
+                let web = WebViewBuilder::new()
+                    .with_visible(false)
+                    .with_focused(false)
+                    .with_html(PAGE)
+                    .with_ipc_handler(move |request| {
+                        proxy.send((i, request.into_body()));
+                    })
+                    .build_as_child(cx.window())
+                    .expect("build a child WKWebView");
+                let view = web.webview();
+                let id = cx
+                    .register_appkit_child(&view)
+                    .expect("register the WKWebView");
+                assert_eq!(
+                    cx.register_appkit_child(&view),
+                    Err(Error::AlreadyRegistered)
+                );
+                assert_eq!(
+                    cx.capture_child(id, CaptureSource::Child),
+                    Err(Error::Unsupported)
+                );
+                self.views.push((id, web));
+            }
+            cx.wake_at(cx.now() + Duration::from_secs(30));
+        }
+
+        fn draw(&mut self, cx: &mut Cx<'_, Message>, p: &mut Painter, area: Rect) {
+            p.fill(area, LIGHT.page);
+            let slots = if self.phase == Phase::Open {
+                WIDE
+            } else {
+                NARROW
+            };
+            for (i, ((id, _), slot)) in self.views.iter().zip(slots).enumerate() {
+                self.edges[i] = p.dev_rect(slot);
+                p.fill(slot, LIGHT.field);
+                cx.place_child(*id, slot, self.phase.visibility(i))
+                    .expect("place registered view");
+            }
+        }
+
+        fn presented(&mut self, cx: &mut Cx<'_, Message>, report: &Presented) {
+            assert_eq!(report.reveal_ok, None);
+            assert!(report.error.is_none(), "{report:?}");
+            if !report.ok || !report.on_screen || report.frame < self.frame || self.presented {
+                return;
+            }
+            for (i, (_, web)) in self.views.iter().enumerate() {
+                let (left, top, right, bottom) = self.edges[i];
+                let visibility = self.phase.visibility(i);
+                let parked = visibility == Visibility::Parked;
+                let expected = if parked {
+                    (left - right, top - bottom, 0, 0)
+                } else {
+                    (left, top, right, bottom)
+                };
+                platform::check_view(
+                    &web.webview(),
+                    expected,
+                    visibility == Visibility::Hidden,
+                    parked,
+                );
+            }
+            if self.phase == Phase::Park {
+                self.views[1]
+                    .1
+                    .evaluate_script("ipc.postMessage('parked')")
+                    .unwrap();
+            }
+            self.presented = true;
+            self.advance(cx);
+        }
+
+        fn message(&mut self, cx: &mut Cx<'_, Message>, (i, message): Message) {
+            match message.split_whitespace().collect::<Vec<_>>().as_slice() {
+                ["ready"] => self.ready[i] = true,
+                ["layout", width, wrapped] => {
+                    self.layout[i] = Some((width.parse().unwrap(), *wrapped == "1"));
+                }
+                ["focused"] => self.page_focused[i] = true,
+                ["parked"] if i == 1 => self.parked_reply = true,
+                _ => panic!("unexpected message from page {i}: {message}"),
+            }
+            self.advance(cx);
+        }
+
+        fn event(&mut self, cx: &mut Cx<'_, Message>, event: Event) {
+            match event {
+                Event::ChildFocus(id) => self.focused = id,
+                Event::Press { .. } if self.phase == Phase::Press => self.pressed = true,
+                Event::Focus(false)
+                    if !matches!(self.phase, Phase::Open | Phase::Narrow | Phase::Done) =>
+                {
+                    panic!("the host lost window focus in {:?}", self.phase);
+                }
+                Event::Wake(_) => panic!(
+                    "WKWebView smoke test timed out in {:?}; ready={:?}, layout={:?}, child={:?}, page focus={:?}",
+                    self.phase, self.ready, self.layout, self.focused, self.page_focused
+                ),
+                _ => {}
+            }
+            self.advance(cx);
+        }
+    }
+
+    pub(super) fn run() {
+        let passed = Rc::new(Cell::new(false));
+        host::run(
+            Config::new("WKWebView child slots")
+                .size(700.0, 380.0)
+                .native_children(true),
+            Smoke {
+                views: Vec::new(),
+                phase: Phase::Open,
+                ready: [false; 2],
+                layout: [None; 2],
+                focused: None,
+                page_focused: [false; 2],
+                pressed: false,
+                parked_reply: false,
+                edges: [(0, 0, 0, 0); 2],
+                frame: 1,
+                presented: false,
+                passed: passed.clone(),
+            },
+        )
+        .expect("run the window host");
+        assert!(passed.get(), "the test window closed before verification");
+    }
+}

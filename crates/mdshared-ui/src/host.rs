@@ -67,19 +67,21 @@
 //! The tray icon that would bring it back is the application's to add ([`crate::tray`]); the
 //! host provides no icon of its own.
 //!
-//! **Native children** (Windows, opt-in). Winit clips the parent's drawing around child windows
-//! by default; [`Config::native_children`] enables the host's management. Register them with [`Cx::register_child`]
-//! and give their layout slots to [`Cx::place_child`] in `draw`. The host applies them before the
-//! present, and a press in the main window takes the keyboard back from a registered child.
-//! On a frame where a child leaves its rectangle (hidden or parked) or comes into one, the host
+//! **Native children** (opt-in). [`Config::native_children`] enables management on Windows
+//! and macOS. Use [`Cx::register_child`] for a Win32 child and `Cx::register_appkit_child`
+//! for a borrowed AppKit view. Give their layout slots to [`Cx::place_child`] in `draw`.
+//! The host applies them before the present, and a press in the main window takes the
+//! keyboard back from a registered child.
+//! On Windows, when a child leaves its rectangle (hidden or parked) or comes into one, the host
 //! first writes that frame's pixels for the rectangle straight into the window, under the child,
 //! so the compositor never shows the window's older pixels there while the child moves. A child
 //! the application primes itself opts out per child ([`Cx::set_child_present_order`]) or for one
 //! frame ([`Cx::keep_child_order_this_frame`]) and is then moved and presented as before.
 //! A transfer into a child gives [`Event::ChildFocus`], not a window focus loss or a modifier
 //! reset. Raw winit events are still passed through unchanged.
-//! [`Cx::capture_child`] can freeze the child before the application parks or hides it under
-//! a scrim. See [`crate::child_window`] for the visibility rules and capture limits.
+//! On Windows, [`Cx::capture_child`] can freeze the child before the application parks or hides
+//! it under a scrim. On macOS, hide or park children that intersect an overlay and draw a
+//! placeholder beneath it. See [`crate::child_window`] for the visibility rules.
 //!
 //! **The backdrop** (Windows only). Mica or Acrylic ([`Cx::set_backdrop`]) is asked for through
 //! [`frost::Frost`](crate::frost::Frost): never under high contrast
@@ -565,9 +567,8 @@ impl Config {
         self
     }
 
-    /// Enables management of native child windows on Windows. Winit already clips the parent
-    /// around child windows by default. Off by default; off Windows, registration returns
-    /// [`Unsupported`](crate::child_window::Error::Unsupported).
+    /// Enables management of Win32 child windows and AppKit subviews. Off by default.
+    /// Query [`Cx::child_window_capabilities`] before creating a child.
     pub fn native_children(mut self, enabled: bool) -> Config {
         self.native_children = enabled;
         self
@@ -691,6 +692,9 @@ fn positive(v: f32, default: f32) -> f32 {
 /// What reaches the loop from outside it.
 enum Wake<M> {
     Message(M),
+    /// AppKit changed the first responder within the host's window.
+    #[cfg(target_os = "macos")]
+    ChildFocus,
     /// The contrast watch saw high contrast switch, or its colours change (Windows).
     Contrast,
     /// The system's wish for less motion changed while the window had the keyboard (Windows'
