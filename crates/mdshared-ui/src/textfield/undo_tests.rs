@@ -358,3 +358,42 @@ fn text_removed_is_copied_only_while_a_step_is_recorded() {
     assert!(copies() > before, "undo on: the removed text is kept");
     assert!(on.undo());
 }
+
+#[test]
+fn undo_returns_when_secret_mode_is_disabled_and_hide_forgets_it() {
+    let mut f = field();
+    f.set_secret(true);
+    f.insert("password");
+    f.set_secret(false);
+    f.insert("!");
+    assert!(f.can_undo());
+    assert!(f.undo());
+    assert_eq!(f.text(), "password");
+    assert!(f.redo());
+    f.set_secret(true);
+    f.set_secret(false);
+    assert!(!f.can_undo());
+    assert!(!f.can_redo());
+    assert!(f.replace_as_step("new"));
+    assert!(f.undo());
+    assert_eq!(f.text(), "password!");
+}
+
+#[test]
+fn empty_fields_record_undo_after_secret_mode() {
+    for clear_first in [false, true] {
+        let mut f = field();
+        f.set_secret(true);
+        if clear_first {
+            f.clear();
+        }
+        f.set_secret(false);
+        if clear_first {
+            f.set_text("");
+        }
+        f.insert("plain");
+        assert!(f.can_undo());
+        assert!(f.undo());
+        assert_eq!(f.text(), "");
+    }
+}

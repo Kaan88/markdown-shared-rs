@@ -998,3 +998,43 @@ mod timing;
 
 #[path = "window_review_tests.rs"]
 mod review;
+
+#[test]
+fn resizing_back_to_the_original_width_keeps_the_first_visible_row() {
+    let text = request(300 * 1024, false, 7);
+    let m = model(&text);
+    let mut r = Rig::new(1.0);
+    let mut long = LongText::new();
+    let mut f = r.frame(&mut long, &m, 15000.0, VIEW);
+    let first = r.near(&mut long, &m, f.top as f32)[0].range.start;
+    for width in (250..350).rev().chain(250..=350) {
+        r.width = (width * 2) as f32;
+        f = r.frame(&mut long, &m, f.top, VIEW);
+    }
+    let last = r.near(&mut long, &m, f.top as f32)[0].range.start;
+    assert_eq!(last, first);
+}
+
+#[test]
+fn a_wheel_move_after_the_end_is_clamped_by_resize_is_not_swallowed() {
+    let text = request(300 * 1024, false, 7);
+    let m = model(&text);
+    for widen in [true, false] {
+        let mut r = Rig::new(1.0);
+        let mut long = LongText::new();
+        let end = r.frame(&mut long, &m, f64::MAX, 400.0);
+        if widen {
+            r.width = 1000.0;
+        }
+        let view = if widen { 400.0 } else { 800.0 };
+        let resized = r.frame(&mut long, &m, end.top, view);
+        let moved = r.frame(&mut long, &m, resized.top - 40.0, view);
+        assert!(
+            (moved.height - view - moved.top - 40.0).abs() < 1.0,
+            "widen {widen}: end {}, moved {}, max {}",
+            resized.top,
+            moved.top,
+            moved.height - view
+        );
+    }
+}
