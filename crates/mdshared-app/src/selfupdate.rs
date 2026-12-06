@@ -1,15 +1,18 @@
 //! Replacing the application's own files with downloaded ones.
 //!
-//! A new file is first written beside its target as `<name>.new` and checked there. [`swap_in`]
-//! then renames each running file aside to `<name>.old` and the new one into its place: Windows
-//! lets a running executable be renamed, though not overwritten or deleted, so the process that
-//! is running keeps its old image and the next launch gets the new one. If any step fails, the
-//! steps already taken are undone, so the folder never holds a mix of two versions.
+//! A new file is first written beside its target as `<name>.new` and checked there. On Windows,
+//! [`swap_in`] gives the original file a second name, `<name>.old`, then replaces the installed
+//! name in one operation. A running process keeps its old image and the next launch gets the new
+//! one. Where that operation is unavailable, the original is renamed aside first. If a later
+//! file fails to swap, the updater tries to put the earlier ones back in reverse order.
 //! [`clean_up`] removes what an earlier update left behind, once the old process has gone.
 //! A target may be a folder (a macOS `.app` bundle): it is staged, swapped and retired whole.
 
 use std::io;
 use std::path::{Path, PathBuf};
+
+#[cfg(windows)]
+mod windows;
 
 pub(crate) fn with_suffix(target: &Path, suffix: &str) -> PathBuf {
     let mut name = target.as_os_str().to_os_string();
@@ -40,10 +43,10 @@ pub fn remove_any(path: &Path) -> io::Result<()> {
     }
 }
 
-/// Puts every target's staged file in its place, all or none.
+/// Puts every target's staged file in its place.
 ///
-/// Every staged file must exist. On an error the targets are as they were and the staged files
-/// are still there.
+/// Every staged file must exist before the first swap. If a swap fails, the function attempts
+/// to restore the earlier targets and put their replacements back at the staged names.
 pub fn swap_in(targets: &[PathBuf]) -> io::Result<()> {
     swap(targets, false)
 }
@@ -68,12 +71,18 @@ fn swap(targets: &[PathBuf], preserve_backups: bool) -> io::Result<()> {
     let mut done = Vec::new();
     for target in targets {
         match swap_one(target, preserve_backups) {
-            Ok(had_target) => done.push((target, had_target)),
+            Ok(swapped) => done.push((target, swapped)),
             Err(e) => {
-                for (earlier, had_target) in done.into_iter().rev() {
+                for (earlier, swapped) in done.into_iter().rev() {
+                    #[cfg(windows)]
+                    if swapped == Swapped::Replaced {
+                        // Restore the old image without leaving the installed name empty.
+                        _ = windows::rollback(earlier);
+                        continue;
+                    }
                     // Best effort: put the new file back where it was staged, then the old one back.
                     _ = std::fs::rename(earlier, staged(earlier));
-                    if had_target || !preserve_backups {
+                    if swapped == Swapped::MovedAside || !preserve_backups {
                         _ = std::fs::rename(retired(earlier), earlier);
                     }
                 }
@@ -84,9 +93,18 @@ fn swap(targets: &[PathBuf], preserve_backups: bool) -> io::Result<()> {
     Ok(())
 }
 
-fn swap_one(target: &Path, preserve_backups: bool) -> io::Result<bool> {
+#[derive(Debug, PartialEq, Eq)]
+enum Swapped {
+    NoTarget,
+    MovedAside,
+    #[cfg(windows)]
+    Replaced,
+}
+
+fn swap_one(target: &Path, preserve_backups: bool) -> io::Result<Swapped> {
+    let stage = staged(target);
     if preserve_backups && !target.exists() {
-        return std::fs::rename(staged(target), target).map(|()| false);
+        return std::fs::rename(stage, target).map(|()| Swapped::NoTarget);
     }
     let old = retired(target);
     // A copy retired by an earlier update: gone unless a process of that version still runs, and
@@ -103,16 +121,33 @@ fn swap_one(target: &Path, preserve_backups: bool) -> io::Result<bool> {
         }
     }
     let had_target = target.exists();
+    #[cfg(windows)]
     if had_target {
-        std::fs::rename(target, &old)?;
+        return windows::swap(target, &stage, &old);
     }
-    if let Err(e) = std::fs::rename(staged(target), target) {
+    rename_into_place(target, &stage, &old, had_target)
+}
+
+fn rename_into_place(
+    target: &Path,
+    stage: &Path,
+    old: &Path,
+    had_target: bool,
+) -> io::Result<Swapped> {
+    if had_target {
+        std::fs::rename(target, old)?;
+    }
+    if let Err(e) = std::fs::rename(stage, target) {
         if had_target {
-            _ = std::fs::rename(&old, target);
+            _ = std::fs::rename(old, target);
         }
         return Err(e);
     }
-    Ok(had_target)
+    Ok(if had_target {
+        Swapped::MovedAside
+    } else {
+        Swapped::NoTarget
+    })
 }
 
 /// Deletes the retired and staged copies of `targets`, as far as the system allows. A retired
@@ -128,7 +163,7 @@ pub fn clean_up(targets: &[PathBuf]) {
 mod tests {
     use super::*;
 
-    fn dir(name: &str) -> PathBuf {
+    pub(super) fn dir(name: &str) -> PathBuf {
         let d =
             std::env::temp_dir().join(format!("mdview-selfupdate-{name}-{}", std::process::id()));
         _ = std::fs::remove_dir_all(&d);
@@ -224,34 +259,37 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn a_running_executable_can_be_swapped() {
+    fn a_running_executable_is_replaced_in_one_step_and_keeps_its_retired_image() {
         // The test binary itself stands in for the application: copy it, run the copy, and
         // replace the copy's file while it runs.
         let d = dir("running");
         let app = d.join("app.exe");
         std::fs::copy(std::env::current_exe().unwrap(), &app).unwrap();
+        // The guarded updater uses this verbatim Windows path form.
+        let app = app.canonicalize().unwrap();
+        std::fs::write(staged(&app), "new").unwrap();
         let mut child = std::process::Command::new(&app)
             .args([
                 "--ignored",
                 "--exact",
-                "selfupdate::tests::sleeps_for_the_swap_test",
+                "selfupdate::tests::holds_its_image_for_the_swap_test",
             ])
+            .env("MDSHARED_SELFUPDATE_TEST_CHILD", "1")
+            .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .spawn()
             .unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(300));
-        assert!(
-            std::fs::remove_file(&app).is_err(),
-            "a running exe cannot be deleted"
-        );
-        std::fs::write(staged(&app), "new").unwrap();
-        let swapped = swap_in(std::slice::from_ref(&app));
+        let swapped = swap_one(&app, false);
         let new = std::fs::read_to_string(&app);
-        _ = child.kill();
-        _ = child.wait();
-        swapped.unwrap();
+        let running = child.try_wait();
+        let retired_while_running = std::fs::remove_file(retired(&app));
+        drop(child.stdin.take());
+        assert!(child.wait().unwrap().success());
+        assert!(running.unwrap().is_none());
+        assert_eq!(swapped.unwrap(), Swapped::Replaced);
         assert_eq!(new.unwrap(), "new");
+        assert!(retired_while_running.is_err());
         clean_up(std::slice::from_ref(&app));
         assert!(
             !retired(&app).exists(),
@@ -260,9 +298,12 @@ mod tests {
         _ = std::fs::remove_dir_all(&d);
     }
 
+    #[cfg(windows)]
     #[test]
-    #[ignore = "helper process for a_running_executable_can_be_swapped"]
-    fn sleeps_for_the_swap_test() {
-        std::thread::sleep(std::time::Duration::from_secs(20));
+    #[ignore = "helper process for the running executable test"]
+    fn holds_its_image_for_the_swap_test() {
+        if std::env::var_os("MDSHARED_SELFUPDATE_TEST_CHILD").is_some() {
+            io::copy(&mut io::stdin().lock(), &mut io::sink()).unwrap();
+        }
     }
 }
