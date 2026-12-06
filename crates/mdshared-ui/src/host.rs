@@ -169,6 +169,7 @@ mod frame;
 mod gtk_loop;
 mod ime;
 mod input;
+mod native_menu;
 mod presents;
 mod run;
 mod strip;

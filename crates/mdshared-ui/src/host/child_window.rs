@@ -10,7 +10,9 @@
 //! ([`CoverUntilReady`]).
 //! Deliberately not here: creating the application's children, browser policy, forwarding keys, drawing the
 //! overlay, or choosing the order of overlapping native children. On macOS and X11, hide or park
-//! any child that intersects an overlay and paint a placeholder in its slot.
+//! any child that intersects a painted overlay and paint a placeholder in its slot. Lay out
+//! field edit menus and popups before testing their final bounds against the child slots.
+//! A [native context menu](crate::host::Cx::show_native_context_menu) goes above shown children.
 
 use std::time::Duration;
 

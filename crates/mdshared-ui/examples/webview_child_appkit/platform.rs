@@ -2,18 +2,26 @@
 //! tracking and sends test input to the example's window.
 
 use std::ptr;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 
+use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2::{AnyThread, Message, msg_send};
 use objc2_app_kit::{
-    NSBitmapImageRep, NSColorSpace, NSEvent, NSEventModifierFlags, NSEventType,
-    NSTrackingAreaOptions, NSView, NSWindow,
+    NSBitmapImageRep, NSColorSpace, NSEvent, NSEventModifierFlags, NSEventType, NSMenu,
+    NSMenuDidBeginTrackingNotification, NSTrackingAreaOptions, NSView, NSWindow,
 };
+use objc2_core_foundation::{CFRunLoop, kCFRunLoopCommonModes};
 use objc2_core_graphics::{
     CGDisplayBounds, CGEvent, CGEventField, CGEventTapLocation, CGEventType, CGMainDisplayID,
     CGMouseButton, CGPreflightPostEventAccess, CGWindowImageOption, CGWindowListOption,
 };
-use objc2_foundation::{NSArray, NSPoint, NSRange, NSRect, NSSize, ns_string};
+use objc2_foundation::{
+    NSArray, NSNotification, NSNotificationCenter, NSPoint, NSRange, NSRect, NSSize, ns_string,
+};
 use objc2_quartz_core::{CALayer, kCAGravityTopLeft};
 use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use winit::window::Window;
@@ -21,6 +29,59 @@ use winit::window::Window;
 pub(super) const PARENT_POINT: (f32, f32) = (50.0, 48.0);
 pub(super) const PAGE_COLOR: [u8; 3] = [0x38, 0xa4, 0x82];
 pub(super) const PAINT_COLOR: u32 = 0xc03872;
+
+/// Complete a real tracking session, optionally sending the first submenu's leaf
+/// action before dismissal. A host timer cannot run until the App callback returns.
+pub(super) fn track_menu<T>(choose_leaf: bool, open: impl FnOnce() -> T) -> T {
+    let dismissed = Arc::new(AtomicBool::new(false));
+    let seen = dismissed.clone();
+    let observer = RcBlock::new(move |notification: ptr::NonNull<NSNotification>| {
+        // SAFETY: The notification center lends the notification throughout this call.
+        let Some(menu) = (unsafe { notification.as_ref() })
+            .object()
+            .and_then(|object| object.downcast::<NSMenu>().ok())
+        else {
+            return;
+        };
+        let seen = seen.clone();
+        let cancel = RcBlock::new(move || {
+            if choose_leaf
+                && let Some(sub) = menu.itemAtIndex(0).and_then(|item| item.submenu())
+                && sub.numberOfItems() > 0
+            {
+                sub.performActionForItemAtIndex(0);
+            }
+            seen.store(true, Ordering::Relaxed);
+            menu.cancelTrackingWithoutAnimation();
+        });
+        // SAFETY: AppKit posts menu tracking on the main thread. The main run loop
+        // copies the block, which retains the menu, and common modes include tracking.
+        unsafe {
+            CFRunLoop::main()
+                .unwrap()
+                .perform_block(Some(kCFRunLoopCommonModes.unwrap()), Some(&cancel));
+        }
+    });
+    let center = NSNotificationCenter::defaultCenter();
+    // SAFETY: The callback owns its captures and observes only AppKit's main-thread
+    // tracking notification. A nil queue delivers it on the posting thread.
+    let token = unsafe {
+        center.addObserverForName_object_queue_usingBlock(
+            Some(NSMenuDidBeginTrackingNotification),
+            None,
+            None,
+            &observer,
+        )
+    };
+    let result = open();
+    // SAFETY: This is the observer token returned by this notification center.
+    unsafe { center.removeObserver((*token).as_ref()) };
+    assert!(
+        dismissed.load(Ordering::Relaxed),
+        "AppKit did not track the popup"
+    );
+    result
+}
 
 fn parent_of(view: &NSView) -> Retained<NSView> {
     // SAFETY: The example calls this on the main thread with its live WKWebView.

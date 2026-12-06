@@ -86,6 +86,8 @@ mod smoke {
         Composition,
         Narrow,
         FocusForPress,
+        MenuTimer,
+        MenuFrame,
         Hover,
         ChildInput,
         Press,
@@ -202,6 +204,28 @@ mod smoke {
                 }
                 Phase::FocusForPress if self.page_has_focus(0) => {
                     assert!(cx.focused());
+                    self.redraw(cx, Phase::MenuTimer);
+                    cx.timer_at("menu", cx.now());
+                    let anchor = Rect::new(40.0, 100.0, 0.0, 0.0);
+                    let leaf = mdshared_ui::menu::Item::new(42, "Reply").into();
+                    let nodes = [mdshared_ui::submenu::Node::submenu(
+                        mdshared_ui::menu::Item::new(1, "Message"),
+                        vec![leaf],
+                    )];
+                    for expected in [None, Some(42)] {
+                        let result = platform::track_menu(expected.is_some(), || {
+                            cx.show_native_context_menu(anchor, &nodes)
+                        });
+                        assert_eq!(result.unwrap(), expected);
+                    }
+                    assert!(platform::child_is_first_responder(
+                        &self.views[0].1.webview()
+                    ));
+                }
+                Phase::MenuFrame if self.presented && self.page_has_focus(0) => {
+                    println!(
+                        "Dismissed an NSMenu over WebKit and received the pending timer and frame"
+                    );
                     self.phase = Phase::Hover;
                     platform::move_over_parent(&self.views[0].1.webview());
                 }
@@ -484,6 +508,9 @@ mod smoke {
         fn timer_fired(&mut self, cx: &mut Cx<'_, Message>, name: &str) {
             if name == "composition" && self.phase == Phase::Composition {
                 self.checked(cx, Smoke::check_composition);
+            } else if name == "menu" && self.phase == Phase::MenuTimer {
+                self.phase = Phase::MenuFrame;
+                self.checked(cx, Smoke::advance);
             }
         }
 

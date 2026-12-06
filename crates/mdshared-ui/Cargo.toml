@@ -112,6 +112,7 @@ objc2-core-foundation = { version = "=0.3.2", default-features = false, features
 block2 = { version = "=0.6.2", optional = true }
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
+objc2-foundation = { version = "=0.3.2", default-features = false, features = ["NSOperation", "block2"] }
 # examples/webview_child_appkit.rs only: a real WKWebView in a host layout slot.
 wry = { version = "=0.57.2", default-features = false }
 objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["NSColorSpace", "NSGraphicsContext", "objc2-core-graphics", "objc2-quartz-core"] }

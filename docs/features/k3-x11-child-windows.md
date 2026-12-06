@@ -34,6 +34,9 @@ paint a placeholder under the overlay. An XID seen destroyed or reparented becom
 stale, even if an app moves it back. The host reports embedding and parking, and uses
 move-then-present. Reveal, move covers and synchronous capture are unavailable.
 
+Lay out field edit menus and other painted popups before testing which child slots they
+overlap. A [native GTK context menu](k-native-menu.md) can open above a shown child.
+
 X11 sends focus changes for a child subtree. The GTK host listens on an X connection
 with checked requests and resolves the actual keyboard focus through the X window tree.
 On a browser press, the application can call `X11ChildContainer::focus_gtk_window`

@@ -113,6 +113,11 @@ impl<T> Children<T> {
     }
 
     #[cfg(all(target_os = "linux", feature = "host-gtk"))]
+    pub(super) fn menu_server(&self) -> Option<&child_window::X11Server> {
+        self.x11.as_deref()
+    }
+
+    #[cfg(all(target_os = "linux", feature = "host-gtk"))]
     pub(super) fn create_x11_container(&self) -> Result<child_window::X11ChildContainer, Error> {
         self.x11_server()?.container()
     }

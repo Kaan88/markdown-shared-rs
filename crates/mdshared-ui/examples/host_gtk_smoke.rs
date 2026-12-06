@@ -121,6 +121,24 @@ mod linux {
                     self.changed_colour = true;
                     self.frame_to_read = Some(cx.next_frame());
                     cx.request_redraw_all();
+                    // Activate a real GTK menu item from inside its tracking loop. The
+                    // pending host frame and the timer below still have to run afterward.
+                    glib::idle_add_local_once(|| {
+                        use gtk::prelude::*;
+                        let menu = gtk::grab_get_current()
+                            .unwrap()
+                            .downcast::<gtk::Menu>()
+                            .unwrap();
+                        menu.activate_item(&menu.children()[0], true);
+                    });
+                    let item = mdshared_ui::menu::Item::new(7, "Reply")
+                        .checked(true)
+                        .into();
+                    assert_eq!(
+                        cx.show_native_context_menu(Rect::new(16.0, 16.0, 0.0, 0.0), &[item])
+                            .unwrap(),
+                        Some(7)
+                    );
                 }
                 Message::Pixel(pixel) => {
                     let pixel = pixel.expect("read the pixel from the X server");
