@@ -44,6 +44,11 @@ function measure() {
 const measureBox = document.getElementById("measure");
 addEventListener("load", measure);
 addEventListener("resize", measure);
+function reportFocus() {
+  if (document.hasFocus() && document.activeElement === field) ipc.postMessage("field-focused");
+}
+addEventListener("focus", reportFocus);
+field.addEventListener("focus", reportFocus);
 field.addEventListener("input", () => ipc.postMessage("typed:" + field.value));
 addEventListener("keydown", event => ipc.postMessage("key:" + event.key));
 addEventListener("keyup", event => ipc.postMessage("up:" + event.key));
@@ -137,6 +142,7 @@ pub(super) struct Probe {
     parent_typed: bool,
     parent_typed_after_release: bool,
     parent_typed_after_drop: bool,
+    first_field_focused: bool,
     child_typed: bool,
     switch_clicked: Rc<Cell<Option<Instant>>>,
 }
@@ -155,6 +161,7 @@ impl Probe {
             parent_typed: false,
             parent_typed_after_release: false,
             parent_typed_after_drop: false,
+            first_field_focused: false,
             child_typed: false,
             switch_clicked: Rc::default(),
         }
@@ -247,8 +254,8 @@ impl Probe {
                 server.click();
                 Stage::ChildKey
             }
-            Stage::ChildKey if self.owner == Some(first.id) && !self.child_typed => {
-                // Send once. IPC from the real page proves WebKit received it.
+            Stage::ChildKey if self.owner == Some(first.id) && self.first_field_focused => {
+                // Native ownership can settle before WebKit focuses the document and input.
                 server.key(b'a');
                 Stage::ParentMove
             }
@@ -389,6 +396,13 @@ impl App for Probe {
                     }
                     gtk::glib::Propagation::Proceed
                 });
+            web.webview().connect_key_press_event(move |_, event| {
+                println!(
+                    "X11 child probe: GTK view {index} received {:?}",
+                    event.keyval()
+                );
+                gtk::glib::Propagation::Proceed
+            });
             let id = cx
                 .register_x11_child(raw, Some(Rc::new(Viewport(Rc::downgrade(&web)))))
                 .unwrap();
@@ -470,8 +484,12 @@ impl App for Probe {
             !matches!(msg.as_str(), "key:b" | "up:b" | "key:c" | "key:d"),
             "host key reached page {index}: {msg}"
         );
-        if msg == "typed:a" && index == 0 {
+        if msg == "field-focused" && index == 0 {
+            self.first_field_focused = true;
+        } else if msg == "typed:a" && index == 0 {
             self.child_typed = true;
+        } else if msg == "key:a" {
+            println!("X11 child probe: page {index} received its key");
         } else if let Ok(values) = msg
             .split(',')
             .map(str::parse)
@@ -486,13 +504,14 @@ impl App for Probe {
         if name == "timeout" {
             let server = self.server.as_ref().unwrap();
             eprintln!(
-                "timed out at {:?}, owner {:?}, native focus {:#x}, pointer={} pressed={} parent key={} child key={}",
+                "timed out at {:?}, owner {:?}, native focus {:#x}, pointer={} pressed={} parent key={} field focused={} child key={}",
                 self.stage,
                 self.owner,
                 server.focused(),
                 self.pointer_over_parent,
                 self.parent_pressed,
                 self.parent_typed,
+                self.first_field_focused,
                 self.child_typed
             );
             for child in &self.children {
