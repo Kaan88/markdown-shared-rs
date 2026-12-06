@@ -281,14 +281,14 @@ impl Windowed {
         }
         let height = self.heights.total() / scale;
         let origin = self.heights.top(i).round();
-        let top = (origin + dy) / scale;
+        let unclamped_top = (origin + dy) / scale;
         let top = if bottom {
-            top.min((height - view / scale).max(0.0))
+            unclamped_top.min((height - view / scale).max(0.0))
         } else {
-            top
+            unclamped_top
         };
         let dy = top * scale - origin;
-        if !still || anchor.is_none() {
+        if !still || anchor.is_none() || top < unclamped_top {
             let shaped = self.layout(p, model, i);
             let row = shaped.at_y(dy);
             let line_top = shaped.row_top(row);
