@@ -148,6 +148,8 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --release --workspace --all-targets -- -D warnings
       - run: cargo test --release --workspace --no-fail-fast
+      - name: Test macOS updates with exchange required
+        run: cargo test --release -p mdshared-app --features exchange-required bundle::macos::tests
       - run: cargo clippy --release -p mdshared-ui --all-targets --features ${{ env.UI_FEATURES }} -- -D warnings
       - run: 'cargo test --release -p mdshared-ui --features ${{ env.UI_FEATURES }} recycle -- media_session notify a11y host:: termview'
       - run: cargo clippy --release -p mdshared-ui --all-targets --features host -- -D warnings

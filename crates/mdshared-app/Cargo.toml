@@ -8,6 +8,8 @@ publish.workspace = true
 default = ["full"]
 # With default features off, parsing needs only notes, wiki-links and their file/path helpers.
 full = ["dep:libc", "dep:notify", "dep:windows-sys"]
+# Require a one-step bundle exchange on macOS. Other platforms keep their usual updater.
+exchange-required = []
 
 [[test]]
 name = "crash_hook"

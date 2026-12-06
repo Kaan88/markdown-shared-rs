@@ -517,13 +517,22 @@ fn the_exchange_is_one_call_with_the_two_renames_only_where_there_is_none() {
 
     for code in [libc::ENOTSUP, libc::EINVAL, libc::ENOTEMPTY] {
         let app = pair(&d.join(&format!("fallback-{code}")));
-        swap_in_with(&app, |_, _| Err(io::Error::from_raw_os_error(code))).unwrap();
+        let unsupported = |_: &Path, _: &Path| Err(io::Error::from_raw_os_error(code));
+        let error = swap_in_with(&app, true, unsupported).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::Unsupported);
+        assert_eq!(v(&app), "1");
+        assert_eq!(v(&selfupdate::staged(&app)), "2");
+        assert!(!selfupdate::retired(&app).exists());
+
+        swap_in_with(&app, false, unsupported).unwrap();
         assert_swapped(&app);
     }
 
     // Any other failure is one: nothing moves.
     let app = pair(&d.join("denied"));
-    let denied = swap_in_with(&app, |_, _| Err(io::Error::from_raw_os_error(libc::EACCES)));
+    let denied = swap_in_with(&app, false, |_, _| {
+        Err(io::Error::from_raw_os_error(libc::EACCES))
+    });
     assert!(denied.is_err());
     assert_eq!(
         (v(&app), v(&selfupdate::staged(&app))),
@@ -533,7 +542,7 @@ fn the_exchange_is_one_call_with_the_two_renames_only_where_there_is_none() {
 }
 
 #[test]
-fn a_volume_without_the_exchange_is_swapped_all_the_same() {
+fn the_fat_volume_follows_the_builds_exchange_policy() {
     let d = Dir::new("fat");
     let image = d.join("fat.dmg");
     run(
@@ -552,8 +561,11 @@ fn a_volume_without_the_exchange_is_swapped_all_the_same() {
     let volume = Volume::attach(&image, d.join("mounted"), &[]);
     let app = pair(&volume.0.join("apps"));
     let direct = sys::swap(&selfupdate::staged(&app), &app);
-    match direct {
-        Ok(()) => sys::swap(&selfupdate::staged(&app), &app).unwrap(),
+    let exchange_supported = match direct {
+        Ok(()) => {
+            sys::swap(&selfupdate::staged(&app), &app).unwrap();
+            true
+        }
         Err(e) => {
             assert!(no_swap_here(&e), "FAT answered {e:?}");
             // And the refused call moved nothing.
@@ -561,8 +573,17 @@ fn a_volume_without_the_exchange_is_swapped_all_the_same() {
                 (v(&app), v(&selfupdate::staged(&app))),
                 ("1".into(), "2".into())
             );
+            false
         }
+    };
+    let result = swap_in(&app);
+    if cfg!(feature = "exchange-required") && !exchange_supported {
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::Unsupported);
+        assert_eq!(v(&app), "1");
+        assert_eq!(v(&selfupdate::staged(&app)), "2");
+        assert!(!selfupdate::retired(&app).exists());
+    } else {
+        result.unwrap();
+        assert_swapped(&app);
     }
-    swap_in(&app).unwrap();
-    assert_swapped(&app);
 }

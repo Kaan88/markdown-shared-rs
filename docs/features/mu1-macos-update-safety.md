@@ -26,8 +26,9 @@ of a `.dmg`. The same code serves mdview and mdedit when they move their pin; th
 7. writes it through to the disk, then exchanges the two bundles with
    `renamex_np(RENAME_SWAP)`. Where the volume has no such call (`ENOTSUP`, `EINVAL`; a FAT
    image on the macos-15 runner answered `ENOTEMPTY`, taking it for a plain rename, which moves
-   nothing here) it uses the two renames of `selfupdate::swap_in`, with their undo; a crash between those two can
-   leave no bundle of the name, which the one-step swap cannot.
+   nothing here) the default build uses the two renames of `selfupdate::swap_in`, with their
+   undo. A crash between those two can leave no bundle of the name. Applications can enable
+   [`exchange-required`](selfupdate-unix-exchange.md) to return an install error on those volumes.
 
 The old bundle ends at `<name>.app.old`, as before, until the next launch removes it.
 

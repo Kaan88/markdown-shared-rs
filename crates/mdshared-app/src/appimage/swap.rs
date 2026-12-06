@@ -4,11 +4,11 @@
 //! it and `<name>.new` to the target. Beside an AppImage those names can be given to other files
 //! between two steps of an installation, which takes minutes while it downloads. So the file
 //! each target's name denoted is noted first ([`Pinned::of`]), every staged file stays open from
-//! its exclusive creation ([`Pinned::hold`]), and [`Pinned::swap`] checks after each rename that
-//! the file it moved is the one noted: the file retired to `.old` is the one that was verified,
-//! and the file put in its place is the one this process wrote. Anything else is moved back and
-//! the swap fails. [`remove_leftovers`] is the clean-up at a later launch, under the same lock
-//! as an installation ([`super::lock_update`]), so the two never work on the same files at once.
+//! its exclusive creation ([`Pinned::hold`]). [`Pinned::swap`] exchanges the two names in one
+//! step, checks that both files moved are the ones it expected, and moves the verified old copy
+//! to `.old`. If the exchange is unavailable, it uses the two renames with the same identity
+//! checks. [`remove_leftovers`] is the clean-up at a later launch, under the same lock as an
+//! installation ([`super::lock_update`]), so the two never work on the same files at once.
 //!
 //! Deliberately not here: any defence against another program of the same account, which can
 //! replace the image without asking. A rename and a removal still take a name, so a file given
@@ -26,6 +26,10 @@ type Identity = (u64, u64);
 
 fn identity(info: &Metadata) -> Identity {
     (info.dev(), info.ino())
+}
+
+fn named_identity(path: &Path) -> Option<Identity> {
+    symlink_metadata(path).ok().map(|info| identity(&info))
 }
 
 /// Whether `path` itself (a link is not followed) is the regular file `held` is open on.
@@ -54,10 +58,7 @@ impl Pinned {
     pub(crate) fn of(targets: &[PathBuf]) -> Self {
         let displaced = targets
             .iter()
-            .map(|target| {
-                let now = symlink_metadata(target).ok();
-                (target.clone(), now.map(|info| identity(&info)))
-            })
+            .map(|target| (target.clone(), named_identity(target)))
             .collect();
         Self {
             displaced,
@@ -88,16 +89,33 @@ impl Pinned {
     /// On an error the targets are as they were, as far as renames can put them back, and the
     /// staged files are still at `.new`.
     pub(crate) fn swap(&self) -> io::Result<()> {
-        let mut done: Vec<&(PathBuf, File)> = Vec::new();
-        for entry in &self.staged {
-            let (target, stage) = entry;
-            if let Err(e) = swap_one(target, stage, self.displaced(target)) {
-                for (target, stage) in done.into_iter().rev() {
-                    undo(target, stage, self.displaced(target).is_some());
+        self.swap_with(super::exchange)
+    }
+
+    fn swap_with(&self, exchange: impl Fn(&Path, &Path) -> io::Result<()>) -> io::Result<()> {
+        let mut done = Vec::new();
+        for (target, stage) in &self.staged {
+            let displaced = self.displaced(target);
+            match swap_one(target, stage, displaced, &exchange) {
+                Ok(swapped) => done.push((target, stage, displaced, swapped)),
+                Err(e) => {
+                    for (target, stage, displaced, swapped) in done.into_iter().rev() {
+                        match swapped {
+                            Swap::Exchanged => {
+                                let old = retired(target);
+                                if denotes(target, stage)
+                                    && named_identity(&old) == displaced
+                                    && exchange(&old, target).is_ok()
+                                {
+                                    _ = rename(&old, staged(target));
+                                }
+                            }
+                            Swap::Renamed => undo_renames(target, stage, displaced.is_some()),
+                        }
+                    }
+                    return Err(e);
                 }
-                return Err(e);
             }
-            done.push(entry);
         }
         Ok(())
     }
@@ -114,18 +132,57 @@ impl Pinned {
     }
 }
 
-fn swap_one(target: &Path, stage: &File, displaced: Option<Identity>) -> io::Result<()> {
+enum Swap {
+    Exchanged,
+    Renamed,
+}
+
+fn swap_one(
+    target: &Path,
+    stage: &File,
+    displaced: Option<Identity>,
+    exchange: &impl Fn(&Path, &Path) -> io::Result<()>,
+) -> io::Result<Swap> {
     let (new, old) = (staged(target), retired(target));
     if !denotes(&new, stage) {
         return Err(replaced("the staged file"));
     }
     // A copy retired by an earlier update goes, if it is this account's plain file.
     super::remove_retired(&old)?;
+    if let Some(noted) = displaced {
+        match exchange(&new, target) {
+            Ok(()) => {
+                let retired = if named_identity(&new) != Some(noted) {
+                    Err(replaced("the installed file"))
+                } else if !denotes(target, stage) {
+                    Err(replaced("the staged file"))
+                } else {
+                    rename(&new, &old)
+                };
+                if let Err(e) = retired {
+                    _ = exchange(&new, target);
+                    return Err(e);
+                }
+                if named_identity(&old) != Some(noted) {
+                    // The verified new image is in place. The old name no longer gives us
+                    // the verified image to put back.
+                    return Err(replaced("the retired file"));
+                }
+                return Ok(Swap::Exchanged);
+            }
+            Err(e)
+                if matches!(
+                    e.raw_os_error(),
+                    Some(libc::EINVAL | libc::ENOSYS | libc::EXDEV)
+                ) => {}
+            Err(e) => return Err(e),
+        }
+    }
+
     match displaced {
         Some(noted) => {
             rename(target, &old)?;
-            let moved = symlink_metadata(&old).ok();
-            if moved.map(|info| identity(&info)) != Some(noted) {
+            if named_identity(&old) != Some(noted) {
                 // Not the file that was verified: it gets its name back.
                 _ = rename(&old, target);
                 return Err(replaced("the installed file"));
@@ -149,14 +206,14 @@ fn swap_one(target: &Path, stage: &File, displaced: Option<Identity>) -> io::Res
         if !denotes(target, stage) && symlink_metadata(target).is_ok() {
             _ = rename(target, &new);
         }
-        undo(target, stage, displaced.is_some());
+        undo_renames(target, stage, displaced.is_some());
     }
-    placed
+    placed.map(|()| Swap::Renamed)
 }
 
 /// Takes one swap back: the staged file returns to `.new` if it is the one at the target, and
 /// the retired copy returns to a target name that is then free.
-fn undo(target: &Path, stage: &File, had_target: bool) {
+fn undo_renames(target: &Path, stage: &File, had_target: bool) {
     if denotes(target, stage) {
         _ = rename(target, staged(target));
     }
@@ -226,13 +283,75 @@ mod tests {
         // Left by an earlier update.
         fs::write(retired(&target), "app 0").unwrap();
         assert!(pinned.any());
-        pinned.swap().unwrap();
+        let exchanges = std::cell::Cell::new(0);
+        pinned
+            .swap_with(|new, installed| {
+                assert_eq!(read(installed), "app 1");
+                super::super::exchange(new, installed).unwrap();
+                assert_eq!(read(installed), "app 2");
+                assert_eq!(read(new), "app 1");
+                exchanges.set(exchanges.get() + 1);
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(exchanges.get(), 1);
         assert_eq!(read(&target), "app 2");
         assert_eq!(read(&retired(&target)), "app 1");
         assert!(!staged(&target).exists());
         // Nothing of this installation is left to discard, and the new file is not touched.
         pinned.discard();
         assert_eq!(read(&target), "app 2");
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn an_unsupported_exchange_falls_back_to_renames() {
+        for code in [libc::EINVAL, libc::ENOSYS, libc::EXDEV] {
+            let d = dir(&format!("fallback-{code}"));
+            let (target, pinned) = staged_update(&d);
+            pinned
+                .swap_with(|_, _| Err(io::Error::from_raw_os_error(code)))
+                .unwrap();
+            assert_eq!(read(&target), "app 2");
+            assert_eq!(read(&retired(&target)), "app 1");
+            assert!(!staged(&target).exists());
+            fs::remove_dir_all(d).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_denied_exchange_keeps_the_image_and_stage_in_place() {
+        let d = dir("denied");
+        let (target, pinned) = staged_update(&d);
+        let error = pinned
+            .swap_with(|_, _| Err(io::Error::from_raw_os_error(libc::EACCES)))
+            .unwrap_err();
+        assert_eq!(error.raw_os_error(), Some(libc::EACCES));
+        assert_eq!(read(&target), "app 1");
+        assert_eq!(read(&staged(&target)), "app 2");
+        assert!(!retired(&target).exists());
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn a_failure_to_retire_the_old_image_exchanges_it_back() {
+        let d = dir("retire-failed");
+        let (target, pinned) = staged_update(&d);
+        let old = retired(&target);
+        let result = pinned.swap_with(|new, installed| {
+            super::super::exchange(new, installed).unwrap();
+            if !old.exists() {
+                // This directory appears after the stale-retired check and blocks retirement.
+                fs::create_dir(&old).unwrap();
+            }
+            Ok(())
+        });
+        assert!(result.is_err());
+        assert_eq!(read(&target), "app 1");
+        assert_eq!(read(&staged(&target)), "app 2");
+        assert!(old.is_dir());
+        pinned.discard();
+        assert!(!staged(&target).exists());
         fs::remove_dir_all(d).unwrap();
     }
 
@@ -319,7 +438,15 @@ mod tests {
         }
         // A folder where the engine's retired copy would go is not this account's plain file.
         fs::create_dir(retired(&engine)).unwrap();
-        assert!(pinned.swap().is_err());
+        let exchanges = std::cell::Cell::new(0);
+        let result = pinned.swap_with(|from, to| {
+            assert_eq!(to, app);
+            super::super::exchange(from, to).unwrap();
+            exchanges.set(exchanges.get() + 1);
+            Ok(())
+        });
+        assert!(result.is_err());
+        assert_eq!(exchanges.get(), 2);
         assert_eq!(read(&app), "app 1");
         assert_eq!(read(&engine), "engine 1");
         assert_eq!(read(&staged(&app)), "app 2");

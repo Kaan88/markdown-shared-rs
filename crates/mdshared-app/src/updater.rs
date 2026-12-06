@@ -506,6 +506,8 @@ fn create_staged_appimage(path: &std::path::Path) -> std::io::Result<std::fs::Fi
 /// failure nothing is replaced. On Linux, the AppImage's identity must still be verifiable
 /// before it stages, swaps or removes files beside the installation, and the swap moves only
 /// the file that was verified and the file this call wrote (see `appimage::swap`).
+/// On macOS, the `exchange-required` Cargo feature makes an update fail if the volume cannot
+/// exchange bundles in one step. By default those volumes use the two-rename swap with undo.
 pub fn install(offer: &Offer, files: &Files, fetch: Fetch) -> Result<(), String> {
     install_checked(offer, files, fetch, still_installed)
 }

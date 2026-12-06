@@ -28,8 +28,10 @@
 //! 6. Its files are written through to the disk, and it is exchanged with the installed bundle
 //!    in one step (`renamex_np` with `RENAME_SWAP`), so there is no moment without a bundle of
 //!    that name. A volume without that call (it answers `ENOTSUP` or `EINVAL`; FAT answers
-//!    `ENOTEMPTY`) gets the two renames of [`crate::selfupdate::swap_in`] with their undo. The old bundle is left as `<name>.app.old`
-//!    until the next launch removes it.
+//!    `ENOTEMPTY`) gets the two renames of [`crate::selfupdate::swap_in`] with their undo by
+//!    default. With the `exchange-required` Cargo feature, those volumes get an install error
+//!    and the running bundle stays in place. The old bundle is left as `<name>.app.old` until
+//!    the next launch removes it.
 //!
 //! Deliberately not here: checking a Developer ID or notarisation, asking for administrator
 //! rights for a folder that cannot be written, and moving the application to `/Applications`.

@@ -136,14 +136,14 @@ a singly linked regular file owned by the current account. The updater opens the
 exclusively at mode 0600, then changes it to 0755 after writing. `.new` and `.old` sit beside
 the image, with no separate engine.
 
-The swap holds its files by what they are (device and inode), not only by name. What the
-image's name denotes is noted before the installation is verified, and the staged file stays
-open from its creation. After `<image>` is renamed to `.old` the file moved must be the one
-noted, and after `.new` is renamed to `<image>` the file in place must be the one the updater
-wrote; otherwise the renames are taken back and the update fails. A failed installation
-removes its `.new` only while that name is still its own file. A rename or a removal still
-takes a name, so a file given the name in the instant between the check and the call is moved
-in the other's place; the check after the rename finds that out and puts it back.
+The swap uses device and inode numbers to check which files it moves. What the image's name
+denotes is noted before the installation is verified, and the staged file stays open from its
+creation. `renameat2(RENAME_EXCHANGE)` swaps `.new` and `<image>` in one step. After checking
+both identities, the updater moves the previous image from `.new` to `.old`. It exchanges the
+names back if the checks or retirement fail. An exchange refusal of `EINVAL`, `ENOSYS` or
+`EXDEV` uses the original two renames with their identity checks and rollback. A crash between
+those fallback renames can leave the image at `.old` with the installed name missing.
+A failed installation removes its `.new` only while that name is still its own file.
 The clean-up at a later launch takes the same update lock and claim: while an installation
 holds them, nothing is removed. It makes no lock file when there is nothing to remove.
 An owned, regular `.old` with multiple hard links can be unlinked at clean-up or during the
