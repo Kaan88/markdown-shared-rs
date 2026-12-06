@@ -1,4 +1,4 @@
-//! Reads Windows file identities for `start_parts`. The caller checks that the path names a
+//! Reads Windows file identities. The caller checks that the path names a
 //! regular file and compares paths when an identity is unavailable. Deliberately not here:
 //! comparing file contents or changing how paths are compared elsewhere in the crate.
 
@@ -19,8 +19,8 @@ use windows_sys::Win32::Storage::FileSystem::{
 
 /// The volume serial number and the file number, in the format the filesystem supports.
 /// The two formats are not assumed to assign matching numbers.
-#[derive(Debug, PartialEq, Eq, Hash)]
-pub(super) enum FileId {
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum FileId {
     Extended(u64, [u8; 16]),
     Legacy(u32, u64),
 }
@@ -41,7 +41,7 @@ impl FileId {
 /// for a link since the caller checked the path, opens the link itself. Returns no identity
 /// if the query fails or returns zeros in place of an identity. Explicit stream paths also
 /// give no identity: an NTFS file number identifies the file, not the individual data stream.
-pub(super) fn read(path: &Path) -> Option<FileId> {
+pub(crate) fn read(path: &Path) -> Option<FileId> {
     if path.file_name()?.to_str()?.contains(':') {
         return None;
     }

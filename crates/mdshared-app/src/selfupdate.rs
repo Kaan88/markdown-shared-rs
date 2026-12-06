@@ -11,7 +11,7 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
-fn with_suffix(target: &Path, suffix: &str) -> PathBuf {
+pub(crate) fn with_suffix(target: &Path, suffix: &str) -> PathBuf {
     let mut name = target.as_os_str().to_os_string();
     name.push(suffix);
     PathBuf::from(name)
@@ -45,6 +45,18 @@ pub fn remove_any(path: &Path) -> io::Result<()> {
 /// Every staged file must exist. On an error the targets are as they were and the staged files
 /// are still there.
 pub fn swap_in(targets: &[PathBuf]) -> io::Result<()> {
+    swap(targets, false)
+}
+
+/// The Windows updater holds its install lock and has checked that the targets and stages are
+/// regular files. A retired copy of a missing target may be the only good copy left. Leave it
+/// where it is even on success, and put back only files this swap actually moved aside.
+#[cfg(windows)]
+pub(crate) fn swap_in_preserving_backups(targets: &[PathBuf]) -> io::Result<()> {
+    swap(targets, true)
+}
+
+fn swap(targets: &[PathBuf], preserve_backups: bool) -> io::Result<()> {
     for target in targets {
         if !staged(target).exists() {
             return Err(io::Error::new(
@@ -53,22 +65,29 @@ pub fn swap_in(targets: &[PathBuf]) -> io::Result<()> {
             ));
         }
     }
-    let mut done: Vec<&PathBuf> = Vec::new();
+    let mut done = Vec::new();
     for target in targets {
-        if let Err(e) = swap_one(target) {
-            for earlier in done.into_iter().rev() {
-                // Best effort: put the new file back where it was staged, then the old one back.
-                _ = std::fs::rename(earlier, staged(earlier));
-                _ = std::fs::rename(retired(earlier), earlier);
+        match swap_one(target, preserve_backups) {
+            Ok(had_target) => done.push((target, had_target)),
+            Err(e) => {
+                for (earlier, had_target) in done.into_iter().rev() {
+                    // Best effort: put the new file back where it was staged, then the old one back.
+                    _ = std::fs::rename(earlier, staged(earlier));
+                    if had_target || !preserve_backups {
+                        _ = std::fs::rename(retired(earlier), earlier);
+                    }
+                }
+                return Err(e);
             }
-            return Err(e);
         }
-        done.push(target);
     }
     Ok(())
 }
 
-fn swap_one(target: &Path) -> io::Result<()> {
+fn swap_one(target: &Path, preserve_backups: bool) -> io::Result<bool> {
+    if preserve_backups && !target.exists() {
+        return std::fs::rename(staged(target), target).map(|()| false);
+    }
     let old = retired(target);
     // A copy retired by an earlier update: gone unless a process of that version still runs, and
     // then this update has to wait for it.
@@ -93,7 +112,7 @@ fn swap_one(target: &Path) -> io::Result<()> {
         }
         return Err(e);
     }
-    Ok(())
+    Ok(had_target)
 }
 
 /// Deletes the retired and staged copies of `targets`, as far as the system allows. A retired

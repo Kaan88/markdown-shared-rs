@@ -53,6 +53,7 @@ requests adding different features do not touch the same lines.
 - [combo-box.md](features/combo-box.md): An editable combo box (`combo`)
 - [controls-small-badge.md](features/controls-small-badge.md): A small badge for an icon's corner (`controls::display::BadgeSize`)
 - [cs1-translucent-terminal-background.md](features/cs1-translucent-terminal-background.md): A translucent terminal background (`termview`)
+- [cs19-windows-update-lock.md](features/cs19-windows-update-lock.md): One Windows install lock for staging, swapping, cleanup and companion recovery (`updater::Guarded`)
 - [cs2-terminal-cursor-style.md](features/cs2-terminal-cursor-style.md): A cursor style the application chooses (`termview`)
 - [cs9-propgrid.md](features/cs9-propgrid.md): A label and value grid (`propgrid`)
 - [d4-title-row-hover-flash.md](features/d4-title-row-hover-flash.md): No one-frame hover flash on the title row (`chrome`)
