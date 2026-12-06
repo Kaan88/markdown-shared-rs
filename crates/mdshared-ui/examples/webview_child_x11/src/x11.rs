@@ -44,11 +44,6 @@ function measure() {
 const measureBox = document.getElementById("measure");
 addEventListener("load", measure);
 addEventListener("resize", measure);
-function reportFocus() {
-  if (document.hasFocus() && document.activeElement === field) ipc.postMessage("field-focused");
-}
-addEventListener("focus", reportFocus);
-field.addEventListener("focus", reportFocus);
 field.addEventListener("input", () => ipc.postMessage("typed:" + field.value));
 addEventListener("keydown", event => ipc.postMessage("key:" + event.key));
 addEventListener("keyup", event => ipc.postMessage("up:" + event.key));
@@ -103,8 +98,8 @@ impl SetBounds for Viewport {
 }
 
 struct Child {
-    _web: Rc<WebView>,
-    _container: Rc<X11ChildContainer>,
+    web: Rc<WebView>,
+    container: Rc<X11ChildContainer>,
     window: Window,
     id: Id,
     viewport: Option<[i32; 4]>,
@@ -115,6 +110,7 @@ enum Stage {
     Initial,
     Reflow,
     ChildKey,
+    AwaitChildField,
     ParentMove,
     ParentClick,
     ParentKey,
@@ -197,17 +193,17 @@ impl Probe {
             Stage::KeyAfterRelease => {
                 if self.parent_typed_after_release && self.owner.is_none() {
                     let Child {
-                        _web,
-                        _container,
+                        web,
+                        container,
                         id,
                         window,
                         ..
                     } = self.children.pop().unwrap();
                     server.focus(server.inner(window).unwrap());
-                    drop(_web);
+                    drop(web);
                     gtk::gdk::Display::default().unwrap().sync();
                     // Exercise the owned container's Drop independently of unregistration.
-                    drop(_container);
+                    drop(container);
                     assert_eq!(server.focused(), server.parent);
                     assert!(
                         !cx.unregister_child(id),
@@ -254,8 +250,16 @@ impl Probe {
                 server.click();
                 Stage::ChildKey
             }
-            Stage::ChildKey if self.owner == Some(first.id) && self.first_field_focused => {
-                // Native ownership can settle before WebKit focuses the document and input.
+            Stage::ChildKey if self.owner == Some(first.id) => {
+                // Focus the WebKit widget and the DOM input after the native focus test.
+                // That keeps this keyboard assertion independent of the theme's hit box.
+                first.web.focus().unwrap();
+                first.web.evaluate_script(
+                    "field.focus(); ipc.postMessage(document.activeElement === field ? 'field-focused' : 'field-unfocused');",
+                ).unwrap();
+                Stage::AwaitChildField
+            }
+            Stage::AwaitChildField if self.owner == Some(first.id) && self.first_field_focused => {
                 server.key(b'a');
                 Stage::ParentMove
             }
@@ -330,12 +334,9 @@ impl Probe {
             }
             Stage::ReleaseFocused if self.owner == Some(second.id) => {
                 let Child {
-                    _web,
-                    _container,
-                    id,
-                    ..
+                    web, container, id, ..
                 } = self.children.pop().unwrap();
-                drop(_web);
+                drop(web);
                 gtk::gdk::Display::default().unwrap().sync();
                 assert!(cx.unregister_child(id));
                 assert_eq!(
@@ -343,7 +344,7 @@ impl Probe {
                     server.parent,
                     "releasing a focused child must return X focus to the host"
                 );
-                drop(_container);
+                drop(container);
                 server.move_pointer(parent.0, parent.1);
                 server.key(b'c');
                 Stage::KeyAfterRelease
@@ -411,8 +412,8 @@ impl App for Probe {
                 Err(Error::AlreadyRegistered)
             );
             self.children.push(Child {
-                _web: web,
-                _container: container,
+                web,
+                container,
                 window: xid(raw),
                 id,
                 viewport: None,
