@@ -3,7 +3,7 @@
 use std::cell::Cell;
 use std::ptr::NonNull;
 use std::rc::{Rc, Weak};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gtk::prelude::*;
 use mdshared_ui::child_window::{
@@ -45,6 +45,7 @@ const measureBox = document.getElementById("measure");
 addEventListener("load", measure);
 addEventListener("resize", measure);
 field.addEventListener("input", () => ipc.postMessage("typed:" + field.value));
+addEventListener("keydown", event => ipc.postMessage("key:" + event.key));
 </script>"#;
 
 const INITIAL: [Rect; 2] = [
@@ -116,11 +117,14 @@ enum Stage {
     Restored,
     OutOfRange,
     Recovered,
+    SwitchChild,
+    ReleaseFocused,
+    KeyAfterRelease,
 }
 
 pub(super) struct Probe {
     finished: Rc<Cell<bool>>,
-    server: Option<Observer>,
+    server: Option<Rc<Observer>>,
     children: Vec<Child>,
     stage: Stage,
     painted: bool,
@@ -128,7 +132,9 @@ pub(super) struct Probe {
     pointer_over_parent: bool,
     parent_pressed: bool,
     parent_typed: bool,
+    parent_typed_after_release: bool,
     child_typed: bool,
+    switch_clicked: Rc<Cell<Option<Instant>>>,
 }
 
 impl Probe {
@@ -143,7 +149,9 @@ impl Probe {
             pointer_over_parent: false,
             parent_pressed: false,
             parent_typed: false,
+            parent_typed_after_release: false,
             child_typed: false,
+            switch_clicked: Rc::default(),
         }
     }
 
@@ -170,12 +178,22 @@ impl Probe {
     }
 
     fn advance(&mut self, cx: &mut Cx<'_, (usize, String)>) {
+        if self.stage == Stage::KeyAfterRelease {
+            if self.parent_typed_after_release && self.owner.is_none() {
+                println!("X11 child probe passed at host scale {}", cx.scale());
+                self.finished.set(true);
+                cx.exit();
+            }
+            return;
+        }
         let server = self.server.as_ref().unwrap();
         let [first, second] = self.children.as_slice() else {
             panic!("expected two children")
         };
         let scale = cx.scale();
-        let [a, b] = self.slots().map(|slot| edges(slot, scale));
+        let slots = self.slots();
+        let visibility = self.visibility();
+        let [a, b] = slots.map(|slot| edges(slot, scale));
         let ready = |child: &Child, bounds, narrow| server.ready(child, bounds, narrow);
         let clear = |bounds: DeviceBounds| {
             server.pixel(
@@ -216,6 +234,9 @@ impl Probe {
                     && self.owner.is_none()
                     && server.focused() == server.parent =>
             {
+                server.move_pointer(a.x + (28.0 * scale) as i32, a.y + (15.0 * scale) as i32);
+                assert_eq!(server.pointer_child(), first.window);
+                assert_eq!(server.focused(), server.parent);
                 server.key(b'b');
                 Stage::ParentKey
             }
@@ -253,18 +274,49 @@ impl Probe {
                 Stage::Recovered
             }
             Stage::Recovered if ready(first, a, true) => {
-                println!(
-                    "X11 child probe passed at host scale {scale}: geometry, GTK viewport, screen pixels, reflow, input, visibility and recovery"
-                );
-                self.finished.set(true);
-                cx.exit();
+                server.focus(server.inner(first.window).unwrap());
+                Stage::SwitchChild
+            }
+            Stage::SwitchChild
+                if self.owner == Some(first.id) && self.switch_clicked.get().is_none() =>
+            {
+                server.move_pointer(b.x + (28.0 * scale) as i32, b.y + (15.0 * scale) as i32);
+                let server = server.clone();
+                let clicked = self.switch_clicked.clone();
+                // Let the pointer move settle. After this one GTK callback, no probe
+                // timer or extra input wakes the host before the test's watchdog.
+                gtk::glib::timeout_add_local_once(Duration::from_millis(120), move || {
+                    clicked.set(Some(Instant::now()));
+                    server.click();
+                });
                 return;
+            }
+            Stage::ReleaseFocused if self.owner == Some(second.id) => {
+                let Child {
+                    _web,
+                    _container,
+                    id,
+                    ..
+                } = self.children.pop().unwrap();
+                drop(_web);
+                assert!(cx.unregister_child(id));
+                drop(_container);
+                assert_eq!(
+                    server.focused(),
+                    server.parent,
+                    "releasing a focused child must return X focus to the host"
+                );
+                server.move_pointer(parent.0, parent.1);
+                server.key(b'c');
+                Stage::KeyAfterRelease
             }
             _ => return,
         };
         println!("X11 child probe: {:?} -> {next:?}", self.stage);
         self.stage = next;
-        cx.request_redraw_all();
+        if self.slots() != slots || self.visibility() != visibility {
+            cx.request_redraw_all();
+        }
     }
 }
 
@@ -279,7 +331,7 @@ impl App for Probe {
         if let Ok(scale) = std::env::var("WINIT_X11_SCALE_FACTOR") {
             assert_eq!(cx.scale(), scale.parse::<f32>().unwrap());
         }
-        let server = Observer::new(parent);
+        let server = Rc::new(Observer::new(parent));
         server.check_registration(cx);
         for index in 0..2 {
             let container = Rc::new(cx.create_x11_child_container().unwrap());
@@ -326,9 +378,26 @@ impl App for Probe {
         cx.timer_at("probe", cx.now());
     }
 
-    fn event(&mut self, _: &mut Cx<'_, Self::Message>, event: Event) {
+    fn event(&mut self, cx: &mut Cx<'_, Self::Message>, event: Event) {
         match event {
-            Event::ChildFocus(owner) => self.owner = owner,
+            Event::ChildFocus(owner) => {
+                self.owner = owner;
+                if self.stage == Stage::SwitchChild {
+                    if owner == Some(self.children[1].id) {
+                        let clicked = self
+                            .switch_clicked
+                            .get()
+                            .expect("second child focused before its click");
+                        assert!(
+                            clicked.elapsed() < Duration::from_secs(1),
+                            "child switch did not promptly wake the host"
+                        );
+                        println!("X11 child probe: SwitchChild -> ReleaseFocused");
+                        self.stage = Stage::ReleaseFocused;
+                    }
+                    cx.timer_at("probe", cx.now());
+                }
+            }
             Event::PointerMove { y, .. }
                 if self.stage == Stage::ParentMove && (30.0..45.0).contains(&y) =>
             {
@@ -339,6 +408,9 @@ impl App for Probe {
                 panic!("browser key reached host")
             }
             Event::Key(key) if key.text.as_deref() == Some("b") => self.parent_typed = true,
+            Event::Key(key) if key.text.as_deref() == Some("c") => {
+                self.parent_typed_after_release = true
+            }
             _ => {}
         }
     }
@@ -356,6 +428,10 @@ impl App for Probe {
     }
 
     fn message(&mut self, _: &mut Cx<'_, Self::Message>, (index, msg): Self::Message) {
+        assert!(
+            !matches!(msg.as_str(), "key:b" | "key:c"),
+            "host key reached page {index}: {msg}"
+        );
         if msg == "typed:a" && index == 0 {
             self.child_typed = true;
         } else if let Ok(values) = msg
@@ -394,7 +470,9 @@ impl App for Probe {
             cx.exit();
         } else {
             self.advance(cx);
-            cx.timer_at("probe", cx.now() + Duration::from_millis(35));
+            if !matches!(self.stage, Stage::SwitchChild) {
+                cx.timer_at("probe", cx.now() + Duration::from_millis(35));
+            }
         }
     }
 
@@ -600,6 +678,15 @@ impl Observer {
 
     fn focused(&self) -> Window {
         self.c.get_input_focus().unwrap().reply().unwrap().focus
+    }
+
+    fn pointer_child(&self) -> Window {
+        self.c
+            .query_pointer(self.parent)
+            .unwrap()
+            .reply()
+            .unwrap()
+            .child
     }
 }
 
