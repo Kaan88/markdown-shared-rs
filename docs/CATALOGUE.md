@@ -552,7 +552,7 @@ manifest test reads the update manifest as mdedit 1.0.6 does. It is not a pin to
 | [markdown-editor-rs](https://github.com/Kaan88/markdown-editor-rs) | `d920b9d12e6b61cfed148303b40c9696ad7a5dc5` |
 | [mdmix](https://github.com/Kaan88/mdmix) (Rust port on `f/g0-proto`, not `main`) | `adb10855c95a5f2b39c10da05f214827da6f5a29` |
 | [purge](https://github.com/Kaan88/purge) (UI port on `ui/rust`, toolkit pin `34a3da2`) | `766f2e3` |
-| [claude-switch](https://github.com/Kaan88/claude-switch) | `deefd9df0761cf819b73758157608b34b7feac23` |
+| [claude-switch](https://github.com/Kaan88/claude-switch) | `3c03960e` |
 | [mdhub](https://github.com/Kaan88/mdhub) | `1dcd99a1ea482d29f33f8536149d9f1f0818cdf1` |
 
 | Repository | Crate | Path | For | Toolkit pin |
@@ -572,8 +572,8 @@ manifest test reads the update manifest as mdedit 1.0.6 does. It is not a pin to
 
 The app pins are separate: mdmix's `g6-gui` pins `48eedb8` (since `27c7d36` on `f/g0-proto`,
 mdmix#9), Purge's UI pins `34a3da2` (at `766f2e3` on `ui/rust`; timeline `snap_to_columns` and `finish_wheel`, `InfoBar::set_action_enabled`, `StackLook::height` on History drive bars, and `StatusBadge` glyphs on History and Uninstall), and Claude Switch's UI pins
-`48eedb8` (at `deefd9d`). None of those pins is inherited by the libraries in the table. Bumps of mdhub, Claude Switch and mdmix to `7613c96` are open (mdhub#13,
-claude-switch#6, mdmix#10); their rows above stay as they are until those merge. Barbican, now [mdmail](https://github.com/Kaan88/mdmail), has no separate Rust library or
+`010ac7e` (at `3c03960e`). None of those pins is inherited by the libraries in the table. Bumps of mdhub and mdmix to `7613c96` are open (mdhub#13,
+mdmix#10); their rows above stay as they are until those merge. Barbican, now [mdmail](https://github.com/Kaan88/mdmail), has no separate Rust library or
 toolkit pin on the `main` surveyed. [Sözlük](https://github.com/Kaan88/tdk-sozluk-rs), an app with
 no reusable crate, pins `0ac71897ed1158e97754e056751fb8fb99146150` on its `main`
 ([`a0ccc77`](https://github.com/Kaan88/tdk-sozluk-rs/commit/a0ccc7773a202f65f8bdcd68c520e07665024026)).
