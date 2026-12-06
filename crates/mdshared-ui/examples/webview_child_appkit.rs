@@ -413,10 +413,20 @@ mod smoke {
                 {
                     panic!("the host lost window focus in {:?}", self.phase);
                 }
-                Event::Wake(_) => panic!(
-                    "WKWebView smoke test timed out in {:?}; ready={:?}, layout={:?}, child={:?}, page focus={:?}",
-                    self.phase, self.ready, self.layout, self.focused, self.page_focused
-                ),
+                Event::Wake(_) => {
+                    panic!(
+                        "WKWebView smoke test timed out in {:?}. Ready {:?}, layout {:?}, child {:?}, page focus {:?}, right press {}, native parent focus {}",
+                        self.phase,
+                        self.ready,
+                        self.layout,
+                        self.focused,
+                        self.page_focused,
+                        self.pressed,
+                        self.views.first().is_some_and(|(_, web)| {
+                            platform::parent_is_first_responder(&web.webview())
+                        }),
+                    )
+                }
                 _ => {}
             }
             self.advance(cx);

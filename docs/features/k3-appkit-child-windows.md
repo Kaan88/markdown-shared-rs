@@ -62,12 +62,13 @@ cargo run --release -p mdshared-ui --features host --example webview_child_appki
 
 The example checks the native backing-pixel edges of two WKWebView slots against the
 painter. It records softbuffer's layer before creating the children, then checks window
-pixels in both slots after the pages are ready. The native diagnostic run showed softbuffer
+pixels in both slots after the pages are ready. At the first present, neither WKWebView's
+layer had joined the host's Core Animation tree. Once the pages were ready, the runner showed softbuffer
 at sibling index 0 and the two WKWebViews at indices 1 and 2, all with z position 0.
 The window capture sampled the teal page through the display's color profile. When a window
 capture is unavailable, the probe checks the sibling branches in the Core Animation tree.
 A failed probe prints each layer's class, sibling index, z position and superlayer.
-[Native diagnostic run](https://github.com/Kaan88/markdown-shared-rs/actions/runs/47638245115/job/146046352601)
+[Native diagnostic run](https://github.com/Kaan88/markdown-shared-rs/actions/runs/47638940891/job/146048718718)
 
 The geometry probe converts the parent
 bounds and the child frame through window coordinates to measure both from the same top
@@ -81,8 +82,8 @@ narrows a slot until its DOM reflows, then checks a pointer move over the parent
 WebKit focused. It posts a Quartz mouse move when the session allows event posting.
 Otherwise it checks the registered tracking area and calls its owner's AppKit mouse-move
 handler in the same process. It simulates a forwarded key and composition and checks
-that both reach winit and are filtered from toolkit events. A right press exercises the
-host's focus hand-back and the example checks that the host receives a key again afterward.
+that both reach winit and are filtered from toolkit events. A Quartz right press exercises
+the host's focus hand-back and the example checks that the host receives a key again afterward.
 It also checks focus hand-back on hide and park, that the parked page can
 still answer a script, that both views restore, and that a detached view leaves a stale id.
 It checks that the tracking area persists for one child and is removed with the last one.

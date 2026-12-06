@@ -4,14 +4,14 @@
 use std::ptr;
 
 use objc2::rc::Retained;
-use objc2::{AnyThread, MainThreadMarker, Message, msg_send};
+use objc2::{AnyThread, Message, msg_send};
 use objc2_app_kit::{
-    NSApplication, NSBitmapImageRep, NSColorSpace, NSEvent, NSEventModifierFlags, NSEventType,
-    NSTrackingAreaOptions, NSView,
+    NSBitmapImageRep, NSColorSpace, NSEvent, NSEventModifierFlags, NSEventType,
+    NSTrackingAreaOptions, NSView, NSWindow,
 };
 use objc2_core_graphics::{
-    CGDisplayBounds, CGEvent, CGEventTapLocation, CGEventType, CGMainDisplayID, CGMouseButton,
-    CGPreflightPostEventAccess, CGWindowImageOption, CGWindowListOption,
+    CGDisplayBounds, CGEvent, CGEventField, CGEventTapLocation, CGEventType, CGMainDisplayID,
+    CGMouseButton, CGPreflightPostEventAccess, CGWindowImageOption, CGWindowListOption,
 };
 use objc2_foundation::{NSArray, NSPoint, NSRange, NSRect, NSSize, ns_string};
 use objc2_quartz_core::{CALayer, kCAGravityTopLeft};
@@ -319,18 +319,22 @@ fn mouse_event(kind: NSEventType, location: NSPoint, number: isize) -> Retained<
     .expect("create a mouse event")
 }
 
+fn quartz_point(window: &NSWindow, location: NSPoint) -> NSPoint {
+    let screen = window.convertPointToScreen(location);
+    let height = CGDisplayBounds(CGMainDisplayID()).size.height;
+    NSPoint::new(screen.x, height - screen.y)
+}
+
 pub(super) fn move_over_parent(view: &NSView) {
     check_tracking(view, 1);
     let parent = parent_of(view);
     let window = parent.window().expect("host window");
     let location = point_in_window(&parent);
     if CGPreflightPostEventAccess() {
-        let screen = window.convertPointToScreen(location);
-        let height = CGDisplayBounds(CGMainDisplayID()).size.height;
         let event = CGEvent::new_mouse_event(
             None,
             CGEventType::MouseMoved,
-            NSPoint::new(screen.x, height - screen.y),
+            quartz_point(&window, location),
             CGMouseButton::Left,
         )
         .expect("create a Quartz mouse move");
@@ -352,13 +356,37 @@ pub(super) fn move_over_parent(view: &NSView) {
 pub(super) fn press_parent(view: &NSView) {
     let parent = parent_of(view);
     let window = parent.window().expect("host window");
-    let mtm = MainThreadMarker::new().expect("main thread");
-    let app = NSApplication::sharedApplication(mtm);
-    for kind in [NSEventType::RightMouseDown, NSEventType::RightMouseUp] {
-        app.postEvent_atStart(
-            &mouse_event(kind, point_in_window(&parent), window.windowNumber()),
-            false,
-        );
+    let location = point_in_window(&parent);
+    if CGPreflightPostEventAccess() {
+        for kind in [CGEventType::RightMouseDown, CGEventType::RightMouseUp] {
+            let event = CGEvent::new_mouse_event(
+                None,
+                kind,
+                quartz_point(&window, location),
+                CGMouseButton::Right,
+            )
+            .expect("create a Quartz right button event");
+            CGEvent::post(CGEventTapLocation::HIDEventTap, Some(&event));
+        }
+    } else {
+        // Winit reads the numeric button field. Set it explicitly on an event built
+        // in the window's coordinates, then deliver it to the parent responder.
+        for kind in [NSEventType::RightMouseDown, NSEventType::RightMouseUp] {
+            let event = mouse_event(kind, location, window.windowNumber());
+            let quartz = event.CGEvent().expect("Quartz backing for the mouse event");
+            CGEvent::set_integer_value_field(
+                Some(&quartz),
+                CGEventField::MouseEventButtonNumber,
+                i64::from(CGMouseButton::Right.0),
+            );
+            let event = NSEvent::eventWithCGEvent(&quartz).expect("AppKit right button event");
+            assert_eq!(event.buttonNumber(), 1);
+            if kind == NSEventType::RightMouseDown {
+                parent.rightMouseDown(&event);
+            } else {
+                parent.rightMouseUp(&event);
+            }
+        }
     }
 }
 
