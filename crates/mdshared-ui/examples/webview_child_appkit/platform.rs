@@ -4,18 +4,23 @@
 use std::ptr;
 
 use objc2::rc::Retained;
-use objc2::{MainThreadMarker, msg_send};
+use objc2::{AnyThread, MainThreadMarker, msg_send};
 use objc2_app_kit::{
-    NSApplication, NSEvent, NSEventModifierFlags, NSEventType, NSTrackingAreaOptions, NSView,
+    NSApplication, NSBitmapImageRep, NSColorSpace, NSEvent, NSEventModifierFlags, NSEventType,
+    NSTrackingAreaOptions, NSView,
 };
 use objc2_core_graphics::{
     CGDisplayBounds, CGEvent, CGEventTapLocation, CGEventType, CGMainDisplayID, CGMouseButton,
-    CGPreflightPostEventAccess,
+    CGPreflightPostEventAccess, CGWindowImageOption, CGWindowListOption,
 };
-use objc2_foundation::{NSPoint, NSRange, ns_string};
-use objc2_quartz_core::kCAGravityTopLeft;
+use objc2_foundation::{NSArray, NSPoint, NSRange, NSRect, NSSize, ns_string};
+use objc2_quartz_core::{CALayer, kCAGravityTopLeft};
+use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use winit::window::Window;
 
 pub(super) const PARENT_POINT: (f32, f32) = (50.0, 48.0);
+pub(super) const PAGE_COLOR: [u8; 3] = [0x38, 0xa4, 0x82];
+pub(super) const PAINT_COLOR: u32 = 0xc03872;
 
 fn parent_of(view: &NSView) -> Retained<NSView> {
     // SAFETY: The example calls this on the main thread with its live WKWebView.
@@ -50,7 +55,7 @@ pub(super) fn check_view(
     for (actual, wanted) in edges.into_iter().zip([left, top, right, bottom]) {
         assert!(
             (actual - f64::from(wanted)).abs() < 0.001,
-            "backing edges {edges:?}, expected {expected:?}; parent bounds {bounds:?}, +             child frame {frame_in_parent:?}, flipped {}, backing scale {}",
+            "backing edges {edges:?}, expected {expected:?}, parent bounds {bounds:?}, child frame {frame_in_parent:?}, flipped {}, backing scale {}",
             parent.isFlipped(),
             window.backingScaleFactor(),
         );
@@ -68,39 +73,164 @@ pub(super) fn check_view(
             "parked view must be clipped"
         );
     }
-    if !hidden && !parked {
-        check_layer_order(view, &parent);
+}
+
+fn sublayers(layer: &CALayer) -> Option<Retained<NSArray<CALayer>>> {
+    // SAFETY: Core Animation supplies a homogeneous array of CALayers. The example reads
+    // its window's layer tree on the main thread.
+    unsafe { layer.sublayers() }
+}
+
+pub(super) fn paint_layer(window: &Window) -> Retained<CALayer> {
+    let handle = window.window_handle().expect("host handle").as_raw();
+    let RawWindowHandle::AppKit(handle) = handle else {
+        panic!("expected the host's AppKit view");
+    };
+    // SAFETY: The host lends its NSView for this call on the main thread.
+    let view = unsafe { handle.ns_view.cast::<NSView>().as_ref() };
+    let root = view.layer().expect("layer-backed host view");
+    // SAFETY: This contents gravity is a process-lifetime Core Animation constant.
+    let gravity = unsafe { kCAGravityTopLeft };
+    // Record the softbuffer layer before wry adds any subviews or WebKit layers.
+    let layers = sublayers(&root).expect("host sublayers");
+    let mut paint = layers.iter().filter(|layer| {
+        &*layer.contentsGravity() == gravity
+            && layer.anchorPoint() == NSPoint::ZERO
+            && layer.isGeometryFlipped()
+    });
+    let layer = paint.next().expect("softbuffer paint layer");
+    assert!(paint.next().is_none(), "one softbuffer paint layer");
+    layer
+}
+
+fn branch(root: &CALayer, mut layer: Retained<CALayer>) -> Option<Retained<CALayer>> {
+    loop {
+        let parent = layer.superlayer()?;
+        if ptr::eq(&*parent, root) {
+            return Some(layer);
+        }
+        layer = parent;
     }
 }
 
-fn check_layer_order(view: &NSView, parent: &NSView) {
-    let root = parent.layer().expect("layer-backed host view");
-    let mut child = view.layer().expect("layer-backed WKWebView");
-    // AppKit can put a wrapper layer between the child and the parent.
-    while let Some(above) = child.superlayer() {
-        if ptr::eq(&*above, &*root) {
-            break;
-        }
-        child = above;
-    }
-    // SAFETY: Core Animation's sublayers array contains only CALayer objects. The app
-    // owns the views and reads their layer tree here on the main thread.
-    let layers = unsafe { root.sublayers() }.expect("host sublayers");
-    let child_index = layers.iter().position(|layer| ptr::eq(&*layer, &*child));
-    // SAFETY: This is Core Animation's process-lifetime contents gravity constant.
-    let gravity = unsafe { kCAGravityTopLeft };
-    let paint_index = layers
-        .iter()
-        .position(|layer| &*layer.contentsGravity() == gravity)
-        .expect("softbuffer's top-left contents layer");
-    let paint = layers.objectAtIndex(paint_index);
-    assert!(
-        child_index.is_some_and(|index| {
-            child.zPosition() > paint.zPosition()
-                || (child.zPosition() == paint.zPosition() && index > paint_index)
-        }),
-        "WKWebView must be above the softbuffer layer"
+fn dump_layer(layer: &CALayer, index: usize, depth: usize, paint: &CALayer, web: Option<&CALayer>) {
+    let parent = layer.superlayer();
+    let mark = if ptr::eq(layer, paint) {
+        " (softbuffer)"
+    } else if web.is_some_and(|web| ptr::eq(layer, web)) {
+        " (WKWebView)"
+    } else {
+        ""
+    };
+    eprintln!(
+        "{:indent$}[{index}] {} {:p}{mark} z={} superlayer={:p} hidden={} opacity={} gravity={}",
+        "",
+        layer.class().name().to_string_lossy(),
+        layer,
+        layer.zPosition(),
+        parent.as_deref().map_or(ptr::null(), ptr::from_ref),
+        layer.isHidden(),
+        layer.opacity(),
+        layer.contentsGravity(),
+        indent = 2 * depth,
     );
+    if let Some(layers) = sublayers(layer) {
+        for (i, layer) in layers.iter().enumerate() {
+            dump_layer(&layer, i, depth + 1, paint, web);
+        }
+    }
+}
+
+pub(super) fn check_composition(view: &NSView, paint: &CALayer, pixel: Option<[u8; 3]>) {
+    let parent = parent_of(view);
+    let root = parent.layer().expect("layer-backed host view");
+    let web = view.layer();
+    let child = web.clone().and_then(|layer| branch(&root, layer));
+    let index = |needle: &CALayer| {
+        sublayers(&root)?
+            .iter()
+            .position(|layer| ptr::eq(&*layer, needle))
+    };
+    let paint_index = index(paint);
+    let child_index = child.as_deref().and_then(index);
+    let in_front = child
+        .as_ref()
+        .zip(child_index.zip(paint_index))
+        .is_some_and(|(child, (child_index, paint_index))| {
+            child.zPosition() > paint.zPosition()
+                || (child.zPosition() == paint.zPosition() && child_index > paint_index)
+        });
+    let visible = pixel.map(matches_page).unwrap_or(in_front);
+    println!(
+        "Composited slot pixel {pixel:?}, WebKit branch index {child_index:?}, softbuffer index {paint_index:?}"
+    );
+    if !visible || !in_front {
+        eprintln!("AppKit host layer tree");
+        dump_layer(&root, 0, 0, paint, web.as_deref());
+        if child_index.is_none()
+            && let Some(web) = web.as_deref()
+        {
+            eprintln!("WKWebView layer outside the host root");
+            dump_layer(web, 0, 0, paint, Some(web));
+        }
+    }
+    assert!(
+        visible,
+        "WKWebView is obscured or its composition could not be verified. +         Expected page RGB {PAGE_COLOR:?}, sampled {pixel:?}, host fallback #{PAINT_COLOR:06x}"
+    );
+}
+
+pub(super) fn matches_page(pixel: [u8; 3]) -> bool {
+    pixel
+        .into_iter()
+        .zip(PAGE_COLOR)
+        .all(|(actual, want)| actual.abs_diff(want) <= 12)
+}
+
+// This example only captures its own window. The Quartz window-list API supplies the
+// WindowServer composite, including the web process, without requesting desktop recording.
+#[allow(deprecated)]
+pub(super) fn composed_pixel(view: &NSView) -> Option<[u8; 3]> {
+    let parent = parent_of(view);
+    let window = parent.window()?;
+    let frame = view.frame();
+    let y = if parent.isFlipped() { 0.85 } else { 0.15 };
+    let rect = NSRect::new(
+        NSPoint::new(
+            (frame.origin.x + frame.size.width * 0.5).floor(),
+            (frame.origin.y + frame.size.height * y).floor(),
+        ),
+        NSSize::new(2.0, 2.0),
+    );
+    let screen = window.convertRectToScreen(parent.convertRect_toView(rect, None));
+    let height = CGDisplayBounds(CGMainDisplayID()).size.height;
+    let rect = NSRect::new(
+        NSPoint::new(
+            screen.origin.x,
+            height - screen.origin.y - screen.size.height,
+        ),
+        screen.size,
+    );
+    let image = objc2_core_graphics::CGWindowListCreateImage(
+        rect,
+        CGWindowListOption::OptionIncludingWindow,
+        u32::try_from(window.windowNumber()).ok()?,
+        CGWindowImageOption::BoundsIgnoreFraming | CGWindowImageOption::NominalResolution,
+    )?;
+    let bitmap = NSBitmapImageRep::initWithCGImage(NSBitmapImageRep::alloc(), &image);
+    let color = bitmap.colorAtX_y(bitmap.pixelsWide() / 2, bitmap.pixelsHigh() / 2)?;
+    let color = color.colorUsingColorSpace(&NSColorSpace::sRGBColorSpace())?;
+    if color.alphaComponent() < 0.9 {
+        return None;
+    }
+    Some(
+        [
+            color.redComponent(),
+            color.greenComponent(),
+            color.blueComponent(),
+        ]
+        .map(|channel| (channel * 255.0).round() as u8),
+    )
 }
 
 pub(super) fn check_tracking(view: &NSView, expected: usize) {

@@ -125,11 +125,6 @@ jobs:
       - run: cargo clippy --release -p mdshared-md-preview --features server --all-targets -- -D warnings
       - run: cargo test --release -p mdshared-md-preview --features server
       - run: cargo clippy --release -p mdshared-app --no-default-features --all-targets -- -D warnings
-      # A real WKWebView in two slots on the runner's AppKit session.
-      - name: AppKit child WebView smoke test
-        if: matrix.arch == 'aarch64'
-        timeout-minutes: 8
-        run: cargo run --release -p mdshared-ui --features host --example webview_child_appkit
       # A status item in the runner's menu bar, the reopen Apple Event and pictures of both
       # (the artifact mac-tray-<arch>).
       - run: bash .github/scripts/mac-tray-smoke.sh
@@ -140,3 +135,18 @@ jobs:
         with:
           name: mac-tray-${{ matrix.arch }}
           path: target/mac-tray
+
+  # Keep the real-window probe independent of the workspace release tests.
+  macos-appkit-smoke:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: macos-appkit-smoke
+      - name: AppKit child WebView smoke test
+        run: cargo run --release -p mdshared-ui --features host --example webview_child_appkit

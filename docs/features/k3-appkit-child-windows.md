@@ -61,7 +61,10 @@ cargo run --release -p mdshared-ui --features host --example webview_child_appki
 ```
 
 The example checks the native backing-pixel edges of two WKWebView slots against the
-painter and checks that their layers sit above softbuffer's layer. It converts the parent
+painter. It records softbuffer's layer before creating the children, then checks window
+pixels in both slots after the pages are ready. When a window capture is unavailable, the
+probe checks the sibling branches in the Core Animation tree. A failed probe prints each
+layer's class, sibling index, z position and superlayer. It converts the parent
 bounds and the child frame through window coordinates to measure both from the same top
 edge. The previous probe read a bottom-up backing rectangle as top-down. In the 380-pixel
 CI client, the reported Y edges of 68 and 305 correspond to the expected 75 and 312.
@@ -79,8 +82,8 @@ It also checks focus hand-back on hide and park, that the parked page can
 still answer a script, that both views restore, and that a detached view leaves a stale id.
 It checks that the tracking area persists for one child and is removed with the last one.
 It catches check failures inside the host callbacks so the panic message reaches the output
-and the event loop can exit with a failing status. The Apple Silicon CI job runs it in the
-runner's AppKit session.
+and the event loop can exit with a failing status. A dedicated Apple Silicon CI job runs
+the example in the runner's AppKit session.
 
 All ten checks in `AGENTS.md` passed on Windows with Rust 1.99.1. The workspace ran
 5,220 tests, the combined UI features ran 532, `host` alone ran 348, and the preview

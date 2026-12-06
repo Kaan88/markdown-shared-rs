@@ -24,10 +24,12 @@ mod smoke {
     use std::time::Duration;
 
     use mdshared_ui::child_window::{CaptureSource, Error, Id, Visibility};
-    use mdshared_ui::gfx::{Painter, Rect};
+    use mdshared_ui::gfx::{Painter, Rect, rgb};
     use mdshared_ui::host::{self, App, Button, Config, Cx, Event, Presented};
     use mdshared_ui::keys::KeyName;
     use mdshared_ui::theme::LIGHT;
+    use objc2::rc::Retained;
+    use objc2_quartz_core::CALayer;
     use winit::event::{ElementState, Ime, WindowEvent};
     use winit::keyboard::{Key, NamedKey};
     use wry::{WebView, WebViewBuilder, WebViewExtMacOS};
@@ -37,7 +39,8 @@ mod smoke {
     const PAGE: &str = r#"<!doctype html>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <style>
-  body { font: 16px system-ui; background: #e3edff; margin: 12px; overflow: hidden }
+  html { background: #38a482 }
+  body { font: 16px system-ui; margin: 12px; overflow: hidden }
   #columns { display: grid; grid-template-columns: 1fr 1fr; gap: 8px }
   @media (max-width: 300px) { #columns { grid-template-columns: 1fr } }
 </style>
@@ -58,7 +61,7 @@ mod smoke {
   window.focusReply = () => { entry.focus(); requestAnimationFrame(reportFocus); };
   window.addEventListener('focus', () => requestAnimationFrame(reportFocus));
   window.addEventListener('load', () => {
-    send('ready');
+    requestAnimationFrame(() => requestAnimationFrame(() => send('ready')));
     new ResizeObserver(layout).observe(document.documentElement);
     layout();
   });
@@ -80,6 +83,7 @@ mod smoke {
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     enum Phase {
         Open,
+        Composition,
         Narrow,
         FocusForPress,
         Hover,
@@ -112,6 +116,8 @@ mod smoke {
 
     struct Smoke {
         views: Vec<(Id, WebView)>,
+        paint: Option<Retained<CALayer>>,
+        capture_attempts: usize,
         phase: Phase,
         ready: [bool; 2],
         layout: [Option<(f64, bool)>; 2],
@@ -184,10 +190,8 @@ mod smoke {
                         && self.reflowed(cx, 1, true) =>
                 {
                     println!("Both pages ready in their backing-pixel slots");
-                    if !cx.window().has_focus() {
-                        cx.window().focus_window();
-                    }
-                    self.redraw(cx, Phase::Narrow);
+                    self.phase = Phase::Composition;
+                    cx.timer_at("composition", cx.now() + Duration::from_millis(75));
                 }
                 Phase::Narrow
                     if self.presented && self.reflowed(cx, 0, true) && cx.window().has_focus() =>
@@ -243,6 +247,7 @@ mod smoke {
             let caps = cx.child_window_capabilities();
             assert!(caps.embedding && caps.parking);
             assert!(!caps.reveal && !caps.move_cover && !caps.synchronous_capture);
+            self.paint = Some(platform::paint_layer(cx.window()));
             for i in 0..2 {
                 let proxy = cx.proxy();
                 let web = WebViewBuilder::new()
@@ -274,14 +279,14 @@ mod smoke {
 
         fn draw(&mut self, cx: &mut Cx<'_, Message>, p: &mut Painter, area: Rect) {
             p.fill(area, LIGHT.page);
-            let slots = if self.phase == Phase::Open {
+            let slots = if matches!(self.phase, Phase::Open | Phase::Composition) {
                 WIDE
             } else {
                 NARROW
             };
             for (i, ((id, _), slot)) in self.views.iter().zip(slots).enumerate() {
                 self.edges[i] = p.dev_rect(slot);
-                p.fill(slot, LIGHT.field);
+                p.fill(slot, rgb(platform::PAINT_COLOR));
                 cx.place_child(*id, slot, self.phase.visibility(i))
                     .expect("place registered view");
             }
@@ -341,6 +346,30 @@ mod smoke {
             self.advance(cx);
         }
 
+        fn check_composition(&mut self, cx: &mut Cx<'_, Message>) {
+            let pixels: [Option<[u8; 3]>; 2] =
+                std::array::from_fn(|i| platform::composed_pixel(&self.views[i].1.webview()));
+            self.capture_attempts += 1;
+            if self.capture_attempts < 12
+                && pixels
+                    .iter()
+                    .flatten()
+                    .any(|&pixel| !platform::matches_page(pixel))
+            {
+                // Page scripts can report readiness before the remote layer is composited.
+                cx.timer_at("composition", cx.now() + Duration::from_millis(75));
+                return;
+            }
+            let paint = self.paint.as_deref().expect("softbuffer paint layer");
+            for ((_, web), pixel) in self.views.iter().zip(pixels) {
+                platform::check_composition(&web.webview(), paint, pixel);
+            }
+            if !cx.window().has_focus() {
+                cx.window().focus_window();
+            }
+            self.redraw(cx, Phase::Narrow);
+        }
+
         fn event(&mut self, cx: &mut Cx<'_, Message>, event: Event) {
             match event {
                 Event::ChildFocus(id) => self.focused = id,
@@ -377,7 +406,9 @@ mod smoke {
                 } if self.phase == Phase::Press => {
                     self.pressed = true;
                 }
-                Event::Focus(false) if !matches!(self.phase, Phase::Open | Phase::Narrow) => {
+                Event::Focus(false)
+                    if !matches!(self.phase, Phase::Open | Phase::Composition | Phase::Narrow) =>
+                {
                     panic!("the host lost window focus in {:?}", self.phase);
                 }
                 Event::Wake(_) => panic!(
@@ -432,6 +463,12 @@ mod smoke {
             self.checked(cx, |app, cx| app.event(cx, event));
         }
 
+        fn timer_fired(&mut self, cx: &mut Cx<'_, Message>, name: &str) {
+            if name == "composition" && self.phase == Phase::Composition {
+                self.checked(cx, Smoke::check_composition);
+            }
+        }
+
         fn raw(&mut self, cx: &mut Cx<'_, Message>, event: &WindowEvent) {
             self.checked(cx, |app, cx| app.raw(cx, event));
         }
@@ -445,6 +482,8 @@ mod smoke {
                 .native_children(true),
             Smoke {
                 views: Vec::new(),
+                paint: None,
+                capture_attempts: 0,
                 phase: Phase::Open,
                 ready: [false; 2],
                 layout: [None; 2],
