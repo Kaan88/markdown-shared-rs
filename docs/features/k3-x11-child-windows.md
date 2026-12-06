@@ -64,6 +64,9 @@ a failure. The `linux-child-x11` job runs the example at scales 1 and 2 under Xv
 Openbox, and runs its `--wayland` fallback case with Weston and `DISPLAY` unset.
 It also runs winit and GDK on separate Xvfb servers and checks that embedding is refused.
 
-Linux is cross-checked from Windows against a pkg-config stub. Runtime results come from
-Linux CI. XWayland on a desktop, mixed-DPI monitors, and the mdmail integration have not
-been exercised. The example has not been seen by a person.
+Linux `cargo check` and Clippy passed from Windows with a pkg-config stub. Linux CI
+passed both Xvfb scales, the separate X servers case and the headless Weston case.
+[Native Linux results](https://github.com/Kaan88/markdown-shared-rs/actions/runs/47657361802/job/146106866191)
+
+XWayland on a desktop, mixed-DPI monitors, and the mdmail integration have not been
+exercised. The example has not been seen by a person.

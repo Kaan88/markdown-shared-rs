@@ -164,10 +164,11 @@ impl Server {
 
     /// The actual host window or its direct branch containing keyboard focus.
     pub(crate) fn focused_branch(&self) -> Option<Window> {
-        self.branch_under(
-            self.parent,
-            self.connection.get_input_focus().ok()?.reply().ok()?.focus,
-        )
+        self.branch_under(self.parent, self.focused_window()?)
+    }
+
+    fn focused_window(&self) -> Option<Window> {
+        Some(self.connection.get_input_focus().ok()?.reply().ok()?.focus)
     }
 
     fn branch_under(&self, root: Window, mut window: Window) -> Option<Window> {
@@ -288,6 +289,7 @@ impl X11ChildContainer {
                 .is_some_and(|t| t.parent == self.server.parent)
             && self.server.branch_under(self.window, target).is_some()
             && self.server.focus(target, timestamp)
+            && self.server.focused_window() == Some(target)
     }
 }
 
@@ -343,6 +345,9 @@ impl NativeChild {
     }
 
     pub(crate) fn from_handle(server: &Rc<Server>, raw: RawWindowHandle) -> Result<Self, Error> {
+        if !matches!(raw, RawWindowHandle::Xlib(_) | RawWindowHandle::Xcb(_)) {
+            return Err(Error::Unsupported);
+        }
         server.drain();
         let window = xid(raw).ok_or(Error::InvalidWindow)?;
         if server

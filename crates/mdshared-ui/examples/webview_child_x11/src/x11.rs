@@ -1,6 +1,7 @@
 //! Browser layout and input checks for the X11 example, driven by the host timer and page IPC.
 
 use std::cell::Cell;
+use std::ptr::NonNull;
 use std::rc::{Rc, Weak};
 use std::time::Duration;
 
@@ -11,7 +12,7 @@ use mdshared_ui::child_window::{
 use mdshared_ui::gfx::{Painter, Rect, rgb};
 use mdshared_ui::host::{App, Cx, Event, Presented};
 use winit::raw_window_handle::{
-    HasWindowHandle, RawWindowHandle, XcbWindowHandle, XlibWindowHandle,
+    HasWindowHandle, RawWindowHandle, WaylandWindowHandle, XcbWindowHandle, XlibWindowHandle,
 };
 use wry::{WebView, WebViewBuilder, WebViewExtUnix};
 use x11rb::connection::Connection;
@@ -417,6 +418,10 @@ impl Observer {
     }
 
     fn check_registration(&self, cx: &mut Cx<'_, (usize, String)>) {
+        assert_eq!(
+            cx.register_x11_child(WaylandWindowHandle::new(NonNull::dangling()).into(), None),
+            Err(Error::Unsupported)
+        );
         let create = |parent| {
             let window = self.c.generate_id().unwrap();
             self.c

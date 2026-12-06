@@ -90,7 +90,7 @@ impl App for Fallback {
 
     fn presented(&mut self, cx: &mut Cx<'_, ()>, result: &Presented) {
         assert!(result.ok);
-        if result.on_screen {
+        if result.on_screen && !self.finished.replace(true) {
             println!(
                 "{} declined X11 children and presented the fallback",
                 if self.wayland {
@@ -99,7 +99,6 @@ impl App for Fallback {
                     "Separate X servers"
                 }
             );
-            self.finished.set(true);
             cx.exit();
         }
     }

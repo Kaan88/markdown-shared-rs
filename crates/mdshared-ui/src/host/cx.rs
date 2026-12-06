@@ -410,9 +410,9 @@ impl<M: 'static> Cx<'_, M> {
     ///
     /// Use [`Self::place_child`] during draw. A destroyed or reparented window makes the
     /// id stale. Unregister before destroying or reparenting the container yourself.
-    /// Returns [`ChildError::Unsupported`] outside the GTK X11 host, [`ChildError::Disabled`]
-    /// if child management is off, or [`ChildError::InvalidWindow`] for a handle that
-    /// does not name a live direct X11 child.
+    /// Returns [`ChildError::Unsupported`] outside the GTK X11 host or for a non-X11 handle,
+    /// [`ChildError::Disabled`] if child management is off, or [`ChildError::InvalidWindow`]
+    /// for an XID that does not name a live direct X11 child.
     #[cfg(all(target_os = "linux", feature = "host-gtk"))]
     pub fn register_x11_child(
         &mut self,
