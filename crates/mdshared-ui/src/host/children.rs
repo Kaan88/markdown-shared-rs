@@ -55,7 +55,7 @@ pub(super) struct Children<T = NativeCover> {
     can_cover: bool,
     exposed_cover: Option<DeviceRect>,
     #[cfg(target_os = "macos")]
-    focus_watch: Option<child_window::FocusWatch>,
+    input_watch: Option<child_window::InputWatch>,
 }
 
 impl Children {
@@ -82,7 +82,7 @@ impl<T> Children<T> {
             can_cover: false,
             exposed_cover: None,
             #[cfg(target_os = "macos")]
-            focus_watch: None,
+            input_watch: None,
         }
     }
 
@@ -112,14 +112,14 @@ impl<T> Children<T> {
         wake: impl Fn() + 'static,
     ) -> Result<Id, Error> {
         let native = NativeChild::from_view(window, view, self.enabled)?;
-        let watch = if self.focus_watch.is_none() {
-            Some(child_window::FocusWatch::new(&native, wake).ok_or(Error::InvalidWindow)?)
+        let watch = if self.input_watch.is_none() {
+            Some(child_window::InputWatch::new(&native, wake).ok_or(Error::InvalidWindow)?)
         } else {
             None
         };
         let id = self.register_native(native, None)?;
         if let Some(watch) = watch {
-            self.focus_watch = Some(watch);
+            self.input_watch = Some(watch);
         }
         self.children.last_mut().unwrap().native.manage_frame();
         Ok(id)
@@ -130,7 +130,7 @@ impl<T> Children<T> {
     pub(super) fn forget_detached(&mut self) {
         self.children.retain(|c| c.native.is_attached());
         if self.children.is_empty() {
-            self.focus_watch = None;
+            self.input_watch = None;
         }
     }
 
@@ -175,12 +175,14 @@ impl<T> Children<T> {
     }
 
     pub(super) fn remove(&mut self, id: Id) -> bool {
+        #[cfg(target_os = "macos")]
+        self.forget_detached();
         if let Some(i) = self.index(id) {
             let mut child = self.children.remove(i);
             exposed(&mut self.exposed_cover, child.cover.clear());
             #[cfg(target_os = "macos")]
             if self.children.is_empty() {
-                self.focus_watch = None;
+                self.input_watch = None;
             }
             true
         } else {

@@ -40,6 +40,13 @@ these transfers as `Event::ChildFocus`, keeping the host active. Pressing the pa
 the child or parking it gives focus back to winit's view. A main-run-loop observer wakes the
 host when the responder changes, including changes made in a WebKit callback.
 
+While a child is registered, a tracking area on winit's view keeps pointer moves reaching
+app chrome even when WebKit is first responder. The host removes the area with the last
+child. AppKit can report a move twice when the tracking area and the ordinary window
+route both deliver it. Keyboard input and input-method events forwarded up WebKit's
+responder chain are filtered from toolkit events while a child owns focus. `App::raw`
+continues to receive the original winit events.
+
 AppKit reports embedding and parking. It uses move-then-present and
 `Presented::reveal_ok` is `None`. Synchronous capture and move covers are unavailable.
 The Core Foundation observer uses the bindings already in the lockfile. wry is a macOS
@@ -54,10 +61,17 @@ cargo run --release -p mdshared-ui --features host --example webview_child_appki
 ```
 
 The example checks the native backing-pixel edges of two WKWebView slots against the
-painter, waits for both pages to report readiness, narrows a slot until its DOM reflows,
-and checks focus hand-back on a press, hide and park. It checks that a parked page can
+painter and checks that their layers sit above softbuffer's layer. It waits for the pages,
+narrows a slot until its DOM reflows, then checks a pointer move over the parent with
+WebKit focused. It posts a Quartz mouse move when the session allows event posting.
+Otherwise it checks the registered tracking area and calls its owner's AppKit mouse-move
+handler in the same process. It simulates a forwarded key and composition and checks
+that both reach winit and are filtered from toolkit events. A right press exercises the
+host's focus hand-back and the example checks that the host receives a key again afterward.
+It also checks focus hand-back on hide and park, that the parked page can
 still answer a script, that both views restore, and that a detached view leaves a stale id.
-It exits with an error if any check fails or the sequence times out. The Apple Silicon CI
+It checks that the tracking area persists for one child and is removed with the last one.
+It exits with an error if a check fails or the sequence times out. The Apple Silicon CI
 job runs it in the runner's AppKit session.
 
 All ten checks in `AGENTS.md` passed on Windows with Rust 1.99.1. The workspace ran

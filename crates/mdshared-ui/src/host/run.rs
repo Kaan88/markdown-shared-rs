@@ -1096,6 +1096,14 @@ impl<A: App> Host<A> {
                 }
             }
             WindowEvent::MouseWheel { delta, .. } => wheel(delta, scale, self.st.mods.shift),
+            // WebKit can forward unhandled keyboard input up the AppKit responder chain.
+            // Check the native owner now, since ChildFocus may settle later in this turn.
+            #[cfg(target_os = "macos")]
+            WindowEvent::KeyboardInput { .. } | WindowEvent::Ime(_)
+                if self.st.children.focused().is_some() =>
+            {
+                return None;
+            }
             WindowEvent::KeyboardInput {
                 event,
                 is_synthetic: false,

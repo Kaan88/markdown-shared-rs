@@ -7,9 +7,11 @@ use std::ptr;
 
 use block2::RcBlock;
 use mdshared_text::image::Image;
-use objc2::MainThreadMarker;
 use objc2::rc::{Retained, Weak};
-use objc2_app_kit::{NSAutoresizingMaskOptions, NSResponder, NSView, NSWindow};
+use objc2::{AnyThread, MainThreadMarker};
+use objc2_app_kit::{
+    NSAutoresizingMaskOptions, NSResponder, NSTrackingArea, NSTrackingAreaOptions, NSView, NSWindow,
+};
 use objc2_core_foundation::{
     CFRetained, CFRunLoop, CFRunLoopActivity, CFRunLoopObserver, kCFRunLoopCommonModes,
 };
@@ -236,14 +238,18 @@ fn return_focus(child: &NSView, parent: &NSView, window: &NSWindow) -> bool {
     owns_responder(child, window) && window.makeFirstResponder(Some(parent))
 }
 
-/// AppKit reports key-window changes to winit, but a new first responder within that window
-/// need not generate a winit event. Sample at the end of native turns and wake only when the
-/// responder changes. This also catches a change made by a WebKit IPC callback.
-pub(crate) struct FocusWatch(CFRetained<CFRunLoopObserver>);
+/// Per-parent input setup, kept while at least one child is registered. The run-loop
+/// observer sees first-responder changes that need not generate a winit event. The tracking
+/// area sends mouse moves to winit's view even when a WebKit descendant has the keyboard.
+pub(crate) struct InputWatch {
+    observer: CFRetained<CFRunLoopObserver>,
+    parent: Weak<NSView>,
+    tracking: Retained<NSTrackingArea>,
+}
 
-impl FocusWatch {
+impl InputWatch {
     pub(crate) fn new(child: &NativeChild, wake: impl Fn() + 'static) -> Option<Self> {
-        let (_, _, window) = child.attached()?;
+        let (_, parent, window) = child.attached()?;
         let window = Weak::new(&*window);
         let loop_ = CFRunLoop::main()?;
         let last = RefCell::new(None::<Weak<NSResponder>>);
@@ -269,13 +275,38 @@ impl FocusWatch {
         }?;
         // SAFETY: This is Core Foundation's process-lifetime common modes constant.
         loop_.add_observer(Some(&observer), unsafe { kCFRunLoopCommonModes });
-        Some(Self(observer))
+
+        // Winit's view implements mouseMoved: and turns it into CursorMoved. AppKit also
+        // delivers ordinary mouse moves when that view has focus, so duplicates can occur.
+        let options = NSTrackingAreaOptions::MouseMoved
+            | NSTrackingAreaOptions::ActiveInKeyWindow
+            | NSTrackingAreaOptions::InVisibleRect;
+        // SAFETY: The attached parent is winit's live NSView on the main thread. It handles
+        // the tracking area's mouseMoved: selector, and no user info is passed.
+        let tracking = unsafe {
+            NSTrackingArea::initWithRect_options_owner_userInfo(
+                NSTrackingArea::alloc(),
+                parent.bounds(),
+                options,
+                Some(&parent),
+                None,
+            )
+        };
+        parent.addTrackingArea(&tracking);
+        Some(Self {
+            observer,
+            parent: Weak::new(&*parent),
+            tracking,
+        })
     }
 }
 
-impl Drop for FocusWatch {
+impl Drop for InputWatch {
     fn drop(&mut self) {
-        self.0.invalidate();
+        self.observer.invalidate();
+        if let Some(parent) = self.parent.load() {
+            parent.removeTrackingArea(&self.tracking);
+        }
     }
 }
 

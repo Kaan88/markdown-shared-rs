@@ -21,7 +21,7 @@ pub(crate) use win32::NativeChild;
 #[cfg(target_os = "macos")]
 mod appkit;
 #[cfg(target_os = "macos")]
-pub(crate) use appkit::{FocusWatch, NativeChild, NativeCover};
+pub(crate) use appkit::{InputWatch, NativeChild, NativeCover};
 
 #[cfg(not(any(windows, target_os = "macos")))]
 mod unsupported;

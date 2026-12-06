@@ -78,7 +78,9 @@
 //! the application primes itself opts out per child ([`Cx::set_child_present_order`]) or for one
 //! frame ([`Cx::keep_child_order_this_frame`]) and is then moved and presented as before.
 //! A transfer into a child gives [`Event::ChildFocus`], not a window focus loss or a modifier
-//! reset. Raw winit events are still passed through unchanged.
+//! reset. On AppKit, the host still gets pointer moves over the parent while a child has
+//! focus. The toolkit skips forwarded keys and input-method events while a child owns the
+//! first responder. [`App::raw`] still receives the original winit events.
 //! On Windows, [`Cx::capture_child`] can freeze the child before the application parks or hides
 //! it under a scrim. On macOS, hide or park children that intersect an overlay and draw a
 //! placeholder beneath it. See [`crate::child_window`] for the visibility rules.

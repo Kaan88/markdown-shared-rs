@@ -23,8 +23,11 @@ mod smoke {
 
     use mdshared_ui::child_window::{CaptureSource, Error, Id, Visibility};
     use mdshared_ui::gfx::{Painter, Rect};
-    use mdshared_ui::host::{self, App, Config, Cx, Event, Presented};
+    use mdshared_ui::host::{self, App, Button, Config, Cx, Event, Presented};
+    use mdshared_ui::keys::KeyName;
     use mdshared_ui::theme::LIGHT;
+    use winit::event::{ElementState, Ime, WindowEvent};
+    use winit::keyboard::{Key, NamedKey};
     use wry::{WebView, WebViewBuilder, WebViewExtMacOS};
 
     use super::platform;
@@ -77,7 +80,10 @@ mod smoke {
         Open,
         Narrow,
         FocusForPress,
+        Hover,
+        ChildInput,
         Press,
+        ParentKey,
         FocusForHide,
         Hide,
         FocusForPark,
@@ -103,6 +109,7 @@ mod smoke {
         layout: [Option<(f64, bool)>; 2],
         focused: Option<Id>,
         page_focused: [bool; 2],
+        forwarded_key: bool,
         pressed: bool,
         parked_reply: bool,
         edges: [Edges; 2],
@@ -167,12 +174,13 @@ mod smoke {
                 }
                 Phase::FocusForPress if self.page_has_focus(0) => {
                     assert!(cx.focused());
-                    self.phase = Phase::Press;
-                    platform::press_parent(&self.views[0].1.webview());
+                    self.phase = Phase::Hover;
+                    platform::move_over_parent(&self.views[0].1.webview());
                 }
                 Phase::Press if self.pressed && self.parent_has_focus(cx) => {
-                    println!("WebKit received focus and the parent press took it back");
-                    self.give_page_focus(Phase::FocusForHide, 0);
+                    println!("The parent right press took focus back from WebKit");
+                    self.phase = Phase::ParentKey;
+                    platform::forward_escape(&self.views[0].1.webview());
                 }
                 Phase::FocusForHide if self.page_has_focus(0) => self.redraw(cx, Phase::Hide),
                 Phase::Hide if self.presented && self.parent_has_focus(cx) => {
@@ -194,6 +202,10 @@ mod smoke {
                     );
                     assert!(!cx.unregister_child(*id));
                     assert_eq!(cx.register_appkit_child(&view), Err(Error::InvalidWindow));
+                    let (first_id, first_web) = &self.views[0];
+                    platform::check_tracking(&first_web.webview(), 1);
+                    assert!(cx.unregister_child(*first_id));
+                    platform::check_tracking(&first_web.webview(), 0);
                     println!("Both slots restored and the detached id became stale");
                     self.phase = Phase::Done;
                     self.passed.set(true);
@@ -236,6 +248,7 @@ mod smoke {
                 );
                 self.views.push((id, web));
             }
+            platform::check_tracking(&self.views[0].1.webview(), 1);
             cx.wake_at(cx.now() + Duration::from_secs(30));
         }
 
@@ -294,6 +307,15 @@ mod smoke {
                 }
                 ["focused"] => self.page_focused[i] = true,
                 ["parked"] if i == 1 => self.parked_reply = true,
+                ["forwarded-input"] if i == 0 && self.phase == Phase::ChildInput => {
+                    assert!(self.forwarded_key, "winit must receive the forwarded key");
+                    assert!(platform::child_is_first_responder(
+                        &self.views[0].1.webview()
+                    ));
+                    println!("The host suppressed forwarded key and composition events");
+                    self.phase = Phase::Press;
+                    platform::press_parent(&self.views[0].1.webview());
+                }
                 _ => panic!("unexpected message from page {i}: {message}"),
             }
             self.advance(cx);
@@ -302,7 +324,39 @@ mod smoke {
         fn event(&mut self, cx: &mut Cx<'_, Message>, event: Event) {
             match event {
                 Event::ChildFocus(id) => self.focused = id,
-                Event::Press { .. } if self.phase == Phase::Press => self.pressed = true,
+                Event::PointerMove { x, y } if self.phase == Phase::Hover => {
+                    let (left, top) = platform::PARENT_POINT;
+                    if (x - left).abs() < 2.0 && (y - top).abs() < 2.0 {
+                        let view = self.views[0].1.webview();
+                        assert!(
+                            self.page_has_focus(0) && platform::child_is_first_responder(&view)
+                        );
+                        println!("A pointer move over the parent arrived while WebKit had focus");
+                        self.phase = Phase::ChildInput;
+                        platform::forward_escape(&view);
+                        platform::forward_composition(&view);
+                    }
+                }
+                Event::Key(_)
+                | Event::Text(_)
+                | Event::Preedit(_)
+                | Event::ImeEnabled
+                | Event::ImeDisabled
+                    if self.phase == Phase::ChildInput =>
+                {
+                    panic!("child input leaked into the host: {event:?}");
+                }
+                Event::Key(key)
+                    if self.phase == Phase::ParentKey && key.name == Some(KeyName::Escape) =>
+                {
+                    self.give_page_focus(Phase::FocusForHide, 0);
+                }
+                Event::Press {
+                    button: Button::Right,
+                    ..
+                } if self.phase == Phase::Press => {
+                    self.pressed = true;
+                }
                 Event::Focus(false)
                     if !matches!(self.phase, Phase::Open | Phase::Narrow | Phase::Done) =>
                 {
@@ -315,6 +369,25 @@ mod smoke {
                 _ => {}
             }
             self.advance(cx);
+        }
+
+        fn raw(&mut self, cx: &mut Cx<'_, Message>, event: &WindowEvent) {
+            if self.phase != Phase::ChildInput {
+                return;
+            }
+            match event {
+                WindowEvent::KeyboardInput { event, .. }
+                    if event.state == ElementState::Pressed
+                        && event.logical_key == Key::Named(NamedKey::Escape) =>
+                {
+                    self.forwarded_key = true;
+                }
+                WindowEvent::Ime(Ime::Commit(text)) if text == "composition probe" => {
+                    // A proxy message lets this raw event go through the host reducer first.
+                    assert!(cx.proxy().send((0, "forwarded-input".into())));
+                }
+                _ => {}
+            }
         }
     }
 
@@ -331,6 +404,7 @@ mod smoke {
                 layout: [None; 2],
                 focused: None,
                 page_focused: [false; 2],
+                forwarded_key: false,
                 pressed: false,
                 parked_reply: false,
                 edges: [(0, 0, 0, 0); 2],
