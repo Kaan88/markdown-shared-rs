@@ -232,11 +232,12 @@ fn no_swap_here(e: &io::Error) -> bool {
 
 /// Puts the staged bundle in place of `bundle` and the old one at its retired name.
 fn swap_in(bundle: &Path) -> io::Result<()> {
-    swap_in_with(bundle, sys::swap)
+    swap_in_with(bundle, cfg!(feature = "exchange-required"), sys::swap)
 }
 
 fn swap_in_with(
     bundle: &Path,
+    exchange_required: bool,
     exchange: impl Fn(&Path, &Path) -> io::Result<()>,
 ) -> io::Result<()> {
     let staged = selfupdate::staged(bundle);
@@ -249,7 +250,15 @@ fn swap_in_with(
             // from where it is.
             _ = std::fs::rename(&staged, &retired);
         }
-        Err(e) if no_swap_here(&e) => selfupdate::swap_in(&[bundle.to_path_buf()])?,
+        Err(e) if no_swap_here(&e) => {
+            if exchange_required {
+                return Err(io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    format!("this volume cannot exchange application bundles atomically: {e}"),
+                ));
+            }
+            selfupdate::swap_in(&[bundle.to_path_buf()])?;
+        }
         Err(e) => return Err(e),
     }
     if let Some(dir) = bundle.parent() {

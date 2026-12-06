@@ -14,6 +14,9 @@ pushes to `main`. Each runner starts with:
 2. `cargo clippy --release --workspace --all-targets -- -D warnings`
 3. `cargo test --release --workspace` (`--no-fail-fast` on Windows and macOS)
 
+The workspace test runs include the Linux AppImage exchange and macOS bundle swap tests on
+their respective runners. The macOS job also runs the bundle tests with `exchange-required`.
+
 Then one all-targets Clippy check and one test run in release for the UI's combined `recycle`,
 `media-session`, `notify`, `a11y`, `host` and `term` features. These can share a build: none of the
 added features hides code that the merged checks need to cover. The test run keeps the original

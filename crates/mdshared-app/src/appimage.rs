@@ -55,6 +55,38 @@ fn owned(info: &std::fs::Metadata) -> bool {
     info.uid() == uid
 }
 
+/// Exchanges two existing names on one filesystem in a single Linux system call.
+#[cfg(target_os = "linux")]
+fn exchange(a: &Path, b: &Path) -> std::io::Result<()> {
+    use std::ffi::CString;
+    use std::io::{Error, ErrorKind};
+    use std::os::unix::ffi::OsStrExt;
+
+    let (Ok(a), Ok(b)) = (
+        CString::new(a.as_os_str().as_bytes()),
+        CString::new(b.as_os_str().as_bytes()),
+    ) else {
+        return Err(ErrorKind::InvalidInput.into());
+    };
+    // Call the kernel directly so an older libc needs no renameat2 symbol.
+    // SAFETY: both path buffers are NUL-terminated and live for this call, which only reads them.
+    let status = unsafe {
+        libc::syscall(
+            libc::SYS_renameat2,
+            libc::AT_FDCWD,
+            a.as_ptr(),
+            libc::AT_FDCWD,
+            b.as_ptr(),
+            libc::RENAME_EXCHANGE,
+        )
+    };
+    if status == 0 {
+        Ok(())
+    } else {
+        Err(Error::last_os_error())
+    }
+}
+
 /// Remove only an abandoned regular stage owned by this account, without following links.
 /// The caller has verified the installation and holds its update lock.
 #[cfg(target_os = "linux")]
