@@ -556,7 +556,7 @@ manifest test reads the update manifest as mdedit 1.0.6 does. It is not a pin to
 | Repository (`git`) | Repository `rev` |
 |---|---|
 | [markdown-editor-rs](https://github.com/Kaan88/markdown-editor-rs) | `d920b9d12e6b61cfed148303b40c9696ad7a5dc5` |
-| [mdmix](https://github.com/Kaan88/mdmix) (Rust port on `f/g0-proto`, not `main`) | `adb10855c95a5f2b39c10da05f214827da6f5a29` |
+| [mdmix](https://github.com/Kaan88/mdmix) | `fcf7b7d86bf8b4099707e628046e599c83920e83` |
 | [purge](https://github.com/Kaan88/purge) (UI port on `ui/rust`, toolkit pin `34a3da2`) | `766f2e3` |
 | [claude-switch](https://github.com/Kaan88/claude-switch) | `3c03960e` |
 | [mdhub](https://github.com/Kaan88/mdhub) | `1dcd99a1ea482d29f33f8536149d9f1f0818cdf1` |
@@ -568,7 +568,7 @@ manifest test reads the update manifest as mdedit 1.0.6 does. It is not a pin to
 | mdedit | `mdedit-outline` | `crates/mdedit-outline` | Find headings, functions and types for an outline | None |
 | mdmix | `g6-proto` | `rust/g6-proto` | Sound BlasterX G6 packet builders and status parsers, without I/O | None |
 | mdmix | `g6-device` | `rust/g6-device` | G6 device access over HID | None |
-| mdmix | `g6-osaudio` | `rust/g6-osaudio` | Read G6 mixer state and output levels on Windows | None |
+| mdmix | `g6-osaudio` | `rust/g6-osaudio` | The G6's volumes, mutes, formats and default devices in the computer's sound settings (Windows and macOS Core Audio) | `1d01634` (`mdshared-app`) |
 | purge | `purge-model` | `crates/purge-model` | Shared engine data types and JSON schemas | None |
 | purge | `purge-rpc` | `crates/purge-rpc` | Engine JSON-RPC framing and message types | None |
 | purge | `purge-client` | `crates/purge-client` | Windows clients for the Purge engine and broker | None |
@@ -576,10 +576,9 @@ manifest test reads the update manifest as mdedit 1.0.6 does. It is not a pin to
 | claude-switch | `claude-switch-core` | `crates/core` | Discover Claude Code sessions and accounts without a window | None |
 | mdhub | `hub-core` | `crates/hub-core` | Hub app catalogue, install detection and updates | `15f0138` (`mdshared-app` and `mdshared-fetch`) |
 
-The app pins are separate: mdmix's `g6-gui` pins `48eedb8` (since `27c7d36` on `f/g0-proto`,
-mdmix#9), Purge's UI pins `34a3da2` (at `766f2e3` on `ui/rust`; timeline `snap_to_columns` and `finish_wheel`, `InfoBar::set_action_enabled`, `StackLook::height` on History drive bars, and `StatusBadge` glyphs on History and Uninstall), and Claude Switch's UI pins
-`010ac7e` (at `3c03960e`). None of those pins is inherited by the libraries in the table. Bumps of mdhub and mdmix to `7613c96` are open (mdhub#13,
-mdmix#10); their rows above stay as they are until those merge. Barbican, now [mdmail](https://github.com/Kaan88/mdmail), has no separate Rust library or
+The app pins are separate: mdmix's `g6-gui` pins `1d01634` (since `4cd6c2c` on `main`), Purge's UI pins `34a3da2` (at `766f2e3` on `ui/rust`; timeline `snap_to_columns` and `finish_wheel`, `InfoBar::set_action_enabled`, `StackLook::height` on History drive bars, and `StatusBadge` glyphs on History and Uninstall), and Claude Switch's UI pins
+`010ac7e` (at `3c03960e`). None of those pins is inherited by the libraries in the table. A bump of mdhub to `7613c96` is open (mdhub#13);
+its row above stays as it is until that merges. Barbican, now [mdmail](https://github.com/Kaan88/mdmail), has no separate Rust library or
 toolkit pin on the `main` surveyed. [Sözlük](https://github.com/Kaan88/tdk-sozluk-rs), an app with
 no reusable crate, pins `c32a2928d37fe5d26a647ceeec9dc9712ca694d4` on its `main`
 ([`7a5d8e7`](https://github.com/Kaan88/tdk-sozluk-rs/commit/7a5d8e7ae22110b233367f49cfe532f7dc637084), where its speaker became `glyph::SPEAKER`).
