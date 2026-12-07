@@ -9,6 +9,20 @@ use crate::host::timers::NamedTimers;
 use winit::event::WindowEvent;
 
 impl<T> Children<T> {
+    pub(in crate::host) fn place_for_frame(
+        &mut self,
+        id: Id,
+        slot: Rect,
+        visibility: Visibility,
+        final_placement: bool,
+    ) -> Result<(), Error> {
+        let i = self.index(id).ok_or(Error::UnknownChild)?;
+        self.children[i]
+            .frame
+            .queue(slot, visibility, final_placement);
+        Ok(())
+    }
+
     pub(in crate::host) fn set_cover(
         &mut self,
         id: Id,
@@ -104,8 +118,8 @@ impl<T> Children<T> {
         self.exposed_cover.take()
     }
 
-    /// Capture every required picture before showing a new window. Reuse the old window
-    /// whenever it already covers the union. A failed capture or show retires the old one.
+    /// Capture every required picture before showing a new window. Reuse a window that
+    /// already covers the union on ordinary moves. A failed attempt starts a quiet interval.
     fn prepare_covers_with<P>(
         &mut self,
         plan: &Plan,
@@ -119,41 +133,35 @@ impl<T> Children<T> {
         let mut reused = Vec::new();
         for &(i, request) in &plan.covers {
             let child = &mut self.children[i];
-            if let Some(area) = child.cover.maintain(now, || true) {
-                exposed(&mut self.exposed_cover, Some(area));
+            let released = child.cover.maintain(now, || true);
+            exposed(&mut self.exposed_cover, released);
+            if !request.final_placement && (released.is_some() || !child.cover.allow_move(now)) {
                 continue;
             }
-            if !child.cover.allow_move(now) {
-                continue;
-            }
-            if child.cover.contains(request.area) {
+            if !request.final_placement && child.cover.contains(request.area) {
                 reused.push((i, request.target));
             } else if let Some(pixels) = capture(child, request) {
                 snapshots.push((i, request, pixels));
+            } else {
+                exposed(&mut self.exposed_cover, child.cover.capture_failed(clock()));
             }
         }
-        let mut snapshots = snapshots.into_iter().peekable();
-        let mut shown = Vec::new();
         for &(i, _) in &plan.changes {
-            if reused.iter().any(|&(owner, _)| owner == i) {
-                continue;
+            if !reused.iter().any(|&(owner, _)| owner == i)
+                && !snapshots.iter().any(|&(owner, ..)| owner == i)
+            {
+                exposed(&mut self.exposed_cover, self.children[i].cover.clear());
             }
+        }
+        let mut shown = Vec::new();
+        for (i, request, pixels) in snapshots {
             let child = &mut self.children[i];
-            let replacement = if snapshots.peek().is_some_and(|&(owner, ..)| owner == i) {
-                snapshots.next().and_then(|(_, request, pixels)| {
-                    if let Some(window) = show(child, pixels) {
-                        Some((request, window))
-                    } else {
-                        exposed(&mut self.exposed_cover, Some(request.area));
-                        None
-                    }
-                })
-            } else {
-                None
-            };
-            exposed(&mut self.exposed_cover, child.cover.clear());
-            if let Some((request, window)) = replacement {
+            if let Some(window) = show(child, pixels) {
+                exposed(&mut self.exposed_cover, child.cover.clear());
                 shown.push((i, request, window));
+            } else {
+                exposed(&mut self.exposed_cover, child.cover.capture_failed(clock()));
+                exposed(&mut self.exposed_cover, Some(request.area));
             }
         }
         if shown.is_empty() && reused.is_empty() {
@@ -169,11 +177,15 @@ impl<T> Children<T> {
             );
         }
         for (i, request, window) in shown {
+            let child = &mut self.children[i];
             let area = if flushed {
-                let child = &mut self.children[i];
                 child.cover.start(child.id, request, ready_at, window)
             } else {
                 drop(window);
+                exposed(
+                    &mut self.exposed_cover,
+                    child.cover.capture_failed(ready_at),
+                );
                 Some(request.area)
             };
             exposed(&mut self.exposed_cover, area);
@@ -202,7 +214,7 @@ fn capture_cover(child: &Child<NativeCover>, request: Request) -> Option<(Device
     }
     let bounds = bounds_from_rect(request.area)?;
     let mut image = native.capture(bounds, CaptureSource::Parent).ok()?;
-    if child.cover.contains(request.old) {
+    if !request.final_placement && child.cover.contains(request.old) {
         child.cover.window()?.preserve_pixels(bounds, &mut image);
     } else {
         let Placement::Shown(old) = child.frame.applied? else {
@@ -212,7 +224,9 @@ fn capture_cover(child: &Child<NativeCover>, request: Request) -> Option<(Device
         // The parent surface under a child can still hold a previous cover's GDI pixels.
         // Only a separate child print may supply the old reader slot of a fresh cover.
         fresh_reader_pixels(&mut image, request, old, &reader)?;
-        if let Some(previous) = child.cover.window() {
+        if !request.final_placement
+            && let Some(previous) = child.cover.window()
+        {
             previous.preserve_pixels(bounds, &mut image);
         }
     }
@@ -290,6 +304,10 @@ pub(super) fn exposed(damage: &mut Option<DeviceRect>, area: Option<DeviceRect>)
         *damage = Some(damage.map_or(area, |old| union(old, area)));
     }
 }
+
+#[cfg(test)]
+#[path = "cover_burst_tests.rs"]
+mod burst_tests;
 
 #[cfg(test)]
 mod tests {
@@ -854,6 +872,7 @@ mod tests {
     #[test]
     fn a_capture_with_only_black_in_the_old_slot_is_rejected() {
         let request = Request {
+            final_placement: false,
             area: (10, 10, 12, 11),
             old: (11, 10, 12, 11),
             target: DeviceBounds {
@@ -878,6 +897,7 @@ mod tests {
             height: 1,
         };
         let request = Request {
+            final_placement: false,
             area: (0, 0, 201, 1),
             old: (0, 0, 200, 1),
             target: bounds,
@@ -899,6 +919,7 @@ mod tests {
             height: 1,
         };
         let request = Request {
+            final_placement: false,
             area: (0, 0, 2, 2),
             old: (0, 1, 1, 2),
             target: old,
