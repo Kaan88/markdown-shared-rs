@@ -13,4 +13,4 @@ parley = "=0.12.0"
 png = "=0.18.1"
 zune-jpeg = "=0.5.15"
 gif = { version = "=0.14.2", default-features = false, features = ["std"] }
-image-webp = { version = "=0.2.4", default-features = false }
+image-webp = { version = "=0.2.5", default-features = false }
