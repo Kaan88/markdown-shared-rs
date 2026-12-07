@@ -133,6 +133,7 @@ requests adding different features do not touch the same lines.
 - [l2-sections-append.md](features/l2-sections-append.md): Rows added to and removed from a sectioned list without a rebuild (`sections`)
 - [l21-field-edit-menu-damage.md](features/l21-field-edit-menu-damage.md): Damage for a field's edit menu
 - [l5-rename.md](features/l5-rename.md): Rename in place (`rename`)
+- [mdmix-bipolar-slider.md](features/mdmix-bipolar-slider.md): A slider filled from the middle of its track, and its bare track for a value not known (`slider::draw_bipolar`, `draw_bipolar_animated`, `draw_track`), from mdmix
 - [menu-access-keys.md](features/menu-access-keys.md): Access keys in menus
 - [menu-key.md](features/menu-key.md): The Menu key (`host::Event::MenuKey`, `keys::is_menu_key`, `keys::opens_context_menu`)
 - [menu-radio-marks.md](features/menu-radio-marks.md): Radio marks for menu choices

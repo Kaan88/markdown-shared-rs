@@ -7,7 +7,10 @@
 //! the events and passes them in ([`Slider::press`], [`Slider::drag`], [`Slider::release`],
 //! [`Slider::step_by`], [`Slider::wheel`]), and reads [`Slider::value`] afterwards. Drawing is
 //! apart ([`draw`], [`draw_animated`]) and changes nothing. Nothing remembers the rectangle:
-//! each call is given it.
+//! each call is given it. A slider for a value that goes both ways from a centre (a balance, a
+//! band's gain) is drawn filled from the middle of its track instead ([`draw_bipolar`],
+//! [`draw_bipolar_animated`]), and one whose value is not known as its bare track
+//! ([`draw_track`]).
 //!
 //! Deliberately not here: a slider with two thumbs (a range), tick marks and labels (the
 //! caller draws them from [`Slider::thumb_center`] and [`Slider::fraction_of`]), and a value
@@ -408,9 +411,33 @@ fn track_piece(s: &Slider, r: Rect, from: f32, to: f32) -> Rect {
     }
 }
 
-/// The drawing both [`draw`] and [`draw_animated`] share: the thumb at `at` (0 to 1 along the
-/// track) with an inner dot of radius `dot`.
-fn paint(p: &mut Painter, pal: &Palette, r: Rect, s: &Slider, look: &Look, at: f32, dot: f32) {
+/// Where the filled part of the track starts: at the low end ([`draw`]) or at the middle of the
+/// track ([`draw_bipolar`]).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Fill {
+    FromLow,
+    FromMiddle,
+}
+
+/// How near the middle (as a fraction of the travel) the thumb of [`draw_bipolar`] may be and
+/// still draw no fill: less than a pixel on any slider short enough to sit in a window, so a
+/// value of no change, reached by a glide that ends a hair off, shows no sliver.
+const MIDDLE_SLACK: f32 = 0.004;
+
+/// The drawing [`draw`], [`draw_animated`], [`draw_bipolar`] and [`draw_bipolar_animated`]
+/// share: the thumb at `at` (0 to 1 along the track) with an inner dot of radius `dot`, the
+/// track filled from where `fill` says.
+#[allow(clippy::too_many_arguments)] // drawing call: the slider, its look, its place and its fill
+fn paint(
+    p: &mut Painter,
+    pal: &Palette,
+    r: Rect,
+    s: &Slider,
+    look: &Look,
+    at: f32,
+    dot: f32,
+    fill: Fill,
+) {
     let quiet = mix(pal.line, pal.text, 0.18);
     let ink = if look.disabled { pal.faint } else { pal.accent };
     p.rbox(track_piece(s, r, 0.0, 1.0), TRACK / 2.0, quiet);
@@ -421,8 +448,17 @@ fn paint(p: &mut Painter, pal: &Palette, r: Rect, s: &Slider, look: &Look, at: f
             p.rbox(track_piece(s, r, from, to), TRACK / 2.0, loaded);
         }
     }
-    if at > 0.0 {
-        p.rbox(track_piece(s, r, 0.0, at), TRACK / 2.0, ink);
+    match fill {
+        Fill::FromLow => {
+            if at > 0.0 {
+                p.rbox(track_piece(s, r, 0.0, at), TRACK / 2.0, ink);
+            }
+        }
+        Fill::FromMiddle => {
+            if (at - 0.5).abs() > MIDDLE_SLACK {
+                p.rbox(track_piece(s, r, 0.5, at), TRACK / 2.0, ink);
+            }
+        }
     }
     let along = s.along(r, at);
     let (cx, cy) = match s.axis {
@@ -444,7 +480,16 @@ fn paint(p: &mut Painter, pal: &Palette, r: Rect, s: &Slider, look: &Look, at: f
 /// faint colour. `r` should be at least [`THUMB`] across the axis; the focus ring reaches
 /// 4 px outside the thumb.
 pub fn draw(p: &mut Painter, pal: &Palette, r: Rect, slider: &Slider, look: Look) {
-    paint(p, pal, r, slider, &look, slider.fraction(), dot_for(&look));
+    paint(
+        p,
+        pal,
+        r,
+        slider,
+        &look,
+        slider.fraction(),
+        dot_for(&look),
+        Fill::FromLow,
+    );
 }
 
 /// [`draw`] with motion: the thumb glides to a value set by a key, the wheel, a click on the
@@ -461,14 +506,82 @@ pub fn draw_animated(
     slider: &Slider,
     look: Look,
 ) {
-    let id = Id::new(id);
+    animated(p, pal, anim, Id::new(id), r, slider, look, Fill::FromLow);
+}
+
+/// The motion [`draw_animated`] and [`draw_bipolar_animated`] share: the thumb's place and its
+/// dot through the animator, then [`paint`].
+#[allow(clippy::too_many_arguments)] // drawing call: the animator, the slider, its look, its fill
+fn animated(
+    p: &mut Painter,
+    pal: &Palette,
+    anim: &mut Animator,
+    id: Id,
+    r: Rect,
+    slider: &Slider,
+    look: Look,
+    fill: Fill,
+) {
     let place = id.with("at");
     if look.pressed {
         anim.set(place, slider.fraction());
     }
     let at = anim.value(place, slider.fraction(), fluent::MOVE);
     let dot = anim.value(id.with("dot"), dot_for(&look), fluent::FADE);
-    paint(p, pal, r, slider, &look, at, dot);
+    paint(p, pal, r, slider, &look, at, dot, fill);
+}
+
+/// Draws a slider whose filled part runs from the middle of the track to the thumb, for a value
+/// that goes both ways from a centre: a left and right balance, an equalizer band's gain about
+/// 0 dB. With the thumb at the middle (within a small fraction of a pixel's worth of travel)
+/// nothing is filled; left of it (below it, upright) the accent runs from the thumb up to the
+/// middle, right of it (above it) from the middle up to the thumb. Everything else is
+/// [`draw`]'s: the track, [`Look::buffered`], the thumb, its dot, the focus ring and the
+/// disabled look, so the two side by side differ only in where the fill starts.
+///
+/// The middle is the middle of the track, whatever the slider's ends: on a slider from -100 to
+/// 100 that is 0, on one from 0 to 1 it is a half. (A [`crate::knob::Knob`] made `bipolar`
+/// starts its arc at the slider's zero instead when its range holds zero; on a range that is
+/// the same both ways from zero the two agree.)
+pub fn draw_bipolar(p: &mut Painter, pal: &Palette, r: Rect, slider: &Slider, look: Look) {
+    paint(
+        p,
+        pal,
+        r,
+        slider,
+        &look,
+        slider.fraction(),
+        dot_for(&look),
+        Fill::FromMiddle,
+    );
+}
+
+/// [`draw_bipolar`] with [`draw_animated`]'s motion: the thumb glides to a new value, and the
+/// fill from the middle follows it; while the thumb is in hand it is under the pointer at once,
+/// and its dot grows and shrinks over a few frames. `id` names this slider in `anim`. At rest,
+/// and on every frame when the animator does not animate, it draws exactly what
+/// [`draw_bipolar`] draws.
+pub fn draw_bipolar_animated(
+    p: &mut Painter,
+    pal: &Palette,
+    anim: &mut Animator,
+    id: impl AsId,
+    r: Rect,
+    slider: &Slider,
+    look: Look,
+) {
+    animated(p, pal, anim, Id::new(id), r, slider, look, Fill::FromMiddle);
+}
+
+/// Draws the track of `slider` in `r` and nothing else: no fill and no thumb, in the quiet
+/// colour [`draw`] gives the track. For a slider whose value is not known (a setting not yet
+/// read from a device, a stream with no length): a thumb anywhere would claim a value. The
+/// track is where [`draw`] puts it, so the bare track and the slider that later replaces it
+/// line up, upright too. It shows no hover, focus or disabled look; a caller that wants the
+/// slider not to be pressed while its value is unknown does not pass it the press.
+pub fn draw_track(p: &mut Painter, pal: &Palette, r: Rect, slider: &Slider) {
+    let quiet = mix(pal.line, pal.text, 0.18);
+    p.rbox(track_piece(slider, r, 0.0, 1.0), TRACK / 2.0, quiet);
 }
 
 /// A progress bar for work whose end is known: `r` filled from the left to `fraction` (from
@@ -732,6 +845,10 @@ pub fn draw_spinner_at(
 #[cfg(test)]
 #[path = "slider_progress_tests.rs"]
 mod progress_tests;
+
+#[cfg(test)]
+#[path = "slider_bipolar_tests.rs"]
+mod bipolar_tests;
 
 #[cfg(test)]
 mod tests {
