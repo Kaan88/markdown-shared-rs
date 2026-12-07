@@ -382,6 +382,8 @@ Claude Switch also asked for CS16–CS18, the font settings below; the owner app
 | CS23 | **A "still the same executable" query on `updater::Guarded`**: let an app say before an update check that the running file was replaced, not only at install time | S | low | `mdshared-app::updater` | open |
 | CS24 | **Shadow strength above 1 in `gfx::set_shadow_scale`**: the scale is held to 0..1, so an app whose "soft shadows" setting goes to 2 cannot drive every shadow (the toolkit's own cards and menus) from it | S | low | `gfx` | open |
 | CS25 | **HTML beside plain text on the clipboard**: `platform::set_clipboard_text` takes plain text only; a call that sets both formats, so a copied Markdown answer pastes as rich text | S | medium | `platform` | open |
+| CS26 | **A uniform default background under `BackgroundOpacity`** (with CS1): draw every default-background cell at the `normal` opacity and use 255 only for the selection, a block cursor, inverse video and explicit backgrounds, so a translucent terminal has no patchwork of opaque cells | S | low | `termview` | open |
+| CS27 | **Text input beyond `KeyName`** (with CS3): IME composition, and Ctrl+Alt+letter on AltGr layouts reaching the app as the typed character rather than a chord | M | medium | `host`, `keys`, `textfield` | open |
 
 ## Left over from what exists
 
