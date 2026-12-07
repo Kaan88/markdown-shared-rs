@@ -223,6 +223,7 @@ requests adding different features do not touch the same lines.
 - [w1-window-host.md](features/w1-window-host.md): The window host for one window (`host`)
 - [w10-macos-tray.md](features/w10-macos-tray.md): The tray on macOS, and being told of a reopen (`tray`, `open_documents`)
 - [w12-autostart.md](features/w12-autostart.md): Start the application when the user signs in, on Windows, macOS and Linux (`autostart`)
+- [w13-single-local.md](features/w13-single-local.md): One instance with hand-over on macOS and Linux, through a lock file and a Unix domain socket (`single_local`)
 - [w8-accessibility.md](features/w8-accessibility.md): Accessibility for UI Automation (`a11y`)
 - [windows-file-identity.md](features/windows-file-identity.md): Windows file identity for filing note parts
 - [x10-page-switch-resize.md](features/x10-page-switch-resize.md): A page switch that survives a resize (`PageTransition`)

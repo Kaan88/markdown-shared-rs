@@ -1,7 +1,8 @@
 //! Application plumbing shared by the Markdown viewer and editor: path handling, reading files,
 //! creating a new file without replacing one, the recent-files list, the place left in each
 //! file, the key=value settings file layer, starting at sign-in (`autostart`), one-window-per-user hand-over (through a loopback port,
-//! or on Windows through a named mutex and `WM_COPYDATA`), the hand-off between
+//! on Windows through a named mutex and `WM_COPYDATA`, or on Unix through a lock file and a
+//! Unix domain socket, `single_local`), the hand-off between
 //! the two applications, file watching, a worker thread's handle and a pool of worker threads
 //! (`pool`), a folder's entries as a file manager's list (`dirlist`) and the watcher that says
 //! what changed in one (`dirwatch`), the small texts of sizes,
@@ -71,6 +72,8 @@ pub mod selfupdate;
 pub mod settings;
 #[cfg(feature = "full")]
 pub mod single;
+#[cfg(all(feature = "full", unix))]
+pub mod single_local;
 #[cfg(all(feature = "full", windows))]
 pub mod single_mutex;
 #[cfg(feature = "full")]
@@ -81,7 +84,7 @@ pub mod split;
 pub mod update;
 #[cfg(feature = "full")]
 pub mod updater;
-#[cfg(all(feature = "full", target_os = "macos"))]
+#[cfg(all(feature = "full", unix))]
 mod user_id;
 #[cfg(feature = "full")]
 pub mod watch;
