@@ -581,8 +581,8 @@ mdmix#9), Purge's UI pins `34a3da2` (at `766f2e3` on `ui/rust`; timeline `snap_t
 `010ac7e` (at `3c03960e`). None of those pins is inherited by the libraries in the table. Bumps of mdhub and mdmix to `7613c96` are open (mdhub#13,
 mdmix#10); their rows above stay as they are until those merge. Barbican, now [mdmail](https://github.com/Kaan88/mdmail), has no separate Rust library or
 toolkit pin on the `main` surveyed. [Sözlük](https://github.com/Kaan88/tdk-sozluk-rs), an app with
-no reusable crate, pins `0ac71897ed1158e97754e056751fb8fb99146150` on its `main`
-([`a0ccc77`](https://github.com/Kaan88/tdk-sozluk-rs/commit/a0ccc7773a202f65f8bdcd68c520e07665024026)).
+no reusable crate, pins `c32a2928d37fe5d26a647ceeec9dc9712ca694d4` on its `main`
+([`7a5d8e7`](https://github.com/Kaan88/tdk-sozluk-rs/commit/7a5d8e7ae22110b233367f49cfe532f7dc637084), where its speaker became `glyph::SPEAKER`).
 Its search, line check and name fields use `textfield::FieldInput` with Turkish or English edit
 labels, the Menu key and Shift+F10, and undo and redo. [mdplay](https://github.com/Kaan88/mdplay) pins `7d4b9d4d`
 (since `f8d7328`), in `ui-rs` and `mockup`, but `ui-rs` builds a static library for the
