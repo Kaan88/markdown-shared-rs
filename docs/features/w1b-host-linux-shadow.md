@@ -51,6 +51,15 @@ buffer and no present.
   720x420, maximize to 1280x800 (no margin), restore; no failed present.
 
 Not done: seen by a person; a screenshot of the margin; the real desktop, GNOME, sway, X11,
-fractional scales; Windows and macOS were not built (the feature changes nothing there: every
-part is behind `cfg(all(target_os = "linux", feature = "host-shadow"))`, and `present` without a
-margin is the old code path).
+fractional scales. Windows and macOS were not compiled here. The shadow itself is behind
+`cfg(all(target_os = "linux", feature = "host-shadow"))`, but some changed code is shared by
+every build and is neutral only because the margin is then 0: the `CursorMoved` mapping and
+the margin guards, the restructured `present`, `InputMethod::changes_at`, and the content size
+in `read_window` and `frame`. CI's Windows and macOS jobs are the first build of those there.
+
+A Fable review of the branch (2026-12-08) found no severe defect. Fixed after it: the shadow's
+focus look now follows every change of focus (the first frame and a refused activation too),
+the route log is only in builds with the feature, a press ignored on the margin has its release
+ignored, a second `PointerLeave` is not sent, a window made transparent with no shadow attached
+is still written opaque, and these docs. `App::raw` and `Cx::window` stay in surface
+coordinates, as documented; no accessor for the margin was added.

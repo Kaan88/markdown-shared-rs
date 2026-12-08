@@ -88,6 +88,8 @@ pub(super) struct Host<A: App> {
     /// The pointer is on the shadow's margin outside the window's resize band, where it does
     /// not count (Linux's client routes only; always false elsewhere).
     pointer_out: bool,
+    /// Presses ignored on the shadow's margin: their releases are ignored too.
+    swallowed: Held,
     clicks: Clicks,
     /// The buttons the application was told went down and not yet up: told lost
     /// ([`Event::PressLost`]) after a `Focus(false)`.
@@ -238,6 +240,7 @@ fn make_host<A: App>(
         pointer: (0.0, 0.0),
         pointer_seen: false,
         pointer_out: false,
+        swallowed: Held::default(),
         clicks: Clicks::default(),
         held: Held::default(),
         release,
@@ -561,6 +564,8 @@ impl<A: App> Host<A> {
         let was = self.st.focused;
         let assumed = assume_active || was;
         self.st.focused = assumed;
+        // The shadow is attached as for an active window: drawn as this frame is.
+        self.sync_shadow(assumed);
         self.st.damage.all();
         self.frame(now);
         if first {
@@ -576,6 +581,7 @@ impl<A: App> Host<A> {
             return;
         };
         let has = win.window.has_focus();
+        self.sync_shadow(has);
         if assume_active {
             self.st.focused = has;
             if has != assumed {
@@ -624,6 +630,8 @@ impl<A: App> Host<A> {
         if !focused {
             self.cursor.forget();
         }
+        // The shadow is lighter behind a window without the keyboard.
+        self.sync_shadow(focused);
     }
 
     /// Brings the Linux shadow in line with the window (`active`: the window has the keyboard);
@@ -1173,8 +1181,6 @@ impl<A: App> Host<A> {
                     }
                 }
                 self.update_focus(now, focused);
-                // The shadow is lighter behind a window without the keyboard.
-                self.sync_shadow(focused);
                 Event::Focus(focused)
             }
             WindowEvent::ModifiersChanged(m) => {
@@ -1211,19 +1217,34 @@ impl<A: App> Host<A> {
             }
             WindowEvent::CursorLeft { .. } => {
                 self.pointer_seen = false;
-                self.pointer_out = false;
+                if std::mem::take(&mut self.pointer_out) {
+                    // Moving onto the margin already said PointerLeave.
+                    return None;
+                }
                 self.cursor.forget();
                 Event::PointerLeave
             }
             WindowEvent::MouseInput {
                 state: ElementState::Pressed,
+                button: b,
                 ..
-            }
-            | WindowEvent::MouseWheel { .. }
-                if self.pointer_out =>
-            {
+            } if self.pointer_out => {
+                if let Some(b) = button(b) {
+                    self.swallowed.press(b);
+                }
                 return None;
             }
+            WindowEvent::MouseInput {
+                state: ElementState::Released,
+                button: b,
+                ..
+            } if button(b).is_some_and(|b| self.swallowed.has(b)) => {
+                if let Some(b) = button(b) {
+                    self.swallowed.release(b);
+                }
+                return None;
+            }
+            WindowEvent::MouseWheel { .. } if self.pointer_out => return None,
             WindowEvent::MouseInput {
                 state, button: b, ..
             } => {
@@ -1336,6 +1357,7 @@ impl<A: App> ApplicationHandler<Wake<A::Message>> for Host<A> {
         let attrs = window::identify(attrs, &c.app_id, c.icon_png);
         // Linux with `host-shadow`: transparent and grown by the margin on the client route.
         let attrs = HostShadow::prepare(attrs, c.corners, c.native_children, el);
+        let transparent = attrs.transparent;
         // Shown, the window is activated (winit's `with_active`, true unless set): the first
         // frame is drawn as it will be seen, focused, so the chrome does not flip at launch.
         let will_be_active = attrs.active;
@@ -1354,6 +1376,7 @@ impl<A: App> ApplicationHandler<Wake<A::Message>> for Host<A> {
             self.config.corners,
             self.config.native_children,
             self.config.min_size,
+            transparent,
         );
         // Before the first show: behind the foreground window, and never activated by a press.
         #[cfg(windows)]
@@ -1397,6 +1420,7 @@ impl<A: App> ApplicationHandler<Wake<A::Message>> for Host<A> {
             feature = "client-margin"
         ))]
         surface.set_premultiplied_alpha(shadow.wants_alpha());
+        #[cfg(all(target_os = "linux", feature = "host-shadow"))]
         if std::env::var_os("MDSHARED_SHADOW_LOG").is_some() {
             eprintln!("mdshared-ui host: shadow route {:?}", shadow.kind());
         }

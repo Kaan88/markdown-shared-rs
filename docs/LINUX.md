@@ -302,9 +302,12 @@ surface, copies the content to the margin's offset with alpha 0xFF, calls `paint
 buffer's age (the whole surface is damaged when it painted) and `paint_corners` with the
 rectangles copied. The host's bitmap, damage, pointer, resize band, `Event::Resize`,
 `Cx::size`, the accessibility bounds and the input method's caret are all content coordinates:
-the pointer is moved back by the margin (`to_content`), the caret area out by it, and a pointer on
+the pointer is moved back by the margin (the host's `Inset::pointer`, which is `to_content` then
+logical px), the caret area out by it, and a pointer on
 the margin outside the resize band is ignored unless a button is held (moving onto it is a
-`PointerLeave`). `mode` is
+`PointerLeave`, and the release of a press ignored there is ignored too). Only what winit
+hands over directly stays in surface coordinates: `App::raw`'s events and `Cx::window()`. `mode`
+is
 `Mode::from_env()` (`MD_SHADOW`), except that a window with `Config::native_children` takes KWin's
 route only, since its children are placed in content coordinates. `MDSHARED_NO_SHADOW=1` turns it
 off; `MDSHARED_SHADOW_LOG=1` prints the route taken (`"client"`, `"client-x11"`, `"kwin"` or `""`).

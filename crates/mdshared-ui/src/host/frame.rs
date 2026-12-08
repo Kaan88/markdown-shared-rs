@@ -518,7 +518,7 @@ pub(super) fn present(
     }
     let (w, h) = (bmp.width, bmp.height);
     let inset = shadow.inset();
-    let framed = inset.m > 0 || shadow.wants_alpha();
+    let framed = inset.m > 0 || shadow.opaque_copy();
     let (sw, sh) = inset.surface((w, h));
     let (Some(nw), Some(nh)) = (NonZeroU32::new(sw), NonZeroU32::new(sh)) else {
         return Sent::Nothing;
@@ -550,7 +550,7 @@ pub(super) fn present(
         }
     } else {
         let m = inset.m as usize;
-        let opaque = shadow.wants_alpha();
+        let opaque = shadow.opaque_copy();
         let copied: Vec<(usize, usize, usize, usize)> = rects
             .iter()
             .map(|d| (d.0 as usize, d.1 as usize, d.2 as usize, d.3 as usize))

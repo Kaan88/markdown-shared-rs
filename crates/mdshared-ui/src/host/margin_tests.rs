@@ -247,9 +247,23 @@ fn without_the_feature_or_off_linux_the_host_shadow_is_the_plain_window() {
     let s = HostShadow::default();
     assert_eq!(s.inset(), Inset::default());
     assert!(!s.wants_alpha());
+    assert!(!s.opaque_copy(), "the present stays the old copy");
     assert_eq!(s.kind(), "");
     let mut s = s;
     let mut buffer = vec![1u32; 4];
     assert!(!s.after_copy(&mut buffer, (2, 2), 0, &[0; 16], None));
     assert_eq!(buffer, [1; 4]);
+}
+
+#[test]
+// The update is empty without `host-shadow`, and sets the shadow with it.
+#[allow(clippy::needless_update)]
+fn a_window_made_transparent_without_a_shadow_is_still_written_opaque() {
+    let s = HostShadow {
+        transparent: true,
+        ..HostShadow::default()
+    };
+    assert!(s.opaque_copy());
+    assert!(!s.wants_alpha(), "no alpha is asked of the surface");
+    assert_eq!(s.inset(), Inset::default());
 }

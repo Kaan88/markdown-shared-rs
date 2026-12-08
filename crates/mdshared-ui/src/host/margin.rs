@@ -11,13 +11,18 @@
 //! content's top-left corner. Only three things cross over to the surface: the present (the
 //! content is copied to `(m, m)` of a surface-sized buffer and the shadow painted around it),
 //! the pointer winit reports (moved back by `m`) and the input method's area (moved out by `m`).
-//! On every other route, and when the window is maximized, tiled or fullscreen, `m` is 0 and the
-//! two rectangles are one.
+//! On every other route, and on Wayland when the window is maximized, tiled or fullscreen, `m` is
+//! 0 and the two rectangles are one (the forced X11 client route keeps its margin when maximized,
+//! off screen, and only squares the corners). winit's own events and window, which the
+//! application can still reach (`App::raw`, `Cx::window`), stay in surface coordinates.
 //!
-//! **Which route.** [`route`] is the host's policy, pure so it can be tested: the environment's
-//! [`Mode`] (`MD_SHADOW`, see [`Mode::from_env`]), turned to KWin's protocol alone when the
-//! window manages native children (a child window placed in content coordinates would land `m`
-//! px off on a margin), then [`shadow::decide`](crate::shadow::decide) with the config's corners.
+//! **Which route.** The host's policy is [`host_mode`]: the environment's [`Mode`] (`MD_SHADOW`,
+//! see [`Mode::from_env`]), turned to KWin's protocol alone when the window manages native
+//! children (a child window placed in content coordinates would land `m` px off on a margin),
+//! handed to [`shadow::Shadow::prepare_corners`](crate::shadow::Shadow::prepare_corners) and
+//! `attach_corners` with the config's corners, which decide by
+//! [`shadow::decide`](crate::shadow::decide). `route` (tests only) composes the same two steps,
+//! so the route table can be tested without a display.
 //! So without `client-margin` KDE on Wayland gets KWin's shadow with square corners, and with it
 //! the margin, rounded. `MDSHARED_NO_SHADOW` turns every route off ([`crate::shadow`] reads it).
 //!
@@ -167,6 +172,9 @@ pub(super) fn copy_inset(
 pub(super) struct HostShadow {
     #[cfg(all(target_os = "linux", feature = "host-shadow"))]
     shadow: Option<crate::shadow::Shadow>,
+    /// The window was made transparent for a client route ([`HostShadow::prepare`]), whether or
+    /// not a shadow was attached after: its content must still be written opaque.
+    transparent: bool,
 }
 
 impl HostShadow {
@@ -198,11 +206,15 @@ impl HostShadow {
         not(all(target_os = "linux", feature = "host-shadow")),
         allow(unused_variables)
     )]
+    ///
+    /// `transparent` is whether the attributes the window was made with were transparent
+    /// (`WindowAttributes::transparent` after `prepare`).
     pub(super) fn attach(
         window: &winit::window::Window,
         corners: Corners,
         native_children: bool,
         min: (f32, f32),
+        transparent: bool,
     ) -> HostShadow {
         #[cfg(all(target_os = "linux", feature = "host-shadow"))]
         {
@@ -214,10 +226,21 @@ impl HostShadow {
                     winit::dpi::LogicalSize::new(f64::from(min.0), f64::from(min.1)),
                 );
             }
-            HostShadow { shadow }
+            HostShadow {
+                shadow,
+                transparent,
+            }
         }
         #[cfg(not(all(target_os = "linux", feature = "host-shadow")))]
         HostShadow::default()
+    }
+
+    /// Whether the content must be written with alpha 0xFF: an ARGB surface
+    /// ([`HostShadow::wants_alpha`]), or a window made transparent for a client route that then
+    /// got no shadow (its X11 window is ARGB all the same). False everywhere else, where the
+    /// present is the old copy.
+    pub(super) fn opaque_copy(&self) -> bool {
+        self.wants_alpha() || self.transparent
     }
 
     /// The margin in force.
@@ -230,6 +253,10 @@ impl HostShadow {
     }
 
     /// Which route, for the log: `"client"`, `"client-x11"`, `"kwin"`, or `""` for none.
+    #[cfg_attr(
+        not(all(target_os = "linux", feature = "host-shadow")),
+        allow(dead_code)
+    )]
     pub(super) fn kind(&self) -> &'static str {
         #[cfg(all(target_os = "linux", feature = "host-shadow"))]
         if let Some(s) = &self.shadow {

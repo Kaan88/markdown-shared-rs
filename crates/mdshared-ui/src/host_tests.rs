@@ -742,6 +742,19 @@ fn a_late_far_or_other_press_starts_counting_again() {
 }
 
 #[test]
+fn any_and_has_say_which_buttons_are_held() {
+    let mut h = Held::default();
+    assert!(!h.any());
+    assert!(!h.has(Button::Left));
+    h.press(Button::Back);
+    assert!(h.any());
+    assert!(h.has(Button::Back));
+    assert!(!h.has(Button::Left));
+    h.release(Button::Back);
+    assert!(!h.any() && !h.has(Button::Back));
+}
+
+#[test]
 fn the_buttons_held_are_taken_in_order_and_once() {
     let mut h = Held::default();
     assert_eq!(h.take(), Vec::<Button>::new(), "none held");
