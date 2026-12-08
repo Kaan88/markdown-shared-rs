@@ -3,7 +3,7 @@
 Every public module of the workspace, with what it is for and where to start reading. Look here
 before writing a piece of an application: most of what a window needs exists. Each module's own
 `//!` comment is the full account; this page is the map. **Add a line here with every module
-you add** ([NEW-MODULE.md](NEW-MODULE.md)).
+you add** ([NEW-MODULE.md](NEW-MODULE.md)). Bringing an application onto these crates: [PORTING.md](PORTING.md); what changed for applications, by commit: [CHANGES.md](CHANGES.md).
 
 Conventions that hold throughout: logical pixels; the application owns the window loop, the
 events and the hits; a model answers questions and takes events, a `draw_*` function draws and
@@ -12,6 +12,8 @@ motion ([ANIMATION.md](ANIMATION.md)).
 
 ## I want to ...
 
+- **Port an application to the toolkit, or start a new one:** [PORTING.md](PORTING.md): the host or a loop of your own, the dependency lines and features, the rules every application keeps, what to use when, the order of work, testing, and a block for the application's AGENTS.md.
+- **Learn what changed since my pin (new opt-ins, deprecations, changes in behaviour):** [CHANGES.md](CHANGES.md), newest first; read it every time the pin moves ([PORTING.md, "Staying current"](PORTING.md#10-staying-current)).
 - **Show a count on each tab of a selector bar ("Apps 27", "Components 1,284"):** [`segments::Segment::new(label).with_count(n)`](#widgets-mdshared-ui) with the `_with` forms of the bar's functions; the label is the tab's a11y name and `Segment::count_text()` its description.
 - **Draw a stock icon (settings gear, lock, shield, filter, pause, clock, drive, key, window, box, treemap, ...):** [`glyph` constants with `Painter::icon`](#widgets-mdshared-ui); the list is `glyph::ALL`, the TK-3 set is in [features/tk3-glyphs.md](features/tk3-glyphs.md).
 - **Open a context menu from the Menu key:** in a `host` window match [`Event::MenuKey`](#platform-mdshared-ui) (the hosted fields and `TextArea` already do it for their edit menu); with winit events of your own, `keys::opens_context_menu(&key, mods)` (the Menu key or Shift+F10) or `keys::is_menu_key(&key)`.
@@ -164,7 +166,7 @@ motion ([ANIMATION.md](ANIMATION.md)).
 - **Show the full text of a cut search result:** `mdshared-ui` `search::Search::cut`, `cut_tooltip` and `update_cut_tooltip`, with `tooltip::Tooltip` and `overlay::Bubble::tip_wrapped` ([feature](features/purge-tk23c-search-cut.md)).
 - **Align search result actions across groups:** `mdshared-ui` `search::Search::with_action_column(true)` reserves the Enter keycap column, places extra actions to the left, and follows the displayed order for Tab, Shift+Tab, arrow navigation and accessibility nodes ([feature](features/purge-tk23d-search-action-column.md)).
 - **Put a search in the window's title row, with a list of results under it that does not take the window (ranked and grouped results, actions on each row, a footer of keys, an empty state):** [`search::Search`](#widgets-mdshared-ui) with `Found`, `rank` and `draw_search`; `Search::input_event` in a `host` window; `a11y::search_list` for UIA. A press outside comes back `Outside`: the caller decides whether it goes on; with no results or empty state it is `Unused`. [features/purge-tk23-title-row-search.md](features/purge-tk23-title-row-search.md). The command palette is the modal one. Opt-in looks for Purge's mockup (all off by default): a 40 px pill field with room for keycaps (`FramedField::with_round_ends`, `with_trailing_room`), a shaded footer band (`Footer::shaded`), caps group headings (`Search::with_caps_headings`) ([features/purge-tk23b-search-looks.md](features/purge-tk23b-search-looks.md)).
-- **Host a window:** [`host`](#platform-mdshared-ui) (feature `host`, one window).
+- **Host a window:** [`host`](#platform-mdshared-ui) (feature `host`, one window); start from the example [`app_skeleton`](../crates/mdshared-ui/examples/app_skeleton.rs) and [PORTING.md](PORTING.md). On Linux turn on `host-shadow` too, and `client-margin` with the patched winit and softbuffer for rounded corners ([LINUX.md](LINUX.md)); without it the window has no shadow there. Turn on `a11y` for a shipped application.
 - **Run GTK3 on the host's UI thread:** `mdshared-ui` [`host::run_gtk`](#platform-mdshared-ui) (feature `host-gtk`, X11 and XWayland). [Feature notes](features/k3-host-gtk.md).
 - **Give back memory while the window is minimized or in the tray:** the [`host`](#platform-mdshared-ui)'s `Config::release_when_hidden`; with a loop of your own, [`Gfx::release_caches`](#painting-mdshared-ui-mdshared-text) and your own bitmap and surface.
 - **Show a context menu above a web view:** pass the same `submenu::Node` tree to `Cx::show_native_context_menu` on AppKit and the GTK X11 host. [Native context menus](features/k-native-menu.md).
