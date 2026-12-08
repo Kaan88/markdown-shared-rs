@@ -29,15 +29,32 @@ It is the guide. The other pages are the reference, read in this order as you ne
    mdshared-ui = { git = "https://github.com/Kaan88/markdown-shared-rs", rev = "<full sha>", features = ["host"] }
    mdshared-app = { git = "https://github.com/Kaan88/markdown-shared-rs", rev = "<full sha>" }
    mdshared-text = { git = "https://github.com/Kaan88/markdown-shared-rs", rev = "<full sha>" }
+
+   [features]
+   default = ["a11y"]
+   a11y = ["mdshared-ui/a11y"]
    ```
+
+   The `[features]` table is the application's own. Cargo features belong to each package: the
+   skeleton's `#[cfg(feature = "a11y")]` asks whether *your* package has `a11y` on, not
+   whether `mdshared-ui` has, so your package declares an `a11y` that turns the toolkit's on,
+   and turns it on by default. Listing `a11y` only in `mdshared-ui`'s `features = [...]` builds
+   the toolkit's tree but compiles the skeleton's accessibility out. The skeleton reaches
+   AccessKit through the toolkit's re-export (`use mdshared_ui::a11y::{self, accesskit}`), so you
+   add no `accesskit` dependency. An application that always ships accessibility may instead put
+   `"a11y"` in `mdshared-ui`'s `features` and delete the skeleton's `#[cfg(feature = "a11y")]`
+   lines; then it needs no `[features]` table for it.
 
 2. Copy [`crates/mdshared-ui/examples/app_skeleton.rs`](../crates/mdshared-ui/examples/app_skeleton.rs)
    into `src/main.rs`. It is the smallest whole application on the window host: a title row
-   with caption buttons, a push button, a worker thread, a named timer, accessibility. CI
-   compiles it, so it matches the API of the commit you pinned. Run it in this repository with
-   `cargo run -p mdshared-ui --features host --example app_skeleton`.
+   with caption buttons (left to the system on macOS, `chrome::NATIVE_FRAME`), a push button
+   that works from the pointer, the keyboard (Tab, Enter, Space, a focus ring) and a reader, a
+   worker thread, a named timer, accessibility. CI compiles it, so it matches the API of the
+   commit you pinned. Run it in this repository with
+   `cargo run -p mdshared-ui --features host,a11y --example app_skeleton`.
 3. Turn on the features your application needs from [the table](#features), at least
-   `host-shadow` if it ships on Linux, and `a11y`.
+   `host-shadow` if it ships on Linux (forwarded like `a11y` above, or named in
+   `mdshared-ui`'s `features` when no `cfg` of yours asks for it).
 4. For each thing the window must do, find its line in the
    ["I want to ..."](CATALOGUE.md#i-want-to-) index before writing it.
 5. Copy [the block for your AGENTS.md](#a-block-for-your-applications-agentsmd) into your
@@ -109,8 +126,13 @@ without its native children.
 
 ### Features
 
-Every feature is off by default, and turning one off removes its code and its dependencies
-from your binary. Turn on what the application uses and nothing else.
+Every feature in the table is off by default except `mdshared-app`'s `full`, which is on (and
+which `mdshared-ui` turns on for itself, so only an application without `mdshared-ui` can drop
+it, with `default-features = false`). Turning a feature off removes
+its code and its dependencies from your binary. Turn on what the application uses and nothing
+else. A feature your own code tests with `#[cfg(feature = "...")]` must be one your package
+declares and forwards (`a11y = ["mdshared-ui/a11y"]`, as in [In ten minutes](#in-ten-minutes));
+the toolkit's features are invisible to your `cfg`s.
 
 | Feature (crate) | Turn it on when | What it brings | Platforms |
 |---|---|---|---|
@@ -259,8 +281,9 @@ a port done.
 7. **Follow the system, from the start.** `Event::Theme`, `Event::Contrast` and `Event::Scale`
    come only on a change, never at start: read the theme (`platform::system_is_dark()`), the
    contrast (`cx.high_contrast()`) and the scale (`cx.scale()`) yourself when you make the
-   first palette. `Event::Theme { dark }` comes only where winit reports a change; on Linux the
-   setting is the portal's, which winit does not watch, so also give
+   first palette. `Event::Theme { dark }` comes only where winit reports a change (Windows and
+   macOS); on Linux, X11 and Wayland alike, it never comes: the setting is the portal's, which
+   winit does not watch, so also give
    `platform::watch_system_dark` a wake that sends your application a message, and read
    `system_is_dark()` again when it comes (`app_skeleton` does both). `Event::Contrast`
    (Windows) makes the tokens again (`tokens`); off Windows read
@@ -278,7 +301,10 @@ a port done.
     `MDSHARED_BACKGROUND=1`, so automated runs never take the user's keyboard or come in front.
 11. **Keep the window's place between runs yourself:** `window_state::capture` (on
     `WindowEvent::Moved` in `App::raw`, and on `Resize`), `window_state::restore` when starting;
-    `to_setting`/`from_setting` keep it in your settings. The host reduces no move event.
+    `to_setting`/`from_setting` keep it in your settings. The host reduces no move event. On
+    Wayland winit never sends `Moved` and a client is not told where its window is, so
+    `capture` answers `None` there: keep the value saved last, and let the compositor place the
+    window.
 12. **On Linux, turn on `host-shadow`** (and `client-margin` with the patches for rounded
     corners). A window without it has no shadow on any Linux desktop.
 13. **Do not copy the toolkit's code into the application.** If a widget almost fits, change it
@@ -449,15 +475,19 @@ accessibility adapter yet.
 
 - The window's shadow is a feature (`host-shadow`, and `client-margin` with the patches for
   rounded corners). The host's shadow has run only in a headless nested KWin; the `shadow`
-  module itself ran on KDE Plasma and sway; neither on GNOME. Maximized, tiled and fullscreen
-  windows are square with no margin. `MDSHARED_NO_SHADOW` or `MD_SHADOW=none` turns it off;
+  module itself ran on KDE Plasma and sway; neither on GNOME. On Wayland's client route,
+  maximized, tiled and fullscreen windows are square with no margin. On X11 the client route
+  runs only when forced (`MD_SHADOW=client`), and there the margin stays: a maximized or
+  fullscreen window is squared with its margin off screen, and a tiled one (which winit's X11
+  window does not report) keeps its round corners and draws its shadow over the neighbouring
+  tile. `MDSHARED_NO_SHADOW` or `MD_SHADOW=none` turns it off;
   `MDSHARED_SHADOW_LOG=1` prints the route taken.
 - On the client route, `App::raw`'s events and `Cx::window` are in surface coordinates (larger
   by the margin); everything the host itself gives you is in content coordinates.
 - `hide_window` does nothing on Wayland.
 - No accessibility adapter yet; the tree is still built.
 - The theme, contrast and reduced motion come from the settings portal on a helper thread.
-  winit sends no theme change there: use `platform::watch_system_dark` ([rule 7](#4-the-rules-every-application-keeps)).
+  winit sends no theme change there, on X11 or Wayland: use `platform::watch_system_dark` ([rule 7](#4-the-rules-every-application-keeps)).
 - A font must be installed (CI installs `fonts-dejavu-core`); `Config::fonts` draws with a
   fixed list of font files instead of the system's.
 - `Config::app_id` is the Wayland app id and the X11 class: it must match the desktop entry's
@@ -478,8 +508,9 @@ accessibility adapter yet.
    down what is missing. For each missing piece, decide with the owner: the toolkit (a pull
    request here, or a [ROADMAP](ROADMAP.md) row), or the application, if no other application
    could use it.
-3. **The skeleton.** `app_skeleton` with your title, size and app id; features on; it builds
-   and runs on each system you ship.
+3. **The skeleton.** `app_skeleton` with your title, size and app id; features on (your own
+   `a11y` forwarding to the toolkit's, [In ten minutes](#in-ten-minutes)); it builds and runs on
+   each system you ship, with and without your `a11y` if you keep the `cfg`s.
 4. **The main view**, its layout function and its models, drawn from them; then its input,
    keeping [the rules](#4-the-rules-every-application-keeps).
 5. **Menus, popups and dialogs**, each with the keyboard (focus scopes, Escape, the Menu key).
@@ -556,7 +587,8 @@ applications' own histories.
 - **The window's place.** The host reduces no move event, so three applications read
   `WindowEvent::Moved` in `App::raw` and saved the place themselves, and two more wrote their
   own placement code. Use `window_state` (`capture`, `to_setting`, `restore`) and read `Moved`
-  in `App::raw` until the toolkit has a helper ([ROADMAP](ROADMAP.md) W12).
+  in `App::raw` until the toolkit has a helper ([ROADMAP](ROADMAP.md) W12). `Moved` never comes
+  on Wayland, where the window has no place to save (rule 11).
 - **Dark title bar lost on Windows.** winit puts the system's app mode back on the DWM dark flag
   at every `WM_SETTINGCHANGE`; mdmail re-asserts it from a window subclass. If your title bar
   turns light after a settings change, that is why ([ROADMAP](ROADMAP.md) W14).

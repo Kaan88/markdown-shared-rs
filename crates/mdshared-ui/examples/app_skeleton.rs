@@ -7,12 +7,18 @@
 //! window's shadow (docs/LINUX.md).
 //!
 //! One window: a title row the user drags (a double click does what the system does there) with
-//! the three caption
-//! buttons, a push button that counts its clicks, a line of text a worker thread updates every
-//! second, and a named timer. It shows each rule an application keeps:
+//! the three caption buttons, a push button that counts its clicks, a line of text a worker
+//! thread updates every second, and a named timer. It shows each rule an application keeps:
 //!
 //! - the model is plain state, `draw` paints from it and changes nothing, and `event` changes
-//!   it and asks for a redraw of what changed (here, whole rows);
+//!   it and asks for a redraw of what changed;
+//! - on macOS ([`chrome::NATIVE_FRAME`]) the system draws the close, minimise and zoom buttons
+//!   at the row's left: the application draws and hit-tests no caption buttons there, asks for
+//!   no snap layouts, and starts its title after the system's buttons ([`chrome::TABS_LEFT`]);
+//! - the push button works from the keyboard too: Tab and Shift+Tab put the keyboard on it and
+//!   take it off (it is the window's one stop), Enter or Space presses it (a held key presses it
+//!   once), and the focus ring shows where the keyboard is. The pointer, the keys and an
+//!   assistive technology's Click all go through one function, `press_count`;
 //! - a press is remembered until its release, and given up on [`Event::PressLost`] (the window
 //!   lost the keyboard in the middle of it) without acting;
 //! - the light or dark palette is read at start and follows the system: [`Event::Theme`] where
@@ -21,17 +27,29 @@
 //! - a worker reaches the loop only through the [`host::Proxy`], with a message;
 //! - the `match` on [`Event`] ends with `_ => {}`: the enum is `non_exhaustive`.
 //!
-//! The text field, the menus, the settings form and the rest are in the other examples
-//! (`field_input`, `controls`, `settings_textfield`, `host`) and in docs/CATALOGUE.md.
+//! - with the `a11y` feature, the tree is built from the same model, answers the node that has
+//!   the keyboard, and takes the reader's Click and Focus on the button.
+//!
+//! **Copied into an application** (docs/PORTING.md, "In ten minutes"), `feature = "a11y"` below
+//! is the application's own feature, not the toolkit's: Cargo features belong to each package.
+//! The application declares one that turns on the toolkit's (`a11y = ["mdshared-ui/a11y"]`),
+//! and AccessKit is reached through the toolkit's re-export (`mdshared_ui::a11y::accesskit`), so
+//! the application needs no dependency of its own on it. An application that always ships
+//! accessibility can turn `mdshared-ui/a11y` on in its dependency line and drop the `cfg`s.
+//!
+//! The text field, the menus, the settings form, a focus order over many controls (`focus`) and
+//! the rest are in the other examples (`field_input`, `controls`, `settings_textfield`, `host`)
+//! and in docs/CATALOGUE.md.
 
 use std::time::Duration;
 
 #[cfg(feature = "a11y")]
-use mdshared_ui::a11y;
+use mdshared_ui::a11y::{self, accesskit};
 use mdshared_ui::chrome::{self, WinButton};
 use mdshared_ui::controls::button::{self, Kind, Look};
 use mdshared_ui::gfx::{Face, Painter, Rect};
 use mdshared_ui::host::{self, App, Button, Config, Cx, Event};
+use mdshared_ui::keys::KeyName;
 use mdshared_ui::theme::{DARK, LIGHT, Palette};
 use mdshared_ui::window;
 
@@ -57,6 +75,17 @@ const COUNT: Rect = Rect {
     w: 140.0,
     h: 32.0,
 };
+/// What a redraw of the push button covers: the button and its focus ring, which lies up to
+/// three px outside it (`focus::draw_ring`).
+fn count_area() -> Rect {
+    COUNT.inset(-4.0)
+}
+/// Where the title's text starts: after the system's buttons on macOS.
+const TITLE_X: f32 = if chrome::NATIVE_FRAME {
+    chrome::TABS_LEFT
+} else {
+    16.0
+};
 /// The line the worker's ticks are shown on.
 const STATUS: Rect = Rect {
     x: 24.0,
@@ -71,6 +100,8 @@ struct Skeleton {
     /// The target of the left press now held: acted on at its release, if the release lands
     /// on it, and dropped on `PressLost`.
     pressed: Option<Target>,
+    /// The keyboard is on the push button: Tab put it there, or a reader's Focus did.
+    count_focused: bool,
     clicks: u32,
     ticks: u32,
     /// `--seconds N`: when the window closes itself (a smoke run).
@@ -79,9 +110,12 @@ struct Skeleton {
 
 impl Skeleton {
     fn target(&self, w: f32, x: f32, y: f32) -> Option<Target> {
-        for b in [WinButton::Close, WinButton::Max, WinButton::Min] {
-            if caption(w, b).contains(x, y) {
-                return Some(Target::Caption(b));
+        // On macOS the system's buttons are at the row's left and take their own clicks.
+        if !chrome::NATIVE_FRAME {
+            for b in [WinButton::Close, WinButton::Max, WinButton::Min] {
+                if caption(w, b).contains(x, y) {
+                    return Some(Target::Caption(b));
+                }
             }
         }
         if COUNT.contains(x, y) {
@@ -98,8 +132,25 @@ impl Skeleton {
         let w = cx.size().0;
         match t {
             Some(Target::Caption(b)) => cx.request_redraw(caption(w, b)),
-            Some(Target::Count) => cx.request_redraw(COUNT),
+            Some(Target::Count) => cx.request_redraw(count_area()),
             Some(Target::Title) | None => {}
+        }
+    }
+
+    /// The push button was pressed: by the pointer's release on it, by Enter or Space while the
+    /// keyboard is on it, or by a reader's Click. One function, so the three cannot drift apart.
+    fn press_count(&mut self, cx: &mut Cx<'_, Msg>) {
+        self.clicks += 1;
+        cx.request_redraw(count_area());
+        cx.accessibility_changed();
+    }
+
+    /// Puts the keyboard on the push button (`true`) or takes it off.
+    fn focus_count(&mut self, cx: &mut Cx<'_, Msg>, on: bool) {
+        if self.count_focused != on {
+            self.count_focused = on;
+            cx.request_redraw(count_area());
+            cx.accessibility_changed();
         }
     }
 }
@@ -182,10 +233,7 @@ impl App for Skeleton {
                     Target::Caption(WinButton::Close) => cx.exit(),
                     Target::Caption(WinButton::Max) => cx.toggle_maximize(),
                     Target::Caption(WinButton::Min) => cx.minimize(),
-                    Target::Count => {
-                        self.clicks += 1;
-                        cx.accessibility_changed();
-                    }
+                    Target::Count => self.press_count(cx),
                     Target::Title => {}
                 }
             }
@@ -201,17 +249,29 @@ impl App for Skeleton {
                 cx.set_dark(dark);
                 cx.request_redraw_all();
             }
-            // The focus changes how the title row and the caption buttons look.
+            // The push button is the window's one Tab stop, so Tab and Shift+Tab both put the
+            // keyboard on it when it is elsewhere and take it off when it is there. With more
+            // controls, `focus::Focus` keeps the order (the `controls` example).
+            Event::Key(k) if k.name == Some(KeyName::Tab) && !k.mods.ctrl && !k.mods.alt => {
+                self.focus_count(cx, !self.count_focused);
+            }
+            // Enter or Space presses the button with the keyboard on it; a held key, once.
+            Event::Key(k)
+                if self.count_focused
+                    && !k.repeat
+                    && k.name.as_ref().is_some_and(|n| button::key(n, k.mods)) =>
+            {
+                self.press_count(cx);
+            }
+            // The focus changes how the title row, the caption buttons and the focus ring look.
             Event::Focus(_) => cx.request_redraw_all(),
             Event::CloseRequested => cx.exit(),
             #[cfg(feature = "a11y")]
-            Event::Action(req)
-                if req.action == accesskit::Action::Click
-                    && req.target_node == a11y::id("Count") =>
-            {
-                self.clicks += 1;
-                cx.request_redraw(COUNT);
-            }
+            Event::Action(req) => match a11y::request(req) {
+                a11y::Request::Click(n) if n == a11y::id("Count") => self.press_count(cx),
+                a11y::Request::Focus(n) if n == a11y::id("Count") => self.focus_count(cx, true),
+                _ => {}
+            },
             _ => {}
         }
     }
@@ -251,36 +311,41 @@ impl App for Skeleton {
         p.text(
             Face::Semibold,
             13.0,
-            16.0,
+            TITLE_X,
             title.cy(),
             cx.title(),
             ink,
             300.0,
         );
-        for b in [WinButton::Min, WinButton::Max, WinButton::Close] {
-            let t = Some(Target::Caption(b));
-            chrome::draw_win_button(
-                p,
-                &pal,
-                b,
-                caption(w, b),
-                cx.maximized(),
-                self.hover == t,
-                self.pressed == t,
-            );
+        // On macOS the system draws its own buttons, and there are no snap layouts.
+        if !chrome::NATIVE_FRAME {
+            for b in [WinButton::Min, WinButton::Max, WinButton::Close] {
+                let t = Some(Target::Caption(b));
+                chrome::draw_win_button(
+                    p,
+                    &pal,
+                    b,
+                    caption(w, b),
+                    cx.maximized(),
+                    self.hover == t,
+                    self.pressed == t,
+                );
+            }
+            // Windows 11's snap layouts over the maximize button, clear of the resize band.
+            let mut max = caption(w, WinButton::Max);
+            if !cx.maximized() {
+                max.y += window::EDGE;
+                max.h -= window::EDGE;
+            }
+            cx.set_maximize_button(Some(max));
         }
-        // Windows 11's snap layouts over the maximize button, clear of the resize band.
-        let mut max = caption(w, WinButton::Max);
-        if !cx.maximized() {
-            max.y += window::EDGE;
-            max.h -= window::EDGE;
-        }
-        cx.set_maximize_button(Some(max));
 
         let over = self.hover == Some(Target::Count);
         let look = Look {
             hovered: over,
             pressed: over && self.pressed == Some(Target::Count),
+            // The ring shows only while the window has the keyboard.
+            focused: self.count_focused && cx.focused(),
             ..Look::default()
         };
         let label = format!("Clicked {}", self.clicks);
@@ -306,7 +371,8 @@ impl App for Skeleton {
         tree.add(root, a11y::window(cx.title(), cx.scale(), vec![count]));
         let label = format!("Clicked {}", self.clicks);
         tree.add(count, a11y::button(&label, "Count", COUNT, false));
-        root
+        // The node that has the keyboard, or the root when nothing has it.
+        if self.count_focused { count } else { root }
     }
 }
 
@@ -323,6 +389,7 @@ fn main() {
         pal: if dark { DARK } else { LIGHT },
         hover: None,
         pressed: None,
+        count_focused: false,
         clicks: 0,
         ticks: 0,
         seconds,
