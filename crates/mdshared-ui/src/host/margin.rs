@@ -35,7 +35,8 @@ use crate::shadow::{Mode, takes_input};
 #[cfg(test)]
 use crate::shadow::{RouteKind, Session};
 
-use super::input::logical;
+use super::Button;
+use super::input::{Held, logical};
 
 /// The mode the host hands [`crate::shadow`]: `env` (normally [`Mode::from_env`]), except that a
 /// window managing native children may only use KWin's protocol, which draws outside the window
@@ -130,6 +131,48 @@ impl Inset {
         let s = f64::from(super::input::clean_scale(f64::from(scale)));
         let band = (f64::from(crate::shadow::RESIZE_BAND) * s).ceil() as u32;
         takes_input(x, y, surface.0, surface.1, self.m, band)
+    }
+}
+
+/// The presses the host dropped because the pointer was on the shadow's margin, past the resize
+/// band, where the window is not: the application was never told of them, so their releases are
+/// dropped too. One bit a button, so two buttons are kept apart.
+///
+/// A dropped press is kept until its release, even when the window loses the keyboard first:
+/// on X11 and Wayland the pointer grab that began with the press can still deliver the release
+/// after the focus has gone, and the application must not get a release it was never told the
+/// press of. A dropped press whose release never comes must not eat the release of a later
+/// press the application was told of, so a press that is not dropped forgets the dropped press
+/// of its own button.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct Swallowed(Held);
+
+impl Swallowed {
+    /// Whether the host drops a press (`pressed`) or release of `button`, and the record kept
+    /// for the release to come. `pointer_out` is whether the pointer is on the margin.
+    ///
+    /// A press on the margin is dropped and remembered. A press anywhere else is passed on (to
+    /// the application, or taken by the host for a resize from the edge) and forgets a dropped
+    /// press of the same button, whose release must then have been lost. A release is dropped
+    /// exactly when its button's press was, wherever the pointer is now; that forgets it. Every
+    /// other release is passed on, the margin included: a drag that began on the content ends
+    /// there.
+    pub(super) fn drops(&mut self, pointer_out: bool, pressed: bool, button: Button) -> bool {
+        match (pressed, pointer_out) {
+            (true, true) => {
+                self.0.press(button);
+                true
+            }
+            (true, false) => {
+                self.0.release(button);
+                false
+            }
+            (false, _) => {
+                let dropped = self.0.has(button);
+                self.0.release(button);
+                dropped
+            }
+        }
     }
 }
 

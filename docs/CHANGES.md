@@ -123,6 +123,10 @@ Not `#[deprecated]` but superseded (old entry points kept): the updater's unguar
 
 ## Changes
 
+### 2026-12-09
+
+- `<merge>` **mdshared-ui**: With `host-shadow` and `client-margin`, a press on the shadow's margin whose release never came no longer eats the release of the next real press of that button: the application gets that press's `Release`. [behaviour change: the click after a lost margin release now completes] [platform: Linux]
+
 ### 2026-12-08
 
 - `6aef65ec` #327 **mdshared-ui**: The window host can draw the Linux drop shadow and rounded corners itself. [opt-in: Cargo feature `host-shadow`; with `client-margin` too for rounded corners on any Wayland/X11] [platform: Linux] [features/w1b-host-linux-shadow.md](features/w1b-host-linux-shadow.md)

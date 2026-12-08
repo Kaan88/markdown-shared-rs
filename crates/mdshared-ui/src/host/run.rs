@@ -24,7 +24,7 @@ use super::frame::{
 use super::input::{
     Clicks, Held, button, clean_scale, click_slop, count_press, key, logical, wheel,
 };
-use super::margin::HostShadow;
+use super::margin::{HostShadow, Swallowed};
 use super::presents::{Presents, Sent};
 use super::timers::NamedTimers;
 use super::{App, Button, Config, Event, Proxy, Wake};
@@ -88,8 +88,9 @@ pub(super) struct Host<A: App> {
     /// The pointer is on the shadow's margin outside the window's resize band, where it does
     /// not count (Linux's client routes only; always false elsewhere).
     pointer_out: bool,
-    /// Presses ignored on the shadow's margin: their releases are ignored too.
-    swallowed: Held,
+    /// Presses ignored on the shadow's margin: their releases are ignored too, even after the
+    /// window lost the keyboard (the pointer grab can still deliver them then).
+    swallowed: Swallowed,
     clicks: Clicks,
     /// The buttons the application was told went down and not yet up: told lost
     /// ([`Event::PressLost`]) after a `Focus(false)`.
@@ -240,7 +241,7 @@ fn make_host<A: App>(
         pointer: (0.0, 0.0),
         pointer_seen: false,
         pointer_out: false,
-        swallowed: Held::default(),
+        swallowed: Swallowed::default(),
         clicks: Clicks::default(),
         held: Held::default(),
         release,
@@ -606,7 +607,11 @@ impl<A: App> Host<A> {
     }
 
     /// Tell the application once for each held press interrupted by focus loss or
-    /// native menu tracking. Clear the set before calling the application again.
+    /// native menu tracking. Clear the set before calling the application again. The presses
+    /// dropped on the shadow's margin are left alone: their releases may still come (X11's and
+    /// Wayland's pointer grab outlives the keyboard), and must still be dropped. One that never
+    /// comes is forgotten by the next press of its button that is passed on
+    /// ([`Swallowed::drops`]).
     fn tell_lost(&mut self, now: Instant) {
         for button in self.held.take() {
             self.call(now, |app, cx| app.event(cx, Event::PressLost { button }));
@@ -1224,24 +1229,16 @@ impl<A: App> Host<A> {
                 self.cursor.forget();
                 Event::PointerLeave
             }
+            // A press on the margin, or the release of one ([`Swallowed::drops`]). A press
+            // passed on (an edge resize included) forgets a dropped press of its button. A
+            // button the toolkit has no name for goes on to the next arm, which drops it.
             WindowEvent::MouseInput {
-                state: ElementState::Pressed,
-                button: b,
-                ..
-            } if self.pointer_out => {
-                if let Some(b) = button(b) {
-                    self.swallowed.press(b);
-                }
-                return None;
-            }
-            WindowEvent::MouseInput {
-                state: ElementState::Released,
-                button: b,
-                ..
-            } if button(b).is_some_and(|b| self.swallowed.has(b)) => {
-                if let Some(b) = button(b) {
-                    self.swallowed.release(b);
-                }
+                state, button: b, ..
+            } if button(b).is_some_and(|b| {
+                self.swallowed
+                    .drops(self.pointer_out, state.is_pressed(), b)
+            }) =>
+            {
                 return None;
             }
             WindowEvent::MouseWheel { .. } if self.pointer_out => return None,

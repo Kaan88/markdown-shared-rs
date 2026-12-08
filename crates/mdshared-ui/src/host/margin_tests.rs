@@ -267,3 +267,70 @@ fn a_window_made_transparent_without_a_shadow_is_still_written_opaque() {
     assert!(!s.wants_alpha(), "no alpha is asked of the surface");
     assert_eq!(s.inset(), Inset::default());
 }
+
+#[test]
+fn a_press_on_the_margin_and_its_release_are_both_dropped() {
+    let mut s = Swallowed::default();
+    assert!(s.drops(true, true, Button::Left), "the press");
+    assert!(s.drops(true, false, Button::Left), "its release");
+    assert_eq!(s, Swallowed::default(), "nothing is left remembered");
+    // The release is dropped wherever it comes, the content included.
+    assert!(s.drops(true, true, Button::Left));
+    assert!(s.drops(false, false, Button::Left));
+    assert!(
+        !s.drops(false, false, Button::Left),
+        "a second release goes on"
+    );
+}
+
+#[test]
+fn a_margin_press_whose_release_comes_after_the_focus_was_lost_has_its_release_dropped() {
+    // The keyboard goes between the press and the release; the host tells held presses lost
+    // and leaves the dropped ones alone. The pointer grab still delivers the release.
+    let mut s = Swallowed::default();
+    assert!(s.drops(true, true, Button::Left), "the press");
+    assert!(
+        s.drops(false, false, Button::Left),
+        "its late release, the pointer now on the content"
+    );
+    assert_eq!(s, Swallowed::default());
+    assert!(
+        !s.drops(false, true, Button::Left),
+        "the next click goes on"
+    );
+    assert!(!s.drops(false, false, Button::Left));
+}
+
+#[test]
+fn a_margin_press_whose_release_never_comes_leaves_a_later_click_on_the_content_whole() {
+    // The release was lost (the focus went and no grab delivered it).
+    let mut s = Swallowed::default();
+    assert!(s.drops(true, true, Button::Left));
+    assert!(!s.drops(false, true, Button::Left), "the press goes on");
+    assert!(!s.drops(false, false, Button::Left), "and its release");
+}
+
+#[test]
+fn a_press_on_the_content_released_on_the_margin_is_passed_on() {
+    let mut s = Swallowed::default();
+    assert!(!s.drops(false, true, Button::Left));
+    assert!(!s.drops(true, false, Button::Left));
+}
+
+#[test]
+fn two_buttons_are_kept_apart() {
+    let mut s = Swallowed::default();
+    assert!(s.drops(true, true, Button::Left), "left on the margin");
+    assert!(!s.drops(false, true, Button::Right), "right on the content");
+    assert!(
+        !s.drops(true, false, Button::Right),
+        "right's release goes on"
+    );
+    assert!(s.drops(false, false, Button::Left), "left's is dropped");
+
+    // Right on the content does not forget left's margin press.
+    assert!(s.drops(true, true, Button::Left));
+    assert!(!s.drops(false, true, Button::Right));
+    assert!(!s.drops(false, false, Button::Right));
+    assert!(s.drops(false, false, Button::Left));
+}
