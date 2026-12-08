@@ -4,18 +4,19 @@ set -eu
 # Run from the repository root, in a pull request: `check-changes-entry.sh <base commit>`, with
 # the pull request's description in the environment variable PR_BODY.
 #
-# A pull request that changes what the crates build (a crate's src/ or Cargo.toml) must either
+# A pull request that changes what the crates build (a crate's src/, Cargo.toml or build.rs, or
+# the root Cargo.toml, which sets the workspace's dependency versions and features) must either
 # add to docs/CHANGES.md, so applications learn of it when their pin moves, or say in its
 # description that no application can see it, with the words "No app-visible change". Tests,
-# benches and examples do not count as a change. The check cannot tell whether a change is
-# visible: it makes the author decide, so that it is not forgotten.
+# benches, examples and READMEs do not count as a change. The check cannot tell whether a
+# change is visible: it makes the author decide, so that it is not forgotten.
 base=${1:?usage: check-changes-entry.sh <base commit>}
 body=${PR_BODY-}
 
 changed=$(git diff --name-only "$base"...HEAD)
 
-code=$(grep -E '^crates/[^/]+/(src/|Cargo\.toml$)' <<< "$changed" \
-    | grep -Ev '(_tests\.rs|/tests\.rs)$|/tests/|/benches/|/examples/' || true)
+code=$(grep -E '^Cargo\.toml$|^crates/[^/]+/(src/|Cargo\.toml$|build\.rs$)' <<< "$changed" \
+    | grep -Ev '(_tests\.rs|/tests\.rs)$|/tests/|/benches/|/examples/|\.md$' || true)
 if [[ -z "$code" ]]; then
     exit 0
 fi

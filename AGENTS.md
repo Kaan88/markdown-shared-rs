@@ -78,14 +78,16 @@ cargo clippy --release -p mdshared-app --no-default-features --all-targets -- -D
 
 Run all ten before you say a code change is done. The Linux job also checks the host's shadow
 (`--features host-shadow`, clippy and `host::` tests); run those after a change to `host` on
-Linux. CI's Linux job also runs three scripts first,
-`bash .github/scripts/check-catalogue.sh`, `bash .github/scripts/check-unsafe.sh` (the
-`unsafe` rule below) and `bash .github/scripts/check-app-docs.sh` (every Cargo feature has a row
-in docs/PORTING.md's features table, every `#[deprecated]` function one in docs/CHANGES.md's
-deprecations table); run them from the repository root. A pull request also runs
-`changes-entry` (`.github/workflows/changes-entry.yml`): a change to a crate's `src/` or
-`Cargo.toml` (tests, benches and examples aside) fails it unless it adds to docs/CHANGES.md or
-its description says "No app-visible change". It ends with the engine's hook tests
+Linux. CI's Linux job also runs three scripts, from the repository root:
+`bash .github/scripts/check-catalogue.sh` and `bash .github/scripts/check-unsafe.sh` (the
+`unsafe` rule below) first, and after the toolchain `bash .github/scripts/check-app-docs.sh`
+(it needs cargo and jq: every Cargo feature, with its crate, has a row in docs/PORTING.md's
+features table, and every `#[deprecated]` function, named by its whole path, one in
+docs/CHANGES.md's deprecations table). A pull request also runs `changes-entry`
+(`.github/workflows/changes-entry.yml`): a change to a crate's `src/`, `Cargo.toml` or
+`build.rs`, or to the workspace's root `Cargo.toml` (tests, benches, examples and Markdown
+aside), fails it unless it adds to docs/CHANGES.md or its description says "No app-visible
+change". It ends with the engine's hook tests
 ([docs/CI.md](docs/CI.md)). Keep `host` without `a11y` for the host's
 non-accessibility build, and keep the preview server and no-defaults `mdshared-app` checks
 separate so the UI build cannot turn on `mdshared-app`'s default features. The Windows job also

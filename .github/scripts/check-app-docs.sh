@@ -3,29 +3,74 @@ set -eu
 
 # Run from the repository root. Keeps the two pages applications read in step with the code:
 # every Cargo feature of every crate has a row in docs/PORTING.md's features table, and every
-# `#[deprecated]` function has a row in docs/CHANGES.md's deprecations table, named as
-# `Type::function`. Anything missing is printed and the script fails.
-porting=docs/PORTING.md
-changes=docs/CHANGES.md
+# `#[deprecated]` function has a row in docs/CHANGES.md's deprecations table. Anything missing
+# or not understood is printed and the script fails.
+#
+# Needs cargo and jq (both are on the CI runner); without them it fails rather than pass.
+porting=${PORTING:-docs/PORTING.md}
+changes=${CHANGES:-docs/CHANGES.md}
 status=0
 
-# The features: the keys of each crate's [features] table, but `default`.
-for manifest in crates/*/Cargo.toml; do
-    while IFS= read -r feature; do
-        [[ -z "$feature" || "$feature" == default ]] && continue
-        if ! grep -Fq -- "| \`$feature\` (" "$porting"; then
-            printf '%s: no row for feature `%s` of %s in its features table\n' \
-                "$porting" "$feature" "$manifest" >&2
-            status=1
-        fi
-    done < <(awk '
-        { sub(/\r$/, "") }
-        /^\[features\]/ { on = 1; next }
-        /^\[/ { on = 0 }
-        on && /^[A-Za-z0-9_-]+[ \t]*=/ { sub(/[ \t]*=.*/, ""); print }
-    ' "$manifest")
+# ---------------------------------------------------------------------------------------------
+# The features. Cargo itself says what each crate's features are (`cargo metadata` reads quoted
+# and indented keys, which a text search misses). `default` is not a feature to turn on, so it
+# needs no row. An optional dependency that no feature names with `dep:` is a feature of its own
+# (cargo makes it one); it is listed by cargo too, so it needs a row like any other. A `dep:`
+# one is not, and cargo does not list it.
+for tool in cargo jq; do
+    if ! command -v "$tool" > /dev/null; then
+        printf 'check-app-docs.sh needs `%s` to read the crates'"'"' features, and it is not installed\n' \
+            "$tool" >&2
+        exit 1
+    fi
 done
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+# Cargo's warnings go to stderr, apart from the JSON; they are shown only if cargo fails.
+if ! metadata=$(cargo metadata --no-deps --format-version 1 2> "$tmp/cargo-stderr"); then
+    printf 'check-app-docs.sh: `cargo metadata` failed:\n%s\n' "$(cat "$tmp/cargo-stderr")" >&2
+    exit 1
+fi
+if ! features=$(jq -r '.packages[] | .name as $crate | .features | keys[]
+        | select(. != "default") | "\($crate)\t\(.)"' <<< "$metadata"); then
+    printf 'check-app-docs.sh: cannot read the features from `cargo metadata`\n' >&2
+    exit 1
+fi
 
+# The features table of the porting guide, as "crate<TAB>feature" lines, one per crate a row
+# names: a row's first cell is `name` (`crate`) or `name` (`crate`, default) or
+# `name` (`crate-a`, `crate-b`).
+if ! grep -qx '### Features' "$porting"; then
+    printf '%s: no "### Features" section\n' "$porting" >&2
+    exit 1
+fi
+documented=$(awk '
+    { sub(/\r$/, "") }
+    /^### Features$/ { on = 1; next }
+    on && /^#/ { exit }
+    on && /^\| `/ {
+        cell = $0
+        sub(/^\| */, "", cell)
+        sub(/ \|.*$/, "", cell)
+        if (!match(cell, /^`[^`]+`/)) next
+        name = substr(cell, 2, RLENGTH - 2)
+        rest = substr(cell, RLENGTH + 1)
+        while (match(rest, /`[^`]+`/)) {
+            printf "%s\t%s\n", substr(rest, RSTART + 1, RLENGTH - 2), name
+            rest = substr(rest, RSTART + RLENGTH)
+        }
+    }
+' "$porting")
+while IFS=$'\t' read -r crate feature; do
+    [[ -z "$crate" ]] && continue
+    if ! grep -Fxq -- "$crate"$'\t'"$feature" <<< "$documented"; then
+        printf '%s: no row for feature `%s` of `%s` in its features table\n' \
+            "$porting" "$feature" "$crate" >&2
+        status=1
+    fi
+done <<< "$features"
+
+# ---------------------------------------------------------------------------------------------
 # The deprecations section of the change log, alone.
 if ! table=$(awk '
     { sub(/\r$/, "") }
@@ -38,34 +83,183 @@ if ! table=$(awk '
     exit 1
 fi
 
-# Each deprecated function as Type::function: the `impl` it sits in, and the first `fn` after
-# the attribute. A free function is named by itself.
-while IFS=$'\t' read -r file item; do
-    if ! grep -Fq -- "$item\`" <<< "$table"; then
-        printf '%s: `%s` (%s) is deprecated but not in its deprecations table\n' \
-            "$changes" "$item" "$file" >&2
-        status=1
-    fi
-done < <(
-    for file in $(grep -rl --include='*.rs' '#\[deprecated' crates); do
-        awk -v file="$file" '
+# The names the table's rows give, from the backticked items of each row's first cell, less any
+# arguments: `textfield::TextField::press` or `Type::function(..)` both name Type::function.
+# A name may start with a module path, so a row matches an item when it is the item or ends
+# in `::item` (whole path segments, so `OtherType::old` is not `Type::old`). A free function,
+# which has no Type segment, matches only a row whose path is modules alone (lower-case
+# segments), so `m::TextField::press` is not the free function `press`.
+named=$(awk '
+    { sub(/\r$/, "") }
+    /^\| `/ {
+        cell = $0
+        sub(/^\| */, "", cell)
+        sub(/ \|.*$/, "", cell)
+        while (match(cell, /`[^`]+`/)) {
+            name = substr(cell, RSTART + 1, RLENGTH - 2)
+            sub(/\(.*$/, "", name)
+            print name
+            cell = substr(cell, RSTART + RLENGTH)
+        }
+    }
+' <<< "$table")
+
+# Each deprecated function as Type::function, read from the source. The owner is the `impl` or
+# `trait` block the function sits in, found by indentation (rustfmt is enforced, so a block
+# opened at some indent is closed by a line that is that indent and `}`). Generics are stripped
+# with their brackets balanced. A free function is named by itself. What is not understood
+# (a `#[deprecated]` on anything but a function, an owner of a shape the script does not read,
+# a deprecation inside `cfg_attr`) is printed as an error, never guessed.
+# The files that mention deprecation, then the awk's whole output for them in a file, so that
+# a failing awk stops the script instead of looking like "nothing deprecated".
+files=$(grep -rlE --include='*.rs' 'deprecated' crates | sort || true)
+items=$tmp/items
+: > "$items"
+    for file in $files; do
+        awk -v q="'" -v file="$file" '
             { sub(/\r$/, "") }
-            /^impl/ {
-                line = $0
-                sub(/^impl(<[^>]*>)?[ \t]+/, "", line)
-                sub(/^.*[ \t]for[ \t]+/, "", line)
-                sub(/[^A-Za-z0-9_].*$/, "", line)
-                type = line
+
+            # Remove every balanced <...> from s (a "->" is not a bracket).
+            function strip_generics(s,    out, depth, i, c, prev) {
+                out = ""; depth = 0; prev = ""
+                for (i = 1; i <= length(s); i++) {
+                    c = substr(s, i, 1)
+                    if (c == "<") depth++
+                    else if (c == ">" && prev != "-" && depth > 0) depth--
+                    else if (depth == 0) out = out c
+                    prev = c
+                }
+                return out
             }
-            /^}/ { type = "" }
-            /#\[deprecated/ { want = 1 }
-            want && match($0, /fn [A-Za-z0-9_]+/) {
-                name = substr($0, RSTART + 3, RLENGTH - 3)
-                printf "%s\t%s\n", file, (type == "" ? name : type "::" name)
+
+            # The owner name of an impl or trait header, or "" if the shape is not understood.
+            function owner_of(h,    s, kw) {
+                sub(/\{.*$/, "", h)
+                sub(/[ \t]+where[ \t].*$/, "", h)
+                sub(/[ \t]+where$/, "", h)
+                s = strip_generics(h)
+                sub(/^[ \t]*(pub(\([^)]*\))?[ \t]+)?(unsafe[ \t]+)?/, "", s)
+                if (s ~ /^trait[ \t]/) {
+                    sub(/^trait[ \t]+/, "", s)
+                    sub(/[^A-Za-z0-9_].*$/, "", s)
+                    return s
+                }
+                if (s !~ /^impl([ \t]|$)/) return ""
+                sub(/^impl[ \t]*/, "", s)
+                s = " " s " "
+                if (s ~ /[ \t]for[ \t]/) sub(/^.*[ \t]for[ \t]+/, "", s)
+                sub(/^[ \t]+/, "", s)
+                while (s ~ ("^(&|" q "[A-Za-z_]+[ \t]*|mut[ \t]+|dyn[ \t]+|const[ \t]+)"))
+                    sub("^(&|" q "[A-Za-z_]+[ \t]*|mut[ \t]+|dyn[ \t]+|const[ \t]+)", "", s)
+                if (s !~ /^[A-Za-z_]/) return ""
+                sub(/[^A-Za-z0-9_:].*$/, "", s)
+                sub(/^.*::/, "", s)
+                return s
+            }
+
+            function indent_of(s) { match(s, /^[ \t]*/); return substr(s, 1, RLENGTH) }
+            function err(msg) { printf "ERR\t%s:%d\t%s\n", file, NR, msg }
+
+            # A cfg_attr over several lines is read whole, to its closing "]".
+            in_cfg {
+                cfg = cfg " " $0
+                if ($0 ~ /\][ \t]*$/) {
+                    in_cfg = 0
+                    if (cfg ~ /deprecated/) err("deprecated inside cfg_attr")
+                }
+                next
+            }
+
+            # A header of an impl or trait that has not reached its "{" yet is joined to the
+            # following lines.
+            pending != "" {
+                header = header " " $0
+                if ($0 ~ /\{/) { pending = ""; open_owner(header, hindent, NR) }
+                next
+            }
+            function open_owner(h, ind, n,    o) {
+                if (h ~ /\{.*\}[ \t]*$/) return   # closes on its own line: no owner
+                o = owner_of(h)
+                depth_n++
+                ind_at[depth_n] = ind
+                own_at[depth_n] = (o == "" ? "?" : o)
+                if (o == "") bad_at[depth_n] = h
+                else bad_at[depth_n] = ""
+            }
+
+            # Close an owner: a line that is its indent and "}".
+            depth_n > 0 && $0 == ind_at[depth_n] "}" { depth_n--; next }
+
+            # An attribute still running over several lines.
+            in_attr { if ($0 ~ /\][ \t]*$/) in_attr = 0; next }
+
+            # After a #[deprecated]: skip comments, blank lines and other attributes, then the
+            # next line must be the function.
+            want {
+                if ($0 ~ /^[ \t]*$/ || $0 ~ /^[ \t]*\/\//) next
+                if ($0 ~ /^[ \t]*#!?\[/) { if ($0 !~ /\][ \t]*$/) in_attr = 1; next }
+                if (match($0, /^[ \t]*(pub(\([^)]*\))?[ \t]+)?((const|async|unsafe|default)[ \t]+)*(extern[ \t]+"[^"]*"[ \t]+)?fn[ \t]+[A-Za-z0-9_]+/)) {
+                    name = substr($0, RSTART, RLENGTH)
+                    sub(/^.*fn[ \t]+/, "", name)
+                    if (depth_n > 0 && own_at[depth_n] == "?")
+                        err("`" name "` sits in an impl or trait header the script cannot read: " bad_at[depth_n])
+                    else
+                        printf "ITEM\t%s\t%s\n", file, (depth_n > 0 ? own_at[depth_n] "::" name : name)
+                } else {
+                    err("#[deprecated] on something that is not a function (line " NR ": " $0 ")")
+                }
                 want = 0
+                next
             }
-        ' "$file"
+
+            /^[ \t]*#\[cfg_attr\(/ {
+                cfg = $0
+                if ($0 !~ /\][ \t]*$/) in_cfg = 1
+                else if (cfg ~ /deprecated/) err("deprecated inside cfg_attr")
+                next
+            }
+            /^[ \t]*#\[deprecated/ {
+                want = 1
+                if ($0 !~ /\][ \t]*$/) in_attr = 1
+                next
+            }
+
+            # An impl or trait header opens an owner, at its own indent.
+            /^[ \t]*(pub(\([^)]*\))?[ \t]+)?(unsafe[ \t]+)?(impl|trait)([ \t<]|$)/ {
+                if ($0 ~ /;[ \t]*$/) next
+                if ($0 ~ /\{/) open_owner($0, indent_of($0), NR)
+                else { pending = 1; header = $0; hindent = indent_of($0) }
+                next
+            }
+        ' "$file" >> "$items" || {
+            printf '%s: the script that reads the deprecations failed on this file\n' "$file" >&2
+            exit 1
+        }
     done
-)
+
+while IFS=$'\t' read -r kind file item; do
+    case "$kind" in
+        ERR)
+            printf '%s: unsupported: %s\n' "$file" "$item" >&2
+            status=1
+            ;;
+        ITEM)
+            ok=0
+            while IFS= read -r name; do
+                if [[ "$name" == "$item" ]] || { [[ "$name" == *"::$item" ]] \
+                    && { [[ "$item" == *::* ]] \
+                        || [[ "${name%"$item"}" =~ ^([a-z_][a-z0-9_]*::)*$ ]]; }; }; then
+                    ok=1
+                    break
+                fi
+            done <<< "$named"
+            if [[ $ok -eq 0 ]]; then
+                printf '%s: `%s` (%s) is deprecated but not in its deprecations table\n' \
+                    "$changes" "$item" "$file" >&2
+                status=1
+            fi
+            ;;
+    esac
+done < "$items"
 
 exit "$status"
