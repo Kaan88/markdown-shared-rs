@@ -72,7 +72,9 @@ cargo test --release -p mdshared-md-preview --features server
 cargo clippy --release -p mdshared-app --no-default-features --all-targets -- -D warnings
 ```
 
-Run all ten before you say a code change is done. CI's Linux job also runs two scripts first,
+Run all ten before you say a code change is done. The Linux job also checks the host's shadow
+(`--features host-shadow`, clippy and `host::` tests); run those after a change to `host` on
+Linux. CI's Linux job also runs two scripts first,
 `bash .github/scripts/check-catalogue.sh` and `bash .github/scripts/check-unsafe.sh` (the
 `unsafe` rule below); run them from the repository root. It ends with the engine's hook tests
 ([docs/CI.md](docs/CI.md)). Keep `host` without `a11y` for the host's

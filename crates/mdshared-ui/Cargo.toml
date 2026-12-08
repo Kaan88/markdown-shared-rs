@@ -168,6 +168,11 @@ a11y = ["dep:accesskit", "dep:accesskit_winit"]
 # is not built, and softbuffer is not a dependency. With `a11y` too, the host serves the
 # application's AccessKit tree to UI Automation.
 host = ["dep:softbuffer", "dep:objc2-core-foundation", "dep:block2", "objc2-app-kit/NSTrackingArea", "objc2-app-kit/NSWindow", "windows-sys/Win32_Storage_Xps", "windows-sys/Win32_UI_Input_Ime"]
+# The window host gives its window the Linux drop shadow and rounded corners (`shadow`): KWin's
+# protocol on KDE Wayland (square corners), and with `client-margin` too (and the patched winit
+# and softbuffer of docs/LINUX.md) the client-drawn margin with rounded corners. Off: the host
+# opens its window exactly as before. Nothing changes on Windows or macOS.
+host-shadow = ["host"]
 # Drive GTK3 and the X11 host on the same thread through `host::run_gtk` (Linux only).
 host-gtk = ["host", "dep:gtk", "dep:x11-dl", "dep:x11rb", "x11rb/dl-libxcb"]
 # A terminal's screen drawn into a rectangle: `termview` (roadmap T1), over `mdshared-term`'s

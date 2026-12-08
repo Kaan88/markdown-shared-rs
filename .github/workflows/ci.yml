@@ -57,6 +57,9 @@ jobs:
       # Keep the host and its examples covered without the accessibility integration.
       - run: cargo clippy --release -p mdshared-ui --all-targets --features host -- -D warnings
       - run: 'cargo test --release -p mdshared-ui --features host host::'
+      # The host's Linux shadow (KWin's route; `client-margin` needs the patched forks).
+      - run: cargo clippy --release -p mdshared-ui --all-targets --features host-shadow -- -D warnings
+      - run: 'cargo test --release -p mdshared-ui --features host-shadow host::'
       # Selecting UI and preview together would enable mdshared-app's defaults for preview.
       - run: cargo clippy --release -p mdshared-md-preview --features server --all-targets -- -D warnings
       - run: cargo test --release -p mdshared-md-preview --features server
