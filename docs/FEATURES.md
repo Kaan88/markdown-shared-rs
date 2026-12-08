@@ -216,6 +216,7 @@ requests adding different features do not touch the same lines.
 - [tk9-status-chip.md](features/tk9-status-chip.md): A status chip with a tone and a leading glyph for Purge's TK-9 (`controls::display::StatusBadge`)
 - [tokenfield.md](features/tokenfield.md): A token field, chips that take the keyboard inside a text field (`tokenfield`)
 - [tray-menu-reentry.md](features/tray-menu-reentry.md): The tray's window entered again while its menu is open
+- [tray-notify-bus-thread.md](features/tray-notify-bus-thread.md): The tray and the notifications off the caller's thread on Linux (`tray`, `notify`)
 - [tray-sturdier-windows.md](features/tray-sturdier-windows.md): A sturdier tray on Windows
 - [ts-comparison-sheet.md](features/ts-comparison-sheet.md): The text-sharpness comparison sheet (`examples/text_sheet.rs`, TS2 to TS6)
 - [ts6-directwrite.md](features/ts6-directwrite.md): Glyphs rasterised by DirectWrite on Windows, on by default (`mdshared_text::text`, TS6)

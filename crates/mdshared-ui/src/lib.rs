@@ -131,3 +131,5 @@ mod kfiles_tests;
 mod kmail_pin_tests;
 #[cfg(test)]
 mod specimen;
+#[cfg(all(test, target_os = "linux"))]
+mod testbus;
