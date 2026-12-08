@@ -581,8 +581,10 @@ The app pins are separate: mdmix's `g6-gui` pins `1d01634` (at `1605011` on `mai
 `010ac7e` (at `3c03960e`). None of those pins is inherited by the libraries in the table. The bump of mdhub to `7613c96` is open (mdhub#13); its rows above stay as they are until it merges.
 mdmix's bump of `g6-gui` and `g6-osaudio` to `6aef65e` is open too (mdmix#19, which also adds a Linux
 `amixer` backend to `g6-osaudio`, and in `g6-gui`'s own winit loop the Linux window shadow through
-`shadow::Shadow`: `prepare_corners`, `attach_corners` and `update` as the host calls them, KWin's route
-only, since it builds without `client-margin`); mdmix's rows stay as they are until it merges. Barbican, now [mdmail](https://github.com/Kaan88/mdmail), has no separate Rust library or
+`shadow::Shadow` on the client margin: `client-margin` on Linux with the patched winit `89ace86` and
+softbuffer `dd18fec`, `prepare_corners`, `attach_corners`, `set_min_content_size`, `update`,
+`paint_frame` and `paint_corners` as the host calls them, rounded by its "Window corners" setting);
+mdmix's rows stay as they are until it merges. Barbican, now [mdmail](https://github.com/Kaan88/mdmail), has no separate Rust library or
 toolkit pin on the `main` surveyed. [Sözlük](https://github.com/Kaan88/tdk-sozluk-rs), an app with
 no reusable crate, pins `c32a2928d37fe5d26a647ceeec9dc9712ca694d4` on its `main`
 ([`7a5d8e7`](https://github.com/Kaan88/tdk-sozluk-rs/commit/7a5d8e7ae22110b233367f49cfe532f7dc637084), where its speaker became `glyph::SPEAKER`).
