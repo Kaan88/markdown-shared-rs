@@ -24,6 +24,7 @@ use super::frame::{
 use super::input::{
     Clicks, Held, button, clean_scale, click_slop, count_press, key, logical, wheel,
 };
+use super::margin::HostShadow;
 use super::presents::{Presents, Sent};
 use super::timers::NamedTimers;
 use super::{App, Button, Config, Event, Proxy, Wake};
@@ -40,9 +41,22 @@ use crate::{chrome, platform, snap, window};
 struct Win {
     window: Rc<Window>,
     surface: softbuffer::Surface<Rc<Window>, Rc<Window>>,
+    /// The content, device px: the window the person sees. The surface is larger by the
+    /// shadow's margin on Linux's client routes ([`HostShadow`]), the same size everywhere else.
     bmp: Bitmap,
+    /// The Linux shadow and rounded corners (feature `host-shadow`); nothing elsewhere.
+    shadow: HostShadow,
     #[cfg(all(feature = "a11y", windows))]
     adapter: accesskit_winit::Adapter,
+}
+
+impl Win {
+    /// The content's size, device px: the surface's (`inner_size`) less the shadow's margin.
+    /// Zero on a side when the surface is (minimized).
+    fn content_size(&self) -> (u32, u32) {
+        let s = self.window.inner_size();
+        self.shadow.inset().content((s.width, s.height))
+    }
 }
 
 pub(super) struct Host<A: App> {
@@ -71,6 +85,11 @@ pub(super) struct Host<A: App> {
     /// The pointer has been over the window since it last left: until then `pointer` is not
     /// where it is, and no resize cursor is shown for it.
     pointer_seen: bool,
+    /// The pointer is on the shadow's margin outside the window's resize band, where it does
+    /// not count (Linux's client routes only; always false elsewhere).
+    pointer_out: bool,
+    /// Presses ignored on the shadow's margin: their releases are ignored too.
+    swallowed: Held,
     clicks: Clicks,
     /// The buttons the application was told went down and not yet up: told lost
     /// ([`Event::PressLost`]) after a `Focus(false)`.
@@ -220,6 +239,8 @@ fn make_host<A: App>(
         frost: Frost::default(),
         pointer: (0.0, 0.0),
         pointer_seen: false,
+        pointer_out: false,
+        swallowed: Held::default(),
         clicks: Clicks::default(),
         held: Held::default(),
         release,
@@ -543,6 +564,8 @@ impl<A: App> Host<A> {
         let was = self.st.focused;
         let assumed = assume_active || was;
         self.st.focused = assumed;
+        // The shadow is attached as for an active window: drawn as this frame is.
+        self.sync_shadow(assumed);
         self.st.damage.all();
         self.frame(now);
         if first {
@@ -558,6 +581,7 @@ impl<A: App> Host<A> {
             return;
         };
         let has = win.window.has_focus();
+        self.sync_shadow(has);
         if assume_active {
             self.st.focused = has;
             if has != assumed {
@@ -605,6 +629,19 @@ impl<A: App> Host<A> {
         }
         if !focused {
             self.cursor.forget();
+        }
+        // The shadow is lighter behind a window without the keyboard.
+        self.sync_shadow(focused);
+    }
+
+    /// Brings the Linux shadow in line with the window (`active`: the window has the keyboard);
+    /// when what it draws changed, everything is drawn again. Nothing without it.
+    fn sync_shadow(&mut self, active: bool) {
+        let Some(win) = self.win.as_mut() else {
+            return;
+        };
+        if win.shadow.update(&win.window, active) {
+            self.st.damage.all();
         }
     }
 
@@ -658,7 +695,9 @@ impl<A: App> Host<A> {
         self.repaint_released_covers();
         self.sync_cursor();
         if let Some(win) = self.win.as_ref() {
-            self.st.ime.sync(&win.window, self.st.scale);
+            self.st
+                .ime
+                .sync(&win.window, self.st.scale, win.shadow.inset().m);
         }
         if let Some(win) = self.win.as_ref()
             && self.snap_sent != Some(self.st.snap)
@@ -681,13 +720,18 @@ impl<A: App> Host<A> {
                     return None;
                 }
                 let win = self.win.as_ref()?;
-                let size = win.window.inner_size();
-                let client = (size.width, size.height);
+                let client = win.content_size();
                 (client == (win.bmp.width, win.bmp.height)).then_some(client)
             },
         );
         if let (Some(area), Some(win)) = (area, self.win.as_mut()) {
-            let _ = present(&mut win.surface, &win.bmp, &[area], self.frost.key());
+            let _ = present(
+                &mut win.surface,
+                &win.bmp,
+                &[area],
+                self.frost.key(),
+                &mut win.shadow,
+            );
         }
     }
 
@@ -781,17 +825,18 @@ impl<A: App> Host<A> {
         };
         let w = &win.window;
         self.st.scale = clean_scale(w.scale_factor());
-        let s = w.inner_size();
+        // The content's size: what the application lays out in, the shadow's margin left out.
+        let (sw, sh) = win.content_size();
         if self
             .st
             .vis
-            .set_minimized(minimized((s.width, s.height), w.is_minimized()))
+            .set_minimized(minimized((sw, sh), w.is_minimized()))
         {
             // Seen again after being minimized.
             self.st.damage.all();
         }
-        if s.width > 0 && s.height > 0 {
-            self.st.size = logical(f64::from(s.width), f64::from(s.height), self.st.scale);
+        if sw > 0 && sh > 0 {
+            self.st.size = logical(f64::from(sw), f64::from(sh), self.st.scale);
         }
         self.st.maximized = w.is_maximized();
         if let Some(mhz) = w
@@ -857,8 +902,8 @@ impl<A: App> Host<A> {
         let Some(win) = self.win.as_mut() else {
             return;
         };
-        let s = win.window.inner_size();
-        let (w, h) = (s.width.max(1), s.height.max(1));
+        let s = win.content_size();
+        let (w, h) = (s.0.max(1), s.1.max(1));
         if win.bmp.width != w || win.bmp.height != h {
             self.st.children.cancel_covers();
             let _ = self.st.children.take_cover_damage();
@@ -899,6 +944,7 @@ impl<A: App> Host<A> {
             window,
             bmp,
             surface,
+            shadow,
             ..
         } = win;
         let (app, gfx, anim, timers, proxy) = (
@@ -973,7 +1019,7 @@ impl<A: App> Host<A> {
             },
             |st, plan, bmp| revealed.set(st.children.reveal(plan, bmp, key.as_ref())),
             |st, plan| st.children.apply_plan(plan),
-            |bmp| present(surface, bmp, presented, key.as_ref()),
+            |bmp| present(surface, bmp, presented, key.as_ref(), shadow),
         );
         self.sync_window();
         // Asked for before the frame (and kept for it by `after`), or said during it: the tree
@@ -1004,7 +1050,13 @@ impl<A: App> Host<A> {
             return;
         };
         let (w, h) = (win.bmp.width, win.bmp.height);
-        let sent = present(&mut win.surface, &win.bmp, &[(0, 0, w, h)], key.as_ref());
+        let sent = present(
+            &mut win.surface,
+            &win.bmp,
+            &[(0, 0, w, h)],
+            key.as_ref(),
+            &mut win.shadow,
+        );
         let id = self.st.presents.drawn();
         self.report(id, sent, None, true, now);
     }
@@ -1034,9 +1086,9 @@ impl<A: App> Host<A> {
                 if self.st.vis.hidden() {
                     return None;
                 }
-                let s = window.inner_size();
+                let content = self.win.as_ref().map(Win::content_size);
                 let bmp = self.win.as_ref().map(|w| (w.bmp.width, w.bmp.height));
-                if expose && bmp != Some((s.width, s.height)) {
+                if expose && bmp != content {
                     self.st.damage.all();
                 }
                 self.frame(now);
@@ -1046,6 +1098,9 @@ impl<A: App> Host<A> {
                 return None;
             }
             WindowEvent::Resized(_) => {
+                // A maximize, a restore or a tile arrives as a resize: the margin first, so the
+                // size read next is the content's.
+                self.sync_shadow(self.st.focused);
                 self.read_window();
                 #[cfg(target_os = "macos")]
                 self.st.children.resize_appkit();
@@ -1069,6 +1124,7 @@ impl<A: App> Host<A> {
                 Event::Resize { w, h }
             }
             WindowEvent::ScaleFactorChanged { .. } => {
+                self.sync_shadow(self.st.focused);
                 self.read_window();
                 self.st.damage.all();
                 self.st.children.rescale();
@@ -1136,16 +1192,59 @@ impl<A: App> Host<A> {
                 Event::Modifiers(mods)
             }
             WindowEvent::CursorMoved { position, .. } => {
-                self.pointer = logical(position.x, position.y, scale);
+                let (inset, surface) = self.win.as_ref().map_or_else(Default::default, |w| {
+                    let s = w.window.inner_size();
+                    (w.shadow.inset(), (s.width, s.height))
+                });
+                // On the shadow's margin, past the resize band: the window is not there (the
+                // compositor lets such presses through to what is behind). A drag keeps going.
+                // Moving out onto it is leaving the window, for hover states.
+                let out =
+                    !self.held.any() && !inset.takes_input(position.x, position.y, surface, scale);
+                let was_out = std::mem::replace(&mut self.pointer_out, out);
+                if out {
+                    if !was_out && self.pointer_seen {
+                        self.pointer_seen = false;
+                        self.cursor.forget();
+                        return Some(Event::PointerLeave);
+                    }
+                    return None;
+                }
+                self.pointer = inset.pointer(position.x, position.y, scale);
                 self.pointer_seen = true;
                 let (x, y) = self.pointer;
                 Event::PointerMove { x, y }
             }
             WindowEvent::CursorLeft { .. } => {
                 self.pointer_seen = false;
+                if std::mem::take(&mut self.pointer_out) {
+                    // Moving onto the margin already said PointerLeave.
+                    return None;
+                }
                 self.cursor.forget();
                 Event::PointerLeave
             }
+            WindowEvent::MouseInput {
+                state: ElementState::Pressed,
+                button: b,
+                ..
+            } if self.pointer_out => {
+                if let Some(b) = button(b) {
+                    self.swallowed.press(b);
+                }
+                return None;
+            }
+            WindowEvent::MouseInput {
+                state: ElementState::Released,
+                button: b,
+                ..
+            } if button(b).is_some_and(|b| self.swallowed.has(b)) => {
+                if let Some(b) = button(b) {
+                    self.swallowed.release(b);
+                }
+                return None;
+            }
+            WindowEvent::MouseWheel { .. } if self.pointer_out => return None,
             WindowEvent::MouseInput {
                 state, button: b, ..
             } => {
@@ -1256,6 +1355,9 @@ impl<A: App> ApplicationHandler<Wake<A::Message>> for Host<A> {
             attrs = attrs.with_undecorated_shadow(true);
         }
         let attrs = window::identify(attrs, &c.app_id, c.icon_png);
+        // Linux with `host-shadow`: transparent and grown by the margin on the client route.
+        let attrs = HostShadow::prepare(attrs, c.corners, c.native_children, el);
+        let transparent = attrs.transparent;
         // Shown, the window is activated (winit's `with_active`, true unless set): the first
         // frame is drawn as it will be seen, focused, so the chrome does not flip at launch.
         let will_be_active = attrs.active;
@@ -1269,6 +1371,13 @@ impl<A: App> ApplicationHandler<Wake<A::Message>> for Host<A> {
         };
         window::created(&window);
         style(&window, self.st.dark, self.st.corners);
+        let shadow = HostShadow::attach(
+            &window,
+            self.config.corners,
+            self.config.native_children,
+            self.config.min_size,
+            transparent,
+        );
         // Before the first show: behind the foreground window, and never activated by a press.
         #[cfg(windows)]
         if self.st.background
@@ -1295,7 +1404,8 @@ impl<A: App> ApplicationHandler<Wake<A::Message>> for Host<A> {
         );
         let surface = softbuffer::Context::new(window.clone())
             .and_then(|context| softbuffer::Surface::new(&context, window.clone()));
-        let surface = match surface {
+        #[allow(unused_mut)]
+        let mut surface = match surface {
             Ok(s) => s,
             Err(e) => {
                 eprintln!("mdshared-ui host: no surface: {e}");
@@ -1303,6 +1413,17 @@ impl<A: App> ApplicationHandler<Wake<A::Message>> for Host<A> {
                 return;
             }
         };
+        // The client routes need an alpha channel: the patched softbuffer's call (docs/LINUX.md).
+        #[cfg(all(
+            target_os = "linux",
+            feature = "host-shadow",
+            feature = "client-margin"
+        ))]
+        surface.set_premultiplied_alpha(shadow.wants_alpha());
+        #[cfg(all(target_os = "linux", feature = "host-shadow"))]
+        if std::env::var_os("MDSHARED_SHADOW_LOG").is_some() {
+            eprintln!("mdshared-ui host: shadow route {:?}", shadow.kind());
+        }
         self.st.children.attach(&*window);
         #[cfg(all(target_os = "linux", feature = "host-gtk"))]
         if self.use_gtk {
@@ -1315,6 +1436,7 @@ impl<A: App> ApplicationHandler<Wake<A::Message>> for Host<A> {
             window: window.clone(),
             surface,
             bmp: Bitmap::new(1, 1),
+            shadow,
             #[cfg(all(feature = "a11y", windows))]
             adapter,
         });

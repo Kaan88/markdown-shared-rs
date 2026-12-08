@@ -69,6 +69,22 @@
 //! The tray icon that would bring it back is the application's to add ([`crate::tray`]); the
 //! host provides no icon of its own.
 //!
+//! **The Linux shadow** (feature `host-shadow`). The host gives its window the drop shadow and
+//! the rounded corners of [`shadow`](crate::shadow), following that module's steps, so the
+//! application turns features on and writes nothing. Without `client-margin` KDE on Wayland gets
+//! KWin's shadow (square corners) and other desktops none; with `client-margin` and the patched
+//! winit and softbuffer (`docs/LINUX.md`) the window is drawn inside a transparent margin that
+//! holds the shadow, its corners cut to [`Config::corners`]. Maximized, tiled and fullscreen it
+//! is square with no margin on Wayland; on X11 (the client route only when forced with
+//! `MD_SHADOW=client`) it is square but the margin stays, off screen. `MD_SHADOW` picks a route
+//! and `MDSHARED_NO_SHADOW` turns it off, as for every window of the toolkit; a window with
+//! [`Config::native_children`] takes KWin's route only. Every size, position, damage rectangle
+//! and accessibility bound the host gives the application is the window's own (the content),
+//! never the larger surface. Not so what winit gives directly: on a client route the events of
+//! [`App::raw`] and the window of [`Cx::window`] are in surface coordinates (larger by the margin
+//! on every side, positions moved by it), so touch or pen read from `App::raw` is off by the
+//! margin there.
+//!
 //! **Native children** (opt-in). [`Config::native_children`] enables management on Windows
 //! and macOS. Use [`Cx::register_child`] for a Win32 child and `Cx::register_appkit_child`
 //! for a borrowed AppKit view. Give their layout slots to [`Cx::place_child`] in `draw`.
@@ -126,17 +142,21 @@
 //! ScrollIntoView) is [`Event::Action`]. Elsewhere there is no adapter yet and the nodes are
 //! not asked for.
 //!
-//! Deliberately not here: tabs and several windows (Purge's scope: one window); the
-//! client-drawn shadow of Linux ([`shadow`](crate::shadow)) and the rounded corners it cuts,
-//! which mdview wires itself; a backdrop off Windows (above); the window's place and size kept
+//! Deliberately not here: tabs and several windows (Purge's scope: one window); the Linux
+//! shadow without the feature `host-shadow` (above; an application that draws its own window,
+//! as mdview does, wires [`shadow`](crate::shadow) itself); a client margin around native
+//! children; an accessibility adapter on Linux, which would have to add the margin to the
+//! content's bounds; a backdrop off Windows (above); the window's place and size kept
 //! between runs ([`window_state`](crate::window_state) is the application's to call); a menu
 //! bar, a tray, a file drop, touch, pinch and pen, and key releases, none of which is reduced
 //! to an [`Event`] (an application that needs one reads winit's own in [`App::raw`]); a GPU.
 //! Tested: everything pure (the damage's pieces and their device rectangles, the deadlines, the
 //! named timers, the covered, minimized and application-hidden window, the click count, the
-//! reduction of events) in `host_tests.rs` and `timers_tests.rs`; the window parts by the
+//! reduction of events, the shadow's route and its content and surface coordinates) in
+//! `host_tests.rs`, `timers_tests.rs` and `host/margin_tests.rs`; the window parts by the
 //! examples `host` and `host_regions`, compiled and run headless for a few seconds on Windows,
-//! not seen by a person; Linux and macOS only compiled.
+//! not seen by a person; the Linux shadow by the example `host` in a headless nested KWin
+//! (`kwin_wayland --virtual`), both routes, not seen by a person; macOS only compiled.
 //!
 //! **Presents.** After every frame the host tells the application how the present went:
 //! [`App::presented`] gets a [`Presented`] (the frame's number, success or the failure's text,
@@ -146,7 +166,7 @@
 //! reported (see `docs/features/host-present-result.md`).
 //!
 //! The parts: `cx` (what the application may ask), `input` (winit's input reduced), `frame`
-//! (the damage, the deadlines, the present), `presents` (the frame counter and the report),
+//! (the damage, the deadlines, the present), `margin` (the Linux shadow, content and surface), `presents` (the frame counter and the report),
 //! `timers` (the named timers) and `run` (the loop).
 
 use std::time::Instant;
@@ -169,6 +189,7 @@ mod frame;
 mod gtk_loop;
 mod ime;
 mod input;
+mod margin;
 mod native_menu;
 mod presents;
 mod run;
@@ -555,7 +576,10 @@ impl Config {
     }
 
     /// The window's corners on Windows 11
-    /// ([`corners::set_window_corners`](crate::corners::set_window_corners)).
+    /// ([`corners::set_window_corners`](crate::corners::set_window_corners)), and on Linux with
+    /// the features `host-shadow` and `client-margin` (see the module's "The Linux shadow").
+    /// Anything but [`Corners::Square`] makes KDE take the client margin there, which can cut
+    /// them; square keeps KWin's shadow protocol.
     pub fn corners(mut self, corners: Corners) -> Config {
         self.corners = corners;
         self

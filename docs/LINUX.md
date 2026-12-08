@@ -279,6 +279,47 @@ patches leaves the feature and the `[patch]` out; the same source then falls bac
 8. **Sizes you request** (`request_inner_size`) are surface sizes on Wayland: add `2 * margin /
    scale` logical px.
 
+### In a window of the host (`mdshared_ui::host`, feature `host-shadow`)
+
+The window host does every step above itself (`host/margin.rs`); the application changes no
+code. What it turns on:
+
+| Wanted | In the application's `Cargo.toml` | Result |
+|---|---|---|
+| KDE shadow only | `mdshared-ui = { ..., features = ["host-shadow"] }` | KWin's protocol on KDE Wayland, square corners; nothing on other desktops or X11 |
+| Shadow and rounded corners everywhere on Wayland | `features = ["host-shadow", "client-margin"]` and the two `[patch.crates-io]` lines of "Enabling it in an app" in the workspace root | the client margin with the corners of `Config::corners` (default round), on KDE too; `Config::corners(Corners::Square)` keeps KWin's protocol on KDE |
+
+The `[patch]` is required with `client-margin`: the feature calls `set_content_margin` (winit fork)
+and `set_premultiplied_alpha` (softbuffer fork), which stock crates lack, so a build without the
+patches fails to compile rather than run without a shadow. Without `host-shadow` the host opens
+its window exactly as before.
+
+What the host does: `Shadow::prepare_corners(attrs, mode, config.corners)` before
+`create_window`, `attach_corners` after it, `set_min_content_size` with `Config::min_size`,
+`update` on `Resized`, `ScaleFactorChanged` and `Focused` (everything is redrawn when it says so),
+`set_premultiplied_alpha(wants_alpha())` on the surface; each present sizes the buffer to the
+surface, copies the content to the margin's offset with alpha 0xFF, calls `paint_frame` with the
+buffer's age (the whole surface is damaged when it painted) and `paint_corners` with the
+rectangles copied. The host's bitmap, damage, pointer, resize band, `Event::Resize`,
+`Cx::size`, the accessibility bounds and the input method's caret are all content coordinates:
+the pointer is moved back by the margin (the host's `Inset::pointer`, which is `to_content` then
+logical px), the caret area out by it, and a pointer on
+the margin outside the resize band is ignored unless a button is held (moving onto it is a
+`PointerLeave`, and the release of a press ignored there is ignored too). Only what winit
+hands over directly stays in surface coordinates: `App::raw`'s events and `Cx::window()`. `mode`
+is
+`Mode::from_env()` (`MD_SHADOW`), except that a window with `Config::native_children` takes KWin's
+route only, since its children are placed in content coordinates. `MDSHARED_NO_SHADOW=1` turns it
+off; `MDSHARED_SHADOW_LOG=1` prints the route taken (`"client"`, `"client-x11"`, `"kwin"` or `""`).
+
+Run 2026-12-08 on this machine (CachyOS), headless: `examples/host --cycle` inside
+`kwin_wayland --virtual` on a session bus of its own, with `MDSHARED_SHADOW_LOG=1`. Stock crates
+and `host-shadow`: route `kwin`, content 720x420, maximize 1280x800, restore 720x420, no failed
+present. `host-shadow,client-margin` with the two patches: route `client`, the same content sizes
+(the surface 72 px larger each way while restored), maximize with no margin, no failed present.
+Not seen by a person (no screenshot of the nested compositor was taken), and not run on the real
+desktop, GNOME, sway, X11 or at a fractional scale.
+
 The shadow's logical reach is 36 px (`EXTENT`); the margin in device px is `ceil(36 * scale)`. At
 fractional scales it is whole for 1.25, 1.5 and 1.75 (45, 54, 63); at others the content edge
 falls between device pixels and blurs by under half a pixel.
