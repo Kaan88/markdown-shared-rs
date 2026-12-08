@@ -289,10 +289,13 @@ impl Frame {
             .map(|(slot, visibility)| (slot, visibility, false)));
     }
 
-    #[cfg(target_os = "macos")]
+    /// The parent moved under the child: forget the applied placement (a hidden child stays
+    /// hidden) and queue the last slot again, so the next plan applies it anew.
+    #[cfg(any(target_os = "macos", all(target_os = "linux", feature = "host-gtk")))]
     pub(crate) fn parent_changed(&mut self) {
-        // The same backing-pixel rectangle can move in points when the backing scale or
-        // an unflipped parent's height changes.
+        // macOS: the same backing-pixel rectangle can move in points when the backing scale or
+        // an unflipped parent's height changes. X11: the shadow's margin, the content's size
+        // or its corners changed, which move or cut the child inside the surface.
         if self.applied != Some(Placement::Hidden) {
             self.applied = None;
         }

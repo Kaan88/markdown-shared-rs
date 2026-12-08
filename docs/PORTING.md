@@ -139,7 +139,7 @@ the toolkit's features are invisible to your `cfg`s.
 | `host` (`mdshared-ui`) | The application is one window on the toolkit's loop. | `host::run`, `App`, `Cx`, `Event`, `Config`; softbuffer | all |
 | `a11y` (`mdshared-ui`) | Always, for a shipped application. | `a11y::*` (an AccessKit tree from the widgets' models) and, with `host`, `App::accessibility` served to UI Automation | the tree everywhere; the adapter on Windows only |
 | `host-shadow` (`mdshared-ui`) | The application ships on Linux. | The host gives its window the drop shadow (KWin's protocol on KDE Wayland, square corners) | Linux; nothing changes elsewhere |
-| `client-margin` (`mdshared-ui`) | With `host-shadow`, for the shadow and rounded corners on every Wayland desktop (and X11 when forced). Needs the two patches below. | The client-drawn margin; `x11rb` | Linux |
+| `client-margin` (`mdshared-ui`) | With `host-shadow`, for the shadow and rounded corners on every Wayland desktop (and X11 when forced, or for a `host-gtk` window with X11 children on a compositing window manager such as KWin on XWayland). Needs the two patches below. | The client-drawn margin; `x11rb` | Linux |
 | `host-gtk` (`mdshared-ui`) | GTK3 must run on the host's thread (a WebKitGTK child). | `host::run_gtk`, X11 children (`Cx::create_x11_child_container`) | Linux, X11 and XWayland |
 | `notify` (`mdshared-ui`) | The application sends system notifications. | `notify::Notifier` (toasts under an AppUserModelID on Windows, the notification server on Linux) | Windows, Linux |
 | `media-session` (`mdshared-ui`) | It plays media and should answer media keys and show what is playing. | `media_session::MediaSession` (SMTC, MPRIS) | Windows, Linux |
@@ -498,7 +498,12 @@ accessibility adapter yet.
   restore on such a desktop.
 - An AppImage can update itself (`updater`, `appimage`) and write its desktop entry
   (`desktop_entry`); downloads use the system libcurl, loaded at run time.
-- GTK3 children need `host::run_gtk` (`host-gtk`), X11 or XWayland only.
+- GTK3 children need `host::run_gtk` (`host-gtk`), X11 or XWayland only. With `host-shadow`,
+  `client-margin` and the patches too, such a window gets the client margin (shadow, rounded
+  corners) where the X11 window manager honours `_GTK_FRAME_EXTENTS` and composites (KWin on
+  XWayland); the host moves and clips the children it places, but an X11 window you position in
+  the host's window yourself, `cx.window()` and `App::raw` are in surface coordinates, `m` px
+  off ([LINUX.md](LINUX.md#in-a-window-of-the-host-mdshared_uihost-feature-host-shadow)).
 
 ## 7. The order of work for a port
 

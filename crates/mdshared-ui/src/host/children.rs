@@ -292,6 +292,44 @@ impl<T> Children<T> {
         }
     }
 
+    /// Tells the X11 children where the content lies in the window's surface, before a frame's
+    /// [`Children::plan`]: the shadow's margin `m` (device px on every side), the content's
+    /// size and its corner radius (device px). A shown X11 child is then placed `m` px further
+    /// in and cut to the content's rounded rectangle. When any of the three changed, every child
+    /// is placed again in this frame ([`Children::surface_changed`]). A window with no margin
+    /// and square corners records no content size: its children are placed and clipped as
+    /// before, and a resize alone places none of them again. Nothing on the other backends,
+    /// whose children are placed in the content's own coordinates.
+    #[cfg_attr(
+        not(all(target_os = "linux", feature = "host-gtk")),
+        allow(unused_variables)
+    )]
+    pub(super) fn set_surface(&mut self, m: u32, content: (u32, u32), radius: u32) {
+        #[cfg(all(target_os = "linux", feature = "host-gtk"))]
+        {
+            let content = if m == 0 && radius == 0 {
+                (0, 0)
+            } else {
+                content
+            };
+            if let Some(server) = &self.x11
+                && server.set_surface(child_window::SurfaceFrame { m, content, radius })
+            {
+                self.surface_changed();
+            }
+        }
+    }
+
+    /// The window's surface moved under the children (the margin, the content's size or its
+    /// corners changed): forget where each child was put, so the next plan places it again
+    /// from its last slot even when the application does not submit it again.
+    #[cfg(all(target_os = "linux", feature = "host-gtk"))]
+    pub(super) fn surface_changed(&mut self) {
+        for child in &mut self.children {
+            child.frame.parent_changed();
+        }
+    }
+
     #[cfg(target_os = "macos")]
     pub(super) fn resize_appkit(&mut self) {
         for child in &mut self.children {

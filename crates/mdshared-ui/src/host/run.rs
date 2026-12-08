@@ -960,6 +960,8 @@ impl<A: App> Host<A> {
             &self.proxy,
         );
         let key = self.frost.key().copied();
+        // Where the content lies in the surface, for the X11 children's offset and clip.
+        let (margin, radius) = shadow.clip();
         let presented: &[(u32, u32, u32, u32)] = if regioned { &pieces } else { &[union] };
         let revealed = std::cell::Cell::new(None);
         let sent = draw_place_present(
@@ -1016,6 +1018,7 @@ impl<A: App> Host<A> {
                 st.deadlines.anim = anim.end_frame();
             },
             |st| {
+                st.children.set_surface(margin, (w, h), radius);
                 let plan = st.children.plan(scale, (w, h));
                 if plan.has_covers() || st.children.cover_deadline().is_some() {
                     st.children.prepare_covers(&plan);

@@ -79,15 +79,20 @@
 //! KWin's shadow (square corners) and other desktops none; with `client-margin` and the patched
 //! winit and softbuffer (`docs/LINUX.md`) the window is drawn inside a transparent margin that
 //! holds the shadow, its corners cut to [`Config::corners`]. Maximized, tiled and fullscreen it
-//! is square with no margin on Wayland; on X11 (the client route only when forced with
-//! `MD_SHADOW=client`) it is square but the margin stays, off screen. `MD_SHADOW` picks a route
-//! and `MDSHARED_NO_SHADOW` turns it off, as for every window of the toolkit; a window with
-//! [`Config::native_children`] takes KWin's route only. Every size, position, damage rectangle
-//! and accessibility bound the host gives the application is the window's own (the content),
-//! never the larger surface. Not so what winit gives directly: on a client route the events of
-//! [`App::raw`] and the window of [`Cx::window`] are in surface coordinates (larger by the margin
-//! on every side, positions moved by it), so touch or pen read from `App::raw` is off by the
-//! margin there.
+//! is square with no margin on Wayland; on X11 it is square but the margin stays, cleared to
+//! transparent and taking no input. `MD_SHADOW` picks a route and `MDSHARED_NO_SHADOW` turns it
+//! off, as for every window of the toolkit. On X11 the client route is taken only when forced
+//! with `MD_SHADOW=client`, or for a window with [`Config::native_children`] whose window
+//! manager places windows by `_GTK_FRAME_EXTENTS` and composites them (KWin on XWayland, a
+//! compositing X11 desktop): there the host moves its X11 children by the margin and cuts them to
+//! the rounded content, and opens [`Cx::show_native_context_menu`] at the content's anchor. On
+//! Wayland a window with native children takes KWin's route only. Every size, position, damage
+//! rectangle and accessibility bound the host gives the application is the window's own (the
+//! content), never the larger surface. Not so what winit gives directly: on a client route the
+//! events of [`App::raw`] and the window of [`Cx::window`] are in surface coordinates (larger by
+//! the margin on every side, positions moved by it), so touch or pen read from `App::raw` is off
+//! by the margin there, and so is an X11 window the application places in the host's window by
+//! itself rather than through [`Cx::place_child`].
 //!
 //! **Native children** (opt-in). [`Config::native_children`] enables management on Windows
 //! and macOS. Use [`Cx::register_child`] for a Win32 child and `Cx::register_appkit_child`

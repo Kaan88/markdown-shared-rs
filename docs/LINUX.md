@@ -188,8 +188,9 @@ the one entry point and picks a route (`MD_SHADOW=client|kwin|none` forces one,
 **Policy (`Mode::Auto`, `shadow::decide`, a tested table).** On Wayland where the compositor offers
 KWin's shadow protocol (KDE) Auto uses it and the window is created exactly as without a shadow:
 not transparent, no margin, no size growth. The client margin is used only where the protocol is
-missing (GNOME, sway, other compositors) and the feature is built. On X11 Auto gives no shadow (a
-tiled X11 window would draw its shadow over its neighbour: winit cannot report tiling there).
+missing (GNOME, sway, other compositors) and the feature is built. On X11 Auto gives no shadow
+(the window manager may neither place the window by its margin nor composite it); the window
+host makes one exception, for a window with native children (see "In a window of the host").
 `MD_SHADOW=client|kwin|none` force a route wherever it can work (`client` also on X11 and on KDE).
 `Shadow::prepare` runs before the window exists, so it asks the event loop's display whether the
 protocol is there (one registry round trip on a private queue, cached for `attach`): measured
@@ -306,11 +307,53 @@ the pointer is moved back by the margin (the host's `Inset::pointer`, which is `
 logical px), the caret area out by it, and a pointer on
 the margin outside the resize band is ignored unless a button is held (moving onto it is a
 `PointerLeave`, and the release of a press ignored there is ignored too). Only what winit
-hands over directly stays in surface coordinates: `App::raw`'s events and `Cx::window()`. `mode`
-is
-`Mode::from_env()` (`MD_SHADOW`), except that a window with `Config::native_children` takes KWin's
-route only, since its children are placed in content coordinates. `MDSHARED_NO_SHADOW=1` turns it
-off; `MDSHARED_SHADOW_LOG=1` prints the route taken (`"client"`, `"client-x11"`, `"kwin"` or `""`).
+hands over directly stays in surface coordinates: `App::raw`'s events and `Cx::window()` (and so
+does an X11 window the application puts in the host's window itself, not through
+`Cx::place_child`). `mode` is `Mode::from_env()` (`MD_SHADOW`), except for a window with
+`Config::native_children` (`host_mode` in `host/margin.rs`, a tested table):
+
+| Native children, session | `MD_SHADOW` unset (Auto) | `client` | `kwin` |
+|---|---|---|---|
+| Wayland | KWin's route only (children are not embedded there) | KWin's | KWin's |
+| X11 or XWayland, the window manager lists `_GTK_FRAME_EXTENTS` in `_NET_SUPPORTED` and a compositor owns `_NET_WM_CM_S<n>` | the client margin, `client-x11` | `client-x11` | none |
+| X11, either missing (no compositor: the margin would be black) | none | `client-x11` (forced) | none |
+
+The two X11 answers are asked once, before the window is made, on a connection of their own (five
+round trips), and only for a window with native children. On `client-x11` the host places the
+children of `host::run_gtk` (`Cx::register_x11_child`) past the margin: before each frame's plan
+it hands their backend the margin, the content's size and the corner radius, a shown child is
+configured `m` px further in, a parked one stays at `(-w, -h)` (off the surface), and every child
+gets an X Shape bounding region that cuts it to the content's rounded rectangle (`child_clip`), so
+a child reaching past the content draws on neither the shadow nor a cut corner. When the margin,
+the content's size or the radius changes, every child is placed again. A container made by
+`Cx::create_x11_child_container` under the 32-bit (ARGB) window takes the screen's own visual and
+depth (24 bits), with the default colormap and a white background, so a web view inside is opaque.
+`Cx::show_native_context_menu` moves its anchor by the margin and keeps it on the content. Focus
+hand-back works on window ids and the input method's area already adds the margin, so neither
+changed. `MDSHARED_NO_SHADOW=1` turns it off; `MDSHARED_SHADOW_LOG=1` prints the route taken
+(`"client"`, `"client-x11"`, `"kwin"` or `""`).
+
+On X11 the margin stays in force when the window is maximized, tiled or fullscreen, so the
+children never move: the corners are then square, the margin is cleared to transparent (it lies
+over the next monitor or a neighbouring tile), and the input shape is the content alone, with no
+resize band. Tiled is read from the window's `_NET_WM_STATE` (maximized one way only) and from
+`_GTK_EDGE_CONSTRAINTS` (any edge tiled, Mutter's way). This holds for every `client-x11` window,
+`MD_SHADOW=client` ones included.
+
+Run 2026-12-09 on this machine (CachyOS), headless, the probe of
+`examples/webview_child_x11` built from `examples/webview_child_x11_margin` (`host-gtk`,
+`host-shadow`, `client-margin` and the two patches) with `--margin`: under `xvfb-run` with
+`MD_SHADOW=client` at scales 1 and 2, route `client-x11` (margin 36 and 72 px), each shown
+container at its slot's device rectangle plus `(m, m)`, a parked one at `(-w, -h)`, a child past
+the bottom-right corner shaped so the corner pixel and everything outside the content are cut
+while the page shows inside, the shape gone when it is back inside, 24-bit containers under the
+32-bit window, the menu at its anchor in the content, and every focus, key, menu and parking step
+of the probe as without the margin. Inside `kwin_wayland --virtual --xwayland` on a session bus of
+its own, with no `MD_SHADOW`: route `client-x11` (KWin lists `_GTK_FRAME_EXTENTS` and composites)
+and the containers at slot plus 36 px; the probe's pixel reads do not work on rootless Xwayland,
+so the rest was not run there. Not run: the real KDE desktop, GNOME, a compositing X11 desktop,
+sway's XWayland; KWin's and Mutter's quick tiling (whether they set the tiled atoms read here);
+a click through the cleared margin of a tiled window. Not seen by a person.
 
 Run 2026-12-08 on this machine (CachyOS), headless: `examples/host --cycle` inside
 `kwin_wayland --virtual` on a session bus of its own, with `MDSHARED_SHADOW_LOG=1`. Stock crates
@@ -334,7 +377,7 @@ Round; the radius scales with the display). Per platform:
 | Windows 11 | `corners::set_window_corners(hwnd, c)`: `DWMWA_WINDOW_CORNER_PREFERENCE` (do not round, small, round). DWM draws it and squares a maximized window itself. Windows 10 does not know the attribute: the call fails and is ignored. |
 | Wayland, client margin | The content's four corner squares are cut with an anti-aliased mask in the ARGB buffer (`Shadow::paint_corners`); the shadow beneath them is drawn for the window's own rounded shape. Square while maximized, tiled or fullscreen (margin 0). |
 | KDE Wayland | KWin's shadow route leaves the window opaque, so with rounded corners wanted `Auto` takes the client margin on KDE too (`decide(.., round)`); with Square it keeps KWin's protocol. Switching on from Square at run time on KDE has nothing to draw on until the next start. |
-| X11 | No margin by default, so the window is opaque and stays square. With `MD_SHADOW=client` (ARGB window) it rounds like Wayland, and squares while maximized or fullscreen (winit reports no tiling there). |
+| X11 | No margin by default, so the window is opaque and stays square. With `MD_SHADOW=client` (ARGB window), or a host window with native children on a compositing window manager that honours `_GTK_FRAME_EXTENTS`, it rounds like Wayland, and squares while maximized, tiled or fullscreen (tiling read from `_NET_WM_STATE` and `_GTK_EDGE_CONSTRAINTS`), its margin then cleared to transparent. |
 
 Cost: the mask touches only the four corner squares (`4 * r^2` pixels, 256 at scale 1), and only
 in a frame that copied content into them (`paint_corners` takes the damage rectangles; it rebuilds
@@ -361,9 +404,12 @@ offset; `drag_resize_window` from the content edges, `drag_window` from a fake 4
   edge on the screen edge and flush on the split line).
 - X11 (Xwayland, `WAYLAND_DISPLAY` unset): ARGB window, `_GTK_FRAME_EXTENTS` honoured by KWin:
   `frameGeometry` 600x400 normal, 3440x1396 maximized, 1720x1396 tiled; the shadow shows. On X11
-  the margin stays in force when maximized (it lies off screen) and when tiled (the shadow is then
-  drawn over the neighbouring tile: winit's X11 window does not report tiling, so the app cannot
-  know; GTK sets the extents to 0 on maximize and tile for this reason).
+  the margin stays in force when maximized (it lies off screen) and when tiled (the shadow was then
+  drawn over the neighbouring tile: winit's X11 window does not report tiling; GTK sets the
+  extents to 0 on maximize and tile for this reason). Since 2026-12-09 the shadow reads tiling
+  from the window's atoms and clears the margin instead, keeping the extents so a host's X11
+  children do not move (see "In a window of the host"); that was run headless only, and the
+  quick-tile atoms KWin sets were not checked.
 - A wlroots compositor: sway in a container (`WLR_BACKENDS=headless`, no display access): the
   client route works, window geometry honoured (`swaymsg` rect = content), fullscreen margin 0,
   scale 2 correct. Not run: Mutter/GNOME (not available), a click through the margin and
