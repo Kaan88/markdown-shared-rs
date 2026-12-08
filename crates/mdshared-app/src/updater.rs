@@ -346,6 +346,8 @@ fn still_installed(files: &Files) -> bool {
         && crate::appimage::runtime::current().is_some_and(|image| image == files.app)
 }
 
+/// Nothing to verify by default elsewhere. On Windows and macOS, [`Guarded`] is what compares
+/// the installation with the one the process started from; the ordinary [`install`] does not.
 #[cfg(not(target_os = "linux"))]
 fn still_installed(_files: &Files) -> bool {
     true
@@ -570,15 +572,27 @@ fn install_checked(
 /// [`crate::bundle`]'s.
 #[cfg(target_os = "macos")]
 fn install_bundle(offer: &Offer, files: &Files, fetch: Fetch) -> Result<(), String> {
+    install_bundle_as(offer, files, fetch, None).map_err(|refusal| refusal.to_string())
+}
+
+/// [`install_bundle`] with the identity of the bundle a guarded session started from, which
+/// [`crate::bundle::macos::install_as`] compares under the lock.
+#[cfg(target_os = "macos")]
+fn install_bundle_as(
+    offer: &Offer,
+    files: &Files,
+    fetch: Fetch,
+    expected: Option<&crate::bundle::Identity>,
+) -> Result<(), crate::bundle::Refusal> {
     let pairs = download_pairs(offer, files)?;
     let [(download, target)] = pairs[..] else {
-        return Err("a bundle is one file".to_string());
+        return Err("a bundle is one file".into());
     };
     if let Some(blocker) = crate::bundle::blocker(&files.app) {
-        return Err(blocker.to_string());
+        return Err(blocker.to_string().into());
     }
     let (target, zip) = checked_download(download, target, fetch)?;
-    crate::bundle::macos::install(target, &zip)
+    crate::bundle::macos::install_as(target, &zip, expected)
 }
 
 fn require_installation(verified: bool) -> Result<(), String> {
@@ -697,9 +711,9 @@ pub fn install_and_restart(app: &App, fetch: Fetch) -> i32 {
 
 /// Runs `--install-update` with a guarded session captured before the manifest is fetched.
 /// Busy, installer-required and changed installations print their reason and exit with 1.
-/// Uses the ordinary command-line update on other platforms.
+/// Windows and macOS use the guarded session; Linux uses the ordinary command-line update.
 pub fn install_and_restart_guarded(app: &App, fetch: Fetch) -> i32 {
-    install_and_restart_with(app, fetch, cfg!(windows))
+    install_and_restart_with(app, fetch, cfg!(any(windows, target_os = "macos")))
 }
 
 fn install_and_restart_with(app: &App, fetch: Fetch, guarded: bool) -> i32 {
