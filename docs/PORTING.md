@@ -126,6 +126,7 @@ from your binary. Turn on what the application uses and nothing else.
 | `full` (`mdshared-app`, default) | Leave it on unless you only parse notes and wiki-links. | everything of `mdshared-app` | all |
 | `exchange-required` (`mdshared-app`) | A macOS application must update by the one-step bundle exchange only. | | macOS |
 | `server` (`mdshared-md-preview`) | The application draws Markdown preview pages itself. | the drawing loop of the preview | all |
+| `test-hooks` (`mdshared-md-engine`) | Never in a build that ships: the engine's own tests and the renderer's ignored deadline test. | `MDV_ENGINE_STALL` makes every engine job hang | all |
 
 Without a feature its model types are often still there, so code that names them compiles
 everywhere; `Notifier::new` and `MediaSession::new` then answer `Unsupported`.
@@ -624,6 +625,10 @@ do is tell you what you could now turn on. So when you move the pin:
 
 Pin a commit of `main`, never a branch, and say in the application's commit which toolkit pull
 requests the move brings in.
+
+CHANGES.md stays complete because CI holds it: a pull request here that changes a crate's code
+must add to it or say it changes nothing an application can see, and every Cargo feature and
+deprecation must be in the tables of this guide and of CHANGES.md.
 
 ## 11. When the toolkit lacks something
 

@@ -33,6 +33,8 @@ jobs:
         run: bash .github/scripts/check-catalogue.sh
       - name: Check the unsafe list
         run: bash .github/scripts/check-unsafe.sh
+      - name: Check the features and deprecations pages applications read
+        run: bash .github/scripts/check-app-docs.sh
       - name: System packages
         run: |
           sudo apt-get update

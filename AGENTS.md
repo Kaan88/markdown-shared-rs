@@ -78,9 +78,14 @@ cargo clippy --release -p mdshared-app --no-default-features --all-targets -- -D
 
 Run all ten before you say a code change is done. The Linux job also checks the host's shadow
 (`--features host-shadow`, clippy and `host::` tests); run those after a change to `host` on
-Linux. CI's Linux job also runs two scripts first,
-`bash .github/scripts/check-catalogue.sh` and `bash .github/scripts/check-unsafe.sh` (the
-`unsafe` rule below); run them from the repository root. It ends with the engine's hook tests
+Linux. CI's Linux job also runs three scripts first,
+`bash .github/scripts/check-catalogue.sh`, `bash .github/scripts/check-unsafe.sh` (the
+`unsafe` rule below) and `bash .github/scripts/check-app-docs.sh` (every Cargo feature has a row
+in docs/PORTING.md's features table, every `#[deprecated]` function one in docs/CHANGES.md's
+deprecations table); run them from the repository root. A pull request also runs
+`changes-entry` (`.github/workflows/changes-entry.yml`): a change to a crate's `src/` or
+`Cargo.toml` (tests, benches and examples aside) fails it unless it adds to docs/CHANGES.md or
+its description says "No app-visible change". It ends with the engine's hook tests
 ([docs/CI.md](docs/CI.md)). Keep `host` without `a11y` for the host's
 non-accessibility build, and keep the preview server and no-defaults `mdshared-app` checks
 separate so the UI build cannot turn on `mdshared-app`'s default features. The Windows job also
@@ -213,7 +218,9 @@ the docs ends with what was run and what was not.
   deprecation (and its replacement), a change in what an application gets without doing
   anything (pixels included), a new dependency or feature, or an action an application should
   take when its pin passes the commit. Tag it as the file's head says. A change no application
-  can see (tests, CI, a refactor, docs) needs none. Applications learn of changes only here.
+  can see (tests, CI, a refactor, docs) needs none; say "No app-visible change" in the pull
+  request's description then, which the `changes-entry` check reads. Applications learn of
+  changes only here.
   When merging `main` into a branch, check the "I want to ..." index and the sibling revision
   table for entries the merge made stale.
 - If you work in a sibling repository and change its toolkit pin or add or move a reusable

@@ -34,8 +34,17 @@ Three release checks stay separate:
 The Windows job then runs the host's example for two seconds, a real window that draws a few
 frames and closes on its timer. The Linux job ends with the engine's hook tests, which need an
 engine built with `test-hooks` and are ignored in a plain run: the engine's ignored tests with the
-feature, then the same engine built and the renderer's `stalled` deadline test. The Linux job checks the catalogue and has a 60-minute timeout;
+feature, then the same engine built and the renderer's `stalled` deadline test. The Linux job checks the
+catalogue, the `unsafe` list and the pages applications read (`check-app-docs.sh`: a row in
+docs/PORTING.md for every Cargo feature, one in docs/CHANGES.md for every `#[deprecated]`
+function), and has a 60-minute timeout;
 the Windows job and both Mac runners have 90 minutes.
+
+A second workflow, `changes-entry`, runs on every pull request when it is opened, pushed to,
+reopened or has its description edited (Dependabot's aside): a change to a crate's `src/` or
+`Cargo.toml`, tests, benches and examples aside, must add to docs/CHANGES.md, or the
+description must say "No app-visible change" (`.github/scripts/check-changes-entry.sh`). It
+cannot judge whether a change is visible; it makes the author decide.
 
 The Rust toolchain is pinned in the workflow (`RUST_TOOLCHAIN`, 1.99.1, `dtolnay/rust-toolchain`);
 there is no `rust-toolchain.toml`. `Swatinem/rust-cache` caches the registry and `target`. The

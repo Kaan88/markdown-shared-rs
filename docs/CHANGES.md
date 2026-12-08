@@ -19,8 +19,11 @@ Each entry names the crate and says what an application gains, then tags it:
 
 **Keeping it.** A pull request an application can see adds its entry at the top of
 "Changes", under the merge's date, in the form above ([../AGENTS.md, "Commits"](../AGENTS.md#commits)).
-Docs, CI, tests, refactors and catalogue pin records need none. The features and deprecations
-tables below are updated with the entry that changes them.
+Docs, CI, tests, refactors and catalogue pin records need none; such a pull request says "No
+app-visible change" in its description. CI holds both: the `changes-entry` check fails a pull
+request that changes a crate's code without either, and `check-app-docs.sh` fails when a
+`#[deprecated]` function is missing from the deprecations table below or a Cargo feature from
+[PORTING.md](PORTING.md#features)'s features table.
 
 The history before this page existed (2026-11-12 to 2026-12-08, 461 commits) was written in
 one pass from the merge commits, the commits inside each merge, the feature notes and the

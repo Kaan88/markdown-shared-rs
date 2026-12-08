@@ -1,0 +1,31 @@
+# A pull request that changes what the crates build adds a line to docs/CHANGES.md, or says
+# "No app-visible change" in its description (AGENTS.md, "Commits"). It runs again when the
+# description is edited, so writing the words there clears it. Dependabot's bumps are left to
+# the owner, who records by hand a bump that applications must know of.
+name: changes-entry
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  changes-entry:
+    if: github.actor != 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: A line in docs/CHANGES.md, or no app-visible change
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: bash .github/scripts/check-changes-entry.sh "$BASE"
