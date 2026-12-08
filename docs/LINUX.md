@@ -319,7 +319,10 @@ does an X11 window the application puts in the host's window itself, not through
 | X11, either missing (no compositor: the margin would be black) | none | `client-x11` (forced) | none |
 
 The two X11 answers are asked once, before the window is made, on a connection of their own (five
-round trips), and only for a window with native children. On `client-x11` the host places the
+round trips), and only for a window with native children. The route is fixed when the window is
+made (its ARGB visual is chosen then): if compositing stops afterwards, as when KWin's compositing
+is suspended on an X11 session (Alt+Shift+F12) or the compositor quits, the margin turns black
+until compositing resumes. This holds for `MD_SHADOW=client` too; it cannot happen under XWayland. On `client-x11` the host places the
 children of `host::run_gtk` (`Cx::register_x11_child`) past the margin: before each frame's plan
 it hands their backend the margin, the content's size and the corner radius, a shown child is
 configured `m` px further in, a parked one stays at `(-w, -h)` (off the surface), and every child

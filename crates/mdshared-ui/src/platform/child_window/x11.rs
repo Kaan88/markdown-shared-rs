@@ -626,6 +626,8 @@ impl NativeChild {
     /// needed. A window whose content is its surface and square ([`SurfaceFrame`] with no
     /// margin and no radius) is left exactly as before: unshaped, clipped by its parent alone.
     /// A parked child is unshaped. A server without the Shape extension leaves it unshaped too.
+    /// Any bounding shape of the window's own is replaced while it is managed, and removed when
+    /// it is dropped.
     fn clip(&self, c: &RustConnection, bounds: DeviceBounds, parked: bool, frame: SurfaceFrame) {
         if frame.m == 0 && frame.radius == 0 {
             return;
@@ -704,6 +706,15 @@ impl Drop for NativeChild {
             server.restore_parent_focus(self.window);
         }
         server.watched.borrow_mut().remove(&self.window);
+        // A registered window outlives its registration: take away the cut `clip` gave it, so
+        // the application gets back an unshaped window in surface coordinates.
+        let frame = server.surface();
+        if frame.m != 0 || frame.radius != 0 {
+            let _ = server
+                .connection
+                .shape_mask(SO::SET, SK::BOUNDING, self.window, 0, 0, x11rb::NONE)
+                .map(|cookie| cookie.check());
+        }
         let _ = server
             .connection
             .change_window_attributes(

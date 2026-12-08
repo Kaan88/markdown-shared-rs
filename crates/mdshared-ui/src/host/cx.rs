@@ -414,6 +414,9 @@ impl<M: 'static> Cx<'_, M> {
     ///
     /// Use [`Self::place_child`] during draw. A destroyed or reparented window makes the
     /// id stale. Unregister before destroying or reparenting the container yourself.
+    /// Under the X11 shadow's margin (`client-x11`) the host replaces the window's X Shape
+    /// bounding region with the content's rounded rectangle while it is registered, and
+    /// removes it when it is unregistered.
     /// Returns [`ChildError::Unsupported`] outside the GTK X11 host or for a non-X11 handle,
     /// [`ChildError::Disabled`] if child management is off, or [`ChildError::InvalidWindow`]
     /// for an XID that does not name a live direct X11 child.
