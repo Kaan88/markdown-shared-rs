@@ -114,7 +114,7 @@ pub(super) struct TitleDrag {
 impl TitleDrag {
     /// The column, once it is on its way.
     pub(super) fn moving_column(&self) -> Option<usize> {
-        self.moving.then_some(self.column)
+        (self.moving && self.movable).then_some(self.column)
     }
 }
 
@@ -283,9 +283,9 @@ impl Table {
     }
 
     /// Makes the arrangement one the rules allow, whatever it was made from: a pinned column
-    /// is shown and stands at its declared place, the others keep their order around it, and
-    /// one column that could be hidden is shown if there is any. Lets go of a title, and of
-    /// the edge of a column that is now hidden.
+    /// is shown and stands at its declared place, the others stay between the same pins and
+    /// keep their order there, and one column that could be hidden is shown if there is any.
+    /// Lets go of a title, and of the edge of a column that is now hidden.
     fn settle(&mut self) {
         let n = self.columns.len();
         for k in 0..n {
@@ -294,13 +294,24 @@ impl Table {
             }
         }
         if self.pinned.iter().any(|p| *p) {
-            let mut rest = (self.order.iter().copied()).filter(|&k| !self.pinned[k]);
-            let order: Vec<usize> = (0..n)
-                .map(|i| match self.pinned[i] {
-                    true => i,
-                    false => rest.next().unwrap_or(i),
-                })
-                .collect();
+            // The pins cut the declared places into stretches. Each unpinned column goes
+            // back to the stretch it was declared in, in the order it had, so no column
+            // ends up across a pin whatever order it was given.
+            let stretch = |k: usize| self.pinned[..k].iter().filter(|p| **p).count();
+            let mut order = Vec::with_capacity(n);
+            for i in 0..n {
+                if self.pinned[i] {
+                    order.push(i);
+                    continue;
+                }
+                if i > 0 && !self.pinned[i - 1] {
+                    continue;
+                }
+                let s = stretch(i);
+                order.extend(
+                    (self.order.iter().copied()).filter(|&k| !self.pinned[k] && stretch(k) == s),
+                );
+            }
             self.order = order;
         }
         let mut free = (self.order.iter().copied()).filter(|&k| !self.pinned[k]);
@@ -400,7 +411,7 @@ impl Table {
         let Some(mut t) = self.title else {
             return false;
         };
-        if !(x.is_finite() && y.is_finite() && header.x.is_finite()) || !t.movable {
+        if !(x.is_finite() && y.is_finite() && header.x.is_finite()) {
             return false;
         }
         if !t.moving {
@@ -409,6 +420,12 @@ impl Table {
                 return false;
             }
             t.moving = true;
+        }
+        if !t.movable {
+            // A pinned title is not moved, but once the pointer has passed the threshold
+            // the gesture is no longer a click: remember that, and draw nothing.
+            self.title = Some(t);
+            return false;
         }
         t.at = x - header.x;
         t.before = self.slot(t.column, t.at);
@@ -443,7 +460,10 @@ impl Table {
     /// The pointer was let go at `(x, y)`: ends whatever [`press_movable`](Self::press_movable)
     /// began and says what it was. An edge in hand is let go ([`HeaderRelease::Resized`]). A
     /// title that was never moved is a click when the release is on the same title
-    /// ([`HeaderRelease::Click`]), and nothing otherwise. A title that was being moved goes to
+    /// ([`HeaderRelease::Click`]), and nothing otherwise; "on the same title" means anywhere
+    /// over that column in the header, its edge grip included, so a title press let go on its
+    /// own column's edge is still a click. A pinned title the pointer took past
+    /// [`MOVE_THRESHOLD`] is not a click: its release is [`HeaderRelease::Nothing`]. A title that was being moved goes to
     /// the place last marked by [`drag_to`](Self::drag_to) and the table is laid out again
     /// ([`HeaderRelease::Moved`]), or stays ([`HeaderRelease::Unmoved`]); the release's own
     /// point is not used for it, so the column lands where the mark was drawn.
@@ -455,6 +475,9 @@ impl Table {
         let Some(t) = title else {
             return HeaderRelease::Nothing;
         };
+        if t.moving && !t.movable {
+            return HeaderRelease::Nothing;
+        }
         if !t.moving {
             let on =
                 y >= header.y && y < header.bottom() && self.column_at(header, x) == Some(t.column);
@@ -479,7 +502,7 @@ impl Table {
     /// [`release`](Self::release). Returns whether there is something to redraw (a title was
     /// being moved, or an edge was in hand).
     pub fn cancel(&mut self) -> bool {
-        let moving = self.title.take().is_some_and(|t| t.moving);
+        let moving = self.title.take().is_some_and(|t| t.moving && t.movable);
         let edge = self.drag.take().is_some();
         moving || edge
     }
@@ -487,7 +510,7 @@ impl Table {
     /// The title that is being moved, for the drawing: `None` until the pointer has passed
     /// [`MOVE_THRESHOLD`], and after the release or a cancel.
     pub fn moving(&self) -> Option<TitleMove> {
-        let t = self.title.filter(|t| t.moving)?;
+        let t = self.title.filter(|t| t.moving && t.movable)?;
         let w = self.spans.get(t.column)?.w;
         let ghost_x = (t.at - t.grab).min(self.table_w - w).max(0.0);
         let mark_x = (t.before)

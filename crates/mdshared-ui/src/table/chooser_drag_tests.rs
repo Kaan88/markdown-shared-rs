@@ -64,9 +64,22 @@ fn a_press_on_a_title_is_a_click_until_the_pointer_passes_the_threshold() {
         t.press_movable(HEADER, name, MID),
         Some(HeaderHit::Title(0))
     );
+    assert_eq!(t.release_at(HEADER, name, MID), HeaderRelease::Click(0));
+    // A pinned title taken past the threshold is neither moved nor a click, even when it is
+    // let go on itself, and a cancel has nothing to redraw.
+    t.press_movable(HEADER, name, MID);
     assert!(!t.drag_to(HEADER, name + 200.0, MID));
     assert_eq!(t.moving(), None);
-    assert_eq!(t.release_at(HEADER, name, MID), HeaderRelease::Click(0));
+    assert!(!t.drag_to(HEADER, name, MID));
+    assert_eq!(t.release_at(HEADER, name, MID), HeaderRelease::Nothing);
+    t.press_movable(HEADER, name, MID);
+    assert!(!t.drag_to(HEADER, name, MID + MOVE_THRESHOLD + 1.0));
+    assert!(!t.cancel());
+    assert_eq!(t.release_at(HEADER, name, MID), HeaderRelease::Nothing);
+    // A title press let go on its own column's edge grip is still a click.
+    let edge = left(&t, 1) + t.spans()[1].w - 1.0;
+    t.press_movable(HEADER, left(&t, 1) + 20.0, MID);
+    assert_eq!(t.release_at(HEADER, edge, MID), HeaderRelease::Click(1));
     // A press outside the header, or with no numbers, holds nothing.
     assert_eq!(t.press_movable(HEADER, name, 10.0), None);
     assert_eq!(t.press_movable(HEADER, f32::NAN, f32::NAN), None);
@@ -204,6 +217,8 @@ enum Held {
         k: usize,
         from: (f32, f32),
         moving: bool,
+        /// Whether the pointer has passed the threshold, pinned or not.
+        passed: bool,
         at: f32,
     },
 }
@@ -261,6 +276,7 @@ fn a_seeded_run_of_presses_moves_and_releases_keeps_the_rules_and_matches_a_plai
                         k,
                         from: (x, y),
                         moving: false,
+                        passed: false,
                         at: x - HEADER.x,
                     },
                     None => Held::Nothing,
@@ -271,18 +287,21 @@ fn a_seeded_run_of_presses_moves_and_releases_keeps_the_rules_and_matches_a_plai
                 if let Held::Title {
                     k,
                     from,
-                    moving,
+                    moving: _,
+                    passed,
                     at,
                 } = held
                 {
                     let far =
                         (x - from.0).abs() > MOVE_THRESHOLD || (y - from.1).abs() > MOVE_THRESHOLD;
-                    let moving = !t.is_pinned(k) && (moving || far);
+                    let passed = passed || far;
+                    let moving = !t.is_pinned(k) && passed;
                     let at = if moving { x - HEADER.x } else { at };
                     held = Held::Title {
                         k,
                         from,
                         moving,
+                        passed,
                         at,
                     };
                 }
@@ -296,10 +315,14 @@ fn a_seeded_run_of_presses_moves_and_releases_keeps_the_rules_and_matches_a_plai
                         resized += 1;
                     }
                     Held::Title {
-                        k, moving: false, ..
+                        k,
+                        moving: false,
+                        passed,
+                        ..
                     } => {
                         let s = spans_before[k];
-                        let on = y >= HEADER.y
+                        let on = !passed
+                            && y >= HEADER.y
                             && y < HEADER.bottom()
                             && (x - HEADER.x) >= s.x
                             && (x - HEADER.x) < s.x + s.w;

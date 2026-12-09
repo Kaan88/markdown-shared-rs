@@ -129,7 +129,10 @@ fn a_table_that_never_arranges_its_columns_draws_exactly_as_before_pixel_for_pix
     for pal in [&LIGHT, &DARK] {
         for scale in [1.0, 1.5] {
             for view in [700.0, 520.0, 300.0] {
-                for (sort, (hot, pressed)) in sorts.into_iter().zip(hots) {
+                for (sort, (hot, pressed)) in sorts
+                    .into_iter()
+                    .flat_map(|s| hots.into_iter().map(move |h| (s, h)))
+                {
                     let mut t = Table::new(columns.clone());
                     t.layout(view);
                     t.set_sort(sort);
@@ -291,21 +294,22 @@ fn drawing_a_move_with_nonsense_draws_nothing_and_does_not_panic() {
     t.press_movable(HEADER, HEADER.x + 570.0, 35.0);
     t.drag_to(HEADER, HEADER.x + 400.0, 35.0);
     let pal = &LIGHT;
+    let blank = shot(pal, 1.0, |_| {});
     for header in [
         Rect::new(f32::NAN, 20.0, 700.0, HEADER_H),
         Rect::new(20.0, f32::INFINITY, 700.0, HEADER_H),
         Rect::new(20.0, 20.0, 0.0, 0.0),
         Rect::new(20.0, 20.0, -50.0, f32::NAN),
     ] {
-        shot(pal, 1.0, |p| draw_header_move(p, pal, &t, header));
+        let drawn = shot(pal, 1.0, |p| draw_header_move(p, pal, &t, header));
+        assert!(drawn.pixels == blank.pixels, "{header:?}");
     }
     t.layout(f32::NAN);
     t.layout(0.0);
     shot(pal, 1.0, |p| draw_header_move(p, pal, &t, HEADER));
     let empty = Table::new(vec![]);
     let a = shot(pal, 1.0, |p| draw_header_move(p, pal, &empty, HEADER));
-    let b = shot(pal, 1.0, |_| {});
-    assert!(a.pixels == b.pixels);
+    assert!(a.pixels == blank.pixels);
 }
 
 /// A sheet for a person to look at: a table of six columns as declared; the same with two

@@ -145,7 +145,9 @@ fn a_table_whose_columns_were_never_arranged_is_laid_out_hit_and_saved_as_the_ol
                 .map(HeaderHit::Title);
             assert_eq!(t.hit(HEADER, x, MID), edge.or(title));
         }
-        // The line has the widths, and the sort when there is one, and nothing else.
+        // The line has the widths, and the sort when there is one, and nothing else. This
+        // checks that no new part is written, not that the line is byte for byte the old
+        // writer's: the code that writes the old parts did not change.
         if let Some(c) = columns.first() {
             t.set_sort(Some(Sort {
                 column: c.id,
@@ -704,4 +706,45 @@ fn a_damaged_line_never_panics_and_never_breaks_the_rules() {
             "{line}"
         );
     }
+}
+
+/// Columns with ids 10, 20, .. (ten times the index plus ten), all 50 wide.
+fn plain(n: usize) -> Table {
+    let columns = (0..n)
+        .map(|k| Column::new(10 * (k as u32 + 1), "C", 50.0))
+        .collect();
+    let mut t = Table::new(columns);
+    t.layout(600.0);
+    t
+}
+
+#[test]
+fn a_settings_line_never_puts_a_column_across_a_pin_and_keeps_its_order_on_each_side() {
+    // A pin in the middle: the line asks for 30, 20, 10; 30 cannot cross 20.
+    let mut t = plain(3).with_pinned(&[20]);
+    t.apply_setting(";order=30,20,10;hidden=");
+    assert_eq!(t.order(), &[0, 1, 2]);
+    // A pin in the middle of five: each side keeps the order the line gave it.
+    let mut t = plain(5).with_pinned(&[30]);
+    t.apply_setting(";order=50,20,30,10,40;hidden=");
+    assert_eq!(t.order(), &[1, 0, 2, 4, 3]);
+    assert!(t.move_before(0, Some(1)), "the user can still undo it");
+    assert_eq!(t.order(), &[0, 1, 2, 4, 3]);
+    // Two pins: three stretches, each in the line's order.
+    let mut t = plain(7).with_pinned(&[30, 50]);
+    t.apply_setting(";order=70,20,10,60,40,30,50;hidden=20");
+    assert_eq!(t.order(), &[1, 0, 2, 3, 4, 6, 5]);
+    assert!(!t.is_shown(1) && t.is_shown(2) && t.is_shown(4));
+    // Pinning after an arrangement that crossed the place: back on its declared side.
+    let mut t = plain(4);
+    assert!(t.move_before(3, Some(0)));
+    assert!(t.move_before(1, None));
+    assert_eq!(t.order(), &[3, 0, 2, 1]);
+    let t = t.with_pinned(&[30]);
+    assert_eq!(t.order(), &[0, 1, 2, 3]);
+    let mut t = plain(5);
+    assert!(t.move_before(4, Some(0)) && t.move_before(1, Some(0)));
+    assert_eq!(t.order(), &[4, 1, 0, 2, 3]);
+    let t = t.with_pinned(&[30]);
+    assert_eq!(t.order(), &[1, 0, 2, 4, 3]);
 }

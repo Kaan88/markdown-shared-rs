@@ -98,10 +98,13 @@ new:
 2. A press on a title is only remembered. While the pointer stays within `MOVE_THRESHOLD`
    (4 px, `dnd::THRESHOLD`, a square: across or down) nothing moves, and the release on the
    same title is `Click(k)`: the application calls `toggle_sort(k)`. Released elsewhere it is
-   `Nothing`, the old rule ("a press and its release on the same title").
+   `Nothing`, the old rule ("a press and its release on the same title"). "The same title" is
+   the whole width of that column in the header, its own edge grip included: a title press let
+   go within 4 px of its column's right edge is still a click, as with `press` and `release`.
 3. Once the pointer has gone further, the title is on its way. From then on `hit` answers that
    title wherever the pointer is, and the release is `Moved(k)` or `Unmoved(k)`, never a click:
-   a drag that ends where it began does not sort.
+   a drag that ends where it began does not sort. A pinned title never moves, but past the
+   threshold its gesture is not a click either: nothing is drawn and the release is `Nothing`.
 
 While a title moves, `moving()` gives a `TitleMove { column, ghost_x, mark_x }`: where the
 picture of the title is (the pointer keeps the place in the title it took hold of; the picture
@@ -120,8 +123,8 @@ at `dnd::IMAGE_OPACITY`; on the sheet the title underneath showed through the dr
 both were hard to read, so the picture is opaque.
 
 `cancel()` puts a moving title back; an edge in hand is let go and its column keeps the width
-it was dragged to (as `release` does). Hiding, showing, moving or resetting by a call lets go
-of a title in hand too.
+it was dragged to (as `release` does). A call that hides, shows, moves or resets a column
+lets go of a title in hand too; a call that changes nothing (and returns false) leaves it held.
 
 **Keyboard: what is missing.** There is no keyboard way to pick a title up and carry it, and
 nothing here knows which title has the keyboard. Hiding and showing are reachable through the
@@ -157,15 +160,20 @@ lists the hidden ids, and is written with nothing after it when none is hidden.
   of range and blanks are skipped; the last `order=` or `hidden=` part counts; with only
   `hidden=` it is the whole hidden set; then pinned columns are shown and put back in their
   places, and if every column that could be hidden is hidden, the first of them is shown.
-  `with_pinned` after `apply_setting` repairs in the same way, so the order of the two calls
-  does not matter.
+  `with_pinned` after `apply_setting` repairs in the same way, and a column on the wrong side
+  of a pin goes back to the stretch between pins it was declared in, keeping the order it was
+  given there. For a table with no column of the application's own hidden, the order of the
+  two calls does not matter. When the application hides columns as its own default before either
+  call, the result can depend on the order: call `with_pinned` first, when building the table.
 
 ## What was verified
 
-Tests (`table/chooser_tests.rs`, `chooser_drag_tests.rs`, `chooser_draw_tests.rs`; 20 tests):
+Tests (`table/chooser_tests.rs`, `chooser_drag_tests.rs`, `chooser_draw_tests.rs`; 21 tests):
 
-- A never-arranged table against a copy of the old layout, the old hit test written out and
-  the old line, over 400 seeded tables; and its header against a copy of the old header
+- A never-arranged table against a copy of the old layout and the old hit test written out,
+  over 400 seeded tables, and its settings line checked to have no `order=` or `hidden=` part
+  and only the old number of `;` (not compared byte for byte with a copy of the old writer;
+  the writer's old parts are unchanged code); and its header against a copy of the old header
   drawing, pixel for pixel, light and dark, at scale 1 and 1.5, three widths.
 - The order and the hidden set against a plain list of indices under 4,800 seeded hides, shows,
   moves, steps and resets, with the refusals; after every step the spans against a table
@@ -180,7 +188,10 @@ Tests (`table/chooser_tests.rs`, `chooser_drag_tests.rs`, `chooser_draw_tests.rs
   places, the pinned column, cancel, and 8,000 seeded presses, moves, releases and cancels
   against a plain model of what is held and a plain nearest-line rule.
 - The move's drawing: the mark's pixels in the accent and no accent elsewhere, nothing outside
-  the header or the columns involved, nothing at rest, nonsense rectangles.
+  the header or the columns involved, nothing at rest, and not one pixel for nonsense
+  rectangles.
+- A settings line that crosses a pin, a pin in the middle, two pins, pinning after an
+  arrangement; a long drag on a pinned title that ends on it is not a click.
 
 The sheet `cargo test -p mdshared-ui table_columns_sheet -- --ignored` writes
 `target/specimen/table-columns.png` and `table-columns-150.png`: six columns as declared; two
