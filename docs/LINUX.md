@@ -295,7 +295,8 @@ patches leaves the feature and the `[patch]` out; the same source then falls bac
    window: call `shadow.set_min_content_size(&window, size)` after `attach` on every route (it adds
    the margin on X11 only) instead of the attribute.
 8. **Sizes you request** (`request_inner_size`) are surface sizes on Wayland: add `2 * margin /
-   scale` logical px.
+   scale` logical px. winit on Wayland applies such a request at once and sends no `Resized` for
+   it: read `inner_size` again at the next redraw (the window host does, see below).
 
 ### In a window of the host (`mdshared_ui::host`, feature `host-shadow`)
 
@@ -372,6 +373,15 @@ over the next monitor or a neighbouring tile), and the input shape is the conten
 resize band. Tiled is read from the window's `_NET_WM_STATE` (maximized one way only) and from
 `_GTK_EDGE_CONSTRAINTS` (any edge tiled, Mutter's way). This holds for every `client-x11` window,
 `MD_SHADOW=client` ones included.
+
+A size the application asks for with `Cx::window().request_inner_size` is the surface's
+(checklist item 8): add the margin in force, the surface's `inner_size` less `Cx::size` at the
+scale. winit on Wayland applies the request at once without a `Resized`; the host notices the
+new surface size at the next redraw and gives `Event::Resize` before drawing, on every route
+(before, the application kept drawing its old rectangle and the rest of the window was black).
+Run 2026-12-09, headless in `kwin_wayland --virtual`: Sözlük switching between its 420x660 and
+1120x740 views on the `client`, `kwin` and no-shadow routes, before and after (screenshots
+taken inside the nested KWin); not run on the real desktop, X11 or a fractional scale.
 
 Run 2026-12-09 on this machine (CachyOS), headless, the probe of
 `examples/webview_child_x11` built from `examples/webview_child_x11_margin` (`host-gtk`,

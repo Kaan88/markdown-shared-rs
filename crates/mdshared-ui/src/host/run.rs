@@ -105,6 +105,9 @@ pub(super) struct Host<A: App> {
     snap_sent: Option<Option<Rect>>,
     /// The loop asked the window for a redraw and has not had it yet.
     requested: bool,
+    /// The surface's size, device px, when [`Host::read_window`] last read it: a different one
+    /// at a redraw is a size the window took without a `Resized` ([`super::resize`]).
+    surface_read: (u32, u32),
     /// The files of the drop that is arriving ([`Config::file_drop_points`]).
     drops: DropBatch,
     #[cfg(all(feature = "a11y", windows))]
@@ -261,6 +264,7 @@ fn make_host<A: App>(
         double_click_size: platform::double_click_size(),
         snap_sent: None,
         requested: false,
+        surface_read: (0, 0),
         drops: DropBatch::default(),
         #[cfg(all(feature = "a11y", windows))]
         access,
@@ -850,6 +854,8 @@ impl<A: App> Host<A> {
         };
         let w = &win.window;
         self.st.scale = clean_scale(w.scale_factor());
+        let surface = w.inner_size();
+        self.surface_read = (surface.width, surface.height);
         // The content's size: what the application lays out in, the shadow's margin left out.
         let (sw, sh) = win.content_size();
         self.st.margin = win.shadow.inset().m;
@@ -1110,6 +1116,15 @@ impl<A: App> Host<A> {
         Some(match event {
             WindowEvent::CloseRequested => Event::CloseRequested,
             WindowEvent::RedrawRequested => {
+                // A size taken without a `Resized` (winit on Wayland applies
+                // `request_inner_size` at once and says nothing): handled as one, and the
+                // application told, before this frame lays out in the old size.
+                let surface = window.inner_size();
+                if super::resize::unreported(self.surface_read, (surface.width, surface.height))
+                    && let Some(ev) = self.reduce(now, WindowEvent::Resized(surface))
+                {
+                    self.call(now, |app, cx| app.event(cx, ev));
+                }
                 // One the loop did not ask for is the system's: the window needs all its
                 // pixels again, from the bitmap (mdview's rule), after drawing any damage.
                 let expose = !std::mem::take(&mut self.requested);
