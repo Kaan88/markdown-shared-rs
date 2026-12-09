@@ -280,6 +280,13 @@ pub(super) fn copy_inset(
     }
 }
 
+/// Whether the route attached (its [`crate::shadow::Shadow::kind`], `None` for none) is a client
+/// route, whose margin the first size was grown by: any other answer takes the growth back.
+#[cfg(all(target_os = "linux", feature = "host-shadow"))]
+fn keeps_growth(kind: Option<&str>) -> bool {
+    matches!(kind, Some("client" | "client-x11"))
+}
+
 /// The shadow of the host's window: [`crate::shadow::Shadow`] with the feature `host-shadow` on
 /// Linux, nothing anywhere else (every answer then is the plain window's: no margin, no alpha).
 #[derive(Default)]
@@ -338,7 +345,11 @@ impl HostShadow {
     )]
     ///
     /// `transparent` is whether the attributes the window was made with were transparent
-    /// (`WindowAttributes::transparent` after `prepare`).
+    /// (`WindowAttributes::transparent` after `prepare`). `grown_from` is the content size
+    /// (logical px) when `prepare` grew the window by the margin: if no client route is
+    /// attached after all (the X11 connection or SHAPE failed, or the window manager answered
+    /// otherwise the second time), the window is asked for that size again, so the content does
+    /// not open larger than `Config::size` by the margin.
     pub(super) fn attach(
         window: &winit::window::Window,
         corners: Corners,
@@ -346,6 +357,7 @@ impl HostShadow {
         gtk: bool,
         min: (f32, f32),
         transparent: bool,
+        grown_from: Option<(f32, f32)>,
     ) -> HostShadow {
         #[cfg(all(target_os = "linux", feature = "host-shadow"))]
         {
@@ -357,6 +369,12 @@ impl HostShadow {
                     window,
                     winit::dpi::LogicalSize::new(f64::from(min.0), f64::from(min.1)),
                 );
+            }
+            if let Some((w, h)) = grown_from
+                && !keeps_growth(shadow.as_ref().map(|s| s.kind()))
+            {
+                _ = window
+                    .request_inner_size(winit::dpi::LogicalSize::new(f64::from(w), f64::from(h)));
             }
             HostShadow {
                 shadow,

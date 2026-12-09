@@ -501,3 +501,15 @@ fn two_buttons_are_kept_apart() {
     assert!(!s.drops(false, false, Button::Right));
     assert!(s.drops(false, false, Button::Left));
 }
+
+#[cfg(all(target_os = "linux", feature = "host-shadow"))]
+#[test]
+fn only_a_client_route_keeps_the_first_size_grown_by_the_margin() {
+    use super::keeps_growth;
+    assert!(keeps_growth(Some("client")));
+    assert!(keeps_growth(Some("client-x11")));
+    // KWin's route draws outside the window, and no shadow draws nothing: both take back the
+    // margin the first size was grown by.
+    assert!(!keeps_growth(Some("kwin")));
+    assert!(!keeps_growth(None));
+}

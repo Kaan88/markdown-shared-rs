@@ -1376,8 +1376,11 @@ impl<A: App> ApplicationHandler<Wake<A::Message>> for Host<A> {
         }
         let attrs = window::identify(attrs, &c.app_id, c.icon_png);
         // Linux with `host-shadow`: transparent and grown by the margin on the client route.
+        let asked = attrs.inner_size;
         let attrs = HostShadow::prepare(attrs, c.corners, c.native_children, self.gtk(), el);
         let transparent = attrs.transparent;
+        // Grown for a client route: taken back if that route is not the one attached.
+        let grown_from = (attrs.inner_size != asked).then_some(c.size);
         // Shown, the window is activated (winit's `with_active`, true unless set): the first
         // frame is drawn as it will be seen, focused, so the chrome does not flip at launch.
         let will_be_active = attrs.active;
@@ -1398,6 +1401,7 @@ impl<A: App> ApplicationHandler<Wake<A::Message>> for Host<A> {
             self.gtk(),
             self.config.min_size,
             transparent,
+            grown_from,
         );
         // Before the first show: behind the foreground window, and never activated by a press.
         #[cfg(windows)]
