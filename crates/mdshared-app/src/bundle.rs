@@ -14,7 +14,10 @@
 //!    ([`crate::updater`], before anything is written).
 //! 2. An exclusive lock is taken on `.<name>.app.update-lock` beside the bundle. A second copy
 //!    that tries while it is held, or a folder where no lock can be taken, is refused. The
-//!    removal of leftovers at launch ([`crate::updater::clean_up`]) takes the same lock.
+//!    removal of leftovers at launch ([`crate::updater::clean_up`]) takes the same lock. A
+//!    [`crate::updater::Guarded`] session then compares the bundle with the one it started from
+//!    (`Identity`); a bundle replaced since, by hand or by another copy's update, is refused
+//!    before anything is staged, and the comparison is made again just before step 6.
 //! 3. The zip is unpacked beside the bundle with `ditto`. It must hold a bundle of the installed
 //!    one's name, or exactly one bundle of any name (the reader may have renamed theirs; it
 //!    keeps the reader's name). That bundle must have an `Info.plist` and an executable of the
@@ -124,6 +127,102 @@ pub fn running_blocker() -> Option<Blocker> {
     blocker(&crate::updater::bundle_of(&exe)?)
 }
 
+/// What a running process knows its bundle by, to tell later whether the bundle at the same
+/// path is still the one it started from. Captured once at launch by
+/// [`crate::updater::Guarded::new`] and compared under the install lock.
+///
+/// It holds the device and inode of the bundle folder, and the device, inode, size and
+/// modification time of its main executable (`Contents/MacOS/<name>`). What changes them:
+///
+/// - An update by this toolkit exchanges the staged folder with the installed one
+///   (`renamex_np` with `RENAME_SWAP`, or two renames): the path stays and the folder's inode
+///   changes.
+/// - Dragging a newer copy over it in Finder, or any delete-and-copy, puts a new folder at the
+///   path, so a new inode.
+/// - A copy over the folder's contents (`ditto` or `cp -R` into it) keeps the folder but writes
+///   the executable anew: a new inode, or the same inode with a new size or modification time.
+///
+/// Reading the bundle does not change it, and neither does editing a file other than the
+/// executable inside it. Both paths are followed through links, as the rest of the bundle
+/// installation follows them.
+#[cfg(all(unix, any(target_os = "macos", test)))]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Identity {
+    executable: std::ffi::OsString,
+    folder: (u64, u64),
+    program: (u64, u64, u64, i64, i64),
+}
+
+#[cfg(all(unix, any(target_os = "macos", test)))]
+impl Identity {
+    /// The identity of the bundle at `bundle` whose main executable is called `executable`.
+    /// `None` when the bundle is not a folder or the executable is not a file.
+    pub(crate) fn capture(bundle: &Path, executable: &std::ffi::OsStr) -> Option<Identity> {
+        use std::os::unix::fs::MetadataExt;
+        let folder = std::fs::metadata(bundle).ok().filter(|m| m.is_dir())?;
+        let program = std::fs::metadata(bundle.join("Contents/MacOS").join(executable))
+            .ok()
+            .filter(|m| m.is_file())?;
+        Some(Identity {
+            executable: executable.to_os_string(),
+            folder: (folder.dev(), folder.ino()),
+            program: (
+                program.dev(),
+                program.ino(),
+                program.size(),
+                program.mtime(),
+                program.mtime_nsec(),
+            ),
+        })
+    }
+
+    /// Whether the bundle at `bundle` is still the one this identity was captured from. False
+    /// when it is gone or no longer has the executable.
+    pub(crate) fn matches(&self, bundle: &Path) -> bool {
+        Identity::capture(bundle, &self.executable).as_ref() == Some(self)
+    }
+}
+
+/// Why the bundle installation stopped, typed so that [`crate::updater::Guarded`] can tell
+/// its cases apart. The ordinary [`crate::updater::install`] gets the `Display` text, which for
+/// `Busy` and `Failed` is the text it has always had.
+#[cfg(any(target_os = "macos", test))]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Refusal {
+    /// Another installation holds the bundle's lock.
+    Busy,
+    /// The bundle at the path is not the one the session captured at launch.
+    Changed,
+    /// Anything else: the lock could not be taken, the download is not a bundle of this
+    /// application, the swap failed.
+    Failed(String),
+}
+
+#[cfg(any(target_os = "macos", test))]
+impl fmt::Display for Refusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Busy => "another copy of the app is installing an update",
+            Self::Changed => "the installed app changed since this copy started",
+            Self::Failed(message) => message,
+        })
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+impl From<String> for Refusal {
+    fn from(message: String) -> Self {
+        Self::Failed(message)
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+impl From<&str> for Refusal {
+    fn from(message: &str) -> Self {
+        Self::Failed(message.to_string())
+    }
+}
+
 /// The order of the answers: a translocated mount is also read-only, and says more.
 #[cfg(any(target_os = "macos", test))]
 fn classify(
@@ -203,6 +302,147 @@ mod tests {
     #[test]
     fn a_process_outside_a_bundle_has_no_blocker() {
         assert_eq!(running_blocker(), None);
+    }
+
+    /// A folder of the test's own with a bundle `X.app` in it, removed when dropped.
+    #[cfg(unix)]
+    struct Scratch(std::path::PathBuf);
+
+    #[cfg(unix)]
+    impl Scratch {
+        fn new(name: &str) -> Scratch {
+            let d = std::env::temp_dir().join(format!(
+                "mdshared-bundle-identity-{name}-{}",
+                std::process::id()
+            ));
+            _ = std::fs::remove_dir_all(&d);
+            std::fs::create_dir_all(&d).unwrap();
+            Scratch(d)
+        }
+
+        /// A bundle at `name` whose executable `run` holds `body`.
+        fn bundle(&self, name: &str, body: &str) -> std::path::PathBuf {
+            let bundle = self.0.join(name);
+            std::fs::create_dir_all(bundle.join("Contents/MacOS")).unwrap();
+            std::fs::write(bundle.join("Contents/MacOS/run"), body).unwrap();
+            std::fs::write(bundle.join("Contents/Info.plist"), "<plist/>").unwrap();
+            bundle
+        }
+    }
+
+    #[cfg(unix)]
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[cfg(unix)]
+    const RUN: &str = "run";
+
+    #[cfg(unix)]
+    #[test]
+    fn an_untouched_bundle_keeps_its_identity_even_when_other_files_in_it_change() {
+        let dir = Scratch::new("same");
+        let app = dir.bundle("X.app", "v1");
+        let id = Identity::capture(&app, RUN.as_ref()).unwrap();
+        assert!(id.matches(&app));
+        std::fs::write(app.join("Contents/Info.plist"), "<plist>edited</plist>").unwrap();
+        std::fs::write(app.join("Contents/Resources"), "added").unwrap();
+        assert!(id.matches(&app));
+        assert_eq!(Identity::capture(&app, RUN.as_ref()), Some(id));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_bundle_exchanged_into_the_path_is_another_bundle() {
+        // What an update by this toolkit, or by another account's copy of the app, does: the
+        // new folder takes the name and the old one moves aside.
+        let dir = Scratch::new("swap");
+        let app = dir.bundle("X.app", "v1");
+        let id = Identity::capture(&app, RUN.as_ref()).unwrap();
+        let new = dir.bundle("X.app.new", "v1");
+        std::fs::rename(&app, dir.0.join("X.app.old")).unwrap();
+        std::fs::rename(&new, &app).unwrap();
+        assert!(!id.matches(&app));
+        // The old folder under its new name is still the one captured: the folder is what
+        // counts, not the name.
+        let old = Identity::capture(&dir.0.join("X.app.old"), RUN.as_ref()).unwrap();
+        assert_eq!(old.folder, id.folder);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_bundle_deleted_and_copied_again_is_another_bundle() {
+        let dir = Scratch::new("drag");
+        let app = dir.bundle("X.app", "v1");
+        let id = Identity::capture(&app, RUN.as_ref()).unwrap();
+        // Keep the old inode alive, so the system cannot give it to the new folder.
+        let _kept = dir.bundle("keep", "x");
+        std::fs::rename(&app, dir.0.join("keep/Trash.app")).unwrap();
+        let again = dir.bundle("X.app", "v1");
+        assert_eq!(again, app);
+        assert!(!id.matches(&app));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_executable_written_anew_inside_the_same_folder_is_another_bundle() {
+        let dir = Scratch::new("exe");
+        let app = dir.bundle("X.app", "v1");
+        let exe = app.join("Contents/MacOS/run");
+        let id = Identity::capture(&app, RUN.as_ref()).unwrap();
+        // Replaced by a rename, as ditto does: a new inode.
+        std::fs::write(app.join("Contents/MacOS/.run.tmp"), "v2").unwrap();
+        std::fs::rename(app.join("Contents/MacOS/.run.tmp"), &exe).unwrap();
+        assert!(!id.matches(&app));
+        // Rewritten in place, as cp does: the same inode, another size.
+        let id = Identity::capture(&app, RUN.as_ref()).unwrap();
+        std::fs::write(&exe, "version 2").unwrap();
+        assert!(!id.matches(&app));
+        // The same inode and size, a later modification time.
+        let id = Identity::capture(&app, RUN.as_ref()).unwrap();
+        let file = std::fs::File::options().write(true).open(&exe).unwrap();
+        let later = std::fs::metadata(&exe).unwrap().modified().unwrap()
+            + std::time::Duration::from_secs(5);
+        file.set_modified(later).unwrap();
+        assert!(!id.matches(&app));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_missing_bundle_or_executable_has_no_identity_and_matches_nothing() {
+        let dir = Scratch::new("gone");
+        let app = dir.bundle("X.app", "v1");
+        assert_eq!(Identity::capture(&dir.0.join("Y.app"), RUN.as_ref()), None);
+        assert_eq!(Identity::capture(&app, "other".as_ref()), None);
+        assert_eq!(
+            Identity::capture(&app.join("Contents/MacOS/run"), RUN.as_ref()),
+            None
+        );
+        assert_eq!(Identity::capture(&app, "".as_ref()), None);
+        let id = Identity::capture(&app, RUN.as_ref()).unwrap();
+        std::fs::remove_file(app.join("Contents/MacOS/run")).unwrap();
+        assert!(!id.matches(&app));
+        std::fs::remove_dir_all(&app).unwrap();
+        assert!(!id.matches(&app));
+    }
+
+    #[test]
+    fn a_refusal_reads_as_the_ordinary_installers_text() {
+        assert_eq!(
+            Refusal::Busy.to_string(),
+            "another copy of the app is installing an update"
+        );
+        assert_eq!(
+            Refusal::from("no bundle name").to_string(),
+            "no bundle name"
+        );
+        assert_eq!(
+            Refusal::from(String::from("x")),
+            Refusal::Failed("x".to_string())
+        );
+        assert!(!Refusal::Changed.to_string().is_empty());
     }
 
     #[test]

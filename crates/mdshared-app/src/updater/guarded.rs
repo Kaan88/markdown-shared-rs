@@ -1,10 +1,24 @@
 //! The opt-in updater session. The application captures it at launch and uses the same session
-//! for startup maintenance and for updates offered to that process. Only Windows uses the new
-//! lock. The AppImage and bundle updaters own their locks as before.
+//! for startup maintenance and for updates offered to that process, so that an older process
+//! cannot install over a newer installation that replaced it.
+//!
+//! What each platform checks:
+//!
+//! - **Windows:** the main executable's file identity, under the installation's `.lck` lock,
+//!   before the download and again before staging. The lock is held through the swap and any
+//!   cleanup, and cleanup and companion recovery skip a changed installation.
+//! - **macOS:** the identity of the `.app` bundle (its folder's inode and its main executable's
+//!   inode, size and modification time; see `bundle::Identity`), under the bundle's
+//!   own install lock, before the download, before staging and again just before the
+//!   exchange. Cleanup uses the bundle's ordinary cleanup, under the same lock. A target that
+//!   is not a bundle uses the ordinary installer unchecked.
+//! - **Linux:** the ordinary AppImage updater, which verifies the running AppImage itself.
 
 use super::{App, Event, Fetch, FetchFn, Files, Offer, Platform, Updates, launch_check, spawn};
 use std::fmt;
 
+#[cfg(target_os = "macos")]
+mod macos;
 #[cfg(windows)]
 mod windows;
 
@@ -39,44 +53,80 @@ impl fmt::Display for InstallError {
 
 impl std::error::Error for InstallError {}
 
+/// The bundle installer's refusals as the session reports them: its lock held by another
+/// installation is [`InstallError::Busy`], a bundle other than the session's is
+/// [`InstallError::InstallationChanged`].
+#[cfg(any(target_os = "macos", test))]
+impl From<crate::bundle::Refusal> for InstallError {
+    fn from(refusal: crate::bundle::Refusal) -> Self {
+        use crate::bundle::Refusal;
+        match refusal {
+            Refusal::Busy => Self::Busy,
+            Refusal::Changed => Self::InstallationChanged,
+            Refusal::Failed(message) => Self::Failed(message),
+        }
+    }
+}
+
 /// One running application's view of its installation. Create it once at launch, before
 /// checking for updates, and keep it for the lifetime of that process. Clones keep the same
-/// Windows file identity, so an older process cannot install over a replacement it observes
-/// after downloading. This value does not hold a lock while idle.
+/// identity of the installation (the main executable's file on Windows, the `.app` bundle on
+/// macOS), so an older process cannot install over a replacement it observes after
+/// downloading. On Linux the AppImage updater verifies the running image instead. This value
+/// does not hold a lock while idle.
 #[derive(Clone, Debug)]
 pub struct Guarded {
     app: App,
     files: Files,
     #[cfg(windows)]
     identity: crate::runs::file_id_windows::FileId,
+    /// `None` for a target that is not a bundle.
+    #[cfg(target_os = "macos")]
+    identity: Option<crate::bundle::Identity>,
 }
 
 impl Guarded {
-    /// Captures the installed executable's identity on Windows, without changing any files.
-    /// Use the paths returned by [`super::installed_files`]. The main file must exist and the
-    /// companions must be executable paths beside it. On other platforms this stores the
-    /// paths for their ordinary updater.
+    /// Captures the installation's identity, without changing any files. Use the paths
+    /// returned by [`super::installed_files`]. On Windows the main file must exist and the
+    /// companions must be executable paths beside it. On macOS, when `files.app` is a bundle
+    /// folder, it captures the bundle's identity; a bundle without an executable of the running
+    /// one's name gives [`InstallError::InstallationChanged`]. On Linux this stores the paths
+    /// for the ordinary updater.
     pub fn new(app: App, files: Files) -> Result<Self, InstallError> {
         #[cfg(windows)]
         return windows::session(app, files);
-        #[cfg(not(windows))]
+        #[cfg(target_os = "macos")]
+        return Ok(Self {
+            identity: macos::identity(&files)?,
+            app,
+            files,
+        });
+        #[cfg(not(any(windows, target_os = "macos")))]
         Ok(Self { app, files })
     }
 
     /// Downloads and installs an offer, then records its version in the Windows installed-apps
-    /// entry if there is one. A busy installation returns immediately. Windows checks the
-    /// executable's identity under the lock before staging and keeps the lock through the swap
-    /// and any cleanup. The AppImage and macOS paths use their ordinary installers.
+    /// entry if there is one. A busy installation returns [`InstallError::Busy`] before
+    /// downloading, and one that no longer matches the identity captured by [`Guarded::new`]
+    /// returns [`InstallError::InstallationChanged`]. Windows checks the executable's identity
+    /// under the lock before staging and keeps the lock through the swap and any cleanup.
+    /// macOS checks the bundle's identity under the bundle's lock before the download, before
+    /// staging and just before the exchange; a bundle replaced by hand (Finder takes no lock)
+    /// in the moment between that last check and the exchange is not seen. The AppImage path
+    /// uses its ordinary installer, as does a macOS target that is not a bundle.
     pub fn install(&self, offer: &Offer, fetch: Fetch) -> Result<(), InstallError> {
         #[cfg(windows)]
         return windows::install(self, offer, fetch);
-        #[cfg(not(windows))]
+        #[cfg(target_os = "macos")]
+        return macos::install(self, offer, fetch);
+        #[cfg(not(any(windows, target_os = "macos")))]
         super::install(offer, &self.files, fetch).map_err(InstallError::Failed)
     }
 
     /// Removes leftovers while holding the installation's lock. On Windows this silently skips
     /// a busy, inaccessible or changed installation, and keeps the retired copy of a missing
-    /// target. AppImage and macOS use their ordinary cleanup.
+    /// target. AppImage and macOS use their ordinary cleanup; on macOS that skips a busy bundle
+    /// but does not compare its identity, since what it removes are finished leftovers.
     pub fn clean_up(&self) {
         #[cfg(windows)]
         windows::clean_up(self);
@@ -133,7 +183,7 @@ impl Guarded {
 
 impl Updates {
     /// Finishes a guarded update in the bar, returning a message suited to the reason a Windows
-    /// installation was refused. Success and other failures use the ordinary bar behaviour.
+    /// or macOS installation was refused. Success and other failures use the ordinary bar behaviour.
     pub fn finished_guarded(
         &mut self,
         app: &App,
@@ -149,5 +199,24 @@ impl Updates {
         };
         self.finished(app, result.map_err(|e| e.to_string()))
             .map(|ordinary| message.unwrap_or(ordinary))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bundle::Refusal;
+
+    #[test]
+    fn the_bundle_installers_refusals_become_the_sessions_typed_errors() {
+        assert_eq!(InstallError::from(Refusal::Busy), InstallError::Busy);
+        assert_eq!(
+            InstallError::from(Refusal::Changed),
+            InstallError::InstallationChanged
+        );
+        assert_eq!(
+            InstallError::from(Refusal::Failed("no bundle name".into())),
+            InstallError::Failed("no bundle name".into())
+        );
     }
 }
