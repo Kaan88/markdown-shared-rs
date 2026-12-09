@@ -14,8 +14,9 @@
 //! again after a pause that grows when the watcher did not answer in time, when the watcher
 //! comes on the bus (heard through `NameOwnerChanged` on a second thread), and with the next
 //! change while it is not registered. Its outcome is the inbox's [`Presence`]. Dropping the
-//! [`Item`] ends the thread, which closes the connection; that releases the name, which takes
-//! the icon away, and ends the second thread.
+//! [`Item`] closes the connection at once (on a short thread of its own, so the drop never
+//! waits for the socket), which releases the name, takes the icon away, fails a registration
+//! still waiting for the watcher, and ends the second thread; the tray's thread then ends.
 
 use std::collections::HashMap;
 use std::io;
@@ -373,12 +374,27 @@ const RETRY_MAX: Duration = Duration::from_secs(60);
 
 const WATCHER: &str = "org.kde.StatusNotifierWatcher";
 
+/// The connection as both sides see it, so that dropping the [`Item`] can close it while the
+/// tray's thread is held in a call.
+#[derive(Default)]
+struct Link {
+    /// The tray's connection, once the thread made it.
+    connection: Option<Connection>,
+    /// The [`Item`] was dropped: a connection made after this is closed at once.
+    dropped: bool,
+}
+
+fn lock_link(link: &Mutex<Link>) -> std::sync::MutexGuard<'_, Link> {
+    link.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// The tray's side the caller holds: the shared state the bus answers from, and the way to
 /// the tray's thread, which makes every call on the bus.
 pub(super) struct Item {
     tx: mpsc::Sender<Cmd>,
     shown: Arc<Mutex<Shown>>,
     inbox: Arc<Inbox>,
+    link: Arc<Mutex<Link>>,
 }
 
 impl Item {
@@ -407,7 +423,9 @@ impl Item {
         );
         let (tx, rx) = mpsc::channel();
         let (first_tx, first_rx) = mpsc::channel();
+        let link = Arc::new(Mutex::new(Link::default()));
         let mut worker = Worker {
+            link: link.clone(),
             bus,
             name,
             id: identity.id.to_string(),
@@ -423,7 +441,12 @@ impl Item {
         std::thread::Builder::new()
             .name("tray bus".into())
             .spawn(move || worker.run(rx))?;
-        let item = Item { tx, shown, inbox };
+        let item = Item {
+            tx,
+            shown,
+            inbox,
+            link,
+        };
         if wait {
             // The thread always answers before it ends; a closed channel is a thread that
             // panicked.
@@ -467,12 +490,29 @@ impl Drop for Item {
     fn drop(&mut self) {
         // Nobody reads the tray's events or presence any more.
         self.inbox.mute();
+        // Closing the socket releases the name now, and fails a call the tray's thread is
+        // waiting in (a registration the watcher holds), instead of after its time limit. It
+        // is closed on a thread of its own: closing waits for a write in progress, which a
+        // socket that backed up can hold, and the caller must not wait for that.
+        let connection = {
+            let mut link = lock_link(&self.link);
+            link.dropped = true;
+            link.connection.take()
+        };
+        if let Some(c) = connection {
+            // A thread that cannot start leaves the close to the tray's thread, as before.
+            _ = std::thread::Builder::new()
+                .name("tray close".into())
+                .spawn(move || _ = c.close());
+        }
         _ = self.tx.send(Cmd::Quit);
     }
 }
 
 /// The tray's thread: owns the connection and makes every call on it, in the order asked.
 struct Worker {
+    /// The connection shared with the [`Item`], which closes it when dropped.
+    link: Arc<Mutex<Link>>,
     bus: Bus,
     name: String,
     id: String,
@@ -592,9 +632,11 @@ impl Worker {
                         self.retry_at = Some(Instant::now() + self.backoff);
                         self.backoff = (self.backoff * 2).min(RETRY_MAX);
                     }
-                    self.inbox.set_presence(Presence::Hidden);
-                    if let Some(first) = self.first.take() {
-                        _ = first.send(Err(e));
+                    match self.first.take() {
+                        // A tray made by waiting answers its failure to the caller, who gets
+                        // no tray: nothing to wake for, so the presence is left alone.
+                        Some(first) => _ = first.send(Err(e)),
+                        None => self.inbox.set_presence(Presence::Hidden),
                     }
                 }
             }
@@ -614,6 +656,15 @@ impl Worker {
     fn register(&mut self) -> Result<(), (io::Error, bool)> {
         if self.connection.is_none() {
             let c = self.connect().map_err(|e| (err(e), false))?;
+            let mut link = lock_link(&self.link);
+            if link.dropped {
+                // The Item went while the connection was made: give the name back now.
+                drop(link);
+                _ = c.close();
+                return Err((io::Error::other("the tray was dropped"), false));
+            }
+            link.connection = Some(c.clone());
+            drop(link);
             self.connection = Some(c);
         }
         let Some(connection) = &self.connection else {
@@ -784,22 +835,31 @@ mod tests {
     /// How long a test waits for an answer that must come; never reached when it passes.
     const LIMIT: Duration = Duration::from_secs(20);
 
-    /// A watcher that holds each registration at a gate and then reports the item's name.
+    /// A watcher that reports each registration's name when it is asked, holds it at a gate,
+    /// and then reports the name again.
     struct FakeWatcher {
         gate: Gate,
+        asked: Mutex<mpsc::Sender<String>>,
         seen: Mutex<mpsc::Sender<String>>,
     }
 
     #[interface(name = "org.kde.StatusNotifierWatcher")]
     impl FakeWatcher {
         fn register_status_notifier_item(&self, service: String) {
+            _ = self.asked.lock().unwrap().send(service.clone());
             self.gate.wait(LIMIT);
             _ = self.seen.lock().unwrap().send(service);
         }
     }
 
-    fn watcher(bus: &TestBus, gate: Gate) -> (Connection, mpsc::Receiver<String>) {
+    /// The fake watcher on the bus: its connection, the names it answered, and the names it
+    /// was asked to register (before its gate).
+    fn watcher(
+        bus: &TestBus,
+        gate: Gate,
+    ) -> (Connection, mpsc::Receiver<String>, mpsc::Receiver<String>) {
         let (tx, rx) = mpsc::channel();
+        let (asked_tx, asked) = mpsc::channel();
         let c = connection::Builder::address(bus.address())
             .and_then(|b| b.name(WATCHER))
             .and_then(|b| {
@@ -807,13 +867,46 @@ mod tests {
                     "/StatusNotifierWatcher",
                     FakeWatcher {
                         gate,
+                        asked: Mutex::new(asked_tx),
                         seen: Mutex::new(tx),
                     },
                 )
             })
             .and_then(|b| b.build())
             .expect("the fake watcher");
-        (c, rx)
+        (c, rx, asked)
+    }
+
+    /// A channel that is sent to when `name` leaves the bus, heard through the bus's
+    /// NameOwnerChanged on a connection and a thread of their own (the fake watcher's
+    /// connection is busy while its gate holds a call, and would hear nothing).
+    fn gone(bus: &TestBus, name: &str) -> mpsc::Receiver<()> {
+        let on = connection::Builder::address(bus.address())
+            .and_then(|b| b.build())
+            .expect("a listener's connection");
+        let rule = zbus::MatchRule::builder()
+            .msg_type(zbus::message::Type::Signal)
+            .sender("org.freedesktop.DBus")
+            .unwrap()
+            .member("NameOwnerChanged")
+            .unwrap()
+            .add_arg(name)
+            .unwrap()
+            .build();
+        let signals = MessageIterator::for_match_rule(rule, &on, None).unwrap();
+        let (tx, gone) = mpsc::channel();
+        std::thread::spawn(move || {
+            let _on = on;
+            for msg in signals.flatten() {
+                if let Ok((_, _, owner)) = msg.body().deserialize::<(String, String, String)>()
+                    && owner.is_empty()
+                {
+                    _ = tx.send(());
+                    break;
+                }
+            }
+        });
+        gone
     }
 
     /// An inbox whose wake sends on a channel, so a test waits for a wake without sleeping.
@@ -853,7 +946,7 @@ mod tests {
     fn a_watcher_that_does_not_answer_holds_neither_the_tray_nor_its_changes() {
         let Some(bus) = TestBus::start() else { return };
         let gate = Gate::default();
-        let (watcher_bus, seen) = watcher(&bus, gate.clone());
+        let (watcher_bus, seen, _asked) = watcher(&bus, gate.clone());
         let (inbox, wakes) = inbox(Presence::Unknown);
         let mut item = Item::open(
             &identity(),
@@ -905,26 +998,32 @@ mod tests {
         wait_for(&inbox, &wakes, Presence::Hidden);
         let gate = Gate::default();
         gate.open();
-        let (_watcher_bus, seen) = watcher(&bus, gate);
+        let (_watcher_bus, seen, _asked) = watcher(&bus, gate);
         wait_for(&inbox, &wakes, Presence::Shown);
         assert!(seen.recv_timeout(LIMIT).is_ok());
         drop(item);
     }
 
     #[test]
-    fn waiting_for_an_absent_watcher_answers_the_error_it_always_did() {
+    fn waiting_for_an_absent_watcher_answers_the_error_it_always_did_without_a_wake() {
         let Some(bus) = TestBus::start() else { return };
-        let (inbox, _wakes) = inbox(Presence::Shown);
+        let (inbox, wakes) = inbox(Presence::Shown);
         let e = Item::open(
             &identity(),
             &icon(),
-            inbox,
+            inbox.clone(),
             Bus::Address(bus.address().into()),
             true,
         )
         .err()
         .expect("no watcher, no tray");
         assert_eq!(e.kind(), io::ErrorKind::Unsupported);
+        // As before the bus thread: a tray not made calls nobody's wake.
+        assert!(
+            wakes.try_recv().is_err(),
+            "nobody to wake for a tray not made"
+        );
+        assert_eq!(inbox.presence(), Presence::Shown);
     }
 
     #[test]
@@ -932,7 +1031,7 @@ mod tests {
         let Some(bus) = TestBus::start() else { return };
         let gate = Gate::default();
         gate.open();
-        let (watcher_bus, seen) = watcher(&bus, gate);
+        let (_watcher_bus, seen, _asked) = watcher(&bus, gate);
         let (inbox, _wakes) = inbox(Presence::Shown);
         let item = Item::open(
             &identity(),
@@ -943,33 +1042,44 @@ mod tests {
         )
         .unwrap();
         let name = seen.recv_timeout(LIMIT).unwrap();
-        // Heard on a thread that forwards the bus's NameOwnerChanged for the item's name.
-        let rule = zbus::MatchRule::builder()
-            .msg_type(zbus::message::Type::Signal)
-            .sender("org.freedesktop.DBus")
-            .unwrap()
-            .member("NameOwnerChanged")
-            .unwrap()
-            .add_arg(name.as_str())
-            .unwrap()
-            .build();
-        let signals = MessageIterator::for_match_rule(rule, &watcher_bus, None).unwrap();
-        let (tx, gone) = mpsc::channel();
-        std::thread::spawn(move || {
-            for msg in signals.flatten() {
-                if let Ok((_, _, owner)) = msg.body().deserialize::<(String, String, String)>()
-                    && owner.is_empty()
-                {
-                    _ = tx.send(());
-                    break;
-                }
-            }
-        });
+        let gone = gone(&bus, &name);
         drop(item);
         assert!(
             gone.recv_timeout(LIMIT).is_ok(),
             "the name stayed on the bus"
         );
+    }
+
+    #[test]
+    fn dropping_the_tray_while_the_watcher_holds_its_registration_takes_its_name_off_at_once() {
+        let Some(bus) = TestBus::start() else { return };
+        let gate = Gate::default();
+        let (_watcher_bus, _seen, asked) = watcher(&bus, gate.clone());
+        let (inbox, wakes) = inbox(Presence::Unknown);
+        let item = Item::open(
+            &identity(),
+            &icon(),
+            inbox.clone(),
+            Bus::Address(bus.address().into()),
+            false,
+        )
+        .unwrap();
+        // The tray's thread is now in the registration, which the watcher holds at its gate.
+        let name = asked.recv_timeout(LIMIT).unwrap();
+        let gone = gone(&bus, &name);
+        let dropped = Instant::now();
+        drop(item);
+        let took = dropped.elapsed();
+        // Before this fix the tray's thread closed the connection only once the call gave up,
+        // at its time limit; half of that is the line between "at once" and "when it gave up".
+        assert!(
+            gone.recv_timeout(METHOD_TIMEOUT / 2).is_ok(),
+            "the name stayed on the bus while the registration waited"
+        );
+        assert!(took < METHOD_TIMEOUT / 2, "the drop waited: {took:?}");
+        // The failed registration wakes nobody: the tray was dropped.
+        assert!(wakes.try_recv().is_err());
+        gate.open();
     }
 
     #[test]

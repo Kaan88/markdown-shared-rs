@@ -19,7 +19,14 @@
 //! is asked when the thread starts; a server that did not answer it is asked again before the
 //! next notification. Whether the last call was answered is the inbox's [`Availability`].
 //! Dropping the [`Server`] ends the thread once what was asked before is done, and the thread
-//! closes the connection, which ends the signals' thread too. A server that reads
+//! closes the connection, which ends the signals' thread too. The drop waits for that, at most
+//! [`DRAIN_LIMIT`]: a notification shown or closed just before an application quits is still
+//! made (as it was when the calls were made on the caller's thread), and a server that does not
+//! answer holds the drop no longer than one call's time limit; the thread is then left to end
+//! alone. A tagged replacement the server did not take leaves the notification it was to
+//! replace on the screen, so that notification's number passes to the replacement's [`Id`]: the
+//! next notification with the tag replaces it, and closing the replacement closes it. A server
+//! that reads
 //! markup in the body (`body-markup`) gets the body with `&`, `<` and `>` escaped, so the text
 //! shows as it was given.
 
@@ -45,6 +52,9 @@ const DISMISSED: u32 = 2;
 
 /// How long a call to the notification server may take before it fails.
 const METHOD_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// How long dropping the [`Server`] waits for the calls asked before it to be made.
+const DRAIN_LIMIT: Duration = METHOD_TIMEOUT;
 
 fn err(e: zbus::Error) -> io::Error {
     io::Error::other(e)
@@ -74,6 +84,15 @@ impl Numbers {
         self.serials.remove(&number);
         Some(number)
     }
+
+    /// Gives `from`'s number (and its serial) to `to`: the notification on the screen is now
+    /// known by `to`. Nothing when `from` has no number.
+    fn rename(&mut self, from: Id, to: Id) {
+        if let Some(number) = self.numbers.remove(&from) {
+            self.ids.insert(number, to);
+            self.numbers.insert(to, number);
+        }
+    }
 }
 
 /// Which bus the notifications go on: the session's, or (in tests) a private one.
@@ -94,9 +113,16 @@ enum Cmd {
 }
 
 /// The caller's side: the way to the thread that makes every call to the server. Dropping it
-/// ends the thread once what was asked before is done.
+/// ends the thread once what was asked before is done, and waits for that at most
+/// [`DRAIN_LIMIT`].
 pub(super) struct Server {
-    tx: mpsc::Sender<Cmd>,
+    /// `None` only inside `drop`, which closes the channel before it waits.
+    tx: Option<mpsc::Sender<Cmd>>,
+    /// Disconnected when the thread ends (its sender is dropped with the thread).
+    ended: mpsc::Receiver<()>,
+    thread: Option<std::thread::JoinHandle<()>>,
+    /// How long the drop waits: [`DRAIN_LIMIT`], shorter in tests.
+    drain: Duration,
 }
 
 /// The body as a server that reads markup must get it to show it as text: `&`, `<` and `>`
@@ -164,19 +190,32 @@ impl Server {
             markup: None,
             first: wait.then_some(first_tx),
         };
-        std::thread::Builder::new()
+        let (ended_tx, ended) = mpsc::channel::<()>();
+        let thread = std::thread::Builder::new()
             .name("notify bus".into())
-            .spawn(move || worker.run(rx))?;
+            .spawn(move || {
+                // Dropped when the thread ends, even by a panic: what the drop waits for.
+                let _ended = ended_tx;
+                worker.run(rx)
+            })?;
+        let server = Server {
+            tx: Some(tx),
+            ended,
+            thread: Some(thread),
+            drain: DRAIN_LIMIT,
+        };
         if wait {
             first_rx
                 .recv()
                 .unwrap_or_else(|_| Err(io::Error::other("the notifications' thread ended")))?;
         }
-        Ok(Server { tx })
+        Ok(server)
     }
 
     fn send(&self, cmd: Cmd) -> io::Result<()> {
         self.tx
+            .as_ref()
+            .ok_or_else(|| io::Error::other("the notifications' thread ended"))?
             .send(cmd)
             .map_err(|_| io::Error::other("the notifications' thread ended"))
     }
@@ -196,6 +235,25 @@ impl Server {
 
     pub(super) fn close(&mut self, id: Id) -> io::Result<()> {
         self.send(Cmd::Close(id))
+    }
+}
+
+impl Drop for Server {
+    /// Closes the channel, so the thread ends once the calls queued before are made, and waits
+    /// for that at most `drain`. Past it the thread is left to finish alone (and dies with the
+    /// process if that ends first).
+    fn drop(&mut self) {
+        drop(self.tx.take());
+        match self.ended.recv_timeout(self.drain) {
+            // The thread ended: joining takes no time.
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                if let Some(t) = self.thread.take() {
+                    _ = t.join();
+                }
+            }
+            // Nothing is ever sent; a timeout leaves the thread detached.
+            Ok(()) | Err(mpsc::RecvTimeoutError::Timeout) => {}
+        }
     }
 }
 
@@ -293,7 +351,24 @@ impl Worker {
         Ok(proxy)
     }
 
+    /// Sends a notification. One that replaces another and fails (the server did not answer in
+    /// time, or is gone) leaves the other on the screen; its number passes to `id`, since the
+    /// application now knows that notification by `id` (the tag points there): the next
+    /// replacement then replaces it, and a close of `id` closes it.
     fn show(&mut self, id: Id, replaces: Option<Id>, n: &Notification) -> io::Result<()> {
+        let shown = self.notify(id, replaces, n);
+        if shown.is_err()
+            && let Some(r) = replaces
+        {
+            self.numbers
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .rename(r, id);
+        }
+        shown
+    }
+
+    fn notify(&mut self, id: Id, replaces: Option<Id>, n: &Notification) -> io::Result<()> {
         // A server that did not answer at first is asked again with each notification.
         if self.markup.is_none() {
             self.ask()?;
@@ -552,11 +627,14 @@ mod tests {
     const LIMIT: Duration = Duration::from_secs(20);
 
     /// A notification server that holds every call at a gate, numbers the notifications from
-    /// 100, and reports each number it gave.
+    /// 100, and reports each number it gave and each number it was asked to close. It refuses
+    /// a notification whose body is "refused", as a server that did not answer in time would
+    /// fail it.
     struct FakeServer {
         gate: Gate,
         next: Mutex<u32>,
         given: Mutex<mpsc::Sender<(u32, String)>>,
+        closed: Mutex<mpsc::Sender<u32>>,
     }
 
     #[zbus::interface(name = "org.freedesktop.Notifications")]
@@ -581,8 +659,11 @@ mod tests {
             _actions: Vec<String>,
             _hints: HashMap<String, zbus::zvariant::OwnedValue>,
             _expire_timeout: i32,
-        ) -> u32 {
+        ) -> zbus::fdo::Result<u32> {
             self.gate.wait(LIMIT);
+            if body == "refused" {
+                return Err(zbus::fdo::Error::Failed("refused".into()));
+            }
             let number = if replaces_id != 0 {
                 replaces_id
             } else {
@@ -591,14 +672,26 @@ mod tests {
                 *next
             };
             _ = self.given.lock().unwrap().send((number, body));
-            number
+            Ok(number)
         }
 
-        fn close_notification(&self, _id: u32) {}
+        fn close_notification(&self, id: u32) {
+            _ = self.closed.lock().unwrap().send(id);
+        }
     }
 
-    fn server(bus: &TestBus, gate: Gate) -> (Connection, mpsc::Receiver<(u32, String)>) {
+    /// The fake server on the bus: its connection, the numbers it gave with each body, and the
+    /// numbers it was asked to close.
+    fn server(
+        bus: &TestBus,
+        gate: Gate,
+    ) -> (
+        Connection,
+        mpsc::Receiver<(u32, String)>,
+        mpsc::Receiver<u32>,
+    ) {
         let (tx, rx) = mpsc::channel();
+        let (closed_tx, closed) = mpsc::channel();
         let c = zbus::blocking::connection::Builder::address(bus.address())
             .and_then(|b| b.name(NAME))
             .and_then(|b| {
@@ -608,12 +701,13 @@ mod tests {
                         gate,
                         next: Mutex::new(99),
                         given: Mutex::new(tx),
+                        closed: Mutex::new(closed_tx),
                     },
                 )
             })
             .and_then(|b| b.build())
             .expect("the fake notification server");
-        (c, rx)
+        (c, rx, closed)
     }
 
     fn inbox(availability: Availability) -> (Arc<Inbox>, mpsc::Receiver<()>) {
@@ -648,7 +742,7 @@ mod tests {
     fn a_server_that_does_not_answer_holds_neither_the_notifier_nor_a_notification() {
         let Some(bus) = TestBus::start() else { return };
         let gate = Gate::default();
-        let (server_bus, given) = server(&bus, gate.clone());
+        let (server_bus, given, _closed) = server(&bus, gate.clone());
         let (inbox, wakes) = inbox(Availability::Unknown);
         let mut notifier = Server::open(
             &identity(),
@@ -722,7 +816,7 @@ mod tests {
             .unwrap();
         let gate = Gate::default();
         gate.open();
-        let (_server_bus, given) = server(&bus, gate);
+        let (_server_bus, given, _closed) = server(&bus, gate);
         // The next notification asks again, and finds the server.
         notifier
             .show(Id(2), None, &Notification::new("t", "found"))
@@ -749,7 +843,7 @@ mod tests {
         );
         let gate = Gate::default();
         gate.open();
-        let (_server_bus, _given) = server(&bus, gate);
+        let (_server_bus, _given, _closed) = server(&bus, gate);
         let (second, _wakes) = super::tests::inbox(Availability::Available);
         assert!(
             Server::open(
@@ -761,5 +855,97 @@ mod tests {
             .is_ok()
         );
         assert_eq!(second.availability(), Availability::Available);
+    }
+
+    #[test]
+    fn a_replacement_the_server_refused_leaves_the_shown_ones_number_to_the_next_and_to_close() {
+        let Some(bus) = TestBus::start() else { return };
+        let gate = Gate::default();
+        gate.open();
+        let (_server_bus, given, closed) = server(&bus, gate);
+        let (inbox, _wakes) = inbox(Availability::Available);
+        let mut notifier =
+            Server::open(&identity(), inbox, Bus::Address(bus.address().into()), true).unwrap();
+        // What Notifier::show asks for three notifications with one tag, the second of which
+        // the server does not take: each replaces the last Id the tag pointed at.
+        notifier
+            .show(Id(1), None, &Notification::new("t", "first"))
+            .unwrap();
+        notifier
+            .show(Id(2), Some(Id(1)), &Notification::new("t", "refused"))
+            .unwrap();
+        notifier
+            .show(Id(3), Some(Id(2)), &Notification::new("t", "third"))
+            .unwrap();
+        notifier.close(Id(3)).unwrap();
+        assert_eq!(given.recv_timeout(LIMIT).unwrap(), (100, "first".into()));
+        // The third replaces the first, still on the screen, instead of showing beside it.
+        assert_eq!(given.recv_timeout(LIMIT).unwrap(), (100, "third".into()));
+        assert_eq!(closed.recv_timeout(LIMIT).unwrap(), 100);
+    }
+
+    #[test]
+    fn a_notification_shown_just_before_the_notifier_is_dropped_is_still_sent() {
+        let Some(bus) = TestBus::start() else { return };
+        let gate = Gate::default();
+        gate.open();
+        let (_server_bus, given, closed) = server(&bus, gate);
+        let (inbox, _wakes) = inbox(Availability::Available);
+        let mut notifier =
+            Server::open(&identity(), inbox, Bus::Address(bus.address().into()), true).unwrap();
+        notifier
+            .show(Id(1), None, &Notification::new("t", "one"))
+            .unwrap();
+        notifier
+            .show(Id(2), None, &Notification::new("t", "two"))
+            .unwrap();
+        notifier.close(Id(1)).unwrap();
+        // An application that quits: the drop returns once the calls were made, so nothing
+        // here waits.
+        drop(notifier);
+        assert_eq!(given.try_recv().ok(), Some((100, "one".into())));
+        assert_eq!(given.try_recv().ok(), Some((101, "two".into())));
+        assert_eq!(closed.try_recv().ok(), Some(100));
+    }
+
+    #[test]
+    fn dropping_the_notifier_waits_for_a_server_that_does_not_answer_no_longer_than_its_limit() {
+        let Some(bus) = TestBus::start() else { return };
+        let gate = Gate::default();
+        let (_server_bus, _given, _closed) = server(&bus, gate.clone());
+        let (inbox, _wakes) = inbox(Availability::Unknown);
+        let mut notifier = Server::open(
+            &identity(),
+            inbox,
+            Bus::Address(bus.address().into()),
+            false,
+        )
+        .unwrap();
+        notifier
+            .show(Id(1), None, &Notification::new("t", "held"))
+            .unwrap();
+        // The server holds even its first answer; the drop gives up at its limit (shortened
+        // here from DRAIN_LIMIT), well before the call's own time limit.
+        notifier.drain = Duration::from_millis(100);
+        let dropped = Instant::now();
+        drop(notifier);
+        let took = dropped.elapsed();
+        assert!(took < METHOD_TIMEOUT, "the drop waited {took:?}");
+        gate.open();
+    }
+
+    #[test]
+    fn a_failed_replacement_gives_the_replaced_number_and_its_serial_to_the_replacement() {
+        let mut n = Numbers::default();
+        n.insert(Id(1), 7, 5);
+        n.rename(Id(1), Id(2));
+        assert_eq!(n.ids.get(&7), Some(&Id(2)));
+        assert_eq!(n.numbers.get(&Id(2)), Some(&7));
+        assert_eq!(n.numbers.get(&Id(1)), None);
+        assert_eq!(n.serials.get(&7), Some(&5));
+        // A replaced Id with no number (closed meanwhile, or never shown) gives nothing.
+        n.rename(Id(9), Id(10));
+        assert_eq!(n.numbers.get(&Id(10)), None);
+        assert_eq!(n.ids.len(), 1);
     }
 }

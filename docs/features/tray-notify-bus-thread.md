@@ -26,8 +26,11 @@ thread over a channel and return at once.
     application and plasmashell restarting, which the old code did not follow;
   - any change the application makes while not registered asks again, unless a pause is still
     running.
-  Dropping the tray ends the thread, which closes the connection. That releases the bus name at
-  once, so the icon goes away even while a call is still waiting, and ends the second thread.
+  Dropping the tray closes the connection at once, on a short thread of its own so the drop
+  never waits for the socket. That releases the bus name, so the icon goes away even while the
+  watcher still holds the registration (the call then fails at once and the tray's thread ends),
+  and ends the second thread. A connection the thread finishes making after the drop is closed
+  as soon as it is made.
   The bus name of a process's first tray is the same as before (`…-<pid>-1`); later ones count up
   instead of clashing.
 - **Notifier.** `show` hands the notification to the thread and answers its `Id` at once;
@@ -38,11 +41,23 @@ thread over a channel and return at once.
   the server's number of the one it replaces, and a close the number of the one it closes. The
   thread closes its connection when it ends, so the signals' thread ends at once instead of at
   the next signal.
+  - Dropping the notifier ends the thread once the calls queued before the drop are made, and
+    waits for that, at most five seconds (one call's limit). So a `show` or `close` just before
+    the application quits (returns from `main`, or drops the notifier on its way out) is still
+    made, as when the calls were made on the caller's thread. A server that does not answer
+    holds the drop five seconds at most; the thread is then left to finish alone, or dies with
+    the process.
+  - A tagged replacement the server did not take (it failed or did not answer in time) leaves
+    the notification it was to replace on the screen. The tag already points at the
+    replacement's `Id`, so the server's number of the one still shown passes to that `Id`: the
+    next notification with the tag replaces it instead of showing beside it, and closing the
+    replacement's `Id` closes it.
 
 **Waiting constructors keep their contract.** `Tray::new` and `Notifier::new` still wait for the
 first answer (the watcher's registration; the server's information) and answer the same error as
-before when it fails. Each call there is still limited to five seconds. After that, nothing
-waits on the bus.
+before when it fails, without calling `wake` (the application gets no object to read). Each call
+there is still limited to five seconds. After that, nothing waits on the bus, except dropping a
+notifier (above).
 
 ## API added (nothing removed, no signature changed)
 
@@ -70,6 +85,8 @@ answer, so **the first answer may be "unknown"**; read it again after a wake.
 - `Tray::is_shown` can now be false on Linux: after the watcher leaves the bus, after a
   registration that failed, and while a `new_background` tray waits for its first answer.
 - Dropping a `Tray` mutes its `wake` (as `new_within` already did on Windows).
+- Dropping a `Notifier` waits for the calls queued before it, at most five seconds; before the
+  bus thread they were made in `show` and `close` themselves.
 
 Windows and macOS are unchanged: their backends were not touched. On Windows `Tray::is_shown`
 and `presence` read the same flag as before, and `Notifier::availability` is `Available`.
@@ -107,8 +124,9 @@ stderr. They cover:
   that was set;
 - an absent watcher turns the presence `Hidden`, and a watcher coming onto the bus turns it
   `Shown`;
-- waiting `Tray::new` with no watcher answers `Unsupported`, as before;
-- dropping the tray takes its name off the bus;
+- waiting `Tray::new` with no watcher answers `Unsupported`, as before, and calls no `wake`;
+- dropping the tray takes its name off the bus, and does so at once (well inside the call's
+  five-second limit) while the watcher holds the registration at its gate;
 - a notification server that holds every call, `GetServerInformation` included: the notifier
   is made and three `show`s and a `close` return while the server holds them, all with
   `Unknown`. Once the server answers, the notifications arrive in order, a replacement carries
@@ -116,9 +134,24 @@ stderr. They cover:
   `NotificationClosed` come back as `Action` and `Dismissed` for the replacement's `Id`;
 - an absent server turns `Unavailable`, and the next `show` after a server appears finds it;
 - waiting `Notifier::new` with no server answers an error without a wake, and with one answers
-  `Ok` and `Available`.
+  `Ok` and `Available`;
+- two `show`s and a `close` just before the notifier is dropped have all reached the server when
+  the drop returns; with a server that holds every call, the drop gives up at its limit
+  (shortened in the test);
+- a tagged replacement the server refuses: the next one with the tag goes out with the number
+  of the one still shown, and closing it closes that number.
 
 The bus tests were run 15 times in a row with no failure, and no `dbus-daemon` was left running.
+
+**Review fixes (2026-12-09).** Four findings of a review were checked against the code and fixed:
+the notifier's detached thread (calls lost when an application quit), a failed tagged
+replacement (duplicate notifications, a close that missed), a dropped tray keeping its name
+while the registration waited (up to five seconds), and a failing waiting `Tray::new` that called
+`wake`. Each has a test above that failed with its fix taken out and passes with it. Run on Linux
+(CachyOS): `cargo fmt --all --check`, clippy on `mdshared-ui` with and without `notify` (warnings
+as errors), `cargo test --release -p mdshared-ui --lib --features notify -- tray notify`,
+`check-app-docs.sh` and `check-changes-entry.sh`. Not run: the rest of AGENTS.md's runs, a real
+tray or notification server, Windows and macOS (their backends are not touched).
 
 Not run: a real KDE Plasma or GNOME tray or notification server, a starved plasmashell, Claude
 Switch against this branch, the Windows and macOS test suites (their backends are unchanged;
