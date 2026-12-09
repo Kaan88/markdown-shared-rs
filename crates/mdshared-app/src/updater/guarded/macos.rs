@@ -30,8 +30,17 @@ pub(super) fn identity(files: &Files) -> Result<Option<Identity>, InstallError> 
 pub(super) fn install(session: &Guarded, offer: &Offer, fetch: Fetch) -> Result<(), InstallError> {
     let files = &session.files;
     let Some(identity) = &session.identity else {
+        // No bundle at launch (a bare executable, or nothing readable there). A bundle there
+        // now is not the one this process started from: never install over it unchecked.
+        if files.app.is_dir() {
+            return Err(InstallError::InstallationChanged);
+        }
         return crate::updater::install(offer, files, fetch).map_err(InstallError::Failed);
     };
+    // A bundle that can no longer be written reports why, as before, not as a lock failure.
+    if let Some(blocker) = crate::bundle::blocker(&files.app) {
+        return Err(InstallError::Failed(blocker.to_string()));
+    }
     {
         // Report a busy or changed installation before downloading, and let other updaters
         // work while this one downloads; the installer takes the lock again and checks again.

@@ -68,3 +68,14 @@ bundle dragged over and one whose contents were copied over left in place; a hel
 `Busy` before any download; the installer refusing an identity other than the bundle's before
 staging; a bundle without the running executable's name) run in CI's macOS job, not here.
 Not run on a real Mac with an installed application, and not adopted by any application yet.
+
+## After review (2026-12-09)
+
+A Fable review found three gaps, now closed. The retired bundle an earlier update left beside the
+app is removed with the other leftovers before staging, so nothing as slow as deleting a whole
+bundle runs between the last identity check and the exchange. A session whose `files.app` was not
+a folder at launch (a bare executable, or nothing readable there) records no identity, and
+`install` now refuses with `InstallationChanged` if a bundle is at that path by then, instead of
+installing over it unchecked. A bundle made unwritable after launch reports the blocker's text,
+checked before the first lock, as `install` did before this change, not "the installation cannot
+be locked". Not built or run on a Mac here; CI's macOS jobs build it.

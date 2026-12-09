@@ -97,7 +97,10 @@ pub(crate) fn install_as(
     let archive = with_suffix(bundle, ".zip");
     let unpacked = with_suffix(bundle, ".unzip");
     let staged = selfupdate::staged(bundle);
-    for p in [&archive, &unpacked, &staged] {
+    // The retired copy goes now, not in `swap_in`: removing a whole bundle there would widen
+    // the moment between the last check and the exchange.
+    let retired = selfupdate::retired(bundle);
+    for p in [&archive, &unpacked, &staged, &retired] {
         selfupdate::remove_any(p).map_err(|e| e.to_string())?;
     }
     let result = stage(bundle, zip, &archive, &unpacked, &staged)
