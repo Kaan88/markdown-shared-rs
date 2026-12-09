@@ -10,7 +10,9 @@
 //! shows the next one, so every tick copies pixels the window did not hold. Over it the
 //! toolkit draws a legend card with a shadow, a tooltip that moves, a readout whose text
 //! changes every tick and a translucent status bar along the bottom. A tick asks for a
-//! redraw of the picture's rectangle only: the title row is not drawn or presented again.
+//! redraw of the picture's rectangle only: the title row is not drawn again, and on a steady
+//! tick (the window's buffer is the one presented last, buffer age 1) not presented again
+//! either; otherwise the host presents the whole window.
 //!
 //! Flags:
 //!
@@ -30,9 +32,13 @@
 //! (`Config::background`), so a run does not disturb whoever is working at the machine.
 //!
 //! What is printed, per tick, in milliseconds (median, 95th percentile, largest): `copy` is
-//! `LivePicture::draw`; `overlay` is the toolkit's drawing over it; `present` is from the end
-//! of `App::draw` to the host's report, which is the host's copy of the damaged rectangle
-//! into the window's buffer and softbuffer's present of it; `frame` is the three together.
+//! `LivePicture::draw`, and with `--premultiplied` or `--radius` also the fill of the page
+//! under the picture, which those need on every tick so as not to be laid over the last
+//! frame; `overlay` is the toolkit's drawing over it; `present` is from the end of
+//! `App::draw` to the host's report, which is the host's copy of the damaged rectangle into
+//! the window's buffer and softbuffer's present of it, and also the host's housekeeping
+//! between them (the child windows' plan, the window's sync, the present's bookkeeping), so
+//! it is an upper bound on the present itself; `frame` is the three together.
 //! Making the four frames is not in any of them (a real application gets its frame from
 //! elsewhere). The process's CPU time is not read here: measure it from outside (the
 //! feature's notes, docs/features/ca11-live-picture.md, give the command).
@@ -199,6 +205,11 @@ struct Demo {
     pal: Palette,
     live: LivePicture,
     alpha: bool,
+    /// Whether the page is filled under the picture on every tick: with `--premultiplied` or
+    /// `--radius`, where the picture is laid over what the bitmap holds and would otherwise
+    /// be laid over its own last frame and the last overlays. A square opaque picture
+    /// replaces every pixel it covers and needs no fill.
+    clear: bool,
     /// The frames shown in turn and the device size they were made for.
     frames: Vec<Vec<u8>>,
     made_for: (u32, u32),
@@ -249,11 +260,28 @@ impl Demo {
         }
     }
 
+    /// The device row the picture starts on at `scale`: where the title row ends, as the
+    /// painter rounds its edge.
+    fn picture_top(scale: f32) -> f32 {
+        (chrome::TITLE_H * scale).round()
+    }
+
+    /// The picture's rectangle with its top moved onto the device row the picture starts on,
+    /// half a device pixel in: the host rounds damage outwards to whole device px, and the
+    /// title row's height need not be a whole number of device px (40 logical px at a scale
+    /// of 4/3 is 53.3), so a redraw of [`map`](Self::map) itself could take in the title
+    /// row's last device row. This one starts on the picture's first row at every scale.
+    fn tick_rect(size: (f32, f32), scale: f32) -> Rect {
+        let map = Demo::map(size);
+        let top = (Demo::picture_top(scale) + 0.5) / scale;
+        Rect::new(map.x, top, map.w, (map.bottom() - top).max(0.0))
+    }
+
     /// Shows the next frame: asks for the picture's rectangle only.
     fn next_tick(&mut self, cx: &mut Cx<'_, ()>) {
         self.tick += 1;
         self.asked = true;
-        cx.request_redraw(Demo::map(cx.size()));
+        cx.request_redraw(Demo::tick_rect(cx.size(), cx.scale()));
     }
 
     fn report(&mut self) {
@@ -293,9 +321,14 @@ impl Demo {
             "  {:<28} {:>8} {:>8} {:>8}",
             "milliseconds", "median", "p95", "max"
         );
-        println!("{}", self.copy.line("copy (LivePicture::draw)"));
+        let copy = if self.clear {
+            "copy (page fill + draw)"
+        } else {
+            "copy (LivePicture::draw)"
+        };
+        println!("{}", self.copy.line(copy));
         println!("{}", self.overlay.line("overlay (toolkit drawing)"));
-        println!("{}", self.present.line("present (host and softbuffer)"));
+        println!("{}", self.present.line("present (host, incl. upkeep)"));
         println!("{}", self.frame.line("frame (the three together)"));
     }
 }
@@ -403,8 +436,14 @@ impl App for Demo {
         let size = cx.size();
         let map = Demo::map(size);
         self.seen = (size, cx.scale());
+        // Where the damage starts and the title row ends, compared in device px: the damage
+        // is whole device px handed over in logical px, which at a fractional scale need
+        // not meet the title row's logical edge exactly.
+        let scale = p.scale;
+        let title_end = Demo::picture_top(scale);
+        let starts = (damage.y * scale).round();
         // The title row, only when the damage reaches it: a tick's does not.
-        if damage.y < chrome::TITLE_H {
+        if starts < title_end {
             let title = Rect::new(0.0, 0.0, size.0, chrome::TITLE_H);
             p.fill(title, pal.title);
             let ink = if cx.focused() { pal.text } else { pal.muted };
@@ -429,7 +468,7 @@ impl App for Demo {
                 );
             }
         }
-        if damage.bottom() <= chrome::TITLE_H {
+        if (damage.bottom() * scale).round() <= title_end {
             return;
         }
         // A frame of another size than the picture (a resize the frames have not followed
@@ -442,12 +481,17 @@ impl App for Demo {
         let bytes = &self.frames[self.tick as usize % FRAMES];
         let frame = Frame::new(bytes, self.made_for.0, self.made_for.1);
         let begun = Instant::now();
+        // The page under a picture that is laid over the bitmap (see `clear`), timed with
+        // the copy: it is part of what such a picture costs.
+        if self.clear && fits {
+            p.fill(map, pal.page);
+        }
         self.live.draw(p, frame, map);
         let copied = Instant::now();
         overlays(p, &pal, map, self.tick, self.made_for);
         let done = Instant::now();
         // Only a tick's own frame is measured: one that drew the picture and nothing else.
-        let alone = self.asked && fits && damage.y >= chrome::TITLE_H;
+        let alone = self.asked && fits && starts >= title_end;
         self.asked = false;
         self.drawn = alone.then_some((begun, copied, done));
     }
@@ -601,6 +645,7 @@ fn main() {
         pal: DARK,
         live: LivePicture::new(format).radius(radius),
         alpha,
+        clear: alpha || radius > 0.0 || radius.is_nan(),
         frames: Vec::new(),
         made_for: (0, 0),
         want,

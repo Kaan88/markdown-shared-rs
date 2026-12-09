@@ -640,3 +640,240 @@ fn the_plan_writes_exactly_the_pixels_a_walk_over_every_pixel_finds() {
         );
     }
 }
+
+#[test]
+fn a_huge_rectangle_under_an_offset_is_placed_without_overflowing() {
+    let bytes = source(8, 8, 32, |_, _| 255);
+    // Edges that saturate the 32-bit range, under offsets that would carry them past it.
+    let far = Rect::new(2.0, 3.0, 3.0e9, 3.0e9);
+    let huge = Rect::new(-1.0e30, -1.0e30, 2.0e30, 2.0e30);
+    let max = Rect::new(-f32::MAX, -f32::MAX, f32::MAX, f32::MAX);
+    for origin in [
+        (4, 5),
+        (-4, -5),
+        (i32::MAX - 3, i32::MIN + 3),
+        (i32::MIN, i32::MAX),
+    ] {
+        for rect in [far, huge, max] {
+            for fit in [Fit::Clip, Fit::Stretch] {
+                for format in [Format::Opaque, Format::Premultiplied] {
+                    let live = LivePicture::new(format).fit(fit).radius(4.0);
+                    let bmp = page(16, 16, 1.5, |p| {
+                        p.restore_offset(origin);
+                        live.draw(p, Frame::new(&bytes, 8, 8), rect);
+                    });
+                    assert_eq!(bmp.pixels.len(), 16 * 16 * 4);
+                }
+            }
+        }
+    }
+    // A far edge past the range under a small offset still puts the frame where it belongs.
+    let bmp = page(16, 16, 1.0, |p| {
+        p.restore_offset((4, 5));
+        assert!(LivePicture::default().draw(p, Frame::new(&bytes, 8, 8), far));
+    });
+    check(&bmp, (6, 8, 14, 16), |x, y| source_at(&bytes, 32, x, y));
+}
+
+#[test]
+fn the_placement_is_the_painters_dev_rect_for_ordinary_rectangles_and_offsets() {
+    let mut rng = Lcg(41);
+    for scale in [1.0_f32, 1.25, 1.5, 1.75, 2.0] {
+        page(4, 4, scale, |p| {
+            for _ in 0..2000 {
+                p.restore_offset((rng.range(-5000, 5000), rng.range(-5000, 5000)));
+                let r = Rect::new(
+                    rng.range(-3000, 3000) as f32 + rng.range(0, 8) as f32 / 8.0,
+                    rng.range(-3000, 3000) as f32 + rng.range(0, 8) as f32 / 8.0,
+                    rng.range(0, 3000) as f32 + rng.range(0, 8) as f32 / 8.0,
+                    rng.range(0, 3000) as f32 + rng.range(0, 8) as f32 / 8.0,
+                );
+                assert_eq!(place(p, r), p.dev_rect(r), "{r:?} at {scale}");
+            }
+        });
+    }
+}
+
+#[test]
+fn a_clip_holding_only_cut_away_corner_pixels_writes_nothing_and_says_so() {
+    let bytes = source(20, 20, 80, |_, _| 255);
+    let dst = Rect::new(0.0, 0.0, 20.0, 20.0);
+    for format in [Format::Opaque, Format::Premultiplied] {
+        for fit in [Fit::Clip, Fit::Stretch] {
+            let live = LivePicture::new(format).fit(fit).radius(10.0);
+            let bmp = page(24, 24, 1.0, |p| {
+                // The top-left pixel of the rectangle, wholly outside the rounded corner.
+                p.clip(Rect::new(0.0, 0.0, 1.0, 1.0));
+                assert!(!live.draw(p, Frame::new(&bytes, 20, 20), dst));
+            });
+            check(&bmp, (0, 0, 0, 0), |_, _| PAGE);
+            // One pixel further in along the diagonal is partly covered and is written.
+            let bmp = page(24, 24, 1.0, |p| {
+                p.clip(Rect::new(3.0, 3.0, 1.0, 1.0));
+                assert!(live.draw(p, Frame::new(&bytes, 20, 20), dst));
+            });
+            assert_ne!(at(&bmp, 3, 3), PAGE);
+        }
+    }
+}
+
+#[test]
+fn a_clip_through_a_rounded_corner_draws_the_unclipped_pixels_inside_it_and_nothing_outside() {
+    for scale in [1.0_f32, 1.5] {
+        let dst = Rect::new(3.0, 2.0, 30.0, 20.0);
+        let (w, h) = device_size(dst, scale).unwrap();
+        let bytes = source(w, h, w as usize * 4, |x, _| (x * 9 % 256) as u8);
+        for format in [Format::Opaque, Format::Premultiplied] {
+            let live = LivePicture::new(format).radius(8.0);
+            let whole = page(60, 40, scale, |p| {
+                assert!(live.draw(p, Frame::new(&bytes, w, h), dst));
+            });
+            // A clip across the top-left corner's curve: part of it cut away, part covered.
+            let mut clip = (0, 0, 0, 0);
+            let cut = page(60, 40, scale, |p| {
+                p.clip(Rect::new(4.0, 3.0, 6.0, 5.0));
+                clip = p.clip_dev();
+                assert!(live.draw(p, Frame::new(&bytes, w, h), dst));
+            });
+            let mut written = 0;
+            for y in 0..40 {
+                for x in 0..60 {
+                    let inside = x >= clip.0 && x < clip.2 && y >= clip.1 && y < clip.3;
+                    let want = if inside { at(&whole, x, y) } else { PAGE };
+                    assert_eq!(at(&cut, x, y), want, "{x},{y} at {scale}");
+                    written += usize::from(inside && want != PAGE);
+                }
+            }
+            assert!(
+                written > 0 && at(&cut, clip.0, clip.1) == PAGE,
+                "at {scale}"
+            );
+        }
+    }
+}
+
+/// What one bitmap pixel `d` becomes under the source pixel `s` at the corner coverage
+/// `cover`, worked in floating point: the second way of computing every path of the copy.
+fn reference(d: [u8; 4], s: [u8; 4], cover: f32, format: Format) -> [u8; 4] {
+    if cover <= 0.0 {
+        return d;
+    }
+    let alpha = match format {
+        Format::Opaque => 1.0,
+        Format::Premultiplied => s[3] as f32 / 255.0,
+    };
+    let keep = 1.0 - alpha * cover;
+    let mix = |ch: usize| ((s[ch] as f32 * cover + d[ch] as f32 * keep) + 0.5).min(255.0) as u8;
+    let fourth = match format {
+        Format::Opaque if cover >= 1.0 => 255,
+        _ => d[3],
+    };
+    [mix(0), mix(1), mix(2), fourth]
+}
+
+#[test]
+fn every_path_matches_a_pixel_by_pixel_reference_on_a_bitmap_whose_fourth_byte_is_not_255() {
+    // The page's fourth byte is 77, so a pixel that keeps it and one that writes 255 differ.
+    const UNDER: [u8; 4] = [40, 90, 200, 77];
+    for scale in [1.0_f32, 1.5] {
+        let dst = Rect::new(3.0, 2.0, 30.0, 20.0);
+        let (w, h) = device_size(dst, scale).unwrap();
+        for (fw, fh) in [(w, h), (w * 2 / 3, h + 5)] {
+            let bytes = source(fw, fh, fw as usize * 4, |x, y| {
+                [255, 0, 128, 3][((x + y) % 4) as usize]
+            });
+            // Premultiplied colours at most their alpha, as the format says.
+            let pre: Vec<u8> = bytes
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .flat_map(|s| {
+                    let a = u32::from(s[3]);
+                    let c = |v: u8| ((u32::from(v) * a + 127) / 255) as u8;
+                    [c(s[0]), c(s[1]), c(s[2]), s[3]]
+                })
+                .collect();
+            for format in [Format::Opaque, Format::Premultiplied] {
+                let bytes = if format == Format::Opaque {
+                    &bytes
+                } else {
+                    &pre
+                };
+                for fit in [Fit::Clip, Fit::Stretch] {
+                    for radius in [0.0_f32, 7.0] {
+                        let live = LivePicture::new(format).fit(fit).radius(radius);
+                        let mut bmp = Bitmap::new(60, 40);
+                        for px in bmp.pixels.as_chunks_mut::<4>().0 {
+                            *px = UNDER;
+                        }
+                        let mut gfx = Gfx::new();
+                        let placed;
+                        {
+                            let mut p = Painter::new(&mut bmp, &mut gfx, scale);
+                            placed = p.dev_rect(dst);
+                            assert!(live.draw(&mut p, Frame::new(bytes, fw, fh), dst));
+                        }
+                        let (pw, ph) = (placed.2 - placed.0, placed.3 - placed.1);
+                        let stretched = fit == Fit::Stretch && (fw, fh) != (w, h);
+                        let rad = (radius * scale)
+                            .min(pw as f32 / 2.0)
+                            .min(ph as f32 / 2.0)
+                            .max(0.0);
+                        let (mut kept, mut set) = (0, 0);
+                        for y in 0..40 {
+                            for x in 0..60 {
+                                let (i, j) = ((x - placed.0) as i64, (y - placed.1) as i64);
+                                let (sx, sy) = if stretched {
+                                    (
+                                        Plan::nearest(i, pw as i64, fw as i64),
+                                        Plan::nearest(j, ph as i64, fh as i64),
+                                    )
+                                } else {
+                                    (i as usize, j as usize)
+                                };
+                                let inside = i >= 0
+                                    && j >= 0
+                                    && i < pw as i64
+                                    && j < ph as i64
+                                    && sx < fw as usize
+                                    && sy < fh as usize;
+                                let got = at(&bmp, x, y);
+                                if !inside {
+                                    assert_eq!(got, UNDER, "outside at {x},{y}");
+                                    continue;
+                                }
+                                let s = source_at(bytes, fw as usize * 4, sx, sy);
+                                let cover = corner_cover(x, y, placed, rad);
+                                let want = reference(UNDER, s, cover, format);
+                                let what = format!(
+                                    "{format:?} {fit:?} r{radius} {fw}x{fh} at {scale}, {x},{y}"
+                                );
+                                for ch in 0..3 {
+                                    assert!(
+                                        got[ch].abs_diff(want[ch]) <= 1,
+                                        "{what}: {got:?} {want:?}"
+                                    );
+                                }
+                                assert_eq!(got[3], want[3], "fourth byte, {what}");
+                                if got[3] == 255 {
+                                    set += 1;
+                                } else {
+                                    kept += 1;
+                                }
+                            }
+                        }
+                        // Opaque writes 255 except at partly covered corner pixels, which keep
+                        // the page's byte; premultiplied always keeps it.
+                        match format {
+                            Format::Opaque => assert!(set > 0, "{format:?} {fit:?} r{radius}"),
+                            Format::Premultiplied => assert_eq!(set, 0),
+                        }
+                        if radius > 0.0 || format == Format::Premultiplied {
+                            assert!(kept > 0, "{format:?} {fit:?} r{radius} at {scale}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

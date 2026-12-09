@@ -2,9 +2,11 @@
 //! a 3D view read back from the graphics card, a video preview or a camera image wants. A
 //! [`Picture`](crate::picture::Picture) prepares its source once (a rescale, the rounded
 //! corners folded into alpha) and is the wrong tool for pixels that are new on every tick; a
-//! [`LivePicture`] prepares nothing. It keeps no pixels, allocates nothing and reads each
-//! source pixel once: one write into the bitmap, and when the frame has the rectangle's size
-//! in device px (the usual case) that write is a plain row-by-row copy.
+//! [`LivePicture`] prepares nothing. It keeps no pixels and allocates nothing. When the frame
+//! has the rectangle's size in device px (the usual case), is [`Format::Opaque`] and the
+//! corners are square, it reads each source pixel in view once and the write is a plain
+//! row-by-row copy; a stretched frame reads some source pixels more than once or not at all,
+//! and a premultiplied frame or a rounded corner reads the bitmap's pixel as well.
 //!
 //! The caller owns the pixels, their lifetime and the clock: it lends them for one call as a
 //! [`Frame`] (BGRA bytes, top-down, with the number of bytes between two rows, so memory
@@ -17,8 +19,9 @@
 //! What is drawn over the picture (a legend, a tooltip, a panel) is drawn again after each
 //! copy, by the caller, in the same frame: the copy replaces the pixels under it. To repaint
 //! only the picture, ask for a redraw of its rectangle alone (the window host's
-//! `Cx::request_redraw(rect)`); the frame is then clipped to it and only that part of the
-//! window is presented. [`device_size`] says how large to make the frame for a rectangle, so
+//! `Cx::request_redraw(rect)`); the frame is then clipped to it, and on a steady tick (the
+//! window's buffer is the one presented last, buffer age 1) only that part of the window is
+//! presented; after a resize, or with a buffer of another age, the host presents it whole. [`device_size`] says how large to make the frame for a rectangle, so
 //! the application can size what it renders before the first draw.
 //!
 //! Deliberately not here: smooth scaling (a frame of another size is cut or stretched by
@@ -35,6 +38,8 @@ use crate::gfx::{Painter, Rect, corner_cover};
 pub enum Format {
     /// Opaque pixels, BGRX: the fourth byte is ignored, whatever it holds, and the bitmap's
     /// own fourth byte is written as 255, as every opaque shape of the painter writes it.
+    /// One exception: a pixel only partly covered by a rounded corner is blended and keeps
+    /// the bitmap's fourth byte, as [`Painter::image`] does at its corners.
     /// This is the fast case: a frame of the rectangle's size is copied row by row.
     #[default]
     Opaque,
@@ -214,10 +219,14 @@ impl LivePicture {
     ///
     /// The rectangle is placed as [`Painter::dev_rect`] places it, the painter's offset
     /// included, and cut by the painter's clip. A frame of the rectangle's device size
-    /// ([`device_size`]) is copied pixel for pixel: the drawn area then holds exactly the
-    /// frame's bytes (with the fourth byte 255 for [`Format::Opaque`]). A frame of another
-    /// size follows the [`Fit`]. Nothing outside the rectangle is ever written, and nothing
+    /// ([`device_size`]) is copied pixel for pixel. When it is also [`Format::Opaque`] and the
+    /// corners are square, the drawn area then holds exactly the frame's bytes, with the
+    /// fourth byte 255; a premultiplied frame is laid over the bitmap and a rounded corner is
+    /// blended, so there the bytes are a mix. A frame of another size follows the [`Fit`]. Nothing outside the rectangle is ever written, and nothing
     /// is read outside the frame's `width * 4` bytes a row.
+    ///
+    /// `false` also when the rectangle meets the clip only in the cut-away part of its rounded
+    /// corners, where no pixel is written.
     ///
     /// Nothing is drawn, and `false` is the answer, for a frame that is not
     /// [`usable`](Frame::usable) (a zero side, a short buffer, a stride under a row), a
@@ -239,7 +248,7 @@ impl LivePicture {
         if !enough {
             return false;
         }
-        let placed = p.dev_rect(dst);
+        let placed = place(p, dst);
         let Some(plan) = Plan::new(frame.size(), placed, p.clip_dev(), bitmap, self.fit) else {
             return false;
         };
@@ -256,6 +265,7 @@ impl LivePicture {
         let (x0, y0, x1, y1) = plan.seen;
         let stride = bitmap.0 as usize * 4;
         let row_bytes = frame.width as usize * 4;
+        let mut wrote = false;
         for y in y0..y1 {
             let sy = plan.source_row(y);
             let src = &frame.pixels[sy * frame.stride..sy * frame.stride + row_bytes];
@@ -272,13 +282,15 @@ impl LivePicture {
             };
             let cut = |x: i64| (x - x0) as usize * 4;
             if left > x0 {
-                plan.corner_run(&mut row[..cut(left)], src, x0, y, placed, rad, self.format);
+                wrote |=
+                    plan.corner_run(&mut row[..cut(left)], src, x0, y, placed, rad, self.format);
             }
             if right > left {
                 plan.plain_run(&mut row[cut(left)..cut(right)], src, left, self.format);
+                wrote = true;
             }
             if x1 > right {
-                plan.corner_run(
+                wrote |= plan.corner_run(
                     &mut row[cut(right)..],
                     src,
                     right,
@@ -289,8 +301,28 @@ impl LivePicture {
                 );
             }
         }
-        true
+        wrote
     }
+}
+
+/// The rectangle `r` (logical px) in device px of the bitmap, the painter's offset included:
+/// for every rectangle and offset an application draws with, the very numbers
+/// [`Painter::dev_rect`] gives. The edges are added to the offset in 64 bits and then held to
+/// the `i32` range, so a huge finite rectangle under an offset is placed at the far end of
+/// that range instead of overflowing (`dev_rect` adds in `i32`, which a checked build
+/// stops on).
+fn place(p: &Painter<'_>, r: Rect) -> (i32, i32, i32, i32) {
+    let (ox, oy) = p.origin();
+    let edge = |v: f32, o: i32| {
+        (i64::from((v * p.scale).round() as i32) + i64::from(o))
+            .clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32
+    };
+    (
+        edge(r.x, ox),
+        edge(r.y, oy),
+        edge(r.right(), ox),
+        edge(r.bottom(), oy),
+    )
 }
 
 /// Where a frame goes, in device px of the bitmap: the part of the placed rectangle that is
@@ -432,7 +464,8 @@ impl Plan {
 
     /// Writes a run of pixels inside a corner square, each at the coverage the rounded
     /// rectangle `placed` gives it: `row` is the bitmap's bytes from the device column `x`
-    /// on, in the device row `y`.
+    /// on, in the device row `y`. Says whether any pixel was written: a run that lies wholly
+    /// in the cut-away part of a corner writes none.
     #[allow(clippy::too_many_arguments)] // the run, its source, where it is and how it is cut
     fn corner_run(
         &self,
@@ -443,8 +476,9 @@ impl Plan {
         placed: (i32, i32, i32, i32),
         rad: f32,
         format: Format,
-    ) {
+    ) -> bool {
         let src = src.as_chunks::<4>().0;
+        let mut wrote = false;
         for (i, d) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
             let at = x + i as i64;
             let cover = corner_cover(at as i32, y as i32, placed, rad);
@@ -452,6 +486,7 @@ impl Plan {
                 continue;
             }
             let s = src[self.source_col(at).min(src.len() - 1)];
+            wrote = true;
             if cover >= 1.0 {
                 match format {
                     Format::Opaque => *d = [s[0], s[1], s[2], 255],
@@ -470,6 +505,7 @@ impl Plan {
                 d[ch] = (v + 0.5).min(255.0) as u8;
             }
         }
+        wrote
     }
 }
 

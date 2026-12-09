@@ -10,11 +10,14 @@ be prepared on every tick. `live_picture` prepares nothing.
   pixels): the `Format`, the `Fit` and a corner radius. `Frame<'a>` lends the pixels for one
   call: BGRA bytes, top-down, a width, a height and a stride in bytes. `LivePicture::draw(p,
   frame, dst) -> bool` writes them into the painter's bitmap and says whether any pixel was
-  written. `device_size(dst, scale)` gives the size in device px the rectangle will be placed
+  written (`false` too when the clip holds only cut-away corner pixels). `device_size(dst, scale)` gives the size in device px the rectangle will be placed
   at (the painter's own rounding, checked against `Painter::dev_rect` on 4,000 random
   rectangles), so the application can size its render target before the first draw.
-- **One write, no second copy.** When the frame has the rectangle's device size, each row is
-  copied with `copy_from_slice` and its fourth bytes are then set to 255. Nothing is allocated,
+- **One write, no second copy.** When the frame has the rectangle's device size, is opaque and
+  the corners are square, each row is copied with `copy_from_slice` and its fourth bytes are
+  then set to 255: each source pixel in view is read once and the drawn area holds exactly the
+  frame's bytes. A stretched frame reads some source pixels more than once or not at all; a
+  premultiplied frame and the corner pixels of a rounded one read the bitmap as well. Nothing is allocated,
   nothing is kept between calls, no pass runs over the source beforehand. The stride is there
   so the caller can lend the memory a mapped Direct3D staging texture gives (`RowPitch` may be
   more than `width * 4`) without first copying it into a tight buffer: the only copy of the
@@ -27,7 +30,9 @@ be prepared on every tick. `live_picture` prepares nothing.
   it, and the host presents one bitmap for the whole window, so this is a second surface and a
   compositing step, which is roadmap CA1 to CA3, not a picture.
 - **Alpha.** `Format::Opaque` (the default, the case that matters) ignores the frame's fourth
-  byte and writes 255 into the bitmap's, as every opaque shape of the painter does. It is not
+  byte and writes 255 into the bitmap's, as every opaque shape of the painter does, except at
+  pixels only partly covered by a rounded corner, which are blended and keep the bitmap's
+  fourth byte, as `Painter::image` does. It is not
   copied as it is because the bitmap's fourth byte is not free: the frosted chrome marks its
   pixels with the value 254 (`frost::MARK`), and a frame whose padding byte happened to be 254
   would be keyed out as chrome. `Format::Premultiplied` lays each pixel over what is there
@@ -47,13 +52,24 @@ be prepared on every tick. `live_picture` prepares nothing.
   redraw clipped to part of the picture copies only that part. A corner radius blends only the
   pixels in the four corner squares, with the coverage `Painter::image` and `rbox` use
   (`corner_cover`, now `pub(crate)`); every other pixel is still copied, and the measured cost
-  of a radius is nil.
+  of a radius is nil. The rectangle is placed as `Painter::dev_rect` places it, but its edges
+  are added to the painter's offset in 64 bits and held to the `i32` range, so a huge finite
+  rectangle under an offset cannot overflow (`dev_rect` itself is unchanged).
 - **Partial repaint needed nothing new.** The window host already has it: `Cx::request_redraw(
   rect)` for the picture's rectangle makes a frame whose painter is clipped to that rectangle,
-  and the host copies and presents only that rectangle (`present_with_damage`). The
+  and on a steady tick (the window's buffer is the one presented last, buffer age 1) the host
+  copies and presents only that rectangle (`present_with_damage`); after a resize or with a
+  buffer of another age it presents the whole window. The
   application's `draw` copies the frame and then draws again whatever lies over it. An
   application with its own loop does the same with `Painter::clip` and softbuffer's damage.
-  The example's ticks never draw or present its title row.
+  The example's ticks never draw its title row. The host hands the damage over rounded
+  outwards to whole device px, in logical px; at a scale where the title row is not a whole
+  number of device px (40 logical px at 4/3, a Wayland fractional scale; never at Windows'
+  25 % steps) the damage's top is not the title row's logical edge, so the example asks for
+  the picture's rectangle from its first device row and compares the two in device px.
+- **Premultiplied or rounded, the page first.** Such a picture is laid over what the bitmap
+  holds, so the example fills the page under it on every tick (inside the timed `copy`);
+  a square opaque picture replaces every pixel it covers and skips the fill.
 - **Nonsense in, nothing out.** A zero side, a buffer shorter than `stride * (height - 1) +
   width * 4`, a stride under `width * 4`, sizes whose byte count overflows, a rectangle or
   scale that is NaN, infinite, empty or negative, a bitmap whose buffer is shorter than its
@@ -113,7 +129,10 @@ median / 95th percentile; `copy` is `LivePicture::draw`, `overlay` the toolkit's
 it (a card with a shadow, a tooltip with a shadow, a readout whose text changes each tick, a
 translucent bar the picture's width), `present` from the end of `App::draw` to the host's
 report, which is the host's copy of the damaged rectangle into the window's buffer and
-softbuffer's present):
+softbuffer's present, plus the host's housekeeping between them (the child windows' plan,
+the window's sync, the bookkeeping of the present), so an upper bound on the present itself;
+these runs were opaque with square corners, before the page fill under a premultiplied or
+rounded picture was added):
 
 | Milliseconds, median / p95 | 2560 x 1000, 2 s | 2560 x 1000, 6 s | 3840 x 1500, 2 s | 3840 x 1500, 6 s |
 |---|---|---|---|---|
@@ -166,7 +185,7 @@ $null = $p.Handle; $p.WaitForExit(); $p.TotalProcessorTime.TotalSeconds
 
 ## Tests
 
-Twenty-two in `live_picture::tests` (`live_picture_tests.rs`), by pixels: the drawn area is
+Twenty-seven in `live_picture::tests` (`live_picture_tests.rs`), by pixels: the drawn area is
 the source bytes and every pixel outside it is still the page, at scales 1, 1.25, 1.5 and 2
 (`a_frame_of_the_rectangles_size_is_copied_byte_for_byte_and_nothing_outside_changes`); the
 fourth byte, with 254 in the source
@@ -177,7 +196,15 @@ squeezed, from one pixel and started mid-way by a clip; premultiplied against fl
 rounded corners against `Painter::image` within 2 levels, with every pixel outside the corner
 squares exactly the source; nonsense frames, rectangles, scales, radii and bitmaps;
 `device_size` against `Painter::dev_rect`; and the placement (`Plan`, the model, no painter)
-against a walk over every pixel for 3,000 pseudo-random cases.
+against a walk over every pixel for 3,000 pseudo-random cases. Added after the outside
+review: every path (clip and stretch, opaque and premultiplied, square and rounded, scales 1
+and 1.5) against a floating-point reference pixel by pixel on a bitmap whose fourth byte is
+77, so a kept byte and a written 255 differ
+(`every_path_matches_a_pixel_by_pixel_reference_on_a_bitmap_whose_fourth_byte_is_not_255`); a
+clip through a rounded corner against the unclipped drawing; `false` for a clip holding only
+cut-away corner pixels; extreme finite rectangles under offsets near both ends of the `i32`
+range (which overflowed before the fix, checked in a debug build); and the placement against
+`Painter::dev_rect` for 10,000 ordinary rectangles and offsets.
 
 Run on Windows, release, 2026-12-09: all ten CI commands of AGENTS.md. Nine passed (`cargo fmt
 --all --check`, the four clippy runs, the `mdshared-ui` feature tests, the `host::` tests, the
@@ -191,3 +218,13 @@ installed here; this change adds no Cargo feature and no deprecation). The examp
 above. Not run: Linux and macOS (CI will); no mutation checks were made. **Not seen by a
 person:** the example's window was shown in the background for a few seconds at a time and
 nobody looked at it; the evidence is the pixel tests and the numbers above.
+
+The review fixes (overflow-safe placement, the `false` for a clip of cut-away corners, the
+example's page fill and device-px split, the wording) were run on Windows, release,
+2026-12-09: `cargo fmt --all --check`; clippy of the workspace, of `mdshared-ui` with all its
+features, with `host` and with none; the `mdshared-ui` feature tests and `host::` tests; the
+whole `mdshared-ui` library (3,602 passed); `live_picture::` in a debug build too. Not run for
+them: the workspace's tests, the preview server and no-defaults `mdshared-app` checks (nothing
+there changed), the three scripts, Linux and macOS, and the example itself (compiled only, no
+window opened: neither the page fill's cost nor a fractional scale was measured). The window
+numbers above predate the fill.
