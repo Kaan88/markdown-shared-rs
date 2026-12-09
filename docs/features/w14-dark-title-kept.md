@@ -30,6 +30,22 @@ change winit sends no `ThemeChanged` either, so the application had no event to 
 - The host calls `keep` after it styles the new window when the config called `Config::dark`,
   and from every `Cx::set_dark`. A second call changes the mode kept and adds no second
   procedure. The entry goes with the window (`WM_NCDESTROY`).
+- **Order (from the outside review of pull request 347, finding 9).** When the config did not
+  call `Config::dark`, the host still puts the procedure in front of the window when it makes
+  it (`title_theme::install`, no mode kept: every message passes through and nothing is set),
+  before AccessKit's adapter subclasses the window. AccessKit's adapter, when it is dropped
+  before the window is destroyed (which is how the host ends: winit only posts the
+  destruction), puts back the procedure it replaced (read in `accesskit_windows` 0.35.2,
+  `subclass.rs`, `SubclassImpl::uninstall`). Had the keeper first come in at a later
+  `Cx::set_dark`, in front of AccessKit's, that would cut it out of the chain: no settings
+  change would reach it after that, nor the window's `WM_NCDESTROY`, and the destroyed
+  window's entry would stay in the thread's list (no use after free, but a later window given
+  the same handle would be taken for kept). Installed first, it is what AccessKit puts back.
+- **The first pin sets the mode (finding 11).** On a window not pinned yet, winit may already
+  have put the system's mode on it at a settings change without the host knowing; a first
+  `Cx::set_dark` with the value the host last set used to record the pin and skip setting the
+  mode, leaving the system's on until the next settings change. `Cx::set_dark` now sets the
+  mode whenever the window is not pinned yet, and when the mode changes, as before.
 - When the procedure cannot be replaced, nothing is kept and the mode lasts until the next
   settings change, as before; the window still opens.
 
@@ -63,7 +79,20 @@ window keeps the mode it chose instead of the system's.
   be read back (`DwmGetWindowAttribute`, here on Windows 11 build 26300) the tests also assert
   the value DWM has. One of them also runs from `host_tests.rs`, since CI's `host::` filter
   does not select `platform::` tests.
-- Test, `host_tests.rs`: a config is kept only once `Config::dark` was called, dark or light.
+- Tests, `platform/title_theme.rs` (also run from `host_tests.rs`), with a second stand-in
+  subclass that keeps and puts back the procedure it replaced as AccessKit's adapter does:
+  installed first, the keeper is still called after that subclass is taken off, and the
+  window's destruction removes its entry; put in front of it (the order the host avoids), it
+  is no longer called and its entry outlives the window; installed with no mode it sets
+  nothing at a settings change, `kept` stays `None`, a later `keep` needs no second
+  procedure and a second `install` leaves a kept mode alone; a window destroyed by winit's
+  procedure inside the settings change gets nothing set after it and leaves no entry.
+- Test, `host_tests.rs`: a config is kept only once `Config::dark` was called, dark or light;
+  `Cx::set_dark` sets the mode when it changes and at the first pin whatever the value.
+- Not tested: a `SetWindowLongPtrW` that fails on a window of this thread (it cannot be made
+  to fail here; the refusals that can be provoked, another thread's window, a destroyed one, a
+  null handle, are tested), and the real AccessKit adapter together with the keeper (the
+  stand-in follows its source).
 - Seen happening by a program, not by a person, on Windows 11 with the system in dark mode,
   with real winit: `cargo run -p mdshared-ui --features host --example dark_title -- --seconds
   2`, in the background. The example sends its own window, and only it, a `WM_SETTINGCHANGE`

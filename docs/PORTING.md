@@ -619,7 +619,8 @@ applications' own histories.
   now: say the mode with `Config::dark(..)` at the start (light is a choice too) and
   `cx.set_dark(..)` when your theme changes, and it is kept. Do not subclass the window for
   this, and do not give winit a preferred theme (`Window::set_theme`), which stops
-  `Event::Theme`. A config that never calls `Config::dark` is not kept.
+  `Event::Theme`. A config that never calls `Config::dark` is not kept until `Cx::set_dark` is
+  called.
 - **Native children and the present order.** Moving a web view under a scrim or a resizing
   pane flashed old pixels in mdmail across several pins. Read `child_window`'s visibility
   rules, use `cx.capture_child` before parking a child, and record flashes at each pin move.

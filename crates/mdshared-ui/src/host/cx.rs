@@ -822,7 +822,8 @@ impl<M: 'static> Cx<'_, M> {
     /// or light calls it once, and one that follows the system calls it from
     /// [`Event::Theme`](super::Event::Theme).
     pub fn set_dark(&mut self, dark: bool) {
-        if self.st.dark != dark {
+        let pinned = super::run::dark_kept(self.window);
+        if super::run::must_style(self.st.dark, dark, pinned) {
             self.st.dark = dark;
             super::run::style(self.window, dark, self.st.corners);
         }

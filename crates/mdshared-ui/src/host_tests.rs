@@ -2031,3 +2031,24 @@ fn a_title_bar_mode_is_kept_only_once_the_application_chose_one() {
 fn a_pinned_title_bar_mode_is_set_again_after_a_settings_change() {
     crate::platform::title_theme::tests::kept_mode_is_set_again();
 }
+
+#[test]
+fn set_dark_sets_the_mode_when_it_changes_and_also_at_the_first_pin() {
+    use super::run::must_style;
+    for current in [false, true] {
+        for wanted in [false, true] {
+            // Not pinned yet: winit may have put the system's mode on the window, so the host's
+            // `current` is not what the window shows and the mode is set even when equal.
+            assert!(must_style(current, wanted, false), "{current} {wanted}");
+            assert_eq!(must_style(current, wanted, true), current != wanted);
+        }
+    }
+}
+
+/// The Windows keeper's order and teardown cases (see `platform::title_theme`), run here for
+/// the same reason as the test above.
+#[cfg(windows)]
+#[test]
+fn the_title_bar_keeper_survives_another_subclass_and_a_destroy_inside_the_message() {
+    crate::platform::title_theme::tests::order_and_teardown();
+}

@@ -13,14 +13,25 @@
 //! light on a dark one, loses its title-bar mode at the first of them, with no event the host
 //! could act on when the system's own mode did not change.
 //!
-//! **What it does to the window.** [`keep`] records the mode for the window and puts a window
-//! procedure in front of winit's that passes every message on and, after winit has handled a
-//! `WM_SETTINGCHANGE`, sets the recorded mode again
+//! **What it does to the window.** [`install`] puts a window procedure in front of winit's that
+//! passes every message on; the host calls it when it makes the window, before anything else
+//! (AccessKit's adapter) subclasses the window, so that the procedure stays in the chain when
+//! that other subclass is taken off again (see **Order** below). [`keep`] records the mode for
+//! the window (installing the procedure if [`install`] was not called), and from then on the
+//! procedure, after winit has handled a `WM_SETTINGCHANGE`, sets the recorded mode again
 //! ([`platform::style_window`](super::style_window), the DWM attribute the host set it with).
 //! Nothing else is answered or changed: winit still sees the message first and still sends its
 //! `ThemeChanged`. The mode is read after winit's procedure returns, so an application that
 //! follows the system (it calls `Cx::set_dark` from `Event::Theme`) gets the mode it set
 //! then, also when winit delivers that event inside the message.
+//!
+//! **Order.** A subclass that saved the procedure it replaced puts that one back when it is
+//! taken off. AccessKit's adapter does so when it is dropped before the window is destroyed,
+//! which is what happens when the host ends (winit only posts the window's destruction). Were
+//! this procedure put in front of AccessKit's, that would take it out of the chain: no
+//! `WM_SETTINGCHANGE` would reach it any more, nor the window's `WM_NCDESTROY`, and the entry of
+//! a destroyed window would stay in the thread's list. Put in first, under AccessKit's, it is
+//! what AccessKit puts back.
 //!
 //! The procedure is replaced with `SetWindowLongPtrW` and chained with `CallWindowProcW`, as
 //! [`background`](super::background) and [`snap`](crate::snap) do, for the reason `snap` gives:
@@ -41,11 +52,11 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 /// A window whose procedure was replaced by [`procedure`], the one it replaced (winit's, or
-/// one put in front of winit's before), and the mode to keep.
+/// one put in front of winit's before), and the mode to keep (`None` until one is pinned).
 struct Entry {
     hwnd: isize,
     prev: isize,
-    dark: bool,
+    dark: Option<bool>,
 }
 
 thread_local! {
@@ -56,7 +67,7 @@ thread_local! {
 
 /// The procedure `hwnd`'s was replaced over and the mode kept for it; `None` for a window that
 /// is not kept.
-fn entry_of(hwnd: isize) -> Option<(isize, bool)> {
+fn entry_of(hwnd: isize) -> Option<(isize, Option<bool>)> {
     ENTRIES.with(|e| {
         e.borrow()
             .iter()
@@ -68,7 +79,14 @@ fn entry_of(hwnd: isize) -> Option<(isize, bool)> {
 /// The mode kept for `hwnd`: `Some(true)` dark, `Some(false)` light, `None` when the window is
 /// not kept (never pinned, not of this thread, or gone).
 pub(crate) fn kept(hwnd: isize) -> Option<bool> {
-    entry_of(hwnd).map(|(_, dark)| dark)
+    entry_of(hwnd).and_then(|(_, dark)| dark)
+}
+
+/// Whether [`procedure`] is in front of `hwnd`'s procedure chain (installed and not yet gone),
+/// pinned or not.
+#[cfg(test)]
+fn installed(hwnd: isize) -> bool {
+    entry_of(hwnd).is_some()
 }
 
 /// Whether `msg` is one after which the kept mode is set again: `WM_SETTINGCHANGE`, the one
@@ -93,6 +111,19 @@ fn on_this_thread(hwnd: HWND) -> bool {
 /// that is not of this thread or whose procedure cannot be read or replaced: the mode then
 /// lasts until the next settings change, as it did before this module.
 pub(crate) fn keep(hwnd: isize, dark: bool) -> bool {
+    subclass(hwnd, Some(dark))
+}
+
+/// Puts the procedure in front of the window `hwnd` (the host's) with no mode kept yet, so that
+/// a later [`keep`] finds it in place and changes only the mode. Call it before anything else
+/// subclasses the window (see **Order** in the [module](self) doc). A window already installed
+/// is left as it is, its mode included. False as for [`keep`].
+pub(crate) fn install(hwnd: isize) -> bool {
+    subclass(hwnd, None)
+}
+
+/// [`keep`] and [`install`]: `dark` replaces the kept mode when it is `Some`.
+fn subclass(hwnd: isize, dark: Option<bool>) -> bool {
     let window = hwnd as HWND;
     if !on_this_thread(window) {
         return false;
@@ -101,7 +132,11 @@ pub(crate) fn keep(hwnd: isize, dark: bool) -> bool {
         e.borrow_mut()
             .iter_mut()
             .find(|x| x.hwnd == hwnd)
-            .map(|x| x.dark = dark)
+            .map(|x| {
+                if dark.is_some() {
+                    x.dark = dark;
+                }
+            })
             .is_some()
     });
     if again {
@@ -207,6 +242,10 @@ pub(crate) mod tests {
         /// A mode the stand-in pins from inside the message, as an application does from
         /// `Event::Theme` when winit delivers it there.
         static SET_INSIDE: Cell<Option<bool>> = const { Cell::new(None) };
+        /// The stand-in destroys the window from inside the settings change.
+        static DESTROY_INSIDE: Cell<bool> = const { Cell::new(false) };
+        /// The procedure [`other_procedure`] replaced, as AccessKit's adapter keeps it.
+        static OTHER_PREV: Cell<isize> = const { Cell::new(0) };
     }
 
     pub(crate) fn note(n: Note) {
@@ -232,6 +271,10 @@ pub(crate) mod tests {
             if let Some(dark) = SET_INSIDE.with(Cell::take) {
                 crate::platform::style_window(hwnd as isize, dark);
                 assert!(keep(hwnd as isize, dark));
+            }
+            if DESTROY_INSIDE.with(Cell::take) {
+                // SAFETY: a window of this thread, destroyed once, from its own procedure.
+                unsafe { DestroyWindow(hwnd) };
             }
             return 77;
         }
@@ -284,6 +327,49 @@ pub(crate) mod tests {
     fn settings_change(hwnd: HWND) -> LRESULT {
         // SAFETY: a live window of this thread; the message carries no pointer here.
         unsafe { SendMessageW(hwnd, WM_SETTINGCHANGE, 0, 0) }
+    }
+
+    /// Stands in for AccessKit's subclass: passes everything on to the procedure it replaced.
+    unsafe extern "system" fn other_procedure(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        let prev = OTHER_PREV.with(Cell::get);
+        // SAFETY: `prev` is the procedure this one replaced on this window, as `procedure`'s
+        // own call does.
+        unsafe {
+            CallWindowProcW(
+                std::mem::transmute::<isize, WNDPROC>(prev),
+                hwnd,
+                msg,
+                wparam,
+                lparam,
+            )
+        }
+    }
+
+    /// Subclasses the window as AccessKit's adapter does when it is made.
+    fn other_install(hwnd: HWND) {
+        // SAFETY: a window of this thread; the procedure has the right signature.
+        let prev = unsafe {
+            SetWindowLongPtrW(
+                hwnd,
+                GWLP_WNDPROC,
+                other_procedure as *const () as usize as isize,
+            )
+        };
+        assert_ne!(prev, 0);
+        OTHER_PREV.with(|p| p.set(prev));
+    }
+
+    /// Takes that subclass off as AccessKit's adapter does when it is dropped before the window
+    /// is destroyed: the procedure it replaced is put back, whatever is in front of it.
+    fn other_uninstall(hwnd: HWND) {
+        let prev = OTHER_PREV.with(|p| p.replace(0));
+        // SAFETY: a window of this thread; `prev` is a procedure of it.
+        assert_ne!(unsafe { SetWindowLongPtrW(hwnd, GWLP_WNDPROC, prev) }, 0);
     }
 
     fn destroy(hwnd: HWND) {
@@ -406,6 +492,106 @@ pub(crate) mod tests {
         assert!(!keep(0, true));
         assert!(!keep(-1, false));
         assert_eq!(kept(0), None);
+    }
+
+    #[test]
+    fn installed_first_the_keeper_survives_another_subclass_and_a_destroy_inside_the_message() {
+        order_and_teardown();
+    }
+
+    /// The order and teardown cases, also run from the host's tests (`host::tests`).
+    pub(crate) fn order_and_teardown() {
+        installed_first_it_stays_in_the_chain_when_another_subclass_is_taken_off();
+        put_in_front_of_another_subclass_it_is_cut_out_when_that_one_is_taken_off();
+        installed_without_a_mode_it_keeps_nothing_until_pinned();
+        a_destroy_inside_the_settings_change_sets_nothing_on_the_dead_window();
+    }
+
+    /// The host's order: the keeper first, then AccessKit's subclass over it.
+    fn installed_first_it_stays_in_the_chain_when_another_subclass_is_taken_off() {
+        let hwnd = window();
+        take_notes();
+        assert!(install(hwnd as isize));
+        other_install(hwnd);
+        assert!(keep(hwnd as isize, true), "pinned later, from App::start");
+        SYSTEM.with(|s| s.set(false));
+        settings_change(hwnd);
+        assert_eq!(take_notes(), [Note::System(false), Note::Kept(true)]);
+        // AccessKit's adapter is dropped before winit destroys the window.
+        other_uninstall(hwnd);
+        settings_change(hwnd);
+        assert_eq!(take_notes(), [Note::System(false), Note::Kept(true)]);
+        destroy(hwnd);
+        assert!(!installed(hwnd as isize), "WM_NCDESTROY reached the keeper");
+    }
+
+    /// The order the host avoids, kept as the reason for it: a keeper put in front of another
+    /// subclass is cut out of the chain when that subclass puts back what it replaced.
+    fn put_in_front_of_another_subclass_it_is_cut_out_when_that_one_is_taken_off() {
+        let hwnd = window();
+        take_notes();
+        other_install(hwnd);
+        assert!(keep(hwnd as isize, true));
+        other_uninstall(hwnd);
+        SYSTEM.with(|s| s.set(false));
+        settings_change(hwnd);
+        assert_eq!(
+            take_notes(),
+            [Note::System(false)],
+            "the keeper is no longer called"
+        );
+        destroy(hwnd);
+        assert!(
+            installed(hwnd as isize),
+            "and its entry outlives the window"
+        );
+        ENTRIES.with(|e| e.borrow_mut().retain(|x| x.hwnd != hwnd as isize));
+    }
+
+    /// `install` at the window's making: nothing kept, so `Cx::set_dark` sees an unpinned window
+    /// (and sets the mode even when it is the host's own, which winit may have changed); the
+    /// first `keep` then needs no second procedure.
+    fn installed_without_a_mode_it_keeps_nothing_until_pinned() {
+        let hwnd = window();
+        take_notes();
+        assert!(install(hwnd as isize));
+        assert!(install(hwnd as isize), "a second install is the first");
+        assert!(installed(hwnd as isize));
+        assert_eq!(kept(hwnd as isize), None);
+        SYSTEM.with(|s| s.set(true));
+        settings_change(hwnd);
+        assert_eq!(
+            take_notes(),
+            [Note::System(true)],
+            "the system's mode is left on it"
+        );
+        assert_eq!(kept(hwnd as isize), None);
+        // The same-value first pin: light, as the host last set it, over winit's dark.
+        assert!(keep(hwnd as isize, false));
+        assert!(install(hwnd as isize));
+        assert_eq!(
+            kept(hwnd as isize),
+            Some(false),
+            "install leaves a kept mode alone"
+        );
+        settings_change(hwnd);
+        assert_eq!(take_notes(), [Note::System(true), Note::Kept(false)]);
+        destroy(hwnd);
+        assert!(!installed(hwnd as isize));
+    }
+
+    /// winit destroys the window while handling the settings change (an application that
+    /// closes from `Event::Theme`): the keeper finds no entry after the call and sets nothing.
+    fn a_destroy_inside_the_settings_change_sets_nothing_on_the_dead_window() {
+        let hwnd = window();
+        take_notes();
+        assert!(keep(hwnd as isize, true));
+        SYSTEM.with(|s| s.set(false));
+        DESTROY_INSIDE.with(|d| d.set(true));
+        assert_eq!(settings_change(hwnd), 77);
+        assert_eq!(take_notes(), [Note::System(false)]);
+        assert!(!installed(hwnd as isize));
+        assert_eq!(kept(hwnd as isize), None);
     }
 
     #[test]
