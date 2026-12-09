@@ -251,8 +251,9 @@ pub struct KeyPress {
     pub repeat: bool,
 }
 
-/// What happened to the window, in the toolkit's terms. Positions and sizes are logical px from
-/// the top-left of the window's client area.
+/// What happened to the window, in the toolkit's terms. Positions and sizes are logical px;
+/// a pointer's position is from the top-left of the window's client area, except
+/// [`Moved`](Event::Moved), whose position is the window's own on the desktop.
 ///
 /// The enum is `non_exhaustive`: a `match` on it needs a `_` arm, so a variant added later (or
 /// one that only a feature brings) breaks no application.
@@ -357,7 +358,8 @@ pub enum Event {
     /// screen and says it moved there), and never on Wayland, where a window is not told where
     /// it is.
     ///
-    /// An application whose `match` has a `_` arm and ignores it behaves as before.
+    /// An application whose `match` has a `_` arm compiles as before, and that arm now runs on
+    /// every move: one that does work there (a redraw, a log line) does it on each move too.
     Moved { x: f32, y: f32 },
     /// The system's light or dark mode changed.
     Theme { dark: bool },

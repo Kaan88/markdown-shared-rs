@@ -363,3 +363,29 @@ fn nonsense_values_still_give_a_real_rectangle() {
     let placement = restore(&state, &[bad]).unwrap();
     assert_eq!((placement.rect.w, placement.rect.h), (1, 1));
 }
+
+#[test]
+fn restore_setting_is_from_setting_then_restore_and_keeps_the_maximize() {
+    // The pure half of `place_saved` and `restore_place`: what they place and whether they
+    // maximize comes from here, unchanged.
+    let monitor = screen("Panel", (0, 0), (1920, 1080), 1.5);
+    let mut state = saved(Rect::new(100.0, 80.0, 800.0, 600.0), &monitor);
+    for maximized in [false, true] {
+        state.maximized = maximized;
+        let value = state.to_setting();
+        let monitors = [monitor.clone()];
+        let placement = restore_setting(&value, &monitors).unwrap();
+        assert_eq!(Some(placement), restore(&state, &monitors));
+        assert_eq!(placement.maximized, maximized);
+    }
+}
+
+#[test]
+fn restore_setting_of_an_empty_or_damaged_value_or_no_monitor_is_none() {
+    let monitor = screen("Panel", (0, 0), (1920, 1080), 1.0);
+    let value = saved(Rect::new(10.0, 10.0, 400.0, 300.0), &monitor).to_setting();
+    assert_eq!(restore_setting(&value, &[]), None);
+    for bad in ["", "max=1", "x=;y=;w=;h=", "\u{0}\u{ffff}"] {
+        assert_eq!(restore_setting(bad, std::slice::from_ref(&monitor)), None, "{bad:?}");
+    }
+}

@@ -12,8 +12,8 @@
 //! back to [`WindowState::from_setting`], and it owns applying the answer (with
 //! [`place::set`](crate::place::set), then maximizing when [`Placement::maximized`] says to).
 //!
-//! [`capture`], [`monitors`] and [`place_saved`] are the only functions that talk to winit. They
-//! cannot be tested without a window and are kept thin. A minimized window is not captured, since
+//! [`capture`], [`monitors`], [`place_saved`] and [`restore_place`] are the only functions that
+//! talk to winit. They cannot be tested without a window and are kept thin. A minimized window is not captured, since
 //! the desktop does not say where it will return to; a fullscreen window is captured as the
 //! rectangle it covered.
 //!
@@ -329,9 +329,23 @@ pub fn restore_setting(value: &str, monitors: &[Monitor]) -> Option<Placement> {
 /// does not read, there is no monitor, or the desktop does not let a window be placed (Wayland
 /// outside KDE). Call it once, before the window is shown. On the window host
 /// `Cx::restore_place` does this and the maximizing.
+///
+/// Under KDE on Wayland the move is made by KWin a moment later, and it un-maximizes the window
+/// first, so a maximize made right after this call can be undone: use [`restore_place`], which
+/// has KWin maximize after the move, to put back a window saved maximized.
 pub fn place_saved(window: &Window, value: &str) -> Option<Placement> {
     let placement = restore_setting(value, &monitors(window))?;
     place::set(window, placement.rect).then_some(placement)
+}
+
+/// [`place_saved`] and the maximizing in one call: puts `window` where the settings value `value`
+/// says it was and maximizes it when it was saved maximized, in the order the desktop needs
+/// (under KDE on Wayland the maximize is the last step of KWin's own move, so the move cannot
+/// undo it). Answers the placement, the maximize already done; `None`, and nothing done, as for
+/// [`place_saved`]. `Cx::restore_place` is this for a window of the host.
+pub fn restore_place(window: &Window, value: &str) -> Option<Placement> {
+    let placement = restore_setting(value, &monitors(window))?;
+    place::set_then_maximize(window, placement.rect, placement.maximized).then_some(placement)
 }
 
 /// The window's state as it is now, or `None` when there is no window to measure: no monitor is

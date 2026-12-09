@@ -19,16 +19,26 @@ until it stops, capture, write the settings value if it is a new one.
 - `window_state::restore_setting(value, &monitors) -> Option<Placement>`: `from_setting` and
   `restore` in one call, pure.
 - `window_state::place_saved(&window, value) -> Option<Placement>`: the same with the window's
-  monitors, then `place::set`; the caller maximizes when the placement says so.
-- `host::Cx::restore_place(&mut self, saved: &str) -> bool`: `place_saved` and the maximizing
-  for a host window, without activating or raising a window kept in the background.
+  monitors, then `place::set`; the caller maximizes when the placement says so (not under KDE
+  on Wayland, see the next line).
+- `window_state::restore_place(&window, value) -> Option<Placement>`: `place_saved` and the
+  maximizing in one call. Under KDE on Wayland the move is a KWin script run a moment later on
+  a helper thread, and the script un-maximizes the window before it sets the rectangle, so a
+  maximize made by the caller right after `place_saved` could come first and be undone (found
+  by the outside review of pull request 347). Here the maximize is the script's own last step
+  (`w.setMaximize(true, true)` after `w.frameGeometry`); elsewhere it is `place::set` and then
+  `Window::set_maximized(true)`, as before.
+- `host::Cx::restore_place(&mut self, saved: &str) -> bool`: `window_state::restore_place` for
+  a host window, without activating or raising a window kept in the background.
 
 ## Compatibility of the new variant
 
 AGENTS.md says a variant added to a public enum breaks applications that match it
 exhaustively. `host::Event` is `#[non_exhaustive]`, and says so in its doc, for this case:
 an application in another crate cannot match it without a `_` arm, so no pinned application
-stops compiling, and one that ignores the variant behaves as before. `Event::PressLost`,
+stops compiling. What an application sees does change: its `_` arm now also runs on every
+move, so one whose `_` arm does work (a redraw, a log line) does it on each move too; this was
+accepted as built (the decision on pull request 347), with no switch. `Event::PressLost`,
 `MenuKey` and `FilesDropped` were added the same way. The host did nothing with winit's
 `Moved` before (it fell through to "not told"), and still passes it to `App::raw` first, so an
 application that reads it there keeps working unchanged.
@@ -83,7 +93,14 @@ if let Some(value) = self.place.capture(cx.now(), cx.window()) { /* write it */ 
   value; closing takes a waiting change; zero and `Duration::MAX` delays; the saver against a
   plain model over 4000 seeded pseudo-random changes, wake-ups and closes; a place saved on a
   monitor that is gone, and coordinates far off the only monitor, come back inside it; damaged
-  values and no monitor give no placement.
+  values and no monitor give no placement; `restore_setting` of a value saved maximized
+  answers the rectangle `restore` gives and `maximized`. `place.rs` (Linux only): the KWin
+  script for a saved maximized window un-maximizes, sets the rectangle and then maximizes, in
+  that order and inside the loop over the process's windows, and is otherwise the same text as
+  the script that does not maximize.
+- Not run on KDE: the KWin script was tested as text only (compiled for Linux in CI); no KDE
+  session was available here, so that KWin maximizes after the move is read from the script,
+  not seen.
 - Tests, `host_tests.rs`: the reduction of a move to logical px against plain division, the
   minimized case, nonsense scales.
 - Run on Windows 11, in the background (`MDSHARED_BACKGROUND=1`), not seen by a person:

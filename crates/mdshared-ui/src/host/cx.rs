@@ -703,7 +703,8 @@ impl<M: 'static> Cx<'_, M> {
     /// [`window_state::capture`](crate::window_state::capture)) wrote it: on its monitor if that
     /// still exists, else on the nearest, at that monitor's scale, shrunk and moved onto its
     /// work area, and maximized if it was
-    /// ([`window_state::place_saved`](crate::window_state::place_saved)). Call it from
+    /// ([`window_state::restore_place`](crate::window_state::restore_place), which under KDE on
+    /// Wayland has KWin maximize after its move). Call it from
     /// [`App::start`](super::App::start), while the window is still hidden, so that it is first
     /// seen in its place. True when the window was placed.
     ///
@@ -716,13 +717,9 @@ impl<M: 'static> Cx<'_, M> {
     pub fn restore_place(&mut self, saved: &str) -> bool {
         let window = self.window;
         super::run::quietly(self.st.background, || {
-            let Some(placement) = crate::window_state::place_saved(window, saved) else {
-                return false;
-            };
-            if placement.maximized {
-                window.set_maximized(true);
-            }
-            true
+            // One call for both: under KDE on Wayland the move is KWin's, a moment later, and
+            // a maximize made here after it would be undone by it.
+            crate::window_state::restore_place(window, saved).is_some()
         })
     }
 
