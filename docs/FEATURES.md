@@ -44,6 +44,7 @@ requests adding different features do not touch the same lines.
 - [barbican-q7b-cascade-levels.md](features/barbican-q7b-cascade-levels.md): Filtered cascade levels, and submenus whose children arrive after the cascade is open (`submenu::Cascade`)
 - [barbican-textarea-ranges.md](features/barbican-textarea-ranges.md): `TextArea::visible_range` and `range_rects_many`, marks over many words without shaping the paragraph for each
 - [blur-kde-plasma-backdrop.md](features/blur-kde-plasma-backdrop.md): Window backdrop on KDE Plasma (Wayland) (`blur`)
+- [ca11-live-picture.md](features/ca11-live-picture.md): A picture that changes every frame, copied once with nothing prepared (`live_picture`), and what it costs at 2560 x 1000 and 3840 x 1500
 - [cascade-marked-rows.md](features/cascade-marked-rows.md): Rich rows at every level of a cascade, and `Cascade::keeps_open` (`submenu::Cascade`)
 - [child-window-capabilities.md](features/child-window-capabilities.md): Query the host window's native child capabilities before registering a child
 - [colour-picker-apply-cancel.md](features/colour-picker-apply-cancel.md): Apply and Cancel in a colour picker popup

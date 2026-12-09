@@ -337,7 +337,7 @@ index has the call to start from.
 | Boxes, frames, text, icons, clip, opacity | `gfx::Painter` | Everything else draws through it. |
 | Colours | `theme` (`LIGHT`, `DARK`) for the chrome; `tokens` for an accent made legible and high-contrast palettes; `appearance` for the look as a user setting | Start with `theme`; take `tokens` when the user picks an accent or high contrast matters. |
 | Icons | `glyph` (`Painter::icon`) | SVG path data; add one there rather than drawing it in the application. |
-| Pictures | `mdshared_text::image` to decode under limits, `picture` to keep one at its drawn size, `thumbs` for many | |
+| Pictures | `mdshared_text::image` to decode under limits, `picture` to keep one at its drawn size, `thumbs` for many, `live_picture` for pixels that are new every frame (a 3D view read back, a video) | A `Picture` prepares its source once; a `LivePicture` prepares nothing and copies once. |
 | Rich or styled text | `richtext` (your own parley layout), `richtext::block` (a styled block for an editor) | Interface text is `Painter::text`. |
 | Every shadow lighter, or none | `gfx` shadow scale (K-shadow) | |
 | Motion | `anim::Animator` and the `_animated` drawing functions | [ANIMATION.md](ANIMATION.md); the host owns the window's one animator (`cx.anim()`). |

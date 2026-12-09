@@ -266,3 +266,7 @@ name = "text_sheet"
 required-features = ["term"]
 # Its DirectWrite column has unit tests (the sizes it hands to WIC, its COM guard).
 test = true
+
+[[example]]
+name = "live_picture"
+required-features = ["host"]
