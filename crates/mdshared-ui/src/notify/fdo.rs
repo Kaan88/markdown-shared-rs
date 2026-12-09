@@ -115,8 +115,10 @@ impl Numbers {
     /// Makes `to` an alias of `from`'s number (`from`'s own or the one it is an alias of):
     /// the notification on the screen is replaced and closed through `to`, and its events still
     /// name the [`Id`] it was shown with. Nothing when `from` has no number.
+    /// An alias that is replaced in turn goes: the tag no longer names it.
     fn alias(&mut self, from: Id, to: Id) {
         if let Some(number) = self.number(from) {
+            self.aliases.remove(&from);
             self.aliases.insert(to, number);
         }
     }
@@ -148,7 +150,10 @@ pub(super) struct Server {
     /// The shows and closes sent and not made yet: counted up here when sent, down by the
     /// thread when each is done (made, failed or refused).
     pending: Arc<AtomicUsize>,
-    /// Read by the drop: a server known absent is not waited for.
+    /// Of those, the closes: waited for even when the last show failed, since a close is one
+    /// call and a notification left on the screen after the application quit would stay.
+    closes: Arc<AtomicUsize>,
+    /// Read by the drop: a server known absent is not waited for, but for its closes.
     inbox: Arc<Inbox>,
     /// Disconnected when the thread ends (its sender is dropped with the thread).
     ended: mpsc::Receiver<()>,
@@ -213,12 +218,14 @@ impl Server {
         let (tx, rx) = mpsc::channel();
         let (first_tx, first_rx) = mpsc::channel();
         let pending = Arc::new(AtomicUsize::new(0));
+        let closes = Arc::new(AtomicUsize::new(0));
         let mut worker = Worker {
             bus,
             app_name: identity.name.to_string(),
             app_id: identity.app_id.to_string(),
             inbox: inbox.clone(),
             pending: pending.clone(),
+            closes: closes.clone(),
             numbers: Arc::new(Mutex::new(Numbers::default())),
             connection: None,
             markup: None,
@@ -235,6 +242,7 @@ impl Server {
         let server = Server {
             tx: Some(tx),
             pending,
+            closes,
             inbox,
             ended,
             thread: Some(thread),
@@ -254,9 +262,16 @@ impl Server {
             .as_ref()
             .ok_or_else(|| io::Error::other("the notifications' thread ended"))?;
         // Counted before it is sent, so the thread never counts it down first.
+        let close = matches!(cmd, Cmd::Close(_));
         self.pending.fetch_add(1, Ordering::SeqCst);
+        if close {
+            self.closes.fetch_add(1, Ordering::SeqCst);
+        }
         tx.send(cmd).map_err(|_| {
             self.pending.fetch_sub(1, Ordering::SeqCst);
+            if close {
+                self.closes.fetch_sub(1, Ordering::SeqCst);
+            }
             io::Error::other("the notifications' thread ended")
         })
     }
@@ -284,11 +299,15 @@ impl Drop for Server {
     /// for that at most `drain`. Past it the thread is left to finish alone (and dies with the
     /// process if that ends first). It does not wait at all when every show and close was made
     /// already (the thread may still be asking its first question, for nothing), nor when the
-    /// server did not answer its last question: what is queued would only ask it again.
+    /// server did not answer its last question and no close is queued: the shows would only ask
+    /// it again. A queued close is waited for even then (the last show may have failed once on
+    /// a server that is there), so a notification is not left on the screen after the
+    /// application quit.
     fn drop(&mut self) {
         drop(self.tx.take());
         if self.pending.load(Ordering::SeqCst) == 0
-            || self.inbox.availability() == Availability::Unavailable
+            || (self.inbox.availability() == Availability::Unavailable
+                && self.closes.load(Ordering::SeqCst) == 0)
         {
             return;
         }
@@ -314,6 +333,8 @@ struct Worker {
     inbox: Arc<Inbox>,
     /// The [`Server`]'s count of what is not made yet, counted down after each command.
     pending: Arc<AtomicUsize>,
+    /// The [`Server`]'s count of the closes among them.
+    closes: Arc<AtomicUsize>,
     numbers: Arc<Mutex<Numbers>>,
     /// The connection and a proxy to the server on it, once made.
     connection: Option<(Connection, Proxy<'static>)>,
@@ -348,6 +369,7 @@ impl Worker {
                     // A close that fails is the server's business (the notification may be
                     // gone already); it does not change whether there is a server.
                     _ = self.close(id);
+                    self.closes.fetch_sub(1, Ordering::SeqCst);
                 }
             }
             self.pending.fetch_sub(1, Ordering::SeqCst);
@@ -954,6 +976,38 @@ mod tests {
         drop(notifier);
         assert_eq!(given.try_recv().ok(), Some((100, "one".into())));
         assert_eq!(given.try_recv().ok(), Some((101, "two".into())));
+        assert_eq!(closed.try_recv().ok(), Some(100));
+    }
+
+    #[test]
+    fn a_close_queued_after_one_failed_show_is_still_made_when_the_notifier_is_dropped() {
+        let Some(bus) = TestBus::start() else { return };
+        let gate = Gate::default();
+        gate.open();
+        let (_server_bus, given, closed) = server(&bus, gate);
+        let (inbox, wakes) = inbox(Availability::Available);
+        let mut notifier = Server::open(
+            &identity(),
+            inbox.clone(),
+            Bus::Address(bus.address().into()),
+            true,
+        )
+        .unwrap();
+        notifier
+            .show(Id(1), None, &Notification::new("t", "on screen"))
+            .unwrap();
+        assert_eq!(
+            given.recv_timeout(LIMIT).unwrap(),
+            (100, "on screen".into())
+        );
+        // One show the server does not take marks it absent, though it is there.
+        notifier
+            .show(Id(2), None, &Notification::new("t", "refused"))
+            .unwrap();
+        wait_until(&wakes, || inbox.availability() == Availability::Unavailable);
+        // The application closes what it showed and quits.
+        notifier.close(Id(1)).unwrap();
+        drop(notifier);
         assert_eq!(closed.try_recv().ok(), Some(100));
     }
 

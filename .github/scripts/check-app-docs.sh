@@ -244,7 +244,7 @@ items=$tmp/items
 
             # An inline `mod name {` opens a module, at its own indent: its free functions are
             # named with it (`a::inner::f`). A method keeps its type as owner.
-            /^[ \t]*(pub(\([^)]*\))?[ \t]+)?mod[ \t]+[A-Za-z0-9_]+[ \t]*\{[ \t]*$/ {
+            /^[ \t]*(pub(\([^)]*\))?[ \t]+)?mod[ \t]+[A-Za-z0-9_]+[ \t]*\{[ \t]*(\/\/.*)?$/ {
                 m = $0
                 sub(/^[ \t]*(pub(\([^)]*\))?[ \t]+)?mod[ \t]+/, "", m)
                 sub(/[^A-Za-z0-9_].*$/, "", m)

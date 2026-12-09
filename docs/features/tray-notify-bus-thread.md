@@ -48,7 +48,9 @@ thread over a channel and return at once.
     holds the drop five seconds at most; the thread is then left to finish alone, or dies with
     the process. The drop does not wait when every `show` and `close` was made already (the
     notifier counts those not made yet), nor when the server did not answer its last question
-    (`Unavailable`): a queued notification would only ask it again.
+    (`Unavailable`) and no `close` is queued: a queued notification would only ask it again. A
+    queued `close` is waited for even then, since one failed show does not mean the server is
+    gone, and a notification left on the screen would outlive the application.
   - A tagged replacement the server did not take (it failed or did not answer in time) leaves
     the notification it was to replace on the screen. The tag already points at the
     replacement's `Id`, so that `Id` becomes an alias of the server's number of the one still
@@ -172,6 +174,12 @@ failed with its fix taken out. Run on Linux (CachyOS): `cargo fmt --all --check`
 `mdshared-ui` with and without `notify` (warnings as errors), `cargo test --release -p
 mdshared-ui --lib --features notify -- tray notify` three times, `check-app-docs.sh`. Not run:
 the rest of AGENTS.md's runs, a real notification server, Windows and macOS.
+A third review found that the `Unavailable` shortcut also skipped queued closes, though one
+refused show marks a server that is there `Unavailable`: a notification closed as the
+application quit stayed on the screen. The closes are counted apart and waited for even then
+(test `a_close_queued_after_one_failed_show_is_still_made_when_the_notifier_is_dropped`, which
+failed without the fix). An alias replaced in turn is forgotten, so a chain of refused
+replacements keeps one alias, not one per replacement.
 
 Not run: a real KDE Plasma or GNOME tray or notification server, a starved plasmashell, Claude
 Switch against this branch, the Windows and macOS test suites (their backends are unchanged;
