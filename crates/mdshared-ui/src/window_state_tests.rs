@@ -386,6 +386,10 @@ fn restore_setting_of_an_empty_or_damaged_value_or_no_monitor_is_none() {
     let value = saved(Rect::new(10.0, 10.0, 400.0, 300.0), &monitor).to_setting();
     assert_eq!(restore_setting(&value, &[]), None);
     for bad in ["", "max=1", "x=;y=;w=;h=", "\u{0}\u{ffff}"] {
-        assert_eq!(restore_setting(bad, std::slice::from_ref(&monitor)), None, "{bad:?}");
+        assert_eq!(
+            restore_setting(bad, std::slice::from_ref(&monitor)),
+            None,
+            "{bad:?}"
+        );
     }
 }
