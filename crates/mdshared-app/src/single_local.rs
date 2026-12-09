@@ -42,8 +42,10 @@
 //!
 //! [`runtime_dir`] is `$XDG_RUNTIME_DIR/mdshared-single` on Linux when that variable names a
 //! folder of this user's that no one else may enter, else `/tmp/mdshared-single-<uid>`; on macOS
-//! `$TMPDIR/mdshared-single` (the per-user temporary folder under `/var/folders`), else
-//! `~/Library/Caches/mdshared-single`. The folder is made with mode 0700, and used only when it is
+//! `~/Library/Caches/mdshared-single`, else (no `$HOME`) `$TMPDIR/mdshared-single`. macOS
+//! deletes files in `$TMPDIR` unused for three days and systemd-tmpfiles ages `/tmp`, so a
+//! [`Guard`] renews its lock's and socket's times every hour, and a drop removes the socket
+//! only if it is still the file the guard bound. The folder is made with mode 0700, and used only when it is
 //! a real folder (not a link), owned by this user, with no permission for group or others. A
 //! folder of that name that someone else made first is refused, not used: that launch gets an
 //! error and the application decides (it can run as if first).
@@ -63,14 +65,14 @@
 //! bytes of an `OsString` (exactly: a Unix argument need not be UTF-8). The first instance
 //! answers one byte: taken, or refused. It refuses a message that is not of this form, that
 //! claims more than [`MAX_BYTES`], that names another application's id, or that arrives while
-//! [`MAX_QUEUED`] hand-overs wait unread. A sender that stalls is dropped after
-//! [`READ_TIMEOUT`]; the listener serves one connection at a time on its thread, so a stalled
-//! sender delays the next by at most that.
+//! [`MAX_QUEUED`] hand-overs wait unread. A sender whose whole message has not come within
+//! [`READ_TIMEOUT`] is dropped, however it trickles; the listener serves one connection at a
+//! time on its thread, so a stalled sender delays the next by at most that.
 //!
 //! [`Running::send`] connects (trying again for as long as its time limit allows: the first
 //! instance may have its lock and no socket yet, for a moment after it started), writes, and
-//! waits for the answer, each step within the time that is left (about twice the limit at
-//! worst). True only when the first instance took the arguments.
+//! waits for the answer, all within its time limit. True only when the first instance took the
+//! arguments.
 //!
 //! # When nothing is handed over
 //!
@@ -90,11 +92,12 @@
 //!   process of the user can start the application with those arguments), so they are treated
 //!   as a command line is, as input from the user. Other users cannot enter the folder.
 //! - One instance per machine, or across users: the folder is per user.
-//! - A sandboxed macOS application, whose `$TMPDIR` is inside its container: two copies with
+//! - A sandboxed macOS application, whose `$HOME` and `$TMPDIR` are inside its container: two copies with
 //!   different containers do not see each other.
 //! - A connection that hangs in `connect` itself: a Linux socket whose queue is full (a first
 //!   instance that accepts nothing while a hundred launches wait) blocks the next `connect`
-//!   until a place is free. std has no time limit for that call.
+//!   until a place is free. std has no time limit for that call. Dropping a [`Guard`] does
+//!   not wait for it: its own wake-up connection is given [`WAKE_WAIT`].
 //!
 //! Verified: the tests (`single_local/tests.rs`), run on macOS: two instances in one test process
 //! in a folder of the test's own (lock contention, a hand-over delivered with arguments that are
@@ -104,15 +107,15 @@
 //! window brought forward by a launch from the Dock, Finder, a desktop file or a terminal.
 
 use std::ffi::OsString;
-use std::fs::{DirBuilder, File, OpenOptions, TryLockError};
+use std::fs::{DirBuilder, File, FileTimes, OpenOptions, TryLockError};
 use std::io::{self, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
-use std::time::{Duration, Instant};
+use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError, sync_channel};
+use std::time::{Duration, Instant, SystemTime};
 
 mod wire;
 
@@ -131,11 +134,22 @@ pub const SEND_TIMEOUT: Duration = Duration::from_secs(2);
 pub const READ_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// The longest application id, in bytes. A socket's path is at most 104 bytes on macOS and 108 on
-/// Linux, and the folder takes about 65 of them under macOS's `$TMPDIR`.
+/// Linux, and the folder takes about 65 of them under macOS's `$TMPDIR` (about 45 plus the
+/// user's name under `~/Library/Caches`).
 pub const MAX_APP_ID: usize = 32;
 
 /// How long [`Running::send`] waits between tries to connect.
 const RETRY: Duration = Duration::from_millis(10);
+
+/// How long dropping a listening [`Guard`] waits for its connection that wakes the listener.
+/// Past that (a Linux socket whose queue is full blocks `connect`), the drop goes on and the
+/// listener's thread ends when that connection gets through.
+pub const WAKE_WAIT: Duration = Duration::from_millis(200);
+
+/// How often a [`Guard`] renews the times of its lock and socket files, so a cleaner of old
+/// files in a temporary folder (systemd-tmpfiles on `/tmp`, macOS's on `$TMPDIR`) never takes
+/// them while the first instance runs: once an hour.
+const REFRESH: Duration = Duration::from_secs(60 * 60);
 
 /// What a launch is.
 #[derive(Debug)]
@@ -152,6 +166,10 @@ pub enum Instance {
 pub struct Guard {
     /// Held for the life of the guard; its `flock` is the election.
     _lock: File,
+    /// Dropped with the guard, which ends the thread that renews the files' times.
+    _keeper: Option<SyncSender<()>>,
+    /// The socket file's device and inode, so a drop removes only the file it bound.
+    bound: Option<(u64, u64)>,
     listener: Option<UnixListener>,
     socket: PathBuf,
     app_id: String,
@@ -191,9 +209,13 @@ fn runtime_base(
 ) -> Option<PathBuf> {
     let env = |name: &str| var(name).map(PathBuf::from).filter(|p| p.is_absolute());
     if cfg!(target_os = "macos") {
-        match env("TMPDIR").filter(|t| private(t)) {
-            Some(tmp) => Some(tmp.join("mdshared-single")),
-            None => env("HOME").map(|h| h.join("Library/Caches/mdshared-single")),
+        // `~/Library/Caches` first: the system deletes files in `$TMPDIR` that were not used
+        // for three days, which would take a long-running first instance's lock.
+        match env("HOME") {
+            Some(home) => Some(home.join("Library/Caches/mdshared-single")),
+            None => env("TMPDIR")
+                .filter(|t| private(t))
+                .map(|t| t.join("mdshared-single")),
         }
     } else {
         match env("XDG_RUNTIME_DIR").filter(|r| private(r)) {
@@ -289,14 +311,45 @@ pub fn acquire_in(dir: &Path, app_id: &str) -> io::Result<Instance> {
         _ => {}
     }
     let listener = UnixListener::bind(&socket)?;
+    let bound = std::fs::symlink_metadata(&socket)
+        .ok()
+        .map(|m| (m.dev(), m.ino()));
+    let keeper = lock
+        .try_clone()
+        .ok()
+        .and_then(|lock| keep_fresh(lock, socket.clone()));
     Ok(Instance::First(Guard {
         _lock: lock,
+        _keeper: keeper,
+        bound,
         listener: Some(listener),
         socket,
         app_id: app_id.to_owned(),
         stop: Arc::new(AtomicBool::new(false)),
         read_timeout: READ_TIMEOUT,
     }))
+}
+
+/// Starts the thread that renews the times of the lock and the socket every [`REFRESH`], until
+/// the sender it gives is dropped. `None` when the thread cannot be made: the files then age as
+/// any others do.
+fn keep_fresh(lock: File, socket: PathBuf) -> Option<SyncSender<()>> {
+    let (tx, rx) = sync_channel::<()>(0);
+    std::thread::Builder::new()
+        .name("mdshared-single-keep".into())
+        .spawn(move || {
+            while let Err(mpsc::RecvTimeoutError::Timeout) = rx.recv_timeout(REFRESH) {
+                let now = SystemTime::now();
+                let _ = lock.set_times(FileTimes::new().set_accessed(now).set_modified(now));
+                // A socket cannot be opened to set its times; setting its mode again renews its
+                // change time, which the cleaners also look at.
+                if let Ok(meta) = std::fs::symlink_metadata(&socket) {
+                    let _ = std::fs::set_permissions(&socket, meta.permissions());
+                }
+            }
+        })
+        .ok()?;
+    Some(tx)
 }
 
 impl Guard {
@@ -335,10 +388,28 @@ impl Drop for Guard {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
         if self.listener.is_none() {
-            // Wake the listener's `accept`, so its thread sees `stop` and ends.
-            let _ = UnixStream::connect(&self.socket);
+            // Wake the listener's `accept`, so its thread sees `stop` and ends. On a thread, and
+            // waited for at most `WAKE_WAIT`: a full queue blocks `connect` on Linux.
+            let (done, waited) = sync_channel(1);
+            let socket = self.socket.clone();
+            let woke = std::thread::Builder::new()
+                .name("mdshared-single-wake".into())
+                .spawn(move || {
+                    let _ = UnixStream::connect(&socket);
+                    let _ = done.send(());
+                });
+            if woke.is_ok() {
+                let _ = waited.recv_timeout(WAKE_WAIT);
+            }
         }
-        let _ = std::fs::remove_file(&self.socket);
+        // Only the file this guard bound: if a cleaner took it and a later launch bound its own,
+        // that one is not this guard's to remove.
+        let same = std::fs::symlink_metadata(&self.socket)
+            .ok()
+            .map(|m| (m.dev(), m.ino()));
+        if same.is_some() && same == self.bound {
+            let _ = std::fs::remove_file(&self.socket);
+        }
         // The lock goes with `_lock`, after the socket's file is gone.
     }
 }
@@ -385,7 +456,7 @@ fn serve_one(
 ) -> Served {
     // macOS refuses (EINVAL) to set a limit on a socket whose sender has closed both ways; its
     // reads then end at once, so the message it left is still read.
-    let _ = stream.set_read_timeout(Some(timeout));
+    let deadline = Instant::now() + timeout;
     let _ = stream.set_write_timeout(Some(timeout));
     let answer = |mut stream: UnixStream, served: Served| {
         let byte = if served == Served::Taken {
@@ -397,14 +468,14 @@ fn serve_one(
         served
     };
     let mut header = [0; wire::HEADER];
-    if stream.read_exact(&mut header).is_err() {
+    if read_by(&mut stream, &mut header, deadline).is_err() {
         return Served::Refused;
     }
     let Some(len) = wire::body_len(&header) else {
         return answer(stream, Served::Refused);
     };
     let mut body = vec![0; len];
-    if stream.read_exact(&mut body).is_err() {
+    if read_by(&mut stream, &mut body, deadline).is_err() {
         return Served::Refused;
     }
     let Some(args) = wire::decode(&body, app_id) else {
@@ -420,11 +491,52 @@ fn serve_one(
     }
 }
 
+/// Fills `buf` from `stream` by `deadline`, however the bytes trickle in: the socket's own limit
+/// counts for one `read` only, so it is set again to the time left before each.
+fn read_by(stream: &mut UnixStream, buf: &mut [u8], deadline: Instant) -> io::Result<()> {
+    let mut filled = 0;
+    while filled < buf.len() {
+        let left = time_left(deadline)?;
+        // macOS refuses (EINVAL) a limit on a socket whose sender closed both ways; its reads
+        // then end at once, so there is nothing to wait for.
+        let _ = stream.set_read_timeout(Some(left));
+        match stream.read(&mut buf[filled..]) {
+            Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
+            Ok(n) => filled += n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
+/// Writes all of `bytes` to `stream` by `deadline`, as [`read_by`] reads.
+fn write_by(stream: &mut UnixStream, bytes: &[u8], deadline: Instant) -> io::Result<()> {
+    let mut written = 0;
+    while written < bytes.len() {
+        stream.set_write_timeout(Some(time_left(deadline)?))?;
+        match stream.write(&bytes[written..]) {
+            Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+            Ok(n) => written += n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
+/// The time until `deadline`, or `TimedOut` when none is left.
+fn time_left(deadline: Instant) -> io::Result<Duration> {
+    deadline
+        .checked_duration_since(Instant::now())
+        .filter(|d| !d.is_zero())
+        .ok_or_else(|| io::ErrorKind::TimedOut.into())
+}
+
 impl Running {
-    /// Hands `args` to the first instance and waits for its answer: connecting is tried until
-    /// `timeout` has passed, and writing and the answer may each take the time then left (so at
-    /// most about twice `timeout` in all, when the first instance reads slowly and answers
-    /// late). True only when it took them. False at once for arguments of more than [`MAX_BYTES`] and
+    /// Hands `args` to the first instance and waits for its answer, all within `timeout`:
+    /// connecting is tried until it has passed, and writing and the answer take the time then
+    /// left. True only when it took them. False at once for arguments of more than [`MAX_BYTES`] and
     /// a zero `timeout`; false when no one answered in time or the first instance refused. See
     /// "When nothing is handed over" for what the caller does then.
     pub fn send(&self, args: &[OsString], timeout: Duration) -> bool {
@@ -439,22 +551,19 @@ impl Running {
                 Err(_) => return false,
             }
         };
-        // Both limits are set before anything is written: macOS refuses to set one (EINVAL) on a
-        // socket whose other end has already answered and closed.
-        let Some(left) = deadline
-            .checked_duration_since(Instant::now())
-            .filter(|d| !d.is_zero())
-        else {
+        // A read limit is set before anything is written: macOS refuses to set one (EINVAL) on
+        // a socket whose other end has already answered and closed, and `read_by` then goes on
+        // with this one.
+        let Ok(left) = time_left(deadline) else {
             return false;
         };
-        if stream.set_write_timeout(Some(left)).is_err()
-            || stream.set_read_timeout(Some(left)).is_err()
-            || stream.write_all(&message).is_err()
+        if stream.set_read_timeout(Some(left)).is_err()
+            || write_by(&mut stream, &message, deadline).is_err()
         {
             return false;
         }
         let mut answer = [0];
-        stream.read_exact(&mut answer).is_ok() && answer[0] == wire::TAKEN
+        read_by(&mut stream, &mut answer, deadline).is_ok() && answer[0] == wire::TAKEN
     }
 }
 

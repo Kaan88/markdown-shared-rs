@@ -540,8 +540,9 @@ fn turn_on_elsewhere(_id: &Identity) -> Result<(), Error> {
     Ok(())
 }
 
-/// Writes `bytes` to `path` whole: its folder made, a hidden file beside it written and renamed
-/// over it.
+/// Writes `bytes` to `path` whole: its folder made, a hidden file beside it written with mode
+/// 0644 on Unix whatever the umask allows more of (launchd refuses a LaunchAgent that group or
+/// others can write), flushed to the disk, and renamed over it.
 fn write_whole(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let dir = path
         .parent()
@@ -555,11 +556,26 @@ fn write_whole(path: &Path, bytes: &[u8]) -> io::Result<()> {
     temp.push(name);
     temp.push(format!(".{}.tmp", std::process::id()));
     let temp = dir.join(temp);
-    let written = std::fs::write(&temp, bytes).and_then(|()| std::fs::rename(&temp, path));
+    let written = write_new(&temp, bytes).and_then(|()| std::fs::rename(&temp, path));
     if written.is_err() {
         let _ = std::fs::remove_file(&temp);
     }
     written
+}
+
+/// Writes `bytes` to a new file at `path` (mode 0644 on Unix) and flushes it to the disk.
+fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    use std::io::Write;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o644);
+    let mut file = options.open(path)?;
+    // The umask only takes bits away, but a temporary file left from before keeps its mode.
+    #[cfg(unix)]
+    file.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(0o644))?;
+    file.write_all(bytes)?;
+    file.sync_all()
 }
 
 #[cfg(test)]

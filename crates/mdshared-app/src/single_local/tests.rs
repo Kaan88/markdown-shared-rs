@@ -224,6 +224,50 @@ fn a_stalled_sender_is_dropped_and_the_next_is_served() {
 }
 
 #[test]
+fn a_sender_that_trickles_is_dropped_by_its_deadline_and_the_next_is_served() {
+    let dir = scratch("trickle");
+    let mut guard = first(&dir, "app").with_read_timeout(Duration::from_millis(100));
+    let (handovers, _woken) = listening(&mut guard);
+    // One byte every 40 ms, each within the 100 ms a single read waits, for longer than the
+    // send below may take: the listener must drop it by its deadline for the message.
+    let message = wire::encode("app", &["slow".into()]).unwrap();
+    let socket = dir.join("app.sock");
+    let trickler = std::thread::spawn(move || {
+        let mut s = UnixStream::connect(socket).unwrap();
+        for byte in message.iter().cycle().take(100) {
+            if s.write_all(&[*byte]).is_err() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(40));
+        }
+    });
+    std::thread::sleep(Duration::from_millis(20));
+    let sent = send_on_thread(
+        &running(&dir, "app"),
+        vec!["after".into()],
+        Duration::from_secs(2),
+    );
+    assert_eq!(sent.recv_timeout(PATIENCE), Ok(true));
+    assert_eq!(handovers.recv_timeout(PATIENCE), Ok(vec!["after".into()]));
+    trickler.join().unwrap();
+    drop(guard);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_guard_removes_only_the_socket_file_it_bound() {
+    let dir = scratch("rebound");
+    let guard = first(&dir, "app");
+    // A cleaner took the socket and something else now has a file at its name.
+    let socket = dir.join("app.sock");
+    std::fs::remove_file(&socket).unwrap();
+    let _other = UnixListener::bind(&socket).unwrap();
+    drop(guard);
+    assert!(socket.exists());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn a_dropped_receiver_or_guard_makes_sends_false() {
     let dir = scratch("gone");
     let mut guard = first(&dir, "app");
@@ -331,14 +375,17 @@ fn the_runtime_base_is_chosen_from_private_absolute_variables() {
     ]);
     let relative = env(&[("TMPDIR", "tmp"), ("XDG_RUNTIME_DIR", "run"), ("HOME", "h")]);
     if cfg!(target_os = "macos") {
+        // `~/Library/Caches` first: `$TMPDIR` is cleaned of files unused for days.
         assert_eq!(
             runtime_base(vars, yes, 7),
-            Some("/var/folders/x/T/mdshared-single".into())
-        );
-        assert_eq!(
-            runtime_base(vars, no, 7),
             Some("/home/u/Library/Caches/mdshared-single".into())
         );
+        let no_home = env(&[("TMPDIR", "/var/folders/x/T/")]);
+        assert_eq!(
+            runtime_base(no_home, yes, 7),
+            Some("/var/folders/x/T/mdshared-single".into())
+        );
+        assert_eq!(runtime_base(no_home, no, 7), None);
         assert_eq!(runtime_base(relative, yes, 7), None);
     } else {
         assert_eq!(
