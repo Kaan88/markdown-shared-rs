@@ -20,7 +20,11 @@ code=$(grep -E '^Cargo\.toml$|^crates/[^/]+/(src/|Cargo\.toml$|build\.rs$)' <<< 
 if [[ -z "$code" ]]; then
     exit 0
 fi
-if grep -qx 'docs/CHANGES.md' <<< "$changed"; then
+# A new entry ("- `<merge>` **crate**: ..."), not any edit of the file: a pull request that only
+# rewords or deletes lines has not told applications about its own change. Entries are counted
+# at the merge base and here.
+entries() { git show "$1:docs/CHANGES.md" 2>/dev/null | grep -c '^- `' || true; }
+if (( $(entries HEAD) > $(entries "$(git merge-base "$base" HEAD)") )); then
     exit 0
 fi
 if grep -Fqi 'no app-visible change' <<< "$body"; then
