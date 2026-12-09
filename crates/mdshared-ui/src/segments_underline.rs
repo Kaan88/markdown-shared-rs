@@ -277,19 +277,7 @@ fn draw_text(
     if let Some((value, width)) = pill {
         let pill = Rect::new(x + label_w + CONTENT_GAP, cy - PILL_H / 2.0, *width, PILL_H);
         p.rbox(pill, 9.0, pill_fill);
-        let (label_h, label_base) = p.text_metrics(Face::Ui, LABEL_SIZE);
-        let (pill_h, pill_base) = p.text_metrics(Face::Semibold, PILL_SIZE);
-        // Centre the body of the pill, and put its smaller text on the label's baseline.
-        let pill_cy = cy + (label_base - label_h / 2.0) - (pill_base - pill_h / 2.0);
-        p.text(
-            Face::Semibold,
-            PILL_SIZE,
-            pill.x + PILL_PAD,
-            pill_cy,
-            value,
-            pill_ink,
-            f32::INFINITY,
-        );
+        p.text_ink_center(Face::Semibold, PILL_SIZE, pill, value, pill_ink);
     }
 }
 

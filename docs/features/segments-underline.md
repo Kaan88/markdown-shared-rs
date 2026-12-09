@@ -14,9 +14,10 @@ accessibility. Supply the chosen, hovered, pressed and keyboard-focused indices 
 `UnderlineState`.
 
 The animated drawing uses `fluent::MOVE` (167 ms) for the line's position and width. It samples
-the application's `Animator` each frame. A new choice during a slide moves the line from its
-current place. No selection, an invalid selection or a selection with no room for a line clears
-the line. Drawing at rest and with reduced motion gives the same pixels as the static call.
+the application's `Animator` each frame. A new choice or a change to the tab layout during a
+slide moves the line from its current place. An absent, disabled or out-of-range choice, a tab
+with too little room for a line, or an empty or invalid row clears the line and stops scheduling
+frames for it. Drawing at rest and with reduced motion gives the same pixels as the static call.
 
 ## Sprawl reference
 
@@ -25,11 +26,12 @@ tab has 14 px side padding and 8 px above and below the 18.2 px label line. Labe
 regular. The 3 px accent line with 2 px corners starts and ends at the tab's text insets, 1 px
 above its bottom edge. It spans the icon and pill as well as the label when present. The pill is
 17 px tall with 9 px corners, 6 px side padding and 11 px semibold text, and follows the label
-after 7 px. The specimen supplies the mockup's light and dark colour tokens through `Palette`,
-including the idle pill colour blended over the row background.
+after 7 px. The painter centres the visible text ink within the pill. The specimen supplies
+the mockup's light and dark colour tokens through `Palette`, including the idle pill colour
+blended over the row background.
 
-- The mockup centres the pill text in its own CSS line box. The toolkit aligns it to the 14 px
-  label's baseline while centring the pill body in the row.
+- The mockup centres the pill text using a CSS line box. The toolkit centres it using the
+  visible bounds of the glyphs.
 - The toolkit uses its interface font and search glyph. The glyph differs slightly from the SVG
   in the mockup, and the software painter's font metrics, pixel snapping and antialiasing can
   differ from the browser's.
@@ -41,16 +43,21 @@ including the idle pill colour blended over the row background.
   interactive states together.
 
 Generate the light and dark specimens at 100% and 150% with
-`cargo test -p mdshared-ui underline_sheet -- --ignored`. They write to `target/specimen/`.
+`cargo +1.99.1 test -p mdshared-ui underline_sheet -- --ignored`. They write to `target/specimen/`.
 
 ## Verification
 
-All ten commands from the repository guide passed on Windows with Rust 1.99.1. The workspace
-test command used `MDV_ENGINE` set to the absolute path of `target/release/mdview-engine.exe`.
-Cargo's configured intermediate build directory puts the renderer test executable outside
-the engine's directory tree. The DirectWrite text sheet and webview child example unit tests
-also passed. The catalogue and unsafe-list scripts passed. The app-docs script needs `jq`,
-which was unavailable.
+The Windows review pass used Rust 1.99.1. Formatting, all five release Clippy checks, the UI
+feature suite, the host-only tests, the preview server tests and the filtered workspace suite
+passed. The workspace tests used the absolute path of `target/release/mdview-engine.exe` for
+`MDV_ENGINE` because Cargo's configured intermediate build directory puts the renderer test
+executable outside the engine's directory tree. The workspace run skipped registry-writing
+tests, socket and real DNS tests, and the known `fixtures_match_the_goldens` failure. Nine
+file and in-memory tests covered by the socket module filters passed in a separate run.
 
-The generated PNGs were opened and compared with the mockup dimensions and colours. They
-have yet to be seen by a person. Linux, macOS and the desktop host smoke example were not run.
+The underline tests also passed with DirectWrite disabled. The UI feature suite ran the
+DirectWrite text sheet and webview child example unit tests. The catalogue and unsafe-list
+scripts passed. The app-docs script needs `jq`, which was unavailable.
+
+All four PNGs were regenerated and visually inspected by Codex. They have yet to be seen by
+a person. Linux, macOS and the desktop host smoke example were not run.

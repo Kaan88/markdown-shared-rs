@@ -168,19 +168,121 @@ fn the_line_and_pills_use_the_mockup_palette_and_stay_centred() {
                 assert_eq!(at(&bmp, scale, x, tab.cy()), fill);
                 let left = tab.right() - 14.0 - pill_w;
                 assert_eq!(at(&bmp, scale, left + 1.0, tab.cy() - 7.0), pal.pane);
-                let has_ink = ((tab.cy() * scale) as usize - 6..(tab.cy() * scale) as usize + 6)
-                    .any(|y| {
-                        (((left + 6.0) * scale) as usize..((x - 3.0) * scale) as usize).any(|x| {
-                            let c = pixel(&bmp, x, y);
-                            c != fill && c != pal.pane
-                        })
-                    });
-                assert!(has_ink, "pill {i} has no text at {scale}");
             }
             assert_eq!(
                 at(&bmp, scale, rects[0].right() - 8.0, rects[0].cy()),
                 pal.pane
             );
+        }
+    }
+}
+
+#[test]
+fn count_pill_ink_is_vertically_centred_within_one_device_pixel() {
+    let mut gfx = Gfx::new();
+    let tabs = tabs();
+    for pal in [mock_palette(false), mock_palette(true)] {
+        for scale in [1.0, 1.5] {
+            let (bmp, pills) = shot(&mut gfx, &pal, scale, |p| {
+                let rects = draw_segments_underline(
+                    p,
+                    &pal,
+                    ROW,
+                    &tabs,
+                    UnderlineState {
+                        selected: Some(2),
+                        ..UnderlineState::default()
+                    },
+                );
+                [(2, "14", pal.accent), (3, "11", pal.popup_line)].map(|(i, count, fill)| {
+                    let tab = rects[i];
+                    let w = p.measure(Face::Semibold, 11.0, count) + 12.0;
+                    let rect = Rect::new(tab.right() - 14.0 - w, tab.cy() - 8.5, w, 17.0);
+                    (rect, p.dev_rect(rect), fill)
+                })
+            });
+            let (bodies, ()) = shot(&mut gfx, &pal, scale, |p| {
+                for (rect, _, fill) in pills {
+                    p.rbox(rect, 9.0, fill);
+                }
+            });
+            for (_, (left, top, right, bottom), _) in pills {
+                // Subtract a bare pill so the antialiased corners do not count as text.
+                let mut rows = (top..bottom).filter(|&y| {
+                    (left..right).any(|x| {
+                        let body = pixel(&bodies, x as usize, y as usize);
+                        let drawn = pixel(&bmp, x as usize, y as usize);
+                        body.into_iter()
+                            .zip(drawn)
+                            .map(|(a, b)| u32::from(a.abs_diff(b)))
+                            .sum::<u32>()
+                            > 24
+                    })
+                });
+                let first = rows.next().expect("pill text has visible ink");
+                let last = rows.next_back().unwrap_or(first);
+                let centre_error = (first + last + 1 - top - bottom).abs() as f32 / 2.0;
+                assert!(
+                    centre_error <= 1.0,
+                    "ink is {centre_error} px off at {scale}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn custom_pill_and_leading_icon_draw_at_their_measured_positions_alone_and_together() {
+    let mut gfx = Gfx::new();
+    let label = Segment::new("Files");
+    let icon = label.with_icon(glyph::SEARCH);
+    let pill = label.with_pill("New");
+    for pal in [LIGHT, DARK] {
+        for scale in [1.0, 1.5] {
+            for (tab, has_icon, has_pill) in [
+                (icon, true, false),
+                (pill, false, true),
+                (pill.with_icon(glyph::SEARCH), true, true),
+            ] {
+                let (actual, (label_w, pill_w)) = shot(&mut gfx, &pal, scale, |p| {
+                    let label_w = p.measure(Face::Ui, 14.0, label.label());
+                    let pill_w = p.measure(Face::Semibold, 11.0, "New") + 12.0;
+                    let extra_icon = if has_icon { 23.0 } else { 0.0 };
+                    let extra_pill = if has_pill { 7.0 + pill_w } else { 0.0 };
+                    let width = 28.0 + label_w + extra_icon + extra_pill;
+                    close(underline_width(p, &[tab]), 40.0 + width);
+                    let hits =
+                        draw_segments_underline(p, &pal, ROW, &[tab], UnderlineState::default());
+                    assert_eq!(hits, underline_rects(p, ROW, &[tab]));
+                    close(hits[0].w, width);
+                    (label_w, pill_w)
+                });
+                let (expected, ()) = shot(&mut gfx, &pal, scale, |p| {
+                    let mut x = ROW.x + 20.0 + 14.0;
+                    if has_icon {
+                        p.icon(glyph::SEARCH, 16.0, x + 8.0, ROW.cy(), pal.text);
+                        x += 23.0;
+                    }
+                    p.text(
+                        Face::Ui,
+                        14.0,
+                        x,
+                        ROW.cy(),
+                        label.label(),
+                        pal.text,
+                        label_w,
+                    );
+                    if has_pill {
+                        let rect = Rect::new(x + label_w + 7.0, ROW.cy() - 8.5, pill_w, 17.0);
+                        p.rbox(rect, 9.0, pal.popup_line);
+                        p.text_ink_center(Face::Semibold, 11.0, rect, "New", pal.text);
+                    }
+                });
+                assert!(
+                    actual.pixels == expected.pixels,
+                    "icon {has_icon}, pill {has_pill}, scale {scale}"
+                );
+            }
         }
     }
 }
@@ -342,6 +444,169 @@ fn a_static_and_a_reduced_motion_row_match_pixel_for_pixel_at_both_scales() {
 }
 
 #[test]
+fn settled_slides_match_static_pixels_for_every_choice_in_both_palettes_and_scales() {
+    let mut gfx = Gfx::new();
+    let tabs = tabs();
+    for pal in [LIGHT, DARK] {
+        for scale in [1.0, 1.5] {
+            let clock = ManualClock::new();
+            let mut anim = Animator::new();
+            let mut frame = |advance, state| {
+                clock.advance_ms(advance);
+                anim.begin_frame(clock.now());
+                let (bmp, hits) = shot(&mut gfx, &pal, scale, |p| {
+                    draw_segments_underline_animated(p, &pal, &mut anim, "tabs", ROW, &tabs, state)
+                });
+                (bmp, hits, anim.end_frame())
+            };
+            let state = UnderlineState {
+                selected: Some(tabs.len() - 1),
+                hovered: Some(0),
+                pressed: Some(1),
+                focused: Some(2),
+            };
+            assert!(frame(0, state).2.is_none());
+            let mut static_gfx = Gfx::new();
+            for i in 0..tabs.len() {
+                let state = UnderlineState {
+                    selected: Some(i),
+                    ..state
+                };
+                let (expected, rects) = shot(&mut static_gfx, &pal, scale, |p| {
+                    draw_segments_underline(p, &pal, ROW, &tabs, state)
+                });
+                assert!(frame(0, state).2.is_some());
+                let (settled, hits, next) = (0..5).map(|_| frame(40, state)).last().unwrap();
+                assert!(next.is_none());
+                assert_eq!(hits, rects);
+                assert!(
+                    settled.pixels == expected.pixels,
+                    "choice {i} at scale {scale}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn growing_and_shrinking_the_list_retargets_an_in_flight_line_and_updates_hits() {
+    let mut gfx = Gfx::new();
+    let clock = ManualClock::new();
+    let mut anim = Animator::new();
+    let tabs = tabs();
+    let small = &tabs[..2];
+    let grown = [tabs[2], tabs[0], tabs[1], tabs[3]];
+    let scale = 1.5;
+    let line = |bmp: &Bitmap| run(bmp, scale, ROW.cy() + 14.6, LIGHT.accent).unwrap();
+    let mut frame = |advance, list: &[Segment], i| {
+        clock.advance_ms(advance);
+        anim.begin_frame(clock.now());
+        let (bmp, hits) = shot(&mut gfx, &LIGHT, scale, |p| {
+            let state = UnderlineState {
+                selected: Some(i),
+                ..UnderlineState::default()
+            };
+            let hits =
+                draw_segments_underline_animated(p, &LIGHT, &mut anim, "tabs", ROW, list, state);
+            assert_eq!(hits, underline_rects(p, ROW, list));
+            hits
+        });
+        (bmp, hits, anim.end_frame().is_some())
+    };
+    let start = line(&frame(0, small, 0).0);
+    assert!(frame(0, small, 1).2);
+    let (bmp, small_hits, more) = frame(45, small, 1);
+    let middle = line(&bmp);
+    assert!(more && middle.0 > start.0);
+
+    let (bmp, grown_hits, more) = frame(0, &grown, 2);
+    assert_eq!(line(&bmp), middle);
+    assert!(more && grown_hits.len() == 4 && grown_hits[2].x > small_hits[1].x);
+    let (bmp, _, more) = frame(45, &grown, 2);
+    let further = line(&bmp);
+    assert!(more && further.0 > middle.0);
+
+    let (bmp, hits, more) = frame(0, small, 1);
+    assert_eq!(line(&bmp), further);
+    assert_eq!(hits, small_hits);
+    assert!(more);
+    let (bmp, _, more) = (0..5).map(|_| frame(40, small, 1)).last().unwrap();
+    assert!(!more);
+    let (expected, _) = shot(&mut gfx, &LIGHT, scale, |p| {
+        draw_segments_underline(
+            p,
+            &LIGHT,
+            ROW,
+            small,
+            UnderlineState {
+                selected: Some(1),
+                ..UnderlineState::default()
+            },
+        )
+    });
+    assert!(bmp.pixels == expected.pixels);
+}
+
+#[test]
+fn a_disabled_or_hidden_target_or_a_missing_row_clears_a_slide_and_stops_redraws() {
+    let tabs = tabs();
+    let normal = &tabs[..2];
+    let disabled = [tabs[0], tabs[1].disabled(true)];
+    let mut gfx = Gfx::new();
+    let scale = 1.5;
+    let (_, rects) = shot(&mut gfx, &LIGHT, scale, |p| underline_rects(p, ROW, normal));
+    let line_y = rects[0].bottom() - 2.5;
+    let cramped = Rect {
+        w: rects[1].x + 20.0 + 20.0,
+        ..ROW
+    };
+    for (reason, row, list) in [
+        ("disabled", ROW, &disabled[..]),
+        ("no room", cramped, normal),
+        ("empty", ROW, &[]),
+        ("invalid", Rect { w: f32::NAN, ..ROW }, normal),
+    ] {
+        let clock = ManualClock::new();
+        let mut anim = Animator::new();
+        let mut frame = |advance, row, list: &[Segment], selected| {
+            clock.advance_ms(advance);
+            anim.begin_frame(clock.now());
+            let (bmp, hits) = shot(&mut gfx, &LIGHT, scale, |p| {
+                let state = UnderlineState {
+                    selected: Some(selected),
+                    ..UnderlineState::default()
+                };
+                let hits = draw_segments_underline_animated(
+                    p, &LIGHT, &mut anim, "tabs", row, list, state,
+                );
+                assert_eq!(hits, underline_rects(p, row, list));
+                hits
+            });
+            (bmp, hits, anim.end_frame().is_some())
+        };
+        let start = frame(0, ROW, normal, 0).0;
+        assert!(frame(0, ROW, normal, 1).2);
+        let (middle, _, more) = frame(45, ROW, normal, 1);
+        assert!(
+            more && run(&middle, scale, line_y, LIGHT.accent).unwrap().0
+                > run(&start, scale, line_y, LIGHT.accent).unwrap().0
+        );
+        let (cleared, _, more) = frame(0, row, list, 1);
+        assert!(!more, "{reason} target still requests redraws");
+        assert!(
+            run(&cleared, scale, line_y, LIGHT.accent).is_none(),
+            "{reason} target still draws a line"
+        );
+        let (restored, _, more) = frame(0, ROW, normal, 1);
+        assert!(!more, "restoring after {reason} should start in place");
+        assert!(
+            run(&restored, scale, line_y, LIGHT.accent).unwrap().0
+                > run(&middle, scale, line_y, LIGHT.accent).unwrap().0
+        );
+    }
+}
+
+#[test]
 fn bad_rectangles_and_empty_lists_draw_nothing_and_large_counts_fit_or_drop() {
     let mut gfx = Gfx::new();
     let large = Segment::new("Files").with_count(u64::MAX);
@@ -405,6 +670,42 @@ fn bad_rectangles_and_empty_lists_draw_nothing_and_large_counts_fit_or_drop() {
         assert_eq!(
             &with_large.pixels[y * stride..(y + 1) * stride],
             &without.pixels[y * stride..(y + 1) * stride]
+        );
+    }
+}
+
+#[test]
+fn a_very_long_pill_drops_when_it_cannot_fit_and_an_empty_label_can_show_a_pill() {
+    let mut gfx = Gfx::new();
+    let long = "W".repeat(4096);
+    let state = UnderlineState::default();
+    for scale in [1.0, 1.5] {
+        for label in ["Files", ""] {
+            let plain = Segment::new(label);
+            let with_pill = plain.with_pill(&long);
+            let (expected, (row, rects)) = shot(&mut gfx, &LIGHT, scale, |p| {
+                let row = Rect {
+                    w: underline_width(p, &[plain]),
+                    ..ROW
+                };
+                assert!(underline_width(p, &[with_pill]) > ROW.w);
+                let rects = draw_segments_underline(p, &LIGHT, row, &[plain], state);
+                (row, rects)
+            });
+            let (clipped, hits) = shot(&mut gfx, &LIGHT, scale, |p| {
+                draw_segments_underline(p, &LIGHT, row, &[with_pill], state)
+            });
+            assert_eq!(hits, rects);
+            assert!(clipped.pixels == expected.pixels);
+        }
+        let (bmp, rects) = shot(&mut gfx, &LIGHT, scale, |p| {
+            draw_segments_underline(p, &LIGHT, ROW, &[Segment::new("").with_pill("New")], state)
+        });
+        let tab = rects[0];
+        assert_eq!(at(&bmp, scale, tab.x + 14.0, tab.cy()), LIGHT.pane);
+        assert_eq!(
+            at(&bmp, scale, tab.right() - 17.0, tab.cy()),
+            LIGHT.popup_line
         );
     }
 }
