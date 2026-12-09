@@ -21,11 +21,12 @@
 //! Dropping the [`Server`] ends the thread once what was asked before is done, and the thread
 //! closes the connection, which ends the signals' thread too. The drop waits for that, at most
 //! [`DRAIN_LIMIT`], but only while a show or a close asked before it is not made yet (the
-//! [`Server`] counts them) and the server is not known to be absent: a notification shown or
+//! [`Server`] counts them) and either the server is not known to be absent or a close is among
+//! them (one failed show marks a server that is there absent): a notification shown or
 //! closed just before an application quits is still made (as it was when the calls were made on
 //! the caller's thread), a server that does not answer holds the drop no longer than one call's
 //! time limit, and a drop with nothing left to make, or with a server that did not answer its
-//! last question ([`Availability::Unavailable`]), does not wait at all. The thread is then left
+//! last question ([`Availability::Unavailable`]) and no close queued, does not wait at all. The thread is then left
 //! to end alone.
 //!
 //! A tagged replacement the server did not take leaves the notification it was to replace on
@@ -143,7 +144,8 @@ enum Cmd {
 
 /// The caller's side: the way to the thread that makes every call to the server. Dropping it
 /// ends the thread once what was asked before is done, and waits for that at most
-/// [`DRAIN_LIMIT`] while something asked is not made yet and the server is not known absent.
+/// [`DRAIN_LIMIT`] while something asked is not made yet, and, for a server known absent, only
+/// while a close is among it.
 pub(super) struct Server {
     /// `None` only inside `drop`, which closes the channel before it waits.
     tx: Option<mpsc::Sender<Cmd>>,
