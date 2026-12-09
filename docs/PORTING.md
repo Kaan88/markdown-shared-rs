@@ -406,6 +406,7 @@ index has the call to start from.
 | Need | Use | Notes |
 |---|---|---|
 | Popup and context menus | `menu`, `submenu` for cascades | Radio marks, rich rows, filter field are opt-in. |
+| A menu bar inside the window (File, Options, Help) | `menu_strip` | Pass it every key and every `Event::Modifiers`; call `close` on `Event::Focus(false)`. |
 | A context menu above a native child | `cx.show_native_context_menu` | |
 | A card anchored to something | `flyout` (and its light-dismiss popover) | |
 | Routing the pointer to a popup first | `popup` | Rule 5 above. |
