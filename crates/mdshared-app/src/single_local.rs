@@ -42,8 +42,8 @@
 //!
 //! [`runtime_dir`] is `$XDG_RUNTIME_DIR/mdshared-single` on Linux when that variable names a
 //! folder of this user's that no one else may enter, else `/tmp/mdshared-single-<uid>`; on macOS
-//! `~/Library/Caches/mdshared-single` (when `~/Library/Caches` is there and the longest socket
-//! path fits), else `$TMPDIR/mdshared-single`. macOS deletes files in
+//! `~/Library/Caches/mdshared-single` (when `~/Library` is there and the longest socket path
+//! fits), else `$TMPDIR/mdshared-single`. macOS deletes files in
 //! `$TMPDIR` unused for three days and systemd-tmpfiles ages `/tmp`, so a [`Guard`] renews its
 //! lock's times and its socket's change time every hour, and a drop removes the socket only if
 //! it is still the file the guard bound. The folder is made with mode 0700, and used only when
@@ -137,9 +137,9 @@ pub const SEND_TIMEOUT: Duration = Duration::from_secs(2);
 /// How long the listener waits for one sender's message before it drops the connection.
 pub const READ_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// The longest application id, in bytes. A socket's path is at most 104 bytes on macOS and 108 on
-/// Linux, and the folder takes about 65 of them under macOS's `$TMPDIR` (about 39 plus the
-/// user's name under `~/Library/Caches`).
+/// The longest application id, in bytes. A socket's path is at most 103 bytes on macOS and 107 on
+/// Linux (with the final NUL, 104 and 108), and the folder takes about 65 of them under macOS's
+/// `$TMPDIR` (about 39 plus the user's name under `~/Library/Caches`).
 pub const MAX_APP_ID: usize = 32;
 
 /// How long [`Running::send`] waits between tries to connect.
@@ -201,6 +201,14 @@ pub fn runtime_dir() -> io::Result<PathBuf> {
         uid,
     )
     .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no folder for the socket"))?;
+    // The choice went by `~/Library`, so a `~/Library/Caches` not made yet is made here (as any
+    // application would): a launch before it existed and one after meet in the same folder.
+    if let Some(caches) = base.parent().filter(|p| p.ends_with("Library/Caches")) {
+        match std::fs::create_dir(caches) {
+            Err(e) if e.kind() != io::ErrorKind::AlreadyExists => return Err(e),
+            _ => {}
+        }
+    }
     make_private(&base, uid)?;
     Ok(base)
 }
@@ -209,7 +217,7 @@ pub fn runtime_dir() -> io::Result<PathBuf> {
 const MACOS_SOCKET_PATH: usize = 103;
 
 /// [`runtime_dir`]'s choice, with the variables `var` gives, `private` saying whether a base
-/// folder is this user's alone, and `is_dir` whether a folder is there. Pure apart from what
+/// folder is this user's alone, and `is_dir` whether a folder is there (`~/Library`). Pure apart from what
 /// those look at. The choice is made before any lock is taken, from things that stay as they
 /// are between launches, so every launch of a user meets in the same folder.
 fn runtime_base(
@@ -222,19 +230,20 @@ fn runtime_base(
     if cfg!(target_os = "macos") {
         // `~/Library/Caches` first: the system deletes files in `$TMPDIR` that were not used
         // for three days, which would take a long-running first instance's lock. `$TMPDIR`
-        // when there is no `~/Library/Caches`, or when the longest socket path would not fit.
+        // when there is no `~/Library` (not a real user's home), or when the longest socket
+        // path would not fit; nothing when it would not fit there either.
         let fits = |dir: &Path| {
             dir.as_os_str().len() + 1 + MAX_APP_ID + ".sock".len() <= MACOS_SOCKET_PATH
         };
         let caches = env("HOME")
-            .map(|h| h.join("Library/Caches"))
-            .filter(|c| is_dir(c))
-            .map(|c| c.join("mdshared-single"))
+            .filter(|h| is_dir(&h.join("Library")))
+            .map(|h| h.join("Library/Caches/mdshared-single"))
             .filter(|d| fits(d));
         caches.or_else(|| {
             env("TMPDIR")
                 .filter(|t| private(t))
                 .map(|t| t.join("mdshared-single"))
+                .filter(|d| fits(d))
         })
     } else {
         match env("XDG_RUNTIME_DIR").filter(|r| private(r)) {

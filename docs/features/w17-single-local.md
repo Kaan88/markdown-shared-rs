@@ -42,9 +42,10 @@ the wake it shows the window (it may be hidden to the tray), unminimises it and 
 - **The folder.** Linux: `$XDG_RUNTIME_DIR/mdshared-single` when that variable is absolute and
   names a folder of this user's with no permission for others, else
   `/tmp/mdshared-single-<uid>`. macOS: `~/Library/Caches/mdshared-single`, else (no `$HOME`,
-  no `~/Library/Caches`, or a home so long that the longest socket path would not fit, all
-  decided before any lock is taken so every launch meets in the same folder) a private
-  `$TMPDIR/mdshared-single`: macOS deletes files in `$TMPDIR` unused for three days, which
+  no `~/Library`, or a home so long that the longest socket path would not fit, all decided
+  before any lock is taken so every launch meets in the same folder; `~/Library/Caches` is
+  made when missing) a private `$TMPDIR/mdshared-single`, else an error. A home without
+  `flock` is an error too, not a reason to go elsewhere: macOS deletes files in `$TMPDIR` unused for three days, which
   would take a long-running first instance's lock and let a later launch be first too. A
   guard renews its lock's times (opening it by name, never sharing the guard's file, whose
   `flock` a copy would keep) and its socket's change time every hour, for `/tmp` and that

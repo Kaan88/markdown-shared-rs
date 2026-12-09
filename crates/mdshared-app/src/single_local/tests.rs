@@ -382,7 +382,26 @@ fn the_runtime_base_is_chosen_from_private_absolute_variables() {
             runtime_base(vars, yes, there, 7),
             Some("/home/u/Library/Caches/mdshared-single".into())
         );
-        // No `~/Library/Caches`, or a home so long that the socket's path would not fit: a
+        // `private` is asked of `$TMPDIR` only.
+        assert_eq!(
+            runtime_base(vars, no, there, 7),
+            Some("/home/u/Library/Caches/mdshared-single".into())
+        );
+        // The longest socket path is 103 bytes: a home of 34 bytes fits, one of 35 does not.
+        let fits = env(&[("HOME", "/Users/uuuuuuuuuuuuuuuuuuuuuuuuuuu")]);
+        assert_eq!(
+            runtime_base(fits, no, there, 7),
+            Some("/Users/uuuuuuuuuuuuuuuuuuuuuuuuuuu/Library/Caches/mdshared-single".into())
+        );
+        let too_long = env(&[("HOME", "/Users/uuuuuuuuuuuuuuuuuuuuuuuuuuuu")]);
+        assert_eq!(runtime_base(too_long, no, there, 7), None);
+        // A `$TMPDIR` too long for the socket is no choice either.
+        let long_tmp = env(&[(
+            "TMPDIR",
+            "/var/folders/xx/uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu/T/",
+        )]);
+        assert_eq!(runtime_base(long_tmp, yes, there, 7), None);
+        // No `~/Library`, or a home so long that the socket's path would not fit: a
         // private `$TMPDIR`, decided before any lock is taken.
         assert_eq!(
             runtime_base(vars, yes, missing, 7),
