@@ -486,7 +486,11 @@ accessibility adapter yet.
   `MD_SHADOW=none` turns it off;
   `MDSHARED_SHADOW_LOG=1` prints the route taken.
 - On the client route, `App::raw`'s events and `Cx::window` are in surface coordinates (larger
-  by the margin); everything the host itself gives you is in content coordinates.
+  by the margin); everything the host itself gives you is in content coordinates. Do not infer
+  the margin from `inner_size` and `Cx::size`: `cx.margin()` is it in logical px (0 without a
+  margin, and on Wayland while maximized, tiled or fullscreen; on X11 it stays in force then),
+  and `cx.content_rect()` is the content's rectangle on the desktop in physical screen px
+  (`None` on Wayland, which tells no position).
 - `hide_window` does nothing on Wayland.
 - No accessibility adapter yet; the tree is still built.
 - The theme, contrast and reduced motion come from the settings portal on a helper thread.
@@ -507,8 +511,8 @@ accessibility adapter yet.
   `client-margin` and the patches too, such a window gets the client margin (shadow, rounded
   corners) where the X11 window manager honours `_GTK_FRAME_EXTENTS` and composites (KWin on
   XWayland); the host moves and clips the children it places, but an X11 window you position in
-  the host's window yourself, `cx.window()` and `App::raw` are in surface coordinates, `m` px
-  off ([LINUX.md](LINUX.md#in-a-window-of-the-host-mdshared_uihost-feature-host-shadow)).
+  the host's window yourself, `cx.window()` and `App::raw` are in surface coordinates,
+  `cx.margin()` off ([LINUX.md](LINUX.md#in-a-window-of-the-host-mdshared_uihost-feature-host-shadow)).
 
 ## 7. The order of work for a port
 

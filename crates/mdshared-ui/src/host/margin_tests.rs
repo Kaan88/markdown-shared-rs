@@ -205,6 +205,64 @@ fn content_and_surface_sizes_are_inverse_and_zero_stays_zero() {
     assert_eq!(Inset { m: u32::MAX }.surface((5, 5)), (u32::MAX, u32::MAX));
 }
 
+#[test]
+fn the_margin_in_logical_px_gives_its_device_px_back_at_every_scale() {
+    for scale in [1.0f32, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 1.1, 1.33] {
+        let m = (crate::shadow::EXTENT * f64::from(scale)).ceil() as u32;
+        let logical = Inset { m }.logical(scale);
+        assert_eq!((logical * scale).round() as u32, m, "scale {scale}");
+    }
+    assert_eq!(Inset { m: 54 }.logical(1.5), 36.0);
+    assert_eq!(Inset::default().logical(2.0), 0.0);
+    // A scale that is not one counts as 1.
+    for bad in [0.0, -1.0, f32::NAN, f32::INFINITY] {
+        assert_eq!(Inset { m: 36 }.logical(bad), 36.0);
+    }
+}
+
+#[test]
+fn the_content_on_screen_is_the_surface_moved_in_by_the_margin() {
+    use mdshared_app::sister::Rect;
+    let i = Inset { m: 36 };
+    assert_eq!(
+        i.on_screen((100, -50), (872, 672)),
+        Rect {
+            x: 136,
+            y: -14,
+            w: 800,
+            h: 600
+        }
+    );
+    // No margin: the client area itself.
+    assert_eq!(
+        Inset::default().on_screen((100, 50), (800, 600)),
+        Rect {
+            x: 100,
+            y: 50,
+            w: 800,
+            h: 600
+        }
+    );
+    // Minimized stays zero; past the edges of i32 saturates.
+    assert_eq!(
+        i.on_screen((0, 0), (0, 0)),
+        Rect {
+            x: 36,
+            y: 36,
+            w: 0,
+            h: 0
+        }
+    );
+    let far = Inset { m: u32::MAX }.on_screen((i32::MAX - 1, i32::MIN), (10, 10));
+    assert_eq!((far.x, far.y, far.w, far.h), (i32::MAX, -1, 1, 1));
+    // The same rectangle a second way: the surface's rectangle shrunk by m on every side.
+    for (at, size, m) in [((0, 0), (200, 100), 45u32), ((-30, 7), (1090, 840), 45)] {
+        let r = Inset { m }.on_screen(at, size);
+        assert_eq!(r.x + r.w as i32 + m as i32, at.0 + size.0 as i32);
+        assert_eq!(r.y + r.h as i32 + m as i32, at.1 + size.1 as i32);
+    }
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn a_first_size_grown_by_the_margin_opens_its_content_at_the_size_asked_for() {

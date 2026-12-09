@@ -342,7 +342,11 @@ grows the logical size by the margin on Wayland (through `Shadow::prepare_corner
 (`client-x11`, which `prepare_corners` leaves alone), with `shadow::grown_by_margin`; at scales
 where `36 * scale` is whole the content is exactly `Config::size` in device px (a unit test checks
 1 to 2). Before 2026-12-09 the X11 content opened 72 logical px smaller each way. A size restored
-later with `place::set` is the surface's and is not grown.
+later with `place::set` is the surface's and is not grown. An application converting surface
+coordinates reads the margin as `Cx::margin()` (logical px; exact device px after `* scale` and
+rounding) and the content's place on the desktop as `Cx::content_rect()` (physical px, `None` on
+Wayland); the margin is `HostShadow::inset`'s, so on X11 it stays while maximized, tiled or
+fullscreen.
 
 The two X11 answers are asked once, before the window is made, on a connection of their own (five
 round trips), and only for a `host::run_gtk` window with native children. The route is fixed when the window is

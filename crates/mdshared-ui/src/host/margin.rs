@@ -147,6 +147,31 @@ impl Inset {
         (side(content.0), side(content.1))
     }
 
+    /// The margin in logical px at `scale` (a scale that is not one counts as 1). Multiplied by
+    /// the same scale and rounded it gives the device px back exactly.
+    pub(super) fn logical(self, scale: f32) -> f32 {
+        let s = super::input::clean_scale(f64::from(scale));
+        (f64::from(self.m) / f64::from(s)) as f32
+    }
+
+    /// The content's rectangle on the desktop, physical screen px, for a surface whose top-left
+    /// corner is at `surface_at` (winit's `inner_position`) and whose size is `surface`: moved in
+    /// by the margin, its size [`Inset::content`]'s. Saturates at the edges of `i32`.
+    pub(super) fn on_screen(
+        self,
+        surface_at: (i32, i32),
+        surface: (u32, u32),
+    ) -> mdshared_app::sister::Rect {
+        let m = i32::try_from(self.m).unwrap_or(i32::MAX);
+        let (w, h) = self.content(surface);
+        mdshared_app::sister::Rect {
+            x: surface_at.0.saturating_add(m),
+            y: surface_at.1.saturating_add(m),
+            w,
+            h,
+        }
+    }
+
     /// A pointer position winit reports (surface device px) as content logical px: negative or
     /// past the content's size on the resize band outside it.
     pub(super) fn pointer(self, x: f64, y: f64, scale: f32) -> (f32, f32) {
