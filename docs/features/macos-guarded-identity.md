@@ -79,3 +79,17 @@ a folder at launch (a bare executable, or nothing readable there) records no ide
 installing over it unchecked. A bundle made unwritable after launch reports the blocker's text,
 checked before the first lock, as `install` did before this change, not "the installation cannot
 be locked". Not built or run on a Mac here; CI's macOS jobs build it.
+
+A second review found that two of those fixes were incomplete, and that none had a test. The
+exchange still removed the retired bundle itself, between the last check and the exchange; it no
+longer does, so the only removal is the one before staging (the two-rename fallback, for a volume
+with no exchange, still removes a retired copy that is there after all). And a session with no
+identity went on to `updater::install`, which looks again for a folder and would have taken the
+bundle route, unchecked, for one that appeared between the two looks. It now uses the file
+installer alone, which never takes the bundle route and refuses to stage or swap while a folder
+is at the path; a refusal with a folder there is `InstallationChanged`. Three macOS tests in
+`bundle::macos::tests` cover a session begun with no bundle and one put there later, a folder made
+unwritable after launch (`Failed` with the blocker's text), and a retired bundle removed before
+staging by an installation that then fails, the app untouched. Run on Linux: `cargo fmt`,
+`clippy -p mdshared-app`, `mdshared-app`'s tests and the docs check. Not built or run on a Mac
+here; CI's macOS jobs are the first build.

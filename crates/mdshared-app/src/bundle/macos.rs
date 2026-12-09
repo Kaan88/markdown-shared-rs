@@ -267,13 +267,15 @@ fn swap_in_with(
     exchange: impl Fn(&Path, &Path) -> io::Result<()>,
 ) -> io::Result<()> {
     let staged = selfupdate::staged(bundle);
+    // Nothing is deleted before the exchange: [`install_as`] removed the retired copy before
+    // staging, and deleting a whole bundle here would widen the moment between the last check
+    // and the exchange. (The two-rename fallback still removes one that is there after all.)
     let retired = selfupdate::retired(bundle);
-    selfupdate::remove_any(&retired)?;
     match exchange(&staged, bundle) {
         Ok(()) => {
             // The new bundle is installed. The old one, now at the staged name, goes where
-            // [`crate::updater::clean_up`] has always found it; if it cannot, that removes it
-            // from where it is.
+            // [`crate::updater::clean_up`] has always found it; if it cannot (a retired copy
+            // is there after all), that removes it from where it is.
             _ = std::fs::rename(&staged, &retired);
         }
         Err(e) if no_swap_here(&e) => {

@@ -11,7 +11,7 @@
 //!   inode, size and modification time; see `bundle::Identity`), under the bundle's
 //!   own install lock, before the download, before staging and again just before the
 //!   exchange. Cleanup uses the bundle's ordinary cleanup, under the same lock. A target that
-//!   is not a bundle uses the ordinary installer unchecked.
+//!   was not a bundle at launch uses the file installer, which refuses a bundle found there.
 //! - **Linux:** the ordinary AppImage updater, which verifies the running AppImage itself.
 
 use super::{App, Event, Fetch, FetchFn, Files, Offer, Platform, Updates, launch_check, spawn};
@@ -112,8 +112,9 @@ impl Guarded {
     /// under the lock before staging and keeps the lock through the swap and any cleanup.
     /// macOS checks the bundle's identity under the bundle's lock before the download, before
     /// staging and just before the exchange; a bundle replaced by hand (Finder takes no lock)
-    /// in the moment between that last check and the exchange is not seen. The AppImage path
-    /// uses its ordinary installer, as does a macOS target that is not a bundle.
+    /// in the moment between that last check and the exchange is not seen. A macOS target that
+    /// was not a bundle at launch is installed file by file, and a bundle at its path by then
+    /// is [`InstallError::InstallationChanged`]. The AppImage path uses its ordinary installer.
     pub fn install(&self, offer: &Offer, fetch: Fetch) -> Result<(), InstallError> {
         #[cfg(windows)]
         return windows::install(self, offer, fetch);

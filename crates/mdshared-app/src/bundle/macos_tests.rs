@@ -720,3 +720,50 @@ fn a_session_without_an_executable_of_the_running_ones_name_is_changed() {
         updater::InstallError::InstallationChanged
     );
 }
+
+#[test]
+fn a_guarded_session_begun_with_no_bundle_leaves_one_put_there_later() {
+    let d = Dir::new("guarded-none");
+    let app = d.join("apps").join(NFC);
+    let session = guarded(&app);
+    signed_bundle(&app, ID, 1);
+    let new = d.join("new").join(NFC);
+    signed_bundle(&new, ID, 2);
+    assert_eq!(
+        guarded_install(&session, &zip_of(&new)),
+        Err(updater::InstallError::InstallationChanged)
+    );
+    assert_untouched(&app);
+}
+
+#[test]
+fn a_guarded_session_reports_a_folder_made_unwritable_by_the_blockers_text() {
+    let d = Dir::new("guarded-readonly");
+    let app = installed(&d, NFC);
+    let session = guarded(&app);
+    let new = d.join("new").join(NFC);
+    signed_bundle(&new, ID, 2);
+    let folder = app.parent().unwrap();
+    std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let result = guarded_install(&session, &zip_of(&new));
+    std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(
+        result,
+        Err(updater::InstallError::Failed(
+            Blocker::FolderNotWritable.to_string()
+        ))
+    );
+    assert_untouched(&app);
+}
+
+#[test]
+fn a_retired_bundle_is_removed_before_staging_even_when_staging_fails() {
+    let d = Dir::new("retired-first");
+    let app = installed(&d, NFC);
+    let old = selfupdate::retired(&app);
+    std::fs::create_dir_all(old.join("Contents")).unwrap();
+    let e = install_zip(&app, b"not a zip").unwrap_err();
+    assert!(e.contains("unpacked"), "{e}");
+    assert!(!old.exists());
+    assert_untouched(&app);
+}
