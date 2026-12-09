@@ -637,7 +637,11 @@ impl<T: Clone> Menu<T> {
                 right - 10.0,
                 r.cy(),
                 &item.hint,
-                ink(pal.faint),
+                ink(if item.enabled {
+                    self.hint_ink(pal)
+                } else {
+                    pal.faint
+                }),
             ) + 18.0
         };
         arrow + hint

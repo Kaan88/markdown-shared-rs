@@ -1239,10 +1239,29 @@ impl<T: Clone> Cascade<T> {
 
     /// Places the menus inside `area` and draws them, each over the one before.
     pub fn draw_in(&mut self, p: &mut Painter, pal: &Palette, area: Rect) {
+        self.draw_in_with(p, pal, area, None, |_, _| {});
+    }
+
+    /// [`draw_in`](Self::draw_in) with `after_root` run once the root menu is drawn and before
+    /// any submenu is: what belongs to the root and must lie under its submenus, the tab of a
+    /// root joined to its control. `tab` is where that is drawn, for the frosted submenus
+    /// over it.
+    pub(crate) fn draw_in_with(
+        &mut self,
+        p: &mut Painter,
+        pal: &Palette,
+        area: Rect,
+        tab: Option<Rect>,
+        after_root: impl FnOnce(&mut Painter, &Menu<T>),
+    ) {
         self.place_in(p, area);
-        self.glass_over();
-        for menu in &mut self.menus {
-            menu.draw_in(p, pal, area);
+        let mut after_root = Some(after_root);
+        for level in 0..self.menus.len() {
+            glass::under(p, &mut self.menus, level, tab);
+            self.menus[level].draw_in(p, pal, area);
+            if let Some(after) = after_root.take() {
+                after(p, &self.menus[level]);
+            }
         }
     }
 
@@ -1251,12 +1270,12 @@ impl<T: Clone> Cascade<T> {
     /// [`draw_in`](Self::draw_in), pixel for pixel.
     pub fn draw_in_presence(&mut self, p: &mut Painter, pal: &Palette, area: Rect, t: f32) {
         self.place_in(p, area);
-        self.glass_over();
         let (bounds, drop) = (self.bounds(), self.drop());
         let menus = &mut self.menus;
         pop(p, bounds, t, (0.0, drop), |p| {
-            for menu in menus.iter_mut() {
-                menu.draw_in(p, pal, area);
+            for level in 0..menus.len() {
+                glass::under(p, menus, level, None);
+                menus[level].draw_in(p, pal, area);
             }
         });
     }
@@ -1295,7 +1314,6 @@ impl<T: Clone> Cascade<T> {
         id: impl AsId,
     ) {
         self.place_in(p, area);
-        self.glass_over();
         let id = id.as_id();
         let shown: Vec<f32> = (1..self.menus.len())
             .map(|k| anim.presence(id.with(&self.path[..k]), true, fluent::ENTER, fluent::EXIT))
@@ -1303,7 +1321,10 @@ impl<T: Clone> Cascade<T> {
         let (bounds, drop) = (self.bounds(), self.drop());
         let menus = &mut self.menus;
         pop(p, bounds, t, (0.0, drop), |p| {
-            for (k, menu) in menus.iter_mut().enumerate() {
+            for k in 0..menus.len() {
+                // Read where the submenu comes to rest, outside its own slide.
+                glass::under(p, menus, k, None);
+                let menu = &mut menus[k];
                 if k == 0 {
                     menu.draw_in(p, pal, area);
                     continue;

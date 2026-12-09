@@ -18,7 +18,8 @@
 //! the copy on the first draw after it opens, before its shadow, from the frame as the
 //! application has drawn it so far, and lays the same copy down on every later frame: a frame
 //! on which only the highlight moved costs a copy of the menu's pixels, no blur, and does not
-//! read the frame at all. It takes a new copy by itself when the menu moved or grew beyond
+//! read the frame at all (a submenu reads the strip of its parents beside it, see below). It
+//! takes a new copy by itself when the menu moved or grew beyond
 //! what the copy holds ([`KEPT`] px round the menu, so the few px of an entrance are covered),
 //! when the frame's size or scale changed, and when the palette's fill colour or the glass
 //! did.
@@ -39,19 +40,34 @@
 //! bounds ([`Menu::drawn_bounds`], grown by three radii) when it calls
 //! [`Menu::under_changed`], so that the content there is drawn anew before the menu.
 //!
-//! A submenu takes its copy after its parent menus are
-//! drawn, so it frosts the content and its parent as drawn; a cascade drops that copy when the
-//! parent changes what it shows (its lit row, its scroll, its ticks).
+//! The copy is the `Menu` value's: a menu that is cloned, or kept and shown again later in
+//! the same place, lays down the copy it took. Call [`Menu::under_changed`] when a kept menu
+//! is shown again.
+//!
+//! A submenu takes its copy after its parent menus are drawn, so it frosts the content and
+//! its parents as drawn. Before a cascade draws a submenu it reads what the menus under it
+//! have just drawn where the submenu's blur would read it, and the submenu takes a new copy
+//! when those pixels are not the ones its copy was taken over: whatever a parent draws
+//! differently, the submenu follows. While a whole cascade enters, drawn a few px off its
+//! place on each frame, that is a copy a frame for an open submenu. Under a clip that leaves
+//! out part of what would be read the frame there may be an earlier frame's, so the copy is
+//! kept. A caller that draws the levels itself, menu by menu, has none of this and calls
+//! `under_changed` on the submenu.
 //!
 //! # The text on it
 //!
 //! A tint lets the content's colours through, and with them the text's contrast would depend
 //! on what lies under the menu. So the tint asked for is a least: on each palette it is raised
 //! to [`Glass::least_tint`], the strength at which the palette's `text` still stands
-//! [`TEXT_CONTRAST`] to 1, and its `muted` (the shortcut texts and icons) [`HINT_CONTRAST`] to
-//! 1, from the fill over the worst content there can be (white under a dark menu, black under
-//! a light one). [`Glass::tint_on`] is the strength used. Over ordinary content, which is
-//! near the palette's own page colour, the contrasts are close to the opaque menu's.
+//! [`TEXT_CONTRAST`] to 1, and its `muted` (a submenu's arrow, a second line, a heading)
+//! [`HINT_CONTRAST`] to 1, from the fill over any content, each measured over white and over
+//! black. [`Glass::tint_on`] is the strength used. The shortcut texts, which an opaque menu
+//! writes in `faint`, are written on glass in an ink that keeps [`HINT_CONTRAST`] too
+//! ([`Glass::held_ink`]); the tint is not raised for them, and a greyed row keeps `faint`.
+//! Not held: the tick's `accent`, icons in their own colours, greyed rows. A palette that
+//! cannot reach the floor on its own `popup` gets the opaque fill and is no more readable for
+//! it. Over ordinary content, which is near the palette's own page colour, the contrasts are
+//! close to the opaque menu's.
 //!
 //! Deliberately not here: the blur itself ([`crate::gfx::Blurred`]), a frosted card for other
 //! popups (flyouts, dialogs, tooltips), noise over the tint, a tint in another colour than the
@@ -76,8 +92,9 @@ pub const TEXT_CONTRAST: f32 = 4.5;
 /// whatever is under the menu: WCAG's least for large text and for the parts of a control.
 pub const HINT_CONTRAST: f32 = 3.0;
 
-/// How much of the palette's `hover` the lit row of a frosted menu is: the rest is the frosted
-/// fill under it, so the highlight reads as part of the glass and not as a card laid on it.
+/// How much of the palette's `hover` the lit row of a frosted menu is, whatever the tint: the
+/// rest is the frosted fill under it, so the highlight reads as part of the glass and not as
+/// a card laid on it.
 pub(crate) const LIT: f32 = 0.62;
 
 /// A frosted fill for a menu ([`Look::glass`]): the window's content under the menu, blurred
@@ -95,6 +112,20 @@ pub struct Glass {
     /// How much of the fill is the palette's `popup`, 0 to 1; the rest is the blurred content.
     /// It is a least: a palette whose text needs more gets more ([`Glass::tint_on`]).
     pub tint: f32,
+    /// Which inks hold the tint up. Not yet an application's to choose.
+    floor: Floor,
+}
+
+/// Which of the palette's inks a glass raises its tint for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) enum Floor {
+    /// `text` at [`TEXT_CONTRAST`] and `muted` at [`HINT_CONTRAST`]: the glass as built.
+    Quiet,
+    /// `text` alone; the quiet inks are made stronger instead ([`Glass::held_ink`]).
+    Text,
+    /// Nothing: the tint asked for, whatever lies under the menu.
+    Off,
 }
 
 impl Glass {
@@ -104,11 +135,24 @@ impl Glass {
     pub const DEFAULT: Glass = Glass {
         radius: 16.0,
         tint: 0.72,
+        floor: Floor::Quiet,
     };
 
     /// A glass of this blur and tint.
     pub const fn new(radius: f32, tint: f32) -> Glass {
-        Glass { radius, tint }
+        Glass {
+            radius,
+            tint,
+            floor: Floor::Quiet,
+        }
+    }
+
+    /// This glass with another floor under its tint: for the comparison sheet, until the
+    /// choice is an application's.
+    #[cfg(test)]
+    pub(crate) fn with_floor(mut self, floor: Floor) -> Glass {
+        self.floor = floor;
+        self
     }
 
     /// This glass with a radius that is not finite or is outside 0..=[`MAX_BLUR`] taken from
@@ -130,6 +174,7 @@ impl Glass {
             } else {
                 self.tint.clamp(0.0, 1.0)
             },
+            floor: self.floor,
         }
     }
 
@@ -144,33 +189,72 @@ impl Glass {
     }
 
     /// The fill of a frosted menu at tint `tint` where the worst content for `pal`'s text
-    /// lies under it: the colour [`least_tint`](Self::least_tint) measures the text against.
+    /// lies under it. The quiet inks may have their worst at the other end
+    /// ([`fill_range`](Self::fill_range)).
     pub fn worst_fill(pal: &Palette, tint: f32) -> Rgb {
         mix(Glass::worst(pal), pal.popup, tint.clamp(0.0, 1.0))
     }
 
+    /// The two ends of what the fill of a frosted menu can be at tint `tint`: over white
+    /// content and over black. Every fill lies between them, channel by channel, so an ink
+    /// that keeps a contrast from both keeps it from all (an ink between the two does not
+    /// keep it, and is not measured as if it did).
+    pub fn fill_range(pal: &Palette, tint: f32) -> [Rgb; 2] {
+        let tint = tint.clamp(0.0, 1.0);
+        [[255u8; 3], [0u8; 3]].map(|end| mix(end, pal.popup, tint))
+    }
+
+    /// The least contrast `ink` has from a frosted fill of `pal` at `tint`, over any content.
+    fn held(pal: &Palette, ink: Rgb, tint: f32) -> f32 {
+        let [a, b] = Glass::fill_range(pal, tint);
+        let (lo, hi, l) = (
+            crate::cover::luminance(a).min(crate::cover::luminance(b)),
+            crate::cover::luminance(a).max(crate::cover::luminance(b)),
+            crate::cover::luminance(ink),
+        );
+        if l > lo && l < hi {
+            // Some content makes the fill the ink's own lightness.
+            return 1.0;
+        }
+        contrast(ink, a).min(contrast(ink, b))
+    }
+
     /// The least tint at which `pal`'s `text` stands [`TEXT_CONTRAST`] to 1 and its `muted`
-    /// [`HINT_CONTRAST`] to 1 from the frosted fill over any content: 0.70 on
-    /// [`LIGHT`](crate::theme::LIGHT) and 0.82 on [`DARK`](crate::theme::DARK). It is found
-    /// in steps of 1/256 and given two steps more, so that the rounding of a single pixel
-    /// cannot bring it under. 1, the opaque fill, for a palette whose colours do not reach
-    /// those contrasts on its own `popup`.
+    /// [`HINT_CONTRAST`] to 1 from the frosted fill over any content, white or black, each ink
+    /// measured against both: 0.70 on [`LIGHT`](crate::theme::LIGHT) and 0.82 on
+    /// [`DARK`](crate::theme::DARK). It is found in steps of 1/256 and given two steps more,
+    /// so that the rounding of a single pixel cannot bring it under.
+    ///
+    /// 1, the opaque fill, for a palette whose colours do not reach those contrasts on its
+    /// own `popup`. That does not make such a palette readable: it only adds nothing to what
+    /// its opaque menu already lacks.
     pub fn least_tint(pal: &Palette) -> f32 {
-        // The contrast only rises with the tint, so the first step that reaches it is the least.
+        Glass::least_for(pal, Floor::Quiet)
+    }
+
+    /// [`least_tint`](Self::least_tint) for a floor: the inks that floor holds.
+    fn least_for(pal: &Palette, floor: Floor) -> f32 {
+        let holds = |tint: f32| match floor {
+            Floor::Off => true,
+            Floor::Text => Glass::held(pal, pal.text, tint) >= TEXT_CONTRAST,
+            Floor::Quiet => {
+                Glass::held(pal, pal.text, tint) >= TEXT_CONTRAST
+                    && Glass::held(pal, pal.muted, tint) >= HINT_CONTRAST
+            }
+        };
+        // The range of fills only narrows as the tint rises, so the first step that holds is
+        // the least.
         let (mut lo, mut hi) = (0u32, 256u32);
         while lo < hi {
             let mid = (lo + hi) / 2;
-            let fill = Glass::worst_fill(pal, mid as f32 / 256.0);
-            if contrast(pal.text, fill) >= TEXT_CONTRAST
-                && contrast(pal.muted, fill) >= HINT_CONTRAST
-            {
+            if holds(mid as f32 / 256.0) {
                 hi = mid;
             } else {
                 lo = mid + 1;
             }
         }
-        if lo >= 256 {
-            return 1.0;
+        if lo == 0 || lo >= 256 {
+            return (lo / 256) as f32;
         }
         (lo + 2).min(256) as f32 / 256.0
     }
@@ -178,7 +262,22 @@ impl Glass {
     /// The tint a menu of this glass is drawn with on `pal`: its own, or
     /// [`least_tint`](Self::least_tint) when that is more.
     pub fn tint_on(&self, pal: &Palette) -> f32 {
-        self.sane().tint.max(Glass::least_tint(pal))
+        self.sane().tint.max(Glass::least_for(pal, self.floor))
+    }
+
+    /// `ink`, one of `pal`'s quiet inks, as a frosted menu of this glass draws it on `pal`:
+    /// moved toward `text`, a sixteenth of the way at a time, until it stands
+    /// [`HINT_CONTRAST`] to 1 from the fill over any content; `ink` itself when it already
+    /// does, `text` when nothing less does. The tint is not raised for it.
+    pub fn held_ink(&self, pal: &Palette, ink: Rgb) -> Rgb {
+        if self.floor == Floor::Off {
+            return ink;
+        }
+        let tint = self.tint_on(pal);
+        (0..16)
+            .map(|k| mix(ink, pal.text, k as f32 / 16.0))
+            .find(|c| Glass::held(pal, *c, tint) >= HINT_CONTRAST)
+            .unwrap_or(pal.text)
     }
 }
 
@@ -186,8 +285,12 @@ impl Glass {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Held {
     copy: Option<Box<Blurred>>,
-    /// What the menus under this one showed when the copy was taken ([`Menu::glass_over`]).
+    /// What the menus under this one had drawn when the copy was taken
+    /// ([`Menu::glass_over`]).
     over: u64,
+    /// The quiet inks as this glass draws them on the palette of the last draw: the shortcut
+    /// texts' (from `faint`) and `muted`'s ([`Glass::held_ink`]).
+    inks: Option<(Rgb, Rgb)>,
     /// How many copies were taken: a menu over this one frosts it as it was drawn then.
     taken: u32,
 }
@@ -234,8 +337,13 @@ impl<T: Clone> Menu<T> {
     pub(crate) fn hold_glass(&mut self, p: &Painter, pal: &Palette, also: Option<Rect>) -> bool {
         let Some(glass) = self.glass() else {
             self.glass.copy = None;
+            self.glass.inks = None;
             return false;
         };
+        self.glass.inks = Some((
+            glass.held_ink(pal, pal.faint),
+            glass.held_ink(pal, pal.muted),
+        ));
         let need = also.map_or(self.rect, |r| union(self.rect, r));
         let tint = glass.tint_on(pal);
         let held = self.glass.copy.as_ref();
@@ -283,33 +391,62 @@ impl<T: Clone> Menu<T> {
         }
     }
 
-    /// A number that changes when what this menu draws changes: where it stands, its lit row,
-    /// its scroll, its rows' words and ticks, and `seed` (the same number of the menu under
-    /// it). A submenu's copy is dropped when its parent's number changes.
-    pub(crate) fn glass_shown(&self, seed: u64) -> u64 {
-        let mut h = std::collections::hash_map::DefaultHasher::new();
-        seed.hash(&mut h);
-        for v in [
-            self.rect.x,
-            self.rect.y,
-            self.rect.w,
-            self.rect.h,
-            self.scroll,
-        ] {
-            v.to_bits().hash(&mut h);
-        }
-        (self.hover, self.access_visible).hash(&mut h);
-        for item in &self.items {
-            (&item.label, &item.hint, item.enabled, item.checked).hash(&mut h);
-        }
-        h.finish()
+    /// The ink of an enabled row's shortcut text: the palette's `faint`, made strong enough
+    /// to read on a frosted menu ([`Glass::held_ink`]). `faint` itself on an opaque menu.
+    pub(crate) fn hint_ink(&self, pal: &Palette) -> Rgb {
+        self.glass.inks.map_or(pal.faint, |inks| inks.0)
     }
 
-    /// Says what the menus under this one show now ([`glass_shown`](Self::glass_shown)): the
-    /// copy is dropped when that is not what they showed when it was taken.
-    pub(crate) fn glass_over(&mut self, shown: u64) {
-        if self.glass.over != shown {
-            self.glass.over = shown;
+    /// `pal` as the rows of a frosted menu are drawn with it: its `muted` made strong enough
+    /// to read on the glass, which it already is unless the glass holds its tint for the text
+    /// alone. `None` for an opaque menu, drawn with `pal` itself.
+    pub(crate) fn glass_palette(&self, pal: &Palette) -> Option<Palette> {
+        let (_, muted) = self.glass.inks?;
+        Some(Palette { muted, ..*pal })
+    }
+
+    /// Tells this frosted submenu what the menus under it have drawn near it, now that they
+    /// are drawn and before it is: its copy is dropped when that is not what they had drawn
+    /// when the copy was taken. `ancestors` are their rectangles and how many copies each has
+    /// taken; `also` is one more thing drawn under it (the tab of a joined root).
+    ///
+    /// What they drew is read from the frame, where this menu's blur would read it (its
+    /// rectangle and three radii round it, inside each ancestor's rectangle), so nothing an
+    /// ancestor draws is left out: icons, a filter's text, a picker's rows, a row fading.
+    /// Under a clip that leaves out a part of that, the frame there may be an earlier frame's
+    /// (an application repainting by damage), so the copy is kept as it is.
+    pub(crate) fn glass_over(
+        &mut self,
+        p: &Painter,
+        ancestors: impl Iterator<Item = (Rect, u32)>,
+        also: Option<Rect>,
+    ) {
+        let Some(glass) = self.glass() else {
+            return;
+        };
+        let near = self.rect.inset(-(3.0 * glass.radius + KEPT + 1.0));
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        let mut whole = true;
+        let mut feed = |r: Rect, h: &mut std::collections::hash_map::DefaultHasher| {
+            let (x, y) = (r.x.max(near.x), r.y.max(near.y));
+            let (w, bottom) = (
+                r.right().min(near.right()) - x,
+                r.bottom().min(near.bottom()),
+            );
+            if w > 0.0 && bottom > y {
+                whole &= p.hash_frame(Rect::new(x, y, w, bottom - y), h);
+            }
+        };
+        for (rect, taken) in ancestors {
+            taken.hash(&mut h);
+            feed(rect, &mut h);
+        }
+        if let Some(r) = also {
+            feed(r, &mut h);
+        }
+        let seen = h.finish();
+        if whole && self.glass.over != seen {
+            self.glass.over = seen;
             self.glass.copy = None;
         }
     }
@@ -351,3 +488,7 @@ impl<T: Clone> Menu<T> {
 #[cfg(test)]
 #[path = "menu_glass_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "menu_glass_more_tests.rs"]
+mod more_tests;

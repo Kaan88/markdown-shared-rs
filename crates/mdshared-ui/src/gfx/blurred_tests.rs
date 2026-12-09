@@ -312,6 +312,15 @@ fn nonsense_gives_an_empty_copy_or_a_sane_blur_and_never_panics() {
         most.pixels,
         p.blur_behind(whole, MAX_BLUR, [0; 3], 0.0).pixels
     );
+    // A scale out of all reason: the blur is no wider than the widest there is.
+    let mut small = busy(40, 30);
+    let p = Painter::new(&mut small, &mut gfx, 1.0e6);
+    let all = Rect::new(0.0, 0.0, 1.0, 1.0);
+    let huge = p.blur_behind(all, MAX_BLUR, [0; 3], 0.0);
+    assert_eq!(huge.dev_rect(), (0, 0, 40, 30));
+    let p = Painter::new(&mut small, &mut gfx, 8.0);
+    let widest = p.blur_behind(Rect::new(0.0, 0.0, 5.0, 3.75), MAX_BLUR, [0; 3], 0.0);
+    assert_eq!(huge.pixels, widest.pixels);
     // A frame of one pixel, and a scale that is no scale.
     let mut one = raw(1, 1, [5, 6, 7, 255]);
     let mut p = Painter::new(&mut one, &mut gfx, 1.0);

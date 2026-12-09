@@ -9,7 +9,7 @@
 use super::tests::*;
 use super::*;
 use crate::gfx::{Gfx, Rgb, rgb};
-use crate::menu::{Glass, Look, join_over, join_under, joins};
+use crate::menu::{Glass, Item, Look, join_over, join_under, joins};
 use crate::theme::{DARK, LIGHT, Palette};
 use mdshared_text::Bitmap;
 
@@ -516,5 +516,98 @@ fn menu_strip_joined_sheet() {
         let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/specimen");
         std::fs::create_dir_all(&out).unwrap();
         bmp.write_png(&out.join(file)).unwrap();
+    }
+}
+
+/// A strip whose Options menu has a submenu of thirty rows, open by the keys, in an area so
+/// narrow and low that the submenu stands over its parent from the area's top: over the bar
+/// and the open title.
+fn tall(look: Look, joined: bool) -> (MenuStrip<u16>, Rect) {
+    let many = (0..30u16)
+        .map(|i| Node::new(Item::new(500 + i, format!("Row {i}"))))
+        .collect();
+    let nodes = vec![
+        Node::submenu(Item::new(400, "&Columns"), many),
+        Node::new(Item::new(401, "&Settings...")),
+        Node::new(Item::new(402, "&Reset")),
+    ];
+    let menus = vec![file(), TopMenu::new("&Options", nodes)];
+    let mut s = MenuStrip::new(menus).with_menu_look(look).joined(joined);
+    let mut bmp = Bitmap::new(8, 8);
+    let mut gfx = Gfx::new();
+    let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
+    s.layout(&mut p, BAR);
+    s.open_menu(1);
+    s.key(&KeyName::Right, none());
+    s.cascade_mut().unwrap().place_in(&mut p, AREA);
+    let root = s.cascade().unwrap().menu(0).unwrap().rect();
+    let area = Rect::new(0.0, 0.0, root.right() + 6.0, AREA.h);
+    s.cascade_mut().unwrap().place_in(&mut p, area);
+    let c = s.cascade().unwrap();
+    assert_eq!(c.depth(), 2);
+    let (root, sub, tab) = (
+        c.menu(0).unwrap().rect(),
+        c.menu(1).unwrap().rect(),
+        s.tab_rect(1),
+    );
+    assert!(joins(tab, root), "{tab:?} {root:?}");
+    assert!(
+        sub.contains(tab.cx(), tab.cy()) && sub.y < tab.y,
+        "{sub:?} {tab:?}"
+    );
+    (s, area)
+}
+
+#[test]
+fn a_submenu_that_stands_over_the_tab_is_drawn_over_it() {
+    for pal in [&DARK, &LIGHT] {
+        for scale in [1.0f32, 1.5] {
+            let frame = |joined: bool| {
+                let (mut s, area) = tall(Look::ROUNDED, joined);
+                let bmp = drawn(scale, pal, |p| {
+                    s.layout(p, BAR);
+                    draw_bar(p, pal, &s);
+                    draw_menus(p, pal, &mut s, area);
+                });
+                (bmp, s.cascade().unwrap().menu(1).unwrap().rect())
+            };
+            let ((a, sub), (b, _)) = (frame(true), frame(false));
+            // Inside the submenu a joined strip shows what an unjoined one shows: the
+            // submenu, and nothing of the tab or the title's text under it.
+            let inner = sub.inset(1.0);
+            let w = a.width as usize;
+            let (pa, pb) = (a.pixels.as_chunks::<4>().0, b.pixels.as_chunks::<4>().0);
+            for (i, (x, y)) in pa.iter().zip(pb).enumerate() {
+                let at = ((i % w) as f32 / scale, (i / w) as f32 / scale);
+                if inner.contains(at.0, at.1) && inner.contains(at.0 + 1.0, at.1 + 1.0) {
+                    assert_eq!(x, y, "at {at:?}, scale {scale}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_frosted_submenu_over_the_tab_frosts_the_finished_tab() {
+    let pal = &DARK;
+    let (mut s, area) = tall(frosted(), true);
+    let bmp = drawn(1.0, pal, |p| {
+        s.layout(p, BAR);
+        draw_bar(p, pal, &s);
+        draw_menus(p, pal, &mut s, area);
+    });
+    let (tab, sub) = (s.tab_rect(1), s.cascade().unwrap().menu(1).unwrap().rect());
+    // No sharp line of the tab and no sharp letter of the title shows inside the submenu:
+    // along the tab's top edge the pixels change slowly.
+    let y = tab.y;
+    let mut last = at(&bmp, 1.0, sub.x + 12.0, y);
+    let mut x = sub.x + 13.0;
+    while x < sub.right() - 12.0 {
+        let c = at(&bmp, 1.0, x, y);
+        for k in 0..3 {
+            assert!((c[k] as i32 - last[k] as i32).abs() <= 6, "an edge at {x}");
+        }
+        last = c;
+        x += 1.0;
     }
 }

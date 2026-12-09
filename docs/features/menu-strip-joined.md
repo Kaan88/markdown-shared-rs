@@ -30,11 +30,18 @@ menu_strip::draw_menus(p, &pal, &mut strip, area);
    under it and across it);
 2. draws the tab's shadow (`Menu::draw_join_under`), before the menu, so tab and menu cast
    one shadow; a frosted menu takes its blurred copy under tab and menu together first;
-3. draws the menu and its submenus, clipped to `area` as before;
+3. draws the root menu, clipped to `area` as before;
 4. draws the tab over the menu's top line (`Menu::draw_join_over`): the fill, the opened seam,
    the squared corner under a tab at the menu's edge, the curve;
 5. draws the title's text on the tab in the palette's `text`, with its access key underlined
-   when the underlines show (Alt held, the keyboard in the bar, or `set_access_always`).
+   when the underlines show (Alt held, the keyboard in the bar, or `set_access_always`);
+6. draws the submenus, over all of that. A submenu that had no room beside its menu stands
+   over it and may reach up over the tab: it covers the tab, and a frosted one blurs the
+   finished tab.
+
+Call `draw_bar` and `draw_menus` with the strip in the same state, one after the other in a
+frame. An event passed to the strip between the two (a key that opens another menu) leaves
+one title drawn twice or not at all for that frame.
 
 The tab, its shadow and its text are drawn in the bar and are not cut by `area`. Give
 `draw_menus` an area that starts at the bar's top or above it (the whole window, or the
@@ -50,7 +57,8 @@ The tab follows the open menu along the bar, by the pointer or by Left and Right
 state of its own: it is drawn from `open()` on each frame.
 
 Under high contrast the tab keeps the menu's colours (`popup`, `popup_line`, `text`), where
-an unjoined strip fills the open title with `accent`.
+an unjoined strip fills the open title with `accent`: `set_high_contrast`'s "the lit title in
+accent" holds for a title that is lit and not open, and for the unjoined fallback.
 
 An application that draws the bar and the menus with two palettes (Sprawl does: the window's
 for the bar, one with another `hover` for the menus) gets the tab and its text in the palette

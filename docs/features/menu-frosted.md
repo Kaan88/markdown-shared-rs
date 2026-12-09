@@ -68,14 +68,33 @@ new copy is a blur of the old menu.
 
 `Menu::glass_taken()` counts the copies taken, for a test or a counter.
 
+The copy belongs to the `Menu` value. A menu that is cloned, or kept and shown again later
+at the same place, still holds the copy it took and lays that down: call `under_changed()`
+when a kept menu is shown again. A menu made anew each time it opens (the usual way) starts
+with none.
+
 ## Submenus
 
 A submenu takes its copy when it is drawn, which is after its parent menus, so it frosts the
 window's content and the parent as drawn: where a submenu stands over its parent (there was no
-room beside it), the parent's rows show through it blurred, like the rest. Its copy depends on
-what the parent draws, so the cascade drops it when the parent's drawing changes (its place,
-its lit row, its scroll, its rows' words and ticks: a hash, chained from the root) and when
-the parent is about to take a new copy itself. A frame on which only the submenu's highlight moves takes no copy anywhere.
+room beside it), the parent's rows show through it blurred, like the rest.
+
+Its copy depends on what its parents draw, so before each submenu is drawn the cascade reads
+what the menus under it have just drawn where the submenu's blur would read it (the submenu's
+rectangle and three radii round it, inside each parent's rectangle), hashes those pixels with
+each parent's count of copies, and drops the submenu's copy when the hash is not the one it
+was taken at. It is the drawn pixels that are compared and not a list of the parent's
+properties, so nothing a parent draws is left out: its lit row, scroll, words, ticks, icons,
+separators, a filter field's text and caret, a folder picker's rows, a look or palette
+change, a row that fades. A frame on which only the submenu's highlight moves takes no copy
+anywhere; it costs the hash of that strip of the parent (tens of microseconds).
+
+Two limits. While a whole cascade enters (`draw_in_presence`, `draw_animated` below 1) its
+menus are drawn a few px off their places on every frame, so an open submenu takes a copy on
+each of those frames and once more at rest. And under a clip that leaves out part of what
+would be read (an application repainting by damage), the frame there may be the frame
+before's, so the comparison is skipped and the copy kept until a draw with the whole of it
+inside the clip.
 
 ## The joined tab
 
@@ -89,29 +108,47 @@ pixel for pixel. A caller that uses the free functions with a frosted menu gets 
 ## The text on it
 
 A tint lets the content's colours through, so the text's contrast would depend on what lies
-under the menu. The tint asked for is therefore a least. On each palette it is raised to
-`Glass::least_tint(pal)`: the strength at which the palette's `text` keeps 4.5 to 1
-(`menu::TEXT_CONTRAST`, the rule of `cover::contrast`) and its `muted` (shortcut texts, icons)
-3 to 1 (`menu::HINT_CONTRAST`) over the worst content there can be, white under a dark menu
-and black under a light one. `Glass::tint_on(pal)` is the strength used.
+under the menu. Two things hold it.
 
-| Palette | least tint | tint used with `DEFAULT` | fill over the worst content | `text` | `muted` | `accent` | `faint` |
-|---|---|---|---|---|---|---|---|
-| `LIGHT` | 0.70 | 0.72 | `#b5b5b5` | 8.4 | 3.3 | 3.1 | 1.8 |
-| `DARK` | 0.82 | 0.82 | `#535353` | 6.2 | 3.1 | 4.3 | 1.7 |
-| `LIGHT`, opaque menu | | | `#fcfcfc` | 16.8 | 6.5 | 6.2 | 3.6 |
-| `DARK`, opaque menu | | | `#2c2c2c` | 11.2 | 5.5 | 7.8 | 3.1 |
+**The tint asked for is a least.** On each palette it is raised to `Glass::least_tint(pal)`:
+the strength at which the palette's `text` keeps 4.5 to 1 (`menu::TEXT_CONTRAST`, the rule of
+`cover::contrast`) and its `muted` (a submenu's arrow, a row's second line, a heading) 3 to 1
+(`menu::HINT_CONTRAST`) whatever the content. Each ink is measured against both ends of what
+the fill can be, over white content and over black (`Glass::fill_range`), because an ink on
+the other side of `popup` from the text has its worst at the other end. `Glass::tint_on(pal)`
+is the strength used.
 
-The numbers are contrast ratios against the fill. So `text` is at or above 4.5 whatever is
-under the menu, which a test checks pixel by pixel (white under a dark frosted menu, black
-under a light one). `muted`, which the opaque menu has at 5.5 to 6.5, is held to 3 only, and
-the tick's `accent` and the greyed rows' `faint` are not held at all: over content that is
-far from the palette's page colour, shortcut texts and ticks read worse than on an opaque
-menu. Over ordinary content, which is near the page colour, every number is close to the
-opaque menu's. A stricter application sets a higher `tint`.
+**The shortcut texts get an ink of their own.** An opaque menu writes them in `faint`, which
+no reasonable tint holds (1.7 to 1.8 over the worst content at the tints above). On glass an
+enabled row's shortcut is written in `Glass::held_ink(pal, pal.faint)`: `faint` moved toward
+`text`, a sixteenth at a time, until it keeps 3 to 1 over any content. The tint is not raised
+for it. An opaque menu's pixels are unchanged, and a greyed row keeps `faint` everywhere.
 
-The lit row is the palette's `hover` at 0.62 over the frosted fill, so it reads as part of the
-glass; over the worst content `text` on it is 7.0 (dark) and 11.3 (light) at tint 0.72.
+| Palette | least tint | tint used with `DEFAULT` | fill over the worst content | `text` | `muted` | shortcut ink | `accent` | `faint` (greyed rows) |
+|---|---|---|---|---|---|---|---|---|
+| `LIGHT` | 0.70 | 0.72 | `#b5b5b5` | 8.4 | 3.3 | `#5d5d5d` 3.2 | 3.1 | 1.8 |
+| `DARK` | 0.82 | 0.82 | `#535353` | 6.2 | 3.1 | `#a7a7a7` 3.2 | 4.3 | 1.7 |
+| `LIGHT`, opaque menu | | | `#fcfcfc` | 16.8 | 6.5 | `faint` 3.6 | 6.2 | 3.6 |
+| `DARK`, opaque menu | | | `#2c2c2c` | 11.2 | 5.5 | `faint` 3.1 | 7.8 | 3.1 |
+
+The numbers are contrast ratios against the fill. What is held and what is not:
+
+- `text` is at or above 4.5 whatever is under the menu, on the fill and on the lit row; tests
+  check both pixel by pixel over white and over black.
+- `muted` and the shortcut ink are held to 3, not to 4.5. The opaque menu has `muted` at 5.5
+  to 6.5, so over content far from the page colour they read worse than there.
+- The tick's `accent`, icons drawn in their own colours and the greyed rows' `faint` are not
+  held at all.
+- A palette whose inks do not reach the floor on its own `popup` gets tint 1, the opaque
+  fill. That makes it no more readable than its opaque menu is; it only adds nothing.
+
+Over ordinary content, which is near the page colour, every number is close to the opaque
+menu's. A stricter application sets a higher `tint`.
+
+The lit row is the palette's `hover` at 0.62 over the frosted fill, whatever the tint, so it
+reads as part of the glass; over the worst content `text` on it is 7.8 (dark) and 11.3
+(light). A glass of tint 1 is therefore the opaque menu pixel for pixel only while no row is
+lit.
 
 ## The blur (`gfx::Blurred`)
 
@@ -180,9 +217,12 @@ and runs none of this, and a closed menu's copy goes with the menu.
 
 - Tests: `gfx/blurred_tests.rs` (the blur against a directly computed Gaussian, the scale,
   the edges, alpha, nonsense, laying down against `rbox` and `frame` pixel for pixel) and
-  `menu_glass_tests.rs` (a glass of tint 1 is the opaque menu pixel for pixel; high contrast;
-  one copy for many frames; `under_changed`; palette, glass, scale and place; entrances;
-  submenus; the joined tab; contrast, by arithmetic and by pixels).
+  `menu_glass_tests.rs` (a glass of tint 1 with no row lit is the opaque menu pixel for pixel;
+  high contrast; one copy for many frames; `under_changed`; palette, glass, scale and place;
+  entrances, `Unfold` included; submenus; the joined tab; contrast, by arithmetic and by
+  pixels) and `menu_glass_more_tests.rs` (a submenu's copy after a parent's icon, glass or
+  filter text changed, over three levels and after an entrance; inks on either side of the
+  fill; the shortcut ink and the lit row by pixels).
 - Every existing sheet of the crate (603 PNGs written by the 118 `sheet` and `specimen`
   tests at the base commit, default features) is byte for byte what it was before the change.
 - Sheet: `cargo test --release -p mdshared-ui frosted_menus_sheet -- --ignored` writes
@@ -191,8 +231,7 @@ and runs none of this, and a closed menu's copy goes with the menu.
 - Run on Windows only. Not run on Linux or macOS; nothing in it is platform code.
 - Not done: a frosted card for other popups (flyouts, the palette, tooltips, dialogs, the
   title-row search, which share `menu::draw_card` and stay opaque); noise over the tint. A
-  caller that draws a cascade's levels itself with `Menu::draw_in_animated` (the fading lit
-  row) gets a submenu copy taken while its parent's highlight is mid-fade, not taken again
-  when the fade ends; `Cascade`'s own draws do not fade rows. The sticky headings of a
+  caller that draws a cascade's levels itself, menu by menu, gets none of the cascade's
+  watching of the parents and calls `under_changed()` on the submenu. The sticky headings of a
   grouped list are filled from the copy; the filter header of a menu was not looked at
   frosted.

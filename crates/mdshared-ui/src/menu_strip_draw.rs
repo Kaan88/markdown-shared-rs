@@ -10,10 +10,16 @@
 //! wider menu. The strip does the four steps in their order, inside [`draw_menus`]:
 //!
 //! 1. the tab's shadow, before the menu;
-//! 2. the menu and its submenus;
+//! 2. the menu;
 //! 3. the tab over the menu's top line;
 //! 4. the title's text again, on the tab, in the palette's `text`, with its access key
-//!    underlined when the underlines show.
+//!    underlined when the underlines show;
+//! 5. the submenus, over all of that: one that had no room beside its menu and stands over
+//!    it may reach up over the tab, and a frosted one blurs the finished tab.
+//!
+//! Call [`draw_bar`] and [`draw_menus`] with the strip in the same state, one after the
+//! other in a frame: an event passed to the strip between the two (a key that opens another
+//! menu) would leave one title drawn twice or not at all for that frame.
 //!
 //! [`draw_bar`] leaves the open title out then, since `draw_menus` draws it. The tab is the
 //! title's fill carried down to the bar's foot ([`MenuStrip::tab_rect`]). A menu that cannot
@@ -170,16 +176,42 @@ pub fn draw_menus<T: Clone>(p: &mut Painter, pal: &Palette, strip: &mut MenuStri
         let old = p.clip(bar);
         draw_title(p, pal, strip, i, false);
         p.restore(old);
+        return draw_cascade(p, pal, strip, area);
     }
-    draw_cascade(p, pal, strip, area);
-    if joined {
-        if let Some(m) = strip.cascade.as_ref().and_then(|c| c.menu(0)) {
-            m.draw_join_over(p, pal, tab);
-        }
+    // The cascade is taken out while it is drawn, so that the title can be drawn from the
+    // strip between the root menu and its submenus.
+    let Some(mut c) = strip.cascade.take() else {
+        return;
+    };
+    let outer = cut_to(p, area);
+    c.draw_in_with(p, pal, area, Some(tab), |p, root| {
+        // Steps 3 and 4, in the bar: outside the menus' area and its clip.
+        let inner = outer.map(|outer| {
+            let inner = p.clip(area);
+            p.restore(outer);
+            inner
+        });
+        root.draw_join_over(p, pal, tab);
         let old = p.clip(bar);
         draw_title(p, pal, strip, i, true);
         p.restore(old);
+        if let Some(inner) = inner {
+            p.restore(inner);
+        }
+    });
+    if let Some(outer) = outer {
+        p.restore(outer);
     }
+    strip.cascade = Some(c);
+}
+
+/// Clips to `area` when it is one to clip to (finite, with a size), and answers the clip
+/// there was.
+fn cut_to(p: &mut Painter, area: Rect) -> Option<(i32, i32, i32, i32)> {
+    let finite = [area.x, area.y, area.w, area.h]
+        .iter()
+        .all(|v| v.is_finite());
+    (finite && area.w > 0.0 && area.h > 0.0).then(|| p.clip(area))
 }
 
 /// The open menu and its submenus, placed in `area` and clipped to it: [`draw_menus`] for a
@@ -188,14 +220,9 @@ fn draw_cascade<T: Clone>(p: &mut Painter, pal: &Palette, strip: &mut MenuStrip<
     let Some(c) = &mut strip.cascade else {
         return;
     };
-    let finite = [area.x, area.y, area.w, area.h]
-        .iter()
-        .all(|v| v.is_finite());
-    if finite && area.w > 0.0 && area.h > 0.0 {
-        let old = p.clip(area);
-        c.draw_in(p, pal, area);
-        p.restore(old);
-    } else {
-        c.draw_in(p, pal, area);
+    let outer = cut_to(p, area);
+    c.draw_in(p, pal, area);
+    if let Some(outer) = outer {
+        p.restore(outer);
     }
 }

@@ -313,6 +313,8 @@ impl<T: Clone> MenuStrip<T> {
     /// Draws the lit title, and the lit row of every menu, as Windows does under high
     /// contrast: filled with the palette's `accent`, the text in `on_accent`
     /// ([`Menu::set_high_contrast`](crate::menu::Menu::set_high_contrast)). Off by default.
+    /// The exception is the open title of a [joined](Self::joined) strip, which is its menu's
+    /// tab and keeps the menu's fill and text.
     pub fn set_high_contrast(&mut self, on: bool) {
         self.high_contrast = on;
         if let Some(c) = &mut self.cascade {

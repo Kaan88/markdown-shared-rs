@@ -49,6 +49,10 @@ use mdshared_text::Bitmap;
 /// The widest blur [`Painter::blur_behind`] makes, in logical px; a wider one is this wide.
 pub const MAX_BLUR: f32 = 64.0;
 
+/// The widest blur in device px, whatever the scale: [`MAX_BLUR`] at a scale of 8. A scale
+/// out of all reason then cannot ask for boxes wider than memory.
+const MAX_DEV_BLUR: f32 = 512.0;
+
 /// One value of a channel at the working precision: sixteen steps to a byte's one.
 const ONE: u32 = 255 * 16;
 
@@ -401,7 +405,10 @@ impl<'a> Painter<'a> {
         };
         let (x0, y0, x1, y1) = rect.unwrap_or((0, 0, 0, 0));
         let pixels = match rect {
-            Some(rect) => blur(self.bmp, rect, radius * self.scale, tint, strength),
+            Some(rect) => {
+                let sigma = (radius * self.scale).min(MAX_DEV_BLUR);
+                blur(self.bmp, rect, sigma, tint, strength)
+            }
             None => Vec::new(),
         };
         Blurred {
@@ -416,6 +423,29 @@ impl<'a> Painter<'a> {
             strength,
             pixels,
         }
+    }
+
+    /// Feeds `to` the frame's pixels under `r` as they are now (the part of `r` inside the
+    /// frame, the [offset](Painter::offset) applied), for telling whether what was drawn there
+    /// changed. False, with nothing fed, when the clip leaves out a part of it: the frame
+    /// there may then be an earlier frame's, not this one's.
+    pub(crate) fn hash_frame(&self, r: Rect, to: &mut impl std::hash::Hasher) -> bool {
+        if ![r.x, r.y, r.w, r.h].iter().all(|v| v.is_finite()) {
+            return true;
+        }
+        let Some((x0, y0, x1, y1)) = within(self.bmp, self.dev_rect(r)) else {
+            return true;
+        };
+        let c = self.clip;
+        if x0 < c.0 || y0 < c.1 || x1 > c.2 || y1 > c.3 {
+            return false;
+        }
+        let stride = self.bmp.width as usize * 4;
+        for y in y0 as usize..y1 as usize {
+            let o = y * stride;
+            to.write(&self.bmp.pixels[o + x0 as usize * 4..o + x1 as usize * 4]);
+        }
+        true
     }
 
     /// Lays `b` down over `r`, with corners of `corner` logical px rounded as

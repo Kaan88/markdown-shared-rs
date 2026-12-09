@@ -14,11 +14,11 @@ use crate::theme::{DARK, LIGHT};
 use mdshared_text::Bitmap;
 
 /// The size of one scene, in logical px.
-const W: f32 = 430.0;
-const H: f32 = 400.0;
+pub(super) const W: f32 = 430.0;
+pub(super) const H: f32 = 400.0;
 
 /// The rounded look, frosted.
-fn frosted() -> Look {
+pub(super) fn frosted() -> Look {
     let mut look = Look::ROUNDED;
     look.glass = Some(Glass::DEFAULT);
     look
@@ -26,7 +26,7 @@ fn frosted() -> Look {
 
 /// Busy content with its top-left at `ox`, `oy`: a heading, rows of text, a mosaic of
 /// coloured blocks and a strip of colour, on the palette's page.
-fn content(p: &mut Painter, pal: &Palette, ox: f32, oy: f32) {
+pub(super) fn content(p: &mut Painter, pal: &Palette, ox: f32, oy: f32) {
     p.fill(Rect::new(ox, oy, W, H), pal.page);
     let head = "Largest folders";
     p.text(
@@ -72,7 +72,7 @@ fn content(p: &mut Painter, pal: &Palette, ox: f32, oy: f32) {
 }
 
 /// A frame of one scene at `scale`, the content drawn, then `f`.
-fn scene(scale: f32, pal: &Palette, f: impl FnOnce(&mut Painter)) -> Bitmap {
+pub(super) fn scene(scale: f32, pal: &Palette, f: impl FnOnce(&mut Painter)) -> Bitmap {
     let mut bmp = Bitmap::new((W * scale) as u32, (H * scale) as u32);
     let mut gfx = Gfx::new();
     let mut p = Painter::new(&mut bmp, &mut gfx, scale);
@@ -81,10 +81,10 @@ fn scene(scale: f32, pal: &Palette, f: impl FnOnce(&mut Painter)) -> Bitmap {
     bmp
 }
 
-const AREA: Rect = Rect::new(0.0, 0.0, W, H);
+pub(super) const AREA: Rect = Rect::new(0.0, 0.0, W, H);
 
 /// A context menu's items.
-fn items() -> Vec<Item<u8>> {
+pub(super) fn items() -> Vec<Item<u8>> {
     vec![
         Item::new(1, "&Open").hint("Enter"),
         Item::new(2, "Open in &Explorer").hint("Ctrl+E"),
@@ -100,24 +100,24 @@ fn items() -> Vec<Item<u8>> {
 }
 
 /// The menu of the tests: over the text rows and the coloured blocks.
-fn menu(look: Look) -> Menu<u8> {
+pub(super) fn menu(look: Look) -> Menu<u8> {
     Menu::new(items(), 150.0, 96.0, false)
         .with_look(look)
         .access_keys(true)
 }
 
-fn at(bmp: &Bitmap, scale: f32, x: f32, y: f32) -> Rgb {
+pub(super) fn at(bmp: &Bitmap, scale: f32, x: f32, y: f32) -> Rgb {
     dev(bmp, (x * scale) as usize, (y * scale) as usize)
 }
 
 /// The colour of the device pixel `x`, `y`.
-fn dev(bmp: &Bitmap, x: usize, y: usize) -> Rgb {
+pub(super) fn dev(bmp: &Bitmap, x: usize, y: usize) -> Rgb {
     let o = (y * bmp.width as usize + x) * 4;
     [bmp.pixels[o + 2], bmp.pixels[o + 1], bmp.pixels[o]]
 }
 
 /// Whether the device pixel `i` of a frame at `scale` lies inside `r`.
-fn inside(bmp: &Bitmap, scale: f32, i: usize, r: Rect) -> bool {
+pub(super) fn inside(bmp: &Bitmap, scale: f32, i: usize, r: Rect) -> bool {
     let w = bmp.width as usize;
     let (x, y) = ((i % w) as f32, (i / w) as f32);
     x >= r.x * scale && x < r.right() * scale && y >= r.y * scale && y < r.bottom() * scale
@@ -228,9 +228,10 @@ fn over_the_worst_content_every_pixel_of_the_fill_keeps_the_texts_contrast() {
 }
 
 #[test]
-fn a_glass_of_tint_1_is_the_opaque_menu_pixel_for_pixel() {
+fn a_glass_of_tint_1_with_no_row_lit_is_the_opaque_menu_pixel_for_pixel() {
     // The copy is then the palette's fill alone, so the card, its corners, its line, its
-    // shadow and the rows on it are the opaque menu's, both shadows, both scales.
+    // shadow and the rows on it are the opaque menu's, both shadows, both scales. Only the
+    // lit row differs, which on any glass is the highlight at `LIT` over the fill.
     for pal in [&LIGHT, &DARK] {
         for scale in [1.0f32, 1.5] {
             for soft in [false, true] {
@@ -243,6 +244,18 @@ fn a_glass_of_tint_1_is_the_opaque_menu_pixel_for_pixel() {
                     scene(scale, pal, |p| m.draw_in(p, pal, AREA)).pixels
                 };
                 assert!(draw(glass) == draw(plain), "{} {scale} {soft}", pal.dark);
+                let lit = |look: Look| {
+                    let mut m = menu(look);
+                    m.highlight(1);
+                    let bmp = scene(scale, pal, |p| m.draw_in(p, pal, AREA));
+                    let row = m.row_rect(1);
+                    at(&bmp, scale, row.right() - 96.0, row.y + 3.0)
+                };
+                let want = mix(pal.popup, pal.hover, LIT);
+                for (got, want) in lit(glass).iter().zip(want) {
+                    assert!((*got as i32 - want as i32).abs() <= 1, "the lit row");
+                }
+                assert_eq!(lit(plain), pal.hover);
             }
         }
     }
@@ -404,6 +417,7 @@ fn a_new_copy_is_taken_when_the_palette_the_glass_the_scale_or_the_place_changes
 fn a_menu_that_fades_in_takes_one_copy_for_the_whole_entrance() {
     for how in [
         Entrance::Drop,
+        Entrance::Unfold,
         Entrance::Fade,
         Entrance::Side { leftward: false },
         Entrance::Side { leftward: true },
@@ -507,8 +521,8 @@ fn a_submenu_frosts_its_parent_as_drawn_and_takes_a_new_copy_when_the_parent_cha
         assert_eq!(c.menu(0).unwrap().glass_taken(), 1);
         assert_eq!(c.menu(1).unwrap().glass_taken(), 1);
     }
-    // The parent's lit row moves (the pointer went back onto it): the submenu's copy is of
-    // the parent as it was, so it takes another; the parent keeps its own.
+    // The parent's lit row moves (the pointer went back onto it): the submenu's copy is over
+    // the parent as it was drawn, so it takes another; the parent keeps its own.
     c.menu_mut(0).unwrap().highlight(0);
     content(&mut p, pal, 0.0, 0.0);
     c.draw_in(&mut p, pal, narrow);

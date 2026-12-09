@@ -1101,6 +1101,9 @@ impl<T: Clone> Menu<T> {
             draw_card(p, pal, self.rect, &look);
         }
         let lit_alpha = if glass { glass::LIT } else { 1.0 };
+        // On glass the quiet inks are the ones that read there.
+        let on_glass = self.glass_palette(pal);
+        let pal = on_glass.as_ref().unwrap_or(pal);
         let head = self.header_h();
         let body = Rect::new(
             self.rect.x,
