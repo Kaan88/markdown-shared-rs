@@ -25,7 +25,10 @@ submenu's row close that submenu only.
 
 One addition outside the module: `Cascade::set_anchor`, `pub(crate)`, moves the rectangle an
 open cascade hangs from, so the open menu follows its title when the bar's rectangle changes.
-Nothing else in `menu` or `submenu` changed.
+It also forgets the anchor an open folder picker kept (`anchor_space`), so a picker submenu
+follows its row too; a picker otherwise keeps its first anchor until the placement area or the
+scale changes. No existing caller calls `set_anchor`. Nothing else in `menu` or `submenu`
+changed.
 
 ## Using it
 
@@ -74,13 +77,33 @@ The example `menu_strip` (feature `host`) is a whole application of this shape.
   Alt coming up while armed lights the first title. So AltGr (Control+Alt on Windows) and
   Alt+Shift (the layout switch) light nothing, and Alt+Tab lights nothing once the application
   calls `close` on losing the keyboard.
+- **Turning Alt off** is `set_alt_keys(false)` (on by default), which both `modifiers` and
+  `key` honour: Alt let go lights nothing and Alt+letter opens no title (with the keyboard in
+  the bar the letter is read as typed alone). Only not calling `modifiers` is not enough, since
+  `key` sees Alt in the key's own modifiers.
+- **Modified letters.** Control (Command on a Mac, and the Mac's Control) or AltGr with a
+  letter never chooses an item, opens a submenu or opens a title: in an open menu or on a lit
+  title the strip swallows it (`Outcome::Nothing`) before the cascade sees it, because
+  `Cascade::key` reads no modifiers and would take Ctrl+W as W. Shift with a letter is the
+  letter (an access key matches either case, as on Windows). Alt with a letter in an open menu
+  is that menu's access key first, then another title's.
+- **The pointer leaving the window** drops a submenu open or close that still waits for its
+  delay (`Cascade::cancel_wait`); the open menus stay as they are.
+- **`draw_menus` clips to `area`.** `Menu::draw_in` paints a menu's card and shadow before it
+  clips to the menu's body, and does not clip to `area` at all, so a shadow could cross an area
+  smaller than the window. `draw_menus` pushes a clip of `area` (inside the painter's own) and
+  restores it after, so `area` both places and bounds the menus; with the whole window, the
+  usual case, nothing is cut. A non-finite or empty `area` is not clipped to. `Cascade::draw_in`
+  is unchanged for its other callers.
 - **The underlines** show while Alt is held and from the first key the strip takes until it
   goes idle; a menu opened by the pointer has none until a key is pressed in it.
   `set_access_always(true)` keeps them on, for Windows' "Underline access keys" setting, which
   the application reads. Never on a Mac, as in `menu`.
 - **The titles' rectangles are kept from `layout`**, as a menu keeps its placement, because a
   title's width needs the painter to measure its text and the pointer events have none. Widths
-  are rounded up to whole px so the menu's left side is exactly its title's.
+  are rounded up to whole px, so with a bar, inset and gap on whole px the menu's left side is
+  exactly its title's. A fractional bar origin, inset or gap puts the titles between pixels,
+  while a menu is placed on whole px; the two may then differ by under a pixel. Left so.
 - **A title's hit area is the bar's whole height**; its fill is 28 px in a bar of 40.
 - **A menu hangs from the bar's lower edge**, its left side at the title fill's left.
 - **Colours are the palette's**: `hover` behind the hovered, lit and open title, `text` for the
@@ -116,11 +139,19 @@ A disabled or hidden title; titles that wrap or overflow when the window is narr
 cut off at the bar's edge); choosing by press, drag and release; the menu's entrance animation
 (`cascade_mut()` can be drawn with `Cascade::draw_animated` by the application); the
 accessibility nodes of the titles (the open menu's are `a11y::cascade` over `cascade()`); a
-least width for a menu under its title.
+least width for a menu under its title. Underlines under a letter with combining marks and the
+dotted `İ` as an access key behave as in `menu`, whose shared code this module did not change.
 
 ## Tests
 
-`menu_strip_tests.rs`, 54 tests and one sheet: the layout against a plain sum and a plain
+`menu_strip_tests.rs` (layout and keys, with the shared menus and helpers),
+`menu_strip_pointer_tests.rs` (the pointer and the rest of the model) and
+`menu_strip_draw_tests.rs` (pixels, the mock-up and the sheet): 68 tests and one sheet. The
+review fixes added: Control, AltGr and the Mac's Control with a matching letter in an open menu
+and its submenu, on a lit title and idle; Shift+letter; `set_alt_keys`; duplicate and missing
+title access keys; a menu whose rows are all disabled; the pointer leaving with a submenu open
+or close waiting; moving to another title with a submenu open; a press outside a cascade three
+deep; a folder picker that follows the bar; `draw_menus` clipping to `area`. Before that: the layout against a plain sum and a plain
 search; Alt, AltGr, Alt+Shift, F10 and Shift+F10; every key of the module's list, in the bar,
 in a menu and in a submenu; the pointer following along the bar, presses on titles, items,
 greyed items and outside; the submenu delay on `ManualClock`; a multi-check row; replacing a
@@ -138,17 +169,17 @@ The sheet: `cargo test -p mdshared-ui menu_strip_sheet -- --ignored` writes
 `target/specimen/menu-strip.png` and `menu-strip-150.png`: the scene as the pointer opens it
 (left) and as the keyboard does (right, with the underlines and a greyed row), light over dark.
 
-**Run and not run.** Windows 11, local toolchain (its Clippy is 1.100; CI's is 1.99.1): all
-ten commands of AGENTS.md "Build, test, lint" were run. `cargo fmt --all --check`, the five
-Clippy commands, the combined-features UI tests (569), the host tests (384) and the preview
-server's tests passed, and so did `check-catalogue.sh` and `check-unsafe.sh`. The release
-workspace run passed everything in `mdshared-ui` (3,629 tests, these 54 among them) and failed
-one test in another crate, `mdshared-md-render`'s `fixtures_match_the_goldens`
-("showcase-light@1.0: page size changed"), which fails the same way on this machine with this
-change stashed. The sheet test wrote both PNGs and they were opened and compared with the
-mock-up by the agent that wrote the module. The example ran for two seconds in the background
-(`--seconds 2 --background`) and closed itself; no key or pointer input was sent to it.
-Not run: Linux and macOS (CI only; the underline test is skipped on macOS, which draws none),
-`check-app-docs.sh`. Not tried by a person: the keyboard in a real window, Alt above all, has
-only been proven through the model's tests; whether Windows' own Alt handling stays out of the
-way was read in winit's source and not tried. Not seen by a person.
+**Run and not run, on the final head** (Windows 11, `cargo +1.99.1`): `cargo fmt --all
+--check`; Clippy on the workspace, on `mdshared-ui` with
+`recycle,media-session,notify,a11y,host,term` and with `host`; `cargo test --release -p
+mdshared-ui` (3,643 passed), the same with all six features (4,266 passed) and with `host`
+filtered to `host::` (384 passed); `check-catalogue.sh` and `check-unsafe.sh`. All passed.
+Each fix's test was seen to fail with that fix taken out. Not run on the final head: the
+workspace-wide test run (it includes registry-writing and network tests on this machine), the
+preview server's Clippy and tests, the no-defaults `mdshared-app` Clippy, the example,
+`check-app-docs.sh`, Linux and macOS (CI only; the underline test is skipped on macOS, which
+draws none). An earlier head ran all ten AGENTS.md commands; the only failure was
+`mdshared-md-render`'s `fixtures_match_the_goldens`, which fails the same way on `main` on this
+machine. Not tried by a person: the keyboard in a real window, Alt above all; whether Windows'
+own Alt handling stays out of the way was read in winit's source and not tried. Not seen by a
+person.

@@ -44,7 +44,9 @@
 //!   already show. Alt with a menu open closes everything.
 //! - **F10** lights the first title at once, and leaves again.
 //! - **Alt+letter** opens the menu whose title marks that letter (`&File`), its first row lit.
-//!   With a title lit the letter alone does the same.
+//!   With a title lit the letter alone does the same. Control (or AltGr) with a letter never
+//!   opens or chooses anything ([`MenuStrip::key`] says how each modifier counts), and
+//!   [`MenuStrip::set_alt_keys`] turns the Alt key's part off.
 //! - **Left and Right** move between titles, round the ends. With a menu open they open the
 //!   neighbour's menu, except that Right on a row with a submenu opens the submenu and Left in
 //!   a submenu closes it.
@@ -254,6 +256,8 @@ pub struct MenuStrip<T> {
     alt_down: bool,
     /// Alt went down alone and nothing has happened since: letting it go acts.
     armed: bool,
+    /// The Alt key reaches the bar ([`MenuStrip::set_alt_keys`]); on by default.
+    alt_keys: bool,
 }
 
 impl<T: Clone> MenuStrip<T> {
@@ -275,6 +279,7 @@ impl<T: Clone> MenuStrip<T> {
             high_contrast: false,
             alt_down: false,
             armed: false,
+            alt_keys: true,
         }
     }
 
@@ -308,6 +313,26 @@ impl<T: Clone> MenuStrip<T> {
         self.high_contrast = on;
         if let Some(c) = &mut self.cascade {
             c.set_high_contrast(on);
+        }
+    }
+
+    /// Whether the Alt key reaches the bar: Alt pressed and let go lights the first title
+    /// ([`modifiers`](Self::modifiers)) and Alt+letter opens a title's menu
+    /// ([`key`](Self::key)). On by default. Off, [`modifiers`](Self::modifiers) takes nothing
+    /// and is [`Outcome::Ignored`], and [`key`](Self::key) reads a letter typed with Alt held
+    /// as if Alt were not held: idle it is [`Outcome::Ignored`], and with the keyboard in the
+    /// bar it is the plain letter. F10, the pointer and every other key work as before. For an
+    /// application whose Alt (Option on a Mac) types letters, or that keeps Alt for itself.
+    /// Turning it off forgets a half-made Alt press and the underlines Alt brought.
+    pub fn set_alt_keys(&mut self, on: bool) {
+        self.alt_keys = on;
+        if !on {
+            self.alt_down = false;
+            self.armed = false;
+            if self.state == State::Idle {
+                self.cues = false;
+            }
+            self.sync_cues();
         }
     }
 
@@ -354,8 +379,10 @@ impl<T: Clone> MenuStrip<T> {
 
     /// Lays the titles out in `bar`, the rectangle of the whole row: the first title's fill
     /// starts [`StripLook::inset`] from the left, each is as wide as its text and its padding
-    /// (made a whole number of px, so every title and the menu under it start on a pixel),
-    /// and all are centred on the bar's height. The strip keeps the rectangles for the pointer
+    /// (made a whole number of px), and all are centred on the bar's height. With a bar whose
+    /// left edge, inset and gap are whole px every title starts on a pixel and the menu under
+    /// it starts exactly at its title's left; with fractional ones the titles start between
+    /// pixels, while a menu is placed on whole px, so the two may differ by under a pixel. The strip keeps the rectangles for the pointer
     /// and the draws, as a menu keeps its placement, so call this before drawing and whenever
     /// the bar's rectangle, the scale or a title changed; it costs one text measurement a
     /// title. A rectangle that is not finite lays nothing out: no title can be hit or drawn.
@@ -533,8 +560,15 @@ impl<T: Clone> MenuStrip<T> {
 
     /// The pointer left the window: no title is hovered. An open menu stays as it is. Returns
     /// true if what is drawn changed.
+    ///
+    /// A submenu the pointer asked to open or close, and that still waits for its delay, is
+    /// dropped ([`Cascade::cancel_wait`]): a pointer that is gone rests on no row. The open
+    /// menus stay open, the rows that opened them lit, and [`deadline`](Self::deadline) is
+    /// `None` afterwards.
     pub fn pointer_left(&mut self) -> bool {
-        self.hover.take().is_some()
+        let hover = self.hover.take().is_some();
+        let dropped = self.cascade.as_mut().is_some_and(Cascade::cancel_wait);
+        hover || dropped
     }
 
     /// The left button went down at `x`, `y`.
@@ -602,9 +636,14 @@ impl<T: Clone> MenuStrip<T> {
     /// lights nothing. Anything else is [`Outcome::Ignored`], or [`Outcome::Changed`] when
     /// only the underlines went.
     ///
-    /// An application that wants no Alt behaviour (on a Mac, where Option types letters) does
-    /// not call this; F10 and the pointer still work.
+    /// An application that wants no Alt behaviour (on a Mac, where Option types letters) turns
+    /// it off with [`set_alt_keys`](Self::set_alt_keys), which this and [`key`](Self::key)
+    /// both honour; F10 and the pointer still work. Only not calling this is not enough:
+    /// [`key`](Self::key) still opens a title on Alt+letter then.
     pub fn modifiers(&mut self, mods: Mods) -> Outcome<T> {
+        if !self.alt_keys {
+            return Outcome::Ignored;
+        }
         let others = mods.ctrl || mods.shift || mods.control;
         if mods.alt && others {
             self.alt_down = true;
@@ -665,9 +704,24 @@ impl<T: Clone> MenuStrip<T> {
     /// [`Outcome::Ignored`]; while the strip is active every key is taken (a shortcut does not
     /// reach the application from inside a menu, as on Windows) and one that does nothing is
     /// [`Outcome::Nothing`].
+    ///
+    /// The modifiers held with a letter count as follows. Control (Command on a Mac, and the
+    /// Mac's Control) with a letter never chooses: in an open menu or on a lit title the key is
+    /// swallowed ([`Outcome::Nothing`]) before the menu sees it, so neither Ctrl+letter nor
+    /// AltGr+letter (Control and Alt on Windows) runs a command or opens a submenu; idle it is
+    /// [`Outcome::Ignored`]. Shift with a letter is the letter: an access key matches either
+    /// case, as on Windows. Alt with a letter is, in an open menu, an access key of that menu
+    /// first, and otherwise opens the title whose access key it is; idle it opens that title,
+    /// and with Shift held as well it is not the bar's. With
+    /// [`set_alt_keys`](Self::set_alt_keys) off, Alt held is read as not held.
     pub fn key(&mut self, key: &KeyName, mods: Mods) -> Outcome<T> {
         self.armed = false;
         let plain = !mods.ctrl && !mods.control;
+        let mods = if self.alt_keys {
+            mods
+        } else {
+            Mods { alt: false, ..mods }
+        };
         match self.state {
             State::Idle => match key {
                 KeyName::F(10) if mods.none() && !self.menus.is_empty() => {
@@ -719,6 +773,10 @@ impl<T: Clone> MenuStrip<T> {
                 if *key == KeyName::F(10) && mods.none() {
                     self.leave();
                     return Outcome::Left;
+                }
+                if matches!(key, KeyName::Char(_)) && !plain {
+                    // Control or AltGr with a letter: never an access key of the menu.
+                    return at_least_changed(Outcome::Nothing, cues);
                 }
                 let n = self.menus.len();
                 let cascade = self.cascade.as_mut().expect("an open menu has a cascade");
@@ -917,8 +975,24 @@ pub fn draw_bar<T: Clone>(p: &mut Painter, pal: &Palette, strip: &MenuStrip<T>) 
 /// must cover. `area` is the part of the window a menu may use, usually the whole window: a
 /// menu that would cross its bottom opens above the bar and one that would cross its right
 /// edge lines up with its title's right edge instead.
+///
+/// Nothing is drawn outside `area`, the menus' shadows included: the draw is clipped to it
+/// (within whatever clip the painter already had, which comes back afterwards). With the whole
+/// window as `area` that cuts nothing; with a smaller one a shadow that would reach past its
+/// edge is cut there. An `area` that is not finite or has no size is not clipped to, and the
+/// menus are placed as [`Cascade::draw_in`] places them then.
 pub fn draw_menus<T: Clone>(p: &mut Painter, pal: &Palette, strip: &mut MenuStrip<T>, area: Rect) {
-    if let Some(c) = &mut strip.cascade {
+    let Some(c) = &mut strip.cascade else {
+        return;
+    };
+    let finite = [area.x, area.y, area.w, area.h]
+        .iter()
+        .all(|v| v.is_finite());
+    if finite && area.w > 0.0 && area.h > 0.0 {
+        let old = p.clip(area);
+        c.draw_in(p, pal, area);
+        p.restore(old);
+    } else {
         c.draw_in(p, pal, area);
     }
 }
@@ -926,3 +1000,11 @@ pub fn draw_menus<T: Clone>(p: &mut Painter, pal: &Palette, strip: &mut MenuStri
 #[cfg(test)]
 #[path = "menu_strip_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "menu_strip_pointer_tests.rs"]
+mod pointer_tests;
+
+#[cfg(test)]
+#[path = "menu_strip_draw_tests.rs"]
+mod draw_tests;

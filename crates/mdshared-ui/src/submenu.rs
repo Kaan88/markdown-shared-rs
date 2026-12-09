@@ -573,6 +573,10 @@ impl<T: Clone> Cascade<T> {
     /// under an open cascade (the title of an in-window menu bar after a resize). Nothing
     /// closes and nothing is lit differently; the next placement uses it. The same anchor
     /// again changes nothing.
+    ///
+    /// An open folder picker keeps its first anchor only while its placement area and scale
+    /// stay the same ([`place_in`](Self::place_in)); a new root anchor forgets that anchor,
+    /// so the picker follows its row to the root's new place at the next placement.
     pub(crate) fn set_anchor(&mut self, anchor: Rect) {
         if self.anchor == anchor {
             return;
@@ -584,6 +588,11 @@ impl<T: Clone> Cascade<T> {
             Around::By(anchor, self.align, self.fit)
         };
         self.menus[0].set_around(around);
+        for menu in &mut self.menus[1..] {
+            if let Some(picker) = &mut menu.picker {
+                picker.anchor_space = None;
+            }
+        }
     }
 
     fn reset(&mut self) {
