@@ -10,7 +10,8 @@ client margin (`client-x11`) and keeps its children working inside it.
 - **Route** (`host/margin.rs`, `shadow.rs`, `shadow/x11.rs`). `host_mode(env, native_children,
   x11)` takes what the X11 window manager offers (`X11Wm { frame_extents, composited }`:
   `_GTK_FRAME_EXTENTS` in the root's `_NET_SUPPORTED`, and an owner of `_NET_WM_CM_S<n>`), asked
-  once per process and only for a window with native children. With native children: Wayland
+  once per process and only for a `host::run_gtk` window with native children (any other window
+  with native children gets `x11 = None`, KWin's route, as before). With native children: Wayland
   keeps KWin's route; X11 under `Auto` takes `Client` when both are offered and nothing
   otherwise; a forced `Client` stays forced; `Kwin` has nothing on X11. Without children, or
   with `MD_SHADOW=none`, nothing changed. `MDSHARED_NO_SHADOW` still wins.

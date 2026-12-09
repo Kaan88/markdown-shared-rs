@@ -57,8 +57,9 @@ use super::input::{Held, logical};
 /// `MD_SHADOW=none` stays `None`, and a window without native children takes `env`. With
 /// native children:
 ///
-/// * Not on X11 (`x11` is `None`; Wayland embeds no children): KWin's protocol only, which
-///   draws outside the window and leaves its coordinates alone.
+/// * Not on X11, or not the GTK host (`x11` is `None`; Wayland embeds no children, and only
+///   [`super::run_gtk`] offsets X11 children): KWin's protocol only, which draws outside the
+///   window and leaves its coordinates alone.
 /// * On X11 under `Auto`: the client margin (`Client`) when the window manager places windows
 ///   by `_GTK_FRAME_EXTENTS` and a compositor runs ([`X11Wm`]), since the host then offsets its
 ///   X11 children by the margin and clips them to the content; nothing when either is missing.
@@ -105,13 +106,16 @@ pub(super) fn route(
 }
 
 /// What the X11 window manager offers the margin, for [`host_mode`]: asked only for a window
-/// with native children (the answer changes nothing for the others), and `None` off X11.
+/// with native children in the GTK host (`gtk`, [`super::run_gtk`]), the only one whose X11
+/// children the host offsets by the margin; `None` for the others and off X11, so a window
+/// with native children outside the GTK host keeps KWin's route, as before the X11 margin.
 #[cfg(all(target_os = "linux", feature = "host-shadow"))]
 fn x11_wm(
     native_children: bool,
+    gtk: bool,
     display: &impl winit::raw_window_handle::HasDisplayHandle,
 ) -> Option<X11Wm> {
-    if !native_children {
+    if !native_children || !gtk {
         return None;
     }
     crate::shadow::x11_wm(display)
@@ -273,6 +277,7 @@ impl HostShadow {
         attrs: winit::window::WindowAttributes,
         corners: Corners,
         native_children: bool,
+        gtk: bool,
         el: &winit::event_loop::ActiveEventLoop,
     ) -> winit::window::WindowAttributes {
         #[cfg(all(target_os = "linux", feature = "host-shadow"))]
@@ -280,7 +285,7 @@ impl HostShadow {
             let mode = host_mode(
                 Mode::from_env(),
                 native_children,
-                x11_wm(native_children, el),
+                x11_wm(native_children, gtk, el),
             );
             crate::shadow::Shadow::prepare_corners(attrs, mode, corners, el)
         }
@@ -302,12 +307,13 @@ impl HostShadow {
         window: &winit::window::Window,
         corners: Corners,
         native_children: bool,
+        gtk: bool,
         min: (f32, f32),
         transparent: bool,
     ) -> HostShadow {
         #[cfg(all(target_os = "linux", feature = "host-shadow"))]
         {
-            let x11 = x11_wm(native_children, window);
+            let x11 = x11_wm(native_children, gtk, window);
             let mode = host_mode(Mode::from_env(), native_children, x11);
             let shadow = crate::shadow::Shadow::attach_corners(window, mode, corners);
             if let Some(s) = &shadow {

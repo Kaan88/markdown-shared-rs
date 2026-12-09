@@ -477,10 +477,13 @@ accessibility adapter yet.
   rounded corners). The host's shadow has run only in a headless nested KWin; the `shadow`
   module itself ran on KDE Plasma and sway; neither on GNOME. On Wayland's client route,
   maximized, tiled and fullscreen windows are square with no margin. On X11 the client route
-  runs only when forced (`MD_SHADOW=client`), and there the margin stays: a maximized or
-  fullscreen window is squared with its margin off screen, and a tiled one (which winit's X11
-  window does not report) keeps its round corners and draws its shadow over the neighbouring
-  tile. `MDSHARED_NO_SHADOW` or `MD_SHADOW=none` turns it off;
+  is taken under Auto only by a window with native children on a window manager that honours
+  `_GTK_FRAME_EXTENTS` and composites (see the GTK3 children below), and otherwise only when
+  forced (`MD_SHADOW=client`). There the margin stays when the window is maximized, tiled or
+  fullscreen: the corners are square, the margin is cleared to transparent and takes no input.
+  Tiling is read from `_NET_WM_STATE` and `_GTK_EDGE_CONSTRAINTS`; a window manager that sets
+  neither leaves a tile rounded with its shadow over the neighbour. `MDSHARED_NO_SHADOW` or
+  `MD_SHADOW=none` turns it off;
   `MDSHARED_SHADOW_LOG=1` prints the route taken.
 - On the client route, `App::raw`'s events and `Cx::window` are in surface coordinates (larger
   by the margin); everything the host itself gives you is in content coordinates.

@@ -310,7 +310,9 @@ the margin outside the resize band is ignored unless a button is held (moving on
 hands over directly stays in surface coordinates: `App::raw`'s events and `Cx::window()` (and so
 does an X11 window the application puts in the host's window itself, not through
 `Cx::place_child`). `mode` is `Mode::from_env()` (`MD_SHADOW`), except for a window with
-`Config::native_children` (`host_mode` in `host/margin.rs`, a tested table):
+`Config::native_children` (`host_mode` in `host/margin.rs`, a tested table). The X11 rows hold
+for a `host::run_gtk` window, the only one whose X11 children the host offsets; any other window
+with native children takes the Wayland row's answer (KWin's route, nothing on X11), as before:
 
 | Native children, session | `MD_SHADOW` unset (Auto) | `client` | `kwin` |
 |---|---|---|---|

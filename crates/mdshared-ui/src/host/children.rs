@@ -326,7 +326,7 @@ impl<T> Children<T> {
     #[cfg(all(target_os = "linux", feature = "host-gtk"))]
     pub(super) fn surface_changed(&mut self) {
         for child in &mut self.children {
-            child.frame.parent_changed();
+            child.frame.surface_moved();
         }
     }
 
@@ -470,7 +470,8 @@ impl<T> Children<T> {
             let Some(child) = self.children.get_mut(i) else {
                 continue;
             };
-            let was_visible = child.frame.applied.is_some_and(|p| p != Placement::Hidden);
+            let was_visible = child.frame.applied.is_some_and(|p| p != Placement::Hidden)
+                || std::mem::take(&mut child.frame.kept_visible);
             // A child whose strip was just written must not have its old pixels copied to
             // its new place: the strip is part of them.
             let copy = plan.reveal.copy_bits(i);
@@ -896,6 +897,49 @@ mod tests {
             None
         );
         children.apply_plan_with(plan, |_, _, _, _, _| panic!("no native move"));
+    }
+
+    #[cfg(all(target_os = "linux", feature = "host-gtk"))]
+    #[test]
+    fn a_surface_move_places_a_shown_child_again_without_showing_it_again() {
+        let mut children = Children::with_fakes(2);
+        let ids = children.ids();
+        let client = (100, 100);
+        let slot = Rect::new(20.0, 10.0, 30.0, 25.0);
+        children.place(ids[0], slot, Visibility::Shown).unwrap();
+        children.place(ids[1], slot, Visibility::Hidden).unwrap();
+        let plan = children.plan(1.0, client);
+        children.apply_plan_with(plan, |_, _, was_visible, _, _| {
+            assert!(!was_visible, "the first placement shows it");
+            true
+        });
+
+        // The margin, the content's size or the corners changed, twice before a frame.
+        children.surface_changed();
+        children.surface_changed();
+        let plan = children.plan(1.0, client);
+        assert_eq!(
+            plan.changes.len(),
+            1,
+            "the shown child is placed again, the hidden not"
+        );
+        children.apply_plan_with(plan, |_, placement, was_visible, _, _| {
+            assert_eq!(placement, shown(20, 10, 30, 25));
+            assert!(was_visible, "still mapped: no map, no set_visible(true)");
+            true
+        });
+
+        // Remembered once: a later placement of a child hidden meanwhile shows it again.
+        children.place(ids[0], slot, Visibility::Hidden).unwrap();
+        let plan = children.plan(1.0, client);
+        children.apply_plan_with(plan, |_, _, _, _, _| true);
+        children.surface_changed();
+        children.place(ids[0], slot, Visibility::Shown).unwrap();
+        let plan = children.plan(1.0, client);
+        children.apply_plan_with(plan, |_, _, was_visible, _, _| {
+            assert!(!was_visible);
+            true
+        });
     }
 
     fn at(x: i32, y: i32, width: i32, height: i32) -> DeviceBounds {

@@ -276,6 +276,9 @@ pub(crate) struct Frame {
     pending: Option<(Rect, Visibility, bool)>,
     last: Option<(Rect, Visibility)>,
     pub(crate) applied: Option<Placement>,
+    /// Shown when its placement was forgotten by [`Self::surface_moved`]: still mapped, so
+    /// placing it again must not map it or tell its adapter it was shown.
+    pub(crate) kept_visible: bool,
 }
 
 impl Frame {
@@ -300,6 +303,15 @@ impl Frame {
             self.applied = None;
         }
         self.rescale();
+    }
+
+    /// X11: the surface moved under the child (the shadow's margin, the content's size or its
+    /// corners changed). As [`Self::parent_changed`], but a child that was shown is remembered
+    /// as shown ([`Self::kept_visible`]), so the next placement only moves and cuts it.
+    #[cfg(all(target_os = "linux", feature = "host-gtk"))]
+    pub(crate) fn surface_moved(&mut self) {
+        self.kept_visible |= self.applied.is_some_and(|p| p != Placement::Hidden);
+        self.parent_changed();
     }
 
     pub(crate) fn take_submission(
