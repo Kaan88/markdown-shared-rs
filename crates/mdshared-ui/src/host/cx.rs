@@ -38,6 +38,8 @@ pub(super) struct Shared {
     /// The shadow's margin between the surface and the content, device px (0: none), as of the
     /// last read of the window.
     pub(super) margin: u32,
+    /// The shadow's client route says the window is maximized, tiled or fullscreen.
+    pub(super) tiled: bool,
     pub(super) focused: bool,
     pub(super) maximized: bool,
     pub(super) vis: Visibility,
@@ -284,6 +286,18 @@ impl<M: 'static> Cx<'_, M> {
     /// exactly. As of the last resize or change of scale.
     pub fn margin(&self) -> f32 {
         super::margin::Inset { m: self.st.margin }.logical(self.st.scale)
+    }
+
+    /// Whether the window manager holds the window to a size of its own: maximized, tiled
+    /// (snapped to a screen edge or corner) or fullscreen, as far as the host can tell. An
+    /// application that remembers its window's size keeps only a size from a window that is none
+    /// of these. winit tells maximized and fullscreen apart but not tiled; this does, on Linux
+    /// with `host-shadow` and `client-margin` while the client-drawn shadow is in force (on Wayland
+    /// a margin of 0, on X11 the window manager's `_NET_WM_STATE` and `_GTK_EDGE_CONSTRAINTS`).
+    /// Elsewhere (Windows, macOS, KWin's route, no shadow) it is false: there the host cannot
+    /// tell, so check `maximized` and `fullscreen` too. As of the last resize or change of scale.
+    pub fn tiled(&self) -> bool {
+        self.st.tiled
     }
 
     /// The content's rectangle on the desktop, physical screen px (as `place::outer` and
