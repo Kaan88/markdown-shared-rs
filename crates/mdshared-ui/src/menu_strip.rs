@@ -67,7 +67,9 @@
 //! the palette's `hover`, the text in `text`. It draws no background; the bar stands on
 //! whatever the application drew under it. [`StripLook`] holds the sizes. [`draw_menus`] draws
 //! the open menu and its submenus in the [`menu::Look`](crate::menu::Look) given to
-//! [`MenuStrip::with_menu_look`], over everything else.
+//! [`MenuStrip::with_menu_look`], over everything else. With [`MenuStrip::joined`] the open
+//! title is drawn as a tab of its menu, one shape with it, and a look with
+//! [`glass`](crate::menu::Look::glass) frosts the menus (and that tab).
 //!
 //! Deliberately not here: the Mac's system bar (`menu_bar`); the commands and their shortcuts
 //! (the application's table, [`commands`](crate::commands); the shortcut text of an item is
@@ -87,7 +89,6 @@ use crate::keys::{KeyName, MAC, Mods};
 use crate::menu::{self, access_key_of, parse_access, same_letter};
 use crate::popup::PointerOutcome;
 use crate::submenu::{self, Cascade, MarkedNode, Node};
-use crate::theme::Palette;
 
 /// The height the bar is drawn for: the rectangle an application usually gives
 /// [`MenuStrip::layout`] is this high. A lower one squeezes the titles' fills to its height.
@@ -258,6 +259,8 @@ pub struct MenuStrip<T> {
     armed: bool,
     /// The Alt key reaches the bar ([`MenuStrip::set_alt_keys`]); on by default.
     alt_keys: bool,
+    /// The open title is drawn as a tab of its menu ([`MenuStrip::joined`]); off by default.
+    joined: bool,
 }
 
 impl<T: Clone> MenuStrip<T> {
@@ -280,6 +283,7 @@ impl<T: Clone> MenuStrip<T> {
             alt_down: false,
             armed: false,
             alt_keys: true,
+            joined: false,
         }
     }
 
@@ -927,75 +931,9 @@ fn anchor_of(bar: Rect, title: Rect) -> Rect {
     Rect::new(title.x, bar.y, title.w, bar.h)
 }
 
-/// Draws the titles of `strip` as last laid out ([`MenuStrip::layout`]), cut off at the bar's
-/// edges: a rounded fill of the palette's `hover` behind the hovered title, the lit one and
-/// the open one, the text in `text`, and the access key underlined while
-/// [`MenuStrip::access_visible`] says so. Under [`MenuStrip::set_high_contrast`] the lit or
-/// open title is filled with `accent` and written in `on_accent`. No background is drawn. A
-/// strip not laid out draws nothing.
-pub fn draw_bar<T: Clone>(p: &mut Painter, pal: &Palette, strip: &MenuStrip<T>) {
-    if strip.bar.w <= 0.0 || strip.bar.h <= 0.0 {
-        return;
-    }
-    let look = strip.look;
-    let old = p.clip(strip.bar);
-    for (i, menu) in strip.menus.iter().enumerate() {
-        let r = strip.title_rect(i);
-        let lit = strip.lit() == Some(i);
-        let strong = lit && strip.high_contrast;
-        if lit || strip.hover == Some(i) {
-            let fill = if strong { pal.accent } else { pal.hover };
-            if look.radius > 0.0 {
-                p.rbox(r, look.radius, fill);
-            } else {
-                p.fill(r, fill);
-            }
-        }
-        let ink = if strong { pal.on_accent } else { pal.text };
-        let parsed = parse_access(&menu.title);
-        let x = r.x + look.pad;
-        p.text(
-            Face::Ui,
-            look.text,
-            x,
-            r.cy(),
-            &parsed.text,
-            ink,
-            f32::INFINITY,
-        );
-        if let Some(key) = parsed.key.filter(|_| strip.access_visible()) {
-            p.underline_range(Face::Ui, look.text, x, r.cy(), &parsed.text, key, ink);
-        }
-    }
-    p.restore(old);
-}
-
-/// Places the open menu of `strip` and its submenus inside `area` and draws them
-/// ([`Cascade::draw_in`]); nothing when no menu is open. Call it after everything the menu
-/// must cover. `area` is the part of the window a menu may use, usually the whole window: a
-/// menu that would cross its bottom opens above the bar and one that would cross its right
-/// edge lines up with its title's right edge instead.
-///
-/// Nothing is drawn outside `area`, the menus' shadows included: the draw is clipped to it
-/// (within whatever clip the painter already had, which comes back afterwards). With the whole
-/// window as `area` that cuts nothing; with a smaller one a shadow that would reach past its
-/// edge is cut there. An `area` that is not finite or has no size is not clipped to, and the
-/// menus are placed as [`Cascade::draw_in`] places them then.
-pub fn draw_menus<T: Clone>(p: &mut Painter, pal: &Palette, strip: &mut MenuStrip<T>, area: Rect) {
-    let Some(c) = &mut strip.cascade else {
-        return;
-    };
-    let finite = [area.x, area.y, area.w, area.h]
-        .iter()
-        .all(|v| v.is_finite());
-    if finite && area.w > 0.0 && area.h > 0.0 {
-        let old = p.clip(area);
-        c.draw_in(p, pal, area);
-        p.restore(old);
-    } else {
-        c.draw_in(p, pal, area);
-    }
-}
+#[path = "menu_strip_draw.rs"]
+mod draw;
+pub use draw::{draw_bar, draw_menus};
 
 #[cfg(test)]
 #[path = "menu_strip_tests.rs"]
@@ -1008,3 +946,7 @@ mod pointer_tests;
 #[cfg(test)]
 #[path = "menu_strip_draw_tests.rs"]
 mod draw_tests;
+
+#[cfg(test)]
+#[path = "menu_strip_joined_tests.rs"]
+mod joined_tests;
