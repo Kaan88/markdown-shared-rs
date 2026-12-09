@@ -4,7 +4,10 @@
 //! invalid viewports, and a dialog that ignores the option.
 
 use super::inline_tests::{PAGE, WIDE, drawn, laid, rows, toggle_groups};
-use super::{Form, Outcome, Row, RowControls, THEME_CARD_H, ThemeCard, ThemePreview};
+use super::{
+    Form, INLINE_TWO_COLUMNS_MIN_W, Look, Outcome, Row, RowControls, Slot, THEME_CARD_H, ThemeCard,
+    ThemePreview,
+};
 use crate::gfx::{Gfx, Painter, Rect};
 use crate::keys::Mods;
 use crate::theme::{DARK, LIGHT};
@@ -62,7 +65,7 @@ fn open(f: &mut Form, kind: Kind) -> Rect {
         Kind::More => {
             assert!(f.open_more(22));
             let i = row_of(f, 22);
-            (i, f.slot_rect(i, super::Slot::More))
+            (i, f.slot_rect(i, Slot::More))
         }
     };
     assert!(
@@ -92,6 +95,10 @@ fn a_menu_closes_when_widening_moves_its_control_above_the_viewport() {
         assert!(f.scroll() > 0.0);
         laid(&mut f, SHORT);
         let control = open(&mut f, kind);
+        // Typing into the combo shows the focus, which a new split brings back into view
+        // (`the_focused_row_is_brought_into_view_when_the_split_changes`); here the layout
+        // is to move the control away.
+        f.focus_visible = false;
         assert!(inside(control, SHORT), "{kind:?}");
         laid(&mut f, SHORT);
         assert!(
@@ -123,6 +130,10 @@ fn a_menu_closes_when_narrowing_moves_its_control_below_the_viewport() {
         laid(&mut f, SHORT_WIDE);
         assert_eq!(f.scroll(), 0.0);
         let control = open(&mut f, kind);
+        // Typing into the combo shows the focus, which a new split brings back into view
+        // (`the_focused_row_is_brought_into_view_when_the_split_changes`); here the layout
+        // is to move the control away.
+        f.focus_visible = false;
         assert!(inside(control, SHORT_WIDE), "{kind:?}");
         laid(&mut f, SHORT_WIDE);
         assert!(f.menu.is_some(), "{kind:?}");
@@ -153,9 +164,227 @@ fn a_menu_whose_control_is_partly_in_view_stays_open_and_follows_it() {
     assert!(field.y < SHORT.y && field.bottom() > SHORT.y);
     assert!(f.menu.is_some());
     let menu = menu_rect(&f).unwrap();
-    // Hung from the field where it is now, pushed up only to fit.
-    assert!(menu.y <= field.bottom() + 4.0);
+    // The menu does not fit under the field in so low a viewport, so it is pushed up to end
+    // the viewport's 4 px margin above its bottom.
+    assert!(field.bottom() + 4.0 + menu.h > SHORT.bottom() - 4.0);
+    assert_eq!(menu.bottom(), SHORT.bottom() - 4.0);
     assert!(inside(menu, SHORT));
+}
+
+#[test]
+fn a_menu_that_fits_under_its_partly_hidden_control_hangs_exactly_4_px_below_it() {
+    let mut f = menus();
+    const TALL: Rect = Rect::new(20.0, 10.0, 800.0, 130.0);
+    laid(&mut f, TALL);
+    let i = row_of(&f, 20);
+    f.scroll = f.control_rect(i).y - TALL.y - 20.0;
+    laid(&mut f, TALL);
+    open(&mut f, Kind::Choice);
+    let field = f.control_rect(i);
+    f.scroll += field.y - TALL.y + field.h / 2.0;
+    laid(&mut f, TALL);
+    let field = f.control_rect(i);
+    assert!(field.y < TALL.y && field.bottom() > TALL.y);
+    let menu = menu_rect(&f).unwrap();
+    assert!(field.bottom() + 4.0 + menu.h <= TALL.bottom() - 4.0);
+    assert_eq!(menu.y, field.bottom() + 4.0);
+}
+
+/// Two groups of six toggles, ids 1 to 12, on a page `SHORT` high.
+fn focus_form() -> Form {
+    toggle_groups(&[6, 6])
+}
+
+#[test]
+fn the_focused_row_is_brought_into_view_when_the_split_changes() {
+    for id in 1..=12u32 {
+        for (from, to) in [(SHORT, SHORT_WIDE), (SHORT_WIDE, SHORT)] {
+            let mut f = focus_form();
+            laid(&mut f, from);
+            let i = row_of(&f, id);
+            f.focus = Some(i);
+            f.focus_visible = true;
+            f.reveal_focus();
+            laid(&mut f, from);
+            assert!(inside(f.rect_of_row(i), from), "{id} {from:?}");
+            laid(&mut f, to);
+            assert!(inside(f.rect_of_row(i), to), "{id}: {from:?} to {to:?}");
+        }
+    }
+    // A focus not shown leaves the scroll to the clamp alone.
+    let mut f = focus_form();
+    laid(&mut f, SHORT_WIDE);
+    f.focus = Some(row_of(&f, 12));
+    f.reveal_focus();
+    let at = f.scroll();
+    laid(&mut f, SHORT);
+    assert_eq!(f.scroll(), at);
+}
+
+#[test]
+fn column_rects_give_both_columns_or_the_one() {
+    let mut f = toggle_groups(&[2, 2]);
+    laid(&mut f, WIDE);
+    let (left, right) = f.column_rects();
+    assert_eq!(left, f.column_rect());
+    assert_eq!(left, Rect::new(WIDE.x, WIDE.y, 510.0, WIDE.h));
+    assert_eq!(
+        right,
+        Some(Rect::new(WIDE.x + 532.0, WIDE.y, 510.0, WIDE.h))
+    );
+    assert_eq!(f.group_rect(1).x, right.unwrap().x);
+    // Narrow: one column, the whole page.
+    let narrow = Rect { w: 800.0, ..WIDE };
+    laid(&mut f, narrow);
+    assert_eq!(f.column_rects(), (narrow, None));
+    // A dialog has none.
+    let mut d = Form::new("Settings", rows()).with_two_columns();
+    drawn(&mut d, &LIGHT, LIGHT.page, 1.0, PAGE);
+    assert_eq!(d.column_rects(), (Rect::default(), None));
+}
+
+/// A choice of four short options: segments 254 to 330 px wide.
+fn four_options() -> Form {
+    let mut rows = vec![
+        Row::header("A"),
+        Row::choice(
+            1,
+            "Startup view",
+            &["Automatic", "Shown", "Hidden", "Ask"],
+            0,
+        ),
+    ];
+    rows.push(Row::header("B"));
+    rows.push(Row::toggle(2, "Other", false));
+    Form::new("", rows).inline(WIDE.w).with_two_columns()
+}
+
+#[test]
+fn a_choice_at_the_least_two_column_width_leaves_its_label_120_px() {
+    let mut f = four_options();
+    let narrowest = Rect {
+        w: INLINE_TWO_COLUMNS_MIN_W,
+        ..WIDE
+    };
+    for page in [narrowest, WIDE, Rect { w: 800.0, ..WIDE }] {
+        laid(&mut f, page);
+        laid(&mut f, page);
+        let row = f.rect_of_row(1);
+        let control = f.control_rect(1);
+        let label_room = control.x - (row.x + 14.0) - 12.0;
+        match (&f.looks[1], page.w) {
+            (Look::Segmented(ws), _) => {
+                let total: f32 = ws.iter().sum();
+                assert!(total > 254.0 && total <= 330.0, "{total}");
+                assert_ne!(
+                    page.w, INLINE_TWO_COLUMNS_MIN_W,
+                    "segments in a 420 px column"
+                );
+            }
+            (Look::Dropdown(_), w) => assert_eq!(w, INLINE_TWO_COLUMNS_MIN_W),
+            _ => panic!("neither segments nor a drop-down"),
+        }
+        assert!(label_room >= 120.0, "{}: {label_room}", page.w);
+    }
+    // Forced segments stay segments.
+    let mut f = four_options();
+    f.show_as_segments(1);
+    laid(&mut f, narrowest);
+    laid(&mut f, narrowest);
+    assert!(matches!(f.looks[1], Look::Segmented(_)));
+}
+
+#[test]
+fn one_group_left_on_a_wide_page_keeps_one_columns_width_and_sizes() {
+    let mut f = toggle_groups(&[2, 2]);
+    laid(&mut f, WIDE);
+    let row_h = f.rect_of_row(1).h;
+    f.set_rows(groups(&[2]));
+    laid(&mut f, WIDE);
+    assert_eq!(f.column_rects(), (Rect { w: 510.0, ..WIDE }, None));
+    assert_eq!(f.group_rect(0).w, 510.0);
+    assert_eq!(f.rect_of_row(1).h, row_h);
+    // A press beside the column is nothing.
+    let r = f.rect_of_row(1);
+    assert_eq!(
+        f.press(WIDE.x + 700.0, r.cy(), Mods::default(), 1),
+        Outcome::None
+    );
+    // Narrower than two columns: the usual column, as wide as the page.
+    let narrow = Rect { w: 800.0, ..WIDE };
+    laid(&mut f, narrow);
+    assert_eq!(f.column_rect(), narrow);
+}
+
+/// A first group of eight toggles, then a group with a colour, swatches and a row with
+/// controls: the second group stands in the right column.
+fn right_controls() -> Form {
+    let mut rows = vec![Row::header("Left")];
+    rows.extend((1..=8).map(|id| Row::toggle(id, format!("Option {id}"), false)));
+    rows.extend([
+        Row::header("Right"),
+        Row::text(20, "Accent", "#3366cc"),
+        Row::choice(21, "Tint", &["Red", "Green", "Blue"], 0),
+        Row::action(22, "Backups", "Open"),
+    ]);
+    let mut f = Form::new("", rows).inline(WIDE.w).with_two_columns();
+    assert!(f.show_as_colour(20));
+    assert!(f.show_as_swatches(21, vec![[200, 0, 0], [0, 160, 0], [0, 0, 200]]));
+    f.show_with_controls(22, RowControls::new().more(&["Make primary", "Remove"]));
+    f
+}
+
+fn within(r: Rect, outer: Rect) -> bool {
+    r.w > 0.0
+        && r.x >= outer.x
+        && r.right() <= outer.right()
+        && r.y >= outer.y
+        && r.bottom() <= outer.bottom()
+}
+
+#[test]
+fn the_colour_picker_opens_under_its_row_in_the_right_column() {
+    let mut f = right_controls();
+    laid(&mut f, WIDE);
+    let right = f.column_rects().1.unwrap();
+    let i = row_of(&f, 20);
+    let s = f.swatch_rect(i);
+    assert!(within(s, right));
+    f.press(s.cx(), s.cy(), Mods::default(), 1);
+    f.release(s.cx(), s.cy());
+    assert_eq!(f.colour_open(), Some(20));
+    laid(&mut f, WIDE);
+    let card = f.picker_rect();
+    assert!(card.w > 200.0 && card.h > 200.0);
+    assert!(card.y >= f.control_rect(i).bottom(), "under its row");
+    assert!(within(card, WIDE), "{card:?}");
+}
+
+#[test]
+fn slots_and_swatches_of_the_right_column_are_where_a_press_finds_them() {
+    let mut f = right_controls();
+    laid(&mut f, WIDE);
+    let right = f.column_rects().1.unwrap();
+    let swatches = row_of(&f, 21);
+    let control = f.control_rect(swatches);
+    for k in 0..3 {
+        let o = f.option_rect(swatches, k);
+        assert!(within(o, right) && within(o, control), "{k}: {o:?}");
+    }
+    assert_eq!(f.option_rect(swatches, 3), Rect::default());
+    let o = f.option_rect(swatches, 2);
+    f.press(o.cx(), o.cy(), Mods::default(), 1);
+    assert!(matches!(
+        f.release(o.cx(), o.cy()),
+        Outcome::Changed { id: 21, .. }
+    ));
+    let action = row_of(&f, 22);
+    let more = f.slot_rect(action, Slot::More);
+    assert!(within(more, right), "{more:?}");
+    assert!(more.right() <= f.rect_of_row(action).right() - 14.0);
+    f.press(more.cx(), more.cy(), Mods::default(), 1);
+    f.release(more.cx(), more.cy());
+    assert!(matches!(&f.menu, Some((k, _)) if *k == action));
 }
 
 #[test]
@@ -247,11 +476,11 @@ fn new_rows_that_add_or_remove_a_group_split_again() {
     assert_eq!(f.group_rect(2).x, WIDE.x + 532.0);
     assert_eq!(f.group_rect(2).y, f.group_rect(0).y);
     assert_eq!(f.content, 255.0);
-    // One group is one column, as wide as the page.
+    // One group is one column, as wide as one of two.
     f.set_rows(groups(&[2]));
     laid(&mut f, WIDE);
-    assert_eq!(f.column_rect(), WIDE);
-    assert_eq!(f.group_rect(0).w, WIDE.w);
+    assert_eq!(f.column_rect(), Rect { w: 510.0, ..WIDE });
+    assert_eq!(f.group_rect(0).w, 510.0);
     assert_eq!(f.group_rect(1), Rect::default());
     f.set_rows(groups(&[2, 2]));
     laid(&mut f, WIDE);

@@ -611,6 +611,9 @@ pub struct Form {
     /// Inline: the first column, where the second starts in the rows, and each card's rows.
     column: Rect,
     inline_split: Option<usize>,
+    /// Inline with two columns asked for and room for them: the compact rows and one column's
+    /// width, split or not ([`Form::with_two_columns`]).
+    inline_compact: bool,
     inline_cards: Vec<(usize, usize)>,
 }
 
@@ -691,6 +694,7 @@ impl Form {
             stops_text: Vec::new(),
             column: Rect::default(),
             inline_split: None,
+            inline_compact: false,
             inline_cards: Vec::new(),
         };
         f.set_rows(rows);
@@ -1125,8 +1129,12 @@ impl Form {
                     .map(|o| (p.measure(Face::Ui, 13.0, o) + 26.0).ceil().max(54.0))
                     .collect();
                 let total: f32 = widths.iter().sum();
+                // In two columns the segments must leave the label its room in the column.
+                let most = self.two_column_w().map_or(330.0, |w| {
+                    (w - inline::TWO_COLUMN_SEGMENTS_SPARE).min(330.0)
+                });
                 if self.is_forced_segments(i)
-                    || (options.len() <= 4 && total <= 330.0 && !self.is_forced_dropdown(i))
+                    || (options.len() <= 4 && total <= most && !self.is_forced_dropdown(i))
                 {
                     Look::Segmented(widths)
                 } else {

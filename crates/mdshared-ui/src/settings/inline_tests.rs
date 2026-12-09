@@ -684,8 +684,9 @@ fn invalid_viewports_draw_nothing_and_empty_groups_do_not_make_an_empty_column()
     for counts in [&[][..], &[0], &[0, 0], &[1], &[0, 1, 0]] {
         let mut f = toggle_groups(counts);
         laid(&mut f, WIDE);
-        assert_eq!(f.column_rect(), WIDE);
-        assert_eq!(f.group_rect(0).w, if counts == [1] { WIDE.w } else { 0.0 });
+        // Room for two columns: one column's width even with no split.
+        assert_eq!(f.column_rect(), Rect { w: 510.0, ..WIDE });
+        assert_eq!(f.group_rect(0).w, if counts == [1] { 510.0 } else { 0.0 });
     }
     let mut f = toggle_groups(&[0, 1, 0, 1, 0]);
     laid(&mut f, WIDE);

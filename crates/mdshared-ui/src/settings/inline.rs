@@ -18,7 +18,18 @@
 //! With [`Form::with_two_columns`], the given width covers both columns. The groups stay in
 //! order, down the left and then down the right, and the columns scroll together. The form
 //! measures the groups at the current column width, then breaks between the two groups that
-//! leave the column heights closest. A narrow page uses the usual single column.
+//! leave the column heights closest. A narrow page uses the usual single column. Both columns
+//! share one scroll offset: the taller column sets its range, so the shorter one scrolls out
+//! of view before the taller one ends.
+//!
+//! Two columns are a little denser than the single column: groups 14 px apart instead of 16, a
+//! gutter of 22 px between the columns, rows with 4 px of room above and below and at least 38
+//! px high, headings at 13.5 px and their descriptions at 11.5 px, both 2 px further in. A
+//! choice is drawn as segments only when they leave its label at least 120 px of the column
+//! (a 420 px column takes segments up to 254 px wide), else as a drop-down. When the page has
+//! room for two columns but fewer than two groups hold rows (a search that leaves one), the
+//! rows keep one column's width and these sizes at the left of the page, so the cards do not
+//! double in width while the user filters.
 //!
 //! Everything else is the form's: the same rows, keys, values and outcomes; only the geometry
 //! and the drawing are the page's. Escape closes an open dropdown and is otherwise
@@ -32,7 +43,9 @@
 //! - a hover fill on the rows (the page's cards have none; the controls show their own hover);
 //! - the category list (an application with a page has its own list of pages);
 //! - a page width chosen by the form: the caller's width is held to the rectangle;
-//! - bottom padding: the caller's rectangle sets where the page ends.
+//! - bottom padding: the caller's rectangle sets where the page ends;
+//! - a scroll offset for each column: the columns scroll together;
+//! - a split chosen by the caller: the form picks it from the heights it measures.
 
 use super::{Form, Row};
 use crate::gfx::{Face, Painter, Rect, Rgb};
@@ -59,6 +72,13 @@ const COLUMN_GAP: f32 = 22.0;
 const TWO_COLUMN_GROUP_GAP: f32 = 14.0;
 const TWO_COLUMN_ROW_PAD_Y: f32 = 4.0;
 const TWO_COLUMN_ROW_H: f32 = 38.0;
+/// The least room a label keeps beside a segmented control in two columns.
+const TWO_COLUMN_LABEL_ROOM: f32 = 120.0;
+/// How much of a column a segmented control may not take in two columns: the card's edges
+/// (2), the row's sides (2 * 14), the segments' frame (4), the gap after the label (12) and the
+/// label's room. A 420 px column leaves 254 px of segments, a 510 px column the usual 330.
+pub(super) const TWO_COLUMN_SEGMENTS_SPARE: f32 =
+    2.0 + 2.0 * INLINE_ROW_PAD_X + 4.0 + 12.0 + TWO_COLUMN_LABEL_ROOM;
 
 /// The line of the heading, and that of its description.
 const HEADING_LINE: f32 = 19.0;
@@ -97,8 +117,9 @@ impl Form {
 
     /// Fits an [inline form](Self::inline) into two equal columns. Pass the combined width
     /// including the 22 logical px gutter to `inline`. The viewport can reduce it on every layout.
-    /// Below [`INLINE_TWO_COLUMNS_MIN_W`], or with fewer than two groups containing rows, the
-    /// form uses its usual single column. Rows before the first heading count as a group.
+    /// Below [`INLINE_TWO_COLUMNS_MIN_W`] the form uses its usual single column. With fewer than
+    /// two groups containing rows on a page wide enough, the rows stand in the left column alone,
+    /// at one column's width. Rows before the first heading count as a group.
     ///
     /// A group stays together. The split minimizes the difference in column heights, including
     /// the headings and the space between cards. On a tie the left column takes fewer groups.
@@ -119,6 +140,29 @@ impl Form {
     /// the left column when there are two. Empty for a dialog.
     pub fn column_rect(&self) -> Rect {
         self.column
+    }
+
+    /// Both columns of an inline form as last laid out, each as tall as its viewport: the left
+    /// one (the same as [`column_rect`](Self::column_rect)) and the right one, `None` when the
+    /// rows were not split (a form without [`with_two_columns`](Self::with_two_columns), a page
+    /// narrower than [`INLINE_TWO_COLUMNS_MIN_W`], fewer than two groups with rows). An
+    /// application that clips or hit-tests by column uses this; [`body_rect`](Self::body_rect)
+    /// is the whole viewport. Both empty for a dialog.
+    pub fn column_rects(&self) -> (Rect, Option<Rect>) {
+        let right = self.inline_split.map(|split| self.inline_column_of(split));
+        (self.column, right)
+    }
+
+    /// One column's width when the next layout has two columns' room: an inline form with
+    /// [`with_two_columns`](Self::with_two_columns) whose page (the last window given) is at
+    /// least [`INLINE_TWO_COLUMNS_MIN_W`] wide. `None` otherwise.
+    pub(super) fn two_column_w(&self) -> Option<f32> {
+        let window = self.window;
+        if !self.inline_two_columns || !window.w.is_finite() {
+            return None;
+        }
+        let w = self.inline?.min(window.w);
+        (w >= INLINE_TWO_COLUMNS_MIN_W).then(|| (w - COLUMN_GAP) / 2.0)
     }
 
     /// Gives the group headed `heading` ([`Row::Header`] with that text) a line of description
@@ -271,12 +315,16 @@ impl Form {
             .unwrap_or(INLINE_COLUMN_W)
             .min(window.w)
             .max(0.0);
-        let candidates = if self.inline_two_columns && w >= INLINE_TWO_COLUMNS_MIN_W {
+        // With room for two columns the page keeps one column's width and the compact rows
+        // even when fewer than two groups have rows (a search that leaves one), so the cards
+        // do not double in width while the user filters.
+        let two_columns = self.inline_two_columns && w >= INLINE_TWO_COLUMNS_MIN_W;
+        let candidates = if two_columns {
             self.inline_split_candidates()
         } else {
             Vec::new()
         };
-        let two_columns = !candidates.is_empty();
+        let before = (self.laid, self.inline_split, self.inline_compact);
         let (w, group_gap) = if two_columns {
             ((w - COLUMN_GAP) / 2.0, TWO_COLUMN_GROUP_GAP)
         } else {
@@ -327,6 +375,7 @@ impl Form {
             self.inline_cards.push((first, self.rows.len() - 1));
             y += 1.0;
         }
+        self.inline_compact = two_columns;
         self.inline_split = closest_split(&self.offs, y, group_gap, &candidates);
         self.content = if let Some(i) = self.inline_split {
             let start = self.offs[i].0;
@@ -339,6 +388,15 @@ impl Form {
         };
         self.laid = true;
         self.scroll = self.scroll.clamp(0.0, self.max_scroll()).round();
+        // A new split (or none) moves the rows between the columns and up or down; the focused
+        // row is brought back into view, as a key would.
+        if self.inline_two_columns
+            && self.focus_visible
+            && before.0
+            && (before.1, before.2) != (self.inline_split, self.inline_compact)
+        {
+            self.reveal_focus();
+        }
         if let Some(c) = self.pending_jump.take() {
             self.jump_to_category(c);
         }
@@ -399,7 +457,7 @@ impl Form {
         let Some(Row::Header(text)) = self.rows.get(i) else {
             return;
         };
-        let (size, inset, description_size) = if self.inline_split.is_some() {
+        let (size, inset, description_size) = if self.inline_compact {
             (13.5, self.heading_inset() + 2.0, 11.5)
         } else {
             (14.0, self.heading_inset(), 12.0)
