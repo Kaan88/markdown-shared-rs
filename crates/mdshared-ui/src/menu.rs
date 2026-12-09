@@ -648,6 +648,27 @@ impl<T: Clone> Menu<T> {
         self
     }
 
+    /// Moves a settings menu with its control after the page is laid out again.
+    pub(crate) fn follow_control(&mut self, control: Rect, gap: f32) {
+        let x = if self.align_right {
+            control.right()
+        } else {
+            control.x
+        };
+        self.anchor = (x, control.bottom() + gap);
+        match &mut self.around {
+            Some(Around::Below(rect)) => *rect = control,
+            Some(Around::Clear(rect)) => {
+                *rect = Rect {
+                    y: control.y - gap,
+                    h: control.h + 2.0 * gap,
+                    ..control
+                };
+            }
+            _ => {}
+        }
+    }
+
     /// Places the menu beside `item` as a submenu: `item` is the row that opens it, as wide as
     /// its menu ([`Menu::rect`]'s `x` and `w`, the row's `y` and `h`). The menu goes to the
     /// right of it with its first row level with the item, or to the left first when `leftward`
