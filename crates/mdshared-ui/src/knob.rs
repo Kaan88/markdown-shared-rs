@@ -228,6 +228,10 @@ impl Knob {
 
     /// Lets go of the knob. Returns whether it was in hand, which is the moment a double click
     /// has finished or a drag is reported.
+    ///
+    /// For a press the window lost, call this by hand in the application's one let-go function,
+    /// beside [`press::let_go_all`](crate::press::let_go_all): it is not a
+    /// [`press::LetGo`](crate::press::LetGo), because its answer is the moment to report the drag.
     pub fn release(&mut self) -> bool {
         self.anchor.take().is_some()
     }
@@ -454,6 +458,10 @@ impl Fader {
     }
 
     /// Lets go of the cap. Returns whether it was in hand.
+    ///
+    /// For a press the window lost, call this by hand in the application's one let-go function,
+    /// beside [`press::let_go_all`](crate::press::let_go_all): it is not a
+    /// [`press::LetGo`](crate::press::LetGo), because its answer is the moment to report the drag.
     pub fn release(&mut self) -> bool {
         self.anchor = None;
         self.slider.release()

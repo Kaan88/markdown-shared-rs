@@ -82,6 +82,15 @@ pub struct Pointer {
     deadline: Option<Instant>,
 }
 
+/// Lets go of a press the window lost: [`cancel`](Self::cancel).
+impl crate::press::LetGo for Pointer {
+    fn let_go(&mut self) -> bool {
+        let held = self.held.is_some();
+        self.cancel();
+        held
+    }
+}
+
 impl Pointer {
     /// Uses the platform's double-click settings (or its fallback) at the given device scale.
     /// Construct again when the scale or settings change.
@@ -282,6 +291,11 @@ impl Pointer {
     }
 
     /// Ends the drag and breaks the click sequence, for example on lost focus or right click.
+    ///
+    /// One call lets go of every such widget: this is the widget's
+    /// [`press::LetGo`](crate::press::LetGo), for the list an application gives
+    /// [`press::let_go_all`](crate::press::let_go_all) on a lost press, a lost keyboard and a
+    /// change of scale.
     pub fn cancel(&mut self) {
         self.release();
         self.clicks.reset();

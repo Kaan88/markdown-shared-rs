@@ -586,3 +586,18 @@ fn a_release_on_another_row_than_the_press_moves_the_highlight_and_asks_for_a_fr
     press(&mut d, b);
     assert_eq!(release(&mut d, b), InputOutcome::Chosen(2));
 }
+
+#[test]
+fn a_scale_change_keeps_the_held_press_so_the_application_lets_it_go_by_hand() {
+    // The router handles `Focus(false)` and `PressLost`, not `Scale`: the press survives it and
+    // the application's own let-go list (`press::let_go_all`) is what drops it.
+    let mut d = sizes();
+    press(&mut d, centre());
+    assert_eq!(
+        send(&mut d, true, Event::Scale(1.5)),
+        (InputOutcome::Unused, false)
+    );
+    assert!(d.pressed(), "the router left the press held");
+    assert!(crate::press::LetGo::let_go(&mut d));
+    assert!(!d.pressed());
+}

@@ -506,3 +506,23 @@ fn a_press_held_on_the_button_does_not_reopen_the_menu_the_keys_opened_and_close
         "the click was given up when the keys opened it"
     );
 }
+
+#[test]
+fn a_scale_change_keeps_the_held_press_so_the_application_lets_it_go_by_hand() {
+    // The router handles `Focus(false)` and `PressLost`, not `Scale`: the application lets the
+    // button go by hand on a change of scale.
+    let mut rig = Rig::new();
+    rig.press((R.cx(), R.cy()));
+    assert_eq!(
+        rig.send(true, Event::Scale(1.5)),
+        (InputOutcome::Unused, false)
+    );
+    let lost = Event::PressLost {
+        button: Button::Left,
+    };
+    assert_eq!(
+        rig.send(true, lost),
+        (InputOutcome::Unused, true),
+        "the press was still held after the scale change"
+    );
+}

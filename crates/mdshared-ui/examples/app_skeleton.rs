@@ -19,8 +19,10 @@
 //!   take it off (it is the window's one stop), Enter or Space presses it (a held key presses it
 //!   once), and the focus ring shows where the keyboard is. The pointer, the keys and an
 //!   assistive technology's Click all go through one function, `press_count`;
-//! - a press is remembered until its release, and given up on [`Event::PressLost`] (the window
-//!   lost the keyboard in the middle of it) without acting;
+//! - a press is remembered until its release ([`press::Armed`]), and every press the window
+//!   holds is given up in one function, `let_go`, on [`Event::PressLost`] (the window lost the
+//!   keyboard in the middle of it), `Focus(false)` and `Scale` ([`press::is_lost`]) without
+//!   acting;
 //! - the light or dark palette is read at start and follows the system: [`Event::Theme`] where
 //!   winit reports a change, and `platform::watch_system_dark` (the settings portal on Linux,
 //!   where winit reports none) through a message;
@@ -50,6 +52,7 @@ use mdshared_ui::controls::button::{self, Kind, Look};
 use mdshared_ui::gfx::{Face, Painter, Rect};
 use mdshared_ui::host::{self, App, Button, Config, Cx, Event};
 use mdshared_ui::keys::KeyName;
+use mdshared_ui::press::{self, Armed};
 use mdshared_ui::theme::{DARK, LIGHT, Palette};
 use mdshared_ui::window;
 
@@ -98,8 +101,8 @@ struct Skeleton {
     pal: Palette,
     hover: Option<Target>,
     /// The target of the left press now held: acted on at its release, if the release lands
-    /// on it, and dropped on `PressLost`.
-    pressed: Option<Target>,
+    /// on it, and dropped by `let_go`.
+    pressed: Armed<Target>,
     /// The keyboard is on the push button: Tab put it there, or a reader's Focus did.
     count_focused: bool,
     clicks: u32,
@@ -134,6 +137,17 @@ impl Skeleton {
             Some(Target::Caption(b)) => cx.request_redraw(caption(w, b)),
             Some(Target::Count) => cx.request_redraw(count_area()),
             Some(Target::Title) | None => {}
+        }
+    }
+
+    /// Lets go of every press the window holds, without acting on any. A widget that holds a
+    /// press of its own (a slider, a drop-down, a text field's `FieldInput`) is added to this
+    /// one list; the ones whose answer must be acted on (`settings::Form::cancel`, a slider's
+    /// `release`) are called beside it. See `mdshared_ui::press`.
+    fn let_go(&mut self, cx: &mut Cx<'_, Msg>) {
+        let held = self.pressed.held().copied();
+        if press::let_go_all(&mut [&mut self.pressed]) {
+            Self::redraw(cx, held);
         }
     }
 
@@ -192,6 +206,11 @@ impl App for Skeleton {
 
     fn event(&mut self, cx: &mut Cx<'_, Msg>, event: Event) {
         let w = cx.size().0;
+        // The window lost a press (no release is coming), the keyboard, or its scale changed:
+        // let go of everything held, without acting. The event still reaches its arm below.
+        if press::is_lost(&event) {
+            self.let_go(cx);
+        }
         match event {
             Event::PointerMove { x, y } => {
                 let t = self.target(w, x, y);
@@ -212,23 +231,22 @@ impl App for Skeleton {
             } => match self.target(w, x, y) {
                 Some(Target::Title) if clicks == 2 => cx.title_double_click(),
                 Some(Target::Title) => cx.drag_window(),
-                t => {
-                    self.pressed = t;
-                    Self::redraw(cx, t);
+                Some(t) => {
+                    self.pressed.press(t);
+                    Self::redraw(cx, Some(t));
                 }
+                None => {}
             },
             Event::Release {
                 x,
                 y,
                 button: Button::Left,
             } => {
-                let Some(t) = self.pressed.take() else {
+                Self::redraw(cx, self.pressed.held().copied());
+                // Fires only when the release lands on the target the press began on.
+                let Some(t) = self.pressed.release(self.target(w, x, y).as_ref()) else {
                     return;
                 };
-                Self::redraw(cx, Some(t));
-                if self.target(w, x, y) != Some(t) {
-                    return;
-                }
                 match t {
                     Target::Caption(WinButton::Close) => cx.exit(),
                     Target::Caption(WinButton::Max) => cx.toggle_maximize(),
@@ -236,13 +254,6 @@ impl App for Skeleton {
                     Target::Count => self.press_count(cx),
                     Target::Title => {}
                 }
-            }
-            // The window lost the keyboard with the button held: no release is coming. Let go
-            // without acting; a widget with a press of its own gets its `cancel` here.
-            Event::PressLost {
-                button: Button::Left,
-            } => {
-                Self::redraw(cx, self.pressed.take());
             }
             Event::Theme { dark } => {
                 self.pal = if dark { DARK } else { LIGHT };
@@ -328,7 +339,7 @@ impl App for Skeleton {
                     caption(w, b),
                     cx.maximized(),
                     self.hover == t,
-                    self.pressed == t,
+                    self.pressed.is(&Target::Caption(b)),
                 );
             }
             // Windows 11's snap layouts over the maximize button, clear of the resize band.
@@ -343,7 +354,7 @@ impl App for Skeleton {
         let over = self.hover == Some(Target::Count);
         let look = Look {
             hovered: over,
-            pressed: over && self.pressed == Some(Target::Count),
+            pressed: over && self.pressed.is(&Target::Count),
             // The ring shows only while the window has the keyboard.
             focused: self.count_focused && cx.focused(),
             ..Look::default()
@@ -388,7 +399,7 @@ fn main() {
     let app = Skeleton {
         pal: if dark { DARK } else { LIGHT },
         hover: None,
-        pressed: None,
+        pressed: Armed::new(),
         count_focused: false,
         clicks: 0,
         ticks: 0,

@@ -17,6 +17,8 @@ pub(crate) mod ime;
 #[cfg(feature = "recycle")]
 mod recycle;
 pub(crate) mod secret_memory;
+#[cfg(all(windows, feature = "host"))]
+pub(crate) mod title_theme;
 #[cfg(feature = "recycle")]
 pub use recycle::{BinRefusal, open_recycle_bin, recycle, recycle_refusal};
 

@@ -732,6 +732,13 @@ fn lookup(
     found
 }
 
+/// Lets go of a press the window lost: [`cancel`](Self::cancel).
+impl crate::press::LetGo for PlanScreen {
+    fn let_go(&mut self) -> bool {
+        self.cancel()
+    }
+}
+
 impl PlanScreen {
     pub fn new(init: Init) -> PlanScreen {
         let level = init.level.unwrap_or_else(|| {
@@ -1566,6 +1573,11 @@ impl PlanScreen {
     /// (the screen's `tick` moves then, so the overlay draws again without its pressed look).
     /// On the [`pointer_press`](Self::pointer_press) route it also ends a drag in the rename
     /// field and closes the field's edit menu.
+    ///
+    /// One call lets go of every such widget: this is the widget's
+    /// [`press::LetGo`](crate::press::LetGo), for the list an application gives
+    /// [`press::let_go_all`](crate::press::let_go_all) on a lost press, a lost keyboard and a
+    /// change of scale.
     pub fn cancel(&mut self) -> bool {
         let thumb = self.drag.take().is_some();
         let control = self.pressed.take().is_some();

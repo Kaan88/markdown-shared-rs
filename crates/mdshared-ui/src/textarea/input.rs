@@ -14,6 +14,15 @@ use crate::submenu::{Cascade, Outcome as MenuOutcome};
 use crate::textfield::context::{Clipboard, SystemClipboard};
 use crate::theme::Palette;
 
+/// Lets go of a press the window lost: [`cancel`](Self::cancel).
+impl crate::press::LetGo for TextArea {
+    fn let_go(&mut self) -> bool {
+        let held = self.is_dragging();
+        let menu = self.cancel();
+        held || menu
+    }
+}
+
 impl TextArea {
     /// A key, for the area that has the keyboard: see the [module](super) for what each does.
     /// `typed` is the text the key produced. An open menu takes every key first (its own: Up,
@@ -465,6 +474,11 @@ impl TextArea {
     /// Ends a drag, breaks a run of clicks and closes the menu: when the window loses the
     /// keyboard, a press is lost, the scale changes or the area is hidden. True when a menu
     /// closed. The text, caret and selection stay.
+    ///
+    /// One call lets go of every such widget: this is the widget's
+    /// [`press::LetGo`](crate::press::LetGo), for the list an application gives
+    /// [`press::let_go_all`](crate::press::let_go_all) on a lost press, a lost keyboard and a
+    /// change of scale.
     pub fn cancel(&mut self) -> bool {
         self.pointer.cancel();
         self.menu.take().is_some()

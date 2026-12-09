@@ -440,6 +440,13 @@ pub struct DatePicker {
     now: Time,
 }
 
+/// Lets go of a press the window lost: [`cancel`](Self::cancel).
+impl crate::press::LetGo for DatePicker {
+    fn let_go(&mut self) -> bool {
+        self.cancel()
+    }
+}
+
 impl DatePicker {
     /// A picker showing `date`, with no time field.
     pub fn new(date: Option<Date>) -> DatePicker {
@@ -553,6 +560,11 @@ impl DatePicker {
     /// and a first digit typed into the time field. Call it when the window loses the pointer
     /// or the focus, and when the time field loses the keyboard. Returns whether anything the
     /// picker draws changed.
+    ///
+    /// One call lets go of every such widget: this is the widget's
+    /// [`press::LetGo`](crate::press::LetGo), for the list an application gives
+    /// [`press::let_go_all`](crate::press::let_go_all) on a lost press, a lost keyboard and a
+    /// change of scale.
     pub fn cancel(&mut self) -> bool {
         self.typed = None;
         self.field.cancel_press()

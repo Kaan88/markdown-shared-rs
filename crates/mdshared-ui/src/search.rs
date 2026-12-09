@@ -552,6 +552,13 @@ fn finite(r: Rect) -> bool {
     [r.x, r.y, r.w, r.h].iter().all(|v| v.is_finite()) && r.w > 0.0 && r.h > 0.0
 }
 
+/// Lets go of a press the window lost: [`cancel`](Self::cancel).
+impl crate::press::LetGo for Search {
+    fn let_go(&mut self) -> bool {
+        self.cancel()
+    }
+}
+
 impl Search {
     /// A closed search holding `field`'s text, with no results.
     pub fn new(field: FramedField) -> Search {
@@ -1747,6 +1754,11 @@ impl Search {
     /// window losing the pointer (`PressLost`, `Focus(false)`), where a release would act on what
     /// is under it. The list stays open and the current row where it is. True when a press was
     /// held (draw again).
+    ///
+    /// One call lets go of every such widget: this is the widget's
+    /// [`press::LetGo`](crate::press::LetGo), for the list an application gives
+    /// [`press::let_go_all`](crate::press::let_go_all) on a lost press, a lost keyboard and a
+    /// change of scale.
     pub fn cancel(&mut self) -> bool {
         !matches!(std::mem::replace(&mut self.held, Held::None), Held::None)
     }

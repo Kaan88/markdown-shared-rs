@@ -191,6 +191,13 @@ pub struct FramedField {
     trailing_room: f32,
 }
 
+/// Lets go of a press the window lost: [`cancel_press`](Self::cancel_press).
+impl crate::press::LetGo for FramedField {
+    fn let_go(&mut self) -> bool {
+        self.cancel_press()
+    }
+}
+
 impl FramedField {
     /// An empty field with no icon, no placeholder, no error, and Escape left to the caller.
     pub fn new() -> FramedField {
@@ -568,6 +575,11 @@ impl FramedField {
 
     /// Lets go of the clear button without clearing, for example after a lost window focus.
     /// Returns whether a press had been held so the caller knows if it needs to redraw.
+    ///
+    /// One call lets go of every such widget: this is the widget's
+    /// [`press::LetGo`](crate::press::LetGo), for the list an application gives
+    /// [`press::let_go_all`](crate::press::let_go_all) on a lost press, a lost keyboard and a
+    /// change of scale.
     pub fn cancel_press(&mut self) -> bool {
         std::mem::take(&mut self.clear_held)
     }

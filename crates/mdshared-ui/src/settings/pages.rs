@@ -762,6 +762,13 @@ impl Drop for Form {
     }
 }
 
+/// Lets go of a press the window lost: [`cancel`](Self::cancel).
+impl crate::press::LetGo for Form {
+    fn let_go(&mut self) -> bool {
+        self.cancel() == Outcome::Redraw
+    }
+}
+
 impl Form {
     fn wipe_row_values(&mut self) {
         for (page, slots) in self.pages.iter_mut().zip(&self.slots) {
@@ -1755,6 +1762,11 @@ impl Form {
     /// `pointer_press`). Nothing here holds a value, so nothing is changed. `Redraw` when a
     /// press was dropped (a pressed control is drawn pressed), `None` when nothing was held:
     /// the same answers as `settings::Form::cancel` gives for these.
+    ///
+    /// One call lets go of every such widget: this is the widget's
+    /// [`press::LetGo`](crate::press::LetGo), for the list an application gives
+    /// [`press::let_go_all`](crate::press::let_go_all) on a lost press, a lost keyboard and a
+    /// change of scale.
     pub fn cancel(&mut self) -> Outcome {
         let text = self.text_pointer.held;
         self.cancel_text_pointer();

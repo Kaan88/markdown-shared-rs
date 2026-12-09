@@ -129,6 +129,15 @@ pub struct RadioGroup {
     held: Option<usize>,
 }
 
+/// Lets go of a press the window lost: [`cancel`](Self::cancel).
+impl crate::press::LetGo for RadioGroup {
+    fn let_go(&mut self) -> bool {
+        let held = self.held.is_some();
+        self.cancel();
+        held
+    }
+}
+
 impl RadioGroup {
     /// A group with `selected` chosen, or `None` if there is no value yet. A missing index
     /// draws no selection; a disabled choice can be displayed as selected.
@@ -204,6 +213,11 @@ impl RadioGroup {
     }
 
     /// Drops a held press without changing the selection.
+    ///
+    /// One call lets go of every such widget: this is the widget's
+    /// [`press::LetGo`](crate::press::LetGo), for the list an application gives
+    /// [`press::let_go_all`](crate::press::let_go_all) on a lost press, a lost keyboard and a
+    /// change of scale.
     pub fn cancel(&mut self) {
         self.held = None;
     }

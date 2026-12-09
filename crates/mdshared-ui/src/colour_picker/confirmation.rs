@@ -126,6 +126,13 @@ impl ConfirmationLayout {
     }
 }
 
+/// Lets go of a press the window lost: [`let_go`](Self::let_go).
+impl crate::press::LetGo for Picker {
+    fn let_go(&mut self) -> bool {
+        Picker::let_go(self)
+    }
+}
+
 impl Picker {
     /// The button with keyboard focus, if any. Otherwise [`Picker::focus`] gives the part
     /// with focus.
@@ -248,6 +255,11 @@ impl Picker {
     /// pressed Apply or Cancel button neither applies nor cancels. The popup stays open, and
     /// the colour is not put back (that is [`cancel`](Picker::cancel)). True when there was a
     /// press. Works with or without the confirmation buttons.
+    ///
+    /// One call lets go of every such widget: this is the widget's
+    /// [`press::LetGo`](crate::press::LetGo), for the list an application gives
+    /// [`press::let_go_all`](crate::press::let_go_all) on a lost press, a lost keyboard and a
+    /// change of scale.
     pub fn let_go(&mut self) -> bool {
         let part = self.release();
         let button = self.button_held.take().is_some();

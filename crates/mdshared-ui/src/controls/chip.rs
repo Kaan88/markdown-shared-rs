@@ -25,6 +25,15 @@ pub struct Chip {
     held: bool,
 }
 
+/// Lets go of a press the window lost: [`cancel`](Self::cancel).
+impl crate::press::LetGo for Chip {
+    fn let_go(&mut self) -> bool {
+        let held = self.held;
+        self.cancel();
+        held
+    }
+}
+
 impl Chip {
     /// A chip with `label` and no remove button. An empty label is allowed.
     pub fn new(label: impl Into<String>) -> Self {
@@ -93,6 +102,11 @@ impl Chip {
     }
 
     /// Drops a held press without removing the chip, for example after the window loses focus.
+    ///
+    /// One call lets go of every such widget: this is the widget's
+    /// [`press::LetGo`](crate::press::LetGo), for the list an application gives
+    /// [`press::let_go_all`](crate::press::let_go_all) on a lost press, a lost keyboard and a
+    /// change of scale.
     pub fn cancel(&mut self) {
         self.held = false;
     }

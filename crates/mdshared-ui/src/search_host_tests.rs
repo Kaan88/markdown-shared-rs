@@ -444,3 +444,21 @@ fn a_field_drag_continues_over_the_card() {
     rig.mv((FIELD.right() - 20.0, card.cy()));
     assert_ne!(rig.s.field().field().caret(), before);
 }
+
+#[test]
+fn a_scale_change_keeps_the_held_row_press_and_its_release_still_runs_the_row() {
+    // `Scale` is passed to the field's input only: the search's own press on a row survives it,
+    // so the application lets the search go by hand on a change of scale.
+    let mut rig = Rig::new(search(6));
+    lay(&mut rig.s);
+    let at = point(rig.s.row_rect(2).unwrap());
+    assert_eq!(rig.press(at, Button::Left), Outcome::Redraw);
+    assert_eq!(rig.send_flag(Event::Scale(1.5)).0, Outcome::Unused);
+    assert_eq!(
+        rig.release(at),
+        Outcome::Run {
+            found: 2,
+            action: 102
+        }
+    );
+}

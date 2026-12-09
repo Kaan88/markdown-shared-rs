@@ -212,6 +212,10 @@ name = "host_regions"
 required-features = ["host"]
 
 [[example]]
+name = "dark_title"
+required-features = ["host"]
+
+[[example]]
 name = "host_gtk_smoke"
 required-features = ["host-gtk"]
 

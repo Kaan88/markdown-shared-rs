@@ -162,6 +162,13 @@ impl<S, T> Default for Drag<S, T> {
     }
 }
 
+/// Lets go of a press the window lost: [`cancel`](Self::cancel).
+impl<S, T> crate::press::LetGo for Drag<S, T> {
+    fn let_go(&mut self) -> bool {
+        self.cancel().is_some()
+    }
+}
+
 impl<S, T> Drag<S, T> {
     /// No drag, with the system's [`THRESHOLD`].
     pub fn new() -> Drag<S, T> {
@@ -282,6 +289,11 @@ impl<S, T> Drag<S, T> {
     /// Drops the press or the drag without a click or a drop: for Escape, and for
     /// [`host::Event::PressLost`](crate::host::Event::PressLost). Answers the source when there
     /// was one, so the application redraws where the image was.
+    ///
+    /// One call lets go of every such widget: this is the widget's
+    /// [`press::LetGo`](crate::press::LetGo), for the list an application gives
+    /// [`press::let_go_all`](crate::press::let_go_all) on a lost press, a lost keyboard and a
+    /// change of scale.
     pub fn cancel(&mut self) -> Option<S> {
         match std::mem::replace(&mut self.state, State::Idle) {
             State::Idle => None,
