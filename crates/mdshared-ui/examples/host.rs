@@ -258,10 +258,12 @@ impl App for Demo {
             }
         }
         println!(
-            "start: background {}, scale {}, size {:?}, caret blink {:?}",
+            "start: background {}, scale {}, size {:?}, margin {}, content on screen {:?}, caret blink {:?}",
             cx.background(),
             cx.scale(),
             cx.size(),
+            cx.margin(),
+            cx.content_rect(),
             self.blink
         );
     }

@@ -153,6 +153,13 @@ pub fn run<A: App>(config: Config, app: A) -> Result<(), winit::error::EventLoop
 /// `host-gtk` on Linux. Returns an error if winit or GTK cannot start on X11 or winit reports
 /// a failed exit. Before GTK starts, a set `GDK_BACKEND` must allow `x11` or `*`.
 /// Use [`run`] for the usual host, including native Wayland.
+///
+/// Xlib has one error handler per process, and winit's replaces GDK's. An X error raised on
+/// GTK's own connection (for example WebKitGTK's `glXDestroyWindow` on a window already gone)
+/// would be kept by winit and make it panic at its next check of its own requests. So before
+/// [`App::start`] this registers, once per process, a winit Xlib error hook that drops the
+/// errors whose display is GDK's X11 display; errors on winit's own display still reach winit,
+/// and GDK's error traps keep working. An application needs no hook of its own for this.
 #[cfg(all(target_os = "linux", feature = "host-gtk"))]
 pub fn run_gtk<A: App>(config: Config, app: A) -> Result<(), Box<dyn std::error::Error>> {
     use winit::platform::x11::EventLoopBuilderExtX11;
@@ -162,6 +169,9 @@ pub fn run_gtk<A: App>(config: Config, app: A) -> Result<(), Box<dyn std::error:
         .with_x11()
         .build()?;
     super::gtk_loop::init()?;
+    // Before any GTK child exists: X errors on GTK's connection must not reach winit, which
+    // would panic at its next error check (see the doc above).
+    crate::platform::child_window::keep_gtk_errors_from_winit(&event_loop);
     let mut host = make_host(&event_loop, config, app, collect);
     host.use_gtk = true;
     super::gtk_loop::run(&mut event_loop, &mut host)?;
@@ -191,6 +201,7 @@ fn make_host<A: App>(
         title: config.title.clone(),
         scale: 1.0,
         size: config.size,
+        margin: 0,
         focused: false,
         maximized: false,
         vis: Visibility::default(),
@@ -846,6 +857,7 @@ impl<A: App> Host<A> {
         self.surface_read = (surface.width, surface.height);
         // The content's size: what the application lays out in, the shadow's margin left out.
         let (sw, sh) = win.content_size();
+        self.st.margin = win.shadow.inset().m;
         if self
             .st
             .vis
@@ -1379,8 +1391,11 @@ impl<A: App> ApplicationHandler<Wake<A::Message>> for Host<A> {
         }
         let attrs = window::identify(attrs, &c.app_id, c.icon_png);
         // Linux with `host-shadow`: transparent and grown by the margin on the client route.
+        let asked = attrs.inner_size;
         let attrs = HostShadow::prepare(attrs, c.corners, c.native_children, self.gtk(), el);
         let transparent = attrs.transparent;
+        // Grown for a client route: taken back if that route is not the one attached.
+        let grown_from = (attrs.inner_size != asked).then_some(c.size);
         // Shown, the window is activated (winit's `with_active`, true unless set): the first
         // frame is drawn as it will be seen, focused, so the chrome does not flip at launch.
         let will_be_active = attrs.active;
@@ -1401,6 +1416,7 @@ impl<A: App> ApplicationHandler<Wake<A::Message>> for Host<A> {
             self.gtk(),
             self.config.min_size,
             transparent,
+            grown_from,
         );
         // Before the first show: behind the foreground window, and never activated by a press.
         #[cfg(windows)]

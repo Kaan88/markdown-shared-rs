@@ -147,6 +147,31 @@ impl Inset {
         (side(content.0), side(content.1))
     }
 
+    /// The margin in logical px at `scale` (a scale that is not one counts as 1). Multiplied by
+    /// the same scale and rounded it gives the device px back exactly.
+    pub(super) fn logical(self, scale: f32) -> f32 {
+        let s = super::input::clean_scale(f64::from(scale));
+        (f64::from(self.m) / f64::from(s)) as f32
+    }
+
+    /// The content's rectangle on the desktop, physical screen px, for a surface whose top-left
+    /// corner is at `surface_at` (winit's `inner_position`) and whose size is `surface`: moved in
+    /// by the margin, its size [`Inset::content`]'s. Saturates at the edges of `i32`.
+    pub(super) fn on_screen(
+        self,
+        surface_at: (i32, i32),
+        surface: (u32, u32),
+    ) -> mdshared_app::sister::Rect {
+        let m = i32::try_from(self.m).unwrap_or(i32::MAX);
+        let (w, h) = self.content(surface);
+        mdshared_app::sister::Rect {
+            x: surface_at.0.saturating_add(m),
+            y: surface_at.1.saturating_add(m),
+            w,
+            h,
+        }
+    }
+
     /// A pointer position winit reports (surface device px) as content logical px: negative or
     /// past the content's size on the resize band outside it.
     pub(super) fn pointer(self, x: f64, y: f64, scale: f32) -> (f32, f32) {
@@ -255,6 +280,13 @@ pub(super) fn copy_inset(
     }
 }
 
+/// Whether the route attached (its [`crate::shadow::Shadow::kind`], `None` for none) is a client
+/// route, whose margin the first size was grown by: any other answer takes the growth back.
+#[cfg(all(target_os = "linux", feature = "host-shadow"))]
+fn keeps_growth(kind: Option<&str>) -> bool {
+    matches!(kind, Some("client" | "client-x11"))
+}
+
 /// The shadow of the host's window: [`crate::shadow::Shadow`] with the feature `host-shadow` on
 /// Linux, nothing anywhere else (every answer then is the plain window's: no margin, no alpha).
 #[derive(Default)]
@@ -268,7 +300,12 @@ pub(super) struct HostShadow {
 
 impl HostShadow {
     /// The window's attributes for the route the host will take (transparent and grown by the
-    /// margin on the client route); unchanged without the feature or off Linux.
+    /// margin on the client routes, Wayland and X11 alike, so the content opens at
+    /// `Config::size`); unchanged without the feature or off Linux.
+    ///
+    /// Only the first size is grown. A size the application restores later
+    /// (`place::set` with what `window_state::capture` measured) is the surface's already and
+    /// goes to the window unchanged, so a saved size round-trips without growing.
     #[cfg_attr(
         not(all(target_os = "linux", feature = "host-shadow")),
         allow(unused_variables)
@@ -287,7 +324,13 @@ impl HostShadow {
                 native_children,
                 x11_wm(native_children, gtk, el),
             );
-            crate::shadow::Shadow::prepare_corners(attrs, mode, corners, el)
+            let (mut attrs, route) = crate::shadow::Shadow::prepare_route(attrs, mode, corners, el);
+            // `prepare_route` grows the Wayland window already; it leaves X11's alone, where
+            // the window manager takes the whole X window for the surface.
+            if route == crate::shadow::RouteKind::ClientX11 {
+                attrs.inner_size = crate::shadow::grown_by_margin(attrs.inner_size);
+            }
+            attrs
         }
         #[cfg(not(all(target_os = "linux", feature = "host-shadow")))]
         attrs
@@ -302,7 +345,11 @@ impl HostShadow {
     )]
     ///
     /// `transparent` is whether the attributes the window was made with were transparent
-    /// (`WindowAttributes::transparent` after `prepare`).
+    /// (`WindowAttributes::transparent` after `prepare`). `grown_from` is the content size
+    /// (logical px) when `prepare` grew the window by the margin: if no client route is
+    /// attached after all (the X11 connection or SHAPE failed, or the window manager answered
+    /// otherwise the second time), the window is asked for that size again, so the content does
+    /// not open larger than `Config::size` by the margin.
     pub(super) fn attach(
         window: &winit::window::Window,
         corners: Corners,
@@ -310,6 +357,7 @@ impl HostShadow {
         gtk: bool,
         min: (f32, f32),
         transparent: bool,
+        grown_from: Option<(f32, f32)>,
     ) -> HostShadow {
         #[cfg(all(target_os = "linux", feature = "host-shadow"))]
         {
@@ -321,6 +369,12 @@ impl HostShadow {
                     window,
                     winit::dpi::LogicalSize::new(f64::from(min.0), f64::from(min.1)),
                 );
+            }
+            if let Some((w, h)) = grown_from
+                && !keeps_growth(shadow.as_ref().map(|s| s.kind()))
+            {
+                _ = window
+                    .request_inner_size(winit::dpi::LogicalSize::new(f64::from(w), f64::from(h)));
             }
             HostShadow {
                 shadow,

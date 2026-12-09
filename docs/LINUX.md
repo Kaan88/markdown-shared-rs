@@ -46,6 +46,20 @@ See [GTK3 and the X11 host](features/k3-host-gtk.md) for the event sources and t
 See [X11 children in a host layout slot](features/k3-x11-child-windows.md) for WebKitGTK embedding
 and the Xvfb and Weston probes.
 
+**X errors on GTK's connection.** Xlib has one error handler per process, and winit installs its
+own when its event loop opens, in place of GDK's. winit keeps the last error it is handed and
+panics at its next check of a request of its own ("Failed to unfocus input context"), so an X
+error raised on GTK's own connection, such as WebKitGTK's `glXDestroyWindow` on a window already
+gone (GLXBadWindow), ended the host. `host::run_gtk` therefore registers, once per process and
+before any GTK child exists, a winit Xlib error hook
+(`winit::platform::x11::register_xlib_error_hook`, in stock winit too) that drops the errors
+whose display is GDK's X11 display (`gdk_x11_display_get_xdisplay`); errors on winit's own
+display still reach winit, and GDK's error traps, which install GDK's handler while they are
+held, are untouched (`platform/child_window/x11/errors.rs`, the predicate unit-tested). An
+application of `run_gtk` needs no hook of its own for this; one it registered itself still
+works. Not reproduced here: the GLXBadWindow itself (reported by mdmail in a nested KWin with
+XWayland); only the predicate is tested, and the hook is registered on every `run_gtk` run.
+
 ## What is not implemented or not verified
 
 - Any run on Windows of this branch. The apps' Windows files were cross-compiled on Linux and
@@ -239,7 +253,10 @@ patches leaves the feature and the `[patch]` out; the same source then falls bac
 1. **Transparent window.** `Shadow::prepare(attributes, Mode::from_env(), event_loop)`: sets
    `with_transparent(true)` when a client route may be used and, on Wayland, grows a logical
    `with_inner_size` (the CONTENT size you want) by the margin, because there the initial size is
-   a surface size. Do not pass a min size through the attributes; see 7.
+   a surface size. On X11 it does not grow it (the window manager takes the whole X window for
+   the surface, so the content opens `2 * EXTENT` logical px smaller than asked): grow it
+   yourself there. The window host does (below). Do not pass a min size through the
+   attributes; see 7.
 2. **Attach** once after `create_window`: `let mut shadow = Shadow::attach_mode(&window, mode);`;
    keep it for the window's life. Then, if `shadow.wants_alpha()`:
    `surface.set_premultiplied_alpha(true)` on the softbuffer surface (patched softbuffer), and
@@ -320,6 +337,17 @@ with native children takes the Wayland row's answer (KWin's route, nothing on X1
 | Wayland | KWin's route only (children are not embedded there) | KWin's | KWin's |
 | X11 or XWayland, the window manager lists `_GTK_FRAME_EXTENTS` in `_NET_SUPPORTED` and a compositor owns `_NET_WM_CM_S<n>` | the client margin, `client-x11` | `client-x11` | none |
 | X11, either missing (no compositor: the margin would be black) | none | `client-x11` (forced) | none |
+
+The host's first window is `Config::size` of content on both client routes: `HostShadow::prepare`
+grows the logical size by the margin on Wayland (through `Shadow::prepare_corners`) and on X11
+(`client-x11`, which `prepare_corners` leaves alone), with `shadow::grown_by_margin`; at scales
+where `36 * scale` is whole the content is exactly `Config::size` in device px (a unit test checks
+1 to 2). Before 2026-12-09 the X11 content opened 72 logical px smaller each way. A size restored
+later with `place::set` is the surface's and is not grown. An application converting surface
+coordinates reads the margin as `Cx::margin()` (logical px; exact device px after `* scale` and
+rounding) and the content's place on the desktop as `Cx::content_rect()` (physical px, `None` on
+Wayland); the margin is `HostShadow::inset`'s, so on X11 it stays while maximized, tiled or
+fullscreen.
 
 The two X11 answers are asked once, before the window is made, on a connection of their own (five
 round trips), and only for a `host::run_gtk` window with native children. The route is fixed when the window is

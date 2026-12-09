@@ -206,6 +206,87 @@ fn content_and_surface_sizes_are_inverse_and_zero_stays_zero() {
 }
 
 #[test]
+fn the_margin_in_logical_px_gives_its_device_px_back_at_every_scale() {
+    for scale in [1.0f32, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 1.1, 1.33] {
+        let m = (crate::shadow::EXTENT * f64::from(scale)).ceil() as u32;
+        let logical = Inset { m }.logical(scale);
+        assert_eq!((logical * scale).round() as u32, m, "scale {scale}");
+    }
+    assert_eq!(Inset { m: 54 }.logical(1.5), 36.0);
+    assert_eq!(Inset::default().logical(2.0), 0.0);
+    // A scale that is not one counts as 1.
+    for bad in [0.0, -1.0, f32::NAN, f32::INFINITY] {
+        assert_eq!(Inset { m: 36 }.logical(bad), 36.0);
+    }
+}
+
+#[test]
+fn the_content_on_screen_is_the_surface_moved_in_by_the_margin() {
+    use mdshared_app::sister::Rect;
+    let i = Inset { m: 36 };
+    assert_eq!(
+        i.on_screen((100, -50), (872, 672)),
+        Rect {
+            x: 136,
+            y: -14,
+            w: 800,
+            h: 600
+        }
+    );
+    // No margin: the client area itself.
+    assert_eq!(
+        Inset::default().on_screen((100, 50), (800, 600)),
+        Rect {
+            x: 100,
+            y: 50,
+            w: 800,
+            h: 600
+        }
+    );
+    // Minimized stays zero; past the edges of i32 saturates.
+    assert_eq!(
+        i.on_screen((0, 0), (0, 0)),
+        Rect {
+            x: 36,
+            y: 36,
+            w: 0,
+            h: 0
+        }
+    );
+    let far = Inset { m: u32::MAX }.on_screen((i32::MAX - 1, i32::MIN), (10, 10));
+    assert_eq!((far.x, far.y, far.w, far.h), (i32::MAX, -1, 1, 1));
+    // The same rectangle a second way: the surface's rectangle shrunk by m on every side.
+    for (at, size, m) in [((0, 0), (200, 100), 45u32), ((-30, 7), (1090, 840), 45)] {
+        let r = Inset { m }.on_screen(at, size);
+        assert_eq!(r.x + r.w as i32 + m as i32, at.0 + size.0 as i32);
+        assert_eq!(r.y + r.h as i32 + m as i32, at.1 + size.1 as i32);
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_first_size_grown_by_the_margin_opens_its_content_at_the_size_asked_for() {
+    use winit::dpi::{LogicalSize, PhysicalSize, Size};
+    let asked = (800.0, 600.0);
+    let grown =
+        crate::shadow::grown_by_margin(Some(Size::Logical(LogicalSize::new(asked.0, asked.1))));
+    assert_eq!(grown, Some(Size::Logical(LogicalSize::new(872.0, 672.0))));
+    // At every scale where the margin is whole, the surface less the margin on each side is
+    // the content asked for, in device px (the host's Inset, as it reads the window).
+    for scale in [1.0, 1.25, 1.5, 1.75, 2.0] {
+        let surface: PhysicalSize<u32> = grown.unwrap().to_physical(scale);
+        let m = (crate::shadow::EXTENT * scale).ceil() as u32;
+        let content = Inset { m }.content((surface.width, surface.height));
+        let want: PhysicalSize<u32> = LogicalSize::new(asked.0, asked.1).to_physical(scale);
+        assert_eq!(content, (want.width, want.height), "scale {scale}");
+    }
+    // A physical size, or none, is left alone.
+    let physical = Some(Size::Physical(PhysicalSize::new(800, 600)));
+    assert_eq!(crate::shadow::grown_by_margin(physical), physical);
+    assert_eq!(crate::shadow::grown_by_margin(None), None);
+}
+
+#[test]
 fn the_pointer_moves_back_by_the_margin_and_then_to_logical_px() {
     let i = Inset { m: 54 };
     // Scale 1.5: the margin is 54 device px, 36 logical.
@@ -419,4 +500,16 @@ fn two_buttons_are_kept_apart() {
     assert!(!s.drops(false, true, Button::Right));
     assert!(!s.drops(false, false, Button::Right));
     assert!(s.drops(false, false, Button::Left));
+}
+
+#[cfg(all(target_os = "linux", feature = "host-shadow"))]
+#[test]
+fn only_a_client_route_keeps_the_first_size_grown_by_the_margin() {
+    use super::keeps_growth;
+    assert!(keeps_growth(Some("client")));
+    assert!(keeps_growth(Some("client-x11")));
+    // KWin's route draws outside the window, and no shadow draws nothing: both take back the
+    // margin the first size was grown by.
+    assert!(!keeps_growth(Some("kwin")));
+    assert!(!keeps_growth(None));
 }
