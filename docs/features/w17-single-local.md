@@ -42,7 +42,8 @@ the wake it shows the window (it may be hidden to the tray), unminimises it and 
 - **The folder.** Linux: `$XDG_RUNTIME_DIR/mdshared-single` when that variable is absolute and
   names a folder of this user's with no permission for others, else
   `/tmp/mdshared-single-<uid>`. macOS: `~/Library/Caches/mdshared-single`, else (no `$HOME`,
-  no `~/Library/Caches`, no `flock` there, or a socket path too long) a private
+  no `~/Library/Caches`, or a home so long that the longest socket path would not fit, all
+  decided before any lock is taken so every launch meets in the same folder) a private
   `$TMPDIR/mdshared-single`: macOS deletes files in `$TMPDIR` unused for three days, which
   would take a long-running first instance's lock and let a later launch be first too. A
   guard renews its lock's times (opening it by name, never sharing the guard's file, whose
@@ -97,8 +98,7 @@ for its whole message (the socket's limit counts per `read`), `send` keeps to it
 guard's drop waits at most 200 ms for the connection that wakes its listener, and `autostart`
 writes its files with mode 0644 (launchd refuses a LaunchAgent others can write) and flushes
 them before the rename; tests for the trickling sender and for a socket file that is no longer
-the guard's. The ten
-commands of AGENTS.md, `check-catalogue.sh` and `check-unsafe.sh`.
+the guard's. The ten commands of AGENTS.md, `check-catalogue.sh` and `check-unsafe.sh`.
 
 Compiled, not run: Linux (`cargo clippy -p mdshared-app --all-targets --target
 x86_64-unknown-linux-gnu`, a stub `pkg-config`). Windows: the module is not compiled there.

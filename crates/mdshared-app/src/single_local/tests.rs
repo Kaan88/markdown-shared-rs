@@ -374,40 +374,50 @@ fn the_runtime_base_is_chosen_from_private_absolute_variables() {
         ("HOME", "/home/u"),
     ]);
     let relative = env(&[("TMPDIR", "tmp"), ("XDG_RUNTIME_DIR", "run"), ("HOME", "h")]);
-    let paths = |v: &[&str]| v.iter().map(PathBuf::from).collect::<Vec<_>>();
+    let there = |_: &Path| true;
+    let missing = |_: &Path| false;
     if cfg!(target_os = "macos") {
-        // `~/Library/Caches` first: `$TMPDIR` is cleaned of files unused for days. `$TMPDIR`
-        // after it, when private.
+        // `~/Library/Caches` first: `$TMPDIR` is cleaned of files unused for days.
         assert_eq!(
-            runtime_base(vars, yes, 7),
-            paths(&[
-                "/home/u/Library/Caches/mdshared-single",
-                "/var/folders/x/T/mdshared-single"
-            ])
+            runtime_base(vars, yes, there, 7),
+            Some("/home/u/Library/Caches/mdshared-single".into())
         );
+        // No `~/Library/Caches`, or a home so long that the socket's path would not fit: a
+        // private `$TMPDIR`, decided before any lock is taken.
         assert_eq!(
-            runtime_base(vars, no, 7),
-            paths(&["/home/u/Library/Caches/mdshared-single"])
+            runtime_base(vars, yes, missing, 7),
+            Some("/var/folders/x/T/mdshared-single".into())
         );
+        let long_home = env(&[
+            (
+                "HOME",
+                "/Users/uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu",
+            ),
+            ("TMPDIR", "/var/folders/x/T/"),
+        ]);
+        assert_eq!(
+            runtime_base(long_home, yes, there, 7),
+            Some("/var/folders/x/T/mdshared-single".into())
+        );
+        assert_eq!(runtime_base(vars, no, missing, 7), None);
         let no_home = env(&[("TMPDIR", "/var/folders/x/T/")]);
         assert_eq!(
-            runtime_base(no_home, yes, 7),
-            paths(&["/var/folders/x/T/mdshared-single"])
+            runtime_base(no_home, yes, there, 7),
+            Some("/var/folders/x/T/mdshared-single".into())
         );
-        assert_eq!(runtime_base(no_home, no, 7), paths(&[]));
-        assert_eq!(runtime_base(relative, yes, 7), paths(&[]));
+        assert_eq!(runtime_base(relative, yes, there, 7), None);
     } else {
         assert_eq!(
-            runtime_base(vars, yes, 7),
-            paths(&["/run/user/7/mdshared-single"])
+            runtime_base(vars, yes, there, 7),
+            Some("/run/user/7/mdshared-single".into())
         );
         assert_eq!(
-            runtime_base(vars, no, 7),
-            paths(&["/tmp/mdshared-single-7"])
+            runtime_base(vars, no, there, 7),
+            Some("/tmp/mdshared-single-7".into())
         );
         assert_eq!(
-            runtime_base(relative, yes, 7),
-            paths(&["/tmp/mdshared-single-7"])
+            runtime_base(relative, yes, there, 7),
+            Some("/tmp/mdshared-single-7".into())
         );
     }
 }

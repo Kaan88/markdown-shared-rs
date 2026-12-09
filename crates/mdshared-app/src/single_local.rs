@@ -42,7 +42,8 @@
 //!
 //! [`runtime_dir`] is `$XDG_RUNTIME_DIR/mdshared-single` on Linux when that variable names a
 //! folder of this user's that no one else may enter, else `/tmp/mdshared-single-<uid>`; on macOS
-//! `~/Library/Caches/mdshared-single`, else `$TMPDIR/mdshared-single`. macOS deletes files in
+//! `~/Library/Caches/mdshared-single` (when `~/Library/Caches` is there and the longest socket
+//! path fits), else `$TMPDIR/mdshared-single`. macOS deletes files in
 //! `$TMPDIR` unused for three days and systemd-tmpfiles ages `/tmp`, so a [`Guard`] renews its
 //! lock's times and its socket's change time every hour, and a drop removes the socket only if
 //! it is still the file the guard bound. The folder is made with mode 0700, and used only when
@@ -193,50 +194,52 @@ pub struct Running {
 /// folder can be told.
 pub fn runtime_dir() -> io::Result<PathBuf> {
     let uid = crate::user_id::effective();
-    let mut failed = None;
-    for base in bases(uid) {
-        match make_private(&base, uid) {
-            Ok(()) => return Ok(base),
-            Err(e) => failed = Some(e),
-        }
-    }
-    Err(failed.unwrap_or_else(no_folder))
-}
-
-fn no_folder() -> io::Error {
-    io::Error::new(io::ErrorKind::NotFound, "no folder for the socket")
-}
-
-/// This process's [`runtime_base`], from its environment.
-fn bases(uid: u32) -> Vec<PathBuf> {
-    runtime_base(
+    let base = runtime_base(
         |name| std::env::var_os(name),
         |p| private(p, uid).is_ok(),
+        |p| p.is_dir(),
         uid,
     )
+    .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no folder for the socket"))?;
+    make_private(&base, uid)?;
+    Ok(base)
 }
 
-/// [`runtime_dir`]'s choices, best first, with the variables `var` gives and `private` saying
-/// whether a base folder is this user's alone. Pure apart from what `private` looks at.
+/// The longest socket path macOS takes, in bytes (its `sun_path` is 104, with the final NUL).
+const MACOS_SOCKET_PATH: usize = 103;
+
+/// [`runtime_dir`]'s choice, with the variables `var` gives, `private` saying whether a base
+/// folder is this user's alone, and `is_dir` whether a folder is there. Pure apart from what
+/// those look at. The choice is made before any lock is taken, from things that stay as they
+/// are between launches, so every launch of a user meets in the same folder.
 fn runtime_base(
     var: impl Fn(&str) -> Option<OsString>,
     private: impl Fn(&Path) -> bool,
+    is_dir: impl Fn(&Path) -> bool,
     uid: u32,
-) -> Vec<PathBuf> {
+) -> Option<PathBuf> {
     let env = |name: &str| var(name).map(PathBuf::from).filter(|p| p.is_absolute());
     if cfg!(target_os = "macos") {
         // `~/Library/Caches` first: the system deletes files in `$TMPDIR` that were not used
         // for three days, which would take a long-running first instance's lock. `$TMPDIR`
-        // when the first cannot be used (no `~/Library/Caches`, a home without `flock`).
-        let caches = env("HOME").map(|h| h.join("Library/Caches/mdshared-single"));
-        let tmp = env("TMPDIR")
-            .filter(|t| private(t))
-            .map(|t| t.join("mdshared-single"));
-        caches.into_iter().chain(tmp).collect()
+        // when there is no `~/Library/Caches`, or when the longest socket path would not fit.
+        let fits = |dir: &Path| {
+            dir.as_os_str().len() + 1 + MAX_APP_ID + ".sock".len() <= MACOS_SOCKET_PATH
+        };
+        let caches = env("HOME")
+            .map(|h| h.join("Library/Caches"))
+            .filter(|c| is_dir(c))
+            .map(|c| c.join("mdshared-single"))
+            .filter(|d| fits(d));
+        caches.or_else(|| {
+            env("TMPDIR")
+                .filter(|t| private(t))
+                .map(|t| t.join("mdshared-single"))
+        })
     } else {
         match env("XDG_RUNTIME_DIR").filter(|r| private(r)) {
-            Some(run) => vec![run.join("mdshared-single")],
-            None => vec![PathBuf::from(format!("/tmp/mdshared-single-{uid}"))],
+            Some(run) => Some(run.join("mdshared-single")),
+            None => Some(PathBuf::from(format!("/tmp/mdshared-single-{uid}"))),
         }
     }
 }
@@ -283,19 +286,10 @@ fn valid_app_id(app_id: &str) -> io::Result<()> {
     }
 }
 
-/// [`acquire_in`] the [`runtime_dir`]: the first folder of its choices where a lock can be taken
-/// and a socket bound (on macOS, `$TMPDIR` when `~/Library/Caches` has no `flock` or makes the
-/// socket's path too long). Which one that is does not change between launches of one user.
+/// [`acquire_in`] the [`runtime_dir`].
 pub fn acquire(app_id: &str) -> io::Result<Instance> {
     valid_app_id(app_id)?;
-    let mut failed = None;
-    for base in bases(crate::user_id::effective()) {
-        match acquire_in(&base, app_id) {
-            Ok(instance) => return Ok(instance),
-            Err(e) => failed = Some(e),
-        }
-    }
-    Err(failed.unwrap_or_else(no_folder))
+    acquire_in(&runtime_dir()?, app_id)
 }
 
 /// Takes the lock of `app_id` in `dir`, or finds it taken. `dir` is made with mode 0700 when it
