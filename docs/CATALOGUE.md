@@ -559,7 +559,7 @@ manifest test reads the update manifest as mdedit 1.0.6 does. It is not a pin to
 | [markdown-editor-rs](https://github.com/Kaan88/markdown-editor-rs) | `d920b9d12e6b61cfed148303b40c9696ad7a5dc5` |
 | [mdmix](https://github.com/Kaan88/mdmix) (the Rust workspace is in `rust/` on `main`) | `16050119e5a394ea40b10cf7855b0a4a5564e3c2` |
 | [purge](https://github.com/Kaan88/purge) (UI port on `ui/rust`, toolkit pin `34a3da2`) | `766f2e3` |
-| [claude-switch](https://github.com/Kaan88/claude-switch) | `3c03960e` |
+| [claude-switch](https://github.com/Kaan88/claude-switch) | `617f2dd7` |
 | [mdhub](https://github.com/Kaan88/mdhub) | `1dcd99a1ea482d29f33f8536149d9f1f0818cdf1` |
 
 | Repository | Crate | Path | For | Toolkit pin |
@@ -578,7 +578,8 @@ manifest test reads the update manifest as mdedit 1.0.6 does. It is not a pin to
 | mdhub | `hub-core` | `crates/hub-core` | Hub app catalogue, install detection and updates | `15f0138` (`mdshared-app` and `mdshared-fetch`) |
 
 The app pins are separate: mdmix's `g6-gui` pins `1d01634` (at `1605011` on `main`), Purge's UI pins `34a3da2` (at `766f2e3` on `ui/rust`; timeline `snap_to_columns` and `finish_wheel`, `InfoBar::set_action_enabled`, `StackLook::height` on History drive bars, and `StatusBadge` glyphs on History and Uninstall), and Claude Switch's UI pins
-`010ac7e` (at `3c03960e`). None of those pins is inherited by the libraries in the table. The bump of mdhub to `7613c96` is open (mdhub#13); its rows above stay as they are until it merges.
+`6aef65e` with `host-shadow` and `client-margin` and the winit and softbuffer
+forks under `[patch.crates-io]` (at `617f2dd7`, claude-switch#15). None of those pins is inherited by the libraries in the table. The bump of mdhub to `7613c96` is open (mdhub#13); its rows above stay as they are until it merges.
 mdmix's bump of `g6-gui` and `g6-osaudio` to `6aef65e` is open too (mdmix#19, which also adds a Linux
 `amixer` backend to `g6-osaudio`, and in `g6-gui`'s own winit loop the Linux window shadow through
 `shadow::Shadow` on the client margin: `client-margin` on Linux with the patched winit `89ace86` and
