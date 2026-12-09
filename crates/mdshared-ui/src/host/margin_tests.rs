@@ -205,6 +205,29 @@ fn content_and_surface_sizes_are_inverse_and_zero_stays_zero() {
     assert_eq!(Inset { m: u32::MAX }.surface((5, 5)), (u32::MAX, u32::MAX));
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn a_first_size_grown_by_the_margin_opens_its_content_at_the_size_asked_for() {
+    use winit::dpi::{LogicalSize, PhysicalSize, Size};
+    let asked = (800.0, 600.0);
+    let grown =
+        crate::shadow::grown_by_margin(Some(Size::Logical(LogicalSize::new(asked.0, asked.1))));
+    assert_eq!(grown, Some(Size::Logical(LogicalSize::new(872.0, 672.0))));
+    // At every scale where the margin is whole, the surface less the margin on each side is
+    // the content asked for, in device px (the host's Inset, as it reads the window).
+    for scale in [1.0, 1.25, 1.5, 1.75, 2.0] {
+        let surface: PhysicalSize<u32> = grown.unwrap().to_physical(scale);
+        let m = (crate::shadow::EXTENT * scale).ceil() as u32;
+        let content = Inset { m }.content((surface.width, surface.height));
+        let want: PhysicalSize<u32> = LogicalSize::new(asked.0, asked.1).to_physical(scale);
+        assert_eq!(content, (want.width, want.height), "scale {scale}");
+    }
+    // A physical size, or none, is left alone.
+    let physical = Some(Size::Physical(PhysicalSize::new(800, 600)));
+    assert_eq!(crate::shadow::grown_by_margin(physical), physical);
+    assert_eq!(crate::shadow::grown_by_margin(None), None);
+}
+
 #[test]
 fn the_pointer_moves_back_by_the_margin_and_then_to_logical_px() {
     let i = Inset { m: 54 };

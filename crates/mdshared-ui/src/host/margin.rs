@@ -268,7 +268,12 @@ pub(super) struct HostShadow {
 
 impl HostShadow {
     /// The window's attributes for the route the host will take (transparent and grown by the
-    /// margin on the client route); unchanged without the feature or off Linux.
+    /// margin on the client routes, Wayland and X11 alike, so the content opens at
+    /// `Config::size`); unchanged without the feature or off Linux.
+    ///
+    /// Only the first size is grown. A size the application restores later
+    /// (`place::set` with what `window_state::capture` measured) is the surface's already and
+    /// goes to the window unchanged, so a saved size round-trips without growing.
     #[cfg_attr(
         not(all(target_os = "linux", feature = "host-shadow")),
         allow(unused_variables)
@@ -287,7 +292,13 @@ impl HostShadow {
                 native_children,
                 x11_wm(native_children, gtk, el),
             );
-            crate::shadow::Shadow::prepare_corners(attrs, mode, corners, el)
+            let (mut attrs, route) = crate::shadow::Shadow::prepare_route(attrs, mode, corners, el);
+            // `prepare_route` grows the Wayland window already; it leaves X11's alone, where
+            // the window manager takes the whole X window for the surface.
+            if route == crate::shadow::RouteKind::ClientX11 {
+                attrs.inner_size = crate::shadow::grown_by_margin(attrs.inner_size);
+            }
+            attrs
         }
         #[cfg(not(all(target_os = "linux", feature = "host-shadow")))]
         attrs

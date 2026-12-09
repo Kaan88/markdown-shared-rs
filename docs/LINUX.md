@@ -253,7 +253,10 @@ patches leaves the feature and the `[patch]` out; the same source then falls bac
 1. **Transparent window.** `Shadow::prepare(attributes, Mode::from_env(), event_loop)`: sets
    `with_transparent(true)` when a client route may be used and, on Wayland, grows a logical
    `with_inner_size` (the CONTENT size you want) by the margin, because there the initial size is
-   a surface size. Do not pass a min size through the attributes; see 7.
+   a surface size. On X11 it does not grow it (the window manager takes the whole X window for
+   the surface, so the content opens `2 * EXTENT` logical px smaller than asked): grow it
+   yourself there. The window host does (below). Do not pass a min size through the
+   attributes; see 7.
 2. **Attach** once after `create_window`: `let mut shadow = Shadow::attach_mode(&window, mode);`;
    keep it for the window's life. Then, if `shadow.wants_alpha()`:
    `surface.set_premultiplied_alpha(true)` on the softbuffer surface (patched softbuffer), and
@@ -333,6 +336,13 @@ with native children takes the Wayland row's answer (KWin's route, nothing on X1
 | Wayland | KWin's route only (children are not embedded there) | KWin's | KWin's |
 | X11 or XWayland, the window manager lists `_GTK_FRAME_EXTENTS` in `_NET_SUPPORTED` and a compositor owns `_NET_WM_CM_S<n>` | the client margin, `client-x11` | `client-x11` | none |
 | X11, either missing (no compositor: the margin would be black) | none | `client-x11` (forced) | none |
+
+The host's first window is `Config::size` of content on both client routes: `HostShadow::prepare`
+grows the logical size by the margin on Wayland (through `Shadow::prepare_corners`) and on X11
+(`client-x11`, which `prepare_corners` leaves alone), with `shadow::grown_by_margin`; at scales
+where `36 * scale` is whole the content is exactly `Config::size` in device px (a unit test checks
+1 to 2). Before 2026-12-09 the X11 content opened 72 logical px smaller each way. A size restored
+later with `place::set` is the surface's and is not grown.
 
 The two X11 answers are asked once, before the window is made, on a connection of their own (five
 round trips), and only for a `host::run_gtk` window with native children. The route is fixed when the window is

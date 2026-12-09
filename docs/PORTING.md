@@ -497,8 +497,10 @@ accessibility adapter yet.
   name for the taskbar to show your icon and group your windows; `Config::icon_png` is the X11
   window icon.
 - With the client margin, `cx.window()` is the larger surface, so a place captured by
-  `window_state::capture(cx.window())` includes the margin on every side; check what you
-  restore on such a desktop.
+  `window_state::capture(cx.window())` includes the margin on every side. Restore it as it is,
+  with `place::set(cx.window(), ...)`: that also sets the surface, so a saved size round-trips
+  without growing. Only the first size, `Config::size`, is the content's: the host grows the
+  window by the margin on Wayland and on X11 alike, so the content opens at `Config::size`.
 - An AppImage can update itself (`updater`, `appimage`) and write its desktop entry
   (`desktop_entry`); downloads use the system libcurl, loaded at run time.
 - GTK3 children need `host::run_gtk` (`host-gtk`), X11 or XWayland only. With `host-shadow`,
