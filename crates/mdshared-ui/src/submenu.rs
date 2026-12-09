@@ -114,6 +114,9 @@ pub(crate) mod picker;
 pub use picker::host::FolderPickerInput;
 pub use picker::{FolderPicker, FolderRow};
 
+#[path = "submenu_glass.rs"]
+mod glass;
+
 #[path = "submenu_place.rs"]
 mod place;
 pub use place::{RootAlign, RootFit, around_by};
@@ -1237,6 +1240,7 @@ impl<T: Clone> Cascade<T> {
     /// Places the menus inside `area` and draws them, each over the one before.
     pub fn draw_in(&mut self, p: &mut Painter, pal: &Palette, area: Rect) {
         self.place_in(p, area);
+        self.glass_over();
         for menu in &mut self.menus {
             menu.draw_in(p, pal, area);
         }
@@ -1247,6 +1251,7 @@ impl<T: Clone> Cascade<T> {
     /// [`draw_in`](Self::draw_in), pixel for pixel.
     pub fn draw_in_presence(&mut self, p: &mut Painter, pal: &Palette, area: Rect, t: f32) {
         self.place_in(p, area);
+        self.glass_over();
         let (bounds, drop) = (self.bounds(), self.drop());
         let menus = &mut self.menus;
         pop(p, bounds, t, (0.0, drop), |p| {
@@ -1290,6 +1295,7 @@ impl<T: Clone> Cascade<T> {
         id: impl AsId,
     ) {
         self.place_in(p, area);
+        self.glass_over();
         let id = id.as_id();
         let shown: Vec<f32> = (1..self.menus.len())
             .map(|k| anim.presence(id.with(&self.path[..k]), true, fluent::ENTER, fluent::EXIT))

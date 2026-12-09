@@ -11,6 +11,8 @@ use parley::{
 use std::collections::HashMap;
 use std::rc::Rc;
 
+mod blurred;
+pub use blurred::{Blurred, MAX_BLUR};
 mod covered;
 mod fixed;
 mod hatch;
