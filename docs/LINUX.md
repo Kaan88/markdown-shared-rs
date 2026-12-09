@@ -46,6 +46,20 @@ See [GTK3 and the X11 host](features/k3-host-gtk.md) for the event sources and t
 See [X11 children in a host layout slot](features/k3-x11-child-windows.md) for WebKitGTK embedding
 and the Xvfb and Weston probes.
 
+**X errors on GTK's connection.** Xlib has one error handler per process, and winit installs its
+own when its event loop opens, in place of GDK's. winit keeps the last error it is handed and
+panics at its next check of a request of its own ("Failed to unfocus input context"), so an X
+error raised on GTK's own connection, such as WebKitGTK's `glXDestroyWindow` on a window already
+gone (GLXBadWindow), ended the host. `host::run_gtk` therefore registers, once per process and
+before any GTK child exists, a winit Xlib error hook
+(`winit::platform::x11::register_xlib_error_hook`, in stock winit too) that drops the errors
+whose display is GDK's X11 display (`gdk_x11_display_get_xdisplay`); errors on winit's own
+display still reach winit, and GDK's error traps, which install GDK's handler while they are
+held, are untouched (`platform/child_window/x11/errors.rs`, the predicate unit-tested). An
+application of `run_gtk` needs no hook of its own for this; one it registered itself still
+works. Not reproduced here: the GLXBadWindow itself (reported by mdmail in a nested KWin with
+XWayland); only the predicate is tested, and the hook is registered on every `run_gtk` run.
+
 ## What is not implemented or not verified
 
 - Any run on Windows of this branch. The apps' Windows files were cross-compiled on Linux and

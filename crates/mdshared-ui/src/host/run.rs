@@ -150,6 +150,13 @@ pub fn run<A: App>(config: Config, app: A) -> Result<(), winit::error::EventLoop
 /// `host-gtk` on Linux. Returns an error if winit or GTK cannot start on X11 or winit reports
 /// a failed exit. Before GTK starts, a set `GDK_BACKEND` must allow `x11` or `*`.
 /// Use [`run`] for the usual host, including native Wayland.
+///
+/// Xlib has one error handler per process, and winit's replaces GDK's. An X error raised on
+/// GTK's own connection (for example WebKitGTK's `glXDestroyWindow` on a window already gone)
+/// would be kept by winit and make it panic at its next check of its own requests. So before
+/// [`App::start`] this registers, once per process, a winit Xlib error hook that drops the
+/// errors whose display is GDK's X11 display; errors on winit's own display still reach winit,
+/// and GDK's error traps keep working. An application needs no hook of its own for this.
 #[cfg(all(target_os = "linux", feature = "host-gtk"))]
 pub fn run_gtk<A: App>(config: Config, app: A) -> Result<(), Box<dyn std::error::Error>> {
     use winit::platform::x11::EventLoopBuilderExtX11;
@@ -159,6 +166,9 @@ pub fn run_gtk<A: App>(config: Config, app: A) -> Result<(), Box<dyn std::error:
         .with_x11()
         .build()?;
     super::gtk_loop::init()?;
+    // Before any GTK child exists: X errors on GTK's connection must not reach winit, which
+    // would panic at its next error check (see the doc above).
+    crate::platform::child_window::keep_gtk_errors_from_winit(&event_loop);
     let mut host = make_host(&event_loop, config, app, collect);
     host.use_gtk = true;
     super::gtk_loop::run(&mut event_loop, &mut host)?;
