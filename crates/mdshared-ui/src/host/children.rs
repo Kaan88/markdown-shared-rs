@@ -292,6 +292,44 @@ impl<T> Children<T> {
         }
     }
 
+    /// Tells the X11 children where the content lies in the window's surface, before a frame's
+    /// [`Children::plan`]: the shadow's margin `m` (device px on every side), the content's
+    /// size and its corner radius (device px). A shown X11 child is then placed `m` px further
+    /// in and cut to the content's rounded rectangle. When any of the three changed, every child
+    /// is placed again in this frame ([`Children::surface_changed`]). A window with no margin
+    /// and square corners records no content size: its children are placed and clipped as
+    /// before, and a resize alone places none of them again. Nothing on the other backends,
+    /// whose children are placed in the content's own coordinates.
+    #[cfg_attr(
+        not(all(target_os = "linux", feature = "host-gtk")),
+        allow(unused_variables)
+    )]
+    pub(super) fn set_surface(&mut self, m: u32, content: (u32, u32), radius: u32) {
+        #[cfg(all(target_os = "linux", feature = "host-gtk"))]
+        {
+            let content = if m == 0 && radius == 0 {
+                (0, 0)
+            } else {
+                content
+            };
+            if let Some(server) = &self.x11
+                && server.set_surface(child_window::SurfaceFrame { m, content, radius })
+            {
+                self.surface_changed();
+            }
+        }
+    }
+
+    /// The window's surface moved under the children (the margin, the content's size or its
+    /// corners changed): forget where each child was put, so the next plan places it again
+    /// from its last slot even when the application does not submit it again.
+    #[cfg(all(target_os = "linux", feature = "host-gtk"))]
+    pub(super) fn surface_changed(&mut self) {
+        for child in &mut self.children {
+            child.frame.surface_moved();
+        }
+    }
+
     #[cfg(target_os = "macos")]
     pub(super) fn resize_appkit(&mut self) {
         for child in &mut self.children {
@@ -432,7 +470,8 @@ impl<T> Children<T> {
             let Some(child) = self.children.get_mut(i) else {
                 continue;
             };
-            let was_visible = child.frame.applied.is_some_and(|p| p != Placement::Hidden);
+            let was_visible = child.frame.applied.is_some_and(|p| p != Placement::Hidden)
+                || std::mem::take(&mut child.frame.kept_visible);
             // A child whose strip was just written must not have its old pixels copied to
             // its new place: the strip is part of them.
             let copy = plan.reveal.copy_bits(i);
@@ -858,6 +897,49 @@ mod tests {
             None
         );
         children.apply_plan_with(plan, |_, _, _, _, _| panic!("no native move"));
+    }
+
+    #[cfg(all(target_os = "linux", feature = "host-gtk"))]
+    #[test]
+    fn a_surface_move_places_a_shown_child_again_without_showing_it_again() {
+        let mut children = Children::with_fakes(2);
+        let ids = children.ids();
+        let client = (100, 100);
+        let slot = Rect::new(20.0, 10.0, 30.0, 25.0);
+        children.place(ids[0], slot, Visibility::Shown).unwrap();
+        children.place(ids[1], slot, Visibility::Hidden).unwrap();
+        let plan = children.plan(1.0, client);
+        children.apply_plan_with(plan, |_, _, was_visible, _, _| {
+            assert!(!was_visible, "the first placement shows it");
+            true
+        });
+
+        // The margin, the content's size or the corners changed, twice before a frame.
+        children.surface_changed();
+        children.surface_changed();
+        let plan = children.plan(1.0, client);
+        assert_eq!(
+            plan.changes.len(),
+            1,
+            "the shown child is placed again, the hidden not"
+        );
+        children.apply_plan_with(plan, |_, placement, was_visible, _, _| {
+            assert_eq!(placement, shown(20, 10, 30, 25));
+            assert!(was_visible, "still mapped: no map, no set_visible(true)");
+            true
+        });
+
+        // Remembered once: a later placement of a child hidden meanwhile shows it again.
+        children.place(ids[0], slot, Visibility::Hidden).unwrap();
+        let plan = children.plan(1.0, client);
+        children.apply_plan_with(plan, |_, _, _, _, _| true);
+        children.surface_changed();
+        children.place(ids[0], slot, Visibility::Shown).unwrap();
+        let plan = children.plan(1.0, client);
+        children.apply_plan_with(plan, |_, _, was_visible, _, _| {
+            assert!(!was_visible);
+            true
+        });
     }
 
     fn at(x: i32, y: i32, width: i32, height: i32) -> DeviceBounds {

@@ -1,6 +1,9 @@
 //! A WebKitGTK page in each of two X11 child containers. The probe owns the browser and
 //! drives the real pointer and keyboard through XTEST. A second X connection measures
 //! the native layout and reads the displayed pixels. Run with `--wayland` for the fallback.
+//! Run with `--margin` from the `webview_child_x11_margin` manifest (the host's client-drawn
+//! shadow built in) to check the same under the shadow's margin: the route, the children moved
+//! by the margin and cut to the rounded content, and their containers' depth.
 
 mod x11;
 
@@ -45,8 +48,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 wayland: false,
             },
         )?;
+    } else if mode.as_deref() == Some("--margin") {
+        // The same content as without the margin where the window manager does not place the
+        // window by its `_GTK_FRAME_EXTENTS` (the surface is then the size asked for): 520x320
+        // inside a 36 px margin.
+        let config = config.size(592.0, 392.0);
+        host::run_gtk(config, x11::Probe::new(finished.clone(), true))?;
     } else {
-        host::run_gtk(config, x11::Probe::new(finished.clone()))?;
+        host::run_gtk(config, x11::Probe::new(finished.clone(), false))?;
     }
     if !finished.get() {
         return Err("the child window probe did not finish".into());

@@ -12,51 +12,79 @@
 //! content is copied to `(m, m)` of a surface-sized buffer and the shadow painted around it),
 //! the pointer winit reports (moved back by `m`) and the input method's area (moved out by `m`).
 //! On every other route, and on Wayland when the window is maximized, tiled or fullscreen, `m` is
-//! 0 and the two rectangles are one (the forced X11 client route keeps its margin when maximized,
-//! off screen, and only squares the corners). winit's own events and window, which the
+//! 0 and the two rectangles are one. The X11 client route keeps its margin always, so its
+//! children never move: maximized, tiled or fullscreen it squares the corners, clears the margin
+//! to transparent and takes input on the content only. winit's own events and window, which the
 //! application can still reach (`App::raw`, `Cx::window`), stay in surface coordinates.
 //!
+//! **Native children on X11.** The GTK host's X11 children (`host::run_gtk`) are windows inside
+//! the surface. The host hands their backend the margin, the content's size and the corner
+//! radius before each frame's plan ([`HostShadow::clip`], `Children::set_surface`): a shown
+//! child is configured `m` px further in, a parked one stays off the surface at `(-w, -h)`, and
+//! each is cut with an X Shape bounding region to the content's rounded rectangle, so a child
+//! reaching past the content draws on neither the shadow nor a cut corner. The native context
+//! menu's anchor is moved by the margin the same way. The input method's area already is.
+//!
 //! **Which route.** The host's policy is [`host_mode`]: the environment's [`Mode`] (`MD_SHADOW`,
-//! see [`Mode::from_env`]), turned to KWin's protocol alone when the window manages native
-//! children (a child window placed in content coordinates would land `m` px off on a margin),
-//! handed to [`shadow::Shadow::prepare_corners`](crate::shadow::Shadow::prepare_corners) and
+//! see [`Mode::from_env`]), changed for a window that manages native children, then handed to
+//! [`shadow::Shadow::prepare_corners`](crate::shadow::Shadow::prepare_corners) and
 //! `attach_corners` with the config's corners, which decide by
-//! [`shadow::decide`](crate::shadow::decide). `route` (tests only) composes the same two steps,
-//! so the route table can be tested without a display.
+//! [`shadow::decide`](crate::shadow::decide). Such a window takes KWin's protocol alone on
+//! Wayland, and on X11 the client margin when the window manager supports `_GTK_FRAME_EXTENTS`
+//! and a compositor runs ([`X11Wm`], asked once). `route` (tests only) composes the same two
+//! steps, so the route table can be tested without a display.
 //! So without `client-margin` KDE on Wayland gets KWin's shadow with square corners, and with it
 //! the margin, rounded. `MDSHARED_NO_SHADOW` turns every route off ([`crate::shadow`] reads it).
 //!
 //! Deliberately not here: the shadow without the feature `host-shadow` (the host then opens the
 //! window exactly as before, on every system); a shadow on Windows or macOS, which the system
-//! draws; a client margin around a window with native children (above); a backdrop off Windows.
+//! draws; a client margin around a window with native children on Wayland (where the children
+//! are not embedded) or on an X11 desktop that cannot place or composite it; a backdrop off
+//! Windows.
 
 use crate::corners::Corners;
-use crate::shadow::{Mode, takes_input};
+use crate::shadow::{Mode, X11Wm, takes_input};
 #[cfg(test)]
 use crate::shadow::{RouteKind, Session};
 
 use super::Button;
 use super::input::{Held, logical};
 
-/// The mode the host hands [`crate::shadow`]: `env` (normally [`Mode::from_env`]), except that a
-/// window managing native children may only use KWin's protocol, which draws outside the window
-/// and leaves its coordinates alone. `None` stays `None`.
+/// The mode the host hands [`crate::shadow`]: `env` (normally [`Mode::from_env`]), changed only
+/// for a window that manages native children, whose children must land where the application
+/// placed them.
+///
+/// `MD_SHADOW=none` stays `None`, and a window without native children takes `env`. With
+/// native children:
+///
+/// * Not on X11, or not the GTK host (`x11` is `None`; Wayland embeds no children, and only
+///   [`super::run_gtk`] offsets X11 children): KWin's protocol only, which draws outside the
+///   window and leaves its coordinates alone.
+/// * On X11 under `Auto`: the client margin (`Client`) when the window manager places windows
+///   by `_GTK_FRAME_EXTENTS` and a compositor runs ([`X11Wm`]), since the host then offsets its
+///   X11 children by the margin and clips them to the content; nothing when either is missing.
+/// * On X11, forced: `Client` stays `Client`, and `Kwin` stays `Kwin`, which X11 does not have
+///   (nothing).
 #[cfg_attr(
     not(all(target_os = "linux", feature = "host-shadow")),
     allow(dead_code)
 )]
-pub(super) fn host_mode(env: Mode, native_children: bool) -> Mode {
-    match (env, native_children) {
-        (Mode::None, _) => Mode::None,
-        (_, true) => Mode::Kwin,
-        (mode, false) => mode,
+pub(super) fn host_mode(env: Mode, native_children: bool, x11: Option<X11Wm>) -> Mode {
+    match (env, native_children, x11) {
+        (Mode::None, _, _) => Mode::None,
+        (mode, false, _) => mode,
+        (_, true, None) => Mode::Kwin,
+        (Mode::Auto, true, Some(wm)) if wm.frame_extents && wm.composited => Mode::Client,
+        (Mode::Auto, true, Some(_)) => Mode::None,
+        (mode, true, Some(_)) => mode,
     }
 }
 
 /// The route the host's window takes, for tests and the docs: [`host_mode`], then
 /// [`shadow::decide`](crate::shadow::decide) with `corners` (anything but square wants the client
 /// margin, which can cut them). `client_built` is [`crate::shadow::CLIENT_ROUTE_BUILT`], `session`
-/// and `kwin` what the display says.
+/// and `kwin` what the display says, `x11` what its X11 window manager offers (read only on X11:
+/// it is `None` for every other session, as the host's probe gives it).
 #[cfg(test)]
 pub(super) fn route(
     env: Mode,
@@ -65,14 +93,32 @@ pub(super) fn route(
     client_built: bool,
     session: Session,
     kwin: bool,
+    x11: X11Wm,
 ) -> RouteKind {
+    let x11 = (session == Session::X11).then_some(x11);
     crate::shadow::decide(
-        host_mode(env, native_children),
+        host_mode(env, native_children, x11),
         client_built,
         session,
         kwin,
         corners != Corners::Square,
     )
+}
+
+/// What the X11 window manager offers the margin, for [`host_mode`]: asked only for a window
+/// with native children in the GTK host (`gtk`, [`super::run_gtk`]), the only one whose X11
+/// children the host offsets by the margin; `None` for the others and off X11, so a window
+/// with native children outside the GTK host keeps KWin's route, as before the X11 margin.
+#[cfg(all(target_os = "linux", feature = "host-shadow"))]
+fn x11_wm(
+    native_children: bool,
+    gtk: bool,
+    display: &impl winit::raw_window_handle::HasDisplayHandle,
+) -> Option<X11Wm> {
+    if !native_children || !gtk {
+        return None;
+    }
+    crate::shadow::x11_wm(display)
 }
 
 /// The margin between the surface and the content, device px on every side (0: they are one).
@@ -231,11 +277,16 @@ impl HostShadow {
         attrs: winit::window::WindowAttributes,
         corners: Corners,
         native_children: bool,
+        gtk: bool,
         el: &winit::event_loop::ActiveEventLoop,
     ) -> winit::window::WindowAttributes {
         #[cfg(all(target_os = "linux", feature = "host-shadow"))]
         {
-            let mode = host_mode(Mode::from_env(), native_children);
+            let mode = host_mode(
+                Mode::from_env(),
+                native_children,
+                x11_wm(native_children, gtk, el),
+            );
             crate::shadow::Shadow::prepare_corners(attrs, mode, corners, el)
         }
         #[cfg(not(all(target_os = "linux", feature = "host-shadow")))]
@@ -256,12 +307,14 @@ impl HostShadow {
         window: &winit::window::Window,
         corners: Corners,
         native_children: bool,
+        gtk: bool,
         min: (f32, f32),
         transparent: bool,
     ) -> HostShadow {
         #[cfg(all(target_os = "linux", feature = "host-shadow"))]
         {
-            let mode = host_mode(Mode::from_env(), native_children);
+            let x11 = x11_wm(native_children, gtk, window);
+            let mode = host_mode(Mode::from_env(), native_children, x11);
             let shadow = crate::shadow::Shadow::attach_corners(window, mode, corners);
             if let Some(s) = &shadow {
                 s.set_min_content_size(
@@ -293,6 +346,19 @@ impl HostShadow {
             return Inset { m: s.margin() };
         }
         Inset::default()
+    }
+
+    /// The margin and the corner radius in force, device px, for placing and clipping the
+    /// window's X11 children (`Children::set_surface`): a child's content position is moved by
+    /// the margin, and the child is cut to the content's rectangle rounded by the radius. The
+    /// radius is 0 while the corners are square (maximized, tiled, fullscreen, or asked so).
+    /// `(0, 0)` without a client route.
+    pub(super) fn clip(&self) -> (u32, u32) {
+        #[cfg(all(target_os = "linux", feature = "host-shadow"))]
+        if let Some(s) = &self.shadow {
+            return (s.margin(), s.corner_radius());
+        }
+        (0, 0)
     }
 
     /// Which route, for the log: `"client"`, `"client-x11"`, `"kwin"`, or `""` for none.

@@ -477,6 +477,14 @@ fn read_high_contrast() -> bool {
 }
 
 impl<A: App> Host<A> {
+    /// Whether this is the GTK host ([`run_gtk`]): only it offsets X11 children by the margin.
+    fn gtk(&self) -> bool {
+        #[cfg(all(target_os = "linux", feature = "host-gtk"))]
+        return self.use_gtk;
+        #[cfg(not(all(target_os = "linux", feature = "host-gtk")))]
+        false
+    }
+
     /// Calls the application with a [`Cx`], then does what it asked.
     fn call(&mut self, now: Instant, f: impl FnOnce(&mut A, &mut Cx<'_, A::Message>)) {
         let Some(win) = self.win.as_ref() else {
@@ -960,6 +968,8 @@ impl<A: App> Host<A> {
             &self.proxy,
         );
         let key = self.frost.key().copied();
+        // Where the content lies in the surface, for the X11 children's offset and clip.
+        let (margin, radius) = shadow.clip();
         let presented: &[(u32, u32, u32, u32)] = if regioned { &pieces } else { &[union] };
         let revealed = std::cell::Cell::new(None);
         let sent = draw_place_present(
@@ -1016,6 +1026,7 @@ impl<A: App> Host<A> {
                 st.deadlines.anim = anim.end_frame();
             },
             |st| {
+                st.children.set_surface(margin, (w, h), radius);
                 let plan = st.children.plan(scale, (w, h));
                 if plan.has_covers() || st.children.cover_deadline().is_some() {
                     st.children.prepare_covers(&plan);
@@ -1353,7 +1364,7 @@ impl<A: App> ApplicationHandler<Wake<A::Message>> for Host<A> {
         }
         let attrs = window::identify(attrs, &c.app_id, c.icon_png);
         // Linux with `host-shadow`: transparent and grown by the margin on the client route.
-        let attrs = HostShadow::prepare(attrs, c.corners, c.native_children, el);
+        let attrs = HostShadow::prepare(attrs, c.corners, c.native_children, self.gtk(), el);
         let transparent = attrs.transparent;
         // Shown, the window is activated (winit's `with_active`, true unless set): the first
         // frame is drawn as it will be seen, focused, so the chrome does not flip at launch.
@@ -1372,6 +1383,7 @@ impl<A: App> ApplicationHandler<Wake<A::Message>> for Host<A> {
             &window,
             self.config.corners,
             self.config.native_children,
+            self.gtk(),
             self.config.min_size,
             transparent,
         );
