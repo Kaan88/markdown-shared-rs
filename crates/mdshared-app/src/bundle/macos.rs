@@ -1,7 +1,7 @@
 //! The installation of a downloaded zip over a macOS bundle: the lock, the staging, the checks
 //! and the swap, in the order [`crate::bundle`] lists them. The system calls are in `sys`.
 
-use super::plist_string;
+use super::{Identity, Refusal, plist_string};
 use crate::selfupdate;
 use std::ffi::OsStr;
 use std::fs::{File, OpenOptions, TryLockError};
@@ -14,7 +14,6 @@ mod sys;
 pub(crate) use sys::read_only_volume;
 
 const QUARANTINE: &str = "com.apple.quarantine";
-const BUSY: &str = "another copy of the app is installing an update";
 const NOT_OURS: &str = "the download holds no bundle of this application";
 
 fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
@@ -44,9 +43,10 @@ impl Drop for InstallLock {
     }
 }
 
-/// Takes the lock of `bundle` without waiting. Any failure is a refusal.
-pub(crate) fn lock(bundle: &Path) -> Result<InstallLock, String> {
-    let cannot = |e: io::Error| format!("the installation cannot be locked: {e}");
+/// Takes the lock of `bundle` without waiting. Any failure is a refusal: [`Refusal::Busy`]
+/// while another installation holds it, [`Refusal::Failed`] when it cannot be taken at all.
+pub(crate) fn lock(bundle: &Path) -> Result<InstallLock, Refusal> {
+    let cannot = |e: io::Error| Refusal::Failed(format!("the installation cannot be locked: {e}"));
     let path = lock_path(bundle).ok_or("no bundle name")?;
     let file = OpenOptions::new()
         .write(true)
@@ -58,7 +58,7 @@ pub(crate) fn lock(bundle: &Path) -> Result<InstallLock, String> {
         .map_err(cannot)?;
     match file.try_lock() {
         Ok(()) => {}
-        Err(TryLockError::WouldBlock) => return Err(BUSY.to_string()),
+        Err(TryLockError::WouldBlock) => return Err(Refusal::Busy),
         Err(TryLockError::Error(e)) => return Err(cannot(e)),
     }
     // The holder before this one removes the name as it lets go: a lock on a file that no
@@ -68,23 +68,46 @@ pub(crate) fn lock(bundle: &Path) -> Result<InstallLock, String> {
         Ok(named) if (named.dev(), named.ino()) == (held.dev(), held.ino()) => {
             Ok(InstallLock { _file: file, path })
         }
-        _ => Err(BUSY.to_string()),
+        _ => Err(Refusal::Busy),
+    }
+}
+
+/// Whether the bundle at `bundle` is still the one `expected` was captured from, when there is
+/// one to compare with.
+pub(crate) fn still_the_same(bundle: &Path, expected: Option<&Identity>) -> Result<(), Refusal> {
+    match expected {
+        Some(identity) if !identity.matches(bundle) => Err(Refusal::Changed),
+        _ => Ok(()),
     }
 }
 
 /// Installs the bundle in `zip` (checked already against its size and hash) over `bundle`. On
-/// an error the installed bundle is as it was.
-pub(crate) fn install(bundle: &Path, zip: &[u8]) -> Result<(), String> {
+/// an error the installed bundle is as it was. With `expected` (a guarded session's), the
+/// bundle at `bundle` must still be that one when the lock has been taken, before anything is
+/// staged, and again just before the exchange; otherwise nothing is installed and the answer is
+/// [`Refusal::Changed`]. A bundle replaced by hand while the lock is held can still slip in
+/// between the last check and the exchange: Finder takes no lock.
+pub(crate) fn install_as(
+    bundle: &Path,
+    zip: &[u8],
+    expected: Option<&Identity>,
+) -> Result<(), Refusal> {
     let _lock = lock(bundle)?;
+    still_the_same(bundle, expected)?;
     let archive = with_suffix(bundle, ".zip");
     let unpacked = with_suffix(bundle, ".unzip");
     let staged = selfupdate::staged(bundle);
     for p in [&archive, &unpacked, &staged] {
         selfupdate::remove_any(p).map_err(|e| e.to_string())?;
     }
-    let result = stage(bundle, zip, &archive, &unpacked, &staged).and_then(|()| {
-        swap_in(bundle).map_err(|e| format!("the new bundle could not be put in place: {e}"))
-    });
+    let result = stage(bundle, zip, &archive, &unpacked, &staged)
+        .map_err(Refusal::from)
+        .and_then(|()| still_the_same(bundle, expected))
+        .and_then(|()| {
+            swap_in(bundle).map_err(|e| {
+                Refusal::Failed(format!("the new bundle could not be put in place: {e}"))
+            })
+        });
     _ = selfupdate::remove_any(&archive);
     _ = selfupdate::remove_any(&unpacked);
     // With no bundle of the name (an undo that failed too), what is left is all there is.
