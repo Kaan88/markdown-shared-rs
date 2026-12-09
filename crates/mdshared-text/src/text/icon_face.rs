@@ -28,8 +28,13 @@ pub(super) struct SystemIcons {
     #[cfg(windows)]
     face: OnceLock<Option<Face>>,
     #[cfg(windows)]
-    masks: HashMap<(GlyphId, u16), Option<Mask>>,
-    #[cfg(windows)]
+    masks: IconMasks,
+}
+
+#[cfg(windows)]
+#[derive(Default)]
+struct IconMasks {
+    entries: HashMap<(GlyphId, u16), Option<Mask>>,
     bytes: usize,
 }
 
@@ -37,9 +42,28 @@ impl SystemIcons {
     pub(super) fn clear_masks(&mut self) {
         #[cfg(windows)]
         {
-            self.masks = HashMap::new();
-            self.bytes = 0;
+            self.masks = IconMasks::default();
         }
+    }
+}
+
+#[cfg(windows)]
+impl IconMasks {
+    fn get_or_raster(
+        &mut self,
+        key: (GlyphId, u16),
+        rasterize: impl FnOnce() -> Option<Mask>,
+    ) -> Option<&Mask> {
+        if !self.entries.contains_key(&key) {
+            let mask = rasterize();
+            let bytes = mask.as_ref().map_or(0, |mask| mask.coverage.len());
+            if self.bytes + bytes > MAX_MASK_BYTES || self.entries.len() >= MAX_MASKS {
+                *self = Self::default();
+            }
+            self.bytes += bytes;
+            self.entries.insert(key, mask);
+        }
+        self.entries.get(&key)?.as_ref()
     }
 }
 
@@ -83,6 +107,9 @@ impl Face {
     }
 
     fn glyph(&self, code: char) -> Option<GlyphId> {
+        if code == '\0' {
+            return None;
+        }
         GlyphId::try_from(self.font.charmap()?.map(code)?)
             .ok()
             .filter(|&id| id != 0)
@@ -151,8 +178,8 @@ impl TextEngine {
     }
 
     /// Whether `code` maps to a glyph in the selected [`system_icon_family`](Self::system_icon_family).
-    /// An absent family or missing code point gives `false`. A missing code point never pulls
-    /// a glyph from another family, so the caller can supply its own substitute.
+    /// NUL (`'\0'`), an absent family or a missing code point gives `false`. The caller can
+    /// then supply its own substitute.
     pub fn has_system_icon(&self, code: char) -> bool {
         #[cfg(windows)]
         {
@@ -169,7 +196,7 @@ impl TextEngine {
 
     /// Renders the installed icon glyph at `size` device pixels, rounded to the nearest whole
     /// pixel. The result is its ink width and tightly packed rows of grayscale coverage bytes.
-    /// The mask is cached by glyph and rounded size. Missing or empty glyphs, sizes rounding
+    /// The mask is cached by glyph and rounded size. NUL, missing or empty glyphs, sizes rounding
     /// outside 1 to 256 device pixels, and non-finite sizes return `None`.
     pub fn system_icon_mask_dev(&mut self, code: char, size: f32) -> Option<(usize, &[u8])> {
         #[cfg(windows)]
@@ -181,36 +208,42 @@ impl TextEngine {
             let face = self.system_icons.face.get_or_init(load_face).as_ref()?;
             let glyph = face.glyph(code)?;
             let key = (glyph, size as u16);
-            if !self.system_icons.masks.contains_key(&key) {
+            let mask = self.system_icons.masks.get_or_raster(key, || {
                 let font = FontRef {
                     data: face.font.blob.as_ref(),
                     offset: face.offset,
                     key: face.key,
                 };
                 let mut scaler = self.scaler.builder(font).size(size).hint(true).build();
-                let mask = if scaler.scale_outline_into(glyph, &mut self.vertical.linear) {
+                if scaler.scale_outline_into(glyph, &mut self.vertical.linear) {
                     self.vertical
                         .render(swash::zeno::Format::Alpha, swash::zeno::Vector::ZERO)
                         .and_then(Mask::from_image)
                 } else {
                     None
-                };
-                let bytes = mask.as_ref().map_or(0, |mask| mask.coverage.len());
-                if self.system_icons.bytes + bytes > MAX_MASK_BYTES
-                    || self.system_icons.masks.len() >= MAX_MASKS
-                {
-                    self.system_icons.clear_masks();
                 }
-                self.system_icons.bytes += bytes;
-                self.system_icons.masks.insert(key, mask);
-            }
-            let mask = self.system_icons.masks.get(&key)?.as_ref()?;
+            })?;
             Some((mask.width, &mask.coverage))
         }
         #[cfg(not(windows))]
         {
             let _ = (code, size);
             None
+        }
+    }
+
+    /// The number of cached system icon masks, including remembered rasterization failures.
+    /// This count is separate from [`CacheStats`](super::CacheStats) and is zero off Windows.
+    /// It can be used to check whether releasing painter caches freed the icon masks.
+    #[doc(hidden)]
+    pub fn system_icon_cache_len(&self) -> usize {
+        #[cfg(windows)]
+        {
+            self.system_icons.masks.entries.len()
+        }
+        #[cfg(not(windows))]
+        {
+            0
         }
     }
 
@@ -280,12 +313,14 @@ mod tests {
             return;
         }
         assert!(engine.has_system_icon(code));
-        assert!(!engine.has_system_icon('\u{10FFFF}'));
-        assert!(engine.system_icon_mask_dev('\u{10FFFF}', 16.0).is_none());
+        for absent in ['\0', '\u{F0000}', '\u{10FFFF}'] {
+            assert!(!engine.has_system_icon(absent));
+            assert!(engine.system_icon_mask_dev(absent, 16.0).is_none());
+        }
         for size in [f32::NAN, f32::INFINITY, 0.0, -1.0, 0.1, 257.0] {
             assert!(engine.system_icon_mask_dev(code, size).is_none(), "{size}");
         }
-        assert!(engine.system_icons.masks.is_empty());
+        assert_eq!(engine.system_icon_cache_len(), 0);
         let (w, mask) = engine.system_icon_mask_dev(code, 16.0).unwrap();
         let ptr = mask.as_ptr();
         let pixels = mask.to_vec();
@@ -293,14 +328,96 @@ mod tests {
             engine.system_icon_mask_dev(code, 16.2).unwrap().1.as_ptr(),
             ptr
         );
-        assert_eq!(engine.system_icons.masks.len(), 1);
+        assert_eq!(engine.system_icon_cache_len(), 1);
+        assert_eq!(engine.stats.entries, 0);
+        assert_eq!(engine.stats.bytes, 0);
+        assert_eq!(engine.stats.hits + engine.stats.misses, 0);
         engine.clear_cache();
-        assert!(engine.system_icons.masks.is_empty());
-        assert_eq!(engine.system_icons.bytes, 0);
+        assert_eq!(engine.system_icon_cache_len(), 0);
+        assert_eq!(engine.system_icons.masks.bytes, 0);
         assert_eq!(
             engine.system_icon_mask_dev(code, 16.0),
             Some((w, pixels.as_slice()))
         );
+    }
+
+    #[cfg(windows)]
+    fn mask_with_bytes(bytes: usize) -> Mask {
+        Mask {
+            width: bytes.min(256),
+            coverage: vec![255; bytes].into_boxed_slice(),
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_513th_icon_cache_entry_clears_every_prior_entry() {
+        let mut cache = IconMasks::default();
+        for glyph in 0..512 {
+            assert!(
+                cache
+                    .get_or_raster((glyph, 16), || Some(mask_with_bytes(1)))
+                    .is_some()
+            );
+        }
+        assert_eq!(cache.entries.len(), 512);
+        assert_eq!(cache.bytes, 512);
+        assert!(
+            cache
+                .get_or_raster((0, 16), || panic!("a hit at capacity rasterized"))
+                .is_some()
+        );
+        assert!(
+            cache
+                .get_or_raster((512, 16), || Some(mask_with_bytes(1)))
+                .is_some()
+        );
+        assert_eq!(cache.entries.len(), 1);
+        assert!(cache.entries.contains_key(&(512, 16)));
+        assert_eq!(cache.bytes, 1);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn exceeding_512_kib_of_icon_coverage_clears_every_prior_entry() {
+        let mut cache = IconMasks::default();
+        for glyph in [1, 2] {
+            assert!(
+                cache
+                    .get_or_raster((glyph, 256), || Some(mask_with_bytes(256 * 1024)))
+                    .is_some()
+            );
+        }
+        assert_eq!(cache.entries.len(), 2);
+        assert_eq!(cache.bytes, 512 * 1024);
+        assert!(
+            cache
+                .get_or_raster((3, 16), || Some(mask_with_bytes(1)))
+                .is_some()
+        );
+        assert_eq!(cache.entries.len(), 1);
+        assert!(cache.entries.contains_key(&(3, 16)));
+        assert_eq!(cache.bytes, 1);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_failed_icon_rasterization_is_remembered_at_its_size() {
+        let mut cache = IconMasks::default();
+        assert!(cache.get_or_raster((1, 16), || None).is_none());
+        assert_eq!(cache.entries.len(), 1);
+        assert_eq!(cache.bytes, 0);
+        assert!(
+            cache
+                .get_or_raster((1, 16), || panic!("retried a failed rasterization"))
+                .is_none()
+        );
+        assert!(
+            cache
+                .get_or_raster((1, 17), || Some(mask_with_bytes(1)))
+                .is_some()
+        );
+        assert_eq!(cache.entries.len(), 2);
     }
 
     #[cfg(not(windows))]
@@ -310,5 +427,6 @@ mod tests {
         assert_eq!(engine.system_icon_family(), None);
         assert!(!engine.has_system_icon('\u{E74D}'));
         assert_eq!(engine.system_icon_mask_dev('\u{E74D}', 16.0), None);
+        assert_eq!(engine.system_icon_cache_len(), 0);
     }
 }

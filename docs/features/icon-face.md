@@ -10,7 +10,8 @@ example, a search button can use `system_icon('\u{E721}', 16.0, rect, ink)` when
 `Gfx::system_icon_family()` reports which family the system font collection supplied. The
 engine chooses Segoe Fluent Icons first and uses Segoe MDL2 Assets if the first cannot be
 loaded. The choice is kept for the life of the engine. Each character is looked up directly in
-that face's character map. An absent character draws nothing and the caller chooses a fallback.
+that face's character map. NUL (`'\0'`) and an absent character draw nothing, so the caller
+can choose a fallback.
 The family is unavailable on Linux and macOS, and with `Gfx::with_fonts` so a fixed-font window
 keeps its font boundary.
 
@@ -19,18 +20,25 @@ provide the same lookup and the uncoloured mask for callers drawing in device pi
 engine uses the shared font context's named-family lookup and Swash's grid-fitted outline at
 the nearest whole device pixel size. It rasterizes one glyph directly, since a single icon
 does not need line layout or script fallback. It crops the mask to visible ink. The painter
-places the ink box at the nearest whole-pixel position centred in the supplied rectangle, then
-blends it with the same single coverage per pixel as a stock icon. The rectangle and the
-painter's clip both apply. Ink that would overhang the rectangle is rasterized again at a
-smaller whole device size so it fits. Sizes rounding outside 1 to 256 device pixels draw nothing. The
-bounded mask cache is keyed by glyph and rounded device size, so moving or recolouring a warm
-icon uses the same mask. `TextEngine::clear_cache` and `Gfx::release_caches` release the masks.
+places the ink box at the nearest whole-pixel position centred in the supplied rectangle. On
+a half-pixel tie, an icon goes right or down. `Painter::text_ink_center` chooses left or up on
+the same tie. The painter blends one coverage per pixel, as it does for a stock icon. The
+rectangle and the painter's clip both apply. Ink that would overhang the rectangle is
+rasterized at a smaller whole device size so it fits. Sizes rounding outside 1 to 256 device
+pixels draw nothing.
+
+The cache holds 512 entries and 512 KiB of coverage and clears as a whole when a new entry
+would exceed either limit. Failed rasterizations each occupy one entry and no coverage bytes.
+The cache is separate from `CacheStats`. Recolouring reuses the same warm mask. Moving an icon
+reuses the mask while the snapped box keeps its size, since the box can affect the raster size
+needed to fit. `TextEngine::clear_cache` and `Gfx::release_caches` release the masks.
 
 ## Sprawl's icon code points
 
 The source survey covered `crates/sprawl/src/`, including XAML templates, Rust strings and
-runtime glyph assignments. The 45 distinct private-use icon code points below also supply the
-specimen sheet. Text and punctuation outside the icon face are outside this list.
+runtime glyph assignments. The pixel tests and specimen read the 45 private-use code points
+directly from this note. The tests verify the count and order of this table. Verifying that
+the table matches Sprawl's source requires the separate source survey.
 
 | Code point | Where Sprawl uses it |
 |---|---|
@@ -91,6 +99,11 @@ They checked ink bounds, centring and single-channel coverage at all six size an
 combinations. The font selection test exercised Segoe MDL2 Assets in an in-memory collection
 containing only that installed family. All four sheets were inspected headlessly and were not
 seen by a person. A Windows 10 desktop, Linux and macOS were not tested.
+
+The review tests compared the stock blend against the frozen loop from `main` byte for byte.
+They also checked painter offsets, narrow clips, subpixel boxes, whole-cache eviction at both
+limits, remembered failures and cache release. Regenerating the four sheets during the review
+produced the same SHA-256 hashes as the inspected sheets.
 
 Formatting, all prescribed Clippy checks, the full-feature and host-only UI test runs, and
 the preview-server tests passed. The filtered Windows workspace run had one failure,

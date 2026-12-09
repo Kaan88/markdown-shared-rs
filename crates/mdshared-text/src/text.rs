@@ -219,6 +219,9 @@ impl Hasher for KeyHasher {
 
 type GlyphMap = HashMap<Key, Entry, BuildHasherDefault<KeyHasher>>;
 
+/// Statistics for the text glyph raster cache. System icon masks have their own allowance
+/// of 512 entries and 512 KiB of coverage. That cache is cleared whole when a new entry would
+/// exceed either allowance, and its entries, bytes, and lookups are outside these statistics.
 #[derive(Default, Clone, Copy, Debug)]
 pub struct CacheStats {
     pub hits: u64,
@@ -266,6 +269,9 @@ impl TextEngine {
     /// `cap` bounds the raster cache in bytes. The plan's hard cap is 4 MB. Text starts with
     /// [`Subpixel::Rgb`] masks, rasterised by DirectWrite if [`directwrite_default`] says so
     /// (on Windows, unless the application or the environment turned it off).
+    /// System icon masks have their own allowance of 512 entries and 512 KiB of coverage.
+    /// Their cache is cleared whole when a new entry would exceed either allowance, and
+    /// its entries, bytes, and lookups are outside [`CacheStats`].
     pub fn new(cap: usize) -> Self {
         TextEngine {
             scaler: ScaleContext::new(),

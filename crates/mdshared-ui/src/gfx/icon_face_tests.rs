@@ -26,14 +26,18 @@ fn a_missing_code_or_nonsense_size_box_or_scale_draws_nothing() {
     let mut gfx = Gfx::new();
     let mut bmp = Bitmap::new(32, 32);
     let box_ = Rect::new(2.0, 2.0, 24.0, 24.0);
-    assert!(!gfx.has_system_icon('\u{10FFFF}'));
     let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
-    p.system_icon('\u{10FFFF}', 16.0, box_, [255; 3]);
+    for code in ['\0', '\u{F0000}', '\u{10FFFF}'] {
+        assert!(!p.gfx.has_system_icon(code), "U+{:04X}", code as u32);
+        p.system_icon(code, 16.0, box_, [255; 3]);
+    }
     for size in [0.0, -1.0, f32::NAN, f32::INFINITY, f32::MAX] {
         p.system_icon(DELETE, size, box_, [255; 3]);
     }
     for rect in [
         Rect::default(),
+        Rect { w: -1.0, ..box_ },
+        Rect { h: -1.0, ..box_ },
         Rect {
             w: f32::NAN,
             ..box_
@@ -54,6 +58,18 @@ fn a_missing_code_or_nonsense_size_box_or_scale_draws_nothing() {
         p.system_icon(DELETE, 16.0, box_, [255; 3]);
     }
     assert!(bmp.pixels.iter().all(|&byte| byte == 0));
+}
+
+#[test]
+fn an_overhang_at_one_device_pixel_ends_the_shrink_loop() {
+    assert_eq!(smaller_device_size(2.0, 0.5), 1.0);
+    assert_eq!(smaller_device_size(1.0, 0.5), 0.0);
+}
+
+#[test]
+fn a_half_pixel_tie_tries_the_right_or_bottom_pixel() {
+    assert_eq!(centered_start(2, 6, 3), 3);
+    assert_eq!(centered_start(-6, -2, 3), -5);
 }
 
 #[cfg(not(windows))]
@@ -89,6 +105,105 @@ fn sprawl_codes() -> Vec<char> {
 
 #[cfg(windows)]
 #[test]
+fn a_system_icon_moves_with_the_origin_and_keeps_its_pixels_inside_a_narrow_clip() {
+    let mut gfx = Gfx::new();
+    if gfx.system_icon_family().is_none() {
+        eprintln!("Skipping icon placement: neither Segoe icon family is available");
+        return;
+    }
+    let rect = Rect::new(8.0, 12.0, 20.0, 20.0);
+    let mut plain = Bitmap::new(48, 48);
+    let mut moved = plain.clone();
+    let mut clipped = plain.clone();
+    Painter::new(&mut plain, &mut gfx, 1.0).system_icon(DELETE, 16.0, rect, [255; 3]);
+    let mut p = Painter::new(&mut moved, &mut gfx, 1.0);
+    p.offset(4.0, -3.0);
+    p.system_icon(DELETE, 16.0, rect, [255; 3]);
+    let mut p = Painter::new(&mut clipped, &mut gfx, 1.0);
+    p.offset(4.0, -3.0);
+    p.clip(Rect::new(17.0, 12.0, 2.0, 20.0));
+    p.system_icon(DELETE, 16.0, rect, [255; 3]);
+
+    let px = |bmp: &Bitmap, x: usize, y: usize| bmp.pixels.as_chunks::<4>().0[y * 48 + x];
+    for y in 0..48 {
+        for x in 0..48 {
+            let shifted = if x >= 4 && y < 45 {
+                px(&plain, x - 4, y + 3)
+            } else {
+                [0; 4]
+            };
+            assert_eq!(px(&moved, x, y), shifted, "translated pixel at ({x}, {y})");
+            let cropped = if (21..23).contains(&x) && (9..29).contains(&y) {
+                shifted
+            } else {
+                [0; 4]
+            };
+            assert_eq!(px(&clipped, x, y), cropped, "clipped pixel at ({x}, {y})");
+        }
+    }
+    assert!(clipped.pixels.iter().any(|&byte| byte != 0));
+    assert_ne!(moved.pixels, clipped.pixels);
+}
+
+#[cfg(windows)]
+#[test]
+fn a_subpixel_icon_box_can_snap_to_one_pixel_or_to_an_empty_box() {
+    let mut gfx = Gfx::new();
+    if gfx.system_icon_family().is_none() {
+        eprintln!("Skipping icon shrink pixels: neither Segoe icon family is available");
+        return;
+    }
+    // Pick an outline that fits at 1 ppem and needs the shrink step at 2 ppem, on either family.
+    let code = sprawl_codes()
+        .into_iter()
+        .find(|&code| {
+            gfx.engine
+                .system_icon_mask_dev(code, 1.0)
+                .is_some_and(|(w, mask)| w == 1 && mask.len() == 1)
+                && gfx
+                    .engine
+                    .system_icon_mask_dev(code, 2.0)
+                    .is_some_and(|(w, mask)| w.max(mask.len() / w) == 2)
+        })
+        .expect("the icon family has an outline that shrinks from two device pixels to one");
+    let pixel = Rect::new(8.0, 8.0, 1.0, 1.0);
+    let snapped = Rect::new(8.25, 8.25, 0.5, 0.5);
+    let empty = Rect::new(8.125, 8.125, 0.25, 0.25);
+    let mut exact = Bitmap::new(16, 16);
+    let mut shrunk = exact.clone();
+    let mut collapsed = exact.clone();
+    Painter::new(&mut exact, &mut gfx, 1.0).system_icon(code, 1.0, pixel, [255; 3]);
+    Painter::new(&mut shrunk, &mut gfx, 1.0).system_icon(code, 2.0, snapped, [255; 3]);
+    Painter::new(&mut collapsed, &mut gfx, 1.0).system_icon(code, 1.0, empty, [255; 3]);
+    assert!(exact.pixels.as_chunks::<4>().0[8 * 16 + 8][0] > 0);
+    assert_eq!(exact.pixels, shrunk.pixels);
+    assert!(collapsed.pixels.iter().all(|&byte| byte == 0));
+}
+
+#[cfg(windows)]
+#[test]
+fn releasing_painter_caches_discards_system_icon_masks() {
+    let mut gfx = Gfx::new();
+    let Some(family) = gfx.system_icon_family() else {
+        eprintln!("Skipping painter icon cache: neither Segoe icon family is available");
+        return;
+    };
+    let mut bmp = Bitmap::new(32, 32);
+    let rect = Rect::new(0.0, 0.0, 32.0, 32.0);
+    let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
+    for size in [12.0, 16.0] {
+        p.system_icon(DELETE, size, rect, [255; 3]);
+    }
+    assert_eq!(gfx.engine.system_icon_cache_len(), 2);
+    gfx.release_caches();
+    assert_eq!(gfx.engine.system_icon_cache_len(), 0);
+    assert_eq!(gfx.system_icon_family(), Some(family));
+    Painter::new(&mut bmp, &mut gfx, 1.0).system_icon(DELETE, 16.0, rect, [255; 3]);
+    assert_eq!(gfx.engine.system_icon_cache_len(), 1);
+}
+
+#[cfg(windows)]
+#[test]
 fn the_icon_ink_is_centered_unclipped_and_uses_one_coverage_at_each_size_and_scale() {
     let mut gfx = Gfx::new();
     let Some(family) = gfx.system_icon_family() else {
@@ -97,9 +212,27 @@ fn the_icon_ink_is_centered_unclipped_and_uses_one_coverage_at_each_size_and_sca
     };
     assert!(gfx.has_system_icon(DELETE));
     let codes = sprawl_codes();
+    let fluent = family == "Segoe Fluent Icons";
+    let supported = codes
+        .iter()
+        .filter(|&&code| gfx.has_system_icon(code))
+        .count();
+    let mut drawn = 0;
     for code in codes {
         if !gfx.has_system_icon(code) {
-            eprintln!("Skipping U+{:04X}: {family} has no glyph", code as u32);
+            assert!(!fluent, "{family} has no glyph for U+{:04X}", code as u32);
+            let mut bmp = Bitmap::new(32, 32);
+            Painter::new(&mut bmp, &mut gfx, 1.0).system_icon(
+                code,
+                16.0,
+                Rect::new(0.0, 0.0, 32.0, 32.0),
+                [255; 3],
+            );
+            assert!(
+                bmp.pixels.iter().all(|&byte| byte == 0),
+                "absent MDL2 glyph U+{:04X}",
+                code as u32
+            );
             continue;
         }
         for scale in [1.0, 1.5] {
@@ -178,7 +311,10 @@ fn the_icon_ink_is_centered_unclipped_and_uses_one_coverage_at_each_size_and_sca
                 assert!((y0 + y1 - t - b).abs() <= 2, "vertical centre: {case}");
             }
         }
+        drawn += 1;
     }
+    assert_eq!(drawn, if fluent { 45 } else { supported });
+    assert!(drawn > 0, "{family} drew no icons");
 }
 
 /// `cargo test --release -p mdshared-ui system_icon_sheet -- --ignored --nocapture`

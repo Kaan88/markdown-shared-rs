@@ -18,8 +18,8 @@ impl Gfx {
     }
 
     /// Whether the selected [`system_icon_family`](Self::system_icon_family) has a glyph for
-    /// `code`. Returns `false` for a missing glyph or family so the application can draw a
-    /// stock [`glyph`](crate::glyph) icon instead.
+    /// `code`. Returns `false` for NUL (`'\0'`) or a missing glyph or family so the application
+    /// can draw a stock [`glyph`](crate::glyph) icon instead.
     pub fn has_system_icon(&self, code: char) -> bool {
         self.fixed.is_none() && self.engine.has_system_icon(code)
     }
@@ -30,7 +30,7 @@ impl Painter<'_> {
     /// The glyph's visible ink is centred in `rect` to the nearest whole device pixel and
     /// uses a grayscale coverage mask. If the ink would overhang `rect`, it is rasterized at
     /// a smaller whole device size so it fits. The painter's current clip also applies.
-    /// Missing glyphs and families, empty or non-finite rectangles, and sizes that do not
+    /// NUL, missing glyphs and families, empty or non-finite rectangles, and sizes that do not
     /// round to 1 through 256 device pixels draw nothing. Use [`Gfx::has_system_icon`] to
     /// choose a stock icon when the installed face has no glyph for this code point.
     pub fn system_icon(&mut self, code: char, size: f32, rect: Rect, color: Rgb) {
@@ -79,9 +79,14 @@ impl Painter<'_> {
             }
             // Ink can extend beyond the font's em square. Reduce the raster size in
             // proportion to the overhang and check again after hinting.
-            device_size = (device_size * fit).floor().min(device_size - 1.0);
+            device_size = smaller_device_size(device_size, fit);
         }
     }
+}
+
+/// The next whole device size when `fit` is below one. A size below one ends the draw.
+fn smaller_device_size(size: f32, fit: f32) -> f32 {
+    (size * fit).floor().min(size - 1.0)
 }
 
 /// Start of an ink extent, rounded toward the far edge on a tie. Use a wider integer for
