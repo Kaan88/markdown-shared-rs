@@ -586,11 +586,22 @@ pub struct Painter<'a> {
     /// True only inside [`over_chrome_ink`](Painter::over_chrome_ink): text and icons are laid
     /// over translucent premultiplied pixels as such.
     ink_over_chrome: bool,
-    /// The device rectangles marked in this painter's bitmap as slots of composition layers
-    /// ([`note_layer_slot`](Painter::note_layer_slot)). Empty in every window without layers,
-    /// and then nothing reads it.
+    /// Whether this painter's bitmap holds a slot of a composition layer
+    /// ([`note_layer_slot`](Painter::note_layer_slot)): see [`layered`](Painter::layered).
+    /// False in every window without layers, and then nothing changes.
     #[cfg(feature = "layers")]
-    layer_slots: Vec<(i32, i32, i32, i32)>,
+    layer_slots: bool,
+}
+
+/// The alpha of a pixel of a layered painter ([`Painter::layered`]) after a blend at `a` parts
+/// of 256 over it: `a + (1 - a) * old`, rounded. An opaque pixel and frosted chrome keep theirs,
+/// and the result is never the chrome's mark.
+#[inline]
+pub(crate) fn over_alpha(old: u8, a: u32) -> u8 {
+    if old == 255 || old == crate::frost::MARK {
+        return old;
+    }
+    crate::frost::avoid_mark(((255 * a + old as u32 * (256 - a) + 128) >> 8) as u8)
 }
 
 impl<'a> Painter<'a> {
@@ -606,18 +617,44 @@ impl<'a> Painter<'a> {
             over_chrome: false,
             ink_over_chrome: false,
             #[cfg(feature = "layers")]
-            layer_slots: Vec::new(),
+            layer_slots: false,
         }
     }
 
-    /// Says that the device rectangle `r` of the bitmap was just marked as a composition
-    /// layer's slot (`host::layers`, `Cx::place_layer`): a picture this painter draws there
-    /// afterwards takes the mark off the pixels it covers completely, as an opaque fill does,
-    /// so those are shown above the layer's content as they were drawn. Outside the rectangles
-    /// said here pictures leave the fourth byte alone, as they always did.
+    /// Says that a rectangle of the bitmap was just made a composition layer's slot
+    /// (`host::layers`, `Cx::place_layer`): its pixels hold the slot's ground colour with
+    /// alpha 0. From here on this painter is [`layered`](Self::layered).
     #[cfg(feature = "layers")]
-    pub(crate) fn note_layer_slot(&mut self, r: (i32, i32, i32, i32)) {
-        self.layer_slots.push(r);
+    pub(crate) fn note_layer_slot(&mut self) {
+        self.layer_slots = true;
+    }
+
+    /// Whether this painter keeps the fourth byte of the pixels it blends into as the alpha
+    /// of what has been drawn over a layer's slot.
+    ///
+    /// A slot's pixel starts as the ground colour at alpha 0. Its three colour bytes are
+    /// always what the drawing looks like over the ground, blended exactly as anywhere else;
+    /// its fourth says how much of the pixel is the toolkit's (0 nothing, 255 all), so that
+    /// the host can take the ground out again and show the rest over the layer's content
+    /// with its true alpha. So in a layered painter every blend that does not cover a pixel
+    /// completely also raises that pixel's alpha, `a + (1 - a) * old`, unless the pixel is
+    /// opaque already (255) or frosted chrome ([`crate::frost::MARK`]); text and icons are
+    /// laid on such pixels with one coverage for the three channels, as inside
+    /// [`over_chrome_ink`](Self::over_chrome_ink); and a soft shadow is one blend of the ten
+    /// boxes' joint cover there, not ten.
+    ///
+    /// Always false without the feature `layers`, and false until a slot is placed: every
+    /// byte this painter writes is then what it always was.
+    #[inline]
+    pub(crate) fn layered(&self) -> bool {
+        #[cfg(feature = "layers")]
+        {
+            self.layer_slots
+        }
+        #[cfg(not(feature = "layers"))]
+        {
+            false
+        }
     }
 
     /// The key the chrome is frosted with this frame (`Frost::key`), or `None`: then
@@ -732,6 +769,7 @@ impl<'a> Painter<'a> {
             return;
         }
         let o = (y as usize * self.bmp.width as usize + x0 as usize) * 4;
+        let layered = self.layered();
         let row = &mut self.bmp.pixels[o..o + (x1 - x0) as usize * 4];
         if a >= 1.0 {
             let px = [c[2], c[1], c[0], 255];
@@ -763,6 +801,16 @@ impl<'a> Painter<'a> {
                         d[3] = crate::frost::avoid_mark(alpha);
                     }
                 }
+            }
+        } else if layered {
+            // The plain blend below, and the alpha of what lies over a slot raised with it.
+            let a = (a * 256.0) as u32;
+            let ia = 256 - a;
+            for d in row.as_chunks_mut::<4>().0 {
+                d[0] = ((c[2] as u32 * a + d[0] as u32 * ia) >> 8) as u8;
+                d[1] = ((c[1] as u32 * a + d[1] as u32 * ia) >> 8) as u8;
+                d[2] = ((c[0] as u32 * a + d[2] as u32 * ia) >> 8) as u8;
+                d[3] = over_alpha(d[3], a);
             }
         } else {
             let a = (a * 256.0) as u32;
@@ -1016,6 +1064,11 @@ impl<'a> Painter<'a> {
         if alpha <= 0.0 || s <= 0.0 {
             return;
         }
+        if self.layered() {
+            // Over a slot the shadow is one blend of the ten boxes' joint cover.
+            self.shadow_toward(r, radius, alpha, s.min(1.0));
+            return;
+        }
         if s == 1.0 {
             for i in (1..=steps).rev() {
                 let d = i as f32 * 1.4;
@@ -1067,6 +1120,7 @@ impl<'a> Painter<'a> {
         if x0 >= x1 || y0 >= y1 {
             return;
         }
+        let layered = self.layered();
         for y in y0..y1 {
             let o = (y as usize * self.bmp.width as usize + x0 as usize) * 4;
             let row = &mut self.bmp.pixels[o..o + (x1 - x0) as usize * 4];
@@ -1083,6 +1137,21 @@ impl<'a> Painter<'a> {
                     }
                 }
                 if !any {
+                    continue;
+                }
+                if layered && d[3] != 255 && d[3] != crate::frost::MARK {
+                    // Over a layer's slot: what the ten boxes cover together, blended once and
+                    // rounded once, so the shadow is as heavy over the layer's content as
+                    // over any page (ten small blends on a dark ground each lose a level).
+                    let mut keep = 1.0f32;
+                    for b in &boxes {
+                        keep *= 1.0 - (alpha * b.cover(x, y)).clamp(0.0, 1.0);
+                    }
+                    let a = (((1.0 - keep) * t * 256.0 + 0.5) as u32).min(256);
+                    for c in &mut d[..3] {
+                        *c = ((*c as u32 * (256 - a) + 128) >> 8) as u8;
+                    }
+                    d[3] = over_alpha(d[3], a);
                     continue;
                 }
                 for c in &mut d[..3] {
@@ -1157,6 +1226,15 @@ impl<'a> Painter<'a> {
             let s = ((sy + row) as usize * src.width as usize + (x0 - dx) as usize) * 4;
             let d = (y as usize * self.bmp.width as usize + x0 as usize) * 4;
             self.bmp.pixels[d..d + n].copy_from_slice(&src.pixels[s..s + n]);
+            if self.layered() {
+                // A copy covers what was there: its pixels are the toolkit's own, whatever
+                // the source's fourth byte says (a bitmap never cleared has 0 there).
+                for px in self.bmp.pixels[d..d + n].as_chunks_mut::<4>().0 {
+                    if px[3] != crate::frost::MARK {
+                        px[3] = 255;
+                    }
+                }
+            }
         }
     }
 
@@ -1203,20 +1281,41 @@ impl<'a> Painter<'a> {
         if xi >= c.2 || yi >= c.3 || xi + w <= c.0 || yi + h <= c.1 {
             return;
         }
-        if self.ink_over_chrome {
-            self.gfx.engine.draw_layout_clipped_over_chrome(
-                self.bmp,
-                layout,
-                x,
-                y,
-                self.clip,
-                crate::frost::MARK,
-            );
-            return;
+        let over = self.ink_over_chrome;
+        self.lay(layout, x, y, None, over);
+    }
+
+    /// Hands a layout to the text engine at the device position `(x, y)`: the one place the
+    /// painter does, so that the one rule of a layered painter ([`layered`](Self::layered))
+    /// holds for every text call. `tint` draws every glyph in one colour; `over_chrome` asks
+    /// for the ink of [`over_chrome_ink`](Self::over_chrome_ink).
+    ///
+    /// In a layered painter, and with `over_chrome`, each pixel is treated by its alpha: an
+    /// opaque one and a frosted one get the plain ink, any other (a slot's open ground, an
+    /// over-chrome fill) gets it with one coverage for the three channels and its alpha
+    /// raised by it. Otherwise the ink is the plain ink everywhere, as it always was.
+    pub(super) fn lay(
+        &mut self,
+        layout: &Layout<Brush>,
+        x: f32,
+        y: f32,
+        tint: Option<Rgb>,
+        over_chrome: bool,
+    ) {
+        let by_alpha = over_chrome || self.layered();
+        let (engine, mark) = (&mut self.gfx.engine, crate::frost::MARK);
+        match (by_alpha, tint) {
+            (true, None) => {
+                engine.draw_layout_clipped_over_chrome(self.bmp, layout, x, y, self.clip, mark)
+            }
+            (true, Some(rgb)) => engine.draw_layout_clipped_tinted_over_chrome(
+                self.bmp, layout, x, y, self.clip, rgb, mark,
+            ),
+            (false, None) => engine.draw_layout_clipped(self.bmp, layout, x, y, self.clip),
+            (false, Some(rgb)) => {
+                engine.draw_layout_clipped_tinted(self.bmp, layout, x, y, self.clip, rgb)
+            }
         }
-        self.gfx
-            .engine
-            .draw_layout_clipped(self.bmp, layout, x, y, self.clip);
     }
 
     /// One line of text starting at `x`, vertically centred on `cy`, elided to `max` logical px.
@@ -1637,6 +1736,9 @@ mod metrics;
 #[cfg(test)]
 #[path = "gfx/hatch_tests.rs"]
 mod hatch_tests;
+#[cfg(all(test, feature = "layers"))]
+#[path = "gfx/layered_tests.rs"]
+mod layered_tests;
 #[cfg(test)]
 #[path = "gfx/over_chrome_ink_tests.rs"]
 mod over_chrome_ink_tests;

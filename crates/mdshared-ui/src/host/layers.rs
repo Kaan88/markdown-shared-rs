@@ -508,9 +508,9 @@ impl Slots {
 }
 
 /// The device rectangle `r` of `bmp` as the front surface's pixels: premultiplied `0xAARRGGBB`
-/// in rows of the rectangle's width, written into `out` (emptied first). A marked pixel has
-/// `ground` taken out of it ([`frost::Key::apply`]), so the ground itself becomes transparent;
-/// every other pixel is the toolkit's own and stays as it is. True when any pixel of the block
+/// in rows of the rectangle's width, written into `out` (emptied first). A pixel that is not
+/// opaque has `ground` taken out of it by its alpha ([`lifted`]), so open ground becomes
+/// transparent; an opaque pixel is the toolkit's own and stays as it is. True when any pixel of the block
 /// is not fully transparent. A rectangle that reaches outside the bitmap gives an empty block
 /// and false.
 pub(super) fn keyed(bmp: &Bitmap, r: DevRect, ground: Rgb, out: &mut Vec<u32>) -> bool {
@@ -520,23 +520,28 @@ pub(super) fn keyed(bmp: &Bitmap, r: DevRect, ground: Rgb, out: &mut Vec<u32>) -
     if x0 >= x1 || y0 >= y1 || x1 > w || y1 > h || bmp.pixels.len() < w * h * 4 {
         return false;
     }
-    let key = frost::Key::new(ground, 0);
-    let mark = u32::from(frost::MARK) << 24;
+    let g = [
+        u32::from(ground[0]),
+        u32::from(ground[1]),
+        u32::from(ground[2]),
+    ];
     let mut any = 0u32;
-    // The last marked pixel and what it became: a scrim or a shadow over flat ground is long
-    // runs of one colour, which then cost a comparison each. (0 is not a marked pixel.)
+    // The last blended pixel and what it became: a scrim or a shadow over flat ground is long
+    // runs of one value, which then cost a comparison each. (0 is not a blended pixel.)
     let mut last = (0u32, 0u32);
     out.reserve((x1 - x0) * (y1 - y0));
     for y in y0..y1 {
         let row = &bmp.pixels[(y * w + x0) * 4..(y * w + x1) * 4];
         out.extend(row.as_chunks::<4>().0.iter().map(|px| {
             let px = u32::from_le_bytes(*px);
-            let px = if px & 0xff00_0000 != mark {
+            let px = if px >= 0xff00_0000 {
                 px
+            } else if px < 0x0100_0000 {
+                0
             } else if px == last.0 {
                 last.1
             } else {
-                last = (px, key.apply(px));
+                last = (px, lifted(px, g));
                 last.1
             };
             any |= px;
@@ -544,6 +549,46 @@ pub(super) fn keyed(bmp: &Bitmap, r: DevRect, ground: Rgb, out: &mut Vec<u32>) -
         }));
     }
     any != 0
+}
+
+/// Makes the device rectangle `rect` of `bmp` (cut to it) open ground of a slot: the colour
+/// stays, the alpha becomes 0, "nothing of the toolkit's here".
+fn open(bmp: &mut Bitmap, rect: WideRect) {
+    let (w, h) = (bmp.width as i32, bmp.height as i32);
+    let (x0, x1) = (rect.0.clamp(0, w) as usize, rect.2.clamp(0, w) as usize);
+    let (y0, y1) = (rect.1.clamp(0, h) as usize, rect.3.clamp(0, h) as usize);
+    let stride = bmp.width as usize;
+    for y in y0..y1 {
+        let row = &mut bmp.pixels[(y * stride + x0) * 4..(y * stride + x1.max(x0)) * 4];
+        for px in row.as_chunks_mut::<4>().0 {
+            px[3] = 0;
+        }
+    }
+}
+
+/// What a pixel of the frame, `px` (`0xAARRGGBB`), is on the front surface over a slot of the
+/// ground `g` (red, green, blue): premultiplied `0xAARRGGBB`. The frame's colour is the
+/// drawing over the ground and its alpha how much of the pixel is the toolkit's
+/// ([`Painter::layered`](crate::gfx::Painter::layered)), so the ground's share,
+/// `(1 - alpha) * ground`, is taken out again and what is left is the toolkit's own light,
+/// held to its alpha. Alpha 255 is the pixel as it is and alpha 0 nothing.
+#[inline]
+pub(super) fn lifted(px: u32, g: [u32; 3]) -> u32 {
+    let a = px >> 24;
+    match a {
+        255 => px,
+        0 => 0,
+        _ => {
+            let keep = 255 - a;
+            let ch = |shift: u32, g: u32| {
+                let c = (px >> shift) & 0xff;
+                // Rounded: `(keep * g) / 255` to the nearest.
+                let under = (keep * g + 127) / 255;
+                c.saturating_sub(under).min(a)
+            };
+            (a << 24) | (ch(16, g[0]) << 16) | (ch(8, g[1]) << 8) | ch(0, g[2])
+        }
+    }
 }
 
 /// The drawing half of [`Cx::place_layer`](super::Cx::place_layer): fills `slot` (logical px)
@@ -576,9 +621,9 @@ pub(super) fn paint_slot(
     let meet = |a: WideRect, b: WideRect| (a.0.max(b.0), a.1.max(b.1), a.2.min(b.2), a.3.min(b.3));
     let cut = meet(meet(d, frame), own);
     if cut.0 < cut.2 && cut.1 < cut.3 {
-        frost::mark(p.bmp, cut);
-        // A picture drawn over the slot from here on takes the mark off where it is opaque.
-        p.note_layer_slot(cut);
+        open(p.bmp, cut);
+        // From here on the painter keeps the alpha of what it draws over the slot.
+        p.note_layer_slot();
     }
     Some(d)
 }
@@ -602,9 +647,8 @@ pub(super) fn for_config(on: bool, software: bool) -> Option<Layers> {
 }
 
 /// Whether the pixel at device px `(x, y)` of the frame `bmp` shows a layer's content with
-/// nothing of the toolkit's over it: it lies in a shown slot and is still that slot's ground,
-/// marked, as [`Cx::place_layer`](super::Cx::place_layer) left it. A press there is the
-/// content's. Where slots overlap, the layer made last decides.
+/// nothing of the toolkit's over it: it lies in a shown slot and its alpha is still 0, as
+/// [`Cx::place_layer`](super::Cx::place_layer) left it. A press there is the content's.
 pub(super) fn open_at(bmp: &Bitmap, slots: &Slots, x: i64, y: i64) -> bool {
     let (w, h) = (i64::from(bmp.width), i64::from(bmp.height));
     if x < 0 || y < 0 || x >= w || y >= h || bmp.pixels.len() < (w * h * 4) as usize {
@@ -618,13 +662,11 @@ pub(super) fn open_at(bmp: &Bitmap, slots: &Slots, x: i64, y: i64) -> bool {
                 && y < i64::from(p.rect.3)
         })
     };
-    let Some(placed) = slots.slots.iter().rev().find(inside).and_then(|s| s.shown) else {
+    if !slots.slots.iter().any(|s| inside(&s)) {
         return false;
-    };
-    let o = ((y * w + x) * 4) as usize;
-    let px = &bmp.pixels[o..o + 4];
-    let g = placed.ground;
-    px[3] == frost::MARK && [px[2], px[1], px[0]] == g
+    }
+    // Alpha 0: nothing was drawn there since the slot was placed.
+    bmp.pixels[((y * w + x) * 4) as usize + 3] == 0
 }
 
 /// Whether a press in the window takes the keyboard back from a native child. Without layers

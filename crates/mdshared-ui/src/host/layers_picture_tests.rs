@@ -1,9 +1,11 @@
-//! The keyed overlay against a reference, by pixels. The reference is the overlay drawn
-//! straight over the slot's content in one bitmap. The keyed picture is what the layers show:
-//! the slot painted with its ground ([`paint_slot`]), the same overlay drawn over it, the
-//! slot's block keyed ([`keyed`]) and laid over the content as the system's compositor lays a
-//! premultiplied surface. Where the content is the ground's own colour the two must agree;
-//! where it is not, the sheet shows a person by how much they differ.
+//! The overlay as the layers show it against a reference, by pixels. The reference is the
+//! overlay drawn straight over the slot's content in one bitmap, by a painter that draws as
+//! it does over a slot (a shadow as one blend of its boxes' joint cover, text on the open
+//! content with one coverage for the three channels). The other picture is what the layers
+//! show: the slot painted with its ground ([`paint_slot`]), the same overlay drawn over it,
+//! the slot's block lifted off the ground ([`keyed`]) and laid over the content as the
+//! system's compositor lays a premultiplied surface. The two must agree to within two levels
+//! whatever the content is.
 
 use mdshared_text::Bitmap;
 
@@ -22,6 +24,9 @@ enum Case {
     Menu,
     /// A dialog's scrim over everything and its card with its shadow.
     Dialog,
+    /// The blended kinds one by one: a shadow alone, a translucent mid-grey fill, shapes with
+    /// antialiased edges, an icon and text, each straight on the open ground.
+    Kinds,
 }
 
 /// What the slot's content shows at a device pixel of a `w` x `h` slot.
@@ -83,6 +88,38 @@ fn overlay(p: &mut Painter, pal: &Palette, case: Case) {
                 label.w,
             );
         }
+        Case::Kinds => {
+            p.shadow(Rect::new(40.0, 40.0, 70.0, 40.0), 8.0, pal.dark);
+            p.shadow_with(Rect::new(150.0, 40.0, 70.0, 40.0), 8.0, pal.dark, 2.5);
+            p.fill_a(Rect::new(40.0, 100.0, 80.0, 40.0), [128, 128, 128], 0.6);
+            p.rbox_a(Rect::new(140.0, 100.0, 90.0, 40.0), 14.0, pal.accent, 0.8);
+            p.rbox(Rect::new(244.0, 100.0, 24.0, 40.0), 9.0, pal.accent);
+            p.ring(70.0, 175.0, 16.0, 3.0, pal.text, 1.0);
+            p.fill_path(
+                &crate::gfx::Path::polygon(&[(110.0, 160.0), (150.0, 168.0), (122.0, 196.0)]),
+                [200, 60, 40],
+                0.7,
+            );
+            p.icon(crate::glyph::BOOKMARK, 24.0, 180.0, 176.0, pal.text);
+            p.text(
+                Face::Ui,
+                13.0,
+                40.0,
+                215.0,
+                "Text on the open ground",
+                pal.text,
+                220.0,
+            );
+            p.text(
+                Face::Semibold,
+                11.0,
+                200.0,
+                176.0,
+                "small",
+                pal.accent,
+                60.0,
+            );
+        }
         Case::Dialog => {
             p.fill_a(Rect::new(0.0, 0.0, CW, CH), [0, 0, 0], 0.28);
             let card = overlay::dialog_card(210.0, 160.0, CW, CH);
@@ -125,10 +162,15 @@ fn render(
         for x in 0..sw {
             let c = content.at(x, y, sw, sh);
             let o = ((d.1 as usize + y) * stride + d.0 as usize + x) * 4;
-            reference.pixels[o..o + 4].copy_from_slice(&[c[2], c[1], c[0], 255]);
+            // Alpha 0, as a slot's open ground has: the painter then draws there as over a slot.
+            reference.pixels[o..o + 4].copy_from_slice(&[c[2], c[1], c[0], 0]);
         }
     }
-    overlay(&mut Painter::new(&mut reference, gfx, scale), pal, case);
+    {
+        let mut p = Painter::new(&mut reference, gfx, scale);
+        p.note_layer_slot();
+        overlay(&mut p, pal, case);
+    }
 
     let mut drawn = Bitmap::new(w, h);
     drawn.clear(pal.pane);
@@ -203,6 +245,38 @@ fn over_content_of_the_ground_s_colour_the_keyed_overlay_is_the_reference() {
                     worst <= 1,
                     "{case:?} dark {} ground {ground:?} scale {scale}: off by {worst} in \
                      {count} channels",
+                    pal.dark
+                );
+            }
+        }
+    }
+}
+
+/// Content far from the ground, both ways, and content that changes from pixel to pixel.
+const FAR: [(&Palette, Rgb, Content); 6] = [
+    // Bright and saturated under a dark ground.
+    (&DARK, [0x14, 0x1a, 0x24], Content::Flat([217, 83, 79])),
+    (&DARK, [0x14, 0x1a, 0x24], Content::Flat([255, 255, 255])),
+    (&DARK, [0x1e, 0x1e, 0x1e], Content::Gradient),
+    // Dark under a light ground.
+    (&LIGHT, [0xff, 0xff, 0xff], Content::Flat([12, 16, 40])),
+    (&LIGHT, [0xf5, 0xf1, 0xe6], Content::Flat([0, 0, 0])),
+    (&LIGHT, [0xff, 0xff, 0xff], Content::Gradient),
+];
+
+#[test]
+fn over_content_far_from_the_ground_the_layers_show_what_drawing_over_the_content_would() {
+    let mut gfx = Gfx::new();
+    for scale in [1.0f32, 1.5] {
+        for (pal, ground, content) in FAR {
+            for case in [Case::Kinds, Case::Menu, Case::Dialog] {
+                let p = render(&mut gfx, pal, case, content, ground, scale);
+                let (worst, count) = difference(&p);
+                // The ground is taken out with an alpha of 8 bits and the rest laid over the
+                // content: each rounds, and no more than that may be lost.
+                assert!(
+                    worst <= 2,
+                    "{case:?} dark {} ground {ground:?} over {content:?} scale {scale}: off by                      {worst} in {count} channels",
                     pal.dark
                 );
             }

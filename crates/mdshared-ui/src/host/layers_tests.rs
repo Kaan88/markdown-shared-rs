@@ -630,10 +630,10 @@ fn pixel(bmp: &Bitmap, x: usize, y: usize) -> [u8; 4] {
 }
 
 #[test]
-fn painting_a_slot_fills_the_ground_and_marks_it_inside_the_clips_only() {
+fn painting_a_slot_fills_the_ground_and_opens_it_inside_the_clips_only() {
     let (bmp, d) = painted(G);
     assert_eq!(d, (20, 10, 100, 70));
-    assert_eq!(pixel(&bmp, 25, 15), [G[2], G[1], G[0], frost::MARK]);
+    assert_eq!(pixel(&bmp, 25, 15), [G[2], G[1], G[0], 0]);
     assert_eq!(
         pixel(&bmp, 10, 15),
         [200, 200, 200, 255],
@@ -645,9 +645,9 @@ fn painting_a_slot_fills_the_ground_and_marks_it_inside_the_clips_only() {
         "an opaque overlay"
     );
     assert_eq!(
-        pixel(&bmp, 65, 25)[3],
-        frost::MARK,
-        "a blended overlay stays marked"
+        pixel(&bmp, 65, 25),
+        [20, 20, 20, 128],
+        "a blended overlay: its colour over the ground, and its own alpha"
     );
     // A frame clip and a painter clip each cut the fill and the mark.
     let mut gfx = crate::gfx::Gfx::new();
@@ -660,13 +660,13 @@ fn painting_a_slot_fills_the_ground_and_marks_it_inside_the_clips_only() {
         paint_slot(&mut p, (0, 0, 120, 40), slot, G),
         Some((20, 10, 100, 70))
     );
-    assert_eq!(pixel(&bmp, 25, 15), [G[2], G[1], G[0], frost::MARK]);
+    assert_eq!(pixel(&bmp, 25, 15), [G[2], G[1], G[0], 0]);
     assert_eq!(
         pixel(&bmp, 70, 15),
         [200, 200, 200, 255],
         "outside the painter's clip"
     );
-    // Filled (the painter's clip allows it) but outside the frame's rectangle: not marked.
+    // Filled (the painter's clip allows it) but outside the frame's rectangle: not opened.
     assert_eq!(pixel(&bmp, 25, 50), [G[2], G[1], G[0], 255]);
 }
 
@@ -719,20 +719,21 @@ fn an_opaque_picture_over_a_slot_is_the_toolkit_s_own_pixel_and_a_blended_one_is
         ));
         assert_eq!(out, [0xffdc_1e1e], "at {x},{y}: sent as it was drawn");
     }
-    // The halves at alpha 128 are blended drawing: marked still, and keyed like a scrim.
+    // The halves at alpha 128 are blended drawing: they carry that alpha, and go to the
+    // front surface as half of the picture's red.
     for (x, y) in [(95, 15), (85, 55)] {
-        assert_eq!(pixel(&bmp, x, y)[3], frost::MARK, "at {x},{y}");
-        assert!(keyed(
-            &bmp,
-            (x as u32, y as u32, x as u32 + 1, y as u32 + 1),
-            G,
-            &mut out
-        ));
+        let a = pixel(&bmp, x, y)[3];
+        assert!((127..=129).contains(&a), "at {x},{y}: alpha {a}");
+        let one = (x as u32, y as u32, x as u32 + 1, y as u32 + 1);
+        assert!(keyed(&bmp, one, G, &mut out));
+        let [b, g, r, a] = out[0].to_le_bytes();
+        assert!((127..=129).contains(&a), "at {x},{y}: {:#x}", out[0]);
         assert!(
-            out[0] >> 24 < 0xff && out[0] >> 24 > 0,
+            (108..=112).contains(&r) && (13..=17).contains(&g) && (13..=17).contains(&b),
             "at {x},{y}: {:#x}",
             out[0]
         );
+        assert!(!open_at(&bmp, &slots, x as i64, y as i64), "at {x},{y}");
     }
     // Open ground beside them is the content's still.
     assert!(open_at(&bmp, &slots, 60, 40));
@@ -792,22 +793,39 @@ fn a_slot_of_nonsense_paints_nothing() {
 }
 
 #[test]
-fn a_keyed_block_is_the_present_s_own_keying_of_that_rectangle() {
+fn a_keyed_block_laid_back_over_its_ground_is_the_frame_as_it_was_drawn() {
     for ground in [G, [128, 128, 128], [245, 245, 245]] {
         let (bmp, _) = painted(ground);
-        let key = frost::Key::new(ground, 0);
         let mut out = Vec::new();
         for r in [
-            (0, 0, 120, 80),
+            (0u32, 0u32, 120u32, 80u32),
             (20, 10, 100, 70),
             (55, 15, 85, 45),
             (0, 0, 20, 10),
         ] {
-            let any = keyed(&bmp, r, ground, &mut out);
-            // The second way: the host's own copy-and-key of a rectangle for the window.
-            let (_, old) = crate::host::frame::rect_pixels(&bmp, r, Some(&key)).expect("inside");
-            assert_eq!(out, old, "{ground:?} {r:?}");
-            assert_eq!(any, old.iter().any(|&px| px != 0));
+            assert!(keyed(&bmp, r, ground, &mut out));
+            let w = (r.2 - r.0) as usize;
+            for (i, &px) in out.iter().enumerate() {
+                let (x, y) = (r.0 as usize + i % w, r.1 as usize + i / w);
+                let [b, g, red, a] = px.to_le_bytes();
+                // A premultiplied pixel: no colour above its alpha.
+                assert!(b <= a && g <= a && red <= a, "{px:#x} at {x},{y}");
+                let frame = pixel(&bmp, x, y);
+                assert_eq!(a, frame[3], "the alpha is the frame's own, at {x},{y}");
+                let under =
+                    |c: u8, k: u8| u32::from(c) + (u32::from(255 - a) * u32::from(k) + 127) / 255;
+                let back = [
+                    under(b, ground[2]),
+                    under(g, ground[1]),
+                    under(red, ground[0]),
+                ];
+                for (c, (&have, want)) in frame[..3].iter().zip(back).enumerate() {
+                    assert!(
+                        u32::from(have).abs_diff(want) <= 1,
+                        "{ground:?} {r:?} at {x},{y} channel {c}: {have} drawn, {want} back"
+                    );
+                }
+            }
         }
     }
 }

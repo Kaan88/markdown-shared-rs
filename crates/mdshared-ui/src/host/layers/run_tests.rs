@@ -324,10 +324,10 @@ fn what_the_targets_point_at_is_kept_until_the_application_has_been_told() {
 #[test]
 fn a_press_with_no_place_seen_for_the_pointer_is_not_the_content_s() {
     let (books, _) = two();
-    // The frame as a draw leaves it: the first slot's ground, marked.
+    // The frame as a draw leaves it: the first slot's ground, nothing drawn over it.
     let mut bmp = frame();
     for px in bmp.pixels.as_chunks_mut::<4>().0 {
-        *px = [G[2], G[1], G[0], crate::frost::MARK];
+        *px = [G[2], G[1], G[0], 0];
     }
     assert!(books.open_at(&bmp, Some((5, 5))));
     assert!(!books.open_at(&bmp, None));

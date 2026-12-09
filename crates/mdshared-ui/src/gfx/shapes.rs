@@ -136,6 +136,7 @@ impl Painter<'_> {
         if xa >= xb {
             return;
         }
+        let layered = self.layered();
         for (row, cover) in data.chunks_exact(width).enumerate() {
             let y = top + row as i32;
             if y < self.clip.1 || y >= self.clip.3 {
@@ -151,6 +152,9 @@ impl Painter<'_> {
                 d[0] = ((c[2] as u32 * a + d[0] as u32 * ia) >> 8) as u8;
                 d[1] = ((c[1] as u32 * a + d[1] as u32 * ia) >> 8) as u8;
                 d[2] = ((c[0] as u32 * a + d[2] as u32 * ia) >> 8) as u8;
+                if layered {
+                    d[3] = super::over_alpha(d[3], a);
+                }
             }
         }
     }
