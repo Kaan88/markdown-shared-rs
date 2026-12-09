@@ -21,7 +21,7 @@ env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
   RUST_TOOLCHAIN: 1.99.1
-  UI_FEATURES: recycle,media-session,notify,a11y,host,term
+  UI_FEATURES: recycle,media-session,notify,a11y,host,term,layers
 
 jobs:
   linux:

@@ -1,0 +1,719 @@
+//! Tests of the layers' model: the books ([`Slots`]) and each frame's [`Plan`], the keyed
+//! block, the slot's drawing, and the two small rules of presses. No window and no device is
+//! made here; the system side is run by the example `layers`.
+//!
+//! `layers_sheet` (ignored) writes the pictures a person judges the keyed overlay by:
+//! `cargo test -p mdshared-ui --features layers --lib layers_sheet -- --ignored`, then
+//! `target/specimen/layers-key-{light,dark}-s{1,15}.png`.
+
+use mdshared_text::Bitmap;
+
+use super::*;
+
+#[path = "layers_picture_tests.rs"]
+mod picture;
+
+const G: Rgb = [40, 40, 40];
+const SIZE: (u32, u32) = (200, 120);
+const ALL: DevRect = (0, 0, 200, 120);
+
+fn one_placed(rect: WideRect) -> (Slots, LayerId) {
+    let mut slots = Slots::default();
+    let id = slots.create().expect("a layer");
+    slots.place(id, rect, G).expect("placed");
+    (slots, id)
+}
+
+#[test]
+fn ids_are_never_used_twice_and_a_removed_layer_is_unknown() {
+    let mut a = Slots::default();
+    let mut b = Slots::default();
+    let first = a.create().expect("a layer");
+    let second = b.create().expect("a layer");
+    assert_ne!(first, second);
+    assert_eq!(a.remove(first), Some(0));
+    assert_eq!(a.remove(first), None);
+    let third = a.create().expect("a layer");
+    assert_ne!(third, first);
+    assert_eq!(
+        a.place(first, (0, 0, 10, 10), G),
+        Err(LayerError::UnknownLayer)
+    );
+    assert_eq!(a.hide(second), Err(LayerError::UnknownLayer));
+    assert_eq!(b.index(second), Some(0));
+    assert!(a.wanted(first).is_none());
+}
+
+#[test]
+fn a_window_takes_no_more_than_its_most_layers() {
+    let mut slots = Slots::default();
+    for _ in 0..MAX_LAYERS {
+        slots.create().expect("room for it");
+    }
+    assert_eq!(slots.create(), Err(LayerError::TooManyLayers));
+    assert_eq!(slots.len(), MAX_LAYERS);
+}
+
+#[test]
+fn a_window_without_a_placed_layer_asks_nothing_of_the_system() {
+    let mut none = Slots::default();
+    assert!(none.plan(SIZE, &[ALL], true).is_empty());
+    let mut hidden = Slots::default();
+    hidden.create().expect("a layer");
+    // The first plan only brings the front surface to the window's size.
+    let first = hidden.plan(SIZE, &[ALL], true);
+    assert_eq!(first.resize, Some(SIZE));
+    assert!(first.moves.is_empty() && first.uploads.is_empty() && !first.whole);
+    assert!(hidden.plan(SIZE, &[ALL], true).is_empty());
+}
+
+#[test]
+fn the_first_frame_of_a_slot_shows_it_keys_it_and_trims_to_it() {
+    let (mut slots, _) = one_placed((20, 10, 120, 70));
+    let plan = slots.plan(SIZE, &[ALL], true);
+    assert!(!plan.whole, "the first frame is not a resize");
+    assert_eq!(plan.moves, vec![(0, Some((20, 10, 120, 70)))]);
+    assert_eq!(
+        plan.uploads,
+        vec![Upload {
+            slot: 0,
+            rect: (20, 10, 120, 70),
+            ground: G,
+            covers: true,
+            skip_if_clear: true,
+        }]
+    );
+    assert_eq!(plan.trim, Some(vec![(20, 10, 120, 70)]));
+    assert!(plan.redraw.is_empty());
+}
+
+#[test]
+fn a_frame_that_draws_nothing_of_a_resting_slot_asks_nothing() {
+    let (mut slots, _) = one_placed((20, 10, 120, 70));
+    slots.plan(SIZE, &[ALL], true);
+    assert!(slots.plan(SIZE, &[(130, 0, 200, 120)], true).is_empty());
+    assert!(slots.plan(SIZE, &[], true).is_empty());
+}
+
+#[test]
+fn a_frame_that_draws_part_of_a_resting_slot_keys_only_that_part() {
+    let (mut slots, _) = one_placed((20, 10, 120, 70));
+    slots.plan(SIZE, &[ALL], true);
+    let plan = slots.plan(SIZE, &[(100, 0, 200, 40), (0, 60, 30, 120)], true);
+    assert!(plan.moves.is_empty() && plan.trim.is_none() && plan.resize.is_none());
+    let rects: Vec<DevRect> = plan.uploads.iter().map(|u| u.rect).collect();
+    assert_eq!(rects, vec![(100, 10, 120, 40), (20, 60, 30, 70)]);
+    assert!(plan.uploads.iter().all(|u| !u.covers));
+    assert!(plan.redraw.is_empty());
+}
+
+#[test]
+fn a_slot_that_moves_is_moved_keyed_where_drawn_and_trimmed_and_asks_for_the_rest() {
+    let (mut slots, id) = one_placed((20, 10, 120, 70));
+    slots.plan(SIZE, &[ALL], true);
+    // Drawn whole: nothing more to ask for.
+    slots.place(id, (20, 17, 120, 77), G).expect("placed");
+    let covered = slots.plan(SIZE, &[(0, 0, 200, 100)], true);
+    assert_eq!(covered.moves, vec![(0, Some((20, 17, 120, 77)))]);
+    assert_eq!(covered.trim, Some(vec![(20, 17, 120, 77)]));
+    assert!(covered.redraw.is_empty());
+    // Drawn in part: the slot is asked for again.
+    slots.place(id, (20, 24, 120, 84), G).expect("placed");
+    let partly = slots.plan(SIZE, &[(0, 0, 200, 50)], true);
+    assert_eq!(partly.uploads.len(), 1);
+    assert_eq!(partly.uploads[0].rect, (20, 24, 120, 50));
+    assert_eq!(partly.redraw, vec![(20, 24, 120, 84)]);
+    // And that redraw, which covers it, settles it.
+    let settled = slots.plan(SIZE, &[(20, 24, 120, 84)], true);
+    assert!(settled.moves.is_empty() && settled.trim.is_none() && settled.redraw.is_empty());
+    assert_eq!(settled.uploads.len(), 1);
+}
+
+#[test]
+fn a_change_of_ground_alone_moves_nothing_and_keys_by_the_new_ground() {
+    let (mut slots, id) = one_placed((20, 10, 120, 70));
+    slots.plan(SIZE, &[ALL], true);
+    let light: Rgb = [250, 250, 245];
+    slots.place(id, (20, 10, 120, 70), light).expect("placed");
+    let plan = slots.plan(SIZE, &[ALL], true);
+    assert!(plan.moves.is_empty() && plan.trim.is_none());
+    assert_eq!(plan.uploads.len(), 1);
+    assert_eq!(plan.uploads[0].ground, light);
+    assert!(plan.redraw.is_empty());
+    // In a frame that draws only a corner of the slot, the rest is asked for.
+    slots.place(id, (20, 10, 120, 70), G).expect("placed");
+    let plan = slots.plan(SIZE, &[(0, 0, 40, 40)], true);
+    assert_eq!(plan.uploads[0].ground, G);
+    assert_eq!(plan.redraw, vec![(20, 10, 120, 70)]);
+}
+
+#[test]
+fn a_frame_at_a_new_size_carries_the_whole_frame_and_the_next_goes_back_to_the_slots() {
+    let (mut slots, _) = one_placed((20, 10, 120, 70));
+    slots.plan(SIZE, &[ALL], true);
+    let bigger = (220, 130);
+    let whole = slots.plan(bigger, &[(0, 0, 220, 130)], true);
+    assert!(whole.whole);
+    assert_eq!(whole.resize, Some(bigger));
+    assert!(
+        whole.trim.is_none(),
+        "the front surface keeps all of the frame"
+    );
+    assert_eq!(whole.uploads.len(), 1);
+    assert!(whole.uploads[0].covers && !whole.uploads[0].skip_if_clear);
+    // Still resizing: whole again.
+    let again = slots.plan((240, 140), &[(0, 0, 240, 140)], true);
+    assert!(again.whole && again.trim.is_none());
+    // At rest: back to the slots, in a frame that drew nothing of them.
+    let back = slots.plan((240, 140), &[(200, 100, 240, 140)], true);
+    assert!(!back.whole);
+    assert_eq!(back.trim, Some(vec![(20, 10, 120, 70)]));
+    assert!(back.uploads.is_empty());
+    assert!(
+        slots
+            .plan((240, 140), &[(200, 100, 240, 140)], true)
+            .is_empty()
+    );
+}
+
+#[test]
+fn the_whole_frame_is_left_out_when_not_allowed_or_not_all_drawn_or_nothing_is_shown() {
+    let (mut slots, id) = one_placed((20, 10, 120, 70));
+    slots.plan(SIZE, &[ALL], true);
+    // A backdrop key is in force.
+    let keyed = slots.plan((220, 130), &[(0, 0, 220, 130)], false);
+    assert!(!keyed.whole);
+    assert_eq!(keyed.resize, Some((220, 130)));
+    assert_eq!(keyed.trim, Some(vec![(20, 10, 120, 70)]));
+    // The frame did not draw the whole window.
+    let partly = slots.plan((240, 140), &[(0, 0, 100, 100)], true);
+    assert!(!partly.whole);
+    // Nothing is shown.
+    slots.hide(id).expect("hidden");
+    slots.plan((240, 140), &[(0, 0, 240, 140)], true);
+    let hidden = slots.plan((260, 150), &[(0, 0, 260, 150)], true);
+    assert!(!hidden.whole && hidden.uploads.is_empty());
+}
+
+#[test]
+fn hiding_a_layer_hides_its_visual_and_trims_its_pixels_away() {
+    let (mut slots, id) = one_placed((20, 10, 120, 70));
+    slots.plan(SIZE, &[ALL], true);
+    slots.hide(id).expect("hidden");
+    let plan = slots.plan(SIZE, &[(0, 0, 10, 10)], true);
+    assert_eq!(plan.moves, vec![(0, None)]);
+    assert_eq!(plan.trim, Some(vec![]));
+    assert!(plan.uploads.is_empty() && plan.redraw.is_empty());
+    assert!(slots.kept().is_empty());
+    // A slot with no area hides too.
+    slots.place(id, (20, 10, 120, 70), G).expect("placed");
+    slots.plan(SIZE, &[ALL], true);
+    slots.place(id, (50, 50, 50, 90), G).expect("taken");
+    assert!(slots.wanted(id).is_none());
+    assert_eq!(slots.plan(SIZE, &[ALL], true).moves, vec![(0, None)]);
+}
+
+#[test]
+fn a_block_with_no_overlay_is_skipped_only_while_the_slot_is_known_clear() {
+    let (mut slots, _) = one_placed((20, 10, 120, 70));
+    let first = slots.plan(SIZE, &[ALL], true);
+    assert!(
+        first.uploads[0].skip_if_clear,
+        "a new slot's surface is empty"
+    );
+    // An overlay was written into part of it.
+    let part = slots.plan(SIZE, &[(0, 0, 60, 120)], true);
+    slots.wrote(&part.uploads[0], true);
+    let next = slots.plan(SIZE, &[(0, 0, 60, 120)], true);
+    assert!(!next.uploads[0].skip_if_clear);
+    // Part of it written clear again proves nothing about the rest.
+    slots.wrote(&next.uploads[0], false);
+    assert!(!slots.plan(SIZE, &[(0, 0, 60, 120)], true).uploads[0].skip_if_clear);
+    // All of it written clear does.
+    let all = slots.plan(SIZE, &[ALL], true);
+    assert!(all.uploads[0].covers);
+    slots.wrote(&all.uploads[0], false);
+    assert!(slots.plan(SIZE, &[ALL], true).uploads[0].skip_if_clear);
+    // A block for a slot that is gone changes nothing and does not panic.
+    slots.wrote(
+        &Upload {
+            slot: 9,
+            ..all.uploads[0]
+        },
+        true,
+    );
+}
+
+#[test]
+fn after_a_reset_every_placed_layer_is_given_its_slot_again() {
+    let (mut slots, _) = one_placed((20, 10, 120, 70));
+    slots.plan(SIZE, &[ALL], true);
+    slots.reset();
+    assert!(slots.kept().is_empty());
+    let plan = slots.plan(SIZE, &[ALL], true);
+    assert!(!plan.whole);
+    assert_eq!(plan.moves, vec![(0, Some((20, 10, 120, 70)))]);
+    assert_eq!(plan.uploads.len(), 1);
+    assert!(plan.uploads[0].skip_if_clear);
+}
+
+#[test]
+fn removing_a_layer_keeps_the_others_in_their_order() {
+    let mut slots = Slots::default();
+    let a = slots.create().expect("a layer");
+    let b = slots.create().expect("a layer");
+    slots.place(a, (0, 0, 50, 50), G).expect("placed");
+    slots.place(b, (100, 0, 150, 50), G).expect("placed");
+    slots.plan(SIZE, &[ALL], true);
+    assert_eq!(slots.remove(a), Some(0));
+    assert_eq!(slots.index(b), Some(0));
+    assert_eq!(slots.kept(), vec![(100, 0, 150, 50)]);
+    assert!(slots.plan(SIZE, &[(0, 0, 60, 60)], true).is_empty());
+}
+
+#[test]
+fn nonsense_sizes_and_slots_outside_the_window_ask_nothing_and_do_not_panic() {
+    let (mut slots, id) = one_placed((20, 10, 120, 70));
+    assert!(slots.plan((0, 120), &[ALL], true).is_empty());
+    assert!(slots.plan((200, 0), &[ALL], true).is_empty());
+    // Wholly outside: shown (the system cuts it) but nothing to key.
+    slots
+        .place(id, (-500, -500, -400, -400), G)
+        .expect("placed");
+    let out = slots.plan(SIZE, &[ALL], true);
+    assert_eq!(out.moves, vec![(0, Some((-500, -500, -400, -400)))]);
+    assert!(out.uploads.is_empty() && out.redraw.is_empty());
+    // Reaching over the edge: keyed inside only.
+    slots.place(id, (150, -20, 260, 40), G).expect("placed");
+    let over = slots.plan(SIZE, &[ALL], true);
+    assert_eq!(over.uploads[0].rect, (150, 0, 200, 40));
+    assert!(over.uploads[0].covers);
+    slots
+        .place(id, (i32::MIN, i32::MIN, i32::MAX, i32::MAX), G)
+        .expect("placed");
+    let huge = slots.plan((u32::MAX, 2), &[(0, 0, u32::MAX, 2)], true);
+    assert_eq!(huge.uploads[0].rect, (0, 0, i32::MAX as u32, 2));
+    assert_eq!(cut((5, 5, 5, 9), SIZE), None);
+    assert_eq!(cut((9, 5, 5, 9), SIZE), None);
+    assert_eq!(overlap((0, 0, 10, 10), (10, 0, 20, 10)), None);
+}
+
+/// A small generator with a fixed seed.
+struct Lcg(u64);
+
+impl Lcg {
+    fn next(&mut self, below: u32) -> u32 {
+        self.0 = self
+            .0
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        ((self.0 >> 33) as u32) % below.max(1)
+    }
+
+    fn rect(&mut self, w: u32, h: u32) -> DevRect {
+        let (x0, y0) = (self.next(w), self.next(h));
+        (
+            x0,
+            y0,
+            x0 + 1 + self.next(w - x0),
+            y0 + 1 + self.next(h - y0),
+        )
+    }
+}
+
+#[test]
+fn overlap_and_cut_agree_with_testing_every_pixel() {
+    let mut rng = Lcg(7);
+    for _ in 0..300 {
+        let (a, b) = (rng.rect(24, 16), rng.rect(24, 16));
+        let got = overlap(a, b);
+        let wide = (
+            a.0 as i32 - 6,
+            a.1 as i32 - 6,
+            a.2 as i32 - 6,
+            a.3 as i32 - 6,
+        );
+        let inside = cut(wide, (12, 8));
+        for y in 0..16u32 {
+            for x in 0..24u32 {
+                let in_a = x >= a.0 && x < a.2 && y >= a.1 && y < a.3;
+                let in_b = x >= b.0 && x < b.2 && y >= b.1 && y < b.3;
+                let in_got = got.is_some_and(|r| x >= r.0 && x < r.2 && y >= r.1 && y < r.3);
+                assert_eq!(in_a && in_b, in_got, "{a:?} {b:?} at {x},{y}");
+                // `cut` against a 12 x 8 window, for the rectangle moved 6 px up and left.
+                let (wx, wy) = (x as i32 - 6, y as i32 - 6);
+                let want = in_a && (0..12).contains(&wx) && (0..8).contains(&wy);
+                let have = inside.is_some_and(|r| {
+                    wx >= r.0 as i32 && wx < r.2 as i32 && wy >= r.1 as i32 && wy < r.3 as i32
+                });
+                assert_eq!(want, have, "{wide:?} at {wx},{wy}");
+            }
+        }
+    }
+}
+
+/// What the front surface holds at a pixel, in a play of the plans on a small grid.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Cell {
+    Clear,
+    /// A frame's own pixel, written with a whole frame.
+    Frame,
+    /// Keyed off this ground.
+    Keyed(Rgb),
+}
+
+/// Carries a plan out on the grid, in the order the host does.
+fn play(front: &mut Vec<Cell>, size: &mut (u32, u32), plan: &Plan) {
+    let at = |size: (u32, u32), x: u32, y: u32| (y * size.0 + x) as usize;
+    if let Some(new) = plan.resize {
+        let mut next = vec![Cell::Clear; (new.0 * new.1) as usize];
+        for y in 0..new.1.min(size.1) {
+            for x in 0..new.0.min(size.0) {
+                next[at(new, x, y)] = front[at(*size, x, y)];
+            }
+        }
+        *front = next;
+        *size = new;
+    }
+    if plan.whole {
+        front.fill(Cell::Frame);
+    }
+    for up in &plan.uploads {
+        for y in up.rect.1..up.rect.3 {
+            for x in up.rect.0..up.rect.2 {
+                front[at(*size, x, y)] = Cell::Keyed(up.ground);
+            }
+        }
+    }
+    if let Some(keep) = &plan.trim {
+        for y in 0..size.1 {
+            for x in 0..size.0 {
+                let kept = keep
+                    .iter()
+                    .any(|r| x >= r.0 && x < r.2 && y >= r.1 && y < r.3);
+                if !kept {
+                    front[at(*size, x, y)] = Cell::Clear;
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn random_frames_leave_every_slot_keyed_by_its_ground_and_nothing_outside_the_slots() {
+    let mut rng = Lcg(0x5eed);
+    let grounds: [Rgb; 3] = [[30, 30, 30], [128, 128, 128], [245, 245, 245]];
+    let mut slots = Slots::default();
+    // Two slots that never overlap: one in each half of the window.
+    let ids = [slots.create().expect("a"), slots.create().expect("b")];
+    let mut size = (0u32, 0u32);
+    let mut front: Vec<Cell> = Vec::new();
+    let mut win = (40u32, 24u32);
+    for step in 0..600 {
+        // Sometimes a resize, a move, a change of ground or a hide; then a frame.
+        let resized = rng.next(10) == 0;
+        if resized {
+            win = (36 + rng.next(10), 20 + rng.next(8));
+        }
+        for (i, id) in ids.iter().enumerate() {
+            match rng.next(6) {
+                0 => slots.hide(*id).expect("known"),
+                1 | 2 => {
+                    let half = win.0 / 2;
+                    let r = rng.rect(half - 1, win.1);
+                    let x = i as u32 * half;
+                    let ground = grounds[rng.next(3) as usize];
+                    slots
+                        .place(
+                            *id,
+                            ((r.0 + x) as i32, r.1 as i32, (r.2 + x) as i32, r.3 as i32),
+                            ground,
+                        )
+                        .expect("known");
+                }
+                _ => {}
+            }
+        }
+        // A resize draws everything, as the host does; other frames draw some rectangles.
+        let all = (0, 0, win.0, win.1);
+        let presented: Vec<DevRect> = if resized || step == 0 {
+            vec![all]
+        } else {
+            (0..rng.next(3)).map(|_| rng.rect(win.0, win.1)).collect()
+        };
+        let plan = slots.plan(win, &presented, rng.next(4) != 0);
+        play(&mut front, &mut size, &plan);
+        // What a slot asks to have drawn again comes as a frame that covers it.
+        if !plan.redraw.is_empty() {
+            let again = slots.plan(win, &plan.redraw, true);
+            assert!(again.redraw.is_empty() && again.moves.is_empty() && !again.whole);
+            play(&mut front, &mut size, &again);
+        }
+        if size != win {
+            // Nothing was ever asked of the system (no layer shown yet).
+            continue;
+        }
+        let shown: Vec<Placed> = ids.iter().filter_map(|id| slots.wanted(*id)).collect();
+        for y in 0..win.1 {
+            for x in 0..win.0 {
+                let cell = front[(y * win.0 + x) as usize];
+                let slot = shown.iter().find(|p| {
+                    (x as i32) >= p.rect.0
+                        && (x as i32) < p.rect.2
+                        && (y as i32) >= p.rect.1
+                        && (y as i32) < p.rect.3
+                });
+                match slot {
+                    // Inside a slot: keyed by the ground it has now.
+                    Some(p) => assert_eq!(cell, Cell::Keyed(p.ground), "step {step} at {x},{y}"),
+                    // Outside: clear, or the frame's own pixel while a whole frame is held.
+                    None if plan.whole => assert_eq!(cell, Cell::Frame, "step {step} at {x},{y}"),
+                    None => assert_eq!(cell, Cell::Clear, "step {step} at {x},{y}"),
+                }
+            }
+        }
+    }
+}
+
+// ---- pixels ------------------------------------------------------------------------------------
+
+/// A frame with a slot painted by [`paint_slot`] and an overlay drawn over part of it.
+fn painted(ground: Rgb) -> (Bitmap, WideRect) {
+    let mut gfx = crate::gfx::Gfx::new();
+    let mut bmp = Bitmap::new(120, 80);
+    bmp.clear([200, 200, 200]);
+    let mut p = crate::gfx::Painter::new(&mut bmp, &mut gfx, 1.0);
+    let d = paint_slot(
+        &mut p,
+        (0, 0, 120, 80),
+        crate::gfx::Rect::new(20.0, 10.0, 80.0, 60.0),
+        ground,
+    )
+    .expect("a slot with area");
+    // An opaque box and a blended band over the slot.
+    p.fill(
+        crate::gfx::Rect::new(30.0, 20.0, 20.0, 20.0),
+        [250, 250, 250],
+    );
+    p.fill_a(
+        crate::gfx::Rect::new(60.0, 20.0, 20.0, 20.0),
+        [0, 0, 0],
+        0.5,
+    );
+    (bmp, d)
+}
+
+fn pixel(bmp: &Bitmap, x: usize, y: usize) -> [u8; 4] {
+    let o = (y * bmp.width as usize + x) * 4;
+    [
+        bmp.pixels[o],
+        bmp.pixels[o + 1],
+        bmp.pixels[o + 2],
+        bmp.pixels[o + 3],
+    ]
+}
+
+#[test]
+fn painting_a_slot_fills_the_ground_and_marks_it_inside_the_clips_only() {
+    let (bmp, d) = painted(G);
+    assert_eq!(d, (20, 10, 100, 70));
+    assert_eq!(pixel(&bmp, 25, 15), [G[2], G[1], G[0], frost::MARK]);
+    assert_eq!(
+        pixel(&bmp, 10, 15),
+        [200, 200, 200, 255],
+        "outside the slot"
+    );
+    assert_eq!(
+        pixel(&bmp, 35, 25),
+        [250, 250, 250, 255],
+        "an opaque overlay"
+    );
+    assert_eq!(
+        pixel(&bmp, 65, 25)[3],
+        frost::MARK,
+        "a blended overlay stays marked"
+    );
+    // A frame clip and a painter clip each cut the fill and the mark.
+    let mut gfx = crate::gfx::Gfx::new();
+    let mut bmp = Bitmap::new(120, 80);
+    bmp.clear([200, 200, 200]);
+    let mut p = crate::gfx::Painter::new(&mut bmp, &mut gfx, 1.0);
+    p.clip(crate::gfx::Rect::new(0.0, 0.0, 60.0, 80.0));
+    let slot = crate::gfx::Rect::new(20.0, 10.0, 80.0, 60.0);
+    assert_eq!(
+        paint_slot(&mut p, (0, 0, 120, 40), slot, G),
+        Some((20, 10, 100, 70))
+    );
+    assert_eq!(pixel(&bmp, 25, 15), [G[2], G[1], G[0], frost::MARK]);
+    assert_eq!(
+        pixel(&bmp, 70, 15),
+        [200, 200, 200, 255],
+        "outside the painter's clip"
+    );
+    // Filled (the painter's clip allows it) but outside the frame's rectangle: not marked.
+    assert_eq!(pixel(&bmp, 25, 50), [G[2], G[1], G[0], 255]);
+}
+
+#[test]
+fn a_slot_of_nonsense_paints_nothing() {
+    let mut gfx = crate::gfx::Gfx::new();
+    let mut bmp = Bitmap::new(40, 30);
+    bmp.clear([9, 9, 9]);
+    let before = bmp.pixels.clone();
+    let mut p = crate::gfx::Painter::new(&mut bmp, &mut gfx, 1.5);
+    let r = crate::gfx::Rect::new;
+    for slot in [
+        r(f32::NAN, 0.0, 10.0, 10.0),
+        r(0.0, 0.0, f32::INFINITY, 10.0),
+        r(0.0, f32::NEG_INFINITY, 10.0, 10.0),
+        r(5.0, 5.0, 0.0, 10.0),
+        r(5.0, 5.0, 10.0, -3.0),
+        r(5.0, 5.0, 0.1, 0.1),
+    ] {
+        assert_eq!(
+            paint_slot(&mut p, (0, 0, 40, 30), slot, G),
+            None,
+            "{slot:?}"
+        );
+    }
+    assert_eq!(bmp.pixels, before);
+}
+
+#[test]
+fn a_keyed_block_is_the_present_s_own_keying_of_that_rectangle() {
+    for ground in [G, [128, 128, 128], [245, 245, 245]] {
+        let (bmp, _) = painted(ground);
+        let key = frost::Key::new(ground, 0);
+        let mut out = Vec::new();
+        for r in [
+            (0, 0, 120, 80),
+            (20, 10, 100, 70),
+            (55, 15, 85, 45),
+            (0, 0, 20, 10),
+        ] {
+            let any = keyed(&bmp, r, ground, &mut out);
+            // The second way: the host's own copy-and-key of a rectangle for the window.
+            let (_, old) = crate::host::frame::rect_pixels(&bmp, r, Some(&key)).expect("inside");
+            assert_eq!(out, old, "{ground:?} {r:?}");
+            assert_eq!(any, old.iter().any(|&px| px != 0));
+        }
+    }
+}
+
+#[test]
+fn a_keyed_block_is_clear_on_open_ground_opaque_under_an_overlay_and_thin_under_a_blend() {
+    let (bmp, _) = painted(G);
+    let mut out = Vec::new();
+    assert!(!keyed(&bmp, (22, 12, 28, 18), G, &mut out), "open ground");
+    assert!(out.iter().all(|&px| px == 0) && out.len() == 36);
+    assert!(keyed(&bmp, (30, 20, 50, 40), G, &mut out));
+    assert!(out.iter().all(|&px| px == 0xfffa_fafa));
+    assert!(keyed(&bmp, (60, 20, 80, 40), G, &mut out));
+    // Black at one half over the ground: about half covered, and no lighter than black.
+    let a = out[0] >> 24;
+    assert!((120..=136).contains(&a), "alpha {a}");
+    assert_eq!(out[0] & 0x00ff_ffff, 0);
+    // Outside the slot the frame's own pixels pass as they are.
+    assert!(keyed(&bmp, (0, 0, 10, 10), G, &mut out));
+    assert!(out.iter().all(|&px| px == 0xffc8_c8c8));
+}
+
+#[test]
+fn a_keyed_block_of_a_rectangle_outside_the_bitmap_is_empty() {
+    let (bmp, _) = painted(G);
+    let mut out = vec![1, 2, 3];
+    for r in [
+        (0, 0, 121, 80),
+        (0, 0, 120, 81),
+        (10, 10, 10, 20),
+        (30, 20, 20, 30),
+    ] {
+        assert!(!keyed(&bmp, r, G, &mut out));
+        assert!(out.is_empty());
+    }
+    let short = Bitmap {
+        pixels: vec![0; 8],
+        ..Bitmap::new(4, 4)
+    };
+    assert!(!keyed(&short, (0, 0, 4, 4), G, &mut out));
+}
+
+#[test]
+fn a_press_is_the_content_s_only_on_a_shown_slot_s_open_ground() {
+    let (bmp, d) = painted(G);
+    let mut slots = Slots::default();
+    let id = slots.create().expect("a layer");
+    slots.place(id, d, G).expect("placed");
+    assert!(
+        !open_at(&bmp, &slots, 25, 15),
+        "not shown until a frame planned it"
+    );
+    slots.plan((120, 80), &[(0, 0, 120, 80)], true);
+    assert!(open_at(&bmp, &slots, 25, 15));
+    assert!(!open_at(&bmp, &slots, 35, 25), "under an opaque overlay");
+    assert!(!open_at(&bmp, &slots, 65, 25), "under a blended overlay");
+    assert!(!open_at(&bmp, &slots, 10, 15), "outside the slot");
+    for (x, y) in [
+        (-1, 15),
+        (25, -1),
+        (120, 15),
+        (25, 80),
+        (i64::MAX, i64::MIN),
+    ] {
+        assert!(!open_at(&bmp, &slots, x, y));
+    }
+    slots.hide(id).expect("hidden");
+    slots.plan((120, 80), &[(0, 0, 120, 80)], true);
+    assert!(
+        !open_at(&bmp, &slots, 25, 15),
+        "a hidden layer has no content to press"
+    );
+}
+
+#[test]
+fn without_layers_a_press_takes_the_keyboard_back_exactly_as_before() {
+    // `None`: the window has no layers. The old rule was the config's `native_children`.
+    assert!(press_takes_focus(true, None));
+    assert!(!press_takes_focus(false, None));
+    // With layers, only a press on open content leaves the keyboard where it is.
+    for native_children in [false, true] {
+        assert!(press_takes_focus(native_children, Some(false)));
+        assert!(!press_takes_focus(native_children, Some(true)));
+    }
+}
+
+#[test]
+fn a_window_has_no_layers_unless_its_config_says_so() {
+    let plain = crate::host::Config::new("plain");
+    assert!(!plain.layers && !plain.layers_software);
+    assert!(crate::host::Config::new("on").layers(true).layers);
+    assert!(
+        !crate::host::Config::new("off")
+            .layers(true)
+            .layers(false)
+            .layers
+    );
+    // Asking for the software device alone turns nothing on.
+    let software = crate::host::Config::new("software").layers_software(true);
+    assert!(!software.layers && software.layers_software);
+    #[cfg(windows)]
+    {
+        assert!(for_config(plain.layers, plain.layers_software).is_none());
+        assert!(for_config(software.layers, software.layers_software).is_none());
+        assert!(for_config(true, false).is_some());
+    }
+}
+
+#[test]
+fn errors_say_what_refused() {
+    for (e, word) in [
+        (LayerError::Unsupported, "not supported"),
+        (LayerError::Disabled, "Config::layers"),
+        (LayerError::UnknownLayer, "no layer"),
+        (LayerError::NotDrawing, "draw"),
+        (LayerError::TooManyLayers, "most layers"),
+        (LayerError::Failed(String::from("0x887a0005")), "0x887a0005"),
+    ] {
+        assert!(e.to_string().contains(word), "{e}");
+    }
+}
