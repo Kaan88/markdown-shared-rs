@@ -268,9 +268,12 @@ a port done.
    keep the press of buttons you hit-test yourself in a `press::Armed<Target>` and put it in
    the same list. Call by hand, beside the list, the ones whose answer you must act on:
    `settings::Form::cancel` (apply and save on `Changed`) and the `release` of a slider, a
-   knob, a splitter and a table header (the moment to seek or save). A widget you route with
-   `on_event` lets go by itself: give it every event. When you add a widget, add it to the
-   list; its `cancel` doc says so.
+   knob, a splitter and a table header (the moment to seek or save). A field, framed field,
+   text area or rich view you route with `on_event` lets go by itself on all three events:
+   give it every event. The routers of the drop-down, the menu button, the combo box, the
+   search box and the popover let go on `PressLost` and `Focus(false)` but not on `Scale`:
+   give them every event and also put them in the list, so a change of scale lets them go.
+   When you add a widget, add it to the list; its `cancel` doc says so.
 3. **Wire a text field whole.** Use `textfield::FieldInput` (one `event` call, its timer, its
    edit menu drawn last) or a widget built on it (`controls::field::FramedField::on_event`,
    `rename`, `combo`, `tokenfield`), not the old click-only `TextField::press`/`drag`, which

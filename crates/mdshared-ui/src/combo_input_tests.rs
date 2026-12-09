@@ -806,3 +806,24 @@ fn review_minor_a_different_press_keeps_the_dismissal_release() {
     r.press((350.0, 350.0), Button::Left);
     assert_eq!(r.release((350.0, 350.0)), InputOutcome::Unused);
 }
+
+#[test]
+fn a_scale_change_keeps_the_held_row_press_so_the_application_lets_it_go_by_hand() {
+    // The router passes `Scale` to the field's input and keeps its own press on a row: only
+    // `Focus(false)` and `PressLost` let that go, or the application's let-go list.
+    let mut r = Rig::new();
+    r.typ("e");
+    r.place();
+    let row = r.row_at(0);
+    r.left(row);
+    let _ = r.route(Event::Scale(1.5));
+    assert!(r.combo.is_open());
+    let (o, redraw) = r.route(Event::PressLost {
+        button: Button::Left,
+    });
+    assert_eq!(
+        (o, redraw),
+        (InputOutcome::Unused, true),
+        "the press was still held after the scale change"
+    );
+}

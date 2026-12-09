@@ -215,3 +215,16 @@ fn review_minor_press_lost_only_cancels_the_matching_button() {
     );
     assert_eq!(p.release(), Outcome::Unused);
 }
+
+#[test]
+fn host_a_scale_change_keeps_the_latched_release() {
+    // `on_event` handles `PressLost` and `Focus(false)`, not `Scale`: the release the dismiss
+    // press latched is still swallowed after it, unless the application lets go by hand.
+    let mut p = popover();
+    assert!(matches!(
+        p.route(&press(OUTSIDE), false),
+        Outcome::Closed { .. }
+    ));
+    assert_eq!(p.route(&Event::Scale(1.5), false), Outcome::Unused);
+    assert_eq!(p.route(&release(OUTSIDE), false), Outcome::Swallowed);
+}

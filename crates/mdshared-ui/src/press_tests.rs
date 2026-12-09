@@ -386,3 +386,65 @@ fn a_lost_press_a_lost_keyboard_and_a_change_of_scale_are_the_three_moments() {
         assert!(!is_lost(&event), "{event:?}");
     }
 }
+
+/// The adapters the behaviour tests above do not press, as each comes from its constructor:
+/// nothing held, so `let_go` answers false, again and again (the "safe to call on every
+/// `PressLost`, `Focus(false)` and `Scale`" of the trait's doc). The popover is also held and
+/// let go: its latched release is then not swallowed.
+#[test]
+fn every_adapter_with_nothing_held_answers_false_and_a_held_popover_is_let_go() {
+    use std::time::Duration;
+    fn twice(name: &str, h: &mut dyn LetGo) {
+        assert!(!h.let_go(), "{name}");
+        assert!(!h.let_go(), "{name}, again");
+    }
+    twice(
+        "Picker",
+        &mut crate::colour_picker::Picker::new(
+            [10, 20, 30],
+            crate::colour_picker::HexForm::DEFAULT,
+        ),
+    );
+    twice("ComboBox", &mut crate::combo::ComboBox::default());
+    twice("Chip", &mut crate::controls::chip::Chip::new("tag"));
+    twice(
+        "FramedField",
+        &mut crate::controls::field::FramedField::new(),
+    );
+    twice(
+        "NumberField",
+        &mut crate::controls::number::NumberField::new(0.0, 10.0, 1.0, 5.0),
+    );
+    twice("DatePicker", &mut crate::datepicker::DatePicker::new(None));
+    twice("Palette", &mut crate::palette::Palette::new());
+    twice("Rail", &mut crate::rail::Rail::new(Vec::new()));
+    twice("BarPointer", &mut crate::scroll::BarPointer::new());
+    twice("ScrollArea", &mut crate::scrollarea::ScrollArea::new());
+    twice("Search", &mut crate::search::Search::default());
+    twice("RichView", &mut crate::seltext::RichView::new());
+    twice(
+        "pages::Form",
+        &mut crate::settings::pages::Form::new("Settings", Vec::new()),
+    );
+    twice("TextArea", &mut crate::textarea::TextArea::new());
+    twice("FieldInput", &mut crate::textfield::FieldInput::new());
+    twice(
+        "Pointer",
+        &mut crate::textfield::Pointer::new(Duration::from_millis(500), (4.0, 4.0)),
+    );
+    twice("Timeline", &mut crate::timeline::Timeline::<u8>::new());
+    twice("TokenField", &mut crate::tokenfield::TokenField::new());
+
+    use crate::flyout::popover::{Outcome, Popover};
+    let mut p = Popover::new(crate::flyout::Flyout::new(
+        Rect::new(100.0, 100.0, 80.0, 30.0),
+        (200.0, 100.0),
+    ));
+    p.flyout_mut().place_in(Rect::new(0.0, 0.0, 800.0, 600.0));
+    twice("Popover", &mut p);
+    p.open();
+    assert!(matches!(p.press(700.0, 500.0), Outcome::Closed { .. }));
+    assert!(p.let_go(), "the dismissing press's release was latched");
+    assert!(!p.let_go());
+    assert_eq!(p.release(), Outcome::Unused, "and is no longer swallowed");
+}

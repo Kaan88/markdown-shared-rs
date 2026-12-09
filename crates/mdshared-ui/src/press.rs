@@ -52,11 +52,18 @@
 //!   selection drag and answers nothing; `propgrid::PropGrid::release` can make a link click,
 //!   which a caller that lost the press takes (`take_link_click`, `take_button_press`) and
 //!   drops.
-//! - The widgets routed by `on_event` with the host's event (`FieldInput::on_event`,
-//!   `FramedField::on_event`, the hosted text area and rich view, `Popover::on_event`, the
-//!   `*_input` routers of the drop-down, the combo box, the search box and the menu button)
-//!   let go by themselves when they are given `PressLost`, `Focus(false)` and `Scale`: pass
-//!   them every event, as their docs say, and leave them out of the list.
+//! - `FieldInput::on_event`, `FramedField::on_event`, the hosted text area
+//!   (`TextArea::on_event`) and the hosted rich view (`RichView::on_event`) let go by
+//!   themselves when they are given `PressLost`, `Focus(false)` and `Scale`: pass them every
+//!   event, as their docs say, and leave them out of the list.
+//! - The routers of the drop-down (`Dropdown::input_event`), the menu button
+//!   (`MenuButton::input_event`), the combo box (`ComboBox::on_event`), the search box
+//!   (`Search::input_event`) and `Popover::on_event` let go of their own press on `PressLost`
+//!   and `Focus(false)` only, **not on `Scale`**: a press held across a change of scale stays
+//!   held. Pass them every event, and on `Scale` let them go by hand by putting the widget in
+//!   the list (each is a [`LetGo`]; the combo box and the search box pass `Scale` on to their
+//!   `FieldInput`, which lets go of the field's own press). The popover's `on_event` drops its
+//!   latched release on `PressLost` only; `Focus(false)` closes it.
 //!
 //! Deliberately not here: a stored list of widgets, a callback, the redraw (the caller asks for
 //! it when the answer is true), the focus a lost keyboard also takes (`focus_lost` of the
@@ -69,8 +76,10 @@
 /// forgotten, nothing is chosen, toggled or fired, a later release does nothing, and what a
 /// drag already changed (a scroll offset, a selection, a colour) stays where the drag left it.
 /// It answers whether anything was held or closed, which is whether to draw again; when
-/// nothing was held it changes nothing and answers false, so it is safe to call on every
-/// `PressLost`, `Focus(false)` and `Scale`.
+/// nothing was held it answers false, and it is safe to call on every `PressLost`,
+/// `Focus(false)` and `Scale`. It may still tidy state that is not a press (the date picker's
+/// `cancel` also clears digits typed but not yet taken), so do not read a false as "nothing
+/// changed", only as "nothing to draw for".
 ///
 /// Implemented in this crate for [`Armed`], and for every widget model listed in the
 /// [module](self) doc's first group. An application implements it for a widget of its own to
