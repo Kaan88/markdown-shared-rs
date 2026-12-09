@@ -8,8 +8,10 @@
 //! content to the layer's target ([`Cx::layer_target`](super::Cx::layer_target)) and, in every
 //! [`App::draw`](super::App::draw), says where the slot is and which flat colour lies under it
 //! ([`Cx::place_layer`](super::Cx::place_layer)). The host's own present, softbuffer's copy of
-//! the frame into the window, is not touched: with the feature off, or on with
-//! `Config::layers` unset, no code of this module runs and nothing is made.
+//! the frame into the window, is not touched. With the feature off none of this is compiled.
+//! With it on and `Config::layers` unset the window has no layer state: the host looks for it
+//! in three places (after a present, at a press, at the end of a turn), finds none, and goes
+//! on; every layer call answers [`LayerError::Disabled`] and nothing is made.
 //!
 //! **What is on screen.** From the back: the window's own pixels (the frame, with the slot
 //! filled with its ground colour); the layers' content, each cut to its slot, a later layer
@@ -20,8 +22,12 @@
 //!
 //! **The ground colour and the key.** `place_layer` fills the slot with the ground colour and
 //! marks it ([`frost::mark`](crate::frost::mark)); what the application draws over the slot
-//! afterwards is the overlay. An opaque overlay pixel goes to the front surface as it is. A
-//! blended one (a shadow, a scrim) has the ground colour taken out again
+//! afterwards is the overlay. An opaque overlay pixel goes to the front surface as it is: one
+//! of an opaque fill, and one a picture covers completely
+//! ([`Painter::image`](crate::gfx::Painter::image), a [`Picture`](crate::picture)), when the
+//! picture is drawn with the painter the slot was placed with. A
+//! blended one (a shadow, a scrim, a picture's translucent pixel) has the ground colour taken
+//! out again
 //! ([`frost::Key`](crate::frost::Key)): it becomes the smallest amount of a colour that gives
 //! the drawn pixel over the ground. Laid over content of the ground's own colour that is the
 //! pixel as it was drawn; the further the content is from the ground, the further a blended
@@ -33,7 +39,8 @@
 //!
 //! **In step with the frame.** After a frame's present the host moves the layers' visuals,
 //! writes the front surface's changed pixels (the frame's damage inside each slot, nothing
-//! where a slot is clear and stays clear) and commits, all in one composition change. The
+//! where a slot is clear and stays clear) and commits, all in one composition change. A frame
+//! that changes nothing a layer shows makes no system call for the layers. The
 //! window's own pixels and the composition change are two paths to the screen: measured, they
 //! land in the same composed picture in all but about one frame in two thousand while a slot
 //! scrolls (see `docs/features/j1-layers-core.md`). A frame drawn at a new size (a live resize)
@@ -47,9 +54,17 @@
 //! that every draw that paints a slot's area calls `place_layer` first. The host owns the
 //! devices (one Direct3D 11 device, hardware or the software rasterizer WARP, and one
 //! DirectComposition device), the visuals, the front surface and when anything is committed.
-//! When the device is lost the host makes everything again and says
-//! [`Event::LayersRebuilt`](super::Event::LayersRebuilt): every target is new, and the
-//! application attaches its content again.
+//!
+//! **When the system refuses.** A frame that has layer work asks after the device first. A
+//! lost device is made again in that frame (three frames running at most: a device lost again
+//! as soon as it is made is then left down). A call that fails in a frame's layer work or in
+//! [`Cx::remove_layer`](super::Cx::remove_layer) drops every system object: made again at once
+//! when it was the device that was lost, else down until
+//! [`Cx::rebuild_layers`](super::Cx::rebuild_layers). Each time the application gets
+//! [`Event::LayersRebuilt`](super::Event::LayersRebuilt) at the end of the turn: every target
+//! is new (or, while the layers are down, refused), and it attaches its content again. Two
+//! calls only hand their error back and drop nothing: `create_layer` and
+//! [`Cx::commit_layers`](super::Cx::commit_layers).
 //!
 //! The model here ([`Slots`], [`Plan`], [`keyed`], [`open_at`]) is pure and tested without a
 //! window (`layers_tests.rs`); the system calls are in `platform/layers.rs`, driven by
@@ -62,12 +77,16 @@
 //! and the application forwards what the content should get); layers that overlap each other
 //! (allowed, but the front surface holds one overlay, so keep slots apart); a layer above the
 //! toolkit's pixels; several windows; the whole-frame path under a backdrop; hearing of a lost
-//! device while no frame is drawn (it is found at the next frame, or by
-//! [`Cx::rebuild_layers`](super::Cx::rebuild_layers)).
-//! Tested: the model by the unit tests; the keyed overlay against a reference drawing by pixel
-//! tests and a sheet (`layers_sheet`); the system side by the example `layers`, run in the
-//! background on Windows 11 (its own window captured with Windows.Graphics.Capture). Not seen
-//! by a person. Nothing was run on another system.
+//! device while no frame has layer work (it is found by the next frame that changes something
+//! a layer shows, or by [`Cx::rebuild_layers`](super::Cx::rebuild_layers)); text and icons
+//! drawn straight on a slot's ground, and pictures drawn by another painter than the slot's
+//! (blended drawing, keyed like a shadow).
+//! Tested: the model by the unit tests (`layers_tests.rs`); the runner, with every system call
+//! recorded and made to fail, by `layers/run_tests.rs`; the keyed overlay against a reference
+//! drawing by pixel tests and a sheet (`layers_sheet`); the system side by the example
+//! `layers`, run in the background on Windows 11 (its own window captured with
+//! Windows.Graphics.Capture). Which commit each was run on is in
+//! `docs/features/j1-layers-core.md`. Not seen by a person. Nothing was run on another system.
 
 // Off Windows the calls answer `Unsupported` and nothing but the tests uses the model.
 #![cfg_attr(not(windows), allow(dead_code))]
@@ -150,9 +169,14 @@ impl std::error::Error for LayerError {}
 /// `.cloned()`).
 ///
 /// The pointers are good until the layer is removed, the host ends, or
-/// [`Event::LayersRebuilt`](super::Event::LayersRebuilt) arrives, whichever is first;
-/// `generation` goes up by one with each rebuild, for a caller that would rather compare than
-/// keep count. Content attached to a target must be let go of by then.
+/// [`Event::LayersRebuilt`](super::Event::LayersRebuilt) arrives, whichever is first: when the
+/// host lets go of its system objects (a lost device, a failed call, a rebuild asked for) it
+/// keeps what the targets point at alive until that event has been delivered, so a pointer
+/// read in a call that comes before the event (an [`App::presented`](super::App::presented),
+/// say) is still that of a live object. Nothing is shown through such a target any more.
+/// `generation` goes up by one each time the system objects are let go of, for a caller that
+/// would rather compare than keep count. Content attached to a target must be let go of by
+/// the time the event's handler returns.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct LayerTarget {
@@ -167,7 +191,7 @@ pub struct LayerTarget {
     /// made on it (`CreateSwapChainForComposition`), so the window has one device. Its
     /// immediate context is used by the host on the loop's thread only; use it there too.
     pub device: *mut std::ffi::c_void,
-    /// How many times the devices have been made again since the host started.
+    /// How many times the host has let go of its system objects since it started.
     pub generation: u64,
     /// Whether the device is the software rasterizer (WARP).
     pub software: bool,
@@ -186,7 +210,7 @@ pub struct LayerFrame {
     /// Pixels written to the front surface.
     pub uploaded: u64,
     /// Whether a composition change was committed. False for a frame that changed nothing a
-    /// layer shows: such a frame makes no system call at all.
+    /// layer shows: such a frame makes no system call for the layers.
     pub committed: bool,
     /// Copying the pixels out of the frame and taking the ground colour out of them.
     pub key: Duration,
@@ -212,7 +236,9 @@ struct Slot {
     want: Option<Placed>,
     /// What the last plan gave the layer's visual and keyed the front surface by.
     shown: Option<Placed>,
-    /// The front surface is known to be transparent all over this slot.
+    /// The front surface is known to be transparent all over this slot, where it is shown.
+    /// It is a fact about a place: [`Slots::plan`] takes it back when the slot moves to where
+    /// another slot's pixels may lie.
     clear: bool,
 }
 
@@ -400,12 +426,29 @@ impl Slots {
             whole_ok && resized && !first && any_shown && presented.iter().any(|&d| within(all, d));
         let was_whole = std::mem::replace(&mut self.whole, plan.whole);
         let mut retrim = was_whole && !plan.whole;
+        // Where the front surface may hold pixels before this plan: the places of the slots
+        // that are not known clear. `clear` is said of a slot, the surface is laid out by
+        // place, so a slot that moves keeps its `clear` only where it lands on none of these.
+        let held: Vec<WideRect> = self
+            .slots
+            .iter()
+            .filter(|s| !s.clear)
+            .filter_map(|s| s.shown.map(|p| p.rect))
+            .collect();
+        let meets = |a: WideRect, b: WideRect| a.0 < b.2 && b.0 < a.2 && a.1 < b.3 && b.1 < a.3;
         for (i, s) in self.slots.iter_mut().enumerate() {
             let changed = s.want != s.shown;
             let moved = s.want.map(|p| p.rect) != s.shown.map(|p| p.rect);
             if moved {
                 plan.moves.push((i, s.want.map(|p| p.rect)));
                 retrim |= !plan.whole;
+                if let Some(to) = s.want
+                    && held.iter().any(|&h| meets(h, to.rect))
+                {
+                    // Another slot's overlay may still lie there (the trim keeps the place,
+                    // which is this slot's now): a block with no overlay must be written.
+                    s.clear = false;
+                }
             }
             // After a resize the part of the slot inside the window may differ with the slot's
             // own rectangle unchanged.
@@ -534,8 +577,21 @@ pub(super) fn paint_slot(
     let cut = meet(meet(d, frame), own);
     if cut.0 < cut.2 && cut.1 < cut.3 {
         frost::mark(p.bmp, cut);
+        // A picture drawn over the slot from here on takes the mark off where it is opaque.
+        p.note_layer_slot(cut);
     }
     Some(d)
+}
+
+/// The device rectangle `r` in logical px at `scale`. The sides are taken as floats: the
+/// difference of two `i32` corners can be more than an `i32` holds.
+pub(super) fn logical(r: WideRect, scale: f32) -> crate::gfx::Rect {
+    crate::gfx::Rect::new(
+        r.0 as f32 / scale,
+        r.1 as f32 / scale,
+        (r.2 as f32 - r.0 as f32) / scale,
+        (r.3 as f32 - r.1 as f32) / scale,
+    )
 }
 
 /// The layers of a window made with `on` ([`Config::layers`](super::Config::layers)): none

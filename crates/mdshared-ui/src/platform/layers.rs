@@ -15,7 +15,8 @@
 //!
 //! The two system libraries (d3d11.dll, dcomp.dll) are loaded by name when the first compositor
 //! is made, not linked into the application: a program built with the feature whose window
-//! never makes a layer does not load them, and its import table is what it was.
+//! never makes the devices (no layer made, no rebuild asked for) does not load them, and its
+//! import table is what it was.
 //!
 //! Every call answers the system's own error. A failure that means the device is gone
 //! ([`Compositor::lost`] turns true) is the host's cue to drop this compositor and make another.
@@ -67,6 +68,14 @@ pub(crate) struct Visuals {
     inner: IDCompositionVisual2,
 }
 
+/// What a layer's target points at ([`Compositor::raw_target`]), held after the compositor
+/// that made it is gone: the pointers an application was handed stay those of live objects for
+/// as long as this is kept. Nothing is shown through it.
+pub(crate) struct Kept {
+    _inner: IDCompositionVisual2,
+    _d3d: ID3D11Device,
+}
+
 /// The devices, the two targets on the window and the front surface.
 pub(crate) struct Compositor {
     d3d: ID3D11Device,
@@ -86,7 +95,7 @@ pub(crate) struct Compositor {
 
 /// The two system libraries, loaded when the first compositor is made and kept for the life of
 /// the process. They are loaded by name at run time, not linked: an application built with the
-/// feature `layers` whose window never makes a layer loads neither.
+/// feature `layers` whose window never makes the devices loads neither.
 struct Libraries {
     create_device: CreateDevice,
     create_composition: CreateComposition,
@@ -119,8 +128,9 @@ fn libraries() -> Result<&'static Libraries> {
         .get_or_init(|| {
             // SAFETY: the names are NUL-terminated and static, and the libraries are looked
             // for in the system directory only. Each address asked for is of a function whose
-            // signature, stable since Windows 8, is the type it is transmuted to; a missing
-            // library or function gives null, which is `None` here.
+            // signature is the type it is transmuted to (`D3D11CreateDevice` since Windows 7,
+            // `DCompositionCreateDevice2` since Windows 8.1); a missing library or function
+            // gives null, which is `None` here.
             unsafe {
                 let d3d11 = LoadLibraryExW(
                     windows_sys::w!("d3d11.dll"),
@@ -293,12 +303,14 @@ impl Compositor {
             };
             v.outer.SetOffsetX2(r.0 as f32)?;
             v.outer.SetOffsetY2(r.1 as f32)?;
+            // The sides as floats: the difference of two `i32` corners can be more than an
+            // `i32` holds.
             v.outer
                 .SetClip2(&windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F {
                     left: 0.0,
                     top: 0.0,
-                    right: (r.2 - r.0) as f32,
-                    bottom: (r.3 - r.1) as f32,
+                    right: r.2 as f32 - r.0 as f32,
+                    bottom: r.3 as f32 - r.1 as f32,
                 })?;
             outer3.SetVisible(true)
         }
@@ -309,6 +321,15 @@ impl Compositor {
     /// compositor do.
     pub(crate) fn raw_target(&self, v: &Visuals) -> (*mut c_void, *mut c_void) {
         (v.inner.as_raw(), self.d3d.as_raw())
+    }
+
+    /// A reference of its own to each of the two objects [`raw_target`](Self::raw_target)
+    /// points at for `v`.
+    pub(crate) fn keep(&self, v: &Visuals) -> Kept {
+        Kept {
+            _inner: v.inner.clone(),
+            _d3d: self.d3d.clone(),
+        }
     }
 
     /// Makes the front surface `size` device px (at least 1 x 1). What it held inside the new
@@ -370,21 +391,24 @@ impl Compositor {
         let mut at = POINT::default();
         // SAFETY: COM calls on live objects. BeginDraw gives a surface and the place `at` in it
         // where the `w` x `h` rectangle is to be written; the box written is exactly that, and
-        // the caller vouches for `data`.
+        // the caller vouches for `data`. Every BeginDraw that succeeded is ended, also when
+        // nothing could be written, or the surface would refuse every later BeginDraw.
         unsafe {
             let surface: IDXGISurface = self.front.BeginDraw(Some(&rect(r)), &mut at)?;
-            let res: ID3D11Resource = surface.cast()?;
-            let b = D3D11_BOX {
-                left: at.x as u32,
-                top: at.y as u32,
-                front: 0,
-                right: at.x as u32 + w,
-                bottom: at.y as u32 + h,
-                back: 1,
-            };
-            self.ctx
-                .UpdateSubresource(&res, 0, Some(&b), data, pitch, 0);
-            self.front.EndDraw()
+            let res = surface.cast::<ID3D11Resource>();
+            if let Ok(res) = &res {
+                let b = D3D11_BOX {
+                    left: at.x as u32,
+                    top: at.y as u32,
+                    front: 0,
+                    right: at.x as u32 + w,
+                    bottom: at.y as u32 + h,
+                    back: 1,
+                };
+                self.ctx.UpdateSubresource(res, 0, Some(&b), data, pitch, 0);
+            }
+            let ended = self.front.EndDraw();
+            res.and(ended)
         }
     }
 

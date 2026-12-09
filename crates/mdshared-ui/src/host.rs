@@ -118,15 +118,17 @@
 //! **Composition layers** (feature `layers`, Windows, opt-in with `Config::layers`). Content
 //! of the system's compositor (a WebView2 in composition mode, a swap chain) in slots of the
 //! window, above the frame and under the toolkit's own menus and dialogs: [`layers`]. The
-//! present described above is not changed by it; without `Config::layers` no code of it runs.
+//! present described above is not changed by it; without `Config::layers` the window has no
+//! layer state and the host only finds that out (after a present, at a press, at a turn's end).
 //!
 //! **A size asked for during a frame** (Windows). winit 0.30 holds back the events that arrive
 //! while `RedrawRequested` is handled until an event of another kind comes, so a
 //! `Window::request_inner_size` (or a maximize) made from [`App::draw`] or [`App::presented`]
 //! used to leave the window at its old layout until something else woke the loop. The host now
 //! sees after the frame that the window's size is one it has not read and turns the loop once,
-//! which brings the `Resized` and the frame at the new size. Other events held back the same
-//! way (a focus change made from a draw) still wait for the next event.
+//! which brings the `Resized` and the frame at the new size, and with it whatever else was
+//! held back in that frame. Events held back in a frame that did not change the window's size
+//! (a focus change made from a draw) still wait for the next event.
 //!
 //! **The backdrop** (Windows only). Mica or Acrylic ([`Cx::set_backdrop`]) is asked for through
 //! [`frost::Frost`](crate::frost::Frost): never under high contrast
@@ -396,8 +398,10 @@ pub enum Event {
     #[cfg(feature = "a11y")]
     Action(accesskit::ActionRequest),
     /// The system's side of the composition layers was dropped (feature `layers`): the
-    /// graphics device was lost, a call on it failed, or the application asked
-    /// ([`Cx::rebuild_layers`]). Every [`LayerTarget`] handed out before is dead: let go of
+    /// graphics device was lost, a call on it failed (in a frame's layer work or in
+    /// [`Cx::remove_layer`]), or the application asked
+    /// ([`Cx::rebuild_layers`]). Every [`LayerTarget`] handed out before is dead when the
+    /// handler of this event returns (the host keeps what they point at alive until then): let go of
     /// what was attached, ask [`Cx::layer_target`] for each layer again and attach again. The
     /// layers keep their ids and their slots, and the whole window is drawn after this. When
     /// the devices could not be made again `layer_target` answers
@@ -729,11 +733,11 @@ impl Config {
     }
 
     /// Lets the window have composition layers ([`layers`](crate::host::layers), feature
-    /// `layers`): [`Cx::create_layer`] then works. Off by default, and off nothing of the
-    /// layers runs: every layer call answers [`LayerError::Disabled`] and the window is
-    /// presented exactly as without the feature. On, nothing is made either until the first
-    /// layer is (the devices are made then), and a frame that changes nothing a layer shows
-    /// makes no system call for them. Off Windows the calls answer
+    /// `layers`): [`Cx::create_layer`] then works. Off by default, and off the window has no
+    /// layer state: every layer call answers [`LayerError::Disabled`], nothing is made, and
+    /// the window is presented exactly as without the feature. On, nothing is made either
+    /// until the first layer is, or [`Cx::rebuild_layers`] is asked (the devices are made
+    /// then), and a frame that changes nothing a layer shows makes no system call for them. Off Windows the calls answer
     /// [`LayerError::Unsupported`] whatever is set here.
     ///
     /// On, a press that lands on a layer's content with nothing of the toolkit's drawn over it

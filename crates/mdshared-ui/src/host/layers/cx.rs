@@ -28,7 +28,8 @@ impl<M: 'static> Cx<'_, M> {
     /// ([`layers`](crate::host::layers)). It is above the layers made before it and shows
     /// nothing until it has content ([`layer_target`](Self::layer_target)) and a slot
     /// ([`place_layer`](Self::place_layer)). The first layer of a window makes the graphics
-    /// devices, which takes some milliseconds; call it from
+    /// devices (and loads the two system libraries, when no window of the process made its
+    /// devices before), which takes some milliseconds; call it from
     /// [`App::start`](crate::host::App::start) or an event, not from a draw.
     ///
     /// [`LayerError::Disabled`] without [`Config::layers`](crate::host::Config::layers),
@@ -48,10 +49,32 @@ impl<M: 'static> Cx<'_, M> {
     /// is dead, so let go of what was attached to it first (for a web view,
     /// `SetRootVisualTarget(None)`). False for an id that names no layer. The slot's area is
     /// the application's to draw again.
+    ///
+    /// When a system call of the removal fails the layer is forgotten all the same and the
+    /// answer is true, but what the screen shows is no longer known: the host lets go of every
+    /// system object as after any failure, the whole window is drawn again, and the
+    /// application gets [`Event::LayersRebuilt`](crate::host::Event::LayersRebuilt) at the end
+    /// of the turn.
     pub fn remove_layer(&mut self, layer: LayerId) -> bool {
         #[cfg(windows)]
         {
-            self.st.layers.as_mut().is_some_and(|l| l.remove(layer))
+            let window = self.layer_window().ok();
+            let Some(reset) = self
+                .st
+                .layers
+                .as_mut()
+                .and_then(|l| l.remove(layer, window))
+            else {
+                return false;
+            };
+            if reset {
+                // A call of the removal failed and the system's side was let go of: the
+                // application is told at the end of the turn, as after a lost device.
+                self.st.layers_reset = true;
+                self.st.damage.all();
+                self.st.touched = true;
+            }
+            true
         }
         #[cfg(not(windows))]
         {
@@ -119,14 +142,7 @@ impl<M: 'static> Cx<'_, M> {
             let was = layers.wanted(layer);
             layers.hide(layer)?;
             if let (Some(was), None) = (was, self.drawing) {
-                let s = self.st.scale;
-                let r = was.rect;
-                self.st.damage.add(Rect::new(
-                    r.0 as f32 / s,
-                    r.1 as f32 / s,
-                    (r.2 - r.0) as f32 / s,
-                    (r.3 - r.1) as f32 / s,
-                ));
+                self.st.damage.add(super::logical(was.rect, self.st.scale));
                 self.st.touched = true;
             }
             Ok(())
@@ -171,7 +187,8 @@ impl<M: 'static> Cx<'_, M> {
     /// Drops the layers' devices, visuals and front surface and makes them again, as the host
     /// does by itself when it finds the graphics device lost: for an application that learns
     /// of the loss first (its swap chain's present says the device was removed), and to try
-    /// again after a rebuild failed. The layers keep their ids and slots; every target is new;
+    /// again after a rebuild failed. Asked before any layer was made, it makes the devices
+    /// (and loads the two system libraries). The layers keep their ids and slots; every target is new;
     /// the application gets [`Event::LayersRebuilt`](crate::host::Event::LayersRebuilt) at the
     /// end of the turn and the whole window is drawn again. Let go of attached content first.
     pub fn rebuild_layers(&mut self) -> Result<(), LayerError> {

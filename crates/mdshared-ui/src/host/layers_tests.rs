@@ -355,73 +355,206 @@ fn overlap_and_cut_agree_with_testing_every_pixel() {
 /// What the front surface holds at a pixel, in a play of the plans on a small grid.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Cell {
+    /// Transparent: never written, trimmed away, or written from open ground.
     Clear,
     /// A frame's own pixel, written with a whole frame.
     Frame,
-    /// Keyed off this ground.
-    Keyed(Rgb),
+    /// The toolkit's pixel over a slot, keyed off this ground.
+    Over(Rgb),
 }
 
-/// Carries a plan out on the grid, in the order the host does.
-fn play(front: &mut Vec<Cell>, size: &mut (u32, u32), plan: &Plan) {
-    let at = |size: (u32, u32), x: u32, y: u32| (y * size.0 + x) as usize;
-    if let Some(new) = plan.resize {
-        let mut next = vec![Cell::Clear; (new.0 * new.1) as usize];
-        for y in 0..new.1.min(size.1) {
-            for x in 0..new.0.min(size.0) {
-                next[at(new, x, y)] = front[at(*size, x, y)];
-            }
+/// A window played on a small grid: the frame the application drew (where the toolkit's pixels
+/// lie over a slot) and the front surface the plans leave.
+#[derive(Default)]
+struct Sim {
+    /// The frame, `win` in size: true where something is drawn over a slot.
+    drawn: Vec<bool>,
+    win: (u32, u32),
+    front: Vec<Cell>,
+    /// The front surface's size: (0, 0) until a plan first asks for one.
+    size: (u32, u32),
+}
+
+impl Sim {
+    /// The application draws the rectangles `presented` of a `win` window: over each shown slot
+    /// whose flag in `over` is set, the toolkit's pixels; everywhere else none.
+    fn draw(&mut self, win: (u32, u32), presented: &[DevRect], shown: &[(Placed, bool)]) {
+        if win != self.win {
+            self.drawn = vec![false; (win.0 * win.1) as usize];
+            self.win = win;
         }
-        *front = next;
-        *size = new;
-    }
-    if plan.whole {
-        front.fill(Cell::Frame);
-    }
-    for up in &plan.uploads {
-        for y in up.rect.1..up.rect.3 {
-            for x in up.rect.0..up.rect.2 {
-                front[at(*size, x, y)] = Cell::Keyed(up.ground);
-            }
-        }
-    }
-    if let Some(keep) = &plan.trim {
-        for y in 0..size.1 {
-            for x in 0..size.0 {
-                let kept = keep
-                    .iter()
-                    .any(|r| x >= r.0 && x < r.2 && y >= r.1 && y < r.3);
-                if !kept {
-                    front[at(*size, x, y)] = Cell::Clear;
+        for r in presented {
+            for y in r.1..r.3.min(win.1) {
+                for x in r.0..r.2.min(win.0) {
+                    self.drawn[(y * win.0 + x) as usize] = shown.iter().any(|(p, over)| {
+                        *over
+                            && (x as i32) >= p.rect.0
+                            && (x as i32) < p.rect.2
+                            && (y as i32) >= p.rect.1
+                            && (y as i32) < p.rect.3
+                    });
                 }
+            }
+        }
+    }
+
+    /// Carries a plan out as the host does (`layers/run.rs`, `carry_out`): in its order, each
+    /// block read from the frame, reported to the books, and left out when it holds no
+    /// overlay and the plan says the surface is clear there.
+    fn play(&mut self, slots: &mut Slots, plan: &Plan) {
+        let at = |size: (u32, u32), x: u32, y: u32| (y * size.0 + x) as usize;
+        if let Some(new) = plan.resize {
+            let mut next = vec![Cell::Clear; (new.0 * new.1) as usize];
+            for y in 0..new.1.min(self.size.1) {
+                for x in 0..new.0.min(self.size.0) {
+                    next[at(new, x, y)] = self.front[at(self.size, x, y)];
+                }
+            }
+            self.front = next;
+            self.size = new;
+        }
+        if plan.whole {
+            self.front.fill(Cell::Frame);
+        }
+        for up in &plan.uploads {
+            let cells =
+                (up.rect.1..up.rect.3).flat_map(|y| (up.rect.0..up.rect.2).map(move |x| (x, y)));
+            let overlay = cells.clone().any(|(x, y)| self.drawn[at(self.win, x, y)]);
+            slots.wrote(up, overlay);
+            if !overlay && up.skip_if_clear {
+                continue;
+            }
+            for (x, y) in cells {
+                self.front[at(self.size, x, y)] = if self.drawn[at(self.win, x, y)] {
+                    Cell::Over(up.ground)
+                } else {
+                    Cell::Clear
+                };
+            }
+        }
+        if let Some(keep) = &plan.trim {
+            for y in 0..self.size.1 {
+                for x in 0..self.size.0 {
+                    let kept = keep
+                        .iter()
+                        .any(|r| x >= r.0 && x < r.2 && y >= r.1 && y < r.3);
+                    if !kept {
+                        self.front[at(self.size, x, y)] = Cell::Clear;
+                    }
+                }
+            }
+        }
+    }
+
+    /// One frame: drawn, planned and carried out, and then the frame a slot asked for.
+    fn frame(
+        &mut self,
+        slots: &mut Slots,
+        win: (u32, u32),
+        presented: &[DevRect],
+        shown: &[(Placed, bool)],
+        whole_ok: bool,
+    ) -> Plan {
+        self.draw(win, presented, shown);
+        let plan = slots.plan(win, presented, whole_ok);
+        self.play(slots, &plan);
+        // What a slot asks to have drawn again comes as a frame that covers it.
+        if !plan.redraw.is_empty() {
+            self.draw(win, &plan.redraw, shown);
+            let again = slots.plan(win, &plan.redraw, true);
+            assert!(again.redraw.is_empty() && again.moves.is_empty() && !again.whole);
+            self.play(slots, &again);
+        }
+        plan
+    }
+
+    /// Every pixel of the front surface is what the frame shows there: inside a shown slot the
+    /// toolkit's pixel keyed by the slot's present ground, or nothing where the ground is
+    /// open; outside, nothing, or the frame's own pixel while a whole frame is held.
+    fn check(&self, shown: &[(Placed, bool)], whole: bool, what: &str) {
+        for y in 0..self.win.1 {
+            for x in 0..self.win.0 {
+                let cell = self.front[(y * self.win.0 + x) as usize];
+                let slot = shown.iter().find(|(p, _)| {
+                    (x as i32) >= p.rect.0
+                        && (x as i32) < p.rect.2
+                        && (y as i32) >= p.rect.1
+                        && (y as i32) < p.rect.3
+                });
+                let want = match slot {
+                    Some((p, true)) => Cell::Over(p.ground),
+                    Some((_, false)) => Cell::Clear,
+                    None if whole => Cell::Frame,
+                    None => Cell::Clear,
+                };
+                assert_eq!(cell, want, "{what} at {x},{y}");
             }
         }
     }
 }
 
 #[test]
-fn random_frames_leave_every_slot_keyed_by_its_ground_and_nothing_outside_the_slots() {
+fn a_clear_slot_moved_to_where_another_slot_s_overlay_was_does_not_keep_that_overlay() {
+    let (left, right) = ((2, 2, 18, 20), (22, 2, 38, 20));
+    let win = (40, 24);
+    let all = [(0, 0, 40, 24)];
+    let mut slots = Slots::default();
+    let a = slots.create().expect("a");
+    let b = slots.create().expect("b");
+    let mut sim = Sim::default();
+    // A is clear, B lies under an opaque overlay.
+    slots.place(a, left, G).expect("placed");
+    slots.place(b, right, G).expect("placed");
+    let shown = |slots: &Slots| {
+        vec![
+            (slots.wanted(a).expect("shown"), false),
+            (slots.wanted(b).expect("shown"), true),
+        ]
+    };
+    let now = shown(&slots);
+    sim.frame(&mut slots, win, &all, &now, true);
+    sim.check(&now, false, "before the swap");
+    // The two change places in one frame, which draws the whole window.
+    slots.place(a, right, G).expect("placed");
+    slots.place(b, left, G).expect("placed");
+    let now = shown(&slots);
+    sim.frame(&mut slots, win, &all, &now, true);
+    sim.check(&now, false, "after the swap");
+}
+
+#[test]
+fn random_frames_leave_the_front_surface_showing_what_the_frame_draws_over_each_slot() {
     let mut rng = Lcg(0x5eed);
     let grounds: [Rgb; 3] = [[30, 30, 30], [128, 128, 128], [245, 245, 245]];
     let mut slots = Slots::default();
-    // Two slots that never overlap: one in each half of the window.
+    // Two slots that never overlap: one in each half of the window, and now and then they
+    // change halves.
     let ids = [slots.create().expect("a"), slots.create().expect("b")];
-    let mut size = (0u32, 0u32);
-    let mut front: Vec<Cell> = Vec::new();
+    let mut over = [false, false];
+    let mut sim = Sim::default();
     let mut win = (40u32, 24u32);
-    for step in 0..600 {
-        // Sometimes a resize, a move, a change of ground or a hide; then a frame.
+    let mut swapped = false;
+    for step in 0..900 {
+        // Sometimes a resize, a move, a change of ground, a hide or a swap; then a frame.
         let resized = rng.next(10) == 0;
         if resized {
             win = (36 + rng.next(10), 20 + rng.next(8));
         }
+        let swap = rng.next(8) == 0;
+        swapped ^= swap;
+        let mut touched: Vec<DevRect> = Vec::new();
         for (i, id) in ids.iter().enumerate() {
-            match rng.next(6) {
+            // An overlay that comes or goes is drawn: the application damages the slot.
+            if rng.next(4) == 0 {
+                over[i] = !over[i];
+                touched.extend(slots.wanted(*id).and_then(|p| cut(p.rect, win)));
+            }
+            match if swap { 1 } else { rng.next(6) } {
                 0 => slots.hide(*id).expect("known"),
                 1 | 2 => {
                     let half = win.0 / 2;
                     let r = rng.rect(half - 1, win.1);
-                    let x = i as u32 * half;
+                    let x = (i as u32 ^ u32::from(swapped)) * half;
                     let ground = grounds[rng.next(3) as usize];
                     slots
                         .place(
@@ -439,39 +572,22 @@ fn random_frames_leave_every_slot_keyed_by_its_ground_and_nothing_outside_the_sl
         let presented: Vec<DevRect> = if resized || step == 0 {
             vec![all]
         } else {
-            (0..rng.next(3)).map(|_| rng.rect(win.0, win.1)).collect()
+            touched
+                .into_iter()
+                .chain((0..rng.next(3)).map(|_| rng.rect(win.0, win.1)))
+                .collect()
         };
-        let plan = slots.plan(win, &presented, rng.next(4) != 0);
-        play(&mut front, &mut size, &plan);
-        // What a slot asks to have drawn again comes as a frame that covers it.
-        if !plan.redraw.is_empty() {
-            let again = slots.plan(win, &plan.redraw, true);
-            assert!(again.redraw.is_empty() && again.moves.is_empty() && !again.whole);
-            play(&mut front, &mut size, &again);
-        }
-        if size != win {
+        let shown: Vec<(Placed, bool)> = ids
+            .iter()
+            .zip(over)
+            .filter_map(|(id, over)| Some((slots.wanted(*id)?, over)))
+            .collect();
+        let plan = sim.frame(&mut slots, win, &presented, &shown, rng.next(4) != 0);
+        if sim.size != win {
             // Nothing was ever asked of the system (no layer shown yet).
             continue;
         }
-        let shown: Vec<Placed> = ids.iter().filter_map(|id| slots.wanted(*id)).collect();
-        for y in 0..win.1 {
-            for x in 0..win.0 {
-                let cell = front[(y * win.0 + x) as usize];
-                let slot = shown.iter().find(|p| {
-                    (x as i32) >= p.rect.0
-                        && (x as i32) < p.rect.2
-                        && (y as i32) >= p.rect.1
-                        && (y as i32) < p.rect.3
-                });
-                match slot {
-                    // Inside a slot: keyed by the ground it has now.
-                    Some(p) => assert_eq!(cell, Cell::Keyed(p.ground), "step {step} at {x},{y}"),
-                    // Outside: clear, or the frame's own pixel while a whole frame is held.
-                    None if plan.whole => assert_eq!(cell, Cell::Frame, "step {step} at {x},{y}"),
-                    None => assert_eq!(cell, Cell::Clear, "step {step} at {x},{y}"),
-                }
-            }
-        }
+        sim.check(&shown, plan.whole, &format!("step {step}"));
     }
 }
 
@@ -552,6 +668,102 @@ fn painting_a_slot_fills_the_ground_and_marks_it_inside_the_clips_only() {
     );
     // Filled (the painter's clip allows it) but outside the frame's rectangle: not marked.
     assert_eq!(pixel(&bmp, 25, 50), [G[2], G[1], G[0], 255]);
+}
+
+/// A frame whose left 40 px are frosted chrome (marked, as an application with a backdrop
+/// leaves them), with a slot beside it when `slot` says so, and then two pictures laid over
+/// both: one squeezed on the spot ([`Painter::image`](crate::gfx::Painter::image)) and one
+/// from prepared pixels (`blit_rgba`), each with an opaque half and a half at alpha 128.
+fn pictures_over(slot: bool) -> Bitmap {
+    let rect = crate::gfx::Rect::new;
+    let mut gfx = crate::gfx::Gfx::new();
+    let mut bmp = Bitmap::new(120, 80);
+    bmp.clear([200, 200, 200]);
+    let mut p = crate::gfx::Painter::new(&mut bmp, &mut gfx, 1.0);
+    p.fill(rect(0.0, 0.0, 40.0, 80.0), [60, 60, 70]);
+    frost::mark(p.bmp, (0, 0, 40, 80));
+    if slot {
+        paint_slot(&mut p, (0, 0, 120, 80), rect(40.0, 0.0, 80.0, 80.0), G).expect("a slot");
+    }
+    // 20 x 10, red; the right half at alpha 128.
+    let pic: Vec<u8> = (0..200)
+        .flat_map(|i| [220, 30, 30, if i % 20 < 10 { 255 } else { 128 }])
+        .collect();
+    // Squeezed on the spot to twice its size, across the chrome's edge and into the slot.
+    p.image(&pic, 20, 10, rect(30.0, 10.0, 40.0, 20.0), 0.0, 1.0);
+    p.image(&pic, 20, 10, rect(70.0, 10.0, 40.0, 20.0), 0.0, 1.0);
+    // Prepared pixels, in the chrome and in the slot.
+    let ready = crate::gfx::prepare_image(&pic, 20, 10, 20, 10, 0.0).expect("pixels");
+    p.blit_rgba(&ready, 20, 10, 10, 50, 120, 80, 1.0);
+    p.blit_rgba(&ready, 20, 10, 70, 50, 120, 80, 1.0);
+    bmp
+}
+
+#[test]
+fn an_opaque_picture_over_a_slot_is_the_toolkit_s_own_pixel_and_a_blended_one_is_keyed() {
+    let bmp = pictures_over(true);
+    let mut slots = Slots::default();
+    let id = slots.create().expect("a layer");
+    slots.place(id, (40, 0, 120, 80), G).expect("placed");
+    slots.plan((120, 80), &[(0, 0, 120, 80)], true);
+    let mut out = Vec::new();
+    // The opaque halves, squeezed (first two) and prepared (last): no longer the slot's ground.
+    for (x, y) in [(45, 15), (75, 15), (75, 55)] {
+        assert_eq!(pixel(&bmp, x, y), [30, 30, 220, 255], "at {x},{y}");
+        assert!(!open_at(&bmp, &slots, x as i64, y as i64), "at {x},{y}");
+        assert!(keyed(
+            &bmp,
+            (x as u32, y as u32, x as u32 + 1, y as u32 + 1),
+            G,
+            &mut out
+        ));
+        assert_eq!(out, [0xffdc_1e1e], "at {x},{y}: sent as it was drawn");
+    }
+    // The halves at alpha 128 are blended drawing: marked still, and keyed like a scrim.
+    for (x, y) in [(95, 15), (85, 55)] {
+        assert_eq!(pixel(&bmp, x, y)[3], frost::MARK, "at {x},{y}");
+        assert!(keyed(
+            &bmp,
+            (x as u32, y as u32, x as u32 + 1, y as u32 + 1),
+            G,
+            &mut out
+        ));
+        assert!(
+            out[0] >> 24 < 0xff && out[0] >> 24 > 0,
+            "at {x},{y}: {:#x}",
+            out[0]
+        );
+    }
+    // Open ground beside them is the content's still.
+    assert!(open_at(&bmp, &slots, 60, 40));
+}
+
+#[test]
+fn a_picture_outside_every_slot_leaves_the_fourth_byte_alone_slots_or_none() {
+    // The chrome's own mark is not the layers' to take: an opaque picture over frosted chrome
+    // stays marked, with a slot in the frame and without one.
+    for slot in [false, true] {
+        let bmp = pictures_over(slot);
+        for (x, y) in [(35, 15), (15, 55), (25, 55)] {
+            assert_eq!(pixel(&bmp, x, y)[3], frost::MARK, "slot {slot} at {x},{y}");
+        }
+    }
+    // And a frame without a slot is, byte for byte, what the pictures alone make of it: the
+    // same drawing with the fourth byte put back by hand shows nothing else was written.
+    let with = pictures_over(false);
+    let mut by_hand = pictures_over(false);
+    for (i, px) in by_hand.pixels.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        px[3] = if i % 120 < 40 { frost::MARK } else { 255 };
+    }
+    assert_eq!(with.pixels, by_hand.pixels);
+    // What the window is given for it, with the chrome's key and without.
+    let key = frost::Key::new([60, 60, 70], 0);
+    for key in [None, Some(&key)] {
+        let (_, sent) = crate::host::frame::rect_pixels(&with, (0, 0, 120, 80), key).expect("in");
+        let (_, want) =
+            crate::host::frame::rect_pixels(&by_hand, (0, 0, 120, 80), key).expect("in");
+        assert_eq!(sent, want);
+    }
 }
 
 #[test]
@@ -701,6 +913,38 @@ fn a_window_has_no_layers_unless_its_config_says_so() {
         assert!(for_config(plain.layers, plain.layers_software).is_none());
         assert!(for_config(software.layers, software.layers_software).is_none());
         assert!(for_config(true, false).is_some());
+    }
+}
+
+#[test]
+fn a_slot_s_sides_are_measured_without_overflow_whatever_its_corners() {
+    // The widest rectangle two `i32` corners can name: its side is more than an `i32` holds.
+    let r = logical((i32::MIN, i32::MIN, i32::MAX, i32::MAX), 2.0);
+    assert_eq!((r.x, r.y), (i32::MIN as f32 / 2.0, i32::MIN as f32 / 2.0));
+    assert_eq!((r.w, r.h), (2.0f32.powi(31), 2.0f32.powi(31)));
+    let r = logical((30, 15, 90, 45), 1.5);
+    assert_eq!((r.x, r.y, r.w, r.h), (20.0, 10.0, 40.0, 20.0));
+    // A slot of extreme but finite numbers is painted and answered without a panic.
+    let mut gfx = crate::gfx::Gfx::new();
+    let mut bmp = Bitmap::new(40, 30);
+    bmp.clear([9, 9, 9]);
+    let mut p = crate::gfx::Painter::new(&mut bmp, &mut gfx, 1.5);
+    for slot in [
+        crate::gfx::Rect::new(-1.0e30, -1.0e30, 2.0e30, 2.0e30),
+        crate::gfx::Rect::new(f32::MIN, f32::MIN, f32::MAX, f32::MAX),
+        crate::gfx::Rect::new(-3.0e9, 5.0, 6.0e9, 10.0),
+    ] {
+        let d = paint_slot(&mut p, (0, 0, 40, 30), slot, G).expect("it has area");
+        let mut slots = Slots::default();
+        let id = slots.create().expect("a layer");
+        slots.place(id, d, G).expect("placed");
+        let plan = slots.plan((40, 30), &[(0, 0, 40, 30)], true);
+        assert_eq!(plan.moves, vec![(0, Some(d))]);
+        let back = logical(d, 1.5);
+        assert!(
+            back.w > 0.0 && back.h > 0.0 && back.w.is_finite(),
+            "{slot:?}"
+        );
     }
 }
 

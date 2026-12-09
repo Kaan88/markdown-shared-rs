@@ -586,6 +586,11 @@ pub struct Painter<'a> {
     /// True only inside [`over_chrome_ink`](Painter::over_chrome_ink): text and icons are laid
     /// over translucent premultiplied pixels as such.
     ink_over_chrome: bool,
+    /// The device rectangles marked in this painter's bitmap as slots of composition layers
+    /// ([`note_layer_slot`](Painter::note_layer_slot)). Empty in every window without layers,
+    /// and then nothing reads it.
+    #[cfg(feature = "layers")]
+    layer_slots: Vec<(i32, i32, i32, i32)>,
 }
 
 impl<'a> Painter<'a> {
@@ -600,7 +605,19 @@ impl<'a> Painter<'a> {
             frost: None,
             over_chrome: false,
             ink_over_chrome: false,
+            #[cfg(feature = "layers")]
+            layer_slots: Vec::new(),
         }
+    }
+
+    /// Says that the device rectangle `r` of the bitmap was just marked as a composition
+    /// layer's slot (`host::layers`, `Cx::place_layer`): a picture this painter draws there
+    /// afterwards takes the mark off the pixels it covers completely, as an opaque fill does,
+    /// so those are shown above the layer's content as they were drawn. Outside the rectangles
+    /// said here pictures leave the fourth byte alone, as they always did.
+    #[cfg(feature = "layers")]
+    pub(crate) fn note_layer_slot(&mut self, r: (i32, i32, i32, i32)) {
+        self.layer_slots.push(r);
     }
 
     /// The key the chrome is frosted with this frame (`Frost::key`), or `None`: then

@@ -1645,11 +1645,15 @@ impl<A: App> ApplicationHandler<Wake<A::Message>> for Host<A> {
             #[cfg(windows)]
             let open = self.st.layers.as_ref().map(|layers| {
                 let s = self.st.scale;
-                layers.open_at(
-                    &win.bmp,
-                    (self.pointer.0 * s).floor() as i64,
-                    (self.pointer.1 * s).floor() as i64,
-                )
+                // A press with no place seen for the pointer (none yet, or it left) is not
+                // known to be on a layer's content: it takes the keyboard back.
+                let at = self.pointer_seen.then(|| {
+                    (
+                        (self.pointer.0 * s).floor() as i64,
+                        (self.pointer.1 * s).floor() as i64,
+                    )
+                });
+                layers.open_at(&win.bmp, at)
             });
             #[cfg(not(windows))]
             let open = None;
@@ -1683,6 +1687,11 @@ impl<A: App> ApplicationHandler<Wake<A::Message>> for Host<A> {
         #[cfg(feature = "layers")]
         if std::mem::take(&mut self.st.layers_reset) {
             self.call(now, |app, cx| app.event(cx, Event::LayersRebuilt));
+            // Told: what the old targets pointed at was kept alive until here.
+            #[cfg(windows)]
+            if let Some(layers) = self.st.layers.as_mut() {
+                layers.released();
+            }
         }
         // A show asked for from a draw (where `after` does not run) is done here.
         if std::mem::take(&mut self.st.show) {
