@@ -22,7 +22,7 @@ use super::frame::{
     Damage, Deadlines, Release, Visibility, let_go, minimized, present, wants_frame,
 };
 use super::input::{
-    Clicks, Held, button, clean_scale, click_slop, count_press, key, logical, wheel,
+    Clicks, Held, button, clean_scale, click_slop, count_press, key, logical, moved, wheel,
 };
 use super::margin::{HostShadow, Swallowed};
 use super::presents::{Presents, Sent};
@@ -1178,6 +1178,9 @@ impl<A: App> Host<A> {
                 self.snap_sent = None;
                 self.st.touched = true;
                 Event::Scale(self.st.scale)
+            }
+            WindowEvent::Moved(at) => {
+                return moved((at.x, at.y), scale, window.is_minimized() == Some(true));
             }
             WindowEvent::ThemeChanged(t) => {
                 self.read_contrast(now, false);

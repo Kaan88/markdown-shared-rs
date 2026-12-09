@@ -21,7 +21,8 @@
 //! (a notch is [`WHEEL_LINE`] px, Shift turns it sideways by
 //! [`viewport::wheel_delta`](crate::viewport::wheel_delta)), a key press as a
 //! [`keys::KeyName`](crate::keys::KeyName) with the modifiers and the text it typed, the text
-//! and composition of an input method, the focus, the scale, the size, the system's theme and
+//! and composition of an input method, the focus, the scale, the size, the window's move on the
+//! desktop, the system's theme and
 //! contrast, files dragged in from the system, and the close request. A worker's reply arrives
 //! through [`App::message`], sent from any thread with the [`Proxy`] that [`Cx::proxy`] gives.
 //!
@@ -155,8 +156,10 @@
 //! shadow without the feature `host-shadow` (above; an application that draws its own window,
 //! as mdview does, wires [`shadow`](crate::shadow) itself); a client margin around native
 //! children; an accessibility adapter on Linux, which would have to add the margin to the
-//! content's bounds; a backdrop off Windows (above); the window's place and size kept
-//! between runs ([`window_state`](crate::window_state) is the application's to call); a menu
+//! content's bounds; a backdrop off Windows (above); the settings file the window's place is
+//! kept in between runs (the host says when the window moved, [`Event::Moved`], and puts a
+//! saved place back, [`Cx::restore_place`]; [`window_state::Saver`](crate::window_state::Saver)
+//! waits and captures; the key and the file are the application's); a menu
 //! bar, a tray, a file drop, touch, pinch and pen, and key releases, none of which is reduced
 //! to an [`Event`] (an application that needs one reads winit's own in [`App::raw`]); a GPU.
 //! Tested: everything pure (the damage's pieces and their device rectangles, the deadlines, the
@@ -333,6 +336,23 @@ pub enum Event {
     Scale(f32),
     /// The window's size changed, logical px. The whole window is redrawn after it.
     Resize { w: f32, h: f32 },
+    /// The window was moved: `(x, y)` is where its top-left corner is now on the desktop, in
+    /// logical px (winit's outer position, in physical screen px, divided by the window's
+    /// scale; the origin is the desktop's, so a window on a monitor to the left of or above the
+    /// primary one has negative numbers). It is the corner that
+    /// [`window_state::capture`](crate::window_state::capture) measures from: under a
+    /// client-drawn shadow on Linux, the surface's, not the content's.
+    ///
+    /// It is the moment to note that the window's place changed
+    /// ([`window_state::Saver::changed`](crate::window_state::Saver::changed)), and comes many
+    /// times during a drag by the title row. A maximize and a restore come as a
+    /// [`Resize`](Event::Resize), usually with a `Moved` beside it. Nothing is redrawn for it.
+    /// Not sent while the window is minimized (Windows parks a minimized window far off the
+    /// screen and says it moved there), and never on Wayland, where a window is not told where
+    /// it is.
+    ///
+    /// An application whose `match` has a `_` arm and ignores it behaves as before.
+    Moved { x: f32, y: f32 },
     /// The system's light or dark mode changed.
     Theme { dark: bool },
     /// High contrast was switched on (`true`) or off, or the contrast theme's colours changed

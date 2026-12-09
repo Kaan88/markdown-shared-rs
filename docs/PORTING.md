@@ -299,12 +299,15 @@ a port done.
    (a no-op on Wayland, where the window keeps drawing; plan for it).
 10. **Let test runs stay in the background:** `Config::background_from_env()` reads
     `MDSHARED_BACKGROUND=1`, so automated runs never take the user's keyboard or come in front.
-11. **Keep the window's place between runs yourself:** `window_state::capture` (on
-    `WindowEvent::Moved` in `App::raw`, and on `Resize`), `window_state::restore` when starting;
-    `to_setting`/`from_setting` keep it in your settings. The host reduces no move event. On
-    Wayland winit never sends `Moved` and a client is not told where its window is, so
-    `capture` answers `None` there: keep the value saved last, and let the compositor place the
-    window.
+11. **Keep the window's place between runs with `window_state::Saver`:** the settings key and
+    file are yours, the rest is three calls. In `App::start`, `cx.restore_place(&saved)` and
+    `Saver::new().with_saved(&saved)`; on `Event::Moved` and `Event::Resize` (a maximize comes
+    as one), `cx.timer_at("place", saver.changed(cx.now()))`; in `App::timer_fired` for that
+    name, write what `saver.capture(cx.now(), cx.window())` gives, if anything; on
+    `CloseRequested`, the same with `saver.capture_now(cx.window())`. Do not read
+    `WindowEvent::Moved` in `App::raw` for this any more. On Wayland `Moved` never comes and a
+    client is not told where its window is, so a capture gives nothing there: the saver keeps
+    the value saved last, and the compositor places the window.
 12. **On Linux, turn on `host-shadow`** (and `client-margin` with the patches for rounded
     corners). A window without it has no shadow on any Linux desktop.
 13. **Do not copy the toolkit's code into the application.** If a widget almost fits, change it
@@ -325,7 +328,7 @@ index has the call to start from.
 | Windows 11 snap layouts | `cx.set_maximize_button(rect)` (host), `snap` without it | |
 | Rounded corners, the drop shadow | `corners`, `shadow`; with the host `Config::corners` and the `host-shadow` feature | Windows uses DWM; Linux routes in [LINUX.md](LINUX.md). |
 | A backdrop (Mica, Acrylic) behind the chrome | With the host: `cx.set_backdrop`, `cx.frost(painter, rect)`, Windows only, refused under high contrast and when the system shows none. With your own loop: `frost` (Windows), `blur` (KWin's blur on KDE Wayland) | The host has no backdrop off Windows yet (ROADMAP W1b). |
-| The window's place kept between runs | `window_state` | |
+| The window's place kept between runs | `window_state::Saver`, `Cx::restore_place` (rule 11) | |
 | Two windows side by side | `place` | |
 | Memory given back while minimized | `Config::release_when_hidden(true)` | Off by default. |
 | A window that never takes focus (tests) | `Config::background`, `background_from_env` | |
@@ -598,11 +601,10 @@ applications' own histories.
 - **`cx.size()` before the first `Resize`.** mdmail found the size stale until the first
   `Event::Resize`, and `Event::Scale` arriving before the physical resize: lay out from the
   `Resize` you get, and do not cache a layout across a `Scale`.
-- **The window's place.** The host reduces no move event, so three applications read
+- **The window's place.** The host reduced no move event, so three applications read
   `WindowEvent::Moved` in `App::raw` and saved the place themselves, and two more wrote their
-  own placement code. Use `window_state` (`capture`, `to_setting`, `restore`) and read `Moved`
-  in `App::raw` until the toolkit has a helper ([ROADMAP](ROADMAP.md) W12). `Moved` never comes
-  on Wayland, where the window has no place to save (rule 11).
+  own placement code. Use `Event::Moved`, `window_state::Saver` and `Cx::restore_place`
+  (rule 11); `Moved` never comes on Wayland, where the window has no place to save.
 - **Dark title bar lost on Windows.** winit puts the system's app mode back on the DWM dark flag
   at every `WM_SETTINGCHANGE`; mdmail re-asserts it from a window subclass. If your title bar
   turns light after a settings change, that is why ([ROADMAP](ROADMAP.md) W14).

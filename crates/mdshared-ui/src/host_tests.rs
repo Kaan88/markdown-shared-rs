@@ -1949,3 +1949,49 @@ fn the_context_menu_key_is_the_menu_key_event_and_other_unnamed_keys_stay_unname
         })
     ));
 }
+
+#[test]
+fn a_move_is_the_windows_corner_in_logical_px_and_nothing_while_minimized() {
+    assert_eq!(
+        moved((300, -150), 1.5, false),
+        Some(Event::Moved {
+            x: 200.0,
+            y: -100.0
+        })
+    );
+    // The second way: each coordinate divided by the scale.
+    let mut rng = Lcg(7);
+    for _ in 0..200 {
+        let x = rng.below(8000) as i32 - 4000;
+        let y = rng.below(8000) as i32 - 4000;
+        let scale = [1.0, 1.25, 1.5, 2.0, 3.0][rng.below(5) as usize];
+        assert_eq!(
+            moved((x, y), scale, false),
+            Some(Event::Moved {
+                x: (f64::from(x) / f64::from(scale)) as f32,
+                y: (f64::from(y) / f64::from(scale)) as f32,
+            })
+        );
+    }
+    // Windows parks a minimized window at (-32000, -32000): not a move to tell.
+    assert_eq!(moved((-32000, -32000), 1.0, true), None);
+    assert_eq!(moved((10, 10), 2.0, true), None);
+}
+
+#[test]
+fn a_move_at_a_nonsense_scale_counts_the_scale_as_one() {
+    for s in [0.0, -2.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        assert_eq!(
+            moved((40, -7), s, false),
+            Some(Event::Moved { x: 40.0, y: -7.0 }),
+            "scale {s}"
+        );
+    }
+    assert_eq!(
+        moved((i32::MIN, i32::MAX), 1.0, false),
+        Some(Event::Moved {
+            x: i32::MIN as f32,
+            y: i32::MAX as f32
+        })
+    );
+}

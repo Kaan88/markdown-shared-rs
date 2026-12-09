@@ -12,9 +12,19 @@
 //! back to [`WindowState::from_setting`], and it owns applying the answer (with
 //! [`place::set`](crate::place::set), then maximizing when [`Placement::maximized`] says to).
 //!
-//! [`capture`] and [`monitors`] are the only functions that talk to winit. They cannot be tested
-//! without a window and are kept thin. A minimized window is not captured, since the desktop does
-//! not say where it will return to; a fullscreen window is captured as the rectangle it covered.
+//! [`capture`], [`monitors`] and [`place_saved`] are the only functions that talk to winit. They
+//! cannot be tested without a window and are kept thin. A minimized window is not captured, since
+//! the desktop does not say where it will return to; a fullscreen window is captured as the
+//! rectangle it covered.
+//!
+//! **Saving while the window is used.** [`Saver`] is the small model every application wrote
+//! around these: it is told that the window moved, was resized or was maximized
+//! ([`Saver::changed`]), waits until the window has been still for a delay, captures then
+//! ([`Saver::capture`]) and hands back the settings value only when it differs from the one last
+//! saved. [`restore_setting`] is `from_setting` and [`restore`] in one call for the start, and
+//! [`place_saved`] also moves the window there. On the window host the moments are
+//! [`host::Event::Moved`](crate::host::Event::Moved) and `Resize`, the wait is a named timer, and
+//! the start is `Cx::restore_place`.
 //!
 //! Deliberately not here: the settings file itself (the key belongs to the caller), a minimized
 //! state to go back to, a fullscreen flag, a default rectangle for a first start, and any
@@ -28,6 +38,10 @@ use winit::window::Window;
 
 use crate::gfx::Rect;
 use crate::place;
+
+mod saver;
+
+pub use saver::{SAVE_DELAY, Saver};
 
 /// The largest logical window edge a saved value may have, in logical px.
 const MAX_EDGE: f32 = 100_000.0;
@@ -296,6 +310,28 @@ pub fn restore(state: &WindowState, monitors: &[Monitor]) -> Option<Placement> {
         },
         maximized: state.maximized,
     })
+}
+
+/// Where to put a window whose place was saved as the settings value `value`, given the monitors
+/// that exist now: [`WindowState::from_setting`] and then [`restore`]. `None` when the value is
+/// not one this module wrote (empty, damaged, from a first start with nothing saved) or there is
+/// no monitor: the window then opens where the system puts it, at the size the application asked
+/// for. A value that reads but names a place off every screen (its monitor unplugged, nonsense
+/// coordinates) still gives a rectangle on a monitor that exists, as [`restore`] says.
+pub fn restore_setting(value: &str, monitors: &[Monitor]) -> Option<Placement> {
+    restore(&WindowState::from_setting(value)?, monitors)
+}
+
+/// Puts `window` where the settings value `value` says it was: [`restore_setting`] with the
+/// monitors of [`monitors`], then [`place::set`](crate::place::set) with the rectangle. Answers
+/// the placement when the window was moved (or a move was asked for), so that the caller
+/// maximizes it when [`Placement::maximized`] says so; `None`, and nothing done, when the value
+/// does not read, there is no monitor, or the desktop does not let a window be placed (Wayland
+/// outside KDE). Call it once, before the window is shown. On the window host
+/// `Cx::restore_place` does this and the maximizing.
+pub fn place_saved(window: &Window, value: &str) -> Option<Placement> {
+    let placement = restore_setting(value, &monitors(window))?;
+    place::set(window, placement.rect).then_some(placement)
 }
 
 /// The window's state as it is now, or `None` when there is no window to measure: no monitor is

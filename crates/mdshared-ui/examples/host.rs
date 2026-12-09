@@ -1,6 +1,6 @@
 //! The window host at work (roadmap W1):
 //! `cargo run -p mdshared-ui --features host --example host [-- --seconds N --wrapped-tip --dark
-//! --cycle]`,
+//! --cycle --place "<value>"]`,
 //! and with
 //! `--features host,a11y` on Windows its accessibility tree too.
 //!
@@ -17,7 +17,13 @@
 //! and `--dark` to draw the demo in the dark palette. `--cycle` takes the window through the
 //! host's own state changes, one every 400 ms from half a second in: maximize, minimize,
 //! restore, restore, minimize and restore at normal size, maximize, restore by toggling, the
-//! title row's double click twice, hide and show; each step prints the state it left. With `MDSHARED_BACKGROUND=1` the window is kept in
+//! title row's double click twice, hide and show; each step prints the state it left.
+//! The window's place is kept as an application keeps it (roadmap W12): every `Event::Moved` and
+//! `Resize` tells a `window_state::Saver`, which captures once the window has been still for half
+//! a second and prints the settings value when it changed (`place: ...`, and once more at the
+//! end); `--place "<value>"` puts the window back where such a value says before it is first
+//! shown (`Cx::restore_place`), also a value that names a place off every screen.
+//! With `MDSHARED_BACKGROUND=1` the window is kept in
 //! the background (`Config::background_from_env`), which is how a test run leaves the keyboard
 //! where it was.
 
@@ -34,6 +40,7 @@ use mdshared_ui::host::{self, App, Button, Config, Cx, Event};
 use mdshared_ui::overlay::Bubble;
 use mdshared_ui::textfield::{FieldColors, FieldInput, FieldOutcome, TextField};
 use mdshared_ui::theme::{DARK, LIGHT, Palette};
+use mdshared_ui::window_state::Saver;
 use mdshared_ui::{platform, window};
 
 /// How long the pointer rests on the button before its tooltip shows.
@@ -80,7 +87,14 @@ struct Demo {
     seconds: Option<u64>,
     /// `--cycle`: the window is taken through its states by named timers.
     cycle: bool,
+    /// `--place`: the settings value the window's place is restored from.
+    saved_place: Option<String>,
+    /// Captures the window's place once it has been still for a while.
+    place: Saver,
 }
+
+/// The named timer that captures the window's place.
+const PLACE_TIMER: &str = "place";
 
 /// The steps of `--cycle`, in order.
 const CYCLE: [&str; 12] = [
@@ -213,6 +227,13 @@ impl Demo {
         outcome.taken()
     }
 
+    /// The window is closing: a change of place that was still waiting is taken now.
+    fn save_place_now(&mut self, cx: &mut Cx<'_, Msg>) {
+        if let Some(value) = self.place.capture_now(cx.window()) {
+            println!("place at the end: {value}");
+        }
+    }
+
     fn hide_tip(&mut self, cx: &mut Cx<'_, Msg>) {
         if self.tip {
             self.tip = false;
@@ -246,6 +267,14 @@ impl App for Demo {
             }
         });
         cx.set_backdrop(Backdrop::Mica, &self.pal);
+        if let Some(saved) = &self.saved_place {
+            let placed = cx.restore_place(saved);
+            println!(
+                "place: restored {placed}, window now at {:?}",
+                mdshared_ui::place::outer(cx.window())
+            );
+            self.place = Saver::new().with_saved(saved);
+        }
         self.blink = platform::caret_blink_time();
         if let Some(s) = self.seconds {
             self.until = Some(cx.now() + Duration::from_secs(s));
@@ -384,6 +413,7 @@ impl App for Demo {
                         "wake: {} seconds are up, closing",
                         self.seconds.unwrap_or(0)
                     );
+                    self.save_place_now(cx);
                     cx.exit();
                     return;
                 }
@@ -401,10 +431,21 @@ impl App for Demo {
                 println!("focus {f}");
                 cx.request_redraw_all();
             }
-            Event::Resize { w, h } => println!("resize {w} x {h}"),
+            Event::Resize { w, h } => {
+                println!("resize {w} x {h}");
+                // A resize, a maximize and a restore change the place to save too.
+                let at = self.place.changed(cx.now());
+                cx.timer_at(PLACE_TIMER, at);
+            }
+            Event::Moved { x, y } => {
+                println!("moved to {x}, {y}");
+                let at = self.place.changed(cx.now());
+                cx.timer_at(PLACE_TIMER, at);
+            }
             Event::Scale(s) => println!("scale {s}"),
             Event::CloseRequested => {
                 println!("close requested");
+                self.save_place_now(cx);
                 cx.exit();
             }
             #[cfg(feature = "a11y")]
@@ -420,6 +461,15 @@ impl App for Demo {
     }
 
     fn timer_fired(&mut self, cx: &mut Cx<'_, Msg>, name: &str) {
+        if name == PLACE_TIMER {
+            // The window has been still for the saver's delay: an application writes the value
+            // to its settings file here.
+            match self.place.capture(cx.now(), cx.window()) {
+                Some(value) => println!("place: {value}"),
+                None => println!("place: unchanged"),
+            }
+            return;
+        }
         if let Some(step) = name
             .strip_prefix("cycle ")
             .and_then(|i| i.parse::<usize>().ok())
@@ -615,12 +665,14 @@ fn main() {
     let mut wrapped_tip = false;
     let mut pal = LIGHT;
     let mut cycle = false;
+    let mut saved_place = None;
     while let Some(a) = args.next() {
         match a.as_str() {
             "--seconds" => seconds = args.next().and_then(|s| s.parse().ok()),
             "--wrapped-tip" => wrapped_tip = true,
             "--dark" => pal = DARK,
             "--cycle" => cycle = true,
+            "--place" => saved_place = args.next(),
             _ => {}
         }
     }
@@ -647,6 +699,8 @@ fn main() {
         until: None,
         seconds,
         cycle,
+        saved_place,
+        place: Saver::new(),
     };
     let config = Config::new("mdshared-ui host")
         .size(720.0, 420.0)

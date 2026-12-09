@@ -698,6 +698,34 @@ impl<M: 'static> Cx<'_, M> {
         });
     }
 
+    /// Puts the window where the settings value `saved` says it was when
+    /// [`window_state::Saver`](crate::window_state::Saver) (or
+    /// [`window_state::capture`](crate::window_state::capture)) wrote it: on its monitor if that
+    /// still exists, else on the nearest, at that monitor's scale, shrunk and moved onto its
+    /// work area, and maximized if it was
+    /// ([`window_state::place_saved`](crate::window_state::place_saved)). Call it from
+    /// [`App::start`](super::App::start), while the window is still hidden, so that it is first
+    /// seen in its place. True when the window was placed.
+    ///
+    /// False, and nothing done, when the value does not read (a first start, a damaged
+    /// settings line) or the desktop does not let a window be placed (Wayland outside KDE):
+    /// the window then opens at [`Config::size`](super::Config::size) where the system puts it.
+    /// In the background ([`Config::background`](super::Config::background)) it neither
+    /// activates nor raises the window. The size the host reports follows by an
+    /// [`Event::Resize`](super::Event::Resize).
+    pub fn restore_place(&mut self, saved: &str) -> bool {
+        let window = self.window;
+        super::run::quietly(self.st.background, || {
+            let Some(placement) = crate::window_state::place_saved(window, saved) else {
+                return false;
+            };
+            if placement.maximized {
+                window.set_maximized(true);
+            }
+            true
+        })
+    }
+
     /// Whether the window is kept in the background
     /// ([`Config::background`](super::Config::background)).
     pub fn background(&self) -> bool {
