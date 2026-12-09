@@ -125,6 +125,7 @@ Not `#[deprecated]` but superseded (old entry points kept): the updater's unguar
 
 ### 2026-12-09
 
+- `<merge>` **mdshared-ui**: From mdmix, a slider filled from the middle of its track to the thumb, a bare track for a value not yet known, and seven glyphs. `slider::draw` and `draw_animated` draw the same pixels as before. [opt-in: `slider::draw_bipolar`, `draw_bipolar_animated`, `draw_track`; `glyph::MUTED`, `MIC`, `MIXER`, `CHIP`, `WAVE`, `BULB`, `CHAIN`] [features/mdmix-bipolar-slider.md](features/mdmix-bipolar-slider.md) [features/mdmix-glyphs.md](features/mdmix-glyphs.md)
 - `<merge>` **mdshared-ui**: With `host-shadow` and `client-margin`, a press on the shadow's margin whose release never came no longer eats the release of the next real press of that button: the application gets that press's `Release`. [behaviour change: the click after a lost margin release now completes] [platform: Linux]
 
 ### 2026-12-08
