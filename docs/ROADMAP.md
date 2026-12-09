@@ -572,7 +572,7 @@ The first frame took 16–18 ms, cold. A cleared 2560×1440 layer plus the panel
 | CA8 | **A multi-line text area** for the console, an AI chat panel and the script field | — | — | K9 `textarea` (#111) | covered by K9 |
 | CA9 | **A plot:** line series with axes, a hover readout, zoom and pan (egui_plot's job), for frame-time graphs and histograms | M | low | `viewport`, `Painter` paths | maybe |
 | CA10 | **The colour picker with HDR linear values:** intensity above 1, a Kelvin row, hex and RGB fields | M | low | `colour_picker` | maybe |
-| CA11 | **Images the app updates every frame** without preparing them again (material-ball thumbnails, a video preview): `Picture` with a cheap pixel update | S | low | K14 pictures | maybe |
+| CA11 | **Images the app updates every frame** without preparing them again (material-ball thumbnails, a video preview): `Picture` with a cheap pixel update | S | low | K14 pictures | claimed: Claude Fable 5.2 (Sprawl port), 2026-12-09 |
 | CA12 | **Context menus on any region, submenus, and tooltips that hold widgets,** not only text | S | low | `menu`, `submenu` (L1), `tooltip`, `flyout` | maybe (menus and submenus exist) |
 | CA13 | **A tree with drag reordering and reparenting** for the outliner, with Ctrl and Shift multi-select | M | low | `outline` (#104), `dnd` (K8), `select` | maybe |
 | CA14 | **Modal dialogs over the app area,** with focus trapped inside them | S | low | `overlay`, `focus` scopes | maybe (scopes exist) |
