@@ -321,7 +321,7 @@ with native children takes the Wayland row's answer (KWin's route, nothing on X1
 | X11, either missing (no compositor: the margin would be black) | none | `client-x11` (forced) | none |
 
 The two X11 answers are asked once, before the window is made, on a connection of their own (five
-round trips), and only for a window with native children. The route is fixed when the window is
+round trips), and only for a `host::run_gtk` window with native children. The route is fixed when the window is
 made (its ARGB visual is chosen then): if compositing stops afterwards, as when KWin's compositing
 is suspended on an X11 session (Alt+Shift+F12) or the compositor quits, the margin turns black
 until compositing resumes. This holds for `MD_SHADOW=client` too; it cannot happen under XWayland. On `client-x11` the host places the
@@ -382,7 +382,7 @@ Round; the radius scales with the display). Per platform:
 | Windows 11 | `corners::set_window_corners(hwnd, c)`: `DWMWA_WINDOW_CORNER_PREFERENCE` (do not round, small, round). DWM draws it and squares a maximized window itself. Windows 10 does not know the attribute: the call fails and is ignored. |
 | Wayland, client margin | The content's four corner squares are cut with an anti-aliased mask in the ARGB buffer (`Shadow::paint_corners`); the shadow beneath them is drawn for the window's own rounded shape. Square while maximized, tiled or fullscreen (margin 0). |
 | KDE Wayland | KWin's shadow route leaves the window opaque, so with rounded corners wanted `Auto` takes the client margin on KDE too (`decide(.., round)`); with Square it keeps KWin's protocol. Switching on from Square at run time on KDE has nothing to draw on until the next start. |
-| X11 | No margin by default, so the window is opaque and stays square. With `MD_SHADOW=client` (ARGB window), or a host window with native children on a compositing window manager that honours `_GTK_FRAME_EXTENTS`, it rounds like Wayland, and squares while maximized, tiled or fullscreen (tiling read from `_NET_WM_STATE` and `_GTK_EDGE_CONSTRAINTS`), its margin then cleared to transparent. |
+| X11 | No margin by default, so the window is opaque and stays square. With `MD_SHADOW=client` (ARGB window), or a `host::run_gtk` window with native children on a compositing window manager that honours `_GTK_FRAME_EXTENTS`, it rounds like Wayland, and squares while maximized, tiled or fullscreen (tiling read from `_NET_WM_STATE` and `_GTK_EDGE_CONSTRAINTS`), its margin then cleared to transparent. |
 
 Cost: the mask touches only the four corner squares (`4 * r^2` pixels, 256 at scale 1), and only
 in a frame that copied content into them (`paint_corners` takes the damage rectangles; it rebuilds
