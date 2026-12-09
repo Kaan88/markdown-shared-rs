@@ -16,7 +16,8 @@
 //!
 //! The client routes make the surface bigger than the window by [`Shadow::margin`] on every side
 //! while the window is in a normal state; maximized, fullscreen or tiled the margin is 0 and the
-//! surface is the window. The app's checklist (transparent window, buffer sizes, where to call
+//! surface is the window on Wayland, while on X11 the margin stays and is cleared to transparent
+//! (tiling read from `_NET_WM_STATE` and `_GTK_EDGE_CONSTRAINTS`). The app's checklist (transparent window, buffer sizes, where to call
 //! [`Shadow::paint`], pointer mapping, minimum size) is in `docs/LINUX.md`.
 //!
 //! Where the apps call it:
@@ -181,8 +182,10 @@ pub enum RouteKind {
 ///
 /// `Auto`: on Wayland KWin's protocol wherever it exists (KDE: the proven path, the window is
 /// created as without a shadow: not transparent, no margin), the client margin only where it is
-/// missing (GNOME, sway, other compositors) and the feature is built; on X11 nothing, because a
-/// tiled X11 window would draw its shadow over its neighbour (winit cannot report tiling there).
+/// missing (GNOME, sway, other compositors) and the feature is built; on X11 nothing, because
+/// the window manager may not honour the margin or composite it. (The window host asks the X11
+/// window manager for a window with native children and forces the client route when it can;
+/// see `host::margin`.)
 /// With `round` (rounded corners wanted) and the client route built, `Auto` takes the client margin
 /// on KDE as well, because the corners need an alpha channel. The other modes force their route
 /// wherever it can work.
@@ -223,6 +226,41 @@ fn probe(display: &impl winit::raw_window_handle::HasDisplayHandle) -> (Session,
         Ok(RawDisplayHandle::Xlib(_) | RawDisplayHandle::Xcb(_)) => (Session::X11, false),
         _ => (Session::Other, false),
     })
+}
+
+/// What an X11 window manager offers the client margin: `frame_extents`, it lists
+/// `_GTK_FRAME_EXTENTS` in `_NET_SUPPORTED` (it places, maximizes and tiles the window by the
+/// content inside the margin); `composited`, a compositing manager owns the screen's
+/// `_NET_WM_CM_S<n>` selection (without one the transparent margin shows black). The window host
+/// takes the client margin for a window with native children on X11 only when both are true.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(
+    not(all(target_os = "linux", feature = "host-shadow")),
+    allow(dead_code)
+)]
+pub(crate) struct X11Wm {
+    pub(crate) frame_extents: bool,
+    pub(crate) composited: bool,
+}
+
+/// What the X11 window manager of `display` offers the margin ([`X11Wm`]), or `None` when the
+/// display is not X11 (Wayland, or nothing). Asked once per process and cached, like
+/// [`probe`]. Without the feature `client-margin`, which alone can draw the margin, nothing is
+/// asked and both answers are false.
+#[cfg(target_os = "linux")]
+#[cfg_attr(not(feature = "host-shadow"), allow(dead_code))]
+pub(crate) fn x11_wm(display: &impl winit::raw_window_handle::HasDisplayHandle) -> Option<X11Wm> {
+    if probe(display).0 != Session::X11 {
+        return None;
+    }
+    #[cfg(feature = "client-margin")]
+    {
+        use std::sync::OnceLock;
+        static CACHE: OnceLock<X11Wm> = OnceLock::new();
+        Some(*CACHE.get_or_init(x11::wm))
+    }
+    #[cfg(not(feature = "client-margin"))]
+    Some(X11Wm::default())
 }
 
 /// Logical px outside the content that still take pointer input on the client route (the winit
@@ -273,8 +311,9 @@ pub struct Shadow {
     gate: client::Gate,
     /// The corner rounding asked for (applies on the client routes only).
     corners: Corners,
-    /// X11 client route: the window is maximized or fullscreen, so its corners are square (on
-    /// Wayland the margin is 0 then, which says the same).
+    /// X11 client route: the window is maximized, tiled or fullscreen, so its corners are square,
+    /// its margin is cleared rather than shaded and its input is the content only (on Wayland
+    /// the margin is 0 then, which says the same).
     flat: bool,
 }
 
@@ -464,18 +503,26 @@ impl Shadow {
             self.gate.invalidate();
         }
         let margin = self.margin_now(window);
+        // X11 keeps its margin when maximized, tiled or fullscreen (the child windows of a host
+        // stay where they are), so the window and its window manager say whether it is flat:
+        // square corners, a margin cleared to transparent, and no resize band.
         #[cfg(feature = "client-margin")]
-        if let Route::ClientX11(x) = &self.route {
-            // The extents and the input shape follow the window's size and scale.
-            let size = window.inner_size();
-            x.set(margin, band(scale), size.width, size.height);
-        }
-        // X11 keeps its margin when maximized, so the window says whether the corners are square.
-        #[cfg(feature = "client-margin")]
-        let flat = matches!(self.route, Route::ClientX11(_))
-            && (window.is_maximized() || window.fullscreen().is_some());
+        let flat = match &self.route {
+            Route::ClientX11(x) => {
+                window.is_maximized() || window.fullscreen().is_some() || x.tiled()
+            }
+            _ => false,
+        };
         #[cfg(not(feature = "client-margin"))]
         let flat = false;
+        #[cfg(feature = "client-margin")]
+        if let Route::ClientX11(x) = &self.route {
+            // The extents and the input shape follow the window's size and scale; while flat
+            // the input is the content only.
+            let size = window.inner_size();
+            let band = if flat { 0 } else { band(scale) };
+            x.set(margin, band, size.width, size.height);
+        }
         let moved = margin != self.margin || flat != self.flat;
         self.margin = margin;
         self.flat = flat;
@@ -642,6 +689,10 @@ impl Shadow {
     /// are repainted once (two frames); otherwise a frame touches no margin pixel. Returns whether
     /// it painted. With damage-limited presents (`present_with_damage`) the margin needs no
     /// damage rectangle on a normal frame; on the repainted frames damage the whole surface.
+    ///
+    /// On the X11 route, while the window is maximized, tiled or fullscreen, the margin is
+    /// cleared to transparent ([`client::clear_margin`]) instead of painted: it stays there on
+    /// X11, over a neighbouring tile or the next monitor, where a shadow does not belong.
     pub fn paint_frame(
         &mut self,
         pixels: &mut [u32],
@@ -655,8 +706,22 @@ impl Shadow {
         if !self.gate.needed((surface_w, surface_h), age) {
             return false;
         }
-        self.paint(pixels, surface_w, surface_h);
+        if self.flat {
+            client::clear_margin(pixels, surface_w, surface_h, self.margin);
+        } else {
+            self.paint(pixels, surface_w, surface_h);
+        }
         true
+    }
+
+    /// The corner radius the content is cut to right now, device px: the painter's radius while
+    /// [`Shadow::rounds`], else 0.
+    #[cfg_attr(not(feature = "host-shadow"), allow(dead_code))]
+    pub(crate) fn corner_radius(&self) -> u32 {
+        match &self.painter {
+            Some(p) if self.rounds() => p.radius(),
+            _ => 0,
+        }
     }
 
     /// Cuts the four rounded corners out of the content that was just copied into a surface

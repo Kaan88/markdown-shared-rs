@@ -14,4 +14,4 @@ gtk = "=0.18.2"
 mdshared-ui = { path = "../..", features = ["host-gtk"] }
 winit = { version = "=0.30.13", default-features = false, features = ["rwh_06"] }
 wry = { version = "=0.57.2", default-features = false, features = ["os-webview", "x11"] }
-x11rb = { version = "=0.13.2", default-features = false, features = ["image", "xtest"] }
+x11rb = { version = "=0.13.2", default-features = false, features = ["image", "xtest", "shape"] }

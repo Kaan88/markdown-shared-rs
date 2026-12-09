@@ -1,27 +1,82 @@
 use super::*;
 use crate::shadow::{Mode, RouteKind as R, Session};
 
+/// Every answer an X11 window manager can give.
+const WMS: [X11Wm; 4] = [
+    X11Wm {
+        frame_extents: false,
+        composited: false,
+    },
+    X11Wm {
+        frame_extents: true,
+        composited: false,
+    },
+    X11Wm {
+        frame_extents: false,
+        composited: true,
+    },
+    X11Wm {
+        frame_extents: true,
+        composited: true,
+    },
+];
+
+/// A window manager that offers both: KWin on Xwayland, Mutter, a compositing X11 desktop.
+const CAPABLE: X11Wm = WMS[3];
+
+/// Every mode, session, KWin answer and window manager answer.
+fn every_case() -> impl Iterator<Item = (Mode, Session, bool, X11Wm)> {
+    let modes = [Mode::Auto, Mode::Client, Mode::Kwin, Mode::None];
+    let sessions = [
+        (Session::Wayland, true),
+        (Session::Wayland, false),
+        (Session::X11, false),
+        (Session::Other, false),
+    ];
+    modes.into_iter().flat_map(move |m| {
+        sessions
+            .into_iter()
+            .flat_map(move |(s, k)| WMS.into_iter().map(move |wm| (m, s, k, wm)))
+    })
+}
+
 #[test]
-fn native_children_keep_only_kwins_route_and_none_stays_none() {
-    for env in [Mode::Auto, Mode::Client, Mode::Kwin] {
-        assert_eq!(host_mode(env, false), env);
-        assert_eq!(host_mode(env, true), Mode::Kwin);
+fn the_host_mode_table_holds_for_every_combination() {
+    use Mode::*;
+    for wm in WMS.into_iter().map(Some).chain([Option::None]) {
+        // None stays none; without children the environment's mode, whatever the session.
+        assert_eq!(host_mode(None, false, wm), None);
+        assert_eq!(host_mode(None, true, wm), None);
+        for env in [Auto, Client, Kwin] {
+            assert_eq!(host_mode(env, false, wm), env, "{env:?} {wm:?}");
+        }
     }
-    assert_eq!(host_mode(Mode::None, false), Mode::None);
-    assert_eq!(host_mode(Mode::None, true), Mode::None);
+    // Children off X11 (Wayland): KWin's protocol only, as before.
+    for env in [Auto, Client, Kwin] {
+        assert_eq!(host_mode(env, true, Option::None), Kwin);
+    }
+    // Children on X11: Auto takes the margin only where both are offered ...
+    for wm in WMS {
+        let want = if wm == CAPABLE { Client } else { None };
+        assert_eq!(host_mode(Auto, true, Some(wm)), want, "{wm:?}");
+        // ... and the forced modes stay forced (KWin's then has nothing on X11).
+        assert_eq!(host_mode(Client, true, Some(wm)), Client);
+        assert_eq!(host_mode(Kwin, true, Some(wm)), Kwin);
+    }
 }
 
 #[test]
 fn the_default_config_on_kde_takes_kwin_without_the_feature_and_the_margin_with_it() {
     // `Config::new` asks for round corners.
     let round = Corners::Round;
+    let wm = X11Wm::default();
     assert_eq!(
-        route(Mode::Auto, false, round, false, Session::Wayland, true),
+        route(Mode::Auto, false, round, false, Session::Wayland, true, wm),
         R::Kwin,
         "without client-margin KDE still gets a shadow, square"
     );
     assert_eq!(
-        route(Mode::Auto, false, round, true, Session::Wayland, true),
+        route(Mode::Auto, false, round, true, Session::Wayland, true, wm),
         R::ClientWayland,
         "with client-margin the corners need the margin's alpha"
     );
@@ -32,7 +87,8 @@ fn the_default_config_on_kde_takes_kwin_without_the_feature_and_the_margin_with_
             Corners::Square,
             true,
             Session::Wayland,
-            true
+            true,
+            wm
         ),
         R::Kwin,
         "square corners keep KWin's protocol"
@@ -42,44 +98,64 @@ fn the_default_config_on_kde_takes_kwin_without_the_feature_and_the_margin_with_
 #[test]
 fn other_desktops_get_the_margin_only_when_it_is_built() {
     for corners in [Corners::Square, Corners::Small, Corners::Round] {
-        assert_eq!(
-            route(Mode::Auto, false, corners, true, Session::Wayland, false),
-            R::ClientWayland
-        );
-        assert_eq!(
-            route(Mode::Auto, false, corners, false, Session::Wayland, false),
-            R::None
-        );
-        // X11: nothing unless forced (a tiled window would shade its neighbour).
-        assert_eq!(
-            route(Mode::Auto, false, corners, true, Session::X11, false),
-            R::None
-        );
-        assert_eq!(
-            route(Mode::Client, false, corners, true, Session::X11, false),
-            R::ClientX11
-        );
+        for wm in WMS {
+            assert_eq!(
+                route(
+                    Mode::Auto,
+                    false,
+                    corners,
+                    true,
+                    Session::Wayland,
+                    false,
+                    wm
+                ),
+                R::ClientWayland
+            );
+            assert_eq!(
+                route(
+                    Mode::Auto,
+                    false,
+                    corners,
+                    false,
+                    Session::Wayland,
+                    false,
+                    wm
+                ),
+                R::None
+            );
+            // X11 without children: nothing unless forced, whatever the window manager offers.
+            assert_eq!(
+                route(Mode::Auto, false, corners, true, Session::X11, false, wm),
+                R::None
+            );
+            assert_eq!(
+                route(Mode::Client, false, corners, true, Session::X11, false, wm),
+                R::ClientX11
+            );
+        }
     }
 }
 
 #[test]
-fn a_window_with_native_children_never_gets_a_margin() {
+fn native_children_take_kwin_on_wayland_and_the_margin_on_a_capable_x11_desktop() {
     for built in [false, true] {
         for corners in [Corners::Square, Corners::Round] {
-            for env in [Mode::Auto, Mode::Client, Mode::Kwin] {
-                for (session, kwin) in [
-                    (Session::Wayland, true),
-                    (Session::Wayland, false),
-                    (Session::X11, false),
-                    (Session::Other, false),
-                ] {
-                    let got = route(env, true, corners, built, session, kwin);
-                    assert!(
-                        matches!(got, R::Kwin | R::None),
-                        "{env:?} {corners:?} {built} {session:?} {kwin}: {got:?}"
-                    );
-                    assert_eq!(got == R::Kwin, session == Session::Wayland && kwin);
-                }
+            for (env, session, kwin, wm) in every_case() {
+                let got = route(env, true, corners, built, session, kwin, wm);
+                let want = match (env, session) {
+                    (Mode::None, _) | (_, Session::Other) => R::None,
+                    (_, Session::Wayland) if kwin => R::Kwin,
+                    (_, Session::Wayland) => R::None,
+                    (Mode::Auto, Session::X11) if built && wm == CAPABLE => R::ClientX11,
+                    (Mode::Client, Session::X11) if built => R::ClientX11,
+                    (_, Session::X11) => R::None,
+                };
+                assert_eq!(
+                    got, want,
+                    "{env:?} {corners:?} {built} {session:?} {kwin} {wm:?}"
+                );
+                // Never the Wayland margin: the children there are not embedded.
+                assert_ne!(got, R::ClientWayland);
             }
         }
     }
@@ -90,10 +166,20 @@ fn md_shadow_none_turns_every_route_off() {
     for children in [false, true] {
         for built in [false, true] {
             for session in [Session::Wayland, Session::X11, Session::Other] {
-                assert_eq!(
-                    route(Mode::None, children, Corners::Round, built, session, true),
-                    R::None
-                );
+                for wm in WMS {
+                    assert_eq!(
+                        route(
+                            Mode::None,
+                            children,
+                            Corners::Round,
+                            built,
+                            session,
+                            true,
+                            wm
+                        ),
+                        R::None
+                    );
+                }
             }
         }
     }

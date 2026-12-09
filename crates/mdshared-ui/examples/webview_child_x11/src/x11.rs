@@ -17,8 +17,9 @@ use winit::raw_window_handle::{
 use wry::{WebView, WebViewBuilder, WebViewExtUnix};
 use x11rb::connection::Connection;
 use x11rb::image::Image;
+use x11rb::protocol::shape::{ConnectionExt as _, SK};
 use x11rb::protocol::xproto::{
-    BUTTON_PRESS_EVENT, BUTTON_RELEASE_EVENT, ConnectionExt, CreateWindowAux, InputFocus,
+    AtomEnum, BUTTON_PRESS_EVENT, BUTTON_RELEASE_EVENT, ConnectionExt, CreateWindowAux, InputFocus,
     KEY_PRESS_EVENT, KEY_RELEASE_EVENT, MOTION_NOTIFY_EVENT, MapState, Window, WindowClass,
 };
 use x11rb::protocol::xtest::ConnectionExt as _;
@@ -117,6 +118,9 @@ enum Stage {
     Hidden,
     Parked,
     Restored,
+    // With the shadow's margin only: the first child reaches past the content's rounded
+    // bottom-right corner and must be cut to it.
+    Corner,
     OutOfRange,
     Recovered,
     SwitchChild,
@@ -128,6 +132,10 @@ enum Stage {
 
 pub(super) struct Probe {
     finished: Rc<Cell<bool>>,
+    /// Run with the host's client-drawn shadow (`--margin`): its route is required.
+    margin: bool,
+    /// The content's logical size, as of the last draw.
+    size: (f32, f32),
     server: Option<Rc<Observer>>,
     children: Vec<Child>,
     stage: Stage,
@@ -144,9 +152,11 @@ pub(super) struct Probe {
 }
 
 impl Probe {
-    pub(super) fn new(finished: Rc<Cell<bool>>) -> Self {
+    pub(super) fn new(finished: Rc<Cell<bool>>, margin: bool) -> Self {
         Self {
             finished,
+            margin,
+            size: (0.0, 0.0),
             server: None,
             children: Vec::new(),
             stage: Stage::Initial,
@@ -163,9 +173,20 @@ impl Probe {
         }
     }
 
+    /// Past the content's bottom-right corner: 100 px of it inside, the rest outside.
+    fn corner_slot(&self) -> Rect {
+        Rect {
+            x: self.size.0 - 100.0,
+            y: self.size.1 - 80.0,
+            w: 200.0,
+            h: 200.0,
+        }
+    }
+
     fn slots(&self) -> [Rect; 2] {
         match self.stage {
             Stage::Initial => INITIAL,
+            Stage::Corner => [self.corner_slot(), MOVED[1]],
             Stage::OutOfRange => [
                 Rect {
                     w: 70_000.0,
@@ -244,6 +265,11 @@ impl Probe {
             }
             Stage::Reflow if ready(first, a, true) && ready(second, b, false) => {
                 if server.focused() != server.parent {
+                    // With no window manager (a bare Xvfb) nothing focuses the new window:
+                    // the keyboard follows the pointer. Give it the focus a manager would.
+                    if !server.has_wm() {
+                        server.focus(server.parent);
+                    }
                     return;
                 }
                 server.move_pointer(a.x + (28.0 * scale) as i32, a.y + (15.0 * scale) as i32);
@@ -284,12 +310,34 @@ impl Probe {
                 // popup's grab. The following 'b' must go to the parent again.
                 let observer = server.clone();
                 let child = first.window;
+                let anchor = Rect::new(MOVED[0].x + 50.0, MOVED[0].y + 30.0, 0.0, 0.0);
+                // Where the menu must open on the screen, device px: the anchor in the content,
+                // which lies past the shadow's margin when there is one.
+                let at = server.root_point(
+                    (anchor.x * scale).round() as i32,
+                    (anchor.y * scale).round() as i32,
+                );
+                let margin = server.m;
                 gtk::glib::idle_add_local_once(move || {
                     assert_eq!(observer.state(child), MapState::VIEWABLE);
-                    assert!(gtk::grab_get_current().is_some_and(|w| w.is::<gtk::Menu>()));
+                    let menu = gtk::grab_get_current()
+                        .and_then(|w| w.downcast::<gtk::Menu>().ok())
+                        .expect("the menu holds the grab");
+                    let window = menu.toplevel().and_then(|t| t.window()).unwrap();
+                    let gdk = window.scale_factor().max(1);
+                    let (_, x, y) = window.origin();
+                    println!(
+                        "X11 child probe: menu at {:?}, anchor at {at:?} (device px)",
+                        (x * gdk, y * gdk)
+                    );
+                    // Off by the margin would be off by `margin`; a theme's padding is less.
+                    let near = |got: i32, want: i16| (got * gdk - i32::from(want)).abs() < 12 * gdk;
+                    assert!(
+                        margin == 0 || (near(x, at.0) && near(y, at.1)),
+                        "the menu opens at its anchor in the content"
+                    );
                     observer.key(0xff1b_u32); // XK_Escape
                 });
-                let anchor = Rect::new(MOVED[0].x + 50.0, MOVED[0].y + 30.0, 0.0, 0.0);
                 let item = mdshared_ui::menu::Item::new(7, "Reply").into();
                 assert_eq!(cx.show_native_context_menu(anchor, &[item]).unwrap(), None);
                 assert_eq!(server.focused(), server.parent);
@@ -324,12 +372,18 @@ impl Probe {
                 Stage::Restored
             }
             Stage::Restored if ready(first, a, true) && ready(second, b, false) => {
-                Stage::OutOfRange
+                if self.margin {
+                    Stage::Corner
+                } else {
+                    Stage::OutOfRange
+                }
             }
+            Stage::Corner if server.cut_to_the_corner(first, a, scale) => Stage::OutOfRange,
             Stage::OutOfRange if server.state(first.window) == MapState::UNMAPPED => {
                 Stage::Recovered
             }
-            Stage::Recovered if ready(first, a, true) => {
+            // Back inside the content, the child's cut is taken away.
+            Stage::Recovered if ready(first, a, true) && server.unshaped(first.window) => {
                 server.focus(server.inner(first.window).unwrap());
                 Stage::SwitchChild
             }
@@ -383,11 +437,37 @@ impl App for Probe {
         if let Ok(scale) = std::env::var("WINIT_X11_SCALE_FACTOR") {
             assert_eq!(cx.scale(), scale.parse::<f32>().unwrap());
         }
-        let server = Rc::new(Observer::new(parent));
+        let mut server = Observer::new(parent);
+        self.size = cx.size();
+        let extents = server.extents();
+        if self.margin {
+            // Only the client-x11 route announces a margin, and its margin is the shadow's.
+            let want = (36.0 * cx.scale()).ceil() as u32;
+            assert_eq!(
+                extents,
+                Some([want; 4]),
+                "the host took the client-x11 route"
+            );
+            server.m = want as i32;
+            assert_eq!(server.depth(parent), 32, "the shadow's window is ARGB");
+            println!("X11 child probe: route client-x11, margin {want} px");
+        } else {
+            assert_eq!(extents, None, "no margin without the shadow");
+        }
+        let server = Rc::new(server);
         server.check_registration(cx);
         for index in 0..2 {
             let container = Rc::new(cx.create_x11_child_container().unwrap());
             let raw = container.window_handle().unwrap().as_raw();
+            // Under the ARGB window the container takes the screen's own depth: the page in
+            // it is opaque. Otherwise the parent's, as before.
+            let depth = server.depth(xid(raw));
+            if self.margin {
+                assert_eq!(depth, server.root_depth());
+                assert_ne!(depth, 32);
+            } else {
+                assert_eq!(depth, server.depth(parent));
+            }
             let proxy = cx.proxy();
             let web = Rc::new(
                 WebViewBuilder::new()
@@ -482,6 +562,7 @@ impl App for Probe {
     }
 
     fn draw(&mut self, cx: &mut Cx<'_, Self::Message>, p: &mut Painter, damage: Rect) {
+        self.size = cx.size();
         p.fill(damage, rgb(CHROME));
         for ((child, slot), visibility) in self
             .children
@@ -528,14 +609,22 @@ impl App for Probe {
                 self.first_field_focused,
                 self.child_typed
             );
+            eprintln!("painted={} margin={}", self.painted, server.m);
             for child in &self.children {
+                let b = server.shown_bounds(child.window);
+                let (x, y) = (b.x + b.width - 1, b.y + b.height - 1);
                 eprintln!(
-                    "window {:#x}: {:?}, {:?}, private geometry {:?}, page {:?}",
+                    "window {:#x}: {:?}, {:?}, private geometry {:?}, page {:?}, colours {:x?}",
                     child.window,
                     server.bounds(child.window),
                     server.state(child.window),
                     server.inner(child.window).map(|inner| server.bounds(inner)),
-                    child.viewport
+                    child.viewport,
+                    [
+                        server.colour(x, y),
+                        server.colour(x + 1, y),
+                        server.colour(x, y + 1)
+                    ]
                 );
             }
             cx.exit();
@@ -556,14 +645,156 @@ impl App for Probe {
 struct Observer {
     c: RustConnection,
     root: Window,
+    root_depth: u8,
     parent: Window,
+    /// The shadow's margin around the content, device px (0 without it). Positions the probe
+    /// passes in are content positions; the parent's own are surface positions.
+    m: i32,
 }
 
 impl Observer {
     fn new(parent: Window) -> Self {
         let (c, screen) = x11rb::connect(None).unwrap();
         let root = c.setup().roots[screen].root;
-        Self { c, root, parent }
+        let root_depth = c.setup().roots[screen].root_depth;
+        Self {
+            c,
+            root,
+            root_depth,
+            parent,
+            m: 0,
+        }
+    }
+
+    /// The parent's `_GTK_FRAME_EXTENTS`, when it has them.
+    fn extents(&self) -> Option<[u32; 4]> {
+        let atom = self
+            .c
+            .intern_atom(false, b"_GTK_FRAME_EXTENTS")
+            .unwrap()
+            .reply()
+            .unwrap()
+            .atom;
+        let reply = self
+            .c
+            .get_property(false, self.parent, atom, AtomEnum::CARDINAL, 0, 4)
+            .unwrap()
+            .reply()
+            .unwrap();
+        let values: Vec<u32> = reply.value32()?.collect();
+        values.try_into().ok()
+    }
+
+    /// Whether a window manager runs: the root has `_NET_SUPPORTING_WM_CHECK`.
+    fn has_wm(&self) -> bool {
+        let atom = self
+            .c
+            .intern_atom(false, b"_NET_SUPPORTING_WM_CHECK")
+            .unwrap()
+            .reply()
+            .unwrap()
+            .atom;
+        self.c
+            .get_property(false, self.root, atom, AtomEnum::WINDOW, 0, 1)
+            .unwrap()
+            .reply()
+            .unwrap()
+            .value_len
+            > 0
+    }
+
+    fn depth(&self, window: Window) -> u8 {
+        self.c.get_geometry(window).unwrap().reply().unwrap().depth
+    }
+
+    fn root_depth(&self) -> u8 {
+        self.root_depth
+    }
+
+    /// A shown child's bounds in the content: its geometry in the parent less the margin.
+    fn shown_bounds(&self, window: Window) -> DeviceBounds {
+        let b = self.bounds(window);
+        DeviceBounds {
+            x: b.x - self.m,
+            y: b.y - self.m,
+            ..b
+        }
+    }
+
+    /// The window's bounding shape, in its own coordinates, or `None` when it has none.
+    fn shape(&self, window: Window) -> Option<Vec<(i32, i32, i32, i32)>> {
+        let extents = self.c.shape_query_extents(window).unwrap().reply().unwrap();
+        if !extents.bounding_shaped {
+            return None;
+        }
+        let reply = self
+            .c
+            .shape_get_rectangles(window, SK::BOUNDING)
+            .unwrap()
+            .reply()
+            .unwrap();
+        Some(
+            reply
+                .rectangles
+                .iter()
+                .map(|r| {
+                    (
+                        r.x.into(),
+                        r.y.into(),
+                        i32::from(r.x) + i32::from(r.width),
+                        i32::from(r.y) + i32::from(r.height),
+                    )
+                })
+                .collect(),
+        )
+    }
+
+    fn unshaped(&self, window: Window) -> bool {
+        self.shape(window).is_none()
+    }
+
+    /// The content's size, device px: the parent's less the margin on each side.
+    fn content(&self) -> (i32, i32) {
+        let b = self.bounds(self.parent);
+        (b.width - 2 * self.m, b.height - 2 * self.m)
+    }
+
+    /// The first child, placed past the content's bottom-right corner at `bounds` (content
+    /// device px), sits `m` px into the surface, is cut so nothing of it lies outside the
+    /// content or on the rounded corner's cut, and shows the page where it is not cut.
+    fn cut_to_the_corner(&self, child: &Child, bounds: DeviceBounds, scale: f32) -> bool {
+        let (cw, ch) = self.content();
+        // The corner radius of `Corners::Round`, 8 logical px.
+        let r = (8.0 * scale).round() as i32;
+        if self.shown_bounds(child.window) != bounds
+            || self.state(child.window) != MapState::VIEWABLE
+        {
+            return false;
+        }
+        let Some(rects) = self.shape(child.window) else {
+            return false;
+        };
+        // In the child's own coordinates.
+        let local = |x: i32, y: i32| (x - bounds.x, y - bounds.y);
+        let has = |(x, y): (i32, i32)| {
+            rects
+                .iter()
+                .any(|&(x0, y0, x1, y1)| x0 <= x && x < x1 && y0 <= y && y < y1)
+        };
+        let (right, bottom) = local(cw, ch);
+        let inside = rects
+            .iter()
+            .all(|&(_, _, x1, y1)| x1 <= right && y1 <= bottom);
+        let cut = !has(local(cw - 1, ch - 1)) && has(local(cw - 1 - r, ch - 1 - r));
+        println!(
+            "X11 child probe: corner shape {} rectangles, inside {inside}, corner cut {cut}",
+            rects.len()
+        );
+        inside
+            && cut
+            && self.pixel(cw - 1 - r, ch - 1 - r, PAGE)
+            && !self.pixel(cw - 1, ch - 1, PAGE)
+            && !self.pixel(cw + 1, ch - 1 - 2 * r, PAGE)
     }
 
     fn check_registration(&self, cx: &mut Cx<'_, (usize, String)>) {
@@ -654,7 +885,7 @@ impl Observer {
             return false;
         };
         let adjusted = |value| (value + scale - 1) / scale * scale;
-        self.bounds(child.window) == bounds
+        self.shown_bounds(child.window) == bounds
             && self.state(child.window) == MapState::VIEWABLE
             && self.bounds(inner)
                 == (DeviceBounds {
@@ -682,14 +913,15 @@ impl Observer {
             )
     }
 
+    /// A content position on the screen.
     fn root_point(&self, x: i32, y: i32) -> (i16, i16) {
         let p = self
             .c
             .translate_coordinates(
                 self.parent,
                 self.root,
-                x.try_into().unwrap(),
-                y.try_into().unwrap(),
+                (x + self.m).try_into().unwrap(),
+                (y + self.m).try_into().unwrap(),
             )
             .unwrap()
             .reply()
@@ -698,9 +930,15 @@ impl Observer {
     }
 
     fn pixel(&self, x: i32, y: i32, colour: u32) -> bool {
+        self.colour(x, y) == Some(colour)
+    }
+
+    /// The colour on the screen at a content position.
+    fn colour(&self, x: i32, y: i32) -> Option<u32> {
         let (x, y) = self.root_point(x, y);
         Image::get(&self.c, self.root, x, y, 1, 1)
-            .is_ok_and(|(image, _)| image.get_pixel(0, 0) & 0xff_ffff == colour)
+            .ok()
+            .map(|(image, _)| image.get_pixel(0, 0) & 0xff_ffff)
     }
 
     fn input(&self, event: u8, detail: u8, x: i16, y: i16) {

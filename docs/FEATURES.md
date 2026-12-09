@@ -227,6 +227,7 @@ requests adding different features do not touch the same lines.
 - [w1-window-host.md](features/w1-window-host.md): The window host for one window (`host`)
 - [w10-macos-tray.md](features/w10-macos-tray.md): The tray on macOS, and being told of a reopen (`tray`, `open_documents`)
 - [w1b-host-linux-shadow.md](features/w1b-host-linux-shadow.md): The Linux shadow and rounded corners in the window host (`host`, feature `host-shadow`)
+- [w1b-x11-margin-children.md](features/w1b-x11-margin-children.md): The shadow's margin around a host window with X11 children (`host`, features `host-gtk`, `host-shadow`, `client-margin`)
 - [w8-accessibility.md](features/w8-accessibility.md): Accessibility for UI Automation (`a11y`)
 - [windows-file-identity.md](features/windows-file-identity.md): Windows file identity for filing note parts
 - [x10-page-switch-resize.md](features/x10-page-switch-resize.md): A page switch that survives a resize (`PageTransition`)
