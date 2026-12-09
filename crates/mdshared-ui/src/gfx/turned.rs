@@ -89,23 +89,42 @@ impl Painter<'_> {
         }
         let x0 = (cx * self.scale - side / 2.0).round() as i32 + mask.left + self.origin.0;
         let y0 = (cy * self.scale - side / 2.0).round() as i32 + mask.top + self.origin.1;
-        let (xa, xb) = (
-            x0.max(self.clip.0),
-            (x0 + mask.width as i32).min(self.clip.2),
+        Self::blit_icon_coverage(
+            self.bmp,
+            self.clip,
+            self.ink_over_chrome,
+            (x0, y0),
+            (mask.width, &mask.data),
+            c,
         );
+    }
+
+    /// Blends one coverage byte per device pixel, for drawn and font icons alike.
+    pub(super) fn blit_icon_coverage(
+        bmp: &mut mdshared_text::Bitmap,
+        clip: (i32, i32, i32, i32),
+        ink_over_chrome: bool,
+        (x0, y0): (i32, i32),
+        (width, mask): (usize, &[u8]),
+        c: Rgb,
+    ) {
+        if width == 0 {
+            return;
+        }
+        let (xa, xb) = (x0.max(clip.0), (x0 + width as i32).min(clip.2));
         if xa >= xb {
             return;
         }
-        for (row, cover) in mask.data.chunks_exact(mask.width).enumerate() {
+        for (row, cover) in mask.chunks_exact(width).enumerate() {
             let y = y0 + row as i32;
-            if y < self.clip.1 || y >= self.clip.3 {
+            if y < clip.1 || y >= clip.3 {
                 continue;
             }
-            let o = (y as usize * self.bmp.width as usize + xa as usize) * 4;
-            let dst = &mut self.bmp.pixels[o..o + (xb - xa) as usize * 4];
+            let o = (y as usize * bmp.width as usize + xa as usize) * 4;
+            let dst = &mut bmp.pixels[o..o + (xb - xa) as usize * 4];
             let cover = &cover[(xa - x0) as usize..(xb - x0) as usize];
             for (d, &a) in dst.as_chunks_mut::<4>().0.iter_mut().zip(cover) {
-                if self.ink_over_chrome && d[3] < 255 && d[3] != crate::frost::MARK {
+                if ink_over_chrome && d[3] < 255 && d[3] != crate::frost::MARK {
                     // A premultiplied translucent pixel (an over-chrome fill): one coverage for
                     // all channels, the alpha rises with it.
                     let mut px = *d;
