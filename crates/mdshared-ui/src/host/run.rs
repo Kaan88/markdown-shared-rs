@@ -202,6 +202,7 @@ fn make_host<A: App>(
         scale: 1.0,
         size: config.size,
         margin: 0,
+        tiled: false,
         focused: false,
         maximized: false,
         vis: Visibility::default(),
@@ -858,6 +859,7 @@ impl<A: App> Host<A> {
         // The content's size: what the application lays out in, the shadow's margin left out.
         let (sw, sh) = win.content_size();
         self.st.margin = win.shadow.inset().m;
+        self.st.tiled = win.shadow.tiled();
         if self
             .st
             .vis

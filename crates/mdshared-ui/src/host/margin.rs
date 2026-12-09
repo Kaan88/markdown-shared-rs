@@ -402,6 +402,16 @@ impl HostShadow {
         Inset::default()
     }
 
+    /// Whether the window is maximized, tiled or fullscreen as the client route can tell
+    /// ([`crate::shadow::Shadow::tiled`]). False without one.
+    pub(super) fn tiled(&self) -> bool {
+        #[cfg(all(target_os = "linux", feature = "host-shadow"))]
+        if let Some(s) = &self.shadow {
+            return s.tiled();
+        }
+        false
+    }
+
     /// The margin and the corner radius in force, device px, for placing and clipping the
     /// window's X11 children (`Children::set_surface`): a child's content position is moved by
     /// the margin, and the child is cut to the content's rectangle rounded by the radius. The

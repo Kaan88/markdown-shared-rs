@@ -68,10 +68,41 @@ pub struct Spec {
     pub categories: &'static [&'static str],
 }
 
+/// More of the entry than [`Spec`] holds, for [`ensure_with`]: a generic name, search keywords
+/// and the texts in other languages. `Extra::default()` adds nothing.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Extra {
+    /// `GenericName=`: the kind of application ("Dictionary"). Empty: none.
+    pub generic_name: &'static str,
+    /// `Keywords=`: more words a launcher's search finds the application by.
+    pub keywords: &'static [&'static str],
+    /// The texts in other languages, one per locale.
+    pub translations: &'static [Translation],
+}
+
+/// The entry's texts in one language: the localized keys `Name[<locale>]=` and the like. An
+/// empty text (or list) leaves that key out, so the launcher shows the untranslated one.
+#[derive(Clone, Copy, Debug)]
+pub struct Translation {
+    /// The locale as the desktop entry specification writes it between the brackets: `tr`,
+    /// `pt_BR`, `sr@latin`. One with other characters than ASCII letters, digits, `_`, `@`, `.`
+    /// and `-` is left out.
+    pub locale: &'static str,
+    pub name: &'static str,
+    pub comment: &'static str,
+    pub generic_name: &'static str,
+    pub keywords: &'static [&'static str],
+}
+
 /// Writes the entry and icon for the AppImage this process runs from, on a background thread.
 /// Does nothing when `$APPIMAGE` does not name an existing file, and on Windows.
-#[cfg(not(windows))]
 pub fn ensure(spec: Spec) {
+    ensure_with(spec, Extra::default());
+}
+
+/// [`ensure`] with a generic name, keywords and translations ([`Extra`]).
+#[cfg(not(windows))]
+pub fn ensure_with(spec: Spec, extra: Extra) {
     let Some(appimage) = mdshared_app::appimage::path() else {
         return;
     };
@@ -83,13 +114,13 @@ pub fn ensure(spec: Spec) {
                 std::env::var_os("XDG_DATA_HOME").as_deref(),
                 std::env::var_os("HOME").as_deref(),
             ) {
-                _ = ensure_in(&spec, &appimage, &data_home);
+                _ = ensure_in(&spec, &extra, &appimage, &data_home);
             }
         });
 }
 
 #[cfg(windows)]
-pub fn ensure(_spec: Spec) {}
+pub fn ensure_with(_spec: Spec, _extra: Extra) {}
 
 #[cfg(not(windows))]
 use std::path::{Path, PathBuf};
@@ -150,25 +181,72 @@ fn exec_quoted(path: &str) -> String {
     out.replace('\\', "\\\\")
 }
 
+/// A list value: each item as [`text`], a `;` in it escaped, each followed by `;`.
 #[cfg(not(windows))]
 fn list(items: &[&str]) -> String {
-    items.iter().map(|i| format!("{};", text(i))).collect()
+    items
+        .iter()
+        .map(|i| format!("{};", text(i).replace(';', "\\;")))
+        .collect()
+}
+
+/// Whether `locale` may stand between the brackets of a localized key.
+#[cfg(not(windows))]
+fn valid_locale(locale: &str) -> bool {
+    !locale.is_empty()
+        && locale
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'@' | b'.' | b'-'))
 }
 
 #[cfg(not(windows))]
-fn render(spec: &Spec, appimage: &str) -> String {
-    format!(
-        "[Desktop Entry]\nType=Application\nName={}\nComment={}\nExec={} %F\nIcon={}\n\
-         StartupWMClass={}\nMimeType={}\nCategories={}\nTerminal=false\n{MARKER}{}\n",
-        text(spec.display_name),
-        text(spec.comment),
+fn render(spec: &Spec, extra: &Extra, appimage: &str) -> String {
+    let mut out = format!(
+        "[Desktop Entry]\nType=Application\nName={}\n",
+        text(spec.display_name)
+    );
+    let key = |out: &mut String, key: &str, value: String| {
+        if !value.is_empty() {
+            out.push_str(&format!("{key}={value}\n"));
+        }
+    };
+    let translations = || extra.translations.iter().filter(|t| valid_locale(t.locale));
+    for t in translations() {
+        key(&mut out, &format!("Name[{}]", t.locale), text(t.name));
+    }
+    key(&mut out, "GenericName", text(extra.generic_name));
+    for t in translations() {
+        key(
+            &mut out,
+            &format!("GenericName[{}]", t.locale),
+            text(t.generic_name),
+        );
+    }
+    // Always there, as before `Extra`.
+    out.push_str(&format!("Comment={}\n", text(spec.comment)));
+    for t in translations() {
+        key(&mut out, &format!("Comment[{}]", t.locale), text(t.comment));
+    }
+    key(&mut out, "Keywords", list(extra.keywords));
+    for t in translations() {
+        key(
+            &mut out,
+            &format!("Keywords[{}]", t.locale),
+            list(t.keywords),
+        );
+    }
+    out.push_str(&format!(
+        "Exec={} %F\nTryExec={}\nIcon={}\nStartupWMClass={}\nMimeType={}\nCategories={}\n\
+         Terminal=false\n{MARKER}{}\n",
         exec_quoted(appimage),
+        text(appimage),
         spec.name,
         spec.name,
         list(spec.mime_types),
         list(spec.categories),
         text(appimage),
-    )
+    ));
+    out
 }
 
 #[cfg(not(windows))]
@@ -186,7 +264,12 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 
 /// The work of [`ensure`], for the AppImage at `appimage` and the data directory `data_home`.
 #[cfg(not(windows))]
-fn ensure_in(spec: &Spec, appimage: &Path, data_home: &Path) -> std::io::Result<Outcome> {
+fn ensure_in(
+    spec: &Spec,
+    extra: &Extra,
+    appimage: &Path,
+    data_home: &Path,
+) -> std::io::Result<Outcome> {
     let name_ok = !spec.name.is_empty()
         && spec
             .name
@@ -204,14 +287,15 @@ fn ensure_in(spec: &Spec, appimage: &Path, data_home: &Path) -> std::io::Result<
     let icon = data_home
         .join("icons/hicolor/256x256/apps")
         .join(format!("{}.png", spec.name));
-    let current = format!("{MARKER}{}", text(path));
+    let rendered = render(spec, extra, path);
     match std::fs::read_to_string(&entry) {
         Ok(old) => {
-            let mut marked = old.lines().filter(|l| l.starts_with(MARKER));
-            let Some(recorded) = marked.next() else {
+            if !old.lines().any(|l| l.starts_with(MARKER)) {
                 return Ok(Outcome::NotOurs);
-            };
-            if recorded == current && icon.is_file() {
+            }
+            // Ours: rewritten when the AppImage moved or the entry says anything else than this
+            // version would write (an older toolkit's or application's entry).
+            if old == rendered && icon.is_file() {
                 return Ok(Outcome::UpToDate);
             }
         }
@@ -221,7 +305,7 @@ fn ensure_in(spec: &Spec, appimage: &Path, data_home: &Path) -> std::io::Result<
     }
     // The icon first, so an entry never names an icon that is not there yet.
     write_atomic(&icon, spec.icon_png)?;
-    write_atomic(&entry, render(spec, path).as_bytes())?;
+    write_atomic(&entry, rendered.as_bytes())?;
     // So "Open with" lists the application without a logout. Absent or failing: ignored.
     _ = std::process::Command::new("update-desktop-database")
         .arg(data_home.join("applications"))
@@ -416,7 +500,10 @@ mod tests {
     fn writes_the_entry_and_the_icon() {
         let d = dir("write");
         let app = Path::new("/home/u/Apps/mdtest.AppImage");
-        assert_eq!(ensure_in(&SPEC, app, &d).unwrap(), Outcome::Written);
+        assert_eq!(
+            ensure_in(&SPEC, &Extra::default(), app, &d).unwrap(),
+            Outcome::Written
+        );
         let text = std::fs::read_to_string(entry(&d)).unwrap();
         for line in [
             "[Desktop Entry]",
@@ -424,6 +511,7 @@ mod tests {
             "Name=mdtest",
             "Comment=A test; with \\\\ odd text",
             "Exec=\"/home/u/Apps/mdtest.AppImage\" %F",
+            "TryExec=/home/u/Apps/mdtest.AppImage",
             "Icon=mdtest",
             "StartupWMClass=mdtest",
             "MimeType=text/markdown;text/plain;",
@@ -449,18 +537,113 @@ mod tests {
     fn rewritten_only_when_missing_or_moved() {
         let d = dir("moved");
         let a = Path::new("/a/mdtest.AppImage");
-        assert_eq!(ensure_in(&SPEC, a, &d).unwrap(), Outcome::Written);
-        assert_eq!(ensure_in(&SPEC, a, &d).unwrap(), Outcome::UpToDate);
+        assert_eq!(
+            ensure_in(&SPEC, &Extra::default(), a, &d).unwrap(),
+            Outcome::Written
+        );
+        assert_eq!(
+            ensure_in(&SPEC, &Extra::default(), a, &d).unwrap(),
+            Outcome::UpToDate
+        );
         // The AppImage moved.
         let b = Path::new("/b/mdtest.AppImage");
-        assert_eq!(ensure_in(&SPEC, b, &d).unwrap(), Outcome::Written);
+        assert_eq!(
+            ensure_in(&SPEC, &Extra::default(), b, &d).unwrap(),
+            Outcome::Written
+        );
         let text = std::fs::read_to_string(entry(&d)).unwrap();
         assert!(text.contains("Exec=\"/b/mdtest.AppImage\" %F"), "{text}");
-        assert_eq!(ensure_in(&SPEC, b, &d).unwrap(), Outcome::UpToDate);
+        assert_eq!(
+            ensure_in(&SPEC, &Extra::default(), b, &d).unwrap(),
+            Outcome::UpToDate
+        );
         // The icon was deleted: written again.
         std::fs::remove_file(d.join("icons/hicolor/256x256/apps/mdtest.png")).unwrap();
-        assert_eq!(ensure_in(&SPEC, b, &d).unwrap(), Outcome::Written);
+        assert_eq!(
+            ensure_in(&SPEC, &Extra::default(), b, &d).unwrap(),
+            Outcome::Written
+        );
         _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn an_entry_of_an_older_version_is_rewritten() {
+        let d = dir("older");
+        let a = Path::new("/a/mdtest.AppImage");
+        assert_eq!(
+            ensure_in(&SPEC, &Extra::default(), a, &d).unwrap(),
+            Outcome::Written
+        );
+        // As an earlier toolkit wrote it: no TryExec, the same marker.
+        let old = std::fs::read_to_string(entry(&d)).unwrap();
+        let old: String = old
+            .lines()
+            .filter(|l| !l.starts_with("TryExec="))
+            .map(|l| format!("{l}\n"))
+            .collect();
+        std::fs::write(entry(&d), &old).unwrap();
+        assert_eq!(
+            ensure_in(&SPEC, &Extra::default(), a, &d).unwrap(),
+            Outcome::Written
+        );
+        let text = std::fs::read_to_string(entry(&d)).unwrap();
+        assert!(text.contains("TryExec=/a/mdtest.AppImage\n"), "{text}");
+        assert_eq!(
+            ensure_in(&SPEC, &Extra::default(), a, &d).unwrap(),
+            Outcome::UpToDate
+        );
+        // New texts from the application: written again.
+        let extra = Extra {
+            generic_name: "Test",
+            ..Extra::default()
+        };
+        assert_eq!(ensure_in(&SPEC, &extra, a, &d).unwrap(), Outcome::Written);
+        assert_eq!(ensure_in(&SPEC, &extra, a, &d).unwrap(), Outcome::UpToDate);
+        _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_generic_name_keywords_and_translations() {
+        const EXTRA: Extra = Extra {
+            generic_name: "Dictionary",
+            keywords: &["dictionary", "a;b"],
+            translations: &[
+                Translation {
+                    locale: "tr",
+                    name: "",
+                    comment: "Çevrim dışı sözlük",
+                    generic_name: "Sözlük",
+                    keywords: &["sözlük", "tdk"],
+                },
+                Translation {
+                    locale: "x]\nExec=evil",
+                    name: "bad",
+                    comment: "bad",
+                    generic_name: "bad",
+                    keywords: &["bad"],
+                },
+            ],
+        };
+        let text = render(&SPEC, &EXTRA, "/a/mdtest.AppImage");
+        let lines: Vec<&str> = text.lines().collect();
+        for line in [
+            "Name=mdtest",
+            "GenericName=Dictionary",
+            "GenericName[tr]=Sözlük",
+            "Comment[tr]=Çevrim dışı sözlük",
+            "Keywords=dictionary;a\\;b;",
+            "Keywords[tr]=sözlük;tdk;",
+            "TryExec=/a/mdtest.AppImage",
+        ] {
+            assert!(lines.contains(&line), "missing {line:?} in\n{text}");
+        }
+        // An empty translation is left out, and so is a locale that is not one.
+        assert!(!lines.iter().any(|l| l.starts_with("Name[")), "{text}");
+        assert!(!text.contains("bad"), "{text}");
+        assert_eq!(text.matches("Exec=").count(), 2, "{text}");
+        // Without `Extra` none of these keys.
+        let plain = render(&SPEC, &Extra::default(), "/a/mdtest.AppImage");
+        assert!(!plain.contains("GenericName") && !plain.contains("Keywords"));
     }
 
     #[test]
@@ -469,7 +652,10 @@ mod tests {
         std::fs::create_dir_all(d.join("applications")).unwrap();
         std::fs::write(entry(&d), "[Desktop Entry]\nName=mine\n").unwrap();
         let app = Path::new("/a/mdtest.AppImage");
-        assert_eq!(ensure_in(&SPEC, app, &d).unwrap(), Outcome::NotOurs);
+        assert_eq!(
+            ensure_in(&SPEC, &Extra::default(), app, &d).unwrap(),
+            Outcome::NotOurs
+        );
         assert_eq!(
             std::fs::read_to_string(entry(&d)).unwrap(),
             "[Desktop Entry]\nName=mine\n"
@@ -491,13 +677,19 @@ mod tests {
     fn unsafe_names_and_paths_are_refused() {
         let d = dir("refused");
         let app = Path::new("/a/new\nline.AppImage");
-        assert_eq!(ensure_in(&SPEC, app, &d).unwrap(), Outcome::Refused);
+        assert_eq!(
+            ensure_in(&SPEC, &Extra::default(), app, &d).unwrap(),
+            Outcome::Refused
+        );
         let bad = Spec {
             name: "../evil",
             ..SPEC
         };
         let ok = Path::new("/a/x.AppImage");
-        assert_eq!(ensure_in(&bad, ok, &d).unwrap(), Outcome::Refused);
+        assert_eq!(
+            ensure_in(&bad, &Extra::default(), ok, &d).unwrap(),
+            Outcome::Refused
+        );
         assert!(!d.join("applications").exists());
         _ = std::fs::remove_dir_all(&d);
     }
