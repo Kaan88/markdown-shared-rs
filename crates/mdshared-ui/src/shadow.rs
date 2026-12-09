@@ -661,6 +661,21 @@ impl Shadow {
         self.margin
     }
 
+    /// Whether the window manager holds the window to a size of its own, as this route can tell:
+    /// maximized, tiled (snapped to a screen edge or a quarter) or fullscreen. On Wayland's client
+    /// route that is a margin of 0; on X11's, the window's `_NET_WM_STATE` and
+    /// `_GTK_EDGE_CONSTRAINTS` as of the last [`Shadow::update`] (see [`client::tiled`]). False
+    /// on the KWin route, which cannot tell.
+    pub fn tiled(&self) -> bool {
+        match &self.route {
+            Route::Kwin(_) => false,
+            #[cfg(feature = "client-margin")]
+            Route::ClientWayland => self.margin == 0,
+            #[cfg(feature = "client-margin")]
+            Route::ClientX11(_) => self.flat,
+        }
+    }
+
     /// Where the content rectangle starts in the surface buffer, device px: `(margin, margin)`.
     pub fn content_origin(&self) -> (u32, u32) {
         (self.margin, self.margin)
@@ -849,6 +864,9 @@ impl Shadow {
     pub fn margin(&self) -> u32 {
         0
     }
+    pub fn tiled(&self) -> bool {
+        false
+    }
     pub fn content_origin(&self) -> (u32, u32) {
         (0, 0)
     }
@@ -876,6 +894,25 @@ impl Shadow {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Wayland's client route: a margin of 0 is a window the compositor holds (maximized,
+    /// tiled, fullscreen); a margin in force is a floating window.
+    #[cfg(all(target_os = "linux", feature = "client-margin"))]
+    #[test]
+    fn tiled_on_wayland_is_a_margin_of_zero() {
+        let shadow = |margin| Shadow {
+            route: Route::ClientWayland,
+            scale: 1.0,
+            active: true,
+            margin,
+            painter: None,
+            gate: client::Gate::default(),
+            corners: Corners::default(),
+            flat: false,
+        };
+        assert!(shadow(0).tiled());
+        assert!(!shadow(36).tiled());
+    }
 
     #[test]
     fn routing_table() {
