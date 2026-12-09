@@ -1034,6 +1034,18 @@ fn a_released_window_is_drawn_whole_in_a_new_bitmap() {
 // ---- reduction ----
 
 #[test]
+fn a_lost_press_a_lost_keyboard_and_a_change_of_scale_ask_for_the_let_go() {
+    // `press::is_lost`, checked here as well: CI's `host::` filter does not select `press::`.
+    assert!(crate::press::is_lost(&Event::PressLost {
+        button: Button::Left
+    }));
+    assert!(crate::press::is_lost(&Event::Focus(false)));
+    assert!(crate::press::is_lost(&Event::Scale(2.0)));
+    assert!(!crate::press::is_lost(&Event::Focus(true)));
+    assert!(!crate::press::is_lost(&Event::Moved { x: 0.0, y: 0.0 }));
+}
+
+#[test]
 fn device_positions_become_logical_px() {
     assert_eq!(logical(300.0, 150.0, 1.5), (200.0, 100.0));
     assert_eq!(logical(-30.0, 0.0, 2.0), (-15.0, 0.0));

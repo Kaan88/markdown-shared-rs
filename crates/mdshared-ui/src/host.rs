@@ -320,7 +320,11 @@ pub enum Event {
     /// window takes the mouse in the middle of a press, so a widget left holding a drag would
     /// follow the pointer when it comes back with no button down, or act on the next release.
     ///
-    /// Answer it with the widget's `cancel` (or `let_go`): [`textfield::FieldInput::cancel`](crate::textfield::FieldInput::cancel),
+    /// Answer it, `Focus(false)` and [`Scale`](Event::Scale) in one function that lets go of
+    /// every press the application holds: [`press::is_lost`](crate::press::is_lost) says when,
+    /// [`press::let_go_all`](crate::press::let_go_all) calls the widgets, and
+    /// [`press::Armed`](crate::press::Armed) holds the press of buttons hit-tested by hand.
+    /// Each widget's own call is its `cancel` (or `let_go`): [`textfield::FieldInput::cancel`](crate::textfield::FieldInput::cancel),
     /// [`palette::Palette::cancel`](crate::palette::Palette::cancel),
     /// [`settings::Form::cancel`](crate::settings::Form::cancel), and the others that hold a
     /// press. Each drops the press without acting on what is under the pointer, which a

@@ -453,6 +453,10 @@ impl SelectableText {
 
     /// Ends the drag a press started; a later [`drag`](Self::drag) does nothing until the next
     /// press.
+    ///
+    /// For a press the window lost, call this by hand in the application's one let-go function,
+    /// beside [`press::let_go_all`](crate::press::let_go_all): it is not a
+    /// [`press::LetGo`](crate::press::LetGo), because it answers nothing to draw again by.
     pub fn release(&mut self) {
         self.dragging = false;
     }

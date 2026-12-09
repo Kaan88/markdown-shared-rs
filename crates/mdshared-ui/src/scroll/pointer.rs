@@ -342,6 +342,13 @@ impl Default for BarPointer {
     }
 }
 
+/// Lets go of a press the window lost: [`cancel`](Self::cancel).
+impl crate::press::LetGo for BarPointer {
+    fn let_go(&mut self) -> bool {
+        self.cancel()
+    }
+}
+
 impl BarPointer {
     /// A pointer holding nothing, repeating after [`REPEAT_DELAY`] and then every
     /// [`REPEAT_INTERVAL`], paging by the whole view, on the timer [`BAR_TIMER`].
@@ -605,6 +612,11 @@ impl BarPointer {
     /// Drops what is held, the deadline and the hover, and keeps the offset where it is: the
     /// answer to a lost press or window focus. A release that comes later is ignored. Returns
     /// whether anything was dropped (draw again).
+    ///
+    /// One call lets go of every such widget: this is the widget's
+    /// [`press::LetGo`](crate::press::LetGo), for the list an application gives
+    /// [`press::let_go_all`](crate::press::let_go_all) on a lost press, a lost keyboard and a
+    /// change of scale.
     pub fn cancel(&mut self) -> bool {
         let had = self.held.is_some() || self.hovered.is_some() || self.deadline.is_some();
         self.elsewhere = false;

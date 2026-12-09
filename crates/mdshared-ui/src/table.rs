@@ -357,6 +357,10 @@ impl Table {
     }
 
     /// Lets go of the edge. Returns whether one was in hand: the moment to save the widths.
+    ///
+    /// For a press the window lost, call this by hand in the application's one let-go function,
+    /// beside [`press::let_go_all`](crate::press::let_go_all): it is not a
+    /// [`press::LetGo`](crate::press::LetGo), because its answer is the moment to save the widths.
     pub fn release(&mut self) -> bool {
         self.drag.take().is_some()
     }

@@ -170,6 +170,13 @@ pub struct Sheet<K> {
     held: Held,
 }
 
+/// Lets go of a press the window lost: [`cancel`](Self::cancel).
+impl<K: Copy + Eq> crate::press::LetGo for Sheet<K> {
+    fn let_go(&mut self) -> bool {
+        self.cancel()
+    }
+}
+
 impl<K: Copy + Eq> Sheet<K> {
     /// Opens the sheet: its focus scope `scope` is opened on `focus` with
     /// [`flyout::open_scope`](crate::flyout::open_scope), so Tab visits only widgets declared
@@ -284,6 +291,11 @@ impl<K: Copy + Eq> Sheet<K> {
     /// window lost the pointer (`Focus(false)`, or the host's `Event::PressLost`), where a
     /// [`release`](Self::release) would act on what is under the pointer. Returns whether a press
     /// was held (draw again if the content shows a pressed look).
+    ///
+    /// One call lets go of every such widget: this is the widget's
+    /// [`press::LetGo`](crate::press::LetGo), for the list an application gives
+    /// [`press::let_go_all`](crate::press::let_go_all) on a lost press, a lost keyboard and a
+    /// change of scale.
     pub fn cancel(&mut self) -> bool {
         std::mem::replace(&mut self.held, Held::None) != Held::None
     }

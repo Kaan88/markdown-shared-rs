@@ -244,6 +244,13 @@ impl Default for Palette {
     }
 }
 
+/// Lets go of a press the window lost: [`cancel`](Self::cancel).
+impl crate::press::LetGo for Palette {
+    fn let_go(&mut self) -> bool {
+        self.cancel()
+    }
+}
+
 impl Palette {
     pub fn new() -> Palette {
         Palette {
@@ -984,6 +991,11 @@ impl Palette {
     /// they are. On the [`pointer_press`](Self::pointer_press) route it also ends the query
     /// box's drag and closes its edit menu. Returns true if there was a press or a menu (draw
     /// again).
+    ///
+    /// One call lets go of every such widget: this is the widget's
+    /// [`press::LetGo`](crate::press::LetGo), for the list an application gives
+    /// [`press::let_go_all`](crate::press::let_go_all) on a lost press, a lost keyboard and a
+    /// change of scale.
     pub fn cancel(&mut self) -> bool {
         let held = self.drag != Drag::None || self.pressed_row.is_some() || self.pressed_message;
         self.drop_card_press();

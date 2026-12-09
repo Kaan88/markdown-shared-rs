@@ -18,6 +18,11 @@
 //! host's own state changes, one every 400 ms from half a second in: maximize, minimize,
 //! restore, restore, minimize and restore at normal size, maximize, restore by toggling, the
 //! title row's double click twice, hide and show; each step prints the state it left.
+//! The caption buttons and Hello are hit-tested by hand and their press is a `press::Armed`,
+//! let go with everything else in one function on `PressLost`, `Focus(false)` and `Scale`
+//! (roadmap W13); `--lose-press` shows it with nobody at the mouse: half a second in it arms
+//! Hello as a press would, a quarter of a second later it hands the example the events of a
+//! lost press, then the release that comes too late, and prints that Hello did not fire.
 //! The window's place is kept as an application keeps it (roadmap W12): every `Event::Moved` and
 //! `Resize` tells a `window_state::Saver`, which captures once the window has been still for half
 //! a second and prints the settings value when it changed (`place: ...`, and once more at the
@@ -38,6 +43,7 @@ use mdshared_ui::cursor::Cursor;
 use mdshared_ui::gfx::{Face, Painter, Rect};
 use mdshared_ui::host::{self, App, Button, Config, Cx, Event};
 use mdshared_ui::overlay::Bubble;
+use mdshared_ui::press::{self, Armed};
 use mdshared_ui::textfield::{FieldColors, FieldInput, FieldOutcome, TextField};
 use mdshared_ui::theme::{DARK, LIGHT, Palette};
 use mdshared_ui::window_state::Saver;
@@ -79,7 +85,8 @@ struct Demo {
     hover_since: Option<Instant>,
     tip: bool,
     wrapped_tip: bool,
-    pressed: Option<Target>,
+    /// The press of the buttons this example hit-tests itself (the caption buttons, Hello).
+    pressed: Armed<Target>,
     hellos: u32,
     ticks: u32,
     frames: u32,
@@ -87,6 +94,8 @@ struct Demo {
     seconds: Option<u64>,
     /// `--cycle`: the window is taken through its states by named timers.
     cycle: bool,
+    /// `--lose-press`: a press on Hello is armed and then lost, by named timers.
+    lose_press: bool,
     /// `--place`: the settings value the window's place is restored from.
     saved_place: Option<String>,
     /// Captures the window's place once it has been still for a while.
@@ -227,6 +236,13 @@ impl Demo {
         outcome.taken()
     }
 
+    /// Lets go of every press the example holds, without acting on any: the one function to
+    /// add a press-holding widget to. The title row's search field is routed by `on_event`
+    /// with every event, and lets go by itself.
+    fn let_go(&mut self) -> bool {
+        press::let_go_all(&mut [&mut self.pressed])
+    }
+
     /// The window is closing: a change of place that was still waiting is taken now.
     fn save_place_now(&mut self, cx: &mut Cx<'_, Msg>) {
         if let Some(value) = self.place.capture_now(cx.window()) {
@@ -280,6 +296,10 @@ impl App for Demo {
             self.until = Some(cx.now() + Duration::from_secs(s));
         }
         self.timers(cx);
+        if self.lose_press {
+            cx.timer_at("lose press: arm", cx.now() + Duration::from_millis(500));
+            cx.timer_at("lose press: lose", cx.now() + Duration::from_millis(750));
+        }
         if self.cycle {
             for i in 0..CYCLE.len() {
                 let at = Duration::from_millis(500 + 400 * i as u64);
@@ -301,6 +321,12 @@ impl App for Demo {
     #[allow(deprecated)]
     fn event(&mut self, cx: &mut Cx<'_, Msg>, event: Event) {
         let w = cx.size().0;
+        // A lost press, a lost keyboard and a change of scale: every press this window holds is
+        // let go in one place (roadmap W13). The event still goes on to its own arm below.
+        if press::is_lost(&event) && self.let_go() {
+            println!("press let go on {event:?}");
+            cx.request_redraw_all();
+        }
         if self.search_event(cx, &event) {
             return;
         }
@@ -360,7 +386,7 @@ impl App for Demo {
                         cx.request_redraw(FIELD);
                     }
                     Some(t) => {
-                        self.pressed = Some(t);
+                        self.pressed.press(t);
                         Self::redraw(cx, Some(t));
                     }
                     None => {}
@@ -370,13 +396,12 @@ impl App for Demo {
                 button: Button::Left,
                 ..
             } => {
-                let Some(t) = self.pressed.take() else {
+                // The button the press began on fires only if the pointer is still on it; a
+                // press that was let go (`let_go`) fires nothing.
+                Self::redraw(cx, self.pressed.held().copied());
+                let Some(t) = self.pressed.release(self.hover.as_ref()) else {
                     return;
                 };
-                Self::redraw(cx, Some(t));
-                if self.hover != Some(t) {
-                    return;
-                }
                 match t {
                     Target::Caption(WinButton::Close) => cx.exit(),
                     Target::Caption(WinButton::Max) => cx.toggle_maximize(),
@@ -461,6 +486,34 @@ impl App for Demo {
     }
 
     fn timer_fired(&mut self, cx: &mut Cx<'_, Msg>, name: &str) {
+        if let Some(step) = name.strip_prefix("lose press: ") {
+            // No input is sent to the desktop: the example arms its own model as a press on
+            // Hello would, and then hands itself the events the host sends for a lost press.
+            let (x, y) = (HELLO.x + HELLO.w / 2.0, HELLO.y + HELLO.h / 2.0);
+            if step == "arm" {
+                self.hover = Some(Target::Hello);
+                self.pressed.press(Target::Hello);
+                println!(
+                    "lose press: Hello armed {}",
+                    self.pressed.is(&Target::Hello)
+                );
+                cx.request_redraw(HELLO);
+            } else {
+                let before = self.hellos;
+                let button = Button::Left;
+                self.event(cx, Event::Focus(false));
+                self.event(cx, Event::PressLost { button });
+                // The release that comes anyway, on the button the press began on.
+                self.event(cx, Event::Release { x, y, button });
+                println!(
+                    "lose press: armed {}, Hello fired {} times after the lost press",
+                    self.pressed.is_armed(),
+                    self.hellos - before
+                );
+                self.hover = None;
+            }
+            return;
+        }
         if name == PLACE_TIMER {
             // The window has been still for the saver's delay: an application writes the value
             // to its settings file here.
@@ -558,7 +611,7 @@ impl App for Demo {
                 caption(w, b),
                 cx.maximized(),
                 self.hover == t,
-                self.pressed == t,
+                self.pressed.is(&Target::Caption(b)),
             );
         }
         // Snap layouts over the maximize button, less the resize band at the top.
@@ -569,10 +622,15 @@ impl App for Demo {
         }
         cx.set_maximize_button(Some(max));
 
-        let fill = match (self.hover, self.pressed) {
-            (Some(Target::Hello), Some(Target::Hello)) => pal.press,
-            (Some(Target::Hello), _) => pal.hover,
-            _ => pal.bar,
+        let fill = if self
+            .pressed
+            .shows_pressed(&Target::Hello, self.hover.as_ref())
+        {
+            pal.press
+        } else if self.hover == Some(Target::Hello) {
+            pal.hover
+        } else {
+            pal.bar
         };
         p.rbox(HELLO, 4.0, fill);
         p.text_center(Face::Ui, 14.0, HELLO, "Say hello", pal.text);
@@ -666,6 +724,7 @@ fn main() {
     let mut pal = LIGHT;
     let mut cycle = false;
     let mut saved_place = None;
+    let mut lose_press = false;
     while let Some(a) = args.next() {
         match a.as_str() {
             "--seconds" => seconds = args.next().and_then(|s| s.parse().ok()),
@@ -673,6 +732,7 @@ fn main() {
             "--dark" => pal = DARK,
             "--cycle" => cycle = true,
             "--place" => saved_place = args.next(),
+            "--lose-press" => lose_press = true,
             _ => {}
         }
     }
@@ -692,13 +752,14 @@ fn main() {
         hover_since: None,
         tip: false,
         wrapped_tip,
-        pressed: None,
+        pressed: Armed::new(),
         hellos: 0,
         ticks: 0,
         frames: 0,
         until: None,
         seconds,
         cycle,
+        lose_press,
         saved_place,
         place: Saver::new(),
     };

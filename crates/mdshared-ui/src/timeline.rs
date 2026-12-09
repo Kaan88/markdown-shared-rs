@@ -419,6 +419,13 @@ impl<K> Timeline<K> {
     }
 }
 
+/// Lets go of a press the window lost: [`cancel`](Self::cancel).
+impl<K: Clone + Eq + Hash> crate::press::LetGo for Timeline<K> {
+    fn let_go(&mut self) -> bool {
+        self.cancel()
+    }
+}
+
 impl<K: Clone + Eq + Hash> Timeline<K> {
     /// A timeline with no points, whose buttons are named "Earlier" and "Later".
     pub fn new() -> Timeline<K> {
@@ -854,6 +861,11 @@ impl<K: Clone + Eq + Hash> Timeline<K> {
     /// [`host::Event::PressLost`](crate::host::Event::PressLost). An active pan settles at a
     /// column edge when snapping is enabled. Returns whether a press or pan was held, so the
     /// caller redraws.
+    ///
+    /// One call lets go of every such widget: this is the widget's
+    /// [`press::LetGo`](crate::press::LetGo), for the list an application gives
+    /// [`press::let_go_all`](crate::press::let_go_all) on a lost press, a lost keyboard and a
+    /// change of scale.
     pub fn cancel(&mut self) -> bool {
         let snap = self.snap_to_columns && self.panning();
         let was = self.drag.cancel().is_some() || self.pressed != Hit::Nothing;

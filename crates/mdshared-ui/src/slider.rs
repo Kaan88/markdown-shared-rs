@@ -310,6 +310,10 @@ impl Slider {
 
     /// Lets go of the thumb. Returns whether it was in hand: for a seek bar, the moment to
     /// seek.
+    ///
+    /// For a press the window lost, call this by hand in the application's one let-go function,
+    /// beside [`press::let_go_all`](crate::press::let_go_all): it is not a
+    /// [`press::LetGo`](crate::press::LetGo), because its answer is the moment to seek or save.
     pub fn release(&mut self) -> bool {
         self.grab.take().is_some()
     }

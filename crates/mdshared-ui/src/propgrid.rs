@@ -1284,6 +1284,12 @@ impl PropGrid {
     /// Ends the drag a press started. When the press was on a link value and the pointer has
     /// not been dragged off it or a selection out of it, that is a click:
     /// [`take_link_click`](Self::take_link_click) gives the row.
+    ///
+    /// For a press the window lost, call this by hand in the application's one let-go function,
+    /// beside [`press::let_go_all`](crate::press::let_go_all): it is not a
+    /// [`press::LetGo`](crate::press::LetGo), because it can make a link click or a
+    /// button press, which a caller that lost the press takes
+    /// ([`take_link_click`](Self::take_link_click), `take_button_press`) and drops.
     pub fn release(&mut self) {
         if let Some(i) = self.btn_armed.take() {
             self.btn_pressed = Some(i);

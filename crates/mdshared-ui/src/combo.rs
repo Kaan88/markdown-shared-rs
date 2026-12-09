@@ -153,6 +153,13 @@ impl Default for ComboBox {
     }
 }
 
+/// Lets go of a press the window lost: [`cancel`](Self::cancel).
+impl crate::press::LetGo for ComboBox {
+    fn let_go(&mut self) -> bool {
+        self.cancel()
+    }
+}
+
 impl ComboBox {
     /// An empty combo box offering `suggestions`, in the order given. Empty strings are left
     /// out; duplicates are kept as given.
@@ -852,6 +859,11 @@ impl ComboBox {
 
     /// Drops a press under way (the window lost the pointer); the list stays open. `true` when
     /// there was one.
+    ///
+    /// One call lets go of every such widget: this is the widget's
+    /// [`press::LetGo`](crate::press::LetGo), for the list an application gives
+    /// [`press::let_go_all`](crate::press::let_go_all) on a lost press, a lost keyboard and a
+    /// change of scale.
     pub fn cancel(&mut self) -> bool {
         let had = self.arrow_held || self.menu_pressed.is_some();
         self.arrow_held = false;

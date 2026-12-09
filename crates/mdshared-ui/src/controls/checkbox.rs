@@ -40,6 +40,15 @@ pub struct CheckBox {
     held: bool,
 }
 
+/// Lets go of a press the window lost: [`cancel`](Self::cancel).
+impl crate::press::LetGo for CheckBox {
+    fn let_go(&mut self) -> bool {
+        let held = self.held;
+        self.cancel();
+        held
+    }
+}
+
 impl CheckBox {
     /// Starts in `state` without a press.
     pub fn new(state: State) -> Self {
@@ -78,6 +87,11 @@ impl CheckBox {
     }
 
     /// Lets go without changing the value, for a lost press or when the box becomes disabled.
+    ///
+    /// One call lets go of every such widget: this is the widget's
+    /// [`press::LetGo`](crate::press::LetGo), for the list an application gives
+    /// [`press::let_go_all`](crate::press::let_go_all) on a lost press, a lost keyboard and a
+    /// change of scale.
     pub fn cancel(&mut self) {
         self.held = false;
     }
