@@ -173,6 +173,27 @@ pub const GEAR: &str = "M5.800 8a2.200 2.200 0 1 0 4.400 0a2.200 2.200 0 1 0-4.4
 /// 6.5. Sözlük's speaker for a word's pronunciation, moved here.
 pub const SPEAKER: &str =
     "M2.5 6h2.5L8.5 3v10L5 10H2.5zM10.5 5.5a3.5 3.5 0 0 1 0 5M12.5 3.5a6.5 6.5 0 0 1 0 9";
+/// [`SPEAKER`] silenced: the same box and cone, path for path, with a cross where the waves
+/// were, so the two swap in one place as a sound goes off and on. From mdmix.
+pub const MUTED: &str = "M2.5 6h2.5L8.5 3v10L5 10H2.5zM10.5 6l3.5 4M14 6l-3.5 4";
+/// A microphone on its stand: a capsule, the cradle round it and the foot. A recording input,
+/// or the microphone is on. From mdmix.
+pub const MIC: &str = "M6 3.5a2 2 0 0 1 4 0v4a2 2 0 0 1-4 0zM3.5 7.5a4.5 4.5 0 0 0 9 0M8 12v2.5";
+/// Three upright faders, each with its knob at another height: a mixer, or levels. `SLIDERS`
+/// is two lying sliders, for settings. From mdmix.
+pub const MIXER: &str = "M4 2.5v11M8 2.5v11M12 2.5v11M2.5 5h3M6.5 10h3M10.5 6.5h3";
+/// A chip: a square with two pins on each side. A device, its hardware, or a processor. From
+/// mdmix.
+pub const CHIP: &str = "M4.5 4.5h7v7h-7zM6.5 2v2.5M9.5 2v2.5M6.5 11.5V14M9.5 11.5V14M2 6.5h2.5M2 9.5h2.5M11.5 6.5H14M11.5 9.5H14";
+/// A waveform: a line that swings up and down and settles. A sound, an effect on it, or a
+/// signal. From mdmix.
+pub const WAVE: &str = "M1.5 9c1.5 0 2-5 3.5-5s2 8 3.5 8 2-6 3.5-6 1.5 2 2.5 2";
+/// A light bulb: a globe on a socket with a line under it. A light, a lighting setting, or a
+/// tip. From mdmix.
+pub const BULB: &str = "M5.5 10.5a4 4 0 1 1 5 0v1.5h-5zM6.5 14.5h3";
+/// Three boxes in a row joined by short lines: stages one after the other, a chain of
+/// effects or a pipeline. From mdmix.
+pub const CHAIN: &str = "M1.5 6h3.5v4H1.5zM6.25 6h3.5v4h-3.5zM11 6h3.5v4H11zM5 8h1.25M9.75 8H11";
 
 /// Every icon with its name, for the tests and the specimen sheet.
 pub const ALL: &[(&str, &str)] = &[
@@ -297,6 +318,13 @@ pub const ALL: &[(&str, &str)] = &[
     ("BOX", BOX),
     ("GEAR", GEAR),
     ("SPEAKER", SPEAKER),
+    ("MUTED", MUTED),
+    ("MIC", MIC),
+    ("MIXER", MIXER),
+    ("CHIP", CHIP),
+    ("WAVE", WAVE),
+    ("BULB", BULB),
+    ("CHAIN", CHAIN),
 ];
 
 // ---- the tree's disclosure ---------------------------------------------------------------------

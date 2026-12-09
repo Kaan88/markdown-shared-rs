@@ -34,8 +34,28 @@ Three release checks stay separate:
 The Windows job then runs the host's example for two seconds, a real window that draws a few
 frames and closes on its timer. The Linux job ends with the engine's hook tests, which need an
 engine built with `test-hooks` and are ignored in a plain run: the engine's ignored tests with the
-feature, then the same engine built and the renderer's `stalled` deadline test. The Linux job checks the catalogue and has a 60-minute timeout;
+feature, then the same engine built and the renderer's `stalled` deadline test. The Linux job checks the
+catalogue, the `unsafe` list and the pages applications read (`check-app-docs.sh`: a row in
+docs/PORTING.md's features table for every Cargo feature of every crate, matched by feature and
+crate, as `name` (`crate`); one in docs/CHANGES.md's deprecations table for every
+`#[deprecated]` function, matched by its whole name, `Type::function`, where a row may add a
+module path in front or arguments after; a free function is matched by its own module's path,
+read from its file's path, as `module::function`, or `function` or `crate::function` in the
+crate's root). A `#[deprecated]` with a trailing `//` comment is read as one line. The script reads the features with `cargo metadata`
+and `jq`, so it fails, rather than passes, when either is missing; an optional dependency that
+no feature names with `dep:` is a feature of its own and needs a row. It reads the deprecations
+from the source by indentation, and fails on a construct it does not understand (a
+`#[deprecated]` on anything but a function, an `impl` header of an unusual shape) instead of
+guessing. The Linux job has a 60-minute timeout;
 the Windows job and both Mac runners have 90 minutes.
+
+A second workflow, `changes-entry`, runs on every pull request when it is opened, pushed to,
+reopened or has its description edited (Dependabot's aside): a change to a crate's `src/`,
+`Cargo.toml` or `build.rs`, or to the root `Cargo.toml`, tests, benches, examples and READMEs
+aside, must add an entry to docs/CHANGES.md (it counts the `- \`` lines at the merge base and
+at the head, so rewording or deleting lines does not count), or the
+description must say "No app-visible change" (`.github/scripts/check-changes-entry.sh`). It
+cannot judge whether a change is visible; it makes the author decide.
 
 The Rust toolchain is pinned in the workflow (`RUST_TOOLCHAIN`, 1.99.1, `dtolnay/rust-toolchain`);
 there is no `rust-toolchain.toml`. `Swatinem/rust-cache` caches the registry and `target`. The

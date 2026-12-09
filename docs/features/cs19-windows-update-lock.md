@@ -37,7 +37,9 @@ lock to coordinate them.
   reopen the app. The shared bar and CLI provide messages for each case.
 
 The existing updater entry points continue to work for current callers. A guarded session on
-Linux or macOS uses the existing AppImage or bundle updater and its lock protocol.
+Linux uses the existing AppImage updater and its lock protocol. On macOS it uses the bundle
+updater and its lock, and also compares the bundle with the one it started from
+([macos-guarded-identity](macos-guarded-identity.md)).
 
 ## Verification
 

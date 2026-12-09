@@ -585,3 +585,173 @@ fn speaker_draws_at_the_sizes_and_scales_the_toolkit_uses_and_in_both_themes() {
         }
     }
 }
+
+// ---- the seven from mdmix ----------------------------------------------------------------------
+
+/// The names of the glyphs moved here from mdmix, in the order of the sheet.
+const MDMIX: [&str; 7] = ["MUTED", "MIC", "MIXER", "CHIP", "WAVE", "BULB", "CHAIN"];
+
+/// The first and last columns and rows of the grid (0 to 15 inside it, less or more outside)
+/// that `path` inks at 16 px and scale 1, where a pixel counts as ink above `least` coverage.
+fn ink_box(path: &str, least: f32) -> (i32, i32, i32, i32) {
+    let bmp = drawn(1.0, [255, 255, 255], |p| {
+        p.icon(path, 16.0, 16.0, 16.0, [0, 0, 0])
+    });
+    let (mut x0, mut x1, mut y0, mut y1) = (usize::MAX, 0, usize::MAX, 0);
+    for y in 0..32 {
+        for x in 0..32 {
+            if coverage(&bmp, x, y) > least {
+                (x0, x1) = (x0.min(x), x1.max(x));
+                (y0, y1) = (y0.min(y), y1.max(y));
+            }
+        }
+    }
+    let grid = |v: usize| v as i32 - 8;
+    (grid(x0), grid(x1), grid(y0), grid(y1))
+}
+
+#[test]
+fn each_mdmix_glyph_is_in_the_list_once_under_its_name_with_the_path_commands_the_others_use() {
+    for name in MDMIX {
+        assert_eq!(ALL.iter().filter(|(n, _)| *n == name).count(), 1, "{name}");
+        assert!(
+            path_of(name)
+                .bytes()
+                .all(|b| b" .,-+0123456789MmLlHhVvAaCcSsZz".contains(&b)),
+            "{name}"
+        );
+    }
+    let mut paths: Vec<&str> = ALL.iter().map(|(_, p)| *p).collect();
+    paths.sort_unstable();
+    paths.dedup();
+    assert_eq!(paths.len(), ALL.len(), "no two icons share a drawing");
+}
+
+#[test]
+fn each_mdmix_glyph_inks_inside_the_grid_and_is_not_lopsided() {
+    for name in MDMIX {
+        let (x0, x1, y0, y1) = ink_box(path_of(name), 0.1);
+        // Inside the grid. Not the TK-3 margin of a clear pixel at every edge: mdmix's paths,
+        // kept as they are, reach the edge pixels with their strokes' soft edges (`BULB`'s foot
+        // at y 14.5 inks row 15, `CHAIN`'s first box at x 1.5 inks column 0).
+        assert!(
+            x0 >= 0 && y0 >= 0 && x1 <= 15 && y1 <= 15,
+            "{name} leaves the grid: {x0}..={x1}, {y0}..={y1}"
+        );
+        // The ink's middle is within a pixel of the grid's middle, across and down; the muted
+        // speaker is held to the speaker's own place instead (its cone is on the left).
+        let (cx, cy) = ((x0 + x1) as f32 / 2.0, (y0 + y1) as f32 / 2.0);
+        if name != "MUTED" {
+            assert!((cx - 7.5).abs() <= 1.0, "{name}: across {cx}");
+        }
+        assert!((cy - 7.5).abs() <= 1.0, "{name}: down {cy}");
+    }
+}
+
+#[test]
+fn each_mdmix_glyph_draws_at_the_sizes_and_scales_the_toolkit_uses_in_both_themes() {
+    for name in MDMIX {
+        for scale in [1.0, 1.5, 2.0] {
+            for size in [12.0, 14.0, 16.0, 20.0] {
+                for pal in [&LIGHT, &DARK] {
+                    let bmp = drawn(scale, pal.page, |p| {
+                        p.icon(path_of(name), size, 16.0, 16.0, pal.text)
+                    });
+                    let ground = [pal.page[2], pal.page[1], pal.page[0]];
+                    let inked = bmp.pixels.chunks(4).filter(|px| px[..3] != ground).count();
+                    assert!(inked > 15, "{name} at {scale}x, {size}: {inked}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn muted_is_the_speakers_box_and_cone_with_a_cross_where_the_waves_were() {
+    // The body is the same path, so the two swap with no jump.
+    let body = |p: &'static str| &p[..p.find('z').unwrap() + 1];
+    assert_eq!(body(MUTED), body(SPEAKER));
+    // And the same pixels: up to the cone's mouth (columns 0 to 8 of the grid; column 9 holds
+    // the mouth's soft edge and the cross's) the two are one drawing.
+    let speaker = drawn(1.0, [255, 255, 255], |p| {
+        p.icon(SPEAKER, 16.0, 16.0, 16.0, [0, 0, 0])
+    });
+    let muted = drawn(1.0, [255, 255, 255], |p| {
+        p.icon(MUTED, 16.0, 16.0, 16.0, [0, 0, 0])
+    });
+    for y in 0..32 {
+        for x in 0..8 + 9 {
+            assert_eq!(coverage(&speaker, x, y), coverage(&muted, x, y), "{x}, {y}");
+        }
+    }
+    // Right of it, a cross: its middle (12.25, 8) inked, its arms' ends too, and the point
+    // between two arms on the middle row clear.
+    let at = |x: usize, y: usize| coverage(&muted, 8 + x, 8 + y);
+    assert!(at(12, 8) > 0.5, "the crossing: {}", at(12, 8));
+    assert!(at(10, 6) > 0.3 && at(13, 6) > 0.3, "the top ends");
+    assert!(at(10, 9) > 0.3 && at(13, 9) > 0.3, "the bottom ends");
+    assert!(at(10, 8) < 0.2 && at(14, 8) < 0.2, "between the arms");
+    // Its ink stays inside the speaker's own columns and rows, so the two sit in one place.
+    let (sx0, sx1, sy0, sy1) = ink_box(SPEAKER, 0.3);
+    let (mx0, mx1, my0, my1) = ink_box(MUTED, 0.3);
+    assert!(mx0 == sx0 && mx1 <= sx1 && my0 >= sy0 && my1 <= sy1);
+}
+
+#[test]
+fn mixer_has_three_faders_with_their_knobs_at_three_heights() {
+    let bmp = drawn(1.0, [255, 255, 255], |p| {
+        p.icon(MIXER, 16.0, 16.0, 16.0, [0, 0, 0])
+    });
+    // Each fader's knob is the one row where its line is crossed: wide ink beside the line.
+    for (line, knob) in [(4usize, 5usize), (8, 10), (12, 6)] {
+        let beside =
+            |y: usize| coverage(&bmp, 8 + line - 1, 8 + y) + coverage(&bmp, 8 + line + 1, 8 + y);
+        let row = (2..14)
+            .max_by(|&a, &b| beside(a).total_cmp(&beside(b)))
+            .unwrap();
+        assert!(row.abs_diff(knob) <= 1, "fader at {line}: knob on {row}");
+        assert!(
+            coverage(&bmp, 8 + line, 8 + 12) > 0.3,
+            "fader at {line} runs down"
+        );
+    }
+}
+
+/// The sheet a person looks at: the seven glyphs from mdmix and their neighbours (the speaker
+/// beside its muted twin, the two lying sliders beside the mixer), each at 12, 14, 16 and 20 px
+/// in the text colour and at 16 px muted, at scale 1 and 1.5, light above and dark below.
+/// `cargo test -p mdshared-ui mdmix_glyph_sheet -- --ignored`, then open
+/// target/specimen/mdmix-glyphs.png and mdmix-glyphs-150.png. The whole set is on the icon
+/// sheet (`icon_sheet`).
+#[test]
+#[ignore]
+fn mdmix_glyph_sheet() {
+    let names = [
+        "SPEAKER", "MUTED", "MIC", "SLIDERS", "MIXER", "CHIP", "WAVE", "BULB", "CHAIN", "GEAR",
+        "SPARK",
+    ];
+    let step = 40.0;
+    let (w, h) = (names.len() as f32 * step + 16.0, 300.0);
+    for (scale, file) in [(1.0, "mdmix-glyphs.png"), (1.5, "mdmix-glyphs-150.png")] {
+        let mut bmp = Bitmap::new((w * scale) as u32, (h * scale) as u32);
+        let mut gfx = Gfx::new();
+        {
+            let mut p = Painter::new(&mut bmp, &mut gfx, scale);
+            for (half, pal) in [&LIGHT, &DARK].into_iter().enumerate() {
+                let oy = half as f32 * h / 2.0;
+                p.fill(crate::gfx::Rect::new(0.0, oy, w, h / 2.0), pal.page);
+                for (i, name) in names.iter().enumerate() {
+                    let path = path_of(name);
+                    let cx = 28.0 + step * i as f32;
+                    for (row, size) in [12.0, 14.0, 16.0, 20.0].into_iter().enumerate() {
+                        p.icon(path, size, cx, oy + 20.0 + 26.0 * row as f32, pal.text);
+                    }
+                    p.icon(path, 16.0, cx, oy + 124.0, pal.muted);
+                }
+            }
+        }
+        let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/specimen");
+        std::fs::create_dir_all(&out).unwrap();
+        bmp.write_png(&out.join(file)).unwrap();
+    }
+}

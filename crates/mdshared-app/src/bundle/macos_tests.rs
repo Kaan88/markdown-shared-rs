@@ -373,12 +373,12 @@ fn a_folder_that_cannot_be_written_is_a_blocker_and_nothing_changes() {
     let found = blocker(&app);
     let result = install_zip(&app, &zip);
     // The lock cannot be made either, which refuses an installation that got past the check.
-    let direct = install(&app, &zip);
+    let direct = install_as(&app, &zip, None);
     updater::clean_up(&files(&app));
     std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o755)).unwrap();
     assert_eq!(found, Some(Blocker::FolderNotWritable));
     assert_eq!(result, Err(Blocker::FolderNotWritable.to_string()));
-    assert!(direct.unwrap_err().contains("cannot be locked"));
+    assert!(direct.unwrap_err().to_string().contains("cannot be locked"));
     assert_untouched(&app);
 }
 
@@ -396,7 +396,7 @@ fn a_second_installer_is_refused_and_disturbs_nothing() {
     std::fs::create_dir_all(staged.join("Contents")).unwrap();
     let unpacked = with_suffix(&app, ".unzip");
     std::fs::create_dir_all(&unpacked).unwrap();
-    assert_eq!(install_zip(&app, &zip), Err(BUSY.to_string()));
+    assert_eq!(install_zip(&app, &zip), Err(Refusal::Busy.to_string()));
     // A copy launched now leaves them alone too.
     updater::clean_up(&files(&app));
     assert!(staged.is_dir() && unpacked.is_dir());
@@ -586,4 +586,184 @@ fn the_fat_volume_follows_the_builds_exchange_policy() {
         result.unwrap();
         assert_swapped(&app);
     }
+}
+
+const GUARDED_APP: updater::App = updater::App {
+    name: "sozluk",
+    version: "1.0.0",
+    manifest_url: "https://example.com/update.txt",
+    manifest_env: "MDSHARED_BUNDLE_GUARDED_TEST_MANIFEST",
+    engine: None,
+    extras: &[],
+    uninstall_key: None,
+};
+
+fn guarded(app: &Path) -> updater::Guarded {
+    updater::Guarded::new(GUARDED_APP, files(app)).unwrap()
+}
+
+fn guarded_install(session: &updater::Guarded, zip: &[u8]) -> Result<(), updater::InstallError> {
+    let fetch = |_: &str, _: usize, _: Duration| Ok(zip.to_vec());
+    session.install(&offer_of(zip), &fetch)
+}
+
+#[test]
+fn a_guarded_session_installs_over_its_own_bundle_and_then_sees_it_changed() {
+    let d = Dir::new("guarded-own");
+    let app = installed(&d, NFC);
+    let session = guarded(&app);
+    let new = d.join("new").join(NFC);
+    signed_bundle(&new, ID, 2);
+    let zip = zip_of(&new);
+    guarded_install(&session, &zip).unwrap();
+    assert_eq!(version_of(&app), 2);
+    // The bundle at the path is now the one this session put there, not the one it started
+    // from: a second installation from the same old process is refused.
+    assert_eq!(
+        guarded_install(&session, &zip),
+        Err(updater::InstallError::InstallationChanged)
+    );
+    session.clean_up();
+    assert_eq!(beside(&app), [app.file_name().unwrap()]);
+    assert_eq!(version_of(&app), 2);
+}
+
+#[test]
+fn a_guarded_session_leaves_a_bundle_replaced_by_hand_while_it_ran() {
+    let d = Dir::new("guarded-drag");
+    let app = installed(&d, NFC);
+    let session = guarded(&app);
+    let download = d.join("download").join(NFC);
+    signed_bundle(&download, ID, 2);
+    let zip = zip_of(&download);
+    // The reader drags a newer copy over it in Finder: a new folder at the same path.
+    let newer = d.join("newer").join(NFC);
+    signed_bundle(&newer, ID, 3);
+    std::fs::rename(&app, d.join("Trash.app")).unwrap();
+    std::fs::rename(&newer, &app).unwrap();
+    assert_eq!(
+        guarded_install(&session, &zip),
+        Err(updater::InstallError::InstallationChanged)
+    );
+    assert_eq!(version_of(&app), 3);
+    assert_eq!(beside(&app), [app.file_name().unwrap()]);
+    // The ordinary installer, which knows no identity, still installs over it.
+    install_zip(&app, &zip).unwrap();
+    assert_eq!(version_of(&app), 2);
+}
+
+#[test]
+fn a_guarded_session_leaves_a_bundle_whose_executable_was_copied_over() {
+    let d = Dir::new("guarded-copy");
+    let app = installed(&d, NFC);
+    let session = guarded(&app);
+    let newer = d.join("newer").join(NFC);
+    signed_bundle(&newer, ID, 3);
+    let zip = zip_of(&newer);
+    // `ditto` over the contents keeps the bundle folder and writes the executable anew.
+    run("/usr/bin/ditto", &[newer.as_os_str(), app.as_os_str()]);
+    // Read, not run: an executable rewritten in place may be stopped by the system's cached
+    // signature, which is not what this test is about.
+    let resource = app.join("Contents/Resources/s\u{f6}zl\u{fc}k.txt");
+    assert_eq!(std::fs::read_to_string(resource).unwrap(), "version 3");
+    assert_eq!(
+        guarded_install(&session, &zip),
+        Err(updater::InstallError::InstallationChanged)
+    );
+}
+
+#[test]
+fn a_guarded_session_reports_a_held_lock_as_busy_before_downloading() {
+    let d = Dir::new("guarded-busy");
+    let app = installed(&d, NFC);
+    let session = guarded(&app);
+    let held = lock(&app).unwrap();
+    let fetch = |_: &str, _: usize, _: Duration| -> Result<Vec<u8>, String> {
+        panic!("nothing is downloaded while another copy installs")
+    };
+    let zip = b"not looked at";
+    assert_eq!(
+        session.install(&offer_of(zip), &fetch),
+        Err(updater::InstallError::Busy)
+    );
+    drop(held);
+    assert_untouched(&app);
+}
+
+#[test]
+fn the_installer_refuses_a_bundle_other_than_the_expected_one_before_staging() {
+    let d = Dir::new("expected");
+    let app = installed(&d, NFC);
+    let other = d.join("other").join(NFC);
+    signed_bundle(&other, ID, 1);
+    let new = d.join("new").join(NFC);
+    signed_bundle(&new, ID, 2);
+    let zip = zip_of(&new);
+    let elsewhere = Identity::capture(&other, &exe_name()).unwrap();
+    assert_eq!(
+        install_as(&app, &zip, Some(&elsewhere)),
+        Err(Refusal::Changed)
+    );
+    assert_untouched(&app);
+    let own = Identity::capture(&app, &exe_name()).unwrap();
+    install_as(&app, &zip, Some(&own)).unwrap();
+    assert_eq!(version_of(&app), 2);
+}
+
+#[test]
+fn a_session_without_an_executable_of_the_running_ones_name_is_changed() {
+    let d = Dir::new("guarded-noexe");
+    let app = installed(&d, NFC);
+    std::fs::remove_file(executable(&app)).unwrap();
+    assert_eq!(
+        updater::Guarded::new(GUARDED_APP, files(&app)).unwrap_err(),
+        updater::InstallError::InstallationChanged
+    );
+}
+
+#[test]
+fn a_guarded_session_begun_with_no_bundle_leaves_one_put_there_later() {
+    let d = Dir::new("guarded-none");
+    let app = d.join("apps").join(NFC);
+    let session = guarded(&app);
+    signed_bundle(&app, ID, 1);
+    let new = d.join("new").join(NFC);
+    signed_bundle(&new, ID, 2);
+    assert_eq!(
+        guarded_install(&session, &zip_of(&new)),
+        Err(updater::InstallError::InstallationChanged)
+    );
+    assert_untouched(&app);
+}
+
+#[test]
+fn a_guarded_session_reports_a_folder_made_unwritable_by_the_blockers_text() {
+    let d = Dir::new("guarded-readonly");
+    let app = installed(&d, NFC);
+    let session = guarded(&app);
+    let new = d.join("new").join(NFC);
+    signed_bundle(&new, ID, 2);
+    let folder = app.parent().unwrap();
+    std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let result = guarded_install(&session, &zip_of(&new));
+    std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(
+        result,
+        Err(updater::InstallError::Failed(
+            Blocker::FolderNotWritable.to_string()
+        ))
+    );
+    assert_untouched(&app);
+}
+
+#[test]
+fn a_retired_bundle_is_removed_before_staging_even_when_staging_fails() {
+    let d = Dir::new("retired-first");
+    let app = installed(&d, NFC);
+    let old = selfupdate::retired(&app);
+    std::fs::create_dir_all(old.join("Contents")).unwrap();
+    let e = install_zip(&app, b"not a zip").unwrap_err();
+    assert!(e.contains("unpacked"), "{e}");
+    assert!(!old.exists());
+    assert_untouched(&app);
 }

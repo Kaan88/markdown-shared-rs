@@ -1,4 +1,4 @@
-# Start the application when the user signs in (`autostart`, roadmap W12)
+# Start the application when the user signs in (`autostart`, roadmap W16)
 
 mdmix (a sound card's control panel that lives in the tray) has a "Start with Windows" switch
 that writes the Run value itself. Its port to macOS and then Linux needs the same switch there,

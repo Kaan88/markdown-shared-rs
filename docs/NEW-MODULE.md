@@ -71,6 +71,10 @@ test without a painter is not separated enough.
       the index, [FEATURES.md](FEATURES.md), where its file name sorts, if the feature has
       design decisions worth keeping or things that were not verified; for a small module the
       catalogue line and the commit message are enough.
+- [ ] **A line at the top of [CHANGES.md](CHANGES.md)** with its tags (opt-in and how to turn
+      it on; deprecated and its replacement; behaviour change; action), so applications learn
+      of it when their pin moves. If it changes a rule for applications or the recommended way
+      to do something, [PORTING.md](PORTING.md) too.
 - [ ] If the work came from [ROADMAP.md](ROADMAP.md): the item marked done there, with the
       commit, and anything left over listed as a new item.
 - [ ] If a file gains its first `unsafe` (only at the system's edge; AGENTS.md, "Shape of the

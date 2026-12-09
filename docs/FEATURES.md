@@ -133,6 +133,9 @@ requests adding different features do not touch the same lines.
 - [l2-sections-append.md](features/l2-sections-append.md): Rows added to and removed from a sectioned list without a rebuild (`sections`)
 - [l21-field-edit-menu-damage.md](features/l21-field-edit-menu-damage.md): Damage for a field's edit menu
 - [l5-rename.md](features/l5-rename.md): Rename in place (`rename`)
+- [macos-guarded-identity.md](features/macos-guarded-identity.md): A guarded macOS update keeps a bundle that replaced its own (`updater::Guarded`)
+- [mdmix-bipolar-slider.md](features/mdmix-bipolar-slider.md): A slider filled from the middle of its track, and its bare track for a value not known (`slider::draw_bipolar`, `draw_bipolar_animated`, `draw_track`), from mdmix
+- [mdmix-glyphs.md](features/mdmix-glyphs.md): Seven glyphs from mdmix: `MUTED` (the speaker's twin), `MIC`, `MIXER`, `CHIP`, `WAVE`, `BULB`, `CHAIN`
 - [menu-access-keys.md](features/menu-access-keys.md): Access keys in menus
 - [menu-key.md](features/menu-key.md): The Menu key (`host::Event::MenuKey`, `keys::is_menu_key`, `keys::opens_context_menu`)
 - [menu-radio-marks.md](features/menu-radio-marks.md): Radio marks for menu choices
@@ -216,14 +219,17 @@ requests adding different features do not touch the same lines.
 - [tk9-status-chip.md](features/tk9-status-chip.md): A status chip with a tone and a leading glyph for Purge's TK-9 (`controls::display::StatusBadge`)
 - [tokenfield.md](features/tokenfield.md): A token field, chips that take the keyboard inside a text field (`tokenfield`)
 - [tray-menu-reentry.md](features/tray-menu-reentry.md): The tray's window entered again while its menu is open
+- [tray-notify-bus-thread.md](features/tray-notify-bus-thread.md): The tray and the notifications off the caller's thread on Linux (`tray`, `notify`)
 - [tray-sturdier-windows.md](features/tray-sturdier-windows.md): A sturdier tray on Windows
 - [ts-comparison-sheet.md](features/ts-comparison-sheet.md): The text-sharpness comparison sheet (`examples/text_sheet.rs`, TS2 to TS6)
 - [ts6-directwrite.md](features/ts6-directwrite.md): Glyphs rasterised by DirectWrite on Windows, on by default (`mdshared_text::text`, TS6)
 - [updater-cargo-detect-2.md](features/updater-cargo-detect-2.md): The updater's cargo-built detection, tightened (`updater::installed_files`)
 - [w1-window-host.md](features/w1-window-host.md): The window host for one window (`host`)
 - [w10-macos-tray.md](features/w10-macos-tray.md): The tray on macOS, and being told of a reopen (`tray`, `open_documents`)
-- [w12-autostart.md](features/w12-autostart.md): Start the application when the user signs in, on Windows, macOS and Linux (`autostart`)
-- [w13-single-local.md](features/w13-single-local.md): One instance with hand-over on macOS and Linux, through a lock file and a Unix domain socket (`single_local`)
+- [w1b-host-linux-shadow.md](features/w1b-host-linux-shadow.md): The Linux shadow and rounded corners in the window host (`host`, feature `host-shadow`)
+- [w1b-x11-margin-children.md](features/w1b-x11-margin-children.md): The shadow's margin around a host window with X11 children (`host`, features `host-gtk`, `host-shadow`, `client-margin`)
+- [w16-autostart.md](features/w16-autostart.md): Start the application when the user signs in, on Windows, macOS and Linux (`autostart`)
+- [w17-single-local.md](features/w17-single-local.md): One instance with hand-over on macOS and Linux, through a lock file and a Unix domain socket (`single_local`)
 - [w8-accessibility.md](features/w8-accessibility.md): Accessibility for UI Automation (`a11y`)
 - [windows-file-identity.md](features/windows-file-identity.md): Windows file identity for filing note parts
 - [x10-page-switch-resize.md](features/x10-page-switch-resize.md): A page switch that survives a resize (`PageTransition`)

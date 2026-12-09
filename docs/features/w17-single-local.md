@@ -1,4 +1,4 @@
-# One instance with hand-over on macOS and Linux, with no port (`single_local`, roadmap W13)
+# One instance with hand-over on macOS and Linux, with no port (`single_local`, roadmap W17)
 
 mdmix keeps one copy running (it sits in the tray) and on Windows uses `single_mutex` with
 `mdshared_ui::handover`: a second launch hands its command line to the first and exits. Its

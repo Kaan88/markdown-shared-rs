@@ -98,6 +98,16 @@ fn bit(b: Button) -> u8 {
 }
 
 impl Held {
+    /// Whether any button is held.
+    pub(super) fn any(&self) -> bool {
+        self.0 != 0
+    }
+
+    /// Whether `b` is held.
+    pub(super) fn has(&self, b: Button) -> bool {
+        self.0 & bit(b) != 0
+    }
+
     /// `b` went down (and the application was told).
     pub(super) fn press(&mut self, b: Button) {
         self.0 |= bit(b);

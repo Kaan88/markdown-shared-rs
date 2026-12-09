@@ -30,7 +30,7 @@ pub(crate) use unsupported::NativeCover;
 #[cfg(all(target_os = "linux", feature = "host-gtk"))]
 pub use x11::X11ChildContainer;
 #[cfg(all(target_os = "linux", feature = "host-gtk"))]
-pub(crate) use x11::{NativeChild, Server as X11Server};
+pub(crate) use x11::{NativeChild, Server as X11Server, SurfaceFrame};
 
 #[cfg(not(any(windows, target_os = "macos")))]
 mod unsupported;

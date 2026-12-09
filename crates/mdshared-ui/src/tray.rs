@@ -44,10 +44,27 @@
 //! [`Tray::events`], and the tray keeps running (a panic unwinding into the system's callback
 //! would abort the process). Under `panic = "abort"` nothing is caught, as everywhere.
 //!
+//! Linux and a busy desktop. Every call to the bus is made on a thread of the tray's own (one
+//! per [`Tray`]), never on the caller's: the signals that tell the tray of a new icon, tooltip or
+//! menu are handed to it and the setter returns at once, so a socket that backs up while the
+//! desktop's shell is starved (a machine at full load with its swap full) cannot freeze the
+//! application's window. [`Tray::new`] still waits for the watcher's answer (at most five
+//! seconds) to answer an error as it always did; [`Tray::new_background`] does not wait at all:
+//! it answers at once, the registration is made on the tray's thread, and its outcome comes as
+//! [`Tray::presence`] turning from [`Presence::Unknown`] to [`Presence::Shown`] or
+//! [`Presence::Hidden`], with a call of `wake`. Either way the thread then keeps the icon up: a
+//! watcher that did not answer in time is asked again after a pause that grows (5 s, 10 s, ...,
+//! a minute at most), one that is absent is asked again when it appears on the bus (the desktop's
+//! shell starting after the application, or restarting), and any change the application makes
+//! asks again too. Dropping the tray closes its connection at once, without waiting for the
+//! socket, which takes the icon away even while the watcher still holds the registration. A
+//! [`Tray::new`] that fails does not call `wake`.
+//!
 //! Status: on Windows the example (`cargo run -p mdshared-ui --example tray`) was run and the
 //! icon looked for through the shell; clicks and the menu were not used by a person. The Linux
-//! backend is only type-checked (from Windows, and in CI); it is **unverified** against a real
-//! tray. The macOS backend was compiled and run on CI's macOS 15 runner only (see
+//! backend was run against a fake watcher on a private bus in the tests (a watcher that does not
+//! answer, one that is absent and then appears); it is **unverified** against a real tray. The
+//! macOS backend was compiled and run on CI's macOS 15 runner only (see
 //! `docs/features/w10-macos-tray.md` for what that showed); it was **not seen by a person on a
 //! real Mac**.
 //!
@@ -57,7 +74,7 @@
 
 use std::io;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -99,12 +116,42 @@ pub struct Identity<'a> {
     pub id: &'a str,
 }
 
+/// Whether the system shows the icon, as far as the tray knows: [`Tray::presence`].
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Presence {
+    /// Not known yet: a [`Tray::new_background`] whose registration has not been answered.
+    Unknown,
+    /// The system took the icon.
+    Shown,
+    /// The system does not show it: on Linux no watcher, a watcher that refused or did not
+    /// answer in time, or no session bus; on Windows an icon lost when Explorer restarted.
+    Hidden,
+}
+
+impl Presence {
+    fn from_u8(v: u8) -> Presence {
+        match v {
+            1 => Presence::Shown,
+            2 => Presence::Hidden,
+            _ => Presence::Unknown,
+        }
+    }
+
+    fn to_u8(self) -> u8 {
+        match self {
+            Presence::Unknown => 0,
+            Presence::Shown => 1,
+            Presence::Hidden => 2,
+        }
+    }
+}
+
 /// The queue the system's threads add to.
 pub(crate) struct Inbox {
     events: Mutex<Vec<Event>>,
-    /// Whether the system shows the icon; true from the start, since a [`Tray`] exists only
-    /// once its icon was taken.
-    shown: AtomicBool,
+    /// The [`Presence`] as a number; shown from the start for a tray made by waiting (it
+    /// exists only once its icon was taken), unknown for one made in the background.
+    presence: AtomicU8,
     /// No [`Tray`] holds this inbox (the caller stopped waiting): `wake` is not called.
     muted: AtomicBool,
     #[cfg_attr(
@@ -116,9 +163,13 @@ pub(crate) struct Inbox {
 
 impl Inbox {
     fn new(wake: Box<dyn Fn() + Send + Sync>) -> Arc<Inbox> {
+        Inbox::with_presence(wake, Presence::Shown)
+    }
+
+    fn with_presence(wake: Box<dyn Fn() + Send + Sync>, presence: Presence) -> Arc<Inbox> {
         Arc::new(Inbox {
             events: Mutex::new(Vec::new()),
-            shown: AtomicBool::new(true),
+            presence: AtomicU8::new(presence.to_u8()),
             muted: AtomicBool::new(false),
             wake,
         })
@@ -139,19 +190,33 @@ impl Inbox {
     /// Records whether the icon is shown, and wakes the application when that changed.
     #[cfg_attr(not(windows), allow(dead_code))]
     pub(crate) fn set_shown(&self, shown: bool) {
-        if self.shown.swap(shown, Ordering::SeqCst) != shown {
+        self.set_presence(if shown {
+            Presence::Shown
+        } else {
+            Presence::Hidden
+        });
+    }
+
+    /// Records the presence, and wakes the application when that changed.
+    #[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
+    pub(crate) fn set_presence(&self, presence: Presence) {
+        if self.presence.swap(presence.to_u8(), Ordering::SeqCst) != presence.to_u8() {
             self.wake();
         }
     }
 
     /// Stops calling `wake`, for a backend whose caller stopped waiting for it.
-    #[cfg_attr(not(windows), allow(dead_code))]
+    #[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
     pub(crate) fn mute(&self) {
         self.muted.store(true, Ordering::SeqCst);
     }
 
     fn shown(&self) -> bool {
-        self.shown.load(Ordering::SeqCst)
+        self.presence() == Presence::Shown
+    }
+
+    fn presence(&self) -> Presence {
+        Presence::from_u8(self.presence.load(Ordering::SeqCst))
     }
 
     /// Calls the application's `wake`. A panic in it stops here: it is called from the
@@ -197,6 +262,9 @@ impl Tray {
     ///
     /// It returns once the shell took the icon, and waits for that without a limit: on
     /// Windows a hung Explorer holds the calling thread. [`Tray::new_within`] bounds the wait.
+    /// On Linux it waits for the watcher's answer (at most five seconds); after that every
+    /// change is handed to the tray's own thread and nothing waits for the bus.
+    /// [`Tray::new_background`] does not wait at all.
     pub fn new(
         identity: &Identity,
         icon: &Image,
@@ -222,6 +290,38 @@ impl Tray {
         timeout: Duration,
     ) -> io::Result<Tray> {
         Tray::start(wake, |inbox| open(identity, icon, inbox, Some(timeout)))
+    }
+
+    /// [`Tray::new`] without waiting for the system: the tray is made on its own thread and
+    /// this answers at once. Whether the icon was taken comes later: [`Tray::presence`] is
+    /// [`Presence::Unknown`] until the system answered, then [`Presence::Shown`] or
+    /// [`Presence::Hidden`], and `wake` is called when it changes. A tray that is hidden is
+    /// still a tray: its thread tries again (see the module's doc), and the setters keep
+    /// working on what will be shown. The error here is only one that is known at once (a
+    /// thread that could not start; `Unsupported` on a system with no backend), never the
+    /// system's answer.
+    ///
+    /// This is the call for a program whose window must not freeze: on Linux a starved
+    /// desktop shell can take seconds to answer. On Windows and macOS it is [`Tray::new`] for
+    /// now (on Windows a hung Explorer holds the caller there, which [`Tray::new_within`]
+    /// bounds), and the presence is known when it returns.
+    pub fn new_background(
+        identity: &Identity,
+        icon: &Image,
+        wake: impl Fn() + Send + Sync + 'static,
+    ) -> io::Result<Tray> {
+        #[cfg(target_os = "linux")]
+        {
+            let inbox = Inbox::with_presence(Box::new(wake), Presence::Unknown);
+            Ok(Tray {
+                backend: sni::Item::open(identity, icon, inbox.clone(), sni::Bus::Session, false)?,
+                inbox,
+            })
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            Tray::new(identity, icon, wake)
+        }
     }
 
     /// [`Tray::new`] with the icon as a Windows icon handle instead of pixels. The tray copies
@@ -253,7 +353,8 @@ impl Tray {
         })
     }
 
-    /// Changes the icon.
+    /// Changes the icon. On Linux the tray is told on the tray's thread and this returns at
+    /// once; an error there is not reported (the next change tells again).
     pub fn set_icon(&mut self, icon: &Image) -> io::Result<()> {
         set_icon(&mut self.backend, icon)
     }
@@ -296,20 +397,32 @@ impl Tray {
     /// took neither the icon anew nor a change to it (the application's `wake` is called when
     /// it turns, either way), and true again when a later try worked: the next tooltip or
     /// icon the application sets, or the next restart of Explorer. An application may then
-    /// offer its window another way, or drop the tray and make a new one. Always true on
-    /// Linux, where the watcher's going away is not followed yet, and on macOS.
+    /// offer its window another way, or drop the tray and make a new one. On Linux it turns
+    /// false when the watcher goes away or a registration fails, and true when a later one
+    /// works (see the module's doc); false while a [`Tray::new_background`] waits for its first
+    /// answer. Always true on macOS. [`Tray::presence`] tells "not known yet" apart.
     pub fn is_shown(&self) -> bool {
         self.inbox.shown()
     }
 
+    /// Whether the system shows the icon, as far as the tray knows: the last answer it had.
+    /// [`Presence::Unknown`] only while a [`Tray::new_background`] waits for its first answer;
+    /// a tray made with [`Tray::new`] starts [`Presence::Shown`]. `wake` is called each time
+    /// it changes. Reading it waits for nothing.
+    pub fn presence(&self) -> Presence {
+        self.inbox.presence()
+    }
+
     /// Changes the tooltip: what the icon says when the pointer rests on it ("mdplay — Song").
+    /// On Linux it returns at once, as [`Tray::set_icon`] does.
     pub fn set_tooltip(&mut self, text: &str) -> io::Result<()> {
         set_tooltip(&mut self.backend, text)
     }
 
     /// Changes the menu the icon opens (a right click). An empty menu opens nothing. The items'
     /// `label` (with `&` for the access key), `hint`, `enabled`, `checked`, `checkable` and
-    /// `separator_before` are shown; their `icon` is not.
+    /// `separator_before` are shown; their `icon` is not. On Linux it returns at once, as
+    /// [`Tray::set_icon`] does.
     pub fn set_menu(&mut self, items: &[Item<u32>]) -> io::Result<()> {
         set_menu(&mut self.backend, items)
     }
@@ -338,7 +451,7 @@ fn open(
 ) -> io::Result<Backend> {
     // The bus calls carry their own limit.
     _ = timeout;
-    sni::Item::open(identity, icon, inbox)
+    sni::Item::open(identity, icon, inbox, sni::Bus::Session, true)
 }
 #[cfg(target_os = "macos")]
 fn open(

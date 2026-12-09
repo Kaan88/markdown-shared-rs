@@ -66,7 +66,7 @@
 //! Verified: the tests (`autostart/tests.rs`), the plans byte for byte for all three systems on
 //! every host, and files written, read, classified and removed in a folder of the test's own.
 //! Not verified by a test: the real registry, `launchctl` and a sign-in on any system (the tests
-//! touch none of them); see the feature note `docs/features/w12-autostart.md` for what was run.
+//! touch none of them); see the feature note `docs/features/w16-autostart.md` for what was run.
 
 use std::ffi::OsString;
 use std::fmt;

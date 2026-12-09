@@ -117,6 +117,7 @@ fn ids_count_up_and_tags_remember_the_last() {
         let mut n = Notifier {
             inbox: Arc::new(Inbox {
                 events: Mutex::new(Vec::new()),
+                availability: AtomicU8::new(Availability::Unknown.to_u8()),
                 wake: Box::new(|| {}),
             }),
             next: 1,
@@ -132,4 +133,45 @@ fn ids_count_up_and_tags_remember_the_last() {
         assert!(n.tags.is_empty());
         assert!(n.events().is_empty());
     }
+}
+
+#[test]
+fn the_availability_is_kept_and_each_change_wakes_once() {
+    use std::sync::atomic::AtomicUsize;
+    let calls = Arc::new(AtomicUsize::new(0));
+    let seen = calls.clone();
+    let inbox = Inbox {
+        events: Mutex::new(Vec::new()),
+        availability: AtomicU8::new(Availability::Unknown.to_u8()),
+        wake: Box::new(move || {
+            seen.fetch_add(1, Ordering::SeqCst);
+        }),
+    };
+    assert_eq!(inbox.availability(), Availability::Unknown);
+    inbox.set_availability(Availability::Unavailable);
+    inbox.set_availability(Availability::Unavailable);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    inbox.set_availability(Availability::Available);
+    assert_eq!(inbox.availability(), Availability::Available);
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    assert!(inbox.take().is_empty(), "a change is not an event");
+    for a in [
+        Availability::Unknown,
+        Availability::Available,
+        Availability::Unavailable,
+    ] {
+        assert_eq!(Availability::from_u8(a.to_u8()), a);
+    }
+}
+
+#[cfg(not(all(any(windows, target_os = "linux"), feature = "notify")))]
+#[test]
+fn without_a_backend_there_is_no_notifier_in_the_background_either() {
+    let identity = Identity {
+        name: "t",
+        app_id: "t",
+        icon: None,
+    };
+    let e = Notifier::new_background(&identity, || {}).err().unwrap();
+    assert_eq!(e.kind(), io::ErrorKind::Unsupported);
 }

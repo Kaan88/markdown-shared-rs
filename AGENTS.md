@@ -50,6 +50,10 @@ purpose and runs its own tests then. The other side of that: **an application th
 pin must still compile and behave as before without changing a line.** See "Compatibility".
 For work on both sides at once, an application uses a local `[patch]` to a checkout on disk.
 
+The applications' side of this is [docs/PORTING.md](docs/PORTING.md): how an application
+depends on these crates, the rules it keeps and what to use when. What reaches them when a pin
+moves is [docs/CHANGES.md](docs/CHANGES.md); keep it current ("Commits" below).
+
 The applications live in other repositories. Do not edit them from here, and do not edit other
 checkouts or worktrees of this repository than the one you were given.
 
@@ -72,9 +76,19 @@ cargo test --release -p mdshared-md-preview --features server
 cargo clippy --release -p mdshared-app --no-default-features --all-targets -- -D warnings
 ```
 
-Run all ten before you say a code change is done. CI's Linux job also runs two scripts first,
+Run all ten before you say a code change is done. The Linux job also checks the host's shadow
+(`--features host-shadow`, clippy and `host::` tests); run those after a change to `host` on
+Linux. CI's Linux job also runs three scripts, from the repository root:
 `bash .github/scripts/check-catalogue.sh` and `bash .github/scripts/check-unsafe.sh` (the
-`unsafe` rule below); run them from the repository root. It ends with the engine's hook tests
+`unsafe` rule below) first, and after the toolchain `bash .github/scripts/check-app-docs.sh`
+(it needs cargo and jq: every Cargo feature, with its crate, has a row in docs/PORTING.md's
+features table, and every `#[deprecated]` function, named by its whole path, one in
+docs/CHANGES.md's deprecations table). A pull request also runs `changes-entry`
+(`.github/workflows/changes-entry.yml`): a change to a crate's `src/`, `Cargo.toml` or
+`build.rs`, or to the workspace's root `Cargo.toml` (tests, benches, examples and Markdown
+aside), fails it unless it adds an entry to docs/CHANGES.md (rewording or deleting lines does
+not count) or its description says "No app-visible
+change". It ends with the engine's hook tests
 ([docs/CI.md](docs/CI.md)). Keep `host` without `a11y` for the host's
 non-accessibility build, and keep the preview server and no-defaults `mdshared-app` checks
 separate so the UI build cannot turn on `mdshared-app`'s default features. The Windows job also
@@ -202,6 +216,14 @@ the docs ends with what was run and what was not.
 - Body: what was added and how it behaves, then what was run and what was not. A new
   dependency is justified here.
 - Before merging, update the docs the change affects and check the pull request's docs list.
+- **A change an application can see gets a line in [docs/CHANGES.md](docs/CHANGES.md)**, at the
+  top, in the merge's pull request: a new public item or opt-in (and how to turn it on), a
+  deprecation (and its replacement), a change in what an application gets without doing
+  anything (pixels included), a new dependency or feature, or an action an application should
+  take when its pin passes the commit. Tag it as the file's head says. A change no application
+  can see (tests, CI, a refactor, docs) needs none; say "No app-visible change" in the pull
+  request's description then, which the `changes-entry` check reads. Applications learn of
+  changes only here.
   When merging `main` into a branch, check the "I want to ..." index and the sibling revision
   table for entries the merge made stale.
 - If you work in a sibling repository and change its toolkit pin or add or move a reusable
@@ -233,6 +255,8 @@ Windows is the first platform; Linux and macOS are supported and checked by CI.
 | [docs/CATALOGUE.md](docs/CATALOGUE.md) | **Update it with every module you add or extend**, including the "I want to ..." line for each need it meets. Replace any "not yet: ROADMAP \<id>" marker with the module. Name each crate by its Cargo package name in backticks. |
 | [What exists outside these crates](docs/CATALOGUE.md#what-exists-outside-these-crates) | Update the sibling revision table when an app moves its toolkit pin or adds or moves a reusable crate. |
 | [docs/NEW-MODULE.md](docs/NEW-MODULE.md) | The checklist for adding a module |
+| [docs/PORTING.md](docs/PORTING.md) | The guide for applications: depending on the crates, the rules they keep, what to use when, testing, moving the pin. Update it when a rule for applications or the recommended way to do something changes, and keep `crates/mdshared-ui/examples/app_skeleton.rs` its working start. |
+| [docs/CHANGES.md](docs/CHANGES.md) | What changed for applications, newest first: one line per pull request an application can see ("Commits") |
 | [docs/ROADMAP.md](docs/ROADMAP.md) | Claim an item before starting it. When it merges, mark the row done or remove it, and point each index line that sent readers to that item at the module instead. |
 | [docs/features/](docs/features/), indexed by [docs/FEATURES.md](docs/FEATURES.md) | One file per feature added since the applications began using the crates: design notes, API added, what was verified. A new feature is a new file, `docs/features/<slug>.md` (roadmap id first when it has one), plus one line in the index, which is sorted by file name. Do not append sections to FEATURES.md or to another feature's file |
 | [docs/ANIMATION.md](docs/ANIMATION.md) | The animation model and how an application wires it into its loop |

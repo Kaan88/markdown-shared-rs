@@ -16,6 +16,9 @@ pub(super) struct InputMethod {
     caret: Option<Rect>,
     allowed: Option<bool>,
     sent: Option<(Area, f32)>,
+    /// Device px from the surface's corner to the content's (the Linux shadow's margin, see
+    /// `margin`): the area is sent moved out by it. 0 everywhere else.
+    offset: i32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -48,6 +51,19 @@ impl Area {
             position: PhysicalPosition::new(x, y),
             size: PhysicalSize::new(w, h),
         })
+    }
+}
+
+impl Area {
+    /// The area moved right and down by `offset` device px, saturating.
+    fn moved(self, offset: i32) -> Self {
+        Self {
+            position: PhysicalPosition::new(
+                self.position.x.saturating_add(offset),
+                self.position.y.saturating_add(offset),
+            ),
+            size: self.size,
+        }
     }
 }
 
@@ -85,14 +101,29 @@ impl InputMethod {
         (permission, area)
     }
 
-    pub(super) fn sync(&mut self, window: &Window, scale: f32) {
-        let (permission, area) = self.changes(scale);
+    /// Sends winit what changed. `offset` is the margin between the surface and the content,
+    /// device px: the caret area is in content coordinates and winit's in surface coordinates.
+    /// A change of offset sends the area again.
+    pub(super) fn sync(&mut self, window: &Window, scale: f32, offset: u32) {
+        let (permission, area) = self.changes_at(scale, offset);
         if let Some(allowed) = permission {
             window.set_ime_allowed(allowed);
         }
         if let Some(area) = area {
             window.set_ime_cursor_area(area.position, area.size);
         }
+    }
+
+    /// [`changes`](Self::changes) in surface coordinates: the area moved out by `offset` device
+    /// px, and sent again when the offset changed.
+    fn changes_at(&mut self, scale: f32, offset: u32) -> (Option<bool>, Option<Area>) {
+        let offset = i32::try_from(offset).unwrap_or(i32::MAX);
+        if offset != self.offset {
+            self.offset = offset;
+            self.sent = None;
+        }
+        let (permission, area) = self.changes(scale);
+        (permission, area.map(|a| a.moved(offset)))
     }
 
     pub(super) fn event(&mut self, ime: Ime) -> Option<Event> {
@@ -126,6 +157,27 @@ mod composer_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_area_moves_out_by_the_shadow_margin_and_is_sent_again_when_it_changes() {
+        let mut ime = InputMethod::default();
+        ime.set_focus(Some(Rect::new(11.0, 7.0, 1.0, 13.0)));
+        let (_, area) = ime.changes_at(1.0, 0);
+        assert_eq!(area.unwrap().position, PhysicalPosition::new(11, 7));
+        assert_eq!(ime.changes_at(1.0, 0), (None, None));
+        // A margin came (restored from maximized): the same caret, sent again, moved out.
+        let (_, area) = ime.changes_at(1.0, 36);
+        let area = area.unwrap();
+        assert_eq!(area.position, PhysicalPosition::new(47, 43));
+        assert_eq!(area.size, PhysicalSize::new(1, 13));
+        assert_eq!(ime.changes_at(1.0, 36), (None, None));
+        // Absurd offsets saturate instead of wrapping.
+        let (_, area) = ime.changes_at(1.0, u32::MAX);
+        assert_eq!(
+            area.unwrap().position,
+            PhysicalPosition::new(i32::MAX, i32::MAX)
+        );
+    }
 
     #[test]
     fn an_application_that_does_not_opt_in_keeps_the_legacy_events() {

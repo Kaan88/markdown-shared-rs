@@ -344,6 +344,39 @@ impl Gate {
     }
 }
 
+/// Clears the margin of a `w` x `h` surface buffer (row-major, stride `w`) to alpha 0, fully
+/// transparent, and leaves every pixel of the content rectangle (`m` px in from every edge)
+/// untouched. What an X11 window that is maximized, tiled or fullscreen shows in its margin:
+/// there the margin stays (the window manager places the content by `_GTK_FRAME_EXTENTS`), but
+/// it lies over a neighbouring tile or the next monitor, where a shadow does not belong. A margin
+/// of 0, a surface with no content rectangle, or a buffer shorter than `w * h` is left alone.
+pub fn clear_margin(pixels: &mut [u32], w: u32, h: u32, m: u32) {
+    let (w, h, k) = (w as usize, h as usize, m as usize);
+    if k == 0 || w <= 2 * k || h <= 2 * k || pixels.len() < w * h {
+        return;
+    }
+    pixels[..k * w].fill(0);
+    pixels[(h - k) * w..w * h].fill(0);
+    for y in k..h - k {
+        let row = &mut pixels[y * w..(y + 1) * w];
+        row[..k].fill(0);
+        row[w - k..].fill(0);
+    }
+}
+
+/// Whether an X11 window manager has tiled a window, from what it put on the window:
+/// `states` is the window's `_NET_WM_STATE` (atoms), `vert` and `horz` the atoms
+/// `_NET_WM_STATE_MAXIMIZED_VERT` and `_NET_WM_STATE_MAXIMIZED_HORZ`, and `edges` the window's
+/// `_GTK_EDGE_CONSTRAINTS` when it has one. Tiled is maximized one way only (the EWMH way of a
+/// half-screen tile), or any edge marked tiled in the edge constraints (Mutter's way; the bits
+/// as GTK 3 reads them: 1, 4, 16 and 64 are the top, right, bottom and left edges tiled, the
+/// bits between them "resizable"). A window maximized both ways is not tiled here: it is
+/// maximized, which the caller reads from winit.
+pub fn tiled(states: &[u32], vert: u32, horz: u32, edges: Option<u32>) -> bool {
+    let (v, h) = (states.contains(&vert), states.contains(&horz));
+    v != h || edges.is_some_and(|e| e & 0x55 != 0)
+}
+
 /// Whether a pointer at surface position `(x, y)` (device px) lands on the window: inside the
 /// content rectangle grown by `band` px, which is what the winit patch sets as the input region.
 /// Outside, the click goes through to what is behind the window.
@@ -703,6 +736,53 @@ mod tests {
             "{corner:?}"
         );
         assert!(px.chunks(4).all(|c| c[3] == 255));
+    }
+
+    #[test]
+    fn clearing_the_margin_makes_it_transparent_and_leaves_the_content() {
+        let (w, h, m) = (200u32, 150u32, 36u32);
+        // Painted first, as a frame before the window was tiled would have it.
+        let p = Painter::new(1.0, true);
+        let mut buf = surface(w, h);
+        p.paint(&mut buf, w, h, m);
+        clear_margin(&mut buf, w, h, m);
+        for y in 0..h {
+            for x in 0..w {
+                let inside = x >= m && x < w - m && y >= m && y < h - m;
+                let v = buf[(y * w + x) as usize];
+                assert_eq!(v, if inside { CONTENT } else { 0 }, "({x},{y})");
+            }
+        }
+        // Nothing to clear, or no room: untouched, no panic.
+        for (w, h, m, len) in [
+            (100, 100, 0, 10_000),
+            (60, 60, 36, 3600),
+            (200, 200, 36, 10),
+        ] {
+            let mut b = vec![CONTENT; len];
+            clear_margin(&mut b, w, h, m);
+            assert!(b.iter().all(|&v| v == CONTENT));
+        }
+    }
+
+    #[test]
+    fn a_window_maximized_one_way_or_with_a_tiled_edge_is_tiled() {
+        let (vert, horz, above) = (301, 302, 303);
+        assert!(!tiled(&[], vert, horz, None));
+        assert!(!tiled(&[above], vert, horz, None));
+        assert!(tiled(&[vert], vert, horz, None), "a half-screen tile");
+        assert!(tiled(&[above, horz], vert, horz, None));
+        assert!(
+            !tiled(&[vert, horz], vert, horz, None),
+            "maximized, not tiled"
+        );
+        // Mutter's edge constraints: resizable on every edge is a free window ...
+        assert!(!tiled(&[], vert, horz, Some(0xAA)));
+        assert!(!tiled(&[], vert, horz, Some(0)));
+        // ... and any tiled edge is a tile.
+        for bit in [1, 4, 16, 64] {
+            assert!(tiled(&[], vert, horz, Some(bit | 0xAA)), "{bit}");
+        }
     }
 
     #[test]
