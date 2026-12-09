@@ -181,6 +181,7 @@ requests adding different features do not touch the same lines.
 - [selfupdate-unix-exchange.md](features/selfupdate-unix-exchange.md): Atomic Linux AppImage swaps and an opt-in requirement for atomic macOS bundle swaps
 - [settings-edit-menu-labels.md](features/settings-edit-menu-labels.md): Edit menu words for a settings form (`settings::Form::set_edit_labels`)
 - [settings-text-rows-mouse-editing.md](features/settings-text-rows-mouse-editing.md): Mouse editing in settings text rows
+- [settings-two-columns.md](features/settings-two-columns.md): Two balanced columns of cards on an inline settings page (`Form::with_two_columns`)
 - [shadow-scale-exact.md](features/shadow-scale-exact.md): Shadows at a scale below 1 are that share as dark, on light and dark alike (`gfx::set_shadow_scale`, `Painter::shadow_with`)
 - [single-instance-handover-review.md](features/single-instance-handover-review.md): Single-instance hand-over review (`mdshared-app`)
 - [snap-layouts-flyout.md](features/snap-layouts-flyout.md): The snap-layouts flyout on a hand-drawn maximize button (`snap`)

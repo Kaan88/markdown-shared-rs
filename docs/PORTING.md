@@ -411,7 +411,7 @@ index has the call to start from.
 | Routing the pointer to a popup first | `popup` | Rule 5 above. |
 | The command palette | `palette` | |
 | A search in the title row with results | `search` | |
-| A settings dialog or an inline settings page | `settings`, `settings::pages` | Described by rows of data. |
+| A settings dialog or an inline settings page | `settings`, `settings::pages` | Described by rows of data. For a wide inline page, add `with_two_columns()` and pass the combined width to `inline`. |
 | A modal sheet and its scrim | `overlay` (dialog pieces), `focus` scopes | |
 | Toasts, tooltips | `overlay` (bubbles, rich toasts), `tooltip` (timing), `anim::Stack` (a stack of toasts) | |
 | InfoBars | `infobar` | |

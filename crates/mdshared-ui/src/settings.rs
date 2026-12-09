@@ -20,7 +20,8 @@
 //! ([`Form::show_as_colour`], see `settings/colour_row.rs`).
 //!
 //! A form can also be drawn inline, as a page of the window with its groups in cards and no
-//! dialog around it ([`Form::inline`], see `settings/inline.rs`).
+//! dialog around it ([`Form::inline`], see `settings/inline.rs`). Add
+//! [`Form::with_two_columns`] to fit the cards in two columns on a wide page.
 //!
 //! All coordinates are logical px. No callbacks, no threads: every event returns an [`Outcome`].
 
@@ -53,7 +54,7 @@ mod trailing;
 
 pub use inline::{
     INLINE_CARD_RADIUS, INLINE_CHILD_INDENT, INLINE_COLUMN_W, INLINE_GROUP_GAP, INLINE_HEADING_GAP,
-    INLINE_ROW_PAD_X, INLINE_ROW_PAD_Y,
+    INLINE_ROW_PAD_X, INLINE_ROW_PAD_Y, INLINE_TWO_COLUMNS_MIN_W,
 };
 pub use pickers::{
     LAYOUT_PREVIEW_H, LayoutPreview, PICKER_GAP, SWATCH, SWATCH_GAP, THEME_CARD_H, THEME_CARD_W,
@@ -561,6 +562,7 @@ pub struct Form {
     draggable: Vec<u32>,
     /// Drawn inline in a column this wide ([`Form::inline`]); `None` the dialog.
     inline: Option<f32>,
+    inline_two_columns: bool,
     /// The ids of the rows drawn as children ([`Form::show_as_child`]).
     children: Vec<u32>,
     /// The groups' descriptions, by heading ([`Form::describe_group`]).
@@ -600,8 +602,9 @@ pub struct Form {
     looks: Vec<Look>,
     stops: Vec<Vec<f32>>,
     stops_text: Vec<String>,
-    /// Inline: the column, and each card's first and last row.
+    /// Inline: the first column, where the second starts in the rows, and each card's rows.
     column: Rect,
+    inline_split: Option<usize>,
     inline_cards: Vec<(usize, usize)>,
 }
 
@@ -655,6 +658,7 @@ impl Form {
             popup_escape: false,
             draggable: Vec::new(),
             inline: None,
+            inline_two_columns: false,
             children: Vec::new(),
             group_help: Vec::new(),
             pickers: Vec::new(),
@@ -680,6 +684,7 @@ impl Form {
             stops: Vec::new(),
             stops_text: Vec::new(),
             column: Rect::default(),
+            inline_split: None,
             inline_cards: Vec::new(),
         };
         f.set_rows(rows);
@@ -977,7 +982,7 @@ impl Form {
     /// Places the card in `window` (the whole window, logical px) and every row in the card, and
     /// returns the card. Called by [`draw`](Self::draw); events use the last placement. An
     /// inline form ([`inline`](Self::inline)) takes `window` as its page instead, places the rows
-    /// in its column, and returns `window`.
+    /// in one or two columns, and returns the page rectangle.
     pub fn layout(&mut self, p: &mut Painter, window: Rect) -> Rect {
         self.window = window;
         let groups = self.header_rows().len();
@@ -1345,13 +1350,13 @@ impl Form {
         if !self.body.contains(x, y) {
             return None;
         }
-        if self.inline.is_some() && !self.column.contains(x, y) {
+        if self.inline.is_some() && self.inline_split.is_none() && !self.column.contains(x, y) {
             // The page beside the column.
             return None;
         }
         for i in self.visible_rows.clone() {
             let r = self.row_rect(i);
-            if y < r.y || y >= r.bottom() {
+            if y < r.y || y >= r.bottom() || (self.inline_split.is_some() && !r.contains(x, y)) {
                 continue;
             }
             if self.is_inert(i) {
@@ -2154,7 +2159,9 @@ impl Form {
         self.pin = Some((c, to));
     }
 
-    /// The category the body shows at its top.
+    /// The category the body shows at its top. In two columns, uses the heading closest to the
+    /// top from above (within 8 logical px below it counts too), preferring the left on a tie.
+    /// An explicit jump keeps its category while the body stays at the jump's scroll offset.
     pub fn current_category(&self) -> usize {
         if let Some(page) = self.page.filter(|_| self.paged) {
             return page;
@@ -2171,6 +2178,15 @@ impl Form {
             return 0;
         }
         let heads = self.header_rows();
+        if self.inline_split.is_some() {
+            return heads
+                .iter()
+                .enumerate()
+                .map(|(c, &h)| (c, self.offs[h].0))
+                .filter(|&(_, y)| y <= self.scroll + 8.0)
+                .max_by(|(a, y), (b, z)| y.total_cmp(z).then_with(|| b.cmp(a)))
+                .map_or(0, |(c, _)| c);
+        }
         let mut cur = 0;
         for (c, &h) in heads.iter().enumerate() {
             if self.offs[h].0 <= self.scroll + 8.0 {
@@ -2202,6 +2218,9 @@ impl Form {
     ) {
         self.layout(p, window);
         if self.inline.is_some() {
+            if self.inline_two_columns && (self.column.w <= 0.0 || self.column.h <= 0.0) {
+                return;
+            }
             let old = p.clip(self.body);
             self.draw_inline_cards(p, pal);
             for i in 0..self.rows.len() {
@@ -2209,7 +2228,11 @@ impl Form {
                 if row.bottom() < self.body.y || row.y > self.body.bottom() {
                     continue;
                 }
+                let column_clip = self.inline_split.map(|_| p.clip(self.inline_column_of(i)));
                 self.draw_row(p, pal, i, row, caret_on, fx.as_deref_mut());
+                if let Some(column_clip) = column_clip {
+                    p.restore(column_clip);
+                }
             }
             p.restore(old);
             self.draw_bar(p, pal, fx.as_deref_mut());
@@ -2340,6 +2363,22 @@ impl Form {
         fx: Option<&mut motion::Fx<'_>>,
     ) {
         let combo_hc = self.combo_list_row().is_some() && self.high_contrast;
+        if self.is_inline()
+            && self.inline_two_columns
+            && let Some((i, _)) = &self.menu
+        {
+            let i = *i;
+            let (control, gap) = if self.is_combo(i) {
+                (self.control_rect(i), crate::combo::MENU_GAP)
+            } else if self.controls_of(i).is_some() {
+                (self.slot_rect(i, Slot::More), 4.0)
+            } else {
+                (self.control_rect(i), 4.0)
+            };
+            if let Some((_, menu)) = &mut self.menu {
+                menu.follow_control(control, gap);
+            }
+        }
         if let Some((row, menu)) = &mut self.menu {
             if combo_hc {
                 menu.set_high_contrast(true);

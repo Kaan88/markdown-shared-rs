@@ -15,6 +15,11 @@
 //! 30 px in, under the row it belongs to. Rows before the first heading are a card with no
 //! heading.
 //!
+//! With [`Form::with_two_columns`], the given width covers both columns. The groups stay in
+//! order, down the left and then down the right, and the columns scroll together. The form
+//! measures the groups at the current column width, then breaks between the two groups that
+//! leave the column heights closest. A narrow page uses the usual single column.
+//!
 //! Everything else is the form's: the same rows, keys, values and outcomes; only the geometry
 //! and the drawing are the page's. Escape closes an open dropdown and is otherwise
 //! [`Outcome::Unused`], a press outside the rectangle is nothing, and the keyboard's stops are
@@ -26,7 +31,7 @@
 //! Deliberately not here:
 //! - a hover fill on the rows (the page's cards have none; the controls show their own hover);
 //! - the category list (an application with a page has its own list of pages);
-//! - a width chosen by the form: the column is the caller's, held to the rectangle;
+//! - a page width chosen by the form: the caller's width is held to the rectangle;
 //! - bottom padding: the caller's rectangle sets where the page ends.
 
 use super::{Form, Row};
@@ -47,6 +52,13 @@ pub const INLINE_CHILD_INDENT: f32 = 30.0;
 pub const INLINE_ROW_PAD_X: f32 = 14.0;
 /// The room above and below a row's label (or its control, if that is taller).
 pub const INLINE_ROW_PAD_Y: f32 = 9.0;
+/// The least available width for two inline columns (two 420 px columns and a 22 px gap).
+pub const INLINE_TWO_COLUMNS_MIN_W: f32 = 862.0;
+
+const COLUMN_GAP: f32 = 22.0;
+const TWO_COLUMN_GROUP_GAP: f32 = 14.0;
+const TWO_COLUMN_ROW_PAD_Y: f32 = 4.0;
+const TWO_COLUMN_ROW_H: f32 = 38.0;
 
 /// The line of the heading, and that of its description.
 const HEADING_LINE: f32 = 19.0;
@@ -83,13 +95,28 @@ impl Form {
         self
     }
 
+    /// Fits an [inline form](Self::inline) into two equal columns. Pass the combined width
+    /// including the 22 logical px gutter to `inline`. The viewport can reduce it on every layout.
+    /// Below [`INLINE_TWO_COLUMNS_MIN_W`], or with fewer than two groups containing rows, the
+    /// form uses its usual single column. Rows before the first heading count as a group.
+    ///
+    /// A group stays together. The split minimizes the difference in column heights, including
+    /// the headings and the space between cards. On a tie the left column takes fewer groups.
+    /// Both columns share one scroll offset, and Tab follows the order the rows were given in.
+    /// This option has no effect on a dialog.
+    pub fn with_two_columns(mut self) -> Self {
+        self.inline_two_columns = true;
+        self.laid = false;
+        self
+    }
+
     /// Whether the form is drawn inline ([`inline`](Self::inline)).
     pub fn is_inline(&self) -> bool {
         self.inline.is_some()
     }
 
-    /// The column of an inline form as last laid out: the left part of the rectangle, as tall as
-    /// it. Empty for a dialog.
+    /// The first column of an inline form as last laid out, as tall as its viewport. This is
+    /// the left column when there are two. Empty for a dialog.
     pub fn column_rect(&self) -> Rect {
         self.column
     }
@@ -148,7 +175,7 @@ impl Form {
         let top = self.offs[first].0 - 1.0;
         let bottom = self.offs[last].0 + self.offs[last].1 + 1.0;
         Rect::new(
-            self.column.x,
+            self.inline_column_of(first).x,
             self.body.y + top - self.scroll,
             self.column.w,
             bottom - top,
@@ -175,7 +202,7 @@ impl Form {
 
     /// Row `i`'s height on the page: its heading block, or its label and control with the room
     /// around them, at least the dialog's row height.
-    fn inline_height(&self, i: usize) -> f32 {
+    fn inline_height(&self, i: usize, two_columns: bool) -> f32 {
         let row = &self.rows[i];
         if let Some(h) = self.picker_height(i) {
             return h;
@@ -200,16 +227,61 @@ impl Form {
         } else {
             super::ROW_H
         };
-        (2.0 * self.row_pad(help) + text.max(control)).max(least)
+        let (pad, least) = if two_columns {
+            (TWO_COLUMN_ROW_PAD_Y, least.max(TWO_COLUMN_ROW_H))
+        } else {
+            (INLINE_ROW_PAD_Y, least)
+        };
+        (2.0 * self.row_pad(help, pad) + text.max(control)).max(least)
     }
 
-    /// The inline form's layout: the page is `window`, the column its left part.
-    pub(super) fn layout_inline(&mut self, window: Rect) -> Rect {
+    /// Finds boundaries that leave at least one group's rows on each side. A heading with no
+    /// rows still takes up its usual space, but is never the only content in a column.
+    fn inline_split_candidates(&self) -> Vec<usize> {
+        let is_row = |r: &Row| !matches!(r, Row::Header(_));
+        let Some(first) = self.rows.iter().position(is_row) else {
+            return Vec::new();
+        };
+        let last = self.rows.iter().rposition(is_row).unwrap_or(first);
+        (first + 1..=last)
+            .filter(|&i| matches!(self.rows[i], Row::Header(_)))
+            .collect()
+    }
+
+    /// Places the inline page in the current viewport.
+    pub(super) fn layout_inline(&mut self, mut window: Rect) -> Rect {
+        if self.inline_two_columns
+            && (![
+                window.x,
+                window.y,
+                window.w,
+                window.h,
+                window.right(),
+                window.bottom(),
+            ]
+            .into_iter()
+            .all(f32::is_finite)
+                || window.w <= 0.0
+                || window.h <= 0.0)
+        {
+            window = Rect::default();
+        }
         let w = self
             .inline
             .unwrap_or(INLINE_COLUMN_W)
             .min(window.w)
             .max(0.0);
+        let candidates = if self.inline_two_columns && w >= INLINE_TWO_COLUMNS_MIN_W {
+            self.inline_split_candidates()
+        } else {
+            Vec::new()
+        };
+        let two_columns = !candidates.is_empty();
+        let (w, group_gap) = if two_columns {
+            ((w - COLUMN_GAP) / 2.0, TWO_COLUMN_GROUP_GAP)
+        } else {
+            (w, INLINE_GROUP_GAP)
+        };
         self.column = Rect::new(window.x, window.y, w, window.h);
         self.card = window;
         self.body = window;
@@ -224,7 +296,7 @@ impl Form {
         // The row before stood on the page outside a card (theme cards).
         let mut after_bare = false;
         for i in 0..self.rows.len() {
-            let h = self.inline_height(i);
+            let h = self.inline_height(i, two_columns);
             let header = matches!(self.rows[i], Row::Header(_));
             let bare = self.is_bare(i);
             if header || bare {
@@ -238,7 +310,7 @@ impl Form {
                     y += super::PICKER_GAP;
                 }
                 if header && i > 0 {
-                    y += INLINE_GROUP_GAP;
+                    y += group_gap;
                 }
             } else if open.is_none() {
                 open = Some(i);
@@ -255,7 +327,16 @@ impl Form {
             self.inline_cards.push((first, self.rows.len() - 1));
             y += 1.0;
         }
-        self.content = y;
+        self.inline_split = closest_split(&self.offs, y, group_gap, &candidates);
+        self.content = if let Some(i) = self.inline_split {
+            let start = self.offs[i].0;
+            for (top, _) in &mut self.offs[i..] {
+                *top -= start;
+            }
+            (start - group_gap).max(y - start)
+        } else {
+            y
+        };
         self.laid = true;
         self.scroll = self.scroll.clamp(0.0, self.max_scroll()).round();
         if let Some(c) = self.pending_jump.take() {
@@ -264,14 +345,24 @@ impl Form {
         self.card
     }
 
+    /// The viewport of the column that contains row `i`.
+    pub(super) fn inline_column_of(&self, i: usize) -> Rect {
+        let mut column = self.column;
+        if self.inline_split.is_some_and(|split| i >= split) {
+            column.x += column.w + COLUMN_GAP;
+        }
+        column
+    }
+
     /// Row `i` on the page: a heading across the column, any other row inside its card's edge.
     pub(super) fn inline_row_rect(&self, i: usize) -> Rect {
         let (y, h) = self.offs.get(i).copied().unwrap_or_default();
         let y = self.body.y + y - self.scroll;
+        let column = self.inline_column_of(i);
         match self.rows.get(i) {
-            Some(Row::Header(_)) => Rect::new(self.column.x, y, self.column.w, h),
-            _ if self.is_bare(i) => Rect::new(self.column.x, y, self.column.w, h),
-            _ => Rect::new(self.column.x + 1.0, y, (self.column.w - 2.0).max(0.0), h),
+            Some(Row::Header(_)) => Rect::new(column.x, y, column.w, h),
+            _ if self.is_bare(i) => Rect::new(column.x, y, column.w, h),
+            _ => Rect::new(column.x + 1.0, y, (column.w - 2.0).max(0.0), h),
         }
     }
 
@@ -308,10 +399,14 @@ impl Form {
         let Some(Row::Header(text)) = self.rows.get(i) else {
             return;
         };
-        let inset = self.heading_inset();
+        let (size, inset, description_size) = if self.inline_split.is_some() {
+            (13.5, self.heading_inset() + 2.0, 11.5)
+        } else {
+            (14.0, self.heading_inset(), 12.0)
+        };
         p.text(
             Face::Semibold,
-            14.0,
+            size,
             row.x + inset,
             row.y + HEADING_LINE / 2.0,
             text,
@@ -322,7 +417,7 @@ impl Form {
         if !d.is_empty() {
             p.text(
                 Face::Ui,
-                12.0,
+                description_size,
                 row.x + inset,
                 row.y + HEADING_LINE + DESCRIPTION_LINE / 2.0,
                 d,
@@ -331,4 +426,16 @@ impl Form {
             );
         }
     }
+}
+
+/// Tries each boundary in row order. In the measured run the gap before the right column's
+/// first heading belongs to neither column, so remove it from the left height.
+fn closest_split(offs: &[(f32, f32)], total: f32, gap: f32, candidates: &[usize]) -> Option<usize> {
+    candidates.iter().copied().min_by(|&a, &b| {
+        let difference = |i: usize| {
+            let top = offs[i].0;
+            ((top - gap) - (total - top)).abs()
+        };
+        difference(a).total_cmp(&difference(b))
+    })
 }

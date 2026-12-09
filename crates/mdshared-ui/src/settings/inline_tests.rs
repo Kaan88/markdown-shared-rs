@@ -4,12 +4,14 @@
 //!
 //! The sheet: `cargo test -p mdshared-ui settings_inline_sheet -- --ignored`, then open
 //! target/specimen/settings-inline.png and settings-inline-150.png.
+//! Run `cargo test -p mdshared-ui settings_two_column_sheet -- --ignored` for the Cleaning
+//! arrangement at both scales, in target/specimen/settings-two-columns*.png.
 
 use super::{
-    Form, INLINE_CHILD_INDENT, INLINE_COLUMN_W, INLINE_GROUP_GAP, INLINE_HEADING_GAP, Outcome, Row,
-    Value,
+    FieldSuffix, Form, INLINE_CHILD_INDENT, INLINE_COLUMN_W, INLINE_GROUP_GAP, INLINE_HEADING_GAP,
+    INLINE_TWO_COLUMNS_MIN_W, Outcome, Row, Style, Value,
 };
-use crate::gfx::{Gfx, Painter, Rect, Rgb};
+use crate::gfx::{Face, Gfx, Painter, Rect, Rgb};
 use crate::keys::{KeyName, Mods};
 use crate::theme::{DARK, LIGHT, Palette};
 use mdshared_text::Bitmap;
@@ -385,4 +387,409 @@ fn page_form() -> Form {
     f.describe_group("Colour", "Where the accent comes from");
     f.show_as_child(5);
     f
+}
+
+const WIDE: Rect = Rect::new(20.0, 10.0, 1042.0, 600.0);
+
+/// The one-column drawing at the start of this change, for the rows in `page()`.
+/// Freeze their offsets, card bounds, headings and dividers. The controls use the same
+/// row painter as the dialog and the new layout.
+fn original_inline_pixels(pal: &Palette, scale: f32) -> Bitmap {
+    let mut bmp = Bitmap::new(
+        ((PAGE.right() + 20.0) * scale) as u32,
+        ((PAGE.bottom() + 20.0) * scale) as u32,
+    );
+    bmp.clear(pal.page);
+    let mut gfx = Gfx::new();
+    let mut p = Painter::new(&mut bmp, &mut gfx, scale);
+    let mut f = page();
+    f.layout(&mut p, PAGE);
+    f.offs = vec![
+        (0.0, 25.0),
+        (26.0, 52.0),
+        (78.0, 38.0),
+        (116.0, 46.0),
+        (179.0, 43.0),
+        (223.0, 46.0),
+        (269.0, 46.0),
+        (332.0, 25.0),
+        (358.0, 46.0),
+    ];
+    f.column = Rect::new(PAGE.x, PAGE.y, 560.0, PAGE.h);
+    let fill = if pal.dark { pal.bar } else { pal.field };
+    let old = p.clip(PAGE);
+    for (top, h) in [(25.0, 138.0), (222.0, 94.0), (357.0, 48.0)] {
+        p.frame(
+            Rect::new(PAGE.x, PAGE.y + top, 560.0, h),
+            8.0,
+            fill,
+            pal.line,
+        );
+    }
+    for top in [78.0, 116.0, 269.0] {
+        p.fill(
+            Rect::new(PAGE.x + 1.0, PAGE.y + top - 1.0, 558.0, 1.0),
+            pal.line,
+        );
+    }
+    for (i, &(top, h)) in f.offs.clone().iter().enumerate() {
+        if let Row::Header(text) = &f.rows[i] {
+            p.text(
+                Face::Semibold,
+                14.0,
+                PAGE.x,
+                PAGE.y + top + 9.5,
+                text,
+                pal.text,
+                560.0,
+            );
+            if i == 4 {
+                p.text(
+                    Face::Ui,
+                    12.0,
+                    PAGE.x,
+                    PAGE.y + top + 28.0,
+                    "Where the accent comes from",
+                    pal.muted,
+                    560.0,
+                );
+            }
+        } else {
+            let row = Rect::new(PAGE.x + 1.0, PAGE.y + top, 558.0, h);
+            assert_eq!(f.rect_of_row(i), row);
+            f.draw_row(&mut p, pal, i, row, false, None);
+        }
+    }
+    p.restore(old);
+    bmp
+}
+
+#[test]
+fn inline_without_two_columns_and_the_narrow_fallback_keep_the_original_pixels() {
+    for pal in [&LIGHT, &DARK] {
+        for scale in [1.0, 1.5] {
+            let old = original_inline_pixels(pal, scale);
+            for mut f in [page(), page().with_two_columns()] {
+                let actual = drawn(&mut f, pal, pal.page, scale, PAGE);
+                assert_eq!(actual.pixels, old.pixels);
+            }
+        }
+    }
+}
+
+fn toggle_groups(counts: &[usize]) -> Form {
+    let mut rows = Vec::new();
+    let mut id = 0;
+    for (i, &count) in counts.iter().enumerate() {
+        rows.push(Row::header(format!("Group {i}")));
+        for _ in 0..count {
+            id += 1;
+            rows.push(Row::toggle(id, format!("Option {id}"), false));
+        }
+    }
+    Form::new("", rows).inline(WIDE.w).with_two_columns()
+}
+
+#[test]
+fn the_split_matches_summing_each_column_from_scratch_at_every_boundary() {
+    let mut bitmap = Bitmap::new(1, 1);
+    let mut gfx = Gfx::new();
+    let mut painter = Painter::new(&mut bitmap, &mut gfx, 1.0);
+    let mut seed = 923_007u32;
+    let mut inputs = vec![vec![1, 1, 1], vec![5, 1, 1, 1], vec![1, 1, 1, 5]];
+    for n in 2..=10 {
+        for _ in 0..10 {
+            inputs.push(
+                (0..n)
+                    .map(|_| {
+                        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                        ((seed >> 16) as usize % 10) + 1
+                    })
+                    .collect(),
+            );
+        }
+    }
+    for counts in inputs {
+        let height = |column: &[usize]| -> usize {
+            column.iter().map(|n| 25 + 2 + n * 38).sum::<usize>() + (column.len() - 1) * 14
+        };
+        let (expected, content) = (1..counts.len())
+            .map(|at| {
+                let left = height(&counts[..at]);
+                let right = height(&counts[at..]);
+                (left.abs_diff(right), at, left.max(right))
+            })
+            .min()
+            .map(|(_, at, content)| (at, content))
+            .unwrap();
+        let mut f = toggle_groups(&counts);
+        f.layout(&mut painter, WIDE);
+        for g in 0..counts.len() {
+            let card = f.group_rect(g);
+            let x = if g < expected { WIDE.x } else { WIDE.x + 532.0 };
+            assert_eq!((card.x, card.w), (x, 510.0), "{counts:?}");
+        }
+        assert_eq!(f.group_rect(expected).y, f.group_rect(0).y);
+        assert_eq!(f.content, content as f32, "{counts:?}");
+    }
+}
+
+#[test]
+fn both_columns_keep_their_hits_and_tab_order_when_rows_share_a_height() {
+    let mut f = toggle_groups(&[2, 2, 2, 2]);
+    f.set_disabled(3, Some("Unavailable".into()));
+    laid(&mut f, WIDE);
+    let left = f.control_rect(1);
+    let right = f.control_rect(7);
+    assert_eq!(left.y, right.y);
+    assert!(left.right() < right.x);
+    let mods = Mods::default();
+    let gutter_x = f.column_rect().right() + 11.0;
+    assert_eq!(f.press(gutter_x, right.cy(), mods, 1), Outcome::None);
+    assert_eq!(f.release(gutter_x, right.cy()), Outcome::None);
+
+    for (i, r, id) in [(1, left, 1), (7, right, 5)] {
+        assert!(f.rect_of_row(i).contains(r.cx(), r.cy()));
+        f.press(r.cx(), r.cy(), mods, 1);
+        assert_eq!(
+            f.release(r.cx(), r.cy()),
+            Outcome::Changed {
+                id,
+                value: Value::Bool(true)
+            }
+        );
+    }
+    assert_eq!(f.focus_id(), Some(5));
+    let back = Mods {
+        shift: true,
+        ..mods
+    };
+    assert_eq!(f.key(&KeyName::Tab, back, None), Outcome::Redraw);
+    assert_eq!(f.focus_id(), Some(5));
+    for id in [4, 2, 1] {
+        assert_eq!(f.key(&KeyName::Tab, back, None), Outcome::Redraw);
+        assert_eq!(f.focus_id(), Some(id));
+    }
+    assert_eq!(f.key(&KeyName::Tab, back, None), Outcome::Unused);
+    for id in [2, 4, 5, 6, 7, 8] {
+        assert_eq!(f.key(&KeyName::Tab, mods, None), Outcome::Redraw);
+        assert_eq!(f.focus_id(), Some(id));
+    }
+    assert_eq!(f.key(&KeyName::Tab, mods, None), Outcome::Unused);
+    let disabled = f.control_rect(4);
+    assert_eq!(
+        f.press(disabled.cx(), disabled.cy(), mods, 1),
+        Outcome::None
+    );
+    assert_eq!(f.release(disabled.cx(), disabled.cy()), Outcome::None);
+}
+
+#[test]
+fn a_resize_switches_at_the_minimum_using_both_width_limits() {
+    let mut f = toggle_groups(&[1, 1]);
+    let mut narrow = Rect {
+        w: INLINE_TWO_COLUMNS_MIN_W - 1.0,
+        ..WIDE
+    };
+    laid(&mut f, narrow);
+    assert_eq!(f.group_rect(1).x, WIDE.x);
+    narrow.w += 1.0;
+    laid(&mut f, narrow);
+    assert_eq!(f.column_rect().w, 420.0);
+    assert_eq!(f.group_rect(1).x, WIDE.x + 442.0);
+    assert_eq!(f.group_rect(1).right(), narrow.right());
+    let mut capped = f.inline(INLINE_TWO_COLUMNS_MIN_W - 1.0);
+    laid(&mut capped, WIDE);
+    assert_eq!(capped.group_rect(1).x, WIDE.x);
+}
+
+#[test]
+fn wheel_and_keyboard_scroll_both_columns_through_the_taller_one() {
+    let mut f = toggle_groups(&[5, 4]);
+    let short = Rect { h: 100.0, ..WIDE };
+    laid(&mut f, short);
+    let (left, right) = (f.group_rect(0), f.group_rect(1));
+    assert_eq!(f.current_category(), 0);
+    f.jump_to_category(1);
+    assert_eq!(f.current_category(), 1);
+    assert!(f.wheel(right.cx(), short.cy(), 999.0));
+    assert_eq!(f.scroll(), left.bottom() - short.bottom());
+    assert_eq!(f.group_rect(0).bottom(), short.bottom());
+    assert_eq!(f.group_rect(1).y, right.y - f.scroll());
+    assert_eq!(f.current_category(), 0);
+    f.key(&KeyName::Down, Mods::default(), None);
+    assert_eq!(f.focus_id(), Some(2));
+    assert!(short.contains(f.control_rect(2).cx(), f.control_rect(2).cy()));
+    for _ in 0..4 {
+        f.key(&KeyName::Tab, Mods::default(), None);
+    }
+    assert_eq!(f.focus_id(), Some(6));
+    assert!(short.contains(f.control_rect(7).cx(), f.control_rect(7).cy()));
+    assert_eq!(f.scroll(), 0.0);
+}
+
+#[test]
+fn a_combo_filters_in_the_right_column_and_moves_with_its_field_on_resize() {
+    let mut f = Form::new(
+        "",
+        vec![
+            Row::header("Left"),
+            Row::toggle(1, "Enabled", true),
+            Row::header("Right"),
+            Row::text(2, "Model", ""),
+        ],
+    )
+    .inline(WIDE.w)
+    .with_two_columns();
+    f.show_as_combo(2, [("Alpha", ""), ("Beta", "")]);
+    laid(&mut f, WIDE);
+    let mods = Mods::default();
+    assert_eq!(f.key(&KeyName::Tab, mods, None), Outcome::Redraw);
+    assert_eq!(f.key(&KeyName::Tab, mods, None), Outcome::Redraw);
+    assert_eq!(f.focus_id(), Some(2));
+    f.key(&KeyName::Char('B'), mods, Some("B"));
+    laid(&mut f, WIDE);
+    let (_, menu) = f.menu.as_ref().unwrap();
+    assert_eq!(menu.items.len(), 1);
+    let old = menu.rect();
+    assert!(old.x >= f.group_rect(1).x);
+    laid(&mut f, Rect { w: 800.0, ..WIDE });
+    let (_, menu) = f.menu.as_ref().unwrap();
+    assert!(menu.rect().x < old.x);
+    assert_eq!(menu.items.len(), 1);
+    let item = menu.row_rect(0);
+    f.press(item.cx(), item.cy(), mods, 1);
+    assert_eq!(
+        f.release(item.cx(), item.cy()),
+        Outcome::Changed {
+            id: 2,
+            value: Value::Text("Beta".into())
+        }
+    );
+}
+
+#[test]
+fn invalid_viewports_draw_nothing_and_empty_groups_do_not_make_an_empty_column() {
+    let mut f = toggle_groups(&[1, 1]);
+    let mut bmp = Bitmap::new(100, 100);
+    bmp.clear(LIGHT.page);
+    let before = bmp.pixels.clone();
+    let mut gfx = Gfx::new();
+    for w in [f32::NAN, f32::INFINITY, -30.0, 0.0] {
+        let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
+        f.draw(&mut p, &LIGHT, Rect::new(0.0, 0.0, w, 100.0), false);
+        assert_eq!(f.press(10.0, 10.0, Mods::default(), 1), Outcome::None);
+        assert_eq!(bmp.pixels, before);
+    }
+    for counts in [&[][..], &[0], &[0, 0], &[1], &[0, 1, 0]] {
+        let mut f = toggle_groups(counts);
+        laid(&mut f, WIDE);
+        assert_eq!(f.column_rect(), WIDE);
+        assert_eq!(f.group_rect(0).w, if counts == [1] { WIDE.w } else { 0.0 });
+    }
+    let mut f = toggle_groups(&[0, 1, 0, 1, 0]);
+    laid(&mut f, WIDE);
+    assert_eq!(f.group_rect(1).x, WIDE.x);
+    assert_eq!(f.group_rect(3).x, WIDE.x + 532.0);
+}
+
+fn cleaning() -> Form {
+    Form::new(
+        "",
+        vec![
+            Row::header("Cleanup choices"),
+            Row::toggle(
+                1,
+                "Send my own files to the Recycle Bin instead of deleting them",
+                true,
+            ),
+            Row::toggle(2, "Open Cleaners with my usual ticks", true),
+            Row::number(3, "Old scan warning after", 60, 1, 240).unit("minutes"),
+            Row::header("Keep list"),
+            Row::action(4, "Keep during cleanup", "Manage…"),
+            Row::header("Privacy and backups"),
+            Row::toggle(5, "Show privacy cleaners", false)
+                .help("Cookies, history and Explorer’s recent lists. Never ticked for you."),
+            Row::action(6, "Registry backups", "Open backup folder"),
+            Row::header("Advisor rules"),
+            Row::text(7, "Uninstaller", "").placeholder("Path to an .exe (optional)"),
+            Row::number(8, "Smallest finding listed", 100, 1, 999).unit("MiB"),
+            Row::number(9, "Smallest cleaner part listed", 512, 1, 999).unit("KiB"),
+            Row::number(10, "“Not now” hides a finding for", 30, 1, 365).unit("days"),
+            Row::header("Idle applications and projects"),
+            Row::number(11, "A project counts as idle after", 90, 1, 365).unit("days"),
+            Row::number(12, "An application counts as unused after", 180, 1, 365).unit("days"),
+            Row::number(13, "A leftover needs no change for", 30, 1, 365).unit("days"),
+            Row::number(14, "A leftover’s smallest size", 50, 1, 999).unit("MiB"),
+            Row::header("Duplicates"),
+            Row::number(15, "Smallest file", 1, 1, 999).unit("MiB"),
+            Row::number(16, "How much to read", 50, 1, 999).unit("GiB"),
+        ],
+    )
+    .inline(WIDE.w)
+    .with_two_columns()
+}
+
+/// The Cleaning screen's six groups and 16 settings, using toolkit controls in each card.
+#[test]
+#[ignore]
+fn settings_two_column_sheet() {
+    let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/specimen");
+    std::fs::create_dir_all(&out).unwrap();
+    for (tone, pal) in [("light", &LIGHT), ("dark", &DARK)] {
+        for (scale, suffix) in [(1.0, ""), (1.5, "-150")] {
+            let mut f = cleaning().style(Style {
+                row_pad_y_help: Some(16.0),
+                ..Style::CLASSIC
+            });
+            f.describe_action(4, "Add and Remove take effect at once, without Save.");
+            f.describe_action(6, "Explorer recent lists · 2 Dec 2026 · 41 values");
+            f.show_with_suffix(7, FieldSuffix::new().button("Browse…"));
+            let area = Rect::new(20.0, 20.0, WIDE.w, 514.0);
+            let mut bmp = drawn(&mut f, pal, pal.page, scale, area);
+            let left = f.group_rect(0);
+            let right = f.group_rect(3);
+            assert_eq!(left.y, right.y);
+            assert_eq!(right.x - left.right(), 22.0);
+            for (g, x) in [
+                (0, left.x),
+                (1, left.x),
+                (2, left.x),
+                (3, right.x),
+                (4, right.x),
+                (5, right.x),
+            ] {
+                assert_eq!(f.group_rect(g).x, x);
+                assert_eq!(f.group_rect(g).w, 510.0);
+            }
+            let difference = (f.group_rect(2).bottom() - f.group_rect(5).bottom()).abs();
+            assert!(difference <= f.group_rect(5).h);
+            assert_eq!(f.max_scroll(), 0.0);
+            let mut gfx = Gfx::new();
+            let mut p = Painter::new(&mut bmp, &mut gfx, scale);
+            for (i, row) in f
+                .rows()
+                .iter()
+                .enumerate()
+                .filter(|(_, r)| r.id().is_some())
+            {
+                let label_x = f.inline_label_x(i, f.rect_of_row(i));
+                let room = f.control_rect(i).x - label_x - 12.0;
+                assert!(
+                    p.measure(Face::Ui, 13.5, row.label()) <= room,
+                    "{}",
+                    row.label()
+                );
+                assert!(
+                    p.measure(Face::Ui, 11.5, f.help_of(i)) <= room,
+                    "{}",
+                    f.help_of(i)
+                );
+            }
+            let x = left.right() + 11.0;
+            assert_eq!(pixel(&bmp, x, left.cy(), scale), pal.page);
+            bmp.write_png(&out.join(format!("settings-two-columns-{tone}{suffix}.png")))
+                .unwrap();
+        }
+    }
 }
