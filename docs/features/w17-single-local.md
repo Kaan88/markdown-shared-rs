@@ -41,18 +41,18 @@ the wake it shows the window (it may be hidden to the tray), unminimises it and 
 
 - **The folder.** Linux: `$XDG_RUNTIME_DIR/mdshared-single` when that variable is absolute and
   names a folder of this user's with no permission for others, else
-  `/tmp/mdshared-single-<uid>`. macOS: `~/Library/Caches/mdshared-single`, else (no `$HOME`,
-  no `~/Library`, or a home so long that the longest socket path would not fit, all decided
-  before any lock is taken so every launch meets in the same folder; `~/Library/Caches` is
-  made when missing) a private `$TMPDIR/mdshared-single`, else an error. A home without
-  `flock` is an error too, not a reason to go elsewhere: macOS deletes files in `$TMPDIR` unused for three days, which
-  would take a long-running first instance's lock and let a later launch be first too. A
-  guard renews its lock's times (opening it by name, never sharing the guard's file, whose
-  `flock` a copy would keep) and its socket's change time every hour, for `/tmp` and that
-  fallback; its drop removes the socket only if it is the file it bound. Made with mode 0700
-  and used only when it is a real folder (`symlink_metadata`: not a link), owned by this user, and mode
-  `& 0o077 == 0`; otherwise `PermissionDenied`, and the application decides. A squatter who
-  made `/tmp/mdshared-single-<uid>` first makes every launch get that error: refused, not used.
+  `/tmp/mdshared-single-<uid>`. macOS: `~/Library/Caches/mdshared-single`, else (no `$HOME`, no
+  `~/Library`, or a home so long that the longest socket path would not fit, all decided before
+  any lock is taken so every launch meets in the same folder; `~/Library/Caches` is made when
+  missing) a private `$TMPDIR/mdshared-single`, else an error: macOS deletes files in `$TMPDIR`
+  unused for three days, which would take a long-running first instance's lock and let a later
+  launch be first too. A home without `flock` is an error, not a reason to go elsewhere. A guard
+  renews its lock's times (opening it by name, never sharing the guard's file, whose `flock` a
+  copy would keep) and its socket's change time every hour, for `/tmp` and that fallback; its
+  drop removes the socket only if it is the file it bound. Made with mode 0700 and used only
+  when it is a real folder (`symlink_metadata`: not a link), owned by this user, and mode `&
+  0o077 == 0`; otherwise `PermissionDenied`, and the application decides. A squatter who made
+  `/tmp/mdshared-single-<uid>` first makes every launch get that error: refused, not used.
 - **The lock.** `File::try_lock` (std's `flock`) on `<app id>.lock`, opened with `O_NOFOLLOW`
   and mode 0600, as mdmail's `unix_instance.rs` does. It goes away with the process, however
   it ended. It is an open file description's lock, so two acquisitions inside one test process

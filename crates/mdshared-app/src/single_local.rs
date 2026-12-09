@@ -43,7 +43,8 @@
 //! [`runtime_dir`] is `$XDG_RUNTIME_DIR/mdshared-single` on Linux when that variable names a
 //! folder of this user's that no one else may enter, else `/tmp/mdshared-single-<uid>`; on macOS
 //! `~/Library/Caches/mdshared-single` (when `~/Library` is there and the longest socket path
-//! fits), else `$TMPDIR/mdshared-single`. macOS deletes files in
+//! fits; `~/Library/Caches` is made when missing), else `$TMPDIR/mdshared-single` when the
+//! path fits there, else `NotFound`. macOS deletes files in
 //! `$TMPDIR` unused for three days and systemd-tmpfiles ages `/tmp`, so a [`Guard`] renews its
 //! lock's times and its socket's change time every hour, and a drop removes the socket only if
 //! it is still the file the guard bound. The folder is made with mode 0700, and used only when
@@ -203,8 +204,12 @@ pub fn runtime_dir() -> io::Result<PathBuf> {
     .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no folder for the socket"))?;
     // The choice went by `~/Library`, so a `~/Library/Caches` not made yet is made here (as any
     // application would): a launch before it existed and one after meet in the same folder.
-    if let Some(caches) = base.parent().filter(|p| p.ends_with("Library/Caches")) {
-        match std::fs::create_dir(caches) {
+    // Mode 0700, as macOS makes it.
+    if let Some(caches) = base
+        .parent()
+        .filter(|p| cfg!(target_os = "macos") && p.ends_with("Library/Caches"))
+    {
+        match DirBuilder::new().mode(0o700).create(caches) {
             Err(e) if e.kind() != io::ErrorKind::AlreadyExists => return Err(e),
             _ => {}
         }
@@ -217,9 +222,9 @@ pub fn runtime_dir() -> io::Result<PathBuf> {
 const MACOS_SOCKET_PATH: usize = 103;
 
 /// [`runtime_dir`]'s choice, with the variables `var` gives, `private` saying whether a base
-/// folder is this user's alone, and `is_dir` whether a folder is there (`~/Library`). Pure apart from what
-/// those look at. The choice is made before any lock is taken, from things that stay as they
-/// are between launches, so every launch of a user meets in the same folder.
+/// folder is this user's alone, and `is_dir` whether a folder (`~/Library`) is there. Pure
+/// apart from what those look at. The choice is made before any lock is taken, from things
+/// that stay as they are between launches, so every launch of a user meets in the same folder.
 fn runtime_base(
     var: impl Fn(&str) -> Option<OsString>,
     private: impl Fn(&Path) -> bool,
