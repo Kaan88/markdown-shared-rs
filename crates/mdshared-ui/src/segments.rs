@@ -14,16 +14,27 @@
 //! of the bar's functions ([`bar_width_with`], [`selector_rects_with`], [`draw_selector_with`],
 //! [`draw_selector_animated_with`]). The `&str` forms are those forms over options without one.
 //!
-//! Deliberately not here: the chosen value itself, the pointer and key events, the focus ring and
-//! the accessibility nodes. The caller keeps the selection, passes the keys through
-//! [`selector_key`], and asks [`selector_rects`] for one rectangle per option, which is what a
-//! tab item will need.
+//! [`draw_segments_underline`] gives a tab strip a sliding underline (with
+//! [`draw_segments_underline_animated`]), count pills and a keyboard focus ring. Its tabs are
+//! spaced apart and use [`underline_rects`] for their hit rectangles.
+//!
+//! Deliberately not here: the chosen value itself, the pointer and key events, and the
+//! accessibility nodes. The caller keeps the selection, handles the keys, and gives the
+//! accessibility layer one rectangle per option.
 
 use crate::anim::{Animator, AsId, Id, fluent};
 use crate::cover::contrast;
 use crate::gfx::{Face, Painter, Rect, Rgb, mix};
 use crate::keys::KeyName;
 use crate::theme::Palette;
+use std::borrow::Cow;
+
+#[path = "segments_underline.rs"]
+mod underline;
+pub use underline::{
+    UNDERLINE_H, UnderlineState, draw_segments_underline, draw_segments_underline_animated,
+    underline_rects, underline_width,
+};
 
 /// The height a switch wants, and what each side of a label keeps inside its own segment.
 pub const SEGMENT_H: f32 = 28.0;
@@ -59,21 +70,29 @@ const COUNT_CONTRAST: f32 = 4.5;
 /// to the accessibility layer as the tab's name and [`Segment::count_text`] as its description
 /// (see `a11y::tab`), so a reader says "Apps" and then "27" and not one string.
 ///
-/// The count is never capped: 100 000 shows as "100,000", not "99+" as a small badge does. Its
-/// figures are not tabular (the painter has no OpenType features); the option keeps room for
-/// every digit of the count at the width of the widest digit of the face, so the bar's width is
-/// a function of the count's number of digits and changes only when that does (9 to 10, not 11
-/// to 12). The fields are private; build one with [`Segment::new`] or `Segment::from(label)`.
+/// The count is never capped: 100 000 shows as "100,000". In the filled selector the option
+/// reserves the width of the widest digit for each digit of the count, so the bar's width
+/// changes with the number of digits. The underline look measures the pill's own text.
+/// Build an option with [`Segment::new`] or `Segment::from(label)`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Segment<'a> {
     label: &'a str,
     count: Option<u64>,
+    pill: Option<&'a str>,
+    icon: Option<&'a str>,
+    disabled: bool,
 }
 
 impl<'a> Segment<'a> {
     /// An option with this label and no count.
     pub fn new(label: &'a str) -> Self {
-        Segment { label, count: None }
+        Segment {
+            label,
+            count: None,
+            pill: None,
+            icon: None,
+            disabled: false,
+        }
     }
 
     /// The same option showing `n` after its label.
@@ -98,6 +117,41 @@ impl<'a> Segment<'a> {
     /// application to give as the tab's description. `None` without a count.
     pub fn count_text(&self) -> Option<String> {
         self.count.map(mdshared_app::fmt::count)
+    }
+
+    /// Shows this short text in an underline tab's pill. Empty text clears the override,
+    /// so a supplied number is shown again. The filled selector still uses [`Self::count`].
+    pub fn with_pill(mut self, text: &'a str) -> Self {
+        self.pill = Some(text).filter(|s| !s.is_empty());
+        self
+    }
+
+    /// The underline tab's pill text, including the full formatted number when a number was
+    /// supplied with [`Self::with_count`]. An application can give this to its tab's reader as
+    /// the description. `None` means the tab has no pill.
+    pub fn pill_text(&self) -> Option<Cow<'a, str>> {
+        self.pill
+            .map(Cow::Borrowed)
+            .or_else(|| self.count_text().map(Cow::Owned))
+    }
+
+    /// Draws a leading icon in the underline look. Give it a glyph from [`crate::glyph`].
+    /// An empty glyph clears the icon.
+    pub fn with_icon(mut self, glyph: &'a str) -> Self {
+        self.icon = Some(glyph).filter(|s| !s.is_empty());
+        self
+    }
+
+    /// Gives an underline tab the disabled look. It keeps its rectangle so the caller can
+    /// report it to accessibility; use [`Self::is_disabled`] when routing pointer and keys.
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
+    /// Whether this tab is disabled in the underline look.
+    pub fn is_disabled(&self) -> bool {
+        self.disabled
     }
 }
 

@@ -178,6 +178,7 @@ requests adding different features do not touch the same lines.
 - [row-controls-more-menu.md](features/row-controls-more-menu.md): The settings row's overflow button with full menu items (checks, separators, danger, disabled) or a press only reported for the application's own menu
 - [runs-undo-confine-2.md](features/runs-undo-confine-2.md): Undo reads and removes a file through one handle, writes an unsigned record through the held library, pins the library where its path says, and asks a bin what it can give back (review C7 to C10)
 - [scroll-shift-by.md](features/scroll-shift-by.md) covers correcting a `SmoothScroll` offset during a glide.
+- [segments-underline.md](features/segments-underline.md) describes the underline tab row with sliding selection and optional count pills (`segments`).
 - [selfupdate-unix-exchange.md](features/selfupdate-unix-exchange.md): Atomic Linux AppImage swaps and an opt-in requirement for atomic macOS bundle swaps
 - [settings-edit-menu-labels.md](features/settings-edit-menu-labels.md): Edit menu words for a settings form (`settings::Form::set_edit_labels`)
 - [settings-text-rows-mouse-editing.md](features/settings-text-rows-mouse-editing.md): Mouse editing in settings text rows
