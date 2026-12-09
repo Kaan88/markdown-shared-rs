@@ -21,6 +21,7 @@ use swash::{CacheKey, FontRef};
 #[cfg(windows)]
 mod directwrite;
 mod experiment;
+mod icon_face;
 mod native;
 mod vertical;
 #[doc(hidden)]
@@ -242,6 +243,7 @@ impl CacheStats {
 pub struct TextEngine {
     scaler: ScaleContext,
     vertical: Vertical,
+    system_icons: icon_face::SystemIcons,
     fonts: HashMap<(u64, u32), (FontData, u32, CacheKey)>,
     map: GlyphMap,
     tick: u64,
@@ -268,6 +270,7 @@ impl TextEngine {
         TextEngine {
             scaler: ScaleContext::new(),
             vertical: Vertical::default(),
+            system_icons: icon_face::SystemIcons::default(),
             fonts: HashMap::new(),
             map: GlyphMap::default(),
             tick: 0,
@@ -360,12 +363,14 @@ impl TextEngine {
         self.clear_glyphs();
     }
 
-    /// Empties the glyph cache and gives its memory back, for a window that will not be drawn
-    /// for a while. The next draw rasterizes what it needs again and draws the same pixels.
+    /// Empties the glyph and system icon mask caches and gives their memory back, for a window
+    /// that will not be drawn for a while. The next draw rasterizes what it needs again and draws
+    /// the same pixels.
     /// [`CacheStats::bytes`] and [`CacheStats::entries`] go to zero; the counts of hits, misses
     /// and evictions and the peak stay.
     pub fn clear_cache(&mut self) {
         self.map = GlyphMap::default();
+        self.system_icons.clear_masks();
         self.stats.bytes = 0;
         self.stats.entries = 0;
     }

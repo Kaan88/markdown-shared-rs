@@ -14,6 +14,7 @@ use std::rc::Rc;
 mod covered;
 mod fixed;
 mod hatch;
+mod icon_face;
 mod ink;
 #[cfg(test)]
 pub(crate) use covered::{BANDS_LEFT_OUT, WHOLE_SHADOW};
