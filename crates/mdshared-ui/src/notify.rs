@@ -34,10 +34,12 @@
 //! [`Notifier::new_background`] does not wait at all, and the availability is
 //! [`Availability::Unknown`] until the server answered. Dropping the [`Notifier`] waits for the
 //! calls asked before it to be made (at most five seconds, when the server does not answer), so
-//! a notification shown or closed just before the application quits is not lost. A tagged
-//! notification whose replacement the server did not take stays on the screen under the
-//! replacement's [`Id`]: the next one with the tag replaces it, and closing that [`Id`] closes
-//! it.
+//! a notification shown or closed just before the application quits is not lost; with nothing
+//! left to make, or a server that did not answer its last question
+//! ([`Availability::Unavailable`]), the drop does not wait. A tagged notification whose
+//! replacement the server did not take stays on the screen, reached through the replacement's
+//! [`Id`]: the next one with the tag replaces it, and closing that [`Id`] closes it. Its clicks,
+//! buttons and dismissal still come with the [`Id`] it was shown with.
 //!
 //! Status: on Windows the example (`cargo run -p mdshared-ui --features notify --example
 //! notify`) was run and its toasts checked in the system's notification history; clicks and
@@ -254,7 +256,8 @@ type Backend = fdo::Server;
 type Backend = ();
 
 /// The program's way to the system's notifications. On Linux dropping it waits for the calls
-/// asked before (at most five seconds); see the module's doc.
+/// asked before and not made yet (at most five seconds, and not for a server known absent); see
+/// the module's doc.
 pub struct Notifier {
     inbox: Arc<Inbox>,
     next: u64,

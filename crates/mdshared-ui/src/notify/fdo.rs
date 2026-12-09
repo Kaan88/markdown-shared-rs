@@ -20,18 +20,25 @@
 //! next notification. Whether the last call was answered is the inbox's [`Availability`].
 //! Dropping the [`Server`] ends the thread once what was asked before is done, and the thread
 //! closes the connection, which ends the signals' thread too. The drop waits for that, at most
-//! [`DRAIN_LIMIT`]: a notification shown or closed just before an application quits is still
-//! made (as it was when the calls were made on the caller's thread), and a server that does not
-//! answer holds the drop no longer than one call's time limit; the thread is then left to end
-//! alone. A tagged replacement the server did not take leaves the notification it was to
-//! replace on the screen, so that notification's number passes to the replacement's [`Id`]: the
-//! next notification with the tag replaces it, and closing the replacement closes it. A server
-//! that reads
-//! markup in the body (`body-markup`) gets the body with `&`, `<` and `>` escaped, so the text
-//! shows as it was given.
+//! [`DRAIN_LIMIT`], but only while a show or a close asked before it is not made yet (the
+//! [`Server`] counts them) and the server is not known to be absent: a notification shown or
+//! closed just before an application quits is still made (as it was when the calls were made on
+//! the caller's thread), a server that does not answer holds the drop no longer than one call's
+//! time limit, and a drop with nothing left to make, or with a server that did not answer its
+//! last question ([`Availability::Unavailable`]), does not wait at all. The thread is then left
+//! to end alone.
+//!
+//! A tagged replacement the server did not take leaves the notification it was to replace on
+//! the screen. The replacement's [`Id`] (where the tag now points) is then an alias of that
+//! notification's number: the next notification with the tag replaces it, and closing the
+//! replacement closes it. Its clicks, buttons and dismissal still come as the [`Id`] it was
+//! shown with, whose actions it has. The alias is forgotten when the number is (a replacement
+//! taken, a close, the server's close). A server that reads markup in the body (`body-markup`)
+//! gets the body with `&`, `<` and `>` escaped, so the text shows as it was given.
 
 use std::collections::HashMap;
 use std::io;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::time::Duration;
 
@@ -61,12 +68,18 @@ fn err(e: zbus::Error) -> io::Error {
 }
 
 /// The server's numbers for the notifications shown, both ways, and for each number the serial
-/// of the server's message that gave it (the `Notify` reply).
+/// of the server's message that gave it (the `Notify` reply). The server's signals are read
+/// through `ids` only, so an event names the [`Id`] the notification was shown with.
+///
+/// `aliases` holds, for the [`Id`] of a tagged replacement the server did not take, the number
+/// of the notification it was to replace (still on the screen). Only the next replacement's
+/// lookup ([`Numbers::number`]) and a close read it; it goes when its number does.
 #[derive(Default)]
 struct Numbers {
     ids: HashMap<u32, Id>,
     numbers: HashMap<Id, u32>,
     serials: HashMap<u32, u32>,
+    aliases: HashMap<Id, u32>,
 }
 
 impl Numbers {
@@ -74,23 +87,37 @@ impl Numbers {
         if let Some(old) = self.ids.insert(number, id) {
             self.numbers.remove(&old);
         }
+        self.aliases.retain(|_, n| *n != number);
         self.numbers.insert(id, number);
         self.serials.insert(number, serial);
     }
 
+    /// Forgets `id`'s number, whether `id` was shown with it or is an alias of it, together
+    /// with the [`Id`] shown with it and every alias of it; answers the number.
     fn remove(&mut self, id: Id) -> Option<u32> {
-        let number = self.numbers.remove(&id)?;
-        self.ids.remove(&number);
+        let number = self.number(id)?;
+        if let Some(shown) = self.ids.remove(&number) {
+            self.numbers.remove(&shown);
+        }
         self.serials.remove(&number);
+        self.aliases.retain(|_, n| *n != number);
         Some(number)
     }
 
-    /// Gives `from`'s number (and its serial) to `to`: the notification on the screen is now
-    /// known by `to`. Nothing when `from` has no number.
-    fn rename(&mut self, from: Id, to: Id) {
-        if let Some(number) = self.numbers.remove(&from) {
-            self.ids.insert(number, to);
-            self.numbers.insert(to, number);
+    /// `id`'s number: the one it was shown with, or the one it is an alias of.
+    fn number(&self, id: Id) -> Option<u32> {
+        self.numbers
+            .get(&id)
+            .or_else(|| self.aliases.get(&id))
+            .copied()
+    }
+
+    /// Makes `to` an alias of `from`'s number (`from`'s own or the one it is an alias of):
+    /// the notification on the screen is replaced and closed through `to`, and its events still
+    /// name the [`Id`] it was shown with. Nothing when `from` has no number.
+    fn alias(&mut self, from: Id, to: Id) {
+        if let Some(number) = self.number(from) {
+            self.aliases.insert(to, number);
         }
     }
 }
@@ -114,10 +141,15 @@ enum Cmd {
 
 /// The caller's side: the way to the thread that makes every call to the server. Dropping it
 /// ends the thread once what was asked before is done, and waits for that at most
-/// [`DRAIN_LIMIT`].
+/// [`DRAIN_LIMIT`] while something asked is not made yet and the server is not known absent.
 pub(super) struct Server {
     /// `None` only inside `drop`, which closes the channel before it waits.
     tx: Option<mpsc::Sender<Cmd>>,
+    /// The shows and closes sent and not made yet: counted up here when sent, down by the
+    /// thread when each is done (made, failed or refused).
+    pending: Arc<AtomicUsize>,
+    /// Read by the drop: a server known absent is not waited for.
+    inbox: Arc<Inbox>,
     /// Disconnected when the thread ends (its sender is dropped with the thread).
     ended: mpsc::Receiver<()>,
     thread: Option<std::thread::JoinHandle<()>>,
@@ -180,11 +212,13 @@ impl Server {
     ) -> io::Result<Server> {
         let (tx, rx) = mpsc::channel();
         let (first_tx, first_rx) = mpsc::channel();
+        let pending = Arc::new(AtomicUsize::new(0));
         let mut worker = Worker {
             bus,
             app_name: identity.name.to_string(),
             app_id: identity.app_id.to_string(),
-            inbox,
+            inbox: inbox.clone(),
+            pending: pending.clone(),
             numbers: Arc::new(Mutex::new(Numbers::default())),
             connection: None,
             markup: None,
@@ -200,6 +234,8 @@ impl Server {
             })?;
         let server = Server {
             tx: Some(tx),
+            pending,
+            inbox,
             ended,
             thread: Some(thread),
             drain: DRAIN_LIMIT,
@@ -213,11 +249,16 @@ impl Server {
     }
 
     fn send(&self, cmd: Cmd) -> io::Result<()> {
-        self.tx
+        let tx = self
+            .tx
             .as_ref()
-            .ok_or_else(|| io::Error::other("the notifications' thread ended"))?
-            .send(cmd)
-            .map_err(|_| io::Error::other("the notifications' thread ended"))
+            .ok_or_else(|| io::Error::other("the notifications' thread ended"))?;
+        // Counted before it is sent, so the thread never counts it down first.
+        self.pending.fetch_add(1, Ordering::SeqCst);
+        tx.send(cmd).map_err(|_| {
+            self.pending.fetch_sub(1, Ordering::SeqCst);
+            io::Error::other("the notifications' thread ended")
+        })
     }
 
     pub(super) fn show(
@@ -241,9 +282,16 @@ impl Server {
 impl Drop for Server {
     /// Closes the channel, so the thread ends once the calls queued before are made, and waits
     /// for that at most `drain`. Past it the thread is left to finish alone (and dies with the
-    /// process if that ends first).
+    /// process if that ends first). It does not wait at all when every show and close was made
+    /// already (the thread may still be asking its first question, for nothing), nor when the
+    /// server did not answer its last question: what is queued would only ask it again.
     fn drop(&mut self) {
         drop(self.tx.take());
+        if self.pending.load(Ordering::SeqCst) == 0
+            || self.inbox.availability() == Availability::Unavailable
+        {
+            return;
+        }
         match self.ended.recv_timeout(self.drain) {
             // The thread ended: joining takes no time.
             Err(mpsc::RecvTimeoutError::Disconnected) => {
@@ -264,6 +312,8 @@ struct Worker {
     app_name: String,
     app_id: String,
     inbox: Arc<Inbox>,
+    /// The [`Server`]'s count of what is not made yet, counted down after each command.
+    pending: Arc<AtomicUsize>,
     numbers: Arc<Mutex<Numbers>>,
     /// The connection and a proxy to the server on it, once made.
     connection: Option<(Connection, Proxy<'static>)>,
@@ -300,6 +350,7 @@ impl Worker {
                     _ = self.close(id);
                 }
             }
+            self.pending.fetch_sub(1, Ordering::SeqCst);
         }
         // Closing the socket ends the signals' thread now, not at the next signal.
         if let Some((c, _)) = self.connection.take() {
@@ -352,9 +403,9 @@ impl Worker {
     }
 
     /// Sends a notification. One that replaces another and fails (the server did not answer in
-    /// time, or is gone) leaves the other on the screen; its number passes to `id`, since the
-    /// application now knows that notification by `id` (the tag points there): the next
-    /// replacement then replaces it, and a close of `id` closes it.
+    /// time, or is gone) leaves the other on the screen, and `id` becomes an alias of its
+    /// number, since the tag now points at `id`: the next replacement then replaces it, and a
+    /// close of `id` closes it. Its events still name the [`Id`] it was shown with.
     fn show(&mut self, id: Id, replaces: Option<Id>, n: &Notification) -> io::Result<()> {
         let shown = self.notify(id, replaces, n);
         if shown.is_err()
@@ -363,7 +414,7 @@ impl Worker {
             self.numbers
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
-                .rename(r, id);
+                .alias(r, id);
         }
         shown
     }
@@ -379,9 +430,7 @@ impl Worker {
                 self.numbers
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
-                    .numbers
-                    .get(&r)
-                    .copied()
+                    .number(r)
             })
             .unwrap_or(0);
         let mut hints: HashMap<&str, Value<'_>> = HashMap::new();
@@ -935,17 +984,137 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_replacement_gives_the_replaced_number_and_its_serial_to_the_replacement() {
+    fn a_failed_replacement_is_an_alias_for_replacing_and_closing_and_events_keep_the_shown_id() {
         let mut n = Numbers::default();
         n.insert(Id(1), 7, 5);
-        n.rename(Id(1), Id(2));
-        assert_eq!(n.ids.get(&7), Some(&Id(2)));
-        assert_eq!(n.numbers.get(&Id(2)), Some(&7));
-        assert_eq!(n.numbers.get(&Id(1)), None);
-        assert_eq!(n.serials.get(&7), Some(&5));
+        n.alias(Id(1), Id(2));
+        // The next replacement and a close find the number through the alias.
+        assert_eq!(n.number(Id(2)), Some(7));
+        // The server's signals still name the Id the notification was shown with.
+        assert_eq!(n.ids.get(&7), Some(&Id(1)));
+        assert_eq!(
+            apply(&mut n, Heard::Invoked(7, "next".into())),
+            Some(Event::Action(Id(1), "next".into()))
+        );
+        // A second refused replacement through the first one's alias.
+        n.alias(Id(2), Id(3));
+        assert_eq!(n.number(Id(3)), Some(7));
+        // Closing through an alias forgets the number, the shown Id and every alias.
+        assert_eq!(n.remove(Id(3)), Some(7));
+        assert!(n.ids.is_empty() && n.numbers.is_empty() && n.serials.is_empty());
+        assert!(n.aliases.is_empty());
         // A replaced Id with no number (closed meanwhile, or never shown) gives nothing.
-        n.rename(Id(9), Id(10));
-        assert_eq!(n.numbers.get(&Id(10)), None);
-        assert_eq!(n.ids.len(), 1);
+        n.alias(Id(9), Id(10));
+        assert_eq!(n.number(Id(10)), None);
+        // The server's close of the shown one forgets its aliases too.
+        n.insert(Id(11), 8, 6);
+        n.alias(Id(11), Id(12));
+        assert_eq!(
+            apply(&mut n, Heard::Closed(8, true, 7)),
+            Some(Event::Dismissed(Id(11)))
+        );
+        assert_eq!(n.number(Id(12)), None);
+    }
+
+    #[test]
+    fn a_button_on_a_notification_whose_replacement_was_refused_names_the_id_it_was_shown_with() {
+        let Some(bus) = TestBus::start() else { return };
+        let gate = Gate::default();
+        gate.open();
+        let (server_bus, given, _closed) = server(&bus, gate);
+        let (inbox, wakes) = inbox(Availability::Available);
+        let mut notifier = Server::open(
+            &identity(),
+            inbox.clone(),
+            Bus::Address(bus.address().into()),
+            true,
+        )
+        .unwrap();
+        notifier
+            .show(
+                Id(1),
+                None,
+                &Notification::new("t", "first").action("next", "Next"),
+            )
+            .unwrap();
+        notifier
+            .show(Id(2), Some(Id(1)), &Notification::new("t", "refused"))
+            .unwrap();
+        assert_eq!(given.recv_timeout(LIMIT).unwrap(), (100, "first".into()));
+        // The refusal is made once the availability turns.
+        wait_until(&wakes, || inbox.availability() == Availability::Unavailable);
+        // The first one is still on the screen: its button and its dismissal are its own,
+        // not the refused replacement's (which declared no "next").
+        server_bus
+            .emit_signal(None::<&str>, PATH, NAME, "ActionInvoked", &(100u32, "next"))
+            .unwrap();
+        server_bus
+            .emit_signal(
+                None::<&str>,
+                PATH,
+                NAME,
+                "NotificationClosed",
+                &(100u32, DISMISSED),
+            )
+            .unwrap();
+        let mut events = Vec::new();
+        wait_until(&wakes, || {
+            events.extend(inbox.take());
+            events.len() >= 2
+        });
+        assert_eq!(
+            events,
+            [Event::Action(Id(1), "next".into()), Event::Dismissed(Id(1))]
+        );
+    }
+
+    #[test]
+    fn dropping_a_notifier_with_nothing_to_make_does_not_wait_for_its_first_question() {
+        let Some(bus) = TestBus::start() else { return };
+        let gate = Gate::default();
+        let (_server_bus, _given, _closed) = server(&bus, gate.clone());
+        let (inbox, _wakes) = inbox(Availability::Unknown);
+        let notifier = Server::open(
+            &identity(),
+            inbox,
+            Bus::Address(bus.address().into()),
+            false,
+        )
+        .unwrap();
+        // The server holds the first question; nothing was shown or closed, so the drop (at
+        // its full DRAIN_LIMIT here) has nothing to wait for.
+        let dropped = Instant::now();
+        drop(notifier);
+        let took = dropped.elapsed();
+        gate.open();
+        assert!(took < DRAIN_LIMIT / 4, "the drop waited {took:?}");
+    }
+
+    #[test]
+    fn dropping_a_notifier_whose_server_did_not_answer_does_not_wait_for_what_is_queued() {
+        let Some(bus) = TestBus::start() else { return };
+        let (inbox, wakes) = inbox(Availability::Unknown);
+        let mut notifier = Server::open(
+            &identity(),
+            inbox.clone(),
+            Bus::Address(bus.address().into()),
+            false,
+        )
+        .unwrap();
+        wait_until(&wakes, || inbox.availability() == Availability::Unavailable);
+        // A server comes that holds every call: the queued show asks it again and waits.
+        let gate = Gate::default();
+        let (_server_bus, _given, _closed) = server(&bus, gate.clone());
+        notifier
+            .show(Id(1), None, &Notification::new("t", "queued"))
+            .unwrap();
+        notifier
+            .show(Id(2), None, &Notification::new("t", "queued too"))
+            .unwrap();
+        let dropped = Instant::now();
+        drop(notifier);
+        let took = dropped.elapsed();
+        gate.open();
+        assert!(took < DRAIN_LIMIT / 4, "the drop waited {took:?}");
     }
 }

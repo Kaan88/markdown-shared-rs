@@ -46,12 +46,16 @@ thread over a channel and return at once.
     the application quits (returns from `main`, or drops the notifier on its way out) is still
     made, as when the calls were made on the caller's thread. A server that does not answer
     holds the drop five seconds at most; the thread is then left to finish alone, or dies with
-    the process.
+    the process. The drop does not wait when every `show` and `close` was made already (the
+    notifier counts those not made yet), nor when the server did not answer its last question
+    (`Unavailable`): a queued notification would only ask it again.
   - A tagged replacement the server did not take (it failed or did not answer in time) leaves
     the notification it was to replace on the screen. The tag already points at the
-    replacement's `Id`, so the server's number of the one still shown passes to that `Id`: the
-    next notification with the tag replaces it instead of showing beside it, and closing the
-    replacement's `Id` closes it.
+    replacement's `Id`, so that `Id` becomes an alias of the server's number of the one still
+    shown: the next notification with the tag replaces it instead of showing beside it, and
+    closing the replacement's `Id` closes it. Its clicks, buttons and dismissal still come with
+    the `Id` it was shown with, whose action keys they are. The alias is forgotten with the
+    number (a replacement taken, a close, the server's close).
 
 **Waiting constructors keep their contract.** `Tray::new` and `Notifier::new` still wait for the
 first answer (the watcher's registration; the server's information) and answer the same error as
@@ -139,7 +143,11 @@ stderr. They cover:
   the drop returns; with a server that holds every call, the drop gives up at its limit
   (shortened in the test);
 - a tagged replacement the server refuses: the next one with the tag goes out with the number
-  of the one still shown, and closing it closes that number.
+  of the one still shown, and closing it closes that number; a button and a dismissal of the
+  one still shown come with its own `Id`, not the refused replacement's;
+- dropping a notifier with nothing queued returns at once while the server holds its first
+  question, and dropping one whose server did not answer returns at once with two `show`s
+  queued against a server that holds them.
 
 The bus tests were run 15 times in a row with no failure, and no `dbus-daemon` was left running.
 
@@ -152,6 +160,18 @@ while the registration waited (up to five seconds), and a failing waiting `Tray:
 as errors), `cargo test --release -p mdshared-ui --lib --features notify -- tray notify`,
 `check-app-docs.sh` and `check-changes-entry.sh`. Not run: the rest of AGENTS.md's runs, a real
 tray or notification server, Windows and macOS (their backends are not touched).
+A second review found two problems in those fixes, also checked against the code and fixed.
+The drop waited for the thread to end, not for what was queued, so a drop with nothing queued
+(a `new_background` notifier whose server held its first question) held the window up to five
+seconds, and shows queued for a server known absent each asked it again while the drop waited;
+the notifier now counts the shows and closes not made yet, and the drop does not wait when
+there are none or the server is `Unavailable`. And the refused replacement's `Id` took over the
+shown notification's events, so a button press came with an `Id` whose notification declared no
+such action; the `Id` is now only an alias for replacing and closing. Each has a test that
+failed with its fix taken out. Run on Linux (CachyOS): `cargo fmt --all --check`, clippy on
+`mdshared-ui` with and without `notify` (warnings as errors), `cargo test --release -p
+mdshared-ui --lib --features notify -- tray notify` three times, `check-app-docs.sh`. Not run:
+the rest of AGENTS.md's runs, a real notification server, Windows and macOS.
 
 Not run: a real KDE Plasma or GNOME tray or notification server, a starved plasmashell, Claude
 Switch against this branch, the Windows and macOS test suites (their backends are unchanged;
