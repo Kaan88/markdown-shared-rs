@@ -134,6 +134,7 @@ requests adding different features do not touch the same lines.
 - [l18-cx-gfx-framed-field.md](features/l18-cx-gfx-framed-field.md): The window's Gfx in events, and a framed field that redraws only itself
 - [l2-sections-append.md](features/l2-sections-append.md): Rows added to and removed from a sectioned list without a rebuild (`sections`)
 - [l21-field-edit-menu-damage.md](features/l21-field-edit-menu-damage.md): Damage for a field's edit menu
+- [l4-table-column-chooser.md](features/l4-table-column-chooser.md): A table's columns hidden, shown and moved by the user, with a header menu, a title drag and the settings line (`table`)
 - [l5-rename.md](features/l5-rename.md): Rename in place (`rename`)
 - [macos-guarded-identity.md](features/macos-guarded-identity.md): A guarded macOS update keeps a bundle that replaced its own (`updater::Guarded`)
 - [mdmix-bipolar-slider.md](features/mdmix-bipolar-slider.md): A slider filled from the middle of its track, and its bare track for a value not known (`slider::draw_bipolar`, `draw_bipolar_animated`, `draw_track`), from mdmix

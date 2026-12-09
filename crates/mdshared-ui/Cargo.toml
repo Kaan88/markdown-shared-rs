@@ -224,6 +224,10 @@ name = "dnd"
 required-features = ["host"]
 
 [[example]]
+name = "table_columns"
+required-features = ["host"]
+
+[[example]]
 name = "child_windows"
 required-features = ["host"]
 
