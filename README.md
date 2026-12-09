@@ -6,7 +6,12 @@ hand-drawn window chrome, the painter, the text engine and syntax highlighting. 
 into the toolkit for further applications (a mixer panel, a music player, a file manager, a
 terminal): widgets, list models, animation and a terminal emulator's model.
 
-**Building an app?** Start with [I want to ...](docs/CATALOGUE.md#i-want-to-).
+**Building an app, or porting one?** Start with [docs/PORTING.md](docs/PORTING.md) (the host or
+a loop of your own, the dependency lines and features, the rules every application keeps,
+what to use when) and the example
+[`app_skeleton`](crates/mdshared-ui/examples/app_skeleton.rs), then
+[I want to ...](docs/CATALOGUE.md#i-want-to-) for each piece. **Moving your pin?** Read
+[docs/CHANGES.md](docs/CHANGES.md): what changed for applications since your commit.
 For Markdown page rendering and other reusable sibling crates, see
 [What exists outside these crates](docs/CATALOGUE.md#what-exists-outside-these-crates).
 

@@ -11,6 +11,7 @@ use mdshared_text::Bitmap;
 use winit::window::Window;
 
 use super::input::clean_scale;
+use super::margin::{HostShadow, copy_inset};
 use super::presents::Sent;
 use super::timers::NamedTimers;
 use crate::frost;
@@ -499,19 +500,32 @@ pub(super) fn softbuffer_damage(rects: &[(u32, u32, u32, u32)]) -> Vec<softbuffe
 /// buffer when the window's buffer does not hold the last frame (its age is not 1). `key` takes
 /// the frosted chrome's flat colour out ([`frost::key_out`]). Says how it went: nothing to
 /// present, taken, or the step that failed with softbuffer's message.
+///
+/// `bmp` and `devs` are in content device px. With a Linux shadow on a client route
+/// ([`HostShadow`], feature `host-shadow`) the buffer is the surface, larger by the margin on
+/// every side: the content is copied to the margin's offset with alpha 0xFF, the shadow painted
+/// around it when the buffer's margin may be stale (the whole surface is then damaged) and the
+/// rounded corners cut. With no margin and no alpha (every other window) this is the plain copy.
 pub(super) fn present(
     surface: &mut softbuffer::Surface<Rc<Window>, Rc<Window>>,
     bmp: &Bitmap,
     devs: &[(u32, u32, u32, u32)],
     key: Option<&frost::Key>,
+    shadow: &mut HostShadow,
 ) -> Sent {
     if devs.is_empty() {
         return Sent::Nothing;
     }
     let (w, h) = (bmp.width, bmp.height);
-    let (Some(nw), Some(nh)) = (NonZeroU32::new(w), NonZeroU32::new(h)) else {
+    let inset = shadow.inset();
+    let framed = inset.m > 0 || shadow.opaque_copy();
+    let (sw, sh) = inset.surface((w, h));
+    let (Some(nw), Some(nh)) = (NonZeroU32::new(sw), NonZeroU32::new(sh)) else {
         return Sent::Nothing;
     };
+    if w == 0 || h == 0 {
+        return Sent::Nothing;
+    }
     if let Err(e) = surface.resize(nw, nh) {
         return Sent::Failed(format!("resize: {e}"));
     }
@@ -519,18 +533,60 @@ pub(super) fn present(
         Ok(b) => b,
         Err(e) => return Sent::Failed(format!("buffer: {e}")),
     };
+    let age = buffer.age();
     // A buffer that does not hold the last frame needs all of it, whichever pieces changed.
-    let rects: Vec<(u32, u32, u32, u32)> = if buffer.age() == 1 {
+    let rects: Vec<(u32, u32, u32, u32)> = if age == 1 {
         devs.to_vec()
     } else {
         vec![(0, 0, w, h)]
     };
-    for &d in &rects {
-        let r = (d.0 as usize, d.1 as usize, d.2 as usize, d.3 as usize);
-        copy_rect(&bmp.pixels, &mut buffer, w as usize, r);
-        if let Some(key) = key {
-            frost::key_out(key, &mut buffer, w as usize, r);
+    if !framed {
+        for &d in &rects {
+            let r = (d.0 as usize, d.1 as usize, d.2 as usize, d.3 as usize);
+            copy_rect(&bmp.pixels, &mut buffer, w as usize, r);
+            if let Some(key) = key {
+                frost::key_out(key, &mut buffer, w as usize, r);
+            }
         }
+    } else {
+        let m = inset.m as usize;
+        let opaque = shadow.opaque_copy();
+        let copied: Vec<(usize, usize, usize, usize)> = rects
+            .iter()
+            .map(|d| (d.0 as usize, d.1 as usize, d.2 as usize, d.3 as usize))
+            .collect();
+        for &r in &copied {
+            copy_inset(
+                &bmp.pixels,
+                w as usize,
+                &mut buffer,
+                sw as usize,
+                m,
+                r,
+                opaque,
+            );
+            if let Some(key) = key {
+                let s = (r.0 + m, r.1 + m, r.2 + m, r.3 + m);
+                frost::key_out(key, &mut buffer, sw as usize, s);
+            }
+        }
+        // The corners are cut where content was copied: all of it in a buffer that was not
+        // the last frame's.
+        let cut = (age == 1).then_some(copied.as_slice());
+        let painted = shadow.after_copy(&mut buffer, (sw, sh), age, &bmp.pixels, cut);
+        let damage = if painted || age != 1 {
+            vec![(0, 0, sw, sh)]
+        } else {
+            rects.iter().map(|&r| inset.to_surface(r)).collect()
+        };
+        let damage = softbuffer_damage(&damage);
+        if damage.is_empty() {
+            return Sent::Nothing;
+        }
+        return match buffer.present_with_damage(&damage) {
+            Ok(()) => Sent::Done,
+            Err(e) => Sent::Failed(format!("present: {e}")),
+        };
     }
     let damage = softbuffer_damage(&rects);
     if damage.is_empty() {

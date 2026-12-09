@@ -207,3 +207,46 @@ fn a_tray_may_still_be_moved_and_shared_between_threads() {
 fn a_template_icon_is_asked_for_the_same_way_on_every_system() {
     let _: fn(&mut Tray, &[Image]) -> io::Result<()> = Tray::set_template_icon;
 }
+
+#[test]
+fn the_presence_starts_unknown_only_in_the_background_and_each_change_wakes_once() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let calls = Arc::new(AtomicUsize::new(0));
+    let seen = calls.clone();
+    let inbox = Inbox::with_presence(
+        Box::new(move || {
+            seen.fetch_add(1, Ordering::SeqCst);
+        }),
+        Presence::Unknown,
+    );
+    assert_eq!(inbox.presence(), Presence::Unknown);
+    assert!(!inbox.shown(), "not known is not shown");
+    inbox.set_presence(Presence::Hidden);
+    inbox.set_presence(Presence::Hidden);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    inbox.set_presence(Presence::Shown);
+    assert!(inbox.shown());
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    inbox.set_shown(false);
+    assert_eq!(inbox.presence(), Presence::Hidden);
+    assert_eq!(calls.load(Ordering::SeqCst), 3);
+    let made = Inbox::new(Box::new(|| {}));
+    assert_eq!(
+        made.presence(),
+        Presence::Shown,
+        "a tray made by waiting is shown"
+    );
+    for p in [Presence::Unknown, Presence::Shown, Presence::Hidden] {
+        assert_eq!(Presence::from_u8(p.to_u8()), p);
+    }
+    assert_eq!(Presence::from_u8(200), Presence::Unknown);
+}
+
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+#[test]
+fn without_a_backend_there_is_no_tray_in_the_background_either() {
+    let icon = Image::new(1, 1, vec![0, 0, 0, 255]).unwrap();
+    let identity = Identity { name: "t", id: "t" };
+    let e = Tray::new_background(&identity, &icon, || {}).err().unwrap();
+    assert_eq!(e.kind(), io::ErrorKind::Unsupported);
+}

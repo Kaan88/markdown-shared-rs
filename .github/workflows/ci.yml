@@ -48,6 +48,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: linux
+      # After the toolchain: it reads the features through `cargo metadata`.
+      - name: Check the features and deprecations pages applications read
+        run: bash .github/scripts/check-app-docs.sh
       - run: cargo fmt --all --check
       - run: cargo clippy --release --workspace --all-targets -- -D warnings
       - run: cargo test --release --workspace
@@ -57,6 +60,9 @@ jobs:
       # Keep the host and its examples covered without the accessibility integration.
       - run: cargo clippy --release -p mdshared-ui --all-targets --features host -- -D warnings
       - run: 'cargo test --release -p mdshared-ui --features host host::'
+      # The host's Linux shadow (KWin's route; `client-margin` needs the patched forks).
+      - run: cargo clippy --release -p mdshared-ui --all-targets --features host-shadow -- -D warnings
+      - run: 'cargo test --release -p mdshared-ui --features host-shadow host::'
       # Selecting UI and preview together would enable mdshared-app's defaults for preview.
       - run: cargo clippy --release -p mdshared-md-preview --features server --all-targets -- -D warnings
       - run: cargo test --release -p mdshared-md-preview --features server
