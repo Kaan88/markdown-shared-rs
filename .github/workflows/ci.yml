@@ -48,6 +48,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: linux
+      # After the toolchain: it reads the features through `cargo metadata`.
+      - name: Check the features and deprecations pages applications read
+        run: bash .github/scripts/check-app-docs.sh
       - run: cargo fmt --all --check
       - run: cargo clippy --release --workspace --all-targets -- -D warnings
       - run: cargo test --release --workspace

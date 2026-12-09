@@ -4,6 +4,10 @@
 //! `host`; with `a11y` too, on Windows, the host also serves the application's AccessKit tree to
 //! UI Automation.
 //!
+//! An application starts from the example `app_skeleton` (the smallest whole application on the
+//! host) and `docs/PORTING.md` (the features to turn on, the rules every application keeps, what
+//! to use when). On Linux it turns on `host-shadow` too, or its window has no shadow there.
+//!
 //! **Who owns what.** The application implements [`App`] and keeps its models, its hits and its
 //! state; [`run`] owns winit's `ApplicationHandler`, the softbuffer surface, the bitmap the frame
 //! is drawn into, the [`Gfx`](crate::gfx::Gfx) (fonts and glyph caches) and the window's one
