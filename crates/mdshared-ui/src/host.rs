@@ -82,7 +82,7 @@
 //! is square with no margin on Wayland; on X11 it is square but the margin stays, cleared to
 //! transparent and taking no input. `MD_SHADOW` picks a route and `MDSHARED_NO_SHADOW` turns it
 //! off, as for every window of the toolkit. On X11 the client route is taken only when forced
-//! with `MD_SHADOW=client`, or for a window with [`Config::native_children`] whose window
+//! with `MD_SHADOW=client`, or for a `run_gtk` window with [`Config::native_children`] whose window
 //! manager places windows by `_GTK_FRAME_EXTENTS` and composites them (KWin on XWayland, a
 //! compositing X11 desktop): there the host moves its X11 children by the margin and cuts them to
 //! the rounded content, and opens [`Cx::show_native_context_menu`] at the content's anchor. On

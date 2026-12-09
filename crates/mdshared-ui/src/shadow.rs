@@ -184,7 +184,7 @@ pub enum RouteKind {
 /// created as without a shadow: not transparent, no margin), the client margin only where it is
 /// missing (GNOME, sway, other compositors) and the feature is built; on X11 nothing, because
 /// the window manager may not honour the margin or composite it. (The window host asks the X11
-/// window manager for a window with native children and forces the client route when it can;
+/// window manager for a `host::run_gtk` window with native children and forces the client route when it can;
 /// see `host::margin`.)
 /// With `round` (rounded corners wanted) and the client route built, `Auto` takes the client margin
 /// on KDE as well, because the corners need an alpha channel. The other modes force their route
@@ -232,7 +232,7 @@ fn probe(display: &impl winit::raw_window_handle::HasDisplayHandle) -> (Session,
 /// `_GTK_FRAME_EXTENTS` in `_NET_SUPPORTED` (it places, maximizes and tiles the window by the
 /// content inside the margin); `composited`, a compositing manager owns the screen's
 /// `_NET_WM_CM_S<n>` selection (without one the transparent margin shows black). The window host
-/// takes the client margin for a window with native children on X11 only when both are true.
+/// takes the client margin for a `host::run_gtk` window with native children on X11 only when both are true.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[cfg_attr(
     not(all(target_os = "linux", feature = "host-shadow")),

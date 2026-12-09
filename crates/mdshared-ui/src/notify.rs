@@ -32,7 +32,14 @@
 //! [`Availability::Unavailable`] (with a wake). [`Notifier::new`] still waits for the first
 //! question to the server (at most five seconds a call) to answer an error as it always did;
 //! [`Notifier::new_background`] does not wait at all, and the availability is
-//! [`Availability::Unknown`] until the server answered.
+//! [`Availability::Unknown`] until the server answered. Dropping the [`Notifier`] waits for the
+//! calls asked before it to be made (at most five seconds, when the server does not answer), so
+//! a notification shown or closed just before the application quits is not lost; with nothing
+//! left to make, or a server that did not answer its last question
+//! ([`Availability::Unavailable`]) and no close queued, the drop does not wait. A tagged notification whose
+//! replacement the server did not take stays on the screen, reached through the replacement's
+//! [`Id`]: the next one with the tag replaces it, and closing that [`Id`] closes it. Its clicks,
+//! buttons and dismissal still come with the [`Id`] it was shown with.
 //!
 //! Status: on Windows the example (`cargo run -p mdshared-ui --features notify --example
 //! notify`) was run and its toasts checked in the system's notification history; clicks and
@@ -248,7 +255,9 @@ type Backend = fdo::Server;
 #[cfg(not(all(any(windows, target_os = "linux"), feature = "notify")))]
 type Backend = ();
 
-/// The program's way to the system's notifications.
+/// The program's way to the system's notifications. On Linux dropping it waits for the calls
+/// asked before and not made yet (at most five seconds, and for a server known absent only its closes); see
+/// the module's doc.
 pub struct Notifier {
     inbox: Arc<Inbox>,
     next: u64,

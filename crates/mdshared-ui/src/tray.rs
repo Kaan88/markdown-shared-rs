@@ -56,8 +56,9 @@
 //! watcher that did not answer in time is asked again after a pause that grows (5 s, 10 s, ...,
 //! a minute at most), one that is absent is asked again when it appears on the bus (the desktop's
 //! shell starting after the application, or restarting), and any change the application makes
-//! asks again too. Dropping the tray closes its connection, which takes the icon away, even while
-//! a call is still waiting.
+//! asks again too. Dropping the tray closes its connection at once, without waiting for the
+//! socket, which takes the icon away even while the watcher still holds the registration. A
+//! [`Tray::new`] that fails does not call `wake`.
 //!
 //! Status: on Windows the example (`cargo run -p mdshared-ui --example tray`) was run and the
 //! icon looked for through the shell; clicks and the menu were not used by a person. The Linux

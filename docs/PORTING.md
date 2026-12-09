@@ -477,7 +477,7 @@ accessibility adapter yet.
   rounded corners). The host's shadow has run only in a headless nested KWin; the `shadow`
   module itself ran on KDE Plasma and sway; neither on GNOME. On Wayland's client route,
   maximized, tiled and fullscreen windows are square with no margin. On X11 the client route
-  is taken under Auto only by a window with native children on a window manager that honours
+  is taken under Auto only by a `host::run_gtk` window with native children on a window manager that honours
   `_GTK_FRAME_EXTENTS` and composites (see the GTK3 children below), and otherwise only when
   forced (`MD_SHADOW=client`). There the margin stays when the window is maximized, tiled or
   fullscreen: the corners are square, the margin is cleared to transparent and takes no input.

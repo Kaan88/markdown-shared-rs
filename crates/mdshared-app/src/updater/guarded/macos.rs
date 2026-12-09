@@ -4,7 +4,7 @@
 //! exchange. The lock, the staging, the checks and the swap are [`crate::bundle`]'s.
 //!
 //! Deliberately not here: a check for a target that is not a bundle (a bare executable has no
-//! lock to compare under, so it keeps the ordinary installer), and any change to cleanup or to
+//! lock to compare under, so it keeps the file installer), and any change to cleanup or to
 //! companion recovery, which a bundle does not have.
 
 use super::{Fetch, Files, Guarded, InstallError, Offer};
@@ -30,8 +30,25 @@ pub(super) fn identity(files: &Files) -> Result<Option<Identity>, InstallError> 
 pub(super) fn install(session: &Guarded, offer: &Offer, fetch: Fetch) -> Result<(), InstallError> {
     let files = &session.files;
     let Some(identity) = &session.identity else {
-        return crate::updater::install(offer, files, fetch).map_err(InstallError::Failed);
+        // No bundle at launch (a bare executable, or nothing readable there). A bundle there
+        // now is not the one this process started from: never install over it unchecked. The
+        // file installer never takes the bundle route and checks again before it stages and
+        // before it swaps, so a bundle that appears after this check is refused there.
+        if files.app.is_dir() {
+            return Err(InstallError::InstallationChanged);
+        }
+        return crate::updater::install_not_bundle(offer, files, fetch).map_err(|e| {
+            if files.app.is_dir() {
+                InstallError::InstallationChanged
+            } else {
+                InstallError::Failed(e)
+            }
+        });
     };
+    // A bundle that can no longer be written reports why, as before, not as a lock failure.
+    if let Some(blocker) = crate::bundle::blocker(&files.app) {
+        return Err(InstallError::Failed(blocker.to_string()));
+    }
     {
         // Report a busy or changed installation before downloading, and let other updaters
         // work while this one downloads; the installer takes the lock again and checks again.

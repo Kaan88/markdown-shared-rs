@@ -86,7 +86,8 @@ features table, and every `#[deprecated]` function, named by its whole path, one
 docs/CHANGES.md's deprecations table). A pull request also runs `changes-entry`
 (`.github/workflows/changes-entry.yml`): a change to a crate's `src/`, `Cargo.toml` or
 `build.rs`, or to the workspace's root `Cargo.toml` (tests, benches, examples and Markdown
-aside), fails it unless it adds to docs/CHANGES.md or its description says "No app-visible
+aside), fails it unless it adds an entry to docs/CHANGES.md (rewording or deleting lines does
+not count) or its description says "No app-visible
 change". It ends with the engine's hook tests
 ([docs/CI.md](docs/CI.md)). Keep `host` without `a11y` for the host's
 non-accessibility build, and keep the preview server and no-defaults `mdshared-app` checks

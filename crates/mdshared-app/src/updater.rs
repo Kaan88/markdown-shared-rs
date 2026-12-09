@@ -550,21 +550,41 @@ fn install_checked(
         result
     }
     #[cfg(not(target_os = "linux"))]
-    {
-        // Keep the existing download-then-stage order for each file on other systems.
-        let result = download_pairs(offer, files).and_then(|pairs| {
-            let downloads = pairs
-                .into_iter()
-                .map(|(download, target)| checked_download(download, target, fetch));
-            stage_and_swap(downloads, files, &verify, pinned)
-        });
-        if result.is_err() {
-            for target in files.targets() {
-                _ = selfupdate::remove_any(&selfupdate::staged(&target));
-            }
+    install_files(offer, files, fetch, &verify, pinned)
+}
+
+/// The installation file by file, never a bundle's: each download, checked, then staged and
+/// swapped in.
+#[cfg(not(target_os = "linux"))]
+fn install_files(
+    offer: &Offer,
+    files: &Files,
+    fetch: Fetch,
+    verify: &impl Fn(&Files) -> bool,
+    pinned: &mut Pinned,
+) -> Result<(), String> {
+    // Keep the existing download-then-stage order for each file on other systems.
+    let result = download_pairs(offer, files).and_then(|pairs| {
+        let downloads = pairs
+            .into_iter()
+            .map(|(download, target)| checked_download(download, target, fetch));
+        stage_and_swap(downloads, files, verify, pinned)
+    });
+    if result.is_err() {
+        for target in files.targets() {
+            _ = selfupdate::remove_any(&selfupdate::staged(&target));
         }
-        result
     }
+    result
+}
+
+/// [`install`] for a guarded macOS session that found no bundle at launch. It never takes the
+/// bundle route, and it stages and swaps only while no folder is at `files.app`: a bundle there
+/// is not the one the process started from.
+#[cfg(target_os = "macos")]
+fn install_not_bundle(offer: &Offer, files: &Files, fetch: Fetch) -> Result<(), String> {
+    let not_bundle = |files: &Files| still_installed(files) && !files.app.is_dir();
+    install_files(offer, files, fetch, &not_bundle, &mut Pinned)
 }
 
 /// The installation of a macOS `.app` bundle, which comes as a zip of it. The size and the
