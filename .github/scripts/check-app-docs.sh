@@ -85,8 +85,8 @@ fi
 
 # The names the table's rows give, from the backticked items of each row's first cell, less any
 # arguments: `textfield::TextField::press` or `Type::function(..)` both name Type::function.
-# A name may start with a module path, so a row matches an item when it is the item or ends
-# in `::item` (whole path segments, so `OtherType::old` is not `Type::old`). A free function
+# A name may start with a module path, so a row matches a method (Type::fn) when it is the item
+# or ends in `::item` (whole path segments, so `OtherType::old` is not `Type::old`). A free function
 # is the item `module::path::name` (below), so it matches only a row naming its own module; one
 # in the crate's root matches only `name` or `crate_name::name`.
 named=$(awk '
@@ -165,9 +165,10 @@ items=$tmp/items
             }
 
             function indent_of(s) { match(s, /^[ \t]*/); return substr(s, 1, RLENGTH) }
-            # True when an attribute line ends its attribute: a "]" last, after any trailing
-            # line comment is taken off (`#[deprecated] // use new`).
-            function closes(s) { sub(/[ \t]*\/\/.*$/, "", s); return s ~ /\][ \t]*$/ }
+            # True when an attribute line ends its attribute: a "]" last, or followed only by a
+            # line comment (`#[deprecated] // use new`). A "//" inside a string, as in
+            # `note = "see https://..."]`, is not a comment: only one after the "]" is.
+            function closes(s) { return s ~ /\][ \t]*(\/\/.*)?$/ }
             function err(msg) { printf "ERR\t%s:%d\t%s\n", file, NR, msg }
 
             # A cfg_attr over several lines is read whole, to its closing "]".
@@ -213,8 +214,15 @@ items=$tmp/items
                     sub(/^.*fn[ \t]+/, "", name)
                     if (depth_n > 0 && own_at[depth_n] == "?")
                         err("`" name "` sits in an impl or trait header the script cannot read: " bad_at[depth_n])
-                    else
-                        printf "ITEM\t%s\t%s\n", file, (depth_n > 0 ? own_at[depth_n] "::" name : (mod != "" ? mod "::" name : name))
+                    else if (depth_n > 0 && own_at[depth_n] !~ /^mod:/)
+                        printf "METHOD\t%s\t%s\n", file, own_at[depth_n] "::" name
+                    else {
+                        # A free function: the module of the file, then the inline modules around it.
+                        path = mod
+                        for (d = 1; d <= depth_n; d++)
+                            if (own_at[d] ~ /^mod:/) path = (path != "" ? path "::" : "") substr(own_at[d], 5)
+                        printf "FREE\t%s\t%s\n", file, (path != "" ? path "::" name : name)
+                    }
                 } else {
                     err("#[deprecated] on something that is not a function (line " NR ": " $0 ")")
                 }
@@ -231,6 +239,19 @@ items=$tmp/items
             /^[ \t]*#\[deprecated/ {
                 want = 1
                 if (!closes($0)) in_attr = 1
+                next
+            }
+
+            # An inline `mod name {` opens a module, at its own indent: its free functions are
+            # named with it (`a::inner::f`). A method keeps its type as owner.
+            /^[ \t]*(pub(\([^)]*\))?[ \t]+)?mod[ \t]+[A-Za-z0-9_]+[ \t]*\{[ \t]*$/ {
+                m = $0
+                sub(/^[ \t]*(pub(\([^)]*\))?[ \t]+)?mod[ \t]+/, "", m)
+                sub(/[^A-Za-z0-9_].*$/, "", m)
+                depth_n++
+                ind_at[depth_n] = indent_of($0)
+                own_at[depth_n] = "mod:" m
+                bad_at[depth_n] = ""
                 next
             }
 
@@ -253,14 +274,17 @@ while IFS=$'\t' read -r kind file item; do
             printf '%s: unsupported: %s\n' "$file" "$item" >&2
             status=1
             ;;
-        ITEM)
+        METHOD | FREE)
             ok=0
             krate=${file#crates/}
             krate=${krate%%/*}
             krate=${krate//-/_}
             while IFS= read -r name; do
+                # A method (Type::fn) may be written with any path before its type; a free
+                # function only as its own module path, with or without its crate, so a row for
+                # the same name in another module does not cover it.
                 if [[ "$name" == "$item" ]] || [[ "$name" == "$krate::$item" ]] \
-                    || { [[ "$item" == *::* ]] && [[ "$name" == *"::$item" ]]; }; then
+                    || { [[ "$kind" == METHOD ]] && [[ "$name" == *"::$item" ]]; }; then
                     ok=1
                     break
                 fi
