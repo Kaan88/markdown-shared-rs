@@ -17,6 +17,12 @@ focused row use their position in their own column. The regular form events stil
 Use `column_rect` for the first column and `group_rect` or `rect_of_row` for the position of
 a specific group or row.
 
+An open drop-down, combo list or overflow ("more") menu follows its control when a new
+layout moves it (a resize, new rows). When no part of the control is left in the viewport,
+above or below it, the menu closes, so it cannot stand off the page and keep the wheel;
+while any part is visible it stays open and is kept inside the viewport. A form without
+`with_two_columns` and every other menu keep their placement unchanged.
+
 The two-column style follows the Sprawl Cleaning mockup's 22 px gutter, 14 px gaps between
 groups, 8 px card corners, 14 px horizontal row padding and compact rows at least 38 px high.
 The headings sit 6 px above the cards. The form uses the toolkit palette, controls and
@@ -29,9 +35,13 @@ the user types.
 
 ## Verification
 
-Run `cargo test --release -p mdshared-ui --lib settings::inline_tests` for split arithmetic,
-hits, focus, scrolling, resizing, combo filtering and the pixel comparison with the original
-inline drawing. Run `cargo test --release -p mdshared-ui settings_two_column_sheet -- --ignored`
+Run `cargo test --release -p mdshared-ui --lib settings::inline` (`inline_tests` and
+`inline_columns_tests`) for split arithmetic, hits, focus, scrolling, resizing, combo
+filtering, open menus on a new layout, new rows, invalid viewports and the single-column
+pixel comparison. That comparison freezes the geometry and the headings of the inline
+drawing from before this change (row offsets, card bounds, dividers, heading text) and
+draws the controls with the current row painter, so it pins the layout and the headings,
+not the controls' own drawing. Run `cargo test --release -p mdshared-ui settings_two_column_sheet -- --ignored`
 for the light and dark sheets at 1× and 1.5× in `target/specimen/settings-two-columns*.png`.
 
 On Windows all 19 inline settings tests passed. The four sheets were compared with the

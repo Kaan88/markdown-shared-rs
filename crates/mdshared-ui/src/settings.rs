@@ -81,6 +81,9 @@ mod drag_number_tests;
 #[cfg(test)]
 mod frozen;
 #[cfg(test)]
+#[path = "settings/inline_columns_tests.rs"]
+mod inline_columns_tests;
+#[cfg(test)]
 #[path = "settings/inline_tests.rs"]
 mod inline_tests;
 #[cfg(test)]
@@ -452,13 +455,16 @@ pub struct Style {
     /// The room above and below a plain inline row's label and control (a row with no help
     /// line), in logical px: `None` the kit's 9 ([`INLINE_ROW_PAD_Y`]). A row is this much
     /// twice plus its control (28 px), so 5.5 makes a row 39 px high. Held to 0..=32; not a
-    /// number is the default. Inline only (K-set).
+    /// number is the default. Inline only (K-set). In two columns ([`Form::with_two_columns`],
+    /// when the page is wide enough for them) `None` is 4 instead, and every row is at least
+    /// 38 px high, set or not.
     pub row_pad_y: Option<f32>,
     /// The same for an inline row with a help line (its text is 34 px): 10 makes it 54, 10.5
-    /// 55. `None` is 9 (K-set).
+    /// 55. `None` is 9 (K-set); 4 in two columns, as for [`row_pad_y`](Self::row_pad_y).
     pub row_pad_y_help: Option<f32>,
     /// How far in from the column's left edge an inline group's heading and its description
     /// start, in logical px; 0 is the column's edge. Held to 0..=64; not a number is 0 (K-set).
+    /// In two columns the headings start 2 px further in than this.
     pub heading_inset: f32,
     /// The fill and the edge of the track of a segmented choice drawn with
     /// [`neutral_segments`](Self::neutral_segments), instead of the shades of the palette's
@@ -2375,7 +2381,21 @@ impl Form {
             } else {
                 (self.control_rect(i), 4.0)
             };
-            if let Some((_, menu)) = &mut self.menu {
+            // A new layout (a wider page, other rows) can move the control out of the
+            // viewport; a menu left open there would stand off the page and keep the wheel.
+            // So the menu closes once no part of its control is in the viewport, and follows
+            // it while any part is (point placement then keeps the menu's bottom inside).
+            let body = self.body;
+            let visible = control.w > 0.0
+                && control.h > 0.0
+                && control.bottom() > body.y
+                && control.y < body.bottom()
+                && control.right() > body.x
+                && control.x < body.right();
+            if !visible {
+                self.menu = None;
+                self.menu_pressed = None;
+            } else if let Some((_, menu)) = &mut self.menu {
                 menu.follow_control(control, gap);
             }
         }

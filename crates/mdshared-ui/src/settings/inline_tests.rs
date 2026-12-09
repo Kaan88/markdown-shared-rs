@@ -16,7 +16,7 @@ use crate::keys::{KeyName, Mods};
 use crate::theme::{DARK, LIGHT, Palette};
 use mdshared_text::Bitmap;
 
-fn rows() -> Vec<Row> {
+pub(super) fn rows() -> Vec<Row> {
     vec![
         Row::header("Layout"),
         Row::choice(1, "Density", &["Compact", "Regular", "Roomy"], 1)
@@ -43,7 +43,7 @@ fn page() -> Form {
     f
 }
 
-const PAGE: Rect = Rect {
+pub(super) const PAGE: Rect = Rect {
     x: 20.0,
     y: 10.0,
     w: 700.0,
@@ -51,7 +51,7 @@ const PAGE: Rect = Rect {
 };
 
 /// The page drawn on a ground of `ground` at `scale`; the form is laid out after.
-fn drawn(f: &mut Form, pal: &Palette, ground: Rgb, scale: f32, page: Rect) -> Bitmap {
+pub(super) fn drawn(f: &mut Form, pal: &Palette, ground: Rgb, scale: f32, page: Rect) -> Bitmap {
     let (w, h) = (
         ((page.right() + 20.0) * scale) as u32,
         ((page.bottom() + 20.0) * scale) as u32,
@@ -72,7 +72,7 @@ fn pixel(b: &Bitmap, x: f32, y: f32, scale: f32) -> Rgb {
     [b.pixels[i + 2], b.pixels[i + 1], b.pixels[i]]
 }
 
-fn laid(f: &mut Form, page: Rect) {
+pub(super) fn laid(f: &mut Form, page: Rect) {
     drawn(f, &LIGHT, [128; 3], 1.0, page);
 }
 
@@ -389,7 +389,7 @@ fn page_form() -> Form {
     f
 }
 
-const WIDE: Rect = Rect::new(20.0, 10.0, 1042.0, 600.0);
+pub(super) const WIDE: Rect = Rect::new(20.0, 10.0, 1042.0, 600.0);
 
 /// The one-column drawing at the start of this change, for the rows in `page()`.
 /// Freeze their offsets, card bounds, headings and dividers. The controls use the same
@@ -477,7 +477,7 @@ fn inline_without_two_columns_and_the_narrow_fallback_keep_the_original_pixels()
     }
 }
 
-fn toggle_groups(counts: &[usize]) -> Form {
+pub(super) fn toggle_groups(counts: &[usize]) -> Form {
     let mut rows = Vec::new();
     let mut id = 0;
     for (i, &count) in counts.iter().enumerate() {
