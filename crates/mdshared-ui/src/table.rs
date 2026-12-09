@@ -21,14 +21,24 @@
 //! takes a [`State`](crate::controls::checkbox::State), so it can show some rows ticked, and
 //! which state that is, is the caller's.
 //!
+//! Columns the user can hide, show and put in another order are opt-in (the file
+//! `table/chooser.rs`): [`Table::with_pinned`], [`Table::set_shown`], [`Table::move_before`],
+//! the header's menu ([`Table::column_menu`]), a title dragged to another place
+//! ([`Table::press_movable`]) and both kept in the settings line. Through all of it a column is still named by its index in
+//! [`Table::columns`], so the code that draws cell `k` does not change; a table that never
+//! calls any of these is laid out, drawn and saved exactly as before.
+//!
 //! Deliberately not here: which rows are ticked (so which state the header's box shows), the selection
-//! itself (which rows, Shift and Ctrl clicks), columns that can be hidden or put in another
-//! order, a column that shrinks below its minimum, cells that span columns, and a header taller than one line. A
+//! itself (which rows, Shift and Ctrl clicks), a keyboard way to move a title (the pieces are
+//! there, [`Table::step_column`]; the keys and the focus are the caller's),
+//! a column that shrinks below its minimum, cells that span columns, and a header taller than one line. A
 //! table too wide for its view is wider than its view: the caller scrolls it sideways (it gives
 //! the header and the rows a rectangle whose left edge is moved by the scroll) or clips it.
 
+mod chooser;
 mod rows;
 
+pub use chooser::{ColumnChoice, HeaderRelease, MOVE_THRESHOLD, TitleMove, draw_header_move};
 pub use rows::{
     CHECK_COLUMN_W, MARK_INSET, MARK_W, RowState, Selection, check_box, check_column, check_hit,
     draw_check, draw_check_in_row, draw_header_check, draw_row_fill, draw_row_fill_rounded,
@@ -171,18 +181,39 @@ pub struct Table {
     view_w: f32,
     sort: Option<Sort>,
     drag: Option<Drag>,
+    /// Every column's index, in the order the columns are shown in (hidden ones included, so
+    /// one that comes back comes back where it was). The declared order until a column moves.
+    order: Vec<usize>,
+    /// By column index: the column is not shown.
+    hidden: Vec<bool>,
+    /// By column index: the column can be neither hidden nor moved.
+    pinned: Vec<bool>,
+    /// The table's width as last laid out.
+    table_w: f32,
+    /// Whether the order or the hidden set was ever set, by a call or by a settings line: only
+    /// then does [`to_setting`](Table::to_setting) write them.
+    arranged: bool,
+    /// A title held by the pointer ([`Table::press_movable`]).
+    title: Option<chooser::TitleDrag>,
 }
 
 impl Table {
     /// A table of these columns, not sorted, laid out for no width yet: call
     /// [`layout`](Self::layout) before asking where anything is.
     pub fn new(columns: Vec<Column>) -> Table {
+        let n = columns.len();
         let mut t = Table {
             columns,
             spans: Vec::new(),
             view_w: 0.0,
             sort: None,
             drag: None,
+            order: (0..n).collect(),
+            hidden: vec![false; n],
+            pinned: vec![false; n],
+            table_w: 0.0,
+            arranged: false,
+            title: None,
         };
         t.layout(0.0);
         t
@@ -207,18 +238,24 @@ impl Table {
     /// down to their minimums; what is still missing makes the table wider than the view (the
     /// returned width says by how much). Edges land on whole pixels, so the hairlines between
     /// columns do not blur.
+    ///
+    /// Only the columns that are shown ([`shown`](Self::shown)) take part, in the order they
+    /// are shown in: a hidden column has an empty span at the table's right edge and keeps its
+    /// own width for when it comes back, and the width it leaves goes to the shown columns
+    /// with a flex (or stays empty on the right when none of them has one).
     pub fn layout(&mut self, view_w: f32) -> f32 {
         self.view_w = view_w;
-        let mut widths: Vec<f32> = self
-            .columns
+        let shown: Vec<usize> = self.shown().collect();
+        let cols: Vec<&Column> = shown.iter().map(|&k| &self.columns[k]).collect();
+        let mut widths: Vec<f32> = cols
             .iter()
             .map(|c| clean(c.width).max(clean(c.min)))
             .collect();
         let spare = view_w - widths.iter().sum::<f32>();
         if spare > 0.0 {
-            let shares: f32 = self.columns.iter().map(|c| clean(c.flex)).sum();
+            let shares: f32 = cols.iter().map(|c| clean(c.flex)).sum();
             if shares > 0.0 {
-                for (w, c) in widths.iter_mut().zip(&self.columns) {
+                for (w, c) in widths.iter_mut().zip(&cols) {
                     *w += spare * clean(c.flex) / shares;
                 }
             }
@@ -226,8 +263,8 @@ impl Table {
             // Taken in rounds: a column that reaches its minimum drops out and the others
             // give more.
             let mut missing = -spare;
-            for _ in 0..self.columns.len() {
-                let shares: f32 = (self.columns.iter().zip(&widths))
+            for _ in 0..cols.len() {
+                let shares: f32 = (cols.iter().zip(&widths))
                     .filter(|(c, w)| **w > clean(c.min))
                     .map(|(c, _)| clean(c.flex))
                     .sum();
@@ -235,7 +272,7 @@ impl Table {
                     break;
                 }
                 let round = missing;
-                for (w, c) in widths.iter_mut().zip(&self.columns) {
+                for (w, c) in widths.iter_mut().zip(&cols) {
                     let room = *w - clean(c.min);
                     if room > 0.0 {
                         let take = (round * clean(c.flex) / shares).min(room);
@@ -246,26 +283,35 @@ impl Table {
             }
         }
         // Whole-pixel edges; the rounding error of one column goes to the next.
-        self.spans.clear();
+        let mut spans = vec![Span::default(); self.columns.len()];
         let mut x = 0.0f32;
         let mut edge = 0.0f32;
-        for w in widths {
+        for (w, &k) in widths.into_iter().zip(&shown) {
             edge += w;
             let right = edge.round().max(x);
-            self.spans.push(Span { x, w: right - x });
+            spans[k] = Span { x, w: right - x };
             x = right;
         }
+        for (k, s) in spans.iter_mut().enumerate() {
+            if self.hidden[k] {
+                *s = Span { x, w: 0.0 };
+            }
+        }
+        self.spans = spans;
+        self.table_w = x;
         x
     }
 
-    /// Where each column is, as last laid out.
+    /// Where each column is, as last laid out, by the column's index in
+    /// [`columns`](Self::columns). Once a column has been moved the spans no longer run from
+    /// left to right in this order, and a hidden column's span is empty.
     pub fn spans(&self) -> &[Span] {
         &self.spans
     }
 
     /// The width of the table as last laid out.
     pub fn width(&self) -> f32 {
-        self.spans.last().map_or(0.0, |s| s.x + s.w)
+        self.table_w
     }
 
     /// The rectangle of column `k` in `row`: a row of the list, or the header. `row.x` is
@@ -294,13 +340,17 @@ impl Table {
         if let Some(d) = self.drag {
             return Some(HeaderHit::Edge(d.column));
         }
+        // A title on its way to another place: it is that title wherever the pointer is.
+        if let Some(k) = self.title.as_ref().and_then(|t| t.moving_column()) {
+            return Some(HeaderHit::Title(k));
+        }
         if y < header.y || y >= header.bottom() {
             return None;
         }
         let at = x - header.x;
         // The nearest edge wins, so a narrow column between two edges keeps both reachable.
         let edge = (self.spans.iter().enumerate())
-            .filter(|(k, _)| self.columns[*k].resizable)
+            .filter(|(k, _)| self.columns[*k].resizable && !self.hidden[*k])
             .map(|(k, s)| (k, (at - (s.x + s.w)).abs()))
             .filter(|(_, d)| *d <= EDGE_GRIP)
             .min_by(|a, b| a.1.total_cmp(&b.1));
@@ -320,8 +370,11 @@ impl Table {
     pub fn press(&mut self, header: Rect, x: f32, y: f32) -> Option<HeaderHit> {
         let hit = self.hit(header, x, y)?;
         if let HeaderHit::Edge(k) = hit {
-            for (c, s) in self.columns.iter_mut().zip(&self.spans) {
-                c.width = s.w;
+            // A hidden column keeps the width it had, for when it comes back.
+            for ((c, s), hidden) in self.columns.iter_mut().zip(&self.spans).zip(&self.hidden) {
+                if !hidden {
+                    c.width = s.w;
+                }
             }
             self.columns[k].flex = 0.0;
             self.drag = Some(Drag {
@@ -408,6 +461,11 @@ impl Table {
     /// the `;` is there only when the table is sorted, and ends in `asc` or `desc`. The key of
     /// the line is the caller's (`files.columns`, say), written with
     /// [`mdshared_app::settings::Writer::line`].
+    ///
+    /// A table whose columns were ever hidden, shown or moved (by a call or by a line it was
+    /// given) writes two more parts, `;order=1,3,2;hidden=3`: every column's id in the order
+    /// shown, and the ids of the hidden ones (`hidden=` with nothing after it when none is).
+    /// A table that never was writes the line as it always did.
     pub fn to_setting(&self) -> String {
         let mut out = String::new();
         for c in &self.columns {
@@ -420,6 +478,7 @@ impl Table {
             let way = if s.descending { "desc" } else { "asc" };
             out.push_str(&format!(";sort={}:{way}", s.column));
         }
+        self.arrangement_to_setting(&mut out);
         out
     }
 
@@ -431,6 +490,12 @@ impl Table {
     /// cannot be sorted by, is no sort. A line without a `sort=` part leaves the sort as it
     /// is. A column that takes spare width still takes it: its saved width is what it starts
     /// from.
+    ///
+    /// The `order=` and `hidden=` parts are optional in the same way: a line without them
+    /// leaves the order and the hidden set as they are (in a table just built: all shown, in
+    /// the declared order, or what the application set as its own default). See
+    /// [`set_shown`](Self::set_shown) for what a pinned column and the last column that could
+    /// be hidden do to a line that says otherwise.
     pub fn apply_setting(&mut self, value: &str) {
         let (widths, rest) = value.split_once(';').unwrap_or((value, ""));
         for part in widths.split(',') {
@@ -462,6 +527,7 @@ impl Table {
                 })
             });
         }
+        self.arrangement_from_setting(rest);
         self.layout(self.view_w);
     }
 }
@@ -672,3 +738,15 @@ mod header_sections_tests;
 #[cfg(test)]
 #[path = "table/skip_untitled_tests.rs"]
 mod skip_untitled_tests;
+
+#[cfg(test)]
+#[path = "table/chooser_tests.rs"]
+mod chooser_tests;
+
+#[cfg(test)]
+#[path = "table/chooser_drag_tests.rs"]
+mod chooser_drag_tests;
+
+#[cfg(test)]
+#[path = "table/chooser_draw_tests.rs"]
+mod chooser_draw_tests;
