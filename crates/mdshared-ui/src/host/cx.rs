@@ -35,6 +35,9 @@ pub(super) struct Shared {
     pub(super) title: String,
     pub(super) scale: f32,
     pub(super) size: (f32, f32),
+    /// The shadow's margin between the surface and the content, device px (0: none), as of the
+    /// last read of the window.
+    pub(super) margin: u32,
     pub(super) focused: bool,
     pub(super) maximized: bool,
     pub(super) vis: Visibility,
@@ -264,6 +267,37 @@ impl<M: 'static> Cx<'_, M> {
     /// The client area, logical px.
     pub fn size(&self) -> (f32, f32) {
         self.st.size
+    }
+
+    /// The margin between the window's surface and its content, logical px: how far the
+    /// content's top-left corner lies in from the surface's on each side. 0 without a
+    /// client-drawn shadow (Windows, macOS, a build without `host-shadow` and `client-margin`,
+    /// KWin's route, no route at all) and on Wayland while the window is maximized, tiled or
+    /// fullscreen (the surface is the content then). On X11's client route the margin stays
+    /// in force in those states too (it then lies off screen or over a neighbour, cleared to
+    /// transparent), and so does this answer, since the surface is still larger by it.
+    ///
+    /// Under the margin winit's `inner_size`, `App::raw`'s events, [`Self::window`] and
+    /// `window_state::capture` are in surface coordinates, and [`Self::size`] and every event
+    /// the host itself gives are in content coordinates: subtract the margin from a raw surface
+    /// position to get the content's. In device px it is `(margin() * scale()).round()`,
+    /// exactly. As of the last resize or change of scale.
+    pub fn margin(&self) -> f32 {
+        super::margin::Inset { m: self.st.margin }.logical(self.st.scale)
+    }
+
+    /// The content's rectangle on the desktop, physical screen px (as `place::outer` and
+    /// `window_state` measure): the surface's position moved in by the margin
+    /// ([`Self::margin`]), and the content's size, which is [`Self::size`] at the scale. Without a
+    /// margin it is the client area. `None` where the system does not tell a window its position:
+    /// on Wayland always, and wherever winit's `inner_position` fails.
+    pub fn content_rect(&self) -> Option<mdshared_app::sister::Rect> {
+        let at = self.window.inner_position().ok()?;
+        let size = self.window.inner_size();
+        Some(
+            super::margin::Inset { m: self.st.margin }
+                .on_screen((at.x, at.y), (size.width, size.height)),
+        )
     }
 
     /// Whether the window or a registered native child has the keyboard. True for the first

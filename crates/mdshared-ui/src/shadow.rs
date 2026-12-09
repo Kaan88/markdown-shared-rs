@@ -327,6 +327,21 @@ enum Route {
 }
 
 /// The resize band in device px.
+/// A first window size asked for as the CONTENT's, grown to the surface's: a logical size gets
+/// the margin ([`EXTENT`] logical px) added on every side; a physical size or none is returned
+/// as it is. The margin in device px is `ceil(EXTENT * scale)`, so at scales where `EXTENT *
+/// scale` is whole (1, 1.25, 1.5, 1.75, 2) the content comes out at exactly the size asked for.
+#[cfg(target_os = "linux")]
+#[cfg_attr(not(feature = "host-shadow"), allow(dead_code))]
+pub(crate) fn grown_by_margin(size: Option<winit::dpi::Size>) -> Option<winit::dpi::Size> {
+    match size {
+        Some(winit::dpi::Size::Logical(l)) => Some(winit::dpi::Size::Logical(
+            winit::dpi::LogicalSize::new(l.width + 2.0 * EXTENT, l.height + 2.0 * EXTENT),
+        )),
+        other => other,
+    }
+}
+
 #[cfg(target_os = "linux")]
 fn band(scale: f64) -> u32 {
     (RESIZE_BAND as f64 * scale).ceil() as u32
@@ -337,7 +352,9 @@ impl Shadow {
     /// Window attributes for a window that will get a shadow under `mode`: when a client route may
     /// be used the window is transparent (the margin shows through) and a logical `with_inner_size`
     /// (the CONTENT size the app wants) is grown by the margin, because on the client route the
-    /// initial size is a surface size (X11: not grown). Min/max sizes stay content sizes.
+    /// initial size is a surface size. On X11 it is not grown here (the window host grows it
+    /// itself; the content of a window made with these attributes is `2 * EXTENT` smaller than
+    /// asked). Min/max sizes stay content sizes.
     /// Otherwise unchanged.
     pub fn prepare(
         attributes: WindowAttributes,
@@ -350,11 +367,22 @@ impl Shadow {
     /// [`Shadow::prepare`] for a window that will have `corners`: when they are rounded the client
     /// margin is used on KDE too (see [`decide`]), because the corners need an alpha channel.
     pub fn prepare_corners(
-        mut attributes: WindowAttributes,
+        attributes: WindowAttributes,
         mode: Mode,
         corners: Corners,
         event_loop: &winit::event_loop::ActiveEventLoop,
     ) -> WindowAttributes {
+        Shadow::prepare_route(attributes, mode, corners, event_loop).0
+    }
+
+    /// [`Shadow::prepare_corners`], and the route it prepared for, so the window host can grow
+    /// the first size on X11 too (`host::margin`).
+    pub(crate) fn prepare_route(
+        mut attributes: WindowAttributes,
+        mode: Mode,
+        corners: Corners,
+        event_loop: &winit::event_loop::ActiveEventLoop,
+    ) -> (WindowAttributes, RouteKind) {
         let mode = if std::env::var_os("MDSHARED_NO_SHADOW").is_some() {
             Mode::None
         } else {
@@ -362,21 +390,19 @@ impl Shadow {
         };
         let (session, kwin) = probe(event_loop);
         let round = corners != Corners::Square;
-        match decide(mode, CLIENT_ROUTE_BUILT, session, kwin, round) {
+        let route = decide(mode, CLIENT_ROUTE_BUILT, session, kwin, round);
+        let attributes = match route {
             RouteKind::ClientWayland => {
-                if let Some(winit::dpi::Size::Logical(l)) = attributes.inner_size {
-                    attributes.inner_size =
-                        Some(winit::dpi::Size::Logical(winit::dpi::LogicalSize::new(
-                            l.width + 2.0 * EXTENT,
-                            l.height + 2.0 * EXTENT,
-                        )));
-                }
+                attributes.inner_size = grown_by_margin(attributes.inner_size);
                 attributes.with_transparent(true)
             }
-            // X11: the window manager takes the initial size as the frame, not grown.
+            // X11: not grown here, as this function always did (the window host grows it,
+            // see `host::margin`): the window manager takes the X window as the surface, so
+            // the content is 2 * EXTENT smaller than the size asked for.
             RouteKind::ClientX11 => attributes.with_transparent(true),
             RouteKind::Kwin | RouteKind::None => attributes,
-        }
+        };
+        (attributes, route)
     }
 
     /// Attaches a shadow to `window` by the best route, `None` if there is none (no compositor
