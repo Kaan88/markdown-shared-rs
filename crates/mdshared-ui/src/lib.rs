@@ -5,7 +5,8 @@
 //! lists and toggle switches ([`dropdown`], [`toggle`]), a colour picker ([`colour_picker`]),
 //! everyday controls ([`controls`]: push, icon, menu and split buttons, framed text fields,
 //! check boxes, radio groups, removable chips, badges, cards, dividers and avatars),
-//! expanders, anchored flyouts, a date picker ([`datepicker`]), a label and value grid
+//! expanders, anchored flyouts, a menu bar inside the window ([`menu_strip`]), a date picker
+//! ([`datepicker`]), a label and value grid
 //! ([`propgrid`]), a navigation rail that collapses to icons ([`rail`]), table
 //! columns and splitters, link buttons, the cursors the widgets ask for, the models
 //! of lists, grids and selections, a scroll area ([`scrollarea`]), the keyboard focus over the
@@ -62,6 +63,7 @@ pub mod link;
 pub mod media_session;
 pub mod menu;
 pub mod menu_bar;
+pub mod menu_strip;
 pub mod meter;
 pub mod notice;
 pub mod notify;

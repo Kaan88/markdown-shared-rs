@@ -204,6 +204,10 @@ name = "host"
 required-features = ["host"]
 
 [[example]]
+name = "menu_strip"
+required-features = ["host"]
+
+[[example]]
 name = "host_regions"
 required-features = ["host"]
 

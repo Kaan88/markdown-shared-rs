@@ -87,8 +87,9 @@
 //! points right); changing the tree of an open cascade other than the children of a row
 //! ([`Cascade::set_children`]; otherwise make a new one); a submenu leaving with an animation (it goes at once, as on Windows; only
 //! its entrance plays, in [`Cascade::draw_animated`]); scrolling a tall menu by resting on
-//! arrows at its ends (the wheel scrolls it); a menu bar (the application keeps one cascade per
-//! open menu and moves on [`Outcome::Ignored`]); a submenu that opens with no delay at all,
+//! arrows at its ends (the wheel scrolls it); a menu bar (that is
+//! [`menu_strip`](crate::menu_strip), which keeps one cascade for the open menu and moves on
+//! [`Outcome::Ignored`]); a submenu that opens with no delay at all,
 //! other than by [`Cascade::with_delay`] of zero; a filter that searches below its own level.
 
 use std::time::{Duration, Instant};
@@ -566,6 +567,23 @@ impl<T: Clone> Cascade<T> {
         for menu in &mut self.menus {
             menu.set_high_contrast(on);
         }
+    }
+
+    /// Moves the rectangle the root hangs from to `anchor`, for an owner whose control moved
+    /// under an open cascade (the title of an in-window menu bar after a resize). Nothing
+    /// closes and nothing is lit differently; the next placement uses it. The same anchor
+    /// again changes nothing.
+    pub(crate) fn set_anchor(&mut self, anchor: Rect) {
+        if self.anchor == anchor {
+            return;
+        }
+        self.anchor = anchor;
+        let around = if self.align == RootAlign::Left && self.fit == RootFit::Flip {
+            Around::Below(anchor)
+        } else {
+            Around::By(anchor, self.align, self.fit)
+        };
+        self.menus[0].set_around(around);
     }
 
     fn reset(&mut self) {
