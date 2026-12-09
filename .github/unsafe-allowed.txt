@@ -44,6 +44,7 @@ crates/mdshared-ui/src/platform/child_window/appkit.rs
 crates/mdshared-ui/src/platform/child_window/cover.rs
 crates/mdshared-ui/src/platform/child_window/win32.rs
 crates/mdshared-ui/src/platform/child_window/x11.rs
+crates/mdshared-ui/src/platform/child_window/x11/errors.rs
 crates/mdshared-ui/src/platform/child_window/x11/keyboard.rs
 crates/mdshared-ui/src/platform/clipboard_owner.rs
 crates/mdshared-ui/src/platform/cursor.rs

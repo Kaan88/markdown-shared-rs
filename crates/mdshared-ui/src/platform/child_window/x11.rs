@@ -35,7 +35,10 @@ use x11rb::{COPY_DEPTH_FROM_PARENT, COPY_FROM_PARENT, CURRENT_TIME};
 use super::Piece;
 use crate::child_window::{Capabilities, CaptureSource, DeviceBounds, Error, Placement, SetBounds};
 
+mod errors;
 mod keyboard;
+
+pub(crate) use errors::keep_gtk_errors_from_winit;
 
 pub(super) const CAPABILITIES: Capabilities = Capabilities {
     embedding: true,
