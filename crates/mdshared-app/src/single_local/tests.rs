@@ -374,31 +374,40 @@ fn the_runtime_base_is_chosen_from_private_absolute_variables() {
         ("HOME", "/home/u"),
     ]);
     let relative = env(&[("TMPDIR", "tmp"), ("XDG_RUNTIME_DIR", "run"), ("HOME", "h")]);
+    let paths = |v: &[&str]| v.iter().map(PathBuf::from).collect::<Vec<_>>();
     if cfg!(target_os = "macos") {
-        // `~/Library/Caches` first: `$TMPDIR` is cleaned of files unused for days.
+        // `~/Library/Caches` first: `$TMPDIR` is cleaned of files unused for days. `$TMPDIR`
+        // after it, when private.
         assert_eq!(
             runtime_base(vars, yes, 7),
-            Some("/home/u/Library/Caches/mdshared-single".into())
+            paths(&[
+                "/home/u/Library/Caches/mdshared-single",
+                "/var/folders/x/T/mdshared-single"
+            ])
+        );
+        assert_eq!(
+            runtime_base(vars, no, 7),
+            paths(&["/home/u/Library/Caches/mdshared-single"])
         );
         let no_home = env(&[("TMPDIR", "/var/folders/x/T/")]);
         assert_eq!(
             runtime_base(no_home, yes, 7),
-            Some("/var/folders/x/T/mdshared-single".into())
+            paths(&["/var/folders/x/T/mdshared-single"])
         );
-        assert_eq!(runtime_base(no_home, no, 7), None);
-        assert_eq!(runtime_base(relative, yes, 7), None);
+        assert_eq!(runtime_base(no_home, no, 7), paths(&[]));
+        assert_eq!(runtime_base(relative, yes, 7), paths(&[]));
     } else {
         assert_eq!(
             runtime_base(vars, yes, 7),
-            Some("/run/user/7/mdshared-single".into())
+            paths(&["/run/user/7/mdshared-single"])
         );
         assert_eq!(
             runtime_base(vars, no, 7),
-            Some("/tmp/mdshared-single-7".into())
+            paths(&["/tmp/mdshared-single-7"])
         );
         assert_eq!(
             runtime_base(relative, yes, 7),
-            Some("/tmp/mdshared-single-7".into())
+            paths(&["/tmp/mdshared-single-7"])
         );
     }
 }

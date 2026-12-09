@@ -42,11 +42,11 @@
 //!
 //! [`runtime_dir`] is `$XDG_RUNTIME_DIR/mdshared-single` on Linux when that variable names a
 //! folder of this user's that no one else may enter, else `/tmp/mdshared-single-<uid>`; on macOS
-//! `~/Library/Caches/mdshared-single`, else (no `$HOME`) `$TMPDIR/mdshared-single`. macOS
-//! deletes files in `$TMPDIR` unused for three days and systemd-tmpfiles ages `/tmp`, so a
-//! [`Guard`] renews its lock's and socket's times every hour, and a drop removes the socket
-//! only if it is still the file the guard bound. The folder is made with mode 0700, and used only when it is
-//! a real folder (not a link), owned by this user, with no permission for group or others. A
+//! `~/Library/Caches/mdshared-single`, else `$TMPDIR/mdshared-single`. macOS deletes files in
+//! `$TMPDIR` unused for three days and systemd-tmpfiles ages `/tmp`, so a [`Guard`] renews its
+//! lock's times and its socket's change time every hour, and a drop removes the socket only if
+//! it is still the file the guard bound. The folder is made with mode 0700, and used only when
+//! it is a real folder (not a link), owned by this user, with no permission for group or others. A
 //! folder of that name that someone else made first is refused, not used: that launch gets an
 //! error and the application decides (it can run as if first).
 //!
@@ -92,12 +92,15 @@
 //!   process of the user can start the application with those arguments), so they are treated
 //!   as a command line is, as input from the user. Other users cannot enter the folder.
 //! - One instance per machine, or across users: the folder is per user.
-//! - A sandboxed macOS application, whose `$HOME` and `$TMPDIR` are inside its container: two copies with
-//!   different containers do not see each other.
+//! - A sandboxed macOS application, whose `$HOME` and `$TMPDIR` are inside its container: two
+//!   copies with different containers do not see each other.
 //! - A connection that hangs in `connect` itself: a Linux socket whose queue is full (a first
 //!   instance that accepts nothing while a hundred launches wait) blocks the next `connect`
 //!   until a place is free. std has no time limit for that call. Dropping a [`Guard`] does
 //!   not wait for it: its own wake-up connection is given [`WAKE_WAIT`].
+//! - A listener's thread that cannot be woken: when the socket's file was taken from the folder
+//!   while the guard ran, the drop's wake-up reaches no one (or another instance), and the
+//!   listener's thread waits in `accept` until the process ends.
 //!
 //! Verified: the tests (`single_local/tests.rs`), run on macOS: two instances in one test process
 //! in a folder of the test's own (lock contention, a hand-over delivered with arguments that are
@@ -134,7 +137,7 @@ pub const SEND_TIMEOUT: Duration = Duration::from_secs(2);
 pub const READ_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// The longest application id, in bytes. A socket's path is at most 104 bytes on macOS and 108 on
-/// Linux, and the folder takes about 65 of them under macOS's `$TMPDIR` (about 45 plus the
+/// Linux, and the folder takes about 65 of them under macOS's `$TMPDIR` (about 39 plus the
 /// user's name under `~/Library/Caches`).
 pub const MAX_APP_ID: usize = 32;
 
@@ -190,37 +193,50 @@ pub struct Running {
 /// folder can be told.
 pub fn runtime_dir() -> io::Result<PathBuf> {
     let uid = crate::user_id::effective();
-    let base = runtime_base(
+    let mut failed = None;
+    for base in bases(uid) {
+        match make_private(&base, uid) {
+            Ok(()) => return Ok(base),
+            Err(e) => failed = Some(e),
+        }
+    }
+    Err(failed.unwrap_or_else(no_folder))
+}
+
+fn no_folder() -> io::Error {
+    io::Error::new(io::ErrorKind::NotFound, "no folder for the socket")
+}
+
+/// This process's [`runtime_base`], from its environment.
+fn bases(uid: u32) -> Vec<PathBuf> {
+    runtime_base(
         |name| std::env::var_os(name),
         |p| private(p, uid).is_ok(),
         uid,
     )
-    .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no folder for the socket"))?;
-    make_private(&base, uid)?;
-    Ok(base)
 }
 
-/// [`runtime_dir`]'s choice, with the variables `var` gives and `private` saying whether a base
-/// folder is this user's alone. Pure apart from what `private` looks at.
+/// [`runtime_dir`]'s choices, best first, with the variables `var` gives and `private` saying
+/// whether a base folder is this user's alone. Pure apart from what `private` looks at.
 fn runtime_base(
     var: impl Fn(&str) -> Option<OsString>,
     private: impl Fn(&Path) -> bool,
     uid: u32,
-) -> Option<PathBuf> {
+) -> Vec<PathBuf> {
     let env = |name: &str| var(name).map(PathBuf::from).filter(|p| p.is_absolute());
     if cfg!(target_os = "macos") {
         // `~/Library/Caches` first: the system deletes files in `$TMPDIR` that were not used
-        // for three days, which would take a long-running first instance's lock.
-        match env("HOME") {
-            Some(home) => Some(home.join("Library/Caches/mdshared-single")),
-            None => env("TMPDIR")
-                .filter(|t| private(t))
-                .map(|t| t.join("mdshared-single")),
-        }
+        // for three days, which would take a long-running first instance's lock. `$TMPDIR`
+        // when the first cannot be used (no `~/Library/Caches`, a home without `flock`).
+        let caches = env("HOME").map(|h| h.join("Library/Caches/mdshared-single"));
+        let tmp = env("TMPDIR")
+            .filter(|t| private(t))
+            .map(|t| t.join("mdshared-single"));
+        caches.into_iter().chain(tmp).collect()
     } else {
         match env("XDG_RUNTIME_DIR").filter(|r| private(r)) {
-            Some(run) => Some(run.join("mdshared-single")),
-            None => Some(PathBuf::from(format!("/tmp/mdshared-single-{uid}"))),
+            Some(run) => vec![run.join("mdshared-single")],
+            None => vec![PathBuf::from(format!("/tmp/mdshared-single-{uid}"))],
         }
     }
 }
@@ -267,10 +283,19 @@ fn valid_app_id(app_id: &str) -> io::Result<()> {
     }
 }
 
-/// [`acquire_in`] the [`runtime_dir`].
+/// [`acquire_in`] the [`runtime_dir`]: the first folder of its choices where a lock can be taken
+/// and a socket bound (on macOS, `$TMPDIR` when `~/Library/Caches` has no `flock` or makes the
+/// socket's path too long). Which one that is does not change between launches of one user.
 pub fn acquire(app_id: &str) -> io::Result<Instance> {
     valid_app_id(app_id)?;
-    acquire_in(&runtime_dir()?, app_id)
+    let mut failed = None;
+    for base in bases(crate::user_id::effective()) {
+        match acquire_in(&base, app_id) {
+            Ok(instance) => return Ok(instance),
+            Err(e) => failed = Some(e),
+        }
+    }
+    Err(failed.unwrap_or_else(no_folder))
 }
 
 /// Takes the lock of `app_id` in `dir`, or finds it taken. `dir` is made with mode 0700 when it
@@ -314,10 +339,7 @@ pub fn acquire_in(dir: &Path, app_id: &str) -> io::Result<Instance> {
     let bound = std::fs::symlink_metadata(&socket)
         .ok()
         .map(|m| (m.dev(), m.ino()));
-    let keeper = lock
-        .try_clone()
-        .ok()
-        .and_then(|lock| keep_fresh(lock, socket.clone()));
+    let keeper = keep_fresh(dir.join(format!("{app_id}.lock")), socket.clone());
     Ok(Instance::First(Guard {
         _lock: lock,
         _keeper: keeper,
@@ -332,15 +354,23 @@ pub fn acquire_in(dir: &Path, app_id: &str) -> io::Result<Instance> {
 
 /// Starts the thread that renews the times of the lock and the socket every [`REFRESH`], until
 /// the sender it gives is dropped. `None` when the thread cannot be made: the files then age as
-/// any others do.
-fn keep_fresh(lock: File, socket: PathBuf) -> Option<SyncSender<()>> {
+/// any others do. It opens the lock by its name each time and never shares the guard's file:
+/// `flock` belongs to that open file, so a copy of it here would hold the lock after the guard
+/// dropped it.
+fn keep_fresh(lock: PathBuf, socket: PathBuf) -> Option<SyncSender<()>> {
     let (tx, rx) = sync_channel::<()>(0);
     std::thread::Builder::new()
         .name("mdshared-single-keep".into())
         .spawn(move || {
             while let Err(mpsc::RecvTimeoutError::Timeout) = rx.recv_timeout(REFRESH) {
                 let now = SystemTime::now();
-                let _ = lock.set_times(FileTimes::new().set_accessed(now).set_modified(now));
+                if let Ok(file) = OpenOptions::new()
+                    .read(true)
+                    .custom_flags(libc::O_NOFOLLOW)
+                    .open(&lock)
+                {
+                    let _ = file.set_times(FileTimes::new().set_accessed(now).set_modified(now));
+                }
                 // A socket cannot be opened to set its times; setting its mode again renews its
                 // change time, which the cleaners also look at.
                 if let Ok(meta) = std::fs::symlink_metadata(&socket) {

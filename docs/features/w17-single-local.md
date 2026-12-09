@@ -41,12 +41,14 @@ the wake it shows the window (it may be hidden to the tray), unminimises it and 
 
 - **The folder.** Linux: `$XDG_RUNTIME_DIR/mdshared-single` when that variable is absolute and
   names a folder of this user's with no permission for others, else
-  `/tmp/mdshared-single-<uid>`. macOS: `~/Library/Caches/mdshared-single`, else (no `$HOME`)
+  `/tmp/mdshared-single-<uid>`. macOS: `~/Library/Caches/mdshared-single`, else (no `$HOME`,
+  no `~/Library/Caches`, no `flock` there, or a socket path too long) a private
   `$TMPDIR/mdshared-single`: macOS deletes files in `$TMPDIR` unused for three days, which
-  would take a long-running first instance's lock and let a later launch be first too. A guard
-  renews its lock's and socket's times every hour (for `/tmp`, which systemd-tmpfiles ages),
-  and its drop removes the socket only if it is the file it bound. Made with mode 0700 and used only
-  when it is a real folder (`symlink_metadata`: not a link), owned by this user, and mode
+  would take a long-running first instance's lock and let a later launch be first too. A
+  guard renews its lock's times (opening it by name, never sharing the guard's file, whose
+  `flock` a copy would keep) and its socket's change time every hour, for `/tmp` and that
+  fallback; its drop removes the socket only if it is the file it bound. Made with mode 0700
+  and used only when it is a real folder (`symlink_metadata`: not a link), owned by this user, and mode
   `& 0o077 == 0`; otherwise `PermissionDenied`, and the application decides. A squatter who
   made `/tmp/mdshared-single-<uid>` first makes every launch get that error: refused, not used.
 - **The lock.** `File::try_lock` (std's `flock`) on `<app id>.lock`, opened with `O_NOFOLLOW`
@@ -90,7 +92,12 @@ claim, another application's id, a cut message, a full queue, arguments over the
 stale socket replaced, a launch that is not first leaving the socket alone, a first instance
 that never listens, a stalled sender, a dropped receiver and guard, invalid ids, folders open to
 others and links, a socket path too long; the wire format's round trips and refusals, with a
-fixed-seed generator of garbage); one test makes the real folder. After review: a sender that trickles is dropped by one deadline for its whole message (the socket's limit counts per `read`), `send` keeps to its limit, a guard's drop waits at most 200 ms for the connection that wakes its listener, and `autostart` writes its files with mode 0644 (launchd refuses a LaunchAgent others can write) and flushes them before the rename; tests for the trickling sender and for a socket file that is no longer the guard's. The ten
+fixed-seed generator of garbage); one test makes the real folder. After review: a sender that trickles is dropped by one deadline
+for its whole message (the socket's limit counts per `read`), `send` keeps to its limit, a
+guard's drop waits at most 200 ms for the connection that wakes its listener, and `autostart`
+writes its files with mode 0644 (launchd refuses a LaunchAgent others can write) and flushes
+them before the rename; tests for the trickling sender and for a socket file that is no longer
+the guard's. The ten
 commands of AGENTS.md, `check-catalogue.sh` and `check-unsafe.sh`.
 
 Compiled, not run: Linux (`cargo clippy -p mdshared-app --all-targets --target
