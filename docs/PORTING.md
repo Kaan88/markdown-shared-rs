@@ -611,9 +611,12 @@ applications' own histories.
   `WindowEvent::Moved` in `App::raw` and saved the place themselves, and two more wrote their
   own placement code. Use `Event::Moved`, `window_state::Saver` and `Cx::restore_place`
   (rule 11); `Moved` never comes on Wayland, where the window has no place to save.
-- **Dark title bar lost on Windows.** winit puts the system's app mode back on the DWM dark flag
-  at every `WM_SETTINGCHANGE`; mdmail re-asserts it from a window subclass. If your title bar
-  turns light after a settings change, that is why ([ROADMAP](ROADMAP.md) W14).
+- **Dark title bar lost on Windows.** winit puts the system's app mode back on the window at
+  every `WM_SETTINGCHANGE`; mdmail re-asserted its own from a window subclass. The host does it
+  now: say the mode with `Config::dark(..)` at the start (light is a choice too) and
+  `cx.set_dark(..)` when your theme changes, and it is kept. Do not subclass the window for
+  this, and do not give winit a preferred theme (`Window::set_theme`), which stops
+  `Event::Theme`. A config that never calls `Config::dark` is not kept.
 - **Native children and the present order.** Moving a web view under a scrim or a resizing
   pane flashed old pixels in mdmail across several pins. Read `child_window`'s visibility
   rules, use `cx.capture_child` before parking a child, and record flashes at each pin move.

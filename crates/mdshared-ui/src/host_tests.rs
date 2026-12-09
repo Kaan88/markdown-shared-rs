@@ -2007,3 +2007,27 @@ fn a_move_at_a_nonsense_scale_counts_the_scale_as_one() {
         })
     );
 }
+
+#[test]
+fn a_title_bar_mode_is_kept_only_once_the_application_chose_one() {
+    // Never said: light, and not kept (the window takes the system's mode at a settings
+    // change, as before).
+    let c = Config::new("T");
+    assert!(!c.dark && !c.dark_pinned);
+    // Said, dark or light: kept.
+    let c = Config::new("T").dark(true);
+    assert!(c.dark && c.dark_pinned);
+    let c = Config::new("T").dark(false);
+    assert!(!c.dark && c.dark_pinned, "light is a choice too");
+    // The last call is the mode, and the other builders leave it alone.
+    let c = Config::new("T").dark(true).dark(false).size(800.0, 600.0);
+    assert!(!c.dark && c.dark_pinned);
+}
+
+/// The Windows keeper behind [`Config::dark`] and [`Cx::set_dark`], run here too because the
+/// `host::` filter of CI does not select `platform::title_theme`'s own tests.
+#[cfg(windows)]
+#[test]
+fn a_pinned_title_bar_mode_is_set_again_after_a_settings_change() {
+    crate::platform::title_theme::tests::kept_mode_is_set_again();
+}

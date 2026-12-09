@@ -231,6 +231,7 @@ requests adding different features do not touch the same lines.
 - [w1b-x11-margin-mdmail-fixes.md](features/w1b-x11-margin-mdmail-fixes.md): GTK's X errors kept from winit, `Cx::margin` and `Cx::content_rect`, the first X11 size grown by the margin (`host`)
 - [w12-window-moves-and-place.md](features/w12-window-moves-and-place.md): The window's moves as a host event, and its place captured after a delay and put back (`host::Event::Moved`, `window_state::Saver`, `Cx::restore_place`)
 - [w13-press-let-go.md](features/w13-press-let-go.md): One call that lets go of every held press, and the press of hand-hit-tested buttons (`press`)
+- [w14-dark-title-kept.md](features/w14-dark-title-kept.md): The dark title-bar mode of a host window kept through a settings change on Windows (`host::Config::dark`, `Cx::set_dark`)
 - [w16-autostart.md](features/w16-autostart.md): Start the application when the user signs in, on Windows, macOS and Linux (`autostart`)
 - [w17-single-local.md](features/w17-single-local.md): One instance with hand-over on macOS and Linux, through a lock file and a Unix domain socket (`single_local`)
 - [w8-accessibility.md](features/w8-accessibility.md): Accessibility for UI Automation (`a11y`)

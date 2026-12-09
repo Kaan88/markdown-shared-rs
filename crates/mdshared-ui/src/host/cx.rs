@@ -819,12 +819,17 @@ impl<M: 'static> Cx<'_, M> {
         }
     }
 
-    /// The dark title-bar mode of Windows; see [`Config::dark`](super::Config::dark).
+    /// The dark title-bar mode of Windows; see [`Config::dark`](super::Config::dark). The mode
+    /// set here is kept from now on through the system's settings changes, which would
+    /// otherwise put the system's own mode back on the window: an application that pins dark
+    /// or light calls it once, and one that follows the system calls it from
+    /// [`Event::Theme`](super::Event::Theme).
     pub fn set_dark(&mut self, dark: bool) {
         if self.st.dark != dark {
             self.st.dark = dark;
             super::run::style(self.window, dark, self.st.corners);
         }
+        super::run::keep_dark(self.window, dark);
     }
 
     /// Something in the accessibility tree changed: the host asks

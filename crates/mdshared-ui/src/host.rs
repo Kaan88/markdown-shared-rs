@@ -63,7 +63,9 @@
 //! the host. It starts both toolkits on X11 and lets GLib wait for winit events and deadlines.
 //!
 //! **The window.** Undecorated, with the size and the minimum size of the [`Config`], the
-//! system's shadow on Windows, and the dark title-bar mode and corners of the config. A press
+//! system's shadow on Windows, and the dark title-bar mode and corners of the config. A mode
+//! the application chose ([`Config::dark`], [`Cx::set_dark`]) is kept through the system's
+//! settings changes, at each of which winit would put the system's own mode back. A press
 //! on the 8 px band at the edge of a restored window resizes it
 //! ([`window::edge_at`](crate::window::edge_at)) and shows the resize cursor there; the title row
 //! is the application's, which drags the window by [`Cx::drag_window`] and gets snap layouts by
@@ -544,6 +546,9 @@ pub struct Config {
     app_id: String,
     icon_png: Option<&'static [u8]>,
     dark: bool,
+    /// [`Config::dark`] was called: the mode is the application's choice, kept through the
+    /// system's settings changes.
+    dark_pinned: bool,
     corners: Corners,
     fonts: Option<mdshared_text::FixedFonts>,
     native_children: bool,
@@ -567,6 +572,7 @@ impl Config {
             app_id: title.to_string(),
             icon_png: None,
             dark: false,
+            dark_pinned: false,
             corners: Corners::Round,
             fonts: None,
             native_children: false,
@@ -604,8 +610,15 @@ impl Config {
 
     /// The dark title-bar mode of Windows (the system's own parts: the shadow's edge, the
     /// window's menu). [`Cx::set_dark`] changes it later.
+    ///
+    /// The mode given here, dark or light, is kept: winit puts the system's own mode back on
+    /// the window at every settings change of the system (`WM_SETTINGCHANGE`, sent for any
+    /// setting at all), and the host sets this one again after it. A config that never calls
+    /// this opens light and is not kept, as before: such a window takes the system's mode at
+    /// the first settings change, until the application calls [`Cx::set_dark`].
     pub fn dark(mut self, dark: bool) -> Config {
         self.dark = dark;
+        self.dark_pinned = true;
         self
     }
 

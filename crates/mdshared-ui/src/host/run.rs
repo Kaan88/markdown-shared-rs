@@ -330,6 +330,19 @@ pub(super) fn style(w: &Window, dark: bool, corners: Corners) {
     let _ = (w, dark, corners);
 }
 
+/// Keeps the title-bar mode `dark`, which the application chose, on the window through the
+/// system's settings changes (Windows, [`platform::title_theme`]; nothing elsewhere, where the
+/// mode does not exist). When the window's procedure cannot be replaced the mode is not kept,
+/// and lasts until the next settings change as it did before.
+pub(super) fn keep_dark(w: &Window, dark: bool) {
+    #[cfg(windows)]
+    if let Some(h) = hwnd(w) {
+        platform::title_theme::keep(h, dark);
+    }
+    #[cfg(not(windows))]
+    let _ = (w, dark);
+}
+
 /// `d` (device px, x0, y0, x1, y1) as a rectangle in logical px at `scale`.
 fn region_rect(d: (u32, u32, u32, u32), scale: f32) -> Rect {
     Rect::new(
@@ -1414,6 +1427,9 @@ impl<A: App> ApplicationHandler<Wake<A::Message>> for Host<A> {
         };
         window::created(&window);
         style(&window, self.st.dark, self.st.corners);
+        if self.config.dark_pinned {
+            keep_dark(&window, self.st.dark);
+        }
         let shadow = HostShadow::attach(
             &window,
             self.config.corners,
