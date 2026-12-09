@@ -201,6 +201,7 @@ mod input;
 mod margin;
 mod native_menu;
 mod presents;
+mod resize;
 mod run;
 mod strip;
 mod timers;
