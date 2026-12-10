@@ -27,16 +27,19 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{KillTimer, SetTimer};
 /// The timer's id on the host's window. The host sets no other timer of its own there.
 const ID: usize = 0x4d44_4c48; // "MDLH"
 
+/// What a timer calls when it fires.
+type Wake = Rc<dyn Fn()>;
+
 thread_local! {
     /// The wake of each window of this thread that armed a timer once.
-    static WAKES: RefCell<Vec<(isize, Rc<dyn Fn()>)>> = const { RefCell::new(Vec::new()) };
+    static WAKES: RefCell<Vec<(isize, Wake)>> = const { RefCell::new(Vec::new()) };
 }
 
 /// Calls `wake` once, on this thread, `after` from now (at least the system's least timer
 /// period, about 10 ms, and rounded up to whole milliseconds), from whichever message loop
 /// the thread is in. `hwnd` is a window of this thread. A timer armed before for the window
 /// is replaced, and its wake with it. False when the system refused the timer.
-pub(crate) fn arm(hwnd: isize, after: Duration, wake: Rc<dyn Fn()>) -> bool {
+pub(crate) fn arm(hwnd: isize, after: Duration, wake: Wake) -> bool {
     WAKES.with(|w| {
         let mut w = w.borrow_mut();
         match w.iter_mut().find(|e| e.0 == hwnd) {
