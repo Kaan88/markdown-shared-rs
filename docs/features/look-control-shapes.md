@@ -9,7 +9,8 @@ page"), change 2 of 9.
 `ControlShape::{Standard, Outlined, SoftFilled, WindowsStock}`. `Standard` is the default and is
 what every control drew before: the plain `draw` functions are untouched and each new `*_shaped`
 function with `Standard` calls them (pinned pixel for pixel by tests, light, dark and both
-high-contrast palettes, scale 1 and 1.5, every state). The values of the other three are the design
+high-contrast palettes, scales 1, 1.25, 1.5 and 2, every state, and against frozen pixel hashes
+of the plain drawings as they were before the shaped boxes). The values of the other three are the design
 mockup's CSS (Sprawl's `docs/mockups/polish-2026-11-21/theme-page.html`, the rules
 `.mix[data-field=ring|soft|win]`, and its light-mode `--w*` washes); the tables are in the module
 doc.
@@ -41,17 +42,45 @@ a translucent wash does not give the edge that setting asks for.
 
 - The mockup has no hover for a tick box or a switch: they look the same hovered. The standard
   switch's knob that grows on hover and press is not in the shaped kinds.
-- In use for a tick box and a switch: the text box's ring (Outlined 3 px at 32%; Soft filled and
-  Windows stock 2 px solid).
+- In use for a tick box and a switch: 2 px of the accent, solid, in every shape. The mockup is
+  silent there, and the outlined halo alone (what a text box gets) measures under 3:1 against
+  the pane, about 2.1:1 dark and 1.6:1 light.
 - A Windows stock drop-down in use gets the text box's accent bottom edge (the mockup shows nothing).
 - Disabled: hover and use are dropped; an outlined edge becomes wash 10%, a soft fill wash 6%, a
-  stock text box loses its bottom edge; a tick box and a switch are quiet as the standard ones are.
+  stock text box loses its bottom edge; a disabled tick box or switch draws as the standard one
+  does (an off tick box keeps the field and the line, whatever the shape, and a disabled
+  `tick_style` answers `None` so the control falls back to its plain drawing).
 - The outlined fill: mockup `color-mix(base 55%, card)`. Dark: the page 55% and the pane 45%.
   Light: the pane 55% and the title bar 45%, because the toolkit's light panes are darker than its
   page and the mockup's are lighter than its fields.
 - The mockup's `tx3` (third text colour) is the palette's `muted`.
 - `index.html` differs from `theme-page.html` in two places (a focused soft or stock box also gets a
   darker background there); `theme-page.html` was followed, as it has the light mode.
+
+## The rectangle to repaint
+
+A shaped drawing can reach past the control's own rectangle: the ring in use, and a switch's knob
+shadow. `ControlShape::bounds(rect)` answers what the shape can touch, to give a partial-redraw
+request instead of the control's rectangle: 4 px past a switch's sides and 5 px past its bottom
+(3 px past its top) for Outlined and Soft filled, whose knob casts a shadow; 2 px all round for
+Windows stock, whose switch casts none; `Standard` answers the rectangle itself, the standard
+controls keeping their own documented margins. Tested against the pixels drawn.
+
+## Kept after the outside review, with the reasons
+
+- **Focus of a text box and a drop-down, outlined:** in use the box's edge itself turns solid
+  accent, and that edge carries the focus; the 3 px ring of the accent at 32% is the mockup's
+  addition on top of it. The review measured the halo alone, which is why it came out under 3:1.
+- **Off-state boundaries:** the soft tick box's off fill (wash 16%, no edge) and the outlined and
+  soft switch's off track (wash 16%) measure about 1.7:1 against the dark pane and 1.4:1 against
+  the light one. They stay as the mockup draws them (`theme-page.html` 110, 116, the `--w16`
+  wash); contrast work is a later step for Sprawl, not part of this choice.
+- **Switch width:** the shaped switch draws in the caller's rectangle, normally
+  `toggle::TOGGLE_W` = 40 px, not the mockup's 38. The mockup's 38 × 20 track is border-box with
+  a 1 px border, so its 16 px knob sits 2 px from each end; the shaped kinds repeat that with an
+  inset of 2 px (Windows stock 4 px, for its 12 px knob). Only the width differs.
+- **High contrast:** under a high-contrast palette every shape draws the standard controls (see
+  "Where it applies" above): a translucent wash does not give the edge that setting asks for.
 
 ## Not done
 
