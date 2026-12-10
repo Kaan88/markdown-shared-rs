@@ -113,14 +113,16 @@
 //! placeholder beneath it. See [`crate::child_window`] for the visibility rules.
 //!
 //! [`Cx::register_focus_child`] registers a Win32 child for its focus alone (the keyboard window
-//! of a web view shown by a layer): the same focus events, and no placement or visibility.
+//! of a web view shown by a layer), or on macOS a layer's target view: the same focus events,
+//! and no placement or visibility.
 //!
-//! **Composition layers** (feature `layers`, Windows and Linux, opt-in with `Config::layers`).
-//! Content of the system's compositor (a WebView2 in composition mode, a swap chain) on
-//! Windows, or pixels the application hands over (a WebKitGTK view drawn off screen) on Linux,
-//! in slots of the window, above the frame and under the toolkit's own menus and dialogs:
-//! [`layers`]. The
-//! present described above is not changed by it; without `Config::layers` the window has no
+//! **Composition layers** (feature `layers`, Windows, macOS and Linux, opt-in with
+//! `Config::layers`). Content of the system's compositor (a WebView2 in composition mode, a
+//! swap chain) on Windows, a `WKWebView` (any `NSView`) on macOS, or pixels the application
+//! hands over (a WebKitGTK view drawn off screen) on Linux, in slots of the window, above the
+//! frame and under the toolkit's own menus and dialogs: [`layers`]. The present described
+//! above is not changed by it (on macOS it is made inside the frame's Core Animation
+//! transaction); without `Config::layers` the window has no
 //! layer state and the host only finds that out (after a present, at a press, at a turn's end).
 //!
 //! **A size asked for during a frame** (Windows). winit 0.30 holds back the events that arrive
@@ -413,6 +415,26 @@ pub enum Event {
     /// [`LayerError::Failed`]; [`Cx::rebuild_layers`] tries once more.
     #[cfg(feature = "layers")]
     LayersRebuilt,
+    /// A press on a layer's open content (feature `layers`; sent on macOS only): the button
+    /// went down at `(x, y)` (logical px) where nothing of the toolkit's lies over the layer,
+    /// and AppKit sent the press to the content (the page), not to the host. It is the
+    /// toolkit's cue for what it does on a press outside a popup: close a menu, a dropdown or a
+    /// tooltip that lies beside the slot. Nothing else is sent for the press (no `Press`, no
+    /// `Release`), and the content has it whatever the application does: the event tells, it
+    /// does not ask. It arrives just after AppKit handed the press to the content (the host is
+    /// woken for it), with the layer as the host knows it then; a press on a layer removed in
+    /// between is not told.
+    ///
+    /// Windows sends none: there every press in the window is an [`Event::Press`] and the
+    /// application forwards it to the content itself (a WebView2 composition controller's
+    /// `SendMouseInput`), so it hears every press already.
+    #[cfg(feature = "layers")]
+    LayerPress {
+        layer: LayerId,
+        x: f32,
+        y: f32,
+        button: Button,
+    },
 }
 
 // ---- the application -------------------------------------------------------------------------
@@ -744,8 +766,9 @@ impl Config {
     /// until the first layer is, or [`Cx::rebuild_layers`] is asked (the devices are made
     /// then), and a frame that changes nothing a layer shows makes no system call for them. On
     /// Linux nothing of the system's is made at all: the host lays the content, handed over as
-    /// pixels, under its frame (`LayerTarget::pixels`). On macOS the calls answer
-    /// [`LayerError::Unsupported`] whatever is set here.
+    /// pixels, under its frame (`LayerTarget::pixels`). On macOS every frame of the window is
+    /// then drawn and presented inside one Core Animation transaction, with the layers'
+    /// changes.
     ///
     /// The two routes take different content, so an application that turns this on for every
     /// system picks its attach path by [`Cx::layer_capabilities`] in [`App::start`]: `system`
@@ -822,6 +845,9 @@ enum Wake<M> {
     /// AppKit or GTK changed the native focus owner within the host's window.
     #[cfg(any(target_os = "macos", all(target_os = "linux", feature = "host-gtk")))]
     ChildFocus,
+    /// A press on a layer's open content, seen before AppKit sent it there (macOS).
+    #[cfg(all(feature = "layers", target_os = "macos"))]
+    LayerPress(crate::platform::layers::ContentPress),
     /// The contrast watch saw high contrast switch, or its colours change (Windows).
     Contrast,
     /// Nothing to do: sent by the host to itself so that winit turns its loop once more and

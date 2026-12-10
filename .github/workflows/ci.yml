@@ -341,3 +341,11 @@ jobs:
       - name: AppKit child WebView and native context menu smoke test
         timeout-minutes: 2
         run: target/release/examples/webview_child_appkit
+      # Composition layers on macOS: a WKWebView and a plain view in two layers under the
+      # toolkit's pixels, checked in a real window (frames, presses, colours read back from
+      # the window server, focus, rebuild, removal). Focus and colour checks say SKIP where
+      # the runner cannot give them.
+      - run: cargo build --release -p mdshared-ui --features host,layers --example layers_appkit
+      - name: Composition layers smoke test
+        timeout-minutes: 2
+        run: target/release/examples/layers_appkit

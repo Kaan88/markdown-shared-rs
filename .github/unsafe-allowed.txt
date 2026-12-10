@@ -29,6 +29,7 @@ crates/mdshared-ui/examples/child_windows/platform.rs
 crates/mdshared-ui/examples/layers/capture.rs
 crates/mdshared-ui/examples/layers/content.rs
 crates/mdshared-ui/examples/layers/web.rs
+crates/mdshared-ui/examples/layers_appkit/platform.rs
 crates/mdshared-ui/examples/layers_off.rs
 crates/mdshared-ui/examples/layers_webkit/src/input.rs
 crates/mdshared-ui/examples/text_sheet/directwrite.rs
@@ -55,6 +56,7 @@ crates/mdshared-ui/src/platform/clipboard_owner.rs
 crates/mdshared-ui/src/platform/cursor.rs
 crates/mdshared-ui/src/platform/ime.rs
 crates/mdshared-ui/src/platform/layers.rs
+crates/mdshared-ui/src/platform/layers_appkit.rs
 crates/mdshared-ui/src/platform/recycle.rs
 crates/mdshared-ui/src/platform/secret_memory.rs
 crates/mdshared-ui/src/platform/secret_memory/allocator.rs
