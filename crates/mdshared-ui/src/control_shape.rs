@@ -25,9 +25,11 @@
 //! drop-down in use gets the text box's accent bottom edge (the mockup shows nothing there, and a
 //! keyboard focus that cannot be seen is not acceptable). Disabled drops hover and use; an
 //! outlined box's edge becomes wash 10%, a soft one's fill wash 6%, a stock one's bottom edge is
-//! gone; a disabled tick box or switch is drawn as the standard one is (an on box is the field
-//! and the accent mixed 40%, its tick faint; an off box is the field with the line for its
-//! edge; a switch is washed with the popup colour). The light
+//! gone. A disabled off tick box is the one fallback: [`ControlShape::tick_style`] answers `None`
+//! and the control draws its plain box (the field with the line for its edge). A disabled on box
+//! is painted in the standard's colours (the field and the accent mixed 40%, its tick faint),
+//! the standard's pixels; a disabled switch is the shape's own, washed with the popup colour as
+//! the standard one is. The light
 //! outlined fill is a choice too: the mockup's light surfaces are lighter than its fields, the
 //! toolkit's are not.
 //!
@@ -156,7 +158,7 @@ pub struct SwitchStyle {
     /// The line just inside the track when off; it fades as the switch turns on.
     pub edge: Option<Edge>,
     /// How far the knob is from the ends of the track, and from its top and bottom: the knob is
-    /// the track's height less twice this.
+    /// the track's height (its width, if that is shorter) less twice this.
     pub inset: f32,
     /// The knob's colour when off.
     pub knob_off: Rgb,
@@ -261,42 +263,45 @@ impl ControlShape {
         self == ControlShape::Standard
     }
 
-    /// Everything a control drawn with this shape in `r` can touch outside `r`: the ring a box,
-    /// a tick box or a switch in use draws (3 px out for an outlined box, 2 px for a tick box or
-    /// a switch in any shape), and, outlined and soft filled, the shadow of a switch's knob
-    /// (`0 1px 3px` at 40%), which reaches 4 px past the track's sides and 5 px past its bottom
-    /// (it is drawn 1 px down, so 3 px past its top) and so sets the margin. A Windows stock
-    /// switch casts no shadow; its rings keep it at 2 px. The rest of a shaped drawing stays
-    /// inside `r` (fills, edges, underlines, a switch's disabled wash 1 px out).
+    /// Everything a control drawn with this shape in `r` can touch outside `r`: 3 px all round,
+    /// and, outlined and soft filled, the shadow of a switch's knob (`0 1px 3px` at 40%), which
+    /// reaches 4 px past the track's sides and 5 px past its bottom (it is drawn 1 px down, so
+    /// 3 px past its top) and so sets the margin there. The 3 px hold the rings the shapes draw
+    /// in use (3 px for an outlined box, 2 px for a tick box or a switch in any shape) and the
+    /// standard look a shaped function draws under a high-contrast palette (this takes no
+    /// palette): its focus ring lies 3 px out, a disabled switch's wash 1 px, and in a
+    /// rectangle narrower than 22 px or shorter than 14 px the standard switch's knob (up to
+    /// 14 px, 4 px from the ends) lies past `r`, which the answer then holds too. The rest of a
+    /// shaped drawing stays inside `r` (fills, edges, underlines, a switch's disabled wash 1 px
+    /// out); a shaped switch's knob stays inside `r` however narrow the switch.
     ///
     /// [`Standard`](ControlShape::Standard) answers `r`: the standard controls keep their own,
     /// documented margins (a standard switch's ring lies 3 px outside `r`, its disabled wash
-    /// 1 px), and under a high-contrast palette the shaped functions draw the standard look.
-    /// A rectangle that is not finite or has no area answers itself.
+    /// 1 px). A rectangle that is not finite or has no area answers itself.
     ///
-    /// An application that redraws only part of its window gives this rectangle, not `r`, to its
-    /// redraw request when one of these controls' `*_shaped` drawing changes its state, or a
-    /// ring is cut off and stale pixels are left behind it.
+    /// This is the shape's part only. An application that redraws only part of its window joins
+    /// it with the control's own damage (a text box's or a number box's error band under the
+    /// box: [`FramedField::damage_rect`](crate::controls::field::FramedField::damage_rect),
+    /// [`NumberField::damage_rect`](crate::controls::number::NumberField::damage_rect)) and with
+    /// what it drew there last time (the bounds of the old rectangle and shape, when the control
+    /// moved, was resized or changed shape), and gives that to its redraw request when one of
+    /// these controls' `*_shaped` drawing changes; with `r` alone a ring or a shadow is cut off
+    /// and stale pixels are left behind it.
     pub fn bounds(self, r: Rect) -> Rect {
         if self.is_standard() || !sane(r) {
             return r;
         }
+        // The standard switch's knob too: in a rectangle narrower or shorter than it, the
+        // standard look a high-contrast palette draws puts it past `r`.
+        let ring = join(r.inset(-3.0), crate::toggle::knob_reach(r));
         match self {
             ControlShape::Outlined | ControlShape::SoftFilled => {
-                let ring = r.inset(-3.0);
-                // The knob's whole travel, with `paint_switch`'s inset of 2 px: the shadow of
-                // the travel is the most any frame's knob shadow can cover.
-                let d = (r.h - 4.0).max(0.0);
-                let travel = Rect::new(r.x + 2.0, r.cy() - d / 2.0, (r.w - 4.0).max(0.0), d);
-                let shadow = soft_bounds(travel, &[Shade::new(0.0, 1.0, 3.0, 0.40)]);
-                let (x0, y0) = (ring.x.min(shadow.x), ring.y.min(shadow.y));
-                let (x1, y1) = (
-                    ring.right().max(shadow.right()),
-                    ring.bottom().max(shadow.bottom()),
-                );
-                Rect::new(x0, y0, x1 - x0, y1 - y0)
+                // The knob's whole travel, as `paint_switch` places it: the shadow of the travel
+                // is the most any frame's knob shadow can cover.
+                let travel = join(knob(r, KNOB_INSET, 0.0), knob(r, KNOB_INSET, 1.0));
+                join(ring, soft_bounds(travel, &[KNOB_SHADOW]))
             }
-            _ => r.inset(-2.0),
+            _ => ring,
         }
     }
 
@@ -435,10 +440,10 @@ impl ControlShape {
                 off_track: Some(wash(pal, W::W16)),
                 on_track: pal.accent,
                 edge: None,
-                inset: 2.0,
+                inset: KNOB_INSET,
                 knob_off: [255, 255, 255],
                 knob_on: [255, 255, 255],
-                shadow: Some(Shade::new(0.0, 1.0, 3.0, 0.40)),
+                shadow: Some(KNOB_SHADOW),
                 ring,
             }),
             ControlShape::WindowsStock => Some(SwitchStyle {
@@ -458,6 +463,29 @@ impl ControlShape {
 /// A rectangle that can be drawn: finite, with both sides positive.
 fn sane(r: Rect) -> bool {
     [r.x, r.y, r.w, r.h].iter().all(|v| v.is_finite()) && r.w > 0.0 && r.h > 0.0
+}
+
+/// The smallest rectangle holding `a` and `b`.
+fn join(a: Rect, b: Rect) -> Rect {
+    let (x0, y0) = (a.x.min(b.x), a.y.min(b.y));
+    let (x1, y1) = (a.right().max(b.right()), a.bottom().max(b.bottom()));
+    Rect::new(x0, y0, x1 - x0, y1 - y0)
+}
+
+/// The outlined and soft switches' knob inset, the mockup's 2 px.
+const KNOB_INSET: f32 = 2.0;
+
+/// The outlined and soft switches' knob shadow, the mockup's `0 1px 3px` at 40%.
+const KNOB_SHADOW: Shade = Shade::new(0.0, 1.0, 3.0, 0.40);
+
+/// The knob of a switch in `r`, `inset` from the track's ends, top and bottom, `t` of the way
+/// from off (0) to on (1): a circle whose diameter is the shorter side of `r` less twice the
+/// inset (never below 0), so it stays inside `r` however narrow. [`paint_switch`] paints it here
+/// and [`ControlShape::bounds`] reserves its shadow from here.
+fn knob(r: Rect, inset: f32, t: f32) -> Rect {
+    let d = (r.w.min(r.h) - 2.0 * inset).max(0.0);
+    let (from, to) = (r.x + inset, r.right() - inset - d);
+    Rect::new(from + (to - from) * t, r.cy() - d / 2.0, d, d)
 }
 
 /// `e` as a line just inside `r` (a ring when `outside`: just outside), along the rounded
@@ -526,7 +554,10 @@ pub fn paint_tick_box(p: &mut Painter, r: Rect, style: &TickStyle) {
 }
 
 /// Paints a switch in `r` as `style` says, the knob `t` of the way from off (0) to on (1). A
-/// number that is not finite is 0. A rectangle that is not finite or has no area draws nothing.
+/// number that is not finite is 0. The knob's diameter is the shorter side of `r` less twice
+/// `style.inset`, so a switch narrower than it is tall keeps its knob inside. The ring is
+/// painted last, over the knob's shadow. A rectangle that is not finite or has no area draws
+/// nothing.
 pub fn paint_switch(p: &mut Painter, r: Rect, style: &SwitchStyle, t: f32) {
     if !sane(r) {
         return;
@@ -537,9 +568,6 @@ pub fn paint_switch(p: &mut Painter, r: Rect, style: &SwitchStyle, t: f32) {
         0.0
     };
     let radius = r.h / 2.0;
-    if let Some(ring) = style.ring {
-        stroke_along(p, r, radius, ring, true);
-    }
     if let Some(off) = style.off_track {
         p.rbox_a(r, radius, off.color, off.alpha);
     }
@@ -558,13 +586,15 @@ pub fn paint_switch(p: &mut Painter, r: Rect, style: &SwitchStyle, t: f32) {
             false,
         );
     }
-    let d = (r.h - 2.0 * style.inset).max(0.0);
-    let (from, to) = (r.x + style.inset, r.right() - style.inset - d);
-    let knob = Rect::new(from + (to - from) * t, r.cy() - d / 2.0, d, d);
+    let knob = knob(r, style.inset, t);
+    let d = knob.w;
     if let Some(shade) = style.shadow {
         p.soft_shadow(knob, d / 2.0, &[shade], 1.0);
     }
     p.rbox(knob, d / 2.0, mix(style.knob_off, style.knob_on, t));
+    if let Some(ring) = style.ring {
+        stroke_along(p, r, radius, ring, true);
+    }
 }
 
 /// The shape a shaped control draws: `shape`, or the standard one under high contrast (`flag` is

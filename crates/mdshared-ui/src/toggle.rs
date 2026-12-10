@@ -299,6 +299,16 @@ fn draw_at(p: &mut Painter, pal: &Palette, r: Rect, t: f32, look: Look) {
     }
 }
 
+/// Everything the standard switch's knob can cover in `r`, at either end and at the largest
+/// size it takes (pressed), for [`ControlShape::bounds`]: inside `r` unless `r` is narrower or
+/// shorter than the knob and its insets, as a narrow switch drawn in the standard look is.
+pub(crate) fn knob_reach(r: Rect) -> Rect {
+    let k = knob_size(true, true);
+    let x0 = (r.x + 4.0).min(r.right() - 4.0 - k);
+    let x1 = (r.x + 4.0 + k).max(r.right() - 4.0);
+    Rect::new(x0, r.cy() - k / 2.0, x1 - x0, k)
+}
+
 fn knob_size(hovered: bool, pressed: bool) -> f32 {
     if pressed {
         14.0

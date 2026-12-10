@@ -541,13 +541,17 @@ fn under_high_contrast_every_shape_draws_the_standard_look() {
                 dropdown::draw_dropdown_shaped(p, &pal, BOX, &d, dlook, k)
             });
             same(&plain, &shaped, "drop-down");
-            let plain = draw_page(&pal, 60, 40, 1.0, |p| {
-                check::draw_tick(p, &pal, tick_r, Tick::new(true))
-            });
-            let shaped = draw_page(&pal, 60, 40, 1.0, |p| {
-                check::draw_tick_shaped(p, &pal, tick_r, Tick::new(true), k)
-            });
-            same(&plain, &shaped, "tick box");
+            // An on box, and an off box in use: the shapes' off box and focus ring differ from
+            // the standard's, so the second is the one that shows the fallback.
+            for tick in [Tick::new(true), Tick::new(false).with_focus()] {
+                let plain = draw_page(&pal, 60, 40, 1.0, |p| {
+                    check::draw_tick(p, &pal, tick_r, tick)
+                });
+                let shaped = draw_page(&pal, 60, 40, 1.0, |p| {
+                    check::draw_tick_shaped(p, &pal, tick_r, tick, k)
+                });
+                same(&plain, &shaped, "tick box");
+            }
             for on in [false, true] {
                 let t = Toggle::new(on);
                 let slook = toggle::Look {
@@ -609,10 +613,11 @@ fn the_bounds_are_the_rectangle_the_shapes_reach_past() {
     let wide = Rect::new(16.0, 12.0, 158.0, 38.0);
     assert_eq!(ControlShape::Outlined.bounds(r), wide);
     assert_eq!(ControlShape::SoftFilled.bounds(r), wide);
-    // Windows stock casts no shadow: its rings keep it at 2 px.
+    // Windows stock casts no shadow: 3 px all round, for the standard look's focus ring that a
+    // shaped function draws under a high-contrast palette (its own rings are 2 px).
     assert_eq!(
         ControlShape::WindowsStock.bounds(r),
-        Rect::new(18.0, 13.0, 154.0, 34.0)
+        Rect::new(17.0, 12.0, 156.0, 36.0)
     );
     // A rectangle that is not finite or has no area answers itself, as Standard does.
     for k in ControlShape::ALL {
@@ -631,123 +636,261 @@ fn the_bounds_are_the_rectangle_the_shapes_reach_past() {
 
 #[test]
 fn no_shaped_drawing_reaches_past_the_bounds_the_shape_answers() {
-    let r = Rect::new(20.0, 15.0, 150.0, 30.0);
-    let tick_r = Rect::new(20.0, 15.0, 16.0, 16.0);
-    let sw_r = Rect::new(20.0, 15.0, TOGGLE_W, TOGGLE_H);
-    for pal in [DARK, LIGHT] {
-        for k in KINDS {
-            let bounds = k.bounds(r);
-            let tick_bounds = k.bounds(tick_r);
-            let sw_bounds = k.bounds(sw_r);
-            for scale in [1.0, 1.5] {
-                for s in ST {
-                    let blank = draw_page(&pal, 200, 70, scale, |_| {});
-                    // A field with text (no error: the message under the box is the control's
-                    // own drawing, not the shape's). Its icon and clear button stay inside `r`.
-                    let look = field::Look {
-                        focused: s.focused,
-                        disabled: s.disabled,
-                        ..field::Look::default()
-                    };
-                    let got = draw_page(&pal, 200, 70, scale, |p| {
-                        let mut f = field_with("abc");
-                        field::draw_shaped(p, &pal, r, &mut f, look, true, k, s.hovered)
-                    });
-                    assert!(within(&blank, &got, bounds, scale), "field {k:?} {s:?}");
-                    // A drop-down.
-                    let d = Dropdown::new([(1, "One")], 1);
-                    let dlook = dropdown::Look {
-                        hovered: s.hovered,
-                        focused: s.focused,
-                        disabled: s.disabled,
-                    };
-                    let lit = draw_page(&pal, 200, 70, scale, |p| {
-                        dropdown::draw_dropdown_shaped(p, &pal, r, &d, dlook, k)
-                    });
-                    assert!(within(&blank, &lit, bounds, scale), "drop-down {k:?} {s:?}");
-                    // In use a box of these two kinds has a ring outside `r`.
-                    let box_rings = matches!(k, ControlShape::Outlined | ControlShape::SoftFilled);
-                    if s.focused && !s.disabled && box_rings {
-                        assert!(
-                            touches_outside(&blank, &got, r, scale),
-                            "field {k:?} {s:?} never uses the margin"
-                        );
-                        assert!(
-                            touches_outside(&blank, &lit, r, scale),
-                            "drop-down {k:?} {s:?} never uses the margin"
-                        );
-                    }
-                    // A tick box, off and on.
-                    let tick = Tick {
-                        on: true,
-                        enabled: !s.disabled,
-                        focused: s.focused,
-                    };
-                    for on in [false, true] {
-                        let tick = Tick { on, ..tick };
-                        let blank = draw_page(&pal, 60, 50, scale, |_| {});
-                        let got = draw_page(&pal, 60, 50, scale, |p| {
-                            check::draw_tick_shaped(p, &pal, tick_r, tick, k)
-                        });
-                        assert!(
-                            within(&blank, &got, tick_bounds, scale),
-                            "tick box {k:?} {tick:?}"
-                        );
-                        if s.focused && !s.disabled {
-                            assert!(
-                                touches_outside(&blank, &got, tick_r, scale),
-                                "tick box {k:?} {tick:?} never uses the margin"
-                            );
+    // Both palettes and both high-contrast ones (where every shape draws the standard look, whose
+    // focus ring lies 3 px out), a whole and a fractional origin, four scales, every state; a
+    // switch of the usual size and one narrower than it is tall, at rest and with its knob part
+    // of the way across. Each drawing is compared with itself clipped to the answered rectangle
+    // as the host clips a redraw (device px, rounded outwards): any pixel past it differs.
+    let mut gfx = Gfx::new();
+    for pal in [DARK, LIGHT, HIGH_CONTRAST_DARK, HIGH_CONTRAST_LIGHT] {
+        for (x, y) in [(20.0, 15.0), (20.3, 15.6)] {
+            let r = Rect::new(x, y, 150.0, 30.0);
+            let tick_r = Rect::new(x, y, 16.0, 16.0);
+            let switches = [
+                Rect::new(x, y, TOGGLE_W, TOGGLE_H),
+                Rect::new(x, y, 10.0, 20.0),
+            ];
+            for k in KINDS {
+                for scale in [1.0, 1.25, 1.5, 2.0] {
+                    for s in ST {
+                        let at = format!("{k:?} {s:?} at {scale}, {x},{y}, {:?}", pal.accent);
+                        let mut fits = |w, h, b, draw: &dyn Fn(&mut Painter)| {
+                            stays_within(&mut gfx, &pal, w, h, scale, b, draw)
+                        };
+                        // A field with text (no error: the message under the box is the
+                        // control's own damage, not the shape's), a number box, a drop-down.
+                        let look = field::Look {
+                            focused: s.focused,
+                            disabled: s.disabled,
+                            ..field::Look::default()
+                        };
+                        let field = |p: &mut Painter| {
+                            let mut f = field_with("abc");
+                            field::draw_shaped(p, &pal, r, &mut f, look, true, k, s.hovered)
+                        };
+                        assert!(fits(200, 70, k.bounds(r), &field), "field {at}");
+                        let nlook = number::Look {
+                            focused: s.focused,
+                            disabled: s.disabled,
+                            hovered: if s.hovered {
+                                number::Hit::Up
+                            } else {
+                                number::Hit::Outside
+                            },
+                            ..number::Look::default()
+                        };
+                        let num = |p: &mut Painter| {
+                            let mut n = NumberField::new(0.0, 10.0, 1.0, 4.0);
+                            number::draw_shaped(p, &pal, r, &mut n, nlook, true, k)
+                        };
+                        assert!(fits(200, 70, k.bounds(r), &num), "number {at}");
+                        let d = Dropdown::new([(1, "One")], 1);
+                        let dlook = dropdown::Look {
+                            hovered: s.hovered,
+                            focused: s.focused,
+                            disabled: s.disabled,
+                        };
+                        let drop = |p: &mut Painter| {
+                            dropdown::draw_dropdown_shaped(p, &pal, r, &d, dlook, k)
+                        };
+                        assert!(fits(200, 70, k.bounds(r), &drop), "drop-down {at}");
+                        // A tick box, off, on and mixed.
+                        for state in [State::Unchecked, State::Checked, State::Mixed] {
+                            let tick = Tick {
+                                on: state == State::Checked,
+                                enabled: !s.disabled,
+                                focused: s.focused,
+                            };
+                            let draw = |p: &mut Painter| {
+                                check::draw_tick_state_shaped(p, &pal, tick_r, state, tick, k)
+                            };
+                            let b = k.bounds(tick_r);
+                            assert!(fits(60, 50, b, &draw), "tick box {state:?} {at}");
                         }
-                    }
-                    // A switch, off and on.
-                    let slook = toggle::Look {
-                        hovered: s.hovered,
-                        focused: s.focused,
-                        disabled: s.disabled,
-                        ..toggle::Look::default()
-                    };
-                    for on in [false, true] {
-                        let t = Toggle::new(on);
-                        let blank = draw_page(&pal, 70, 50, scale, |_| {});
-                        let got = draw_page(&pal, 70, 50, scale, |p| {
-                            toggle::draw_toggle_shaped(p, &pal, sw_r, &t, slook, k)
-                        });
-                        assert!(within(&blank, &got, sw_bounds, scale), "switch {k:?} {s:?}");
-                        if s.focused && !s.disabled {
-                            assert!(
-                                touches_outside(&blank, &got, sw_r, scale),
-                                "switch {k:?} {s:?} never uses the margin"
-                            );
+                        // A switch, off and on, still and part of the way across.
+                        let slook = toggle::Look {
+                            hovered: s.hovered,
+                            focused: s.focused,
+                            disabled: s.disabled,
+                            ..toggle::Look::default()
+                        };
+                        for sw in switches {
+                            let b = k.bounds(sw);
+                            for on in [false, true] {
+                                let draw = |p: &mut Painter| {
+                                    let t = Toggle::new(on);
+                                    toggle::draw_toggle_shaped(p, &pal, sw, &t, slook, k)
+                                };
+                                assert!(fits(70, 50, b, &draw), "switch {on} {sw:?} {at}");
+                            }
+                            let moving = |p: &mut Painter| switch_moving(p, &pal, sw, slook, k);
+                            assert!(fits(70, 50, b, &moving), "switch moving {sw:?} {at}");
+                            let style = k.switch_style(&pal, s).unwrap();
+                            for t in [0.25, 0.5, 0.75] {
+                                let draw = |p: &mut Painter| paint_switch(p, sw, &style, t);
+                                assert!(fits(70, 50, b, &draw), "switch at {t} {sw:?} {at}");
+                            }
                         }
                     }
                 }
+            }
+        }
+    }
+    // The margin is there to be used: in use a box of the first two kinds, a tick box and a
+    // switch draw past their rectangle.
+    for pal in [DARK, LIGHT] {
+        let r = Rect::new(20.0, 15.0, 150.0, 30.0);
+        let tick_r = Rect::new(20.0, 15.0, 16.0, 16.0);
+        let sw_r = Rect::new(20.0, 15.0, TOGGLE_W, TOGGLE_H);
+        for k in KINDS {
+            for scale in [1.0, 1.5] {
+                let used = ST[2];
+                let blank = draw_page(&pal, 200, 70, scale, |_| {});
+                let look = field::Look {
+                    focused: true,
+                    ..field::Look::default()
+                };
+                let got = draw_page(&pal, 200, 70, scale, |p| {
+                    let mut f = field_with("abc");
+                    field::draw_shaped(p, &pal, r, &mut f, look, true, k, false)
+                });
+                let d = Dropdown::new([(1, "One")], 1);
+                let dlook = dropdown::Look {
+                    focused: true,
+                    ..dropdown::Look::default()
+                };
+                let lit = draw_page(&pal, 200, 70, scale, |p| {
+                    dropdown::draw_dropdown_shaped(p, &pal, r, &d, dlook, k)
+                });
+                if matches!(k, ControlShape::Outlined | ControlShape::SoftFilled) {
+                    let what = format!("{k:?} {used:?} never uses the margin");
+                    assert!(touches_outside(&blank, &got, r, scale), "field {what}");
+                    assert!(touches_outside(&blank, &lit, r, scale), "drop-down {what}");
+                }
+                let blank = draw_page(&pal, 60, 50, scale, |_| {});
+                let got = draw_page(&pal, 60, 50, scale, |p| {
+                    check::draw_tick_shaped(p, &pal, tick_r, Tick::new(false).with_focus(), k)
+                });
+                assert!(
+                    touches_outside(&blank, &got, tick_r, scale),
+                    "tick box {k:?}"
+                );
+                let blank = draw_page(&pal, 70, 50, scale, |_| {});
+                let got = draw_page(&pal, 70, 50, scale, |p| {
+                    let slook = toggle::Look {
+                        focused: true,
+                        ..toggle::Look::default()
+                    };
+                    toggle::draw_toggle_shaped(p, &pal, sw_r, &Toggle::new(true), slook, k)
+                });
+                assert!(touches_outside(&blank, &got, sw_r, scale), "switch {k:?}");
             }
         }
     }
 }
 
-/// Whether every pixel that changed from `blank` lies in `bounds` (pages at `scale`: a pixel
-/// counts when it and the rectangle meet at all).
-fn within(blank: &Bitmap, got: &Bitmap, bounds: Rect, scale: f32) -> bool {
-    assert_eq!((blank.width, blank.height), (got.width, got.height));
-    for y in 0..got.height as usize {
-        for x in 0..got.width as usize {
-            let i = 4 * (y * got.width as usize + x);
-            if got.pixels[i..i + 4] != blank.pixels[i..i + 4] {
-                let (lx, ly) = (x as f32 / scale, y as f32 / scale);
-                if lx + 1.0 / scale > bounds.x
-                    && lx < bounds.right()
-                    && ly + 1.0 / scale > bounds.y
-                    && ly < bounds.bottom()
-                {
-                    continue;
+#[test]
+fn a_narrow_switch_keeps_its_knob_inside_its_rectangle() {
+    // A switch narrower than it is tall: the knob's diameter is the width less the insets, so
+    // it stays inside the rectangle, off and on, and the bounds hold its shadow.
+    let sw = Rect::new(20.0, 15.0, 10.0, 20.0);
+    let pal = DARK;
+    for k in KINDS {
+        let style = k.switch_style(&pal, ST[0]).unwrap();
+        for t in [0.0, 1.0] {
+            let bmp = draw_page(&pal, 70, 50, 1.0, |p| {
+                let s = SwitchStyle {
+                    shadow: None,
+                    ..style
+                };
+                paint_switch(p, sw, &s, t)
+            });
+            let knob = if style.knob_off == style.knob_on {
+                style.knob_off
+            } else {
+                mix(style.knob_off, style.knob_on, t)
+            };
+            for y in 0..50 {
+                for x in 0..70 {
+                    if pixel(&bmp, x, y) == knob {
+                        assert!(
+                            (20..30).contains(&x) && (15..35).contains(&y),
+                            "{k:?} at {t}: the knob at {x},{y}"
+                        );
+                    }
                 }
-                return false;
             }
         }
     }
-    true
+    // Outlined: the 3 px all round (12 to 38 down), the shadow of the 6 px knob (16 to 34
+    // across), and the standard switch's 14 px knob, which a high-contrast palette draws 4 px
+    // from either end of so narrow a rectangle (12 to 38 across).
+    assert_eq!(
+        ControlShape::Outlined.bounds(sw),
+        Rect::new(12.0, 12.0, 26.0, 26.0)
+    );
+}
+
+/// A switch drawn part of the way across: turned on at rest, then off, and drawn 48 ms into the
+/// slide (the first frame is drawn with nothing showing, so only the moving one paints).
+fn switch_moving(p: &mut Painter, pal: &Palette, r: Rect, look: toggle::Look, k: ControlShape) {
+    use crate::anim::{Animator, Clock, ManualClock};
+    let clock = ManualClock::new();
+    let mut anim = Animator::new();
+    let frame = |p: &mut Painter, on: bool, anim: &mut Animator| {
+        anim.begin_frame(clock.now());
+        let t = Toggle::new(on);
+        toggle::draw_toggle_animated_shaped(p, pal, anim, "s", r, &t, look, k);
+        anim.end_frame();
+    };
+    let hidden = p.clip_to_dev(0, 0, 0, 0);
+    frame(p, true, &mut anim);
+    for _ in 0..2 {
+        clock.advance_ms(16);
+        frame(p, false, &mut anim);
+    }
+    p.restore(hidden);
+    clock.advance_ms(16);
+    frame(p, false, &mut anim);
+}
+
+/// `r` in device px at `scale`, rounded outwards as the host rounds a redraw request.
+fn device_out(r: Rect, scale: f32) -> (i32, i32, i32, i32) {
+    (
+        (r.x * scale).floor() as i32,
+        (r.y * scale).floor() as i32,
+        (r.right() * scale).ceil() as i32,
+        (r.bottom() * scale).ceil() as i32,
+    )
+}
+
+/// Whether `draw` paints nothing past `bounds`: a `w` x `h` page at `scale` drawn whole, and the
+/// same page drawn with its clip set to `bounds` (in device px, rounded outwards as the host
+/// rounds a redraw request), are the same pixels.
+fn stays_within(
+    gfx: &mut Gfx,
+    pal: &Palette,
+    w: u32,
+    h: u32,
+    scale: f32,
+    bounds: Rect,
+    draw: &dyn Fn(&mut Painter),
+) -> bool {
+    let mut page = |clip: Option<(i32, i32, i32, i32)>| {
+        let mut bmp = Bitmap::new((w as f32 * scale) as u32, (h as f32 * scale) as u32);
+        {
+            let mut p = Painter::new(&mut bmp, gfx, scale);
+            p.fill(Rect::new(0.0, 0.0, w as f32, h as f32), pal.pane);
+            if let Some((x0, y0, x1, y1)) = clip {
+                p.clip_to_dev(x0, y0, x1, y1);
+            }
+            draw(&mut p);
+        }
+        bmp
+    };
+    let whole = page(None);
+    let cut = page(Some(device_out(bounds, scale)));
+    whole.pixels == cut.pixels
 }
 
 /// Whether any pixel that changed from `blank` lies outside `r`: the margin is there to be used.
@@ -1031,6 +1174,17 @@ fn a_disabled_shaped_switch_is_washed_and_a_focused_one_has_a_ring() {
         assert_eq!(pixel(&ring, 30, 8), pal.accent, "{k:?}");
         assert_eq!(pixel(&ring, 30, 7), pal.pane, "{k:?} ring is 2 px");
         assert_eq!(pixel(&live, 30, 9), pal.pane);
+        // The lower ring, under the knob (at the right, 32 to 48) and before the corner (from
+        // 40): the knob's shadow falls across the ring's rows, and the ring is painted over it.
+        for x in [36, 38] {
+            assert_eq!(pixel(&ring, x, 30), pal.accent, "{k:?} lower ring at {x}");
+            assert_eq!(pixel(&ring, x, 31), pal.accent, "{k:?} lower ring at {x}");
+            assert_ne!(
+                pixel(&live, x, 30),
+                pal.pane,
+                "{k:?}: the shadow reaches the row"
+            );
+        }
     }
 }
 
