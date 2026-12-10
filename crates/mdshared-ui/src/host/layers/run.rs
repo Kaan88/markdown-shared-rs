@@ -1,4 +1,4 @@
-//! Windows: the host's layers at work. Keeps the books ([`Slots`]) and the system's objects
+//! Windows and macOS: the host's layers at work. Keeps the books ([`Slots`]) and the system's objects
 //! ([`Compositor`]) side by side and carries each frame's [`Plan`] out. No decision is made
 //! here about what a frame shows that the model does not make, and no system call that
 //! `platform/layers.rs` does not wrap. What is decided here is what follows a failure: the
@@ -18,7 +18,7 @@ use super::{
     open_at,
 };
 use crate::gfx::Rgb;
-use crate::platform::layers::{Compositor, Kept, Visuals};
+use crate::platform::layers::{Compositor, Error, Kept, Result as SysResult, Visuals, no_device};
 
 /// What a frame's layer work leaves for the host to do.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -36,27 +36,27 @@ pub(in crate::host) trait System: Sized {
     type Visuals;
     /// What keeps a layer's target alive after the rest is gone.
     type Kept;
-    fn make(hwnd: isize, size: (u32, u32), warp: bool) -> windows::core::Result<Self>;
+    fn make(hwnd: isize, size: (u32, u32), warp: bool) -> SysResult<Self>;
     fn warp(&self) -> bool;
     fn lost(&self) -> bool;
-    fn add(&self) -> windows::core::Result<Self::Visuals>;
-    fn remove(&self, v: &Self::Visuals) -> windows::core::Result<()>;
-    fn place(&self, v: &Self::Visuals, to: Option<WideRect>) -> windows::core::Result<()>;
+    fn add(&self) -> SysResult<Self::Visuals>;
+    fn remove(&self, v: &Self::Visuals) -> SysResult<()>;
+    fn place(&self, v: &Self::Visuals, to: Option<WideRect>) -> SysResult<()>;
     /// Cuts a shown layer's content to `rect` with corners of `radius` device px.
-    fn round(&self, v: &Self::Visuals, rect: WideRect, radius: u32) -> windows::core::Result<()>;
+    fn round(&self, v: &Self::Visuals, rect: WideRect, radius: u32) -> SysResult<()>;
     fn raw_target(&self, v: &Self::Visuals) -> (*mut std::ffi::c_void, *mut std::ffi::c_void);
     fn keep(&self, v: &Self::Visuals) -> Self::Kept;
-    fn resize_front(&mut self, size: (u32, u32)) -> windows::core::Result<()>;
-    fn upload(&self, r: DevRect, pixels: &[u32]) -> windows::core::Result<()>;
-    fn upload_bytes(&self, r: DevRect, bytes: &[u8], stride: u32) -> windows::core::Result<()>;
-    fn trim(&self, keep: &[DevRect]) -> windows::core::Result<()>;
-    fn commit(&self) -> windows::core::Result<()>;
+    fn resize_front(&mut self, size: (u32, u32)) -> SysResult<()>;
+    fn upload(&self, r: DevRect, pixels: &[u32]) -> SysResult<()>;
+    fn upload_bytes(&self, r: DevRect, bytes: &[u8], stride: u32) -> SysResult<()>;
+    fn trim(&self, keep: &[DevRect]) -> SysResult<()>;
+    fn commit(&self) -> SysResult<()>;
 }
 
 impl System for Compositor {
     type Visuals = Visuals;
     type Kept = Kept;
-    fn make(hwnd: isize, size: (u32, u32), warp: bool) -> windows::core::Result<Self> {
+    fn make(hwnd: isize, size: (u32, u32), warp: bool) -> SysResult<Self> {
         Compositor::new(hwnd, size, warp)
     }
     fn warp(&self) -> bool {
@@ -65,17 +65,27 @@ impl System for Compositor {
     fn lost(&self) -> bool {
         self.lost()
     }
-    fn add(&self) -> windows::core::Result<Visuals> {
+    fn add(&self) -> SysResult<Visuals> {
         self.add()
     }
-    fn remove(&self, v: &Visuals) -> windows::core::Result<()> {
+    fn remove(&self, v: &Visuals) -> SysResult<()> {
         self.remove(v)
     }
-    fn place(&self, v: &Visuals, to: Option<WideRect>) -> windows::core::Result<()> {
+    fn place(&self, v: &Visuals, to: Option<WideRect>) -> SysResult<()> {
         self.place(v, to)
     }
-    fn round(&self, v: &Visuals, rect: WideRect, radius: u32) -> windows::core::Result<()> {
-        self.round(v, rect, radius)
+    fn round(&self, v: &Visuals, rect: WideRect, radius: u32) -> SysResult<()> {
+        // DirectComposition cuts to rounded corners; on macOS the slot stays square, and the
+        // frame's own pixels in the corners hide what lies past the curve.
+        #[cfg(windows)]
+        {
+            self.round(v, rect, radius)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (v, rect, radius);
+            Ok(())
+        }
     }
     fn raw_target(&self, v: &Visuals) -> (*mut std::ffi::c_void, *mut std::ffi::c_void) {
         self.raw_target(v)
@@ -83,19 +93,19 @@ impl System for Compositor {
     fn keep(&self, v: &Visuals) -> Kept {
         self.keep(v)
     }
-    fn resize_front(&mut self, size: (u32, u32)) -> windows::core::Result<()> {
+    fn resize_front(&mut self, size: (u32, u32)) -> SysResult<()> {
         self.resize_front(size)
     }
-    fn upload(&self, r: DevRect, pixels: &[u32]) -> windows::core::Result<()> {
+    fn upload(&self, r: DevRect, pixels: &[u32]) -> SysResult<()> {
         self.upload(r, pixels)
     }
-    fn upload_bytes(&self, r: DevRect, bytes: &[u8], stride: u32) -> windows::core::Result<()> {
+    fn upload_bytes(&self, r: DevRect, bytes: &[u8], stride: u32) -> SysResult<()> {
         self.upload_bytes(r, bytes, stride)
     }
-    fn trim(&self, keep: &[DevRect]) -> windows::core::Result<()> {
+    fn trim(&self, keep: &[DevRect]) -> SysResult<()> {
         self.trim(keep)
     }
-    fn commit(&self) -> windows::core::Result<()> {
+    fn commit(&self) -> SysResult<()> {
         self.commit()
     }
 }
@@ -134,7 +144,7 @@ pub(in crate::host) struct Books<S: System> {
     held_until: Option<Instant>,
 }
 
-fn failed(e: windows::core::Error) -> LayerError {
+fn failed(e: Error) -> LayerError {
     LayerError::Failed(e.to_string())
 }
 
@@ -475,9 +485,9 @@ impl<S: System> Books<S> {
         bmp: &Bitmap,
         plan: &Plan,
         hold: Option<Instant>,
-    ) -> windows::core::Result<LayerFrame> {
+    ) -> SysResult<LayerFrame> {
         let Some(comp) = self.comp.as_mut() else {
-            return Err(windows::core::Error::empty());
+            return Err(no_device());
         };
         let started = Instant::now();
         let mut key = std::time::Duration::ZERO;
@@ -542,6 +552,27 @@ impl<S: System> Books<S> {
             upload,
             commit: if held { Duration::ZERO } else { t.elapsed() },
         })
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl Books<Compositor> {
+    /// The inner view of the layer whose target is `ptr`, if any is: what
+    /// `Cx::register_focus_child` takes on macOS.
+    pub(in crate::host) fn target_view(
+        &self,
+        ptr: *const std::ffi::c_void,
+    ) -> Option<objc2::rc::Retained<objc2_app_kit::NSView>> {
+        self.visuals.iter().find_map(|v| v.target_if(ptr))
+    }
+
+    /// The layer whose target is `ptr`, if any is.
+    pub(in crate::host) fn layer_of_target(&self, ptr: *const std::ffi::c_void) -> Option<LayerId> {
+        let i = self
+            .visuals
+            .iter()
+            .position(|v| v.target_if(ptr).is_some())?;
+        self.slots.id_at(i)
     }
 }
 

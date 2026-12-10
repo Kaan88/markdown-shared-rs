@@ -18,17 +18,18 @@ impl<M: 'static> Cx<'_, M> {
     /// press routing does: anything drawn there, a menu's shadow, a dialog's scrim or a
     /// tooltip's antialiased edge included, answers `None`. Also `None` outside every shown
     /// slot, over a slot that moved and has not been drawn at its new place yet, for a point
-    /// not made of numbers, in a window without layers, and on a system without layers
-    /// (macOS). Of slots that overlap, the one made later answers. On Linux the frame's alpha
-    /// is noted where each frame's present laid the content under it, the same record of one
-    /// bit a pixel as the Windows route keeps for the blocks it keys. The answer is for the
-    /// last frame drawn: during a held frame ([`hold_layers`](Self::hold_layers)) that is the
-    /// held one, not yet on screen.
+    /// not made of numbers, in a window without layers, and on a system without layers. Of
+    /// slots that overlap, the one made later answers. On Linux the frame's alpha is noted
+    /// where each frame's present laid the content under it, the same record of one bit a
+    /// pixel as the Windows and macOS routes keep for the blocks they key for the front (on
+    /// macOS the same pixels decide where AppKit sends a press: the slot's hit test reads the
+    /// front's alpha). The answer is for the last frame drawn: during a held frame
+    /// ([`hold_layers`](Self::hold_layers), Windows) that is the held one, not yet on screen.
     ///
     /// [`layer_at`](Self::layer_at) answers by the slot alone, leaving what lies over it to the
     /// application's own hit tests.
     pub fn layer_open_at(&self, x: f32, y: f32) -> Option<(LayerId, f32, f32)> {
-        #[cfg(any(windows, target_os = "linux"))]
+        #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
         {
             if !x.is_finite() || !y.is_finite() {
                 return None;
@@ -38,7 +39,7 @@ impl<M: 'static> Cx<'_, M> {
             let (id, slot) = self.st.layers.as_ref()?.open_layer_at(dx, dy)?;
             Some((id, x - slot.0 as f32 / s, y - slot.1 as f32 / s))
         }
-        #[cfg(not(any(windows, target_os = "linux")))]
+        #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
         {
             let _ = (x, y);
             None

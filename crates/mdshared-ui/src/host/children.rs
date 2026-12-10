@@ -62,6 +62,14 @@ pub(super) struct Children<T = NativeCover> {
     exposed_cover: Option<DeviceRect>,
     #[cfg(target_os = "macos")]
     input_watch: Option<child_window::InputWatch>,
+    /// macOS: layer target views registered for their focus alone
+    /// ([`Children::register_focus_view`]), and the run-loop observer that wakes the host
+    /// when the first responder moves while there are any. Apart from `children` and
+    /// `input_watch`, so nothing that walks or drops those sees them.
+    #[cfg(all(target_os = "macos", feature = "layers"))]
+    focus_views: Vec<(Id, child_window::FocusView)>,
+    #[cfg(all(target_os = "macos", feature = "layers"))]
+    focus_watch: Option<child_window::InputWatch>,
     #[cfg(all(target_os = "linux", feature = "host-gtk"))]
     x11: Option<Rc<child_window::X11Server>>,
 }
@@ -93,6 +101,10 @@ impl<T> Children<T> {
             exposed_cover: None,
             #[cfg(target_os = "macos")]
             input_watch: None,
+            #[cfg(all(target_os = "macos", feature = "layers"))]
+            focus_views: Vec::new(),
+            #[cfg(all(target_os = "macos", feature = "layers"))]
+            focus_watch: None,
             #[cfg(all(target_os = "linux", feature = "host-gtk"))]
             x11: None,
         }
@@ -216,6 +228,38 @@ impl<T> Children<T> {
         Ok(id)
     }
 
+    /// Registers `view`, a layer's target view inside `window`'s view, for its focus
+    /// alone: [`focused`](Self::focused) answers its id while the key window's first responder
+    /// is it or a view inside it, and [`focus_parent`](Self::focus_parent) takes the keyboard
+    /// back from it. Nothing else is ever done to the view. `wake` is called at the end of a
+    /// run-loop turn in which the first responder changed. A view registered already is
+    /// [`Error::AlreadyRegistered`]; one not in a window, [`Error::InvalidWindow`].
+    #[cfg(all(target_os = "macos", feature = "layers"))]
+    pub(super) fn register_focus_view(
+        &mut self,
+        window: &Window,
+        view: &objc2_app_kit::NSView,
+        wake: impl Fn() + 'static,
+    ) -> Result<Id, Error> {
+        let parent = child_window::parent_view(window).ok_or(Error::InvalidWindow)?;
+        let parent = &*parent;
+        if self.focus_views.iter().any(|(_, f)| f.is(view)) {
+            return Err(Error::AlreadyRegistered);
+        }
+        let watch = if self.focus_watch.is_none() {
+            Some(child_window::InputWatch::observe(parent, wake).ok_or(Error::InvalidWindow)?)
+        } else {
+            None
+        };
+        let id = self.issue()?;
+        if let Some(watch) = watch {
+            self.focus_watch = Some(watch);
+        }
+        self.focus_views
+            .push((id, child_window::FocusView::new(view, parent)));
+        Ok(id)
+    }
+
     /// Retires a detached view's id even if the application later reattaches that view.
     #[cfg(target_os = "macos")]
     pub(super) fn forget_detached(&mut self) {
@@ -275,6 +319,14 @@ impl<T> Children<T> {
         #[cfg(windows)]
         if let Some(i) = self.focus_only.iter().position(|(f, _)| *f == id) {
             self.focus_only.remove(i);
+            return true;
+        }
+        #[cfg(all(target_os = "macos", feature = "layers"))]
+        if let Some(i) = self.focus_views.iter().position(|(f, _)| *f == id) {
+            self.focus_views.remove(i);
+            if self.focus_views.is_empty() {
+                self.focus_watch = None;
+            }
             return true;
         }
         if let Some(i) = self.index(id) {
@@ -567,12 +619,18 @@ impl<T> Children<T> {
         let taken = self.children.iter().any(|c| c.native.focus_parent());
         #[cfg(windows)]
         let taken = taken || self.focus_only.iter().any(|(_, n)| n.focus_parent());
+        #[cfg(all(target_os = "macos", feature = "layers"))]
+        let taken = taken || self.focus_views.iter().any(|(_, f)| f.focus_parent());
         let _ = taken;
     }
 
     pub(super) fn any(&self) -> bool {
         #[cfg(windows)]
         if !self.focus_only.is_empty() {
+            return true;
+        }
+        #[cfg(all(target_os = "macos", feature = "layers"))]
+        if !self.focus_views.is_empty() {
             return true;
         }
         !self.children.is_empty()
@@ -593,6 +651,13 @@ impl<T> Children<T> {
             self.focus_only
                 .iter()
                 .find(|(_, n)| n.has_focus())
+                .map(|(id, _)| *id)
+        });
+        #[cfg(all(target_os = "macos", feature = "layers"))]
+        let placed = placed.or_else(|| {
+            self.focus_views
+                .iter()
+                .find(|(_, f)| f.has_focus())
                 .map(|(id, _)| *id)
         });
         placed

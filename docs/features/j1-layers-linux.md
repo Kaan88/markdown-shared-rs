@@ -96,8 +96,9 @@ present of the changed rectangle on the loop's thread.
 
 So on Linux every session supports layers when the window asks for them:
 `layer_capabilities()` answers `embedding: true, pixels: true` with `Config::layers(true)` on
-X11, XWayland and native Wayland. `embedding` is false without `Config::layers` and on macOS,
-and there the application keeps its child-window path.
+X11, XWayland and native Wayland. `embedding` is false without `Config::layers`, and there the
+application keeps its child-window path. (Windows and macOS answer `embedding: true, system:
+true`: the system's compositor shows the content; macOS since `feat/layers-macos`.)
 
 **An application must gate on `layer_capabilities()`, not on `create_layer` succeeding.**
 Before this route, `Config::layers(true)` on Linux made every layer call answer

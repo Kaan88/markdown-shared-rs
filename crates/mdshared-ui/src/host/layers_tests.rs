@@ -928,7 +928,7 @@ fn a_window_has_no_layers_unless_its_config_says_so() {
     // Asking for the software device alone turns nothing on.
     let software = crate::host::Config::new("software").layers_software(true);
     assert!(!software.layers && software.layers_software);
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     {
         assert!(for_config(plain.layers, plain.layers_software).is_none());
         assert!(for_config(software.layers, software.layers_software).is_none());
@@ -1091,7 +1091,7 @@ fn the_slot_alone_answers_at_the_top_most_placed_layer_and_hidden_ones_hold_noth
 }
 
 #[test]
-fn capabilities_are_the_window_s_layers_on_windows_and_linux_and_nothing_elsewhere() {
+fn capabilities_are_the_window_s_layers_on_each_system_and_nothing_without_config_layers() {
     assert_eq!(capabilities(false), LayerCapabilities::default());
     let on = capabilities(true);
     if cfg!(windows) {
@@ -1100,6 +1100,10 @@ fn capabilities_are_the_window_s_layers_on_windows_and_linux_and_nothing_elsewhe
             !on.pixels,
             "Windows shows the content by the system's compositor"
         );
+    } else if cfg!(target_os = "macos") {
+        // the shared runner with AppKit's layers: no rounded cut, no hold there
+        assert!(on.embedding && on.system && on.front);
+        assert!(!on.pixels && !on.rounded_clip && !on.hold);
     } else if cfg!(target_os = "linux") {
         // the pixel route: the content is laid into the frame, nothing of the system's
         assert!(on.embedding && on.pixels && on.front);
@@ -1456,5 +1460,36 @@ fn opening_a_rounded_slot_computes_the_curve_only_in_its_corners_and_matches_eve
             plain(&mut b, d, cut, r as f32, G);
             assert!(a.pixels == b.pixels, "radius {r}, cut {cut:?}");
         }
+    }
+}
+
+#[test]
+fn a_layer_s_id_is_found_by_its_place_and_no_place_past_the_last_names_one() {
+    let mut slots = Slots::default();
+    let a = slots.create().expect("a");
+    let b = slots.create().expect("b");
+    assert_eq!(slots.id_at(0), Some(a));
+    assert_eq!(slots.id_at(1), Some(b));
+    assert_eq!(slots.id_at(2), None);
+    slots.remove(a);
+    assert_eq!(slots.id_at(0), Some(b));
+    assert_eq!(slots.id_at(1), None);
+}
+
+#[test]
+fn a_content_press_s_button_is_appkit_s_number_and_any_other_number_is_none() {
+    use crate::host::Button;
+    let want = [
+        Button::Left,
+        Button::Right,
+        Button::Middle,
+        Button::Back,
+        Button::Forward,
+    ];
+    for (n, b) in want.into_iter().enumerate() {
+        assert_eq!(content_button(n as u8), Some(b));
+    }
+    for n in 5..=u8::MAX {
+        assert_eq!(content_button(n), None);
     }
 }

@@ -18,6 +18,9 @@ pub(crate) mod hold_timer;
 pub(crate) mod ime;
 #[cfg(all(windows, feature = "layers"))]
 pub(crate) mod layers;
+#[cfg(all(target_os = "macos", feature = "layers"))]
+#[path = "platform/layers_appkit.rs"]
+pub(crate) mod layers;
 #[cfg(all(windows, feature = "host"))]
 pub(crate) mod raw_cursor;
 #[cfg(feature = "recycle")]
