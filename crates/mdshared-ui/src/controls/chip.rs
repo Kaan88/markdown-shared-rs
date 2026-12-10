@@ -128,17 +128,32 @@ impl Chip {
 /// and `look.focused` describe the remove button, not the body. The model supplies the held
 /// state. A chip elides its label before the button and draws nothing in an invalid rectangle.
 pub fn draw(p: &mut Painter, pal: &Palette, r: Rect, chip: &Chip, look: ChoiceLook) {
-    if !sane(r) {
+    draw_in(p, pal, r, r, chip, look);
+}
+
+/// [`draw`] with the pill (`body`) and the place its content is laid out in (`layout`) apart:
+/// the label, the remove button and the clip follow `layout`, the pill's frame follows `body`.
+/// With the two equal it is [`draw`].
+fn draw_in(
+    p: &mut Painter,
+    pal: &Palette,
+    body: Rect,
+    layout: Rect,
+    chip: &Chip,
+    look: ChoiceLook,
+) {
+    let r = layout;
+    if !sane(r) || !sane(body) {
         return;
     }
     let remove = chip.remove_rect(r);
-    let radius = r.h / 2.0;
+    let radius = body.h / 2.0;
     let edge = if button::high_contrast(pal, look.high_contrast) {
         pal.line
     } else {
         pal.popup_line
     };
-    p.frame(r, radius, pal.field, edge);
+    p.frame(body, radius, pal.field, edge);
     let clip = p.clip(r);
     let right = remove.map_or(r.right(), |remove| remove.x);
     p.text(
@@ -176,10 +191,13 @@ pub fn draw(p: &mut Painter, pal: &Palette, r: Rect, chip: &Chip, look: ChoiceLo
 /// hover and press (`look` still describes the remove button, as for [`draw`]).
 ///
 /// With [`PressFeedback::Standard`] it is [`draw`], pixel for pixel, and `feel` is not read.
-/// With another kind the chip is drawn in the rectangle [`PressFeedback::begin`] answers for it
-/// (moved and scaled, shadow first) and the wash is laid over its pill. The remove button's
-/// own rectangle moves with the chip; its hit rectangle, from `r`, does not, which is under a
-/// pixel for a lift. A rectangle with a side that is not positive or not finite draws nothing.
+/// With another kind the pill is the rectangle [`PressFeedback::begin`] answers for it (moved
+/// and scaled, shadow first) and the wash is laid over it; the content is not re-laid out: the
+/// label and the remove button keep the size and places they have in `r` (so a chip that
+/// shows its remove button at rest shows it pressed, and the label is cut as it is at rest) and
+/// move with the pill. The remove button's hit rectangle, from `r`, does not move, which is
+/// 1 px for a lift. The wash is cut where it would take the label under 4.5:1. A rectangle with
+/// a side that is not positive or not finite draws nothing.
 #[allow(clippy::too_many_arguments)] // the arguments of `draw`, the kind of feedback and its state
 pub fn draw_feedback(
     p: &mut Painter,
@@ -195,8 +213,18 @@ pub fn draw_feedback(
     }
     let radius = r.h / 2.0;
     let moved = feedback.begin(p, pal, r, radius, Part::Chip, false, feel);
-    draw(p, pal, moved, chip, look);
-    feedback.finish(p, pal, moved, moved.h / 2.0, Part::Chip, false, feel);
+    draw_in(p, pal, moved, PressFeedback::layout(r, moved), chip, look);
+    feedback.finish_reading(
+        p,
+        pal,
+        moved,
+        moved.h / 2.0,
+        Part::Chip,
+        false,
+        feel,
+        &[(pal.field, look.ink(pal))],
+        true,
+    );
 }
 
 #[cfg(test)]

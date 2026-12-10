@@ -244,7 +244,6 @@ requests adding different features do not touch the same lines.
 - [w17-single-local.md](features/w17-single-local.md): One instance with hand-over on macOS and Linux, through a lock file and a Unix domain socket (`single_local`)
 - [w8-accessibility.md](features/w8-accessibility.md): Accessibility for UI Automation (`a11y`)
 - [windows-file-identity.md](features/windows-file-identity.md): Windows file identity for filing note parts
-- [look-press-feedback.md](features/look-press-feedback.md): Press feedback: lift and sink, press-in, clear fade, faint (`press_feedback`)
 - [x10-page-switch-resize.md](features/x10-page-switch-resize.md): A page switch that survives a resize (`PageTransition`)
 - [x13-markdown-page-renderer.md](features/x13-markdown-page-renderer.md): The Markdown page renderer
 - [x3-tree-disclosure.md](features/x3-tree-disclosure.md): The tree's disclosure turns (`Painter::icon_rotated`, `glyph::draw_disclosure`)

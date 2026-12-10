@@ -16,22 +16,38 @@
 //!
 //! A row's washes are 0.55 of a button's, and a row lifts 1 px (shadow `0 5px 12px`, 35% black)
 //! but does not sink: pressed it sits at rest. An accent-filled control (the primary button, the
-//! picked chip or tab) is washed in the colour of its own label at 16% on hover and in black at
-//! 26% pressed, in every kind but Faint, so it lightens or darkens away from the accent as its
-//! label needs. A tab sits inside the bar's frame, so it has no shadow.
+//! chosen tab; no chip is filled with the accent) is washed in the colour of its own label at
+//! 16% on hover and in black at 26% pressed, in every kind but Faint. A tab sits inside the
+//! bar's frame, so it has no shadow.
+//!
+//! **Readable.** A wash moves the ground a label is read on, so the label is kept at 4.5:1 or
+//! more in every phase of every kind: a button and a tab draw their label after the wash, in
+//! its own ink where that reads on the washed ground and in black or white where it does not
+//! ([`legible_ink`]); a chip and a row, whose label is drawn first, in an ink that is theirs,
+//! have the wash cut where it would take the label below that ([`capped`]). A control that is
+//! open is not washed again over its pressed fill. The washes are therefore the mockup's
+//! values only where the label allows them: a primary button on a mid-grey accent (`#878787`)
+//! flips its label to white when it is pressed, and a row's wash on a picked row is cut.
 //!
 //! **Colours.** A wash on a plain control is white over a dark page and black over a light one,
 //! because a white wash is invisible on a light button. The pressed wash is black in every kind
 //! but Faint (where it is the same colour as the hover wash, as Faint has no other). The wash
-//! colour changes at once when the press starts and when it ends, as the mockup's does; only its
-//! alpha is animated.
+//! colour goes from the hover one to the pressed one with the press, and back with its release
+//! (the mockup flips it at once, which here would show as a flash while the wash is still 26%).
 //!
 //! **Motion.** Nothing here runs a clock. [`PressFeedback::feel`] asks the application's
 //! [`Animator`] for four numbers from 0 to 1 (hover and press, each for the move and for the
-//! wash), as [`Animator::toggle`] gives them: the move and the shadow follow the kind's curve
-//! (an [`Easing::bezier`], the same curve as CSS), the wash follows `ease`, all over the kind's
-//! time. That is what CSS does with `transition: transform 140ms cubic-bezier(...)` beside
-//! `opacity 140ms ease`. With reduced motion, or for Faint, the numbers are 0 or 1 at once, and
+//! wash), as [`Animator::toggle`] gives them: the move follows the kind's curve (an
+//! [`Easing::bezier`], the same curve as CSS), the wash and the shadow follow `ease`, all over the
+//! kind's time. That is what CSS does with `transition: transform 140ms cubic-bezier(...)`
+//! beside `opacity 140ms ease`. The hover and the press are not added: the lift and the shadow
+//! are the hover number less the press number (never below 0), so a control that goes from
+//! idle to pressed, or is dragged off, shows no shadow or lift on the way that it does not
+//! show at either end. When the kind changes the numbers start afresh at their targets.
+//!
+//! **Redraw.** A lift's shadow reaches 25, 20 or 30 px past the control: [`PressFeedback::bounds`]
+//! is the rectangle that holds every pose, shadow and ring, to give `Cx::request_redraw` and
+//! `Cx::animating` (or one's own damage list) instead of the control's rectangle. With reduced motion, or for Faint, the numbers are 0 or 1 at once, and
 //! a frame that is at rest asks for no more frames.
 //!
 //! The application owns the state (which control is hovered, which is held) and the [`Feel`]
@@ -48,8 +64,8 @@
 //! hover or press for what is not a button, chip, tab or row.
 
 use crate::anim::{Animator, AsId, Easing, Id, Motion};
-use crate::cover::luminance;
-use crate::gfx::{LIGHT_SHADOW, Painter, Rect, Rgb, Shade};
+use crate::cover::{contrast, luminance};
+use crate::gfx::{LIGHT_SHADOW, Painter, Rect, Rgb, Shade, mix, soft_bounds};
 use crate::theme::Palette;
 use std::time::Duration;
 
@@ -275,6 +291,7 @@ impl PressFeedback {
     /// at their targets at once. A press counts only while hovered.
     pub fn feel(self, anim: &mut Animator, id: impl AsId, hovered: bool, pressed: bool) -> Feel {
         let id = Id::new(id);
+        self.settle_kind(anim, id);
         let pressed = pressed && hovered;
         let (mv, wash) = (self.move_motion(), self.wash_motion());
         Feel {
@@ -287,8 +304,37 @@ impl PressFeedback {
         }
     }
 
-    /// Where `part` is and how big, for `feel`: the rest pose moves toward the hover pose by
-    /// the hover move, then toward the pressed pose by the press move.
+    /// When the kind drawn for the control `id` is not the one its last frame drew (an
+    /// application changed it, or it is the first frame since the control was drawn another
+    /// way), forgets the control's four numbers, so each starts again where it is going: no
+    /// half-run motion of the old kind goes on under the new one and a snap is not left
+    /// waiting on a deadline. Answers whether it did. The kind is remembered in `anim`.
+    pub(crate) fn settle_kind(self, anim: &mut Animator, id: Id) -> bool {
+        let code = self as u8 as f32;
+        let mark = id.with("kind");
+        let changed = anim.get::<f32>(mark) != Some(code);
+        // Asked for every frame, so the animator keeps it as long as the control is drawn.
+        anim.value(mark, code, Motion::SNAP);
+        if changed {
+            for part in ["hover-move", "hover-wash", "press-move", "press-wash"] {
+                anim.forget(id.with(part));
+            }
+        }
+        changed
+    }
+
+    /// Forgets which kind the control `id` was last drawn with, for a control that is drawn
+    /// another way for a while (its `Standard` drawing), so the next feedback frame starts
+    /// afresh. Used by the controls that call [`feel`](Self::feel) themselves.
+    pub(crate) fn forget_kind(anim: &mut Animator, id: Id) {
+        anim.forget(id.with("kind"));
+    }
+
+    /// Where `part` is and how big, for `feel`: the rest pose, moved by the hover pose while
+    /// the control is hovered and not (yet) held, and by the pressed pose as far as it is held.
+    /// The hover share is the hover move less the press move, never below 0, so a control that
+    /// goes from idle straight to pressed does not pass through a lift it never shows at either
+    /// end.
     ///
     /// Lift and sink: hover `dy` -1, pressed `dy` +1 and scale 0.98 (a row is at rest pressed).
     /// Press-in: scale 0.95 pressed (a row 0.992). Clear fade, Faint and Standard never move, and
@@ -350,18 +396,18 @@ impl PressFeedback {
             }
         };
         let (h, q) = (finite(feel.hover_move), finite(feel.press_move));
-        let dy = hover.dy * h;
-        let scale = 1.0 + (hover.scale - 1.0) * h;
+        let w = (h - q).max(0.0);
         Pose {
-            dy: dy + (press.dy - dy) * q,
-            scale: (scale + (press.scale - scale) * q).clamp(0.5, 1.5),
+            dy: hover.dy * w + press.dy * q,
+            scale: (1.0 + (hover.scale - 1.0) * w + (press.scale - 1.0) * q).clamp(0.5, 1.5),
         }
     }
 
     /// The wash for `part` at `feel`, or `None` when there is none to draw: Standard, or an
     /// alpha under a thousandth. `accent_fill` says the control is filled with the accent (a
-    /// primary button, a picked chip or tab), which is washed in its label's colour
-    /// (`pal.on_accent`) on hover and black pressed, at 16% and 26%, in every kind but Faint.
+    /// primary button, a chosen tab), which is washed in its label's colour (`pal.on_accent`) on
+    /// hover (the other way when that would take the label under 4.5:1) and black pressed, at
+    /// 16% and 26%, in every kind but Faint.
     pub fn wash(self, pal: &Palette, part: Part, accent_fill: bool, feel: Feel) -> Option<Wash> {
         if self.is_standard() {
             return None;
@@ -370,7 +416,17 @@ impl PressFeedback {
         let plain = if dark { [255, 255, 255] } else { [0, 0, 0] };
         let (hov, act) = self.alphas();
         let (hov, act, hover_color, press_color) = if accent_fill && self != PressFeedback::Faint {
-            (0.16, 0.26, pal.on_accent, [0, 0, 0])
+            // The label's own colour, as the mockup has it, unless that takes the label under
+            // 4.5:1 (a white label on a light palette's blue is lightened toward white): then the
+            // wash goes the other way, as the plain hover fill of the control does.
+            let toward = if contrast(pal.on_accent, mix(pal.accent, pal.on_accent, 0.16)) >= SAFE {
+                pal.on_accent
+            } else if luminance(pal.on_accent) > 0.179 {
+                [0, 0, 0]
+            } else {
+                [255, 255, 255]
+            };
+            (0.16, 0.26, toward, [0, 0, 0])
         } else if self == PressFeedback::Faint {
             (hov, act, plain, plain)
         } else {
@@ -382,12 +438,10 @@ impl PressFeedback {
             finite(feel.press_wash).clamp(0.0, 1.0),
         );
         let alpha = ((hov * h + (act - hov) * q) * rows).clamp(0.0, 1.0);
+        // The colour goes from the hover one to the pressed one as the press comes in and back
+        // as it goes, with the alpha: it never flips while the wash is still showing.
         (alpha >= 0.001).then_some(Wash {
-            color: if feel.pressed {
-                press_color
-            } else {
-                hover_color
-            },
+            color: mix(hover_color, press_color, q),
             alpha,
         })
     }
@@ -403,7 +457,9 @@ impl PressFeedback {
             finite(feel.hover_wash).clamp(0.0, 1.0),
             finite(feel.press_wash).clamp(0.0, 1.0),
         );
-        let strength = h * (1.0 - q);
+        // Hover less press, never below 0: from idle straight to pressed (or back, or dragged
+        // off) both numbers move together and no shadow shows at either end, so none passes.
+        let strength = (h - q).max(0.0);
         if strength < 0.001 {
             return None;
         }
@@ -438,9 +494,13 @@ impl PressFeedback {
             return r;
         }
         let pose = self.pose(part, feel);
+        // The move is a whole number of device pixels, so a box that only moves is the same
+        // box a pixel (or two) higher and its height does not change from one frame to the next.
+        let px = p.px();
+        let dy = (pose.dy / px).round() * px;
         let moved = Rect::new(
             r.x + r.w * (1.0 - pose.scale) / 2.0,
-            r.y + r.h * (1.0 - pose.scale) / 2.0 + pose.dy,
+            r.y + r.h * (1.0 - pose.scale) / 2.0 + dy,
             r.w * pose.scale,
             r.h * pose.scale,
         );
@@ -460,6 +520,54 @@ impl PressFeedback {
             );
         }
         moved
+    }
+
+    /// The rectangle to lay a control's content out in, given `r` (its rest rectangle) and
+    /// `moved` (what [`begin`](Self::begin) answered): `r`'s own size, centred where the moved
+    /// box is. A box that is scaled does not re-lay its content out, so a label, a remove
+    /// button or a table's cells keep their places and sizes and only move with the box.
+    pub fn layout(r: Rect, moved: Rect) -> Rect {
+        if !sane(r) || !sane(moved) {
+            return r;
+        }
+        Rect::new(r.x, moved.cy() - r.h / 2.0, r.w, r.h)
+    }
+
+    /// Everything a control of `part` drawn with this kind can touch when its rest rectangle is
+    /// `r` and it moves through any frame of its motion: the rest and moved boxes (a lift of 1
+    /// px up, a sink of 1 px down, a scale that only shrinks, even at an overshoot's furthest),
+    /// the shadow of the lifted box (`0 6px 14px`, `0 6px 16px` accented or `0 5px 12px`, from
+    /// [`soft_bounds`]), and, for a button, the focus ring and the default mark, which reach
+    /// 5 px outside it. Standard and a rectangle that is not sane answer `r`.
+    ///
+    /// An application that redraws only part of its window gives this rectangle, not `r`, to
+    /// `Cx::request_redraw` when the control's state changes
+    /// and to `Cx::animating` while it moves, or the shadow is
+    /// cut off and a lifted edge leaves stale pixels.
+    pub fn bounds(self, part: Part, accent_fill: bool, r: Rect) -> Rect {
+        if self.is_standard() || !sane(r) {
+            return r;
+        }
+        let mut out = r.inset(-1.0);
+        if part == Part::Button {
+            out = out.inset(-5.0);
+        }
+        if self == PressFeedback::LiftSink && part != Part::Tab {
+            let shade = match (part, accent_fill) {
+                (Part::Row, _) => Shade::new(0.0, 5.0, 12.0, 0.35),
+                (_, true) => Shade::new(0.0, 6.0, 16.0, 0.48),
+                _ => Shade::new(0.0, 6.0, 14.0, 0.40),
+            };
+            let lifted = Rect::new(r.x, r.y - 1.0, r.w, r.h);
+            let shadow = soft_bounds(lifted, &[shade]);
+            let (x0, y0) = (out.x.min(shadow.x), out.y.min(shadow.y));
+            let (x1, y1) = (
+                out.right().max(shadow.right()),
+                out.bottom().max(shadow.bottom()),
+            );
+            out = Rect::new(x0, y0, x1 - x0, y1 - y0);
+        }
+        out
     }
 
     /// Lays the wash for `feel` over `r`, the rectangle [`begin`](Self::begin) answered (corners
@@ -485,6 +593,121 @@ impl PressFeedback {
     }
 }
 
+/// The least contrast a label keeps against what it is drawn on, in every phase of a feedback:
+/// WCAG's 4.5:1 for text.
+pub const READABLE: f32 = 4.5;
+
+/// What the functions below aim for: [`READABLE`] and a little over, so that a pixel that is a
+/// level off where the painter rounds still reads at 4.5:1.
+const SAFE: f32 = 4.55;
+
+/// `ground` with `wash` laid over it, as [`Painter::rbox_a`] lays it (no wash leaves it alone).
+pub fn compose(ground: Rgb, wash: Option<Wash>) -> Rgb {
+    match wash {
+        Some(w) => mix(ground, w.color, w.alpha.clamp(0.0, 1.0)),
+        None => ground,
+    }
+}
+
+/// The ink a label is drawn in on `ground`: `preferred` while it reads there at [`READABLE`],
+/// otherwise black or white, whichever reads better (one of them always does, 4.58:1 at the
+/// worst), and aims a little over 4.5:1. A wash moves the ground the label sits on, so a control that is washed asks this
+/// for the ground it ends up on, and draws its label after the wash.
+pub fn legible_ink(preferred: Rgb, ground: Rgb) -> Rgb {
+    if contrast(preferred, ground) >= SAFE {
+        return preferred;
+    }
+    if contrast([0, 0, 0], ground) >= contrast([255, 255, 255], ground) {
+        [0, 0, 0]
+    } else {
+        [255, 255, 255]
+    }
+}
+
+/// `wash` with its alpha cut to the most that keeps `ink` reading on every ground in `under`
+/// (pairs of a ground and the ink drawn on it): at [`READABLE`] (and a little over), or at what the ground gives
+/// without the wash when that is already lower (a wash never makes a label read worse than it
+/// did, and a ground that does not read at 4.5:1 is not the wash's fault). For a control whose
+/// label is drawn by someone else in a fixed ink: a chip, whose label is drawn before the wash
+/// and is washed with it (`ink_washed`), and a table row, whose cells are drawn after the fill
+/// and its wash (not `ink_washed`).
+pub fn capped(wash: Wash, under: &[(Rgb, Rgb)], ink_washed: bool) -> Option<Wash> {
+    const STEPS: u32 = 40;
+    let ok = |alpha: f32| {
+        under.iter().all(|&(ground, ink)| {
+            let ink_at = if ink_washed {
+                mix(ink, wash.color, alpha)
+            } else {
+                ink
+            };
+            let at = contrast(ink_at, mix(ground, wash.color, alpha));
+            at >= SAFE.min(contrast(ink, ground)) - 1e-3
+        })
+    };
+    (0..=STEPS)
+        .rev()
+        .map(|i| wash.alpha * i as f32 / STEPS as f32)
+        .find(|&a| ok(a))
+        .filter(|&a| a >= 0.001)
+        .map(|alpha| Wash { alpha, ..wash })
+}
+
+impl PressFeedback {
+    /// The wash of a tab: the plain one and the accent-filled one, blended by how much of the
+    /// tab the sliding accent fill covers right now (0 to 1), not by which tab is chosen, so a
+    /// tab the fill is still on its way to, or on its way from, is washed as what it shows.
+    pub(crate) fn tab_wash(self, pal: &Palette, feel: Feel, covered: f32) -> Option<Wash> {
+        let covered = finite(covered).clamp(0.0, 1.0);
+        let (plain, filled) = (
+            self.wash(pal, Part::Tab, false, feel),
+            self.wash(pal, Part::Tab, true, feel),
+        );
+        let (a, b) = (
+            plain.unwrap_or(Wash {
+                color: filled.map_or([0, 0, 0], |w| w.color),
+                alpha: 0.0,
+            }),
+            filled.unwrap_or(Wash {
+                color: plain.map_or([0, 0, 0], |w| w.color),
+                alpha: 0.0,
+            }),
+        );
+        let alpha = a.alpha + (b.alpha - a.alpha) * covered;
+        (alpha >= 0.001).then_some(Wash {
+            color: mix(a.color, b.color, covered),
+            alpha,
+        })
+    }
+
+    /// [`finish`](Self::finish) with the wash cut by [`capped`] to what keeps `under` (pairs of
+    /// ground and label ink) reading: for a control whose label is already drawn
+    /// (`ink_washed`: before the wash, so the wash lies over the label too) or is drawn by the
+    /// caller after it.
+    #[allow(clippy::too_many_arguments)] // the arguments of `finish` and what is under the wash
+    pub fn finish_reading(
+        self,
+        p: &mut Painter,
+        pal: &Palette,
+        r: Rect,
+        radius: f32,
+        part: Part,
+        accent_fill: bool,
+        feel: Feel,
+        under: &[(Rgb, Rgb)],
+        ink_washed: bool,
+    ) {
+        if !sane(r) {
+            return;
+        }
+        if let Some(w) = self
+            .wash(pal, part, accent_fill, feel)
+            .and_then(|w| capped(w, under, ink_washed))
+        {
+            p.rbox_a(r, radius, w.color, w.alpha);
+        }
+    }
+}
+
 fn finite(v: f32) -> f32 {
     if v.is_finite() { v } else { 0.0 }
 }
@@ -501,3 +724,11 @@ fn is_dark(pal: &Palette) -> bool {
 #[cfg(test)]
 #[path = "press_feedback_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "press_feedback_review_tests.rs"]
+mod review_tests;
+
+#[cfg(test)]
+#[path = "press_feedback_layout_tests.rs"]
+mod layout_tests;
