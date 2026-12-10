@@ -1378,7 +1378,8 @@ fn the_standard_field_and_number_draws_still_give_the_pixels_hashed_at_2ad01c4d(
     // `field::draw(p, pal, BOX, &mut f, look, true)` and `number::draw(p, pal, BOX, &mut n,
     // look, true)` in place of the two `draw_shaped` calls; print `fnv` of every shot in the
     // order above; run it with `cargo test --release -p mdshared-ui --lib <the test>`. The
-    // hashes below were taken that way on Windows; CI checks them on Linux and macOS.
+    // hashes below were taken that way on Windows, and CI's Linux and Apple Silicon runners
+    // gave the same (the Intel Mac runs only on pushes to `main`).
     let pals: [&Palette; 4] = [&LIGHT, &DARK, &HIGH_CONTRAST_DARK, &HIGH_CONTRAST_LIGHT];
     let scales = [1.0, 1.25, 1.5, 2.0];
     let field = [

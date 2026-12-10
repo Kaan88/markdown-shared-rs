@@ -18,10 +18,12 @@ pixel hashes taken at `2ad01c4d`, before the shaped boxes: eleven states (text b
 focused, disabled, error, placeholder, selection; number box: the same but the placeholder), the
 same four palettes and four scales, 176 hashes. Those are drawn with the repository's own test
 fonts, the toolkit's own rasteriser and greyscale antialiasing, so they are the same pixels on
-Windows, Linux and macOS; the recipe is in the test's comment. The values of the other three are the design
-mockup's CSS (Sprawl's `docs/mockups/polish-2026-11-21/theme-page.html`, the rules
-`.mix[data-field=ring|soft|win]`, and its light-mode `--w*` washes); the tables are in the module
-doc.
+every system: taken on Windows, they passed on CI's Linux and Apple Silicon runners (the Intel
+Mac runs only on pushes to `main`, so not yet there). The recipe is in the test's comment.
+
+The values of the three shapes other than `Standard` are the design mockup's CSS (Sprawl's
+`docs/mockups/polish-2026-11-21/theme-page.html`, the rules `.mix[data-field=ring|soft|win]`,
+and its light-mode `--w*` washes); the tables are in the module doc.
 
 | Kind | Text box and drop-down | Tick box | Switch |
 |---|---|---|---|
