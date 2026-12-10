@@ -165,15 +165,19 @@ fn draw_mixed_bar(p: &mut Painter, r: Rect, ink: Rgb) {
 }
 
 /// [`draw_tick`] in a [`ControlShape`]: the box (fill, edge, focus ring) is the shape's; the tick
-/// mark is the same check, in `on_accent` (`faint` when disabled). Standard is [`draw_tick`],
-/// pixel for pixel; under high contrast every shape draws as Standard does. A tick box has no
-/// hover look in any shape. The shaped box changes at once: there is no fade.
+/// mark is the same check, in `on_accent` (`faint` when disabled). A rectangle with no area or
+/// non-finite coordinates draws nothing. For a drawable rectangle Standard uses [`draw_tick`],
+/// as does every shape under high contrast. A tick box has no hover look. The drawing responds
+/// immediately to changes of state.
 pub fn draw_tick_shaped(p: &mut Painter, pal: &Palette, r: Rect, tick: Tick, shape: ControlShape) {
+    if !sane(r) {
+        return;
+    }
     let Some(style) = shaped_tick(pal, tick, tick.on, shape) else {
         return draw_tick(p, pal, r, tick);
     };
     paint_tick_box(p, r, &style);
-    if tick.on && sane(r) {
+    if tick.on {
         p.icon(glyph::CHECK, CHECK, r.cx(), r.cy(), style.mark);
     }
 }

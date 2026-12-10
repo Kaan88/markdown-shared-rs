@@ -510,17 +510,15 @@ impl FramedField {
         }
     }
 
-    /// The clear button's square, or `None` while the field is empty (it is not drawn then). The
-    /// caller still leaves it out of its hits while the field is drawn disabled.
+    /// The clear button's square. An empty field or one whose width cannot hold the button,
+    /// end padding and reserved trailing room gives `None`, so the button is neither painted
+    /// nor hit. The caller leaves it out of its hits while the field is drawn disabled.
     pub fn clear_rect(&self, r: Rect) -> Option<Rect> {
-        (!self.field.is_empty()).then(|| {
-            Rect::new(
-                r.right() - self.end_pad(r) - self.trailing_room - CLEAR,
-                r.cy() - CLEAR / 2.0,
-                CLEAR,
-                CLEAR,
-            )
-        })
+        if self.field.is_empty() || !sane(r) {
+            return None;
+        }
+        let x = r.right() - self.end_pad(r) - self.trailing_room - CLEAR;
+        (x.is_finite() && x >= r.x).then_some(Rect::new(x, r.cy() - CLEAR / 2.0, CLEAR, CLEAR))
     }
 
     /// The band the error message is drawn in, under `r`, or `None` when there is no message.

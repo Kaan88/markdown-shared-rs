@@ -445,7 +445,7 @@ fn standard_draws_the_tick_box_and_the_switch_as_the_plain_functions_do() {
     let tick_r = Rect::new(10.0, 10.0, 16.0, 16.0);
     let sw_r = Rect::new(40.0, 10.0, TOGGLE_W, TOGGLE_H);
     let std = ControlShape::Standard;
-    for pal in [DARK, LIGHT, HIGH_CONTRAST_DARK] {
+    for pal in [DARK, LIGHT, HIGH_CONTRAST_DARK, HIGH_CONTRAST_LIGHT] {
         for scale in [1.0, 1.25, 1.5, 2.0] {
             for on in [false, true] {
                 for tick in [
@@ -790,29 +790,216 @@ fn no_shaped_drawing_reaches_past_the_bounds_the_shape_answers() {
 }
 
 #[test]
+fn a_pressed_high_contrast_switch_keeps_the_standard_pressed_look() {
+    let r = Rect::new(20.0, 15.0, TOGGLE_W, TOGGLE_H);
+    let t = Toggle::new(false);
+    let hovered = toggle::Look {
+        hovered: true,
+        ..toggle::Look::default()
+    };
+    let pressed = toggle::Look {
+        pressed: true,
+        ..hovered
+    };
+    for pal in [HIGH_CONTRAST_DARK, HIGH_CONTRAST_LIGHT] {
+        let plain = |look| {
+            draw_page(&pal, 80, 50, 1.0, |p| {
+                toggle::draw_toggle(p, &pal, r, &t, look)
+            })
+        };
+        let expected = plain(pressed);
+        assert!(expected.pixels != plain(hovered).pixels);
+        for shape in KINDS {
+            let shaped = draw_page(&pal, 80, 50, 1.0, |p| {
+                toggle::draw_toggle_shaped(p, &pal, r, &t, pressed, shape)
+            });
+            same(&expected, &shaped, shape.name());
+        }
+    }
+}
+
+#[test]
+fn a_checked_shaped_tick_box_with_no_area_paints_nothing_in_high_contrast() {
+    let r = Rect::new(20.0, 15.0, 0.0, 16.0);
+    // A stray check is invisible on backgrounds that match `on_accent`.
+    let background = |p: &mut Painter| p.fill(Rect::new(0.0, 0.0, 60.0, 50.0), [120; 3]);
+    for pal in [HIGH_CONTRAST_DARK, HIGH_CONTRAST_LIGHT] {
+        let blank = draw_page(&pal, 60, 50, 1.0, background);
+        for shape in ControlShape::ALL {
+            let checked = draw_page(&pal, 60, 50, 1.0, |p| {
+                background(p);
+                check::draw_tick_shaped(p, &pal, r, Tick::new(true).with_focus(), shape)
+            });
+            same(&blank, &checked, shape.name());
+        }
+    }
+}
+
+#[test]
+fn a_narrow_field_does_not_draw_or_hit_its_clear_button() {
+    let r = Rect::new(20.0, 15.0, 10.0, 20.0);
+    let pal = LIGHT;
+    let look = field::Look {
+        hovered_clear: true,
+        ..field::Look::default()
+    };
+    let mut gfx = Gfx::new();
+    let mut f = field_with("abc");
+    let damage = f.damage_rect(r).unwrap();
+    let plain_fits = stays_within(&mut gfx, &pal, 60, 50, 1.0, damage, &|p| {
+        field::draw(p, &pal, r, &mut field_with("abc"), look, false)
+    });
+    let shaped_fit = KINDS.map(|shape| {
+        let damage = join(damage, shape.bounds(r));
+        stays_within(&mut gfx, &pal, 60, 50, 1.0, damage, &|p| {
+            field::draw_shaped(
+                p,
+                &pal,
+                r,
+                &mut field_with("abc"),
+                look,
+                false,
+                shape,
+                false,
+            )
+        })
+    });
+    assert!(
+        plain_fits && shaped_fit.into_iter().all(|fits| fits),
+        "field fits its damage with plain drawing {plain_fits} and with {KINDS:?} {shaped_fit:?}"
+    );
+    assert_eq!(f.clear_rect(r), None);
+    assert_eq!(f.press(r, r.x + 4.0, r.cy()), field::Hit::Text);
+    assert!(!f.release(r, r.x + 4.0, r.cy()));
+    assert_eq!(f.field().text(), "abc");
+
+    let mut f = f.with_trailing_room(12.0);
+    let mut fits = Rect::new(
+        r.x,
+        r.y,
+        field::CLEAR + field::CLEAR_PAD + 12.0,
+        field::HEIGHT,
+    );
+    let clear = f.clear_rect(fits).unwrap();
+    assert_eq!(clear.x, r.x);
+    assert_eq!(f.press(fits, clear.cx(), clear.cy()), field::Hit::Clear);
+    fits.w -= 1.0;
+    assert_eq!(f.clear_rect(fits), None);
+    assert!(!f.release(fits, clear.cx(), clear.cy()));
+    assert_eq!(f.field().text(), "abc");
+}
+
+#[test]
+fn a_switch_shadow_stays_within_the_bounds_at_a_sixteenth_scale() {
+    let r = Rect::new(20.0, 15.0, TOGGLE_W, TOGGLE_H);
+    let pal = LIGHT;
+    let scale = 1.0 / 16.0;
+    let mut gfx = Gfx::new();
+    for shape in [ControlShape::Outlined, ControlShape::SoftFilled] {
+        let style = shape.switch_style(&pal, ST[0]).unwrap();
+        let no_shadow = SwitchStyle {
+            shadow: None,
+            ..style
+        };
+        let drawn = draw_page(&pal, 96, 80, scale, |p| paint_switch(p, r, &style, 0.0));
+        let bare = draw_page(&pal, 96, 80, scale, |p| paint_switch(p, r, &no_shadow, 0.0));
+        assert!(
+            drawn.pixels != bare.pixels,
+            "{}: the shadow is visible",
+            shape.name()
+        );
+        assert!(
+            stays_within(&mut gfx, &pal, 96, 80, scale, shape.bounds(r), &|p| {
+                paint_switch(p, r, &style, 0.0);
+            }),
+            "{}: the shadow fits the damage",
+            shape.name()
+        );
+    }
+}
+
+#[test]
+fn a_moved_and_shrunk_field_redrawn_over_both_damage_areas_matches_a_clean_frame() {
+    let (old, new) = (
+        Rect::new(20.3, 35.6, 150.0, 30.0),
+        Rect::new(30.5, 12.5, 90.0, 25.0),
+    );
+    let (old_shape, new_shape) = (ControlShape::Outlined, ControlShape::WindowsStock);
+    let (pal, scale) = (DARK, 1.25);
+    let page = Rect::new(0.0, 0.0, 200.0, 100.0);
+    let mut old_field = field_with("Before");
+    old_field.set_error("Invalid value");
+    let old_damage = join(old_shape.bounds(old), old_field.damage_rect(old).unwrap());
+    let mut new_field = field_with("After");
+    let new_damage = join(new_shape.bounds(new), new_field.damage_rect(new).unwrap());
+    let mut draw_new = |p: &mut Painter| {
+        field::draw_shaped(
+            p,
+            &pal,
+            new,
+            &mut new_field,
+            field::Look::default(),
+            false,
+            new_shape,
+            false,
+        );
+    };
+    let mut partial = draw_page(&pal, 200, 100, scale, |p| {
+        let focused = field::Look {
+            focused: true,
+            ..field::Look::default()
+        };
+        field::draw_shaped(
+            p,
+            &pal,
+            old,
+            &mut old_field,
+            focused,
+            true,
+            old_shape,
+            false,
+        );
+    });
+    let mut gfx = Gfx::new();
+    {
+        let mut p = Painter::new(&mut partial, &mut gfx, scale);
+        let (x0, y0, x1, y1) = device_out(join(old_damage, new_damage), scale);
+        p.clip_to_dev(x0, y0, x1, y1);
+        p.fill(page, pal.pane);
+        draw_new(&mut p);
+    }
+    let clean = draw_page(&pal, 200, 100, scale, draw_new);
+    same(&clean, &partial, "second frame");
+}
+
+#[test]
 fn a_narrow_switch_keeps_its_knob_inside_its_rectangle() {
     // A switch narrower than it is tall: the knob's diameter is the width less the insets, so
     // it stays inside the rectangle, off and on, and the bounds hold its shadow.
     let sw = Rect::new(20.0, 15.0, 10.0, 20.0);
     let pal = DARK;
     for k in KINDS {
-        let style = k.switch_style(&pal, ST[0]).unwrap();
+        let style = SwitchStyle {
+            shadow: None,
+            ..k.switch_style(&pal, ST[0]).unwrap()
+        };
         for t in [0.0, 1.0] {
             let bmp = draw_page(&pal, 70, 50, 1.0, |p| {
-                let s = SwitchStyle {
-                    shadow: None,
+                paint_switch(p, sw, &style, t);
+            });
+            // The stock knob is a 2 px circle here. Even its partly covered pixels count.
+            let track = draw_page(&pal, 70, 50, 1.0, |p| {
+                let no_knob = SwitchStyle {
+                    inset: sw.w / 2.0,
                     ..style
                 };
-                paint_switch(p, sw, &s, t)
+                paint_switch(p, sw, &no_knob, t);
             });
-            let knob = if style.knob_off == style.knob_on {
-                style.knob_off
-            } else {
-                mix(style.knob_off, style.knob_on, t)
-            };
+            let mut knob_visible = false;
             for y in 0..50 {
                 for x in 0..70 {
-                    if pixel(&bmp, x, y) == knob {
+                    if pixel(&bmp, x, y) != pixel(&track, x, y) {
+                        knob_visible = true;
                         assert!(
                             (20..30).contains(&x) && (15..35).contains(&y),
                             "{k:?} at {t}: the knob at {x},{y}"
@@ -820,6 +1007,7 @@ fn a_narrow_switch_keeps_its_knob_inside_its_rectangle() {
                     }
                 }
             }
+            assert!(knob_visible, "{k:?} at {t}: the knob is visible");
         }
     }
     // Outlined: the 3 px all round (12 to 38 down), the shadow of the 6 px knob (16 to 34
@@ -852,6 +1040,34 @@ fn switch_moving(p: &mut Painter, pal: &Palette, r: Rect, look: toggle::Look, k:
     p.restore(hidden);
     clock.advance_ms(16);
     frame(p, false, &mut anim);
+}
+
+#[test]
+fn an_animated_outlined_switch_has_a_knob_between_the_ends_mid_slide() {
+    let r = Rect::new(10.0, 10.0, TOGGLE_W, TOGGLE_H);
+    let pal = DARK;
+    let look = toggle::Look::default();
+    let shape = ControlShape::Outlined;
+    let knob = shape.switch_style(&pal, ST[0]).unwrap().knob_off;
+    let knob_left = |bmp: &Bitmap| {
+        (0..bmp.width as usize)
+            .find(|&x| pixel(bmp, x, 20) == knob)
+            .expect("the knob is visible")
+    };
+    let at_rest = |on| {
+        let end = draw_page(&pal, 70, 40, 1.0, |p| {
+            toggle::draw_toggle_shaped(p, &pal, r, &Toggle::new(on), look, shape);
+        });
+        knob_left(&end)
+    };
+    let moving = draw_page(&pal, 70, 40, 1.0, |p| {
+        switch_moving(p, &pal, r, look, shape)
+    });
+    let (off, mid, on) = (at_rest(false), knob_left(&moving), at_rest(true));
+    assert!(
+        off < mid && mid < on,
+        "knob left at off {off}, mid-slide {mid}, on {on}"
+    );
 }
 
 /// `r` in device px at `scale`, rounded outwards as the host rounds a redraw request.

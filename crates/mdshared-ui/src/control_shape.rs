@@ -36,12 +36,12 @@
 //! **An application chooses once**: each control has a `*_shaped` drawing function beside its
 //! plain one (for example [`crate::controls::field::draw_shaped`], [`crate::dropdown::draw_dropdown_shaped`],
 //! [`crate::check::draw_tick_shaped`], [`crate::toggle::draw_toggle_shaped`]), which with
-//! [`ControlShape::Standard`] is the plain one, pixel for pixel. (For a drop-down, a tick box and
-//! a switch the shaped function calls the plain one with `Standard`; for a text box and a number
-//! box it is the other way round, the plain `draw` calling `draw_shaped` with `Standard`, so
-//! their tests also hold it against hashes of the drawing taken before.) Under a high-contrast
-//! palette they draw the standard look too: a translucent wash does not give the edge that
-//! setting asks for.
+//! [`ControlShape::Standard`] uses the plain look. For a drawable rectangle, a shaped drop-down,
+//! tick box or switch with `Standard` calls the plain drawing. The plain and shaped text field
+//! routes both use `field::draw_with_caret_shaped`, with `Standard` on the plain route.
+//! The plain `number::draw` calls `number::draw_shaped` with `Standard`. The field and number
+//! tests also check that drawing against frozen pixel hashes. Under a high-contrast palette
+//! the controls use the standard look to give the edges that setting asks for.
 //!
 //! This module also gives the numbers ([`ControlShape::box_style`], [`ControlShape::tick_style`],
 //! [`ControlShape::switch_style`]), the rectangle a shaped drawing can reach past its control's
@@ -270,8 +270,9 @@ impl ControlShape {
     /// Everything a control drawn with this shape in `r` can touch outside `r`: 3 px all round,
     /// and, outlined and soft filled, the shadow of a switch's knob (`0 1px 3px` at 40%), which
     /// reaches 4 px past the track's sides and 5 px past its bottom (it is drawn 1 px down, so
-    /// 3 px past its top) and so sets the margin there. The 3 px hold the rings the shapes draw
-    /// in use (3 px for an outlined box, 2 px for a tick box or a switch in any shape) and the
+    /// 3 px past its top) and so sets the margin there. At very small scales the shadow is
+    /// clipped to its logical damage area rounded out to device pixels. The 3 px hold the rings
+    /// the shapes draw in use (3 px for an outlined box, 2 px for a tick box or a switch) and the
     /// standard look a shaped function draws under a high-contrast palette (this takes no
     /// palette): its focus ring lies 3 px out, a disabled switch's wash 1 px, and in a
     /// rectangle narrower than 22 px or shorter than 14 px the standard switch's knob (up to
@@ -286,11 +287,10 @@ impl ControlShape {
     /// This is the shape's part only. An application that redraws only part of its window joins
     /// it with the control's own damage (a text box's or a number box's error band under the
     /// box: [`FramedField::damage_rect`](crate::controls::field::FramedField::damage_rect),
-    /// [`NumberField::damage_rect`](crate::controls::number::NumberField::damage_rect)) and with
-    /// what it drew there last time (the bounds of the old rectangle and shape, when the control
-    /// moved, was resized or changed shape), and gives that to its redraw request when one of
-    /// these controls' `*_shaped` drawing changes; with `r` alone a ring or a shadow is cut off
-    /// and stale pixels are left behind it.
+    /// [`NumberField::damage_rect`](crate::controls::number::NumberField::damage_rect)). Keep
+    /// the whole joined area, including the error band, for the next frame. Redraw both the
+    /// previous and current damage areas when the drawing changes to erase pixels left by
+    /// moving, resizing or changing the control's shape.
     pub fn bounds(self, r: Rect) -> Rect {
         if self.is_standard() || !sane(r) {
             return r;
@@ -593,7 +593,23 @@ pub fn paint_switch(p: &mut Painter, r: Rect, style: &SwitchStyle, t: f32) {
     let knob = knob(r, style.inset, t);
     let d = knob.w;
     if let Some(shade) = style.shadow {
-        p.soft_shadow(knob, d / 2.0, &[shade], 1.0);
+        let layers = [shade];
+        // The rasteriser floors the blur's deviation at half a device pixel. When that can
+        // exceed the logical blur, use the same outward rounding as a damage redraw.
+        let clip = (shade.blur * p.scale < 1.0).then(|| {
+            let b = soft_bounds(knob, &layers);
+            let (dx, dy) = p.origin();
+            p.clip_to_dev(
+                ((b.x * p.scale).floor() as i32).saturating_add(dx),
+                ((b.y * p.scale).floor() as i32).saturating_add(dy),
+                ((b.right() * p.scale).ceil() as i32).saturating_add(dx),
+                ((b.bottom() * p.scale).ceil() as i32).saturating_add(dy),
+            )
+        });
+        p.soft_shadow(knob, d / 2.0, &layers, 1.0);
+        if let Some(clip) = clip {
+            p.restore(clip);
+        }
     }
     p.rbox(knob, d / 2.0, mix(style.knob_off, style.knob_on, t));
     if let Some(ring) = style.ring {

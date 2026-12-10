@@ -7,14 +7,16 @@ page"), change 2 of 9.
 ## What it is
 
 `ControlShape::{Standard, Outlined, SoftFilled, WindowsStock}`. `Standard` is the default and is
-what every control drew before. The drop-down's, the tick box's and the switch's plain `draw`
-functions are untouched, and their `*_shaped` functions with `Standard` call them. The text box
-and the number box go the other way: their drawing moved into the shaped path, and the plain
-`field::draw` and `number::draw` call it with `Standard`. Tests pin `Standard` against the plain
-functions pixel for pixel (light, dark and both high-contrast palettes, scales 1, 1.25, 1.5 and
-2, three states each), and, because for the text box and the number box both sides of that
-comparison run the same code, the plain text box and number box are also pinned against frozen
-pixel hashes taken at `2ad01c4d`, before the shaped boxes: eleven states (text box: normal,
+the controls' usual drawing. For drawable rectangles, the drop-down's, tick box's and switch's
+`*_shaped` functions with `Standard` call their plain functions. Both field drawing routes share
+`field::draw_with_caret_shaped`. The plain `field::draw` reaches it through `draw_with_caret` with
+`Standard`, and `field::draw_shaped` reaches it directly. The plain `number::draw` calls
+`number::draw_shaped` with `Standard`. Tests pin `Standard` against the plain functions pixel for
+pixel in light, dark and both high-contrast palettes at scales 1, 1.25, 1.5 and 2. A plain or
+shaped field whose width cannot hold the clear button, its right-hand padding and any reserved
+trailing room leaves the button out of drawing and hit-testing. The plain text box and number
+box are also pinned against frozen pixel hashes taken at `2ad01c4d`, before the shaped boxes.
+The hashes cover eleven states (text box: normal,
 focused, disabled, error, placeholder, selection; number box: the same but the placeholder), the
 same four palettes and four scales, 176 hashes. Those are drawn with the repository's own test
 fonts, the toolkit's own rasteriser and greyscale antialiasing, so they are the same pixels on
@@ -38,10 +40,10 @@ Washes: white over a dark palette, black over a light one, at the mockup's alpha
 
 | Control | Function | Notes |
 |---|---|---|
-| Text box | `controls::field::draw_shaped(.., shape, hovered)` | The box only; icon, clear button, text, caret and error message as before. An error is the error ink as the edge, the bottom edge and the ring. A round-ended (pill) field keeps its radius. |
+| Text box | `controls::field::draw_shaped(.., shape, hovered)` | The shape sets the box. The control draws the icon, clear button, text, caret and error message. An error uses the error ink for the edge, bottom edge and ring. A round-ended (pill) field keeps its radius. |
 | Number box | `controls::number::draw_shaped(.., shape)` | Hovered is the pointer over any part of the box. |
 | Drop-down | `dropdown::draw_dropdown_shaped(.., look, shape)` | In use is focus or an open menu. No fade. |
-| Tick box | `check::draw_tick_shaped`, `draw_tick_mixed_shaped`, `draw_tick_state_shaped` | The same check mark and mixed bar. |
+| Tick box | `check::draw_tick_shaped`, `draw_tick_mixed_shaped`, `draw_tick_state_shaped` | The control draws the check mark and mixed bar. A shaped tick box with zero width or height draws nothing, including under high contrast. |
 | Switch | `toggle::draw_toggle_shaped`, `draw_toggle_animated_shaped` | The knob slides on `fluent::MOVE` as before. |
 | Your own | `ControlShape::{box_style, tick_style, switch_style}` give the numbers; `paint_box`, `paint_tick_box`, `paint_switch` paint them | Draw the text and icons after. |
 
@@ -77,21 +79,22 @@ shadow. `ControlShape::bounds(rect)` answers what the shape can touch: 3 px all 
 shape but `Standard` (the shapes' own rings are 2 or 3 px, and under a high-contrast palette a
 shaped function draws the standard look, whose focus ring lies 3 px out; `bounds` takes no
 palette), and for Outlined and Soft filled, whose knob casts a shadow, 4 px past a switch's sides
-and 5 px past its bottom. A shaped switch's knob is sized from the shorter side of the
+and 5 px past its bottom. At very small scales the shadow is clipped to its logical damage
+area rounded out to device pixels. A shaped switch's knob is sized from the shorter side of the
 rectangle, so a switch narrower than it is tall keeps its knob inside it; the standard switch's
 knob does not (it is 12 to 14 px, 4 px from the ends), so for a rectangle narrower than 22 px or
 shorter than 14 px the answer also holds where that knob reaches, for the high-contrast case. `Standard` answers the
 rectangle itself, the standard controls keeping their own documented margins.
 
 That rectangle is the shape's part only. An application that redraws part of its window joins it
-with the control's own damage (the error band under a text box or a number box:
-`FramedField::damage_rect`, `NumberField::damage_rect`) and with what it drew there last time
-(the bounds of the old rectangle and shape, when the control moved, was resized or changed shape),
-and asks for that. Tested by drawing each control whole and again clipped to the answered
-rectangle as the host clips a redraw (device px, rounded outwards), in all four palettes, at a
-whole and a fractional origin, at scales 1, 1.25, 1.5 and 2, at rest, hovered, in use and
-disabled, a tick box off, on and mixed, a switch of the usual
-size and a narrow one, still and part of the way across: the two must be the same pixels.
+with the control's own damage (`FramedField::damage_rect` or `NumberField::damage_rect`, which
+includes the error band). Save that whole joined rectangle for the next frame. When the control
+moves, resizes or changes shape, request the union of the previous and current damage areas to
+erase the old drawing, including its error band. Tests draw each control whole and again clipped
+to the answered rectangle as the host clips a redraw (device px, rounded outwards). They cover
+all four palettes, whole and fractional origins, and scales 1, 1.25, 1.5 and 2. They draw
+controls at rest, hovered, in use and disabled, with off, on and mixed tick boxes and usual and
+narrow switches at rest and in motion. A separate test checks the switch shadow at scale 1/16.
 
 ## Kept after the outside review, with the reasons
 
@@ -117,3 +120,10 @@ size and a narrow one, still and part of the way across: the two must be the sam
 - A text box's bottom edge follows the corners of the box (clipped from the rounded outline), not
   a CSS bottom border's mitred join; the two differ by a pixel at the corners.
 - Not seen by a person.
+
+## Round 3 verification
+
+On Windows, all 34 control-shape tests passed, including the 176 frozen hashes. Restoring the
+three drawing defects or removing the behavior exercised by the five other checks produced the
+expected test failures. The regenerated light and dark sheets at 100% and 150% match the
+starting sheets byte for byte. The agent inspected all four headless sheets.
