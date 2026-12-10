@@ -271,6 +271,17 @@ impl<S: System> Books<S> {
         at.is_some_and(|(x, y)| open_at(bmp, &self.slots, x, y))
     }
 
+    /// The top-most layer whose slot holds device px `(x, y)`, and the slot.
+    pub(in crate::host) fn at(&self, x: i64, y: i64) -> Option<(LayerId, WideRect)> {
+        self.slots.at(x, y)
+    }
+
+    /// The layer whose content shows at device px `(x, y)` with nothing of the toolkit's over
+    /// it in the last frame, and its slot ([`Slots::open_layer_at`]).
+    pub(in crate::host) fn open_layer_at(&self, x: i64, y: i64) -> Option<(LayerId, WideRect)> {
+        self.slots.open_layer_at(x, y)
+    }
+
     /// Drops every system object and makes them again, as after a lost device: the layers keep
     /// their ids and their slots, every target is new, and the front surface is empty until
     /// the next frame. On failure nothing of the system's is left, and a later call tries
@@ -409,6 +420,7 @@ impl<S: System> Books<S> {
         for up in &plan.uploads {
             let t = Instant::now();
             let overlay = keyed(bmp, up.rect, up.ground, &mut self.scratch);
+            self.slots.note_open(up.slot, up.rect, bmp);
             key += t.elapsed();
             self.slots.wrote(up, overlay);
             if !overlay && up.skip_if_clear {
