@@ -561,11 +561,13 @@ so it hears every press already; an event for symmetry would only repeat `Press`
 **Hover and the cursor under a toolkit overlay.** WebKit's own tracking areas take mouse moves
 by place, not by AppKit's hit test, so a page under a menu drawn over it would hover and set its
 cursor. The same monitor sends a mouse move over a toolkit pixel on a slot to winit's view and
-drops it for everyone else. When the pointer comes onto such a pixel from the page, each view
-the application put straight into the slot's target that handles `mouseMoved:` itself (a
-`WKWebView`; a plain view would hand the move up the responder chain to winit's view) is first
-sent one move far outside it, so its hover ends, and winit's view's cursor rectangles are
-invalidated, so its cursor comes back. Moves over the open page pass as before. WebKit ignores a
+drops it for everyone else. When the pointer comes onto such a pixel from the page, whatever
+hears the moves of each view the application put straight into the slot's target is first sent
+one move far outside it, so its hover ends: the owner of each of the view's tracking areas that
+asks for moves and has a `mouseMoved:` of its own (WebKit's `WKWebView` takes its moves through
+such an owner object, not in the view itself; a plain view's or `NSResponder`'s `mouseMoved:`
+would hand the move up the responder chain to winit's view, so it is not sent there). Then
+winit's view's cursor rectangles are invalidated, so its cursor comes back. Moves over the open page pass as before. WebKit ignores a
 move outside a web view that holds the keyboard, so a page that has the keyboard keeps its
 hover under a menu until the pointer comes back onto it (a press on the toolkit, which opens
 most menus, takes the keyboard back first).

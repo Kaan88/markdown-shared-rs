@@ -675,14 +675,31 @@ fn target_of(view: &NSView) -> Option<Retained<NSView>> {
     }
 }
 
-/// Whether `view` handles `mouseMoved:` itself (WebKit's `WKWebView` does) rather than with
-/// `NSResponder`'s or `NSView`'s own, which hand the event up the responder chain: through the slot to
-/// winit's view, which would tell the application of a pointer far outside the window.
-fn moves_itself(view: &NSView) -> bool {
-    class_moves_itself(view.class())
+/// Sends `away` (a mouse move far outside every view) to whatever hears `view`'s mouse moves:
+/// the owner of each of its tracking areas that asks for moves and handles `mouseMoved:` itself.
+/// WebKit's `WKWebView` takes its moves this way, through an owner object of its own, so its
+/// page's pointer leaves. An owner that only has `NSResponder`'s or `NSView`'s `mouseMoved:`
+/// (a plain view) is not sent it: that hands the event up the responder chain, through the
+/// slot to winit's view, which would tell the application of a pointer far outside the window.
+fn send_leave(view: &NSView, away: &objc2_app_kit::NSEvent) {
+    for area in view.trackingAreas().iter() {
+        if !area.options().contains(NSTrackingAreaOptions::MouseMoved) {
+            continue;
+        }
+        let Some(owner) = area.owner() else {
+            continue;
+        };
+        if class_moves_itself(owner.class()) {
+            // SAFETY: `mouseMoved:` takes one NSEvent and returns nothing, and the owner's
+            // class implements it (checked above); this runs on the main thread, in AppKit's
+            // event monitor.
+            let () = unsafe { msg_send![&*owner, mouseMoved: away] };
+        }
+    }
 }
 
-/// [`moves_itself`] for the views of `class`.
+/// Whether objects of `class` handle `mouseMoved:` themselves, with a method that is neither
+/// `NSResponder`'s nor `NSView`'s (those hand the event up the responder chain).
 fn class_moves_itself(class: &objc2::runtime::AnyClass) -> bool {
     let sel = objc2::sel!(mouseMoved:);
     let imp = |class: &objc2::runtime::AnyClass| {
@@ -703,9 +720,9 @@ fn class_moves_itself(class: &objc2::runtime::AnyClass) -> bool {
 ///   still goes to the content), so the toolkit hears of it;
 /// - a mouse move over a pixel the toolkit drew over a slot goes to winit's view and not to
 ///   the content, so the page under a menu neither hovers nor sets the cursor; when the pointer
-///   comes onto such a pixel from the content, each view the application put in the slot's
-///   target that handles moves itself is sent one move far outside it (it leaves), and
-///   winit's view's cursor is put back. WebKit ignores a move outside a web view that holds
+///   comes onto such a pixel from the content, whatever hears the moves of each view the
+///   application put in the slot's target (its tracking areas' owners, see [`send_leave`]) is
+///   sent one move far outside it (it leaves), and winit's view's cursor is put back. WebKit ignores a move outside a web view that holds
 ///   the keyboard, so a page with the keyboard keeps its hover until the pointer is back on it.
 ///
 /// Kept by the host for its window while it has layers; dropped, the monitor is removed.
@@ -766,9 +783,7 @@ impl SlotInput {
                     if let Some(away) = away {
                         for target in slot.subviews().iter() {
                             for content in target.subviews().iter() {
-                                if moves_itself(&content) {
-                                    content.mouseMoved(&away);
-                                }
+                                send_leave(&content, &away);
                             }
                         }
                     }
@@ -957,14 +972,31 @@ mod tests {
         }
     }
 
+    define_class!(
+        // SAFETY: an NSObject subclass with one method of the signature AppKit declares for
+        // `mouseMoved:`, and no ivars.
+        #[unsafe(super(objc2_foundation::NSObject))]
+        #[name = "MdsharedTestMover"]
+        struct Mover;
+
+        impl Mover {
+            #[unsafe(method(mouseMoved:))]
+            fn mouse_moved(&self, _event: &objc2_app_kit::NSEvent) {}
+        }
+    );
+
     #[test]
-    fn a_web_view_handles_moves_itself_and_a_plain_view_hands_them_up() {
+    fn views_hand_moves_up_the_chain_and_only_a_class_with_its_own_handler_takes_them() {
         use objc2::ClassType;
-        assert!(class_moves_itself(objc2_web_kit::WKWebView::class()));
+        // A web view takes its moves through its tracking area's owner, not itself.
+        assert!(!class_moves_itself(objc2_web_kit::WKWebView::class()));
         assert!(!class_moves_itself(NSView::class()));
         assert!(!class_moves_itself(NSResponder::class()));
         // The slot answers the hit test, not moves: a move given it would go up to winit's view.
         assert!(!class_moves_itself(Slot::class()));
+        // A class with no `mouseMoved:` at all, and one with a handler of its own.
+        assert!(!class_moves_itself(objc2_foundation::NSObject::class()));
+        assert!(class_moves_itself(Mover::class()));
     }
 
     #[test]
