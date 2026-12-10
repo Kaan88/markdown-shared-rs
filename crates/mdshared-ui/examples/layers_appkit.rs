@@ -230,13 +230,19 @@ mod demo {
             // the window (the capture goes through the display's profile).
             colour("colour-open-page", p_web, ref_page, 3);
             colour("colour-open-plain", p_plain, ref_plain, 3);
-            // Half the plain view's light (the scrim is black at alpha 0.5), to within the
-            // rounding of the two colour conversions.
-            colour(
-                "colour-scrim-over-plain",
-                p_scrim,
-                p_plain.map(|c| c.map(|v| v / 2)),
-                12,
+            // About half the plain view's light (the scrim is black at alpha 0.5): each channel
+            // between 0.4 and 0.6 of the open view's, as read back. The capture's colour
+            // conversion is not linear in the stored levels, so a fixed distance from half
+            // depends on the display (measured 0.52 to 0.57 on two Macs).
+            let ratio = p_scrim.zip(p_plain).map(|(s, o)| {
+                s.iter()
+                    .zip(o)
+                    .all(|(&s, o)| o > 0 && (0.4..=0.6).contains(&(f32::from(s) / f32::from(o))))
+            });
+            self.note(
+                &format!("{label}/colour-scrim-over-plain"),
+                ratio,
+                format!("{p_scrim:02x?} over {p_plain:02x?}, each channel 0.4 to 0.6 of it"),
             );
         }
 
