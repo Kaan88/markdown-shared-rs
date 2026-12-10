@@ -112,21 +112,26 @@ The menu measures the blurred copy before tinting it and chooses a tint between 
 minimum and the tint for any content. Each pixel is bounded by the blur cells it draws from,
 including rounding. The fit uses the adverse bound for each ink. Enabled labels, shortcuts,
 secondary text and headings target 4.5:1. Muted icons and arrows and accent marks target
-3:1. These goals apply on plain rows, lit rows and during the highlight fade.
+3:1. An enabled danger row keeps these goals using the same error ink as the solid menu.
+The goals apply on plain rows, lit rows and during the highlight fade.
 
 Each ink's goal is capped at its contrast against the opaque `popup`. With black text,
 `popup = #505050` and a white highlight, the solid fill gives about 2.60:1. Over white
 content the menu accepts the requested tint of 0.40. Over black it needs full tint to reach
 the capped goal. Custom hover colours can be blended at less than the usual 0.62 when they
-would reduce an ink's contrast even at full tint.
+would reduce an ink's contrast even at full tint. If the blend would be zero, two
+adjacent contrasting strokes mark the selected row. A current row keeps one fitted fill
+as the pointer or keyboard highlight moves on or off it.
 
 Enabled shortcut and secondary text can move from `faint` and `muted` toward `text` in
-sixteenths, so they can reach their goal without raising the tint for icons. Disabled text
-and caller-supplied inks keep their colours. The same inks are used across both row states.
+sixteenths. A fallback keeps the original role's capped contrast, even when the ink changes.
+An enabled shortcut pill is fitted against its own opaque fill, keeping at least the solid
+pill's contrast. Disabled text and caller-supplied inks keep their colours.
 
-`Glass::least_tint(pal)` fits against white and black using the same rounding as a real
-capture. `Glass::tint_on(pal)` also respects the glass's requested minimum. The menu uses
-this tint for `Glass::any_content()` or when measuring would visit more than **262,144 blur
+`Glass::least_tint(pal)` fits the standard inks against white and black using the same rounding
+as a real capture. `Glass::tint_on(pal)` also respects the glass's requested minimum. A menu
+with enabled danger rows includes their ink when it calculates its any-content tint. The menu
+uses that tint for `Glass::any_content()` or when measuring would visit more than **262,144 blur
 cells**. The cap is on the cells that contribute to the copy, including cells used to
 interpolate its edges. It bounds measurement scratch space at 1.5 MiB for those cells, plus
 the small colour tables and index lists. The blur and final pixel copy still run.

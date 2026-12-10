@@ -156,7 +156,7 @@ fn the_tint_is_raised_until_the_text_reads_over_the_worst_content() {
         // The least tint holds every ink. One step down fails at least one guard.
         let fill = Glass::worst_fill(pal, least);
         assert!(contrast(pal.text, fill) >= TEXT_CONTRAST);
-        let fit = Fit::new(pal);
+        let fit = Fit::new(pal, None);
         assert!(fit.holds(&Spread::any(), strength(least)));
         assert!(!fit.holds(&Spread::any(), strength(least) - 1));
         // A weaker tint is raised to it; a stronger one is kept.

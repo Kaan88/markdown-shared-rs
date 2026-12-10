@@ -266,7 +266,7 @@ fn inks_on_either_side_of_the_fill_are_each_held_over_white_and_over_black() {
 }
 
 /// The strongest contrast any pixel of `band` has against `fill`.
-fn strongest(bmp: &Bitmap, scale: f32, band: Rect, fill: Rgb) -> f32 {
+pub(super) fn strongest(bmp: &Bitmap, scale: f32, band: Rect, fill: Rgb) -> f32 {
     let mut most = 1.0f32;
     for (i, d) in bmp.pixels.as_chunks::<4>().0.iter().enumerate() {
         if inside(bmp, scale, i, band) {

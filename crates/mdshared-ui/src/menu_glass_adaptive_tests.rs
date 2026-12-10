@@ -193,16 +193,16 @@ fn every_protected_ink_keeps_its_floor_over_random_content_and_palettes() {
             raised += 1;
         }
         let inks = [
-            (pal.text, TEXT_CONTRAST),
-            (m.hint_ink(&pal), TEXT_CONTRAST),
-            (m.detail_ink(&pal), TEXT_CONTRAST),
-            (pal.muted, HINT_CONTRAST),
-            (pal.accent, HINT_CONTRAST),
+            (pal.text, pal.text, TEXT_CONTRAST),
+            (m.hint_ink(&pal), pal.faint, TEXT_CONTRAST),
+            (m.detail_ink(&pal), pal.muted, TEXT_CONTRAST),
+            (pal.muted, pal.muted, HINT_CONTRAST),
+            (pal.accent, pal.accent, HINT_CONTRAST),
         ];
         let fill = m.rect().inset(10.0);
         let row = m.row_rect(2);
-        // Clear of the lit row's rounded corners and its blended edge.
-        let lit = Rect::new(row.x + 8.0, row.y + 2.0, row.w - 16.0, row.h - 4.0);
+        // Clear of the rounded corners, blended edge and the fallback mark at the bottom.
+        let lit = Rect::new(row.x + 8.0, row.y + 2.0, row.w - 16.0, row.h - 6.0);
         let near_lit = row.inset(-1.0);
         let mut seen = 0;
         for (i, d) in bmp.pixels.as_chunks::<4>().0.iter().enumerate() {
@@ -211,8 +211,8 @@ fn every_protected_ink_keeps_its_floor_over_random_content_and_palettes() {
             }
             let c = [d[2], d[1], d[0]];
             if inside(&bmp, scale, i, lit) || !inside(&bmp, scale, i, near_lit) {
-                for (ink, goal) in inks {
-                    let need = goal.min(contrast(ink, pal.popup));
+                for (ink, original, goal) in inks {
+                    let need = goal.min(contrast(original, pal.popup));
                     let actual = contrast(ink, c);
                     assert!(
                         actual >= need,

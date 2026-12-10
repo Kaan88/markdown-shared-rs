@@ -123,6 +123,10 @@ Not `#[deprecated]` but superseded (old entry points kept): the updater's unguar
 
 ## Changes
 
+### 2026-12-11
+
+- `<merge>` **mdshared-ui**: Frosted menus fit the error ink on danger rows, preserve the original contrast goal when secondary text changes ink, and fit shortcut pills against their own fill. A two-tone mark shows selection when the fitted highlight is clear, and a current row uses one highlight during hover fades. [opt-in: `Look::glass`] [Frosted menus](features/menu-frosted.md)
+
 ### 2026-12-10
 
 - `<merge>` **mdshared-ui**: A menu bar can draw its open title joined to its menu, the title a tab of the drop-down (one fill, no seam, the outline and the shadow round both, a curve at the inside corner): `MenuStrip::joined(true)` (or `set_joined`), with `draw_bar` and `draw_menus` called as before. The strip does what `menu::join_under` and `join_over` callers did by hand, in order, and redraws the title's text on the tab with its access-key underline; a menu that cannot hang flush under its title (opened above the bar, pushed off it, or its title cut off) is drawn unjoined; the tab follows the open menu along the bar. `tab_rect(i)` is the tab; `MenuStrip::under_changed()` passes [frosted menus](features/menu-frosted.md) the word that the content under them changed. `draw_bar` and `draw_menus` moved to a file of their own and are re-exported under the same paths. [opt-in: `MenuStrip::joined(true)`; an application that joined by hand removes its own `join_under`/`join_over` calls and the second drawing of the title] [The menu bar's joined mode](features/menu-strip-joined.md)
