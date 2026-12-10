@@ -1,6 +1,7 @@
 # Composition layers, the core (J1)
 
-`mdshared-ui`, feature `layers` (off by default; it turns `host` on). Windows only in this cut.
+`mdshared-ui`, feature `layers` (off by default; it turns `host` on). Windows, and macOS (see
+"macOS" below, added on `feat/layers-macos`); on Linux the calls answer `Unsupported`.
 Built from the spike on `spike/composition-layers` (never merged), whose measurements chose the
 shape. The module is `host::layers`; its doc says how to use it. This note keeps the decisions,
 the numbers and what was and was not checked.
@@ -411,7 +412,8 @@ On the tree of `7f83305d` only: the four-run series and the no-jitter run of `sy
 WARP resize run, the two-run series and the 3840 x 2160 run of `cost`, the measurement of the
 resize asked for during a frame, and the type-check of Linux (`cargo clippy --target
 x86_64-unknown-linux-gnu` with a stub for `pkg-config`, which the fix tree passed again).
-macOS was never built or type-checked by anyone; the pull request's CI is its first build.
+macOS was not built or type-checked on this tree; see "macOS" for the port and what was run
+there.
 
 On the tree of the true-alpha change (`feat/layers-overlay-alpha`), same machine, later:
 
@@ -487,6 +489,124 @@ Not run, not verified:
   backdrop key, which is not the slot's ground; not tried.
 - Overlapping slots, more than two layers at once, a minimized or hidden window with layers,
   `Config::release_when_hidden` with layers: covered by the model's tests only.
-- Linux: the feature was only type-checked there (clippy, cross). macOS: not even that.
+- Linux: the feature was only type-checked there (clippy, cross). macOS: see "macOS" below.
 - What the system's compositor and the graphics card spend on a layer frame is not in any
   figure here: the costs are of the loop's thread.
+
+## macOS
+
+Added on `feat/layers-macos`, on top of `feat/layers-overlay-alpha`. The public API is the same
+on both systems: `Config::layers`, `Cx::create_layer`, `place_layer`, `hide_layer`,
+`remove_layer`, `layer_target`, `commit_layers`, `rebuild_layers`, `last_layer_frame`,
+`Event::LayersRebuilt`, `Cx::register_focus_child` and `Event::ChildFocus`. The model
+(`Slots`, `Plan`, `keyed`, `lifted`, `open_at`) and the runner (`layers/run.rs`, `Books`) are
+the Windows ones, unchanged but for the system's error type, which is now each platform's own
+(`platform::layers::{Error, Result}`); the system side is `platform/layers_appkit.rs`.
+
+**What is on screen.** From the back: softbuffer's sublayer of winit's view, with the frame as
+always; each layer's two views, subviews of winit's view whose backing layers sit at
+`zPosition` 1 (so above softbuffer's sublayer whatever order AppKit keeps the sublayers in), a
+later layer above an earlier one; and the front, a plain Core Animation layer added to winit's
+view's layer at `zPosition` 2. The outer view is the host's: its frame is the slot (device px
+over the window's backing scale, so the edges land on device pixels), it clips its subviews
+(`clipsToBounds`, `masksToBounds`) and is hidden while the layer is. The inner view fills it
+with an autoresizing mask, and `LayerTarget::visual` is that inner view's `NSView*` (not
+retained for the caller); `device` is null and `software` false. Content put in the inner view
+with an autoresizing mask of width and height follows every move and resize of the slot by
+itself, so the application has no bounds to keep.
+
+**The front.** Core Animation replaces a layer's picture whole, so the front's pixels are kept
+in memory at the window's size (`Front`): the planned blocks are written there (the same
+`keyed` pixels as on Windows: premultiplied, the ground taken out by the alpha), a trim clears
+everything outside the kept slots, and a commit makes one `CGImage` (device RGB, as softbuffer's
+own) of the smallest rectangle that still holds a pixel and sets it as the front's contents at
+that rectangle. A frame that changes nothing a layer shows makes no call, as on Windows. Its
+cost was not measured: a commit copies the extent (about the slots' area, 1.1 MB for a
+600 x 450 px slot) into a new picture.
+
+**One transaction.** In a window with layers the host opens a Core Animation transaction
+(implicit animations off) before the frame's draw and commits it after the layers' work. The
+application's draw, softbuffer's present (whose own `begin`/`commit` nests inside it) and the
+slots' frames and the front's picture are one change on screen. A frame at a new size therefore
+needs no whole frame on the front: the host passes `whole_ok = false` on macOS, so the front
+stays the slots' size during a resize. Without `Config::layers` no transaction is opened and the
+frame is presented exactly as before.
+
+**Presses.** A view inside a slot takes every press AppKit sends there, including one on a
+menu the toolkit draws over the page. The outer view (`MdsharedLayerSlot`, an `NSView`
+subclass) answers `hitTest:` with nothing where the front holds a pixel of the toolkit's
+(alpha above 0), so the press goes on to winit's view, and asks `NSView`'s own hit test
+everywhere else, so a press on the open page reaches the page. The front's pixels are the ones
+last committed. The compositor adds a mouse-moved tracking area to winit's view, so the host
+sees the pointer over the page while the page holds the keyboard (as the AppKit child
+registration does).
+
+**Focus.** `Cx::register_focus_child` takes, on macOS with `Config::layers`, an AppKit handle
+whose view is a layer's target; any other view is `ChildError::InvalidWindow` (a raw pointer to
+a view the host does not hold has no lifetime to trust), and without `Config::layers` macOS
+answers `Unsupported` as before. The registered view has the keyboard while the key window's
+first responder is it or a view inside it (the `WKWebView` and WebKit's own subviews): the host
+reports `ChildFocus(Some(id))` and, when the keyboard comes back, `ChildFocus(None)`, with no
+`Focus(false)`. A run-loop observer wakes the host when the first responder changes (the one the
+AppKit child registration uses, here without its tracking area). Unregister the id before the
+layer is removed or rebuilt and register the new target after `LayersRebuilt`.
+
+**Rebuild and loss.** Nothing is lost on macOS: `lost()` is false, so a rebuild happens only
+when the application asks (`rebuild_layers`). It goes as on Windows: the old views leave the
+window, the inner views the application was handed are kept alive until `LayersRebuilt` has
+been handled, and the application moves its content into the new targets then.
+
+**Not done.** A corner radius for a slot: there is none on Windows either, and the API has no
+place for it; rounded corners are drawn by the toolkit over the slot's corners and show above
+the content like any other overlay. `Config::layers_software` means nothing on macOS. A
+backdrop key never arises on macOS (no backdrop there).
+
+**Example.** `examples/layers_appkit.rs` (macOS only): a `WKWebView` (made with `objc2-web-kit`,
+the version wry already brings in, a development dependency) and a plain coloured view in two
+layers, under a blue box with its shadow that crosses both and a black scrim at alpha 0.5 over
+the coloured one. Without arguments it checks itself and ends with `RESULT PASS` or `RESULT
+FAIL`; `--hold SECONDS [--animate] [--resize] [--shots DIR]` shows it for looking at, sliding the
+coloured slot or resizing the window, and writes eight pictures of its own window (a process may
+read its own windows without the right to record the screen).
+
+### What was run on macOS, and what was not
+
+On a MacBook Air (Apple silicon, macOS 27.2.1, Retina, scale 2), the owner logged in at the
+console, the example started over ssh:
+
+- `layers_appkit`'s self-check: `RESULT PASS`, 40 checks. In four states (first frame; after
+  the coloured slot moved 60 px over 30 frames; after the window grew by 120 x 80 points with
+  `request_inner_size`; after `rebuild_layers` and the content moved to the new targets): both
+  slot views lie exactly on their slots and show; a press on the box over the page reaches
+  winit's view, one on the open page the `WKWebView`, one on the open coloured view that view;
+  the box over the page is the same colour as the box beside it (the front against the
+  window's own pixels, read back from the window server: equal); the open page and the open
+  coloured view are the colour of the same sRGB colour shown in a plain subview outside the
+  layers (equal; the capture goes through the display's profile, so the page reads `#68b096`
+  for `#38a482`, and so does the reference); the scrim over the coloured view is half its light
+  within 12 levels (measured 2 to 12 levels above half in the three channels; the two
+  colour conversions of the capture). The
+  web view made first responder gave `ChildFocus(Some(id))`, and winit's view made first
+  responder again `ChildFocus(None)`. A removed layer's view left the window and a press there
+  reached winit's view.
+- `--hold 5 --shots`, still, `--animate` and `--resize`: 24 pictures of the example's own
+  window, looked at by the agent that wrote this (not by a person): the box and its shadow over
+  the page, the gap and the coloured view, the scrim over the coloured view, no white or
+  unpainted band at any edge. In each of the 24 the scrim (the front) and the coloured view
+  (the slot) were measured: their left and right edges are the same pixel columns and the scrim
+  starts on the row after the view's last open row, while the slot slides (8 pictures, x from
+  742 to 836) and while the window resizes (8 pictures, the slot's bottom edge between rows 761 and 975).
+  The pictures were taken between frames, a quarter of a second apart: they show that each
+  committed state is consistent, not that every composed frame was.
+- The front's model (`platform::layers::tests`, five tests of writing, trimming, resizing and
+  reading back) and the runner's tests (`host::layers::run::tests`, now built on macOS too).
+
+Not run on macOS:
+
+- **A border drag** (the system's live resize). The resize was `request_inner_size` in steps.
+- **Typing in the page and a real click.** Focus was moved with `makeFirstResponder`, as a
+  click does; no key or mouse event was posted.
+- **Another scale**, a second monitor, a scale change while shown; an Intel Mac.
+- **The cost** of a frame with layers (nothing was measured), and memory: the front keeps a
+  window-sized buffer (about 23 MB at 2940 x 1912 px).
+- **A person's look.** Not seen by a person.
