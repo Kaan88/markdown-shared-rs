@@ -776,14 +776,16 @@ impl<A: App> Host<A> {
             return;
         };
         let edge = self.edge(self.pointer);
-        // A raw cursor ([`Cx::set_raw_cursor`]) stands aside for the resize cursors.
-        #[cfg(windows)]
-        if let Some(h) = hwnd(&win.window) {
-            crate::platform::raw_cursor::stand_aside(h, edge.is_some());
-        }
         let want = edge.map_or(self.st.cursor, Cursor::of_resize);
         if let Some(icon) = self.cursor.set(want) {
             win.window.set_cursor(icon);
+        }
+        // A raw cursor ([`Cx::set_raw_cursor`]) stands aside for the resize cursors. After
+        // winit's cursor is set, which shows it at once: back from the band, the raw cursor
+        // is shown last, with no move of winit's cursor over it.
+        #[cfg(windows)]
+        if let Some(h) = hwnd(&win.window) {
+            crate::platform::raw_cursor::stand_aside(h, edge.is_some());
         }
     }
 
@@ -944,9 +946,18 @@ impl<A: App> Host<A> {
         }
         // A held layer frame ([`Cx::hold_layers`]) is the last one drawn until it is committed:
         // the damage waits, so the frame that follows is laid out at the size of its own time.
+        // One whose time has come is committed here too (a redraw the system asks for inside
+        // its sizing loop comes before the loop's own deadline would).
         #[cfg(all(feature = "layers", windows))]
-        if self.layers_held() {
-            return;
+        {
+            let _ = self.release_due_layers(now);
+            if self.layers_held() {
+                return;
+            }
+            // A hold asked in a draw is that frame's alone: nothing left over from before.
+            if let Some(layers) = self.st.layers.as_mut() {
+                layers.drop_hold();
+            }
         }
         let Some(win) = self.win.as_mut() else {
             return;
@@ -1114,6 +1125,7 @@ impl<A: App> Host<A> {
             return;
         };
         let after = layers.after_present(h, frame, &win.bmp, presented, !keyed);
+        let held = layers.held_until();
         let scale = self.st.scale;
         for r in after.redraw {
             self.st.damage.add(region_rect(r, scale));
@@ -1121,6 +1133,43 @@ impl<A: App> Host<A> {
         if after.reset {
             self.st.layers_reset = true;
             self.st.damage.all();
+        }
+        if let Some(until) = held {
+            self.arm_hold_timer(until);
+        }
+    }
+
+    /// Sets a system timer for a held layer frame's instant (`platform::hold_timer`): it is
+    /// dispatched inside the system's modal loops too, where `about_to_wait` and its
+    /// deadline do not come while the pointer is still (a border drag).
+    #[cfg(all(feature = "layers", windows))]
+    fn arm_hold_timer(&self, until: Instant) {
+        let Some(h) = self.win.as_ref().and_then(|w| hwnd(&w.window)) else {
+            return;
+        };
+        let proxy = self.proxy.0.clone();
+        let wake: std::rc::Rc<dyn Fn()> = std::rc::Rc::new(move || {
+            let _ = proxy.send_event(Wake::LayersDue);
+        });
+        // A millisecond more: the system's timer may come a little before the instant.
+        let after = until.saturating_duration_since(Instant::now()) + Duration::from_millis(1);
+        platform::hold_timer::arm(h, after, wake);
+    }
+
+    /// Asks winit for a redraw when there is damage to draw, none is asked for yet, and no
+    /// layer frame is held.
+    fn ask_frame(&mut self) {
+        #[cfg(all(feature = "layers", windows))]
+        let held = self.layers_held();
+        #[cfg(not(all(feature = "layers", windows)))]
+        let held = false;
+        if wants_frame(self.st.vis.hidden(), &self.st.damage)
+            && !self.requested
+            && !held
+            && let Some(win) = self.win.as_ref()
+        {
+            self.requested = true;
+            win.window.request_redraw();
         }
     }
 
@@ -1630,6 +1679,17 @@ impl<A: App> ApplicationHandler<Wake<A::Message>> for Host<A> {
             // Sent to turn the loop (the redraw's note); the turn is all it is for.
             #[cfg(windows)]
             Wake::Turn => {}
+            // A held frame's time limit: committed here, and what waited is drawn, whichever
+            // loop the thread is in (a border drag's sizing loop calls no `about_to_wait`
+            // while the pointer is still).
+            #[cfg(all(feature = "layers", windows))]
+            Wake::LayersDue => {
+                // Come a little early: set again for what is left.
+                if let Some(until) = self.release_due_layers(now) {
+                    self.arm_hold_timer(until);
+                }
+                self.ask_frame();
+            }
             Wake::Motion => {
                 self.anim.set_system_reduced(platform::motion_reduced());
                 // What moves now snaps, or what was still starts: the frame says which.
@@ -1815,18 +1875,7 @@ impl<A: App> ApplicationHandler<Wake<A::Message>> for Host<A> {
             (a, b) => a.or(b),
         };
         self.repaint_released_covers();
-        #[cfg(all(feature = "layers", windows))]
-        let held = self.layers_held();
-        #[cfg(not(all(feature = "layers", windows)))]
-        let held = false;
-        if wants_frame(hidden, &self.st.damage)
-            && !self.requested
-            && !held
-            && let Some(win) = self.win.as_ref()
-        {
-            self.requested = true;
-            win.window.request_redraw();
-        }
+        self.ask_frame();
         el.set_control_flow(match next {
             Some(t) => ControlFlow::WaitUntil(t),
             None => ControlFlow::Wait,

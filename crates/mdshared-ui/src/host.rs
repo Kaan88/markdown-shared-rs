@@ -815,6 +815,10 @@ enum Wake<M> {
     /// hands over the events it kept back while a frame was drawn (see `run.rs`, the redraw).
     #[cfg(windows)]
     Turn,
+    /// A held layer frame's time limit came ([`Cx::hold_layers`]): sent from a system timer,
+    /// which the system's modal loops (a border drag) dispatch too.
+    #[cfg(all(feature = "layers", windows))]
+    LayersDue,
     /// The system's wish for less motion changed while the window had the keyboard (Windows'
     /// "Animation effects", Linux's portal).
     Motion,

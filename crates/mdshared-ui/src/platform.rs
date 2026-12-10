@@ -12,6 +12,8 @@ pub(crate) mod child_window;
 #[cfg(all(windows, feature = "host"))]
 pub(crate) mod cursor;
 
+#[cfg(all(windows, feature = "layers"))]
+pub(crate) mod hold_timer;
 #[cfg(all(windows, feature = "host"))]
 pub(crate) mod ime;
 #[cfg(all(windows, feature = "layers"))]

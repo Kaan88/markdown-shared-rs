@@ -14,7 +14,7 @@
 //!   of the window itself (`layers/sync.rs`): 600 scrolled frames, or 200 resize steps.
 //! - `cost [WxH] [--frames N] [--software]`: what the layers add to a frame on the loop's
 //!   thread (`layers/cost.rs`), at 2560x1440 unless a size is given.
-//! - `webresize [--bounds presented|draw|hold] [--interval MS] [--cycles N]`: a WebView2 page
+//! - `webresize [--bounds presented|draw|hold] [--interval MS] [--cycles N] [--silent] [--drag]`: a WebView2 page
 //!   in a slot that follows the window's edges while the window is resized in steps, read by
 //!   Windows.Graphics.Capture: whether the page's edge and the window's own pixels move in the
 //!   same composed picture (`layers/webresize.rs`), with the page sized at one of three
@@ -125,7 +125,13 @@ fn main() {
                         .unwrap_or(16),
                 ),
                 cycles: value("--cycles").and_then(|v| v.parse().ok()).unwrap_or(2),
-                label: format!("webresize-{name}"),
+                label: format!(
+                    "webresize-{name}{}{}",
+                    if has("--silent") { "-silent" } else { "" },
+                    if has("--drag") { "-drag" } else { "" }
+                ),
+                silent: has("--silent"),
+                drag: has("--drag"),
             });
             host::run(app.config(), app)
         }

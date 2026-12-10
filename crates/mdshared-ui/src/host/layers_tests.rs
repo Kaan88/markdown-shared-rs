@@ -1296,3 +1296,161 @@ fn a_rounded_slot_of_no_radius_is_the_square_slot_pixel_for_pixel() {
         None
     );
 }
+
+/// What noting the open pixels adds to keying a whole-frame upload of a large slot: prints
+/// both, milliseconds a frame. Run by hand (`--ignored --nocapture`, release).
+#[test]
+#[ignore]
+fn note_open_cost() {
+    let (w, h) = (2560u32, 1440u32);
+    let slot: WideRect = (100, 80, 2460, 1360);
+    let mut bmp = Bitmap::new(w, h);
+    bmp.clear([96, 96, 96]);
+    // Open ground with a card and a shadowed band over part of it.
+    for y in slot.1..slot.3 {
+        for x in slot.0..slot.2 {
+            let i = (y as usize * w as usize + x as usize) * 4;
+            let a = if (900..1300).contains(&x) && (300..700).contains(&y) {
+                255
+            } else if (300..340).contains(&y) {
+                90
+            } else {
+                0
+            };
+            bmp.pixels[i + 3] = a;
+        }
+    }
+    let mut slots = Slots::default();
+    let id = slots.create().expect("a layer");
+    slots.place(id, slot, G).expect("placed");
+    let plan = slots.plan((w, h), &[(0, 0, w, h)], true);
+    let dev: DevRect = (slot.0 as u32, slot.1 as u32, slot.2 as u32, slot.3 as u32);
+    let mut scratch = Vec::new();
+    let n = 40;
+    let t = std::time::Instant::now();
+    for _ in 0..n {
+        for up in &plan.uploads {
+            std::hint::black_box(keyed(&bmp, up.rect, G, &mut scratch));
+        }
+    }
+    let key = t.elapsed().as_secs_f64() * 1000.0 / f64::from(n);
+    let t = std::time::Instant::now();
+    for _ in 0..n {
+        for up in &plan.uploads {
+            slots.note_open(up.slot, up.rect, &bmp);
+        }
+    }
+    let note = t.elapsed().as_secs_f64() * 1000.0 / f64::from(n);
+    println!(
+        "slot {}x{}: keyed {key:.3} ms, note_open {note:.3} ms a frame ({} blocks)",
+        dev.2 - dev.0,
+        dev.3 - dev.1,
+        plan.uploads.len()
+    );
+    assert_eq!(slots.open_layer_at(200, 200), Some((id, slot)));
+}
+
+#[test]
+fn a_row_s_open_bits_are_written_a_word_at_a_time_as_bit_by_bit() {
+    // Against the plain way: one bit a pixel, set or cleared, on pseudo-random rows that
+    // start and end anywhere in a word, over bits that held anything before.
+    let mut seed = 0x2545_f491_4f6c_dd1du64;
+    let mut next = move || {
+        seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+        seed >> 33
+    };
+    for _ in 0..400 {
+        let len = 1 + (next() % 300) as usize;
+        let words = 8;
+        let start = (next() % (words as u64 * 64 - len as u64).max(1)) as usize;
+        let px: Vec<[u8; 4]> = (0..len)
+            .map(|_| {
+                [
+                    0,
+                    0,
+                    0,
+                    if next() % 3 == 0 {
+                        0
+                    } else {
+                        (next() % 256) as u8
+                    },
+                ]
+            })
+            .collect();
+        let before: Vec<u64> = (0..words).map(|_| next() << 31 ^ next()).collect();
+        let mut fast = before.clone();
+        note_row(&mut fast, start, &px);
+        let mut plain = before;
+        for (k, p) in px.iter().enumerate() {
+            let i = start + k;
+            if i / 64 < plain.len() {
+                if p[3] == 0 {
+                    plain[i / 64] |= 1 << (i % 64);
+                } else {
+                    plain[i / 64] &= !(1 << (i % 64));
+                }
+            }
+        }
+        assert_eq!(fast, plain, "start {start}, len {len}");
+    }
+    // Past the end: nothing written, no panic.
+    let mut short = vec![0u64; 1];
+    note_row(&mut short, 60, &[[0, 0, 0, 0]; 10]);
+    assert_eq!(short, vec![0xf000_0000_0000_0000]);
+}
+
+#[test]
+fn a_hold_lasts_at_most_max_hold_from_the_draw() {
+    let now = std::time::Instant::now();
+    let soon = now + std::time::Duration::from_millis(100);
+    assert_eq!(hold_limit(soon, now), soon);
+    let far = now + std::time::Duration::from_secs(3600);
+    assert_eq!(hold_limit(far, now), now + MAX_HOLD);
+    assert_eq!(MAX_HOLD, std::time::Duration::from_millis(500));
+    // An instant already past is kept: the hold is due at once.
+    let past = now
+        .checked_sub(std::time::Duration::from_millis(5))
+        .unwrap_or(now);
+    assert_eq!(hold_limit(past, now), past);
+}
+
+#[test]
+fn opening_a_rounded_slot_computes_the_curve_only_in_its_corners_and_matches_every_pixel() {
+    // Against the plain way: the cover of every pixel of the cut.
+    fn plain(bmp: &mut Bitmap, d: WideRect, cut: WideRect, r: f32, ground: Rgb) {
+        let (w, h) = (bmp.width as i32, bmp.height as i32);
+        let stride = bmp.width as usize;
+        let g = [ground[2], ground[1], ground[0]];
+        for y in cut.1.clamp(0, h)..cut.3.clamp(0, h) {
+            for x in cut.0.clamp(0, w)..cut.2.clamp(0, w) {
+                let cover = rounded_cover(d, r, x, y);
+                if cover <= 0.0 {
+                    continue;
+                }
+                let i = (y as usize * stride + x as usize) * 4;
+                let px = &mut bmp.pixels[i..i + 4];
+                if cover >= 1.0 {
+                    px[..3].copy_from_slice(&g);
+                    px[3] = 0;
+                    continue;
+                }
+                for c in 0..3 {
+                    let v = f32::from(px[c]) * (1.0 - cover) + f32::from(g[c]) * cover;
+                    px[c] = v.round().clamp(0.0, 255.0) as u8;
+                }
+                px[3] = (f32::from(px[3]) * (1.0 - cover)).round() as u8;
+            }
+        }
+    }
+    let d: WideRect = (20, 10, 100, 70);
+    for r in [1u32, 4, 10, 30] {
+        for cut in [d, (0, 0, 120, 80), (25, 12, 60, 40), (90, 60, 130, 90)] {
+            let mut a = Bitmap::new(120, 80);
+            a.clear([200, 150, 100]);
+            let mut b = a.clone();
+            open_rounded(&mut a, d, cut, r as f32, G);
+            plain(&mut b, d, cut, r as f32, G);
+            assert!(a.pixels == b.pixels, "radius {r}, cut {cut:?}");
+        }
+    }
+}

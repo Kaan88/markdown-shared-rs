@@ -36,8 +36,8 @@ use windows::Win32::Graphics::Direct3D11::{
     ID3D11DeviceContext, ID3D11Resource,
 };
 use windows::Win32::Graphics::DirectComposition::{
-    DCOMPOSITION_BORDER_MODE_HARD, IDCompositionDesktopDevice, IDCompositionTarget,
-    IDCompositionVirtualSurface, IDCompositionVisual2, IDCompositionVisual3,
+    DCOMPOSITION_BORDER_MODE_HARD, DCOMPOSITION_BORDER_MODE_INHERIT, IDCompositionDesktopDevice,
+    IDCompositionTarget, IDCompositionVirtualSurface, IDCompositionVisual2, IDCompositionVisual3,
 };
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_FORMAT_B8G8R8A8_UNORM,
@@ -66,6 +66,9 @@ fn rect(r: DevRect) -> RECT {
 pub(crate) struct Visuals {
     outer: IDCompositionVisual2,
     inner: IDCompositionVisual2,
+    /// The outer visual's clip has radii and a hard border ([`Compositor::round`]), to be
+    /// undone when the slot is placed square again.
+    rounded: std::cell::Cell<bool>,
 }
 
 /// What a layer's target points at ([`Compositor::raw_target`]), held after the compositor
@@ -281,7 +284,11 @@ impl Compositor {
             outer.AddVisual(&inner, true, None)?;
             outer.cast::<IDCompositionVisual3>()?.SetVisible(false)?;
             self.content_root.AddVisual(&outer, true, None)?;
-            Ok(Visuals { outer, inner })
+            Ok(Visuals {
+                outer,
+                inner,
+                rounded: std::cell::Cell::new(false),
+            })
         }
     }
 
@@ -301,6 +308,11 @@ impl Compositor {
             let Some(r) = to else {
                 return outer3.SetVisible(false);
             };
+            // Square again after rounded corners: the border mode back to the default the
+            // square clip had before (`round` sets it again when it follows).
+            if v.rounded.replace(false) {
+                v.outer.SetBorderMode(DCOMPOSITION_BORDER_MODE_INHERIT)?;
+            }
             v.outer.SetOffsetX2(r.0 as f32)?;
             v.outer.SetOffsetY2(r.1 as f32)?;
             // The sides as floats: the difference of two `i32` corners can be more than an
@@ -340,6 +352,7 @@ impl Compositor {
             clip.SetBottomRightRadiusX2(radius)?;
             clip.SetBottomRightRadiusY2(radius)?;
             v.outer.SetBorderMode(DCOMPOSITION_BORDER_MODE_HARD)?;
+            v.rounded.set(true);
             v.outer.SetClip(&clip)
         }
     }

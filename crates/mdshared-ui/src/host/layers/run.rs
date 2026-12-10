@@ -203,7 +203,7 @@ impl<S: System> Books<S> {
     /// when a call of it failed: what the screen shows is then not known, so the system's
     /// objects were let go of as after any failure ([`fail`](Self::fail)) and the caller has
     /// the application told. `window` is the host's window and its size, for a device that is
-    /// made again.
+    /// made again. The commit takes a held frame's change with it: nothing is held after.
     pub(in crate::host) fn remove(
         &mut self,
         id: LayerId,
@@ -218,6 +218,8 @@ impl<S: System> Books<S> {
                 .remove(&gone)
                 .and_then(|()| comp.trim(&self.slots.kept()))
                 .and_then(|()| comp.commit());
+            // Committed or let go of: a held frame's change is not waiting any more.
+            self.held_until = None;
             if done.is_err() {
                 // The layer's content or its overlay may still be on screen, and no id names
                 // it any more.

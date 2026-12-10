@@ -481,3 +481,21 @@ fn a_hold_dropped_with_its_frame_does_not_hold_the_next_one() {
     assert_eq!(books.held_until(), None);
     assert!(books.last().is_some_and(|f| f.committed && !f.held));
 }
+
+#[test]
+fn removing_a_layer_during_a_hold_commits_and_ends_the_hold() {
+    let (mut books, [a, b]) = two();
+    books.hold(later());
+    books.place(a, (4, 2, 18, 20), G, 0).expect("placed");
+    books.after_present(WINDOW.0, 2, &frame(), &ALL, true);
+    assert!(books.held_until().is_some());
+    let before = count("commit");
+    assert_eq!(books.remove(b, Some(WINDOW)), Some(false));
+    assert_eq!(count("commit"), before + 1);
+    assert_eq!(
+        books.held_until(),
+        None,
+        "the remove's commit took the held change"
+    );
+    assert_eq!(books.release(Some(WINDOW)), Ok(false));
+}

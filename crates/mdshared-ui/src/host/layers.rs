@@ -151,6 +151,17 @@ pub(super) type WideRect = (i32, i32, i32, i32);
 /// The most layers one window keeps. A window is expected to have about eight.
 pub const MAX_LAYERS: usize = 64;
 
+/// The longest a frame is held ([`Cx::hold_layers`](super::Cx::hold_layers)), from the draw
+/// that holds it: an `until` further away is brought in to this. The content waited for is
+/// another process's (a web page's), and the window's own frame waits with it.
+pub const MAX_HOLD: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// The instant a hold asked until `until` during a draw at `now` lasts until: `until`, at most
+/// [`MAX_HOLD`] after `now`.
+pub(super) fn hold_limit(until: std::time::Instant, now: std::time::Instant) -> std::time::Instant {
+    until.min(now + MAX_HOLD)
+}
+
 /// The last id handed out by any host of the process: an id is never used twice.
 static LAST_ID: AtomicU64 = AtomicU64::new(0);
 
@@ -360,6 +371,26 @@ impl Open {
     }
 }
 
+/// Writes the open bits of one row of a slot's pixels `px`, the first being bit `i`: set where
+/// the alpha is 0, cleared elsewhere. A word at a time: up to 64 pixels make one word, which
+/// replaces its part of the bits in one write. Bits past the end of `bits` are not written.
+fn note_row(bits: &mut [u64], mut i: usize, mut px: &[[u8; 4]]) {
+    while !px.is_empty() {
+        let (word, bit) = (i / 64, i % 64);
+        let n = (64 - bit).min(px.len());
+        let mut v = 0u64;
+        for (k, p) in px[..n].iter().enumerate() {
+            v |= u64::from(p[3] == 0) << k;
+        }
+        let mask = if n == 64 { u64::MAX } else { (1u64 << n) - 1 } << bit;
+        if let Some(w) = bits.get_mut(word) {
+            *w = (*w & !mask) | ((v << bit) & mask);
+        }
+        px = &px[n..];
+        i += n;
+    }
+}
+
 /// One block of the frame to key and write to the front surface.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Upload {
@@ -517,7 +548,6 @@ impl Slots {
         Ok(())
     }
 
-    /// Where the application last put the layer, if it is to be shown.
     /// The top-most layer (the last made) whose slot, as the application last placed it,
     /// holds device px `(x, y)`, and that slot. Hidden layers hold nothing.
     pub(super) fn at(&self, x: i64, y: i64) -> Option<(LayerId, WideRect)> {
@@ -531,6 +561,7 @@ impl Slots {
         })
     }
 
+    /// Where the application last put the layer, if it is to be shown.
     pub(super) fn wanted(&self, id: LayerId) -> Option<Placed> {
         self.slots[self.index(id)?].want
     }
@@ -602,7 +633,7 @@ impl Slots {
         // Where the front surface may hold pixels before this plan: the places of the slots
         // that are not known clear. `clear` is said of a slot, the surface is laid out by
         // place, so a slot that moves keeps its `clear` only where it lands on none of these.
-        let held: Vec<WideRect> = self
+        let occupied: Vec<WideRect> = self
             .slots
             .iter()
             .filter(|s| !s.clear)
@@ -619,7 +650,7 @@ impl Slots {
                 }
                 retrim |= !plan.whole;
                 if let Some(to) = s.want
-                    && held.iter().any(|&h| meets(h, to.rect))
+                    && occupied.iter().any(|&h| meets(h, to.rect))
                 {
                     // Another slot's overlay may still lie there (the trim keeps the place,
                     // which is this slot's now): a block with no overlay must be written.
@@ -696,16 +727,8 @@ impl Slots {
         for y in b.1..b.3 {
             let row = &bmp.pixels
                 [(y as usize * w + b.0 as usize) * 4..(y as usize * w + b.2 as usize) * 4];
-            let base = (y - rect.1) as usize * rw + (b.0 - rect.0) as usize;
-            for (k, px) in row.as_chunks::<4>().0.iter().enumerate() {
-                let i = base + k;
-                let bit = 1u64 << (i % 64);
-                if px[3] == 0 {
-                    s.open.bits[i / 64] |= bit;
-                } else {
-                    s.open.bits[i / 64] &= !bit;
-                }
-            }
+            let i = (y - rect.1) as usize * rw + (b.0 - rect.0) as usize;
+            note_row(&mut s.open.bits, i, row.as_chunks::<4>().0);
         }
     }
 
@@ -906,13 +929,26 @@ fn rounded_cover(d: WideRect, r: f32, x: i32, y: i32) -> f32 {
 /// the curve is left as it is.
 fn open_rounded(bmp: &mut Bitmap, d: WideRect, cut: WideRect, r: f32, ground: Rgb) {
     let (w, h) = (bmp.width as i32, bmp.height as i32);
-    let (x0, x1) = (cut.0.clamp(0, w), cut.2.clamp(0, w));
-    let (y0, y1) = (cut.1.clamp(0, h), cut.3.clamp(0, h));
+    // Nothing outside the slot is touched.
+    let (x0, x1) = (cut.0.max(d.0).clamp(0, w), cut.2.min(d.2).clamp(0, w));
+    let (y0, y1) = (cut.1.max(d.1).clamp(0, h), cut.3.min(d.3).clamp(0, h));
     let stride = bmp.width as usize;
     // BGRA in memory.
     let g = [ground[2], ground[1], ground[0]];
+    // Only the four corner squares, `r` on a side, hold the curve: every other pixel of the
+    // slot is wholly inside ([`rounded_cover`] answers 1 there).
+    let ri = r as i32;
     for y in y0..y1 {
+        let corner_row = y < d.1.saturating_add(ri) || y >= d.3.saturating_sub(ri);
         for x in x0..x1 {
+            let corner = corner_row && (x < d.0.saturating_add(ri) || x >= d.2.saturating_sub(ri));
+            if !corner {
+                let i = (y as usize * stride + x as usize) * 4;
+                let px = &mut bmp.pixels[i..i + 4];
+                px[..3].copy_from_slice(&g);
+                px[3] = 0;
+                continue;
+            }
             let cover = rounded_cover(d, r, x, y);
             if cover <= 0.0 {
                 continue;

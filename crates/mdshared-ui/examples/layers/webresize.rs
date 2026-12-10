@@ -26,6 +26,14 @@
 //!   page in `App::presented`, after the host's commit, so the page is never narrower than
 //!   its slot's clip in any composed picture.
 //!
+//! `--silent` serves a page that never says it painted, so every hold ends at its time limit.
+//! `--drag` resizes by a real drag of the window's right border instead of the timer: the
+//! person's pointer is moved (`SendInput` from a thread of its own), 24 steps of 9 px to the
+//! right, then held still for 1.5 s with the button down, inside the system's sizing loop. The
+//! report then adds what the screen showed while the pointer was still: the last picture
+//! before the button was let go (a window left undrawn at its new size shows there as
+//! "window's pixels late").
+//!
 //! Prints `RESULT webresize-<bounds>: ...`. Pictures of the first mismatches go to
 //! `target/specimen/layers-webresize-*.png`, and a timeline of steps, sizes given, frames,
 //! the page's messages and pictures to `target/specimen/layers-webresize-<bounds>.csv`.
@@ -64,6 +72,16 @@ addEventListener('resize',()=>{const w=innerWidth,h=innerHeight;\
 requestAnimationFrame(()=>requestAnimationFrame(()=>requestAnimationFrame(\
 ()=>post('sized '+w+' '+h))))});post('ready')</script></body></html>";
 
+/// [`PAGE`] that never says it painted (`--silent`): every hold ends at its time limit.
+const PAGE_SILENT: &str = "<!doctype html><html><head><meta charset=utf-8><style>\
+html,body{margin:0;background:#ff00ff;height:100%}</style></head><body><script>\
+chrome.webview.postMessage('ready')</script></body></html>";
+
+/// The border drag of `--drag`: steps, px a step, and how long the pointer is held still.
+const DRAG_STEPS: usize = 24;
+const DRAG_STEP: i32 = 9;
+const DRAG_STILL: Duration = Duration::from_millis(1500);
+
 /// When the page is given its new size.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Bounds {
@@ -77,6 +95,10 @@ pub struct Opts {
     pub interval: Duration,
     pub cycles: usize,
     pub label: String,
+    /// The page never says it painted.
+    pub silent: bool,
+    /// Resize by a real drag of the border.
+    pub drag: bool,
 }
 
 /// What to do with a web view's bounds when its slot becomes `slot`, the page having `now`
@@ -155,6 +177,11 @@ pub struct WebResize {
     /// The size the held frame waits for the page to paint.
     waiting: Option<(i32, i32)>,
     tally: Tally,
+    /// Every picture judged: its time, and the bar's and the page's offsets.
+    seen: Vec<(i64, i32, i32)>,
+    /// The border drag's thread, and what it reports.
+    dragged: Option<std::sync::mpsc::Receiver<web::Drag>>,
+    drag: Option<web::Drag>,
 }
 
 impl WebResize {
@@ -176,6 +203,9 @@ impl WebResize {
             later: None,
             waiting: None,
             tally: Tally::default(),
+            seen: Vec::new(),
+            dragged: None,
+            drag: None,
         }
     }
 
@@ -229,7 +259,8 @@ impl WebResize {
                 }
                 Note::Controller(comp) => {
                     let parent = super::hwnd_of(cx.window());
-                    match Web::new(comp, parent, cx.scale(), PAGE, &inbox) {
+                    let page = if self.o.silent { PAGE_SILENT } else { PAGE };
+                    match Web::new(comp, parent, cx.scale(), page, &inbox) {
                         Ok(w) => {
                             let attached = self
                                 .layer
@@ -330,6 +361,7 @@ impl WebResize {
             "{},picture,{},{},{bar_off},{page_off}\n",
             shot.time, shot.w, shot.h
         ));
+        self.seen.push((shot.time, bar_off, page_off));
         let t = &mut self.tally;
         t.worst = t.worst.max((bar_off - page_off).abs());
         let kind = if page_off == bar_off {
@@ -382,6 +414,32 @@ impl WebResize {
             t.other,
             t.worst,
         );
+        if let Some(d) = self.drag {
+            // What the screen showed while the pointer was held still: the last picture
+            // before the button was let go, and every one from 200 ms into the stillness.
+            let last = self.seen.iter().rfind(|p| p.0 <= d.released_at);
+            let settled: Vec<_> = self
+                .seen
+                .iter()
+                .filter(|p| p.0 >= d.still_from + 2_000_000 && p.0 <= d.released_at)
+                .collect();
+            let on_time = settled.iter().filter(|p| p.1 == 0 && p.2 == 0).count();
+            println!(
+                "STILL {}: press on the window {} | last picture before the release: {} | \
+                 pictures from 200 ms into the stillness: {}, in step {}",
+                self.o.label,
+                d.on_window,
+                last.map_or(String::from("none"), |p| format!(
+                    "{} ms into the stillness, bar {} px, page {} px from where the picture's \
+                     width puts them",
+                    (p.0 - d.still_from) / 10_000,
+                    p.1,
+                    p.2
+                )),
+                settled.len(),
+                on_time,
+            );
+        }
         let _ = std::fs::create_dir_all(super::out_dir());
         let path = super::out_dir().join(format!("layers-{}.csv", self.o.label));
         if let Err(e) = std::fs::write(&path, format!("time,what,a,b,c,d\n{}", self.tally.csv)) {
@@ -440,7 +498,45 @@ impl WebResize {
             self.tally.in_step == 1
         );
         self.tally = Tally::default();
-        cx.timer_at("step", cx.now());
+        self.seen.clear();
+        if self.o.drag {
+            self.start_drag(cx);
+        } else {
+            cx.timer_at("step", cx.now());
+        }
+    }
+
+    /// Starts the border drag on a thread of its own; its report wakes the loop.
+    fn start_drag(&mut self, cx: &mut Cx<'_, ()>) {
+        let window = cx.window();
+        let (Ok(pos), size) = (window.inner_position(), window.inner_size()) else {
+            println!("RESULT {}: no window position", self.o.label);
+            self.finish(cx);
+            return;
+        };
+        let at = (
+            pos.x + size.width as i32 - 2,
+            pos.y + size.height as i32 / 2,
+        );
+        let hwnd = super::hwnd_of(window);
+        let wake = cx.proxy().clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.dragged = Some(rx);
+        self.step = DRAG_STEPS;
+        let hwnd = hwnd.0 as isize;
+        std::thread::spawn(move || {
+            let hwnd = windows::Win32::Foundation::HWND(hwnd as *mut _);
+            let d = web::drag_border(
+                hwnd,
+                at,
+                DRAG_STEPS,
+                DRAG_STEP,
+                Duration::from_millis(16),
+                DRAG_STILL,
+            );
+            let _ = tx.send(d);
+            wake.send(());
+        });
     }
 }
 
@@ -466,6 +562,11 @@ impl App for WebResize {
     }
 
     fn message(&mut self, cx: &mut Cx<'_, ()>, (): ()) {
+        if let Some(d) = self.dragged.as_ref().and_then(|r| r.try_recv().ok()) {
+            self.dragged = None;
+            self.drag = Some(d);
+            cx.timer_at("end", cx.now() + Duration::from_millis(500));
+        }
         self.read_inbox(cx);
         self.drain();
     }
@@ -478,7 +579,8 @@ impl App for WebResize {
             }
             "capture" => {
                 let hwnd = super::hwnd_of(cx.window());
-                match Capture::new(hwnd, (self.base.0 as u32 + 64, self.base.1 as u32 + 64)) {
+                // Room for the border drag's 216 px to the right.
+                match Capture::new(hwnd, (self.base.0 as u32 + 320, self.base.1 as u32 + 64)) {
                     Ok(cap) => self.cap = Some(cap),
                     Err(e) => {
                         println!("RESULT {}: capture failed: {e}", self.o.label);
@@ -487,7 +589,7 @@ impl App for WebResize {
                     }
                 }
                 cx.request_redraw_all();
-                cx.timer_at("calibrate", cx.now() + Duration::from_millis(600));
+                cx.timer_at("calibrate", cx.now() + Duration::from_millis(1500));
             }
             "calibrate" => self.calibrate(cx),
             "step" => {

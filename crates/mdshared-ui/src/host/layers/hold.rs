@@ -48,7 +48,14 @@ impl<M: 'static> Cx<'_, M> {
     /// size in the same draw, and release when the content says it has painted at that size;
     /// the host commits by itself at `until` when no word comes. Called twice for one frame
     /// (a frame drawn in pieces), the earlier instant counts. A frame that changes nothing a
-    /// layer shows has nothing to hold.
+    /// layer shows has nothing to hold. `until` is held to at most [`MAX_HOLD`](super::MAX_HOLD) (500 ms) from
+    /// the draw's instant ([`now`](Self::now)): the content is another process, and the
+    /// window's own frame waits with it. The host keeps the limit with a system timer, so it
+    /// holds inside the system's own loops too (a person dragging the window's border and
+    /// holding the pointer still).
+    ///
+    /// [`commit_layers`](Self::commit_layers) and [`remove_layer`](Self::remove_layer) commit
+    /// what is held: call neither while waiting for the content unless that is meant.
     ///
     /// The window's own pixels are not held: a frame held while the front surface carries only
     /// the slots shows them at once beside the slot's old place. The host therefore gives
@@ -66,6 +73,7 @@ impl<M: 'static> Cx<'_, M> {
             if self.drawing.is_none() {
                 return Err(LayerError::NotDrawing);
             }
+            let until = super::hold_limit(until, self.now);
             self.st
                 .layers
                 .as_mut()

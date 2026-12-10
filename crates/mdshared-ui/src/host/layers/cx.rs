@@ -224,6 +224,11 @@ impl<M: 'static> Cx<'_, M> {
     /// the host's own commits come only with frames that change something a layer shows. Not
     /// needed for what the content does by itself (a swap chain's presents, a web view's
     /// painting).
+    ///
+    /// **It releases a held frame** ([`hold_layers`](Self::hold_layers)): the commit takes
+    /// what the held frame set with it, so the frame shows at once whether or not the content
+    /// has painted. While waiting for content, attach or change nothing that needs a commit, or
+    /// accept that the hold ends there. [`remove_layer`](Self::remove_layer) commits too.
     pub fn commit_layers(&mut self) -> Result<(), LayerError> {
         #[cfg(windows)]
         {
