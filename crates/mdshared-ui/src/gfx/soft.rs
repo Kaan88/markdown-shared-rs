@@ -15,12 +15,12 @@
 //! of a large card's area is: the caller draws the box over it next. A pixel the box's rounded
 //! corner covers in part gets the shadow for the part it leaves.
 //!
-//! Deliberately not here: coloured shadows (they are black, at an alpha), a spread, and inset
-//! shadows. [`Painter::shadow_with`] and the shadows of the existing widgets are unchanged; a
-//! widget draws this shadow only when its caller asks (`menu::Look::soft_shadow`,
+//! Deliberately not here: a spread, and inset shadows. A coloured shadow is
+//! [`Painter::soft_shadow_tinted`]. [`Painter::shadow_with`] and the shadows of the existing
+//! widgets are unchanged; a widget draws this shadow only when its caller asks (`menu::Look::soft_shadow`,
 //! `settings::Style`).
 
-use super::{Painter, Rect};
+use super::{Painter, Rect, Rgb};
 
 /// One layer of a soft shadow, in logical px: what CSS writes as
 /// `box-shadow: <dx> <dy> <blur> rgb(0 0 0 / <alpha>)`. The blur is CSS's: the Gaussian's
@@ -314,6 +314,32 @@ impl Painter<'_> {
     /// layer's alpha (times `k`) to 1, its blur and offsets to 200 px. A radius that is not a
     /// number is taken as `rbox` takes it. [`soft_bounds`] says how far it reaches.
     pub fn soft_shadow(&mut self, r: Rect, radius: f32, layers: &[Shade], k: f32) {
+        self.soft_shadow_in(r, radius, layers, k, None);
+    }
+
+    /// [`soft_shadow`](Self::soft_shadow) in the colour `tint` instead of black: each pixel moves
+    /// toward `tint` by the shadow's share of it, as CSS draws `box-shadow: 0 6px 16px
+    /// rgb(accent / 48%)`. With a black `tint` it is `soft_shadow` to within one level. The same
+    /// cases draw nothing.
+    pub fn soft_shadow_tinted(
+        &mut self,
+        r: Rect,
+        radius: f32,
+        layers: &[Shade],
+        k: f32,
+        tint: Rgb,
+    ) {
+        self.soft_shadow_in(r, radius, layers, k, Some(tint));
+    }
+
+    fn soft_shadow_in(
+        &mut self,
+        r: Rect,
+        radius: f32,
+        layers: &[Shade],
+        k: f32,
+        tint: Option<Rgb>,
+    ) {
         if k.is_nan() || k <= 0.0 {
             return;
         }
@@ -377,13 +403,34 @@ impl Painter<'_> {
         let span = (bx0, bx1);
         for y in by0..by1 {
             if y < y0 || y >= y1 {
-                self.soft_span(&layers, (y, (y - by0) as usize), span, (bx0, bx1), |_| 1.0);
+                self.soft_span(
+                    &layers,
+                    (y, (y - by0) as usize),
+                    span,
+                    (bx0, bx1),
+                    tint,
+                    |_| 1.0,
+                );
                 continue;
             }
             // Beside the box, and the box's corner pixels it covers in part, each with the
             // share of the shadow the box leaves (as `rbox_dev` covers them).
-            self.soft_span(&layers, (y, (y - by0) as usize), span, (bx0, x0), |_| 1.0);
-            self.soft_span(&layers, (y, (y - by0) as usize), span, (x1, bx1), |_| 1.0);
+            self.soft_span(
+                &layers,
+                (y, (y - by0) as usize),
+                span,
+                (bx0, x0),
+                tint,
+                |_| 1.0,
+            );
+            self.soft_span(
+                &layers,
+                (y, (y - by0) as usize),
+                span,
+                (x1, bx1),
+                tint,
+                |_| 1.0,
+            );
             let fy = y as f32 + 0.5;
             let qy = if fy < y0 as f32 + rad {
                 y0 as f32 + rad - fy
@@ -399,6 +446,7 @@ impl Painter<'_> {
                     (y, (y - by0) as usize),
                     span,
                     (x0, (x0 + band).min(mid)),
+                    tint,
                     |x| {
                         let qx = (x0 as f32 + rad - (x as f32 + 0.5)).max(0.0);
                         1.0 - (rad - qx.hypot(qy) + 0.5).clamp(0.0, 1.0)
@@ -409,6 +457,7 @@ impl Painter<'_> {
                     (y, (y - by0) as usize),
                     span,
                     ((x1 - band).max(mid), x1),
+                    tint,
                     |x| {
                         let qx = ((x as f32 + 0.5) - (x1 as f32 - rad)).max(0.0);
                         1.0 - (rad - qx.hypot(qy) + 0.5).clamp(0.0, 1.0)
@@ -427,6 +476,7 @@ impl Painter<'_> {
         (y, row): (i32, usize),
         area: (i32, i32),
         from: (i32, i32),
+        tint: Option<Rgb>,
         part: impl Fn(i32) -> f32,
     ) {
         let width = self.bmp.width as usize;
@@ -445,8 +495,19 @@ impl Painter<'_> {
                 continue;
             }
             let o = (y as usize * width + x as usize) * 4;
-            for d in &mut self.bmp.pixels[o..o + 3] {
-                *d = ((*d as u32 * (256 - a) + 128) >> 8) as u8;
+            match tint {
+                None => {
+                    for d in &mut self.bmp.pixels[o..o + 3] {
+                        *d = ((*d as u32 * (256 - a) + 128) >> 8) as u8;
+                    }
+                }
+                Some(t) => {
+                    // The bitmap is BGRA; the tint is RGB.
+                    let bgra = [t[2], t[1], t[0]];
+                    for (d, c) in self.bmp.pixels[o..o + 3].iter_mut().zip(bgra) {
+                        *d = ((*d as u32 * (256 - a) + c as u32 * a + 128) >> 8) as u8;
+                    }
+                }
             }
         }
     }

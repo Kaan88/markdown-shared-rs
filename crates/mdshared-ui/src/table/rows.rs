@@ -5,7 +5,8 @@
 use super::{Align, Column, HeaderHit, Table};
 use crate::check::{self, Tick};
 use crate::controls::checkbox::State;
-use crate::gfx::{Painter, Rect};
+use crate::gfx::{Painter, Rect, Rgb};
+use crate::press_feedback::{Feel, Part, PressFeedback};
 use crate::theme::Palette;
 
 /// The width of a check box column: the box and room on each side.
@@ -119,6 +120,74 @@ pub fn draw_row_fill_rounded(
             radius,
             if state.pressed { pal.press } else { pal.hover },
         );
+    }
+}
+
+/// [`draw_row_fill_rounded`] with a press feedback ([`PressFeedback`]): the row's hover and press
+/// are shown by `feedback` from `feel` and not by `state.hovered` and `state.pressed`.
+///
+/// With [`PressFeedback::Standard`] it is [`draw_row_fill_rounded`], pixel for pixel (a `radius`
+/// of 0 is [`draw_row_fill`]), and `feel` is not read. With another kind the row is drawn as
+/// selected or plain with no hover fill, in the rectangle [`PressFeedback::begin`] answers (a
+/// lift moves it up 1 px; its shadow is drawn first), and the row's wash, 0.55 of a button's,
+/// is laid over it, cut where it would take `pal.text` (or the ink of a marked row) under 4.5:1
+/// on the row's ground, on the page or the pane. **Returns the rectangle to draw the cells in**:
+/// the row's own width and height, moved up with the fill. A press-in scales the fill (0.992)
+/// and not the cells, which [`Table::cell`] lays out across the row's own width, so a cell's
+/// text keeps its place and a scaled fill is under half a percent narrower at each end than
+/// the row it holds. The accent mark of a [`Selection::Marked`] row moves with the fill.
+/// Draws nothing, and answers `row`, for a rectangle that is not finite or has no area.
+#[allow(clippy::too_many_arguments)] // the arguments of `draw_row_fill_rounded` and the press
+pub fn draw_row_fill_feedback(
+    p: &mut Painter,
+    pal: &Palette,
+    row: Rect,
+    state: RowState,
+    selection: Selection,
+    radius: f32,
+    feedback: PressFeedback,
+    feel: Feel,
+) -> Rect {
+    if feedback.is_standard() || !sane(row) {
+        draw_row_fill_rounded(p, pal, row, state, selection, radius);
+        return row;
+    }
+    let radius = if radius.is_finite() {
+        radius.clamp(0.0, row.w.min(row.h) / 2.0)
+    } else {
+        0.0
+    };
+    let moved = feedback.begin(p, pal, row, radius, Part::Row, false, feel);
+    let rest = RowState {
+        hovered: false,
+        pressed: false,
+        ..state
+    };
+    draw_row_fill_rounded(p, pal, moved, rest, selection, radius);
+    feedback.finish_reading(
+        p,
+        pal,
+        moved,
+        radius,
+        Part::Row,
+        false,
+        feel,
+        &reading(pal, state, selection),
+        false,
+    );
+    PressFeedback::layout(row, moved)
+}
+
+/// The grounds a row's text is read on and the ink it is drawn in, for a row that is washed: a
+/// selected row's own fill, or, for a plain one, the page and the pane it may sit on.
+pub(crate) fn reading(pal: &Palette, state: RowState, selection: Selection) -> Vec<(Rgb, Rgb)> {
+    if state.selected {
+        match selection {
+            Selection::Fill => vec![(pal.selection, pal.text)],
+            Selection::Marked => vec![crate::tokens::selected(pal, state.high_contrast)],
+        }
+    } else {
+        vec![(pal.page, pal.text), (pal.pane, pal.text)]
     }
 }
 

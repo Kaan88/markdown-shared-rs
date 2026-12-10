@@ -20,6 +20,7 @@ use crate::cursor::Cursor;
 use crate::focus::draw_ring;
 use crate::gfx::{Face, Painter, Path, Rect, Rgb, mix, rgb};
 use crate::keys::{KeyName, Mods};
+use crate::press_feedback::{Feel, Part, PressFeedback, compose, legible_ink};
 use crate::theme::Palette;
 use crate::tokens::{HIGH_CONTRAST_DARK, HIGH_CONTRAST_LIGHT};
 
@@ -507,6 +508,97 @@ pub fn draw_corners(
         face(kind)
     };
     p.text_center(face, TEXT, r, label, ink);
+}
+
+/// [`draw`] with a press feedback ([`PressFeedback`]): the hover and press of `feel` are shown
+/// by `feedback` instead of by `look`'s `hovered` and `pressed` fills.
+///
+/// With [`PressFeedback::Standard`] it is [`draw`], pixel for pixel, and `feel` is not read.
+/// With another kind the button is drawn at rest (its `open`, `focused`, `default` and
+/// `disabled` marks as `look` gives them), in the rectangle [`PressFeedback::begin`] answers for
+/// it (moved and scaled, with its shadow drawn first), and the wash is laid over it, label
+/// included. A primary button counts as accent-filled (washed in its label's colour, shadowed
+/// in the accent); the other kinds are washed as plain controls. A disabled button shows no
+/// feedback, as it shows no hover. The box is scaled and the label is centred in it at its own
+/// size. A rectangle with a side that is not positive or not finite draws nothing.
+///
+/// The label is drawn after the wash, in the ink picked for the ground the
+/// wash leaves, so it keeps 4.5:1 in every phase of the motion; it is laid out in `r`'s own
+/// size, so a scaled box never clips or re-wraps it. An open button is drawn with its pressed
+/// fill and is not washed again (that would press it twice); its box still moves.
+#[allow(clippy::too_many_arguments)] // the arguments of `draw`, the kind of feedback and its state
+pub fn draw_feedback(
+    p: &mut Painter,
+    pal: &Palette,
+    r: Rect,
+    label: &str,
+    kind: Kind,
+    look: Look,
+    feedback: PressFeedback,
+    feel: Feel,
+) {
+    if feedback.is_standard() || look.disabled || !sane(r) {
+        return draw(p, pal, r, label, kind, look);
+    }
+    let accent = kind == Kind::Primary;
+    let rest = Look {
+        hovered: false,
+        pressed: false,
+        ..look
+    };
+    let moved = feedback.begin(p, pal, r, RADIUS, Part::Button, accent, feel);
+    draw_box(p, pal, moved, kind, rest);
+    if let Some(w) = feedback_wash(pal, kind, look, feedback, feel) {
+        p.rbox_a(moved, RADIUS, w.color, w.alpha);
+    }
+    let (_, ink) = feedback_colors(pal, kind, look, feedback, feel);
+    p.text_center(
+        face(kind),
+        TEXT,
+        PressFeedback::layout(r, moved),
+        label,
+        ink,
+    );
+}
+
+/// The wash [`draw_feedback`] lays over a button: none for an open one, which already shows
+/// the pressed fill.
+fn feedback_wash(
+    pal: &Palette,
+    kind: Kind,
+    look: Look,
+    feedback: PressFeedback,
+    feel: Feel,
+) -> Option<crate::press_feedback::Wash> {
+    if look.open {
+        return None;
+    }
+    feedback.wash(pal, Part::Button, kind == Kind::Primary, feel)
+}
+
+/// The ground under the label and the ink the label is drawn in, for [`draw_feedback`] with
+/// these arguments: the button's fill at rest (the open one's pressed fill, the page for a
+/// subtle button with none) with the wash over it, and the label's own ink or, where that does
+/// not read at 4.5:1 on that ground, black or white. What the drawing and its tests share.
+pub(crate) fn feedback_colors(
+    pal: &Palette,
+    kind: Kind,
+    look: Look,
+    feedback: PressFeedback,
+    feel: Feel,
+) -> (Rgb, Rgb) {
+    let rest = Look {
+        hovered: false,
+        pressed: false,
+        ..look
+    };
+    let style = style(pal, kind, high_contrast(pal, look.high_contrast));
+    let (fill, ink) = state(&style, rest);
+    let ground = compose(
+        fill.unwrap_or(pal.page),
+        feedback_wash(pal, kind, look, feedback, feel),
+    );
+    (ground, legible_ink(ink, ground))
 }
 
 /// The size of a leading icon, in logical px.

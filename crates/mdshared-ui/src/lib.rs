@@ -81,6 +81,7 @@ pub mod plan;
 pub mod platform;
 pub mod popup;
 pub mod press;
+pub mod press_feedback;
 pub mod propgrid;
 pub mod rail;
 pub mod rename;
