@@ -1091,7 +1091,7 @@ fn the_slot_alone_answers_at_the_top_most_placed_layer_and_hidden_ones_hold_noth
 }
 
 #[test]
-fn capabilities_are_the_window_s_layers_on_windows_and_nothing_elsewhere() {
+fn capabilities_are_the_window_s_layers_on_windows_and_linux_and_nothing_elsewhere() {
     assert_eq!(capabilities(false), LayerCapabilities::default());
     let on = capabilities(true);
     if cfg!(windows) {
@@ -1100,6 +1100,10 @@ fn capabilities_are_the_window_s_layers_on_windows_and_nothing_elsewhere() {
             !on.pixels,
             "Windows shows the content by the system's compositor"
         );
+    } else if cfg!(target_os = "linux") {
+        // the pixel route: the content is laid into the frame, nothing of the system's
+        assert!(on.embedding && on.pixels && on.front);
+        assert!(!on.system && !on.rounded_clip && !on.hold);
     } else {
         assert_eq!(on, LayerCapabilities::default());
     }
