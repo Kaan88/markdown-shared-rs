@@ -123,6 +123,10 @@ Not `#[deprecated]` but superseded (old entry points kept): the updater's unguar
 
 ## Changes
 
+### 2026-12-10
+
+- `<merge>` **mdshared-ui**: Chip shapes, how a single-choice group of chips — one option of a selector bar — is drawn: `chip_shape::ChipShape::{Standard, Pills, SoftPills, Segmented, Rectangles}` (the mockup's four, with `Standard` the bar's own drawing and the default; the mockup's `--w` washes and `--rchip` corners are the control shapes'). [opt-in: `segments::draw_selector_shaped` (and `draw_selector_animated_shaped`, `draw_selector_shaped_with`, `draw_selector_animated_shaped_with` for options with a count), or `ChipShape::style` and `track` with `paint_chip_box`, `paint_chip_track`, `chip_rect`, `thumb_rect` for a group of your own] The options keep the bar's layout and hit rectangles; the Segmented thumb slides on the toolkit's own motion, hover fills fade, and a high-contrast palette draws the standard look in every shape. The plain `draw_selector` functions are unchanged. [Chip shapes](features/look-chip-shapes.md)
+
 ### 2026-12-09
 
 - `<merge>` **mdshared-ui**: Control shapes, how a text box, a number box, a drop-down, a tick box and a switch are drawn: `control_shape::ControlShape::{Standard, Outlined, SoftFilled, WindowsStock}` (the mockup's three, with `Standard` the controls' own drawing and the default). [opt-in: `field::draw_shaped`, `number::draw_shaped`, `dropdown::draw_dropdown_shaped`, `check::draw_tick_shaped` (and `draw_tick_mixed_shaped`, `draw_tick_state_shaped`), `toggle::draw_toggle_shaped` (and `draw_toggle_animated_shaped`), or `ControlShape::box_style`, `tick_style`, `switch_style` with `paint_box`, `paint_tick_box`, `paint_switch` for a control of your own] The plain `draw` functions are unchanged; a high-contrast palette draws the standard look in every shape. Not given a shape: the labelled check box, the radio button and the settings form's own rows. [Control shapes](features/look-control-shapes.md)

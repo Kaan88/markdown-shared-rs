@@ -32,6 +32,7 @@ pub use host::child_window;
 /// The picture type the tray, the taskbar overlay, `picture` and the controls take, so an
 /// application need not depend on `mdshared-text` to name it.
 pub use mdshared_text::image::Image;
+pub mod chip_shape;
 pub mod chrome;
 pub mod clicks;
 pub mod colour_picker;

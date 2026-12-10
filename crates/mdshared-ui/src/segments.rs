@@ -14,6 +14,12 @@
 //! of the bar's functions ([`bar_width_with`], [`selector_rects_with`], [`draw_selector_with`],
 //! [`draw_selector_animated_with`]). The `&str` forms are those forms over options without one.
 //!
+//! How the options are drawn, as one choice (the mockup's chips: pills, soft pills, a segmented
+//! track with a thumb, rectangles), is [`chip_shape::ChipShape`] and the `_shaped` forms of the
+//! bar's functions ([`draw_selector_shaped`], [`draw_selector_animated_shaped`], and their
+//! `_with` forms). With [`chip_shape::ChipShape::Standard`] they are the plain functions, pixel
+//! for pixel.
+//!
 //! [`draw_segments_underline`] gives a tab strip a sliding underline (with
 //! [`draw_segments_underline_animated`]), count pills and a keyboard focus ring. Its tabs are
 //! spaced apart and use [`underline_rects`] for their hit rectangles.
@@ -23,6 +29,8 @@
 //! accessibility layer one rectangle per option.
 
 use crate::anim::{Animator, AsId, Id, fluent};
+use crate::chip_shape::{self, ChipShape, ChipState};
+use crate::control_shape::sane;
 use crate::cover::contrast;
 use crate::gfx::{Face, Painter, Rect, Rgb, mix};
 use crate::keys::KeyName;
@@ -200,7 +208,7 @@ fn widths(p: &mut Painter, segs: &[Segment]) -> Vec<f32> {
 /// The ink of a count: the label's `ink` 80 % strong over `ground`, moved back toward the
 /// label's ink by the least that reaches 4.5:1 where 80 % would not. A label that does not reach
 /// 4.5:1 itself gives its own ink.
-fn count_ink(ink: Rgb, ground: Rgb) -> Rgb {
+pub(crate) fn count_ink(ink: Rgb, ground: Rgb) -> Rgb {
     let faded = mix(ink, ground, COUNT_FADE);
     if contrast(ink, ground) < COUNT_CONTRAST {
         return ink;
@@ -521,6 +529,238 @@ pub fn draw_selector_feedback(
         None,
         Some((feedback, &feels)),
     )
+}
+
+/// Draws a selector bar in `r` as the chip shape `shape` says ([`chip_shape::ChipShape`]): the
+/// mockup's pills, soft pills, segmented track with a thumb, or rectangles, instead of the
+/// standard frame. `selected` is the picked option and `hovered` the one under the pointer, as
+/// [`draw_selector`] takes them; `pressed` says a press is held on the hovered option;
+/// `focused` is the option the keyboard is on (it wears the shape's focus ring); `disabled`
+/// quiets the whole group and drops the hover, the press and the ring. Returns the options'
+/// rectangles, as [`draw_selector`] does: the shape changes the drawing, never the layout or
+/// the hits. With no labels it draws nothing and returns no rectangles.
+///
+/// With [`ChipShape::Standard`] this is [`draw_selector`], pixel for pixel (`pressed` and
+/// `focused` are not read; a disabled group shows no hover, as the standard one does not). Under
+/// a high-contrast palette every shape draws the standard look.
+#[allow(clippy::too_many_arguments)] // the arguments of `draw_selector`, pressed, focus and disabled
+pub fn draw_selector_shaped(
+    p: &mut Painter,
+    pal: &Palette,
+    r: Rect,
+    labels: &[&str],
+    selected: Option<usize>,
+    hovered: Option<usize>,
+    pressed: bool,
+    focused: Option<usize>,
+    disabled: bool,
+    shape: ChipShape,
+) -> Vec<Rect> {
+    draw_shaped_bar(
+        p,
+        pal,
+        r,
+        &plain(labels),
+        selected,
+        hovered,
+        pressed,
+        focused,
+        disabled,
+        shape,
+        None,
+    )
+}
+
+/// [`draw_selector_shaped`] for options that may carry a count, as [`draw_selector_with`] is to
+/// [`draw_selector`]. With no counts it draws exactly [`draw_selector_shaped`].
+#[allow(clippy::too_many_arguments)] // the arguments of `draw_selector_shaped`
+pub fn draw_selector_shaped_with(
+    p: &mut Painter,
+    pal: &Palette,
+    r: Rect,
+    segments: &[Segment],
+    selected: Option<usize>,
+    hovered: Option<usize>,
+    pressed: bool,
+    focused: Option<usize>,
+    disabled: bool,
+    shape: ChipShape,
+) -> Vec<Rect> {
+    draw_shaped_bar(
+        p, pal, r, segments, selected, hovered, pressed, focused, disabled, shape, None,
+    )
+}
+
+/// [`draw_selector_shaped`] with motion, as [`draw_selector_animated`] is to [`draw_selector`]:
+/// the hover fills fade, and a [`ChipShape::Segmented`] thumb slides to the option that is now
+/// picked on [`fluent::MOVE`] (the other shapes change at once, as the mockup's chips
+/// transition their colour and border but not their fill). The other arguments are
+/// [`draw_selector_shaped`]'s. At rest, and on every frame when the animator does not animate
+/// (reduced motion), this draws exactly [`draw_selector_shaped`]. As with every animated
+/// drawing, the caller ends its frame with [`Animator::end_frame`] and draws again when that
+/// asks for it.
+#[allow(clippy::too_many_arguments)] // the arguments of `draw_selector_shaped`, the animator and a name
+pub fn draw_selector_animated_shaped(
+    p: &mut Painter,
+    pal: &Palette,
+    anim: &mut Animator,
+    id: impl AsId,
+    r: Rect,
+    labels: &[&str],
+    selected: Option<usize>,
+    hovered: Option<usize>,
+    pressed: bool,
+    focused: Option<usize>,
+    disabled: bool,
+    shape: ChipShape,
+) -> Vec<Rect> {
+    draw_shaped_bar(
+        p,
+        pal,
+        r,
+        &plain(labels),
+        selected,
+        hovered,
+        pressed,
+        focused,
+        disabled,
+        shape,
+        Some((anim, Id::new(id))),
+    )
+}
+
+/// [`draw_selector_animated_shaped`] for options that may carry a count. With no counts it
+/// draws exactly [`draw_selector_animated_shaped`].
+#[allow(clippy::too_many_arguments)] // the arguments of `draw_selector_animated_shaped`
+pub fn draw_selector_animated_shaped_with(
+    p: &mut Painter,
+    pal: &Palette,
+    anim: &mut Animator,
+    id: impl AsId,
+    r: Rect,
+    segments: &[Segment],
+    selected: Option<usize>,
+    hovered: Option<usize>,
+    pressed: bool,
+    focused: Option<usize>,
+    disabled: bool,
+    shape: ChipShape,
+) -> Vec<Rect> {
+    draw_shaped_bar(
+        p,
+        pal,
+        r,
+        segments,
+        selected,
+        hovered,
+        pressed,
+        focused,
+        disabled,
+        shape,
+        Some((anim, Id::new(id))),
+    )
+}
+
+/// The pixels the shaped drawings make, still or animated (`anim` is `None` for the still ones,
+/// whose hover shows at once). [`ChipShape::Standard`] is the plain drawing, whatever the rest
+/// of the arguments say.
+#[allow(clippy::too_many_arguments)] // the arguments of every `_shaped` form above
+fn draw_shaped_bar(
+    p: &mut Painter,
+    pal: &Palette,
+    r: Rect,
+    segs: &[Segment],
+    selected: Option<usize>,
+    hovered: Option<usize>,
+    pressed: bool,
+    focused: Option<usize>,
+    disabled: bool,
+    shape: ChipShape,
+    mut anim: Option<(&mut Animator, Id)>,
+) -> Vec<Rect> {
+    let shape = chip_shape::effective(shape, pal, false);
+    // A hovered option of a disabled group shows nothing, as the plain drawing draws none.
+    let plain_hover = if disabled { None } else { hovered };
+    if shape.is_standard() {
+        return match anim {
+            Some((anim, id)) => draw_bar_animated(p, pal, anim, id, r, segs, selected, plain_hover),
+            None => draw_bar(p, pal, r, segs, selected, plain_hover),
+        };
+    }
+    if segs.is_empty() || !sane(r) {
+        return Vec::new();
+    }
+    let widths = widths(p, segs);
+    let rects = segment_rects(r, &widths);
+    if let Some(track) = shape.track(pal) {
+        chip_shape::paint_chip_track(p, r, &track);
+    }
+    // The thumb rides under the labels, so it is drawn before them, and before the hover
+    // fills (a hovered option's fill lies over the track, never over the thumb of another).
+    let chosen = selected.filter(|&k| k < rects.len());
+    let mut there = if chosen.is_some() { 1.0 } else { 0.0 };
+    if shape == ChipShape::Segmented {
+        if let Some((a, id)) = anim.as_mut() {
+            there = a.toggle(id.with("thumb-on"), chosen.is_some(), fluent::FADE);
+        }
+        let rel: Option<Rect> = match chosen {
+            Some(k) => {
+                let at = chip_shape::thumb_rect(r, rects[k]);
+                let q = Rect::new(at.x - r.x, at.y - r.y, at.w, at.h);
+                // Kept relative to the bar, so a bar that moves with its window does not set
+                // the thumb sliding: the same trick the standard accent fill uses.
+                if let Some((a, id)) = anim.as_mut() {
+                    Some(a.value(id.with("thumb"), q, fluent::MOVE))
+                } else {
+                    Some(q)
+                }
+            }
+            None if there > 0.0 => anim.as_mut().and_then(|(a, id)| {
+                let key = id.with("thumb");
+                a.keep(key);
+                a.get::<Rect>(key)
+            }),
+            None => None,
+        };
+        if let Some(q) = rel {
+            chip_shape::paint_thumb(p, Rect::new(r.x + q.x, r.y + q.y, q.w, q.h), pal, there, r);
+        }
+    }
+    for (k, (s, tile)) in segs.iter().zip(&rects).enumerate() {
+        let picked = selected == Some(k);
+        let state = ChipState {
+            hovered: hovered == Some(k),
+            pressed: pressed && hovered == Some(k),
+            focused: focused == Some(k),
+            disabled,
+        };
+        let box_r = if shape == ChipShape::Segmented {
+            chip_shape::thumb_rect(r, *tile)
+        } else {
+            chip_shape::chip_rect(r, *tile)
+        };
+        // The ground under the group is taken to be the pane, the surface the toolkit's pages
+        // are made of (see the chip_shape module doc); a hover or press fill is drawn by the
+        // group itself and known exactly.
+        let Some(st) = shape.style(pal, picked, state, pal.pane) else {
+            continue;
+        };
+        chip_shape::paint_chip_box(p, box_r, &st);
+        if !picked && !disabled {
+            if pressed && hovered == Some(k) {
+                p.rbox(box_r, st.radius, pal.press);
+            } else if hovered == Some(k) {
+                p.rbox(box_r, st.radius, pal.hover);
+            }
+        }
+        let face = if st.semibold {
+            Face::Semibold
+        } else {
+            Face::Ui
+        };
+        draw_one(p, face, *tile, s, st.ink, count_ink(st.ink, st.ground));
+    }
+    rects
 }
 
 /// The pixels both plain drawings make: a switch and a selector bar look the same.
