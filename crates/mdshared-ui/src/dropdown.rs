@@ -104,6 +104,7 @@
 //! ```
 
 use crate::anim::{Animator, AsId, Id, fluent};
+use crate::control_shape::{BoxPart, ControlShape, ControlState, effective, paint_box};
 use crate::focus::draw_ring;
 use crate::gfx::{Face, Painter, Rect, Rgb, mix};
 use crate::glyph;
@@ -714,6 +715,50 @@ pub fn draw_dropdown_animated<T>(
     draw_at(p, pal, r, dropdown, look, t);
 }
 
+/// [`draw_dropdown`] in a [`ControlShape`]: the box (fill, edge, focus ring) is the shape's, in
+/// the shape's state: hovered is `look.hovered`, "in use" is the keyboard on it or its menu
+/// open. The label, the dot and the arrow are drawn as [`draw_dropdown`] draws them. Standard is
+/// [`draw_dropdown`], pixel for pixel; under high contrast every shape draws as Standard does.
+/// The shaped kinds change at once: there is no fade.
+pub fn draw_dropdown_shaped<T>(
+    p: &mut Painter,
+    pal: &Palette,
+    r: Rect,
+    dropdown: &Dropdown<T>,
+    look: Look,
+    shape: ControlShape,
+) {
+    let boxed = effective(shape, pal, false).box_style(
+        pal,
+        BoxPart::Dropdown,
+        ControlState {
+            hovered: look.hovered,
+            focused: look.focused || dropdown.is_open(),
+            disabled: look.disabled,
+        },
+    );
+    let Some(style) = boxed else {
+        return draw_dropdown(p, pal, r, dropdown, look);
+    };
+    if !usable(r) {
+        return;
+    }
+    paint_box(p, r, &style);
+    let (shown, ghost) = match (dropdown.has_choice(), dropdown.placeholder()) {
+        (false, Some(text)) => (text, true),
+        _ => (dropdown.selected_label(), false),
+    };
+    field_content(
+        p,
+        pal,
+        r,
+        shown,
+        look.disabled,
+        dropdown.selected_dot(),
+        ghost,
+    );
+}
+
 /// Draws the open menu inside `area` (the window, or the part of it the menu may use), over
 /// everything else: draw it last. Placing it sets its rectangle for the pointer. A closed
 /// drop-down draws nothing.
@@ -826,6 +871,19 @@ fn field_in(
     ghost: bool,
 ) {
     p.frame(r, RADIUS, fill, edge);
+    field_content(p, pal, r, shown, off, dot, ghost);
+}
+
+/// The label, the dot and the arrow of the field in `r`, over its box.
+fn field_content(
+    p: &mut Painter,
+    pal: &Palette,
+    r: Rect,
+    shown: &str,
+    off: bool,
+    dot: Option<Rgb>,
+    ghost: bool,
+) {
     // With a dot the text starts DOT_ROOM further right and has that much less room.
     let room = if dot.is_some() { DOT_ROOM } else { 0.0 };
     if let Some(c) = dot {

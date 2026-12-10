@@ -96,6 +96,7 @@
 //! underline appears at once, as the default focus edge does.
 
 use crate::anim::{Animator, AsId};
+use crate::control_shape::{BoxPart, ControlShape, ControlState, Edge, effective, paint_box};
 use crate::gfx::{Face, Painter, Rect, Rgb, mix};
 use crate::glyph;
 use crate::infobar::DARK_ERROR_INK;
@@ -951,6 +952,28 @@ pub fn draw(
     draw_with_caret(p, pal, r, field, look, caret_on);
 }
 
+/// [`draw`] in a [`ControlShape`]: the box (its fill, edge, bottom edge and focus ring) is the
+/// shape's, in the shape's state (`hovered` is the pointer over the box; `look.focused` is "in
+/// use"). The icon, clear button, text, caret and error message are drawn as [`draw`] draws
+/// them. [`ControlShape::Standard`] is [`draw`], pixel for pixel. The kinds have 4 px corners
+/// (a field built with round ends keeps its own); an error shows in the error ink as the edge,
+/// the bottom edge and the ring, whatever the shape; a field built
+/// [`FramedField::with_underline_edge`] has the shape's box instead of that edge. Under high
+/// contrast (the palette, or `look.high_contrast`) every shape draws as Standard does.
+#[allow(clippy::too_many_arguments)] // drawing call: a rectangle, the model, its style and shape
+pub fn draw_shaped(
+    p: &mut Painter,
+    pal: &Palette,
+    r: Rect,
+    field: &mut FramedField,
+    look: Look,
+    caret_on: bool,
+    shape: ControlShape,
+    hovered: bool,
+) {
+    draw_with_caret_shaped(p, pal, r, field, look, caret_on, shape, hovered);
+}
+
 /// Draws the frame and reports the text caret at the horizontal scroll used to draw it.
 pub(crate) fn draw_with_caret(
     p: &mut Painter,
@@ -959,6 +982,30 @@ pub(crate) fn draw_with_caret(
     field: &mut FramedField,
     look: Look,
     caret_on: bool,
+) -> Option<Rect> {
+    draw_with_caret_shaped(
+        p,
+        pal,
+        r,
+        field,
+        look,
+        caret_on,
+        ControlShape::Standard,
+        false,
+    )
+}
+
+/// [`draw_with_caret`] in a [`ControlShape`]; Standard is it exactly.
+#[allow(clippy::too_many_arguments)] // drawing call: a rectangle, the model, its style and shape
+fn draw_with_caret_shaped(
+    p: &mut Painter,
+    pal: &Palette,
+    r: Rect,
+    field: &mut FramedField,
+    look: Look,
+    caret_on: bool,
+    shape: ControlShape,
+    hovered: bool,
 ) -> Option<Rect> {
     if !sane(r) {
         return None;
@@ -972,7 +1019,36 @@ pub(crate) fn draw_with_caret(
         crate::tokens::legible(mix(pal.line, pal.text, 0.3), pal.field, 3.0)
     };
     let radius = field.radius(r);
-    if field.underline_edge && !field.round_ends && !look.disabled && !error && !hc {
+    let boxed = effective(shape, pal, look.high_contrast).box_style(
+        pal,
+        BoxPart::Field,
+        ControlState {
+            hovered,
+            focused: look.focused,
+            disabled: look.disabled,
+        },
+    );
+    if let Some(mut style) = boxed {
+        if field.round_ends {
+            style.radius = radius;
+        }
+        if error && !look.disabled {
+            let width = style.edge.map_or(1.0, |e| e.width);
+            style.edge = Some(Edge {
+                color: ink,
+                alpha: 1.0,
+                width,
+            });
+            // The bottom edge and the ring keep their width and strength in the error ink.
+            style.underline = style.underline.map(|e| Edge {
+                color: ink,
+                alpha: 1.0,
+                ..e
+            });
+            style.ring = style.ring.map(|e| Edge { color: ink, ..e });
+        }
+        paint_box(p, r, &style);
+    } else if field.underline_edge && !field.round_ends && !look.disabled && !error && !hc {
         // The underline edge: a calm `line` frame, the contrast carried by the bottom alone.
         p.frame(r, RADIUS, pal.field, pal.line);
         let corner = RADIUS.min(r.w / 2.0);

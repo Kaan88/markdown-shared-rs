@@ -43,6 +43,7 @@
 //! node (the caller builds it from `value()` and the range). Not seen by a person.
 
 use crate::anim::{Animator, AsId};
+use crate::control_shape::{BoxPart, ControlShape, ControlState, Edge, effective, paint_box};
 use crate::controls::field::{ERROR_H, ERROR_TEXT, PAD, RADIUS, TEXT, error_ink};
 use crate::gfx::{Face, Painter, Rect, mix};
 use crate::glyph;
@@ -612,6 +613,25 @@ pub fn draw(
     look: Look,
     caret_on: bool,
 ) {
+    draw_shaped(p, pal, r, field, look, caret_on, ControlShape::Standard);
+}
+
+/// [`draw`] in a [`ControlShape`]: the box (fill, edge, ring) is the shape's, in the shape's
+/// state (the pointer over any part of the box is "hovered", `look.focused` is "in use"; an
+/// error shows in the error ink as the edge, as [`crate::controls::field::draw_shaped`] does).
+/// The divider, the buttons, the text and the error message are drawn as [`draw`] draws them,
+/// and the inner glow of a focused standard box is the shape's own ring. Standard is [`draw`],
+/// pixel for pixel; under high contrast every shape draws as Standard does. A number box has no
+/// bottom edge of its own: the Windows stock kind draws the text box's.
+pub fn draw_shaped(
+    p: &mut Painter,
+    pal: &Palette,
+    r: Rect,
+    field: &mut NumberField,
+    look: Look,
+    caret_on: bool,
+    shape: ControlShape,
+) {
     if !super::sane(r) {
         return;
     }
@@ -629,7 +649,33 @@ pub fn draw(
     } else {
         crate::tokens::legible(mix(pal.line, pal.text, 0.3), pal.field, 3.0)
     };
-    p.frame(r, RADIUS, pal.field, edge);
+    let boxed = effective(shape, pal, look.high_contrast).box_style(
+        pal,
+        BoxPart::Field,
+        ControlState {
+            hovered: look.hovered != Hit::Outside,
+            focused: look.focused,
+            disabled: look.disabled,
+        },
+    );
+    if let Some(mut style) = boxed {
+        if error && !look.disabled {
+            style.edge = Some(Edge {
+                color: ink,
+                alpha: 1.0,
+                width: style.edge.map_or(1.0, |e| e.width),
+            });
+            style.underline = style.underline.map(|e| Edge {
+                color: ink,
+                alpha: 1.0,
+                ..e
+            });
+            style.ring = style.ring.map(|e| Edge { color: ink, ..e });
+        }
+        paint_box(p, r, &style);
+    } else {
+        p.frame(r, RADIUS, pal.field, edge);
+    }
     let col = field.buttons_rect(r);
     // The divider between the text and the buttons, inside the frame's edge.
     let inset = 5.0f32.min(r.h / 2.0);
@@ -681,7 +727,7 @@ pub fn draw(
         };
         p.icon(icon, 12.0, b.cx(), b.cy(), c);
     }
-    if look.focused && !look.disabled {
+    if look.focused && !look.disabled && boxed.is_none() {
         crate::controls::field::focus_glow(p, r, edge, hc);
     }
     let colors = FieldColors {
