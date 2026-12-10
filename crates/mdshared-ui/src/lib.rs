@@ -11,7 +11,8 @@
 //! of lists, grids and selections, a scroll area ([`scrollarea`]), the keyboard focus over the
 //! widgets a frame declares
 //! ([`focus`]), animation ([`anim`]), the look as a user setting ([`appearance`]), pictures kept
-//! at their drawn size ([`picture`]), and with the
+//! at their drawn size ([`picture`]) and pictures whose pixels change every frame
+//! ([`live_picture`]), and with the
 //! feature `a11y` an accessibility tree built from the same models (`a11y`). No window loop; the
 //! application owns that, or hands it for one window to `host` (feature `host`), with opt-in
 //! placement of native children (`child_window`).
@@ -59,6 +60,7 @@ pub mod keys;
 pub mod knob;
 pub mod layout;
 pub mod link;
+pub mod live_picture;
 pub mod media_session;
 pub mod menu;
 pub mod menu_bar;
