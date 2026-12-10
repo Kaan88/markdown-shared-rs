@@ -25,12 +25,12 @@
 //! # The error band
 //!
 //! [`FramedField::height`] is [`HEIGHT`] while there is no message and [`HEIGHT`] + [`ERROR_H`]
-//! while there is one, and the message is drawn **outside** the box, in that band under it. A
+//! while there is one. The warning icon and the first line of the message are clipped to that
+//! band under the box. A
 //! caller that lays out the rows below the field should therefore either use `field.height()`
 //! every frame (the rows below move when the message comes and goes, as WinUI's do) or always
 //! reserve `HEIGHT + ERROR_H` whether or not there is a message (nothing moves; the band is
-//! empty until an error fills it). Drawing with a rectangle shorter than `HEIGHT` still works;
-//! the message is not cut to `r`.
+//! empty until an error fills it). Drawing with a rectangle shorter than `HEIGHT` still works.
 //!
 //! # Input methods
 //!
@@ -437,7 +437,7 @@ impl FramedField {
     }
 
     /// Sets the error message shown under the box. An error turns the frame the danger colour and
-    /// draws the message under it, in the band [`FramedField::height`] makes room for.
+    /// draws the first line under it, in the band [`FramedField::height`] makes room for.
     pub fn set_error(&mut self, message: impl Into<String>) {
         self.error = Some(message.into());
     }
@@ -524,9 +524,7 @@ impl FramedField {
 
     /// The band the error message is drawn in, under `r`, or `None` when there is no message.
     pub fn error_rect(&self, r: Rect) -> Option<Rect> {
-        self.error
-            .as_ref()
-            .map(|_| Rect::new(r.x, r.bottom(), r.w, ERROR_H))
+        self.error.as_ref().map(|_| error_band(r))
     }
 
     /// Everything [`draw`] can paint for a field in `r`: the box, and the error band under it
@@ -892,6 +890,28 @@ pub(crate) fn error_ink(pal: &Palette, high_contrast: bool) -> Rgb {
     }
 }
 
+/// The fixed-height band below a field's frame, in logical pixels.
+fn error_band(r: Rect) -> Rect {
+    Rect::new(r.x, r.bottom(), r.w, ERROR_H)
+}
+
+/// Draws the warning icon and first line of a field's error inside its reported band.
+pub(super) fn draw_error(p: &mut Painter, r: Rect, message: &str, ink: Rgb) {
+    let band = error_band(r);
+    let clip = p.clip(band);
+    p.icon(glyph::WARN, 12.0, band.x + 7.0, band.cy(), ink);
+    p.text(
+        Face::Ui,
+        ERROR_TEXT,
+        band.x + 17.0,
+        band.cy(),
+        message.lines().next().unwrap_or_default(),
+        ink,
+        (band.w - 17.0).max(0.0),
+    );
+    p.restore(clip);
+}
+
 /// The focus mark of a framed box: a 2 px glow just inside the frame, in `edge` at a quarter of
 /// its strength, following the rounded corners. The caller draws the frame first (a focused box
 /// has the accent, or the error ink, for its 1 px edge) and calls this over it. Nothing is
@@ -1079,6 +1099,7 @@ fn draw_with_caret_shaped(
             focus_glow_round(p, r, radius, edge, hc);
         }
     }
+    let clip = p.clip(r);
     if let Some(icon) = field.icon
         && let Some(ir) = field.icon_rect(r)
     {
@@ -1116,18 +1137,9 @@ fn draw_with_caret_shaped(
         ..
     } = &mut *field;
     let caret = tf.draw_with_caret(p, area, face, TEXT, &colors, placeholder, focused, caret_on);
+    p.restore(clip);
     if let Some(message) = field.error.as_deref() {
-        let cy = r.bottom() + ERROR_H / 2.0;
-        p.icon(glyph::WARN, 12.0, r.x + 7.0, cy, ink);
-        p.text(
-            Face::Ui,
-            ERROR_TEXT,
-            r.x + 17.0,
-            cy,
-            message,
-            ink,
-            (r.w - 17.0).max(0.0),
-        );
+        draw_error(p, r, message, ink);
     }
     Some(caret)
 }

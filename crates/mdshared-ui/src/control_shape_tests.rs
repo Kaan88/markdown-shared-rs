@@ -942,6 +942,174 @@ fn a_narrow_dropdown_keeps_the_selected_dot_and_arrow_within_its_damage() {
     assert_eq!(pixel(&drawn, 37, 25), pal.pane);
 }
 
+const MULTILINE_ERROR: &str = "Invalid value\nUse a shorter value\nTry again";
+
+#[test]
+fn a_grid_of_control_contents_fits_the_reported_damage() {
+    let pal = LIGHT;
+    let mut gfx = fixed_gfx();
+    let mut escaped = Vec::new();
+    for shape in ControlShape::ALL {
+        for (scale, offset) in [(1.0, 0.0), (1.25, 0.4), (1.5, 0.4), (2.0, 0.4)] {
+            for (w, h) in [
+                (1.0, 1.0),
+                (10.0, 20.0),
+                (6.0, 50.0),
+                (17.0, 10.0),
+                (100.0, 4.0),
+                (100.0, 10.0),
+                (100.0, 32.0),
+                (150.0, 32.0),
+            ] {
+                let r = Rect::new(20.0 + offset, 15.0 + offset, w, h);
+                let bounds = shape.bounds(r);
+                let mut check = |damage, label, option, draw: &dyn Fn(&mut Painter)| {
+                    if !stays_within(&mut gfx, &pal, 180, 90, scale, damage, draw) {
+                        escaped.push(format!("{shape:?} at {scale}: {label} {w}x{h} ({option})"));
+                    }
+                };
+                for dot in [false, true] {
+                    let mut dropdown = Dropdown::new([(1, "Value")], 1);
+                    dropdown.set_dot(0, dot.then_some([220, 36, 120]));
+                    check(
+                        bounds,
+                        "drop-down",
+                        if dot { "dot" } else { "no dot" },
+                        &|p| {
+                            dropdown::draw_dropdown_shaped(
+                                p,
+                                &pal,
+                                r,
+                                &dropdown,
+                                dropdown::Look::default(),
+                                shape,
+                            );
+                        },
+                    );
+                }
+                for error in [false, true] {
+                    let message = if error { "multiline error" } else { "no error" };
+                    let make_number = || {
+                        let mut n = NumberField::new(0.0, 10.0, 1.0, 4.0);
+                        if error {
+                            n.set_error(MULTILINE_ERROR);
+                        }
+                        n
+                    };
+                    check(
+                        join(bounds, make_number().damage_rect(r).unwrap()),
+                        "number",
+                        message,
+                        &|p| {
+                            let look = number::Look {
+                                focused: true,
+                                hovered: number::Hit::Up,
+                                ..number::Look::default()
+                            };
+                            number::draw_shaped(p, &pal, r, &mut make_number(), look, true, shape);
+                        },
+                    );
+                    for (round, icon, label) in [
+                        (false, false, "field"),
+                        (false, true, "field with icon"),
+                        (true, false, "pill field"),
+                        (true, true, "pill field with icon"),
+                    ] {
+                        let make_field = || {
+                            let mut f = field_with("Value");
+                            if round {
+                                f = f.with_round_ends();
+                            }
+                            if icon {
+                                f = f.with_icon(crate::glyph::IMAGE);
+                            }
+                            if error {
+                                f.set_error(MULTILINE_ERROR);
+                            }
+                            f
+                        };
+                        check(
+                            join(bounds, make_field().damage_rect(r).unwrap()),
+                            label,
+                            message,
+                            &|p| {
+                                let look = field::Look {
+                                    focused: true,
+                                    hovered_clear: true,
+                                    ..field::Look::default()
+                                };
+                                field::draw_shaped(
+                                    p,
+                                    &pal,
+                                    r,
+                                    &mut make_field(),
+                                    look,
+                                    true,
+                                    shape,
+                                    false,
+                                );
+                            },
+                        );
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        escaped.is_empty(),
+        "drawing escaped the damage rectangle:\n{}",
+        escaped.join("\n")
+    );
+}
+
+#[test]
+fn clearing_multiline_errors_with_partial_damage_matches_a_clean_frame() {
+    let pal = LIGHT;
+    let r = Rect::new(20.0, 15.0, 150.0, 32.0);
+    let mut gfx = fixed_gfx();
+    let mut compare = |damage: Rect, draw: &mut dyn FnMut(&mut Painter, bool)| {
+        let page = Rect::new(0.0, 0.0, 180.0, 85.0);
+        let mut partial = Bitmap::new(180, 85);
+        let mut clean = Bitmap::new(180, 85);
+        {
+            let mut p = Painter::new(&mut partial, &mut gfx, 1.0);
+            p.fill(page, pal.pane);
+            draw(&mut p, false);
+            let (x0, y0, x1, y1) = device_out(damage, 1.0);
+            p.clip_to_dev(x0, y0, x1, y1);
+            p.fill(page, pal.pane);
+            draw(&mut p, true);
+        }
+        {
+            let mut p = Painter::new(&mut clean, &mut gfx, 1.0);
+            p.fill(page, pal.pane);
+            draw(&mut p, true);
+        }
+        partial.pixels == clean.pixels
+    };
+
+    let mut f = field_with("Value");
+    f.set_error(MULTILINE_ERROR);
+    let field_matches = compare(f.damage_rect(r).unwrap(), &mut |p, clear| {
+        if clear {
+            f.clear_error();
+        }
+        field::draw(p, &pal, r, &mut f, field::Look::default(), false);
+    });
+    let mut n = NumberField::new(0.0, 10.0, 1.0, 4.0);
+    n.set_error(MULTILINE_ERROR);
+    let number_matches = compare(n.damage_rect(r).unwrap(), &mut |p, clear| {
+        if clear {
+            n.clear_error();
+        }
+        number::draw(p, &pal, r, &mut n, number::Look::default(), false);
+    });
+    assert!(
+        field_matches && number_matches,
+        "cleared error matches clean frame: field={field_matches}, number={number_matches}"
+    );
+}
+
 #[test]
 fn a_switch_shadow_stays_within_the_bounds_at_a_sixteenth_scale() {
     let r = Rect::new(20.0, 15.0, TOGGLE_W, TOGGLE_H);

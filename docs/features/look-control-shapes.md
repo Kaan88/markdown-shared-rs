@@ -14,9 +14,10 @@ the controls' usual drawing. For drawable rectangles, the drop-down's, tick box'
 `number::draw_shaped` with `Standard`. Tests pin `Standard` against the plain functions pixel for
 pixel in light, dark and both high-contrast palettes at scales 1, 1.25, 1.5 and 2. A plain or
 shaped field leaves the clear button out of drawing and hit-testing when it is too short for
-the button or too narrow for the button, its end padding and any reserved trailing room. In a
-narrow closed drop-down, the contents are clipped to the box. The plain text box and number box
-are also pinned against frozen pixel hashes taken at `2ad01c4d`, before the shaped boxes.
+the button or too narrow for the button, its end padding and any reserved trailing room. Text
+boxes, number boxes and closed drop-downs clip their contents to the box. The frame and focus
+ring are drawn outside that clip. The plain text box and number box are also pinned against
+frozen pixel hashes taken at `2ad01c4d`, before the shaped boxes.
 The hashes cover eleven states (text box: normal,
 focused, disabled, error, placeholder, selection; number box: the same but the placeholder), the
 same four palettes and four scales, 176 hashes. Those are drawn with the repository's own test
@@ -89,7 +90,9 @@ rectangle itself, the standard controls keeping their own documented margins.
 
 That rectangle is the shape's part only. An application that redraws part of its window joins it
 with the control's own damage (`FramedField::damage_rect` or `NumberField::damage_rect`, which
-includes the error band). Save that whole joined rectangle for the next frame. When the control
+includes the error band). The band stays 18 logical px high regardless of the message. Its
+warning icon and the first line of the message are clipped to the band, so the field's height
+and damage can be computed without measuring text. Save that whole joined rectangle for the next frame. When the control
 moves, resizes or changes shape, request the union of the previous and current damage areas to
 erase the old drawing, including its error band. Tests draw each control whole and again clipped
 to the answered rectangle as the host clips a redraw (device px, rounded outwards). They cover
@@ -136,3 +139,11 @@ fixes. They compare a full draw with a draw clipped to the reported damage for a
 with its clear button hovered and a narrow drop-down with a selected colour dot. All 36
 control-shape tests passed, including the 176 frozen hashes. All four regenerated sheets were
 byte-identical to their round 3 counterparts and were inspected by the agent.
+
+## Round 5 verification
+
+On Windows, 522 of 1,536 comparisons in the repaint grid failed with the round 4
+drawing. Clearing a multiline error within its old damage also left stale pixels
+in both field types. Both tests pass with the clips in place. All 38 control-shape
+tests passed, including the 176 frozen hashes. The agent inspected the four
+regenerated sheets, which were byte-identical to the baseline.
