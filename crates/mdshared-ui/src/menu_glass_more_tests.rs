@@ -244,9 +244,17 @@ fn inks_on_either_side_of_the_fill_are_each_held_over_white_and_over_black() {
         let tint = Glass::DEFAULT.tint_on(&pal);
         if tint < 1.0 {
             frosted += 1;
-            for fill in ends(&pal, tint) {
-                assert!(contrast(pal.text, fill) >= TEXT_CONTRAST, "{pal:?}");
-                assert!(contrast(pal.muted, fill) >= HINT_CONTRAST, "{pal:?}");
+        }
+        for fill in ends(&pal, tint) {
+            for (ink, goal) in [
+                (pal.text, TEXT_CONTRAST),
+                (pal.muted, HINT_CONTRAST),
+                (pal.accent, HINT_CONTRAST),
+            ] {
+                assert!(
+                    contrast(ink, fill) >= goal.min(contrast(ink, pal.popup)),
+                    "{pal:?}"
+                );
             }
         }
     }
@@ -265,7 +273,60 @@ fn strongest(bmp: &Bitmap, scale: f32, band: Rect, fill: Rgb) -> f32 {
 }
 
 #[test]
-fn a_shortcut_text_on_glass_keeps_the_hints_contrast_over_the_worst_content() {
+fn enabled_row_inks_keep_their_contrast_on_plain_and_lit_glass() {
+    let scale = 3.0;
+    let mut failures = Vec::new();
+    for pal in [&LIGHT, &DARK] {
+        for ground in [[0; 3], [255; 3]] {
+            for lit in [false, true] {
+                let rows = vec![
+                    Item::new(1u8, "").hint("HHHH").into(),
+                    Item::new(2, "").two_line("HHHH"),
+                    Item::new(3, "").icon(glyph::RECENT).checked(true).into(),
+                ];
+                let mut m = Menu::new_marked(rows, 60.0, 60.0, false)
+                    .min_width(240.0)
+                    .submenu_rows([2])
+                    .with_look(frosted());
+                let mut bmp = Bitmap::new((W * scale) as u32, (H * scale) as u32);
+                let mut gfx = Gfx::new();
+                for index in 0..3 {
+                    if lit {
+                        m.highlight(index);
+                    }
+                    let mut p = Painter::new(&mut bmp, &mut gfx, scale);
+                    p.fill(AREA, ground);
+                    m.draw_in(&mut p, pal, AREA);
+                    let row = m.row_rect(index);
+                    let fill = at(p.bmp, scale, row.cx(), row.cy());
+                    let band = |dx, w| Rect::new(row.x + dx, row.y + 3.0, w, row.h - 6.0);
+                    let parts = match index {
+                        0 => vec![("shortcut", band(row.w - 75.0, 70.0), TEXT_CONTRAST)],
+                        1 => vec![("detail", band(35.0, 75.0), TEXT_CONTRAST)],
+                        _ => vec![
+                            ("check", band(8.0, 20.0), HINT_CONTRAST),
+                            ("icon", band(30.0, 20.0), HINT_CONTRAST),
+                            ("arrow", band(row.w - 20.0, 17.0), HINT_CONTRAST),
+                        ],
+                    };
+                    for (part, band, goal) in parts {
+                        let actual = strongest(p.bmp, scale, band, fill);
+                        if actual < goal {
+                            failures.push(format!(
+                                "{part}: {actual} < {goal}, dark {}, backdrop {ground:?}, lit {lit}",
+                                pal.dark,
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn a_disabled_shortcut_on_glass_keeps_the_palettes_faint_ink() {
     for (pal, ground) in [(&DARK, [255u8; 3]), (&LIGHT, [0u8; 3])] {
         let scale = 2.0;
         let rows = vec![Item::new(1u8, "").hint("HHHH"); 3];
@@ -278,9 +339,6 @@ fn a_shortcut_text_on_glass_keeps_the_hints_contrast_over_the_worst_content() {
         let row = m.row_rect(1);
         let fill = at(p.bmp, scale, row.x + 30.0, row.cy());
         let band = Rect::new(row.right() - 70.0, row.y + 4.0, 66.0, row.h - 8.0);
-        let most = strongest(p.bmp, scale, band, fill);
-        // The stems of the letters are whole pixels of the ink at this scale.
-        assert!(most >= HINT_CONTRAST * 0.93, "{most} on {}", pal.dark);
         // A greyed row's shortcut stays the palette's faint ink.
         let mut off = Menu::new(
             vec![Item::new(1u8, "").hint("HHHH").enabled(false); 3],

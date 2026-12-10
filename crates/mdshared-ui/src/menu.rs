@@ -1100,7 +1100,7 @@ impl<T: Clone> Menu<T> {
         if !glass {
             draw_card(p, pal, self.rect, &look);
         }
-        let lit_alpha = if glass { glass::LIT } else { 1.0 };
+        let lit_alpha = self.lit_alpha();
         let head = self.header_h();
         let body = Rect::new(
             self.rect.x,

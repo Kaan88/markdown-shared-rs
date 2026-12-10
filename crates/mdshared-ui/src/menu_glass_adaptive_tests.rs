@@ -86,8 +86,6 @@ fn over_the_worst_content_the_tint_is_the_floor_for_any_content() {
             assert_eq!(m.glass_tint(), Some(Glass::DEFAULT.tint), "{}", pal.dark);
         }
     }
-    assert!((Glass::least_tint(&DARK) - 0.8125).abs() < 0.004);
-    assert!((Glass::least_tint(&LIGHT) - 0.6914).abs() < 0.004);
 }
 
 #[test]
@@ -149,8 +147,7 @@ fn random_content(p: &mut Painter, rng: &mut Lcg, area: Rect) {
 
 #[test]
 fn every_protected_ink_keeps_its_floor_over_random_content_and_palettes() {
-    // Read from the frame as drawn: each pixel of the fill against `text`, `muted` and the
-    // shortcut ink, and each pixel inside the lit row against `text`.
+    // Read each pixel of the fill and of the lit row against every protected ink.
     let mut rng = Lcg(0x5EED_1234);
     let (mut frosted, mut lowered, mut raised, mut opaque) = (0, 0, 0, 0);
     for trial in 0..120 {
@@ -162,6 +159,7 @@ fn every_protected_ink_keeps_its_floor_over_random_content_and_palettes() {
             text: rng.rgb(),
             muted: rng.rgb(),
             faint: rng.rgb(),
+            accent: rng.rgb(),
             hover: rng.rgb(),
             popup: rng.rgb(),
             ..base
@@ -185,16 +183,22 @@ fn every_protected_ink_keeps_its_floor_over_random_content_and_palettes() {
         let tint = m.glass_tint().unwrap();
         if tint >= 1.0 {
             opaque += 1;
-            continue;
+        } else {
+            frosted += 1;
         }
-        frosted += 1;
         if tint < Glass::new(radius, least).tint_on(&pal) {
             lowered += 1;
         }
         if tint > least + 0.01 {
             raised += 1;
         }
-        let hint = m.hint_ink(&pal);
+        let inks = [
+            (pal.text, TEXT_CONTRAST),
+            (m.hint_ink(&pal), TEXT_CONTRAST),
+            (m.detail_ink(&pal), TEXT_CONTRAST),
+            (pal.muted, HINT_CONTRAST),
+            (pal.accent, HINT_CONTRAST),
+        ];
         let fill = m.rect().inset(10.0);
         let row = m.row_rect(2);
         // Clear of the lit row's rounded corners and its blended edge.
@@ -206,19 +210,15 @@ fn every_protected_ink_keeps_its_floor_over_random_content_and_palettes() {
                 continue;
             }
             let c = [d[2], d[1], d[0]];
-            if inside(&bmp, scale, i, lit) {
-                let k = contrast(pal.text, c);
-                assert!(k >= TEXT_CONTRAST, "trial {trial}: lit text {k} on {c:?}");
-            } else if !inside(&bmp, scale, i, near_lit) {
-                let k = contrast(pal.text, c);
-                assert!(
-                    k >= TEXT_CONTRAST,
-                    "trial {trial}: text {k} on {c:?} {pal:?}"
-                );
-                let k = contrast(pal.muted, c);
-                assert!(k >= HINT_CONTRAST, "trial {trial}: muted {k} on {c:?}");
-                let k = contrast(hint, c);
-                assert!(k >= HINT_CONTRAST, "trial {trial}: shortcut {k} on {c:?}");
+            if inside(&bmp, scale, i, lit) || !inside(&bmp, scale, i, near_lit) {
+                for (ink, goal) in inks {
+                    let need = goal.min(contrast(ink, pal.popup));
+                    let actual = contrast(ink, c);
+                    assert!(
+                        actual >= need,
+                        "trial {trial}: {ink:?} on {c:?}: {actual} < {need}"
+                    );
+                }
             }
             seen += 1;
         }
@@ -363,17 +363,35 @@ fn a_glass_held_for_any_content_keeps_the_floor_whatever_is_under_it() {
 }
 
 #[test]
-fn a_palette_that_cannot_reach_the_floor_on_its_own_fill_is_opaque_over_anything() {
-    let grey = Palette {
-        text: [120; 3],
-        popup: [128; 3],
+fn a_low_contrast_palette_keeps_its_opaque_fill_contrast_without_requiring_opacity() {
+    let pal = Palette {
+        text: [0; 3],
+        muted: [0; 3],
+        faint: [0; 3],
+        accent: [0; 3],
+        popup: [0x50; 3],
+        hover: [255; 3],
         ..LIGHT
     };
-    for ground in [grey.popup, [255; 3]] {
-        let m = measured(&grey, 1.0, Glass::DEFAULT, |p| p.fill(AREA, ground));
-        assert_eq!(m.glass_tint(), Some(1.0));
+    let glass = Glass::DEFAULT;
+    let goal = contrast(pal.text, pal.popup);
+    assert!(goal < TEXT_CONTRAST);
+    // The grey backdrop gives more contrast than the opaque fill and less than 4.5:1.
+    for (ground, expected) in [([255; 3], glass.tint), ([96; 3], glass.tint), ([0; 3], 1.0)] {
+        let mut m = menu(glassy(glass));
+        let bmp = scene(1.0, &pal, |p| {
+            p.fill(AREA, ground);
+            m.draw_in(p, &pal, AREA);
+        });
+        let row = m.row_rect(0);
+        let fill = at(&bmp, 1.0, row.right() - 6.0, row.cy());
+        let actual = contrast(pal.text, fill);
+        assert!(actual >= goal, "{fill:?} over {ground:?}");
+        if ground == [96; 3] {
+            assert!(actual < TEXT_CONTRAST, "{fill:?} over {ground:?}");
+        }
+        assert_eq!(m.glass_tint(), Some(expected), "over {ground:?}");
     }
-    assert_eq!(Glass::least_tint(&grey), 1.0);
 }
 
 /// The size of one panel of the sheet, in logical px.

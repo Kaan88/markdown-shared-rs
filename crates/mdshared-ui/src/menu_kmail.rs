@@ -577,7 +577,7 @@ impl<T: Clone> Menu<T> {
             return;
         }
         if self.hover != Some(index) {
-            p.rbox(r, self.look.hover_radius, pal.hover);
+            p.rbox_a(r, self.look.hover_radius, pal.hover, self.lit_alpha());
         }
         let h = (r.h - 20.0).max(12.0);
         p.rbox(
@@ -624,7 +624,13 @@ impl<T: Clone> Menu<T> {
                 (mix(pal.accent, pal.on_accent, 0.25), pal.on_accent)
             } else {
                 let t = if pal.dark { 0.14 } else { 0.08 };
-                let text = if item.enabled { pal.muted } else { pal.faint };
+                let text = if !item.enabled {
+                    pal.faint
+                } else if self.glass().is_some() {
+                    self.hint_ink(pal)
+                } else {
+                    pal.muted
+                };
                 (mix(pal.popup, pal.text, t), text)
             };
             p.rbox(pill, PILL_H / 2.0, fill);

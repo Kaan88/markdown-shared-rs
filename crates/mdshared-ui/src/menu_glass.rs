@@ -56,18 +56,14 @@
 //!
 //! # The text on it
 //!
-//! A tint lets the content's colours through, and with them the text's contrast would depend
-//! on what lies under the menu. So the tint asked for is a least: on each palette it is raised
-//! to [`Glass::least_tint`], the strength at which the palette's `text` still stands
-//! [`TEXT_CONTRAST`] to 1, and its `muted` (a submenu's arrow, a second line, a heading)
-//! [`HINT_CONTRAST`] to 1, from the fill over any content, each measured over white and over
-//! black. [`Glass::tint_on`] is the strength used. The shortcut texts, which an opaque menu
-//! writes in `faint`, are written on glass in an ink that keeps [`HINT_CONTRAST`] too
-//! ([`Glass::held_ink`]); the tint is not raised for them, and a greyed row keeps `faint`.
-//! Not held: the tick's `accent`, icons in their own colours, greyed rows. A palette that
-//! cannot reach the floor on its own `popup` gets the opaque fill and is no more readable for
-//! it. Over ordinary content, which is near the palette's own page colour, the contrasts are
-//! close to the opaque menu's.
+//! The menu raises the requested tint until its enabled labels, shortcut text and secondary
+//! text keep [`TEXT_CONTRAST`], and its muted icons, submenu arrows and accent marks keep
+//! [`HINT_CONTRAST`]. Each goal is capped at the ink's contrast against the opaque `popup`
+//! fill. The same goals apply through the row highlight, including during fades. A custom
+//! palette that falls short of a goal can still use a light tint over favourable content.
+//! Shortcut and secondary text can move toward `text` ([`Glass::held_ink`]). Disabled text and
+//! caller-supplied colors keep their own inks. A glass set to any-content mode uses
+//! [`Glass::tint_on`].
 //!
 //! Deliberately not here: the blur itself ([`crate::gfx::Blurred`]), a frosted card for other
 //! popups (flyouts, dialogs, tooltips), noise over the tint, a tint in another colour than the
@@ -87,13 +83,12 @@ pub const KEPT: f32 = 8.0;
 /// (WCAG's least for body text, the toolkit's rule in [`crate::cover`]).
 pub const TEXT_CONTRAST: f32 = 4.5;
 
-/// The contrast the palette's `muted` (shortcut texts, icons) keeps from a frosted fill
-/// whatever is under the menu: WCAG's least for large text and for the parts of a control.
+/// The contrast goal for muted icons, submenu arrows and accent marks on a frosted row.
+/// It is WCAG's minimum for non-text controls.
 pub const HINT_CONTRAST: f32 = 3.0;
 
-/// How much of the palette's `hover` the lit row of a frosted menu is, whatever the tint: the
-/// rest is the frosted fill under it, so the highlight reads as part of the glass and not as
-/// a card laid on it.
+/// The maximum share of the palette's `hover` blended over a frosted row. A custom palette
+/// can need a smaller share to keep the ink's contrast through the highlight.
 pub(crate) const LIT: f32 = 0.62;
 
 /// A frosted fill for a menu ([`Look::glass`]): the window's content under the menu, blurred
@@ -146,12 +141,9 @@ impl Glass {
         }
     }
 
-    /// This glass with its tint held for any content: raised to what the text needs over pure
-    /// white and over pure black whatever lies under the menu, so the tint is
-    /// [`tint_on`](Self::tint_on) on every copy and does not follow the content (0.69 on
-    /// [`LIGHT`](crate::theme::LIGHT) and 0.81 on [`DARK`](crate::theme::DARK) with the
-    /// default). For an application that wants the menu to look the same over everything; the
-    /// menu then reads as almost opaque over ordinary content. Nothing is measured.
+    /// This glass with its tint held for any content. Every copy uses
+    /// [`tint_on`](Self::tint_on), which covers both white and black without measuring the
+    /// capture. Use this for a consistent tint as the content changes.
     pub const fn any_content(self) -> Glass {
         Glass {
             floor: Floor::AnyContent,
@@ -208,27 +200,12 @@ impl Glass {
         [[255u8; 3], [0u8; 3]].map(|end| mix(end, pal.popup, tint))
     }
 
-    /// The least tint at which `pal`'s `text` stands [`TEXT_CONTRAST`] to 1 and its `muted`
-    /// [`HINT_CONTRAST`] to 1 from the frosted fill over any content, white or black, each ink
-    /// measured against both, and `text` [`TEXT_CONTRAST`] to 1 on the lit row too: the tint
-    /// of a glass held for [any content](Self::any_content), and the most a measured one
-    /// needs. 0.69 on [`LIGHT`](crate::theme::LIGHT) and 0.81 on
-    /// [`DARK`](crate::theme::DARK). It is found in steps of 1/256, each fill worked out as
-    /// the copy's pixels are, rounding included.
-    ///
-    /// 1, the opaque fill, for a palette whose colours do not reach those contrasts on its
-    /// own `popup`. That does not make such a palette readable: it only adds nothing to what
-    /// its opaque menu already lacks.
+    /// The least tint that keeps the row inks readable over any content, on both the plain
+    /// and lit row. The goal for each ink is capped at its contrast on `pal.popup`.
+    /// It is found in steps of 1/256 using the copy's rounding rules, and can reach 1 if
+    /// only the opaque fill holds the required contrasts over every backdrop.
     pub fn least_tint(pal: &Palette) -> f32 {
-        let fit = Fit::new(
-            pal,
-            &[
-                (pal.text, TEXT_CONTRAST, false),
-                (pal.muted, HINT_CONTRAST, false),
-                (pal.text, TEXT_CONTRAST, true),
-            ],
-        );
-        fit.least(&Spread::any(), 0, 256) as f32 / 256.0
+        Fit::new(pal).least(&Spread::any(), 0, 256) as f32 / 256.0
     }
 
     /// The tint a menu of this glass is drawn with on `pal` over the worst content: its own,
@@ -240,17 +217,14 @@ impl Glass {
         self.sane().tint.max(Glass::least_tint(pal))
     }
 
-    /// `ink`, one of `pal`'s quiet inks, as a frosted menu of this glass draws it on `pal`:
-    /// moved toward `text`, a sixteenth of the way at a time, until it stands
-    /// [`HINT_CONTRAST`] to 1 from the fill over any content at [`tint_on`](Self::tint_on);
-    /// `ink` itself when it already does, `text` when nothing less does. The tint is not
-    /// raised for it there; a measured glass holds the ink it gives over the content measured.
+    /// `ink` for enabled secondary or shortcut text, moved toward `text` a sixteenth at a time
+    /// until it keeps [`TEXT_CONTRAST`] on plain and lit rows at [`tint_on`](Self::tint_on).
+    /// The original ink is returned if it already holds. If no step meets the goal, the
+    /// menu uses `text` with its own capped contrast goal.
     pub fn held_ink(&self, pal: &Palette, ink: Rgb) -> Rgb {
-        let s = strength(self.tint_on(pal));
-        (0..16)
-            .map(|k| mix(ink, pal.text, k as f32 / 16.0))
-            .find(|c| Fit::new(pal, &[(*c, HINT_CONTRAST, false)]).holds(&Spread::any(), s))
-            .unwrap_or(pal.text)
+        let fit = Fit::new(pal);
+        let least = fit.least(&Spread::any(), 0, 256);
+        fit.held_text(pal, ink, least.max(strength(self.sane().tint)))
     }
 }
 
@@ -267,10 +241,22 @@ fn lum(c: Rgb) -> f32 {
     0.2126 * t[c[0] as usize] + 0.7152 * t[c[1] as usize] + 0.0722 * t[c[2] as usize]
 }
 
-/// The lit row's colour over `fill`: `hover` at [`LIT`], blended as the painter blends it.
-fn lit_over(fill: Rgb, hover: Rgb) -> Rgb {
-    let a = (LIT * 256.0) as u32;
+/// The lit row's colour over `fill`, blended in the painter's 256ths.
+fn lit_over(fill: Rgb, hover: Rgb, a: u32) -> Rgb {
     std::array::from_fn(|k| ((hover[k] as u32 * a + fill[k] as u32 * (256 - a)) >> 8) as u8)
+}
+
+/// The adverse channel bounds for an ink from the plain fill through the lit row. Each
+/// channel moves monotonically with highlight strength, including fades and rounded edges.
+fn row_ground(fill: Rgb, hover: Rgb, alpha: u32, dark: bool) -> f32 {
+    let lit = lit_over(fill, hover, alpha);
+    lum(std::array::from_fn(|k| {
+        if dark {
+            fill[k].min(lit[k])
+        } else {
+            fill[k].max(lit[k])
+        }
+    }))
 }
 
 /// One ink a frosted fill keeps readable.
@@ -280,8 +266,6 @@ struct Guard {
     lum: f32,
     /// The contrast it keeps.
     need: f32,
-    /// Whether it is written on the lit row, the highlight over the fill, and not on the fill.
-    lit: bool,
     /// Whether it is darker than its ground at full tint. Its worst is then where the
     /// content is darkest, and it keeps its contrast only while the ground stays lighter
     /// than it; a light ink the other way round.
@@ -289,14 +273,26 @@ struct Guard {
 }
 
 impl Guard {
+    /// The contrast goal, capped at what the palette gives on its opaque popup fill.
+    fn on_popup(ink: Rgb, goal: f32, popup: Rgb) -> Self {
+        let (lum, ground) = (lum(ink), lum(popup));
+        let opaque = (lum.max(ground) + 0.05) / (lum.min(ground) + 0.05);
+        Self {
+            lum,
+            need: goal.min(opaque),
+            dark: lum < ground,
+        }
+    }
+
     /// Whether the ink reads on a ground of luminance `ground`, on its own side of it.
     fn keeps(&self, ground: f32) -> bool {
         // The ratio as `cover::contrast` works it out, to the last bit.
-        if self.dark {
-            ground > self.lum && (ground + 0.05) / (self.lum + 0.05) >= self.need
-        } else {
-            ground < self.lum && (self.lum + 0.05) / (ground + 0.05) >= self.need
-        }
+        self.need <= 1.0
+            || if self.dark {
+                (ground + 0.05) / (self.lum + 0.05) >= self.need
+            } else {
+                (self.lum + 0.05) / (ground + 0.05) >= self.need
+            }
     }
 }
 
@@ -306,46 +302,61 @@ impl Guard {
 struct Fit {
     popup: Rgb,
     hover: Rgb,
+    lit_alpha: u32,
     guards: Vec<Guard>,
 }
 
 impl Fit {
-    /// The fit for `inks`: each a colour, the contrast it keeps, and whether it is written on
-    /// the lit row.
-    fn new(pal: &Palette, inks: &[(Rgb, f32, bool)]) -> Fit {
-        let ground = |lit: bool| {
-            lum(if lit {
-                lit_over(pal.popup, pal.hover)
-            } else {
-                pal.popup
+    /// The fill for standard labels, muted icons and arrows, and accent marks. A custom
+    /// hover that would weaken those inks even over the opaque popup gets a lighter touch.
+    fn new(pal: &Palette) -> Fit {
+        let guards = vec![
+            Guard::on_popup(pal.text, TEXT_CONTRAST, pal.popup),
+            Guard::on_popup(pal.muted, HINT_CONTRAST, pal.popup),
+            Guard::on_popup(pal.accent, HINT_CONTRAST, pal.popup),
+        ];
+        let lit_alpha = (0..=(LIT * 256.0) as u32)
+            .rev()
+            .find(|&a| {
+                guards
+                    .iter()
+                    .all(|g| g.keeps(row_ground(pal.popup, pal.hover, a, g.dark)))
             })
-        };
-        let guards = inks
-            .iter()
-            .map(|&(ink, need, lit)| Guard {
-                lum: lum(ink),
-                need,
-                lit,
-                dark: lum(ink) < ground(lit),
-            })
-            .collect();
+            .unwrap_or(0);
         Fit {
             popup: pal.popup,
             hover: pal.hover,
+            lit_alpha,
             guards,
         }
+    }
+
+    /// The closest sixteenth toward `text` that meets the text goal on both rows at the
+    /// any-content tint. Falling back to the label's ink keeps its capped goal.
+    fn held_text(&self, pal: &Palette, ink: Rgb, s: u32) -> Rgb {
+        let spread = Spread::any();
+        (0..16)
+            .map(|k| mix(ink, pal.text, k as f32 / 16.0))
+            .find(|&ink| {
+                let g = Guard::on_popup(ink, TEXT_CONTRAST, self.popup);
+                g.need == TEXT_CONTRAST && self.holds_inks(&spread, s, &[g])
+            })
+            .unwrap_or(pal.text)
     }
 
     /// Whether every ink keeps its contrast from every pixel of a copy of `spread` tinted at
     /// `s` 256ths: the dark inks over the darkest the copy can be, the light ones over the
     /// lightest, on the fill and on the lit row.
     fn holds(&self, spread: &Spread, s: u32) -> bool {
+        self.holds_inks(spread, s, &self.guards)
+    }
+
+    fn holds_inks(&self, spread: &Spread, s: u32, inks: &[Guard]) -> bool {
         let side = |dark: bool, corners: &[[u16; 3]]| {
-            let guards: Vec<&Guard> = self.guards.iter().filter(|g| g.dark == dark).collect();
-            if guards.is_empty() {
+            let guards = || inks.iter().filter(|g| g.dark == dark);
+            if guards().next().is_none() {
                 return true;
             }
-            let lit = guards.iter().any(|g| g.lit);
             corners.iter().all(|u| {
                 let fill: Rgb = std::array::from_fn(|k| {
                     if dark {
@@ -354,34 +365,22 @@ impl Fit {
                         tinted_high(u[k], self.popup[k], s)
                     }
                 });
-                let on_fill = lum(fill);
-                let on_lit = if lit {
-                    lum(lit_over(fill, self.hover))
-                } else {
-                    on_fill
-                };
-                guards
-                    .iter()
-                    .all(|g| g.keeps(if g.lit { on_lit } else { on_fill }))
+                let ground = row_ground(fill, self.hover, self.lit_alpha, dark);
+                guards().all(|g| g.keeps(ground))
             })
         };
         side(true, &spread.low) && side(false, &spread.high)
     }
 
     /// The least strength in 256ths, from `from` up to `to`, at which every ink holds over
-    /// `spread`: `from` when it holds there, and 256 (the opaque fill) when not even `to`
-    /// does. A search by halves whose upper end always holds, so the answer is one that was
-    /// tried and held.
+    /// `spread`. The upper end holds by construction, including at full tint where the
+    /// protected inks keep at least their capped contrast on the palette's popup.
     fn least(&self, spread: &Spread, from: u32, to: u32) -> u32 {
         let (from, to) = (from.min(256), to.clamp(from.min(256), 256));
         if self.holds(spread, from) {
             return from;
         }
-        let mut hi = if to < 256 && self.holds(spread, to) {
-            to
-        } else {
-            256
-        };
+        let mut hi = to;
         let mut lo = from + 1;
         while lo < hi {
             let mid = (lo + hi) / 2;
@@ -399,12 +398,13 @@ impl Fit {
 #[derive(Clone, Debug)]
 struct Fitted {
     /// The glass and the palette's colours it was worked out for: `popup`, `text`, `muted`,
-    /// `faint`, `hover`.
-    key: (Glass, [Rgb; 5]),
+    /// `faint`, `hover`, `accent`.
+    key: (Glass, [Rgb; 6]),
     /// The ink of the shortcut texts ([`Glass::held_ink`] of `faint`).
     hint: Rgb,
-    /// The inks the tint keeps readable: `text` on the fill and on the lit row, `muted`,
-    /// the shortcut ink.
+    /// The ink of secondary text, starting with `muted`.
+    detail: Rgb,
+    /// The inks the tint keeps readable on the fill and on the lit row.
     fit: Fit,
     /// The tint asked for, and the one over any content ([`Glass::tint_on`]).
     least: f32,
@@ -412,25 +412,32 @@ struct Fitted {
 }
 
 impl Fitted {
+    fn key(glass: Glass, pal: &Palette) -> (Glass, [Rgb; 6]) {
+        (
+            glass,
+            [
+                pal.popup, pal.text, pal.muted, pal.faint, pal.hover, pal.accent,
+            ],
+        )
+    }
+
     fn new(glass: Glass, pal: &Palette) -> Fitted {
-        let hint = glass.held_ink(pal, pal.faint);
+        let mut fit = Fit::new(pal);
+        let least = glass.sane().tint;
+        let most = least.max(fit.least(&Spread::any(), 0, 256) as f32 / 256.0);
+        let hint = fit.held_text(pal, pal.faint, strength(most));
+        let detail = fit.held_text(pal, pal.muted, strength(most));
+        for ink in [hint, detail] {
+            fit.guards
+                .push(Guard::on_popup(ink, TEXT_CONTRAST, pal.popup));
+        }
         Fitted {
-            key: (
-                glass,
-                [pal.popup, pal.text, pal.muted, pal.faint, pal.hover],
-            ),
+            key: Self::key(glass, pal),
             hint,
-            fit: Fit::new(
-                pal,
-                &[
-                    (pal.text, TEXT_CONTRAST, false),
-                    (pal.muted, HINT_CONTRAST, false),
-                    (hint, HINT_CONTRAST, false),
-                    (pal.text, TEXT_CONTRAST, true),
-                ],
-            ),
-            least: glass.sane().tint,
-            most: glass.tint_on(pal),
+            detail,
+            fit,
+            least,
+            most,
         }
     }
 
@@ -504,10 +511,7 @@ impl<T: Clone> Menu<T> {
             self.glass.fitted = None;
             return false;
         };
-        let key = (
-            glass,
-            [pal.popup, pal.text, pal.muted, pal.faint, pal.hover],
-        );
+        let key = Fitted::key(glass, pal);
         if self.glass.fitted.as_ref().is_none_or(|f| f.key != key) {
             // Other inks or another glass: the tint is worked out again, over a new copy.
             self.glass.fitted = Some(Box::new(Fitted::new(glass, pal)));
@@ -532,11 +536,10 @@ impl<T: Clone> Menu<T> {
         true
     }
 
-    /// The tint this frosted menu is drawn with, 0 to 1: the least that keeps its text, its
-    /// `muted` and its shortcut texts readable over the content it measured under it when it
-    /// took its blurred copy, and never less than its glass's `tint` (see the
-    /// [module](self)). It changes only when the menu takes a new copy, never between. `None`
-    /// for a menu that is not frosted or holds no copy yet.
+    /// The tint of the menu's current blurred copy, from 0 to 1. It is fitted to the copy's
+    /// content when measured, and uses [`Glass::tint_on`] when measurement is skipped.
+    /// It is at least the glass's requested tint and changes only when a copy is taken.
+    /// `None` for a menu without glass or without a copy yet.
     pub fn glass_tint(&self) -> Option<f32> {
         self.held_glass().map(Blurred::strength)
     }
@@ -581,6 +584,19 @@ impl<T: Clone> Menu<T> {
     /// to read on a frosted menu ([`Glass::held_ink`]). `faint` itself on an opaque menu.
     pub(crate) fn hint_ink(&self, pal: &Palette) -> Rgb {
         self.glass.fitted.as_ref().map_or(pal.faint, |f| f.hint)
+    }
+
+    /// The ink of enabled secondary text, including section headings.
+    pub(crate) fn detail_ink(&self, pal: &Palette) -> Rgb {
+        self.glass.fitted.as_ref().map_or(pal.muted, |f| f.detail)
+    }
+
+    /// How much of the palette's hover colour is drawn over the menu fill.
+    pub(crate) fn lit_alpha(&self) -> f32 {
+        self.glass
+            .fitted
+            .as_ref()
+            .map_or(1.0, |f| f.fit.lit_alpha as f32 / 256.0)
     }
 
     /// Tells this frosted submenu what the menus under it have drawn near it, now that they

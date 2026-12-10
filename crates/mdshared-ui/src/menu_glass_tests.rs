@@ -153,14 +153,12 @@ fn the_tint_is_raised_until_the_text_reads_over_the_worst_content() {
     for pal in [&LIGHT, &DARK] {
         let least = Glass::least_tint(pal);
         assert!((0.3..1.0).contains(&least), "{least}");
-        // At the least tint both contrasts hold; under its two steps to spare, one does not.
+        // The least tint holds every ink. One step down fails at least one guard.
         let fill = Glass::worst_fill(pal, least);
         assert!(contrast(pal.text, fill) >= TEXT_CONTRAST);
-        assert!(contrast(pal.muted, fill) >= HINT_CONTRAST);
-        let under = Glass::worst_fill(pal, least - 3.0 / 256.0);
-        assert!(
-            contrast(pal.text, under) < TEXT_CONTRAST || contrast(pal.muted, under) < HINT_CONTRAST
-        );
+        let fit = Fit::new(pal);
+        assert!(fit.holds(&Spread::any(), strength(least)));
+        assert!(!fit.holds(&Spread::any(), strength(least) - 1));
         // A weaker tint is raised to it; a stronger one is kept.
         assert_eq!(Glass::new(16.0, 0.0).tint_on(pal), least);
         assert_eq!(Glass::new(16.0, 0.95).tint_on(pal), 0.95);
@@ -169,9 +167,8 @@ fn the_tint_is_raised_until_the_text_reads_over_the_worst_content() {
             least.max(Glass::DEFAULT.tint)
         );
     }
-    assert!((Glass::least_tint(&LIGHT) - 0.6914).abs() < 0.004);
-    assert!((Glass::least_tint(&DARK) - 0.8125).abs() < 0.004);
-    // A palette that does not read on its own popup gets the opaque fill.
+    // A palette that just meets its capped contrast on its own popup may need the opaque
+    // fill when the content can be anything.
     let grey = Palette {
         text: [120; 3],
         popup: [128; 3],
@@ -195,13 +192,13 @@ fn the_tint_is_raised_until_the_text_reads_over_the_worst_content() {
         };
         let tint = Glass::DEFAULT.tint_on(&pal);
         let fill = Glass::worst_fill(&pal, tint);
-        if tint < 1.0 {
-            assert!(contrast(pal.text, fill) >= TEXT_CONTRAST, "{pal:?}");
-            assert!(contrast(pal.muted, fill) >= HINT_CONTRAST, "{pal:?}");
-            held += 1;
-        } else {
-            assert_eq!(fill, pal.popup);
+        for (ink, goal) in [(pal.text, TEXT_CONTRAST), (pal.muted, HINT_CONTRAST)] {
+            assert!(
+                contrast(ink, fill) >= goal.min(contrast(ink, pal.popup)),
+                "{pal:?}"
+            );
         }
+        held += usize::from(tint < 1.0);
     }
     assert!(held > 20, "some palettes can be frosted: {held}");
 }
@@ -232,7 +229,7 @@ fn over_the_worst_content_every_pixel_of_the_fill_keeps_the_texts_contrast() {
 }
 
 #[test]
-fn a_glass_of_tint_1_with_no_row_lit_is_the_opaque_menu_pixel_for_pixel() {
+fn a_glass_of_tint_1_with_only_plain_labels_matches_the_opaque_menu_when_unlit() {
     // The copy is then the palette's fill alone, so the card, its corners, its line, its
     // shadow and the rows on it are the opaque menu's, both shadows, both scales. Only the
     // lit row differs, which on any glass is the highlight at `LIT` over the fill.
@@ -243,13 +240,18 @@ fn a_glass_of_tint_1_with_no_row_lit_is_the_opaque_menu_pixel_for_pixel() {
                 plain.soft_shadow = soft;
                 let mut glass = plain;
                 glass.glass = Some(Glass::new(16.0, 1.0));
+                let labels = || items().into_iter().map(|item| item.hint("")).collect();
                 let draw = |look: Look| {
-                    let mut m = menu(look);
+                    let mut m = Menu::new(labels(), 150.0, 96.0, false)
+                        .with_look(look)
+                        .min_width(240.0);
                     scene(scale, pal, |p| m.draw_in(p, pal, AREA)).pixels
                 };
                 assert!(draw(glass) == draw(plain), "{} {scale} {soft}", pal.dark);
                 let lit = |look: Look| {
-                    let mut m = menu(look);
+                    let mut m = Menu::new(labels(), 150.0, 96.0, false)
+                        .with_look(look)
+                        .min_width(240.0);
                     m.highlight(1);
                     let bmp = scene(scale, pal, |p| m.draw_in(p, pal, AREA));
                     let row = m.row_rect(1);
@@ -654,12 +656,15 @@ fn a_frosted_tab_and_its_menu_are_one_surface_with_no_seam_and_one_copy() {
             // The tab's top line is the palette's.
             let top = (tab.y * scale).round() as usize;
             assert_eq!(dev(&bmp, x, top), pal.popup_line);
-            // With the tint alone the frosted join is the opaque join, pixel for pixel: the
-            // same shape, corner, curve and seam.
+            // With the tint alone the frosted join has the same shape, corner, curve and
+            // seam. Leave out shortcut text, which uses a different ink on glass.
             let mut flat = Look::ROUNDED;
             flat.glass = Some(Glass::new(16.0, 1.0));
             let draw = |look: Look| {
                 let (mut m, tab) = hung(look);
+                for item in &mut m.items {
+                    item.hint.clear();
+                }
                 let bmp = scene(scale, pal, |p| {
                     m.place_in(p, AREA);
                     m.draw_join_under(p, pal, tab);
