@@ -37,6 +37,7 @@ pub mod clicks;
 pub mod colour_picker;
 pub mod combo;
 pub mod commands;
+pub mod control_shape;
 pub mod controls;
 pub mod corners;
 pub mod cover;

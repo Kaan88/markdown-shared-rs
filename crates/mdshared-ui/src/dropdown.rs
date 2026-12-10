@@ -104,6 +104,7 @@
 //! ```
 
 use crate::anim::{Animator, AsId, Id, fluent};
+use crate::control_shape::{BoxPart, ControlShape, ControlState, effective, paint_box};
 use crate::focus::draw_ring;
 use crate::gfx::{Face, Painter, Rect, Rgb, mix};
 use crate::glyph;
@@ -683,7 +684,8 @@ pub struct Look {
 
 /// Draws the field in `r` (normally [`DROPDOWN_H`] high): a rounded box in the field colour
 /// with an edge, the chosen option's label at its left, cut short to leave room, and a down
-/// arrow at its right. An open drop-down draws with the hover look. The menu is drawn apart, by
+/// arrow at its right. The contents are clipped to the box. An open drop-down draws with the
+/// hover look. The menu is drawn apart, by
 /// [`draw_dropdown_menu`]. It draws only inside `r`, but for the focus ring, which lies three px
 /// outside it. A rectangle that is not finite or has no area draws nothing. It changes no state.
 pub fn draw_dropdown<T>(
@@ -712,6 +714,50 @@ pub fn draw_dropdown_animated<T>(
     let hot = (look.hovered || dropdown.is_open()) && !look.disabled;
     let t = anim.toggle(Id::new(id).with("hover"), hot, fluent::FADE);
     draw_at(p, pal, r, dropdown, look, t);
+}
+
+/// [`draw_dropdown`] in a [`ControlShape`]: the box (fill, edge, focus ring) is the shape's, in
+/// the shape's state: hovered is `look.hovered`, "in use" is the keyboard on it or its menu
+/// open. The label, the dot and the arrow are drawn as [`draw_dropdown`] draws them. Standard is
+/// [`draw_dropdown`], pixel for pixel; under high contrast every shape draws as Standard does.
+/// The shaped kinds change at once: there is no fade.
+pub fn draw_dropdown_shaped<T>(
+    p: &mut Painter,
+    pal: &Palette,
+    r: Rect,
+    dropdown: &Dropdown<T>,
+    look: Look,
+    shape: ControlShape,
+) {
+    let boxed = effective(shape, pal, false).box_style(
+        pal,
+        BoxPart::Dropdown,
+        ControlState {
+            hovered: look.hovered,
+            focused: look.focused || dropdown.is_open(),
+            disabled: look.disabled,
+        },
+    );
+    let Some(style) = boxed else {
+        return draw_dropdown(p, pal, r, dropdown, look);
+    };
+    if !usable(r) {
+        return;
+    }
+    paint_box(p, r, &style);
+    let (shown, ghost) = match (dropdown.has_choice(), dropdown.placeholder()) {
+        (false, Some(text)) => (text, true),
+        _ => (dropdown.selected_label(), false),
+    };
+    field_content(
+        p,
+        pal,
+        r,
+        shown,
+        look.disabled,
+        dropdown.selected_dot(),
+        ghost,
+    );
 }
 
 /// Draws the open menu inside `area` (the window, or the part of it the menu may use), over
@@ -826,16 +872,31 @@ fn field_in(
     ghost: bool,
 ) {
     p.frame(r, RADIUS, fill, edge);
+    field_content(p, pal, r, shown, off, dot, ghost);
+}
+
+/// The label, dot and arrow of the field in `r`, clipped to its box.
+fn field_content(
+    p: &mut Painter,
+    pal: &Palette,
+    r: Rect,
+    shown: &str,
+    off: bool,
+    dot: Option<Rgb>,
+    ghost: bool,
+) {
+    const LEFT_PAD: f32 = 11.0;
+    let clip = p.clip(r);
     // With a dot the text starts DOT_ROOM further right and has that much less room.
     let room = if dot.is_some() { DOT_ROOM } else { 0.0 };
     if let Some(c) = dot {
         // The menu's own dot, dimmed as it dims a disabled row's.
-        draw_dot(p, r.x + 11.0 + DOT_SIZE / 2.0, r.cy(), c, !off);
+        draw_dot(p, r.x + LEFT_PAD + DOT_SIZE / 2.0, r.cy(), c, !off);
     }
     p.text(
         Face::Ui,
         TEXT,
-        r.x + 11.0 + room,
+        r.x + LEFT_PAD + room,
         r.cy(),
         shown,
         if off {
@@ -849,6 +910,7 @@ fn field_in(
     );
     let arrow = if off { pal.faint } else { pal.muted };
     p.icon(glyph::DOWN, 10.0, r.right() - 15.0, r.cy(), arrow);
+    p.restore(clip);
 }
 
 /// A rectangle that can be drawn and hit: finite, with both sides positive.

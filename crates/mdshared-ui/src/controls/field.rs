@@ -25,12 +25,12 @@
 //! # The error band
 //!
 //! [`FramedField::height`] is [`HEIGHT`] while there is no message and [`HEIGHT`] + [`ERROR_H`]
-//! while there is one, and the message is drawn **outside** the box, in that band under it. A
+//! while there is one. The warning icon and the message on one line are clipped to that
+//! band under the box. A
 //! caller that lays out the rows below the field should therefore either use `field.height()`
 //! every frame (the rows below move when the message comes and goes, as WinUI's do) or always
 //! reserve `HEIGHT + ERROR_H` whether or not there is a message (nothing moves; the band is
-//! empty until an error fills it). Drawing with a rectangle shorter than `HEIGHT` still works;
-//! the message is not cut to `r`.
+//! empty until an error fills it). Drawing with a rectangle shorter than `HEIGHT` still works.
 //!
 //! # Input methods
 //!
@@ -96,6 +96,7 @@
 //! underline appears at once, as the default focus edge does.
 
 use crate::anim::{Animator, AsId};
+use crate::control_shape::{BoxPart, ControlShape, ControlState, Edge, effective, paint_box};
 use crate::gfx::{Face, Painter, Rect, Rgb, mix};
 use crate::glyph;
 use crate::infobar::DARK_ERROR_INK;
@@ -436,7 +437,7 @@ impl FramedField {
     }
 
     /// Sets the error message shown under the box. An error turns the frame the danger colour and
-    /// draws the message under it, in the band [`FramedField::height`] makes room for.
+    /// draws the message on one line in the band [`FramedField::height`] makes room for.
     pub fn set_error(&mut self, message: impl Into<String>) {
         self.error = Some(message.into());
     }
@@ -509,24 +510,21 @@ impl FramedField {
         }
     }
 
-    /// The clear button's square, or `None` while the field is empty (it is not drawn then). The
-    /// caller still leaves it out of its hits while the field is drawn disabled.
+    /// The clear button's square. An empty field or one too short for the button gives `None`.
+    /// The width must also hold the button, end padding and any reserved trailing room. Drawing
+    /// and hit-testing use this same square. The caller leaves it out of its hits while the
+    /// field is drawn disabled.
     pub fn clear_rect(&self, r: Rect) -> Option<Rect> {
-        (!self.field.is_empty()).then(|| {
-            Rect::new(
-                r.right() - self.end_pad(r) - self.trailing_room - CLEAR,
-                r.cy() - CLEAR / 2.0,
-                CLEAR,
-                CLEAR,
-            )
-        })
+        if self.field.is_empty() || !sane(r) || r.h < CLEAR {
+            return None;
+        }
+        let x = r.right() - self.end_pad(r) - self.trailing_room - CLEAR;
+        (x.is_finite() && x >= r.x).then_some(Rect::new(x, r.cy() - CLEAR / 2.0, CLEAR, CLEAR))
     }
 
     /// The band the error message is drawn in, under `r`, or `None` when there is no message.
     pub fn error_rect(&self, r: Rect) -> Option<Rect> {
-        self.error
-            .as_ref()
-            .map(|_| Rect::new(r.x, r.bottom(), r.w, ERROR_H))
+        self.error.as_ref().map(|_| error_band(r))
     }
 
     /// Everything [`draw`] can paint for a field in `r`: the box, and the error band under it
@@ -892,6 +890,56 @@ pub(crate) fn error_ink(pal: &Palette, high_contrast: bool) -> Rgb {
     }
 }
 
+/// The fixed-height band below a field's frame, in logical pixels.
+fn error_band(r: Rect) -> Rect {
+    Rect::new(r.x, r.bottom(), r.w, ERROR_H)
+}
+
+/// Joins the lines of an error with single spaces. Whitespace next to a break is part of the
+/// join. The spacing within each line is preserved, and a single line needs no copy.
+fn fold_error_lines(message: &str) -> Option<String> {
+    const BREAKS: [char; 7] = [
+        '\r', '\n', '\u{b}', '\u{c}', '\u{85}', '\u{2028}', '\u{2029}',
+    ];
+    let (first, rest) = message.split_once(BREAKS)?;
+    let mut folded = String::with_capacity(message.len());
+    folded.push_str(first.trim_end());
+    let mut lines = rest.split(BREAKS).peekable();
+    while let Some(line) = lines.next() {
+        let line = line.trim_start();
+        let line = if lines.peek().is_some() {
+            line.trim_end()
+        } else {
+            line
+        };
+        if !line.is_empty() {
+            if !folded.is_empty() {
+                folded.push(' ');
+            }
+            folded.push_str(line);
+        }
+    }
+    Some(folded)
+}
+
+/// Draws the warning icon and the error on one line, elided to the width of its reported band.
+pub(super) fn draw_error(p: &mut Painter, r: Rect, message: &str, ink: Rgb) {
+    let folded = fold_error_lines(message);
+    let band = error_band(r);
+    let clip = p.clip(band);
+    p.icon(glyph::WARN, 12.0, band.x + 7.0, band.cy(), ink);
+    p.text(
+        Face::Ui,
+        ERROR_TEXT,
+        band.x + 17.0,
+        band.cy(),
+        folded.as_deref().unwrap_or(message),
+        ink,
+        (band.w - 17.0).max(0.0),
+    );
+    p.restore(clip);
+}
+
 /// The focus mark of a framed box: a 2 px glow just inside the frame, in `edge` at a quarter of
 /// its strength, following the rounded corners. The caller draws the frame first (a focused box
 /// has the accent, or the error ink, for its 1 px edge) and calls this over it. Nothing is
@@ -951,6 +999,28 @@ pub fn draw(
     draw_with_caret(p, pal, r, field, look, caret_on);
 }
 
+/// [`draw`] in a [`ControlShape`]: the box (its fill, edge, bottom edge and focus ring) is the
+/// shape's, in the shape's state (`hovered` is the pointer over the box; `look.focused` is "in
+/// use"). The icon, clear button, text, caret and error message are drawn as [`draw`] draws
+/// them. [`ControlShape::Standard`] is [`draw`], pixel for pixel. The kinds have 4 px corners
+/// (a field built with round ends keeps its own); an error shows in the error ink as the edge,
+/// the bottom edge and the ring, whatever the shape; a field built
+/// [`FramedField::with_underline_edge`] has the shape's box instead of that edge. Under high
+/// contrast (the palette, or `look.high_contrast`) every shape draws as Standard does.
+#[allow(clippy::too_many_arguments)] // drawing call: a rectangle, the model, its style and shape
+pub fn draw_shaped(
+    p: &mut Painter,
+    pal: &Palette,
+    r: Rect,
+    field: &mut FramedField,
+    look: Look,
+    caret_on: bool,
+    shape: ControlShape,
+    hovered: bool,
+) {
+    draw_with_caret_shaped(p, pal, r, field, look, caret_on, shape, hovered);
+}
+
 /// Draws the frame and reports the text caret at the horizontal scroll used to draw it.
 pub(crate) fn draw_with_caret(
     p: &mut Painter,
@@ -959,6 +1029,30 @@ pub(crate) fn draw_with_caret(
     field: &mut FramedField,
     look: Look,
     caret_on: bool,
+) -> Option<Rect> {
+    draw_with_caret_shaped(
+        p,
+        pal,
+        r,
+        field,
+        look,
+        caret_on,
+        ControlShape::Standard,
+        false,
+    )
+}
+
+/// [`draw_with_caret`] in a [`ControlShape`]; Standard is it exactly.
+#[allow(clippy::too_many_arguments)] // drawing call: a rectangle, the model, its style and shape
+fn draw_with_caret_shaped(
+    p: &mut Painter,
+    pal: &Palette,
+    r: Rect,
+    field: &mut FramedField,
+    look: Look,
+    caret_on: bool,
+    shape: ControlShape,
+    hovered: bool,
 ) -> Option<Rect> {
     if !sane(r) {
         return None;
@@ -972,7 +1066,36 @@ pub(crate) fn draw_with_caret(
         crate::tokens::legible(mix(pal.line, pal.text, 0.3), pal.field, 3.0)
     };
     let radius = field.radius(r);
-    if field.underline_edge && !field.round_ends && !look.disabled && !error && !hc {
+    let boxed = effective(shape, pal, look.high_contrast).box_style(
+        pal,
+        BoxPart::Field,
+        ControlState {
+            hovered,
+            focused: look.focused,
+            disabled: look.disabled,
+        },
+    );
+    if let Some(mut style) = boxed {
+        if field.round_ends {
+            style.radius = radius;
+        }
+        if error && !look.disabled {
+            let width = style.edge.map_or(1.0, |e| e.width);
+            style.edge = Some(Edge {
+                color: ink,
+                alpha: 1.0,
+                width,
+            });
+            // The bottom edge and the ring keep their width and strength in the error ink.
+            style.underline = style.underline.map(|e| Edge {
+                color: ink,
+                alpha: 1.0,
+                ..e
+            });
+            style.ring = style.ring.map(|e| Edge { color: ink, ..e });
+        }
+        paint_box(p, r, &style);
+    } else if field.underline_edge && !field.round_ends && !look.disabled && !error && !hc {
         // The underline edge: a calm `line` frame, the contrast carried by the bottom alone.
         p.frame(r, RADIUS, pal.field, pal.line);
         let corner = RADIUS.min(r.w / 2.0);
@@ -1004,6 +1127,7 @@ pub(crate) fn draw_with_caret(
             focus_glow_round(p, r, radius, edge, hc);
         }
     }
+    let clip = p.clip(r);
     if let Some(icon) = field.icon
         && let Some(ir) = field.icon_rect(r)
     {
@@ -1041,18 +1165,9 @@ pub(crate) fn draw_with_caret(
         ..
     } = &mut *field;
     let caret = tf.draw_with_caret(p, area, face, TEXT, &colors, placeholder, focused, caret_on);
+    p.restore(clip);
     if let Some(message) = field.error.as_deref() {
-        let cy = r.bottom() + ERROR_H / 2.0;
-        p.icon(glyph::WARN, 12.0, r.x + 7.0, cy, ink);
-        p.text(
-            Face::Ui,
-            ERROR_TEXT,
-            r.x + 17.0,
-            cy,
-            message,
-            ink,
-            (r.w - 17.0).max(0.0),
-        );
+        draw_error(p, r, message, ink);
     }
     Some(caret)
 }
