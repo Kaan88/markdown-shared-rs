@@ -223,6 +223,19 @@ impl Front {
         self.px.get(i).map_or(0, |p| (p >> 24) as u8)
     }
 
+    /// What a commit has to show: `None` when nothing changed since the last picture was
+    /// shown, `Some(None)` when every pixel is transparent (show nothing), and otherwise the
+    /// extent's pixels. The front stays changed until [`shown`](Self::shown) is called, so a
+    /// commit that fails before it shows its picture leaves the work to the next one.
+    fn pending(&self) -> Option<Option<(DevRect, Box<[u32]>)>> {
+        self.dirty.then(|| self.extent_pixels())
+    }
+
+    /// The picture [`pending`](Self::pending) answered is on screen: the front is as shown.
+    fn shown(&mut self) {
+        self.dirty = false;
+    }
+
     /// The pixels of the extent, rows of its width: what one picture shows, and where.
     fn extent_pixels(&self) -> Option<(DevRect, Box<[u32]>)> {
         let e = self.extent?;
@@ -304,6 +317,28 @@ fn frame_of(r: (i32, i32, i32, i32), scale: f64, parent: &NSView) -> CGRect {
         parent.bounds().size.height - top - h
     };
     CGRect::new(CGPoint::new(x, y), CGSize::new(w, h))
+}
+
+/// The pixels of the rectangle `r` of a bitmap (BGRA bytes, rows of `stride` pixels), as
+/// premultiplied `0xAARRGGBB` words in rows of `stride`: from the rectangle's first pixel to
+/// its last and no further, so a small rectangle of a large bitmap copies only its own rows.
+/// `None` for a rectangle with no area, one wider than a row, or one that reaches past the
+/// bytes.
+fn rect_words(bytes: &[u8], r: DevRect, stride: usize) -> Option<Vec<u32>> {
+    let (words, _) = bytes.as_chunks::<4>();
+    if !(r.0 < r.2 && r.1 < r.3) || r.2 as usize > stride {
+        return None;
+    }
+    let (w, h) = ((r.2 - r.0) as usize, (r.3 - r.1) as usize);
+    let first = (r.1 as usize)
+        .checked_mul(stride)?
+        .checked_add(r.0 as usize)?;
+    let end = stride
+        .checked_mul(h - 1)?
+        .checked_add(w)?
+        .checked_add(first)?;
+    let rows = words.get(first..end)?;
+    Some(rows.iter().map(|b| u32::from_le_bytes(*b)).collect())
 }
 
 /// The scale of the window `view` is in: device px per point, 1 when it has none.
@@ -546,17 +581,10 @@ impl Compositor {
     /// As [`upload`](Self::upload), from a whole bitmap's BGRA bytes in rows of `stride`
     /// pixels: the rectangle `r` of it goes to the same rectangle of the front.
     pub(crate) fn upload_bytes(&self, r: DevRect, bytes: &[u8], stride: u32) -> Result<()> {
-        let (words, _) = bytes.as_chunks::<4>();
         let stride = stride as usize;
-        let first = r.1 as usize * stride + r.0 as usize;
-        if first > words.len() {
-            return Ok(());
+        if let Some(px) = rect_words(bytes, r, stride) {
+            self.front.borrow_mut().write(r, &px, stride);
         }
-        let px: Vec<u32> = words[first..]
-            .iter()
-            .map(|b| u32::from_le_bytes(*b))
-            .collect();
-        self.front.borrow_mut().write(r, &px, stride);
         Ok(())
     }
 
@@ -566,33 +594,38 @@ impl Compositor {
         Ok(())
     }
 
-    /// Shows the front's pixels as they now are: one picture of their extent, or nothing.
+    /// Shows the front's pixels as they now are: one picture of their extent, or nothing. The
+    /// front stays marked as changed until a picture of it is shown, so a commit that fails
+    /// (no picture could be made) is tried again by the next one.
     pub(crate) fn commit(&self) -> Result<()> {
         let scale = scale_of(&self.parent);
         let shown = {
             let mut front = self.front.borrow_mut();
             front.scale = scale;
-            if !front.dirty {
+            let Some(shown) = front.pending() else {
                 return Ok(());
-            }
-            front.dirty = false;
-            front.extent_pixels()
+            };
+            shown
         };
         let _t = Transaction::begin();
-        let Some((e, px)) = shown else {
-            self.image.setHidden(true);
-            // SAFETY: no contents is a valid value of `contents`.
-            unsafe { self.image.setContents(None) };
-            return Ok(());
-        };
-        let (w, h) = ((e.2 - e.0) as usize, (e.3 - e.1) as usize);
-        let image = picture(&self.space, w, h, px).ok_or_else(|| err("no picture"))?;
-        let r = (e.0 as i32, e.1 as i32, e.2 as i32, e.3 as i32);
-        self.image.setFrame(frame_of(r, scale, &self.parent));
-        self.image.setContentsScale(scale);
-        // SAFETY: a CGImage is a valid value of `contents`.
-        unsafe { self.image.setContents(Some(image.as_ref())) };
-        self.image.setHidden(false);
+        match shown {
+            None => {
+                self.image.setHidden(true);
+                // SAFETY: no contents is a valid value of `contents`.
+                unsafe { self.image.setContents(None) };
+            }
+            Some((e, px)) => {
+                let (w, h) = ((e.2 - e.0) as usize, (e.3 - e.1) as usize);
+                let image = picture(&self.space, w, h, px).ok_or_else(|| err("no picture"))?;
+                let r = (e.0 as i32, e.1 as i32, e.2 as i32, e.3 as i32);
+                self.image.setFrame(frame_of(r, scale, &self.parent));
+                self.image.setContentsScale(scale);
+                // SAFETY: a CGImage is a valid value of `contents`.
+                unsafe { self.image.setContents(Some(image.as_ref())) };
+                self.image.setHidden(false);
+            }
+        }
+        self.front.borrow_mut().shown();
         Ok(())
     }
 }
@@ -677,6 +710,54 @@ mod tests {
             (f64::INFINITY, 1.0),
         ] {
             assert_eq!(f.alpha(x, y), 0);
+        }
+    }
+
+    #[test]
+    fn a_change_stays_to_be_shown_until_a_picture_of_it_is_shown() {
+        let mut f = front(4, 4);
+        f.dirty = false;
+        assert!(f.pending().is_none());
+        f.write((1, 1, 2, 2), &[7], 1);
+        // A commit that fails reads what to show but never calls `shown`: the next one has
+        // the same work.
+        let first = f.pending().expect("a change");
+        assert_eq!(first, Some(((1, 1, 2, 2), vec![7].into_boxed_slice())));
+        assert_eq!(f.pending(), Some(first));
+        f.shown();
+        assert!(f.pending().is_none());
+        // A trim to nothing is a change too: an empty picture.
+        f.trim(&[]);
+        assert_eq!(f.pending(), Some(None));
+        f.shown();
+        assert!(f.pending().is_none());
+    }
+
+    #[test]
+    fn a_rectangle_s_words_are_its_rows_from_its_first_pixel_to_its_last() {
+        // A 4 by 3 bitmap whose every pixel's bytes are its index.
+        let bytes: Vec<u8> = (0..12u8).flat_map(|i| [i, 0, 0, 0]).collect();
+        let px = rect_words(&bytes, (1, 1, 3, 3), 4).expect("inside");
+        // Rows of the stride, from (1, 1) to (2, 2): no more than the rectangle reaches.
+        assert_eq!(px, [5, 6, 7, 8, 9, 10]);
+        let mut f = front(4, 3);
+        f.write((1, 1, 3, 3), &px, 4);
+        assert_eq!(
+            f.extent_pixels().expect("written").1.as_ref(),
+            &[5, 6, 9, 10]
+        );
+        // The last pixel of the bitmap is reached and not passed.
+        assert_eq!(rect_words(&bytes, (3, 2, 4, 3), 4), Some(vec![11]));
+        // No area, wider than a row, past the bytes, a stride of nothing: none.
+        for (r, stride) in [
+            ((1, 1, 1, 3), 4),
+            ((2, 2, 1, 3), 4),
+            ((0, 0, 5, 1), 4),
+            ((0, 2, 4, 4), 4),
+            ((0, 0, 1, 1), 0),
+            ((0, u32::MAX - 1, 1, u32::MAX), 4),
+        ] {
+            assert_eq!(rect_words(&bytes, r, stride), None, "{r:?} {stride}");
         }
     }
 
