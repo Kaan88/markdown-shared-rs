@@ -188,6 +188,9 @@ fn a_removal_that_fails_on_a_lost_device_makes_the_device_again() {
     assert_eq!(books.remove(a, Some(WINDOW)), Some(true));
     assert_eq!(count("make"), 1);
     assert!(books.target(b).is_ok());
+    // the first books go before `two` starts the stand-in's counts again, or what they keep
+    // would be counted off a fresh world when they drop at the end
+    drop(books);
     // With no window to make it on, the layers stay down.
     let (mut books, [a, b]) = two();
     world(|w| {
