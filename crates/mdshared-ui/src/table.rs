@@ -39,6 +39,7 @@ mod chooser;
 mod rows;
 
 pub use chooser::{ColumnChoice, HeaderRelease, MOVE_THRESHOLD, TitleMove, draw_header_move};
+#[cfg(test)]
 pub(crate) use rows::reading as rows_reading;
 pub use rows::{
     CHECK_COLUMN_W, MARK_INSET, MARK_W, RowState, Selection, check_box, check_column, check_hit,

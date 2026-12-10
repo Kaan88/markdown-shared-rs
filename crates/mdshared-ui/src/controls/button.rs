@@ -547,18 +547,17 @@ pub fn draw_feedback(
         ..look
     };
     let moved = feedback.begin(p, pal, r, RADIUS, Part::Button, accent, feel);
-    let (fill, ink) = draw_box(p, pal, moved, kind, rest);
-    let wash = feedback_wash(pal, kind, look, feedback, feel);
-    if let Some(w) = wash {
+    draw_box(p, pal, moved, kind, rest);
+    if let Some(w) = feedback_wash(pal, kind, look, feedback, feel) {
         p.rbox_a(moved, RADIUS, w.color, w.alpha);
     }
-    let ground = compose(fill.unwrap_or(pal.page), wash);
+    let (_, ink) = feedback_colors(pal, kind, look, feedback, feel);
     p.text_center(
         face(kind),
         TEXT,
         PressFeedback::layout(r, moved),
         label,
-        legible_ink(ink, ground),
+        ink,
     );
 }
 
