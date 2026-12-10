@@ -27,8 +27,9 @@ it always drew, by the same calls. `Glass` has two numbers:
 
 - `radius`: the blur's standard deviation in logical px, the number CSS's
   `backdrop-filter: blur()` takes, so a look made in a browser carries over. `DEFAULT` is 16.
-- `tint`: how much of the fill is the palette's `popup`, 0 to 1. `DEFAULT` is 0.72. It is a
-  least, see "The text on it".
+- `tint`: how much of the fill is the palette's `popup`, 0 to 1. `DEFAULT` is 0.40. It is a
+  least: the menu raises it as far as the content under it needs, see "The text on it".
+  `Glass::any_content()` holds it at the floor for any content instead.
 
 Under high contrast (`Menu::set_high_contrast`, and the cascade's and the strip's) the menu is
 the opaque one, whatever the look says.
@@ -110,13 +111,32 @@ pixel for pixel. A caller that uses the free functions with a frosted menu gets 
 A tint lets the content's colours through, so the text's contrast would depend on what lies
 under the menu. Two things hold it.
 
-**The tint asked for is a least.** On each palette it is raised to `Glass::least_tint(pal)`:
-the strength at which the palette's `text` keeps 4.5 to 1 (`menu::TEXT_CONTRAST`, the rule of
-`cover::contrast`) and its `muted` (a submenu's arrow, a row's second line, a heading) 3 to 1
-(`menu::HINT_CONTRAST`) whatever the content. Each ink is measured against both ends of what
-the fill can be, over white content and over black (`Glass::fill_range`), because an ink on
-the other side of `popup` from the text has its worst at the other end. `Glass::tint_on(pal)`
-is the strength used.
+**The tint is measured from the content.** When a menu takes its blurred copy
+(`Painter::blur_behind_fit`), it measures the copy's pixels before the tint: the worst of every
+pixel in the menu's rectangle, kept as two short lists of colours (the darkest and the lightest
+the content can be, bounded cell by cell, so nothing between two cells is missed; the lists
+stay under a few hundred colours after a blur). It then takes the lightest tint, from the
+glass's least (`tint`, 0.40 by default) up to the floor, at which every protected ink keeps its
+contrast over the worst pixel, against both ends as `Glass::fill_range` does for any content:
+`text` 4.5 to 1 (`menu::TEXT_CONTRAST`), `muted` and the shortcut ink 3 to 1
+(`menu::HINT_CONTRAST`), and `text` 4.5 to 1 on the lit row (`hover` at 0.62 over the fill).
+The search works in the copy's own arithmetic, rounding included, so the floor holds for every
+pixel under text, and tests read it back from the composed frame over random content and
+palettes. A palette that cannot reach the floor gets tint 1.
+
+The tint changes only when the copy is retaken (the menu opened or moved, the scale, the
+palette or `under_changed`), never on a frame that reuses it; a submenu measures its own copy,
+with its parent as drawn in it. `Menu::glass_tint()` says what was taken. The least is 0.40
+because the pictures (`target/specimen/menu-frosted-adaptive*.png`, from
+`frosted_adaptive_sheet`) show the content still reading as content there and the text at 9 to
+14 to 1 over a file list; lower, the menu stops looking like a menu over busy content.
+
+**The floor for any content.** `Glass::least_tint(pal)` is the strength at which the inks hold
+over white and over black, the most a measured tint is ever raised to, and the tint of a glass
+held with `Glass::any_content()` (the behaviour before the tint measured: the menu looks the same
+over everything and reads as almost opaque over ordinary content). 0.69 on `LIGHT`, 0.81 on
+`DARK` (0.72 and 0.82 before: the old search gave itself two steps more). `Glass::tint_on(pal)`
+is that floor or the glass's own tint when higher.
 
 **The shortcut texts get an ink of their own.** An opaque menu writes them in `faint`, which
 no reasonable tint holds (1.7 to 1.8 over the worst content at the tints above). On glass an
@@ -124,10 +144,10 @@ enabled row's shortcut is written in `Glass::held_ink(pal, pal.faint)`: `faint` 
 `text`, a sixteenth at a time, until it keeps 3 to 1 over any content. The tint is not raised
 for it. An opaque menu's pixels are unchanged, and a greyed row keeps `faint` everywhere.
 
-| Palette | least tint | tint used with `DEFAULT` | fill over the worst content | `text` | `muted` | shortcut ink | `accent` | `faint` (greyed rows) |
+| Palette | floor for any content | tint used with `any_content()` | fill over the worst content | `text` | `muted` | shortcut ink | `accent` | `faint` (greyed rows) |
 |---|---|---|---|---|---|---|---|---|
-| `LIGHT` | 0.70 | 0.72 | `#b5b5b5` | 8.4 | 3.3 | `#5d5d5d` 3.2 | 3.1 | 1.8 |
-| `DARK` | 0.82 | 0.82 | `#535353` | 6.2 | 3.1 | `#a7a7a7` 3.2 | 4.3 | 1.7 |
+| `LIGHT` | 0.69 | 0.69 | `#b5b5b5` | 8.4 | 3.3 | `#5d5d5d` 3.2 | 3.1 | 1.8 |
+| `DARK` | 0.81 | 0.81 | `#535353` | 6.2 | 3.1 | `#a7a7a7` 3.2 | 4.3 | 1.7 |
 | `LIGHT`, opaque menu | | | `#fcfcfc` | 16.8 | 6.5 | `faint` 3.6 | 6.2 | 3.6 |
 | `DARK`, opaque menu | | | `#2c2c2c` | 11.2 | 5.5 | `faint` 3.1 | 7.8 | 3.1 |
 
@@ -142,8 +162,13 @@ The numbers are contrast ratios against the fill. What is held and what is not:
 - A palette whose inks do not reach the floor on its own `popup` gets tint 1, the opaque
   fill. That makes it no more readable than its opaque menu is; it only adds nothing.
 
-Over ordinary content, which is near the page colour, every number is close to the opaque
-menu's. A stricter application sets a higher `tint`.
+The first two rows are the any-content floor; the default glass measures and is lighter wherever
+the content allows. Tints measured on the sheet (light, dark): file list 0.40, 0.40; saturated
+blocks 0.68, 0.81; mixed page 0.40, 0.75 (scale 1; 0.67 and 0.81 at 1.5). A stricter
+application sets a higher `tint` or `any_content()`.
+
+Cost of the measuring, 320 x 700 at radius 16, release: 0.0 to 0.3 ms on top of the copy's
+1.9 ms (scale 1) and 4.0 ms (1.5); frames that reuse the copy do none of it.
 
 The lit row is the palette's `hover` at 0.62 over the frosted fill, whatever the tint, so it
 reads as part of the glass; over the worst content `text` on it is 7.8 (dark) and 11.3

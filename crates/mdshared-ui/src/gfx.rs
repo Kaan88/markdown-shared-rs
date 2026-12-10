@@ -13,6 +13,7 @@ use std::rc::Rc;
 
 mod blurred;
 pub use blurred::{Blurred, MAX_BLUR};
+pub(crate) use blurred::{Spread, tinted_high, tinted_low};
 mod covered;
 mod fixed;
 mod hatch;

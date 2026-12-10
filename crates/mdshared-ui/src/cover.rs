@@ -42,15 +42,18 @@ const BLACK: Rgb = [0, 0, 0];
 /// The edge cases are the ends: black is 0, white is 1, and every colour between is between
 /// them. The value is never NaN for bytes.
 pub fn luminance(c: Rgb) -> f32 {
-    fn linear(v: u8) -> f32 {
-        let v = v as f32 / 255.0;
-        if v <= 0.04045 {
-            v / 12.92
-        } else {
-            ((v + 0.055) / 1.055).powf(2.4)
-        }
-    }
     0.2126 * linear(c[0]) + 0.7152 * linear(c[1]) + 0.0722 * linear(c[2])
+}
+
+/// A channel of an sRGB colour made linear (the sRGB curve), 0 to 1: the first step of
+/// [`luminance`], for a caller that keeps a table of it.
+pub(crate) fn linear(v: u8) -> f32 {
+    let v = v as f32 / 255.0;
+    if v <= 0.04045 {
+        v / 12.92
+    } else {
+        ((v + 0.055) / 1.055).powf(2.4)
+    }
 }
 
 /// How far apart two colours are for reading, from 1 for the same colour to 21 for white on

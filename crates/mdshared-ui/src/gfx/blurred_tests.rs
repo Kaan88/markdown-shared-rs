@@ -441,6 +441,166 @@ fn a_copy_serves_a_rectangle_it_holds_with_the_same_blur_tint_frame_and_scale() 
     assert!(!b.serves(&q, r, 12.0, [9; 3], 0.7));
 }
 
+#[test]
+fn a_copy_whose_strength_is_fitted_is_the_copy_made_at_that_strength() {
+    for scale in [1.0f32, 1.5] {
+        let mut bmp = busy((200.0 * scale) as u32, (160.0 * scale) as u32);
+        let mut gfx = Gfx::new();
+        let p = Painter::new(&mut bmp, &mut gfx, scale);
+        let r = Rect::new(30.0, 20.0, 120.0, 100.0);
+        for radius in [0.0f32, 2.0, 6.0, 16.0] {
+            for strength in [0.0f32, 0.4, 0.73, 1.0] {
+                let plain = p.blur_behind(r, radius, [40, 50, 60], strength);
+                let fitted = p.blur_behind_fit(r, radius, [40, 50, 60], |spread| {
+                    assert!(!spread.low.is_empty() && !spread.high.is_empty());
+                    strength
+                });
+                assert!(plain == fitted, "{scale} {radius} {strength}");
+                assert_eq!(fitted.strength(), strength);
+            }
+        }
+    }
+}
+
+/// Whether some colour of `corners`, tinted at `s` by `low` or `high`, is on the right side
+/// of `px` in every channel: no lighter than it for the least, no darker for the most.
+fn bounded(corners: &[[u16; 3]], tint: Rgb, s: u32, px: Rgb, least: bool) -> bool {
+    corners.iter().any(|u| {
+        (0..3).all(|k| {
+            if least {
+                tinted_low(u[k], tint[k], s) <= px[k]
+            } else {
+                tinted_high(u[k], tint[k], s) >= px[k]
+            }
+        })
+    })
+}
+
+#[test]
+fn the_spread_bounds_every_pixel_of_the_copy_at_every_strength() {
+    // Random frames of blocks, lines and see-through pixels, at several blurs and scales.
+    let mut seed = 0x1234_5678u32;
+    let mut next = || {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        seed >> 8
+    };
+    let mut pixels = 0usize;
+    for trial in 0..36 {
+        let scale = [1.0f32, 1.5, 2.0][trial % 3];
+        let radius = [0.0f32, 1.5, 3.0, 6.0, 13.0, 30.0][trial / 6 % 6];
+        let (w, h) = ((90.0 * scale) as u32, (70.0 * scale) as u32);
+        let colours: Vec<[u8; 4]> = (0..6)
+            .map(|_| {
+                let c = [next() as u8, next() as u8, next() as u8];
+                if next() % 4 == 0 {
+                    // See-through: premultiplied, the colour bytes at most the alpha.
+                    let a = (next() % 250) as u8;
+                    let pm = |v: u8| (v as u32 * a as u32 / 255) as u8;
+                    [pm(c[2]), pm(c[1]), pm(c[0]), a]
+                } else {
+                    [c[2], c[1], c[0], 255]
+                }
+            })
+            .collect();
+        let cut = (next() % 40 + 5, next() % 30 + 5, next() % 7 + 2);
+        let mut bmp = Bitmap::new(w, h);
+        for y in 0..h {
+            for x in 0..w {
+                let k = if (x / cut.2) % 5 == 0 {
+                    5
+                } else {
+                    ((x / cut.0 + 2 * (y / cut.1)) % 5) as usize
+                };
+                let o = ((y * w + x) * 4) as usize;
+                bmp.pixels[o..o + 4].copy_from_slice(&colours[k]);
+            }
+        }
+        let tint = [next() as u8, next() as u8, next() as u8];
+        let mut gfx = Gfx::new();
+        let p = Painter::new(&mut bmp, &mut gfx, scale);
+        let r = Rect::new(7.0, 5.0, 60.0, 50.0);
+        let mut spread = Spread::default();
+        for strength in [0.0f32, 0.3, 0.77, 1.0] {
+            let b = p.blur_behind_fit(r, radius, tint, |s| {
+                spread = s.clone();
+                strength
+            });
+            let s = (strength * 256.0).round() as u32;
+            for px in b.pixels.as_chunks::<4>().0 {
+                let px = [px[2], px[1], px[0]];
+                assert!(
+                    bounded(&spread.low, tint, s, px, true),
+                    "{trial} {px:?} low"
+                );
+                assert!(bounded(&spread.high, tint, s, px, false), "{trial} {px:?}");
+                pixels += 1;
+            }
+        }
+        assert!(spread.low.len() <= 4096 && spread.high.len() <= 4096);
+    }
+    assert!(pixels > 100_000, "{pixels}");
+}
+
+#[test]
+fn the_spread_of_one_colour_is_that_colour_within_its_bin_and_of_nothing_is_empty() {
+    let c = [200u8, 100, 50];
+    for scale in [1.0f32, 1.5] {
+        for radius in [0.0f32, 6.0, 16.0] {
+            let mut bmp = frame(120, 90, |_, _| c);
+            let mut gfx = Gfx::new();
+            let p = Painter::new(&mut bmp, &mut gfx, scale);
+            let mut spread = Spread::default();
+            p.blur_behind_fit(Rect::new(10.0, 10.0, 40.0, 30.0), radius, [0; 3], |s| {
+                spread = s.clone();
+                0.5
+            });
+            assert_eq!((spread.low.len(), spread.high.len()), (1, 1), "{radius}");
+            for k in 0..3 {
+                let want = c[k] as i32 * 16;
+                // A sixty-fourth of the range in red and green, a sixteenth of a level and
+                // the slack in blue.
+                let (lo, hi) = (spread.low[0][k] as i32, spread.high[0][k] as i32);
+                assert!(lo <= want && want - lo <= 66, "{k} {lo}");
+                assert!(hi >= want && hi - want <= 66, "{k} {hi}");
+            }
+        }
+    }
+    // White and black bound anything.
+    assert_eq!(Spread::any().low, vec![[4080; 3], [0; 3]]);
+    // Nothing of the frame under the rectangle: an empty spread, an empty copy, a sane
+    // strength.
+    let mut bmp = frame(40, 40, |_, _| c);
+    let mut gfx = Gfx::new();
+    let p = Painter::new(&mut bmp, &mut gfx, 1.0);
+    for (r, answer, want) in [
+        (Rect::new(100.0, 100.0, 10.0, 10.0), 0.3f32, 0.3f32),
+        (Rect::new(f32::NAN, 0.0, 10.0, 10.0), f32::NAN, 1.0),
+        (Rect::new(5.0, 5.0, 10.0, 10.0), 7.0, 1.0),
+        (Rect::new(5.0, 5.0, 10.0, 10.0), -2.0, 0.0),
+    ] {
+        let mut asked = None;
+        let b = p.blur_behind_fit(r, 8.0, [9; 3], |s| {
+            asked = Some(s.low.is_empty());
+            answer
+        });
+        assert_eq!(b.strength(), want);
+        assert_eq!(asked, Some(b.is_empty()));
+    }
+    // The tinted bounds at the ends: the tint alone at 256, the content alone at 0.
+    assert_eq!(
+        (tinted_low(4080, 30, 256), tinted_high(0, 30, 256)),
+        (30, 30)
+    );
+    assert_eq!(
+        (tinted_low(1600, 30, 0), tinted_high(1600, 30, 0)),
+        (100, 100)
+    );
+    assert_eq!(
+        (tinted_low(u16::MAX, 255, 999), tinted_high(u16::MAX, 0, 0)),
+        (255, 255)
+    );
+}
+
 /// What taking the copy and laying it down cost, for the feature note:
 /// `cargo test --release -p mdshared-ui blurred_cost -- --ignored --nocapture`. A 320 x 700
 /// menu's rectangle with the 8 px a menu keeps round it, over a busy frame, at scale 1 and
@@ -468,11 +628,19 @@ fn blurred_cost() {
             };
             let mut held = p.blur_behind(r.inset(-8.0), radius, [44; 3], 0.72);
             let take = timed(&mut || held = p.blur_behind(r.inset(-8.0), radius, [44; 3], 0.72));
+            let mut sizes = (0, 0);
+            let measured = timed(&mut || {
+                held = p.blur_behind_fit(r.inset(-8.0), radius, [44; 3], |s| {
+                    sizes = (s.low.len(), s.high.len());
+                    0.72
+                })
+            });
             let lay = timed(&mut || p.blurred_frame(&held, r, 8.0, [66; 3]));
             let flat = timed(&mut || p.frame(r, 8.0, [44; 3], [66; 3]));
             println!(
-                "scale {scale} radius {radius}: take {take:?}, lay down {lay:?}, \
-                 an opaque frame {flat:?} (least, middle of 200)"
+                "scale {scale} radius {radius}: take {take:?}, take and measure {measured:?} \
+                 (spread {sizes:?}), lay down {lay:?}, an opaque frame {flat:?} (least, middle \
+                 of 200)"
             );
         }
     }

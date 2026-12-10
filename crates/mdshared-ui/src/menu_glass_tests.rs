@@ -6,6 +6,7 @@
 //! open `target/specimen/menu-frosted.png` and `menu-frosted-150.png`.
 
 use super::*;
+use crate::cover::contrast;
 use crate::gfx::{Face, Gfx, rgb};
 use crate::keys::KeyName;
 use crate::menu::{Entrance, Item, join_over, join_under};
@@ -163,10 +164,13 @@ fn the_tint_is_raised_until_the_text_reads_over_the_worst_content() {
         // A weaker tint is raised to it; a stronger one is kept.
         assert_eq!(Glass::new(16.0, 0.0).tint_on(pal), least);
         assert_eq!(Glass::new(16.0, 0.95).tint_on(pal), 0.95);
-        assert_eq!(Glass::new(16.0, f32::NAN).tint_on(pal), least.max(0.72));
+        assert_eq!(
+            Glass::new(16.0, f32::NAN).tint_on(pal),
+            least.max(Glass::DEFAULT.tint)
+        );
     }
-    assert!((Glass::least_tint(&LIGHT) - 0.70).abs() < 0.005);
-    assert!((Glass::least_tint(&DARK) - 0.82).abs() < 0.005);
+    assert!((Glass::least_tint(&LIGHT) - 0.6914).abs() < 0.004);
+    assert!((Glass::least_tint(&DARK) - 0.8125).abs() < 0.004);
     // A palette that does not read on its own popup gets the opaque fill.
     let grey = Palette {
         text: [120; 3],
@@ -311,7 +315,8 @@ fn a_frosted_menu_shows_the_content_under_it_in_its_fill_and_is_the_opaque_one_o
             let over_block = at(&glass, scale, 300.0, r.y + 3.0);
             let red = over_block[0] as i32 - over_block[1] as i32;
             assert!(red >= 6, "{over_block:?} shows the block");
-            let tint = Glass::DEFAULT.tint_on(pal);
+            let tint = a.glass_tint().unwrap();
+            assert!(tint >= Glass::DEFAULT.tint && tint <= Glass::DEFAULT.tint_on(pal));
             for (got, popup) in over_block.iter().zip(pal.popup) {
                 let far = (*got as f32 - popup as f32).abs();
                 assert!(far <= 255.0 * (1.0 - tint) + 1.0, "{over_block:?}");
