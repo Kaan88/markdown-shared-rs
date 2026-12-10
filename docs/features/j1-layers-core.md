@@ -167,25 +167,54 @@ ground, came out at twice its weight in stepped bands (seen in the demo's dark m
 tooltip's shadow took a red box from 217 to 108, where the same shadow drawn over red gives
 about 170).
 
-Now the alpha is carried, not recovered. A painter that placed a slot is "layered"
-(`Painter::layered`): every blend that does not cover a pixel completely raises the pixel's
-fourth byte, `a + (1 - a) * old`, unless the pixel is opaque already or frosted chrome. The
-colour bytes are blended as anywhere else, so the frame is still the drawing over the ground
-and the present path is untouched. The upload computes `colour - (1 - alpha) * ground`, held
-to the alpha (`host::layers::lifted`).
+Now the alpha is carried, not recovered. Every painter the host makes for a window with
+layers is "layered" (`Painter::layered`; `host::layers::layer_painter`, while no backdrop key
+is in force), and so is a painter that placed a slot: every blend that does not cover a pixel
+completely raises the pixel's fourth byte, `a + (1 - a) * old`, unless the pixel is opaque
+already or frosted chrome. The colour bytes are the drawing over the ground, so the frame is
+still what the window shows and the present path is untouched. The upload computes
+`colour - (1 - alpha) * ground`, held to the alpha (`host::layers::lifted`).
+
+**One rule for every pixel of a layered painter.** Colour and alpha must not drift apart over
+blends laid on one another: the lift holds the light to 0 and to the alpha, so a colour that
+fell behind its alpha is cut. The plain blend cuts the colour down (`>> 8`) while the alpha is
+rounded; four black fills at 25/256 over a white slot gave colour 167 and alpha 85, which says
+the ground contributes 170, and the layer showed 170 where the frame held 167. Now a layered
+painter rounds colour and alpha to the nearest level in every flat blend (`span`, the path
+mask), and its ten-box shadow is one blend of the boxes' joint cover, worked out before
+anything is skipped (a faint shadow whose boxes each round to nothing alone was dropped whole).
+Both hold on every pixel of the painter, over a slot or beside it, opaque or not: were they
+used over a slot only, a shadow or a stack of translucent fills crossing the slot's edge over
+the same ground stepped there, by 3 to 4 levels on light grounds, 2 on the dark palette's pane
+and 6 on a near-black blue (`a_shadow_and_stacked_fills_cross_a_slot_s_edge_without_a_step`,
+which failed so; now at most 1 level, no pixel more). And they hold for the whole window, not
+for the painter that happened to place a slot: a frame or a damaged piece whose clip misses
+the slot would otherwise draw the old shadow next to the new one from an earlier frame.
 
 - **Where it is done.** `span` (fills, boxes, frames, gradients, columns, lines), the path
   mask (`fill_path`, `stroke_path`, `ring`, `arc`, hatches, dashes), the icon mask, the soft
   shadow, pictures (`image`, `blit_rgba`), `blit`, and text, which the painter now hands to
   the text engine in one place (`Painter::lay`) with the engine's over-chrome ink (new in
   `mdshared-text`: `draw_layout_clipped_tinted_over_chrome`). Snapshots and `fade` mix whole
-  pixels, alpha included, and needed no change.
-- **The audit** (`gfx/layered_tests.rs`). Each of the 47 drawing calls of the painter (public, and the crate-internal ones)
-  is drawn over a slot on a black and on a white ground, at scale 1 and 1.5. Every pixel must
-  have the same alpha on both, no colour above its alpha (the additive-glow signature), and
-  an alpha within one level of the cover the two grounds show. A second test reads the
-  painter's sources and fails for a public function that is neither driven nor named as
-  drawing nothing, and a third pins the engine's draws to `Painter::lay`.
+  pixels, alpha included: right for a fade in place over the same ground; not for
+  `slide_fade`, `push` or a page switch that moves pixels across a slot's edge, or for a
+  snapshot taken before a ground change, whose alpha belongs to another place or ground
+  (not tested; a stated limit).
+- **The audit** (`gfx/layered_tests.rs`). Each of the 47 drawing calls of the painter (public,
+  and the crate-internal ones) is drawn over a slot on a black and on a white ground, at scale
+  1 and 1.5. Every pixel must have the same alpha on both, no colour above its alpha (the
+  additive-glow signature), and an alpha within one level of the cover the two grounds show;
+  stacks of draws (fills, a shadow, text, a hover) within two. Three scans read every source
+  file of the crate from disk when they run, so a file added later is read too: every `pub`
+  function (any `pub(...)`, `const`, `unsafe`) of an `impl` block of the painter and every
+  function of a trait's `impl ... for Painter` must be driven or named as drawing nothing;
+  every function anywhere in the crate that takes `&mut Bitmap` must be named with the reason
+  it may write outside the rule (17: the snapshots of `anim::region` and `anim::page`, the
+  backdrop's `frost`, the host's frame, the slot itself, the terminal view's glyphs); and every
+  call of the text engine's drawing (`engine.draw_...`, however the lines break) must be in
+  `Painter::lay`, in `gfx/ink.rs`'s scratch bitmap or in the terminal view. Not seen by them: a
+  write through the painter's public `bmp` field, or into a slice of its pixels, by code that
+  holds a painter.
 - **Not covered by the audit:** drawing over a slot that does not go through the painter the
   slot was placed with: a second `Painter` made by hand on the same bitmap, a direct write to
   `Painter::bmp`, `mdshared_text::Bitmap`'s own `rrect`, `line` and `image`, the document
@@ -193,13 +222,34 @@ to the alpha (`host::layers::lifted`).
   pixels are fine when they write alpha 255; their blended pixels over open ground are lost.
   The widgets (`menu`, `overlay`, and the rest) draw through the painter; two of them, a menu
   and a dialog, are in the picture tests, the others were not each driven.
-- **The shadow.** Over a slot's open ground a shadow is one blend of the ten boxes' joint
-  cover, rounded once; on opaque pixels in the same painter it is the ten blends as before.
-  This is the reference the owner chose: the ideal shadow, not the ten truncating blends.
+- **The shadow.** In a window with layers a shadow is one blend of the ten boxes' joint
+  cover, rounded once, on every pixel. This is the reference the owner chose: the ideal
+  shadow, not the ten truncating blends. Its price is that the shadow of a window with layers
+  is not the shadow of the same window without them. Measured by `layers_weight_sheet` (a
+  menu, a tooltip and a dialog's card; the darkening summed over a band beside each, the
+  same at scale 1 and 1.5): on the light palette's pane `#f3f3f3` 116 to 118% of the old
+  weight (deepest pixel 23 levels against 20); on the dark palette's pane `#262626` 76 to 86%
+  (deepest 8 against 10 by a menu, 14 against 20 by a dialog, which draws its shadow twice);
+  on a near-black blue `#141a24` 55 to 62%. The old shadow takes about one level off a dark
+  channel per box whatever the channel's value, so on near-black grounds it was far heavier
+  than its alpha says (and bluer); the light one lost its alpha's fraction (0.010 cut to
+  2/256). The strength (`shadow_with`'s `k`) at which the new shadow of one box weighs what
+  the old one did at 1 (summed darkening below and beside the box, and its deepest pixel,
+  measured in steps of 0.05 to 0.25): about 0.82 on `#f3f3f3`, 1.25 on the dark pane
+  `#262626`, 1.5 on the dark page `#202020` and 1.75 on `#141a24`. No one strength matches
+  the old shadow, because its weight came from rounding, not from its alpha. So the rule was
+  switched, not matched; looked at side by side (`layers-weight-*.png`), the new shadow on
+  the light pane is a shade heavier, on the dark palette's pane a little lighter and clearly
+  there, and on `#141a24` faint: the old one was a near-black halo, the new one is the even
+  soft shadow the alpha says, and a menu there lifts off the page mostly by its border. Only
+  an application's own `shadow_with` calls can be drawn heavier today; the widgets' shadows
+  use strength 1, and `set_shadow_scale` is held to at most 1. Whether the widgets' shadow
+  should be heavier on near-black grounds in a window with layers is the owner's call.
 - **Text.** On a slot's open ground text and icons are laid with one coverage for the three
   channels, because the front surface has one alpha for a pixel. Measured with
   `layers_text_sheet` (two lines, 13 and 11 px, light and dark, scale 1 and 1.5): the ink's
-  weight on the slot is 100.0 to 100.1% of the same text beside the slot, and the coloured
+  weight on the slot is 100.0 to 100.1% of the same text beside the slot (asserted within 2%
+  by `text_on_a_slot_s_open_ground_weighs_what_it_weighs_beside_the_slot`), and the coloured
   fringe pixels go from about 1000 (1700 at scale 1.5) to none. So no change of weight, and
   a change of colour at the edges: enlarged four times the text beside the slot shows the
   red and blue fringes of the subpixel masks and the text on the slot is neutral grey. Text
@@ -209,17 +259,47 @@ to the alpha (`host::layers::lifted`).
   ring, a filled path, an icon and text, and a whole menu and dialog, over saturated red,
   white and a gradient under a dark ground and over near-black and a gradient under a light
   one, at scale 1 and 1.5: the layers' picture is within two levels of the same drawing made
-  straight over the content by a layered painter.
-- **Nothing else moves.** A painter with no slot runs the code it ran. Every specimen picture
-  the ignored tests write was rendered at `959ffc62` and at this change: 594 files, 590
-  identical, and the four that differ are the layers' own sheets (`layers-key-*`). The one
-  ignored test that fails, `gfx::italic_tests::upright_dump`, fails at `959ffc62` too.
+  straight over the content by a layered painter. That reference goes through the layered
+  painter on both sides, so it proves the lift and the composition, not the painter's rules.
+  An independent one: `stacked_draws_over_a_slot_are_what_straight_alpha_compositing_gives`
+  draws four stacks (four black fills at 25/256; fill, fill, shadow, text, hover; a scrim, a
+  menu's fill and two hover states; two light shadows, dark text and a hover) over five
+  grounds and checks each pixel where every draw covers fully (text with its own coverage)
+  against straight alpha compositing in floating point done in the test: the frame's colour
+  and alpha within 1.75 levels (1.50 measured; the painter before this pass was 2.77 off),
+  the layers' picture over content of five greys within 2.5 (2.30 measured; was 3.01), and
+  over content of the ground's colour the frame's own pixel within one level (no lift cut).
+- **Nothing else moves.** A painter that is not layered runs the code it ran, and a window
+  without layers makes none. `a_painter_with_no_slot_writes_every_byte_the_base_wrote` drives
+  every one of the 47 calls at scale 1 and 1.5 (and the three shadows at the shadow scale 0.6
+  too: 100 cases) over a bitmap whose fourth byte runs through 0, 77, the chrome's mark and 255,
+  and compares a hash of the whole BGRA buffer with the one `959ffc62` gave (Windows only: the
+  fonts are the system's). PNGs drop the fourth byte; this does not. Every specimen picture the
+  ignored tests write was rendered at `959ffc62` and at this change (every ignored test of
+  `mdshared-ui` with every feature, release): 594 files at `959ffc62`, 620 here, the 594 in
+  both compared by their decoded pixels, 590 identical; the four that differ are the layers'
+  own sheets (`layers-key-*`), and the 26 new ones are this change's sheets (`layers-edge-*`,
+  `layers-weight-*`, `layers-text-*`). The one ignored test that fails,
+  `gfx::italic_tests::upright_dump`, fails at `959ffc62` too.
+- **The painter's cost.** `gfx::layered_tests::painter_cost` (ignored, release, run alone)
+  times each of the 47 calls at scale 1.5, a painter not layered and a layered one; the same
+  measurement was run at `959ffc62`, three runs each, alternating, best of three per call. Not
+  layered (every window without layers): 2173 us for the 47 at `959ffc62`, 2186 here (+0.6%,
+  within the run-to-run spread). Layered: 3022 us, +39%, nearly all of it the ten-box shadow,
+  whose joint cover is worked out in floating point on every pixel: `shadow` 275 against 516
+  us, `shadow_under_frame` 209 against 318, `fade` (which draws a shadow) 445 against 669;
+  translucent boxes 10 to 20% more; the path mask, text, pictures and `blit_rgba` within the
+  spread. So a window with layers pays about a quarter of a millisecond more each time it
+  draws the shadow of a 110 x 70 box at scale 1.5, and more for a larger one.
 - **The opaque picture rule of `959ffc62`** (take the mark off inside noted rectangles) is
   gone: a picture raises the alpha like every other draw. Its limit stays in another form:
   it must be drawn by the painter the slot was placed with.
-- **A backdrop key together with layers** was not run before and is not supported now: the
-  slot's pixels reach the window with an alpha below 255, which a window with a backdrop
-  shows as light added to the backdrop wherever the layer's content is transparent.
+- **A backdrop key together with layers** is refused: while a backdrop key is in force
+  `Cx::place_layer` draws nothing, hides the layer and answers `LayerError::Backdrop`, and the
+  host's painters are not layered (the window draws as one without layers). The slot's pixels
+  would reach the window with an alpha below 255, which a window with a backdrop shows as
+  light added to the backdrop. Not run with a backdrop on screen; the refusal is read, not
+  driven by a test (`Cx` needs a window).
 
 ## Numbers
 
@@ -349,7 +429,33 @@ On the tree of the true-alpha change (`feat/layers-overlay-alpha`), same machine
   115 against 72. Each is one picture a frame with the two paths one step apart, in both
   directions. Earlier the same day `959ffc62` gave 0 on this machine; what changed on the
   machine is not known (other builds were running). So this change is not shown to make it
-  worse, and the claim "nearly in step" above rests on the earlier runs only.
+  worse, and the claim "nearly in step" above rests on the earlier runs only. Run again by the
+  coordinator with the display awake (eight runs of 600 frames each): `959ffc62` 3 of 4800,
+  `2e2ad269` 7 of 4800, under build load; within what these counts can tell apart. The
+  example now prints the capture's cadence and calls a run INVALID when no two pictures came
+  closer than one and a half refresh periods (a display asleep).
+
+After the review of `2e2ad269` (one blend rule for the whole window, the backdrop refusal),
+same machine, other builds running throughout:
+
+- the `mdshared-ui` lib suite with every feature and with the defaults, `mdshared-text`, the
+  `layers` example's tests and every ignored sheet (counts in the pull request's report; the
+  sheets in "Nothing else moves"); the four new tests of findings 1, 2 and 4 were run against
+  `2e2ad269` and failed there (stacks 2.77 levels off in colour, 3.01 shown over content; the
+  faint shadow's alpha 0 inside every box; the edge stepped by 4 levels on the light grounds,
+  2 on `#262626`, 6 on `#141a24`); here the stacks are 1.50 and 2.30 off and the edge at most
+  1 level, no pixel more;
+- `layers_edge_sheet` and `layers_weight_sheet` looked at by the agent: the four-times crops
+  across the slot's edge show no step, the difference panel is black; the weight sheets as
+  described under "The shadow";
+- `layers demo --shots`, five pictures looked at (the menu's shadow enlarged and
+  contrast-stretched over both slots and the gap): smooth, no bands, halos or steps;
+  `layers_off`: PASS;
+- `layers cost 1280x800`, this change against `2e2ad269`, two runs each, alternating: the
+  machine was loaded and one run of each was two to three times slower throughout; the
+  quiet runs give present alone 0.33 against 0.35 ms, the host's layer work for a clear
+  300 x 400 slot 0.043 against 0.050, under a scrim 0.19 against 0.30, 1200 x 900 under a
+  scrim 1.30 against 1.33. The host's layer work is the same code; no change is shown.
 
 Not run, not verified:
 
@@ -374,8 +480,8 @@ Not run, not verified:
   not observed.
 - **A picture over a slot on screen.** That an opaque picture takes the mark off is tested on
   the frame's bytes; no example draws a picture over a slot, so it was not seen composed.
-- **A backdrop together with layers** (`Cx::set_backdrop`): the whole-frame path is skipped
-  by design, and the slot's own pixels in the window are keyed by the chrome's key; not run.
+- **A backdrop together with layers** (`Cx::set_backdrop`): refused (`LayerError::Backdrop`);
+  not run.
 - `Painter::rbox_a_over_chrome` and `Painter::fade` over a slot: they look at the painter's
   backdrop key, which is not the slot's ground; not tried.
 - Overlapping slots, more than two layers at once, a minimized or hidden window with layers,
