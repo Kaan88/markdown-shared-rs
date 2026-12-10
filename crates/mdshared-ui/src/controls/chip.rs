@@ -6,6 +6,7 @@ use super::{ChoiceLook, button, plain, sane};
 use crate::gfx::{Face, Painter, Rect};
 use crate::glyph;
 use crate::keys::{KeyName, Mods};
+use crate::press_feedback::{Feel, Part, PressFeedback};
 use crate::theme::Palette;
 
 /// The logical height of a chip at its natural size.
@@ -169,6 +170,33 @@ pub fn draw(p: &mut Painter, pal: &Palette, r: Rect, chip: &Chip, look: ChoiceLo
         p.icon(glyph::CLOSE, 12.0, remove.cx(), remove.cy(), look.ink(pal));
     }
     p.restore(clip);
+}
+
+/// [`draw`] with a press feedback ([`PressFeedback`]) for the chip's body: `feel` is the body's
+/// hover and press (`look` still describes the remove button, as for [`draw`]).
+///
+/// With [`PressFeedback::Standard`] it is [`draw`], pixel for pixel, and `feel` is not read.
+/// With another kind the chip is drawn in the rectangle [`PressFeedback::begin`] answers for it
+/// (moved and scaled, shadow first) and the wash is laid over its pill. The remove button's
+/// own rectangle moves with the chip; its hit rectangle, from `r`, does not, which is under a
+/// pixel for a lift. A rectangle with a side that is not positive or not finite draws nothing.
+#[allow(clippy::too_many_arguments)] // the arguments of `draw`, the kind of feedback and its state
+pub fn draw_feedback(
+    p: &mut Painter,
+    pal: &Palette,
+    r: Rect,
+    chip: &Chip,
+    look: ChoiceLook,
+    feedback: PressFeedback,
+    feel: Feel,
+) {
+    if feedback.is_standard() || look.disabled || !sane(r) {
+        return draw(p, pal, r, chip, look);
+    }
+    let radius = r.h / 2.0;
+    let moved = feedback.begin(p, pal, r, radius, Part::Chip, false, feel);
+    draw(p, pal, moved, chip, look);
+    feedback.finish(p, pal, moved, moved.h / 2.0, Part::Chip, false, feel);
 }
 
 #[cfg(test)]

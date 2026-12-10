@@ -41,8 +41,8 @@ mod rows;
 pub use chooser::{ColumnChoice, HeaderRelease, MOVE_THRESHOLD, TitleMove, draw_header_move};
 pub use rows::{
     CHECK_COLUMN_W, MARK_INSET, MARK_W, RowState, Selection, check_box, check_column, check_hit,
-    draw_check, draw_check_in_row, draw_header_check, draw_row_fill, draw_row_fill_rounded,
-    header_check_hit, mark_rect,
+    draw_check, draw_check_in_row, draw_header_check, draw_row_fill, draw_row_fill_feedback,
+    draw_row_fill_rounded, header_check_hit, mark_rect,
 };
 
 use crate::gfx::{Face, Painter, Rect, mix};

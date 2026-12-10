@@ -26,6 +26,7 @@ use crate::anim::{Animator, AsId, Id, fluent};
 use crate::cover::contrast;
 use crate::gfx::{Face, Painter, Rect, Rgb, mix};
 use crate::keys::KeyName;
+use crate::press_feedback::{Part, PressFeedback};
 use crate::theme::Palette;
 use std::borrow::Cow;
 
@@ -464,6 +465,43 @@ pub fn draw_selector_animated(
         selected,
         hovered,
     )
+}
+
+/// [`draw_selector_animated`] with a press feedback ([`PressFeedback`]) for the options: the
+/// option under the pointer (`hovered`, held when `pressed`) is shown by `feedback`.
+///
+/// With [`PressFeedback::Standard`] it is [`draw_selector_animated`] and `pressed` is not read.
+/// With another kind the bar is drawn as that function draws it without a hover fill (the
+/// accent fill still slides), and each option is washed as the kind says, in its own animation
+/// named from `id`. The chosen option is accent-filled (washed in the label's colour, 16%
+/// hover and 26% pressed); the others are plain. An option does not move or cast a shadow: it is
+/// a fill inside the bar's frame, and moving it would only move its label. Returns the options'
+/// rectangles, as [`draw_selector`] does.
+#[allow(clippy::too_many_arguments)] // the arguments of `draw_selector_animated` and the press
+pub fn draw_selector_feedback(
+    p: &mut Painter,
+    pal: &Palette,
+    anim: &mut Animator,
+    id: impl AsId,
+    r: Rect,
+    labels: &[&str],
+    selected: Option<usize>,
+    hovered: Option<usize>,
+    pressed: bool,
+    feedback: PressFeedback,
+) -> Vec<Rect> {
+    if feedback.is_standard() {
+        return draw_selector_animated(p, pal, anim, id, r, labels, selected, hovered);
+    }
+    let id = Id::new(id);
+    let rects = draw_bar_animated(p, pal, anim, id, r, &plain(labels), selected, None);
+    for (k, seg) in rects.iter().enumerate() {
+        let over = hovered == Some(k);
+        let feel = feedback.feel(anim, id.with(("feedback", k)), over, over && pressed);
+        let fill = seg.inset(1.0);
+        feedback.finish(p, pal, fill, 5.0, Part::Tab, selected == Some(k), feel);
+    }
+    rects
 }
 
 /// The pixels both plain drawings make: a switch and a selector bar look the same.

@@ -136,6 +136,7 @@ requests adding different features do not touch the same lines.
 - [l21-field-edit-menu-damage.md](features/l21-field-edit-menu-damage.md): Damage for a field's edit menu
 - [l4-table-column-chooser.md](features/l4-table-column-chooser.md): A table's columns hidden, shown and moved by the user, with a header menu, a title drag and the settings line (`table`)
 - [l5-rename.md](features/l5-rename.md): Rename in place (`rename`)
+- [look-press-feedback.md](features/look-press-feedback.md): Press feedback: lift and sink, press-in, clear fade, faint (`press_feedback`)
 - [macos-guarded-identity.md](features/macos-guarded-identity.md): A guarded macOS update keeps a bundle that replaced its own (`updater::Guarded`)
 - [mdmix-bipolar-slider.md](features/mdmix-bipolar-slider.md): A slider filled from the middle of its track, and its bare track for a value not known (`slider::draw_bipolar`, `draw_bipolar_animated`, `draw_track`), from mdmix
 - [mdmix-glyphs.md](features/mdmix-glyphs.md): Seven glyphs from mdmix: `MUTED` (the speaker's twin), `MIC`, `MIXER`, `CHIP`, `WAVE`, `BULB`, `CHAIN`
@@ -242,6 +243,7 @@ requests adding different features do not touch the same lines.
 - [w17-single-local.md](features/w17-single-local.md): One instance with hand-over on macOS and Linux, through a lock file and a Unix domain socket (`single_local`)
 - [w8-accessibility.md](features/w8-accessibility.md): Accessibility for UI Automation (`a11y`)
 - [windows-file-identity.md](features/windows-file-identity.md): Windows file identity for filing note parts
+- [look-press-feedback.md](features/look-press-feedback.md): Press feedback: lift and sink, press-in, clear fade, faint (`press_feedback`)
 - [x10-page-switch-resize.md](features/x10-page-switch-resize.md): A page switch that survives a resize (`PageTransition`)
 - [x13-markdown-page-renderer.md](features/x13-markdown-page-renderer.md): The Markdown page renderer
 - [x3-tree-disclosure.md](features/x3-tree-disclosure.md): The tree's disclosure turns (`Painter::icon_rotated`, `glyph::draw_disclosure`)

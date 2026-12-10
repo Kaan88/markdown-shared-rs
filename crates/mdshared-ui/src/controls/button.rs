@@ -20,6 +20,7 @@ use crate::cursor::Cursor;
 use crate::focus::draw_ring;
 use crate::gfx::{Face, Painter, Path, Rect, Rgb, mix, rgb};
 use crate::keys::{KeyName, Mods};
+use crate::press_feedback::{Feel, Part, PressFeedback};
 use crate::theme::Palette;
 use crate::tokens::{HIGH_CONTRAST_DARK, HIGH_CONTRAST_LIGHT};
 
@@ -507,6 +508,42 @@ pub fn draw_corners(
         face(kind)
     };
     p.text_center(face, TEXT, r, label, ink);
+}
+
+/// [`draw`] with a press feedback ([`PressFeedback`]): the hover and press of `feel` are shown
+/// by `feedback` instead of by `look`'s `hovered` and `pressed` fills.
+///
+/// With [`PressFeedback::Standard`] it is [`draw`], pixel for pixel, and `feel` is not read.
+/// With another kind the button is drawn at rest (its `open`, `focused`, `default` and
+/// `disabled` marks as `look` gives them), in the rectangle [`PressFeedback::begin`] answers for
+/// it (moved and scaled, with its shadow drawn first), and the wash is laid over it, label
+/// included. A primary button counts as accent-filled (washed in its label's colour, shadowed
+/// in the accent); the other kinds are washed as plain controls. A disabled button shows no
+/// feedback, as it shows no hover. The box is scaled and the label is centred in it at its own
+/// size. A rectangle with a side that is not positive or not finite draws nothing.
+#[allow(clippy::too_many_arguments)] // the arguments of `draw`, the kind of feedback and its state
+pub fn draw_feedback(
+    p: &mut Painter,
+    pal: &Palette,
+    r: Rect,
+    label: &str,
+    kind: Kind,
+    look: Look,
+    feedback: PressFeedback,
+    feel: Feel,
+) {
+    if feedback.is_standard() || look.disabled || !sane(r) {
+        return draw(p, pal, r, label, kind, look);
+    }
+    let accent = kind == Kind::Primary;
+    let rest = Look {
+        hovered: false,
+        pressed: false,
+        ..look
+    };
+    let moved = feedback.begin(p, pal, r, RADIUS, Part::Button, accent, feel);
+    draw(p, pal, moved, label, kind, rest);
+    feedback.finish(p, pal, moved, RADIUS, Part::Button, accent, feel);
 }
 
 /// The size of a leading icon, in logical px.
