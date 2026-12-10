@@ -43,8 +43,8 @@ not read at all.
 
 The menu takes a new copy by itself when it moved or grew past what the copy holds (8 px round
 the menu, `menu::KEPT`, so an entrance that slides the menu 6 px uses one copy), when the
-frame's size or scale changed, and when the palette's `popup` or the glass changed (a theme
-switch).
+frame's size or scale changes, or when the glass or one of the palette colours used in the
+contrast fit changes.
 
 What it cannot know is that the content under it changed while it stayed open. The
 application says so, the way it passes any other event to a model:
@@ -108,72 +108,39 @@ pixel for pixel. A caller that uses the free functions with a frosted menu gets 
 
 ## The text on it
 
-A tint lets the content's colours through, so the text's contrast would depend on what lies
-under the menu. Two things hold it.
+The menu measures the blurred copy before tinting it and chooses a tint between the requested
+minimum and the tint for any content. Each pixel is bounded by the blur cells it draws from,
+including rounding. The fit uses the adverse bound for each ink. Enabled labels, shortcuts,
+secondary text and headings target 4.5:1. Muted icons and arrows and accent marks target
+3:1. These goals apply on plain rows, lit rows and during the highlight fade.
 
-**The tint is measured from the content.** When a menu takes its blurred copy
-(`Painter::blur_behind_fit`), it measures the copy's pixels before the tint: the worst of every
-pixel in the menu's rectangle, kept as two short lists of colours (the darkest and the lightest
-the content can be, bounded cell by cell, so nothing between two cells is missed; the lists
-stay under a few hundred colours after a blur). It then takes the lightest tint, from the
-glass's least (`tint`, 0.40 by default) up to the floor, at which every protected ink keeps its
-contrast over the worst pixel, against both ends as `Glass::fill_range` does for any content:
-`text` 4.5 to 1 (`menu::TEXT_CONTRAST`), `muted` and the shortcut ink 3 to 1
-(`menu::HINT_CONTRAST`), and `text` 4.5 to 1 on the lit row (`hover` at 0.62 over the fill).
-The search works in the copy's own arithmetic, rounding included, so the floor holds for every
-pixel under text, and tests read it back from the composed frame over random content and
-palettes. A palette that cannot reach the floor gets tint 1.
+Each ink's goal is capped at its contrast against the opaque `popup`. With black text,
+`popup = #505050` and a white highlight, the solid fill gives about 2.60:1. Over white
+content the menu accepts the requested tint of 0.40. Over black it needs full tint to reach
+the capped goal. Custom hover colours can be blended at less than the usual 0.62 when they
+would reduce an ink's contrast even at full tint.
 
-The tint changes only when the copy is retaken (the menu opened or moved, the scale, the
-palette or `under_changed`), never on a frame that reuses it; a submenu measures its own copy,
-with its parent as drawn in it. `Menu::glass_tint()` says what was taken. The least is 0.40
-because the pictures (`target/specimen/menu-frosted-adaptive*.png`, from
-`frosted_adaptive_sheet`) show the content still reading as content there and the text at 9 to
-14 to 1 over a file list; lower, the menu stops looking like a menu over busy content.
+Enabled shortcut and secondary text can move from `faint` and `muted` toward `text` in
+sixteenths, so they can reach their goal without raising the tint for icons. Disabled text
+and caller-supplied inks keep their colours. The same inks are used across both row states.
 
-**The floor for any content.** `Glass::least_tint(pal)` is the strength at which the inks hold
-over white and over black, the most a measured tint is ever raised to, and the tint of a glass
-held with `Glass::any_content()` (the behaviour before the tint measured: the menu looks the same
-over everything and reads as almost opaque over ordinary content). 0.69 on `LIGHT`, 0.81 on
-`DARK` (0.72 and 0.82 before: the old search gave itself two steps more). `Glass::tint_on(pal)`
-is that floor or the glass's own tint when higher.
+`Glass::least_tint(pal)` fits against white and black using the same rounding as a real
+capture. `Glass::tint_on(pal)` also respects the glass's requested minimum. The menu uses
+this tint for `Glass::any_content()` or when measuring would visit more than **262,144 blur
+cells**. The cap is on the cells that contribute to the copy, including cells used to
+interpolate its edges. It bounds measurement scratch space at 1.5 MiB for those cells, plus
+the small colour tables and index lists. The blur and final pixel copy still run.
 
-**The shortcut texts get an ink of their own.** An opaque menu writes them in `faint`, which
-no reasonable tint holds (1.7 to 1.8 over the worst content at the tints above). On glass an
-enabled row's shortcut is written in `Glass::held_ink(pal, pal.faint)`: `faint` moved toward
-`text`, a sixteenth at a time, until it keeps 3 to 1 over any content. The tint is not raised
-for it. An opaque menu's pixels are unchanged, and a greyed row keeps `faint` everywhere.
+A 3840 × 2160 full-window capture at the default radius uses 962 × 542 contributing cells
+(521,404), so it uses the any-content tint. With no downsampling the same capture has
+8,294,400 cells. At the default radius, a square 2040 × 2040 device-pixel capture fits
+exactly at the limit. A 2044 × 2044 capture exceeds it.
 
-| Palette | floor for any content | tint used with `any_content()` | fill over the worst content | `text` | `muted` | shortcut ink | `accent` | `faint` (greyed rows) |
-|---|---|---|---|---|---|---|---|---|
-| `LIGHT` | 0.69 | 0.69 | `#b5b5b5` | 8.4 | 3.3 | `#5d5d5d` 3.2 | 3.1 | 1.8 |
-| `DARK` | 0.81 | 0.81 | `#535353` | 6.2 | 3.1 | `#a7a7a7` 3.2 | 4.3 | 1.7 |
-| `LIGHT`, opaque menu | | | `#fcfcfc` | 16.8 | 6.5 | `faint` 3.6 | 6.2 | 3.6 |
-| `DARK`, opaque menu | | | `#2c2c2c` | 11.2 | 5.5 | `faint` 3.1 | 7.8 | 3.1 |
-
-The numbers are contrast ratios against the fill. What is held and what is not:
-
-- `text` is at or above 4.5 whatever is under the menu, on the fill and on the lit row; tests
-  check both pixel by pixel over white and over black.
-- `muted` and the shortcut ink are held to 3, not to 4.5. The opaque menu has `muted` at 5.5
-  to 6.5, so over content far from the page colour they read worse than there.
-- The tick's `accent`, icons drawn in their own colours and the greyed rows' `faint` are not
-  held at all.
-- A palette whose inks do not reach the floor on its own `popup` gets tint 1, the opaque
-  fill. That makes it no more readable than its opaque menu is; it only adds nothing.
-
-The first two rows are the any-content floor; the default glass measures and is lighter wherever
-the content allows. Tints measured on the sheet (light, dark): file list 0.40, 0.40; saturated
-blocks 0.68, 0.81; mixed page 0.40, 0.75 (scale 1; 0.67 and 0.81 at 1.5). A stricter
-application sets a higher `tint` or `any_content()`.
-
-Cost of the measuring, 320 x 700 at radius 16, release: 0.0 to 0.3 ms on top of the copy's
-1.9 ms (scale 1) and 4.0 ms (1.5); frames that reuse the copy do none of it.
-
-The lit row is the palette's `hover` at 0.62 over the frosted fill, whatever the tint, so it
-reads as part of the glass; over the worst content `text` on it is 7.8 (dark) and 11.3
-(light). A glass of tint 1 is therefore the opaque menu pixel for pixel only while no row is
-lit.
+The tint is picked only when a copy is taken. `Menu::glass_tint()` reports that value.
+`frosted_adaptive_sheet` writes the comparisons to `target/specimen/menu-frosted-adaptive*.png`.
+The stock any-content tints are 0.711 for `LIGHT` and 0.8125 for `DARK`. At scale 1, the
+measured tints (light, dark) are (0.40, 0.40) for the file list, (0.70, 0.81) for saturated
+blocks, and (0.42, 0.75) for the mixed page.
 
 ## The blur (`gfx::Blurred`)
 
@@ -202,9 +169,9 @@ not known. The copy is always opaque, so the rows are drawn on it by the ordinar
 
 ## Cost
 
-Measured in release on the developer's Windows PC, on the calling thread (the UI thread in an
-application), each test run alone with `--test-threads 1`; the middle of 200 runs, the least
-within 6 % of it.
+These measurements are from the initial implementation in release on the developer's Windows
+PC. Each test ran on the calling thread (the UI thread in an application) with
+`--test-threads 1`, and the numbers are the middle of 200 runs.
 
 The copy alone, `cargo test --release -p mdshared-ui blurred_cost -- --ignored --nocapture`:
 a 320 x 700 menu's rectangle with the 8 px kept round it, over a 1280 x 800 frame of hard
@@ -242,12 +209,19 @@ and runs none of this, and a closed menu's copy goes with the menu.
 
 - Tests: `gfx/blurred_tests.rs` (the blur against a directly computed Gaussian, the scale,
   the edges, alpha, nonsense, laying down against `rbox` and `frame` pixel for pixel) and
-  `menu_glass_tests.rs` (a glass of tint 1 with no row lit is the opaque menu pixel for pixel;
-  high contrast; one copy for many frames; `under_changed`; palette, glass, scale and place;
+  `menu_glass_tests.rs` (a glass of tint 1 with plain labels matches the unlit opaque menu
+  pixel for pixel; high contrast; one copy for many frames; `under_changed`; palette, glass, scale and place;
   entrances, `Unfold` included; submenus; the joined tab; contrast, by arithmetic and by
   pixels) and `menu_glass_more_tests.rs` (a submenu's copy after a parent's icon, glass or
   filter text changed, over three levels and after an entrance; inks on either side of the
   fill; the shortcut ink and the lit row by pixels).
+- Round-two regressions on Windows cover plain and lit rows in both stock palettes over
+  black and white, capped contrast on a custom palette, and the any-content fallback above
+  the cell limit. All three fail at `d380ec9a` with the regression tests added.
+- The round-two sheet run compared 619 PNGs against `d380ec9a`. Of these, 613 were
+  byte-identical. The six changes were the two frosted menu sheets, two adaptive tint sheets,
+  and the frosted halves of the two joined strip sheets. The opaque halves had zero changed
+  pixels. The two sheets with hard-coded desktop paths were skipped.
 - Every existing sheet of the crate (603 PNGs written by the 118 `sheet` and `specimen`
   tests at the base commit, default features) is byte for byte what it was before the change.
 - Sheet: `cargo test --release -p mdshared-ui frosted_menus_sheet -- --ignored` writes

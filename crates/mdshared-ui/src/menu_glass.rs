@@ -62,8 +62,8 @@
 //! fill. The same goals apply through the row highlight, including during fades. A custom
 //! palette that falls short of a goal can still use a light tint over favourable content.
 //! Shortcut and secondary text can move toward `text` ([`Glass::held_ink`]). Disabled text and
-//! caller-supplied colors keep their own inks. A glass set to any-content mode uses
-//! [`Glass::tint_on`].
+//! caller-supplied colors keep their own inks. When the capture is too large to measure, or
+//! the glass asks for the same tint over any content, the menu uses [`Glass::tint_on`].
 //!
 //! Deliberately not here: the blur itself ([`crate::gfx::Blurred`]), a frosted card for other
 //! popups (flyouts, dialogs, tooltips), noise over the tint, a tint in another colour than the
@@ -527,7 +527,9 @@ impl<T: Clone> Menu<T> {
             let copy = match glass.floor {
                 Floor::AnyContent => p.blur_behind(r, glass.radius, pal.popup, fitted.most),
                 Floor::Measured => {
-                    p.blur_behind_fit(r, glass.radius, pal.popup, |spread| fitted.tint(spread))
+                    p.blur_behind_fit(r, glass.radius, pal.popup, fitted.most, |spread| {
+                        fitted.tint(spread)
+                    })
                 }
             };
             self.glass.copy = Some(Box::new(copy));

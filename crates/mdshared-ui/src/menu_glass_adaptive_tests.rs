@@ -394,6 +394,24 @@ fn a_low_contrast_palette_keeps_its_opaque_fill_contrast_without_requiring_opaci
     }
 }
 
+#[test]
+fn a_capture_over_the_measurement_limit_uses_the_any_content_tint() {
+    let pal = &DARK;
+    let glass = Glass::new(0.0, 0.4);
+    let size = 640;
+    let area = Rect::new(0.0, 0.0, size as f32, size as f32);
+    let mut bmp = Bitmap::new(size, size);
+    let mut gfx = Gfx::new();
+    let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
+    p.fill(area, pal.popup);
+    let mut m = Menu::new(vec![Item::new(1u8, "Menu"); 32], 0.0, 0.0, false)
+        .max_width(800.0)
+        .min_width(600.0)
+        .with_look(glassy(glass));
+    m.draw_in(&mut p, pal, area);
+    assert_eq!(m.glass_tint(), Some(glass.tint_on(pal)));
+}
+
 /// The size of one panel of the sheet, in logical px.
 const PW: f32 = 340.0;
 const PH: f32 = 372.0;

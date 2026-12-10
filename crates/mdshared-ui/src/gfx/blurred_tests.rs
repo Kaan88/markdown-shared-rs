@@ -451,7 +451,7 @@ fn a_copy_whose_strength_is_fitted_is_the_copy_made_at_that_strength() {
         for radius in [0.0f32, 2.0, 6.0, 16.0] {
             for strength in [0.0f32, 0.4, 0.73, 1.0] {
                 let plain = p.blur_behind(r, radius, [40, 50, 60], strength);
-                let fitted = p.blur_behind_fit(r, radius, [40, 50, 60], |spread| {
+                let fitted = p.blur_behind_fit(r, radius, [40, 50, 60], 1.0, |spread| {
                     assert!(!spread.low.is_empty() && !spread.high.is_empty());
                     strength
                 });
@@ -460,6 +460,51 @@ fn a_copy_whose_strength_is_fitted_is_the_copy_made_at_that_strength() {
             }
         }
     }
+}
+
+#[test]
+fn the_last_measurable_capture_is_fitted_and_the_next_uses_the_fallback() {
+    let mut bmp = frame(513, 512, |_, _| [80; 3]);
+    let mut gfx = Gfx::new();
+    let p = Painter::new(&mut bmp, &mut gfx, 1.0);
+    let limit = Rect::new(0.0, 0.0, 512.0, 512.0);
+    assert_eq!(512 * 512, MAX_MEASURED_BLUR_CELLS);
+    let fitted = p.blur_behind_fit(limit, 0.0, [40; 3], 0.8, |_| 0.4);
+    assert_eq!(fitted.strength(), 0.4);
+    let over = Rect::new(0.0, 0.0, 513.0, 512.0);
+    let held = p.blur_behind_fit(over, 0.0, [40; 3], 0.8, |_| {
+        panic!("over-limit captures must not be measured")
+    });
+    assert!(held == p.blur_behind(over, 0.0, [40; 3], 0.8));
+}
+
+#[test]
+#[ignore = "measures the cost and contributing cells of a full 4K capture"]
+fn blurred_4k_capture_cost() {
+    let tint = [44; 3];
+    let mut bmp = busy(3840, 2160);
+    let mut gfx = Gfx::new();
+    let p = Painter::new(&mut bmp, &mut gfx, 1.0);
+    let r = Rect::new(0.0, 0.0, 3840.0, 2160.0);
+    let cells = Cells::blur(p.bmp, (0, 0, 3840, 2160), 16.0, tint);
+    let contributing = |map: &[(usize, u32)], size: usize| {
+        (map.last().unwrap().0 + 1).min(size - 1) - map[0].0 + 1
+    };
+    let (w, h) = (
+        contributing(&cells.cols, cells.lw),
+        contributing(&cells.rows, cells.lh),
+    );
+    assert_eq!((w, h), (962, 542));
+    assert!(cells.spread().is_none());
+    drop(cells);
+    let start = std::time::Instant::now();
+    let copy = p.blur_behind_fit(r, 16.0, tint, 0.82, |_| panic!("over limit"));
+    println!(
+        "4K radius 16: {w} × {h} = {} cells, capture {:?}",
+        w * h,
+        start.elapsed()
+    );
+    assert_eq!(copy.strength(), 0.82);
 }
 
 /// Whether some colour of `corners`, tinted at `s` by `low` or `high`, is on the right side
@@ -521,7 +566,7 @@ fn the_spread_bounds_every_pixel_of_the_copy_at_every_strength() {
         let r = Rect::new(7.0, 5.0, 60.0, 50.0);
         let mut spread = Spread::default();
         for strength in [0.0f32, 0.3, 0.77, 1.0] {
-            let b = p.blur_behind_fit(r, radius, tint, |s| {
+            let b = p.blur_behind_fit(r, radius, tint, 1.0, |s| {
                 spread = s.clone();
                 strength
             });
@@ -550,10 +595,16 @@ fn the_spread_of_one_colour_is_that_colour_within_its_bin_and_of_nothing_is_empt
             let mut gfx = Gfx::new();
             let p = Painter::new(&mut bmp, &mut gfx, scale);
             let mut spread = Spread::default();
-            p.blur_behind_fit(Rect::new(10.0, 10.0, 40.0, 30.0), radius, [0; 3], |s| {
-                spread = s.clone();
-                0.5
-            });
+            p.blur_behind_fit(
+                Rect::new(10.0, 10.0, 40.0, 30.0),
+                radius,
+                [0; 3],
+                1.0,
+                |s| {
+                    spread = s.clone();
+                    0.5
+                },
+            );
             assert_eq!((spread.low.len(), spread.high.len()), (1, 1), "{radius}");
             for (k, channel) in c.into_iter().enumerate() {
                 let want = channel as i32 * 16;
@@ -579,7 +630,7 @@ fn the_spread_of_one_colour_is_that_colour_within_its_bin_and_of_nothing_is_empt
         (Rect::new(5.0, 5.0, 10.0, 10.0), -2.0, 0.0),
     ] {
         let mut asked = None;
-        let b = p.blur_behind_fit(r, 8.0, [9; 3], |s| {
+        let b = p.blur_behind_fit(r, 8.0, [9; 3], 1.0, |s| {
             asked = Some(s.low.is_empty());
             answer
         });
@@ -630,7 +681,7 @@ fn blurred_cost() {
             let take = timed(&mut || held = p.blur_behind(r.inset(-8.0), radius, [44; 3], 0.72));
             let mut sizes = (0, 0);
             let measured = timed(&mut || {
-                held = p.blur_behind_fit(r.inset(-8.0), radius, [44; 3], |s| {
+                held = p.blur_behind_fit(r.inset(-8.0), radius, [44; 3], 1.0, |s| {
                     sizes = (s.low.len(), s.high.len());
                     0.72
                 })

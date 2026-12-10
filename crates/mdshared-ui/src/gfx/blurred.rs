@@ -421,25 +421,29 @@ impl Cells {
         out
     }
 
-    /// What the copy's pixels are before the tint, measured: see [`Spread`]. One pass over
-    /// the cells the pixels are mixed from, a fraction of the blur's own work.
-    fn spread(&self) -> Spread {
+    /// What the copy's pixels are before the tint, measured over the cells the pixels
+    /// are mixed from. Large copies use the any-content tint without measuring.
+    fn spread(&self) -> Option<Spread> {
         let (Some(&(i0, _)), Some(&(i1, _)), Some(&(j0, _)), Some(&(j1, _))) = (
             self.cols.first(),
             self.cols.last(),
             self.rows.first(),
             self.rows.last(),
         ) else {
-            return Spread::default();
+            return Some(Spread::default());
         };
         // A pixel is mixed from the cell it lies at and the next across and down, unless the
         // cells are the pixels themselves.
         let next = usize::from(self.f > 1);
         let (i1, j1) = ((i1 + next).min(self.lw - 1), (j1 + next).min(self.lh - 1));
         let cw = i1 - i0 + 1;
+        let count = cw * (j1 - j0 + 1);
+        if count > MAX_MEASURED_BLUR_CELLS {
+            return None;
+        }
         // The content each cell shows, what is see-through filled with the tint, as the
         // pixels work it out: red, green, blue.
-        let mut under = Vec::with_capacity(cw * (j1 - j0 + 1));
+        let mut under = Vec::with_capacity(count);
         for j in j0..=j1 {
             for cell in &self.low[j * self.lw + i0..=j * self.lw + i1] {
                 let alpha = (cell[3] as u32).min(ONE);
@@ -498,12 +502,15 @@ impl Cells {
                 })
                 .collect()
         };
-        Spread {
+        Some(Spread {
             low: corners(&least, 0),
             high: corners(&most, (1 << BIN_SHIFT) - 1),
-        }
+        })
     }
 }
+
+/// Most contributing cells measured per capture. Each needs six bytes of scratch space.
+const MAX_MEASURED_BLUR_CELLS: usize = 256 * 1024;
 
 /// How far, in sixteenths of a byte, a pixel of a copy can lie outside the cells it is mixed
 /// from, by the rounding of the mixing.
@@ -592,17 +599,19 @@ impl<'a> Painter<'a> {
     /// copy shows: `fit` is given the copy's pixels before the tint, measured ([`Spread`]),
     /// and answers the strength, which is then made sane as `blur_behind` makes it. A copy
     /// taken where nothing of the frame lies gives `fit` an empty spread. The measuring costs
-    /// a pass over the blur's cells, once for the copy.
+    /// a pass over the blur's cells, once for the copy. Above the measurement limit,
+    /// `fallback` is used and `fit` is skipped.
     pub(crate) fn blur_behind_fit(
         &self,
         r: Rect,
         radius: f32,
         tint: Rgb,
+        fallback: f32,
         fit: impl FnOnce(&Spread) -> f32,
     ) -> Blurred {
         self.blur_with(r, radius, tint, |cells| match cells {
             Some(cells) => {
-                let strength = sane_strength(fit(&cells.spread()));
+                let strength = sane_strength(cells.spread().as_ref().map_or(fallback, fit));
                 (strength, cells.finish(strength))
             }
             None => (sane_strength(fit(&Spread::default())), Vec::new()),
