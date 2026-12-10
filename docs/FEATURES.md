@@ -142,6 +142,7 @@ requests adding different features do not touch the same lines.
 - [menu-access-keys.md](features/menu-access-keys.md): Access keys in menus
 - [menu-key.md](features/menu-key.md): The Menu key (`host::Event::MenuKey`, `keys::is_menu_key`, `keys::opens_context_menu`)
 - [menu-radio-marks.md](features/menu-radio-marks.md): Radio marks for menu choices
+- [menu-strip.md](features/menu-strip.md): A menu bar inside the window (`menu_strip`)
 - [mu1-macos-update-safety.md](features/mu1-macos-update-safety.md): Safe self-update of a macOS bundle (`bundle`, `updater`)
 - [number-field.md](features/number-field.md): A number field with step buttons (`controls::number`)
 - [outline-tree.md](features/outline-tree.md): A tree of the caller's own nodes (`outline`)
