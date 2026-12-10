@@ -193,8 +193,14 @@ Written on Windows 11; no Linux desktop and no WSL on the machine.
   half-black scrim over it, the chrome beside the slot), forwarding a click to the page
   through GDK events and seeing the page's own colour change reach the screen, and rebuilding
   the layers; and under headless Weston with `--wayland` (winit and GDK both on native
-  Wayland), where everything but the pixel read-back is checked. The results are in the pull
-  request.
+  Wayland), where everything but the pixel read-back is checked. First run (pull request 355,
+  `20beb838`), both X11 modes: the open page read `[200, 30, 30]` (the page's colour exactly),
+  the toolkit's bar `[30, 158, 60]`, the half-black scrim over the page `[100, 15, 15]`, the
+  chrome `[43, 43, 48]`; after the forwarded click the page `[30, 60, 200]` and the scrim
+  `[15, 30, 100]`; the same after the rebuild, with the old handle refused. A whole 400 x 260
+  slot laid in 0.3 to 3 ms on the runner. Headless Weston: the same steps passed (page loaded,
+  frames written, click seen in the page's frames, rebuild), with GDK criticals about a missing
+  seat (Weston headless has no input devices, so the forwarded events carry no device).
 
 Not run, not verified:
 
