@@ -10,11 +10,11 @@ option of a group ("Recommended | Size | Risk", one picked), so this is the look
 bar's options — `segments::draw_selector_shaped` and `draw_selector_animated_shaped` (and their
 `_with` forms for counts), not `controls::chip`, which is a removable tag. `Standard` is the
 default and is what the selector drew before: the plain functions are untouched and the shaped
-ones with `Standard` call them (pinned pixel for pixel by tests, light, dark and both
-high-contrast palettes, scales 1, 1.25, 1.5 and 2, rest, hovered, pressed, focused and disabled,
-still and animated). The values of the other four are the design mockup's CSS (Sprawl's
-`docs/mockups/polish-2026-11-21/theme-page.html`, the rules `.mix[data-chip=pill|soft|seg|rect]`
-and `.chip`); the table is in the module doc.
+ones with `Standard` call them with a clip to the bar. Tests compare every pixel inside the bar
+in light, dark and both high-contrast palettes at scales 1, 1.25, 1.5 and 2, at rest, hovered,
+pressed, focused and disabled, still and animated. The other four take their shape values from
+the design mockup's CSS (Sprawl's `docs/mockups/polish-2026-11-21/theme-page.html`, the rules
+`.mix[data-chip=pill|soft|seg|rect]` and `.chip`). The module doc lists the values.
 
 | Shape | Option at rest | Option picked |
 |---|---|---|
@@ -42,7 +42,8 @@ the mockup's 6 px gap); a Segmented option's box is 3 px inside the track at the
 and at the track's two ends (`thumb_rect`, the mockup's `--tpad` on every side), and fills its
 tile between two options; its columns are cut to the inside of the track, so an option whose
 tile ends within 3 px of the bar's end (the last tile left less than that) keeps the padding
-too. Labels and counts are centred in the box, laid out in and clipped to its text area
+too. A Segmented tile with a non-finite horizontal edge gives an empty box. Labels and counts
+are centred in the box, laid out in and clipped to its text area
 (`ChipStyle::text_area`): inside the box's edge, and clear of a pill's round ends at the height
 of the text (half a pixel more for the edge's antialiasing). Where the shape has neither (a
 Segmented option, a picked Rectangles chip) the text area is the box. A label that fits is drawn
@@ -56,7 +57,7 @@ picked Soft pill's edge is the accent at 62%, on which its ink reads at 2:1).
 | Selector bar | `segments::draw_selector_shaped(.., labels, selected, hovered, look, shape)` | `look` is a `segments::SelectorLook { pressed, focused, disabled, high_contrast }`. Same rectangles as `draw_selector`, so the hits do not move. |
 | Selector bar, moving | `segments::draw_selector_animated_shaped(.., anim, id, ..)` | Every shape's hover and press fade on `fluent::FADE`. The Segmented thumb slides on `fluent::MOVE` (the mockup transitions the thumb's left and width with the motion setting) and fades in or out where a choice is made from none or taken away. The other shapes' picked fills change at once: the mockup's chips transition their colour and border but not their fill. |
 | Options with a count | the `_with` forms | The count follows the label in `ChipStyle::count`, faded as the selector fades counts and still reading at 4.5:1 on what is painted under it. |
-| A partial repaint | `ChipShape::bounds(bar)` | Pills, Soft pills and Rectangles reach 3 px above and below the bar (a focused option's gap and ring); Segmented stays in the bar; both then 1 px more on every side, for a ring's antialiased edge between two device pixels, so the rectangle can be given as it is to `Painter::clip`, which rounds each side to the nearest device pixel. `Standard` answers the bar, and the shaped drawing keeps the standard look inside it (the plain functions do not: an ellipsis in an option narrower than one, or the old-width accent fill of the frame after a bar shrinks, reaches past). Tests compare a whole drawing with one clipped by `Painter::clip(bounds)`, the caller's own path: still, every shape, scales 1, 1.25, 1.5 and 2, three origins (two fractional), the bar at its labels' width, 40 px under it and 1 px over it, seven states (rest, hover, press, focus on the first, a middle and the last option, picked and not, disabled); animated, every shape at 1, 1.25 and 1.5 through a slide, a choice taken away and made again, a resize to a wider and taller bar mid-slide and a shrink under the old width; Segmented with the last tile left 0 to 3 px, focus on the tile before it, still and sliding; `Standard` with an ellipsis past the bar and a shrink mid-fill. |
+| A partial repaint | `ChipShape::bounds(bar)` | Pills, Soft pills and Rectangles reach 3 px above and below the bar (a focused option's gap and ring); Segmented stays in the bar; both then 1 px more on every side, for a ring's antialiased edge between two device pixels, so at scale 0.5 or higher the rectangle can be given as it is to `Painter::clip`, which rounds each side to the nearest device pixel. `Standard` answers the bar, and the shaped drawing keeps the standard look inside it (the plain functions do not: an ellipsis in an option narrower than one, or the old-width accent fill of the frame after a bar shrinks, reaches past). Tests compare a whole drawing with one clipped by `Painter::clip(bounds)`, the caller's own path: still, every shape, scales 1, 1.25, 1.5 and 2, three origins (two fractional), the bar at its labels' width, 40 px under it and 1 px over it, seven states (rest, hover, press, focus on the first, a middle and the last option, picked and not, disabled); animated, every shape at 1, 1.25 and 1.5 through a slide, a choice taken away and made again, a resize to a wider and taller bar mid-slide and a shrink under the old width; Segmented with the last tile left 0 to 3 px, focus on the tile before it, still and sliding; `Standard` with an ellipsis past the bar and a shrink mid-fill. |
 | Your own | `ChipShape::{style, track, thumb, option_box}`, `ChipStyle::text_area`, `paint_chip_track`, `paint_chip_box`, `paint_chip_thumb`, `paint_chip_ring`, `chip_rect`, `thumb_rect` | In this order: the track; every option's box (`paint_chip_box` paints the fill, the edge, and the hover or press the state asks for); the thumb under the picked option; every label, centred in its style's `text_area` of the box at 13 px and clipped to it, in the style's ink and face (a count in `ChipStyle::count`); last the focused option's ring (`paint_chip_ring`, the gap and the ring), so nothing covers it. An integration test (`tests/chip_shape_parts.rs`, built as an outside crate, so a part made private breaks it) draws a group this way and holds it equal to `draw_selector_shaped`, at the labels' width and squeezed. |
 
 Under high contrast every shape draws the standard look: a translucent wash does not give the
@@ -114,10 +115,12 @@ the application sets `SelectorLook::high_contrast`, as a text box's `field::Look
   pressed and disabled, picked and not, the label and count inks against the painted pixel
   beside the label (and, Segmented, against the thumb, the track beside it and the track of
   another option); a Segmented option's inks against eleven mixes of track and thumb and the
-  modelled shadow; every pixel of a Segmented label's rows on every frame of a resize (grown
-  wider and taller mid-slide, shrunk back), enabled and disabled, at scales 1 and 1.25; the
-  first frame of a new choice; the counts' own glyph pixels; and, on narrow bars, that every
-  label pixel lies on its box's plain fill, not on the edge or a round end. Not checked: every
+  modelled shadow; every pixel of a Segmented label's rows on every frame as the bar grows
+  wider and taller and shrinks back with the middle option selected, enabled and disabled,
+  at scales 1 and 1.25. This checks contrast as the height changes. The separate repaint test
+  changes the selection and resizes the bar during the slide, comparing whole and clipped
+  frames. The contrast tests also check the first frame of a new choice, the counts' own glyph
+  pixels, and whether every label pixel lies on the plain fill of a narrow box. Not checked: every
   pixel of every frame of every motion, palettes other than the two stock ones and the two
   high-contrast ones, other scales.
 - **Weight 600** is the toolkit's semibold UI face (`Face::Semibold`), the face the standard
@@ -125,8 +128,8 @@ the application sets `SelectorLook::high_contrast`, as a text box's `field::Look
   Pills get it (the mockup sets the weight for those two only).
 - **The thumb's colours**: the mockup's `--row` is the palette's `popup`, the raised surface the
   toolkit has (the mockup's row is lighter than its track in light and darker in dark, and so
-  is the popup). Its shadow is clipped to the bar, so the bar is a Segmented group's whole
-  repaint; the mockup's shadow would spill 1 or 2 px past it. Its 1 px top highlight is the
+  is the popup). Its shadow is clipped to the bar. Use `ChipShape::bounds(bar)` for a partial
+  repaint, including the allowance for antialiasing. Its 1 px top highlight is the
   mockup's `inset 0 1px 0`: it follows the thumb's rounded corners. The thumb is moved to whole
   device pixels before it is painted, as the painter places a box, and the highlight is cut
   from that same outline, so at a fractional origin it lights no pixel outside the fill.
@@ -179,3 +182,25 @@ outside crate does not build). And the `#[ignore]`d sheet `chip_shape_sheet` (re
 pressed, focused, focused and picked, disabled, and a frame of the slide), looked at in dark and
 light at 100% and 150%. Not run: a window, the host's example, another operating system. Not
 seen by a person beyond the sheets.
+
+### Round 4
+
+The public `thumb_rect` test paints the result for tiles whose x coordinate or width is NaN
+or positive or negative infinity. With the guard removed, a tile with a NaN x coordinate
+painted a thumb. The width-shrink test starts a slide toward the last option and measures the
+rightmost pixel of the thumb's fill on the first narrower frame. With only the animated
+horizontal clamp bypassed, the fill extended three pixels into the new track padding.
+Both tests pass with the final code.
+
+On Windows, `cargo test -p mdshared-ui --lib chip_shape` passed 44 tests and left the specimen
+sheet ignored. The frozen field and number hashes and the plain selector pixel comparison
+also passed. The release workspace run passed 5,586 tests, including 3,869 UI unit tests
+and the public-parts integration test. It reproduced both failures from round 3 on this
+machine. The Markdown render golden reported a different page height, and the Windows PTY
+console resize test timed out. The six-feature UI run passed 579 selected tests, the
+separate host run passed 394, and the preview server run passed 22. Formatting, all five
+release Clippy runs with `-D warnings`, and the catalogue, unsafe, application documentation
+and changes-entry scripts passed.
+
+This round was run headless on Windows. The host window example and other operating
+systems were outside this run. The round 4 output was not seen by a person.
