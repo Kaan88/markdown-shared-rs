@@ -16,6 +16,8 @@ pub(crate) mod cursor;
 pub(crate) mod ime;
 #[cfg(all(windows, feature = "layers"))]
 pub(crate) mod layers;
+#[cfg(all(windows, feature = "host"))]
+pub(crate) mod raw_cursor;
 #[cfg(feature = "recycle")]
 mod recycle;
 pub(crate) mod secret_memory;

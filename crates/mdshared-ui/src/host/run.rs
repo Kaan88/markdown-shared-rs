@@ -775,9 +775,13 @@ impl<A: App> Host<A> {
         let Some(win) = self.win.as_ref() else {
             return;
         };
-        let want = self
-            .edge(self.pointer)
-            .map_or(self.st.cursor, Cursor::of_resize);
+        let edge = self.edge(self.pointer);
+        // A raw cursor ([`Cx::set_raw_cursor`]) stands aside for the resize cursors.
+        #[cfg(windows)]
+        if let Some(h) = hwnd(&win.window) {
+            crate::platform::raw_cursor::stand_aside(h, edge.is_some());
+        }
+        let want = edge.map_or(self.st.cursor, Cursor::of_resize);
         if let Some(icon) = self.cursor.set(want) {
             win.window.set_cursor(icon);
         }
