@@ -44,7 +44,7 @@
 
 use crate::anim::{Animator, AsId};
 use crate::control_shape::{BoxPart, ControlShape, ControlState, Edge, effective, paint_box};
-use crate::controls::field::{ERROR_H, ERROR_TEXT, PAD, RADIUS, TEXT, error_ink};
+use crate::controls::field::{ERROR_H, PAD, RADIUS, TEXT, draw_error, error_ink};
 use crate::gfx::{Face, Painter, Rect, mix};
 use crate::glyph;
 use crate::keys::{KeyName, Mods};
@@ -270,7 +270,8 @@ impl NumberField {
         self.error.as_deref()
     }
 
-    /// Sets the error message: the frame turns the danger ink and the message is drawn under it.
+    /// Sets the error message. The frame turns the danger ink and the message is drawn on one line in
+    /// the fixed error band under the box.
     pub fn set_error(&mut self, message: impl Into<String>) {
         self.error = Some(message.into());
     }
@@ -676,6 +677,7 @@ pub fn draw_shaped(
     } else {
         p.frame(r, RADIUS, pal.field, edge);
     }
+    let clip = p.clip(r);
     let col = field.buttons_rect(r);
     // The divider between the text and the buttons, inside the frame's edge.
     let inset = 5.0f32.min(r.h / 2.0);
@@ -727,9 +729,11 @@ pub fn draw_shaped(
         };
         p.icon(icon, 12.0, b.cx(), b.cy(), c);
     }
+    p.restore(clip);
     if look.focused && !look.disabled && boxed.is_none() {
         crate::controls::field::focus_glow(p, r, edge, hc);
     }
+    let clip = p.clip(r);
     let colors = FieldColors {
         text: if look.disabled { pal.faint } else { pal.text },
         placeholder: if look.disabled { pal.faint } else { pal.muted },
@@ -741,18 +745,9 @@ pub fn draw_shaped(
     field
         .field
         .draw(p, area, Face::Ui, TEXT, &colors, "", focused, caret_on);
+    p.restore(clip);
     if let Some(message) = field.error.as_deref() {
-        let cy = r.bottom() + ERROR_H / 2.0;
-        p.icon(glyph::WARN, 12.0, r.x + 7.0, cy, ink);
-        p.text(
-            Face::Ui,
-            ERROR_TEXT,
-            r.x + 17.0,
-            cy,
-            message,
-            ink,
-            (r.w - 17.0).max(0.0),
-        );
+        draw_error(p, r, message, ink);
     }
 }
 

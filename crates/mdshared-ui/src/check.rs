@@ -96,11 +96,9 @@ pub fn draw_tick(p: &mut Painter, pal: &Palette, r: Rect, tick: Tick) {
         if tick.focused && tick.enabled {
             p.frame(r.inset(1.0), 3.0, fill, mix(pal.accent, pal.on_accent, 0.6));
         }
-        p.icon(
-            glyph::CHECK,
-            CHECK,
-            r.cx(),
-            r.cy(),
+        draw_check_mark(
+            p,
+            r,
             if tick.enabled {
                 pal.on_accent
             } else {
@@ -165,17 +163,28 @@ fn draw_mixed_bar(p: &mut Painter, r: Rect, ink: Rgb) {
 }
 
 /// [`draw_tick`] in a [`ControlShape`]: the box (fill, edge, focus ring) is the shape's; the tick
-/// mark is the same check, in `on_accent` (`faint` when disabled). Standard is [`draw_tick`],
-/// pixel for pixel; under high contrast every shape draws as Standard does. A tick box has no
-/// hover look in any shape. The shaped box changes at once: there is no fade.
+/// mark is the same check, in `on_accent` (`faint` when disabled). A rectangle with no area or
+/// non-finite coordinates draws nothing. For a drawable rectangle Standard uses [`draw_tick`],
+/// as does every shape under high contrast. A tick box has no hover look. The drawing responds
+/// immediately to changes of state.
 pub fn draw_tick_shaped(p: &mut Painter, pal: &Palette, r: Rect, tick: Tick, shape: ControlShape) {
+    if !sane(r) {
+        return;
+    }
     let Some(style) = shaped_tick(pal, tick, tick.on, shape) else {
         return draw_tick(p, pal, r, tick);
     };
     paint_tick_box(p, r, &style);
-    if tick.on && sane(r) {
-        p.icon(glyph::CHECK, CHECK, r.cx(), r.cy(), style.mark);
+    if tick.on {
+        draw_check_mark(p, r, style.mark);
     }
+}
+
+/// Draws the check at its usual size, clipped to the tick box when the box is smaller.
+fn draw_check_mark(p: &mut Painter, r: Rect, ink: Rgb) {
+    let clip = p.clip(r);
+    p.icon(glyph::CHECK, CHECK, r.cx(), r.cy(), ink);
+    p.restore(clip);
 }
 
 /// [`draw_tick_mixed`] in a [`ControlShape`]: the shape's box of an on box, with the bar across

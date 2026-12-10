@@ -7,13 +7,27 @@ page"), change 2 of 9.
 ## What it is
 
 `ControlShape::{Standard, Outlined, SoftFilled, WindowsStock}`. `Standard` is the default and is
-what every control drew before: the plain `draw` functions are untouched and each new `*_shaped`
-function with `Standard` calls them (pinned pixel for pixel by tests, light, dark and both
-high-contrast palettes, scales 1, 1.25, 1.5 and 2, every state, and against frozen pixel hashes
-of the plain drawings as they were before the shaped boxes). The values of the other three are the design
-mockup's CSS (Sprawl's `docs/mockups/polish-2026-11-21/theme-page.html`, the rules
-`.mix[data-field=ring|soft|win]`, and its light-mode `--w*` washes); the tables are in the module
-doc.
+the controls' usual drawing. For drawable rectangles, the drop-down's, tick box's and switch's
+`*_shaped` functions with `Standard` call their plain functions. Both field drawing routes share
+`field::draw_with_caret_shaped`. The plain `field::draw` reaches it through `draw_with_caret` with
+`Standard`, and `field::draw_shaped` reaches it directly. The plain `number::draw` calls
+`number::draw_shaped` with `Standard`. Tests pin `Standard` against the plain functions pixel for
+pixel in light, dark and both high-contrast palettes at scales 1, 1.25, 1.5 and 2. A plain or
+shaped field leaves the clear button out of drawing and hit-testing when it is too short for
+the button or too narrow for the button, its end padding and any reserved trailing room. Text
+boxes, number boxes and closed drop-downs clip their contents to the box. The frame and focus
+ring are drawn outside that clip. The plain text box and number box are also pinned against
+frozen pixel hashes taken at `2ad01c4d`, before the shaped boxes.
+The hashes cover eleven states (text box: normal,
+focused, disabled, error, placeholder, selection; number box: the same but the placeholder), the
+same four palettes and four scales, 176 hashes. Those are drawn with the repository's own test
+fonts, the toolkit's own rasteriser and greyscale antialiasing, so they are the same pixels on
+every system: taken on Windows, they passed on CI's Linux and Apple Silicon runners (the Intel
+Mac runs only on pushes to `main`, so not yet there). The recipe is in the test's comment.
+
+The values of the three shapes other than `Standard` are the design mockup's CSS (Sprawl's
+`docs/mockups/polish-2026-11-21/theme-page.html`, the rules `.mix[data-field=ring|soft|win]`,
+and its light-mode `--w*` washes); the tables are in the module doc.
 
 | Kind | Text box and drop-down | Tick box | Switch |
 |---|---|---|---|
@@ -28,10 +42,10 @@ Washes: white over a dark palette, black over a light one, at the mockup's alpha
 
 | Control | Function | Notes |
 |---|---|---|
-| Text box | `controls::field::draw_shaped(.., shape, hovered)` | The box only; icon, clear button, text, caret and error message as before. An error is the error ink as the edge, the bottom edge and the ring. A round-ended (pill) field keeps its radius. |
+| Text box | `controls::field::draw_shaped(.., shape, hovered)` | The shape sets the box. The control draws the icon, clear button, text, caret and error message. An error uses the error ink for the edge, bottom edge and ring. A round-ended (pill) field keeps its radius. |
 | Number box | `controls::number::draw_shaped(.., shape)` | Hovered is the pointer over any part of the box. |
 | Drop-down | `dropdown::draw_dropdown_shaped(.., look, shape)` | In use is focus or an open menu. No fade. |
-| Tick box | `check::draw_tick_shaped`, `draw_tick_mixed_shaped`, `draw_tick_state_shaped` | The same check mark and mixed bar. |
+| Tick box | `check::draw_tick_shaped`, `draw_tick_mixed_shaped`, `draw_tick_state_shaped` | The control draws the check mark and mixed bar. A shaped tick box with zero width or height draws nothing, including under high contrast. |
 | Switch | `toggle::draw_toggle_shaped`, `draw_toggle_animated_shaped` | The knob slides on `fluent::MOVE` as before. |
 | Your own | `ControlShape::{box_style, tick_style, switch_style}` give the numbers; `paint_box`, `paint_tick_box`, `paint_switch` paint them | Draw the text and icons after. |
 
@@ -47,9 +61,12 @@ a translucent wash does not give the edge that setting asks for.
   the pane, about 2.1:1 dark and 1.6:1 light.
 - A Windows stock drop-down in use gets the text box's accent bottom edge (the mockup shows nothing).
 - Disabled: hover and use are dropped; an outlined edge becomes wash 10%, a soft fill wash 6%, a
-  stock text box loses its bottom edge; a disabled tick box or switch draws as the standard one
-  does (an off tick box keeps the field and the line, whatever the shape, and a disabled
-  `tick_style` answers `None` so the control falls back to its plain drawing).
+  stock text box loses its bottom edge. A disabled off tick box is the only fallback: its
+  `tick_style` answers `None` and the control draws its plain box (the field and the line),
+  whatever the shape. A disabled on or mixed tick box is painted by the shape in the standard's
+  colours (the field and the accent mixed 40%, the mark faint), the same pixels as the standard
+  one. A disabled switch is the shape's own switch, washed with the popup colour as the standard
+  switch is washed.
 - The outlined fill: mockup `color-mix(base 55%, card)`. Dark: the page 55% and the pane 45%.
   Light: the pane 55% and the title bar 45%, because the toolkit's light panes are darker than its
   page and the mockup's are lighter than its fields.
@@ -60,11 +77,31 @@ a translucent wash does not give the edge that setting asks for.
 ## The rectangle to repaint
 
 A shaped drawing can reach past the control's own rectangle: the ring in use, and a switch's knob
-shadow. `ControlShape::bounds(rect)` answers what the shape can touch, to give a partial-redraw
-request instead of the control's rectangle: 4 px past a switch's sides and 5 px past its bottom
-(3 px past its top) for Outlined and Soft filled, whose knob casts a shadow; 2 px all round for
-Windows stock, whose switch casts none; `Standard` answers the rectangle itself, the standard
-controls keeping their own documented margins. Tested against the pixels drawn.
+shadow. `ControlShape::bounds(rect)` answers what the shape can touch: 3 px all round for every
+shape but `Standard` (the shapes' own rings are 2 or 3 px, and under a high-contrast palette a
+shaped function draws the standard look, whose focus ring lies 3 px out; `bounds` takes no
+palette), and for Outlined and Soft filled, whose knob casts a shadow, 4 px past a switch's sides
+and 5 px past its bottom. At very small scales the shadow is clipped to its logical damage
+area rounded out to device pixels. A shaped switch's knob is sized from the shorter side of the
+rectangle, so a switch narrower than it is tall keeps its knob inside it; the standard switch's
+knob does not (it is 12 to 14 px, 4 px from the ends), so for a rectangle narrower than 22 px or
+shorter than 14 px the answer also holds where that knob reaches, for the high-contrast case. `Standard` answers the
+rectangle itself, the standard controls keeping their own documented margins.
+
+That rectangle is the shape's part only. An application that redraws part of its window joins it
+with the control's own damage (`FramedField::damage_rect` or `NumberField::damage_rect`, which
+includes the error band). The band stays 18 logical px high regardless of the message. Its
+warning icon and the message are clipped to the band, so the field's height and damage can be
+computed without measuring text. The message's line breaks become spaces, and an ellipsis
+marks where the text was shortened to fit the width. A checked tick box clips its mark to the
+box, including when the box is narrower than the mark. Save the whole joined damage area for
+the next frame. When the control moves, resizes or changes shape, request the union of the
+previous and current damage areas to erase the old drawing, including its error band. Tests draw
+each control whole and again clipped
+to the answered rectangle as the host clips a redraw (device px, rounded outwards). They cover
+all four palettes, whole and fractional origins, and scales 1, 1.25, 1.5 and 2. They draw
+controls at rest, hovered, in use and disabled, with off, on and mixed tick boxes and usual and
+narrow switches at rest and in motion. A separate test checks the switch shadow at scale 1/16.
 
 ## Kept after the outside review, with the reasons
 
@@ -90,3 +127,36 @@ controls keeping their own documented margins. Tested against the pixels drawn.
 - A text box's bottom edge follows the corners of the box (clipped from the rounded outline), not
   a CSS bottom border's mitred join; the two differ by a pixel at the corners.
 - Not seen by a person.
+
+## Round 3 verification
+
+On Windows, all 34 control-shape tests passed, including the 176 frozen hashes. Restoring the
+three drawing defects or removing the behavior exercised by the five other checks produced the
+expected test failures. The regenerated light and dark sheets at 100% and 150% match the
+starting sheets byte for byte. The agent inspected all four headless sheets.
+
+## Round 4 verification
+
+On Windows at scale 1, both new repaint tests failed on the round 3 code and passed with the
+fixes. They compare a full draw with a draw clipped to the reported damage for a short field
+with its clear button hovered and a narrow drop-down with a selected colour dot. All 36
+control-shape tests passed, including the 176 frozen hashes. All four regenerated sheets were
+byte-identical to their round 3 counterparts and were inspected by the agent.
+
+## Round 5 verification
+
+On Windows, 522 of 1,536 comparisons in the repaint grid failed with the round 4
+drawing. Clearing a multiline error within its old damage also left stale pixels
+in both field types. Both tests pass with the clips in place. All 38 control-shape
+tests passed, including the 176 frozen hashes. The agent inspected the four
+regenerated sheets, which were byte-identical to the baseline.
+
+## Round 6 verification
+
+On Windows, restoring the first-line error drawing failed the test that compares full,
+elided and leading-break messages. Removing the check clip failed the repaint grid, including
+the 2 × 16 px Standard tick box. Both tests passed with the fixes restored. All 39
+control-shape tests and all 176 frozen hashes passed. The agent inspected the four headless
+sheets, which matched the baseline byte for byte.
+The Windows release checks had one existing failure in the local Markdown renderer golden
+test. The local gate ran headless at the owner's request.

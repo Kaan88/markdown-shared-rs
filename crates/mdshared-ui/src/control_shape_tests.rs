@@ -445,7 +445,7 @@ fn standard_draws_the_tick_box_and_the_switch_as_the_plain_functions_do() {
     let tick_r = Rect::new(10.0, 10.0, 16.0, 16.0);
     let sw_r = Rect::new(40.0, 10.0, TOGGLE_W, TOGGLE_H);
     let std = ControlShape::Standard;
-    for pal in [DARK, LIGHT, HIGH_CONTRAST_DARK] {
+    for pal in [DARK, LIGHT, HIGH_CONTRAST_DARK, HIGH_CONTRAST_LIGHT] {
         for scale in [1.0, 1.25, 1.5, 2.0] {
             for on in [false, true] {
                 for tick in [
@@ -541,13 +541,17 @@ fn under_high_contrast_every_shape_draws_the_standard_look() {
                 dropdown::draw_dropdown_shaped(p, &pal, BOX, &d, dlook, k)
             });
             same(&plain, &shaped, "drop-down");
-            let plain = draw_page(&pal, 60, 40, 1.0, |p| {
-                check::draw_tick(p, &pal, tick_r, Tick::new(true))
-            });
-            let shaped = draw_page(&pal, 60, 40, 1.0, |p| {
-                check::draw_tick_shaped(p, &pal, tick_r, Tick::new(true), k)
-            });
-            same(&plain, &shaped, "tick box");
+            // An on box, and an off box in use: the shapes' off box and focus ring differ from
+            // the standard's, so the second is the one that shows the fallback.
+            for tick in [Tick::new(true), Tick::new(false).with_focus()] {
+                let plain = draw_page(&pal, 60, 40, 1.0, |p| {
+                    check::draw_tick(p, &pal, tick_r, tick)
+                });
+                let shaped = draw_page(&pal, 60, 40, 1.0, |p| {
+                    check::draw_tick_shaped(p, &pal, tick_r, tick, k)
+                });
+                same(&plain, &shaped, "tick box");
+            }
             for on in [false, true] {
                 let t = Toggle::new(on);
                 let slook = toggle::Look {
@@ -609,10 +613,11 @@ fn the_bounds_are_the_rectangle_the_shapes_reach_past() {
     let wide = Rect::new(16.0, 12.0, 158.0, 38.0);
     assert_eq!(ControlShape::Outlined.bounds(r), wide);
     assert_eq!(ControlShape::SoftFilled.bounds(r), wide);
-    // Windows stock casts no shadow: its rings keep it at 2 px.
+    // Windows stock casts no shadow: 3 px all round, for the standard look's focus ring that a
+    // shaped function draws under a high-contrast palette (its own rings are 2 px).
     assert_eq!(
         ControlShape::WindowsStock.bounds(r),
-        Rect::new(18.0, 13.0, 154.0, 34.0)
+        Rect::new(17.0, 12.0, 156.0, 36.0)
     );
     // A rectangle that is not finite or has no area answers itself, as Standard does.
     for k in ControlShape::ALL {
@@ -631,123 +636,752 @@ fn the_bounds_are_the_rectangle_the_shapes_reach_past() {
 
 #[test]
 fn no_shaped_drawing_reaches_past_the_bounds_the_shape_answers() {
-    let r = Rect::new(20.0, 15.0, 150.0, 30.0);
-    let tick_r = Rect::new(20.0, 15.0, 16.0, 16.0);
-    let sw_r = Rect::new(20.0, 15.0, TOGGLE_W, TOGGLE_H);
-    for pal in [DARK, LIGHT] {
-        for k in KINDS {
-            let bounds = k.bounds(r);
-            let tick_bounds = k.bounds(tick_r);
-            let sw_bounds = k.bounds(sw_r);
-            for scale in [1.0, 1.5] {
-                for s in ST {
-                    let blank = draw_page(&pal, 200, 70, scale, |_| {});
-                    // A field with text (no error: the message under the box is the control's
-                    // own drawing, not the shape's). Its icon and clear button stay inside `r`.
-                    let look = field::Look {
-                        focused: s.focused,
-                        disabled: s.disabled,
-                        ..field::Look::default()
-                    };
-                    let got = draw_page(&pal, 200, 70, scale, |p| {
-                        let mut f = field_with("abc");
-                        field::draw_shaped(p, &pal, r, &mut f, look, true, k, s.hovered)
-                    });
-                    assert!(within(&blank, &got, bounds, scale), "field {k:?} {s:?}");
-                    // A drop-down.
-                    let d = Dropdown::new([(1, "One")], 1);
-                    let dlook = dropdown::Look {
-                        hovered: s.hovered,
-                        focused: s.focused,
-                        disabled: s.disabled,
-                    };
-                    let lit = draw_page(&pal, 200, 70, scale, |p| {
-                        dropdown::draw_dropdown_shaped(p, &pal, r, &d, dlook, k)
-                    });
-                    assert!(within(&blank, &lit, bounds, scale), "drop-down {k:?} {s:?}");
-                    // In use a box of these two kinds has a ring outside `r`.
-                    let box_rings = matches!(k, ControlShape::Outlined | ControlShape::SoftFilled);
-                    if s.focused && !s.disabled && box_rings {
-                        assert!(
-                            touches_outside(&blank, &got, r, scale),
-                            "field {k:?} {s:?} never uses the margin"
-                        );
-                        assert!(
-                            touches_outside(&blank, &lit, r, scale),
-                            "drop-down {k:?} {s:?} never uses the margin"
-                        );
-                    }
-                    // A tick box, off and on.
-                    let tick = Tick {
-                        on: true,
-                        enabled: !s.disabled,
-                        focused: s.focused,
-                    };
-                    for on in [false, true] {
-                        let tick = Tick { on, ..tick };
-                        let blank = draw_page(&pal, 60, 50, scale, |_| {});
-                        let got = draw_page(&pal, 60, 50, scale, |p| {
-                            check::draw_tick_shaped(p, &pal, tick_r, tick, k)
-                        });
-                        assert!(
-                            within(&blank, &got, tick_bounds, scale),
-                            "tick box {k:?} {tick:?}"
-                        );
-                        if s.focused && !s.disabled {
-                            assert!(
-                                touches_outside(&blank, &got, tick_r, scale),
-                                "tick box {k:?} {tick:?} never uses the margin"
-                            );
+    // Both palettes and both high-contrast ones (where every shape draws the standard look, whose
+    // focus ring lies 3 px out), a whole and a fractional origin, four scales, every state; a
+    // switch of the usual size and one narrower than it is tall, at rest and with its knob part
+    // of the way across. Each drawing is compared with itself clipped to the answered rectangle
+    // as the host clips a redraw (device px, rounded outwards): any pixel past it differs.
+    let mut gfx = Gfx::new();
+    for pal in [DARK, LIGHT, HIGH_CONTRAST_DARK, HIGH_CONTRAST_LIGHT] {
+        for (x, y) in [(20.0, 15.0), (20.3, 15.6)] {
+            let r = Rect::new(x, y, 150.0, 30.0);
+            let tick_r = Rect::new(x, y, 16.0, 16.0);
+            let switches = [
+                Rect::new(x, y, TOGGLE_W, TOGGLE_H),
+                Rect::new(x, y, 10.0, 20.0),
+            ];
+            for k in KINDS {
+                for scale in [1.0, 1.25, 1.5, 2.0] {
+                    for s in ST {
+                        let at = format!("{k:?} {s:?} at {scale}, {x},{y}, {:?}", pal.accent);
+                        let mut fits = |w, h, b, draw: &dyn Fn(&mut Painter)| {
+                            stays_within(&mut gfx, &pal, w, h, scale, b, draw)
+                        };
+                        // A field with text (no error: the message under the box is the
+                        // control's own damage, not the shape's), a number box, a drop-down.
+                        let look = field::Look {
+                            focused: s.focused,
+                            disabled: s.disabled,
+                            ..field::Look::default()
+                        };
+                        let field = |p: &mut Painter| {
+                            let mut f = field_with("abc");
+                            field::draw_shaped(p, &pal, r, &mut f, look, true, k, s.hovered)
+                        };
+                        assert!(fits(200, 70, k.bounds(r), &field), "field {at}");
+                        let nlook = number::Look {
+                            focused: s.focused,
+                            disabled: s.disabled,
+                            hovered: if s.hovered {
+                                number::Hit::Up
+                            } else {
+                                number::Hit::Outside
+                            },
+                            ..number::Look::default()
+                        };
+                        let num = |p: &mut Painter| {
+                            let mut n = NumberField::new(0.0, 10.0, 1.0, 4.0);
+                            number::draw_shaped(p, &pal, r, &mut n, nlook, true, k)
+                        };
+                        assert!(fits(200, 70, k.bounds(r), &num), "number {at}");
+                        let d = Dropdown::new([(1, "One")], 1);
+                        let dlook = dropdown::Look {
+                            hovered: s.hovered,
+                            focused: s.focused,
+                            disabled: s.disabled,
+                        };
+                        let drop = |p: &mut Painter| {
+                            dropdown::draw_dropdown_shaped(p, &pal, r, &d, dlook, k)
+                        };
+                        assert!(fits(200, 70, k.bounds(r), &drop), "drop-down {at}");
+                        // A tick box, off, on and mixed.
+                        for state in [State::Unchecked, State::Checked, State::Mixed] {
+                            let tick = Tick {
+                                on: state == State::Checked,
+                                enabled: !s.disabled,
+                                focused: s.focused,
+                            };
+                            let draw = |p: &mut Painter| {
+                                check::draw_tick_state_shaped(p, &pal, tick_r, state, tick, k)
+                            };
+                            let b = k.bounds(tick_r);
+                            assert!(fits(60, 50, b, &draw), "tick box {state:?} {at}");
                         }
-                    }
-                    // A switch, off and on.
-                    let slook = toggle::Look {
-                        hovered: s.hovered,
-                        focused: s.focused,
-                        disabled: s.disabled,
-                        ..toggle::Look::default()
-                    };
-                    for on in [false, true] {
-                        let t = Toggle::new(on);
-                        let blank = draw_page(&pal, 70, 50, scale, |_| {});
-                        let got = draw_page(&pal, 70, 50, scale, |p| {
-                            toggle::draw_toggle_shaped(p, &pal, sw_r, &t, slook, k)
-                        });
-                        assert!(within(&blank, &got, sw_bounds, scale), "switch {k:?} {s:?}");
-                        if s.focused && !s.disabled {
-                            assert!(
-                                touches_outside(&blank, &got, sw_r, scale),
-                                "switch {k:?} {s:?} never uses the margin"
-                            );
+                        // A switch, off and on, still and part of the way across.
+                        let slook = toggle::Look {
+                            hovered: s.hovered,
+                            focused: s.focused,
+                            disabled: s.disabled,
+                            ..toggle::Look::default()
+                        };
+                        for sw in switches {
+                            let b = k.bounds(sw);
+                            for on in [false, true] {
+                                let draw = |p: &mut Painter| {
+                                    let t = Toggle::new(on);
+                                    toggle::draw_toggle_shaped(p, &pal, sw, &t, slook, k)
+                                };
+                                assert!(fits(70, 50, b, &draw), "switch {on} {sw:?} {at}");
+                            }
+                            let moving = |p: &mut Painter| switch_moving(p, &pal, sw, slook, k);
+                            assert!(fits(70, 50, b, &moving), "switch moving {sw:?} {at}");
+                            let style = k.switch_style(&pal, s).unwrap();
+                            for t in [0.25, 0.5, 0.75] {
+                                let draw = |p: &mut Painter| paint_switch(p, sw, &style, t);
+                                assert!(fits(70, 50, b, &draw), "switch at {t} {sw:?} {at}");
+                            }
                         }
                     }
                 }
+            }
+        }
+    }
+    // The margin is there to be used: in use a box of the first two kinds, a tick box and a
+    // switch draw past their rectangle.
+    for pal in [DARK, LIGHT] {
+        let r = Rect::new(20.0, 15.0, 150.0, 30.0);
+        let tick_r = Rect::new(20.0, 15.0, 16.0, 16.0);
+        let sw_r = Rect::new(20.0, 15.0, TOGGLE_W, TOGGLE_H);
+        for k in KINDS {
+            for scale in [1.0, 1.5] {
+                let used = ST[2];
+                let blank = draw_page(&pal, 200, 70, scale, |_| {});
+                let look = field::Look {
+                    focused: true,
+                    ..field::Look::default()
+                };
+                let got = draw_page(&pal, 200, 70, scale, |p| {
+                    let mut f = field_with("abc");
+                    field::draw_shaped(p, &pal, r, &mut f, look, true, k, false)
+                });
+                let d = Dropdown::new([(1, "One")], 1);
+                let dlook = dropdown::Look {
+                    focused: true,
+                    ..dropdown::Look::default()
+                };
+                let lit = draw_page(&pal, 200, 70, scale, |p| {
+                    dropdown::draw_dropdown_shaped(p, &pal, r, &d, dlook, k)
+                });
+                if matches!(k, ControlShape::Outlined | ControlShape::SoftFilled) {
+                    let what = format!("{k:?} {used:?} never uses the margin");
+                    assert!(touches_outside(&blank, &got, r, scale), "field {what}");
+                    assert!(touches_outside(&blank, &lit, r, scale), "drop-down {what}");
+                }
+                let blank = draw_page(&pal, 60, 50, scale, |_| {});
+                let got = draw_page(&pal, 60, 50, scale, |p| {
+                    check::draw_tick_shaped(p, &pal, tick_r, Tick::new(false).with_focus(), k)
+                });
+                assert!(
+                    touches_outside(&blank, &got, tick_r, scale),
+                    "tick box {k:?}"
+                );
+                let blank = draw_page(&pal, 70, 50, scale, |_| {});
+                let got = draw_page(&pal, 70, 50, scale, |p| {
+                    let slook = toggle::Look {
+                        focused: true,
+                        ..toggle::Look::default()
+                    };
+                    toggle::draw_toggle_shaped(p, &pal, sw_r, &Toggle::new(true), slook, k)
+                });
+                assert!(touches_outside(&blank, &got, sw_r, scale), "switch {k:?}");
             }
         }
     }
 }
 
-/// Whether every pixel that changed from `blank` lies in `bounds` (pages at `scale`: a pixel
-/// counts when it and the rectangle meet at all).
-fn within(blank: &Bitmap, got: &Bitmap, bounds: Rect, scale: f32) -> bool {
-    assert_eq!((blank.width, blank.height), (got.width, got.height));
-    for y in 0..got.height as usize {
-        for x in 0..got.width as usize {
-            let i = 4 * (y * got.width as usize + x);
-            if got.pixels[i..i + 4] != blank.pixels[i..i + 4] {
-                let (lx, ly) = (x as f32 / scale, y as f32 / scale);
-                if lx + 1.0 / scale > bounds.x
-                    && lx < bounds.right()
-                    && ly + 1.0 / scale > bounds.y
-                    && ly < bounds.bottom()
-                {
-                    continue;
+#[test]
+fn a_pressed_high_contrast_switch_keeps_the_standard_pressed_look() {
+    let r = Rect::new(20.0, 15.0, TOGGLE_W, TOGGLE_H);
+    let t = Toggle::new(false);
+    let hovered = toggle::Look {
+        hovered: true,
+        ..toggle::Look::default()
+    };
+    let pressed = toggle::Look {
+        pressed: true,
+        ..hovered
+    };
+    for pal in [HIGH_CONTRAST_DARK, HIGH_CONTRAST_LIGHT] {
+        let plain = |look| {
+            draw_page(&pal, 80, 50, 1.0, |p| {
+                toggle::draw_toggle(p, &pal, r, &t, look)
+            })
+        };
+        let expected = plain(pressed);
+        assert!(expected.pixels != plain(hovered).pixels);
+        for shape in KINDS {
+            let shaped = draw_page(&pal, 80, 50, 1.0, |p| {
+                toggle::draw_toggle_shaped(p, &pal, r, &t, pressed, shape)
+            });
+            same(&expected, &shaped, shape.name());
+        }
+    }
+}
+
+#[test]
+fn a_checked_shaped_tick_box_with_no_area_paints_nothing_in_high_contrast() {
+    let r = Rect::new(20.0, 15.0, 0.0, 16.0);
+    // A stray check is invisible on backgrounds that match `on_accent`.
+    let background = |p: &mut Painter| p.fill(Rect::new(0.0, 0.0, 60.0, 50.0), [120; 3]);
+    for pal in [HIGH_CONTRAST_DARK, HIGH_CONTRAST_LIGHT] {
+        let blank = draw_page(&pal, 60, 50, 1.0, background);
+        for shape in ControlShape::ALL {
+            let checked = draw_page(&pal, 60, 50, 1.0, |p| {
+                background(p);
+                check::draw_tick_shaped(p, &pal, r, Tick::new(true).with_focus(), shape)
+            });
+            same(&blank, &checked, shape.name());
+        }
+    }
+}
+
+fn assert_clear_button_does_not_paint_outside_damage(r: Rect) {
+    let pal = LIGHT;
+    let look = field::Look {
+        hovered_clear: true,
+        ..field::Look::default()
+    };
+    let mut gfx = Gfx::new();
+    let damage = field_with("abc").damage_rect(r).unwrap();
+    let plain_fits = stays_within(&mut gfx, &pal, 140, 50, 1.0, damage, &|p| {
+        field::draw(p, &pal, r, &mut field_with("abc"), look, false)
+    });
+    let shaped_fit = KINDS.map(|shape| {
+        let damage = join(damage, shape.bounds(r));
+        stays_within(&mut gfx, &pal, 140, 50, 1.0, damage, &|p| {
+            field::draw_shaped(
+                p,
+                &pal,
+                r,
+                &mut field_with("abc"),
+                look,
+                false,
+                shape,
+                false,
+            )
+        })
+    });
+    assert!(
+        plain_fits && shaped_fit.into_iter().all(|fits| fits),
+        "field fits its damage with plain drawing {plain_fits} and with {KINDS:?} {shaped_fit:?}"
+    );
+}
+
+#[test]
+fn a_narrow_field_does_not_draw_or_hit_its_clear_button() {
+    let r = Rect::new(20.0, 15.0, 10.0, 20.0);
+    assert_clear_button_does_not_paint_outside_damage(r);
+    let mut f = field_with("abc");
+    assert_eq!(f.clear_rect(r), None);
+    assert_eq!(f.press(r, r.x + 4.0, r.cy()), field::Hit::Text);
+    assert!(!f.release(r, r.x + 4.0, r.cy()));
+    assert_eq!(f.field().text(), "abc");
+
+    let mut f = f.with_trailing_room(12.0);
+    let mut fits = Rect::new(
+        r.x,
+        r.y,
+        field::CLEAR + field::CLEAR_PAD + 12.0,
+        field::HEIGHT,
+    );
+    let clear = f.clear_rect(fits).unwrap();
+    assert_eq!(clear.x, r.x);
+    assert_eq!(f.press(fits, clear.cx(), clear.cy()), field::Hit::Clear);
+    fits.w -= 1.0;
+    assert_eq!(f.clear_rect(fits), None);
+    assert!(!f.release(fits, clear.cx(), clear.cy()));
+    assert_eq!(f.field().text(), "abc");
+}
+
+#[test]
+fn a_short_field_does_not_draw_or_hit_its_clear_button() {
+    let short = Rect::new(20.0, 15.0, 100.0, 10.0);
+    assert_clear_button_does_not_paint_outside_damage(short);
+
+    let mut f = field_with("abc");
+    let fits = Rect::new(short.x, short.y, short.w, field::CLEAR);
+    let clear = f.clear_rect(fits).unwrap();
+    assert_eq!(clear.y, fits.y);
+    assert_eq!(clear.bottom(), fits.bottom());
+
+    assert_eq!(f.clear_rect(short), None);
+    assert_eq!(f.press(short, clear.cx(), short.cy()), field::Hit::Text);
+    assert_eq!(f.press(fits, clear.cx(), clear.cy()), field::Hit::Clear);
+    assert!(!f.release(short, clear.cx(), short.cy()));
+    assert_eq!(f.field().text(), "abc");
+}
+
+#[test]
+fn a_narrow_dropdown_keeps_the_selected_dot_and_arrow_within_its_damage() {
+    let pal = LIGHT;
+    let r = Rect::new(20.0, 15.0, 10.0, 20.0);
+    let dot = [220, 36, 120];
+    let dropdown = Dropdown::new([(1, "One")], 1).with_dot(0, dot);
+    let look = dropdown::Look::default();
+    let mut gfx = Gfx::new();
+
+    let plain_fits = stays_within(&mut gfx, &pal, 60, 50, 1.0, r, &|p| {
+        dropdown::draw_dropdown(p, &pal, r, &dropdown, look);
+    });
+    let shaped_fit = KINDS.map(|shape| {
+        stays_within(&mut gfx, &pal, 60, 50, 1.0, shape.bounds(r), &|p| {
+            dropdown::draw_dropdown_shaped(p, &pal, r, &dropdown, look, shape);
+        })
+    });
+    assert!(
+        plain_fits && shaped_fit.into_iter().all(|fits| fits),
+        "drop-down fits its damage with plain drawing {plain_fits} and with {KINDS:?} {shaped_fit:?}"
+    );
+
+    // This width shows only the left part of the dot. It should still show its colour.
+    let r = Rect::new(r.x, r.y, 17.0, r.h);
+    let drawn = draw_page(&pal, 60, 50, 1.0, |p| {
+        dropdown::draw_dropdown_shaped(p, &pal, r, &dropdown, look, ControlShape::WindowsStock);
+    });
+    assert_eq!(pixel(&drawn, 35, 25), dot);
+    assert_eq!(pixel(&drawn, 37, 25), pal.pane);
+}
+
+const MULTILINE_ERROR: &str = "Invalid value\nUse a shorter value\nTry again";
+
+#[test]
+fn the_error_band_shows_the_joined_message_and_elides_it_to_the_available_width() {
+    let pal = LIGHT;
+    let full = "Invalid value Use a shorter value Try again";
+    let narrow = 155.0;
+    let mut bmp = Bitmap::new(1, 1);
+    let mut gfx = fixed_gfx();
+    let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
+    assert!(p.measure(Face::Ui, field::ERROR_TEXT, full) <= 400.0 - 17.0);
+    let elided = p.elide(Face::Ui, field::ERROR_TEXT, full, narrow - 17.0);
+    assert_ne!(elided, full);
+    assert!(elided.ends_with('…'));
+
+    let draw = |width, message, is_number| {
+        let mut bmp = Bitmap::new(440, 75);
+        let mut gfx = fixed_gfx();
+        {
+            let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
+            p.fill(Rect::new(0.0, 0.0, 440.0, 75.0), pal.pane);
+            let r = Rect::new(20.0, 15.0, width, 32.0);
+            if is_number {
+                let mut n = NumberField::new(0.0, 10.0, 1.0, 4.0);
+                n.set_error(message);
+                number::draw(&mut p, &pal, r, &mut n, number::Look::default(), false);
+            } else {
+                let mut f = field_with("Value");
+                f.set_error(message);
+                field::draw(&mut p, &pal, r, &mut f, field::Look::default(), false);
+            }
+        }
+        bmp
+    };
+    for is_number in [false, true] {
+        for (width, input, want) in [
+            (400.0, MULTILINE_ERROR, full),
+            (narrow, MULTILINE_ERROR, elided.as_str()),
+            (
+                400.0,
+                "\r\n \tInvalid  value \t\r\n\t Use a shorter value\n\nTry again\n",
+                "Invalid  value Use a shorter value Try again",
+            ),
+        ] {
+            let expected = draw(width, want, is_number);
+            assert_ne!(expected.pixels, draw(width, "", is_number).pixels);
+            same(&draw(width, input, is_number), &expected, input);
+        }
+    }
+}
+
+#[test]
+fn a_grid_of_control_contents_fits_the_reported_damage() {
+    let pal = LIGHT;
+    let mut gfx = fixed_gfx();
+    let mut escaped = Vec::new();
+    for shape in ControlShape::ALL {
+        for (scale, offset) in [(1.0, 0.0), (1.25, 0.4), (1.5, 0.4), (2.0, 0.4)] {
+            for (w, h) in [
+                (1.0, 1.0),
+                (2.0, 16.0),
+                (10.0, 20.0),
+                (6.0, 50.0),
+                (17.0, 10.0),
+                (100.0, 4.0),
+                (100.0, 10.0),
+                (100.0, 32.0),
+                (150.0, 32.0),
+            ] {
+                let r = Rect::new(20.0 + offset, 15.0 + offset, w, h);
+                let bounds = shape.bounds(r);
+                let mut check = |damage, label, option, draw: &dyn Fn(&mut Painter)| {
+                    if !stays_within(&mut gfx, &pal, 180, 90, scale, damage, draw) {
+                        escaped.push(format!("{shape:?} at {scale}: {label} {w}x{h} ({option})"));
+                    }
+                };
+                // At rest the mark and the box fit the frame itself in every shape.
+                check(r, "tick box", "checked", &|p| {
+                    check::draw_tick_shaped(p, &pal, r, Tick::new(true), shape);
+                });
+                for dot in [false, true] {
+                    let mut dropdown = Dropdown::new([(1, "Value")], 1);
+                    dropdown.set_dot(0, dot.then_some([220, 36, 120]));
+                    check(
+                        bounds,
+                        "drop-down",
+                        if dot { "dot" } else { "no dot" },
+                        &|p| {
+                            dropdown::draw_dropdown_shaped(
+                                p,
+                                &pal,
+                                r,
+                                &dropdown,
+                                dropdown::Look::default(),
+                                shape,
+                            );
+                        },
+                    );
                 }
-                return false;
+                for error in [false, true] {
+                    let message = if error { "multiline error" } else { "no error" };
+                    let make_number = || {
+                        let mut n = NumberField::new(0.0, 10.0, 1.0, 4.0);
+                        if error {
+                            n.set_error(MULTILINE_ERROR);
+                        }
+                        n
+                    };
+                    check(
+                        join(bounds, make_number().damage_rect(r).unwrap()),
+                        "number",
+                        message,
+                        &|p| {
+                            let look = number::Look {
+                                focused: true,
+                                hovered: number::Hit::Up,
+                                ..number::Look::default()
+                            };
+                            number::draw_shaped(p, &pal, r, &mut make_number(), look, true, shape);
+                        },
+                    );
+                    for (round, icon, label) in [
+                        (false, false, "field"),
+                        (false, true, "field with icon"),
+                        (true, false, "pill field"),
+                        (true, true, "pill field with icon"),
+                    ] {
+                        let make_field = || {
+                            let mut f = field_with("Value");
+                            if round {
+                                f = f.with_round_ends();
+                            }
+                            if icon {
+                                f = f.with_icon(crate::glyph::IMAGE);
+                            }
+                            if error {
+                                f.set_error(MULTILINE_ERROR);
+                            }
+                            f
+                        };
+                        check(
+                            join(bounds, make_field().damage_rect(r).unwrap()),
+                            label,
+                            message,
+                            &|p| {
+                                let look = field::Look {
+                                    focused: true,
+                                    hovered_clear: true,
+                                    ..field::Look::default()
+                                };
+                                field::draw_shaped(
+                                    p,
+                                    &pal,
+                                    r,
+                                    &mut make_field(),
+                                    look,
+                                    true,
+                                    shape,
+                                    false,
+                                );
+                            },
+                        );
+                    }
+                }
             }
         }
     }
-    true
+    assert!(
+        escaped.is_empty(),
+        "drawing escaped the damage rectangle:\n{}",
+        escaped.join("\n")
+    );
+}
+
+#[test]
+fn clearing_multiline_errors_with_partial_damage_matches_a_clean_frame() {
+    let pal = LIGHT;
+    let r = Rect::new(20.0, 15.0, 150.0, 32.0);
+    let mut gfx = fixed_gfx();
+    let mut compare = |damage: Rect, draw: &mut dyn FnMut(&mut Painter, bool)| {
+        let page = Rect::new(0.0, 0.0, 180.0, 85.0);
+        let mut partial = Bitmap::new(180, 85);
+        let mut clean = Bitmap::new(180, 85);
+        {
+            let mut p = Painter::new(&mut partial, &mut gfx, 1.0);
+            p.fill(page, pal.pane);
+            draw(&mut p, false);
+            let (x0, y0, x1, y1) = device_out(damage, 1.0);
+            p.clip_to_dev(x0, y0, x1, y1);
+            p.fill(page, pal.pane);
+            draw(&mut p, true);
+        }
+        {
+            let mut p = Painter::new(&mut clean, &mut gfx, 1.0);
+            p.fill(page, pal.pane);
+            draw(&mut p, true);
+        }
+        partial.pixels == clean.pixels
+    };
+
+    let mut f = field_with("Value");
+    f.set_error(MULTILINE_ERROR);
+    let field_matches = compare(f.damage_rect(r).unwrap(), &mut |p, clear| {
+        if clear {
+            f.clear_error();
+        }
+        field::draw(p, &pal, r, &mut f, field::Look::default(), false);
+    });
+    let mut n = NumberField::new(0.0, 10.0, 1.0, 4.0);
+    n.set_error(MULTILINE_ERROR);
+    let number_matches = compare(n.damage_rect(r).unwrap(), &mut |p, clear| {
+        if clear {
+            n.clear_error();
+        }
+        number::draw(p, &pal, r, &mut n, number::Look::default(), false);
+    });
+    assert!(
+        field_matches && number_matches,
+        "cleared error matches clean frame: field={field_matches}, number={number_matches}"
+    );
+}
+
+#[test]
+fn a_switch_shadow_stays_within_the_bounds_at_a_sixteenth_scale() {
+    let r = Rect::new(20.0, 15.0, TOGGLE_W, TOGGLE_H);
+    let pal = LIGHT;
+    let scale = 1.0 / 16.0;
+    let mut gfx = Gfx::new();
+    for shape in [ControlShape::Outlined, ControlShape::SoftFilled] {
+        let style = shape.switch_style(&pal, ST[0]).unwrap();
+        let no_shadow = SwitchStyle {
+            shadow: None,
+            ..style
+        };
+        let drawn = draw_page(&pal, 96, 80, scale, |p| paint_switch(p, r, &style, 0.0));
+        let bare = draw_page(&pal, 96, 80, scale, |p| paint_switch(p, r, &no_shadow, 0.0));
+        assert!(
+            drawn.pixels != bare.pixels,
+            "{}: the shadow is visible",
+            shape.name()
+        );
+        assert!(
+            stays_within(&mut gfx, &pal, 96, 80, scale, shape.bounds(r), &|p| {
+                paint_switch(p, r, &style, 0.0);
+            }),
+            "{}: the shadow fits the damage",
+            shape.name()
+        );
+    }
+}
+
+#[test]
+fn a_moved_and_shrunk_field_redrawn_over_both_damage_areas_matches_a_clean_frame() {
+    let (old, new) = (
+        Rect::new(20.3, 35.6, 150.0, 30.0),
+        Rect::new(30.5, 12.5, 90.0, 25.0),
+    );
+    let (old_shape, new_shape) = (ControlShape::Outlined, ControlShape::WindowsStock);
+    let (pal, scale) = (DARK, 1.25);
+    let page = Rect::new(0.0, 0.0, 200.0, 100.0);
+    let mut old_field = field_with("Before");
+    old_field.set_error("Invalid value");
+    let old_damage = join(old_shape.bounds(old), old_field.damage_rect(old).unwrap());
+    let mut new_field = field_with("After");
+    let new_damage = join(new_shape.bounds(new), new_field.damage_rect(new).unwrap());
+    let mut draw_new = |p: &mut Painter| {
+        field::draw_shaped(
+            p,
+            &pal,
+            new,
+            &mut new_field,
+            field::Look::default(),
+            false,
+            new_shape,
+            false,
+        );
+    };
+    let mut partial = draw_page(&pal, 200, 100, scale, |p| {
+        let focused = field::Look {
+            focused: true,
+            ..field::Look::default()
+        };
+        field::draw_shaped(
+            p,
+            &pal,
+            old,
+            &mut old_field,
+            focused,
+            true,
+            old_shape,
+            false,
+        );
+    });
+    let mut gfx = Gfx::new();
+    {
+        let mut p = Painter::new(&mut partial, &mut gfx, scale);
+        let (x0, y0, x1, y1) = device_out(join(old_damage, new_damage), scale);
+        p.clip_to_dev(x0, y0, x1, y1);
+        p.fill(page, pal.pane);
+        draw_new(&mut p);
+    }
+    let clean = draw_page(&pal, 200, 100, scale, draw_new);
+    same(&clean, &partial, "second frame");
+}
+
+#[test]
+fn a_narrow_switch_keeps_its_knob_inside_its_rectangle() {
+    // A switch narrower than it is tall: the knob's diameter is the width less the insets, so
+    // it stays inside the rectangle, off and on, and the bounds hold its shadow.
+    let sw = Rect::new(20.0, 15.0, 10.0, 20.0);
+    let pal = DARK;
+    for k in KINDS {
+        let style = SwitchStyle {
+            shadow: None,
+            ..k.switch_style(&pal, ST[0]).unwrap()
+        };
+        for t in [0.0, 1.0] {
+            let bmp = draw_page(&pal, 70, 50, 1.0, |p| {
+                paint_switch(p, sw, &style, t);
+            });
+            // The stock knob is a 2 px circle here. Even its partly covered pixels count.
+            let track = draw_page(&pal, 70, 50, 1.0, |p| {
+                let no_knob = SwitchStyle {
+                    inset: sw.w / 2.0,
+                    ..style
+                };
+                paint_switch(p, sw, &no_knob, t);
+            });
+            let mut knob_visible = false;
+            for y in 0..50 {
+                for x in 0..70 {
+                    if pixel(&bmp, x, y) != pixel(&track, x, y) {
+                        knob_visible = true;
+                        assert!(
+                            (20..30).contains(&x) && (15..35).contains(&y),
+                            "{k:?} at {t}: the knob at {x},{y}"
+                        );
+                    }
+                }
+            }
+            assert!(knob_visible, "{k:?} at {t}: the knob is visible");
+        }
+    }
+    // Outlined: the 3 px all round (12 to 38 down), the shadow of the 6 px knob (16 to 34
+    // across), and the standard switch's 14 px knob, which a high-contrast palette draws 4 px
+    // from either end of so narrow a rectangle (12 to 38 across).
+    assert_eq!(
+        ControlShape::Outlined.bounds(sw),
+        Rect::new(12.0, 12.0, 26.0, 26.0)
+    );
+}
+
+/// A switch drawn part of the way across: turned on at rest, then off, and drawn 48 ms into the
+/// slide (the first frame is drawn with nothing showing, so only the moving one paints).
+fn switch_moving(p: &mut Painter, pal: &Palette, r: Rect, look: toggle::Look, k: ControlShape) {
+    use crate::anim::{Animator, Clock, ManualClock};
+    let clock = ManualClock::new();
+    let mut anim = Animator::new();
+    let frame = |p: &mut Painter, on: bool, anim: &mut Animator| {
+        anim.begin_frame(clock.now());
+        let t = Toggle::new(on);
+        toggle::draw_toggle_animated_shaped(p, pal, anim, "s", r, &t, look, k);
+        anim.end_frame();
+    };
+    let hidden = p.clip_to_dev(0, 0, 0, 0);
+    frame(p, true, &mut anim);
+    for _ in 0..2 {
+        clock.advance_ms(16);
+        frame(p, false, &mut anim);
+    }
+    p.restore(hidden);
+    clock.advance_ms(16);
+    frame(p, false, &mut anim);
+}
+
+#[test]
+fn an_animated_outlined_switch_has_a_knob_between_the_ends_mid_slide() {
+    let r = Rect::new(10.0, 10.0, TOGGLE_W, TOGGLE_H);
+    let pal = DARK;
+    let look = toggle::Look::default();
+    let shape = ControlShape::Outlined;
+    let knob = shape.switch_style(&pal, ST[0]).unwrap().knob_off;
+    let knob_left = |bmp: &Bitmap| {
+        (0..bmp.width as usize)
+            .find(|&x| pixel(bmp, x, 20) == knob)
+            .expect("the knob is visible")
+    };
+    let at_rest = |on| {
+        let end = draw_page(&pal, 70, 40, 1.0, |p| {
+            toggle::draw_toggle_shaped(p, &pal, r, &Toggle::new(on), look, shape);
+        });
+        knob_left(&end)
+    };
+    let moving = draw_page(&pal, 70, 40, 1.0, |p| {
+        switch_moving(p, &pal, r, look, shape)
+    });
+    let (off, mid, on) = (at_rest(false), knob_left(&moving), at_rest(true));
+    assert!(
+        off < mid && mid < on,
+        "knob left at off {off}, mid-slide {mid}, on {on}"
+    );
+}
+
+/// `r` in device px at `scale`, rounded outwards as the host rounds a redraw request.
+fn device_out(r: Rect, scale: f32) -> (i32, i32, i32, i32) {
+    (
+        (r.x * scale).floor() as i32,
+        (r.y * scale).floor() as i32,
+        (r.right() * scale).ceil() as i32,
+        (r.bottom() * scale).ceil() as i32,
+    )
+}
+
+/// Whether `draw` paints nothing past `bounds`: a `w` x `h` page at `scale` drawn whole, and the
+/// same page drawn with its clip set to `bounds` (in device px, rounded outwards as the host
+/// rounds a redraw request), are the same pixels.
+fn stays_within(
+    gfx: &mut Gfx,
+    pal: &Palette,
+    w: u32,
+    h: u32,
+    scale: f32,
+    bounds: Rect,
+    draw: &dyn Fn(&mut Painter),
+) -> bool {
+    let mut page = |clip: Option<(i32, i32, i32, i32)>| {
+        let mut bmp = Bitmap::new((w as f32 * scale) as u32, (h as f32 * scale) as u32);
+        {
+            let mut p = Painter::new(&mut bmp, gfx, scale);
+            p.fill(Rect::new(0.0, 0.0, w as f32, h as f32), pal.pane);
+            if let Some((x0, y0, x1, y1)) = clip {
+                p.clip_to_dev(x0, y0, x1, y1);
+            }
+            draw(&mut p);
+        }
+        bmp
+    };
+    let whole = page(None);
+    let cut = page(Some(device_out(bounds, scale)));
+    whole.pixels == cut.pixels
 }
 
 /// Whether any pixel that changed from `blank` lies outside `r`: the margin is there to be used.
@@ -1031,6 +1665,17 @@ fn a_disabled_shaped_switch_is_washed_and_a_focused_one_has_a_ring() {
         assert_eq!(pixel(&ring, 30, 8), pal.accent, "{k:?}");
         assert_eq!(pixel(&ring, 30, 7), pal.pane, "{k:?} ring is 2 px");
         assert_eq!(pixel(&live, 30, 9), pal.pane);
+        // The lower ring, under the knob (at the right, 32 to 48) and before the corner (from
+        // 40): the knob's shadow falls across the ring's rows, and the ring is painted over it.
+        for x in [36, 38] {
+            assert_eq!(pixel(&ring, x, 30), pal.accent, "{k:?} lower ring at {x}");
+            assert_eq!(pixel(&ring, x, 31), pal.accent, "{k:?} lower ring at {x}");
+            assert_ne!(
+                pixel(&live, x, 30),
+                pal.pane,
+                "{k:?}: the shadow reaches the row"
+            );
+        }
     }
 }
 
@@ -1115,17 +1760,46 @@ enum NSt {
     Selection,
 }
 
+/// The `Gfx` of the baselines, the same on every system: the repository's own test fonts
+/// (`mdshared-text/testdata/fonts`, regular and semibold, whose glyphs are rectangles and
+/// triangles) and nothing of the system's ([`Gfx::with_fonts`]), the toolkit's own rasteriser
+/// (DirectWrite off), and greyscale antialiasing (not the system's subpixel order).
+fn fixed_gfx() -> Gfx {
+    let dir =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../mdshared-text/testdata/fonts");
+    let files = ["fixed-regular.ttf", "fixed-semibold.ttf"].map(|n| dir.join(n));
+    let refs: Vec<&std::path::Path> = files.iter().map(|f| f.as_path()).collect();
+    let fonts = mdshared_text::fixed_fonts(&refs).expect("the test fonts load");
+    let mut gfx = Gfx::with_fonts(&fonts);
+    gfx.set_directwrite(false);
+    gfx.set_subpixel(mdshared_text::Subpixel::None);
+    gfx
+}
+
+/// A 180 x 70 page of the pane at `scale`, drawn by `draw` with [`fixed_gfx`].
+fn fixed_page(pal: &Palette, scale: f32, draw: impl FnOnce(&mut Painter)) -> Bitmap {
+    let (w, h) = (180.0f32, 70.0f32);
+    let mut bmp = Bitmap::new((w * scale) as u32, (h * scale) as u32);
+    let mut gfx = fixed_gfx();
+    {
+        let mut p = Painter::new(&mut bmp, &mut gfx, scale);
+        p.fill(Rect::new(0.0, 0.0, w, h), pal.pane);
+        draw(&mut p);
+    }
+    bmp
+}
+
 /// The field of the baselines: text "abc" (empty for the placeholder), the placeholder
-/// "Filter", an error "No", the selection all, the caret on. Identical to the copy that took
-/// the hashes at 2ad01c4d, except that it draws here through `draw_shaped` with
-/// [`ControlShape::Standard`], there through the plain `draw`.
+/// "Filter", an error "No", the selection all, the caret on, in `BOX` on a [`fixed_page`].
+/// Identical to the copy that took the hashes at 2ad01c4d, except that it draws here through
+/// `draw_shaped` with [`ControlShape::Standard`], there through the plain `draw`.
 fn field_shot(pal: &Palette, scale: f32, st: FSt) -> Bitmap {
     let look = field::Look {
         focused: matches!(st, FSt::Focused | FSt::Selection),
         disabled: st == FSt::Disabled,
         ..field::Look::default()
     };
-    draw_page(pal, 180, 70, scale, |p| {
+    fixed_page(pal, scale, |p| {
         let mut f = FramedField::new().with_placeholder("Filter");
         if st != FSt::Placeholder {
             f.field_mut().set_text("abc");
@@ -1150,14 +1824,15 @@ fn field_shot(pal: &Palette, scale: f32, st: FSt) -> Bitmap {
 }
 
 /// The number box of the baselines: 4.0 between 0 and 10, an error "No", the selection all,
-/// the caret on; drawn through `draw_shaped` with [`ControlShape::Standard`].
+/// the caret on, in `BOX` on a [`fixed_page`]; drawn through `draw_shaped` with
+/// [`ControlShape::Standard`] (at 2ad01c4d through the plain `draw`).
 fn number_shot(pal: &Palette, scale: f32, st: NSt) -> Bitmap {
     let look = number::Look {
         focused: matches!(st, NSt::Focused | NSt::Selection),
         disabled: st == NSt::Disabled,
         ..number::Look::default()
     };
-    draw_page(pal, 180, 70, scale, |p| {
+    fixed_page(pal, scale, |p| {
         let mut n = NumberField::new(0.0, 10.0, 1.0, 4.0);
         if st == NSt::Error {
             n.set_error("No");
@@ -1172,138 +1847,157 @@ fn number_shot(pal: &Palette, scale: f32, st: NSt) -> Bitmap {
 #[test]
 fn the_standard_field_and_number_draws_still_give_the_pixels_hashed_at_2ad01c4d() {
     // The hashes were taken at 2ad01c4d, the commit before the shaped drawings: the plain
-    // `field::draw` and `number::draw` as that commit rendered them. Light, dark and both
-    // high-contrast palettes (rows, in that order) at scales 1, 1.25, 1.5 and 2 (four hashes a
-    // row). They are asserted here against `draw_shaped` with
-    // [`ControlShape::Standard`], so the standard-vs-shaped comparisons above, which draw the
-    // two sides through one code path, cannot both move without this test saying so.
+    // `field::draw` and `number::draw` as that commit rendered them. They are asserted here
+    // against `draw_shaped` with [`ControlShape::Standard`], so the standard-vs-shaped
+    // comparisons above, which draw the two sides through one code path, cannot both move
+    // without this test saying so.
+    //
+    // What is hashed is the same on every system: each shot is drawn on a `fixed_page`, whose
+    // `fixed_gfx` has the repository's own test fonts and none of the system's, the toolkit's
+    // own rasteriser (DirectWrite off) and greyscale antialiasing (the machine's subpixel order
+    // is not read into it); the icons are the toolkit's own drawings. The hash is FNV-1a 64
+    // (`fnv`) over the bitmap's bytes (BGRA, rows top down).
+    //
+    // The matrix: eleven states (the field's `FSt` and the number box's `NSt`, in the order the
+    // tables list them), each a row of 16 hashes: the palettes LIGHT, DARK,
+    // HIGH_CONTRAST_DARK, HIGH_CONTRAST_LIGHT, each at scales 1, 1.25, 1.5 and 2 (hash
+    // `i * 4 + j` for palette `i`, scale `j`); 176 hashes.
+    //
+    // To take them again: check out 2ad01c4d; add to `gfx/fixed.rs`'s `#[cfg(test)] impl Gfx`
+    // the `set_subpixel` it has here; put in a test module of mdshared-ui copies of `BOX`,
+    // `fnv`, `fixed_gfx`, `fixed_page`, `field_shot` and `number_shot` from here, with
+    // `field::draw(p, pal, BOX, &mut f, look, true)` and `number::draw(p, pal, BOX, &mut n,
+    // look, true)` in place of the two `draw_shaped` calls; print `fnv` of every shot in the
+    // order above; run it with `cargo test --release -p mdshared-ui --lib <the test>`. The
+    // hashes below were taken that way on Windows, and CI's Linux and Apple Silicon runners
+    // gave the same (the Intel Mac runs only on pushes to `main`).
     let pals: [&Palette; 4] = [&LIGHT, &DARK, &HIGH_CONTRAST_DARK, &HIGH_CONTRAST_LIGHT];
     let scales = [1.0, 1.25, 1.5, 2.0];
     let field = [
         (
             FSt::Normal,
             [
-                0x60c688dea2a6927f,
-                0x6115f89b4d8b959e,
-                0x8612400ddea9278d,
-                0xc89aa2e8db9fdff2,
-                0x8cda180e3cdad36a,
-                0x7e5368d91092c7be,
-                0xf1d4424501ebf2e3,
-                0xef4050a045c4958a,
-                0x8b291856743525e0,
-                0x704d472bd4f00ed9,
-                0xf42e87bfa9238cde,
-                0x7f5e1c19edfe2d6f,
-                0x15bdb96210aebdc1,
-                0x4c688a0021794024,
-                0x11c84e23aa67f31f,
-                0x4f58a2add3362b0d,
+                0x77160a5cf132b24d,
+                0x9a7a24c9b7de1e35,
+                0x247dd7c745a32391,
+                0xc09cb23e6f462a19,
+                0x6e979444d58d3541,
+                0xe1e6a0521795a41c,
+                0xa6f450e188d7d0d6,
+                0x230cea3d56501b59,
+                0xca1ff4556f7590d4,
+                0x7b5251a52122b059,
+                0xfcab6d2908c5b82d,
+                0x94c6db1c3fc5de77,
+                0x3c6331aef4c2fe3f,
+                0x0b5e574474be7a98,
+                0xe3c9b40b2ee43d7f,
+                0xd642eec004dc19ea,
             ],
         ),
         (
             FSt::Focused,
             [
-                0xc48d1a244d4bcfbe,
-                0x1eee15086fafaddc,
-                0x88a04cd0554733f6,
-                0x611db53677f1188a,
-                0xe447daa47bd89ff2,
-                0x42253ed385b9f466,
-                0x4812d009febbb2b6,
-                0xcac33ba76a067916,
-                0xfc7eac7deb210596,
-                0x3925f30b08134e5e,
-                0xae95300f930d94c5,
-                0x74fbd99eac65b76d,
-                0xceb77d3ccf7cfeb9,
-                0x0530079a6c091cc6,
-                0x46f50cb77153c285,
-                0x351ef60718f9bf95,
+                0x981c344749a4ad79,
+                0xd2549d1f22f81cf9,
+                0x1c666aab0e2243eb,
+                0x2b7b52f92e4f3e1d,
+                0x04537ba90844142d,
+                0x71d7d686975f596b,
+                0xf2ed3198a0e85544,
+                0xb033fff14d4727f1,
+                0x39309b2466e28a48,
+                0x83fdb92e96a617f6,
+                0x3f668ee23b6b27a5,
+                0xfe464785c86d332d,
+                0x71e1a7d3fe2eb12e,
+                0xf407d184f41e4a56,
+                0x71caec5096a9cb40,
+                0x8ccdba1e1b12da56,
             ],
         ),
         (
             FSt::Disabled,
             [
-                0x0e2c3198884a8d98,
-                0xdc33d1e2bc38c244,
-                0x3f43a51035867bf2,
-                0x8eed7e9cfbd4e6f8,
-                0x711ca001a635a804,
-                0x7291caed508684d2,
-                0x0afda62739e0115b,
-                0x414f46a0fa6c883b,
-                0xdd7513ff3d5a7fdd,
-                0x43225ce0e642d361,
-                0xd40c5e5c02f450f9,
-                0xb92763e6dcc598e6,
-                0xb0755783505fff04,
-                0xbf40378327fc983b,
-                0x307d97c2c2c3d97e,
-                0x8e1176705d34b709,
+                0x195bc0f32b158c6d,
+                0xe5c3a3064aadda73,
+                0x076cfc28f35e9b87,
+                0xc6169ef0805bccf7,
+                0x28479ba3ca170bda,
+                0x455155d0083da78c,
+                0xd84a52d4cf86db48,
+                0x16e000e7d09cd574,
+                0x629d0dad25263626,
+                0x34a2efed8a7e84b8,
+                0xe1d34f02c6cddff4,
+                0x2e628da14cdf276e,
+                0x1667878fb4d150be,
+                0x84972a30f2b7d5aa,
+                0x2542e2a088fa9383,
+                0xf762daeca9e6fcc2,
             ],
         ),
         (
             FSt::Error,
             [
-                0x9e457746eb255f8b,
-                0xa3ce6c14c31892b6,
-                0x3d73a7c512de66b7,
-                0xee95e70312ef26c6,
-                0x2e980fffea02e0c6,
-                0x5d300cb3030f56fc,
-                0x56c574b6fd1781e8,
-                0xcd4f69a9c735583f,
-                0x21c0025367938cce,
-                0x948699ebd3a14b26,
-                0x2df68447907027f5,
-                0xfa51d1242ecf0820,
-                0x08ebf2c0437292b6,
-                0x4e698bb90c4f2dc6,
-                0xec5654a933952353,
-                0xa8882b2d6e9b874c,
+                0x7c62fb9adef6c6e0,
+                0xbbbf2f2689316150,
+                0x64a5587cbd0bf791,
+                0x1cf249ff92464f71,
+                0xd45095c9f15783f6,
+                0x94c02bbf40fc1a17,
+                0x5bca2449d5a3f1c1,
+                0x701c083f9db4d7a4,
+                0x9412c003fb2c05a5,
+                0x0beff6146ccd5d42,
+                0xac12a0171140ad47,
+                0x182af4aae03f0c1b,
+                0xa6682bea1661a4e5,
+                0x74af818c8d18e3d1,
+                0x62c48f1235406dc4,
+                0x57bcd8bfd97bfa48,
             ],
         ),
         (
             FSt::Placeholder,
             [
-                0x7a7aee9cee4ad6ce,
-                0x07d5d67c82ffe091,
-                0x375c9fd68cdc8672,
-                0x2a6759855a7a9034,
-                0x19a9960eb3a018f0,
-                0x0c66ffd8eafd34f8,
-                0x1fb955119ed48d37,
-                0xa64a57c0f00d6832,
-                0xff307cea3757f439,
-                0x46d224ec7c827b52,
-                0xe6d753c4934a2219,
-                0xd01dd4a374866116,
-                0x9d9e8c468c1c2d12,
-                0x936bdf48bf182245,
-                0xac2cae284bd544bf,
-                0x5aa1af221f3110e7,
+                0x57d7214b627c1ff2,
+                0x6cdf53067934a62d,
+                0x885c9e8be36ac923,
+                0x0bc6313edbdc4936,
+                0x68f2845bab5bd326,
+                0x49f202381f05ddb2,
+                0x030b51a932890364,
+                0xa4657546cac33664,
+                0x150beb1952a050bf,
+                0x478561d6cf46ea9b,
+                0xca908833c3f351c4,
+                0xfe0041698bac2855,
+                0x74760c23b1a27185,
+                0xd8db30ceacf1e628,
+                0x20bfd861c2f152ca,
+                0x328bcff937048a40,
             ],
         ),
         (
             FSt::Selection,
             [
-                0x4ed0dd74b677ad80,
-                0x34d4c44336c49e98,
-                0xbc6615cb4996820f,
-                0xa17986d91243f040,
-                0xe81daf0776d031fe,
-                0x0385cf5ee795db50,
-                0x4ed1121f10ad1eb5,
-                0x1ce3b6cd50137ee5,
-                0xe27ac5fc5440ae06,
-                0x19e2ab54a67ff7c2,
-                0x23d2fdcd8509a843,
-                0xde36f2d4cb90058a,
-                0xa3979abbde939bc7,
-                0x02479a759ddffac3,
-                0x24898b3b5476981e,
-                0x935a1fd033f5fa4c,
+                0x83171f99c37040fb,
+                0xbacd30bae335d4bc,
+                0x00b4aeeeb1f93cb9,
+                0x7684ce8fa5e556c8,
+                0x72f60e453f4c7f26,
+                0x3fc2d8d888b7a281,
+                0x5e0fc756a3144b5e,
+                0xf1e009b42142a931,
+                0x60018968e67f4117,
+                0x0332721b8c13c020,
+                0x41bacbdd4a886e7b,
+                0x29b31bcfdf1ff2ce,
+                0xffe28f8c4d371d59,
+                0x8027a943f41d1ceb,
+                0xd8181176617df29c,
+                0xcd325ed9bc2e91e9,
             ],
         ),
     ];
@@ -1319,106 +2013,106 @@ fn the_standard_field_and_number_draws_still_give_the_pixels_hashed_at_2ad01c4d(
         (
             NSt::Normal,
             [
-                0xc67ab205c0dfd289,
-                0x1a945502ee88048c,
-                0x0f7cb4abad287523,
-                0xb5ab2483e11e3255,
-                0x629c2138c3f73867,
-                0x8d5761695c6e5e06,
-                0xb47beb1c8eceada8,
-                0x7a7dd05f6c94fd1a,
-                0xaece2eaf70a15ca5,
-                0x827f311018d9a104,
-                0x8bdea8f809d58152,
-                0xd42d73fd4e47837e,
-                0x6f71b200f3d59855,
-                0x4fc762f397f889a6,
-                0x143557484335eadb,
-                0x22b38b2ab9b83dd6,
+                0x46474d64dca13ea9,
+                0xda59ceba142cf2f7,
+                0xefe93a4a907e58cd,
+                0x0e173facc8385670,
+                0x8a2126694c3dfb7f,
+                0x1bae68ffaeb8247c,
+                0x96960d02606ffed8,
+                0x4cbe9210beb3d97f,
+                0x74800807d642ecf5,
+                0x4eb7b356c8fb92cd,
+                0xef6cd7a839098ae2,
+                0x5b1f41edaebc3570,
+                0xca058b6c1f6ba414,
+                0x1389e8e53cc177fc,
+                0xe5e522d2d38772f9,
+                0xf68b4fee5c0fb47a,
             ],
         ),
         (
             NSt::Focused,
             [
-                0x005cdbc3bcc1c0b9,
-                0xec42c29d64251354,
-                0x39d8ac8de4a68801,
-                0x0e8a42903eef0179,
-                0x4f02b6b1cd9d3177,
-                0x1493b03668dfaf55,
-                0xa8d86df5df5b3747,
-                0xaae3c720eec7d15e,
-                0xf4b1f6e66f69f14d,
-                0x6efcc62570d5903f,
-                0x585165950e573acb,
-                0x00cb34edb37e7200,
-                0x1519a39421bc80d4,
-                0xce177966385217f8,
-                0x5ac284a3b076da4d,
-                0x9fe23816b2bcffda,
+                0x195ac65549632cb5,
+                0xec3cfaa6c3404233,
+                0xea0c823a34ee01c7,
+                0xa8a321c60450ded4,
+                0xe1256fe807460657,
+                0xd92ce815b09d11ef,
+                0x8462a45ca26d6d52,
+                0xc738cac22df0615f,
+                0xa180870772996309,
+                0xf68397fbb8dc45e2,
+                0x3498f658483f761e,
+                0xaa819f67e58469d2,
+                0x6c1b00ce4696efc1,
+                0x897e9523ff2c9a82,
+                0x4d3c038cc11bc0d2,
+                0xa67fc8a9c89c6926,
             ],
         ),
         (
             NSt::Disabled,
             [
-                0xc9223732292cae0d,
-                0xe738eb1f8c618a9b,
-                0x9c998e4a7157f0cb,
-                0xf104193f5a922e20,
-                0xf0247c0d705dfb4d,
-                0x8c5183ea3c1057cf,
-                0xdaf7db5516bac33d,
-                0xd3ab46ff74b0aad1,
-                0x15ff2bf29c2752bb,
-                0xf3ddb21d15c5caa3,
-                0xb9eb32d766773359,
-                0x8853ab3ca4152535,
-                0x36ee1ce26f9f9fee,
-                0x8251985003fd20e2,
-                0x044fe619b4c3fcf1,
-                0x7e77bf72e63bf348,
+                0x96c8a918c772eed8,
+                0xd8d6c9f8ab789be5,
+                0x6b4bebbd89c6eb68,
+                0x3c88097491e372d3,
+                0xb8444e30aa875b1c,
+                0x262bf03ab05092a6,
+                0xa0788952d5d61b29,
+                0x41ab867a414c22af,
+                0xfb38f736daeed489,
+                0x09338ae9a999c111,
+                0x1f0bf5abde396862,
+                0x0873ac900c09befa,
+                0x554edbf9b1ba4409,
+                0x94ef00766157f74c,
+                0xa42aa5c3ac44ff2d,
+                0xa8efdcb49cb861f2,
             ],
         ),
         (
             NSt::Error,
             [
-                0xa821136f0b1bcba9,
-                0xc4355a45322fc760,
-                0xb1623e9adfc68705,
-                0x302e23d714a27df9,
-                0x5b9623ab9699926b,
-                0xbc49b93bd9b113d8,
-                0x5bdc63f6b472df83,
-                0x0a66726187fa5bef,
-                0x69a1b7475b880ab3,
-                0xaafb7af4f0440e7b,
-                0x5e9662d549e32909,
-                0x6d52cdc9d8756a85,
-                0x8c5685fb8aa330be,
-                0xf56e4eaae35e9f70,
-                0x77547684fd7638b7,
-                0xfc133ac8bc827db3,
+                0x61044e5da42b757c,
+                0x173d6235bd49a9c2,
+                0x831e3e00da048305,
+                0x6022bc77b501a8f8,
+                0xded445b567911fc0,
+                0x591418512820e10b,
+                0xd0b7a93a68d3dc3f,
+                0x2174bb5453766782,
+                0x44b61c7cf0f226ec,
+                0x746e31add1218626,
+                0x618d90dd72c6bb24,
+                0x057af3dd506c66d0,
+                0xbf345a9b270c08aa,
+                0xd1ccee7036077cfd,
+                0xe8563c7bd6d2edb6,
+                0x3b84f8d776fed808,
             ],
         ),
         (
             NSt::Selection,
             [
-                0xedc9cb3fa8cafb38,
-                0xc54e477c94358cde,
-                0xaf3e62bcfc7b2345,
-                0x688fd49941d48709,
-                0x7dc143074a403287,
-                0x1f55817b3f3a60fc,
-                0x037c93104bd1efc6,
-                0x1c2762c4b84b6b06,
-                0x998c9c346044a046,
-                0x07395960b9ad054d,
-                0x8b1e05f6cb8b99f0,
-                0xad24a9b03d6dd0d6,
-                0x31c8926b90e95ea7,
-                0x01d3f199b8c932d4,
-                0x2503d833cc4bd8c0,
-                0xe24678776450396a,
+                0xeeb3aef4c241f0c0,
+                0x4c37ace6aaa8dce5,
+                0x8e895f3d1db514bc,
+                0x4d68218c5861a34f,
+                0xa83bba8bd8741297,
+                0xa9c54e63b8474f89,
+                0x4e9fd9e79b55b27c,
+                0xfb40661d6fbd289b,
+                0x20ab9fdaed868e5f,
+                0x9c7267717b893af5,
+                0x68dfa7e419b228a5,
+                0x1da1249efb30b5c1,
+                0xb677c2f981bd359d,
+                0x02547824f5df426d,
+                0x676562fb00eb4bc5,
+                0x16747eaef807c89a,
             ],
         ),
     ];
