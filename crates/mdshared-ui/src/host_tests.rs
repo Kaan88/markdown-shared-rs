@@ -1034,6 +1034,18 @@ fn a_released_window_is_drawn_whole_in_a_new_bitmap() {
 // ---- reduction ----
 
 #[test]
+fn a_lost_press_a_lost_keyboard_and_a_change_of_scale_ask_for_the_let_go() {
+    // `press::is_lost`, checked here as well: CI's `host::` filter does not select `press::`.
+    assert!(crate::press::is_lost(&Event::PressLost {
+        button: Button::Left
+    }));
+    assert!(crate::press::is_lost(&Event::Focus(false)));
+    assert!(crate::press::is_lost(&Event::Scale(2.0)));
+    assert!(!crate::press::is_lost(&Event::Focus(true)));
+    assert!(!crate::press::is_lost(&Event::Moved { x: 0.0, y: 0.0 }));
+}
+
+#[test]
 fn device_positions_become_logical_px() {
     assert_eq!(logical(300.0, 150.0, 1.5), (200.0, 100.0));
     assert_eq!(logical(-30.0, 0.0, 2.0), (-15.0, 0.0));
@@ -1948,4 +1960,95 @@ fn the_context_menu_key_is_the_menu_key_event_and_other_unnamed_keys_stay_unname
             ..
         })
     ));
+}
+
+#[test]
+fn a_move_is_the_windows_corner_in_logical_px_and_nothing_while_minimized() {
+    assert_eq!(
+        moved((300, -150), 1.5, false),
+        Some(Event::Moved {
+            x: 200.0,
+            y: -100.0
+        })
+    );
+    // The second way: each coordinate divided by the scale.
+    let mut rng = Lcg(7);
+    for _ in 0..200 {
+        let x = rng.below(8000) as i32 - 4000;
+        let y = rng.below(8000) as i32 - 4000;
+        let scale = [1.0, 1.25, 1.5, 2.0, 3.0][rng.below(5) as usize];
+        assert_eq!(
+            moved((x, y), scale, false),
+            Some(Event::Moved {
+                x: (f64::from(x) / f64::from(scale)) as f32,
+                y: (f64::from(y) / f64::from(scale)) as f32,
+            })
+        );
+    }
+    // Windows parks a minimized window at (-32000, -32000): not a move to tell.
+    assert_eq!(moved((-32000, -32000), 1.0, true), None);
+    assert_eq!(moved((10, 10), 2.0, true), None);
+}
+
+#[test]
+fn a_move_at_a_nonsense_scale_counts_the_scale_as_one() {
+    for s in [0.0, -2.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        assert_eq!(
+            moved((40, -7), s, false),
+            Some(Event::Moved { x: 40.0, y: -7.0 }),
+            "scale {s}"
+        );
+    }
+    assert_eq!(
+        moved((i32::MIN, i32::MAX), 1.0, false),
+        Some(Event::Moved {
+            x: i32::MIN as f32,
+            y: i32::MAX as f32
+        })
+    );
+}
+
+#[test]
+fn a_title_bar_mode_is_kept_only_once_the_application_chose_one() {
+    // Never said: light, and not kept (the window takes the system's mode at a settings
+    // change, as before).
+    let c = Config::new("T");
+    assert!(!c.dark && !c.dark_pinned);
+    // Said, dark or light: kept.
+    let c = Config::new("T").dark(true);
+    assert!(c.dark && c.dark_pinned);
+    let c = Config::new("T").dark(false);
+    assert!(!c.dark && c.dark_pinned, "light is a choice too");
+    // The last call is the mode, and the other builders leave it alone.
+    let c = Config::new("T").dark(true).dark(false).size(800.0, 600.0);
+    assert!(!c.dark && c.dark_pinned);
+}
+
+/// The Windows keeper behind [`Config::dark`] and [`Cx::set_dark`], run here too because the
+/// `host::` filter of CI does not select `platform::title_theme`'s own tests.
+#[cfg(windows)]
+#[test]
+fn a_pinned_title_bar_mode_is_set_again_after_a_settings_change() {
+    crate::platform::title_theme::tests::kept_mode_is_set_again();
+}
+
+#[test]
+fn set_dark_sets_the_mode_when_it_changes_and_also_at_the_first_pin() {
+    use super::run::must_style;
+    for current in [false, true] {
+        for wanted in [false, true] {
+            // Not pinned yet: winit may have put the system's mode on the window, so the host's
+            // `current` is not what the window shows and the mode is set even when equal.
+            assert!(must_style(current, wanted, false), "{current} {wanted}");
+            assert_eq!(must_style(current, wanted, true), current != wanted);
+        }
+    }
+}
+
+/// The Windows keeper's order and teardown cases (see `platform::title_theme`), run here for
+/// the same reason as the test above.
+#[cfg(windows)]
+#[test]
+fn the_title_bar_keeper_survives_another_subclass_and_a_destroy_inside_the_message() {
+    crate::platform::title_theme::tests::order_and_teardown();
 }

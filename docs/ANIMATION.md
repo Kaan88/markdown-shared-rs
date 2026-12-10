@@ -348,6 +348,7 @@ and on every frame under reduced motion, each draws exactly the pixels of the pl
 | Plain | With motion | What moves |
 |---|---|---|
 | `segments::draw_segments` | `draw_segments_animated(p, pal, anim, id, …)` | The accent fill slides to the new choice; hover and a choice made or removed fade |
+| `segments::draw_segments_underline` | `draw_segments_underline_animated(p, pal, anim, id, …)` | The underline slides to the new choice and takes its width |
 | `scroll::draw_scrollbar` | `draw_scrollbar_animated(p, pal, anim, id, …)` | The thumb widens and the track fades in when active |
 | a bare offset | `scroll::SmoothScroll` | The offset glides to where the wheel sent it, on a spring |
 | `check::draw_tick` | `draw_tick_animated(p, pal, anim, id, …)` | The tick fades in and out |

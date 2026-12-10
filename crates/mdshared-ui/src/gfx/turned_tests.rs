@@ -6,6 +6,125 @@ use mdshared_text::Bitmap;
 const W: u32 = 48;
 const INK: Rgb = [0, 0, 0];
 
+// The blend and placement from main's gfx/turned.rs before the coverage helper was extracted.
+impl Painter<'_> {
+    fn old_blit_icon_mask(&mut self, mask: &IconMask, side: f32, cx: f32, cy: f32, c: Rgb) {
+        if mask.width == 0 {
+            return;
+        }
+        let x0 = (cx * self.scale - side / 2.0).round() as i32 + mask.left + self.origin.0;
+        let y0 = (cy * self.scale - side / 2.0).round() as i32 + mask.top + self.origin.1;
+        let (xa, xb) = (
+            x0.max(self.clip.0),
+            (x0 + mask.width as i32).min(self.clip.2),
+        );
+        if xa >= xb {
+            return;
+        }
+        for (row, cover) in mask.data.chunks_exact(mask.width).enumerate() {
+            let y = y0 + row as i32;
+            if y < self.clip.1 || y >= self.clip.3 {
+                continue;
+            }
+            let o = (y as usize * self.bmp.width as usize + xa as usize) * 4;
+            let dst = &mut self.bmp.pixels[o..o + (xb - xa) as usize * 4];
+            let cover = &cover[(xa - x0) as usize..(xb - x0) as usize];
+            for (d, &a) in dst.as_chunks_mut::<4>().0.iter_mut().zip(cover) {
+                if self.ink_over_chrome && d[3] < 255 && d[3] != crate::frost::MARK {
+                    // A premultiplied translucent pixel (an over-chrome fill): one coverage for
+                    // all channels, the alpha rises with it.
+                    let mut px = *d;
+                    mdshared_text::bitmap::blend_premultiplied(&mut px, c, a);
+                    *d = px;
+                    d[3] = crate::frost::avoid_mark(d[3]);
+                    continue;
+                }
+                // 255 has to come out as the colour itself.
+                let a = a as u32 + (a as u32 >> 7);
+                let ia = 256 - a;
+                d[0] = ((c[2] as u32 * a + d[0] as u32 * ia) >> 8) as u8;
+                d[1] = ((c[1] as u32 * a + d[1] as u32 * ia) >> 8) as u8;
+                d[2] = ((c[0] as u32 * a + d[2] as u32 * ia) >> 8) as u8;
+            }
+        }
+    }
+}
+
+#[test]
+fn the_shared_icon_coverage_blend_matches_the_old_inline_loop_byte_for_byte() {
+    let mask = IconMask {
+        left: -2,
+        top: -2,
+        width: 4,
+        data: vec![
+            255, 0, 23, 44, 1, 253, 255, 91, 93, 0, 127, 10, 66, 4, 254, 255,
+        ],
+    };
+    let empty = IconMask {
+        left: mask.left,
+        top: mask.top,
+        width: 0,
+        data: Vec::new(),
+    };
+    let ink = [220, 97, 52];
+    let mut gfx = Gfx::new();
+    for (ground, over_chrome) in [
+        ([82, 72, 62, 255], false),
+        ([82, 72, 62, 255], true),
+        ([42, 20, 30, 128], true),
+        ([12, 22, 32, crate::frost::MARK], true),
+    ] {
+        let mut base = Bitmap::new(8, 8);
+        for (i, pixel) in base.pixels.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            *pixel = ground;
+            pixel[0] += (i % 7) as u8;
+        }
+        // The shifted mask covers (2, 2)..(6, 6). Each clip cuts a different edge.
+        for clip in [
+            (0, 0, 8, 8),
+            (3, 0, 8, 8),
+            (0, 0, 5, 8),
+            (0, 3, 8, 8),
+            (0, 0, 8, 5),
+        ] {
+            for mask in [&mask, &empty] {
+                let mut old = base.clone();
+                let mut new = base.clone();
+                let mut coverage = base.clone();
+                for (bmp, frozen) in [(&mut old, true), (&mut new, false)] {
+                    let mut p = Painter::new(bmp, &mut gfx, 1.5);
+                    p.offset(2.0, -2.0);
+                    p.clip_to_dev(clip.0, clip.1, clip.2, clip.3);
+                    p.ink_over_chrome = over_chrome;
+                    if frozen {
+                        p.old_blit_icon_mask(mask, 4.0, 2.0, 6.0, ink);
+                    } else {
+                        p.blit_icon_mask(mask, 4.0, 2.0, 6.0, ink);
+                    }
+                }
+                Painter::blit_icon_coverage(
+                    &mut coverage,
+                    clip,
+                    over_chrome,
+                    (2, 2),
+                    (mask.width, &mask.data),
+                    ink,
+                );
+                let case = format!(
+                    "alpha {}, over chrome {over_chrome}, clip {clip:?}, width {}",
+                    ground[3], mask.width
+                );
+                assert_eq!(
+                    new.pixels, old.pixels,
+                    "stock icon placement and blend, {case}"
+                );
+                assert_eq!(coverage.pixels, old.pixels, "coverage helper, {case}");
+                assert_eq!(old.pixels == base.pixels, mask.width == 0, "{case}");
+            }
+        }
+    }
+}
+
 /// A white bitmap `W` square with `f` drawn on it at `scale`.
 fn drawn(scale: f32, f: impl FnOnce(&mut Painter)) -> Bitmap {
     let side = (W as f32 * scale).ceil() as u32;

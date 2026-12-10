@@ -97,6 +97,13 @@ fn size(v: f64) -> f64 {
     if v.is_finite() { v.max(0.0) } else { 0.0 }
 }
 
+/// Lets go of a press the window lost: [`cancel`](Self::cancel).
+impl crate::press::LetGo for ScrollArea {
+    fn let_go(&mut self) -> bool {
+        self.cancel()
+    }
+}
+
 impl ScrollArea {
     /// An area with no content and no view, at the top left. Give it a view and a content before
     /// asking it anything.
@@ -414,6 +421,11 @@ impl ScrollArea {
 
     /// Drops a drag or a held track and the hover, keeping the offset (for `Event::PressLost`
     /// and `Focus(false)`); returns whether anything was dropped.
+    ///
+    /// One call lets go of every such widget: this is the widget's
+    /// [`press::LetGo`](crate::press::LetGo), for the list an application gives
+    /// [`press::let_go_all`](crate::press::let_go_all) on a lost press, a lost keyboard and a
+    /// change of scale.
     pub fn cancel(&mut self) -> bool {
         self.pointer.cancel()
     }

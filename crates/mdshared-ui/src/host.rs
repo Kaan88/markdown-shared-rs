@@ -21,7 +21,8 @@
 //! (a notch is [`WHEEL_LINE`] px, Shift turns it sideways by
 //! [`viewport::wheel_delta`](crate::viewport::wheel_delta)), a key press as a
 //! [`keys::KeyName`](crate::keys::KeyName) with the modifiers and the text it typed, the text
-//! and composition of an input method, the focus, the scale, the size, the system's theme and
+//! and composition of an input method, the focus, the scale, the size, the window's move on the
+//! desktop, the system's theme and
 //! contrast, files dragged in from the system, and the close request. A worker's reply arrives
 //! through [`App::message`], sent from any thread with the [`Proxy`] that [`Cx::proxy`] gives.
 //!
@@ -62,7 +63,9 @@
 //! the host. It starts both toolkits on X11 and lets GLib wait for winit events and deadlines.
 //!
 //! **The window.** Undecorated, with the size and the minimum size of the [`Config`], the
-//! system's shadow on Windows, and the dark title-bar mode and corners of the config. A press
+//! system's shadow on Windows, and the dark title-bar mode and corners of the config. A mode
+//! the application chose ([`Config::dark`], [`Cx::set_dark`]) is kept through the system's
+//! settings changes, at each of which winit would put the system's own mode back. A press
 //! on the 8 px band at the edge of a restored window resizes it
 //! ([`window::edge_at`](crate::window::edge_at)) and shows the resize cursor there; the title row
 //! is the application's, which drags the window by [`Cx::drag_window`] and gets snap layouts by
@@ -177,8 +180,10 @@
 //! shadow without the feature `host-shadow` (above; an application that draws its own window,
 //! as mdview does, wires [`shadow`](crate::shadow) itself); a client margin around native
 //! children; an accessibility adapter on Linux, which would have to add the margin to the
-//! content's bounds; a backdrop off Windows (above); the window's place and size kept
-//! between runs ([`window_state`](crate::window_state) is the application's to call); a menu
+//! content's bounds; a backdrop off Windows (above); the settings file the window's place is
+//! kept in between runs (the host says when the window moved, [`Event::Moved`], and puts a
+//! saved place back, [`Cx::restore_place`]; [`window_state::Saver`](crate::window_state::Saver)
+//! waits and captures; the key and the file are the application's); a menu
 //! bar, a tray, a file drop, touch, pinch and pen, and key releases, none of which is reduced
 //! to an [`Event`] (an application that needs one reads winit's own in [`App::raw`]); a GPU.
 //! Tested: everything pure (the damage's pieces and their device rectangles, the deadlines, the
@@ -276,8 +281,9 @@ pub struct KeyPress {
     pub repeat: bool,
 }
 
-/// What happened to the window, in the toolkit's terms. Positions and sizes are logical px from
-/// the top-left of the window's client area.
+/// What happened to the window, in the toolkit's terms. Positions and sizes are logical px;
+/// a pointer's position is from the top-left of the window's client area, except
+/// [`Moved`](Event::Moved), whose position is the window's own on the desktop.
 ///
 /// The enum is `non_exhaustive`: a `match` on it needs a `_` arm, so a variant added later (or
 /// one that only a feature brings) breaks no application.
@@ -347,7 +353,11 @@ pub enum Event {
     /// window takes the mouse in the middle of a press, so a widget left holding a drag would
     /// follow the pointer when it comes back with no button down, or act on the next release.
     ///
-    /// Answer it with the widget's `cancel` (or `let_go`): [`textfield::FieldInput::cancel`](crate::textfield::FieldInput::cancel),
+    /// Answer it, `Focus(false)` and [`Scale`](Event::Scale) in one function that lets go of
+    /// every press the application holds: [`press::is_lost`](crate::press::is_lost) says when,
+    /// [`press::let_go_all`](crate::press::let_go_all) calls the widgets, and
+    /// [`press::Armed`](crate::press::Armed) holds the press of buttons hit-tested by hand.
+    /// Each widget's own call is its `cancel` (or `let_go`): [`textfield::FieldInput::cancel`](crate::textfield::FieldInput::cancel),
     /// [`palette::Palette::cancel`](crate::palette::Palette::cancel),
     /// [`settings::Form::cancel`](crate::settings::Form::cancel), and the others that hold a
     /// press. Each drops the press without acting on what is under the pointer, which a
@@ -363,6 +373,24 @@ pub enum Event {
     Scale(f32),
     /// The window's size changed, logical px. The whole window is redrawn after it.
     Resize { w: f32, h: f32 },
+    /// The window was moved: `(x, y)` is where its top-left corner is now on the desktop, in
+    /// logical px (winit's outer position, in physical screen px, divided by the window's
+    /// scale; the origin is the desktop's, so a window on a monitor to the left of or above the
+    /// primary one has negative numbers). It is the corner that
+    /// [`window_state::capture`](crate::window_state::capture) measures from: under a
+    /// client-drawn shadow on Linux, the surface's, not the content's.
+    ///
+    /// It is the moment to note that the window's place changed
+    /// ([`window_state::Saver::changed`](crate::window_state::Saver::changed)), and comes many
+    /// times during a drag by the title row. A maximize and a restore come as a
+    /// [`Resize`](Event::Resize), usually with a `Moved` beside it. Nothing is redrawn for it.
+    /// Not sent while the window is minimized (Windows parks a minimized window far off the
+    /// screen and says it moved there), and never on Wayland, where a window is not told where
+    /// it is.
+    ///
+    /// An application whose `match` has a `_` arm compiles as before, and that arm now runs on
+    /// every move: one that does work there (a redraw, a log line) does it on each move too.
+    Moved { x: f32, y: f32 },
     /// The system's light or dark mode changed.
     Theme { dark: bool },
     /// High contrast was switched on (`true`) or off, or the contrast theme's colours changed
@@ -582,6 +610,9 @@ pub struct Config {
     app_id: String,
     icon_png: Option<&'static [u8]>,
     dark: bool,
+    /// [`Config::dark`] was called: the mode is the application's choice, kept through the
+    /// system's settings changes.
+    dark_pinned: bool,
     corners: Corners,
     fonts: Option<mdshared_text::FixedFonts>,
     native_children: bool,
@@ -609,6 +640,7 @@ impl Config {
             app_id: title.to_string(),
             icon_png: None,
             dark: false,
+            dark_pinned: false,
             corners: Corners::Round,
             fonts: None,
             native_children: false,
@@ -650,8 +682,15 @@ impl Config {
 
     /// The dark title-bar mode of Windows (the system's own parts: the shadow's edge, the
     /// window's menu). [`Cx::set_dark`] changes it later.
+    ///
+    /// The mode given here, dark or light, is kept: winit puts the system's own mode back on
+    /// the window at every settings change of the system (`WM_SETTINGCHANGE`, sent for any
+    /// setting at all), and the host sets this one again after it. A config that never calls
+    /// this opens light and is not kept, as before: such a window takes the system's mode at
+    /// the first settings change, until the application calls [`Cx::set_dark`].
     pub fn dark(mut self, dark: bool) -> Config {
         self.dark = dark;
+        self.dark_pinned = true;
         self
     }
 

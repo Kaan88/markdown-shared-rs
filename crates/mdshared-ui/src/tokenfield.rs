@@ -219,6 +219,13 @@ pub fn layout_widths(widths: &[f32], r: Rect) -> Layout {
     }
 }
 
+/// Lets go of a press the window lost: [`cancel_press`](Self::cancel_press).
+impl crate::press::LetGo for TokenField {
+    fn let_go(&mut self) -> bool {
+        self.cancel_press()
+    }
+}
+
 impl TokenField {
     /// An empty field with the keyboard on its text.
     pub fn new() -> TokenField {
@@ -404,6 +411,11 @@ impl TokenField {
 
     /// Drops a held remove button without removing anything, for example when the window
     /// loses the pointer. Returns whether one was held.
+    ///
+    /// One call lets go of every such widget: this is the widget's
+    /// [`press::LetGo`](crate::press::LetGo), for the list an application gives
+    /// [`press::let_go_all`](crate::press::let_go_all) on a lost press, a lost keyboard and a
+    /// change of scale.
     pub fn cancel_press(&mut self) -> bool {
         let mut any = false;
         for c in &mut self.tokens {

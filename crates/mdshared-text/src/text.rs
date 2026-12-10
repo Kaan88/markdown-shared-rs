@@ -21,6 +21,7 @@ use swash::{CacheKey, FontRef};
 #[cfg(windows)]
 mod directwrite;
 mod experiment;
+mod icon_face;
 mod native;
 mod vertical;
 #[doc(hidden)]
@@ -218,6 +219,9 @@ impl Hasher for KeyHasher {
 
 type GlyphMap = HashMap<Key, Entry, BuildHasherDefault<KeyHasher>>;
 
+/// Statistics for the text glyph raster cache. System icon masks have their own allowance
+/// of 512 entries and 512 KiB of coverage. That cache is cleared whole when a new entry would
+/// exceed either allowance, and its entries, bytes, and lookups are outside these statistics.
 #[derive(Default, Clone, Copy, Debug)]
 pub struct CacheStats {
     pub hits: u64,
@@ -242,6 +246,7 @@ impl CacheStats {
 pub struct TextEngine {
     scaler: ScaleContext,
     vertical: Vertical,
+    system_icons: icon_face::SystemIcons,
     fonts: HashMap<(u64, u32), (FontData, u32, CacheKey)>,
     map: GlyphMap,
     tick: u64,
@@ -264,10 +269,14 @@ impl TextEngine {
     /// `cap` bounds the raster cache in bytes. The plan's hard cap is 4 MB. Text starts with
     /// [`Subpixel::Rgb`] masks, rasterised by DirectWrite if [`directwrite_default`] says so
     /// (on Windows, unless the application or the environment turned it off).
+    /// System icon masks have their own allowance of 512 entries and 512 KiB of coverage.
+    /// Their cache is cleared whole when a new entry would exceed either allowance, and
+    /// its entries, bytes, and lookups are outside [`CacheStats`].
     pub fn new(cap: usize) -> Self {
         TextEngine {
             scaler: ScaleContext::new(),
             vertical: Vertical::default(),
+            system_icons: icon_face::SystemIcons::default(),
             fonts: HashMap::new(),
             map: GlyphMap::default(),
             tick: 0,
@@ -360,12 +369,14 @@ impl TextEngine {
         self.clear_glyphs();
     }
 
-    /// Empties the glyph cache and gives its memory back, for a window that will not be drawn
-    /// for a while. The next draw rasterizes what it needs again and draws the same pixels.
+    /// Empties the glyph and system icon mask caches and gives their memory back, for a window
+    /// that will not be drawn for a while. The next draw rasterizes what it needs again and draws
+    /// the same pixels.
     /// [`CacheStats::bytes`] and [`CacheStats::entries`] go to zero; the counts of hits, misses
     /// and evictions and the peak stay.
     pub fn clear_cache(&mut self) {
         self.map = GlyphMap::default();
+        self.system_icons.clear_masks();
         self.stats.bytes = 0;
         self.stats.entries = 0;
     }

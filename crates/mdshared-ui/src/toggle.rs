@@ -60,6 +60,13 @@ pub struct Toggle {
     pressed: bool,
 }
 
+/// Lets go of a press the window lost: [`cancel`](Self::cancel).
+impl crate::press::LetGo for Toggle {
+    fn let_go(&mut self) -> bool {
+        self.cancel()
+    }
+}
+
 impl Toggle {
     /// A switch that is `on` or off, with no press under way.
     pub fn new(on: bool) -> Toggle {
@@ -125,6 +132,11 @@ impl Toggle {
 
     /// Drops a press under way without changing the value (the window lost the pointer).
     /// Returns true if there was one.
+    ///
+    /// One call lets go of every such widget: this is the widget's
+    /// [`press::LetGo`](crate::press::LetGo), for the list an application gives
+    /// [`press::let_go_all`](crate::press::let_go_all) on a lost press, a lost keyboard and a
+    /// change of scale.
     pub fn cancel(&mut self) -> bool {
         std::mem::take(&mut self.pressed)
     }

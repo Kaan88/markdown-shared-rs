@@ -44,6 +44,7 @@ requests adding different features do not touch the same lines.
 - [barbican-q7b-cascade-levels.md](features/barbican-q7b-cascade-levels.md): Filtered cascade levels, and submenus whose children arrive after the cascade is open (`submenu::Cascade`)
 - [barbican-textarea-ranges.md](features/barbican-textarea-ranges.md): `TextArea::visible_range` and `range_rects_many`, marks over many words without shaping the paragraph for each
 - [blur-kde-plasma-backdrop.md](features/blur-kde-plasma-backdrop.md): Window backdrop on KDE Plasma (Wayland) (`blur`)
+- [ca11-live-picture.md](features/ca11-live-picture.md): A picture that changes every frame, copied once with nothing prepared (`live_picture`), and what it costs at 2560 x 1000 and 3840 x 1500
 - [cascade-marked-rows.md](features/cascade-marked-rows.md): Rich rows at every level of a cascade, and `Cascade::keeps_open` (`submenu::Cascade`)
 - [child-window-capabilities.md](features/child-window-capabilities.md): Query the host window's native child capabilities before registering a child
 - [colour-picker-apply-cancel.md](features/colour-picker-apply-cancel.md): Apply and Cancel in a colour picker popup
@@ -81,6 +82,7 @@ requests adding different features do not touch the same lines.
 - [html-md-rich-text-paste.md](features/html-md-rich-text-paste.md): Rich text pasted as Markdown (`html_md`, `clipboard_html`)
 - [i14-signed-run-records.md](features/i14-signed-run-records.md): Signed run records: undo acts only on a record this account wrote (`runs`, `moves`)
 - [i14-undo-folder-link-refused.md](features/i14-undo-folder-link-refused.md): Undo of an unsigned run holds the library folder from before its plan, and on Unix refuses a link under a folder's name (review A1, A2)
+- [icon-face.md](features/icon-face.md): Windows icon font glyphs centred and painted in one colour (`Gfx::has_system_icon`, `Painter::system_icon`)
 - [infobar-action-rects.md](features/infobar-action-rects.md): The layout rectangle of an InfoBar action, including disabled buttons (`InfoBar::action_rect`)
 - [infobar-f-overflow-and-bottom-row.md](features/infobar-f-overflow-and-bottom-row.md): InfoBar F: primary action, "..." overflow menu, bottom row unless one line
 - [j1-layers-core.md](features/j1-layers-core.md): Composition layers beside the host's present: content of the system's compositor under the toolkit's menus and dialogs (`host::layers`, `Cx::create_layer`, `place_layer`, `layer_target`), a focus-only child registration, the resize asked for during a frame; then a held frame for a web view's resize, capabilities, `layer_at`, rounded slots and a raw cursor
@@ -134,6 +136,7 @@ requests adding different features do not touch the same lines.
 - [l18-cx-gfx-framed-field.md](features/l18-cx-gfx-framed-field.md): The window's Gfx in events, and a framed field that redraws only itself
 - [l2-sections-append.md](features/l2-sections-append.md): Rows added to and removed from a sectioned list without a rebuild (`sections`)
 - [l21-field-edit-menu-damage.md](features/l21-field-edit-menu-damage.md): Damage for a field's edit menu
+- [l4-table-column-chooser.md](features/l4-table-column-chooser.md): A table's columns hidden, shown and moved by the user, with a header menu, a title drag and the settings line (`table`)
 - [l5-rename.md](features/l5-rename.md): Rename in place (`rename`)
 - [macos-guarded-identity.md](features/macos-guarded-identity.md): A guarded macOS update keeps a bundle that replaced its own (`updater::Guarded`)
 - [mdmix-bipolar-slider.md](features/mdmix-bipolar-slider.md): A slider filled from the middle of its track, and its bare track for a value not known (`slider::draw_bipolar`, `draw_bipolar_animated`, `draw_track`), from mdmix
@@ -141,6 +144,7 @@ requests adding different features do not touch the same lines.
 - [menu-access-keys.md](features/menu-access-keys.md): Access keys in menus
 - [menu-key.md](features/menu-key.md): The Menu key (`host::Event::MenuKey`, `keys::is_menu_key`, `keys::opens_context_menu`)
 - [menu-radio-marks.md](features/menu-radio-marks.md): Radio marks for menu choices
+- [menu-strip.md](features/menu-strip.md): A menu bar inside the window (`menu_strip`)
 - [mu1-macos-update-safety.md](features/mu1-macos-update-safety.md): Safe self-update of a macOS bundle (`bundle`, `updater`)
 - [number-field.md](features/number-field.md): A number field with step buttons (`controls::number`)
 - [outline-tree.md](features/outline-tree.md): A tree of the caller's own nodes (`outline`)
@@ -180,9 +184,11 @@ requests adding different features do not touch the same lines.
 - [row-controls-more-menu.md](features/row-controls-more-menu.md): The settings row's overflow button with full menu items (checks, separators, danger, disabled) or a press only reported for the application's own menu
 - [runs-undo-confine-2.md](features/runs-undo-confine-2.md): Undo reads and removes a file through one handle, writes an unsigned record through the held library, pins the library where its path says, and asks a bin what it can give back (review C7 to C10)
 - [scroll-shift-by.md](features/scroll-shift-by.md) covers correcting a `SmoothScroll` offset during a glide.
+- [segments-underline.md](features/segments-underline.md) describes the underline tab row with sliding selection and optional count pills (`segments`).
 - [selfupdate-unix-exchange.md](features/selfupdate-unix-exchange.md): Atomic Linux AppImage swaps and an opt-in requirement for atomic macOS bundle swaps
 - [settings-edit-menu-labels.md](features/settings-edit-menu-labels.md): Edit menu words for a settings form (`settings::Form::set_edit_labels`)
 - [settings-text-rows-mouse-editing.md](features/settings-text-rows-mouse-editing.md): Mouse editing in settings text rows
+- [settings-two-columns.md](features/settings-two-columns.md): Two balanced columns of cards on an inline settings page (`Form::with_two_columns`)
 - [shadow-scale-exact.md](features/shadow-scale-exact.md): Shadows at a scale below 1 are that share as dark, on light and dark alike (`gfx::set_shadow_scale`, `Painter::shadow_with`)
 - [single-instance-handover-review.md](features/single-instance-handover-review.md): Single-instance hand-over review (`mdshared-app`)
 - [snap-layouts-flyout.md](features/snap-layouts-flyout.md): The snap-layouts flyout on a hand-drawn maximize button (`snap`)
@@ -231,6 +237,9 @@ requests adding different features do not touch the same lines.
 - [w1b-host-linux-shadow.md](features/w1b-host-linux-shadow.md): The Linux shadow and rounded corners in the window host (`host`, feature `host-shadow`)
 - [w1b-x11-margin-children.md](features/w1b-x11-margin-children.md): The shadow's margin around a host window with X11 children (`host`, features `host-gtk`, `host-shadow`, `client-margin`)
 - [w1b-x11-margin-mdmail-fixes.md](features/w1b-x11-margin-mdmail-fixes.md): GTK's X errors kept from winit, `Cx::margin` and `Cx::content_rect`, the first X11 size grown by the margin (`host`)
+- [w12-window-moves-and-place.md](features/w12-window-moves-and-place.md): The window's moves as a host event, and its place captured after a delay and put back (`host::Event::Moved`, `window_state::Saver`, `Cx::restore_place`)
+- [w13-press-let-go.md](features/w13-press-let-go.md): One call that lets go of every held press, and the press of hand-hit-tested buttons (`press`)
+- [w14-dark-title-kept.md](features/w14-dark-title-kept.md): The dark title-bar mode of a host window kept through a settings change on Windows (`host::Config::dark`, `Cx::set_dark`)
 - [w16-autostart.md](features/w16-autostart.md): Start the application when the user signs in, on Windows, macOS and Linux (`autostart`)
 - [w17-single-local.md](features/w17-single-local.md): One instance with hand-over on macOS and Linux, through a lock file and a Unix domain socket (`single_local`)
 - [w8-accessibility.md](features/w8-accessibility.md): Accessibility for UI Automation (`a11y`)

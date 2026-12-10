@@ -5,13 +5,15 @@
 //! lists and toggle switches ([`dropdown`], [`toggle`]), a colour picker ([`colour_picker`]),
 //! everyday controls ([`controls`]: push, icon, menu and split buttons, framed text fields,
 //! check boxes, radio groups, removable chips, badges, cards, dividers and avatars),
-//! expanders, anchored flyouts, a date picker ([`datepicker`]), a label and value grid
+//! expanders, anchored flyouts, a menu bar inside the window ([`menu_strip`]), a date picker
+//! ([`datepicker`]), a label and value grid
 //! ([`propgrid`]), a navigation rail that collapses to icons ([`rail`]), table
 //! columns and splitters, link buttons, the cursors the widgets ask for, the models
 //! of lists, grids and selections, a scroll area ([`scrollarea`]), the keyboard focus over the
 //! widgets a frame declares
 //! ([`focus`]), animation ([`anim`]), the look as a user setting ([`appearance`]), pictures kept
-//! at their drawn size ([`picture`]), and with the
+//! at their drawn size ([`picture`]) and pictures whose pixels change every frame
+//! ([`live_picture`]), and with the
 //! feature `a11y` an accessibility tree built from the same models (`a11y`). No window loop; the
 //! application owns that, or hands it for one window to `host` (feature `host`), with opt-in
 //! placement of native children (`child_window`).
@@ -59,9 +61,11 @@ pub mod keys;
 pub mod knob;
 pub mod layout;
 pub mod link;
+pub mod live_picture;
 pub mod media_session;
 pub mod menu;
 pub mod menu_bar;
+pub mod menu_strip;
 pub mod meter;
 pub mod notice;
 pub mod notify;
@@ -76,6 +80,7 @@ pub mod place;
 pub mod plan;
 pub mod platform;
 pub mod popup;
+pub mod press;
 pub mod propgrid;
 pub mod rail;
 pub mod rename;

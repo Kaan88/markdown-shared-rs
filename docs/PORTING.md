@@ -260,12 +260,21 @@ a port done.
 
 1. **End every `match` on `Event` with `_ => {}`.** The enum is `non_exhaustive`: a variant
    added later, or one a feature brings, breaks nothing that has the arm.
-2. **Give up a lost press.** On `Event::PressLost { button }` (the window lost the keyboard
-   with a button held; Alt+Tab or a dialog in the middle of a drag) call `cancel` (or `let_go`)
-   on every widget that can hold a press, and drop your own held state without acting. No
-   release is coming. Do it on `Focus(false)` too (the host sends `PressLost` right after it,
-   but without the host only `Focus(false)` comes), and on `Scale`. One function that lets go
-   of everything, called from all three, is what the applications settled on.
+2. **Give up a lost press, in one function.** On `Event::PressLost { button }` (the window
+   lost the keyboard with a button held; Alt+Tab or a dialog in the middle of a drag) no
+   release is coming. Write one function that lets go of everything and call it when
+   `press::is_lost(&event)` is true: `PressLost`, `Focus(false)` (without the host only that
+   one comes) and `Scale`. In it, `press::let_go_all(&mut [&mut self.a, &mut self.b, ..])`
+   takes every press-holding widget (each is a `press::LetGo`) and answers whether to redraw;
+   keep the press of buttons you hit-test yourself in a `press::Armed<Target>` and put it in
+   the same list. Call by hand, beside the list, the ones whose answer you must act on:
+   `settings::Form::cancel` (apply and save on `Changed`) and the `release` of a slider, a
+   knob, a splitter and a table header (the moment to seek or save). A field, framed field,
+   text area or rich view you route with `on_event` lets go by itself on all three events:
+   give it every event. The routers of the drop-down, the menu button, the combo box, the
+   search box and the popover let go on `PressLost` and `Focus(false)` but not on `Scale`:
+   give them every event and also put them in the list, so a change of scale lets them go.
+   When you add a widget, add it to the list; its `cancel` doc says so.
 3. **Wire a text field whole.** Use `textfield::FieldInput` (one `event` call, its timer, its
    edit menu drawn last) or a widget built on it (`controls::field::FramedField::on_event`,
    `rename`, `combo`, `tokenfield`), not the old click-only `TextField::press`/`drag`, which
@@ -300,12 +309,15 @@ a port done.
    (a no-op on Wayland, where the window keeps drawing; plan for it).
 10. **Let test runs stay in the background:** `Config::background_from_env()` reads
     `MDSHARED_BACKGROUND=1`, so automated runs never take the user's keyboard or come in front.
-11. **Keep the window's place between runs yourself:** `window_state::capture` (on
-    `WindowEvent::Moved` in `App::raw`, and on `Resize`), `window_state::restore` when starting;
-    `to_setting`/`from_setting` keep it in your settings. The host reduces no move event. On
-    Wayland winit never sends `Moved` and a client is not told where its window is, so
-    `capture` answers `None` there: keep the value saved last, and let the compositor place the
-    window.
+11. **Keep the window's place between runs with `window_state::Saver`:** the settings key and
+    file are yours, the rest is three calls. In `App::start`, `cx.restore_place(&saved)` and
+    `Saver::new().with_saved(&saved)`; on `Event::Moved` and `Event::Resize` (a maximize comes
+    as one), `cx.timer_at("place", saver.changed(cx.now()))`; in `App::timer_fired` for that
+    name, write what `saver.capture(cx.now(), cx.window())` gives, if anything; on
+    `CloseRequested`, the same with `saver.capture_now(cx.window())`. Do not read
+    `WindowEvent::Moved` in `App::raw` for this any more. On Wayland `Moved` never comes and a
+    client is not told where its window is, so a capture gives nothing there: the saver keeps
+    the value saved last, and the compositor places the window.
 12. **On Linux, turn on `host-shadow`** (and `client-margin` with the patches for rounded
     corners). A window without it has no shadow on any Linux desktop.
 13. **Do not copy the toolkit's code into the application.** If a widget almost fits, change it
@@ -326,7 +338,7 @@ index has the call to start from.
 | Windows 11 snap layouts | `cx.set_maximize_button(rect)` (host), `snap` without it | |
 | Rounded corners, the drop shadow | `corners`, `shadow`; with the host `Config::corners` and the `host-shadow` feature | Windows uses DWM; Linux routes in [LINUX.md](LINUX.md). |
 | A backdrop (Mica, Acrylic) behind the chrome | With the host: `cx.set_backdrop`, `cx.frost(painter, rect)`, Windows only, refused under high contrast and when the system shows none. With your own loop: `frost` (Windows), `blur` (KWin's blur on KDE Wayland) | The host has no backdrop off Windows yet (ROADMAP W1b). |
-| The window's place kept between runs | `window_state` | |
+| The window's place kept between runs | `window_state::Saver`, `Cx::restore_place` (rule 11) | |
 | Two windows side by side | `place` | |
 | Memory given back while minimized | `Config::release_when_hidden(true)` | Off by default. |
 | A window that never takes focus (tests) | `Config::background`, `background_from_env` | |
@@ -338,7 +350,7 @@ index has the call to start from.
 | Boxes, frames, text, icons, clip, opacity | `gfx::Painter` | Everything else draws through it. |
 | Colours | `theme` (`LIGHT`, `DARK`) for the chrome; `tokens` for an accent made legible and high-contrast palettes; `appearance` for the look as a user setting | Start with `theme`; take `tokens` when the user picks an accent or high contrast matters. |
 | Icons | `glyph` (`Painter::icon`) | SVG path data; add one there rather than drawing it in the application. |
-| Pictures | `mdshared_text::image` to decode under limits, `picture` to keep one at its drawn size, `thumbs` for many | |
+| Pictures | `mdshared_text::image` to decode under limits, `picture` to keep one at its drawn size, `thumbs` for many, `live_picture` for pixels that are new every frame (a 3D view read back, a video) | A `Picture` prepares its source once; a `LivePicture` prepares nothing and copies once. |
 | Rich or styled text | `richtext` (your own parley layout), `richtext::block` (a styled block for an editor) | Interface text is `Painter::text`. |
 | Every shadow lighter, or none | `gfx` shadow scale (K-shadow) | |
 | Motion | `anim::Animator` and the `_animated` drawing functions | [ANIMATION.md](ANIMATION.md); the host owns the window's one animator (`cx.anim()`). |
@@ -391,6 +403,7 @@ index has the call to start from.
 | A bottom-anchored growing list (chat, log) | `feed` | |
 | An icon or thumbnail grid | `grid` | |
 | A table's columns (widths, sort, header) | `table` | Rows drawn with the row helpers. |
+| Columns the user hides, shows and reorders | `table`: `with_pinned`, `column_menu` and `apply_choice`, `press_movable`/`drag_to`/`release_at`, `draw_header_move` | Draw the cells of `table.shown()`; a column keeps its index. [features/l4-table-column-chooser.md](features/l4-table-column-chooser.md) |
 | Labels and values | `propgrid` | |
 | A folder tree | `tree`; any other tree `outline` | |
 | A file list read on a worker | `mdshared_app::dirlist`, `dirwatch` | |
@@ -407,12 +420,13 @@ index has the call to start from.
 | Need | Use | Notes |
 |---|---|---|
 | Popup and context menus | `menu`, `submenu` for cascades | Radio marks, rich rows, filter field are opt-in. |
+| A menu bar inside the window (File, Options, Help) | `menu_strip` | Pass it every key and every `Event::Modifiers`; call `close` on `Event::Focus(false)`. |
 | A context menu above a native child | `cx.show_native_context_menu` | |
 | A card anchored to something | `flyout` (and its light-dismiss popover) | |
 | Routing the pointer to a popup first | `popup` | Rule 5 above. |
 | The command palette | `palette` | |
 | A search in the title row with results | `search` | |
-| A settings dialog or an inline settings page | `settings`, `settings::pages` | Described by rows of data. |
+| A settings dialog or an inline settings page | `settings`, `settings::pages` | Described by rows of data. For a wide inline page, add `with_two_columns()` and pass the combined width to `inline`. |
 | A modal sheet and its scrim | `overlay` (dialog pieces), `focus` scopes | |
 | Toasts, tooltips | `overlay` (bubbles, rich toasts), `tooltip` (timing), `anim::Stack` (a stack of toasts) | |
 | InfoBars | `infobar` | |
@@ -577,8 +591,8 @@ applications' own histories.
   in the middle of a press. Claude Switch, mdhub, Purge, mdmix, mdedit, mdview and mdplay each
   fixed it on their own, widget by widget. Write one function that lets go of every
   press-holding widget and call it from `Event::PressLost` *and* `Event::Focus(false)`; Sözlük's
-  `cancel_pointers` and mdmail's `Press<T>` are that function (one call in the toolkit is
-  [ROADMAP](ROADMAP.md) W13). Let go too on `Event::Scale`, and
+  `cancel_pointers` and mdmail's `Press<T>` were that function, and `press::let_go_all`,
+  `press::is_lost` and `press::Armed` are it now (rule 2). Let go too on `Event::Scale`, and
   when a widget that holds a press disappears in the middle of it (Purge: a scroll bar removed
   mid-drag still got the release).
 - **A field wired halfway.** A field that only took focus on release had no caret at the click,
@@ -599,14 +613,17 @@ applications' own histories.
 - **`cx.size()` before the first `Resize`.** mdmail found the size stale until the first
   `Event::Resize`, and `Event::Scale` arriving before the physical resize: lay out from the
   `Resize` you get, and do not cache a layout across a `Scale`.
-- **The window's place.** The host reduces no move event, so three applications read
+- **The window's place.** The host reduced no move event, so three applications read
   `WindowEvent::Moved` in `App::raw` and saved the place themselves, and two more wrote their
-  own placement code. Use `window_state` (`capture`, `to_setting`, `restore`) and read `Moved`
-  in `App::raw` until the toolkit has a helper ([ROADMAP](ROADMAP.md) W12). `Moved` never comes
-  on Wayland, where the window has no place to save (rule 11).
-- **Dark title bar lost on Windows.** winit puts the system's app mode back on the DWM dark flag
-  at every `WM_SETTINGCHANGE`; mdmail re-asserts it from a window subclass. If your title bar
-  turns light after a settings change, that is why ([ROADMAP](ROADMAP.md) W14).
+  own placement code. Use `Event::Moved`, `window_state::Saver` and `Cx::restore_place`
+  (rule 11); `Moved` never comes on Wayland, where the window has no place to save.
+- **Dark title bar lost on Windows.** winit puts the system's app mode back on the window at
+  every `WM_SETTINGCHANGE`; mdmail re-asserted its own from a window subclass. The host does it
+  now: say the mode with `Config::dark(..)` at the start (light is a choice too) and
+  `cx.set_dark(..)` when your theme changes, and it is kept. Do not subclass the window for
+  this, and do not give winit a preferred theme (`Window::set_theme`), which stops
+  `Event::Theme`. A config that never calls `Config::dark` is not kept until `Cx::set_dark` is
+  called.
 - **Native children and the present order.** Moving a web view under a scrim or a resizing
   pane flashed old pixels in mdmail across several pins. Read `child_window`'s visibility
   rules, use `cx.capture_child` before parking a child, and record flashes at each pin move.
@@ -705,7 +722,7 @@ This application is built on the owner's toolkit, pinned by commit in `Cargo.tom
    commit ("I want to ..." index first) and use what is there. If it almost fits, change it in
    the toolkit, additively; do not copy it here.
 2. Keep the toolkit's rules (`docs/PORTING.md`, "The rules every application keeps"): a `_`
-   arm on `Event`; every widget's `cancel` on `Event::PressLost`; text fields through
+   arm on `Event`; one let-go function (`press::let_go_all`) on `press::is_lost`; text fields through
    `textfield::FieldInput`; context menus from the Menu key and Shift+F10; popups get the
    pointer first; accessibility nodes from the models that draw; `Config::background_from_env`.
 3. Move the pin on purpose: read the toolkit's `docs/CHANGES.md` since the old pin, act on

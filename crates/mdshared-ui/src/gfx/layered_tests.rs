@@ -24,6 +24,12 @@ const INK: Rgb = [200, 60, 40];
 
 type Call = (&'static str, fn(&mut Painter));
 
+const SYSTEM_ICON_CODE: char = '\u{E74D}';
+// This icon only draws when a Windows system icon font is available. It has no pre-layers hash.
+const SYSTEM_ICON: Call = ("system_icon", |p| {
+    p.system_icon(SYSTEM_ICON_CODE, 32.0, area(), INK)
+});
+
 fn area() -> Rect {
     Rect::new(20.0, 20.0, 110.0, 70.0)
 }
@@ -245,6 +251,7 @@ const DRAW_NOTHING: &[&str] = &[
 const DRIVEN_THROUGH: &[(&str, &str)] = &[
     ("draw_path", "fill_path, stroke_path, ring, arc"),
     ("blit_icon_mask", "icon, icon_rotated"),
+    ("blit_icon_coverage", "icon, icon_rotated, system_icon"),
     ("lay", "every text call"),
 ];
 
@@ -343,7 +350,7 @@ fn every_public_drawing_call_of_the_painter_is_driven_here() {
     let missing: Vec<_> = found
         .iter()
         .filter(|(_, name)| {
-            !(CALLS.iter().any(|(n, _)| n == name)
+            !(CALLS.iter().chain([&SYSTEM_ICON]).any(|(n, _)| n == name)
                 || DRAW_NOTHING.contains(&name.as_str())
                 || DRIVEN_THROUGH.iter().any(|(n, _)| n == name))
         })
@@ -360,6 +367,11 @@ fn every_public_drawing_call_of_the_painter_is_driven_here() {
 /// right or a stated limit.
 const BITMAP_WRITERS: &[(&str, &str, &str)] = &[
     ("gfx.rs", "new", "the painter itself"),
+    (
+        "gfx/turned.rs",
+        "blit_icon_coverage",
+        "receives the layered ink mode from the icon drawing calls",
+    ),
     (
         "frost.rs",
         "mark",
@@ -503,7 +515,7 @@ fn the_painter_hands_text_to_the_engine_in_one_place() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
-    let gfx = include_str!("../gfx.rs");
+    let gfx = include_str!("../gfx.rs").replace("\r\n", "\n");
     let lay = gfx
         .split_once("pub(super) fn lay(")
         .expect("Painter::lay")
@@ -596,6 +608,18 @@ fn every_drawing_call_over_a_slot_raises_the_alpha_by_what_it_covers() {
         wrong.len(),
         wrong.join("\n")
     );
+}
+
+#[test]
+fn a_system_icon_over_a_slot_raises_the_alpha_by_what_it_covers() {
+    let mut gfx = Gfx::new();
+    let has_icon = gfx.has_system_icon(SYSTEM_ICON_CODE);
+    let (name, call) = SYSTEM_ICON;
+    for scale in [1.0, 1.5] {
+        let drawn =
+            audit(&mut gfx, name, scale, call, 1).expect("the system icon keeps true alpha");
+        assert_eq!(drawn > 0, has_icon, "{name} at scale {scale}");
+    }
 }
 
 // ---- a painter with no slot, against the base ----------------------------------------------

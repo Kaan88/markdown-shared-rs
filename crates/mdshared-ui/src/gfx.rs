@@ -14,6 +14,7 @@ use std::rc::Rc;
 mod covered;
 mod fixed;
 mod hatch;
+mod icon_face;
 mod ink;
 #[cfg(test)]
 pub(crate) use covered::{BANDS_LEFT_OUT, WHOLE_SHADOW};
@@ -24,6 +25,7 @@ mod shapes;
 mod shaping;
 pub use hatch::Hatch;
 pub(crate) use painted::prepare_image;
+pub(crate) use shapes::corner_cover;
 pub use shapes::{Along, Path};
 mod shadow_scale;
 pub use shadow_scale::{set_shadow_scale, shadow_scale};

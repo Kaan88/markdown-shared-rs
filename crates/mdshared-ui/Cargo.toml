@@ -224,7 +224,15 @@ name = "host"
 required-features = ["host"]
 
 [[example]]
+name = "menu_strip"
+required-features = ["host"]
+
+[[example]]
 name = "host_regions"
+required-features = ["host"]
+
+[[example]]
+name = "dark_title"
 required-features = ["host"]
 
 [[example]]
@@ -237,6 +245,10 @@ required-features = ["host", "a11y"]
 
 [[example]]
 name = "dnd"
+required-features = ["host"]
+
+[[example]]
+name = "table_columns"
 required-features = ["host"]
 
 [[example]]
@@ -298,3 +310,7 @@ name = "text_sheet"
 required-features = ["term"]
 # Its DirectWrite column has unit tests (the sizes it hands to WIC, its COM guard).
 test = true
+
+[[example]]
+name = "live_picture"
+required-features = ["host"]

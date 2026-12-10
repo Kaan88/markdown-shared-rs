@@ -99,7 +99,7 @@ pub enum Along {
 
 /// How much of the pixel at `x, y` a rounded rectangle covers at its corners: 1 away from
 /// them. The rectangle is in device px, far edges outside.
-pub(super) fn corner_cover(x: i32, y: i32, r: (i32, i32, i32, i32), rad: f32) -> f32 {
+pub(crate) fn corner_cover(x: i32, y: i32, r: (i32, i32, i32, i32), rad: f32) -> f32 {
     if rad <= 0.0 {
         return 1.0;
     }
