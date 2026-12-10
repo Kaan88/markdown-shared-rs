@@ -684,7 +684,8 @@ pub struct Look {
 
 /// Draws the field in `r` (normally [`DROPDOWN_H`] high): a rounded box in the field colour
 /// with an edge, the chosen option's label at its left, cut short to leave room, and a down
-/// arrow at its right. An open drop-down draws with the hover look. The menu is drawn apart, by
+/// arrow at its right. A narrow drop-down clips its contents to the box. An open drop-down
+/// draws with the hover look. The menu is drawn apart, by
 /// [`draw_dropdown_menu`]. It draws only inside `r`, but for the focus ring, which lies three px
 /// outside it. A rectangle that is not finite or has no area draws nothing. It changes no state.
 pub fn draw_dropdown<T>(
@@ -874,7 +875,9 @@ fn field_in(
     field_content(p, pal, r, shown, off, dot, ghost);
 }
 
-/// The label, the dot and the arrow of the field in `r`, over its box.
+/// The label, the dot and the arrow of the field in `r`, over its box. If the field is too
+/// narrow for the dot at the left, its contents are clipped to the box. This also catches an
+/// arrow that would cross the left edge.
 fn field_content(
     p: &mut Painter,
     pal: &Palette,
@@ -884,16 +887,18 @@ fn field_content(
     dot: Option<Rgb>,
     ghost: bool,
 ) {
+    const LEFT_PAD: f32 = 11.0;
+    let clip = (r.w < LEFT_PAD + DOT_SIZE).then(|| p.clip(r));
     // With a dot the text starts DOT_ROOM further right and has that much less room.
     let room = if dot.is_some() { DOT_ROOM } else { 0.0 };
     if let Some(c) = dot {
         // The menu's own dot, dimmed as it dims a disabled row's.
-        draw_dot(p, r.x + 11.0 + DOT_SIZE / 2.0, r.cy(), c, !off);
+        draw_dot(p, r.x + LEFT_PAD + DOT_SIZE / 2.0, r.cy(), c, !off);
     }
     p.text(
         Face::Ui,
         TEXT,
-        r.x + 11.0 + room,
+        r.x + LEFT_PAD + room,
         r.cy(),
         shown,
         if off {
@@ -907,6 +912,9 @@ fn field_content(
     );
     let arrow = if off { pal.faint } else { pal.muted };
     p.icon(glyph::DOWN, 10.0, r.right() - 15.0, r.cy(), arrow);
+    if let Some(clip) = clip {
+        p.restore(clip);
+    }
 }
 
 /// A rectangle that can be drawn and hit: finite, with both sides positive.

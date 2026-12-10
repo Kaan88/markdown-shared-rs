@@ -510,11 +510,12 @@ impl FramedField {
         }
     }
 
-    /// The clear button's square. An empty field or one whose width cannot hold the button,
-    /// end padding and reserved trailing room gives `None`, so the button is neither painted
-    /// nor hit. The caller leaves it out of its hits while the field is drawn disabled.
+    /// The clear button's square. An empty field or one too short for the button gives `None`.
+    /// The width must also hold the button, end padding and any reserved trailing room. Drawing
+    /// and hit-testing use this same square. The caller leaves it out of its hits while the
+    /// field is drawn disabled.
     pub fn clear_rect(&self, r: Rect) -> Option<Rect> {
-        if self.field.is_empty() || !sane(r) {
+        if self.field.is_empty() || !sane(r) || r.h < CLEAR {
             return None;
         }
         let x = r.right() - self.end_pad(r) - self.trailing_room - CLEAR;

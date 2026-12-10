@@ -835,23 +835,20 @@ fn a_checked_shaped_tick_box_with_no_area_paints_nothing_in_high_contrast() {
     }
 }
 
-#[test]
-fn a_narrow_field_does_not_draw_or_hit_its_clear_button() {
-    let r = Rect::new(20.0, 15.0, 10.0, 20.0);
+fn assert_clear_button_does_not_paint_outside_damage(r: Rect) {
     let pal = LIGHT;
     let look = field::Look {
         hovered_clear: true,
         ..field::Look::default()
     };
     let mut gfx = Gfx::new();
-    let mut f = field_with("abc");
-    let damage = f.damage_rect(r).unwrap();
-    let plain_fits = stays_within(&mut gfx, &pal, 60, 50, 1.0, damage, &|p| {
+    let damage = field_with("abc").damage_rect(r).unwrap();
+    let plain_fits = stays_within(&mut gfx, &pal, 140, 50, 1.0, damage, &|p| {
         field::draw(p, &pal, r, &mut field_with("abc"), look, false)
     });
     let shaped_fit = KINDS.map(|shape| {
         let damage = join(damage, shape.bounds(r));
-        stays_within(&mut gfx, &pal, 60, 50, 1.0, damage, &|p| {
+        stays_within(&mut gfx, &pal, 140, 50, 1.0, damage, &|p| {
             field::draw_shaped(
                 p,
                 &pal,
@@ -868,6 +865,13 @@ fn a_narrow_field_does_not_draw_or_hit_its_clear_button() {
         plain_fits && shaped_fit.into_iter().all(|fits| fits),
         "field fits its damage with plain drawing {plain_fits} and with {KINDS:?} {shaped_fit:?}"
     );
+}
+
+#[test]
+fn a_narrow_field_does_not_draw_or_hit_its_clear_button() {
+    let r = Rect::new(20.0, 15.0, 10.0, 20.0);
+    assert_clear_button_does_not_paint_outside_damage(r);
+    let mut f = field_with("abc");
     assert_eq!(f.clear_rect(r), None);
     assert_eq!(f.press(r, r.x + 4.0, r.cy()), field::Hit::Text);
     assert!(!f.release(r, r.x + 4.0, r.cy()));
@@ -887,6 +891,55 @@ fn a_narrow_field_does_not_draw_or_hit_its_clear_button() {
     assert_eq!(f.clear_rect(fits), None);
     assert!(!f.release(fits, clear.cx(), clear.cy()));
     assert_eq!(f.field().text(), "abc");
+}
+
+#[test]
+fn a_short_field_does_not_draw_or_hit_its_clear_button() {
+    let short = Rect::new(20.0, 15.0, 100.0, 10.0);
+    assert_clear_button_does_not_paint_outside_damage(short);
+
+    let mut f = field_with("abc");
+    let fits = Rect::new(short.x, short.y, short.w, field::CLEAR);
+    let clear = f.clear_rect(fits).unwrap();
+    assert_eq!(clear.y, fits.y);
+    assert_eq!(clear.bottom(), fits.bottom());
+
+    assert_eq!(f.clear_rect(short), None);
+    assert_eq!(f.press(short, clear.cx(), short.cy()), field::Hit::Text);
+    assert_eq!(f.press(fits, clear.cx(), clear.cy()), field::Hit::Clear);
+    assert!(!f.release(short, clear.cx(), short.cy()));
+    assert_eq!(f.field().text(), "abc");
+}
+
+#[test]
+fn a_narrow_dropdown_keeps_the_selected_dot_and_arrow_within_its_damage() {
+    let pal = LIGHT;
+    let r = Rect::new(20.0, 15.0, 10.0, 20.0);
+    let dot = [220, 36, 120];
+    let dropdown = Dropdown::new([(1, "One")], 1).with_dot(0, dot);
+    let look = dropdown::Look::default();
+    let mut gfx = Gfx::new();
+
+    let plain_fits = stays_within(&mut gfx, &pal, 60, 50, 1.0, r, &|p| {
+        dropdown::draw_dropdown(p, &pal, r, &dropdown, look);
+    });
+    let shaped_fit = KINDS.map(|shape| {
+        stays_within(&mut gfx, &pal, 60, 50, 1.0, shape.bounds(r), &|p| {
+            dropdown::draw_dropdown_shaped(p, &pal, r, &dropdown, look, shape);
+        })
+    });
+    assert!(
+        plain_fits && shaped_fit.into_iter().all(|fits| fits),
+        "drop-down fits its damage with plain drawing {plain_fits} and with {KINDS:?} {shaped_fit:?}"
+    );
+
+    // This width shows only the left part of the dot. It should still show its colour.
+    let r = Rect::new(r.x, r.y, 17.0, r.h);
+    let drawn = draw_page(&pal, 60, 50, 1.0, |p| {
+        dropdown::draw_dropdown_shaped(p, &pal, r, &dropdown, look, ControlShape::WindowsStock);
+    });
+    assert_eq!(pixel(&drawn, 35, 25), dot);
+    assert_eq!(pixel(&drawn, 37, 25), pal.pane);
 }
 
 #[test]

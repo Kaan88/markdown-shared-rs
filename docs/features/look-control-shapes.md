@@ -13,9 +13,10 @@ the controls' usual drawing. For drawable rectangles, the drop-down's, tick box'
 `Standard`, and `field::draw_shaped` reaches it directly. The plain `number::draw` calls
 `number::draw_shaped` with `Standard`. Tests pin `Standard` against the plain functions pixel for
 pixel in light, dark and both high-contrast palettes at scales 1, 1.25, 1.5 and 2. A plain or
-shaped field whose width cannot hold the clear button, its right-hand padding and any reserved
-trailing room leaves the button out of drawing and hit-testing. The plain text box and number
-box are also pinned against frozen pixel hashes taken at `2ad01c4d`, before the shaped boxes.
+shaped field leaves the clear button out of drawing and hit-testing when it is too short for
+the button or too narrow for the button, its end padding and any reserved trailing room. In a
+narrow closed drop-down, the contents are clipped to the box. The plain text box and number box
+are also pinned against frozen pixel hashes taken at `2ad01c4d`, before the shaped boxes.
 The hashes cover eleven states (text box: normal,
 focused, disabled, error, placeholder, selection; number box: the same but the placeholder), the
 same four palettes and four scales, 176 hashes. Those are drawn with the repository's own test
@@ -127,3 +128,11 @@ On Windows, all 34 control-shape tests passed, including the 176 frozen hashes. 
 three drawing defects or removing the behavior exercised by the five other checks produced the
 expected test failures. The regenerated light and dark sheets at 100% and 150% match the
 starting sheets byte for byte. The agent inspected all four headless sheets.
+
+## Round 4 verification
+
+On Windows at scale 1, both new repaint tests failed on the round 3 code and passed with the
+fixes. They compare a full draw with a draw clipped to the reported damage for a short field
+with its clear button hovered and a narrow drop-down with a selected colour dot. All 36
+control-shape tests passed, including the 176 frozen hashes. All four regenerated sheets were
+byte-identical to their round 3 counterparts and were inspected by the agent.
