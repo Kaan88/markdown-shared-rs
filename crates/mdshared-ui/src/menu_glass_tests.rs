@@ -374,7 +374,8 @@ fn the_copy_is_taken_once_and_kept_while_only_the_highlight_moves() {
 
 #[test]
 fn a_new_copy_is_taken_when_the_palette_the_glass_the_scale_or_the_place_changes() {
-    let mut m = menu(frosted());
+    // Keep enough room for the move even when the system font makes the labels wide.
+    let mut m = menu(frosted()).max_width(240.0);
     let mut gfx = Gfx::new();
     let mut bmp = Bitmap::new(W as u32, H as u32);
     {
@@ -402,7 +403,7 @@ fn a_new_copy_is_taken_when_the_palette_the_glass_the_scale_or_the_place_changes
             assert_eq!(m.glass_taken(), 3, "{dy}");
         }
         // Further than it reaches.
-        let origin = p.offset(30.0, 0.0);
+        let origin = p.offset(-30.0, 0.0);
         m.draw_in(&mut p, &LIGHT, AREA);
         p.restore_offset(origin);
         assert_eq!(m.glass_taken(), 4);
