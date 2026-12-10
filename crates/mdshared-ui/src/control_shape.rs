@@ -36,8 +36,12 @@
 //! **An application chooses once**: each control has a `*_shaped` drawing function beside its
 //! plain one (for example [`crate::controls::field::draw_shaped`], [`crate::dropdown::draw_dropdown_shaped`],
 //! [`crate::check::draw_tick_shaped`], [`crate::toggle::draw_toggle_shaped`]), which with
-//! [`ControlShape::Standard`] is the plain one, pixel for pixel. Under a high-contrast palette they
-//! draw the standard look too: a translucent wash does not give the edge that setting asks for.
+//! [`ControlShape::Standard`] is the plain one, pixel for pixel. (For a drop-down, a tick box and
+//! a switch the shaped function calls the plain one with `Standard`; for a text box and a number
+//! box it is the other way round, the plain `draw` calling `draw_shaped` with `Standard`, so
+//! their tests also hold it against hashes of the drawing taken before.) Under a high-contrast
+//! palette they draw the standard look too: a translucent wash does not give the edge that
+//! setting asks for.
 //!
 //! This module also gives the numbers ([`ControlShape::box_style`], [`ControlShape::tick_style`],
 //! [`ControlShape::switch_style`]), the rectangle a shaped drawing can reach past its control's

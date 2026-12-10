@@ -7,10 +7,18 @@ page"), change 2 of 9.
 ## What it is
 
 `ControlShape::{Standard, Outlined, SoftFilled, WindowsStock}`. `Standard` is the default and is
-what every control drew before: the plain `draw` functions are untouched and each new `*_shaped`
-function with `Standard` calls them (pinned pixel for pixel by tests, light, dark and both
-high-contrast palettes, scales 1, 1.25, 1.5 and 2, every state, and against frozen pixel hashes
-of the plain drawings as they were before the shaped boxes). The values of the other three are the design
+what every control drew before. The drop-down's, the tick box's and the switch's plain `draw`
+functions are untouched, and their `*_shaped` functions with `Standard` call them. The text box
+and the number box go the other way: their drawing moved into the shaped path, and the plain
+`field::draw` and `number::draw` call it with `Standard`. Tests pin `Standard` against the plain
+functions pixel for pixel (light, dark and both high-contrast palettes, scales 1, 1.25, 1.5 and
+2, three states each), and, because for the text box and the number box both sides of that
+comparison run the same code, the plain text box and number box are also pinned against frozen
+pixel hashes taken at `2ad01c4d`, before the shaped boxes: eleven states (text box: normal,
+focused, disabled, error, placeholder, selection; number box: the same but the placeholder), the
+same four palettes and four scales, 176 hashes. Those are drawn with the repository's own test
+fonts, the toolkit's own rasteriser and greyscale antialiasing, so they are the same pixels on
+Windows, Linux and macOS; the recipe is in the test's comment. The values of the other three are the design
 mockup's CSS (Sprawl's `docs/mockups/polish-2026-11-21/theme-page.html`, the rules
 `.mix[data-field=ring|soft|win]`, and its light-mode `--w*` washes); the tables are in the module
 doc.
@@ -47,9 +55,12 @@ a translucent wash does not give the edge that setting asks for.
   the pane, about 2.1:1 dark and 1.6:1 light.
 - A Windows stock drop-down in use gets the text box's accent bottom edge (the mockup shows nothing).
 - Disabled: hover and use are dropped; an outlined edge becomes wash 10%, a soft fill wash 6%, a
-  stock text box loses its bottom edge; a disabled tick box or switch draws as the standard one
-  does (an off tick box keeps the field and the line, whatever the shape, and a disabled
-  `tick_style` answers `None` so the control falls back to its plain drawing).
+  stock text box loses its bottom edge. A disabled off tick box is the only fallback: its
+  `tick_style` answers `None` and the control draws its plain box (the field and the line),
+  whatever the shape. A disabled on or mixed tick box is painted by the shape in the standard's
+  colours (the field and the accent mixed 40%, the mark faint), the same pixels as the standard
+  one. A disabled switch is the shape's own switch, washed with the popup colour as the standard
+  switch is washed.
 - The outlined fill: mockup `color-mix(base 55%, card)`. Dark: the page 55% and the pane 45%.
   Light: the pane 55% and the title bar 45%, because the toolkit's light panes are darker than its
   page and the mockup's are lighter than its fields.
@@ -60,11 +71,25 @@ a translucent wash does not give the edge that setting asks for.
 ## The rectangle to repaint
 
 A shaped drawing can reach past the control's own rectangle: the ring in use, and a switch's knob
-shadow. `ControlShape::bounds(rect)` answers what the shape can touch, to give a partial-redraw
-request instead of the control's rectangle: 4 px past a switch's sides and 5 px past its bottom
-(3 px past its top) for Outlined and Soft filled, whose knob casts a shadow; 2 px all round for
-Windows stock, whose switch casts none; `Standard` answers the rectangle itself, the standard
-controls keeping their own documented margins. Tested against the pixels drawn.
+shadow. `ControlShape::bounds(rect)` answers what the shape can touch: 3 px all round for every
+shape but `Standard` (the shapes' own rings are 2 or 3 px, and under a high-contrast palette a
+shaped function draws the standard look, whose focus ring lies 3 px out; `bounds` takes no
+palette), and for Outlined and Soft filled, whose knob casts a shadow, 4 px past a switch's sides
+and 5 px past its bottom. A shaped switch's knob is sized from the shorter side of the
+rectangle, so a switch narrower than it is tall keeps its knob inside it; the standard switch's
+knob does not (it is 12 to 14 px, 4 px from the ends), so for a rectangle narrower than 22 px or
+shorter than 14 px the answer also holds where that knob reaches, for the high-contrast case. `Standard` answers the
+rectangle itself, the standard controls keeping their own documented margins.
+
+That rectangle is the shape's part only. An application that redraws part of its window joins it
+with the control's own damage (the error band under a text box or a number box:
+`FramedField::damage_rect`, `NumberField::damage_rect`) and with what it drew there last time
+(the bounds of the old rectangle and shape, when the control moved, was resized or changed shape),
+and asks for that. Tested by drawing each control whole and again clipped to the answered
+rectangle as the host clips a redraw (device px, rounded outwards), in all four palettes, at a
+whole and a fractional origin, at scales 1, 1.25, 1.5 and 2, at rest, hovered, in use and
+disabled, a tick box off, on and mixed, a switch of the usual
+size and a narrow one, still and part of the way across: the two must be the same pixels.
 
 ## Kept after the outside review, with the reasons
 
