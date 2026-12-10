@@ -278,8 +278,15 @@ fn tick_box_values() {
                 width: 1.5
             })
         );
-        let ring = at(ControlShape::Outlined, false, ST[2]).ring.unwrap();
-        assert_eq!((ring.width, ring.alpha), (3.0, 0.32));
+        // In use: a solid 2 px accent ring in every shape (the outlined halo does not hold 3:1).
+        for k in KINDS {
+            let ring = at(k, false, ST[2]).ring.unwrap();
+            assert_eq!(
+                (ring.color, ring.width, ring.alpha),
+                (pal.accent, 2.0, 1.0),
+                "{k:?}"
+            );
+        }
         let s = at(ControlShape::SoftFilled, false, ST[0]);
         assert!(
             (s.fill.unwrap().alpha - w(&pal, 2)).abs() < 1e-6,
@@ -320,12 +327,19 @@ fn switch_values() {
         assert_eq!(win.inset, 4.0);
         assert_eq!((win.knob_off, win.knob_on), (pal.muted, pal.on_accent));
         assert_eq!(win.shadow, None);
-        let ring = ControlShape::Outlined
-            .switch_style(&pal, ST[2])
-            .unwrap()
-            .ring
-            .unwrap();
-        assert_eq!((ring.width, ring.alpha), (3.0, 0.32));
+        // In use: a solid 2 px accent ring in every shape.
+        for k in [
+            ControlShape::Outlined,
+            ControlShape::SoftFilled,
+            ControlShape::WindowsStock,
+        ] {
+            let ring = k.switch_style(&pal, ST[2]).unwrap().ring.unwrap();
+            assert_eq!(
+                (ring.color, ring.width, ring.alpha),
+                (pal.accent, 2.0, 1.0),
+                "{k:?}"
+            );
+        }
         assert_eq!(
             ControlShape::SoftFilled
                 .switch_style(&pal, ST[3])
@@ -354,7 +368,7 @@ fn field_with(text: &str) -> FramedField {
 #[test]
 fn standard_draws_the_field_the_number_field_and_the_dropdown_as_the_plain_functions_do() {
     for pal in [DARK, LIGHT, HIGH_CONTRAST_DARK, HIGH_CONTRAST_LIGHT] {
-        for scale in [1.0, 1.5] {
+        for scale in [1.0, 1.25, 1.5, 2.0] {
             for (focused, disabled, hovered) in [
                 (false, false, false),
                 (true, false, true),
@@ -432,7 +446,7 @@ fn standard_draws_the_tick_box_and_the_switch_as_the_plain_functions_do() {
     let sw_r = Rect::new(40.0, 10.0, TOGGLE_W, TOGGLE_H);
     let std = ControlShape::Standard;
     for pal in [DARK, LIGHT, HIGH_CONTRAST_DARK] {
-        for scale in [1.0, 1.5] {
+        for scale in [1.0, 1.25, 1.5, 2.0] {
             for on in [false, true] {
                 for tick in [
                     Tick::new(on),
@@ -486,6 +500,7 @@ fn standard_draws_the_tick_box_and_the_switch_as_the_plain_functions_do() {
 #[test]
 fn under_high_contrast_every_shape_draws_the_standard_look() {
     let tick_r = Rect::new(10.0, 10.0, 16.0, 16.0);
+    let sw_r = Rect::new(40.0, 10.0, TOGGLE_W, TOGGLE_H);
     for pal in [HIGH_CONTRAST_DARK, HIGH_CONTRAST_LIGHT] {
         for k in KINDS {
             let look = field::Look {
@@ -500,6 +515,32 @@ fn under_high_contrast_every_shape_draws_the_standard_look() {
                 field::draw_shaped(p, &pal, BOX, &mut f, look, true, k, true)
             });
             same(&plain, &shaped, "field");
+            let nlook = number::Look {
+                focused: true,
+                ..number::Look::default()
+            };
+            let mut n1 = NumberField::new(0.0, 10.0, 1.0, 4.0);
+            let mut n2 = n1.clone();
+            let plain = draw_page(&pal, 180, 70, 1.0, |p| {
+                number::draw(p, &pal, BOX, &mut n1, nlook, true)
+            });
+            let shaped = draw_page(&pal, 180, 70, 1.0, |p| {
+                number::draw_shaped(p, &pal, BOX, &mut n2, nlook, true, k)
+            });
+            same(&plain, &shaped, "number field");
+            let d = Dropdown::new([(1, "One"), (2, "Two")], 1);
+            let dlook = dropdown::Look {
+                hovered: true,
+                focused: true,
+                disabled: false,
+            };
+            let plain = draw_page(&pal, 180, 70, 1.0, |p| {
+                dropdown::draw_dropdown(p, &pal, BOX, &d, dlook)
+            });
+            let shaped = draw_page(&pal, 180, 70, 1.0, |p| {
+                dropdown::draw_dropdown_shaped(p, &pal, BOX, &d, dlook, k)
+            });
+            same(&plain, &shaped, "drop-down");
             let plain = draw_page(&pal, 60, 40, 1.0, |p| {
                 check::draw_tick(p, &pal, tick_r, Tick::new(true))
             });
@@ -507,6 +548,20 @@ fn under_high_contrast_every_shape_draws_the_standard_look() {
                 check::draw_tick_shaped(p, &pal, tick_r, Tick::new(true), k)
             });
             same(&plain, &shaped, "tick box");
+            for on in [false, true] {
+                let t = Toggle::new(on);
+                let slook = toggle::Look {
+                    focused: true,
+                    ..toggle::Look::default()
+                };
+                let plain = draw_page(&pal, 100, 40, 1.0, |p| {
+                    toggle::draw_toggle(p, &pal, sw_r, &t, slook)
+                });
+                let shaped = draw_page(&pal, 100, 40, 1.0, |p| {
+                    toggle::draw_toggle_shaped(p, &pal, sw_r, &t, slook, k)
+                });
+                same(&plain, &shaped, "switch");
+            }
         }
     }
 }
@@ -542,6 +597,174 @@ fn nonsense_rectangles_draw_nothing_and_do_not_panic() {
             paint_tick_box(p, r, &k.tick_style(&pal, true, ST[2]).unwrap());
         });
     }
+}
+
+#[test]
+fn the_bounds_are_the_rectangle_the_shapes_reach_past() {
+    let r = Rect::new(20.0, 15.0, 150.0, 30.0);
+    assert_eq!(ControlShape::Standard.bounds(r), r);
+    // Outlined and soft filled: the switch's knob shadow sets the margin, 4 px past the sides,
+    // 3 px past the top (the shadow is drawn 1 px down) and 5 px past the bottom, over the 3 px
+    // of the outlined box's ring.
+    let wide = Rect::new(16.0, 12.0, 158.0, 38.0);
+    assert_eq!(ControlShape::Outlined.bounds(r), wide);
+    assert_eq!(ControlShape::SoftFilled.bounds(r), wide);
+    // Windows stock casts no shadow: its rings keep it at 2 px.
+    assert_eq!(
+        ControlShape::WindowsStock.bounds(r),
+        Rect::new(18.0, 13.0, 154.0, 34.0)
+    );
+    // A rectangle that is not finite or has no area answers itself, as Standard does.
+    for k in ControlShape::ALL {
+        for bad in [
+            Rect::new(f32::NAN, 0.0, 10.0, 10.0),
+            Rect::new(0.0, 0.0, 0.0, 10.0),
+            Rect::new(1.0, 1.0, -3.0, 10.0),
+            Rect::new(0.0, 0.0, f32::INFINITY, 10.0),
+        ] {
+            let got = k.bounds(bad);
+            let bits = |r: Rect| (r.x.to_bits(), r.y.to_bits(), r.w.to_bits(), r.h.to_bits());
+            assert_eq!(bits(got), bits(bad), "{k:?}");
+        }
+    }
+}
+
+#[test]
+fn no_shaped_drawing_reaches_past_the_bounds_the_shape_answers() {
+    let r = Rect::new(20.0, 15.0, 150.0, 30.0);
+    let tick_r = Rect::new(20.0, 15.0, 16.0, 16.0);
+    let sw_r = Rect::new(20.0, 15.0, TOGGLE_W, TOGGLE_H);
+    for pal in [DARK, LIGHT] {
+        for k in KINDS {
+            let bounds = k.bounds(r);
+            let tick_bounds = k.bounds(tick_r);
+            let sw_bounds = k.bounds(sw_r);
+            for scale in [1.0, 1.5] {
+                for s in ST {
+                    let blank = draw_page(&pal, 200, 70, scale, |_| {});
+                    // A field with text (no error: the message under the box is the control's
+                    // own drawing, not the shape's). Its icon and clear button stay inside `r`.
+                    let look = field::Look {
+                        focused: s.focused,
+                        disabled: s.disabled,
+                        ..field::Look::default()
+                    };
+                    let got = draw_page(&pal, 200, 70, scale, |p| {
+                        let mut f = field_with("abc");
+                        field::draw_shaped(p, &pal, r, &mut f, look, true, k, s.hovered)
+                    });
+                    assert!(within(&blank, &got, bounds, scale), "field {k:?} {s:?}");
+                    // A drop-down.
+                    let d = Dropdown::new([(1, "One")], 1);
+                    let dlook = dropdown::Look {
+                        hovered: s.hovered,
+                        focused: s.focused,
+                        disabled: s.disabled,
+                    };
+                    let lit = draw_page(&pal, 200, 70, scale, |p| {
+                        dropdown::draw_dropdown_shaped(p, &pal, r, &d, dlook, k)
+                    });
+                    assert!(within(&blank, &lit, bounds, scale), "drop-down {k:?} {s:?}");
+                    // In use a box of these two kinds has a ring outside `r`.
+                    let box_rings = matches!(k, ControlShape::Outlined | ControlShape::SoftFilled);
+                    if s.focused && !s.disabled && box_rings {
+                        assert!(
+                            touches_outside(&blank, &got, r, scale),
+                            "field {k:?} {s:?} never uses the margin"
+                        );
+                        assert!(
+                            touches_outside(&blank, &lit, r, scale),
+                            "drop-down {k:?} {s:?} never uses the margin"
+                        );
+                    }
+                    // A tick box, off and on.
+                    let tick = Tick {
+                        on: true,
+                        enabled: !s.disabled,
+                        focused: s.focused,
+                    };
+                    for on in [false, true] {
+                        let tick = Tick { on, ..tick };
+                        let blank = draw_page(&pal, 60, 50, scale, |_| {});
+                        let got = draw_page(&pal, 60, 50, scale, |p| {
+                            check::draw_tick_shaped(p, &pal, tick_r, tick, k)
+                        });
+                        assert!(
+                            within(&blank, &got, tick_bounds, scale),
+                            "tick box {k:?} {tick:?}"
+                        );
+                        if s.focused && !s.disabled {
+                            assert!(
+                                touches_outside(&blank, &got, tick_r, scale),
+                                "tick box {k:?} {tick:?} never uses the margin"
+                            );
+                        }
+                    }
+                    // A switch, off and on.
+                    let slook = toggle::Look {
+                        hovered: s.hovered,
+                        focused: s.focused,
+                        disabled: s.disabled,
+                        ..toggle::Look::default()
+                    };
+                    for on in [false, true] {
+                        let t = Toggle::new(on);
+                        let blank = draw_page(&pal, 70, 50, scale, |_| {});
+                        let got = draw_page(&pal, 70, 50, scale, |p| {
+                            toggle::draw_toggle_shaped(p, &pal, sw_r, &t, slook, k)
+                        });
+                        assert!(within(&blank, &got, sw_bounds, scale), "switch {k:?} {s:?}");
+                        if s.focused && !s.disabled {
+                            assert!(
+                                touches_outside(&blank, &got, sw_r, scale),
+                                "switch {k:?} {s:?} never uses the margin"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Whether every pixel that changed from `blank` lies in `bounds` (pages at `scale`: a pixel
+/// counts when it and the rectangle meet at all).
+fn within(blank: &Bitmap, got: &Bitmap, bounds: Rect, scale: f32) -> bool {
+    assert_eq!((blank.width, blank.height), (got.width, got.height));
+    for y in 0..got.height as usize {
+        for x in 0..got.width as usize {
+            let i = 4 * (y * got.width as usize + x);
+            if got.pixels[i..i + 4] != blank.pixels[i..i + 4] {
+                let (lx, ly) = (x as f32 / scale, y as f32 / scale);
+                if lx + 1.0 / scale > bounds.x
+                    && lx < bounds.right()
+                    && ly + 1.0 / scale > bounds.y
+                    && ly < bounds.bottom()
+                {
+                    continue;
+                }
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// Whether any pixel that changed from `blank` lies outside `r`: the margin is there to be used.
+fn touches_outside(blank: &Bitmap, got: &Bitmap, r: Rect, scale: f32) -> bool {
+    assert_eq!((blank.width, blank.height), (got.width, got.height));
+    for y in 0..got.height as usize {
+        for x in 0..got.width as usize {
+            let i = 4 * (y * got.width as usize + x);
+            if got.pixels[i..i + 4] != blank.pixels[i..i + 4] {
+                let (lx, ly) = (x as f32 / scale, y as f32 / scale);
+                if lx < r.x || lx >= r.right() || ly < r.y || ly >= r.bottom() {
+                    return true;
+                }
+            }
+        }
+    }
+    false
 }
 
 // ---- the pixels --------------------------------------------------------------------------------
@@ -673,10 +896,45 @@ fn a_tick_box_is_outlined_washed_or_stocked_and_an_on_box_is_the_accent() {
             let has_mark = (14..24).any(|x| (14..24).any(|y| pixel(&on, x, y) != pal.accent));
             assert!(has_mark, "{k:?}: the tick shows");
         }
-        let used = cell(ControlShape::SoftFilled, Tick::new(false).with_focus());
-        assert_eq!(pixel(&used, 18, 9), pal.accent);
-        assert_eq!(pixel(&used, 18, 8), pal.accent);
-        assert_eq!(pixel(&used, 18, 7), pal.pane);
+        for k in KINDS {
+            let used = cell(k, Tick::new(false).with_focus());
+            assert_eq!(pixel(&used, 18, 9), pal.accent, "{k:?} ring");
+            assert_eq!(pixel(&used, 18, 8), pal.accent, "{k:?} ring");
+            assert_eq!(pixel(&used, 18, 7), pal.pane, "{k:?} ring is 2 px");
+        }
+    }
+}
+
+#[test]
+fn a_disabled_unticked_box_is_drawn_as_the_standard_one_is() {
+    let r = Rect::new(10.0, 10.0, 16.0, 16.0);
+    for pal in [DARK, LIGHT] {
+        let std = |tick| draw_page(&pal, 40, 40, 1.0, |p| check::draw_tick(p, &pal, r, tick));
+        for k in KINDS {
+            // `tick_style` answers None, and the pixels are the standard's.
+            assert_eq!(k.tick_style(&pal, false, ST[3]), None, "{k:?}");
+            let shaped = draw_page(&pal, 40, 40, 1.0, |p| {
+                check::draw_tick_shaped(p, &pal, r, Tick::disabled(false), k)
+            });
+            same(&std(Tick::disabled(false)), &shaped, "a disabled off box");
+        }
+        // The quiet on box and the quiet mixed box were the standard's already; they stay.
+        let std_on = draw_page(&pal, 40, 40, 1.0, |p| {
+            check::draw_tick(p, &pal, r, Tick::disabled(true))
+        });
+        let std_mixed = draw_page(&pal, 40, 40, 1.0, |p| {
+            check::draw_tick_mixed(p, &pal, r, Tick::disabled(false))
+        });
+        for k in KINDS {
+            let on = draw_page(&pal, 40, 40, 1.0, |p| {
+                check::draw_tick_shaped(p, &pal, r, Tick::disabled(true), k)
+            });
+            same(&std_on, &on, "a disabled on box");
+            let mixed = draw_page(&pal, 40, 40, 1.0, |p| {
+                check::draw_tick_mixed_shaped(p, &pal, r, Tick::disabled(false), k)
+            });
+            same(&std_mixed, &mixed, "a disabled mixed box");
+        }
     }
 }
 
@@ -740,29 +998,40 @@ fn the_switches_have_a_filled_track_and_a_white_knob_or_an_outline_and_a_small_k
 fn a_disabled_shaped_switch_is_washed_and_a_focused_one_has_a_ring() {
     let r = Rect::new(10.0, 10.0, TOGGLE_W, TOGGLE_H);
     let pal = DARK;
-    let draw = |look| {
+    let draw = |k, look| {
         draw_page(&pal, 70, 40, 1.0, |p| {
             let t = Toggle::new(true);
-            toggle::draw_toggle_shaped(p, &pal, r, &t, look, ControlShape::SoftFilled)
+            toggle::draw_toggle_shaped(p, &pal, r, &t, look, k)
         })
     };
-    let live = draw(toggle::Look::default());
-    let dis = draw(toggle::Look {
-        disabled: true,
-        ..toggle::Look::default()
-    });
+    let live = draw(ControlShape::SoftFilled, toggle::Look::default());
+    let dis = draw(
+        ControlShape::SoftFilled,
+        toggle::Look {
+            disabled: true,
+            ..toggle::Look::default()
+        },
+    );
     assert!(near(
         pixel(&dis, 15, 20),
         over(pal.accent, pal.popup, 0.55),
         2
     ));
     assert_ne!(pixel(&dis, 15, 20), pixel(&live, 15, 20));
-    let ring = draw(toggle::Look {
-        focused: true,
-        ..toggle::Look::default()
-    });
-    assert_eq!(pixel(&ring, 30, 9), pal.accent);
-    assert_eq!(pixel(&live, 30, 9), pal.pane);
+    // In use: a solid 2 px accent ring, outlined and soft alike.
+    for k in [ControlShape::Outlined, ControlShape::SoftFilled] {
+        let ring = draw(
+            k,
+            toggle::Look {
+                focused: true,
+                ..toggle::Look::default()
+            },
+        );
+        assert_eq!(pixel(&ring, 30, 9), pal.accent, "{k:?}");
+        assert_eq!(pixel(&ring, 30, 8), pal.accent, "{k:?}");
+        assert_eq!(pixel(&ring, 30, 7), pal.pane, "{k:?} ring is 2 px");
+        assert_eq!(pixel(&live, 30, 9), pal.pane);
+    }
 }
 
 #[test]
@@ -811,6 +1080,356 @@ fn the_shaped_dropdown_draws_its_label_and_arrow_over_the_shaped_box() {
     };
     assert!(lit(18, 50), "the label");
     assert!(lit(140, 152), "the arrow");
+}
+
+// ---- frozen baselines --------------------------------------------------------------------------
+
+fn fnv(bmp: &Bitmap) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    for b in &bmp.pixels {
+        hash ^= u64::from(*b);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    hash
+}
+
+/// A field state of the frozen baselines, in the order their hashes are listed.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum FSt {
+    Normal,
+    Focused,
+    Disabled,
+    Error,
+    Placeholder,
+    Selection,
+}
+
+/// A number box state of the frozen baselines, in the order their hashes are listed. (A number
+/// box has no placeholder of its own.)
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum NSt {
+    Normal,
+    Focused,
+    Disabled,
+    Error,
+    Selection,
+}
+
+/// The field of the baselines: text "abc" (empty for the placeholder), the placeholder
+/// "Filter", an error "No", the selection all, the caret on. Identical to the copy that took
+/// the hashes at 2ad01c4d, except that it draws here through `draw_shaped` with
+/// [`ControlShape::Standard`], there through the plain `draw`.
+fn field_shot(pal: &Palette, scale: f32, st: FSt) -> Bitmap {
+    let look = field::Look {
+        focused: matches!(st, FSt::Focused | FSt::Selection),
+        disabled: st == FSt::Disabled,
+        ..field::Look::default()
+    };
+    draw_page(pal, 180, 70, scale, |p| {
+        let mut f = FramedField::new().with_placeholder("Filter");
+        if st != FSt::Placeholder {
+            f.field_mut().set_text("abc");
+        }
+        if st == FSt::Error {
+            f.set_error("No");
+        }
+        if st == FSt::Selection {
+            f.field_mut().select_all();
+        }
+        field::draw_shaped(
+            p,
+            pal,
+            BOX,
+            &mut f,
+            look,
+            true,
+            ControlShape::Standard,
+            false,
+        );
+    })
+}
+
+/// The number box of the baselines: 4.0 between 0 and 10, an error "No", the selection all,
+/// the caret on; drawn through `draw_shaped` with [`ControlShape::Standard`].
+fn number_shot(pal: &Palette, scale: f32, st: NSt) -> Bitmap {
+    let look = number::Look {
+        focused: matches!(st, NSt::Focused | NSt::Selection),
+        disabled: st == NSt::Disabled,
+        ..number::Look::default()
+    };
+    draw_page(pal, 180, 70, scale, |p| {
+        let mut n = NumberField::new(0.0, 10.0, 1.0, 4.0);
+        if st == NSt::Error {
+            n.set_error("No");
+        }
+        if st == NSt::Selection {
+            n.field_mut().select_all();
+        }
+        number::draw_shaped(p, pal, BOX, &mut n, look, true, ControlShape::Standard);
+    })
+}
+
+#[test]
+fn the_standard_field_and_number_draws_still_give_the_pixels_hashed_at_2ad01c4d() {
+    // The hashes were taken at 2ad01c4d, the commit before the shaped drawings: the plain
+    // `field::draw` and `number::draw` as that commit rendered them. Light, dark and both
+    // high-contrast palettes (rows, in that order) at scales 1, 1.25, 1.5 and 2 (four hashes a
+    // row). They are asserted here against `draw_shaped` with
+    // [`ControlShape::Standard`], so the standard-vs-shaped comparisons above, which draw the
+    // two sides through one code path, cannot both move without this test saying so.
+    let pals: [&Palette; 4] = [&LIGHT, &DARK, &HIGH_CONTRAST_DARK, &HIGH_CONTRAST_LIGHT];
+    let scales = [1.0, 1.25, 1.5, 2.0];
+    let field = [
+        (
+            FSt::Normal,
+            [
+                0x60c688dea2a6927f,
+                0x6115f89b4d8b959e,
+                0x8612400ddea9278d,
+                0xc89aa2e8db9fdff2,
+                0x8cda180e3cdad36a,
+                0x7e5368d91092c7be,
+                0xf1d4424501ebf2e3,
+                0xef4050a045c4958a,
+                0x8b291856743525e0,
+                0x704d472bd4f00ed9,
+                0xf42e87bfa9238cde,
+                0x7f5e1c19edfe2d6f,
+                0x15bdb96210aebdc1,
+                0x4c688a0021794024,
+                0x11c84e23aa67f31f,
+                0x4f58a2add3362b0d,
+            ],
+        ),
+        (
+            FSt::Focused,
+            [
+                0xc48d1a244d4bcfbe,
+                0x1eee15086fafaddc,
+                0x88a04cd0554733f6,
+                0x611db53677f1188a,
+                0xe447daa47bd89ff2,
+                0x42253ed385b9f466,
+                0x4812d009febbb2b6,
+                0xcac33ba76a067916,
+                0xfc7eac7deb210596,
+                0x3925f30b08134e5e,
+                0xae95300f930d94c5,
+                0x74fbd99eac65b76d,
+                0xceb77d3ccf7cfeb9,
+                0x0530079a6c091cc6,
+                0x46f50cb77153c285,
+                0x351ef60718f9bf95,
+            ],
+        ),
+        (
+            FSt::Disabled,
+            [
+                0x0e2c3198884a8d98,
+                0xdc33d1e2bc38c244,
+                0x3f43a51035867bf2,
+                0x8eed7e9cfbd4e6f8,
+                0x711ca001a635a804,
+                0x7291caed508684d2,
+                0x0afda62739e0115b,
+                0x414f46a0fa6c883b,
+                0xdd7513ff3d5a7fdd,
+                0x43225ce0e642d361,
+                0xd40c5e5c02f450f9,
+                0xb92763e6dcc598e6,
+                0xb0755783505fff04,
+                0xbf40378327fc983b,
+                0x307d97c2c2c3d97e,
+                0x8e1176705d34b709,
+            ],
+        ),
+        (
+            FSt::Error,
+            [
+                0x9e457746eb255f8b,
+                0xa3ce6c14c31892b6,
+                0x3d73a7c512de66b7,
+                0xee95e70312ef26c6,
+                0x2e980fffea02e0c6,
+                0x5d300cb3030f56fc,
+                0x56c574b6fd1781e8,
+                0xcd4f69a9c735583f,
+                0x21c0025367938cce,
+                0x948699ebd3a14b26,
+                0x2df68447907027f5,
+                0xfa51d1242ecf0820,
+                0x08ebf2c0437292b6,
+                0x4e698bb90c4f2dc6,
+                0xec5654a933952353,
+                0xa8882b2d6e9b874c,
+            ],
+        ),
+        (
+            FSt::Placeholder,
+            [
+                0x7a7aee9cee4ad6ce,
+                0x07d5d67c82ffe091,
+                0x375c9fd68cdc8672,
+                0x2a6759855a7a9034,
+                0x19a9960eb3a018f0,
+                0x0c66ffd8eafd34f8,
+                0x1fb955119ed48d37,
+                0xa64a57c0f00d6832,
+                0xff307cea3757f439,
+                0x46d224ec7c827b52,
+                0xe6d753c4934a2219,
+                0xd01dd4a374866116,
+                0x9d9e8c468c1c2d12,
+                0x936bdf48bf182245,
+                0xac2cae284bd544bf,
+                0x5aa1af221f3110e7,
+            ],
+        ),
+        (
+            FSt::Selection,
+            [
+                0x4ed0dd74b677ad80,
+                0x34d4c44336c49e98,
+                0xbc6615cb4996820f,
+                0xa17986d91243f040,
+                0xe81daf0776d031fe,
+                0x0385cf5ee795db50,
+                0x4ed1121f10ad1eb5,
+                0x1ce3b6cd50137ee5,
+                0xe27ac5fc5440ae06,
+                0x19e2ab54a67ff7c2,
+                0x23d2fdcd8509a843,
+                0xde36f2d4cb90058a,
+                0xa3979abbde939bc7,
+                0x02479a759ddffac3,
+                0x24898b3b5476981e,
+                0x935a1fd033f5fa4c,
+            ],
+        ),
+    ];
+    for (st, hashes) in field {
+        for (i, pal) in pals.iter().enumerate() {
+            for (j, scale) in scales.iter().enumerate() {
+                let got = fnv(&field_shot(pal, *scale, st));
+                assert_eq!(got, hashes[i * 4 + j], "{st:?} at {scale}: {got:#018x}");
+            }
+        }
+    }
+    let number = [
+        (
+            NSt::Normal,
+            [
+                0xc67ab205c0dfd289,
+                0x1a945502ee88048c,
+                0x0f7cb4abad287523,
+                0xb5ab2483e11e3255,
+                0x629c2138c3f73867,
+                0x8d5761695c6e5e06,
+                0xb47beb1c8eceada8,
+                0x7a7dd05f6c94fd1a,
+                0xaece2eaf70a15ca5,
+                0x827f311018d9a104,
+                0x8bdea8f809d58152,
+                0xd42d73fd4e47837e,
+                0x6f71b200f3d59855,
+                0x4fc762f397f889a6,
+                0x143557484335eadb,
+                0x22b38b2ab9b83dd6,
+            ],
+        ),
+        (
+            NSt::Focused,
+            [
+                0x005cdbc3bcc1c0b9,
+                0xec42c29d64251354,
+                0x39d8ac8de4a68801,
+                0x0e8a42903eef0179,
+                0x4f02b6b1cd9d3177,
+                0x1493b03668dfaf55,
+                0xa8d86df5df5b3747,
+                0xaae3c720eec7d15e,
+                0xf4b1f6e66f69f14d,
+                0x6efcc62570d5903f,
+                0x585165950e573acb,
+                0x00cb34edb37e7200,
+                0x1519a39421bc80d4,
+                0xce177966385217f8,
+                0x5ac284a3b076da4d,
+                0x9fe23816b2bcffda,
+            ],
+        ),
+        (
+            NSt::Disabled,
+            [
+                0xc9223732292cae0d,
+                0xe738eb1f8c618a9b,
+                0x9c998e4a7157f0cb,
+                0xf104193f5a922e20,
+                0xf0247c0d705dfb4d,
+                0x8c5183ea3c1057cf,
+                0xdaf7db5516bac33d,
+                0xd3ab46ff74b0aad1,
+                0x15ff2bf29c2752bb,
+                0xf3ddb21d15c5caa3,
+                0xb9eb32d766773359,
+                0x8853ab3ca4152535,
+                0x36ee1ce26f9f9fee,
+                0x8251985003fd20e2,
+                0x044fe619b4c3fcf1,
+                0x7e77bf72e63bf348,
+            ],
+        ),
+        (
+            NSt::Error,
+            [
+                0xa821136f0b1bcba9,
+                0xc4355a45322fc760,
+                0xb1623e9adfc68705,
+                0x302e23d714a27df9,
+                0x5b9623ab9699926b,
+                0xbc49b93bd9b113d8,
+                0x5bdc63f6b472df83,
+                0x0a66726187fa5bef,
+                0x69a1b7475b880ab3,
+                0xaafb7af4f0440e7b,
+                0x5e9662d549e32909,
+                0x6d52cdc9d8756a85,
+                0x8c5685fb8aa330be,
+                0xf56e4eaae35e9f70,
+                0x77547684fd7638b7,
+                0xfc133ac8bc827db3,
+            ],
+        ),
+        (
+            NSt::Selection,
+            [
+                0xedc9cb3fa8cafb38,
+                0xc54e477c94358cde,
+                0xaf3e62bcfc7b2345,
+                0x688fd49941d48709,
+                0x7dc143074a403287,
+                0x1f55817b3f3a60fc,
+                0x037c93104bd1efc6,
+                0x1c2762c4b84b6b06,
+                0x998c9c346044a046,
+                0x07395960b9ad054d,
+                0x8b1e05f6cb8b99f0,
+                0xad24a9b03d6dd0d6,
+                0x31c8926b90e95ea7,
+                0x01d3f199b8c932d4,
+                0x2503d833cc4bd8c0,
+                0xe24678776450396a,
+            ],
+        ),
+    ];
+    for (st, hashes) in number {
+        for (i, pal) in pals.iter().enumerate() {
+            for (j, scale) in scales.iter().enumerate() {
+                let got = fnv(&number_shot(pal, *scale, st));
+                assert_eq!(got, hashes[i * 4 + j], "{st:?} at {scale}: {got:#018x}");
+            }
+        }
+    }
 }
 
 // ---- a sheet -----------------------------------------------------------------------------------

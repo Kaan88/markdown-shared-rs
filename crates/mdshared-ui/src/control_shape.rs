@@ -18,13 +18,16 @@
 //!
 //! **Where the mockup is silent** a choice was made, and it is the same in light and dark. The
 //! mockup is drawn for a person with a pointer, so it has no hover for a tick box or a switch:
-//! they look the same at rest and hovered. A tick box and a switch in use get the same ring as the
-//! text box of their kind (a Windows stock one gets 2 px of the accent solid). A Windows stock
+//! they look the same at rest and hovered. A tick box and a switch in use get 2 px of the
+//! accent, solid, in every shape (the mockup is silent there, and the outlined halo alone, the
+//! text box's ring, measures under 3:1 against the pane in both palettes, about 2.1:1 dark and
+//! 1.6:1 light). A Windows stock
 //! drop-down in use gets the text box's accent bottom edge (the mockup shows nothing there, and a
 //! keyboard focus that cannot be seen is not acceptable). Disabled drops hover and use; an
 //! outlined box's edge becomes wash 10%, a soft one's fill wash 6%, a stock one's bottom edge is
 //! gone; a disabled tick box or switch is drawn as the standard one is (an on box is the field
-//! and the accent mixed 40%, its tick faint; a switch is washed with the popup colour). The light
+//! and the accent mixed 40%, its tick faint; an off box is the field with the line for its
+//! edge; a switch is washed with the popup colour). The light
 //! outlined fill is a choice too: the mockup's light surfaces are lighter than its fields, the
 //! toolkit's are not.
 //!
@@ -35,7 +38,9 @@
 //! draw the standard look too: a translucent wash does not give the edge that setting asks for.
 //!
 //! This module also gives the numbers ([`ControlShape::box_style`], [`ControlShape::tick_style`],
-//! [`ControlShape::switch_style`]) and the three painters ([`paint_box`], [`paint_tick_box`],
+//! [`ControlShape::switch_style`]), the rectangle a shaped drawing can reach past its control's
+//! own ([`ControlShape::bounds`], for an application that redraws part of its window), and the
+//! three painters ([`paint_box`], [`paint_tick_box`],
 //! [`paint_switch`]), for a control of the application's own.
 //!
 //! Deliberately not here: the text, the arrow, the tick mark and the caret (each control draws
@@ -44,7 +49,7 @@
 //! form's own rows (they draw their boxes themselves and were not given a shape).
 
 use crate::focus::rounded_rect;
-use crate::gfx::{Painter, Rect, Rgb, Shade, mix};
+use crate::gfx::{Painter, Rect, Rgb, Shade, mix, soft_bounds};
 use crate::theme::Palette;
 
 /// How a text box, a drop-down, a tick box and a switch are shaped.
@@ -256,17 +261,51 @@ impl ControlShape {
         self == ControlShape::Standard
     }
 
-    /// The ring a tick box or a switch in use gets: Outlined 3 px of the accent at 32%, the others
-    /// 2 px of the accent, solid.
-    fn focus_ring(self, pal: &Palette) -> Edge {
-        match self {
-            ControlShape::Outlined => Edge {
-                color: pal.accent,
-                alpha: 0.32,
-                width: 3.0,
-            },
-            _ => solid(pal.accent, 2.0),
+    /// Everything a control drawn with this shape in `r` can touch outside `r`: the ring a box,
+    /// a tick box or a switch in use draws (3 px out for an outlined box, 2 px for a tick box or
+    /// a switch in any shape), and, outlined and soft filled, the shadow of a switch's knob
+    /// (`0 1px 3px` at 40%), which reaches 4 px past the track's sides and 5 px past its bottom
+    /// (it is drawn 1 px down, so 3 px past its top) and so sets the margin. A Windows stock
+    /// switch casts no shadow; its rings keep it at 2 px. The rest of a shaped drawing stays
+    /// inside `r` (fills, edges, underlines, a switch's disabled wash 1 px out).
+    ///
+    /// [`Standard`](ControlShape::Standard) answers `r`: the standard controls keep their own,
+    /// documented margins (a standard switch's ring lies 3 px outside `r`, its disabled wash
+    /// 1 px), and under a high-contrast palette the shaped functions draw the standard look.
+    /// A rectangle that is not finite or has no area answers itself.
+    ///
+    /// An application that redraws only part of its window gives this rectangle, not `r`, to its
+    /// redraw request when one of these controls' `*_shaped` drawing changes its state, or a
+    /// ring is cut off and stale pixels are left behind it.
+    pub fn bounds(self, r: Rect) -> Rect {
+        if self.is_standard() || !sane(r) {
+            return r;
         }
+        match self {
+            ControlShape::Outlined | ControlShape::SoftFilled => {
+                let ring = r.inset(-3.0);
+                // The knob's whole travel, with `paint_switch`'s inset of 2 px: the shadow of
+                // the travel is the most any frame's knob shadow can cover.
+                let d = (r.h - 4.0).max(0.0);
+                let travel = Rect::new(r.x + 2.0, r.cy() - d / 2.0, (r.w - 4.0).max(0.0), d);
+                let shadow = soft_bounds(travel, &[Shade::new(0.0, 1.0, 3.0, 0.40)]);
+                let (x0, y0) = (ring.x.min(shadow.x), ring.y.min(shadow.y));
+                let (x1, y1) = (
+                    ring.right().max(shadow.right()),
+                    ring.bottom().max(shadow.bottom()),
+                );
+                Rect::new(x0, y0, x1 - x0, y1 - y0)
+            }
+            _ => r.inset(-2.0),
+        }
+    }
+
+    /// The ring a tick box or a switch in use gets, in every shape: 2 px of the accent, solid.
+    /// (The mockup is silent for these two; the outlined halo, which is the text box's ring,
+    /// measures under 3:1 against the pane in both palettes, so they take the solid ring the
+    /// other shapes have.)
+    fn focus_ring(self, pal: &Palette) -> Edge {
+        solid(pal.accent, 2.0)
     }
 
     /// The drawing of a text box's or a drop-down's box in `state`, or `None` for
@@ -347,18 +386,15 @@ impl ControlShape {
     }
 
     /// The drawing of a tick box's box for the value `on` in `state`, or `None` for
-    /// [`Standard`](ControlShape::Standard). Only `state.focused` and `state.disabled` count: the
-    /// mockup has no hover for a tick box.
+    /// [`Standard`](ControlShape::Standard) and for a disabled off box, which every shape draws
+    /// as the standard one is (the field with the line for its edge), so the control falls back
+    /// to its plain drawing. Only `state.focused` and `state.disabled` count: the mockup has no
+    /// hover for a tick box.
     pub fn tick_style(self, pal: &Palette, on: bool, state: ControlState) -> Option<TickStyle> {
         let live = !state.disabled;
         let used = state.focused && live;
         let ring = used.then_some(self.focus_ring(pal));
-        let (w10, w16, w30, w55) = (
-            wash(pal, W::W10),
-            wash(pal, W::W16),
-            wash(pal, W::W30),
-            wash(pal, W::W55),
-        );
+        let (w16, w55) = (wash(pal, W::W16), wash(pal, W::W55));
         let (fill, line) = match self {
             ControlShape::Standard => return None,
             _ if on => (
@@ -372,16 +408,11 @@ impl ControlShape {
                 }),
                 None,
             ),
-            ControlShape::Outlined => (
-                None,
-                Some(if live {
-                    solid(pal.muted, 1.5)
-                } else {
-                    edge(w30, 1.5)
-                }),
-            ),
-            ControlShape::SoftFilled => (Some(if live { w16 } else { w10 }), None),
-            ControlShape::WindowsStock => (None, Some(edge(if live { w55 } else { w30 }, 1.0))),
+            // The standard's own quiet off box; `None` sends the control to its plain drawing.
+            _ if !live => return None,
+            ControlShape::Outlined => (None, Some(solid(pal.muted, 1.5))),
+            ControlShape::SoftFilled => (Some(w16), None),
+            ControlShape::WindowsStock => (None, Some(edge(w55, 1.0))),
         };
         Some(TickStyle {
             radius: RADIUS,
