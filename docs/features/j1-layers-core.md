@@ -244,7 +244,8 @@ the slot would otherwise draw the old shadow next to the new one from an earlier
   soft shadow the alpha says, and a menu there lifts off the page mostly by its border. Only
   an application's own `shadow_with` calls can be drawn heavier today; the widgets' shadows
   use strength 1, and `set_shadow_scale` is held to at most 1. Whether the widgets' shadow
-  should be heavier on near-black grounds in a window with layers is the owner's call.
+  should be heavier on near-black grounds in a window with layers was put to the owner
+  (2026-12-10): keep the lighter look, so widget shadows stay at strength 1.
 - **Text.** On a slot's open ground text and icons are laid with one coverage for the three
   channels, because the front surface has one alpha for a pixel. Measured with
   `layers_text_sheet` (two lines, 13 and 11 px, light and dark, scale 1 and 1.5): the ink's
