@@ -26,7 +26,7 @@ use crate::anim::{Animator, AsId, Id, fluent};
 use crate::cover::contrast;
 use crate::gfx::{Face, Painter, Rect, Rgb, mix};
 use crate::keys::KeyName;
-use crate::press_feedback::{Part, PressFeedback};
+use crate::press_feedback::{Feel, PressFeedback, compose, legible_ink};
 use crate::theme::Palette;
 use std::borrow::Cow;
 
@@ -490,18 +490,37 @@ pub fn draw_selector_feedback(
     pressed: bool,
     feedback: PressFeedback,
 ) -> Vec<Rect> {
+    let id = Id::new(id);
     if feedback.is_standard() {
+        // Drawn the plain way for a while: the feedback frames after it start afresh.
+        for k in 0..labels.len() {
+            PressFeedback::forget_kind(anim, id.with(("feedback", k)));
+        }
         return draw_selector_animated(p, pal, anim, id, r, labels, selected, hovered);
     }
-    let id = Id::new(id);
-    let rects = draw_bar_animated(p, pal, anim, id, r, &plain(labels), selected, None);
-    for (k, seg) in rects.iter().enumerate() {
-        let over = hovered == Some(k);
-        let feel = feedback.feel(anim, id.with(("feedback", k)), over, over && pressed);
-        let fill = seg.inset(1.0);
-        feedback.finish(p, pal, fill, 5.0, Part::Tab, selected == Some(k), feel);
-    }
-    rects
+    // A kind that has changed leaves no hover fade of the plain drawing running under the wash.
+    let feels: Vec<Feel> = (0..labels.len())
+        .map(|k| {
+            let key = id.with(("feedback", k));
+            if feedback.settle_kind(anim, key) {
+                anim.set(id.with(("hover", k)), 0.0_f32);
+            }
+            let over = hovered == Some(k);
+            feedback.feel(anim, key, over, over && pressed)
+        })
+        .collect();
+    let segs = plain(labels);
+    draw_bar_with(
+        p,
+        pal,
+        anim,
+        id,
+        r,
+        &segs,
+        selected,
+        None,
+        Some((feedback, &feels)),
+    )
 }
 
 /// The pixels both plain drawings make: a switch and a selector bar look the same.
@@ -584,6 +603,43 @@ fn draw_bar_animated(
     selected: Option<usize>,
     hovered: Option<usize>,
 ) -> Vec<Rect> {
+    draw_bar_with(p, pal, anim, id, r, segs, selected, hovered, None)
+}
+
+/// What a tab's label is drawn on and in, in a bar whose options are washed by a press feedback:
+/// the ground under the label (the bar, the hover fade, the sliding accent fill as far as it
+/// covers the option, then the wash) and the ink, which is the label's own colour or black or
+/// white where that does not read on the ground at 4.5:1. The wash is chosen by `covered`, how
+/// much of the option the fill covers right now, not by which option is chosen.
+pub(crate) fn feedback_label(
+    pal: &Palette,
+    feedback: PressFeedback,
+    feel: Feel,
+    hover: f32,
+    covered: f32,
+) -> (Rgb, Rgb, Option<crate::press_feedback::Wash>) {
+    let colour = mix(pal.text, pal.on_accent, covered);
+    let ground = mix(mix(pal.popup, pal.hover, hover), pal.accent, covered);
+    let wash = feedback.tab_wash(pal, feel, covered);
+    let ground = compose(ground, wash);
+    (ground, legible_ink(colour, ground), wash)
+}
+
+/// [`draw_bar_animated`] with, for each option, the [`Feel`] of a press feedback to wash it
+/// by (`None`: no wash). The wash is laid before the label, which is drawn in the ink
+/// [`feedback_label`] picks.
+#[allow(clippy::too_many_arguments)] // the arguments of the bar, the animator and the feel
+fn draw_bar_with(
+    p: &mut Painter,
+    pal: &Palette,
+    anim: &mut Animator,
+    id: Id,
+    r: Rect,
+    segs: &[Segment],
+    selected: Option<usize>,
+    hovered: Option<usize>,
+    feedback: Option<(PressFeedback, &[Feel])>,
+) -> Vec<Rect> {
     if segs.is_empty() {
         return Vec::new();
     }
@@ -621,7 +677,7 @@ fn draw_bar_animated(
     if let Some(fill) = fill {
         p.rbox_a(fill, 5.0, pal.accent, there);
     }
-    for ((s, seg), hover) in segs.iter().zip(&rects).zip(hovers) {
+    for (k, ((s, seg), hover)) in segs.iter().zip(&rects).zip(hovers).enumerate() {
         // How much of this segment the fill covers, and how solid the fill is.
         let covered = fill.map_or(0.0, |f| {
             let inner = seg.inset(1.0);
@@ -637,8 +693,17 @@ fn draw_bar_animated(
         } else {
             Face::Ui
         };
-        let colour = mix(pal.text, pal.on_accent, covered);
-        let ground = mix(mix(pal.popup, pal.hover, hover), pal.accent, covered);
+        let mut colour = mix(pal.text, pal.on_accent, covered);
+        let mut ground = mix(mix(pal.popup, pal.hover, hover), pal.accent, covered);
+        if let Some((kind, feels)) = feedback
+            && let Some(&feel) = feels.get(k)
+        {
+            let (under, ink, wash) = feedback_label(pal, kind, feel, hover, covered);
+            if let Some(w) = wash {
+                p.rbox_a(seg.inset(1.0), 5.0, w.color, w.alpha);
+            }
+            (ground, colour) = (under, ink);
+        }
         draw_one(p, face, *seg, s, colour, count_ink(colour, ground));
     }
     rects

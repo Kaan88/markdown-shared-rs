@@ -20,7 +20,7 @@ use crate::cursor::Cursor;
 use crate::focus::draw_ring;
 use crate::gfx::{Face, Painter, Path, Rect, Rgb, mix, rgb};
 use crate::keys::{KeyName, Mods};
-use crate::press_feedback::{Feel, Part, PressFeedback};
+use crate::press_feedback::{Feel, Part, PressFeedback, compose, legible_ink};
 use crate::theme::Palette;
 use crate::tokens::{HIGH_CONTRAST_DARK, HIGH_CONTRAST_LIGHT};
 
@@ -521,6 +521,11 @@ pub fn draw_corners(
 /// in the accent); the other kinds are washed as plain controls. A disabled button shows no
 /// feedback, as it shows no hover. The box is scaled and the label is centred in it at its own
 /// size. A rectangle with a side that is not positive or not finite draws nothing.
+///
+/// The label is drawn after the wash, in the ink picked for the ground the
+/// wash leaves, so it keeps 4.5:1 in every phase of the motion; it is laid out in `r`'s own
+/// size, so a scaled box never clips or re-wraps it. An open button is drawn with its pressed
+/// fill and is not washed again (that would press it twice); its box still moves.
 #[allow(clippy::too_many_arguments)] // the arguments of `draw`, the kind of feedback and its state
 pub fn draw_feedback(
     p: &mut Painter,
@@ -542,8 +547,59 @@ pub fn draw_feedback(
         ..look
     };
     let moved = feedback.begin(p, pal, r, RADIUS, Part::Button, accent, feel);
-    draw(p, pal, moved, label, kind, rest);
-    feedback.finish(p, pal, moved, RADIUS, Part::Button, accent, feel);
+    let (fill, ink) = draw_box(p, pal, moved, kind, rest);
+    let wash = feedback_wash(pal, kind, look, feedback, feel);
+    if let Some(w) = wash {
+        p.rbox_a(moved, RADIUS, w.color, w.alpha);
+    }
+    let ground = compose(fill.unwrap_or(pal.page), wash);
+    p.text_center(
+        face(kind),
+        TEXT,
+        PressFeedback::layout(r, moved),
+        label,
+        legible_ink(ink, ground),
+    );
+}
+
+/// The wash [`draw_feedback`] lays over a button: none for an open one, which already shows
+/// the pressed fill.
+fn feedback_wash(
+    pal: &Palette,
+    kind: Kind,
+    look: Look,
+    feedback: PressFeedback,
+    feel: Feel,
+) -> Option<crate::press_feedback::Wash> {
+    if look.open {
+        return None;
+    }
+    feedback.wash(pal, Part::Button, kind == Kind::Primary, feel)
+}
+
+/// The ground under the label and the ink the label is drawn in, for [`draw_feedback`] with
+/// these arguments: the button's fill at rest (the open one's pressed fill, the page for a
+/// subtle button with none) with the wash over it, and the label's own ink or, where that does
+/// not read at 4.5:1 on that ground, black or white. What the drawing and its tests share.
+pub(crate) fn feedback_colors(
+    pal: &Palette,
+    kind: Kind,
+    look: Look,
+    feedback: PressFeedback,
+    feel: Feel,
+) -> (Rgb, Rgb) {
+    let rest = Look {
+        hovered: false,
+        pressed: false,
+        ..look
+    };
+    let style = style(pal, kind, high_contrast(pal, look.high_contrast));
+    let (fill, ink) = state(&style, rest);
+    let ground = compose(
+        fill.unwrap_or(pal.page),
+        feedback_wash(pal, kind, look, feedback, feel),
+    );
+    (ground, legible_ink(ink, ground))
 }
 
 /// The size of a leading icon, in logical px.
