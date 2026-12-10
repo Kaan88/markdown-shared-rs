@@ -131,7 +131,10 @@ wry = { version = "=0.57.2", default-features = false }
 webview2-com = "=0.39.1"
 # examples/text_sheet.rs also draws its TS6 column with DirectWrite through Direct2D into a WIC
 # bitmap, and names the windows-numerics that windows 0.62 already brings in (Direct2D's points).
-windows = { version = "=0.62.2", features = ["Win32_Foundation", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_Graphics_Direct2D", "Win32_Graphics_Direct2D_Common", "Win32_Graphics_DirectWrite", "Win32_Graphics_Dxgi_Common", "Win32_Graphics_Imaging"] }
+# examples/layers.rs: the features from Win32_Graphics_DirectComposition on (the swap chain it
+# shows in a layer, Windows.Graphics.Capture of its own window for the sync check, the focus
+# and class queries of its WebView2 slot).
+windows = { version = "=0.62.2", features = ["Win32_Foundation", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_Graphics_Direct2D", "Win32_Graphics_Direct2D_Common", "Win32_Graphics_DirectWrite", "Win32_Graphics_Dxgi_Common", "Win32_Graphics_Imaging", "Win32_Graphics_DirectComposition", "Win32_Graphics_Dxgi", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse", "Win32_System_LibraryLoader", "Win32_System_WinRT", "Win32_System_WinRT_Graphics_Capture", "Win32_System_WinRT_Direct3D11", "Win32_System_Threading", "Graphics", "Graphics_Capture", "Graphics_DirectX", "Graphics_DirectX_Direct3D11", "Foundation"] }
 windows-numerics = "=0.3.1"
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
@@ -178,6 +181,13 @@ host-gtk = ["host", "dep:gtk", "dep:x11-dl", "dep:x11rb", "x11rb/dl-libxcb"]
 # A terminal's screen drawn into a rectangle: `termview` (roadmap T1), over `mdshared-term`'s
 # `Screen`. Off: the module is not built, and mdshared-term is not a dependency.
 term = ["dep:mdshared-term"]
+# Composition layers beside the host's present (`host::layers`): content the application attaches
+# (a WebView2 composition controller, a swap chain) shown inside the window, under the toolkit's
+# own menus, tooltips and scrims. Windows only (DirectComposition over one Direct3D 11 device,
+# through the `windows` crate already used for the media controls and the toasts); elsewhere the
+# calls answer Unsupported. Off: the module is not built. On, nothing changes for a window until
+# its `Config::layers(true)`.
+layers = ["host", "dep:windows", "windows-sys/Win32_System_LibraryLoader", "windows?/Win32_Graphics_Direct3D", "windows?/Win32_Graphics_Direct3D11", "windows?/Win32_Graphics_Direct2D_Common", "windows?/Win32_Graphics_DirectComposition", "windows?/Win32_Graphics_Dxgi", "windows?/Win32_Graphics_Dxgi_Common"]
 
 [[example]]
 name = "purge_shape"
@@ -260,6 +270,14 @@ required-features = ["host"]
 [[example]]
 name = "term_backdrop"
 required-features = ["host", "term"]
+
+[[example]]
+name = "layers"
+required-features = ["host", "layers"]
+
+[[example]]
+name = "layers_off"
+required-features = ["host", "layers"]
 
 [[example]]
 name = "text_sheet"

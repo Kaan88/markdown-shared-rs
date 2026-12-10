@@ -1,0 +1,324 @@
+//! The keyed overlay against a reference, by pixels. The reference is the overlay drawn
+//! straight over the slot's content in one bitmap. The keyed picture is what the layers show:
+//! the slot painted with its ground ([`paint_slot`]), the same overlay drawn over it, the
+//! slot's block keyed ([`keyed`]) and laid over the content as the system's compositor lays a
+//! premultiplied surface. Where the content is the ground's own colour the two must agree;
+//! where it is not, the sheet shows a person by how much they differ.
+
+use mdshared_text::Bitmap;
+
+use super::super::{DevRect, keyed, paint_slot};
+use crate::gfx::{Face, Gfx, Painter, Rect, Rgb};
+use crate::menu::{Item, Menu};
+use crate::overlay::{self, Bubble};
+use crate::theme::{DARK, LIGHT, Palette};
+
+const CW: f32 = 300.0;
+const CH: f32 = 250.0;
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Case {
+    /// A menu with its shadow, a tooltip and text straight on the ground.
+    Menu,
+    /// A dialog's scrim over everything and its card with its shadow.
+    Dialog,
+}
+
+/// What the slot's content shows at a device pixel of a `w` x `h` slot.
+#[derive(Clone, Copy, Debug)]
+enum Content {
+    Flat(Rgb),
+    Gradient,
+}
+
+impl Content {
+    fn at(self, x: usize, y: usize, w: usize, h: usize) -> Rgb {
+        match self {
+            Content::Flat(c) => c,
+            Content::Gradient => {
+                let (fx, fy) = (x as f32 / w.max(1) as f32, y as f32 / h.max(1) as f32);
+                let wave = (fx * 21.0).sin() * (fy * 12.5).cos();
+                [
+                    (40.0 + 200.0 * fx) as u8,
+                    (220.0 - 160.0 * fy) as u8,
+                    (128.0 + 100.0 * wave) as u8,
+                ]
+            }
+        }
+    }
+}
+
+fn slot() -> Rect {
+    Rect::new(24.0, 24.0, CW - 48.0, CH - 48.0)
+}
+
+fn overlay(p: &mut Painter, pal: &Palette, case: Case) {
+    match case {
+        Case::Menu => {
+            let items = vec![
+                Item::new(0u32, "Reply").hint("Ctrl+R"),
+                Item::new(1, "Reply all"),
+                Item::new(2, "Forward").sep(),
+                Item::new(3, "Move to folder"),
+                Item::new(4, "Delete").hint("Del"),
+            ];
+            let mut menu = Menu::new(items, 10.0, 40.0, false);
+            menu.draw_in(p, pal, Rect::new(0.0, 0.0, CW, CH));
+            let tip = Bubble::tip(
+                p,
+                "Reply to all",
+                Rect::new(190.0, 40.0, 40.0, 20.0),
+                CW,
+                CH,
+            );
+            tip.draw(p, pal);
+            let label = Rect::new(150.0, 196.0, 120.0, 20.0);
+            p.text(
+                Face::Ui,
+                13.0,
+                label.x,
+                label.cy(),
+                "Text on ground",
+                pal.text,
+                label.w,
+            );
+        }
+        Case::Dialog => {
+            p.fill_a(Rect::new(0.0, 0.0, CW, CH), [0, 0, 0], 0.28);
+            let card = overlay::dialog_card(210.0, 160.0, CW, CH);
+            overlay::draw_dialog_card(p, pal, card);
+            p.text(
+                Face::Semibold,
+                14.0,
+                card.x + 16.0,
+                card.y + 26.0,
+                "Discard draft?",
+                pal.text,
+                card.w - 32.0,
+            );
+        }
+    }
+}
+
+struct Pictures {
+    reference: Bitmap,
+    keyed: Bitmap,
+    slot: DevRect,
+}
+
+fn render(
+    gfx: &mut Gfx,
+    pal: &Palette,
+    case: Case,
+    content: Content,
+    ground: Rgb,
+    scale: f32,
+) -> Pictures {
+    let (w, h) = ((CW * scale).ceil() as u32, (CH * scale).ceil() as u32);
+    let stride = w as usize;
+    let mut reference = Bitmap::new(w, h);
+    reference.clear(pal.pane);
+    let d = Painter::new(&mut reference, gfx, scale).dev_rect(slot());
+    let d = (d.0 as u32, d.1 as u32, d.2 as u32, d.3 as u32);
+    let (sw, sh) = ((d.2 - d.0) as usize, (d.3 - d.1) as usize);
+    for y in 0..sh {
+        for x in 0..sw {
+            let c = content.at(x, y, sw, sh);
+            let o = ((d.1 as usize + y) * stride + d.0 as usize + x) * 4;
+            reference.pixels[o..o + 4].copy_from_slice(&[c[2], c[1], c[0], 255]);
+        }
+    }
+    overlay(&mut Painter::new(&mut reference, gfx, scale), pal, case);
+
+    let mut drawn = Bitmap::new(w, h);
+    drawn.clear(pal.pane);
+    {
+        let mut p = Painter::new(&mut drawn, gfx, scale);
+        let all = (0, 0, w as i32, h as i32);
+        paint_slot(&mut p, all, slot(), ground).expect("a slot with area");
+        overlay(&mut p, pal, case);
+    }
+    let mut block = Vec::new();
+    keyed(&drawn, d, ground, &mut block);
+    let div255 = |n: u32| (n + 127) / 255;
+    for y in 0..sh {
+        for x in 0..sw {
+            let k = block[y * sw + x];
+            let a = k >> 24;
+            let c = content.at(x, y, sw, sh);
+            let ch = |shift: u32, under: u8| {
+                (((k >> shift) & 0xff) + div255(u32::from(under) * (255 - a))).min(255) as u8
+            };
+            let o = ((d.1 as usize + y) * stride + d.0 as usize + x) * 4;
+            drawn.pixels[o..o + 4].copy_from_slice(&[ch(0, c[2]), ch(8, c[1]), ch(16, c[0]), 255]);
+        }
+    }
+    Pictures {
+        reference,
+        keyed: drawn,
+        slot: d,
+    }
+}
+
+/// The largest difference of a colour channel between the two pictures, and how many
+/// channels differ at all.
+fn difference(p: &Pictures) -> (u8, usize) {
+    let mut worst = 0u8;
+    let mut count = 0usize;
+    for (a, b) in p
+        .reference
+        .pixels
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(p.keyed.pixels.as_chunks::<4>().0)
+    {
+        for c in 0..3 {
+            let d = a[c].abs_diff(b[c]);
+            worst = worst.max(d);
+            count += usize::from(d != 0);
+        }
+    }
+    (worst, count)
+}
+
+#[test]
+fn over_content_of_the_ground_s_colour_the_keyed_overlay_is_the_reference() {
+    let mut gfx = Gfx::new();
+    // Each palette with a page of its own lightness, as a mail reader would pass it.
+    let pairs: [(&Palette, Rgb); 4] = [
+        (&LIGHT, [0xff, 0xff, 0xff]),
+        (&LIGHT, [0xf5, 0xf1, 0xe6]),
+        (&DARK, [0x1e, 0x1e, 0x1e]),
+        (&DARK, [0x10, 0x18, 0x24]),
+    ];
+    for scale in [1.0f32, 1.5] {
+        for (pal, ground) in pairs {
+            for case in [Case::Menu, Case::Dialog] {
+                let p = render(&mut gfx, pal, case, Content::Flat(ground), ground, scale);
+                let (worst, count) = difference(&p);
+                // Taking the ground out and laying the rest back over the same colour rounds
+                // twice: a channel may come back one level off, and no more.
+                assert!(
+                    worst <= 1,
+                    "{case:?} dark {} ground {ground:?} scale {scale}: off by {worst} in \
+                     {count} channels",
+                    pal.dark
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn outside_the_slot_and_under_opaque_overlays_the_two_pictures_are_the_same_whatever_the_content() {
+    let mut gfx = Gfx::new();
+    for (pal, ground) in [(&LIGHT, [0x1e, 0x1e, 0x1e]), (&DARK, [0xf5, 0xf5, 0xf5])] {
+        let p = render(&mut gfx, pal, Case::Menu, Content::Gradient, ground, 1.0);
+        let w = p.reference.width as usize;
+        let same = |x: usize, y: usize| {
+            let o = (y * w + x) * 4;
+            p.reference.pixels[o..o + 3] == p.keyed.pixels[o..o + 3]
+        };
+        // The pane round the slot.
+        for (x, y) in [(2, 2), (w - 3, 2), (2, p.reference.height as usize - 3)] {
+            assert!(same(x, y), "pane at {x},{y}");
+        }
+        assert!(p.slot.0 > 2 && p.slot.1 > 2);
+        // The menu's body: an opaque fill, well inside it.
+        let mut menu = Menu::new(vec![Item::new(0u32, "Reply")], 10.0, 40.0, false);
+        let mut scratch = Bitmap::new(300, 250);
+        menu.place_in(
+            &mut Painter::new(&mut scratch, &mut gfx, 1.0),
+            Rect::new(0.0, 0.0, CW, CH),
+        );
+        let body = menu.rect();
+        let (x, y) = ((body.x + 40.0) as usize, (body.y + body.h - 6.0) as usize);
+        assert!(
+            x >= p.slot.0 as usize && y >= p.slot.1 as usize,
+            "the probe is in the slot"
+        );
+        assert!(same(x, y), "menu body at {x},{y}");
+        // And where nothing lies over the content, the content shows untouched.
+        let (x, y) = (p.slot.2 as usize - 4, p.slot.3 as usize - 4);
+        assert!(same(x, y), "open content at {x},{y}");
+    }
+}
+
+fn blit(sheet: &mut Bitmap, src: &Bitmap, x0: usize, y0: usize) {
+    let (sw, w) = (sheet.width as usize, src.width as usize);
+    for y in 0..src.height as usize {
+        let from = &src.pixels[y * w * 4..(y + 1) * w * 4];
+        let o = ((y0 + y) * sw + x0) * 4;
+        sheet.pixels[o..o + w * 4].copy_from_slice(from);
+    }
+}
+
+/// Writes `target/specimen/layers-key-{light,dark}-s{1,15}.png`. Each has the menu and the
+/// dialog side by side, each as three columns (reference, keyed, their difference times
+/// eight), in three rows: content of the ground's colour (must look the same), content far
+/// from the ground (white under a dark ground in the light palette and the other way round in
+/// the dark one), and a gradient under a mid-grey ground.
+#[test]
+#[ignore = "writes pictures to look at"]
+fn layers_sheet() {
+    let mut gfx = Gfx::new();
+    let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/specimen");
+    std::fs::create_dir_all(&out).expect("the specimen folder");
+    const GAP: usize = 8;
+    for (pal, name) in [(&LIGHT, "light"), (&DARK, "dark")] {
+        let own: Rgb = if pal.dark {
+            [0x1e, 0x1e, 0x1e]
+        } else {
+            [0xff, 0xff, 0xff]
+        };
+        let far: Rgb = if pal.dark {
+            [0xff, 0xff, 0xff]
+        } else {
+            [0x1e, 0x1e, 0x1e]
+        };
+        let rows: [(Content, Rgb); 3] = [
+            (Content::Flat(own), own),
+            (Content::Flat(own), far),
+            (Content::Gradient, [0x80, 0x80, 0x80]),
+        ];
+        for (scale, tag) in [(1.0f32, "1"), (1.5, "15")] {
+            let (w, h) = ((CW * scale).ceil() as usize, (CH * scale).ceil() as usize);
+            let mut sheet = Bitmap::new((w * 6 + GAP * 7) as u32, (h * 3 + GAP * 4) as u32);
+            sheet.clear([70, 70, 90]);
+            for (row, (content, ground)) in rows.iter().enumerate() {
+                for (col, case) in [Case::Menu, Case::Dialog].into_iter().enumerate() {
+                    let p = render(&mut gfx, pal, case, *content, *ground, scale);
+                    let mut diff = Bitmap::new(w as u32, h as u32);
+                    for ((a, b), d) in p
+                        .reference
+                        .pixels
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .zip(p.keyed.pixels.as_chunks::<4>().0)
+                        .zip(diff.pixels.as_chunks_mut::<4>().0)
+                    {
+                        for c in 0..3 {
+                            d[c] = (u32::from(a[c].abs_diff(b[c])) * 8).min(255) as u8;
+                        }
+                        d[3] = 255;
+                    }
+                    let (worst, count) = difference(&p);
+                    println!(
+                        "{name} s{tag} {case:?} content {content:?} ground {ground:?}: worst \
+                         {worst}, channels off {count}"
+                    );
+                    let x = GAP + col * 3 * (w + GAP);
+                    let y = GAP + row * (h + GAP);
+                    blit(&mut sheet, &p.reference, x, y);
+                    blit(&mut sheet, &p.keyed, x + w + GAP, y);
+                    blit(&mut sheet, &diff, x + 2 * (w + GAP), y);
+                }
+            }
+            let path = out.join(format!("layers-key-{name}-s{tag}.png"));
+            sheet.write_png(&path).expect("the sheet");
+            println!("{}", path.display());
+        }
+    }
+}

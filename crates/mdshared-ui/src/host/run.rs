@@ -229,6 +229,12 @@ fn make_host<A: App>(
         on_screen: false,
         background: config.background,
         forget_click: false,
+        #[cfg(all(feature = "layers", windows))]
+        layers: super::layers::for_config(config.layers, config.layers_software),
+        #[cfg(all(feature = "layers", not(windows)))]
+        layers: None,
+        #[cfg(feature = "layers")]
+        layers_reset: false,
         #[cfg(target_os = "macos")]
         menu_closed: false,
     };
@@ -1057,6 +1063,10 @@ impl<A: App> Host<A> {
             |st, plan| st.children.apply_plan(plan),
             |bmp| present(surface, bmp, presented, key.as_ref(), shadow),
         );
+        // Right after the frame's pixels went to the window: the layers move and the front
+        // surface takes this frame's pixels over them, in one composition change.
+        #[cfg(all(feature = "layers", windows))]
+        self.layers_after_present(id, presented, key.is_some(), &sent);
         self.sync_window();
         // Asked for before the frame (and kept for it by `after`), or said during it: the tree
         // reads the layout just drawn. A redraw asked for while drawing does not count.
@@ -1064,6 +1074,40 @@ impl<A: App> Host<A> {
             self.refresh_tree(false);
         }
         self.report(id, sent, revealed.get(), false, now);
+    }
+
+    /// Brings the composition layers up to the frame just presented
+    /// ([`Layers::after_present`](super::layers::Layers)): nothing without
+    /// [`Config::layers`], and nothing for a frame that presented nothing. What the layers ask
+    /// to have drawn again is added to the damage, and a reset of their system side is kept
+    /// for the end of the turn, when the application is told. `keyed` is true while a backdrop
+    /// key is in force, which keeps the front surface to the slots.
+    #[cfg(all(feature = "layers", windows))]
+    fn layers_after_present(
+        &mut self,
+        frame: u64,
+        presented: &[(u32, u32, u32, u32)],
+        keyed: bool,
+        sent: &Sent,
+    ) {
+        let (Some(layers), Some(win)) = (self.st.layers.as_mut(), self.win.as_ref()) else {
+            return;
+        };
+        if *sent == Sent::Nothing {
+            return;
+        }
+        let Some(h) = hwnd(&win.window) else {
+            return;
+        };
+        let after = layers.after_present(h, frame, &win.bmp, presented, !keyed);
+        let scale = self.st.scale;
+        for r in after.redraw {
+            self.st.damage.add(region_rect(r, scale));
+        }
+        if after.reset {
+            self.st.layers_reset = true;
+            self.st.damage.all();
+        }
     }
 
     /// Records how frame `id`'s present went and tells the application
@@ -1139,6 +1183,20 @@ impl<A: App> Host<A> {
                 self.frame(now);
                 if expose {
                     self.present_all(now);
+                }
+                // winit 0.30 on Windows keeps back every event that arrives while the
+                // application handles `RedrawRequested` and hands it over only with the next
+                // event of another kind. A size the window took during the frame (a
+                // `request_inner_size` from `draw` or `presented`) is such an event: its
+                // `Resized` would wait, and the window stay at the old layout, until something
+                // else woke the loop. One empty wake turns the loop and brings it.
+                #[cfg(windows)]
+                {
+                    let surface = window.inner_size();
+                    if super::resize::unreported(self.surface_read, (surface.width, surface.height))
+                    {
+                        let _ = self.proxy.0.send_event(Wake::Turn);
+                    }
                 }
                 return None;
             }
@@ -1527,6 +1585,9 @@ impl<A: App> ApplicationHandler<Wake<A::Message>> for Host<A> {
             #[cfg(any(target_os = "macos", all(target_os = "linux", feature = "host-gtk")))]
             Wake::ChildFocus => self.settle_child_focus(now),
             Wake::Contrast => self.read_contrast(now, true),
+            // Sent to turn the loop (the redraw's note); the turn is all it is for.
+            #[cfg(windows)]
+            Wake::Turn => {}
             Wake::Motion => {
                 self.anim.set_system_reduced(platform::motion_reduced());
                 // What moves now snaps, or what was still starts: the frame says which.
@@ -1568,16 +1629,37 @@ impl<A: App> ApplicationHandler<Wake<A::Message>> for Host<A> {
         };
         #[cfg(all(feature = "a11y", windows))]
         win.adapter.process_event(&win.window, &event);
-        if self.config.native_children
-            && matches!(
-                event,
-                WindowEvent::MouseInput {
-                    state: ElementState::Pressed,
-                    ..
-                }
-            )
-            && id == win.window.id()
-        {
+        let pressed = matches!(
+            event,
+            WindowEvent::MouseInput {
+                state: ElementState::Pressed,
+                ..
+            }
+        ) && id == win.window.id();
+        // A press in the window takes the keyboard back from a native child. With layers, a
+        // press on a layer's content with nothing drawn over it is the content's, and does not.
+        #[cfg(not(feature = "layers"))]
+        let takes = pressed && self.config.native_children;
+        #[cfg(feature = "layers")]
+        let takes = pressed && {
+            #[cfg(windows)]
+            let open = self.st.layers.as_ref().map(|layers| {
+                let s = self.st.scale;
+                // A press with no place seen for the pointer (none yet, or it left) is not
+                // known to be on a layer's content: it takes the keyboard back.
+                let at = self.pointer_seen.then(|| {
+                    (
+                        (self.pointer.0 * s).floor() as i64,
+                        (self.pointer.1 * s).floor() as i64,
+                    )
+                });
+                layers.open_at(&win.bmp, at)
+            });
+            #[cfg(not(windows))]
+            let open = None;
+            super::layers::press_takes_focus(self.config.native_children, open)
+        };
+        if takes {
             self.st.children.focus_parent();
         }
         let now = Instant::now();
@@ -1601,6 +1683,16 @@ impl<A: App> ApplicationHandler<Wake<A::Message>> for Host<A> {
         // Winit does not send another Focused(false) when the main window deactivates
         // while a child owns the keyboard. Reconcile on loop turns, with no polling timer.
         self.settle_child_focus(now);
+        // The layers' system side was dropped in this turn: the application attaches again.
+        #[cfg(feature = "layers")]
+        if std::mem::take(&mut self.st.layers_reset) {
+            self.call(now, |app, cx| app.event(cx, Event::LayersRebuilt));
+            // Told: what the old targets pointed at was kept alive until here.
+            #[cfg(windows)]
+            if let Some(layers) = self.st.layers.as_mut() {
+                layers.released();
+            }
+        }
         // A show asked for from a draw (where `after` does not run) is done here.
         if std::mem::take(&mut self.st.show) {
             #[cfg(all(target_os = "linux", feature = "host-gtk"))]
