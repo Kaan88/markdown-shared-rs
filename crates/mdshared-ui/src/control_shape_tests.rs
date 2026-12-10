@@ -945,6 +945,55 @@ fn a_narrow_dropdown_keeps_the_selected_dot_and_arrow_within_its_damage() {
 const MULTILINE_ERROR: &str = "Invalid value\nUse a shorter value\nTry again";
 
 #[test]
+fn the_error_band_shows_the_joined_message_and_elides_it_to_the_available_width() {
+    let pal = LIGHT;
+    let full = "Invalid value Use a shorter value Try again";
+    let narrow = 155.0;
+    let mut bmp = Bitmap::new(1, 1);
+    let mut gfx = fixed_gfx();
+    let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
+    assert!(p.measure(Face::Ui, field::ERROR_TEXT, full) <= 400.0 - 17.0);
+    let elided = p.elide(Face::Ui, field::ERROR_TEXT, full, narrow - 17.0);
+    assert_ne!(elided, full);
+    assert!(elided.ends_with('…'));
+
+    let draw = |width, message, is_number| {
+        let mut bmp = Bitmap::new(440, 75);
+        let mut gfx = fixed_gfx();
+        {
+            let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
+            p.fill(Rect::new(0.0, 0.0, 440.0, 75.0), pal.pane);
+            let r = Rect::new(20.0, 15.0, width, 32.0);
+            if is_number {
+                let mut n = NumberField::new(0.0, 10.0, 1.0, 4.0);
+                n.set_error(message);
+                number::draw(&mut p, &pal, r, &mut n, number::Look::default(), false);
+            } else {
+                let mut f = field_with("Value");
+                f.set_error(message);
+                field::draw(&mut p, &pal, r, &mut f, field::Look::default(), false);
+            }
+        }
+        bmp
+    };
+    for is_number in [false, true] {
+        for (width, input, want) in [
+            (400.0, MULTILINE_ERROR, full),
+            (narrow, MULTILINE_ERROR, elided.as_str()),
+            (
+                400.0,
+                "\r\n \tInvalid  value \t\r\n\t Use a shorter value\n\nTry again\n",
+                "Invalid  value Use a shorter value Try again",
+            ),
+        ] {
+            let expected = draw(width, want, is_number);
+            assert_ne!(expected.pixels, draw(width, "", is_number).pixels);
+            same(&draw(width, input, is_number), &expected, input);
+        }
+    }
+}
+
+#[test]
 fn a_grid_of_control_contents_fits_the_reported_damage() {
     let pal = LIGHT;
     let mut gfx = fixed_gfx();
@@ -953,6 +1002,7 @@ fn a_grid_of_control_contents_fits_the_reported_damage() {
         for (scale, offset) in [(1.0, 0.0), (1.25, 0.4), (1.5, 0.4), (2.0, 0.4)] {
             for (w, h) in [
                 (1.0, 1.0),
+                (2.0, 16.0),
                 (10.0, 20.0),
                 (6.0, 50.0),
                 (17.0, 10.0),
@@ -968,6 +1018,10 @@ fn a_grid_of_control_contents_fits_the_reported_damage() {
                         escaped.push(format!("{shape:?} at {scale}: {label} {w}x{h} ({option})"));
                     }
                 };
+                // At rest the mark and the box fit the frame itself in every shape.
+                check(r, "tick box", "checked", &|p| {
+                    check::draw_tick_shaped(p, &pal, r, Tick::new(true), shape);
+                });
                 for dot in [false, true] {
                     let mut dropdown = Dropdown::new([(1, "Value")], 1);
                     dropdown.set_dot(0, dot.then_some([220, 36, 120]));

@@ -25,7 +25,7 @@
 //! # The error band
 //!
 //! [`FramedField::height`] is [`HEIGHT`] while there is no message and [`HEIGHT`] + [`ERROR_H`]
-//! while there is one. The warning icon and the first line of the message are clipped to that
+//! while there is one. The warning icon and the message on one line are clipped to that
 //! band under the box. A
 //! caller that lays out the rows below the field should therefore either use `field.height()`
 //! every frame (the rows below move when the message comes and goes, as WinUI's do) or always
@@ -437,7 +437,7 @@ impl FramedField {
     }
 
     /// Sets the error message shown under the box. An error turns the frame the danger colour and
-    /// draws the first line under it, in the band [`FramedField::height`] makes room for.
+    /// draws the message on one line in the band [`FramedField::height`] makes room for.
     pub fn set_error(&mut self, message: impl Into<String>) {
         self.error = Some(message.into());
     }
@@ -895,8 +895,36 @@ fn error_band(r: Rect) -> Rect {
     Rect::new(r.x, r.bottom(), r.w, ERROR_H)
 }
 
-/// Draws the warning icon and first line of a field's error inside its reported band.
+/// Joins the lines of an error with single spaces. Whitespace next to a break is part of the
+/// join. The spacing within each line is preserved, and a single line needs no copy.
+fn fold_error_lines(message: &str) -> Option<String> {
+    const BREAKS: [char; 7] = [
+        '\r', '\n', '\u{b}', '\u{c}', '\u{85}', '\u{2028}', '\u{2029}',
+    ];
+    let (first, rest) = message.split_once(BREAKS)?;
+    let mut folded = String::with_capacity(message.len());
+    folded.push_str(first.trim_end());
+    let mut lines = rest.split(BREAKS).peekable();
+    while let Some(line) = lines.next() {
+        let line = line.trim_start();
+        let line = if lines.peek().is_some() {
+            line.trim_end()
+        } else {
+            line
+        };
+        if !line.is_empty() {
+            if !folded.is_empty() {
+                folded.push(' ');
+            }
+            folded.push_str(line);
+        }
+    }
+    Some(folded)
+}
+
+/// Draws the warning icon and the error on one line, elided to the width of its reported band.
 pub(super) fn draw_error(p: &mut Painter, r: Rect, message: &str, ink: Rgb) {
+    let folded = fold_error_lines(message);
     let band = error_band(r);
     let clip = p.clip(band);
     p.icon(glyph::WARN, 12.0, band.x + 7.0, band.cy(), ink);
@@ -905,7 +933,7 @@ pub(super) fn draw_error(p: &mut Painter, r: Rect, message: &str, ink: Rgb) {
         ERROR_TEXT,
         band.x + 17.0,
         band.cy(),
-        message.lines().next().unwrap_or_default(),
+        folded.as_deref().unwrap_or(message),
         ink,
         (band.w - 17.0).max(0.0),
     );

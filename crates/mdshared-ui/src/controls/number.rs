@@ -270,7 +270,7 @@ impl NumberField {
         self.error.as_deref()
     }
 
-    /// Sets the error message. The frame turns the danger ink and its first line is drawn in
+    /// Sets the error message. The frame turns the danger ink and the message is drawn on one line in
     /// the fixed error band under the box.
     pub fn set_error(&mut self, message: impl Into<String>) {
         self.error = Some(message.into());

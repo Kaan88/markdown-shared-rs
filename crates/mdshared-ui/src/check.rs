@@ -96,11 +96,9 @@ pub fn draw_tick(p: &mut Painter, pal: &Palette, r: Rect, tick: Tick) {
         if tick.focused && tick.enabled {
             p.frame(r.inset(1.0), 3.0, fill, mix(pal.accent, pal.on_accent, 0.6));
         }
-        p.icon(
-            glyph::CHECK,
-            CHECK,
-            r.cx(),
-            r.cy(),
+        draw_check_mark(
+            p,
+            r,
             if tick.enabled {
                 pal.on_accent
             } else {
@@ -178,8 +176,15 @@ pub fn draw_tick_shaped(p: &mut Painter, pal: &Palette, r: Rect, tick: Tick, sha
     };
     paint_tick_box(p, r, &style);
     if tick.on {
-        p.icon(glyph::CHECK, CHECK, r.cx(), r.cy(), style.mark);
+        draw_check_mark(p, r, style.mark);
     }
+}
+
+/// Draws the check at its usual size, clipped to the tick box when the box is smaller.
+fn draw_check_mark(p: &mut Painter, r: Rect, ink: Rgb) {
+    let clip = p.clip(r);
+    p.icon(glyph::CHECK, CHECK, r.cx(), r.cy(), ink);
+    p.restore(clip);
 }
 
 /// [`draw_tick_mixed`] in a [`ControlShape`]: the shape's box of an on box, with the bar across

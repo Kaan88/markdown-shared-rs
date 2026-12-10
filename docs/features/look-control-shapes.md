@@ -91,10 +91,13 @@ rectangle itself, the standard controls keeping their own documented margins.
 That rectangle is the shape's part only. An application that redraws part of its window joins it
 with the control's own damage (`FramedField::damage_rect` or `NumberField::damage_rect`, which
 includes the error band). The band stays 18 logical px high regardless of the message. Its
-warning icon and the first line of the message are clipped to the band, so the field's height
-and damage can be computed without measuring text. Save that whole joined rectangle for the next frame. When the control
-moves, resizes or changes shape, request the union of the previous and current damage areas to
-erase the old drawing, including its error band. Tests draw each control whole and again clipped
+warning icon and the message are clipped to the band, so the field's height and damage can be
+computed without measuring text. The message's line breaks become spaces, and an ellipsis
+marks where the text was shortened to fit the width. A checked tick box clips its mark to the
+box, including when the box is narrower than the mark. Save the whole joined damage area for
+the next frame. When the control moves, resizes or changes shape, request the union of the
+previous and current damage areas to erase the old drawing, including its error band. Tests draw
+each control whole and again clipped
 to the answered rectangle as the host clips a redraw (device px, rounded outwards). They cover
 all four palettes, whole and fractional origins, and scales 1, 1.25, 1.5 and 2. They draw
 controls at rest, hovered, in use and disabled, with off, on and mixed tick boxes and usual and
@@ -147,3 +150,13 @@ drawing. Clearing a multiline error within its old damage also left stale pixels
 in both field types. Both tests pass with the clips in place. All 38 control-shape
 tests passed, including the 176 frozen hashes. The agent inspected the four
 regenerated sheets, which were byte-identical to the baseline.
+
+## Round 6 verification
+
+On Windows, restoring the first-line error drawing failed the test that compares full,
+elided and leading-break messages. Removing the check clip failed the repaint grid, including
+the 2 × 16 px Standard tick box. Both tests passed with the fixes restored. All 39
+control-shape tests and all 176 frozen hashes passed. The agent inspected the four headless
+sheets, which matched the baseline byte for byte.
+The Windows release checks had one existing failure in the local Markdown renderer golden
+test. The local gate ran headless at the owner's request.
