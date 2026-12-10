@@ -21,7 +21,9 @@
 //! bar's frame, so it has no shadow.
 //!
 //! **Readable.** A wash moves the ground a label is read on, so the label is kept at 4.5:1 or
-//! more in every phase of every kind: a button and a tab draw their label after the wash, in
+//! more in every phase of every kind, or, where its unwashed ground already gives less, never
+//! below what that ground gives (the dark palette's picked row reads at 3.23:1 on the toolkit's
+//! selection colour, with or without a wash): a button and a tab draw their label after the wash, in
 //! its own ink where that reads on the washed ground and in black or white where it does not
 //! ([`legible_ink`]); a chip and a row, whose label is drawn first, in an ink that is theirs,
 //! have the wash cut where it would take the label below that ([`capped`]). A control that is
