@@ -68,7 +68,7 @@ untested on KWin and Mutter; and it is X11 only. With (c) available on X11 too i
 | Content mdmail has | no (WebKitGTK cannot be put in one) | new engine | yes, the same | yes |
 | Sessions | Wayland | all | all | X11 / XWayland |
 | S1 overlay order, S2 live page | yes | yes | yes | yes, input shape per overlay |
-| S3 resize in step | yes (synced commits) | page is the toolkit's frame | page is the toolkit's frame | as (c) |
+| S3 resize in step | yes (synced commits) | slot in step, page's new size a turn or more late | slot in step, page's new size a turn or more late | as (c) |
 | S4 no white flash | ground under the slot | ground | ground; view's background set to it | ground |
 | S5 clip and corners | rectangle only (viewporter), corners drawn above | painter clips | painter clips | painter clips |
 | S6 keys | page has no system focus: the host gets every key | same | same | child keeps X focus |
@@ -85,15 +85,28 @@ whose content is pixels the application hands over, laid under the frame by the 
 pixel route. It is what (b) and (d) would need too, so either can feed it later without a
 change of API, and (a) remains the way to a GPU-composited layer if one is ever wanted (it
 would be a third value of `LayerCapabilities`). Its strengths for the seams: the page and the
-toolkit's pixels reach the window in one present, so nothing can be out of step (S1, S3; the
-Windows route is "nearly" in step by measurement), and the painter's clip and the slot's ground
-do S4 and S5 with nothing extra. Its weakness is cost: every page change is a copy and a
+toolkit's pixels reach the window in one present, so an overlay and the page under it cannot
+be out of step (S1; the Windows route is "nearly" in step by measurement), and the painter's
+clip and the slot's ground do S4 and S5 with nothing extra. A resize (S3) is not in step: the
+slot and the toolkit's frame move in one present, but the page's frame at the new size comes
+from WebKit at least one turn of the loop later (the application resizes the off-screen
+window, WebKit lays out and draws, the damage is written). Until it comes, the last frame is
+cut to the slot, or the ground shows beside it. Its weakness is cost: every page change is a copy and a
 present of the changed rectangle on the loop's thread.
 
 So on Linux every session supports layers when the window asks for them:
 `layer_capabilities()` answers `embedding: true, pixels: true` with `Config::layers(true)` on
 X11, XWayland and native Wayland. `embedding` is false without `Config::layers` and on macOS,
-and there the application keeps its child-window path. What a session does need for (c) is a
+and there the application keeps its child-window path.
+
+**An application must gate on `layer_capabilities()`, not on `create_layer` succeeding.**
+Before this route, `Config::layers(true)` on Linux made every layer call answer
+`Unsupported`, and an application that took "`create_layer` worked" to mean "attach a
+DirectComposition visual" now gets a layer whose `LayerTarget::visual` and `device` are null.
+The route is told by `LayerCapabilities`: `system` true means attach to `visual` (Windows),
+`pixels` true means write frames to `LayerTarget::pixels` (Linux), and neither (with
+`embedding` false) means keep the child-window path. Sprawl and mdmail read it in
+`App::start`. What a session does need for (c) is a
 GTK main context that runs while the host waits: `host::run_gtk` (X11 and XWayland) or the new
 `host::run_gtk_native` (each toolkit on what the session offers, so native Wayland too).
 
@@ -106,7 +119,9 @@ GTK main context that runs while the host waits: `host::run_gtk` (X11 and XWayla
   `software` is true there). `LayerPixels` is a small copyable name, good on any thread:
   `write(width, height, stride, bytes, changed)` takes premultiplied BGRA (cairo's `ARGB32` on
   a little-endian machine), reads only the changed rectangle (all of it at a new size), and
-  wakes the host's loop once for any number of frames written before it turns. `clear()`
+  wakes the host's loop once for any number of frames written before it turns. A frame is
+  refused past 16384 px a side or 2^25 px in all (an 8K frame fits; the host's copy is then
+  128 MiB), and a stride whose rows overflow is refused, not wrapped. `clear()`
   shows the ground; `size()` reads the last frame's size. After `remove_layer` or
   `Event::LayersRebuilt` the handle names nothing and every call answers false.
 - **The present.** `Cx::place_layer` paints the slot with its ground at alpha 0 and makes the
@@ -116,7 +131,9 @@ GTK main context that runs while the host waits: `host::run_gtk` (X11 and XWayla
   an open one (alpha 0) is the content's, over the ground where the content does not reach or
   is translucent; anything between is the frame's colour lifted off the ground
   (`layers::lifted`, the Windows route's arithmetic) and laid over the content. Later layers
-  lie above earlier ones. With the client-drawn shadow's margin the same is done at the
+  lie above earlier ones. `write` keeps a flag a row saying whether the content's row is all
+  opaque; over such a row a run of open frame pixels is the content as it is, and is copied
+  whole instead of blended pixel by pixel. With the client-drawn shadow's margin the same is done at the
   margin's offset, before the corners are cut.
 - **A new frame of the content alone** is presented at the end of the loop's turn
   (`about_to_wait`) without asking the application to draw: the host takes each content's
@@ -124,7 +141,12 @@ GTK main context that runs while the host waits: `host::run_gtk` (X11 and XWayla
   presents those rectangles from the frame it already has. Nothing while the window cannot be
   seen; the change waits for the next frame. Such a present is not a frame: no
   `App::presented`, and it is not in `last_layer_frame`'s figures (`uploaded` is the pixels
-  the frame's present laid, `key` the time it took).
+  the frame's present laid, `key` the time it took; what an expose's present or a released
+  cover's repaint laid is dropped before the frame's own present, so it is not counted
+  either). While the bitmap the host holds is not the window's size (a resize whose frame is
+  not drawn yet, or the bitmap let go of while the window could not be seen) the content's
+  changes are dropped and a whole frame is asked for, which lays every content: a present
+  from the old bitmap would be of the wrong size.
 - **A slot moved or re-grounded** in a frame that did not draw all of it is drawn again by the
   next frame (the same books as Windows: `Slots::plan`'s `redraw`).
 - **Focus.** The page never has the system's keyboard focus: every key and every pointer event
@@ -133,9 +155,17 @@ GTK main context that runs while the host waits: `host::run_gtk` (X11 and XWayla
   page has focus" and its shortcuts come first (S6). A press on a slot's open ground keeps the
   rule of the Windows route (it does not take the keyboard back from a native child).
 - **`Cx::layer_at(x, y)`** (both systems): the top-most shown layer whose slot holds the
-  logical point, and the point from the slot's top-left corner: where a forwarded pointer
-  event lands. The slot alone decides; the application's own hit tests (its menus, a dialog)
-  come first.
+  logical point, and the point from the slot's top-left corner. The slot alone decides: a
+  point under a menu, a shadow or a scrim drawn across the slot still answers the layer, so
+  an application that routes the pointer by it alone would send a click through its scrim to
+  the page; its own hit tests must come first.
+- **`Cx::layer_open_at(x, y)`** (both systems, the same signature and meaning as on Windows,
+  pull request 356): the layer and the point in its slot **only** where the last frame drew
+  nothing of the toolkit's over it (the slot's open ground, alpha 0 as `place_layer` left
+  it); `None` under a menu, a tooltip, a shadow, a scrim or a dialog. **Route forwarded
+  pointer input by this.** The host notes, at each frame's present, which pixels of each
+  shown slot were open (one bit a pixel, the record the Windows route keeps for the blocks it
+  keys); a slot that moved is open nowhere until a frame draws it at its new place.
 - **`Cx::layer_capabilities()`** (both systems): `embedding`, `pixels` (Linux), `system`
   (Windows). `#[non_exhaustive]`.
 - **`host::run_gtk_native`** (`host-gtk`, Linux): winit picks its window system (native
@@ -149,23 +179,110 @@ GTK main context that runs while the host waits: `host::run_gtk` (X11 and XWayla
 The model and the arithmetic (`host/layers/pixels.rs`) build on every system, so their tests
 run on Windows too; only Linux's host uses them.
 
+## Input and focus: what works and what the application must do
+
+The page never has the system's focus and never sees the system's input: the host gets every
+event, and the application forwards what the page should have, as GDK events to the view (or
+WebKit calls). What that means, case by case:
+
+- **Pointer.** Forward a motion, press or release when `cx.layer_open_at` answers the layer, or
+  while a drag that began on the page is held. A drag (text selection) needs the press,
+  motions **with `GDK_BUTTON1_MASK` in their state** while the button is held, and the
+  release; a motion without the mask ends the selection (`input.rs` does this). The event's
+  `x_root` / `y_root` are root coordinates (the off-screen window's origin plus the point).
+  The wheel goes as a `GdkEventScroll` (smooth deltas); the page's cursor shape is the
+  application's to mirror (`mouse-target-changed` says what is under the pointer).
+- **Focus, caret and selection.** The view only draws a caret and a live selection when GTK
+  thinks it has focus: call `view.grab_focus()` and send the off-screen window a synthesized
+  `GdkEventFocus` (focus in) when the application's focus enters the page, and focus out when
+  it leaves. Without them a selection is drawn inactive and keys do nothing.
+- **Keys.** Map the host's key to a `GdkEventKey` (keyval from the key, hardware keycode
+  where known, state from the modifiers) and send it while the application's focus is in the
+  page. The application's shortcuts come first (S6).
+- **Find, Copy, Select All.** No keyboard route is needed: `view.find_controller()` for Find,
+  and `view.execute_editing_command("Copy")` / `"SelectAll"` for the editing commands.
+- **Clipboard on Wayland.** GDK's off-screen window never has the seat's focus or an input
+  serial, so GTK cannot take the Wayland selection: `execute_editing_command("Copy")` does
+  not reach other applications. The application fetches the selection itself and puts it on
+  the host's clipboard: the dependable way is `evaluate_javascript` in an isolated world
+  (`window.getSelection().toString()`), which needs `enable-javascript` on with
+  `enable-javascript-markup` off (the page's own scripts are still stripped), or a web process
+  extension. On X11 GTK's clipboard works, but going through the host is the same on every
+  session. Not run.
+- **IME.** Text input with an input method needs a `WebKitInputMethodContext` subclass that
+  takes the host's preedit and commit (`Event::Preedit`, `Event::Text`) and gives them to
+  WebKit, and the caret's rectangle back for the candidate window. Not done in the example;
+  it is a mail reader's concern only where the page is editable (a compose view).
+- **WebKit's own pop-ups do not work off screen**: a `<select>`'s list, the context menu,
+  drag and drop out of the page, tooltips. The recipe turns the context menu off; a reader
+  rarely has a `<select>`, and one that must would draw its own.
+
+## What an application must do (the hardened view)
+
+For HTML it did not write (a mail), the example's `harden` is the minimum, and mdmail copies
+it:
+
+1. An ephemeral context (`WebContext::new_ephemeral`): nothing kept on disk.
+2. JavaScript off: `enable-javascript` and `enable-javascript-markup` false (an application
+   that runs its own scripts, for the selection say, keeps `enable-javascript-markup` false
+   and turns `enable-javascript` on: the page's scripts and handlers are removed as it is
+   parsed, the application's run); with them off,
+   windows opened by script, local storage, databases, WebGL, Web Audio, media streams, full
+   screen, developer tools, DNS prefetching, hyperlink auditing and file access from file
+   URLs off too.
+3. `decide-policy`: every navigation refused but the application's own `load_html` (a flag
+   set just before it, taken by the first navigation of kind "other"); a link click is
+   refused and its address handed to the application, which opens it in the browser if the
+   person wants; new windows refused; a response WebKit cannot show (a would-be download)
+   refused. Meta refreshes, iframes' loads and form submissions are navigations too, and are
+   refused by the same rule.
+4. `create` answers no view; `context-menu`, `script-dialog`, `enter-fullscreen`,
+   `show-notification` and `print` are handled (return true) so nothing is shown;
+   `run-file-chooser` is cancelled; `permission-request` is denied; the context's
+   `download-started` cancels the download.
+5. Remote content (images, style sheets, fonts from the network) is **not** blocked by the
+   above: an application that must block it adds a `WebKitUserContentFilter` or a web process
+   extension (`send-request`).
+6. Gate on `layer_capabilities()` (above), forward input by `layer_open_at`, write frames from
+   `damage-event` with one kept image surface clipped to the damage, and on
+   `Event::LayersRebuilt` take the new handle.
+
+## Costs, measured and to measure
+
+- `lay` on Windows 11 (release, `host::layers::pixels::tests::lay_timing_on_a_large_slot`, a
+  1920 x 1080 slot of opaque content, a mean of 30 presents, review round 1): under a frame
+  open all over 5.9 to 6.7 ms a present before the opaque-row fast path, 2.6 ms after; with
+  a scrim (alpha 128) over half the slot 10.3 to 10.8 ms before, 9.6 ms after (the scrimmed
+  half is blended pixel by pixel either way). One machine, no Linux runner figures yet.
+- **To measure on Wayland: softbuffer's buffer age.** The host's present copies only the
+  damaged rectangles when the window's buffer holds the last frame (age 1) and the whole
+  window otherwise. Softbuffer's Wayland back end keeps more than one buffer and may answer
+  age 2 (the buffer before the last) for every present while frames alternate between them;
+  the host then copies, and lays the content under, the whole window for every new frame of
+  the page, not the changed rectangle. On a large window with a live page that is the
+  difference between a few hundred pixels and millions a frame. Not measured (no desktop
+  here); the fix, if it is so, is to keep the last two frames' damage and present their
+  union at age 2.
+
 ## The recipe (the example `layers_webkit`)
 
 `crates/mdshared-ui/examples/layers_webkit` (a workspace of its own, like `webview_child_x11`,
 so the toolkit's builds never build WebKitGTK):
 
 1. `Config::layers(true)`, `host::run_gtk_native` (or `run_gtk`); in `App::start` check
-   `cx.layer_capabilities().pixels`.
+   `cx.layer_capabilities().pixels` (and keep the child-window path when it is false).
 2. `cx.create_layer()`, `cx.layer_target(id)?.pixels`.
-3. A `webkit2gtk::WebView` with `HardwareAccelerationPolicy::Never` and its background colour
+3. A `webkit2gtk::WebView` (hardened as above) with `HardwareAccelerationPolicy::Never` and its background colour
    set to the slot's ground (no white frame before the page), in a `gtk::OffscreenWindow` of
    the slot's size in device px divided by GTK's scale.
-4. On the off-screen window's `damage-event`: paint `offscreen.surface()` into a
-   `cairo::ImageSurface` (ARGB32), and `pixels.write(w, h, stride, data, Some(area * scale))`.
+4. On the off-screen window's `damage-event`: paint `offscreen.surface()` into one kept
+   `cairo::ImageSurface` (ARGB32, made again only at a new size), clipped to the damaged
+   area, and `pixels.write(w, h, stride, data, Some(area * scale))`.
 5. In `draw`: `cx.place_layer(p, id, slot, ground)` before anything that may lie over it.
-6. Pointer events that land on the page (`cx.layer_at`) go to the view as GDK events
-   (`examples/layers_webkit/src/input.rs`: motion, press and release, the window and device
-   filled in as GDK fills them). Keys likewise when the application's focus is in the page.
+6. Pointer events that land on the page's open ground (`cx.layer_open_at`) go to the view as GDK
+   events (`examples/layers_webkit/src/input.rs`: motion with the button mask while held,
+   press and release, the window, device and root coordinates filled in as GDK fills them).
+   Keys likewise when the application's focus is in the page (see "Input and focus").
 7. On `Event::LayersRebuilt`, read the target again and write to the new handle.
 
 ## What was run, and what was not
@@ -201,6 +318,24 @@ Written on Windows 11; no Linux desktop and no WSL on the machine.
   slot laid in 0.3 to 3 ms on the runner. Headless Weston: the same steps passed (page loaded,
   frames written, click seen in the page's frames, rebuild), with GDK criticals about a missing
   seat (Weston headless has no input devices, so the forwarded events carry no device).
+
+**Review round 1** (Fable's review of pull request 355): a present of the content alone from a
+bitmap of the wrong size (after a resize whose frame was not drawn yet, or after the bitmap
+was let go of) is dropped and a whole frame asked for; the docs say to gate on
+`layer_capabilities()` (`system` or `pixels`), not on `create_layer` succeeding;
+`Cx::layer_open_at` (the open ground only, as the Windows pull request 356 has it) added,
+`layer_at` unchanged; the example's view hardened (JavaScript off, every navigation refused
+but the application's own, no context menu, dialogs, file chooser, permissions, downloads) and
+its click probe made to work with JavaScript off (a checkbox and CSS), with a link click
+refused and its address handed over; the example keeps one image surface and paints only the
+damage; `lay` copies runs of open pixels over opaque content rows; `write` counts its length
+with checks and refuses more than 2^25 px; layers off makes no waker; an expose's or a cover's
+present no longer counts in the next frame's figures; the drag's button mask and root
+coordinates in the example's forwarder; the "S3 in step" claim taken back. Tests run on
+Windows: `host::layers` (61, among them the new ones for the size check, the open ground at
+every pixel against the frame's alpha, the fast path against the plain blend over 40 random
+frames, overflowing strides and the pixel cap), and the timing above. Linux: type-checked
+from Windows as before, then CI.
 
 Not run, not verified:
 
