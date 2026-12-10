@@ -180,7 +180,7 @@ to the alpha (`host::layers::lifted`).
   the text engine in one place (`Painter::lay`) with the engine's over-chrome ink (new in
   `mdshared-text`: `draw_layout_clipped_tinted_over_chrome`). Snapshots and `fade` mix whole
   pixels, alpha included, and needed no change.
-- **The audit** (`gfx/layered_tests.rs`). Each of the 46 public drawing calls of the painter
+- **The audit** (`gfx/layered_tests.rs`). Each of the 47 drawing calls of the painter (public, and the crate-internal ones)
   is drawn over a slot on a black and on a white ground, at scale 1 and 1.5. Every pixel must
   have the same alpha on both, no colour above its alpha (the additive-glow signature), and
   an alpha within one level of the cover the two grounds show. A second test reads the
