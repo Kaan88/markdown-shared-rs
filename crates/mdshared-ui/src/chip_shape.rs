@@ -18,74 +18,107 @@
 //! | Rectangles | fill wash 10%, edge 1 px wash 10%, corners 4 px | the accent filling the box, no edge, the on-accent ink, the semibold face |
 //! | Pills | as Rectangles, but fill wash 6% and fully round corners | as Rectangles' picked |
 //! | Soft pills | no fill, edge 1 px wash 16%, fully round corners | the accent at 24% over the ground, edge 1 px of the accent at 62%, the ink the accent (moved until it reads), the regular face |
-//! | Segmented | one track behind them all: fill wash 10%, corners 7 px, 3 px of padding; the options themselves draw nothing | the ink the text colour, on a thumb that slides under the picked option: the popup colour, corners 4 px, a shadow `0 1px 3px` of the mockup's `--sh` and a 1 px top highlight of its `--hi` |
+//! | Segmented | one track behind them all: fill wash 10%, corners 7 px, 3 px of padding; the options themselves draw nothing | the ink the text colour, on a thumb that slides under the picked option: the popup colour, corners 4 px, a shadow `0 1px 3px` of the mockup's `--sh` and a 1 px inset top highlight of its `--hi`, which follows the thumb's rounded corners |
 //!
-//! The options sit 3 px inside their own tile on each side, so the group reads with the
-//! mockup's 6 px of gap between the chips; Segmented has no gap (the mockup's `--cgap:0`) and
-//! its options fill their tile, the thumb riding 3 px inside the track on every side. The
-//! labels are drawn where the selector has always drawn them (in the middle of each tile, the
-//! size unchanged); only what is behind and around them changes.
+//! **Only the washes, corners, paddings and the thumb are the mockup's.** The layout and the
+//! widths are the selector's own ([`crate::segments::selector_rects`]: each option as wide as its
+//! label in the semibold face plus 14 px a side), not the mockup's CSS boxes (a 28 px chip with
+//! 12 px of padding and a 1 px border); the shapes are drawn inside the tiles the selector has
+//! always given its options, so the hit rectangles do not move. The colours are the toolkit
+//! palette's ([`Palette`]: its pane, popup, accent, on-accent ink, text and field), not the mockup's Ink
+//! surfaces (`--base`, `--card`, `--row`, `--acc`, `--acct`).
+//!
+//! Each option's box ([`ChipShape::option_box`]) sits 3 px inside its own tile on the left and
+//! right ([`chip_rect`]), so the group reads with the mockup's 6 px of gap between the chips;
+//! Segmented has no gap (the mockup's `--cgap:0`): its options fill their tile, 3 px inside the
+//! track on the top and bottom and, for the first and the last option, at the track's ends
+//! ([`thumb_rect`]; the mockup's `--tpad` on every side). The labels are centred in the box, at
+//! the selector's size, and clipped to it.
 //!
 //! **Where the mockup is silent** a choice was made, and it is the same in light and dark:
 //!
-//! - **Hover and pressed** are the palette's `hover` and `press` fills over the option's own
-//!   box (its corners are the shape's). The mockup's hover and press are the washes of its
-//!   press-feedback setting, which [`crate::press_feedback`] owns; here, drawn without it, a
-//!   hovered or held option takes the palette's own two fills, as the standard selector draws.
-//!   A picked option takes no hover or press fill in any shape, as the standard selector draws
-//!   (the mockup washes a picked chip on hover, and its Segmented option with the text colour;
-//!   here the picked chip keeps its fill).
-//! - **Focus** is the toolkit's ring ([`crate::focus::draw_ring`]'s 2 px of the accent, drawn
-//!   just outside the option's own box by [`paint_chip_box`]) around the option the keyboard is
-//!   on — [`ChipState::focused`], one option at a time, as the underline look draws it. The
-//!   accent reads against the ground at more than 3:1 in both stock palettes, and the ring
-//!   stays on the ground between the options, never over a picked chip's accent fill, so a
-//!   focused picked option still shows where it is.
+//! - **Hover and pressed** are washes, as the mockup's overlays are: wash 6% over the option's
+//!   box when hovered and wash 10% more when held (its corners are the shape's), fading in and
+//!   out in the animated drawing; over Segmented's track they lie under the thumb, so a hover
+//!   never covers the thumb as it slides. The mockup's own washes are those of its
+//!   press-feedback setting, which [`crate::press_feedback`] owns; these are the shapes' own
+//!   steps. The palette's `hover` and `press` fills, which the standard selector uses, are not:
+//!   they are the colour of a wash 10% box itself in both stock palettes (`#3A3A3A` on
+//!   `#3C3C3C` dark, `#E2E2E2` on `#E0E0E0` light) and would not show on a Rectangles chip or a
+//!   Segmented track. A picked option takes no hover or press in any shape, as the standard
+//!   selector draws (the mockup washes a picked chip on hover; here the picked chip keeps its
+//!   fill).
+//! - **Focus** is the toolkit's ring ([`crate::focus::draw_ring`]'s 2 px of the accent, 1 px
+//!   outside the box with a gap between, so it reaches 3 px out) around the option the
+//!   keyboard is on — [`ChipState::focused`], one option at a time, as the underline look draws
+//!   it. The gap is painted in the ground's colour (the pane, or Segmented's track), so the
+//!   ring never touches a picked chip's fill: the accent reads against that ground at more than
+//!   3:1 in both stock palettes on both sides of the ring, and a focused picked chip is not read
+//!   as a slightly larger chip. The ring is painted last ([`paint_chip_ring`]), over the
+//!   neighbours and the thumb. It reaches 3 px above and below the bar for Pills, Soft pills and
+//!   Rectangles (their boxes are as tall as the bar): see [`ChipShape::bounds`].
 //! - **Disabled** drops the hover, the press and the ring; the labels and counts fade to the
 //!   least-faded ink that still reads at 4.5:1 (the count ink's measure, which
 //!   [`crate::segments`] uses for its counts), and a Rectangles or Pills picked box quietens
 //!   from the accent to the field and the accent mixed 40%, as [`crate::control_shape`] quiets
 //!   its on tick box. A Soft pills and a Segmented picked option keep their fills (they are
 //!   already quiet) with the quiet ink.
-//! - **The soft picked ink** is the mockup's `--acct`: the palette's accent as a text colour.
-//!   Where it does not read at 4.5:1 on the picked fill (the light palette's deep blue on the
-//!   24% wash over the pane reads 4.0:1), it moves toward black or white, whichever reads
-//!   better, by just enough. The ground the inks are computed on is the palette's pane, the
-//!   surface the toolkit's pages are made of; the shapes' fills are translucent, so an
-//!   application that lays the group on something far from the pane asks [`ChipShape::style`]
-//!   with its own ground and draws the boxes itself.
+//! - **The soft picked ink** is the mockup's `--acct` in role: the palette's accent as a text
+//!   colour. Where it does not read at 4.5:1 on the picked fill it moves toward black or white,
+//!   whichever reads better, by just enough. (The mockup's own light `--acct` reads 6.83:1 on
+//!   its soft chip; it is the toolkit's light accent, `#005FB8`, that reads 4.0:1 on the 24%
+//!   wash over the pane, and so moves.)
+//! - **Contrast is measured on what is painted.** The ground a label is read on is computed the
+//!   way the painter blends a translucent fill (its alpha in 256ths, truncated), not with a
+//!   rounded mix, so a 4.5:1 ink is 4.5:1 on the pixel. A Segmented option's label can sit on
+//!   the track, on the thumb (which slides under it, or fades in and out), or on the track
+//!   beside the thumb where its shadow falls; its ink and its count's ink read at 4.5:1 on all
+//!   three, whichever option is picked, so no frame of the slide is short of it. The ground
+//!   the inks are computed on is the palette's pane, the surface the toolkit's pages are made
+//!   of; the shapes' fills are translucent, so an application that lays the group on something
+//!   far from the pane asks [`ChipShape::style`] with its own ground and draws the group itself
+//!   (below).
 //! - **Weight 600** on a picked Rectangles or Pills label (the mockup sets it for those two
 //!   only) is the toolkit's semibold UI face ([`crate::gfx::Face::Semibold`]), the face the
 //!   standard selector's chosen option already uses; it is not drawn twice to fake it.
 //!
-//! **Under a high-contrast palette** every shape draws the standard look
+//! **Under high contrast** every shape draws the standard look
 //! ([`crate::control_shape::effective`]): a translucent wash does not give the edge that
-//! setting asks for. An application whose own notion of high contrast is more than the
-//! palette's gets the same by drawing [`ChipShape::Standard`].
+//! setting asks for. The toolkit's two high-contrast palettes are recognised by themselves; a
+//! palette made from the system's colours ([`crate::tokens::Tokens::from_system_colors`]) is
+//! not, so the application says so with
+//! [`SelectorLook::high_contrast`](crate::segments::SelectorLook), as a text box's
+//! [`Look`](crate::controls::field::Look) does.
 //!
 //! **Motion.** The still drawings do not animate. In
 //! [`crate::segments::draw_selector_animated_shaped`] the Segmented thumb slides to the option
 //! that was picked, on the toolkit's [`crate::anim::fluent::MOVE`], the same motion the
-//! standard accent fill slides by (the mockup moves the thumb with its motion setting and
-//! transitions a chip's colour and border, not its fill, so the other shapes change at once);
-//! the hover fills fade as the standard drawing's do. At rest, and under reduced motion, the
-//! animated drawing is the still one, pixel for pixel.
+//! standard accent fill slides by, and fades in or out where a choice is made from none or
+//! taken away (the mockup moves the thumb with its motion setting and transitions a chip's
+//! colour and border, not its fill, so the other shapes' picked fills change at once). Every
+//! shape's hover and press fade in and out on [`crate::anim::fluent::FADE`], as the standard
+//! drawing's hover does. At rest, and under reduced motion, the animated drawing is the still
+//! one, pixel for pixel.
 //!
-//! This module also gives the numbers ([`ChipShape::style`], [`ChipShape::track`]) and the
-//! painters ([`paint_chip_box`], [`paint_chip_track`]), and [`thumb_rect`], for a chip group of
-//! the application's own: draw the track, the thumb if [`thumb_rect`] names one, then every
-//! option's box by [`paint_chip_box`], then the labels on the tiles (a count after its label as
-//! [`crate::segments`] does).
+//! **A group of the application's own** is drawn from the public parts alone, as
+//! [`crate::segments::draw_selector_shaped`] draws it (a test holds the two equal): the tiles
+//! from [`crate::segments::selector_rects`]; the track ([`ChipShape::track`],
+//! [`paint_chip_track`]); every option's box ([`ChipShape::option_box`], [`ChipShape::style`],
+//! [`paint_chip_box`], which paints the fill, the edge and the hover or press the state asks
+//! for); the thumb under the picked option ([`ChipShape::thumb`], [`thumb_rect`],
+//! [`paint_chip_thumb`]); every label, centred in its box at 13 px and clipped to it, in the
+//! style's ink and face (a count after it in the style's `count`); and last the focused
+//! option's ring ([`paint_chip_ring`]), so that nothing drawn after it covers it.
 //!
-//! Deliberately not here: the labels and counts (the selector draws those as it always did, in
-//! the shape's ink); the selection, the pointer and the keys (the caller's, as the selector's
-//! docs say); press-feedback washes ([`crate::press_feedback`] draws those, on the standard
-//! look); and a look for the two-or-three-option switch ([`crate::segments::draw_segments`]),
-//! which shares the selector's drawing but keeps its own for now.
+//! Deliberately not here: the selection, the pointer and the keys (the caller's, as the
+//! selector's docs say); press-feedback washes ([`crate::press_feedback`] draws those, on the
+//! standard look); and a look for the two-or-three-option switch
+//! ([`crate::segments::draw_segments`]), which shares the selector's drawing but keeps its own
+//! for now.
 
 use crate::control_shape::{Edge, Paint, RADIUS, W, sane, stroke_along, wash};
 use crate::cover::contrast;
-use crate::gfx::{Painter, Rect, Rgb, Shade, mix};
+use crate::gfx::{Painter, Path, Rect, Rgb, Shade, mix};
 use crate::press_feedback::READABLE;
 use crate::theme::Palette;
 
@@ -128,10 +161,9 @@ pub struct ChipState {
     pub disabled: bool,
 }
 
-/// The drawing of one chip's box. The ring lies just outside the box all round (a focus ring);
-/// the fill and the edge lie inside it. The `ink` and `ground` are the label's: the ink the
-/// shape wants on this option, and the colour it will sit on once the box, and a hover or press
-/// wash over it, are drawn (a count fades toward it).
+/// The drawing of one chip's box in its state, for [`paint_chip_box`] (the fill, the edge, the
+/// hover and the press, inside the box) and [`paint_chip_ring`] (the gap and the ring, outside
+/// it), and the inks of the label and its count.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ChipStyle {
     /// The corner radius.
@@ -140,11 +172,24 @@ pub struct ChipStyle {
     pub fill: Option<Paint>,
     /// The line just inside the box, if the shape gives one.
     pub edge: Option<Edge>,
-    /// The line outside the box (a focus ring), when the option has the keyboard.
+    /// The hover wash over the box, when the option is hovered (its alpha follows a
+    /// hover fade in the animated selector).
+    pub hover: Option<Paint>,
+    /// The press wash over the hover, when a press is held on the option.
+    pub press: Option<Paint>,
+    /// The ground-coloured line just outside the box that keeps the ring off it, when the
+    /// option has the keyboard.
+    pub gap: Option<Edge>,
+    /// The focus ring, outside the gap, when the option has the keyboard.
     pub ring: Option<Edge>,
     /// The ink of the option's label.
     pub ink: Rgb,
-    /// The colour the label sits on once the box and any hover or press wash are drawn.
+    /// The ink of a count after the label: the label's, faded as the selector fades its counts,
+    /// still reading at 4.5:1.
+    pub count: Rgb,
+    /// The colour the label sits on once the box, and any hover or press over it, are painted;
+    /// for [`ChipShape::Segmented`], of the track, the thumb and the shadowed track beside it,
+    /// the one the ink reads worst on.
     pub ground: Rgb,
     /// Whether the label is set in the semibold face (a picked Rectangles or Pills chip).
     pub semibold: bool,
@@ -160,6 +205,20 @@ pub struct TrackStyle {
     pub fill: Paint,
 }
 
+/// The drawing of the thumb a [`ChipShape::Segmented`] group's picked option rides on.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ThumbStyle {
+    /// The corner radius.
+    pub radius: f32,
+    /// The fill (the palette's popup colour).
+    pub fill: Rgb,
+    /// The shadow it casts (the mockup's `0 1px 3px` of `--sh`).
+    pub shadow: Shade,
+    /// The inset highlight along its top, 1 px, following the rounded corners (the mockup's
+    /// `inset 0 1px 0` of `--hi`).
+    pub highlight: Paint,
+}
+
 /// The mockup's `--sh`, the thumb shadow's black at its alpha: dark, then light.
 const SHADOW_A: [f32; 2] = [0x73 as f32 / 255.0, 0x29 as f32 / 255.0];
 
@@ -173,6 +232,12 @@ pub const SIDE_PAD: f32 = 3.0;
 /// How far the Segmented track's options sit inside it, on every side (the mockup's `--tpad`),
 /// and how far the thumb rides inside the track.
 pub const TRACK_PAD: f32 = 3.0;
+
+/// The width of the ground-coloured gap between a box and its focus ring.
+const GAP: f32 = 1.0;
+
+/// How far past an option's box the focus ring reaches: the gap and the ring.
+const REACH: f32 = GAP + crate::focus::RING;
 
 /// A contrast aimed at a little over [`READABLE`], so that a pixel that is a level off where
 /// the painter rounds still reads at 4.5:1.
@@ -223,6 +288,42 @@ impl ChipShape {
         self == ChipShape::Standard
     }
 
+    /// Everything a selector bar drawn in `bar` with this shape can touch: for Pills, Soft
+    /// pills and Rectangles the bar and 3 px above and below it (a focused option's gap and
+    /// ring; their boxes are as tall as the bar, and 3 px inside their tiles at the sides, so
+    /// the ring stays inside the bar there); for Segmented the bar itself (the ring of the
+    /// first and last option reaches the track's ends and no further, the thumb's shadow is
+    /// clipped to the bar). [`Standard`](ChipShape::Standard) answers `bar`, which the standard
+    /// selector keeps to, and so does a bar under high contrast, which draws the standard look
+    /// (the answer is then larger than needed, never smaller). A rectangle that is not finite or
+    /// has no area answers itself.
+    ///
+    /// An application that redraws only part of its window gives this rectangle, not `bar`, to
+    /// its redraw request when a shaped bar changes (the focus moves, a choice is made, a frame
+    /// of the thumb's slide), or a ring is cut off and stale pixels are left behind it.
+    pub fn bounds(self, bar: Rect) -> Rect {
+        if !sane(bar) {
+            return bar;
+        }
+        match self {
+            ChipShape::Pills | ChipShape::SoftPills | ChipShape::Rectangles => {
+                Rect::new(bar.x, bar.y - REACH, bar.w, bar.h + 2.0 * REACH)
+            }
+            _ => bar,
+        }
+    }
+
+    /// The box of the option whose tile is `tile` in the bar `bar`: [`thumb_rect`] for
+    /// [`Segmented`](ChipShape::Segmented) (the options fill the track, inside its padding),
+    /// [`chip_rect`] for every other shape. The label is centred in it and clipped to it.
+    pub fn option_box(self, bar: Rect, tile: Rect) -> Rect {
+        if self == ChipShape::Segmented {
+            thumb_rect(bar, tile)
+        } else {
+            chip_rect(bar, tile)
+        }
+    }
+
     /// The drawing of one option's box for `picked`, in `state`, on the surface `ground` (the
     /// colour behind the group: the pane, a card, whatever the application has there), or
     /// `None` for [`Standard`](ChipShape::Standard) (the selector draws its own). The label's
@@ -234,94 +335,125 @@ impl ChipShape {
         state: ChipState,
         ground: Rgb,
     ) -> Option<ChipStyle> {
+        let on = |b: bool| if b { 1.0 } else { 0.0 };
+        self.style_at(
+            pal,
+            picked,
+            state,
+            ground,
+            on(state.hovered),
+            on(state.hovered && state.pressed),
+        )
+    }
+
+    /// [`style`](Self::style) with the hover and the press as amounts from 0 to 1 (the fades of
+    /// the animated selector); `state.hovered` and `state.pressed` are not read.
+    pub(crate) fn style_at(
+        self,
+        pal: &Palette,
+        picked: bool,
+        state: ChipState,
+        ground: Rgb,
+        hover: f32,
+        press: f32,
+    ) -> Option<ChipStyle> {
         if self.is_standard() {
             return None;
         }
         let live = !state.disabled;
-        // A picked chip takes no hover or press wash, as the standard selector draws.
-        let hot = state.hovered && live && !picked;
-        let held = hot && state.pressed;
+        // A picked chip takes no hover or press, as the standard selector draws.
+        let amount = |v: f32| {
+            if live && !picked && v.is_finite() {
+                v.clamp(0.0, 1.0)
+            } else {
+                0.0
+            }
+        };
+        let (hover, press) = (amount(hover), amount(press));
         let used = state.focused && live;
         let (w06, w10, w16) = (wash(pal, W::W06), wash(pal, W::W10), wash(pal, W::W16));
         let pill = 999.0;
+        let accent = Paint {
+            color: pal.accent,
+            alpha: 1.0,
+        };
         let quiet_accent = Paint {
             color: mix(pal.field, pal.accent, 0.4),
             alpha: 1.0,
         };
+        let line = |p: Paint| Edge {
+            color: p.color,
+            alpha: p.alpha,
+            width: 1.0,
+        };
+        let filled = |rest: Paint| {
+            Some(if picked && live {
+                accent
+            } else if picked {
+                quiet_accent
+            } else {
+                rest
+            })
+        };
         let (radius, fill, edge) = match self {
             ChipShape::Standard => return None,
-            ChipShape::Rectangles => (
-                RADIUS,
-                Some(if picked && live {
-                    Paint {
-                        color: pal.accent,
-                        alpha: 1.0,
-                    }
-                } else if picked {
-                    quiet_accent
-                } else {
-                    w10
-                }),
-                (!picked).then_some(Edge {
-                    color: w10.color,
-                    alpha: w10.alpha,
-                    width: 1.0,
-                }),
-            ),
-            ChipShape::Pills => (
-                pill,
-                Some(if picked && live {
-                    Paint {
-                        color: pal.accent,
-                        alpha: 1.0,
-                    }
-                } else if picked {
-                    quiet_accent
-                } else {
-                    w06
-                }),
-                (!picked).then_some(Edge {
-                    color: w10.color,
-                    alpha: w10.alpha,
-                    width: 1.0,
-                }),
-            ),
+            ChipShape::Rectangles => (RADIUS, filled(w10), (!picked).then_some(line(w10))),
+            ChipShape::Pills => (pill, filled(w06), (!picked).then_some(line(w10))),
             ChipShape::SoftPills => (
                 pill,
                 picked.then_some(Paint {
                     color: pal.accent,
                     alpha: 0.24,
                 }),
-                Some(Edge {
-                    color: if picked { pal.accent } else { w16.color },
-                    alpha: if picked { 0.62 } else { w16.alpha },
-                    width: 1.0,
+                Some(if picked {
+                    Edge {
+                        color: pal.accent,
+                        alpha: 0.62,
+                        width: 1.0,
+                    }
+                } else {
+                    line(w16)
                 }),
             ),
             // The options of a track draw nothing themselves; the ink sits on the thumb.
             ChipShape::Segmented => (RADIUS, None, None),
         };
-        // The colour the label sits on: the ground under the group, the box's fill over it,
-        // a hover or press wash over that; a Segmented option sits on the track's wash, and a
-        // picked one on the thumb.
+        let segmented = self == ChipShape::Segmented;
+        // The hover and press are washes over the box (or, Segmented, over the track and
+        // under the thumb), as the mockup's overlays are: the palette's own hover and press
+        // fills are the colour of a wash 10% box and would not show on one.
+        let hover_paint = Paint {
+            alpha: w06.alpha * hover,
+            ..w06
+        };
+        let press_paint = Paint {
+            alpha: w10.alpha * press,
+            ..w10
+        };
+        // The colour under the label, as the painter blends it: the ground under the group,
+        // the track or the box's fill over it, the hover and press over that.
         let mut at = ground;
-        if self == ChipShape::Segmented {
-            if picked {
-                at = pal.popup;
-            } else {
-                at = mix(at, w10.color, w10.alpha);
-            }
+        if segmented {
+            at = painted(at, w10);
         }
+        let track = at;
         if let Some(f) = fill {
-            at = mix(at, f.color, f.alpha);
+            at = painted(at, f);
         }
-        if held {
-            at = pal.press;
-        } else if hot {
-            at = pal.hover;
-        }
+        at = painted(painted(at, hover_paint), press_paint);
+        // A Segmented label may sit on the track (washed as above), on the thumb, or on the
+        // track beside the thumb, where its shadow (whole at the thumb's edge, half there) falls.
+        let grounds: Vec<Rgb> = if segmented {
+            let shade = Paint {
+                color: [0, 0, 0],
+                alpha: SHADOW_A[usize::from(!pal.dark)] / 2.0,
+            };
+            vec![at, pal.popup, painted(at, shade)]
+        } else {
+            vec![at]
+        };
         let ink = if !live {
-            crate::segments::count_ink(pal.text, at)
+            ink_on(pal.text, &grounds)
         } else if picked {
             match self {
                 ChipShape::Rectangles | ChipShape::Pills => pal.on_accent,
@@ -331,17 +463,31 @@ impl ChipShape {
         } else {
             pal.text
         };
+        let worst = grounds
+            .iter()
+            .copied()
+            .min_by(|a, b| contrast(ink, *a).total_cmp(&contrast(ink, *b)))
+            .unwrap_or(at);
+        let keep = |p: Paint| (p.alpha > 0.0).then_some(p);
         Some(ChipStyle {
             radius,
             fill,
             edge,
+            hover: keep(hover_paint),
+            press: keep(press_paint),
+            gap: used.then_some(Edge {
+                color: if segmented { track } else { ground },
+                alpha: 1.0,
+                width: GAP,
+            }),
             ring: used.then_some(Edge {
                 color: pal.accent,
                 alpha: 1.0,
                 width: crate::focus::RING,
             }),
             ink,
-            ground: at,
+            count: ink_on(ink, &grounds),
+            ground: worst,
             semibold: picked && live && matches!(self, ChipShape::Rectangles | ChipShape::Pills),
         })
     }
@@ -360,13 +506,27 @@ impl ChipShape {
             _ => None,
         }
     }
+
+    /// The drawing of the thumb a [`ChipShape::Segmented`] group's picked option rides on, or
+    /// `None` for every other shape.
+    pub fn thumb(self, pal: &Palette) -> Option<ThumbStyle> {
+        let k = usize::from(!pal.dark);
+        (self == ChipShape::Segmented).then_some(ThumbStyle {
+            radius: RADIUS,
+            fill: pal.popup,
+            shadow: Shade::new(0.0, 1.0, 3.0, SHADOW_A[k]),
+            highlight: Paint {
+                color: [255, 255, 255],
+                alpha: HIGHLIGHT_A[k],
+            },
+        })
+    }
 }
 
 /// The rectangle of one option's chip inside the group `r`: [`SIDE_PAD`] inside the option's
 /// tile on the left and right (the gap between the chips), the tile's full height — the mockup's
-/// chip is as tall as its row. For [`ChipShape::Segmented`] this is also where the option's
-/// hover fill goes; the thumb sits inside it by [`TRACK_PAD`] on the top and bottom:
-/// [`thumb_rect`].
+/// chip is as tall as its row. The box of every shape but [`ChipShape::Segmented`], whose box is
+/// [`thumb_rect`] ([`ChipShape::option_box`] picks).
 pub fn chip_rect(r: Rect, tile: Rect) -> Rect {
     Rect::new(
         tile.x + SIDE_PAD,
@@ -376,26 +536,36 @@ pub fn chip_rect(r: Rect, tile: Rect) -> Rect {
     )
 }
 
-/// The rectangle of the [`ChipShape::Segmented`] thumb under the option whose tile is `tile`, in
-/// the group `r`: the tile's full width, [`TRACK_PAD`] inside the group on the top and bottom.
+/// The rectangle of the [`ChipShape::Segmented`] option whose tile is `tile`, in the group `r`,
+/// which is also where the thumb sits under it when it is picked: [`TRACK_PAD`] inside the group
+/// on the top and bottom, and at the group's ends (the first option's left, the last one's
+/// right); between two options, the tile's own edge, so the options meet. The tiles, and so the
+/// hit rectangles, are not changed by it.
 pub fn thumb_rect(r: Rect, tile: Rect) -> Rect {
+    // A tile at an end of the group (to a hair: the last tile's right is computed as its x and
+    // width) keeps the track's padding there.
+    let at = |a: f32, b: f32| (a - b).abs() <= 0.01;
+    let left = if at(tile.x, r.x) { TRACK_PAD } else { 0.0 };
+    let right = if at(tile.right(), r.right()) {
+        TRACK_PAD
+    } else {
+        0.0
+    };
     Rect::new(
-        tile.x,
+        tile.x + left,
         r.y + TRACK_PAD,
-        tile.w,
+        (tile.w - left - right).max(0.0),
         (r.h - 2.0 * TRACK_PAD).max(0.0),
     )
 }
 
-/// Paints one chip's box in `r` as `style` says: the ring outside, then the fill and the edge
-/// inside. Nothing is drawn inside `r` that the label is not to cover, so draw the label after.
-/// A rectangle that is not finite or has no area draws nothing.
+/// Paints one chip's box in `r` as `style` says: the fill, the edge, then the hover and the
+/// press over them, all inside `r`. Draw the label after it, and the ring
+/// ([`paint_chip_ring`]) after every option of the group. A rectangle that is not finite or has
+/// no area draws nothing.
 pub fn paint_chip_box(p: &mut Painter, r: Rect, style: &ChipStyle) {
     if !sane(r) {
         return;
-    }
-    if let Some(ring) = style.ring {
-        stroke_along(p, r, style.radius, ring, true);
     }
     if let Some(f) = style.fill
         && f.alpha > 0.0
@@ -404,6 +574,29 @@ pub fn paint_chip_box(p: &mut Painter, r: Rect, style: &ChipStyle) {
     }
     if let Some(e) = style.edge {
         stroke_along(p, r, style.radius, e, false);
+    }
+    for paint in [style.hover, style.press].into_iter().flatten() {
+        if paint.alpha > 0.0 {
+            p.rbox_a(r, style.radius, paint.color, paint.alpha);
+        }
+    }
+}
+
+/// Paints the focus ring of the chip whose box is `r`, if `style` has one: the ground-coloured
+/// gap just outside the box, then the ring outside the gap, together [`ChipShape::bounds`]'s
+/// 3 px. Paint it after every option of the group (boxes, thumb and labels), so that no
+/// neighbour covers it. A rectangle that is not finite or has no area draws nothing.
+pub fn paint_chip_ring(p: &mut Painter, r: Rect, style: &ChipStyle) {
+    if !sane(r) {
+        return;
+    }
+    let mut out = 0.0;
+    if let Some(gap) = style.gap {
+        stroke_along(p, r, style.radius, gap, true);
+        out = gap.width.max(0.0);
+    }
+    if let Some(ring) = style.ring {
+        stroke_along(p, r.inset(-out), style.radius + out, ring, true);
     }
 }
 
@@ -416,29 +609,109 @@ pub fn paint_chip_track(p: &mut Painter, r: Rect, track: &TrackStyle) {
     p.rbox_a(r, track.radius, track.fill.color, track.fill.alpha);
 }
 
-/// Paints the [`ChipShape::Segmented`] thumb of the palette in `r` ([`thumb_rect`]), shown by
-/// `there` (0 to 1: at rest 1, fading out where a choice was taken away): the mockup's shadow
-/// `0 1px 3px` of `--sh`, the popup fill, and the 1 px top highlight of `--hi`. The shadow is
-/// clipped to `clip`, so nothing lands outside the group.
-pub(crate) fn paint_thumb(p: &mut Painter, r: Rect, pal: &Palette, there: f32, clip: Rect) {
-    if !sane(r) {
+/// Paints the [`ChipShape::Segmented`] thumb `style` in `r` ([`thumb_rect`]), shown by `there`
+/// (0 to 1: at rest 1, fading in or out where a choice is made from none or taken away): its
+/// shadow, its fill and its inset top highlight, which follows the rounded corners. Everything
+/// is clipped to `clip` (the group), so the shadow lands nowhere outside it. Paint it after
+/// the options' boxes (their hover and press lie under it) and before the labels. A rectangle
+/// that is not finite or has no area draws nothing.
+pub fn paint_chip_thumb(p: &mut Painter, r: Rect, style: &ThumbStyle, there: f32, clip: Rect) {
+    if !sane(r) || !sane(clip) {
+        return;
+    }
+    let there = if there.is_finite() {
+        there.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    if there <= 0.0 {
         return;
     }
     let c = p.clip(clip);
-    p.soft_shadow(
-        r,
-        RADIUS,
-        &[Shade::new(0.0, 1.0, 3.0, SHADOW_A[usize::from(!pal.dark)])],
-        there,
-    );
-    p.rbox_a(r, RADIUS, pal.popup, there);
-    p.rbox_a(
-        Rect::new(r.x, r.y, r.w, 1.0),
-        0.5,
-        [255, 255, 255],
-        HIGHLIGHT_A[usize::from(!pal.dark)] * there,
-    );
+    p.soft_shadow(r, style.radius, &[style.shadow], there);
+    p.rbox_a(r, style.radius, style.fill, there);
+    let hi = style.highlight;
+    if hi.alpha > 0.0 {
+        // `inset 0 1px 0`: inside the thumb's outline and outside the same outline 1 px lower.
+        // The outline counter-clockwise inside the clockwise one cuts that hole (non-zero),
+        // and the top half keeps the band along the top (the lower outline also pokes out at
+        // the bottom).
+        let below = Rect::new(r.x, r.y + 1.0, r.w, r.h);
+        let outline = round_path(Path::new(), r, style.radius, false);
+        let band = round_path(outline, below, style.radius, true);
+        let top = p.clip(Rect::new(r.x, r.y, r.w, r.h / 2.0));
+        p.fill_path(&band, hi.color, hi.alpha * there);
+        p.restore(top);
+    }
     p.restore(c);
+}
+
+/// `path` with the outline of `r`, its corners rounded by `radius` (clamped to half the shorter
+/// side), added clockwise, or counter-clockwise when `ccw`.
+fn round_path(path: Path, r: Rect, radius: f32, ccw: bool) -> Path {
+    const KAPPA: f32 = 0.552_284_8;
+    let (x0, y0, x1, y1) = (r.x, r.y, r.right(), r.bottom());
+    let rad = radius.min(r.w / 2.0).min(r.h / 2.0).max(0.0);
+    let k = rad * KAPPA;
+    if !ccw {
+        return path
+            .move_to(x0 + rad, y0)
+            .line_to(x1 - rad, y0)
+            .curve_to((x1 - rad + k, y0), (x1, y0 + rad - k), x1, y0 + rad)
+            .line_to(x1, y1 - rad)
+            .curve_to((x1, y1 - rad + k), (x1 - rad + k, y1), x1 - rad, y1)
+            .line_to(x0 + rad, y1)
+            .curve_to((x0 + rad - k, y1), (x0, y1 - rad + k), x0, y1 - rad)
+            .line_to(x0, y0 + rad)
+            .curve_to((x0, y0 + rad - k), (x0 + rad - k, y0), x0 + rad, y0)
+            .close();
+    }
+    path.move_to(x0 + rad, y0)
+        .curve_to((x0 + rad - k, y0), (x0, y0 + rad - k), x0, y0 + rad)
+        .line_to(x0, y1 - rad)
+        .curve_to((x0, y1 - rad + k), (x0 + rad - k, y1), x0 + rad, y1)
+        .line_to(x1 - rad, y1)
+        .curve_to((x1 - rad + k, y1), (x1, y1 - rad + k), x1, y1 - rad)
+        .line_to(x1, y0 + rad)
+        .curve_to((x1, y0 + rad - k), (x1 - rad + k, y0), x1 - rad, y0)
+        .close()
+}
+
+/// `paint` laid over `under` as the painter lays a fill inside a shape: the alpha in 256ths,
+/// truncated, and each channel truncated (`Painter::rbox_a`'s blend). An alpha of 1 or more is
+/// the colour itself; 0, less, or not a number leaves `under`.
+pub(crate) fn painted(under: Rgb, paint: Paint) -> Rgb {
+    let a = paint.alpha;
+    if a.is_nan() || a <= 0.0 {
+        return under;
+    }
+    if a >= 1.0 {
+        return paint.color;
+    }
+    let a = (a * 256.0) as u32;
+    let ia = 256 - a;
+    let ch = |i: usize| ((paint.color[i] as u32 * a + under[i] as u32 * ia) >> 8) as u8;
+    [ch(0), ch(1), ch(2)]
+}
+
+/// The ink a count (or a disabled label) takes after `ink` on every one of `grounds`: `ink`
+/// faded as [`crate::segments`] fades a count, toward the ground it reads worst on, and no
+/// further than still reads at 4.5:1 there. On grounds that lie on one side of the ink (all
+/// lighter, or all darker) that reads on every one of them; where it does not, `ink` itself.
+fn ink_on(ink: Rgb, grounds: &[Rgb]) -> Rgb {
+    let Some(worst) = grounds
+        .iter()
+        .copied()
+        .min_by(|a, b| contrast(ink, *a).total_cmp(&contrast(ink, *b)))
+    else {
+        return ink;
+    };
+    let faded = crate::segments::count_ink(ink, worst);
+    if grounds.iter().all(|&g| contrast(faded, g) >= READABLE) {
+        faded
+    } else {
+        ink
+    }
 }
 
 /// `ink` moved by the least toward black or white, whichever reads better, that reads at
