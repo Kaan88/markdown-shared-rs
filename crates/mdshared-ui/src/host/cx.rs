@@ -87,6 +87,10 @@ pub(super) struct Shared {
     /// The layers' system side was dropped: the application is told at the end of the turn.
     #[cfg(feature = "layers")]
     pub(super) layers_reset: bool,
+    /// macOS: the watch over the slots' mouse input (presses on the content, moves over the
+    /// toolkit's pixels), made with the window's first layer.
+    #[cfg(all(feature = "layers", target_os = "macos"))]
+    pub(super) layer_input: Option<crate::platform::layers::SlotInput>,
     /// AppKit tracked a menu while the host callback was on the stack. Its
     /// tracking loop may have consumed releases for presses held by the host.
     #[cfg(target_os = "macos")]

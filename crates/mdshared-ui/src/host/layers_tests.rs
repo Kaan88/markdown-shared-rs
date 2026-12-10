@@ -982,3 +982,34 @@ fn errors_say_what_refused() {
         assert!(e.to_string().contains(word), "{e}");
     }
 }
+
+#[test]
+fn a_layer_s_id_is_found_by_its_place_and_no_place_past_the_last_names_one() {
+    let mut slots = Slots::default();
+    let a = slots.create().expect("a");
+    let b = slots.create().expect("b");
+    assert_eq!(slots.id_at(0), Some(a));
+    assert_eq!(slots.id_at(1), Some(b));
+    assert_eq!(slots.id_at(2), None);
+    slots.remove(a);
+    assert_eq!(slots.id_at(0), Some(b));
+    assert_eq!(slots.id_at(1), None);
+}
+
+#[test]
+fn a_content_press_s_button_is_appkit_s_number_and_any_other_number_is_none() {
+    use crate::host::Button;
+    let want = [
+        Button::Left,
+        Button::Right,
+        Button::Middle,
+        Button::Back,
+        Button::Forward,
+    ];
+    for (n, b) in want.into_iter().enumerate() {
+        assert_eq!(content_button(n as u8), Some(b));
+    }
+    for n in 5..=u8::MAX {
+        assert_eq!(content_button(n), None);
+    }
+}

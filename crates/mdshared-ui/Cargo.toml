@@ -118,7 +118,7 @@ objc2-quartz-core = { version = "=0.3.2", default-features = false, features = [
 objc2-core-graphics = { version = "=0.3.2", default-features = false, features = ["std", "CGImage", "CGDataProvider", "CGColorSpace"], optional = true }
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
-objc2-foundation = { version = "=0.3.2", default-features = false, features = ["NSOperation", "block2"] }
+objc2-foundation = { version = "=0.3.2", default-features = false, features = ["NSOperation", "NSProcessInfo", "block2"] }
 # examples/webview_child_appkit.rs only: a real WKWebView in a host layout slot.
 wry = { version = "=0.57.2", default-features = false }
 objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["NSAccessibilityProtocols", "NSColorSpace", "NSGraphicsContext", "objc2-core-graphics", "objc2-quartz-core"] }
@@ -197,7 +197,7 @@ term = ["dep:mdshared-term"]
 # AppKit views and Core Animation layers inside winit's view. On Linux the calls answer
 # Unsupported. Off: the module is not built. On, nothing changes for a window until its
 # `Config::layers(true)`.
-layers = ["host", "dep:windows", "dep:objc2-quartz-core", "dep:objc2-core-graphics", "objc2-app-kit/objc2-quartz-core", "windows-sys/Win32_System_LibraryLoader", "windows?/Win32_Graphics_Direct3D", "windows?/Win32_Graphics_Direct3D11", "windows?/Win32_Graphics_Direct2D_Common", "windows?/Win32_Graphics_DirectComposition", "windows?/Win32_Graphics_Dxgi", "windows?/Win32_Graphics_Dxgi_Common"]
+layers = ["host", "dep:windows", "dep:objc2-quartz-core", "dep:objc2-core-graphics", "objc2-app-kit/objc2-quartz-core", "objc2-app-kit/NSGraphicsContext", "windows-sys/Win32_System_LibraryLoader", "windows?/Win32_Graphics_Direct3D", "windows?/Win32_Graphics_Direct3D11", "windows?/Win32_Graphics_Direct2D_Common", "windows?/Win32_Graphics_DirectComposition", "windows?/Win32_Graphics_Dxgi", "windows?/Win32_Graphics_Dxgi_Common"]
 
 [[example]]
 name = "purge_shape"

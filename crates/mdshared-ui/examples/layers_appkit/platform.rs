@@ -215,6 +215,52 @@ pub(super) fn save_window(window: &Window, path: &std::path::Path) -> bool {
     data.is_some_and(|d| std::fs::write(path, d.to_vec()).is_ok())
 }
 
+/// Posts a mouse event of `kind` at `(x, y)` (points, top-down, in winit's view) to the
+/// application's own queue: it then goes through AppKit's event monitors and its hit test as a
+/// real one would. Needs no right to post events to the system.
+fn post(window: &Window, kind: objc2_app_kit::NSEventType, x: f64, y: f64) {
+    let mtm = MainThreadMarker::new().expect("the main thread");
+    let view = winit_view(window);
+    let Some(win) = view.window() else {
+        return;
+    };
+    let local = NSPoint::new(
+        x,
+        if view.isFlipped() {
+            y
+        } else {
+            view.bounds().size.height - y
+        },
+    );
+    let at = view.convertPoint_toView(local, None);
+    let clicks = isize::from(kind != objc2_app_kit::NSEventType::MouseMoved);
+    let event = objc2_app_kit::NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+        kind,
+        at,
+        objc2_app_kit::NSEventModifierFlags::empty(),
+        objc2_foundation::NSProcessInfo::processInfo().systemUptime(),
+        win.windowNumber(),
+        None,
+        0,
+        clicks,
+        if clicks > 0 { 1.0 } else { 0.0 },
+    );
+    if let Some(event) = event {
+        objc2_app_kit::NSApplication::sharedApplication(mtm).postEvent_atStart(&event, false);
+    }
+}
+
+/// A mouse move to `(x, y)`.
+pub(super) fn post_move(window: &Window, x: f64, y: f64) {
+    post(window, objc2_app_kit::NSEventType::MouseMoved, x, y);
+}
+
+/// A left click (down and up) at `(x, y)`.
+pub(super) fn post_click(window: &Window, x: f64, y: f64) {
+    post(window, objc2_app_kit::NSEventType::LeftMouseDown, x, y);
+    post(window, objc2_app_kit::NSEventType::LeftMouseUp, x, y);
+}
+
 /// Makes `view` (the web view) the window's first responder, as a click in the page would.
 pub(super) fn focus(view: &NSView) -> bool {
     view.window()

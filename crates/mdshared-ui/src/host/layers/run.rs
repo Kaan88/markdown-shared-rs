@@ -448,6 +448,15 @@ impl Books<Compositor> {
     ) -> Option<objc2::rc::Retained<objc2_app_kit::NSView>> {
         self.visuals.iter().find_map(|v| v.target_if(ptr))
     }
+
+    /// The layer whose target is `ptr`, if any is.
+    pub(in crate::host) fn layer_of_target(&self, ptr: *const std::ffi::c_void) -> Option<LayerId> {
+        let i = self
+            .visuals
+            .iter()
+            .position(|v| v.target_if(ptr).is_some())?;
+        self.slots.id_at(i)
+    }
 }
 
 #[cfg(test)]

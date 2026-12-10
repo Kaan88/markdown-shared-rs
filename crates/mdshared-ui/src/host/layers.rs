@@ -93,10 +93,15 @@
 //! none on macOS). A press goes where it lands, as AppKit sends it: the outer view answers
 //! AppKit's hit test with nothing where the front holds a pixel of the toolkit's, so a press on
 //! a menu drawn over the page reaches winit's view and one on the open page reaches the page.
-//! There is no graphics device ([`LayerTarget::device`] is null, `software` false,
+//! The host hears of the second as [`Event::LayerPress`](super::Event::LayerPress) (a local
+//! event monitor sees it before AppKit sends it on), so a menu or dropdown beside the slot can
+//! close on it as on any press outside it. Mouse moves over the toolkit's pixels on a slot go
+//! to winit's view and not to the content, so the page under a menu neither hovers nor sets
+//! the cursor there. There is no graphics device ([`LayerTarget::device`] is null, `software` false,
 //! [`Config::layers_software`](super::Config::layers_software) means nothing), nothing is
 //! ever lost, and [`Cx::commit_layers`](super::Cx::commit_layers) only shows a front that
-//! changed. [`Cx::register_focus_child`](super::Cx::register_focus_child) takes a layer's
+//! changed (one whose commit failed stays changed, so the next commit tries it again).
+//! [`Cx::register_focus_child`](super::Cx::register_focus_child) takes a layer's
 //! target view there.
 //!
 //! Deliberately not here: a WebView2 or any other engine (the crate depends on none; the
@@ -104,8 +109,11 @@
 //! dependencies); Linux (every call answers [`LayerError::Unsupported`]); a corner radius for a
 //! slot (the toolkit draws rounded corners over the slot's corners, and they show above the
 //! content like any other overlay); Sprawl's map or any other content of an application's;
-//! input for the content (the host hands the application the pointer and key events as always,
-//! and the application forwards what the content should get); layers that overlap each other
+//! input for the content (on Windows the host hands the application the pointer and key events
+//! as always, and the application forwards what the content should get; on macOS AppKit sends
+//! the content its own input, and the host hands the application the rest, and
+//! [`Event::LayerPress`](super::Event::LayerPress) for a press the content took); layers that
+//! overlap each other
 //! (allowed, but the front surface holds one overlay, so keep slots apart); a layer above the
 //! toolkit's pixels; several windows; the whole-frame path under a backdrop; hearing of a lost
 //! device while no frame has layer work (it is found by the next frame that changes something
@@ -400,6 +408,13 @@ impl Slots {
 
     pub(super) fn len(&self) -> usize {
         self.slots.len()
+    }
+
+    /// The id of the layer at place `i` in the order of creation (macOS: which layer a press on
+    /// a target view belongs to).
+    #[cfg(any(target_os = "macos", test))]
+    pub(super) fn id_at(&self, i: usize) -> Option<LayerId> {
+        self.slots.get(i).map(|s| s.id)
     }
 
     /// Forgets the layer; its place in the order is answered, for the caller's own list. The
@@ -748,6 +763,22 @@ pub(super) fn press_takes_focus(native_children: bool, open: Option<bool>) -> bo
     match open {
         None => native_children,
         Some(open) => !open,
+    }
+}
+
+/// The button of a press the content took, by the number the platform's watch gives it
+/// (macOS: 0 left, 1 right, 2 middle, 3 back, 4 forward, as AppKit numbers them); any other
+/// number is no button of the toolkit's, and its press is not told.
+#[cfg(any(target_os = "macos", test))]
+pub(super) fn content_button(n: u8) -> Option<super::Button> {
+    use super::Button;
+    match n {
+        0 => Some(Button::Left),
+        1 => Some(Button::Right),
+        2 => Some(Button::Middle),
+        3 => Some(Button::Back),
+        4 => Some(Button::Forward),
+        _ => None,
     }
 }
 

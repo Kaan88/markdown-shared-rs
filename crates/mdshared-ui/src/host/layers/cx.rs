@@ -40,7 +40,17 @@ impl<M: 'static> Cx<'_, M> {
         #[cfg(any(windows, target_os = "macos"))]
         {
             let (hwnd, size) = self.layer_window()?;
-            self.st.layers.as_mut().ok_or(NONE)?.create(hwnd, size)
+            let id = self.st.layers.as_mut().ok_or(NONE)?.create(hwnd, size)?;
+            // macOS: from the first layer on, presses on the content are heard and moves over
+            // the toolkit's pixels kept from it.
+            #[cfg(target_os = "macos")]
+            if self.st.layer_input.is_none() {
+                let proxy = self.proxy.0.clone();
+                self.st.layer_input = crate::platform::layers::SlotInput::new(hwnd, move |press| {
+                    let _ = proxy.send_event(crate::host::Wake::LayerPress(press));
+                });
+            }
+            Ok(id)
         }
         #[cfg(not(any(windows, target_os = "macos")))]
         Err(NONE)

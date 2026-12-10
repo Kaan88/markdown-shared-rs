@@ -235,6 +235,8 @@ fn make_host<A: App>(
         layers: None,
         #[cfg(feature = "layers")]
         layers_reset: false,
+        #[cfg(all(feature = "layers", target_os = "macos"))]
+        layer_input: None,
         #[cfg(target_os = "macos")]
         menu_closed: false,
     };
@@ -1618,6 +1620,29 @@ impl<A: App> ApplicationHandler<Wake<A::Message>> for Host<A> {
             Wake::Message(m) => self.call(now, |app, cx| app.message(cx, m)),
             #[cfg(any(target_os = "macos", all(target_os = "linux", feature = "host-gtk")))]
             Wake::ChildFocus => self.settle_child_focus(now),
+            #[cfg(all(feature = "layers", target_os = "macos"))]
+            Wake::LayerPress(press) => {
+                let layer = self
+                    .st
+                    .layers
+                    .as_ref()
+                    .and_then(|l| l.layer_of_target(press.target as *const std::ffi::c_void));
+                let button = super::layers::content_button(press.button);
+                if let (Some(layer), Some(button)) = (layer, button) {
+                    let (x, y) = (press.x as f32, press.y as f32);
+                    self.call(now, |app, cx| {
+                        app.event(
+                            cx,
+                            Event::LayerPress {
+                                layer,
+                                x,
+                                y,
+                                button,
+                            },
+                        )
+                    });
+                }
+            }
             Wake::Contrast => self.read_contrast(now, true),
             // Sent to turn the loop (the redraw's note); the turn is all it is for.
             #[cfg(windows)]

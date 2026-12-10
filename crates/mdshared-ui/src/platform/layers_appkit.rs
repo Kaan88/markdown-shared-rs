@@ -638,6 +638,202 @@ impl Drop for Compositor {
     }
 }
 
+/// A press on a layer's open content, seen before AppKit sends it to the content: which
+/// layer (its target view's address), where (logical px from the top-left of winit's view)
+/// and which button (0 left, 1 right, 2 middle, 3 back, 4 forward).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct ContentPress {
+    pub(crate) target: usize,
+    pub(crate) x: f64,
+    pub(crate) y: f64,
+    pub(crate) button: u8,
+}
+
+/// The slot view under `point` (winit's view's coordinates), the topmost shown one.
+fn slot_at(parent: &NSView, point: NSPoint) -> Option<Retained<Slot>> {
+    parent.subviews().to_vec().into_iter().rev().find_map(|v| {
+        let slot = v.downcast::<Slot>().ok()?;
+        let f = slot.frame();
+        let inside = point.x >= f.origin.x
+            && point.y >= f.origin.y
+            && point.x < f.origin.x + f.size.width
+            && point.y < f.origin.y + f.size.height;
+        (inside && !slot.isHidden()).then_some(slot)
+    })
+}
+
+/// The target view of the slot `view` lies in (the slot's subview `view` is in), if any.
+fn target_of(view: &NSView) -> Option<Retained<NSView>> {
+    let mut v = objc2::Message::retain(view);
+    loop {
+        // SAFETY: AppKit's superview, read on the main thread, is a live NSView or none.
+        let up = unsafe { v.superview() }?;
+        if up.downcast_ref::<Slot>().is_some() {
+            return Some(v);
+        }
+        v = up;
+    }
+}
+
+/// Whether `view` handles `mouseMoved:` itself (WebKit's `WKWebView` does) rather than with
+/// `NSResponder`'s or `NSView`'s own, which hand the event up the responder chain: through the slot to
+/// winit's view, which would tell the application of a pointer far outside the window.
+fn moves_itself(view: &NSView) -> bool {
+    class_moves_itself(view.class())
+}
+
+/// [`moves_itself`] for the views of `class`.
+fn class_moves_itself(class: &objc2::runtime::AnyClass) -> bool {
+    let sel = objc2::sel!(mouseMoved:);
+    let imp = |class: &objc2::runtime::AnyClass| {
+        class
+            .instance_method(sel)
+            .map(|m| m.implementation() as usize)
+    };
+    let own = imp(class);
+    own.is_some()
+        && own != imp(<NSResponder as objc2::ClassType>::class())
+        && own != imp(<NSView as objc2::ClassType>::class())
+}
+
+/// The input of a window's slots, watched with a local event monitor of the application
+/// (AppKit calls it with each mouse event before it sends the event on):
+///
+/// - a press that AppKit's hit test sends into a layer's content is told to `press` (the event
+///   still goes to the content), so the toolkit hears of it;
+/// - a mouse move over a pixel the toolkit drew over a slot goes to winit's view and not to
+///   the content, so the page under a menu neither hovers nor sets the cursor; when the pointer
+///   comes onto such a pixel from the content, each view the application put in the slot's
+///   target that handles moves itself is sent one move far outside it (it leaves), and
+///   winit's view's cursor is put back. WebKit ignores a move outside a web view that holds
+///   the keyboard, so a page with the keyboard keeps its hover until the pointer is back on it.
+///
+/// Kept by the host for its window while it has layers; dropped, the monitor is removed.
+pub(crate) struct SlotInput {
+    monitor: Retained<objc2::runtime::AnyObject>,
+}
+
+impl SlotInput {
+    /// Watches the window whose winit view is `view` (as a pointer, as for [`Compositor::new`]).
+    pub(crate) fn new(view: isize, press: impl Fn(ContentPress) + 'static) -> Option<SlotInput> {
+        use objc2_app_kit::{NSEvent, NSEventMask, NSEventType};
+        MainThreadMarker::new()?;
+        // SAFETY: the host passes the pointer of winit's view for its own live window, on the
+        // main thread; a null one is refused by `retain`.
+        let parent = unsafe { Retained::retain(view as *mut NSView) }?;
+        let parent = objc2::rc::Weak::new(&*parent);
+        let covered = std::cell::Cell::new(false);
+        let block = block2::RcBlock::new(move |event: NonNull<NSEvent>| -> *mut NSEvent {
+            // SAFETY: AppKit hands the monitor a live event for the length of the call.
+            let ev = unsafe { event.as_ref() };
+            let pass = event.as_ptr();
+            // AppKit calls a local monitor on the main thread; anything else is let through.
+            if MainThreadMarker::new().is_none() {
+                return pass;
+            }
+            let Some(parent) = parent.load() else {
+                return pass;
+            };
+            let Some(window) = parent.window() else {
+                return pass;
+            };
+            if ev.windowNumber() != window.windowNumber() {
+                return pass;
+            }
+            let at = parent.convertPoint_fromView(ev.locationInWindow(), None);
+            let kind = ev.r#type();
+            if kind == NSEventType::MouseMoved {
+                let slot = slot_at(&parent, at);
+                let over = slot.as_ref().is_some_and(|s| s.toolkit_at(at));
+                let was = covered.replace(over);
+                if !over {
+                    return pass;
+                }
+                if !was && let Some(slot) = slot {
+                    // From the content onto the toolkit's pixels: the content's pointer
+                    // leaves it, and winit's view's cursor comes back.
+                    let away = NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+                        NSEventType::MouseMoved,
+                        NSPoint::new(-1.0e5, -1.0e5),
+                        ev.modifierFlags(),
+                        ev.timestamp(),
+                        ev.windowNumber(),
+                        None,
+                        0,
+                        0,
+                        0.0,
+                    );
+                    if let Some(away) = away {
+                        for target in slot.subviews().iter() {
+                            for content in target.subviews().iter() {
+                                if moves_itself(&content) {
+                                    content.mouseMoved(&away);
+                                }
+                            }
+                        }
+                    }
+                    window.invalidateCursorRectsForView(&parent);
+                }
+                parent.mouseMoved(ev);
+                return std::ptr::null_mut();
+            }
+            let button = match kind {
+                NSEventType::LeftMouseDown => 0,
+                NSEventType::RightMouseDown => 1,
+                NSEventType::OtherMouseDown => match ev.buttonNumber() {
+                    2 => 2,
+                    3 => 3,
+                    4 => 4,
+                    _ => return pass,
+                },
+                _ => return pass,
+            };
+            // Where AppKit will send the press: its hit test takes a point in the superview.
+            // SAFETY: AppKit's superview, read on the main thread, is a live NSView or none.
+            let point = match unsafe { parent.superview() } {
+                Some(up) => up.convertPoint_fromView(ev.locationInWindow(), None),
+                None => at,
+            };
+            let Some(hit) = parent.hitTest(point) else {
+                return pass;
+            };
+            if std::ptr::eq(&*hit, &*parent) {
+                return pass;
+            }
+            if let Some(target) = target_of(&hit) {
+                let y = if parent.isFlipped() {
+                    at.y
+                } else {
+                    parent.bounds().size.height - at.y
+                };
+                press(ContentPress {
+                    target: Retained::as_ptr(&target) as usize,
+                    x: at.x,
+                    y,
+                    button,
+                });
+            }
+            pass
+        });
+        let mask = NSEventMask::MouseMoved
+            | NSEventMask::LeftMouseDown
+            | NSEventMask::RightMouseDown
+            | NSEventMask::OtherMouseDown;
+        // SAFETY: AppKit copies the block, which returns the event it was given or null (to
+        // drop it), as a local monitor must. It is removed in `drop`.
+        let monitor =
+            unsafe { NSEvent::addLocalMonitorForEventsMatchingMask_handler(mask, &block) }?;
+        Some(SlotInput { monitor })
+    }
+}
+
+impl Drop for SlotInput {
+    fn drop(&mut self) {
+        // SAFETY: the monitor this value added, removed once.
+        unsafe { objc2_app_kit::NSEvent::removeMonitor(&self.monitor) };
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -759,6 +955,16 @@ mod tests {
         ] {
             assert_eq!(rect_words(&bytes, r, stride), None, "{r:?} {stride}");
         }
+    }
+
+    #[test]
+    fn a_web_view_handles_moves_itself_and_a_plain_view_hands_them_up() {
+        use objc2::ClassType;
+        assert!(class_moves_itself(objc2_web_kit::WKWebView::class()));
+        assert!(!class_moves_itself(NSView::class()));
+        assert!(!class_moves_itself(NSResponder::class()));
+        // The slot answers the hit test, not moves: a move given it would go up to winit's view.
+        assert!(!class_moves_itself(Slot::class()));
     }
 
     #[test]

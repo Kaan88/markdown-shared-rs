@@ -9,10 +9,17 @@
 //! toolkit and one on open content reaches the content; the composed window shows the page,
 //! the coloured view, the box (the same colour over a layer as beside it) and the scrim's
 //! darkening; the keyboard going into the page and back is `ChildFocus(Some)` and
-//! `ChildFocus(None)`; a removed layer leaves the window. Each check prints a line that starts
-//! with CHECK, and the last line is `RESULT PASS` or `RESULT FAIL` (exit code 1). Colour checks
-//! need the right to record the screen and say SKIP without it; focus checks need the window
-//! to be the key window and say SKIP when it is not.
+//! `ChildFocus(None)`; mouse events posted to the application's own queue (they pass AppKit's
+//! event monitors and hit test as real ones do): a click on the open page is told as
+//! `Event::LayerPress` for the page's layer at the click's place, with no `Press`, and one on
+//! the box over the page is a `Press` and no `LayerPress`; the pointer moved from the page onto
+//! the box takes the page's `:hover` off (a mark on the page turns red under `:hover`; SKIP
+//! where posted moves do not hover the page, as in a window that is not the key window); a
+//! removed layer leaves the window. Each check prints a line that starts with CHECK, and the
+//! last line is `RESULT PASS` or `RESULT FAIL` (exit code 1). Colour checks need the right to
+//! record the screen and say SKIP without it; focus checks need the window to be the key window
+//! and say SKIP when it is not. With `-- --shots DIR` the self-check also writes a picture of
+//! its window for each state it checks.
 //!
 //! `-- --hold SECONDS [--animate] [--resize] [--shots DIR]` shows the window for that long with
 //! no checks: the coloured slot slides to and fro (`--animate`) and the window grows and
@@ -43,7 +50,7 @@ mod demo {
 
     use mdshared_ui::child_window::Id;
     use mdshared_ui::gfx::{Face, Painter, Rect, Rgb};
-    use mdshared_ui::host::{self, App, Config, Cx, Event, LayerId, Presented};
+    use mdshared_ui::host::{self, App, Button, Config, Cx, Event, LayerId, Presented};
     use objc2::rc::Retained;
     use objc2_app_kit::NSView;
     use objc2_web_kit::WKWebView;
@@ -59,7 +66,10 @@ mod demo {
   html, body { background: #38a482; margin: 0; height: 100% }
   body { font: 15px system-ui; color: #fff; padding: 14px; box-sizing: border-box }
   input { font: inherit; margin-top: 8px }
+  #mark { position: fixed; left: 12px; bottom: 12px; width: 48px; height: 24px; background: #2f6f5b }
+  html:hover #mark { background: #e03030 }
 </style>
+<div id="mark"></div>
 <h3>A web page in a layer</h3>
 <p>The box and the scrim are the toolkit's, drawn over the page.</p>
 <input placeholder="Type here">"#;
@@ -74,6 +84,8 @@ mod demo {
     enum Phase {
         Load,
         Settle(&'static str),
+        /// Posted mouse input: the step, see `Demo::input`.
+        Input(u32),
         Move(u32),
         Resize,
         FocusIn,
@@ -93,6 +105,11 @@ mod demo {
         /// Reference squares of the page's and the plain view's colours, outside the layers.
         swatches: Vec<Retained<NSView>>,
         focus_id: Option<Id>,
+        /// What the posted input brought: `Event::LayerPress`es and `Event::Press`es.
+        layer_presses: Vec<(LayerId, Button, f32, f32)>,
+        presses: u32,
+        /// The page's hover mark as read before the pointer came onto the page.
+        mark_off: Option<[u8; 3]>,
         shift: f32,
         size: (f32, f32),
         checks: Vec<(String, Option<bool>, String)>,
@@ -141,6 +158,15 @@ mod demo {
 
         /// Every check of one state of the window.
         fn check(&mut self, cx: &mut Cx<'_, ()>, label: &str) {
+            if let Some((dir, _)) = &self.shots {
+                let path = dir.join(format!("layers-appkit-check-{label}.png"));
+                let ok = platform::save_window(cx.window(), &path);
+                println!(
+                    "SHOT {} {}",
+                    path.display(),
+                    if ok { "ok" } else { "FAILED" }
+                );
+            }
             let web_t = self.target(cx, self.web_layer);
             let plain_t = self.target(cx, self.plain_layer);
             // The slot views lie where the slots are.
@@ -311,7 +337,11 @@ mod demo {
                 }
                 Phase::Settle("rebuilt") => {
                     self.check(cx, "rebuilt");
-                    self.phase = Phase::Remove;
+                    // Last, as it moves the keyboard into the page and back.
+                    self.phase = Phase::Input(0);
+                    self.input(cx);
+                }
+                Phase::Remove => {
                     let plain_open = {
                         let s = self.plain_slot();
                         (f64::from(s.x) + 200.0, f64::from(s.y) + 150.0)
@@ -329,6 +359,103 @@ mod demo {
                 }
                 _ => {}
             }
+        }
+
+        /// Mouse input posted to the application's own event queue (as the window server would
+        /// deliver it, through AppKit's event monitors and hit test), one step a timer:
+        /// hover on the page, then off it onto the box drawn over it, then a press on the open
+        /// page and one on the box.
+        fn input(&mut self, cx: &mut Cx<'_, ()>) {
+            let Phase::Input(step) = self.phase else {
+                return;
+            };
+            let menu = self.menu();
+            let over = (f64::from(menu.x) + 50.0, f64::from(menu.y) + 60.0);
+            let gap = (f64::from(menu.x) + 110.0, f64::from(menu.y) + 160.0);
+            let web = self.web_slot();
+            let open = (60.0, f64::from(web.y) + 220.0);
+            // Away from where the colour checks read the page.
+            let click = (200.0, f64::from(web.y) + 160.0);
+            let mark = (f64::from(web.x) + 36.0, f64::from(web.y + web.h) - 24.0);
+            let red = |c: Option<[u8; 3]>| c.map(|c| c[0] > 0xb0 && c[1] < 0x70);
+            let window = cx.window();
+            match step {
+                // Onto the window's own ground, beside the page.
+                0 => platform::post_move(window, gap.0, gap.1),
+                1 => {
+                    self.mark_off = platform::pixel(window, mark.0, mark.1);
+                    platform::post_move(window, open.0, open.1);
+                }
+                2 => {
+                    let on = red(platform::pixel(window, mark.0, mark.1));
+                    if on != Some(true) {
+                        self.note(
+                            "hover-on-page",
+                            None,
+                            format!("posted moves do not hover the page here ({on:?})"),
+                        );
+                    } else {
+                        self.note("hover-on-page", Some(true), String::from("the page hovers"));
+                    }
+                    platform::post_move(window, over.0, over.1);
+                }
+                3 => {
+                    let mark_now = platform::pixel(window, mark.0, mark.1);
+                    let hovered = self.checks.last().is_some_and(|c| c.1 == Some(true));
+                    let ok = hovered.then(|| red(mark_now) == Some(false));
+                    self.note(
+                        "hover-off-under-box",
+                        ok,
+                        format!(
+                            "mark {mark_now:02x?}, before the page {:02x?}",
+                            self.mark_off
+                        ),
+                    );
+                    self.layer_presses.clear();
+                    self.presses = 0;
+                    platform::post_click(window, click.0, click.1);
+                }
+                4 => {
+                    let ok = self.presses == 0
+                        && self.layer_presses.len() == 1
+                        && self.layer_presses[0].0 == self.web_layer.expect("a layer")
+                        && self.layer_presses[0].1 == Button::Left
+                        && (f64::from(self.layer_presses[0].2) - click.0).abs() < 1.0
+                        && (f64::from(self.layer_presses[0].3) - click.1).abs() < 1.0;
+                    self.note(
+                        "press-on-page-is-layer-press",
+                        Some(ok),
+                        format!("{:?}, {} Press", self.layer_presses, self.presses),
+                    );
+                    self.layer_presses.clear();
+                    self.presses = 0;
+                    platform::post_click(window, over.0, over.1);
+                }
+                _ => {
+                    let ok = self.presses == 1 && self.layer_presses.is_empty();
+                    self.note(
+                        "press-on-box-is-press",
+                        Some(ok),
+                        format!("{} Press, {:?}", self.presses, self.layer_presses),
+                    );
+                    // The page took the keyboard with the first press: give it back.
+                    platform::focus_toolkit(cx.window());
+                    if let Some((dir, _)) = &self.shots {
+                        let path = dir.join("layers-appkit-after-press.png");
+                        let ok = platform::save_window(cx.window(), &path);
+                        println!(
+                            "SHOT {} {}",
+                            path.display(),
+                            if ok { "ok" } else { "FAILED" }
+                        );
+                    }
+                    self.phase = Phase::Remove;
+                    self.next(cx);
+                    return;
+                }
+            }
+            self.phase = Phase::Input(step + 1);
+            self.after(cx, "input", 350);
         }
 
         fn rebuild(&mut self, cx: &mut Cx<'_, ()>) {
@@ -391,6 +518,13 @@ mod demo {
                     cx.request_redraw_all();
                 }
                 Event::CloseRequested => cx.exit(),
+                Event::LayerPress {
+                    layer,
+                    x,
+                    y,
+                    button,
+                } => self.layer_presses.push((layer, button, x, y)),
+                Event::Press { .. } => self.presses += 1,
                 Event::ChildFocus(id) => match self.phase {
                     Phase::FocusIn if id.is_some() && id == self.focus_id => {
                         self.note("focus-in", Some(true), format!("{id:?}"));
@@ -490,6 +624,7 @@ mod demo {
                     }
                 }
                 "settle" => self.next(cx),
+                "input" => self.input(cx),
                 "resized" if self.phase == Phase::Resize => {
                     self.phase = Phase::Settle("resized");
                     self.next(cx);
@@ -573,6 +708,9 @@ mod demo {
             plain: None,
             swatches: Vec::new(),
             focus_id: None,
+            layer_presses: Vec::new(),
+            presses: 0,
+            mark_off: None,
             shift: 0.0,
             size: (FIRST_SIZE.0 as f32, FIRST_SIZE.1 as f32),
             checks: Vec::new(),
