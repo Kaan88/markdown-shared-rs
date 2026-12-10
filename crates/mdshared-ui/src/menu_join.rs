@@ -24,7 +24,7 @@
 //! only once the menu is there.
 
 use super::Look;
-use crate::gfx::{Painter, Rect, Shade};
+use crate::gfx::{Blurred, Painter, Rect, Rgb, Shade};
 use crate::theme::Palette;
 
 /// The largest the concave curve between a tab's side and the menu's top grows, in logical px,
@@ -84,6 +84,38 @@ pub fn join_under(p: &mut Painter, pal: &Palette, look: &Look, tab: Rect) {
 /// that stands on the menu's rounded corner without reaching its edge (less than the radius
 /// in from it) keeps that corner as the menu drew it.
 pub fn join_over(p: &mut Painter, pal: &Palette, look: &Look, tab: Rect, menu: Rect) -> bool {
+    join_over_with(p, pal, look, tab, menu, Fill::Flat(pal.popup))
+}
+
+/// What the tab and the corners it changes are filled with: the menu's fill.
+#[derive(Clone, Copy)]
+pub(super) enum Fill<'a> {
+    /// The flat fill of an opaque menu.
+    Flat(Rgb),
+    /// The blurred copy a frosted menu holds, which reaches under the tab.
+    Glass(&'a Blurred),
+}
+
+impl Fill<'_> {
+    /// Fills the device box `x0, y0, x1, y1` at `alpha`.
+    fn put(self, p: &mut Painter, x0: i32, y0: i32, x1: i32, y1: i32, alpha: f32) {
+        match self {
+            Fill::Flat(c) => p.fill_dev(x0, y0, x1, y1, c, alpha),
+            Fill::Glass(b) => p.blurred_dev(b, (x0, y0, x1, y1), 0.0, alpha),
+        }
+    }
+}
+
+/// [`join_over`] with the fill given: the same shape in the palette's flat fill or in a
+/// frosted menu's blurred copy ([`Menu::draw_join_over`](super::Menu::draw_join_over)).
+pub(super) fn join_over_with(
+    p: &mut Painter,
+    pal: &Palette,
+    look: &Look,
+    tab: Rect,
+    menu: Rect,
+    fill: Fill<'_>,
+) -> bool {
     if !joins(tab, menu) {
         return false;
     }
@@ -91,19 +123,18 @@ pub fn join_over(p: &mut Painter, pal: &Palette, look: &Look, tab: Rect, menu: R
     let r = look.radius;
     // The tab, open at its foot: its frame drawn taller and cut at the menu's top.
     let clip = p.clip(Rect::new(tab.x, tab.y, tab.w, menu.y - tab.y));
-    p.frame(
-        Rect::new(tab.x, tab.y, tab.w, tab.h + r + 4.0),
-        r,
-        pal.popup,
-        pal.popup_line,
-    );
+    let taller = Rect::new(tab.x, tab.y, tab.w, tab.h + r + 4.0);
+    match fill {
+        Fill::Flat(c) => p.frame(taller, r, c, pal.popup_line),
+        Fill::Glass(b) => p.blurred_frame(b, taller, r, pal.popup_line),
+    }
     p.restore(clip);
     let (mx0, my0, mx1, my1) = p.dev_rect(menu);
     let (tx0, ty0, tx1, _) = p.dev_rect(tab);
     // Within half a px a tab is flush with the menu's side; it is never wider than the menu.
     let (tx0, tx1) = (tx0.max(mx0), tx1.min(mx1));
     // The seam: the menu's line under the tab, between the tab's own side lines.
-    p.fill_dev(tx0 + 1, my0, tx1 - 1, my0 + 1, pal.popup, 1.0);
+    fill.put(p, tx0 + 1, my0, tx1 - 1, my0 + 1, 1.0);
     let rad = r * p.scale;
     let fillet = r.min(FILLET).min(tab.h).max(0.0) * p.scale;
     // How far the tab stands from each side of the menu's line, in device px.
@@ -114,14 +145,14 @@ pub fn join_over(p: &mut Painter, pal: &Palette, look: &Look, tab: Rect, menu: R
             Side::Right => mx1 - tx1,
         };
         if room <= 0 {
-            square_corner(p, pal, (mx0, my0, mx1, my1), rad, side);
+            square_corner(p, pal, fill, (mx0, my0, mx1, my1), rad, side);
         } else {
             let f = fillet.min(room as f32).min(tall);
             let at = match side {
                 Side::Left => tx0,
                 Side::Right => tx1,
             };
-            curve(p, pal, at, my0, f, side);
+            curve(p, pal, fill, at, my0, f, side);
         }
     }
     true
@@ -138,7 +169,14 @@ enum Side {
 /// Only the pixels the rounded frame's fill did not wholly cover are painted, so a row's
 /// highlight or anything else drawn inside the corner is kept. `menu` is in device px, `rad`
 /// the corner's radius in device px.
-fn square_corner(p: &mut Painter, pal: &Palette, menu: (i32, i32, i32, i32), rad: f32, side: Side) {
+fn square_corner(
+    p: &mut Painter,
+    pal: &Palette,
+    fill: Fill<'_>,
+    menu: (i32, i32, i32, i32),
+    rad: f32,
+    side: Side,
+) {
     let (x0, y0, x1, y1) = menu;
     // The frame's outer box and its fill's box, with the radii `rbox_dev` would give them.
     let outer = rad
@@ -182,7 +220,7 @@ fn square_corner(p: &mut Painter, pal: &Palette, menu: (i32, i32, i32, i32), rad
                 }
             };
             if covered < 1.0 {
-                p.fill_dev(x, y, x + 1, y + 1, pal.popup, 1.0);
+                fill.put(p, x, y, x + 1, y + 1, 1.0);
             }
         }
     }
@@ -194,7 +232,7 @@ fn square_corner(p: &mut Painter, pal: &Palette, menu: (i32, i32, i32, i32), rad
 /// one-pixel line meets the tab's side line at its top and the menu's line at its foot, with
 /// the menu's fill between it and the corner. Inside the circle (the bar's side) nothing is
 /// drawn. A curve under a device pixel is none.
-fn curve(p: &mut Painter, pal: &Palette, at: i32, top: i32, f: f32, side: Side) {
+fn curve(p: &mut Painter, pal: &Palette, fill: Fill<'_>, at: i32, top: i32, f: f32, side: Side) {
     if f < 1.0 {
         return;
     }
@@ -218,12 +256,12 @@ fn curve(p: &mut Painter, pal: &Palette, at: i32, top: i32, f: f32, side: Side) 
             let d = dx.hypot(dy);
             // The line is the ring from `f` to `f + 1` out; the fill lies beyond it.
             let line = (d - f + 0.5).clamp(0.0, 1.0);
-            let fill = (d - f - 0.5).clamp(0.0, 1.0);
+            let inside = (d - f - 0.5).clamp(0.0, 1.0);
             if line > 0.0 {
                 p.fill_dev(x, y, x + 1, y + 1, pal.popup_line, line);
             }
-            if fill > 0.0 {
-                p.fill_dev(x, y, x + 1, y + 1, pal.popup, fill);
+            if inside > 0.0 {
+                fill.put(p, x, y, x + 1, y + 1, inside);
             }
         }
     }

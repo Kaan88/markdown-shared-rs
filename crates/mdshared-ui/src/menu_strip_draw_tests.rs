@@ -8,7 +8,7 @@ use super::tests::*;
 use super::*;
 use crate::anim::{Clock, ManualClock};
 use crate::gfx::{Gfx, Rgb, mix, rgb};
-use crate::theme::{DARK, LIGHT};
+use crate::theme::{DARK, LIGHT, Palette};
 use mdshared_text::Bitmap;
 
 // ---------------------------------------------------------------- drawing

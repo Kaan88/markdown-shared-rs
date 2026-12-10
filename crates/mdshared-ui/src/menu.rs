@@ -29,6 +29,10 @@ pub(crate) use rows::{DOT_SIZE, draw_dot, draw_lead};
 #[path = "menu_groups.rs"]
 mod groups;
 
+#[path = "menu_glass.rs"]
+mod glass;
+pub use glass::{Glass, HINT_CONTRAST, KEPT, TEXT_CONTRAST};
+
 #[path = "menu_kmail.rs"]
 mod kmail;
 pub use kmail::{ChipTone, FILTER_H, FilterKey};
@@ -327,6 +331,10 @@ pub struct Look {
     /// lay them out, in place of a column each. A menu with neither has a [`NO_LEAD`] px
     /// margin before its labels. Off in both looks here.
     pub one_lead: bool,
+    /// The menu's fill shows the window's content under it, blurred and tinted with the fill's
+    /// colour ([`Glass`]), in place of the flat fill; `None`, as in both looks here, is the
+    /// opaque menu every application has had.
+    pub glass: Option<Glass>,
 }
 
 /// The size of a menu label in [`Look::ROUNDED`] and [`Look::FLAT`].
@@ -352,6 +360,7 @@ impl Look {
         gap: crate::submenu::GAP,
         text: TEXT,
         one_lead: false,
+        glass: None,
     };
 
     /// Square and flat: no corners and no shadow, 26 px rows with 4 px above and below, a
@@ -370,6 +379,7 @@ impl Look {
         gap: 0.0,
         text: TEXT,
         one_lead: false,
+        glass: None,
     };
 
     /// This look with every size that is out of reason taken from [`Look::ROUNDED`], and the
@@ -400,6 +410,7 @@ impl Look {
             gap: ok(self.gap, 0.0, 64.0, d.gap),
             text: ok(self.text, 6.0, 48.0, d.text),
             one_lead: self.one_lead,
+            glass: self.glass.map(Glass::sane),
         }
     }
 }
@@ -510,6 +521,8 @@ pub struct Menu<T> {
     /// The filter field in the header ([`with_filter`](Self::with_filter)).
     filter: Option<Box<kmail::Filter>>,
     pub(crate) picker: Option<Box<crate::submenu::picker::Level<T>>>,
+    /// The blurred copy of what is under a frosted menu ([`Look::glass`]), kept between draws.
+    glass: glass::Held,
 }
 
 /// The width of the check-mark column in a menu that also has icons.
@@ -573,6 +586,7 @@ impl<T: Clone> Menu<T> {
             cols: None,
             filter: None,
             picker: None,
+            glass: glass::Held::default(),
         }
     }
 
@@ -1081,7 +1095,12 @@ impl<T: Clone> Menu<T> {
         self.place_in(p, area);
         let (marks, icons) = self.mark_columns();
         let look = self.look;
-        draw_card(p, pal, self.rect, &look);
+        // A frosted menu draws its own card; its lit rows let some of it through.
+        let glass = self.draw_glass_card(p, pal);
+        if !glass {
+            draw_card(p, pal, self.rect, &look);
+        }
+        let lit_alpha = if glass { glass::LIT } else { 1.0 };
         let head = self.header_h();
         let body = Rect::new(
             self.rect.x,
@@ -1103,9 +1122,9 @@ impl<T: Clone> Menu<T> {
                 if r.y < body.bottom() && r.bottom() > body.y && body.h > 0.0 {
                     if self.hover == Some(i) || picker.pointer == Some(i) {
                         if self.hover == Some(i) {
-                            p.rbox(r, look.hover_radius, pal.hover);
+                            p.rbox_a(r, look.hover_radius, pal.hover, lit_alpha);
                         } else {
-                            p.rbox_a(r, look.hover_radius, pal.hover, 0.5);
+                            p.rbox_a(r, look.hover_radius, pal.hover, 0.5 * lit_alpha);
                         }
                     }
                     picker.draw_row(p, pal, i, r, look.text);
@@ -1128,9 +1147,9 @@ impl<T: Clone> Menu<T> {
                 Some(a) if !self.high_contrast && a < 1.0 => {
                     if a > 0.0 {
                         if look.hover_radius > 0.0 {
-                            p.rbox_a(r, look.hover_radius, pal.hover, a);
+                            p.rbox_a(r, look.hover_radius, pal.hover, a * lit_alpha);
                         } else {
-                            p.fill_a(r, pal.hover, a);
+                            p.fill_a(r, pal.hover, a * lit_alpha);
                         }
                     }
                 }
@@ -1138,9 +1157,9 @@ impl<T: Clone> Menu<T> {
                     if lit {
                         let fill = if strong { pal.accent } else { pal.hover };
                         if look.hover_radius > 0.0 {
-                            p.rbox(r, look.hover_radius, fill);
+                            p.rbox_a(r, look.hover_radius, fill, lit_alpha);
                         } else {
-                            p.fill(r, fill);
+                            p.fill_a(r, fill, lit_alpha);
                         }
                     }
                 }
