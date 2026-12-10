@@ -87,7 +87,10 @@
 //! same bitmap, a direct write to `Painter::bmp`, `mdshared_text::Bitmap`'s own drawing calls,
 //! a document renderer, the terminal view): those do not raise the alpha, so a blended pixel
 //! of theirs over open ground is lost on the front surface; a backdrop key together with
-//! layers (the slot's own pixels then reach the window with an alpha below 255).
+//! layers (refused: `place_layer` hides the layer and answers [`LayerError::Backdrop`]);
+//! `slide_fade` and `push` of `anim::region` (and page switches) across a slot's edge or after
+//! a ground change, which move whole pixels with an alpha that belongs to another place or
+//! another ground (a fade in place over one ground is right).
 //! Tested: the model by the unit tests (`layers_tests.rs`); the runner, with every system call
 //! recorded and made to fail, by `layers/run_tests.rs`; every drawing call of the painter
 //! over a slot by `gfx/layered_tests.rs`; the overlay against a reference
@@ -152,6 +155,11 @@ pub enum LayerError {
     NotDrawing,
     /// The window already has [`MAX_LAYERS`] layers.
     TooManyLayers,
+    /// A backdrop key is in force in this frame ([`Cx::frosted`](super::Cx::frosted)):
+    /// layers and a window backdrop do not go together, so the layer is hidden and nothing
+    /// is drawn. The frame's slot pixels would reach the window with an alpha below 255,
+    /// which a backdrop shows as light added to it.
+    Backdrop,
     /// The system refused: no Direct3D device (not even the software one), no composition
     /// device, or a call on them failed. The text is the system's own message. Layers stay
     /// made in the host's books; [`Cx::rebuild_layers`](super::Cx::rebuild_layers) tries again.
@@ -166,6 +174,7 @@ impl std::fmt::Display for LayerError {
             LayerError::UnknownLayer => f.write_str("no layer has this id"),
             LayerError::NotDrawing => f.write_str("a layer is placed only during a draw"),
             LayerError::TooManyLayers => f.write_str("the window has its most layers already"),
+            LayerError::Backdrop => f.write_str("a layer cannot be placed under a window backdrop"),
             LayerError::Failed(why) => write!(f, "the system refused: {why}"),
         }
     }

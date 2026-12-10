@@ -103,6 +103,10 @@ impl<M: 'static> Cx<'_, M> {
     /// A slot with no area, or one that is not made of numbers, hides the layer and draws
     /// nothing. A layer left out of a draw keeps its last slot.
     /// [`LayerError::NotDrawing`] outside a draw, where nothing is drawn or placed.
+    /// [`LayerError::Backdrop`] while a backdrop key is in force
+    /// ([`Cx::frosted`](crate::host::Cx::frosted)): layers and a window backdrop do not go
+    /// together, so nothing is drawn and the layer is hidden until a frame without the key
+    /// places it again.
     pub fn place_layer(
         &mut self,
         p: &mut Painter,
@@ -112,13 +116,19 @@ impl<M: 'static> Cx<'_, M> {
     ) -> Result<(), LayerError> {
         #[cfg(windows)]
         {
-            let Some((frame, _)) = self.drawing else {
+            let Some((frame, keyed)) = self.drawing else {
                 return Err(LayerError::NotDrawing);
             };
             let layers = self.st.layers.as_mut().ok_or(NONE)?;
             if !layers.known(layer) {
                 // Before anything is drawn: an unknown layer leaves the frame alone.
                 return Err(LayerError::UnknownLayer);
+            }
+            if keyed {
+                // A backdrop key is in force: the slot is not painted, and the layer is
+                // hidden so its last slot does not stay composed under the frame.
+                layers.hide(layer)?;
+                return Err(LayerError::Backdrop);
             }
             match super::paint_slot(p, frame, slot, ground) {
                 Some(d) => layers.place(layer, d, ground)?,

@@ -974,6 +974,7 @@ fn errors_say_what_refused() {
         (LayerError::UnknownLayer, "no layer"),
         (LayerError::NotDrawing, "draw"),
         (LayerError::TooManyLayers, "most layers"),
+        (LayerError::Backdrop, "backdrop"),
         (LayerError::Failed(String::from("0x887a0005")), "0x887a0005"),
     ] {
         assert!(e.to_string().contains(word), "{e}");
