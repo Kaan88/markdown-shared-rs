@@ -23,9 +23,9 @@
 //! text field's caller's business and needs a clock; the eight one-way resize arrows of a
 //! window's border (a window loop that wants `NwResize` rather than [`Cursor::ResizeNwse`] can
 //! use winit's own `CursorIcon::from(ResizeDirection)`, which this crate does not replace);
-//! and drag-to-reorder of table columns, which the table does not do yet: when it does, the
-//! application passes [`Cursor::Grab`] while the column is held and [`Cursor::Grabbing`] once
-//! it moves.
+//! and the cursor of a table's title on its way to another place
+//! ([`Table::moving`](crate::table::Table::moving)): the application passes
+//! [`Cursor::Grabbing`] itself while that is `Some`.
 
 use winit::window::{CursorIcon, ResizeDirection};
 
@@ -122,8 +122,10 @@ impl Cursor {
 ///
 /// `None` (the pointer is not in the header) gives `None`. A column whose title does nothing
 /// should not be passed as a hit at all; the table reports a title for every column, so the
-/// caller that knows a title is inert passes `None` instead. The table cannot reorder its
-/// columns, so [`Cursor::Grab`] and [`Cursor::Grabbing`] are never asked for here.
+/// caller that knows a title is inert passes `None` instead. [`Cursor::Grab`] and
+/// [`Cursor::Grabbing`] are never asked for here: while a title is being moved
+/// ([`Table::moving`](crate::table::Table::moving)) the table answers that title, and the
+/// caller sets [`Cursor::Grabbing`] itself.
 ///
 /// While an edge is in hand the table answers that edge wherever the pointer is, so the cursor
 /// stays [`Cursor::ResizeEw`] for the whole drag without the caller remembering it.

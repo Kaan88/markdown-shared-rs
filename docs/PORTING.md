@@ -391,6 +391,7 @@ index has the call to start from.
 | A bottom-anchored growing list (chat, log) | `feed` | |
 | An icon or thumbnail grid | `grid` | |
 | A table's columns (widths, sort, header) | `table` | Rows drawn with the row helpers. |
+| Columns the user hides, shows and reorders | `table`: `with_pinned`, `column_menu` and `apply_choice`, `press_movable`/`drag_to`/`release_at`, `draw_header_move` | Draw the cells of `table.shown()`; a column keeps its index. [features/l4-table-column-chooser.md](features/l4-table-column-chooser.md) |
 | Labels and values | `propgrid` | |
 | A folder tree | `tree`; any other tree `outline` | |
 | A file list read on a worker | `mdshared_app::dirlist`, `dirwatch` | |
