@@ -396,3 +396,115 @@ fn layers_sheet() {
         }
     }
 }
+
+/// Writes `target/specimen/layers-text-{light,dark}-s{1,15}.png` and prints what it measures:
+/// the same two lines of text drawn beside a slot (the painter's ordinary ink, with the
+/// system's subpixel masks) and on the slot's open ground (one coverage for the three
+/// channels, as the front surface needs), the slot then shown over content of its ground's
+/// colour. Four times enlarged. For a person to judge whether the text changes weight or
+/// colour at the slot's edge.
+#[test]
+#[ignore = "writes pictures to look at"]
+fn layers_text_sheet() {
+    let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/specimen");
+    std::fs::create_dir_all(&out).expect("the specimen folder");
+    let mut gfx = Gfx::new();
+    for (name, pal, ground) in [
+        ("light", &LIGHT, [0xffu8, 0xff, 0xff]),
+        ("dark", &DARK, [0x1e, 0x1e, 0x1e]),
+    ] {
+        for (tag, scale) in [("s1", 1.0f32), ("s15", 1.5)] {
+            let (w, h) = ((360.0 * scale) as u32, (64.0 * scale) as u32);
+            let mut bmp = Bitmap::new(w, h);
+            bmp.clear(ground);
+            let half = Rect::new(180.0, 0.0, 180.0, 64.0);
+            let d = {
+                let mut p = Painter::new(&mut bmp, &mut gfx, scale);
+                let d = paint_slot(&mut p, (0, 0, w as i32, h as i32), half, ground)
+                    .expect("a slot with area");
+                for x in [10.0, 190.0] {
+                    p.text(
+                        Face::Ui,
+                        13.0,
+                        x,
+                        20.0,
+                        "Reply to all, Forward",
+                        pal.text,
+                        170.0,
+                    );
+                    p.text(
+                        Face::Semibold,
+                        11.0,
+                        x,
+                        44.0,
+                        "small text 0123",
+                        pal.text,
+                        170.0,
+                    );
+                }
+                (d.0 as u32, d.1 as u32, d.2 as u32, d.3 as u32)
+            };
+            // The slot as the layers show it over content of the ground's colour.
+            let mut block = Vec::new();
+            keyed(&bmp, d, ground, &mut block);
+            let sw = (d.2 - d.0) as usize;
+            for (i, k) in block.iter().enumerate() {
+                let a = k >> 24;
+                let ch = |shift: u32, under: u8| {
+                    (((k >> shift) & 0xff) + (u32::from(under) * (255 - a) + 127) / 255).min(255)
+                        as u8
+                };
+                let o = ((d.1 as usize + i / sw) * w as usize + d.0 as usize + i % sw) * 4;
+                bmp.pixels[o..o + 4].copy_from_slice(&[
+                    ch(0, ground[2]),
+                    ch(8, ground[1]),
+                    ch(16, ground[0]),
+                    255,
+                ]);
+            }
+            // The ink on each side: how far the pixels are from the ground in all, and how
+            // many of them are coloured (a subpixel fringe) rather than grey.
+            let measure = |x0: u32, x1: u32| {
+                let (mut weight, mut coloured, mut inked) = (0u64, 0u32, 0u32);
+                for y in 0..h {
+                    for x in x0..x1 {
+                        let o = ((y * w + x) * 4) as usize;
+                        let px = &bmp.pixels[o..o + 3];
+                        let off: Vec<i32> = (0..3)
+                            .map(|c| i32::from(px[c]) - i32::from(ground[2 - c]))
+                            .collect();
+                        let sum: i32 = off.iter().map(|v| v.abs()).sum();
+                        weight += sum as u64;
+                        inked += u32::from(sum > 0);
+                        let spread =
+                            off.iter().max().unwrap_or(&0) - off.iter().min().unwrap_or(&0);
+                        coloured += u32::from(spread > 12);
+                    }
+                }
+                (weight, inked, coloured)
+            };
+            let (beside, on) = (measure(0, d.0), measure(d.0, w));
+            println!(
+                "TEXT {name} {tag}: beside the slot weight {} over {} px, {} coloured | on the \
+                 slot weight {} over {} px, {} coloured | weight on the slot is {:.1}% of beside",
+                beside.0,
+                beside.1,
+                beside.2,
+                on.0,
+                on.1,
+                on.2,
+                on.0 as f64 * 100.0 / beside.0.max(1) as f64
+            );
+            let mut big = Bitmap::new(w * 4, h * 4);
+            for y in 0..h * 4 {
+                for x in 0..w * 4 {
+                    let s = (((y / 4) * w + x / 4) * 4) as usize;
+                    let o = ((y * w * 4 + x) * 4) as usize;
+                    big.pixels[o..o + 4].copy_from_slice(&bmp.pixels[s..s + 4]);
+                }
+            }
+            big.write_png(&out.join(format!("layers-text-{name}-{tag}.png")))
+                .expect("the picture");
+        }
+    }
+}

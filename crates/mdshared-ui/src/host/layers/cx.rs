@@ -91,9 +91,10 @@ impl<M: 'static> Cx<'_, M> {
     /// draw that paints the slot's area. A draw that paints there without calling it covers
     /// the content with what it painted.
     ///
-    /// `ground` is what shows while the content has nothing to show, and what blended pixels
-    /// over the slot are keyed against (see the [module](crate::host::layers)): give the
-    /// content's own background colour, and give the new one whenever it changes. A change of
+    /// `ground` is what shows while the content has nothing to show (see the
+    /// [module](crate::host::layers)): give the content's own background colour, and give the
+    /// new one whenever it changes. Draw what lies over the slot with `p` itself: it is this
+    /// painter that keeps the alpha of what it draws there. A change of
     /// slot or ground in a frame that does not draw the whole slot has the host ask for the
     /// slot's redraw itself. The layer's content is cut to the slot and its top-left corner is
     /// the slot's; sizing the content (a web view's bounds, a swap chain's buffers) is the

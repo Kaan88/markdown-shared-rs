@@ -30,15 +30,15 @@ as always, and the toolkit's pixels that lie over the page are shown above it.
   ground colour); the layers' content, on a DirectComposition target below the window's child
   windows; a front surface, on a target above everything, that holds the toolkit's pixels over
   each slot.
-- **The key.** `Cx::place_layer(p, id, slot, ground)` fills the slot with `ground` and marks
-  it with `frost::mark`. What is drawn over it afterwards is the overlay: opaque pixels go to
-  the front surface as they are, blended ones have the ground taken out by `frost::Key` (the
-  smallest alpha that gives the drawn pixel over the ground). Opaque means: written by an
-  opaque fill, or covered completely by a picture (see "Pictures over a slot" below). Text
-  and icons drawn straight on the ground are blended drawing and are keyed. The ground is given with every
-  call and may change in any frame (mdmail passes each message's page background); a change
-  keys the slot again, in the same frame when the frame draws the whole slot, else in a
-  redraw the host asks for itself.
+- **The alpha.** `Cx::place_layer(p, id, slot, ground)` fills the slot with `ground` at
+  alpha 0. What is drawn over it afterwards is the overlay, and the painter keeps its true
+  alpha in the pixel's fourth byte: 255 under an opaque fill, raised by what it covers under
+  every blended draw. The colour bytes stay the drawing over the ground. For the front
+  surface the host takes `(1 - alpha) * ground` out again. See "True alpha over a slot"
+  below; the first cut recovered the smallest alpha from the flattened colour instead, which
+  was replaced. The ground is given with every call and may change in any frame (mdmail
+  passes each message's page background); a change draws the slot again, in the same frame
+  when the frame draws the whole slot, else in a redraw the host asks for itself.
 - **Normal frames: variant (a) of the spike.** After the present the host moves the visuals,
   uploads the damage inside each slot and commits, in one composition change. A block with no
   overlay in a slot that is already clear is not uploaded, and a frame that changes nothing a
@@ -156,34 +156,76 @@ frame arrives with the `Resized`. Events buffered in a frame that did not change
 window's size (a `Focused` from a `SetFocus` made during a draw) get no wake and still wait
 for the next event; nothing in the host makes such a call during a frame.
 
-## Pictures over a slot
+## True alpha over a slot
 
-`Painter::image` and `Painter::blit_rgba` (a `Picture`) write a pixel's three colour bytes and
-leave the fourth, so a fully opaque picture over a marked slot stayed marked: it was keyed
-(translucent over the page, gone where it equalled the ground) and a press on it counted as a
-press on the content. Now `place_layer` tells the painter the device rectangle it marked, and
-a picture pixel that covers its destination completely inside such a rectangle gets alpha
-255, as under an opaque fill. A pixel covered in part keeps the mark and is keyed like any
-blended drawing.
+The first cut (`7f83305d`, `959ffc62`) marked a slot with `frost::mark` and, for the front
+surface, recovered from each blended pixel the smallest alpha that gives its colour over the
+ground. That is exact only for black or white ink. A translucent mid-grey fill, a coloured
+antialiased edge and subpixel text came out wrong over content far from the ground, and a
+soft shadow, which is ten blends of alpha 0.024 that each lose a whole level on a dark
+ground, came out at twice its weight in stepped bands (seen in the demo's dark menu: the
+tooltip's shadow took a red box from 217 to 108, where the same shadow drawn over red gives
+about 170).
 
-The fourth byte is read by softbuffer's present (ignored there), by `frost::key_out` (the
-backdrop key), by `anim::region` (crossfades), by the over-chrome ink paths and by captures.
-The mark is taken off only inside rectangles a `place_layer` call marked in the same painter,
-so none of those sees a different byte in a window without layers, or outside the slots of a
-window with them: a painter with no slot noted runs the same code as before, and with the
-feature off the new code is not compiled
-(`a_picture_outside_every_slot_leaves_the_fourth_byte_alone_slots_or_none`). The simpler rule,
-that any completely covering picture pixel takes the mark off anywhere, was not taken: it
-would also change a frosted window with no layers, where an opaque picture drawn over marked
-chrome is keyed out today. That looks like the same defect there, but it is a change to what
-existing applications get and is left for its own decision.
+Now the alpha is carried, not recovered. A painter that placed a slot is "layered"
+(`Painter::layered`): every blend that does not cover a pixel completely raises the pixel's
+fourth byte, `a + (1 - a) * old`, unless the pixel is opaque already or frosted chrome. The
+colour bytes are blended as anywhere else, so the frame is still the drawing over the ground
+and the present path is untouched. The upload computes `colour - (1 - alpha) * ground`, held
+to the alpha (`host::layers::lifted`).
 
-Limit: the rectangles live in the painter. A picture drawn over a slot by another painter on
-the same bitmap leaves the mark.
+- **Where it is done.** `span` (fills, boxes, frames, gradients, columns, lines), the path
+  mask (`fill_path`, `stroke_path`, `ring`, `arc`, hatches, dashes), the icon mask, the soft
+  shadow, pictures (`image`, `blit_rgba`), `blit`, and text, which the painter now hands to
+  the text engine in one place (`Painter::lay`) with the engine's over-chrome ink (new in
+  `mdshared-text`: `draw_layout_clipped_tinted_over_chrome`). Snapshots and `fade` mix whole
+  pixels, alpha included, and needed no change.
+- **The audit** (`gfx/layered_tests.rs`). Each of the 46 public drawing calls of the painter
+  is drawn over a slot on a black and on a white ground, at scale 1 and 1.5. Every pixel must
+  have the same alpha on both, no colour above its alpha (the additive-glow signature), and
+  an alpha within one level of the cover the two grounds show. A second test reads the
+  painter's sources and fails for a public function that is neither driven nor named as
+  drawing nothing, and a third pins the engine's draws to `Painter::lay`.
+- **Not covered by the audit:** drawing over a slot that does not go through the painter the
+  slot was placed with: a second `Painter` made by hand on the same bitmap, a direct write to
+  `Painter::bmp`, `mdshared_text::Bitmap`'s own `rrect`, `line` and `image`, the document
+  renderer (`mdshared-md-render`) and the terminal view (its own engine calls). Their opaque
+  pixels are fine when they write alpha 255; their blended pixels over open ground are lost.
+  The widgets (`menu`, `overlay`, and the rest) draw through the painter; two of them, a menu
+  and a dialog, are in the picture tests, the others were not each driven.
+- **The shadow.** Over a slot's open ground a shadow is one blend of the ten boxes' joint
+  cover, rounded once; on opaque pixels in the same painter it is the ten blends as before.
+  This is the reference the owner chose: the ideal shadow, not the ten truncating blends.
+- **Text.** On a slot's open ground text and icons are laid with one coverage for the three
+  channels, because the front surface has one alpha for a pixel. Measured with
+  `layers_text_sheet` (two lines, 13 and 11 px, light and dark, scale 1 and 1.5): the ink's
+  weight on the slot is 100.0 to 100.1% of the same text beside the slot, and the coloured
+  fringe pixels go from about 1000 (1700 at scale 1.5) to none. So no change of weight, and
+  a change of colour at the edges: enlarged four times the text beside the slot shows the
+  red and blue fringes of the subpixel masks and the text on the slot is neutral grey. Text
+  on anything opaque over a slot (a menu, a tooltip, a dialog) is the ordinary subpixel text.
+- **Acceptance** (`over_content_far_from_the_ground_the_layers_show_what_drawing_over_the_content_would`).
+  A shadow at two strengths, a translucent mid-grey fill, blended and opaque rounded boxes, a
+  ring, a filled path, an icon and text, and a whole menu and dialog, over saturated red,
+  white and a gradient under a dark ground and over near-black and a gradient under a light
+  one, at scale 1 and 1.5: the layers' picture is within two levels of the same drawing made
+  straight over the content by a layered painter.
+- **Nothing else moves.** A painter with no slot runs the code it ran. Every specimen picture
+  the ignored tests write was rendered at `959ffc62` and at this change: 594 files, 590
+  identical, and the four that differ are the layers' own sheets (`layers-key-*`). The one
+  ignored test that fails, `gfx::italic_tests::upright_dump`, fails at `959ffc62` too.
+- **The opaque picture rule of `959ffc62`** (take the mark off inside noted rectangles) is
+  gone: a picture raises the alpha like every other draw. Its limit stays in another form:
+  it must be drawn by the painter the slot was placed with.
+- **A backdrop key together with layers** was not run before and is not supported now: the
+  slot's pixels reach the window with an alpha below 255, which a window with a backdrop
+  shows as light added to the backdrop wherever the layer's content is transparent.
 
 ## Numbers
 
 All on the machine named below, every window in the background, by `examples/layers.rs`.
+The figures of the key (the paragraph "The key" below, and the sheet's description under
+"What was run") are of the first cut and no longer hold: see "True alpha over a slot".
 The tables are of the tree first committed as `7f83305d`. After the review fixes (the commit
 that follows it) one run of each mode was made again; those figures are under "What was run".
 
@@ -289,6 +331,25 @@ WARP resize run, the two-run series and the 3840 x 2160 run of `cost`, the measu
 resize asked for during a frame, and the type-check of Linux (`cargo clippy --target
 x86_64-unknown-linux-gnu` with a stub for `pkg-config`, which the fix tree passed again).
 macOS was never built or type-checked by anyone; the pull request's CI is its first build.
+
+On the tree of the true-alpha change (`feat/layers-overlay-alpha`), same machine, later:
+
+- the whole `mdshared-ui` suite with every feature (4246 pass) and with the defaults (3575,
+  as before), and every ignored sheet (see "Nothing else moves");
+- `layers_sheet` and `layers_text_sheet`, looked at by the agent: over content far from the
+  ground the two columns now agree (worst channel off by 2, was 202);
+- `layers demo --shots`, five pictures looked at: in the dark menu the tooltip's shadow lies
+  over the red box as an even soft darkening, no bands; `layers_off`: PASS;
+- `layers cost 1280x800`, this change against `959ffc62` built in a second worktree and run
+  one after the other: present alone 0.31 against 0.28 ms (no code of the present changed);
+  host's layer work for a clear 300 x 400 slot 0.042 against 0.046, under a scrim 0.17
+  against 0.14, 1200 x 900 under a scrim 0.62 against 0.60. Within the run-to-run spread;
+- **`layers sync` is not at 0 in this session, on either tree.** Scroll, 600 frames, three
+  runs each, alternating: `959ffc62` 108, 72, 108 mismatched; this change 86, 94, 107. WARP:
+  115 against 72. Each is one picture a frame with the two paths one step apart, in both
+  directions. Earlier the same day `959ffc62` gave 0 on this machine; what changed on the
+  machine is not known (other builds were running). So this change is not shown to make it
+  worse, and the claim "nearly in step" above rests on the earlier runs only.
 
 Not run, not verified:
 

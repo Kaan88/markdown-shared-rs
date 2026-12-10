@@ -20,22 +20,26 @@
 //! menus and dialogs across a slot as across any other part of the window, and they show above
 //! the content.
 //!
-//! **The ground colour and the key.** `place_layer` fills the slot with the ground colour and
-//! marks it ([`frost::mark`](crate::frost::mark)); what the application draws over the slot
-//! afterwards is the overlay. An opaque overlay pixel goes to the front surface as it is: one
-//! of an opaque fill, and one a picture covers completely
-//! ([`Painter::image`](crate::gfx::Painter::image), a [`Picture`](crate::picture)), when the
-//! picture is drawn with the painter the slot was placed with. A
-//! blended one (a shadow, a scrim, a picture's translucent pixel) has the ground colour taken
-//! out again
-//! ([`frost::Key`](crate::frost::Key)): it becomes the smallest amount of a colour that gives
-//! the drawn pixel over the ground. Laid over content of the ground's own colour that is the
-//! pixel as it was drawn; the further the content is from the ground, the further a blended
-//! pixel is from what drawing straight over the content would give (a shadow keyed off a dark
-//! ground is too heavy over a white page). So the ground is given with every `place_layer`
-//! call and should follow the content's own background: a mail reader passes each message's
-//! page background. A change of the ground has the slot drawn and keyed again (the host asks
-//! for that redraw itself when the frame did not cover the slot).
+//! **The ground colour and the alpha.** `place_layer` fills the slot with the ground colour
+//! and gives its pixels alpha 0: nothing of the toolkit's there yet. What the application
+//! draws over the slot afterwards is the overlay. The painter the slot was placed with keeps,
+//! in each pixel's fourth byte, the alpha of what it has drawn there
+//! ([`Painter::layered`](crate::gfx::Painter::layered)): an opaque fill makes it 255, and a
+//! blended draw (a shadow, a scrim, a translucent fill, an antialiased edge, a picture's
+//! translucent pixel) raises it by what it covers. The colour bytes stay what the drawing looks
+//! like over the ground, so the window's own pixels are the frame as always. For the front
+//! surface the host takes the ground's share, `(1 - alpha) * ground`, out again ([`lifted`]):
+//! what is left is the toolkit's own light with its true alpha, and over the layer's content
+//! it shows what the same drawing made straight over that content would, to within two levels
+//! of 255, whatever the content's colour (tested for bright content under a dark ground and
+//! the other way round). Two things are drawn differently over a slot's open ground than
+//! beside it, because the front surface has one alpha for a pixel: text and icons get one
+//! coverage for the three channels (grey edges, no subpixel fringe; the same weight), and a
+//! soft shadow is one blend of its ten boxes' joint cover (ten small blends each lose a level
+//! on a dark ground). The ground is still given with every `place_layer` call and should
+//! follow the content's own background: it is what shows while the content has nothing to
+//! show. A change of the ground has the slot drawn again (the host asks for that redraw itself
+//! when the frame did not cover the slot).
 //!
 //! **In step with the frame.** After a frame's present the host moves the layers' visuals,
 //! writes the front surface's changed pixels (the frame's damage inside each slot, nothing
@@ -78,11 +82,15 @@
 //! (allowed, but the front surface holds one overlay, so keep slots apart); a layer above the
 //! toolkit's pixels; several windows; the whole-frame path under a backdrop; hearing of a lost
 //! device while no frame has layer work (it is found by the next frame that changes something
-//! a layer shows, or by [`Cx::rebuild_layers`](super::Cx::rebuild_layers)); text and icons
-//! drawn straight on a slot's ground, and pictures drawn by another painter than the slot's
-//! (blended drawing, keyed like a shadow).
+//! a layer shows, or by [`Cx::rebuild_layers`](super::Cx::rebuild_layers)); drawing over a
+//! slot by anything but the painter the slot was placed with (a second `Painter` made on the
+//! same bitmap, a direct write to `Painter::bmp`, `mdshared_text::Bitmap`'s own drawing calls,
+//! a document renderer, the terminal view): those do not raise the alpha, so a blended pixel
+//! of theirs over open ground is lost on the front surface; a backdrop key together with
+//! layers (the slot's own pixels then reach the window with an alpha below 255).
 //! Tested: the model by the unit tests (`layers_tests.rs`); the runner, with every system call
-//! recorded and made to fail, by `layers/run_tests.rs`; the keyed overlay against a reference
+//! recorded and made to fail, by `layers/run_tests.rs`; every drawing call of the painter
+//! over a slot by `gfx/layered_tests.rs`; the overlay against a reference
 //! drawing by pixel tests and a sheet (`layers_sheet`); the system side by the example
 //! `layers`, run in the background on Windows 11 (its own window captured with
 //! Windows.Graphics.Capture). Which commit each was run on is in
@@ -96,6 +104,8 @@ use std::time::Duration;
 
 use mdshared_text::Bitmap;
 
+// The tests read the chrome mark.
+#[cfg(test)]
 use crate::frost;
 use crate::gfx::Rgb;
 
