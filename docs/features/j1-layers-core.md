@@ -1,7 +1,8 @@
 # Composition layers, the core (J1)
 
 `mdshared-ui`, feature `layers` (off by default; it turns `host` on). Windows, and macOS (see
-"macOS" below, added on `feat/layers-macos`); on Linux the calls answer `Unsupported`.
+"macOS" below, added on `feat/layers-macos`); Linux takes the same calls by its own route
+([j1-layers-linux.md](j1-layers-linux.md)).
 Built from the spike on `spike/composition-layers` (never merged), whose measurements chose the
 shape. The module is `host::layers`; its doc says how to use it. This note keeps the decisions,
 the numbers and what was and was not checked.
@@ -111,6 +112,13 @@ pub const MAX_LAYERS: usize = 64;          // host::layers
 Event::LayersRebuilt                        // #[cfg(feature = "layers")]
 Event::LayerPress { layer: LayerId, x: f32, y: f32, button: Button }
                                             // #[cfg(feature = "layers")], sent on macOS only
+// added with the Linux route (j1-layers-linux.md), answered on all three systems:
+impl<M> Cx<'_, M> {
+    pub fn layer_at(&self, x: f32, y: f32) -> Option<(LayerId, f32, f32)>;
+    pub fn layer_open_at(&self, x: f32, y: f32) -> Option<(LayerId, f32, f32)>;
+    pub fn layer_capabilities(&self) -> LayerCapabilities;
+}
+#[non_exhaustive] pub struct LayerCapabilities { pub embedding: bool, pub pixels: bool, pub system: bool }
 ```
 
 `LayerTarget` carries raw, borrowed COM pointers (an `IDCompositionVisual2*` and the host's
@@ -579,6 +587,19 @@ did nothing the second time. And a copy of a rectangle out of a whole bitmap (`u
 which nothing calls on macOS today: a frame there never carries the whole bitmap) now copies
 from the rectangle's first pixel to its last, not to the end of the bitmap.
 
+**Capabilities and the open ground** (after `main` brought the Linux route, which added
+`Cx::layer_capabilities`, `layer_at` and `layer_open_at` with all-false and `None` answers for
+macOS). With `Config::layers(true)` macOS now answers `LayerCapabilities { embedding: true,
+system: true, pixels: false }`: the content is an `NSView` shown by the system's compositor,
+attached to `LayerTarget::visual`, as on Windows. `layer_at` answers by the slot as on the
+other two. `layer_open_at` answers from the open-ground record (`Slots::note_open`) that the
+runner shared by Windows and macOS keeps for every block it keys for the front, so on macOS the
+same frame pixels that become the front (and that the slot's hit test reads to send a press to
+winit's view or to the page) say where the ground is open. Without `Config::layers` all three
+answer as before (all false, `None`). Tested by
+`the_open_ground_of_a_slot_is_where_the_presented_frame_drew_nothing_over_it` (the runner, on
+Windows and macOS) and by `layers_appkit`'s self-check on a real window.
+
 **Focus.** `Cx::register_focus_child` takes, on macOS with `Config::layers`, an AppKit handle
 whose view is a layer's target; any other view is `ChildError::InvalidWindow` (a raw pointer to
 a view the host does not hold has no lifetime to trust), and without `Config::layers` macOS
@@ -646,6 +667,13 @@ console, the example started over ssh:
   that Mac the window is never the key window (the example is started over ssh and cannot
   activate itself), and there posted moves do not hover the page at all, so whether the page
   under the box loses its hover, and whether the cursor comes back, was not seen.
+- After `main` (the Linux route) was merged in: clippy with every feature and with `host`
+  alone, clean; `platform::layers` and `host::layers` tests (debug), 72 passed; the self-check,
+  `RESULT PASS`, 60 checks, 3 skipped (focus and the two hover checks, as before). New among
+  them: `layer_capabilities` is `embedding: true, system: true, pixels: false`, and in all
+  four states `layer_open_at` names the page's layer at the open page and the plain view's at
+  its open part (at the right place inside each slot) and nothing under the box or on the
+  window's own ground.
 - **Found, not caused by this work:** on that Mac the page in its layer turns dark grey
   (`#1e1e1e`) between 3.0 and 3.75 s after the example starts, with no input at all, in hold
   mode too, and the same at the branch's head before the review fixes (`bacd9228`). The window

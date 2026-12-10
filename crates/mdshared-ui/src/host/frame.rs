@@ -496,6 +496,14 @@ pub(super) fn softbuffer_damage(rects: &[(u32, u32, u32, u32)]) -> Vec<softbuffe
         .collect()
 }
 
+/// What [`present`] calls to lay a layer's content under the frame's pixels of one rectangle:
+/// the frame, the buffer, its row length in pixels, the margin (the buffer's pixel
+/// `(x + m, y + m)` is the frame's `(x, y)`) and the rectangle in the frame's device px.
+pub(super) type Under<'a> = &'a dyn Fn(&Bitmap, &mut [u32], usize, usize, DevBox);
+
+/// A device rectangle: x0, y0, x1, y1, the far edges not included.
+pub(super) type DevBox = (u32, u32, u32, u32);
+
 /// Copies the device rectangles `devs` of `bmp` to the window and presents them: the whole
 /// buffer when the window's buffer does not hold the last frame (its age is not 1). `key` takes
 /// the frosted chrome's flat colour out ([`frost::key_out`]). Says how it went: nothing to
@@ -506,12 +514,17 @@ pub(super) fn softbuffer_damage(rects: &[(u32, u32, u32, u32)]) -> Vec<softbuffe
 /// every side: the content is copied to the margin's offset with alpha 0xFF, the shadow painted
 /// around it when the buffer's margin may be stale (the whole surface is then damaged) and the
 /// rounded corners cut. With no margin and no alpha (every other window) this is the plain copy.
+///
+/// `under` is called after each rectangle is copied, with the frame, the buffer, its row
+/// length in pixels, the margin and the rectangle: it lays what a layer shows under the
+/// frame's pixels over a slot (Linux's pixel route; a closure that does nothing elsewhere).
 pub(super) fn present(
     surface: &mut softbuffer::Surface<Rc<Window>, Rc<Window>>,
     bmp: &Bitmap,
     devs: &[(u32, u32, u32, u32)],
     key: Option<&frost::Key>,
     shadow: &mut HostShadow,
+    under: Under<'_>,
 ) -> Sent {
     if devs.is_empty() {
         return Sent::Nothing;
@@ -544,6 +557,7 @@ pub(super) fn present(
         for &d in &rects {
             let r = (d.0 as usize, d.1 as usize, d.2 as usize, d.3 as usize);
             copy_rect(&bmp.pixels, &mut buffer, w as usize, r);
+            under(bmp, &mut buffer, w as usize, 0, d);
             if let Some(key) = key {
                 frost::key_out(key, &mut buffer, w as usize, r);
             }
@@ -564,6 +578,13 @@ pub(super) fn present(
                 m,
                 r,
                 opaque,
+            );
+            under(
+                bmp,
+                &mut buffer,
+                sw as usize,
+                m,
+                (r.0 as u32, r.1 as u32, r.2 as u32, r.3 as u32),
             );
             if let Some(key) = key {
                 let s = (r.0 + m, r.1 + m, r.2 + m, r.3 + m);

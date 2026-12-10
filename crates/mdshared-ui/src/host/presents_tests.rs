@@ -138,7 +138,7 @@ fn a_frames_present_answer_comes_out_of_draw_place_present_and_reveal_is_seen_be
         |_| Plan::default(),
         |_, _, _| reveal_seen.set(Some(false)),
         |_, _| order.set(order.get() + 1),
-        |_| Sent::Failed("present: injected".into()),
+        |_, _| Sent::Failed("present: injected".into()),
     );
     assert_eq!(sent, Sent::Failed("present: injected".into()));
     assert_eq!(order.get(), 1);
@@ -151,7 +151,7 @@ fn a_frames_present_answer_comes_out_of_draw_place_present_and_reveal_is_seen_be
         |_| Plan::default(),
         |_, _, _| {},
         |_, _| {},
-        |_| Sent::Done,
+        |_, _| Sent::Done,
     );
     assert_eq!(sent, Sent::Done);
 }

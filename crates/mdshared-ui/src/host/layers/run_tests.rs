@@ -335,3 +335,38 @@ fn a_press_with_no_place_seen_for_the_pointer_is_not_the_content_s() {
     assert!(!books.open_at(&bmp, None));
     assert!(!books.open_at(&bmp, Some((20, 5))), "between the slots");
 }
+
+#[test]
+fn the_open_ground_of_a_slot_is_where_the_presented_frame_drew_nothing_over_it() {
+    // The runner the Windows and macOS routes share notes it from the blocks it keys.
+    world(|w| *w = World::default());
+    let mut books = Books::<Fake>::new(false);
+    let a = books.create(WINDOW.0, WINDOW.1).expect("a");
+    books.place(a, (2, 2, 18, 20), G).expect("placed");
+    // Open everywhere but a block of the toolkit's over the slot's top-left corner.
+    let mut bmp = Bitmap::new(40, 24);
+    for y in 2..8usize {
+        for x in 2..10usize {
+            let i = (y * 40 + x) * 4;
+            bmp.pixels[i..i + 4].copy_from_slice(&[9, 9, 9, 255]);
+        }
+    }
+    books.after_present(WINDOW.0, 1, &bmp, &ALL, true);
+    assert_eq!(books.open_layer_at(12, 12), Some((a, (2, 2, 18, 20))));
+    assert_eq!(books.open_layer_at(17, 19), Some((a, (2, 2, 18, 20))));
+    // Under the toolkit's block, off the slot, past its far edges, before its corner: none.
+    for (x, y) in [
+        (4, 4),
+        (9, 7),
+        (30, 12),
+        (18, 12),
+        (12, 20),
+        (1, 1),
+        (-1, 5),
+    ] {
+        assert_eq!(books.open_layer_at(x, y), None, "{x},{y}");
+    }
+    // The block taken away in a later frame opens the ground under it.
+    books.after_present(WINDOW.0, 2, &Bitmap::new(40, 24), &ALL, true);
+    assert_eq!(books.open_layer_at(4, 4), Some((a, (2, 2, 18, 20))));
+}

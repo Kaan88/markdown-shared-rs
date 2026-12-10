@@ -4,10 +4,11 @@
 //! example `layers` (`demo`); see `mdshared_ui::host::layers`.
 //!
 //! `cargo run --release -p mdshared-ui --features host,layers --example layers_appkit` runs a
-//! self-check and ends by itself: the slots' views lie where the slots are, before and after a
-//! move, a resize of the window and a rebuild; a press over the toolkit's box reaches the
-//! toolkit and one on open content reaches the content; the composed window shows the page,
-//! the coloured view, the box (the same colour over a layer as beside it) and the scrim's
+//! self-check and ends by itself: `layer_capabilities` says `embedding` and `system`; the
+//! slots' views lie where the slots are, before and after a move, a resize of the window and a
+//! rebuild; a press over the toolkit's box reaches the toolkit and one on open content reaches
+//! the content, and `layer_open_at` names the layer at open content and nothing under the box
+//! or off the slots; the composed window shows the page, the coloured view, the box (the same colour over a layer as beside it) and the scrim's
 //! darkening; the keyboard going into the page and back is `ChildFocus(Some)` and
 //! `ChildFocus(None)`; mouse events posted to the application's own queue (they pass AppKit's
 //! event monitors and hit test as real ones do): a click on the open page is told as
@@ -218,6 +219,43 @@ mod demo {
                 self.note(
                     &format!("{label}/{n}"),
                     Some(got == want),
+                    format!("{got:?}, want {want:?}"),
+                );
+            }
+            // The open ground as the host noted it from the frames: the page's layer at the open
+            // page (at the place inside its slot), nothing under the box, the plain view's layer
+            // at its open part, nothing on the window's own ground.
+            let web_slot = self.web_slot();
+            let open_at = |(x, y): (f64, f64)| cx.layer_open_at(x as f32, y as f32);
+            let in_web = (
+                web_open.0 as f32 - web_slot.x,
+                web_open.1 as f32 - web_slot.y,
+            );
+            let grounds = [
+                (
+                    "open-ground-page",
+                    open_at(web_open),
+                    self.web_layer.map(|l| (l, in_web.0, in_web.1)),
+                ),
+                ("open-ground-under-box", open_at(over), None),
+                (
+                    "open-ground-plain",
+                    open_at(plain_open),
+                    self.plain_layer.map(|l| (l, 200.0, 150.0)),
+                ),
+                ("open-ground-window", open_at((10.0, 30.0)), None),
+            ];
+            for (n, got, want) in grounds {
+                let ok = match (got, want) {
+                    (Some(g), Some(w)) => {
+                        g.0 == w.0 && (g.1 - w.1).abs() < 0.01 && (g.2 - w.2).abs() < 0.01
+                    }
+                    (None, None) => true,
+                    _ => false,
+                };
+                self.note(
+                    &format!("{label}/{n}"),
+                    Some(ok),
                     format!("{got:?}, want {want:?}"),
                 );
             }
@@ -488,6 +526,13 @@ mod demo {
                 "target",
                 Some(!caps.visual.is_null() && caps.device.is_null() && !caps.software),
                 format!("{caps:?}"),
+            );
+            // The attach path an application picks: a visual of the system's compositor.
+            let can = cx.layer_capabilities();
+            self.note(
+                "capabilities",
+                Some(can.embedding && can.system && !can.pixels),
+                format!("{can:?}"),
             );
             let web_t = caps.visual;
             let plain_t = cx.layer_target(plain).expect("a target").visual;

@@ -1,6 +1,17 @@
 //! Composition layers: content the system's compositor shows inside the host's window, beside
-//! the frame the host presents itself (feature `layers`, Windows and macOS, opt-in for each
-//! window with [`Config::layers`](super::Config::layers)).
+//! the frame the host presents itself (feature `layers`, Windows, macOS and Linux, opt-in for
+//! each window with [`Config::layers`](super::Config::layers)).
+//!
+//! **Two routes behind one interface.** On Windows and macOS the system's compositor
+//! (DirectComposition; Core Animation through AppKit views) shows the content, as described
+//! below. On Linux the host is the compositor (the pixel route, `layers/pixels.rs`): the
+//! application hands the content over as pixels ([`LayerTarget::pixels`], [`LayerPixels`]) and
+//! the host lays the frame's pixels over a slot on them at every present, by the same alpha.
+//! The calls, the slot, the ground, the order of things on screen and the events are the same
+//! on all three; what the target is, and so what an application attaches, differs.
+//! [`Cx::layer_capabilities`](super::Cx::layer_capabilities) says which route a window has.
+//! `docs/features/j1-layers-linux.md` says why Linux takes this route and not Wayland
+//! subsurfaces or XComposite.
 //!
 //! A layer is a rectangle of the window (its slot) in which the application shows something the
 //! toolkit's painter cannot draw: a WebView2 in composition mode, a Direct3D swap chain. The
@@ -106,14 +117,13 @@
 //!
 //! Deliberately not here: a WebView2 or any other engine (the crate depends on none; the
 //! example `layers` brings WebView2 and the example `layers_appkit` WebKit as development
-//! dependencies); Linux (every call answers [`LayerError::Unsupported`]); a corner radius for a
-//! slot (the toolkit draws rounded corners over the slot's corners, and they show above the
-//! content like any other overlay); Sprawl's map or any other content of an application's;
-//! input for the content (on Windows the host hands the application the pointer and key events
-//! as always, and the application forwards what the content should get; on macOS AppKit sends
-//! the content its own input, and the host hands the application the rest, and
-//! [`Event::LayerPress`](super::Event::LayerPress) for a press the content took); layers that
-//! overlap each other
+//! dependencies); a corner radius for a slot (the toolkit draws rounded corners over the
+//! slot's corners, and they show above the content like any other overlay); Sprawl's map or
+//! any other content of an application's; input for the content (on Windows and Linux the host
+//! hands the application the pointer and key events as always, and the application forwards
+//! what the content should get; on macOS AppKit sends the content its own input, and the host
+//! hands the application the rest, and [`Event::LayerPress`](super::Event::LayerPress) for a
+//! press the content took); layers that overlap each other
 //! (allowed, but the front surface holds one overlay, so keep slots apart); a layer above the
 //! toolkit's pixels; several windows; the whole-frame path under a backdrop; hearing of a lost
 //! device while no frame has layer work (it is found by the next frame that changes something
@@ -133,9 +143,12 @@
 //! `layers`, run in the background on Windows 11 (its own window captured with
 //! Windows.Graphics.Capture), and on macOS by the example `layers_appkit` (its own window read
 //! back from the window server). Which commit each was run on is in
-//! `docs/features/j1-layers-core.md`. Not seen by a person. Nothing was run on Linux.
+//! `docs/features/j1-layers-core.md`. The pixel route: its arithmetic and books by
+//! `layers/pixels_tests.rs` on every system, and the Linux host by CI's jobs
+//! (`docs/features/j1-layers-linux.md`). Not seen by a person.
 
-// Off Windows and macOS the calls answer `Unsupported` and nothing but the tests uses the model.
+// Off Windows and macOS the front-surface half of the model (keying, uploads) is not used (on
+// Linux the pixel route takes its place), and elsewhere nothing but the tests uses the model.
 #![cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
 
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -150,15 +163,22 @@ use crate::gfx::Rgb;
 
 #[path = "layers/cx.rs"]
 mod cx;
+#[path = "layers/query.rs"]
+mod query;
 #[cfg(any(windows, target_os = "macos"))]
 #[path = "layers/run.rs"]
 mod run;
 #[cfg(any(windows, target_os = "macos"))]
 pub(super) use run::Layers;
+#[path = "layers/pixels.rs"]
+mod pixels;
+pub use pixels::LayerPixels;
+#[cfg(target_os = "linux")]
+pub(super) use pixels::Soft as Layers;
 
 /// The host's layers on a system without them: never made, so [`Cx`](super::Cx)'s calls answer
 /// [`LayerError::Unsupported`].
-#[cfg(not(any(windows, target_os = "macos")))]
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 pub(super) struct Layers;
 
 /// A device rectangle of the client area: x0, y0, x1, y1, the far edges not included.
@@ -181,7 +201,8 @@ pub struct LayerId(u64);
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum LayerError {
-    /// This system has no layers (everything but Windows and macOS).
+    /// This system has no layers (Windows, macOS and Linux have them, each its own route:
+    /// [`Cx::layer_capabilities`](super::Cx::layer_capabilities) says which).
     Unsupported,
     /// The window was not made with [`Config::layers`](super::Config::layers).
     Disabled,
@@ -259,6 +280,31 @@ pub struct LayerTarget {
     pub generation: u64,
     /// Whether the device is the software rasterizer (WARP). Always false on macOS.
     pub software: bool,
+    /// Linux: where the layer's content is handed over as pixels, which the host lays under
+    /// its own frame at every present ([`LayerPixels::write`]). `visual` and `device` are null
+    /// there and `software` is true: no system compositor or graphics device is involved.
+    #[cfg(target_os = "linux")]
+    pub pixels: LayerPixels,
+}
+
+/// What the composition layers can do in this window ([`Cx::layer_capabilities`](super::Cx::layer_capabilities)),
+/// for an application that picks between a layer and its child-window path at start.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct LayerCapabilities {
+    /// Layers can be made here, and their content is shown under the toolkit's menus, tooltips,
+    /// shadows and scrims. False without [`Config::layers`](super::Config::layers) and on a
+    /// system without layers (any but Windows, macOS and Linux). On Windows a layer can still
+    /// fail to be made (no graphics device): [`Cx::create_layer`](super::Cx::create_layer)
+    /// answers that.
+    pub embedding: bool,
+    /// The content is handed over as pixels ([`LayerTarget::pixels`]) and laid under the frame
+    /// by the host (Linux, on X11, XWayland and native Wayland alike).
+    pub pixels: bool,
+    /// The content is attached to a visual of the system's compositor
+    /// ([`LayerTarget::visual`]: Windows' DirectComposition visual, or on macOS an `NSView`
+    /// shown by Core Animation).
+    pub system: bool,
 }
 
 /// What the host did for the layers after one frame's present, for an application that
@@ -304,6 +350,38 @@ struct Slot {
     /// It is a fact about a place: [`Slots::plan`] takes it back when the slot moves to where
     /// another slot's pixels may lie.
     clear: bool,
+    /// Where the last frames drew nothing over the slot ([`Slots::note_open`]).
+    open: Open,
+}
+
+/// Which pixels of a slot showed its content with nothing of the toolkit's over them, as the
+/// frames presented so far left them: one bit a pixel of `rect`, set where the frame's alpha
+/// was 0. A pixel no frame has told about since the slot took `rect` is not open.
+#[derive(Clone, Debug, Default)]
+struct Open {
+    rect: DevRect,
+    bits: Vec<u64>,
+}
+
+impl Open {
+    /// Starts again, nothing open, for the slot's place `rect` in the window.
+    fn reset(&mut self, rect: DevRect) {
+        let n = (rect.2 - rect.0) as usize * (rect.3 - rect.1) as usize;
+        self.rect = rect;
+        self.bits.clear();
+        self.bits.resize(n.div_ceil(64), 0);
+    }
+
+    fn at(&self, x: u32, y: u32) -> bool {
+        let r = self.rect;
+        if x < r.0 || y < r.1 || x >= r.2 || y >= r.3 {
+            return false;
+        }
+        let i = (y - r.1) as usize * (r.2 - r.0) as usize + (x - r.0) as usize;
+        self.bits
+            .get(i / 64)
+            .is_some_and(|w| w >> (i % 64) & 1 == 1)
+    }
 }
 
 /// One block of the frame to key and write to the front surface.
@@ -397,6 +475,7 @@ impl Slots {
             want: None,
             shown: None,
             clear: true,
+            open: Open::default(),
         });
         Ok(id)
     }
@@ -445,6 +524,19 @@ impl Slots {
         let i = self.index(id).ok_or(LayerError::UnknownLayer)?;
         self.slots[i].want = None;
         Ok(())
+    }
+
+    /// The top-most layer (the last made) whose slot, as the application last placed it,
+    /// holds device px `(x, y)`, and that slot. Hidden layers hold nothing.
+    pub(super) fn at(&self, x: i64, y: i64) -> Option<(LayerId, WideRect)> {
+        self.slots.iter().rev().find_map(|s| {
+            let p = s.want?;
+            let inside = x >= i64::from(p.rect.0)
+                && x < i64::from(p.rect.2)
+                && y >= i64::from(p.rect.1)
+                && y < i64::from(p.rect.3);
+            inside.then_some((s.id, p.rect))
+        })
     }
 
     /// Where the application last put the layer, if it is to be shown.
@@ -575,6 +667,64 @@ impl Slots {
         } else if upload.covers {
             s.clear = true;
         }
+    }
+
+    /// Notes which pixels of the device rectangle `block` of the frame `bmp` show slot `slot`'s
+    /// content with nothing drawn over them (alpha 0), for [`open_layer_at`](Self::open_layer_at). The
+    /// slot's place is its shown one, cut to the window of the last plan; when that changed
+    /// since the last note, everything noted before is forgotten. A block outside the slot or
+    /// the bitmap notes nothing.
+    pub(super) fn note_open(&mut self, slot: usize, block: DevRect, bmp: &Bitmap) {
+        let size = self.size;
+        let Some(s) = self.slots.get_mut(slot) else {
+            return;
+        };
+        let Some(rect) = s.shown.and_then(|p| cut(p.rect, size)) else {
+            return;
+        };
+        if s.open.rect != rect || s.open.bits.is_empty() {
+            s.open.reset(rect);
+        }
+        let Some(b) = overlap(block, rect) else {
+            return;
+        };
+        let w = bmp.width as usize;
+        if b.2 > bmp.width || b.3 > bmp.height || bmp.pixels.len() < w * bmp.height as usize * 4 {
+            return;
+        }
+        let rw = (rect.2 - rect.0) as usize;
+        for y in b.1..b.3 {
+            let row = &bmp.pixels
+                [(y as usize * w + b.0 as usize) * 4..(y as usize * w + b.2 as usize) * 4];
+            let base = (y - rect.1) as usize * rw + (b.0 - rect.0) as usize;
+            for (k, px) in row.as_chunks::<4>().0.iter().enumerate() {
+                let i = base + k;
+                let bit = 1u64 << (i % 64);
+                if px[3] == 0 {
+                    s.open.bits[i / 64] |= bit;
+                } else {
+                    s.open.bits[i / 64] &= !bit;
+                }
+            }
+        }
+    }
+
+    /// The layer whose shown slot holds device px `(x, y)`, when the last frames drew nothing
+    /// of the toolkit's there ([`note_open`](Self::note_open)): a press there is the content's.
+    /// Of slots that overlap, the one above (made later) answers, or nothing when the toolkit
+    /// drew over it there. Answers the slot's shown place too (not cut to the window).
+    pub(super) fn open_layer_at(&self, x: i64, y: i64) -> Option<(LayerId, WideRect)> {
+        let (Ok(x), Ok(y)) = (u32::try_from(x), u32::try_from(y)) else {
+            return None;
+        };
+        let s = self.slots.iter().rev().find(|s| {
+            s.shown
+                .and_then(|p| cut(p.rect, self.size))
+                .is_some_and(|r| x >= r.0 && y >= r.1 && x < r.2 && y < r.3)
+        })?;
+        let shown = s.shown?;
+        let rect = cut(shown.rect, self.size)?;
+        (s.open.rect == rect && s.open.at(x, y)).then_some((s.id, shown.rect))
     }
 }
 
@@ -716,6 +866,13 @@ pub(super) fn logical(r: WideRect, scale: f32) -> crate::gfx::Rect {
 #[cfg(any(windows, target_os = "macos"))]
 pub(super) fn for_config(on: bool, software: bool) -> Option<Layers> {
     on.then(|| Layers::new(software))
+}
+
+/// Linux: the layers of a window made with `on`, whose content wakes the host with the waker
+/// `wake` makes. Nothing is made, the waker included, for a window without layers.
+#[cfg(target_os = "linux")]
+pub(super) fn for_config_pixels(on: bool, wake: impl FnOnce() -> pixels::Waker) -> Option<Layers> {
+    on.then(|| Layers::new(wake()))
 }
 
 /// Makes `p`, a painter the host made for a frame or a damaged piece of one, layered

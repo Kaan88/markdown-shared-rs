@@ -31,6 +31,7 @@ crates/mdshared-ui/examples/layers/content.rs
 crates/mdshared-ui/examples/layers/web.rs
 crates/mdshared-ui/examples/layers_appkit/platform.rs
 crates/mdshared-ui/examples/layers_off.rs
+crates/mdshared-ui/examples/layers_webkit/src/input.rs
 crates/mdshared-ui/examples/text_sheet/directwrite.rs
 crates/mdshared-ui/examples/webview_child/platform.rs
 crates/mdshared-ui/examples/webview_child_appkit/platform.rs
