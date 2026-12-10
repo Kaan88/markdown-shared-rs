@@ -51,7 +51,7 @@
 //! where a slot is clear and stays clear) and commits, all in one composition change. A frame
 //! that changes nothing a layer shows makes no system call for the layers. The
 //! window's own pixels and the composition change are two paths to the screen: measured, they
-//! land in the same composed picture in all but about one frame in two thousand while a slot
+//! land in the same composed picture in all but about one frame in eight hundred while a slot
 //! scrolls (see `docs/features/j1-layers-core.md`). A frame drawn at a new size (a live resize)
 //! is different: there the two paths fall apart more often, so for such a frame the front
 //! surface carries the whole frame, slots keyed out, and the window's own pixels are covered

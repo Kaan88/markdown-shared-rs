@@ -962,8 +962,10 @@ impl<'a> Painter<'a> {
             return;
         }
         let rad = rad
-            .min((x1 - x0) as f32 / 2.0)
-            .min((y1 - y0) as f32 / 2.0)
+            // each side measured as floats: a rectangle spanning most of the i32 range (a
+            // nonsense slot) would overflow the integer subtraction; real sides are exact
+            .min((x1 as f32 - x0 as f32) / 2.0)
+            .min((y1 as f32 - y0 as f32) / 2.0)
             .max(0.0);
         let band = rad.ceil() as i32;
         for y in y0.max(self.clip.1)..y1.min(self.clip.3) {

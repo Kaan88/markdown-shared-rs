@@ -122,8 +122,8 @@ A WebView2 in composition mode still makes one child window of the host's window
 - `Cx::register_focus_child` registers such a window for its focus alone. The host's
   child-focus bookkeeping (`host/child_focus.rs`, unchanged) then reports
   `Event::ChildFocus(Some(id))` instead of `Focus(false)` with the modifier reset and
-  `PressLost`. The window is kept in a list of its own that nothing but the three focus
-  functions reads, so no placement, visibility, cover, reveal or capture code can see it, and
+  `PressLost`. The window is kept in a list of its own that nothing but the focus and
+  registration bookkeeping reads, so no placement, visibility, cover, reveal or capture code can see it, and
   `register_child`'s users are not affected: with the list empty each of those functions does
   what it did.
 - With `Config::layers`, a press that lands on a shown slot's open ground (the frame's pixel
