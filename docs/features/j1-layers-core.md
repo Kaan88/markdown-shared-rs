@@ -96,9 +96,22 @@ impl<M> Cx<'_, M> {
     pub fn commit_layers(&mut self) -> Result<(), LayerError>;
     pub fn rebuild_layers(&mut self) -> Result<(), LayerError>;
     pub fn last_layer_frame(&self) -> Option<LayerFrame>;
+    // added by feat/layers-win-fixes (see "Resize in step, and four more calls" below):
+    pub fn hold_layers(&mut self, until: Instant) -> Result<(), LayerError>;
+    pub fn release_layers(&mut self) -> Result<bool, LayerError>;
+    pub fn layers_held(&self) -> bool;
+    pub fn layer_capabilities(&self) -> LayerCapabilities;
+    pub fn layer_at(&self, x: f32, y: f32) -> Option<(LayerId, f32, f32)>;      // slot alone
+    pub fn layer_open_at(&self, x: f32, y: f32) -> Option<(LayerId, f32, f32)>; // frame's alpha
+    pub fn place_layer_rounded(&mut self, p: &mut Painter, layer: LayerId, slot: Rect,
+        ground: Rgb, radius: f32) -> Result<(), LayerError>;
     // feature `host` alone:
     pub fn register_focus_child(&mut self, child: RawWindowHandle) -> Result<ChildId, ChildError>;
+    pub fn set_raw_cursor(&mut self, cursor: *mut c_void) -> bool;   // feat/layers-win-fixes
 }
+#[non_exhaustive] pub struct LayerCapabilities { pub embedding: bool, pub pixels: bool,
+    pub system: bool, pub rounded_clip: bool, pub front: bool, pub hold: bool }
+// LayerFrame gained `pub held: bool` (the struct is #[non_exhaustive]).
 pub struct LayerId(/* private */);
 #[non_exhaustive] pub struct LayerTarget { pub visual: *mut c_void, pub device: *mut c_void,
                                            pub generation: u64, pub software: bool }
@@ -301,6 +314,241 @@ the slot would otherwise draw the old shadow next to the new one from an earlier
   would reach the window with an alpha below 255, which a window with a backdrop shows as
   light added to the backdrop. Not run with a backdrop on screen; the refusal is read, not
   driven by a test (`Cx` needs a window).
+
+## Resize in step, and four more calls (feat/layers-win-fixes)
+
+What mdmail's reader (`feat/reader-layers`, `src/ui/webview/win_layer.rs`) needed of the
+layers after it moved its WebView2 pages onto them. All of it is additive: nothing public was
+renamed or removed, and a window that calls none of it does what it did (`set_cursor` now ends
+a raw cursor, which only a window that sets one can see; under "Raw cursor").
+
+### S3: the page's edge and the window's pixels in a live resize
+
+**What mdmail saw.** Its check S3 (`tools/flicker/layers_check.py`): the page painted magenta,
+the window resized in 49 steps of 9 x 5 px 16 ms apart; in 60 of 130 composed pictures the
+page's right edge was a step away from the window's own pixels (`s3-short-42.png`: the slot's
+dark ground in a 9 px strip at the page's right edge), though the host committed the whole
+frame on 48 of 49 steps.
+
+**How it was measured here.** A new mode of the example, `layers webresize`
+(`examples/layers/webresize.rs`): a WebView2 page painted magenta in a slot whose right and
+bottom edges follow the window's, a green bar drawn in the window's own pixels 8 px right of
+the slot, the window resized from a timer in mdmail's steps (24 down, 24 back, twice) without
+waiting for anything, every picture Windows.Graphics.Capture delivers of the window read. Each
+picture's page edge and bar are compared with each other and with where the picture's own
+width puts them, so a mismatch says which side was late. `--bounds` picks when the page is
+given its size (`put_Bounds`).
+
+**The cause.** Not the host's two paths: in every mismatched picture the window's own pixels
+(the front surface's whole frame) were of the picture's size and the page was a step behind
+(the class "page late"); "window's pixels late" came up once in some thousand pictures over
+all the runs. And not the moment `put_Bounds` is called: the page paints its new size in its
+own process one or more composed pictures later, whenever it gets there, so it lags its slot's
+clip whichever moment is chosen. While the slot shrinks the slot's clip hides the lag (the
+page is cut at the new edge); while it grows, the strip between the page's old edge and the
+slot's new one shows the slot's ground. "One step ahead" in mdmail's report is this lag read
+from the other side: the toolbar and the slot's clip moved with the frame, the page did not.
+Delaying the host's commit by a fixed time did not help reliably (sleeping on the loop's
+thread stops WebView2's own work there too); committing when the page says it painted did.
+
+**The fix: hold the frame until the content has painted.** `Cx::hold_layers(until)` during a
+draw keeps that frame's composition change (moves, clips, the front surface) set but
+uncommitted until `Cx::release_layers()`, `Cx::commit_layers()` or `until`; the window's own
+pixels are presented as always, and while a frame is held the host draws no other (damage
+waits; `about_to_wait` neither asks for a redraw nor draws, and commits at `until` by itself).
+A held frame that drew the whole window carries the whole front surface, at a new size or not,
+so the window's own pixels of the held frame stay under the last committed front surface while
+it waits. The application gives the content its larger size in the same draw and releases when
+the content says it has painted at that size; a side that shrinks is given to the content only
+after the commit, so the page is never narrower or shorter than its slot's clip in any composed
+picture. `LayerFrame::held` and `Cx::layers_held` say when a frame is held.
+
+The page's word: its `resize` event, then the third `requestAnimationFrame` after it, posts the
+size (`chrome.webview.postMessage`). The second was measured to come a little too soon now and
+then (3 mismatched pictures of 415 against 0 of 487 with 15 ms more, and 0 of 466 with the
+third); the first, about 5 to 11 ms before the page's picture reached the screen.
+
+On the branch's final tree (2026-12-10, one Windows 11 machine, the window in the background,
+96 steps a run, `RESULT` lines of the example):
+
+| `webresize --bounds ...` | mismatched composed pictures, per run |
+|---|---|
+| `presented`: `put_Bounds` in `App::presented`, after the commit (mdmail's way today), 16 ms steps | 14 of 77, 13 of 76, 18 of 76 (page late 13, 12, 16; worst 9, 9, 18 px) |
+| `draw`: `put_Bounds` in the draw, before the commit, 16 ms steps | 9 of 76, 13 of 76 (page late 5 and 5, window's pixels late 4 and 8) |
+| **`hold`: the fix, 16 ms steps** | **0 of 77, 78, 77, 78, 78, 79** (six runs; 39 to 41 holds a run, every one released by the page); one more run, the first after a build: 6 of 79, see below |
+| `presented`, 60 ms steps | 2 of 129 (page late) |
+| **`hold`, 60 ms steps** | **0 of 166** (48 holds, all released by the page) |
+
+A fast resize shows fewer steps with `hold` (87 to 89 frames for 96 steps at 16 ms), each in
+step: the steps that came while a frame was held go into the next frame. In the previous
+builder's runs on an earlier build a hold lasted 14 to 19 ms at the median, 20 to 22 at p95,
+24.4 at most, with the machine loaded by other builds.
+
+The one `hold` run with mismatches was the first run after a build: the page answered three
+of 24 holds later than the 100 ms limit, so the host committed without it, and while each of
+those frames was held the window had grown on and its own pixels had not been drawn (the
+class "other": both the window's pixels and the page behind the picture's size, worst 108 px;
+`layers-webresize-hold-other-68.png` shows the slot's ground beside the page and the bar
+twice, the front surface's and the window's own). That is the price of holding: while the
+content does not answer, the window's own frame waits too, at most until the limit. mdmail
+should keep the limit short (100 ms or less) and not hold while a page is still loading.
+
+**How mdmail uses it** (`LayerWeb::put` and `LayerWeb::presented` in
+`src/ui/webview/win_layer.rs`, which today keep a grown or shrunk size in `pending` for
+`presented`; the shell page's script; the `ipc` hook its `WebMessageReceived` handler calls;
+`Sizing::next` in `examples/layers/webresize.rs` is the rule, with tests):
+
+1. In `put`, after `place_layer` (or `place_layer_rounded`), in place of the line that sets
+   `pending` for a visible page, with `d` the slot's device
+   rectangle and `b` the page's bounds as last given: `w = max(d.w, b.w)`, `h = max(d.h,
+   b.h)`. If the page grows on either side or moves (`w > b.w || h > b.h` or a new top-left),
+   call `put_Bounds(d.left, d.top, d.left + w, d.top + h)` now, remember `waiting = (w, h)`
+   and call `cx.hold_layers(cx.now() + Duration::from_millis(100))`. If `(w, h) != (d.w, d.h)`
+   (a side shrank) keep `later = d`.
+2. In `App::presented` (mdmail's `layers_presented`, which calls each page's `presented`;
+   hand it `cx.layers_held()`): if not held, the frame was committed: `put_Bounds(later)` if
+   there is one, and forget `waiting`.
+3. In the shell page (the document the message is shown in, not the message's own HTML):
+   `addEventListener('resize', () => { const r = devicePixelRatio, w = Math.round(innerWidth
+   * r), h = Math.round(innerHeight * r); requestAnimationFrame(() => requestAnimationFrame(()
+   => requestAnimationFrame(() => window.ipc.postMessage(JSON.stringify({sized: [w, h]}))))) })`.
+   With raw-pixel bounds and the rasterization scale set, `innerWidth` is in CSS px; times
+   `devicePixelRatio` it is the bounds' width in device px (allow one pixel either way for the
+   rounding).
+4. When `sized` equals `waiting`: `cx.release_layers()`, then `put_Bounds(later)` if there is
+   one. A `sized` for an older size is ignored; the host commits at the 100 ms limit if the
+   word never comes.
+
+Only the growing case is held. The conversation's card pages follow the same rule each, and a
+frame holds once however many pages ask (the earlier instant counts). A slot that grows at an
+unchanged window size (the reader pane's splitter) holds the same way; ask for
+`request_redraw_all` while dragging if the first frame's window pixels must not show early.
+
+**Limits.** The window's own pixels are not held: the first held frame after a frame whose
+front surface carried only the slots shows them at once (a live resize's second and later
+frames are covered). Nothing proves the page's word comes after its picture reached the screen
+on every machine; the third animation frame was enough on this one. Not tried: a live resize
+by the window's border (the system's sizing loop), several pages holding at once, a DPI change.
+
+### `Cx::layer_capabilities`
+
+`LayerCapabilities { embedding, pixels, system, rounded_clip, front, hold }`,
+`#[non_exhaustive]`, `Default` all false. The first three are pull request 355's (Linux
+layers, `feat/layers-linux`) field for field, with the same meaning: `embedding` is true in a
+window made with `Config::layers` on a system with layers (Windows here; Linux there), whatever
+the state of the graphics devices (a layer can still fail to be made: `create_layer` says so);
+`pixels` is Linux's route (false on Windows); `system` is the system compositor's route (true
+on Windows). The other three are this branch's: `rounded_clip` (`place_layer_rounded` cuts the
+content itself), `front` (the toolkit's pixels show above the content; wherever `embedding`
+is), `hold` (`hold_layers` holds). Off Windows everything is false on this branch. mdmail: at
+start, `if !cx.layer_capabilities().embedding` take the windowed path (today's `give_up`),
+and use `rounded_clip` to decide whether the cards' pages get `place_layer_rounded`.
+
+### `Cx::layer_at` and `Cx::layer_open_at`
+
+`layer_at(x, y) -> Option<(LayerId, f32, f32)>` is pull request 355's call, the same signature
+and meaning: the top-most layer whose slot, as the application last placed it, holds the
+logical point, and the point from the slot's top-left corner in logical px. The slot alone
+decides; what the toolkit drew over it is the application's to know. Its model
+(`Slots::at`, `Books::at`) is the same text as there.
+
+`layer_open_at(x, y)`, same answer, lets the last frame's pixels decide as well: the layer whose
+shown slot holds the point where the frames drew nothing of the toolkit's (the frame's alpha 0
+there, the rule the host's own press routing uses). The host keeps, for each shown slot, one
+bit a pixel of where the frame was open, written from the blocks it keys for the front surface
+anyway (so a frame that changes nothing a layer shows costs nothing); a slot that moved and was
+not drawn at its new place answers nothing until it is. A menu's shadow or a scrim over the
+page counts as drawn. Of overlapping slots the later answers. Windows only (`None` elsewhere,
+including Linux after pull request 355, until its pixel route keeps the same bits). mdmail: in
+`page_at` (`src/ui/window/layers.rs`), replace `self.rx.layer_cover.covers_point(x, y)` and the
+`shown_pages()` search with `cx.layer_open_at(x, y)` mapped back to the page that owns the
+`LayerId`; `record_layer_cover` and `overlay_cover` can then go. The local point it answers is
+what `send_page` computes today (logical; times the scale for `SendMouseInput`).
+
+### `Cx::place_layer_rounded`
+
+`place_layer_rounded(p, id, slot, ground, radius)`: the ground fills the rounded slot only,
+what was drawn in the corners outside the curve stays the toolkit's (shown above the content),
+the curve's pixels carry what lies outside at the share outside, and the content is cut by a
+DirectComposition rectangle clip with the same radii, its edge hard (the front surface carries
+the blended edge). The radius is held to half the shorter side; 0, under a device pixel or not
+a number is `place_layer`'s square slot, pixel for pixel. The curve's cover is checked against
+a 16 x 16 sampling of each pixel (within 0.12). Seen in `layers demo --shots --rounded` by the
+agent (not a person): both slots' corners round, the page's blue header and the swap chain cut
+to the curve, one or two blended pixels a row on the curve. mdmail: the conversation cards'
+pages, if their cards have rounded corners: `place_layer_rounded(p, id, slot, ground,
+card_radius)` instead of `place_layer`.
+
+### Raw cursor
+
+`Cx::set_raw_cursor(hcursor)` (feature `host`, Windows; false elsewhere): shows a native
+cursor handle over the client area until the next `set_cursor` or `set_raw_cursor(null)`; the
+host's resize cursors on the edge band show over it. winit sets its own cursor at every
+`WM_SETCURSOR`, so a procedure put in front of the window's own the first time a raw cursor is
+set (`platform/raw_cursor.rs`, `SetWindowLongPtrW` as `snap.rs` does) answers `WM_SETCURSOR`
+over the client area while one is in force, and passes everything else on. The handle stays the
+caller's. The one change to existing behaviour: `set_cursor` ends a raw cursor (a thread-local
+lookup when there is none). mdmail: in the `CursorChanged` handler, read
+`ICoreWebView2CompositionController::Cursor()` (the `HCURSOR`) beside `SystemCursorId`, and keep
+`Some(hcursor)` when `layer_input::cursor_for(id)` has no `Cursor` for it (a page's
+`cursor: url(...)`, where the id is not a system one); WebView2 owns the handle, so read it again
+at every `CursorChanged`. Where `page_pointer` and `page_cursor_changed` call
+`cx.set_cursor(w.page_cursor())`, call a helper that does `set_cursor` and then, when a raw
+handle is kept, `cx.set_raw_cursor(h)`; the order matters, since `set_cursor` ends a raw
+cursor, and that is also what ends it when the pointer leaves the page for the window's own
+pixels.
+
+Nothing changes for an application that never calls `set_raw_cursor`: `set_cursor` then costs
+one thread-local lookup in an empty list and does nothing more, no procedure is put in front of
+the window's own, and the host's pointer path likewise looks up and finds nothing. The one
+change in what `set_cursor` does is for an application that does call `set_raw_cursor`: it
+ends the raw cursor.
+
+### Accessibility: hosting WebView2's UIA provider (research, not built)
+
+The question: can the toolkit's AccessKit adapter put WebView2's
+`ICoreWebView2CompositionController2::AutomationProvider` into the window's UI Automation tree
+as a child of a node, so a screen reader reads the page while it is a layer?
+
+- **What WebView2 gives.** The reference says only that the object "implements
+  IRawElementProviderSimple". In visual hosting the host has to make it reachable: UIA finds a
+  child only through the parent fragment's `Navigate(FirstChild/LastChild)`, a hit through the
+  fragment root's `ElementProviderFromPoint`, the focus through `GetFocus`, and an embedded
+  root through `GetEmbeddedFragmentRoots`.
+- **What AccessKit has.** `accesskit` 0.25 and `accesskit_windows` 0.35 (the versions pinned
+  here; read in its `src/node.rs`): every one of those calls answers only nodes of AccessKit's own tree
+  (`PlatformNode::Navigate` and `ElementProviderFromPoint` go through
+  `context.get_or_create_platform_node`, `GetEmbeddedFragmentRoots` answers null). The new
+  `TreeId` subtrees graft AccessKit trees, not foreign providers. There is no hook for a
+  provider from outside, so this is not a toolkit change alone and not small.
+- **Plan.** (1) In `accesskit_windows` (a fork with a `[patch]`, as `docs/patches/` does for
+  winit and softbuffer, and an upstream pull request): an adapter call that ties a node to a
+  foreign `IRawElementProviderSimple`, e.g. `Adapter::set_foreign_child(node_id, provider)`.
+  For that node `Navigate(FirstChild/LastChild)` answers the provider (cast to
+  `IRawElementProviderFragment`), the provider's own `Navigate(Parent)` is left to WebView2
+  (to be observed: it should name the host's window), `ElementProviderFromPoint` inside the
+  node's bounds answers the provider's own `ElementProviderFromPoint` when it is a fragment
+  root, `GetFocus` hands over to the provider's `GetFocus` when AccessKit's focus is that node,
+  and `GetEmbeddedFragmentRoots` of the node lists the provider. (2) In the toolkit, behind
+  `layers` and `a11y`: `Cx::set_layer_accessible(layer, provider: *mut c_void)`, and the node
+  the application gives for the slot (role `WebView` or `Pane`, bounds of the slot) carries it
+  to the adapter. (3) A test that walks the tree with `IUIAutomation` (`ElementFromHandle`,
+  `TreeWalker`) on Windows CI down into a page's heading, plus a person with Narrator and NVDA.
+  Until then mdmail keeps what it does: pages are windowed while a screen reader runs.
+
+**What was run** (2026-12-10, one Windows 11 machine): the lib tests of `host::` with every
+feature CI uses (the hold's books against a recording system: held, released, due, the earlier
+instant, dropped with a frame that did nothing, a failed release; the rounded slot's cover
+against a 16 x 16 sampling, its pixels, a radius of 0 pixel for pixel the square slot, the
+DirectComposition clip only on a move or a new radius; `open_layer_at` against `open_at` at
+every pixel, `at` against the plain overlap test; the capabilities; the raw cursor against a
+real window of the test's own: `WM_SETCURSOR` answered over the client area only, standing
+aside, cleared, the entry gone with the window); `webresize` as in the table above;
+`layers demo --shots --rounded`, looked at by the agent (both slots' corners round, the
+page's blue header cut to the curve, under the menu, light and dark). Not run: a border drag
+(the system's sizing loop) with a hold, several pages holding at once, a DPI change during a
+hold; `set_raw_cursor` with a real WebView2 custom cursor (only the procedure, with a system
+cursor handle). Nothing of it was seen by a person.
 
 ## Numbers
 
