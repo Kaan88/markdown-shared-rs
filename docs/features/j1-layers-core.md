@@ -391,7 +391,30 @@ class "other": both the window's pixels and the page behind the picture's size, 
 `layers-webresize-hold-other-68.png` shows the slot's ground beside the page and the bar
 twice, the front surface's and the window's own). That is the price of holding: while the
 content does not answer, the window's own frame waits too, at most until the limit. mdmail
-should keep the limit short (100 ms or less) and not hold while a page is still loading.
+should keep the limit short (100 ms or less) and not hold while a page is still loading. The
+host holds any `until` to at most `host::layers::MAX_HOLD` (500 ms) after the draw: the page is
+another process, and the window waits with it.
+
+**A border drag (review round 1).** The hold's time limit was first kept only by the loop's
+own deadline (`ControlFlow::WaitUntil`, committed in `about_to_wait`). Inside the system's
+sizing loop (a person dragging the border) winit calls no `about_to_wait` while the pointer is
+still, so a held frame whose page never answered stayed uncommitted, and the window undrawn at
+its new size, until the pointer moved again. `webresize --drag --silent` shows it: a real drag
+(`SendInput` from a thread of its own: press on the right edge band, 24 steps of 9 px 16 ms
+apart, then the pointer held still for 1.5 s, button down), the page never saying it painted.
+Before the fix, in both runs whose press landed, the window was left drawn at an earlier size
+through the whole stillness (the last picture 22 ms and 746 ms into it: the bar 55 and 207 px
+short of where the picture's width puts it, and no picture after). The fix: after a held frame
+the host also sets a system timer for its instant (`platform/hold_timer.rs`: `SetTimer` with a
+timer procedure, which every message loop of the thread dispatches, modal ones included); its
+procedure sends the host's loop a message, and the host commits the frame there and asks for
+the frame that waited. A timer that comes a little early is set again for what is left (one
+run did stop before that was added). A redraw the system asks for during a hold that is due
+commits it too. After: in 4 of 4 runs the last picture of the stillness is in step (167 to
+201 ms into it: the limit, then the frame drawn and held again, then its limit). With a page
+that answers, `--drag` gave 5 mismatched pictures of 29 (the window's own pixels and the page
+both a step behind the size the system gave, while a frame waits) against 16 of 26 with
+`presented` (page late, worst 135 px). Run with the machine loaded by other builds.
 
 **How mdmail uses it** (`LayerWeb::put` and `LayerWeb::presented` in
 `src/ui/webview/win_layer.rs`, which today keep a grown or shrunk size in `pending` for
@@ -407,7 +430,9 @@ should keep the limit short (100 ms or less) and not hold while a page is still 
    (a side shrank) keep `later = d`.
 2. In `App::presented` (mdmail's `layers_presented`, which calls each page's `presented`;
    hand it `cx.layers_held()`): if not held, the frame was committed: `put_Bounds(later)` if
-   there is one, and forget `waiting`.
+   there is one, and forget `waiting`. Check `layers_held()` on a repeat too
+   (`Presented::repeat`): a system expose during a hold presents the old pixels again and calls
+   `presented` while the frame is still held.
 3. In the shell page (the document the message is shown in, not the message's own HTML):
    `addEventListener('resize', () => { const r = devicePixelRatio, w = Math.round(innerWidth
    * r), h = Math.round(innerHeight * r); requestAnimationFrame(() => requestAnimationFrame(()
@@ -423,12 +448,15 @@ Only the growing case is held. The conversation's card pages follow the same rul
 frame holds once however many pages ask (the earlier instant counts). A slot that grows at an
 unchanged window size (the reader pane's splitter) holds the same way; ask for
 `request_redraw_all` while dragging if the first frame's window pixels must not show early.
+`commit_layers` and `remove_layer` commit what is held: attaching new content (which needs a
+commit) during a hold ends the hold there.
 
 **Limits.** The window's own pixels are not held: the first held frame after a frame whose
 front surface carried only the slots shows them at once (a live resize's second and later
 frames are covered). Nothing proves the page's word comes after its picture reached the screen
-on every machine; the third animation frame was enough on this one. Not tried: a live resize
-by the window's border (the system's sizing loop), several pages holding at once, a DPI change.
+on every machine; the third animation frame was enough on this one. While a frame is held the
+window's own frame waits too (nothing else is drawn), at most until the limit. Not tried:
+several pages holding at once, a DPI change.
 
 ### `Cx::layer_capabilities`
 
@@ -465,6 +493,12 @@ including Linux after pull request 355, until its pixel route keeps the same bit
 `LayerId`; `record_layer_cover` and `overlay_cover` can then go. The local point it answers is
 what `send_page` computes today (logical; times the scale for `SendMouseInput`).
 
+What the bits cost: each block the host keys for the front surface is noted a word (64
+pixels) at a time per row, beside the keying. On a whole-frame upload of a 2360 x 1280 slot
+(the ignored test `note_open_cost`, release, machine loaded): 1.74 ms against keying's 2.07;
+bit by bit, before review round 1, it was 4.06 against 2.35. A frame that uploads only the
+changed overlap notes only that. The bits are kept whether or not the application asks.
+
 ### `Cx::place_layer_rounded`
 
 `place_layer_rounded(p, id, slot, ground, radius)`: the ground fills the rounded slot only,
@@ -493,10 +527,12 @@ lookup when there is none). mdmail: in the `CursorChanged` handler, read
 `Some(hcursor)` when `layer_input::cursor_for(id)` has no `Cursor` for it (a page's
 `cursor: url(...)`, where the id is not a system one); WebView2 owns the handle, so read it again
 at every `CursorChanged`. Where `page_pointer` and `page_cursor_changed` call
-`cx.set_cursor(w.page_cursor())`, call a helper that does `set_cursor` and then, when a raw
-handle is kept, `cx.set_raw_cursor(h)`; the order matters, since `set_cursor` ends a raw
-cursor, and that is also what ends it when the pointer leaves the page for the window's own
-pixels.
+`cx.set_cursor(w.page_cursor())`, call a helper that does one or the other, never both:
+`cx.set_raw_cursor(h)` when a raw handle is kept, else `cx.set_cursor(w.page_cursor())`.
+Calling both would show the toolkit's cursor and then the raw one on every move (two
+`SetCursor`s, a flicker); a raw cursor set again with the same handle does nothing. The
+window's own `set_cursor`, when the pointer leaves the page for the window's pixels, is what
+ends the raw cursor.
 
 Nothing changes for an application that never calls `set_raw_cursor`: `set_cursor` then costs
 one thread-local lookup in an empty list and does nothing more, no procedure is put in front of
@@ -543,11 +579,14 @@ against a 16 x 16 sampling, its pixels, a radius of 0 pixel for pixel the square
 DirectComposition clip only on a move or a new radius; `open_layer_at` against `open_at` at
 every pixel, `at` against the plain overlap test; the capabilities; the raw cursor against a
 real window of the test's own: `WM_SETCURSOR` answered over the client area only, standing
-aside, cleared, the entry gone with the window); `webresize` as in the table above;
+aside, cleared, the entry gone with the window; the hold timer against a real window: one
+wake, the second arming replacing the first; the word-at-a-time bits against bit by bit on
+pseudo-random rows; the rounded slot's corners-only curve against every pixel's cover; the
+hold's limit; a remove during a hold); `webresize` as in the table above and `--drag` as under
+"A border drag";
 `layers demo --shots --rounded`, looked at by the agent (both slots' corners round, the
-page's blue header cut to the curve, under the menu, light and dark). Not run: a border drag
-(the system's sizing loop) with a hold, several pages holding at once, a DPI change during a
-hold; `set_raw_cursor` with a real WebView2 custom cursor (only the procedure, with a system
+page's blue header cut to the curve, under the menu, light and dark). Not run: several pages
+holding at once, a DPI change during a hold; `set_raw_cursor` with a real WebView2 custom cursor (only the procedure, with a system
 cursor handle). Nothing of it was seen by a person.
 
 ## Numbers
