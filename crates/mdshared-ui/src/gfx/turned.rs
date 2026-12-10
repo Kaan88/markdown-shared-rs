@@ -96,6 +96,7 @@ impl Painter<'_> {
         if xa >= xb {
             return;
         }
+        let ink = self.ink_over_chrome || self.layered();
         for (row, cover) in mask.data.chunks_exact(mask.width).enumerate() {
             let y = y0 + row as i32;
             if y < self.clip.1 || y >= self.clip.3 {
@@ -105,7 +106,7 @@ impl Painter<'_> {
             let dst = &mut self.bmp.pixels[o..o + (xb - xa) as usize * 4];
             let cover = &cover[(xa - x0) as usize..(xb - x0) as usize];
             for (d, &a) in dst.as_chunks_mut::<4>().0.iter_mut().zip(cover) {
-                if self.ink_over_chrome && d[3] < 255 && d[3] != crate::frost::MARK {
+                if ink && d[3] < 255 && d[3] != crate::frost::MARK {
                     // A premultiplied translucent pixel (an over-chrome fill): one coverage for
                     // all channels, the alpha rises with it.
                     let mut px = *d;

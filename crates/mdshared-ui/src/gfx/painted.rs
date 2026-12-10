@@ -175,24 +175,19 @@ fn blend_pixel(d: &mut [u8], px: [f32; 4], cover: f32) {
     }
 }
 
-/// After [`blend_pixel`] at device px `(x, y)`: a picture pixel that covered the destination
-/// completely (`covered` is its alpha times its cover) inside a composition layer's slot is the
-/// toolkit's own opaque pixel there, so the slot's mark comes off it, as it does under an
-/// opaque fill. A pixel covered in part keeps the mark and is keyed like any blended drawing.
-/// Outside the slots, and in a window without layers (no slots), nothing is written.
+/// After [`blend_pixel`] in a layered painter ([`Painter::layered`]): the pixel's alpha raised
+/// by what the picture pixel covered of it (`covered`, its alpha times its cover, 0 to 1). A
+/// pixel covered completely is the toolkit's own (255).
 #[cfg(feature = "layers")]
 #[inline]
-fn own_in_slot(d: &mut [u8; 4], covered: f32, slots: &[(i32, i32, i32, i32)], x: i32, y: i32) {
+fn raise(d: &mut [u8; 4], covered: f32) {
     // What is kept of the destination no longer changes a byte.
     const ALL: f32 = 1.0 - 1.0 / 510.0;
-    if d[3] == crate::frost::MARK
-        && covered >= ALL
-        && slots
-            .iter()
-            .any(|s| x >= s.0 && x < s.2 && y >= s.1 && y < s.3)
-    {
-        d[3] = 255;
-    }
+    d[3] = if covered >= ALL && d[3] != crate::frost::MARK {
+        255
+    } else {
+        super::over_alpha(d[3], (covered.clamp(0.0, 1.0) * 256.0 + 0.5) as u32)
+    };
 }
 
 /// A picture squeezed to `w` by `h` device pixels, as straight RGBA with the rounded corners
@@ -282,7 +277,7 @@ impl Painter<'_> {
             .max(0.0);
         let vis_w = scaled.vis_w;
         #[cfg(feature = "layers")]
-        let slots = &self.layer_slots;
+        let layered = self.layered();
         for r in 0..scaled.rows.cells.len() {
             let y = vy0 + r as i32;
             let o = (y as usize * self.bmp.width as usize + vx0 as usize) * 4;
@@ -292,7 +287,9 @@ impl Painter<'_> {
                 let cover = alpha * corner_cover(vx0 + i as i32, y, (x0, y0, x1, y1), rad);
                 blend_pixel(d, px, cover);
                 #[cfg(feature = "layers")]
-                own_in_slot(d, px[3].min(1.0) * cover, slots, vx0 + i as i32, y);
+                if layered {
+                    raise(d, px[3].min(1.0) * cover);
+                }
             }
         }
     }
@@ -336,7 +333,7 @@ impl Painter<'_> {
             return;
         }
         #[cfg(feature = "layers")]
-        let slots = &self.layer_slots;
+        let layered = self.layered();
         for y in y0..y1 {
             let sy = (y - dy) as usize;
             let s = (sy * w as usize + (x0 - dx) as usize) * 4;
@@ -350,7 +347,9 @@ impl Painter<'_> {
                 let px = [s[0] as f32 * a, s[1] as f32 * a, s[2] as f32 * a, a];
                 blend_pixel(d, px, 1.0);
                 #[cfg(feature = "layers")]
-                own_in_slot(d, a, slots, x0 + i as i32, y);
+                if layered {
+                    raise(d, a);
+                }
             }
         }
     }

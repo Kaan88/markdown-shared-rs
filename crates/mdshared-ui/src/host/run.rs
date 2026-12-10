@@ -1013,6 +1013,8 @@ impl<A: App> Host<A> {
                         scale,
                         presented,
                         |p, anim, timers, region, clip| {
+                            #[cfg(feature = "layers")]
+                            super::layers::layer_painter(p, st.layers.is_some(), key.is_some());
                             let mut cx = Cx {
                                 window,
                                 anim,
@@ -1037,6 +1039,8 @@ impl<A: App> Host<A> {
                     let mut p = Painter::new(bmp, gfx, scale);
                     p.set_frost_key(key);
                     p.clip(damage);
+                    #[cfg(feature = "layers")]
+                    super::layers::layer_painter(&mut p, st.layers.is_some(), key.is_some());
                     let mut cx = Cx {
                         window,
                         anim,

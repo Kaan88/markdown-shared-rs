@@ -14,6 +14,11 @@
 //!
 //! `--control` draws the marker one step behind on purpose: every frame must then be counted
 //! as mismatched, which shows the check sees a one-step lag.
+//!
+//! A run is reported INVALID when no two pictures the capture delivered were closer than one
+//! and a half refresh periods of the window's monitor: with the display asleep (it sleeps
+//! after some minutes without input) the capture comes every second refresh or slower and the
+//! counts are not a measurement of the two paths. Run it with the display awake.
 
 use std::time::{Duration, Instant};
 
@@ -125,6 +130,10 @@ struct Tally {
     whole_frames: usize,
     committed: usize,
     uploaded: u64,
+    /// The capture's time stamp of the last picture read, and the least gap between two
+    /// pictures read one after the other, both in the capture's 100 ns units.
+    last_shot: Option<i64>,
+    least_gap: Option<i64>,
 }
 
 pub struct Sync {
@@ -146,6 +155,17 @@ pub struct Sync {
     rng: u64,
     csv: String,
     rebuilds: usize,
+    /// The refresh period of the window's monitor in milliseconds, when the system says it.
+    refresh_ms: Option<f64>,
+}
+
+/// Whether a run whose capture delivered no two pictures closer than `least_gap_ms` measured
+/// anything, at the refresh period `refresh_ms`: `Some(false)` at one and a half periods or
+/// more (the capture came every second refresh or slower: a display asleep), `None` when
+/// either is unknown.
+fn cadence_valid(least_gap_ms: Option<f64>, refresh_ms: Option<f64>) -> Option<bool> {
+    let (gap, period) = (least_gap_ms?, refresh_ms?);
+    (period > 0.0).then_some(gap < 1.5 * period)
 }
 
 impl Sync {
@@ -166,6 +186,7 @@ impl Sync {
             rng: 0x2545_f491_4f6c_dd1d,
             csv: String::from("frame,shot_time,shot_w,shot_h,ym,yv,xm,xv,expect_x,expect_y\n"),
             rebuilds: 0,
+            refresh_ms: None,
         }
     }
 
@@ -289,6 +310,13 @@ impl Sync {
             };
             let m = marks(&shot);
             self.tally.shots += 1;
+            if let Some(last) = self.tally.last_shot {
+                let gap = shot.time - last;
+                if gap > 0 {
+                    self.tally.least_gap = Some(self.tally.least_gap.map_or(gap, |g| g.min(gap)));
+                }
+            }
+            self.tally.last_shot = Some(shot.time);
             let f = |v: Option<i32>| v.map_or(String::new(), |v| v.to_string());
             self.csv.push_str(&format!(
                 "{},{},{},{},{},{},{},{},{},{}\n",
@@ -393,6 +421,24 @@ impl Sync {
             t.uploaded,
             self.rebuilds,
         );
+        // The capture's time stamps are in 100 ns units.
+        let least_ms = t.least_gap.map(|g| g as f64 / 10_000.0);
+        let show = |v: Option<f64>| v.map_or(String::from("unknown"), |v| format!("{v:.2} ms"));
+        println!(
+            "RESULT {} cadence: least gap between two pictures {} | refresh period {} | {}",
+            self.o.label,
+            show(least_ms),
+            show(self.refresh_ms),
+            match cadence_valid(least_ms, self.refresh_ms) {
+                Some(true) => "valid",
+                Some(false) => {
+                    "INVALID: the capture came every second refresh or slower (the display \
+                     asleep?), so the counts above are not a result; run again with the \
+                     display awake"
+                }
+                None => "not judged (a number is missing)",
+            }
+        );
         if self.o.resize {
             println!(
                 "RESULT {} anchoring: frames with a picture whose marker or content was not at \
@@ -425,6 +471,12 @@ impl App for Sync {
     fn start(&mut self, cx: &mut Cx<'_, ()>) {
         let size = cx.window().inner_size();
         self.base = (size.width as i32, size.height as i32);
+        self.refresh_ms = cx
+            .window()
+            .current_monitor()
+            .and_then(|m| m.refresh_rate_millihertz())
+            .filter(|&mhz| mhz > 0)
+            .map(|mhz| 1.0e6 / f64::from(mhz));
         self.target = self.base;
         let made = cx.create_layer().map_err(|e| e.to_string()).and_then(|id| {
             self.layer = Some(id);
@@ -577,5 +629,25 @@ impl App for Sync {
         }
         self.n += 1;
         self.ask(cx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::cadence_valid;
+
+    #[test]
+    fn a_capture_every_second_refresh_or_slower_makes_the_run_invalid() {
+        let period = Some(1000.0 / 143.0);
+        // One refresh apart, with some jitter: a measurement.
+        assert_eq!(cadence_valid(Some(6.9), period), Some(true));
+        assert_eq!(cadence_valid(Some(10.0), period), Some(true));
+        // Two refreshes apart and more: the display was asleep.
+        assert_eq!(cadence_valid(Some(13.9), period), Some(false));
+        assert_eq!(cadence_valid(Some(33.0), Some(1000.0 / 60.0)), Some(false));
+        // Missing numbers judge nothing.
+        assert_eq!(cadence_valid(None, period), None);
+        assert_eq!(cadence_valid(Some(7.0), None), None);
+        assert_eq!(cadence_valid(Some(7.0), Some(0.0)), None);
     }
 }
