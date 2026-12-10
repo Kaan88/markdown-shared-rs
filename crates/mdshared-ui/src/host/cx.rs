@@ -508,8 +508,17 @@ impl<M: 'static> Cx<'_, M> {
     /// `layers`, `Config::layers`: [`ChildError::Disabled`] otherwise. The window must be a
     /// live direct child on this thread ([`ChildError::InvalidWindow`]) that is not registered
     /// already ([`ChildError::AlreadyRegistered`]). [`unregister_child`](Self::unregister_child)
-    /// ends it; do that before the window is destroyed. Linux and macOS answer
+    /// ends it; do that before the window is destroyed. Linux answers
     /// [`ChildError::Unsupported`].
+    ///
+    /// macOS, with the feature `layers` and `Config::layers`: `child` is an AppKit handle whose
+    /// view is a layer's target ([`LayerTarget::visual`](super::LayerTarget::visual)), and the
+    /// child has the keyboard while the key window's first responder is that view or one inside
+    /// it (the `WKWebView` put there, or its own subviews). Any other view is
+    /// [`ChildError::InvalidWindow`] (a raw pointer to a view the host does not hold carries no
+    /// lifetime). Unregister it before the layer is removed or rebuilt, and register the new
+    /// target after [`Event::LayersRebuilt`](super::Event::LayersRebuilt). Without
+    /// `Config::layers` macOS answers [`ChildError::Unsupported`], as before.
     pub fn register_focus_child(&mut self, child: RawWindowHandle) -> Result<ChildId, ChildError> {
         #[cfg(windows)]
         {
@@ -519,7 +528,29 @@ impl<M: 'static> Cx<'_, M> {
             let also = false;
             self.st.children.register_focus(self.window, child, also)
         }
-        #[cfg(not(windows))]
+        #[cfg(all(target_os = "macos", feature = "layers"))]
+        {
+            use winit::raw_window_handle::RawWindowHandle;
+            // Without layers macOS has nothing to register here, as before.
+            let Some(layers) = self.st.layers.as_ref() else {
+                return Err(ChildError::Unsupported);
+            };
+            // Only a view the host made and holds (a layer's target) is taken: a raw pointer
+            // to any other view carries no lifetime.
+            let RawWindowHandle::AppKit(handle) = child else {
+                return Err(ChildError::InvalidWindow);
+            };
+            let view = layers
+                .target_view(handle.ns_view.as_ptr())
+                .ok_or(ChildError::InvalidWindow)?;
+            let proxy = self.proxy.0.clone();
+            self.st
+                .children
+                .register_focus_view(self.window, &view, move || {
+                    let _ = proxy.send_event(super::Wake::ChildFocus);
+                })
+        }
+        #[cfg(not(any(windows, all(target_os = "macos", feature = "layers"))))]
         {
             let _ = child;
             Err(ChildError::Unsupported)

@@ -1,0 +1,593 @@
+//! Composition layers on macOS (feature `layers`): a `WKWebView` and a plain coloured view
+//! shown in two layers of a host window, under a menu-like box with its shadow and a
+//! translucent scrim that the toolkit draws across them. The macOS counterpart of the Windows
+//! example `layers` (`demo`); see `mdshared_ui::host::layers`.
+//!
+//! `cargo run --release -p mdshared-ui --features host,layers --example layers_appkit` runs a
+//! self-check and ends by itself: the slots' views lie where the slots are, before and after a
+//! move, a resize of the window and a rebuild; a press over the toolkit's box reaches the
+//! toolkit and one on open content reaches the content; the composed window shows the page,
+//! the coloured view, the box (the same colour over a layer as beside it) and the scrim's
+//! darkening; the keyboard going into the page and back is `ChildFocus(Some)` and
+//! `ChildFocus(None)`; a removed layer leaves the window. Each check prints a line that starts
+//! with CHECK, and the last line is `RESULT PASS` or `RESULT FAIL` (exit code 1). Colour checks
+//! need the right to record the screen and say SKIP without it; focus checks need the window
+//! to be the key window and say SKIP when it is not.
+//!
+//! `-- --hold SECONDS [--animate] [--resize] [--shots DIR]` shows the window for that long with
+//! no checks: the coloured slot slides to and fro (`--animate`) and the window grows and
+//! shrinks (`--resize`), for looking at by eye; with `--shots` it writes eight pictures of its
+//! own window to `DIR`, a quarter of a second apart (lines that start with SHOT).
+
+#[cfg(target_os = "macos")]
+#[path = "layers_appkit/platform.rs"]
+mod platform;
+
+#[cfg(not(target_os = "macos"))]
+fn main() {
+    eprintln!("layers_appkit needs macOS; the Windows example is `layers`.");
+}
+
+#[cfg(target_os = "macos")]
+fn main() -> std::process::ExitCode {
+    demo::run()
+}
+
+#[cfg(target_os = "macos")]
+mod demo {
+    use std::cell::Cell;
+    use std::ffi::c_void;
+    use std::process::ExitCode;
+    use std::rc::Rc;
+    use std::time::{Duration, Instant};
+
+    use mdshared_ui::child_window::Id;
+    use mdshared_ui::gfx::{Face, Painter, Rect, Rgb};
+    use mdshared_ui::host::{self, App, Config, Cx, Event, LayerId, Presented};
+    use objc2::rc::Retained;
+    use objc2_app_kit::NSView;
+    use objc2_web_kit::WKWebView;
+    use winit::dpi::LogicalSize;
+    use winit::raw_window_handle::{AppKitWindowHandle, RawWindowHandle};
+
+    use super::platform::{self, Hit};
+
+    const PAGE_RGB: [u8; 3] = [0x38, 0xa4, 0x82];
+    const PAGE: &str = r#"<!doctype html>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  html, body { background: #38a482; margin: 0; height: 100% }
+  body { font: 15px system-ui; color: #fff; padding: 14px; box-sizing: border-box }
+  input { font: inherit; margin-top: 8px }
+</style>
+<h3>A web page in a layer</h3>
+<p>The box and the scrim are the toolkit's, drawn over the page.</p>
+<input placeholder="Type here">"#;
+    /// The plain view's colour, and the slot's ground under it.
+    const PLAIN_RGB: [u8; 3] = [0xc0, 0x38, 0x72];
+    const WINDOW: Rgb = [0xf3, 0xf3, 0xf3];
+    const BOX: Rgb = [0x2b, 0x4c, 0xc8];
+    const INK: Rgb = [0x20, 0x20, 0x20];
+    const FIRST_SIZE: (f64, f64) = (760.0, 480.0);
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Phase {
+        Load,
+        Settle(&'static str),
+        Move(u32),
+        Resize,
+        FocusIn,
+        FocusOut,
+        Rebuild,
+        Remove,
+        Done,
+        Hold,
+    }
+
+    struct Demo {
+        phase: Phase,
+        web_layer: Option<LayerId>,
+        plain_layer: Option<LayerId>,
+        web: Option<Retained<WKWebView>>,
+        plain: Option<Retained<NSView>>,
+        /// Reference squares of the page's and the plain view's colours, outside the layers.
+        swatches: Vec<Retained<NSView>>,
+        focus_id: Option<Id>,
+        shift: f32,
+        size: (f32, f32),
+        checks: Vec<(String, Option<bool>, String)>,
+        hold: Option<(Instant, Duration, bool, bool)>,
+        /// With `--shots DIR`: where hold mode writes pictures of its own window, and how many
+        /// it has written.
+        shots: Option<(std::path::PathBuf, u32)>,
+        outcome: Rc<Cell<Option<bool>>>,
+    }
+
+    impl Demo {
+        fn web_slot(&self) -> Rect {
+            Rect::new(20.0, 60.0, 330.0, self.size.1 - 140.0)
+        }
+
+        fn plain_slot(&self) -> Rect {
+            Rect::new(370.0 + self.shift, 60.0, 300.0, self.size.1 - 140.0)
+        }
+
+        fn menu(&self) -> Rect {
+            Rect::new(250.0, 100.0, 200.0, 120.0)
+        }
+
+        fn scrim(&self) -> Rect {
+            let s = self.plain_slot();
+            Rect::new(s.x, s.y + s.h - 60.0, s.w, 60.0)
+        }
+
+        fn target(&self, cx: &Cx<'_, ()>, layer: Option<LayerId>) -> Option<*mut c_void> {
+            cx.layer_target(layer?).ok().map(|t| t.visual)
+        }
+
+        fn note(&mut self, name: &str, ok: Option<bool>, detail: String) {
+            let word = match ok {
+                Some(true) => "PASS",
+                Some(false) => "FAIL",
+                None => "SKIP",
+            };
+            println!("CHECK {name} {word} {detail}");
+            self.checks.push((name.to_string(), ok, detail));
+        }
+
+        fn after(&self, cx: &mut Cx<'_, ()>, name: &str, ms: u64) {
+            cx.timer_at(name, cx.now() + Duration::from_millis(ms));
+        }
+
+        /// Every check of one state of the window.
+        fn check(&mut self, cx: &mut Cx<'_, ()>, label: &str) {
+            let web_t = self.target(cx, self.web_layer);
+            let plain_t = self.target(cx, self.plain_layer);
+            // The slot views lie where the slots are.
+            for (name, target, slot) in [
+                ("web", web_t, self.web_slot()),
+                ("plain", plain_t, self.plain_slot()),
+            ] {
+                let Some(t) = target else {
+                    continue;
+                };
+                let got = platform::slot_frame(t);
+                let want = (
+                    f64::from(slot.x),
+                    f64::from(slot.y),
+                    f64::from(slot.w),
+                    f64::from(slot.h),
+                );
+                let ok = got.is_some_and(|((x, y, w, h), shown)| {
+                    shown
+                        && (x - want.0).abs() < 0.01
+                        && (y - want.1).abs() < 0.01
+                        && (w - want.2).abs() < 0.01
+                        && (h - want.3).abs() < 0.01
+                });
+                self.note(
+                    &format!("{label}/{name}-frame"),
+                    Some(ok),
+                    format!("view {got:?}, slot {want:?}"),
+                );
+            }
+            // Presses: on the box over the page, on the open page, on the open plain view.
+            let targets: Vec<*mut c_void> = [web_t, plain_t].into_iter().flatten().collect();
+            let menu = self.menu();
+            let over = (f64::from(menu.x) + 50.0, f64::from(menu.y) + 60.0);
+            let web_open = (60.0, f64::from(self.web_slot().y) + 220.0);
+            let plain = self.plain_slot();
+            let plain_open = (f64::from(plain.x) + 200.0, f64::from(plain.y) + 150.0);
+            let window = cx.window();
+            let hits = [
+                ("press-on-box", over, Hit::Toolkit),
+                ("press-on-page", web_open, Hit::Content(0)),
+                ("press-on-plain", plain_open, Hit::Content(1)),
+            ];
+            let results: Vec<_> = hits
+                .iter()
+                .map(|&(n, (x, y), want)| (n, platform::hit(window, x, y, &targets), want))
+                .collect();
+            for (n, got, want) in results {
+                self.note(
+                    &format!("{label}/{n}"),
+                    Some(got == want),
+                    format!("{got:?}, want {want:?}"),
+                );
+            }
+            // Colours, as composed.
+            let gap = (f64::from(menu.x) + 110.0, f64::from(menu.y) + 60.0);
+            let scrim = self.scrim();
+            let scrim_at = (f64::from(scrim.x) + 200.0, f64::from(scrim.y) + 30.0);
+            let read = |(x, y): (f64, f64)| platform::pixel(window, x, y);
+            let (p_over, p_gap, p_web, p_plain, p_scrim) = (
+                read(over),
+                read(gap),
+                read(web_open),
+                read(plain_open),
+                read(scrim_at),
+            );
+            // Where `start` put the swatches (they stay there when the window grows).
+            let (ref_page, ref_plain) = (
+                read((FIRST_SIZE.0 - 52.0, 28.0)),
+                read((FIRST_SIZE.0 - 28.0, 28.0)),
+            );
+            let near = |a: [u8; 3], b: [u8; 3], d: i32| {
+                a.iter()
+                    .zip(b)
+                    .all(|(&x, y)| (i32::from(x) - i32::from(y)).abs() <= d)
+            };
+            let mut colour = |n: &str, got: Option<[u8; 3]>, want: Option<[u8; 3]>, d: i32| {
+                let ok = got.zip(want).map(|(g, w)| near(g, w, d));
+                self.note(
+                    &format!("{label}/{n}"),
+                    ok,
+                    format!("{got:02x?}, want {want:02x?} within {d}"),
+                );
+            };
+            colour("colour-box-over-page-as-beside", p_over, p_gap, 3);
+            // The content as composed in its layer against the same colour shown straight in
+            // the window (the capture goes through the display's profile).
+            colour("colour-open-page", p_web, ref_page, 3);
+            colour("colour-open-plain", p_plain, ref_plain, 3);
+            // Half the plain view's light (the scrim is black at alpha 0.5), to within the
+            // rounding of the two colour conversions.
+            colour(
+                "colour-scrim-over-plain",
+                p_scrim,
+                p_plain.map(|c| c.map(|v| v / 2)),
+                12,
+            );
+        }
+
+        fn finish(&mut self, cx: &mut Cx<'_, ()>) {
+            let failed = self.checks.iter().filter(|c| c.1 == Some(false)).count();
+            let skipped = self.checks.iter().filter(|c| c.1.is_none()).count();
+            println!(
+                "RESULT {} ({} checks, {failed} failed, {skipped} skipped)",
+                if failed == 0 { "PASS" } else { "FAIL" },
+                self.checks.len()
+            );
+            self.outcome.set(Some(failed == 0));
+            self.phase = Phase::Done;
+            cx.exit();
+        }
+
+        fn attach_all(&mut self, cx: &mut Cx<'_, ()>) {
+            if let (Some(web), Some(t)) = (self.web.clone(), self.target(cx, self.web_layer)) {
+                platform::attach(&web, t);
+            }
+            if let (Some(plain), Some(t)) = (self.plain.clone(), self.target(cx, self.plain_layer))
+            {
+                platform::attach(&plain, t);
+            }
+            if let Some(t) = self.target(cx, self.web_layer) {
+                let raw = RawWindowHandle::AppKit(AppKitWindowHandle::new(
+                    std::ptr::NonNull::new(t).expect("a target"),
+                ));
+                match cx.register_focus_child(raw) {
+                    Ok(id) => self.focus_id = Some(id),
+                    Err(e) => self.note("register-focus", Some(false), format!("{e:?}")),
+                }
+            }
+        }
+
+        fn next(&mut self, cx: &mut Cx<'_, ()>) {
+            match self.phase {
+                Phase::Settle("first") => {
+                    self.check(cx, "first");
+                    self.phase = Phase::Move(0);
+                    cx.request_redraw_all();
+                }
+                Phase::Settle("moved") => {
+                    self.check(cx, "moved");
+                    self.phase = Phase::Resize;
+                    let (w, h) = FIRST_SIZE;
+                    let _ = cx
+                        .window()
+                        .request_inner_size(LogicalSize::new(w + 120.0, h + 80.0));
+                    self.after(cx, "resized", 700);
+                }
+                Phase::Settle("resized") => {
+                    self.check(cx, "resized");
+                    self.phase = Phase::FocusIn;
+                    let ok = self.web.as_ref().is_some_and(|w| platform::focus(w));
+                    if !ok || !cx.window().has_focus() {
+                        self.note(
+                            "focus",
+                            None,
+                            String::from("the window is not the key window"),
+                        );
+                        self.rebuild(cx);
+                    } else {
+                        self.after(cx, "focus timeout", 2000);
+                    }
+                }
+                Phase::Settle("rebuilt") => {
+                    self.check(cx, "rebuilt");
+                    self.phase = Phase::Remove;
+                    let plain_open = {
+                        let s = self.plain_slot();
+                        (f64::from(s.x) + 200.0, f64::from(s.y) + 150.0)
+                    };
+                    let target = self.target(cx, self.plain_layer);
+                    let removed = self.plain_layer.take().is_some_and(|l| cx.remove_layer(l));
+                    let gone = target.and_then(platform::slot_frame);
+                    let hit = platform::hit(cx.window(), plain_open.0, plain_open.1, &[]);
+                    self.note(
+                        "removed",
+                        Some(removed && gone.is_none() && hit == Hit::Toolkit),
+                        format!("removed {removed}, view {gone:?}, press {hit:?}"),
+                    );
+                    self.finish(cx);
+                }
+                _ => {}
+            }
+        }
+
+        fn rebuild(&mut self, cx: &mut Cx<'_, ()>) {
+            self.phase = Phase::Rebuild;
+            if let Some(id) = self.focus_id.take() {
+                cx.unregister_child(id);
+            }
+            if let Err(e) = cx.rebuild_layers() {
+                self.note("rebuild", Some(false), format!("{e:?}"));
+                self.finish(cx);
+            }
+        }
+    }
+
+    impl App for Demo {
+        type Message = ();
+
+        fn start(&mut self, cx: &mut Cx<'_, ()>) {
+            let made = (cx.create_layer(), cx.create_layer());
+            let (Ok(web), Ok(plain)) = made else {
+                eprintln!("no layers: {made:?}");
+                self.note("create", Some(false), format!("{made:?}"));
+                self.finish(cx);
+                return;
+            };
+            self.web_layer = Some(web);
+            self.plain_layer = Some(plain);
+            let caps = cx.layer_target(web).expect("a target");
+            self.note(
+                "target",
+                Some(!caps.visual.is_null() && caps.device.is_null() && !caps.software),
+                format!("{caps:?}"),
+            );
+            let web_t = caps.visual;
+            let plain_t = cx.layer_target(plain).expect("a target").visual;
+            self.web = Some(platform::web_view(PAGE, web_t));
+            self.plain = Some(platform::plain_view(PLAIN_RGB, plain_t));
+            if self.hold.is_none() {
+                let w = FIRST_SIZE.0;
+                self.swatches = vec![
+                    platform::swatch(cx.window(), PAGE_RGB, w - 60.0, 20.0),
+                    platform::swatch(cx.window(), PLAIN_RGB, w - 36.0, 20.0),
+                ];
+            }
+            self.attach_all(cx);
+            let _ = cx.commit_layers();
+            if self.hold.is_none() {
+                self.after(cx, "load", 200);
+                self.after(cx, "watchdog", 40_000);
+            } else {
+                self.phase = Phase::Hold;
+                self.after(cx, "tick", 16);
+            }
+        }
+
+        fn event(&mut self, cx: &mut Cx<'_, ()>, event: Event) {
+            match event {
+                Event::Resize { w, h } => {
+                    self.size = (w, h);
+                    cx.request_redraw_all();
+                }
+                Event::CloseRequested => cx.exit(),
+                Event::ChildFocus(id) => match self.phase {
+                    Phase::FocusIn if id.is_some() && id == self.focus_id => {
+                        self.note("focus-in", Some(true), format!("{id:?}"));
+                        self.phase = Phase::FocusOut;
+                        platform::focus_toolkit(cx.window());
+                    }
+                    Phase::FocusOut if id.is_none() => {
+                        self.note("focus-out", Some(true), String::from("ChildFocus(None)"));
+                        self.rebuild(cx);
+                    }
+                    _ => {}
+                },
+                Event::LayersRebuilt => {
+                    self.attach_all(cx);
+                    let _ = cx.commit_layers();
+                    if self.phase == Phase::Rebuild {
+                        self.phase = Phase::Settle("rebuilt");
+                        self.after(cx, "settle", 500);
+                    }
+                    cx.request_redraw_all();
+                }
+                _ => {}
+            }
+        }
+
+        fn draw(&mut self, cx: &mut Cx<'_, ()>, p: &mut Painter, _damage: Rect) {
+            let (w, h) = self.size;
+            p.fill(Rect::new(0.0, 0.0, w, h), WINDOW);
+            p.text(
+                Face::Semibold,
+                15.0,
+                20.0,
+                30.0,
+                "Composition layers on macOS",
+                INK,
+                w - 40.0,
+            );
+            if let Some(l) = self.web_layer {
+                let _ = cx.place_layer(p, l, self.web_slot(), PAGE_RGB);
+            }
+            if let Some(l) = self.plain_layer {
+                let _ = cx.place_layer(p, l, self.plain_slot(), PLAIN_RGB);
+                p.fill_a(self.scrim(), [0, 0, 0], 0.5);
+            }
+            let menu = self.menu();
+            p.shadow(menu, 8.0, false);
+            p.rbox(menu, 8.0, BOX);
+            p.text(
+                Face::Ui,
+                13.0,
+                menu.x + 14.0,
+                menu.y + 24.0,
+                "A box over both layers",
+                [0xff, 0xff, 0xff],
+                menu.w - 28.0,
+            );
+            p.text(
+                Face::Ui,
+                12.0,
+                20.0,
+                h - 40.0,
+                "Below: the window's own pixels. Above the slots: the front layer.",
+                INK,
+                w - 40.0,
+            );
+        }
+
+        fn presented(&mut self, cx: &mut Cx<'_, ()>, _report: &Presented) {
+            if let Phase::Move(n) = self.phase {
+                if n < 30 {
+                    self.shift += 2.0;
+                    self.phase = Phase::Move(n + 1);
+                    cx.request_redraw_all();
+                } else {
+                    self.phase = Phase::Settle("moved");
+                    self.after(cx, "settle", 400);
+                }
+            }
+        }
+
+        fn timer_fired(&mut self, cx: &mut Cx<'_, ()>, name: &str) {
+            match name {
+                "watchdog" if self.phase != Phase::Done => {
+                    self.note(
+                        "watchdog",
+                        Some(false),
+                        format!("stuck in {:?}", self.phase),
+                    );
+                    self.finish(cx);
+                }
+                "load" if self.phase == Phase::Load => {
+                    if self.web.as_deref().is_some_and(platform::loading) {
+                        self.after(cx, "load", 100);
+                    } else {
+                        self.phase = Phase::Settle("first");
+                        self.after(cx, "settle", 600);
+                    }
+                }
+                "settle" => self.next(cx),
+                "resized" if self.phase == Phase::Resize => {
+                    self.phase = Phase::Settle("resized");
+                    self.next(cx);
+                }
+                "focus timeout" if matches!(self.phase, Phase::FocusIn | Phase::FocusOut) => {
+                    self.note(
+                        "focus",
+                        Some(false),
+                        format!("no ChildFocus in {:?}", self.phase),
+                    );
+                    self.rebuild(cx);
+                }
+                "tick" => {
+                    let Some((from, long, animate, resize)) = self.hold else {
+                        return;
+                    };
+                    let t = from.elapsed().as_secs_f32();
+                    if from.elapsed() >= long {
+                        cx.exit();
+                        return;
+                    }
+                    // From 1.5 s on, one picture every quarter of a second, eight at most.
+                    if let Some((dir, n)) = self.shots.as_mut()
+                        && *n < 8
+                        && t >= 1.5 + 0.25 * *n as f32
+                    {
+                        *n += 1;
+                        let name = format!(
+                            "layers-appkit-{}{}-{n}.png",
+                            if animate { "animate" } else { "still" },
+                            if resize { "-resize" } else { "" }
+                        );
+                        let path = dir.join(name);
+                        let ok = platform::save_window(cx.window(), &path);
+                        println!(
+                            "SHOT {} {}",
+                            path.display(),
+                            if ok { "ok" } else { "FAILED" }
+                        );
+                    }
+                    if animate {
+                        self.shift = 40.0 * (t * 2.0).sin() + 40.0;
+                        cx.request_redraw_all();
+                    }
+                    if resize {
+                        let k = f64::from((t * 1.5).sin());
+                        let _ = cx.window().request_inner_size(LogicalSize::new(
+                            FIRST_SIZE.0 + 120.0 + 100.0 * k,
+                            FIRST_SIZE.1 + 40.0 + 60.0 * k,
+                        ));
+                    }
+                    self.after(cx, "tick", 16);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    pub(super) fn run() -> ExitCode {
+        let args: Vec<String> = std::env::args().skip(1).collect();
+        let has = |f: &str| args.iter().any(|a| a == f);
+        let hold = args
+            .iter()
+            .position(|a| a == "--hold")
+            .and_then(|i| args.get(i + 1))
+            .and_then(|s| s.parse::<u64>().ok())
+            .map(|s| {
+                (
+                    Instant::now(),
+                    Duration::from_secs(s),
+                    has("--animate"),
+                    has("--resize"),
+                )
+            });
+        let outcome = Rc::new(Cell::new(None));
+        let demo = Demo {
+            phase: Phase::Load,
+            web_layer: None,
+            plain_layer: None,
+            web: None,
+            plain: None,
+            swatches: Vec::new(),
+            focus_id: None,
+            shift: 0.0,
+            size: (FIRST_SIZE.0 as f32, FIRST_SIZE.1 as f32),
+            checks: Vec::new(),
+            hold,
+            shots: args
+                .iter()
+                .position(|a| a == "--shots")
+                .and_then(|i| args.get(i + 1))
+                .map(|d| (std::path::PathBuf::from(d), 0)),
+            outcome: outcome.clone(),
+        };
+        let config = Config::new("Composition layers (macOS)")
+            .size(FIRST_SIZE.0 as f32, FIRST_SIZE.1 as f32)
+            .layers(true);
+        if let Err(e) = host::run(config, demo) {
+            eprintln!("host: {e}");
+            return ExitCode::FAILURE;
+        }
+        match (hold.is_some(), outcome.get()) {
+            (true, _) | (false, Some(true)) => ExitCode::SUCCESS,
+            _ => ExitCode::FAILURE,
+        }
+    }
+}

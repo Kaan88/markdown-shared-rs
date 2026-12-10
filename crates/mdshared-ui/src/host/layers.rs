@@ -1,6 +1,6 @@
 //! Composition layers: content the system's compositor shows inside the host's window, beside
-//! the frame the host presents itself (feature `layers`, Windows only, opt-in for each window
-//! with [`Config::layers`](super::Config::layers)).
+//! the frame the host presents itself (feature `layers`, Windows and macOS, opt-in for each
+//! window with [`Config::layers`](super::Config::layers)).
 //!
 //! A layer is a rectangle of the window (its slot) in which the application shows something the
 //! toolkit's painter cannot draw: a WebView2 in composition mode, a Direct3D swap chain. The
@@ -76,12 +76,34 @@
 //! [`Cx::commit_layers`](super::Cx::commit_layers).
 //!
 //! The model here ([`Slots`], [`Plan`], [`keyed`], [`open_at`]) is pure and tested without a
-//! window (`layers_tests.rs`); the system calls are in `platform/layers.rs`, driven by
-//! `layers/run.rs`.
+//! window (`layers_tests.rs`); the system calls are in `platform/layers.rs` (Windows) and
+//! `platform/layers_appkit.rs` (macOS), driven by `layers/run.rs`.
+//!
+//! **macOS.** The same calls, the same model and the same runner, over AppKit and Core
+//! Animation instead of DirectComposition. A layer is two views added inside winit's view
+//! (above the layer softbuffer presents into): the host's outer view, which gives the slot its
+//! place, its size and its clip, and an inner view, which [`LayerTarget::visual`] points at and
+//! the application puts its content in (a `WKWebView` with an autoresizing mask that fills it
+//! follows every resize of the slot by itself). The front is one Core Animation layer above
+//! them, whose picture is the toolkit's pixels over the slots, taken out of the frame by the
+//! same rule as on Windows. Every frame of a window with layers is one Core Animation
+//! transaction: the application's draw, softbuffer's present (whose own transaction nests in
+//! it) and the layers' moves, sizes and front, so a slot moves and resizes with the window's
+//! pixels, and a frame at a new size needs no whole frame on the front (the host gives it
+//! none on macOS). A press goes where it lands, as AppKit sends it: the outer view answers
+//! AppKit's hit test with nothing where the front holds a pixel of the toolkit's, so a press on
+//! a menu drawn over the page reaches winit's view and one on the open page reaches the page.
+//! There is no graphics device ([`LayerTarget::device`] is null, `software` false,
+//! [`Config::layers_software`](super::Config::layers_software) means nothing), nothing is
+//! ever lost, and [`Cx::commit_layers`](super::Cx::commit_layers) only shows a front that
+//! changed. [`Cx::register_focus_child`](super::Cx::register_focus_child) takes a layer's
+//! target view there.
 //!
 //! Deliberately not here: a WebView2 or any other engine (the crate depends on none; the
-//! example `layers` brings WebView2 as a development dependency); macOS and Linux (every call
-//! answers [`LayerError::Unsupported`]); Sprawl's map or any other content of an application's;
+//! example `layers` brings WebView2 and the example `layers_appkit` WebKit as development
+//! dependencies); Linux (every call answers [`LayerError::Unsupported`]); a corner radius for a
+//! slot (the toolkit draws rounded corners over the slot's corners, and they show above the
+//! content like any other overlay); Sprawl's map or any other content of an application's;
 //! input for the content (the host hands the application the pointer and key events as always,
 //! and the application forwards what the content should get); layers that overlap each other
 //! (allowed, but the front surface holds one overlay, so keep slots apart); a layer above the
@@ -101,11 +123,12 @@
 //! over a slot by `gfx/layered_tests.rs`; the overlay against a reference
 //! drawing by pixel tests and a sheet (`layers_sheet`); the system side by the example
 //! `layers`, run in the background on Windows 11 (its own window captured with
-//! Windows.Graphics.Capture). Which commit each was run on is in
-//! `docs/features/j1-layers-core.md`. Not seen by a person. Nothing was run on another system.
+//! Windows.Graphics.Capture), and on macOS by the example `layers_appkit` (its own window read
+//! back from the window server). Which commit each was run on is in
+//! `docs/features/j1-layers-core.md`. Not seen by a person. Nothing was run on Linux.
 
-// Off Windows the calls answer `Unsupported` and nothing but the tests uses the model.
-#![cfg_attr(not(windows), allow(dead_code))]
+// Off Windows and macOS the calls answer `Unsupported` and nothing but the tests uses the model.
+#![cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -119,15 +142,15 @@ use crate::gfx::Rgb;
 
 #[path = "layers/cx.rs"]
 mod cx;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 #[path = "layers/run.rs"]
 mod run;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 pub(super) use run::Layers;
 
 /// The host's layers on a system without them: never made, so [`Cx`](super::Cx)'s calls answer
 /// [`LayerError::Unsupported`].
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 pub(super) struct Layers;
 
 /// A device rectangle of the client area: x0, y0, x1, y1, the far edges not included.
@@ -150,7 +173,7 @@ pub struct LayerId(u64);
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum LayerError {
-    /// This system has no layers (everything but Windows).
+    /// This system has no layers (everything but Windows and macOS).
     Unsupported,
     /// The window was not made with [`Config::layers`](super::Config::layers).
     Disabled,
@@ -204,20 +227,29 @@ impl std::error::Error for LayerError {}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct LayerTarget {
-    /// An `IDCompositionVisual2*` (so also an `IDCompositionVisual*` and an `IUnknown*`): give
-    /// it to `ICoreWebView2CompositionController::SetRootVisualTarget`, or set a composition
-    /// swap chain as its content (`SetContent`) and say [`Cx::commit_layers`](super::Cx::commit_layers).
-    /// Its top-left corner is the slot's, in device px; the host cuts what it shows to the slot.
-    /// Do not set its offset or clip: content that must sit elsewhere gets a visual of its own
-    /// under this one.
+    /// Windows: an `IDCompositionVisual2*` (so also an `IDCompositionVisual*` and an
+    /// `IUnknown*`): give it to `ICoreWebView2CompositionController::SetRootVisualTarget`, or
+    /// set a composition swap chain as its content (`SetContent`) and say
+    /// [`Cx::commit_layers`](super::Cx::commit_layers). Its top-left corner is the slot's, in
+    /// device px; the host cuts what it shows to the slot. Do not set its offset or clip:
+    /// content that must sit elsewhere gets a visual of its own under this one.
+    ///
+    /// macOS: an `NSView*`, not retained for the caller, on the main thread. Add the content
+    /// as its subview (`addSubview:`), with the view's bounds as the content's frame and an
+    /// autoresizing mask of width and height sizable: the host sizes this view with the slot,
+    /// in the frame's own Core Animation transaction, and the content follows. Its bounds are
+    /// the slot in points; the host clips to them. Do not move, resize, hide or remove this
+    /// view itself, and take the content out of it (`removeFromSuperview`) when the target
+    /// dies.
     pub visual: *mut std::ffi::c_void,
-    /// The host's `ID3D11Device*`, made with BGRA support: a swap chain for the layer can be
-    /// made on it (`CreateSwapChainForComposition`), so the window has one device. Its
+    /// Windows: the host's `ID3D11Device*`, made with BGRA support: a swap chain for the layer
+    /// can be made on it (`CreateSwapChainForComposition`), so the window has one device. Its
     /// immediate context is used by the host on the loop's thread only; use it there too.
+    /// macOS: null (there is no device; Metal content brings its own).
     pub device: *mut std::ffi::c_void,
     /// How many times the host has let go of its system objects since it started.
     pub generation: u64,
-    /// Whether the device is the software rasterizer (WARP).
+    /// Whether the device is the software rasterizer (WARP). Always false on macOS.
     pub software: bool,
 }
 
@@ -666,7 +698,7 @@ pub(super) fn logical(r: WideRect, scale: f32) -> crate::gfx::Rect {
 
 /// The layers of a window made with `on` ([`Config::layers`](super::Config::layers)): none
 /// when it is off, and then no code of the layers runs for the window.
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 pub(super) fn for_config(on: bool, software: bool) -> Option<Layers> {
     on.then(|| Layers::new(software))
 }

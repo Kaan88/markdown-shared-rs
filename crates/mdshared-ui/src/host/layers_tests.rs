@@ -928,7 +928,7 @@ fn a_window_has_no_layers_unless_its_config_says_so() {
     // Asking for the software device alone turns nothing on.
     let software = crate::host::Config::new("software").layers_software(true);
     assert!(!software.layers && software.layers_software);
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     {
         assert!(for_config(plain.layers, plain.layers_software).is_none());
         assert!(for_config(software.layers, software.layers_software).is_none());

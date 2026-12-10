@@ -8,16 +8,17 @@ use crate::gfx::{Painter, Rect, Rgb};
 use crate::host::Cx;
 
 /// What a layer call answers when the window has no layers.
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 const NONE: LayerError = LayerError::Disabled;
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 const NONE: LayerError = LayerError::Unsupported;
 
 impl<M: 'static> Cx<'_, M> {
-    /// The window's size in device px and its handle, for the layers' devices.
-    #[cfg(windows)]
+    /// The window's size in device px and its handle, for the layers' devices: the `HWND` on
+    /// Windows, winit's `NSView*` on macOS.
+    #[cfg(any(windows, target_os = "macos"))]
     fn layer_window(&self) -> Result<(isize, (u32, u32)), LayerError> {
-        let hwnd = crate::host::run::hwnd(self.window)
+        let hwnd = crate::host::run::layer_handle(self.window)
             .ok_or_else(|| LayerError::Failed(String::from("no window handle")))?;
         let size = self.window.inner_size();
         Ok((hwnd, (size.width, size.height)))
@@ -33,15 +34,15 @@ impl<M: 'static> Cx<'_, M> {
     /// [`App::start`](crate::host::App::start) or an event, not from a draw.
     ///
     /// [`LayerError::Disabled`] without [`Config::layers`](crate::host::Config::layers),
-    /// [`LayerError::Unsupported`] off Windows, [`LayerError::TooManyLayers`] past
+    /// [`LayerError::Unsupported`] off Windows and macOS, [`LayerError::TooManyLayers`] past
     /// [`MAX_LAYERS`](super::MAX_LAYERS), [`LayerError::Failed`] when the system has no device.
     pub fn create_layer(&mut self) -> Result<LayerId, LayerError> {
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         {
             let (hwnd, size) = self.layer_window()?;
             self.st.layers.as_mut().ok_or(NONE)?.create(hwnd, size)
         }
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, target_os = "macos")))]
         Err(NONE)
     }
 
@@ -56,7 +57,7 @@ impl<M: 'static> Cx<'_, M> {
     /// application gets [`Event::LayersRebuilt`](crate::host::Event::LayersRebuilt) at the end
     /// of the turn.
     pub fn remove_layer(&mut self, layer: LayerId) -> bool {
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         {
             let window = self.layer_window().ok();
             let Some(reset) = self
@@ -76,7 +77,7 @@ impl<M: 'static> Cx<'_, M> {
             }
             true
         }
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, target_os = "macos")))]
         {
             let _ = layer;
             false
@@ -114,7 +115,7 @@ impl<M: 'static> Cx<'_, M> {
         slot: Rect,
         ground: Rgb,
     ) -> Result<(), LayerError> {
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         {
             let Some((frame, keyed)) = self.drawing else {
                 return Err(LayerError::NotDrawing);
@@ -136,7 +137,7 @@ impl<M: 'static> Cx<'_, M> {
             }
             Ok(())
         }
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, target_os = "macos")))]
         {
             let _ = (p, layer, slot, ground);
             Err(NONE)
@@ -147,7 +148,7 @@ impl<M: 'static> Cx<'_, M> {
     /// host asks for the redraw of the slot it leaves, which the application paints as it
     /// likes. [`LayerError::UnknownLayer`] for an id that names no layer.
     pub fn hide_layer(&mut self, layer: LayerId) -> Result<(), LayerError> {
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         {
             let layers = self.st.layers.as_mut().ok_or(NONE)?;
             let was = layers.wanted(layer);
@@ -158,7 +159,7 @@ impl<M: 'static> Cx<'_, M> {
             }
             Ok(())
         }
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, target_os = "macos")))]
         {
             let _ = layer;
             Err(NONE)
@@ -170,11 +171,11 @@ impl<M: 'static> Cx<'_, M> {
     /// [`Event::LayersRebuilt`](crate::host::Event::LayersRebuilt). After attaching or
     /// changing content say [`commit_layers`](Self::commit_layers).
     pub fn layer_target(&self, layer: LayerId) -> Result<LayerTarget, LayerError> {
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         {
             self.st.layers.as_ref().ok_or(NONE)?.target(layer)
         }
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, target_os = "macos")))]
         {
             let _ = layer;
             Err(NONE)
@@ -187,11 +188,11 @@ impl<M: 'static> Cx<'_, M> {
     /// needed for what the content does by itself (a swap chain's presents, a web view's
     /// painting).
     pub fn commit_layers(&mut self) -> Result<(), LayerError> {
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         {
             self.st.layers.as_ref().ok_or(NONE)?.commit()
         }
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, target_os = "macos")))]
         Err(NONE)
     }
 
@@ -203,7 +204,7 @@ impl<M: 'static> Cx<'_, M> {
     /// the application gets [`Event::LayersRebuilt`](crate::host::Event::LayersRebuilt) at the
     /// end of the turn and the whole window is drawn again. Let go of attached content first.
     pub fn rebuild_layers(&mut self) -> Result<(), LayerError> {
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         {
             let (hwnd, size) = self.layer_window()?;
             let layers = self.st.layers.as_mut().ok_or(NONE)?;
@@ -212,7 +213,7 @@ impl<M: 'static> Cx<'_, M> {
             self.st.touched = true;
             layers.rebuild(hwnd, size)
         }
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, target_os = "macos")))]
         Err(NONE)
     }
 
@@ -220,11 +221,11 @@ impl<M: 'static> Cx<'_, M> {
     /// on the loop's thread ([`LayerFrame`]): `None` before the first frame with a layer, and
     /// in a window without layers.
     pub fn last_layer_frame(&self) -> Option<LayerFrame> {
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         {
             self.st.layers.as_ref().and_then(|l| l.last())
         }
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, target_os = "macos")))]
         None
     }
 }

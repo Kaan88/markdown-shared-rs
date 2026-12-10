@@ -113,12 +113,14 @@
 //! placeholder beneath it. See [`crate::child_window`] for the visibility rules.
 //!
 //! [`Cx::register_focus_child`] registers a Win32 child for its focus alone (the keyboard window
-//! of a web view shown by a layer): the same focus events, and no placement or visibility.
+//! of a web view shown by a layer), or on macOS a layer's target view: the same focus events,
+//! and no placement or visibility.
 //!
-//! **Composition layers** (feature `layers`, Windows, opt-in with `Config::layers`). Content
-//! of the system's compositor (a WebView2 in composition mode, a swap chain) in slots of the
-//! window, above the frame and under the toolkit's own menus and dialogs: [`layers`]. The
-//! present described above is not changed by it; without `Config::layers` the window has no
+//! **Composition layers** (feature `layers`, Windows and macOS, opt-in with `Config::layers`).
+//! Content of the system's compositor (a WebView2 in composition mode, a swap chain, a
+//! `WKWebView`) in slots of the window, above the frame and under the toolkit's own menus and
+//! dialogs: [`layers`]. The present described above is not changed by it (on macOS it is made
+//! inside the frame's Core Animation transaction); without `Config::layers` the window has no
 //! layer state and the host only finds that out (after a present, at a press, at a turn's end).
 //!
 //! **A size asked for during a frame** (Windows). winit 0.30 holds back the events that arrive
@@ -737,8 +739,10 @@ impl Config {
     /// layer state: every layer call answers [`LayerError::Disabled`], nothing is made, and
     /// the window is presented exactly as without the feature. On, nothing is made either
     /// until the first layer is, or [`Cx::rebuild_layers`] is asked (the devices are made
-    /// then), and a frame that changes nothing a layer shows makes no system call for them. Off Windows the calls answer
-    /// [`LayerError::Unsupported`] whatever is set here.
+    /// then), and a frame that changes nothing a layer shows makes no system call for them. On
+    /// Linux the calls answer [`LayerError::Unsupported`] whatever is set here. On macOS
+    /// every frame of the window is then drawn and presented inside one Core Animation
+    /// transaction, with the layers' changes.
     ///
     /// On, a press that lands on a layer's content with nothing of the toolkit's drawn over it
     /// no longer takes the keyboard back from a native child of the window (the focus window

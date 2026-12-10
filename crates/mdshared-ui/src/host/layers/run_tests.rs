@@ -4,9 +4,8 @@
 
 use std::cell::RefCell;
 
+use crate::platform::layers::{Result as SysResult, failure};
 use mdshared_text::Bitmap;
-use windows::Win32::Foundation::E_FAIL;
-use windows::core::{Error, Result};
 
 use super::*;
 
@@ -36,11 +35,11 @@ fn world<R>(f: impl FnOnce(&mut World) -> R) -> R {
 }
 
 /// Records the call and answers as the world says.
-fn call(name: &'static str) -> Result<()> {
+fn call(name: &'static str) -> SysResult<()> {
     world(|w| {
         w.calls.push(name);
         if w.fail == Some(name) {
-            Err(Error::from(E_FAIL))
+            Err(failure())
         } else {
             Ok(())
         }
@@ -68,7 +67,7 @@ impl Drop for FakeKept {
 impl System for Fake {
     type Visuals = ();
     type Kept = FakeKept;
-    fn make(_: isize, _: (u32, u32), _: bool) -> Result<Self> {
+    fn make(_: isize, _: (u32, u32), _: bool) -> SysResult<Self> {
         call("make").map(|()| Fake)
     }
     fn warp(&self) -> bool {
@@ -80,13 +79,13 @@ impl System for Fake {
             w.lost
         })
     }
-    fn add(&self) -> Result<()> {
+    fn add(&self) -> SysResult<()> {
         call("add")
     }
-    fn remove(&self, (): &()) -> Result<()> {
+    fn remove(&self, (): &()) -> SysResult<()> {
         call("remove")
     }
-    fn place(&self, (): &(), _: Option<WideRect>) -> Result<()> {
+    fn place(&self, (): &(), _: Option<WideRect>) -> SysResult<()> {
         call("place")
     }
     fn raw_target(&self, (): &()) -> (*mut std::ffi::c_void, *mut std::ffi::c_void) {
@@ -96,19 +95,19 @@ impl System for Fake {
         world(|w| w.kept += 1);
         FakeKept
     }
-    fn resize_front(&mut self, _: (u32, u32)) -> Result<()> {
+    fn resize_front(&mut self, _: (u32, u32)) -> SysResult<()> {
         call("resize")
     }
-    fn upload(&self, _: DevRect, _: &[u32]) -> Result<()> {
+    fn upload(&self, _: DevRect, _: &[u32]) -> SysResult<()> {
         call("upload")
     }
-    fn upload_bytes(&self, _: DevRect, _: &[u8], _: u32) -> Result<()> {
+    fn upload_bytes(&self, _: DevRect, _: &[u8], _: u32) -> SysResult<()> {
         call("upload_bytes")
     }
-    fn trim(&self, _: &[DevRect]) -> Result<()> {
+    fn trim(&self, _: &[DevRect]) -> SysResult<()> {
         call("trim")
     }
-    fn commit(&self) -> Result<()> {
+    fn commit(&self) -> SysResult<()> {
         call("commit")
     }
 }

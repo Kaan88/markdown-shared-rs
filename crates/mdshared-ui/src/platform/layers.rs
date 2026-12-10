@@ -43,13 +43,25 @@ use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_FORMAT_B8G8R8A8_UNORM,
 };
 use windows::Win32::Graphics::Dxgi::{IDXGIDevice, IDXGISurface};
-use windows::core::{Error, GUID, HRESULT, Interface, Result};
+pub(crate) use windows::core::{Error, Result};
+use windows::core::{GUID, HRESULT, Interface};
 use windows_sys::Win32::System::LibraryLoader::{
     GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
 };
 
 /// A device rectangle of the client area: x0, y0, x1, y1, the far edges not included.
 pub(crate) type DevRect = (u32, u32, u32, u32);
+
+/// The error of a call made with no compositor.
+pub(crate) fn no_device() -> Error {
+    Error::empty()
+}
+
+/// An error for the runner's tests, which make calls fail on purpose.
+#[cfg(test)]
+pub(crate) fn failure() -> Error {
+    Error::from(windows::Win32::Foundation::E_FAIL)
+}
 
 fn rect(r: DevRect) -> RECT {
     RECT {

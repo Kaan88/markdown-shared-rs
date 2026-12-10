@@ -229,9 +229,9 @@ fn make_host<A: App>(
         on_screen: false,
         background: config.background,
         forget_click: false,
-        #[cfg(all(feature = "layers", windows))]
+        #[cfg(all(feature = "layers", any(windows, target_os = "macos")))]
         layers: super::layers::for_config(config.layers, config.layers_software),
-        #[cfg(all(feature = "layers", not(windows)))]
+        #[cfg(all(feature = "layers", not(any(windows, target_os = "macos"))))]
         layers: None,
         #[cfg(feature = "layers")]
         layers_reset: false,
@@ -301,6 +301,22 @@ impl<M: Send + 'static> accesskit::ActivationHandler for Latest<M> {
             return None;
         }
         Some(access.tree.full(access.focus))
+    }
+}
+
+/// The handle the layers' system side is made on: the `HWND` on Windows, the address of
+/// winit's `NSView` on macOS.
+#[cfg(all(feature = "layers", any(windows, target_os = "macos")))]
+pub(super) fn layer_handle(w: &Window) -> Option<isize> {
+    #[cfg(windows)]
+    return hwnd(w);
+    #[cfg(target_os = "macos")]
+    {
+        use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        match w.window_handle().ok()?.as_raw() {
+            RawWindowHandle::AppKit(h) => Some(h.ns_view.as_ptr() as isize),
+            _ => None,
+        }
     }
 }
 
@@ -998,6 +1014,15 @@ impl<A: App> Host<A> {
         let (margin, radius) = shadow.clip();
         let presented: &[(u32, u32, u32, u32)] = if regioned { &pieces } else { &[union] };
         let revealed = std::cell::Cell::new(None);
+        // macOS: the frame's draw (where the application may size its content), the present
+        // (whose own transaction nests in this one) and the layers' work below are one Core
+        // Animation change, so a slot moves and resizes with the window's pixels.
+        #[cfg(all(feature = "layers", target_os = "macos"))]
+        let transaction = self
+            .st
+            .layers
+            .as_ref()
+            .map(|_| crate::platform::layers::Transaction::begin());
         let sent = draw_place_present(
             &mut self.st,
             bmp,
@@ -1069,8 +1094,10 @@ impl<A: App> Host<A> {
         );
         // Right after the frame's pixels went to the window: the layers move and the front
         // surface takes this frame's pixels over them, in one composition change.
-        #[cfg(all(feature = "layers", windows))]
+        #[cfg(all(feature = "layers", any(windows, target_os = "macos")))]
         self.layers_after_present(id, presented, key.is_some(), &sent);
+        #[cfg(all(feature = "layers", target_os = "macos"))]
+        drop(transaction);
         self.sync_window();
         // Asked for before the frame (and kept for it by `after`), or said during it: the tree
         // reads the layout just drawn. A redraw asked for while drawing does not count.
@@ -1086,7 +1113,7 @@ impl<A: App> Host<A> {
     /// to have drawn again is added to the damage, and a reset of their system side is kept
     /// for the end of the turn, when the application is told. `keyed` is true while a backdrop
     /// key is in force, which keeps the front surface to the slots.
-    #[cfg(all(feature = "layers", windows))]
+    #[cfg(all(feature = "layers", any(windows, target_os = "macos")))]
     fn layers_after_present(
         &mut self,
         frame: u64,
@@ -1100,10 +1127,13 @@ impl<A: App> Host<A> {
         if *sent == Sent::Nothing {
             return;
         }
-        let Some(h) = hwnd(&win.window) else {
+        let Some(h) = layer_handle(&win.window) else {
             return;
         };
-        let after = layers.after_present(h, frame, &win.bmp, presented, !keyed);
+        // On macOS the window's pixels and the layers are one transaction: a frame at a new
+        // size needs no whole frame on the front.
+        let whole_ok = !keyed && cfg!(windows);
+        let after = layers.after_present(h, frame, &win.bmp, presented, whole_ok);
         let scale = self.st.scale;
         for r in after.redraw {
             self.st.damage.add(region_rect(r, scale));
@@ -1646,7 +1676,7 @@ impl<A: App> ApplicationHandler<Wake<A::Message>> for Host<A> {
         let takes = pressed && self.config.native_children;
         #[cfg(feature = "layers")]
         let takes = pressed && {
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             let open = self.st.layers.as_ref().map(|layers| {
                 let s = self.st.scale;
                 // A press with no place seen for the pointer (none yet, or it left) is not
@@ -1659,7 +1689,7 @@ impl<A: App> ApplicationHandler<Wake<A::Message>> for Host<A> {
                 });
                 layers.open_at(&win.bmp, at)
             });
-            #[cfg(not(windows))]
+            #[cfg(not(any(windows, target_os = "macos")))]
             let open = None;
             super::layers::press_takes_focus(self.config.native_children, open)
         };
@@ -1692,7 +1722,7 @@ impl<A: App> ApplicationHandler<Wake<A::Message>> for Host<A> {
         if std::mem::take(&mut self.st.layers_reset) {
             self.call(now, |app, cx| app.event(cx, Event::LayersRebuilt));
             // Told: what the old targets pointed at was kept alive until here.
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             if let Some(layers) = self.st.layers.as_mut() {
                 layers.released();
             }
