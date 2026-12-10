@@ -143,7 +143,11 @@ fn a_submenu_takes_a_new_copy_when_only_its_parents_glass_changes() {
 
 #[test]
 fn a_submenu_takes_a_new_copy_when_the_text_in_its_parents_filter_changes() {
-    let mut c = nested(sharp(), false, true);
+    // The read region must reach the filter above the first row even when the system
+    // font changes the submenu's size and placement.
+    let mut look = sharp();
+    look.glass = Some(Glass::new(32.0, 0.72));
+    let mut c = nested(look, false, true);
     let area = narrow(&mut c);
     let mut bmp = Bitmap::new(W as u32, H as u32);
     let mut gfx = Gfx::new();
