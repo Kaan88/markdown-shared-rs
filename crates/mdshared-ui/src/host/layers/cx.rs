@@ -34,7 +34,10 @@ impl<M: 'static> Cx<'_, M> {
     /// [`App::start`](crate::host::App::start) or an event, not from a draw.
     ///
     /// On Linux nothing of the system's is made: the layer's content is the pixels handed to
-    /// its target ([`LayerTarget::pixels`]), and the call takes no time to speak of.
+    /// its target (`LayerTarget::pixels`; `visual` and `device` are null there), and the call
+    /// takes no time to speak of. Success does not say which kind of target the layer has:
+    /// [`layer_capabilities`](Self::layer_capabilities) does (`system` or `pixels`), and an
+    /// application picks its attach path by it.
     ///
     /// [`LayerError::Disabled`] without [`Config::layers`](crate::host::Config::layers),
     /// [`LayerError::Unsupported`] on macOS, [`LayerError::TooManyLayers`] past
@@ -271,11 +274,13 @@ impl<M: 'static> Cx<'_, M> {
     /// application last placed it, and the point measured from the slot's top-left corner in
     /// logical px: where a pointer event for the content lands, for an application that
     /// forwards it (a web view's mouse input). Hidden layers hold nothing; `None` off a slot,
-    /// for a point that is not made of numbers, in a window without layers and on macOS.
+    /// for a point that is not made of numbers, in a window without layers and on a system
+    /// without them.
     ///
     /// The slot alone decides: whether something of the toolkit's (a menu, a dialog's scrim)
     /// lies over the point is the application's to know, as it drew it, and its own hit tests
-    /// come first.
+    /// come first. To have the last frame's pixels decide that instead, ask
+    /// [`layer_open_at`](Self::layer_open_at).
     pub fn layer_at(&self, x: f32, y: f32) -> Option<(LayerId, f32, f32)> {
         #[cfg(any(windows, target_os = "linux"))]
         {
@@ -295,11 +300,18 @@ impl<M: 'static> Cx<'_, M> {
     }
 
     /// What the composition layers can do in this window ([`LayerCapabilities`]): read it in
-    /// [`App::start`](crate::host::App::start) to choose between a layer and a child window
-    /// for content such as a web view. `embedding` is false without
-    /// [`Config::layers`](crate::host::Config::layers) and on macOS; `pixels` is true on
-    /// Linux, where the content is handed over as pixels on X11, XWayland and native Wayland
-    /// alike; `system` on Windows, where the system's compositor shows it.
+    /// [`App::start`](crate::host::App::start) to choose how content such as a web view is
+    /// shown. `embedding` is false without [`Config::layers`](crate::host::Config::layers) and
+    /// on macOS; `pixels` is true on Linux, where the content is handed over as pixels on X11,
+    /// XWayland and native Wayland alike; `system` on Windows, where the system's compositor
+    /// shows it.
+    ///
+    /// **Gate the attach path on this, not on [`create_layer`](Self::create_layer)
+    /// succeeding:** with `system`, attach to [`LayerTarget::visual`]; with `pixels`, write
+    /// frames to `LayerTarget::pixels` (its `visual` and `device` are null); with neither,
+    /// keep the child-window path. On Linux `create_layer` succeeds with `Config::layers(true)`
+    /// (it answered `Unsupported` before the pixel route), so an application that took success
+    /// to mean "a DirectComposition visual" would attach to a null pointer.
     pub fn layer_capabilities(&self) -> LayerCapabilities {
         let on = self.st.layers.is_some();
         LayerCapabilities {

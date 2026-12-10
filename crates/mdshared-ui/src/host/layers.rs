@@ -132,6 +132,8 @@ use crate::gfx::Rgb;
 
 #[path = "layers/cx.rs"]
 mod cx;
+#[path = "layers/query.rs"]
+mod query;
 #[cfg(windows)]
 #[path = "layers/run.rs"]
 mod run;
@@ -168,7 +170,8 @@ pub struct LayerId(u64);
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum LayerError {
-    /// This system has no layers (everything but Windows).
+    /// This system has no layers (macOS; Windows and Linux have them, each its own route:
+    /// [`Cx::layer_capabilities`](super::Cx::layer_capabilities) says which).
     Unsupported,
     /// The window was not made with [`Config::layers`](super::Config::layers).
     Disabled,
@@ -305,6 +308,38 @@ struct Slot {
     /// It is a fact about a place: [`Slots::plan`] takes it back when the slot moves to where
     /// another slot's pixels may lie.
     clear: bool,
+    /// Where the last frames drew nothing over the slot ([`Slots::note_open`]).
+    open: Open,
+}
+
+/// Which pixels of a slot showed its content with nothing of the toolkit's over them, as the
+/// frames presented so far left them: one bit a pixel of `rect`, set where the frame's alpha
+/// was 0. A pixel no frame has told about since the slot took `rect` is not open.
+#[derive(Clone, Debug, Default)]
+struct Open {
+    rect: DevRect,
+    bits: Vec<u64>,
+}
+
+impl Open {
+    /// Starts again, nothing open, for the slot's place `rect` in the window.
+    fn reset(&mut self, rect: DevRect) {
+        let n = (rect.2 - rect.0) as usize * (rect.3 - rect.1) as usize;
+        self.rect = rect;
+        self.bits.clear();
+        self.bits.resize(n.div_ceil(64), 0);
+    }
+
+    fn at(&self, x: u32, y: u32) -> bool {
+        let r = self.rect;
+        if x < r.0 || y < r.1 || x >= r.2 || y >= r.3 {
+            return false;
+        }
+        let i = (y - r.1) as usize * (r.2 - r.0) as usize + (x - r.0) as usize;
+        self.bits
+            .get(i / 64)
+            .is_some_and(|w| w >> (i % 64) & 1 == 1)
+    }
 }
 
 /// One block of the frame to key and write to the front surface.
@@ -398,6 +433,7 @@ impl Slots {
             want: None,
             shown: None,
             clear: true,
+            open: Open::default(),
         });
         Ok(id)
     }
@@ -441,7 +477,6 @@ impl Slots {
         Ok(())
     }
 
-    /// Where the application last put the layer, if it is to be shown.
     /// The top-most layer (the last made) whose slot, as the application last placed it,
     /// holds device px `(x, y)`, and that slot. Hidden layers hold nothing.
     pub(super) fn at(&self, x: i64, y: i64) -> Option<(LayerId, WideRect)> {
@@ -455,6 +490,7 @@ impl Slots {
         })
     }
 
+    /// Where the application last put the layer, if it is to be shown.
     pub(super) fn wanted(&self, id: LayerId) -> Option<Placed> {
         self.slots[self.index(id)?].want
     }
@@ -582,6 +618,64 @@ impl Slots {
         } else if upload.covers {
             s.clear = true;
         }
+    }
+
+    /// Notes which pixels of the device rectangle `block` of the frame `bmp` show slot `slot`'s
+    /// content with nothing drawn over them (alpha 0), for [`open_layer_at`](Self::open_layer_at). The
+    /// slot's place is its shown one, cut to the window of the last plan; when that changed
+    /// since the last note, everything noted before is forgotten. A block outside the slot or
+    /// the bitmap notes nothing.
+    pub(super) fn note_open(&mut self, slot: usize, block: DevRect, bmp: &Bitmap) {
+        let size = self.size;
+        let Some(s) = self.slots.get_mut(slot) else {
+            return;
+        };
+        let Some(rect) = s.shown.and_then(|p| cut(p.rect, size)) else {
+            return;
+        };
+        if s.open.rect != rect || s.open.bits.is_empty() {
+            s.open.reset(rect);
+        }
+        let Some(b) = overlap(block, rect) else {
+            return;
+        };
+        let w = bmp.width as usize;
+        if b.2 > bmp.width || b.3 > bmp.height || bmp.pixels.len() < w * bmp.height as usize * 4 {
+            return;
+        }
+        let rw = (rect.2 - rect.0) as usize;
+        for y in b.1..b.3 {
+            let row = &bmp.pixels
+                [(y as usize * w + b.0 as usize) * 4..(y as usize * w + b.2 as usize) * 4];
+            let base = (y - rect.1) as usize * rw + (b.0 - rect.0) as usize;
+            for (k, px) in row.as_chunks::<4>().0.iter().enumerate() {
+                let i = base + k;
+                let bit = 1u64 << (i % 64);
+                if px[3] == 0 {
+                    s.open.bits[i / 64] |= bit;
+                } else {
+                    s.open.bits[i / 64] &= !bit;
+                }
+            }
+        }
+    }
+
+    /// The layer whose shown slot holds device px `(x, y)`, when the last frames drew nothing
+    /// of the toolkit's there ([`note_open`](Self::note_open)): a press there is the content's.
+    /// Of slots that overlap, the one above (made later) answers, or nothing when the toolkit
+    /// drew over it there. Answers the slot's shown place too (not cut to the window).
+    pub(super) fn open_layer_at(&self, x: i64, y: i64) -> Option<(LayerId, WideRect)> {
+        let (Ok(x), Ok(y)) = (u32::try_from(x), u32::try_from(y)) else {
+            return None;
+        };
+        let s = self.slots.iter().rev().find(|s| {
+            s.shown
+                .and_then(|p| cut(p.rect, self.size))
+                .is_some_and(|r| x >= r.0 && y >= r.1 && x < r.2 && y < r.3)
+        })?;
+        let shown = s.shown?;
+        let rect = cut(shown.rect, self.size)?;
+        (s.open.rect == rect && s.open.at(x, y)).then_some((s.id, shown.rect))
     }
 }
 
@@ -725,10 +819,11 @@ pub(super) fn for_config(on: bool, software: bool) -> Option<Layers> {
     on.then(|| Layers::new(software))
 }
 
-/// Linux: the layers of a window made with `on`, whose content wakes the host with `wake`.
+/// Linux: the layers of a window made with `on`, whose content wakes the host with the waker
+/// `wake` makes. Nothing is made, the waker included, for a window without layers.
 #[cfg(target_os = "linux")]
-pub(super) fn for_config_pixels(on: bool, wake: pixels::Waker) -> Option<Layers> {
-    on.then(|| Layers::new(wake))
+pub(super) fn for_config_pixels(on: bool, wake: impl FnOnce() -> pixels::Waker) -> Option<Layers> {
+    on.then(|| Layers::new(wake()))
 }
 
 /// Makes `p`, a painter the host made for a frame or a damaged piece of one, layered

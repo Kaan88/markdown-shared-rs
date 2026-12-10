@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use mdshared_text::Bitmap;
 
-use super::super::paint_slot;
+use super::super::{lifted, paint_slot};
 use super::{LayerPixels, Soft, over};
 use crate::gfx::{Face, Gfx, Painter, Rect, Rgb};
 use crate::theme::{DARK, LIGHT, Palette};
@@ -121,6 +121,12 @@ fn nonsense_frames_are_refused_and_change_nothing() {
     assert!(!p.write(2, 2, 8, &flat(2, 1, [6, 6, 6]), None));
     assert!(!p.write(16385, 1, 16385 * 4, &[0; 16385 * 4], None));
     assert!(!p.write(u32::MAX, 1, usize::MAX, &[], None));
+    // A stride whose rows cannot be counted in a usize: refused, not wrapped round to a
+    // length the bytes seem to have.
+    assert!(!p.write(2, 3, usize::MAX / 2 + 1, &flat(2, 3, [6, 6, 6]), None));
+    assert!(!p.write(2, 16384, usize::MAX, &flat(2, 2, [6, 6, 6]), None));
+    // Past 2^25 px in all, each side within 16384: refused before anything is read.
+    assert!(!p.write(16384, 2049, 16384 * 4, &[], None));
     assert_eq!(p.size(), Some((2, 2)));
     // A changed rectangle wholly outside the frame reads nothing and is still an answer.
     assert!(p.write(2, 2, 8, &flat(2, 2, [6, 6, 6]), Some((5, 5, 3, 3))));
@@ -180,15 +186,21 @@ fn many_frames_wake_the_host_once_until_it_takes_the_change() {
     }
     assert_eq!(n.load(Ordering::SeqCst), 1);
     // The change lies at the slot's top-left corner, in device px of the window.
-    assert_eq!(soft.take_changes((200, 200)), vec![(10, 20, 14, 24)]);
-    assert_eq!(soft.take_changes((200, 200)), vec![], "taken");
+    assert_eq!(
+        soft.take_changes((200, 200), (200, 200)),
+        vec![(10, 20, 14, 24)]
+    );
+    assert_eq!(soft.take_changes((200, 200), (200, 200)), vec![], "taken");
     assert!(p.write(4, 4, 16, &flat(4, 4, [1, 1, 1]), Some((1, 1, 1, 1))));
     assert_eq!(
         n.load(Ordering::SeqCst),
         2,
         "a wake again after the host took the change"
     );
-    assert_eq!(soft.take_changes((200, 200)), vec![(11, 21, 12, 22)]);
+    assert_eq!(
+        soft.take_changes((200, 200), (200, 200)),
+        vec![(11, 21, 12, 22)]
+    );
 }
 
 #[test]
@@ -200,16 +212,19 @@ fn a_change_is_cut_to_the_slot_and_the_window_and_dropped_for_a_hidden_layer() {
     // A slot that reaches past the window's right edge, and a frame larger than the slot.
     soft.place(id, (-5, 50, 95, 80), [0, 0, 0]).unwrap();
     assert!(p.write(300, 300, 1200, &flat(300, 300, [1, 1, 1]), None));
-    assert_eq!(soft.take_changes((60, 100)), vec![(0, 50, 60, 80)]);
+    assert_eq!(
+        soft.take_changes((60, 100), (60, 100)),
+        vec![(0, 50, 60, 80)]
+    );
     soft.hide(id).unwrap();
     assert!(p.write(300, 300, 1200, &flat(300, 300, [1, 1, 1]), None));
-    assert_eq!(soft.take_changes((60, 100)), vec![]);
+    assert_eq!(soft.take_changes((60, 100), (60, 100)), vec![]);
     // A clear changes what the last frame covered.
     soft.place(id, (0, 0, 10, 10), [0, 0, 0]).unwrap();
     assert!(p.write(4, 4, 16, &flat(4, 4, [1, 1, 1]), None));
-    let _ = soft.take_changes((60, 100));
+    let _ = soft.take_changes((60, 100), (60, 100));
     assert!(p.clear());
-    assert_eq!(soft.take_changes((60, 100)), vec![(0, 0, 4, 4)]);
+    assert_eq!(soft.take_changes((60, 100), (60, 100)), vec![(0, 0, 4, 4)]);
 }
 
 #[test]
@@ -385,6 +400,22 @@ fn what_a_present_lays_is_the_overlay_drawn_straight_over_the_content() {
     }
 }
 
+/// A frame of `w` x `h` open all over (alpha 0, as `place_layer` leaves a slot), with the
+/// device rectangles `drawn` opaque.
+fn frame_with(w: u32, h: u32, drawn: &[(u32, u32, u32, u32)]) -> Bitmap {
+    let mut b = Bitmap::new(w, h);
+    b.pixels.fill(0);
+    for &(x0, y0, x1, y1) in drawn {
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let o = ((y * w + x) * 4) as usize;
+                b.pixels[o..o + 4].copy_from_slice(&[9, 9, 9, 255]);
+            }
+        }
+    }
+    b
+}
+
 #[test]
 fn layer_at_finds_the_top_most_shown_slot() {
     let (_, wake) = counting();
@@ -403,27 +434,173 @@ fn layer_at_finds_the_top_most_shown_slot() {
 }
 
 #[test]
+fn layer_open_at_answers_the_open_ground_of_the_top_most_shown_slot_and_nothing_drawn_over() {
+    let (_, wake) = counting();
+    let mut soft = Soft::new(wake);
+    let a = soft.create().unwrap();
+    let b = soft.create().unwrap();
+    let (ra, rb) = ((0, 0, 10, 10), (5, 5, 20, 20));
+    soft.place(a, ra, [0, 0, 0]).unwrap();
+    soft.place(b, rb, [0, 0, 0]).unwrap();
+    let open = |soft: &Soft, x, y| soft.open_layer_at(x, y);
+    assert_eq!(open(&soft, 2, 2), None, "no frame has shown the slots yet");
+    // A frame with something of the toolkit's (a menu) drawn over (12, 12)..(15, 15).
+    let bmp = frame_with(30, 30, &[(12, 12, 15, 15)]);
+    let _ = soft.after_frame(1, &bmp, &[(0, 0, 30, 30)]);
+    assert_eq!(open(&soft, 2, 2), Some((a, ra)));
+    assert_eq!(open(&soft, 7, 7), Some((b, rb)), "the later slot above");
+    assert_eq!(open(&soft, 13, 13), None, "the menu is over the content");
+    assert_eq!(soft.at(13, 13), Some((b, rb)), "the slot alone says b");
+    assert_eq!(
+        open(&soft, 20, 20),
+        None,
+        "the far edges are not in the slot"
+    );
+    assert_eq!(open(&soft, 25, 25), None, "outside every slot");
+    assert_eq!(open(&soft, -1, 3), None);
+    assert_eq!(open(&soft, i64::MAX, i64::MIN), None);
+    // The menu closes in a frame that draws only its place again: the rest stays known.
+    let bmp = frame_with(30, 30, &[]);
+    let _ = soft.after_frame(2, &bmp, &[(12, 12, 15, 15)]);
+    assert_eq!(open(&soft, 13, 13), Some((b, rb)));
+    assert_eq!(open(&soft, 2, 2), Some((a, ra)));
+    // Hidden: b's place is a's where a's slot is, and nothing's past it.
+    soft.hide(b).unwrap();
+    let _ = soft.after_frame(3, &bmp, &[(0, 0, 30, 30)]);
+    assert_eq!(open(&soft, 7, 7), Some((a, ra)));
+    assert_eq!(open(&soft, 13, 13), None);
+    // Moved, in a frame that drew only part of the new place: open only where drawn.
+    let ra = (10, 10, 20, 20);
+    soft.place(a, ra, [0, 0, 0]).unwrap();
+    let _ = soft.after_frame(4, &bmp, &[(10, 10, 12, 12)]);
+    assert_eq!(open(&soft, 11, 11), Some((a, ra)));
+    assert_eq!(open(&soft, 15, 15), None, "not drawn at the new place yet");
+    // The same answers as a plain reading of the frame's alpha, at every pixel.
+    let bmp = frame_with(30, 30, &[(14, 10, 16, 20)]);
+    let _ = soft.after_frame(5, &bmp, &[(0, 0, 30, 30)]);
+    for y in 0..30 {
+        for x in 0..30 {
+            let is_open = (10..20).contains(&x)
+                && (10..20).contains(&y)
+                && bmp.pixels[((y * 30 + x) * 4 + 3) as usize] == 0;
+            assert_eq!(open(&soft, x, y), is_open.then_some((a, ra)), "({x}, {y})");
+        }
+    }
+}
+
+#[test]
+fn a_change_of_the_content_alone_is_dropped_while_the_bitmap_is_not_the_window_s_size() {
+    let (n, wake) = counting();
+    let mut soft = Soft::new(wake);
+    let id = soft.create().unwrap();
+    let p = soft.pixels(id).unwrap();
+    soft.place(id, (0, 0, 40, 40), [0, 0, 0]).unwrap();
+    assert!(p.write(4, 4, 16, &flat(4, 4, [1, 1, 1]), None));
+    // Resized, the frame at the new size not drawn yet: nothing to present from the old
+    // bitmap, and the change is gone (the whole frame lays it).
+    assert_eq!(soft.take_changes((100, 100), (120, 90)), vec![]);
+    assert_eq!(soft.take_changes((100, 100), (100, 100)), vec![], "dropped");
+    // The bitmap let go of while unseen (1 x 1) is the same case.
+    assert!(p.write(4, 4, 16, &flat(4, 4, [2, 2, 2]), None));
+    assert_eq!(soft.take_changes((1, 1), (100, 100)), vec![]);
+    // The wake is armed again: the next frame of the content wakes the host.
+    let woken = n.load(Ordering::SeqCst);
+    assert!(p.write(4, 4, 16, &flat(4, 4, [3, 3, 3]), None));
+    assert_eq!(n.load(Ordering::SeqCst), woken + 1);
+    assert_eq!(
+        soft.take_changes((100, 100), (100, 100)),
+        vec![(0, 0, 4, 4)]
+    );
+}
+
+#[test]
+fn the_fast_way_over_opaque_content_lays_what_the_plain_blend_lays() {
+    let mut r = Lcg(11);
+    let ground = [0x30, 0x40, 0x50];
+    let g = [0x30u32, 0x40, 0x50];
+    let ground_px = 0xff30_4050u32;
+    for round in 0..40 {
+        let (w, h) = (3 + r.next() % 40, 3 + r.next() % 20);
+        let (_, wake) = counting();
+        let mut soft = Soft::new(wake);
+        let id = soft.create().unwrap();
+        // A slot that may start left of the window and reach past the content.
+        let (sx, sy) = (r.next() as i32 % 6 - 2, r.next() as i32 % 4);
+        let slot = (sx, sy, sx + w as i32 + 5, sy + h as i32 + 3);
+        soft.place(id, slot, ground).unwrap();
+        // Opaque content, but every other round one row holds a translucent pixel.
+        let mut bytes = Vec::new();
+        for _ in 0..w * h {
+            let c = r.next();
+            bytes.extend_from_slice(&[c as u8, (c >> 8) as u8, (c >> 16) as u8, 255]);
+        }
+        if round % 2 == 1 {
+            let i = ((r.next() % (w * h)) * 4) as usize;
+            bytes[i..i + 4].copy_from_slice(&[10, 20, 30, 100]);
+        }
+        let px = soft.pixels(id).unwrap();
+        assert!(px.write(w, h, w as usize * 4, &bytes, None));
+        // A frame of open pixels, opaque ones and translucent premultiplied ones.
+        let (fw, fh) = (w + 10, h + 8);
+        let mut bmp = Bitmap::new(fw, fh);
+        for c in bmp.pixels.as_chunks_mut::<4>().0 {
+            *c = match r.next() % 4 {
+                0 | 1 => [0, 0, 0, 0],
+                2 => [1, 2, 3, 255],
+                _ => [40, 40, 40, 120],
+            };
+        }
+        let mut out = vec![0u32; (fw * fh) as usize];
+        let laid = soft.lay(&bmp, &mut out, fw as usize, 0, (0, 0, fw, fh));
+        // The plain way, pixel by pixel.
+        let mut want_laid = 0;
+        for y in 0..fh as i32 {
+            for x in 0..fw as i32 {
+                let i = (y as u32 * fw + x as u32) as usize;
+                let inside = x >= slot.0.max(0) && x < slot.2 && y >= slot.1 && y < slot.3;
+                if !inside {
+                    assert_eq!(out[i], 0, "({x}, {y}) outside the slot is not written");
+                    continue;
+                }
+                let top = u32::from_le_bytes(bmp.pixels[i * 4..i * 4 + 4].try_into().unwrap());
+                let (cx, cy) = (x - slot.0, y - slot.1);
+                let want = if top >= 0xff00_0000 {
+                    top
+                } else {
+                    want_laid += 1;
+                    let under = if cx < w as i32 && cy < h as i32 {
+                        let o = ((cy as u32 * w + cx as u32) * 4) as usize;
+                        over(
+                            u32::from_le_bytes(bytes[o..o + 4].try_into().unwrap()),
+                            ground_px,
+                        )
+                    } else {
+                        ground_px
+                    };
+                    over(lifted(top, g), under)
+                };
+                assert_eq!(out[i], want, "round {round} ({x}, {y})");
+            }
+        }
+        assert_eq!(laid, want_laid, "round {round}: the pixels laid");
+    }
+}
+
+#[test]
 fn a_moved_slot_the_frame_did_not_draw_whole_is_drawn_again_and_the_frame_s_figures_are_kept() {
     let (_, wake) = counting();
     let mut soft = Soft::new(wake);
     let id = soft.create().unwrap();
     soft.place(id, (0, 0, 10, 10), [0, 0, 0]).unwrap();
-    assert!(
-        soft.after_frame(1, (100, 100), &[(0, 0, 100, 100)])
-            .is_empty()
-    );
+    let bmp = frame_with(100, 100, &[]);
+    assert!(soft.after_frame(1, &bmp, &[(0, 0, 100, 100)]).is_empty());
     let f = soft.last().unwrap();
     assert_eq!((f.frame, f.uploaded, f.committed), (1, 0, false));
     // Moved in a frame that drew only a corner of the new place.
     soft.place(id, (50, 50, 60, 60), [0, 0, 0]).unwrap();
-    let bmp = {
-        let mut b = Bitmap::new(100, 100);
-        b.pixels.fill(0);
-        b
-    };
     let mut out = vec![0u32; 100 * 100];
     assert_eq!(soft.lay(&bmp, &mut out, 100, 0, (50, 50, 52, 52)), 4);
-    let redraw = soft.after_frame(2, (100, 100), &[(50, 50, 52, 52)]);
+    let redraw = soft.after_frame(2, &bmp, &[(50, 50, 52, 52)]);
     assert!(!redraw.is_empty(), "the slot is drawn again");
     assert_eq!(
         soft.last().unwrap().uploaded,
@@ -431,7 +608,7 @@ fn a_moved_slot_the_frame_did_not_draw_whole_is_drawn_again_and_the_frame_s_figu
         "the pixels the present laid"
     );
     soft.forget_laid();
-    let _ = soft.after_frame(3, (100, 100), &[(0, 0, 100, 100)]);
+    let _ = soft.after_frame(3, &bmp, &[(0, 0, 100, 100)]);
     assert_eq!(soft.last().unwrap().uploaded, 0);
 }
 
@@ -446,5 +623,50 @@ fn a_handle_is_good_on_another_thread() {
         .join()
         .unwrap();
     assert_eq!(n.load(Ordering::SeqCst), 1);
-    assert_eq!(soft.take_changes((2, 2)), vec![(0, 0, 2, 2)]);
+    assert_eq!(soft.take_changes((2, 2), (2, 2)), vec![(0, 0, 2, 2)]);
+}
+
+/// How long a present takes to lay a large slot's content under the frame: a 1920 x 1080 slot
+/// of opaque content, under a frame open all over, then under one with a scrim across half of
+/// it. Prints the figures; run by hand (`-- --ignored --nocapture`, in release) to compare.
+#[test]
+#[ignore = "a timing, run by hand"]
+fn lay_timing_on_a_large_slot() {
+    let (w, h) = (1920u32, 1080u32);
+    let (_, wake) = counting();
+    let mut soft = Soft::new(wake);
+    let id = soft.create().unwrap();
+    soft.place(id, (0, 0, w as i32, h as i32), [0x20, 0x20, 0x20])
+        .unwrap();
+    let mut r = Lcg(3);
+    let mut bytes = Vec::with_capacity((w * h * 4) as usize);
+    for _ in 0..w * h {
+        let c = r.next();
+        bytes.extend_from_slice(&[c as u8, (c >> 8) as u8, (c >> 16) as u8, 255]);
+    }
+    assert!(
+        soft.pixels(id)
+            .unwrap()
+            .write(w, h, w as usize * 4, &bytes, None)
+    );
+    let mut bmp = Bitmap::new(w, h);
+    let mut out = vec![0u32; (w * h) as usize];
+    for (what, scrim) in [("open all over", false), ("half under a scrim", true)] {
+        bmp.pixels.fill(0);
+        if scrim {
+            for px in bmp.pixels[..(w * h / 2 * 4) as usize]
+                .as_chunks_mut::<4>()
+                .0
+            {
+                *px = [8, 8, 8, 128];
+            }
+        }
+        let runs = 30;
+        let t = std::time::Instant::now();
+        for _ in 0..runs {
+            soft.lay(&bmp, &mut out, w as usize, 0, (0, 0, w, h));
+        }
+        let each = t.elapsed() / runs;
+        println!("lay {w} x {h}, {what}: {each:?} a present");
+    }
 }

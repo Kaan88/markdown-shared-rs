@@ -54,6 +54,14 @@ fn contents() -> std::sync::MutexGuard<'static, Vec<(u64, Arc<Content>)>> {
     CONTENTS.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// The most pixels one frame of a layer's content may have: an 8K frame (7680 x 4320) fits,
+/// and the copy the host keeps of it is at most 128 MiB. Each side is also held to
+/// `MOST_SIDE`.
+const MOST_PIXELS: u64 = 1 << 25;
+
+/// The longest side of a layer's content frame, device px.
+const MOST_SIDE: u32 = 16384;
+
 /// What wakes the host's loop when a layer's content has a new frame.
 pub(in crate::host) type Waker = Arc<dyn Fn() + Send + Sync>;
 
@@ -72,6 +80,9 @@ struct Frame {
     height: u32,
     /// Premultiplied `0xAARRGGBB`, `width * height`.
     px: Vec<u32>,
+    /// One flag a row: every pixel of the row is opaque, so where the frame drew nothing over
+    /// it a present copies the row as it is (`lay`'s fast path). Kept by `write`.
+    opaque: Vec<bool>,
     /// What changed since the host last took it, in the content's px: x0, y0, x1, y1.
     dirty: Option<DevRect>,
 }
@@ -125,8 +136,11 @@ impl LayerPixels {
     ///
     /// False, with nothing changed, when the layer is gone (removed, or its content let go of
     /// by a rebuild), when `stride` is less than `width * 4` or `bytes` is shorter than the
-    /// frame, or when a side is more than 16384 px. A frame with no area takes the content
-    /// away (the ground shows) and answers true.
+    /// frame (or its length cannot be counted in a `usize`), when a side is more than
+    /// 16384 px, or when the frame has more than 2^25 px in all (33,554,432: an 8K frame,
+    /// 7680 x 4320, fits; the host keeps a copy of 4 bytes a pixel, so at most 128 MiB a
+    /// layer). A frame with no area takes the content away (the ground shows) and answers
+    /// true.
     pub fn write(
         &self,
         width: u32,
@@ -141,12 +155,15 @@ impl LayerPixels {
         if width == 0 || height == 0 {
             return clear(&content);
         }
-        const MOST: u32 = 16384;
         let (w, h) = (width as usize, height as usize);
-        let fits = width <= MOST
-            && height <= MOST
+        // The bytes the frame needs: `stride` for every row but the last, and the last row's
+        // pixels. Counted with checks: a stride near `usize::MAX` refuses, it does not wrap.
+        let needs = stride.checked_mul(h - 1).and_then(|n| n.checked_add(w * 4));
+        let fits = width <= MOST_SIDE
+            && height <= MOST_SIDE
+            && u64::from(width) * u64::from(height) <= MOST_PIXELS
             && stride >= w * 4
-            && bytes.len() >= stride * (h - 1) + w * 4;
+            && needs.is_some_and(|n| bytes.len() >= n);
         if !fits {
             return false;
         }
@@ -158,6 +175,8 @@ impl LayerPixels {
                 f.height = height;
                 f.px.clear();
                 f.px.resize(w * h, 0);
+                f.opaque.clear();
+                f.opaque.resize(h, false);
             }
             let r = match changed {
                 _ if resized => Some((0, 0, width, height)),
@@ -181,6 +200,10 @@ impl LayerPixels {
                 for (d, px) in to.iter_mut().zip(from.as_chunks::<4>().0) {
                     *d = u32::from_le_bytes(*px);
                 }
+                // The whole row, not only the changed part: a translucent pixel outside the
+                // change still makes the row need the slow way.
+                let opaque = f.px[y * w..(y + 1) * w].iter().all(|&p| p >= 0xff00_0000);
+                f.opaque[y] = opaque;
             }
             r
         };
@@ -342,6 +365,12 @@ impl Soft {
         self.slots.at(x, y)
     }
 
+    /// The layer whose content shows at device px `(x, y)` with nothing of the toolkit's over
+    /// it in the last frame, and its slot ([`Slots::open_layer_at`]).
+    pub(in crate::host) fn open_layer_at(&self, x: i64, y: i64) -> Option<(LayerId, WideRect)> {
+        self.slots.open_layer_at(x, y)
+    }
+
     /// Lets go of every content, as the Windows route lets go of its system objects: the
     /// layers keep their ids and slots, every handle given out before names nothing, and the
     /// new ones show the ground until written.
@@ -357,19 +386,27 @@ impl Soft {
         self.generation = self.generation.saturating_add(1);
     }
 
-    /// After a frame was drawn and presented (`presented`, the device rectangles it drew, in a
-    /// frame of `size` device px): the books take this frame's slots as shown, and what the
-    /// present laid is kept for [`last`](Self::last) (`uploaded` is the pixels laid, `key`
-    /// the time it took; nothing is committed). Answers the device rectangles to draw again:
-    /// slots that moved or changed ground in a frame that did not draw all of them.
+    /// After a frame `bmp` was drawn and presented (`presented`, the device rectangles it
+    /// drew): the books take this frame's slots as shown, note where in them the frame drew
+    /// nothing ([`open_layer_at`](Self::open_layer_at)), and what the present laid is kept for
+    /// [`last`](Self::last) (`uploaded` is the pixels laid, `key` the time it took; nothing is
+    /// committed). Answers the device rectangles to draw again: slots that moved or changed
+    /// ground in a frame that did not draw all of them.
     pub(in crate::host) fn after_frame(
         &mut self,
         frame: u64,
-        size: (u32, u32),
+        bmp: &Bitmap,
         presented: &[DevRect],
     ) -> Vec<DevRect> {
         let laid = self.laid.take();
-        let plan = self.slots.plan(size, presented, false);
+        let plan = self.slots.plan((bmp.width, bmp.height), presented, false);
+        // Where this frame drew nothing over each shown slot: what the present laid the
+        // content under, as the Windows route notes it for the blocks it keys.
+        for i in 0..self.slots.len() {
+            for &d in presented {
+                self.slots.note_open(i, d, bmp);
+            }
+        }
         if laid.0 > 0 || !plan.is_empty() {
             self.last = Some(LayerFrame {
                 frame,
@@ -388,8 +425,25 @@ impl Soft {
     /// `size` device px, each cut to its slot as the application last placed it: what a present
     /// of the content alone must send. Hidden layers' changes are dropped (their slot shows
     /// what the application drew there).
-    pub(in crate::host) fn take_changes(&mut self, size: (u32, u32)) -> Vec<DevRect> {
+    ///
+    /// `window` is the size the window's content has now. When it is not `size` (the bitmap
+    /// the host holds is of another size: a resize whose frame has not been drawn yet, or the
+    /// bitmap let go of while the window could not be seen), the changes are taken and
+    /// dropped and nothing is answered: a present from that bitmap would be of the wrong size,
+    /// and the whole frame that comes next lays every content anyway.
+    pub(in crate::host) fn take_changes(
+        &mut self,
+        size: (u32, u32),
+        window: (u32, u32),
+    ) -> Vec<DevRect> {
         let mut out = Vec::new();
+        if size != window {
+            for (_, c) in &self.contents {
+                c.woken.store(false, Ordering::Release);
+                c.frame().dirty = None;
+            }
+            return out;
+        }
         for (i, (_, c)) in self.contents.iter().enumerate() {
             c.woken.store(false, Ordering::Release);
             let Some(d) = c.frame().dirty.take() else {
@@ -452,7 +506,9 @@ impl Soft {
     }
 
     /// Drops what was laid since the last frame's books were kept: a present of the content
-    /// alone is not a frame, and is not in [`LayerFrame`]'s figures.
+    /// alone, or of the frame's pixels again (an expose, a released cover), is not a frame, and
+    /// is not in [`LayerFrame`]'s figures. The host says it right before a frame's own
+    /// present, and after a present of the content alone.
     pub(in crate::host) fn forget_laid(&self) {
         self.laid.set((0, Duration::ZERO));
     }
@@ -487,25 +543,54 @@ fn lay(
         else {
             continue;
         };
-        // The content's row, as it lies under this row of the slot.
+        // The content's row, as it lies under this row of the slot, and whether all of it is
+        // opaque.
         let cy = y as i64 - i64::from(p.rect.1);
-        let crow = (cy >= 0 && (cy as u32) < frame.height)
-            .then(|| &frame.px[cy as usize * frame.width as usize..][..frame.width as usize]);
-        let from = &bmp.pixels[(y * w + r.0 as usize) * 4..(y * w + r.2 as usize) * 4];
-        for (k, (d, px)) in out.iter_mut().zip(from.as_chunks::<4>().0).enumerate() {
-            let px = u32::from_le_bytes(*px);
+        let (crow, opaque) = if cy >= 0 && (cy as u32) < frame.height {
+            let row = &frame.px[cy as usize * frame.width as usize..][..frame.width as usize];
+            (Some(row), frame.opaque.get(cy as usize) == Some(&true))
+        } else {
+            (None, false)
+        };
+        let from = bmp.pixels[(y * w + r.0 as usize) * 4..(y * w + r.2 as usize) * 4]
+            .as_chunks::<4>()
+            .0;
+        // The content's column under the rectangle's first pixel; the content covers columns
+        // `0..frame.width` of the slot.
+        let cx0 = r.0 as i64 - i64::from(p.rect.0);
+        let mut k = 0;
+        while k < out.len() {
+            let px = u32::from_le_bytes(from[k]);
             if px >= 0xff00_0000 {
                 // Opaque toolkit pixels: the frame's, as the plain present writes them.
-                *d = px;
+                out[k] = px;
+                k += 1;
                 continue;
             }
-            let cx = (r.0 as usize + k) as i64 - i64::from(p.rect.0);
+            let cx = cx0 + k as i64;
+            let inside = cx >= 0 && (cx as u32) < frame.width;
+            if px >> 24 == 0
+                && opaque
+                && inside
+                && let Some(row) = crow
+            {
+                // The fast way: a run of open pixels over opaque content is the content as it
+                // is (`over(lifted(0), over(c, ground))` is `c` for an opaque `c`), copied
+                // whole.
+                let most = (frame.width as i64 - cx).min((out.len() - k) as i64) as usize;
+                let run = from[k..k + most].iter().take_while(|b| b[3] == 0).count();
+                out[k..k + run].copy_from_slice(&row[cx as usize..cx as usize + run]);
+                k += run;
+                n += run as u64;
+                continue;
+            }
             let under = match crow {
-                Some(row) if cx >= 0 && (cx as u32) < frame.width => over(row[cx as usize], ground),
+                Some(row) if inside => over(row[cx as usize], ground),
                 _ => ground,
             };
-            *d = over(lifted(px, g), under);
+            out[k] = over(lifted(px, g), under);
             n += 1;
+            k += 1;
         }
     }
     n

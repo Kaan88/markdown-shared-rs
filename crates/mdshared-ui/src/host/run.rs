@@ -253,9 +253,10 @@ fn make_host<A: App>(
         forget_click: false,
         #[cfg(all(feature = "layers", windows))]
         layers: super::layers::for_config(config.layers, config.layers_software),
-        // The content's wake may be called on any thread: the proxy is kept behind a lock.
+        // The content's wake may be called on any thread: the proxy is kept behind a lock. Made
+        // only for a window with layers.
         #[cfg(all(feature = "layers", target_os = "linux"))]
-        layers: super::layers::for_config_pixels(config.layers, {
+        layers: super::layers::for_config_pixels(config.layers, || {
             let wake = std::sync::Mutex::new(proxy.0.clone());
             std::sync::Arc::new(move || {
                 if let Ok(wake) = wake.lock() {
@@ -1111,7 +1112,15 @@ impl<A: App> Host<A> {
             },
             |st, plan, bmp| revealed.set(st.children.reveal(plan, bmp, key.as_ref())),
             |st, plan| st.children.apply_plan(plan),
-            |st, bmp| present(surface, bmp, presented, key.as_ref(), shadow, &under(st)),
+            |st, bmp| {
+                // What other presents laid since the last frame (an expose, a released cover,
+                // the content alone) is not this frame's: its figures start here.
+                #[cfg(all(feature = "layers", target_os = "linux"))]
+                if let Some(layers) = st.layers.as_ref() {
+                    layers.forget_laid();
+                }
+                present(surface, bmp, presented, key.as_ref(), shadow, &under(st))
+            },
         );
         // Right after the frame's pixels went to the window: the layers move and the front
         // surface takes this frame's pixels over them, in one composition change.
@@ -1174,7 +1183,7 @@ impl<A: App> Host<A> {
         if *sent == Sent::Nothing {
             return;
         }
-        let redraw = layers.after_frame(frame, (win.bmp.width, win.bmp.height), presented);
+        let redraw = layers.after_frame(frame, &win.bmp, presented);
         let scale = self.st.scale;
         for r in redraw {
             self.st.damage.add(region_rect(r, scale));
@@ -1183,7 +1192,10 @@ impl<A: App> Host<A> {
 
     /// Linux's pixel route: presents what changed in the layers' content since the last turn,
     /// laid under the frame the window already has, without asking the application to draw.
-    /// Nothing while the window cannot be seen (the change waits for the next frame).
+    /// Nothing while the window cannot be seen (the change waits for the next frame), and
+    /// nothing from a bitmap of another size than the window's content (a resize whose frame
+    /// is not drawn yet, a bitmap let go of): the changes are dropped and the whole frame that
+    /// is asked for lays every content.
     #[cfg(all(feature = "layers", target_os = "linux"))]
     fn present_layers(&mut self) {
         if self.st.vis.hidden() {
@@ -1192,7 +1204,15 @@ impl<A: App> Host<A> {
         let (Some(layers), Some(win)) = (self.st.layers.as_mut(), self.win.as_mut()) else {
             return;
         };
-        let rects = layers.take_changes((win.bmp.width, win.bmp.height));
+        let size = (win.bmp.width, win.bmp.height);
+        let content = win.content_size();
+        let window = (content.0.max(1), content.1.max(1));
+        let rects = layers.take_changes(size, window);
+        if size != window {
+            // The frame that reallocates the bitmap draws everything (`frame`).
+            self.st.damage.all();
+            return;
+        }
         if rects.is_empty() {
             return;
         }

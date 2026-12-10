@@ -744,8 +744,15 @@ impl Config {
     /// until the first layer is, or [`Cx::rebuild_layers`] is asked (the devices are made
     /// then), and a frame that changes nothing a layer shows makes no system call for them. On
     /// Linux nothing of the system's is made at all: the host lays the content, handed over as
-    /// pixels, under its frame ([`LayerTarget::pixels`]). On macOS the calls answer
+    /// pixels, under its frame (`LayerTarget::pixels`). On macOS the calls answer
     /// [`LayerError::Unsupported`] whatever is set here.
+    ///
+    /// The two routes take different content, so an application that turns this on for every
+    /// system picks its attach path by [`Cx::layer_capabilities`] in [`App::start`]: `system`
+    /// attach to `LayerTarget::visual` (Windows), `pixels` write frames to
+    /// `LayerTarget::pixels` (Linux), neither keep the child-window path. Not by
+    /// [`Cx::create_layer`] succeeding: on Linux it succeeds (it answered `Unsupported` before
+    /// the pixel route), with a target whose `visual` and `device` are null.
     ///
     /// On, a press that lands on a layer's content with nothing of the toolkit's drawn over it
     /// no longer takes the keyboard back from a native child of the window (the focus window
