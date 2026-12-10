@@ -109,6 +109,8 @@ pub struct LayerId(/* private */);
                                         TooManyLayers, Failed(String) }
 pub const MAX_LAYERS: usize = 64;          // host::layers
 Event::LayersRebuilt                        // #[cfg(feature = "layers")]
+Event::LayerPress { layer: LayerId, x: f32, y: f32, button: Button }
+                                            // #[cfg(feature = "layers")], sent on macOS only
 ```
 
 `LayerTarget` carries raw, borrowed COM pointers (an `IDCompositionVisual2*` and the host's
@@ -541,6 +543,40 @@ last committed. The compositor adds a mouse-moved tracking area to winit's view,
 sees the pointer over the page while the page holds the keyboard (as the AppKit child
 registration does).
 
+**A press the page took: `Event::LayerPress { layer, x, y, button }`** (added after review,
+feature `layers`; the `Event` enum is `#[non_exhaustive]`, so this adds and breaks nothing).
+On macOS a press on the open page goes straight to the page, so without it neither winit nor
+the application would hear of it, and a toolkit menu or dropdown open beside the slot could not
+close on a click into the page. With the first layer the host installs a local event monitor
+(`SlotInput`): AppKit calls it with each mouse-down before it sends the event on; where AppKit's
+hit test leads into a slot's target view, the host is told (through its proxy) and the
+application gets `LayerPress` with the layer, the place in logical px and the button (left,
+right, middle, back, forward; AppKit's other buttons are not told). It arrives just after
+AppKit handed the press to the page (the host is woken for it): the page has it whatever the
+application does, and no `Press` or `Release` is sent for it. A press on the
+toolkit's pixels over a slot stays an ordinary `Press`. Windows sends no `LayerPress`: there
+every press in the window is a `Press` and the application forwards it to the WebView2 itself,
+so it hears every press already; an event for symmetry would only repeat `Press` (not added).
+
+**Hover and the cursor under a toolkit overlay.** WebKit's own tracking areas take mouse moves
+by place, not by AppKit's hit test, so a page under a menu drawn over it would hover and set its
+cursor. The same monitor sends a mouse move over a toolkit pixel on a slot to winit's view and
+drops it for everyone else. When the pointer comes onto such a pixel from the page, each view
+the application put straight into the slot's target that handles `mouseMoved:` itself (a
+`WKWebView`; a plain view would hand the move up the responder chain to winit's view) is first
+sent one move far outside it, so its hover ends, and winit's view's cursor rectangles are
+invalidated, so its cursor comes back. Moves over the open page pass as before. WebKit ignores a
+move outside a web view that holds the keyboard, so a page that has the keyboard keeps its
+hover under a menu until the pointer comes back onto it (a press on the toolkit, which opens
+most menus, takes the keyboard back first).
+
+**Two small fixes after review.** A commit whose picture could not be made leaves the front
+marked as changed, so the next commit (the next frame's, or the application's
+`commit_layers`) tries it again; before, the change was forgotten and a direct `commit_layers`
+did nothing the second time. And a copy of a rectangle out of a whole bitmap (`upload_bytes`,
+which nothing calls on macOS today: a frame there never carries the whole bitmap) now copies
+from the rectangle's first pixel to its last, not to the end of the bitmap.
+
 **Focus.** `Cx::register_focus_child` takes, on macOS with `Config::layers`, an AppKit handle
 whose view is a layer's target; any other view is `ChildError::InvalidWindow` (a raw pointer to
 a view the host does not hold has no lifetime to trust), and without `Config::layers` macOS
@@ -600,12 +636,31 @@ console, the example started over ssh:
   committed state is consistent, not that every composed frame was.
 - The front's model (`platform::layers::tests`, five tests of writing, trimming, resizing and
   reading back) and the runner's tests (`host::layers::run::tests`, now built on macOS too).
+- After the review (`Event::LayerPress`, moves under the toolkit's pixels, the retried commit,
+  the bounded copy): clippy with every feature, clean; the self-check, `RESULT PASS`, 43 checks,
+  3 skipped. New: a left click posted to the application's queue on the open page gave one
+  `LayerPress` for the page's layer at the click's place (200, 220) and no `Press`; one on the
+  box over the page gave one `Press` and no `LayerPress`. The two hover checks said SKIP: on
+  that Mac the window is never the key window (the example is started over ssh and cannot
+  activate itself), and there posted moves do not hover the page at all, so whether the page
+  under the box loses its hover, and whether the cursor comes back, was not seen.
+- **Found, not caused by this work:** on that Mac the page in its layer turns dark grey
+  (`#1e1e1e`) between 3.0 and 3.75 s after the example starts, with no input at all, in hold
+  mode too, and the same at the branch's head before the review fixes (`bacd9228`). The window
+  stays visible (`occlusionState` visible), not key, its application not active; the coloured
+  plain view and the front are unaffected. The self-check reads every colour before then, so
+  it passes. Why was not found: WebKit throttling the page of an application that is never
+  active is a guess, not a finding. It needs a look by a person at a Mac, with the window
+  active.
 
 Not run on macOS:
 
 - **A border drag** (the system's live resize). The resize was `request_inner_size` in steps.
 - **Typing in the page and a real click.** Focus was moved with `makeFirstResponder`, as a
-  click does; no key or mouse event was posted.
+  click does; the clicks and moves were posted to the application's own queue, not made by a
+  person or the window server, and no key was posted.
+- **Hover and the cursor under the box** (above), and a menu beside the slot actually closing
+  on a `LayerPress` (the example has no menu; it checks the event only).
 - **Another scale**, a second monitor, a scale change while shown; an Intel Mac.
 - **The cost** of a frame with layers (nothing was measured), and memory: the front keeps a
   window-sized buffer (about 23 MB at 2940 x 1912 px).
