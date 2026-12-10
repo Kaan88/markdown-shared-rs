@@ -1,24 +1,26 @@
 //! What an application may ask of the host about its composition layers: the layer calls of
-//! [`Cx`]. On a system without layers (macOS) every one answers [`LayerError::Unsupported`];
-//! in a window made without [`Config::layers`](crate::host::Config::layers),
-//! [`LayerError::Disabled`]. Windows and Linux take the same calls; what differs is what the
-//! target is ([`LayerTarget`]) and so what the application attaches.
+//! [`Cx`]. On a system without layers (anything but Windows, macOS and Linux) every one
+//! answers [`LayerError::Unsupported`]; in a window made without
+//! [`Config::layers`](crate::host::Config::layers), [`LayerError::Disabled`]. Windows, macOS
+//! and Linux take the same calls; what differs is what the target is ([`LayerTarget`]) and so
+//! what the application attaches.
 
 use super::{LayerCapabilities, LayerError, LayerFrame, LayerId, LayerTarget};
 use crate::gfx::{Painter, Rect, Rgb};
 use crate::host::Cx;
 
 /// What a layer call answers when the window has no layers.
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 const NONE: LayerError = LayerError::Disabled;
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 const NONE: LayerError = LayerError::Unsupported;
 
 impl<M: 'static> Cx<'_, M> {
-    /// The window's size in device px and its handle, for the layers' devices.
-    #[cfg(windows)]
+    /// The window's size in device px and its handle, for the layers' devices: the `HWND` on
+    /// Windows, winit's `NSView*` on macOS.
+    #[cfg(any(windows, target_os = "macos"))]
     fn layer_window(&self) -> Result<(isize, (u32, u32)), LayerError> {
-        let hwnd = crate::host::run::hwnd(self.window)
+        let hwnd = crate::host::run::layer_handle(self.window)
             .ok_or_else(|| LayerError::Failed(String::from("no window handle")))?;
         let size = self.window.inner_size();
         Ok((hwnd, (size.width, size.height)))
@@ -40,19 +42,29 @@ impl<M: 'static> Cx<'_, M> {
     /// application picks its attach path by it.
     ///
     /// [`LayerError::Disabled`] without [`Config::layers`](crate::host::Config::layers),
-    /// [`LayerError::Unsupported`] on macOS, [`LayerError::TooManyLayers`] past
+    /// [`LayerError::Unsupported`] off Windows, macOS and Linux, [`LayerError::TooManyLayers`] past
     /// [`MAX_LAYERS`](super::MAX_LAYERS), [`LayerError::Failed`] when the system has no device.
     pub fn create_layer(&mut self) -> Result<LayerId, LayerError> {
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         {
             let (hwnd, size) = self.layer_window()?;
-            self.st.layers.as_mut().ok_or(NONE)?.create(hwnd, size)
+            let id = self.st.layers.as_mut().ok_or(NONE)?.create(hwnd, size)?;
+            // macOS: from the first layer on, presses on the content are heard and moves over
+            // the toolkit's pixels kept from it.
+            #[cfg(target_os = "macos")]
+            if self.st.layer_input.is_none() {
+                let proxy = self.proxy.0.clone();
+                self.st.layer_input = crate::platform::layers::SlotInput::new(hwnd, move |press| {
+                    let _ = proxy.send_event(crate::host::Wake::LayerPress(press));
+                });
+            }
+            Ok(id)
         }
         #[cfg(target_os = "linux")]
         {
             self.st.layers.as_mut().ok_or(NONE)?.create()
         }
-        #[cfg(not(any(windows, target_os = "linux")))]
+        #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
         Err(NONE)
     }
 
@@ -67,7 +79,7 @@ impl<M: 'static> Cx<'_, M> {
     /// application gets [`Event::LayersRebuilt`](crate::host::Event::LayersRebuilt) at the end
     /// of the turn.
     pub fn remove_layer(&mut self, layer: LayerId) -> bool {
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         {
             let window = self.layer_window().ok();
             let Some(reset) = self
@@ -103,7 +115,7 @@ impl<M: 'static> Cx<'_, M> {
             }
             true
         }
-        #[cfg(not(any(windows, target_os = "linux")))]
+        #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
         {
             let _ = layer;
             false
@@ -141,7 +153,7 @@ impl<M: 'static> Cx<'_, M> {
         slot: Rect,
         ground: Rgb,
     ) -> Result<(), LayerError> {
-        #[cfg(any(windows, target_os = "linux"))]
+        #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
         {
             let Some((frame, keyed)) = self.drawing else {
                 return Err(LayerError::NotDrawing);
@@ -163,7 +175,7 @@ impl<M: 'static> Cx<'_, M> {
             }
             Ok(())
         }
-        #[cfg(not(any(windows, target_os = "linux")))]
+        #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
         {
             let _ = (p, layer, slot, ground);
             Err(NONE)
@@ -174,7 +186,7 @@ impl<M: 'static> Cx<'_, M> {
     /// host asks for the redraw of the slot it leaves, which the application paints as it
     /// likes. [`LayerError::UnknownLayer`] for an id that names no layer.
     pub fn hide_layer(&mut self, layer: LayerId) -> Result<(), LayerError> {
-        #[cfg(any(windows, target_os = "linux"))]
+        #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
         {
             let layers = self.st.layers.as_mut().ok_or(NONE)?;
             let was = layers.wanted(layer);
@@ -185,7 +197,7 @@ impl<M: 'static> Cx<'_, M> {
             }
             Ok(())
         }
-        #[cfg(not(any(windows, target_os = "linux")))]
+        #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
         {
             let _ = layer;
             Err(NONE)
@@ -193,17 +205,17 @@ impl<M: 'static> Cx<'_, M> {
     }
 
     /// What the application attaches the layer's content to ([`LayerTarget`]): on Windows
-    /// borrowed raw pointers, on Linux the handle its frames are written to
+    /// borrowed raw pointers, on macOS the `NSView*` to add the content to, on Linux the handle its frames are written to
     /// ([`LayerTarget::pixels`]); good until the layer is removed or
     /// [`Event::LayersRebuilt`](crate::host::Event::LayersRebuilt). After attaching or
     /// changing content say [`commit_layers`](Self::commit_layers) (on Linux it does nothing:
     /// each frame written is presented by itself).
     pub fn layer_target(&self, layer: LayerId) -> Result<LayerTarget, LayerError> {
-        #[cfg(any(windows, target_os = "linux"))]
+        #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
         {
             self.st.layers.as_ref().ok_or(NONE)?.target(layer)
         }
-        #[cfg(not(any(windows, target_os = "linux")))]
+        #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
         {
             let _ = layer;
             Err(NONE)
@@ -216,7 +228,7 @@ impl<M: 'static> Cx<'_, M> {
     /// needed for what the content does by itself (a swap chain's presents, a web view's
     /// painting).
     pub fn commit_layers(&mut self) -> Result<(), LayerError> {
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         {
             self.st.layers.as_ref().ok_or(NONE)?.commit()
         }
@@ -224,7 +236,7 @@ impl<M: 'static> Cx<'_, M> {
         {
             self.st.layers.as_ref().ok_or(NONE).map(|_| ())
         }
-        #[cfg(not(any(windows, target_os = "linux")))]
+        #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
         Err(NONE)
     }
 
@@ -236,7 +248,7 @@ impl<M: 'static> Cx<'_, M> {
     /// the application gets [`Event::LayersRebuilt`](crate::host::Event::LayersRebuilt) at the
     /// end of the turn and the whole window is drawn again. Let go of attached content first.
     pub fn rebuild_layers(&mut self) -> Result<(), LayerError> {
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         {
             let (hwnd, size) = self.layer_window()?;
             let layers = self.st.layers.as_mut().ok_or(NONE)?;
@@ -254,7 +266,7 @@ impl<M: 'static> Cx<'_, M> {
             self.st.touched = true;
             Ok(())
         }
-        #[cfg(not(any(windows, target_os = "linux")))]
+        #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
         Err(NONE)
     }
 
@@ -262,11 +274,11 @@ impl<M: 'static> Cx<'_, M> {
     /// on the loop's thread ([`LayerFrame`]): `None` before the first frame with a layer, and
     /// in a window without layers.
     pub fn last_layer_frame(&self) -> Option<LayerFrame> {
-        #[cfg(any(windows, target_os = "linux"))]
+        #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
         {
             self.st.layers.as_ref().and_then(|l| l.last())
         }
-        #[cfg(not(any(windows, target_os = "linux")))]
+        #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
         None
     }
 
@@ -282,7 +294,7 @@ impl<M: 'static> Cx<'_, M> {
     /// come first. To have the last frame's pixels decide that instead, ask
     /// [`layer_open_at`](Self::layer_open_at).
     pub fn layer_at(&self, x: f32, y: f32) -> Option<(LayerId, f32, f32)> {
-        #[cfg(any(windows, target_os = "linux"))]
+        #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
         {
             if !x.is_finite() || !y.is_finite() {
                 return None;
@@ -292,7 +304,7 @@ impl<M: 'static> Cx<'_, M> {
             let (id, slot) = self.st.layers.as_ref()?.at(dx, dy)?;
             Some((id, x - slot.0 as f32 / s, y - slot.1 as f32 / s))
         }
-        #[cfg(not(any(windows, target_os = "linux")))]
+        #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
         {
             let _ = (x, y);
             None
@@ -302,12 +314,13 @@ impl<M: 'static> Cx<'_, M> {
     /// What the composition layers can do in this window ([`LayerCapabilities`]): read it in
     /// [`App::start`](crate::host::App::start) to choose how content such as a web view is
     /// shown. `embedding` is false without [`Config::layers`](crate::host::Config::layers) and
-    /// on macOS; `pixels` is true on Linux, where the content is handed over as pixels on X11,
-    /// XWayland and native Wayland alike; `system` on Windows, where the system's compositor
-    /// shows it.
+    /// true with it on Windows, macOS and Linux; `pixels` is true on Linux, where the content is
+    /// handed over as pixels on X11, XWayland and native Wayland alike; `system` on Windows and
+    /// macOS, where the system's compositor shows it (a DirectComposition visual; an `NSView`).
     ///
     /// **Gate the attach path on this, not on [`create_layer`](Self::create_layer)
-    /// succeeding:** with `system`, attach to [`LayerTarget::visual`]; with `pixels`, write
+    /// succeeding:** with `system`, attach to [`LayerTarget::visual`] (a visual on Windows, an
+    /// `NSView` on macOS); with `pixels`, write
     /// frames to `LayerTarget::pixels` (its `visual` and `device` are null); with neither,
     /// keep the child-window path. On Linux `create_layer` succeeds with `Config::layers(true)`
     /// (it answered `Unsupported` before the pixel route), so an application that took success
@@ -315,9 +328,9 @@ impl<M: 'static> Cx<'_, M> {
     pub fn layer_capabilities(&self) -> LayerCapabilities {
         let on = self.st.layers.is_some();
         LayerCapabilities {
-            embedding: on && cfg!(any(windows, target_os = "linux")),
+            embedding: on && cfg!(any(windows, target_os = "macos", target_os = "linux")),
             pixels: on && cfg!(target_os = "linux"),
-            system: on && cfg!(windows),
+            system: on && cfg!(any(windows, target_os = "macos")),
         }
     }
 }

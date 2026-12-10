@@ -928,7 +928,7 @@ fn a_window_has_no_layers_unless_its_config_says_so() {
     // Asking for the software device alone turns nothing on.
     let software = crate::host::Config::new("software").layers_software(true);
     assert!(!software.layers && software.layers_software);
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     {
         assert!(for_config(plain.layers, plain.layers_software).is_none());
         assert!(for_config(software.layers, software.layers_software).is_none());
@@ -980,5 +980,36 @@ fn errors_say_what_refused() {
         (LayerError::Failed(String::from("0x887a0005")), "0x887a0005"),
     ] {
         assert!(e.to_string().contains(word), "{e}");
+    }
+}
+
+#[test]
+fn a_layer_s_id_is_found_by_its_place_and_no_place_past_the_last_names_one() {
+    let mut slots = Slots::default();
+    let a = slots.create().expect("a");
+    let b = slots.create().expect("b");
+    assert_eq!(slots.id_at(0), Some(a));
+    assert_eq!(slots.id_at(1), Some(b));
+    assert_eq!(slots.id_at(2), None);
+    slots.remove(a);
+    assert_eq!(slots.id_at(0), Some(b));
+    assert_eq!(slots.id_at(1), None);
+}
+
+#[test]
+fn a_content_press_s_button_is_appkit_s_number_and_any_other_number_is_none() {
+    use crate::host::Button;
+    let want = [
+        Button::Left,
+        Button::Right,
+        Button::Middle,
+        Button::Back,
+        Button::Forward,
+    ];
+    for (n, b) in want.into_iter().enumerate() {
+        assert_eq!(content_button(n as u8), Some(b));
+    }
+    for n in 5..=u8::MAX {
+        assert_eq!(content_button(n), None);
     }
 }

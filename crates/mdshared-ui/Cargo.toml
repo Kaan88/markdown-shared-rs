@@ -110,15 +110,24 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = ["s
 # The native child focus observer runs at the end of an AppKit run-loop turn.
 objc2-core-foundation = { version = "=0.3.2", default-features = false, features = ["std", "CFRunLoop", "CFString", "block2"], optional = true }
 block2 = { version = "=0.6.2", optional = true }
+# The composition layers' front (feature `layers`, `platform/layers_appkit.rs`): Core Animation
+# layers and transactions, and a Core Graphics picture of the toolkit's pixels over the slots. The
+# versions softbuffer already brings in (and this crate's examples name), so nothing is added to
+# the lock.
+objc2-quartz-core = { version = "=0.3.2", default-features = false, features = ["std", "CALayer", "CATransaction", "objc2-core-foundation"], optional = true }
+objc2-core-graphics = { version = "=0.3.2", default-features = false, features = ["std", "CGImage", "CGDataProvider", "CGColorSpace"], optional = true }
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
-objc2-foundation = { version = "=0.3.2", default-features = false, features = ["NSOperation", "block2"] }
+objc2-foundation = { version = "=0.3.2", default-features = false, features = ["NSOperation", "NSProcessInfo", "block2"] }
 # examples/webview_child_appkit.rs only: a real WKWebView in a host layout slot.
 wry = { version = "=0.57.2", default-features = false }
 objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["NSAccessibilityProtocols", "NSColorSpace", "NSGraphicsContext", "objc2-core-graphics", "objc2-quartz-core"] }
 objc2-core-foundation = { version = "=0.3.2", default-features = false, features = ["CFDate"] }
-objc2-core-graphics = { version = "=0.3.2", default-features = false, features = ["CGDirectDisplay", "CGEvent", "CGEventSource", "CGEventTypes", "CGImage", "CGWindow"] }
-objc2-quartz-core = { version = "=0.3.2", default-features = false, features = ["CALayer"] }
+objc2-core-graphics = { version = "=0.3.2", default-features = false, features = ["CGColor", "CGDirectDisplay", "CGEvent", "CGEventSource", "CGEventTypes", "CGImage", "CGWindow"] }
+objc2-quartz-core = { version = "=0.3.2", default-features = false, features = ["CALayer", "objc2-core-graphics"] }
+# examples/layers_appkit.rs: a WKWebView in a composition layer, made with WebKit's own calls.
+# The version wry already brings in.
+objc2-web-kit = { version = "=0.3.2", default-features = false, features = ["std", "objc2-app-kit", "WKWebView", "WKWebViewConfiguration", "WKNavigation"] }
 
 # The window of examples/purge_shape.rs; the applications bring their own.
 [target.'cfg(windows)'.dev-dependencies]
@@ -182,12 +191,13 @@ host-gtk = ["host", "dep:gtk", "dep:x11-dl", "dep:x11rb", "x11rb/dl-libxcb"]
 # `Screen`. Off: the module is not built, and mdshared-term is not a dependency.
 term = ["dep:mdshared-term"]
 # Composition layers beside the host's present (`host::layers`): content the application attaches
-# (a WebView2 composition controller, a swap chain) shown inside the window, under the toolkit's
-# own menus, tooltips and scrims. Windows only (DirectComposition over one Direct3D 11 device,
-# through the `windows` crate already used for the media controls and the toasts); elsewhere the
-# calls answer Unsupported. Off: the module is not built. On, nothing changes for a window until
-# its `Config::layers(true)`.
-layers = ["host", "dep:windows", "windows-sys/Win32_System_LibraryLoader", "windows?/Win32_Graphics_Direct3D", "windows?/Win32_Graphics_Direct3D11", "windows?/Win32_Graphics_Direct2D_Common", "windows?/Win32_Graphics_DirectComposition", "windows?/Win32_Graphics_Dxgi", "windows?/Win32_Graphics_Dxgi_Common"]
+# (a WebView2 composition controller, a swap chain, a WKWebView) shown inside the window, under the
+# toolkit's own menus, tooltips and scrims. On Windows DirectComposition over one Direct3D 11
+# device, through the `windows` crate already used for the media controls and the toasts; on macOS
+# AppKit views and Core Animation layers inside winit's view. On Linux the calls answer
+# Unsupported. Off: the module is not built. On, nothing changes for a window until its
+# `Config::layers(true)`.
+layers = ["host", "dep:windows", "dep:objc2-quartz-core", "dep:objc2-core-graphics", "objc2-app-kit/objc2-quartz-core", "objc2-app-kit/NSGraphicsContext", "windows-sys/Win32_System_LibraryLoader", "windows?/Win32_Graphics_Direct3D", "windows?/Win32_Graphics_Direct3D11", "windows?/Win32_Graphics_Direct2D_Common", "windows?/Win32_Graphics_DirectComposition", "windows?/Win32_Graphics_Dxgi", "windows?/Win32_Graphics_Dxgi_Common"]
 
 [[example]]
 name = "purge_shape"
@@ -285,6 +295,10 @@ required-features = ["host", "term"]
 
 [[example]]
 name = "layers"
+required-features = ["host", "layers"]
+
+[[example]]
+name = "layers_appkit"
 required-features = ["host", "layers"]
 
 [[example]]
