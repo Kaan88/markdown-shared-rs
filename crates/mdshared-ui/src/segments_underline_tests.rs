@@ -721,7 +721,6 @@ fn underline_options_do_not_change_the_pixels_or_hits_of_the_filled_selectors() 
         plain[0].with_icon(glyph::SEARCH).disabled(true),
         plain[1].with_pill("New"),
     ];
-    let mut anim = Animator::new();
     let clock = ManualClock::new();
     for pal in [LIGHT, DARK] {
         for scale in [1.0, 1.5] {
@@ -733,22 +732,31 @@ fn underline_options_do_not_change_the_pixels_or_hits_of_the_filled_selectors() 
             });
             assert_eq!(hits, rects);
             assert!(bmp.pixels == expected.pixels);
-            anim.begin_frame(clock.now());
-            let (bmp, hits) = shot(&mut gfx, &pal, scale, |p| {
-                draw_selector_animated_with(
-                    p,
-                    &pal,
-                    &mut anim,
-                    "filled",
-                    ROW,
-                    &opt_in,
-                    Some(0),
-                    Some(1),
-                )
-            });
+            // Compare both options from the same animation state. The system font can
+            // give the selector different widths at each scale.
+            let mut animated = |options: &[Segment<'_>]| {
+                let mut anim = Animator::new();
+                anim.begin_frame(clock.now());
+                let frame = shot(&mut gfx, &pal, scale, |p| {
+                    draw_selector_animated_with(
+                        p,
+                        &pal,
+                        &mut anim,
+                        "filled",
+                        ROW,
+                        options,
+                        Some(0),
+                        Some(1),
+                    )
+                });
+                assert!(anim.end_frame().is_none());
+                frame
+            };
+            let (expected, plain_hits) = animated(&plain);
+            let (bmp, hits) = animated(&opt_in);
+            assert_eq!(plain_hits, rects);
             assert_eq!(hits, rects);
             assert!(bmp.pixels == expected.pixels);
-            assert!(anim.end_frame().is_none());
         }
     }
 }
