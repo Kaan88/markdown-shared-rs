@@ -295,6 +295,7 @@ impl<S: System> Books<S> {
     /// (the host draws none while one is held), or `until`, whichever is first. A hold already
     /// in force, or asked before in the same frame, keeps its own instant when that is
     /// earlier.
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub(in crate::host) fn hold(&mut self, until: Instant) {
         let until = self.held_until.map_or(until, |t| t.min(until));
         self.hold_next = Some(self.hold_next.map_or(until, |t| t.min(until)));
@@ -308,6 +309,7 @@ impl<S: System> Books<S> {
     /// Commits a held frame's change now. `Ok(false)` when nothing was held; `Err` when the
     /// commit failed, after which the system's objects were let go of as after any failure
     /// (the caller has the application told). `window` is as for [`remove`](Self::remove).
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub(in crate::host) fn release(
         &mut self,
         window: Option<(isize, (u32, u32))>,
@@ -333,6 +335,7 @@ impl<S: System> Books<S> {
     }
 
     /// Whether a frame's change is held and `now` is past its instant.
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub(in crate::host) fn due(&self, now: Instant) -> bool {
         self.held_until.is_some_and(|t| now >= t)
     }

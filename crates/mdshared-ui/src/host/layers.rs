@@ -207,6 +207,7 @@ pub const MAX_HOLD: std::time::Duration = std::time::Duration::from_millis(500);
 
 /// The instant a hold asked until `until` during a draw at `now` lasts until: `until`, at most
 /// [`MAX_HOLD`] after `now`.
+#[cfg_attr(not(windows), allow(dead_code))] // the hold is Windows' (macOS shares the runner, never holds)
 pub(super) fn hold_limit(until: std::time::Instant, now: std::time::Instant) -> std::time::Instant {
     until.min(now + MAX_HOLD)
 }
