@@ -25,7 +25,7 @@
 //! the style again when its theme changes), and anything in the dialog's own geometry: the
 //! paddings and the heading inset are the inline page's.
 
-use super::{Form, INLINE_ROW_PAD_Y, Row};
+use super::{Form, Row};
 
 /// A style number held to `lo..=hi`; `None` when it is not a finite number.
 fn within(v: f32, lo: f32, hi: f32) -> Option<f32> {
@@ -97,15 +97,14 @@ impl Form {
     }
 
     /// The room above and below an inline row's text and control: the style's, held to
-    /// 0..=32, else the kit's [`INLINE_ROW_PAD_Y`].
-    pub(super) fn row_pad(&self, help: bool) -> f32 {
+    /// 0..=32, else the default for the current layout.
+    pub(super) fn row_pad(&self, help: bool, default: f32) -> f32 {
         let set = if help {
             self.style.row_pad_y_help
         } else {
             self.style.row_pad_y
         };
-        set.and_then(|v| within(v, 0.0, 32.0))
-            .unwrap_or(INLINE_ROW_PAD_Y)
+        set.and_then(|v| within(v, 0.0, 32.0)).unwrap_or(default)
     }
 
     /// How far in from the column's edge the headings start: the style's, held to 0..=64.
