@@ -1,6 +1,16 @@
 //! Composition layers: content the system's compositor shows inside the host's window, beside
-//! the frame the host presents itself (feature `layers`, Windows only, opt-in for each window
-//! with [`Config::layers`](super::Config::layers)).
+//! the frame the host presents itself (feature `layers`, Windows and Linux, opt-in for each
+//! window with [`Config::layers`](super::Config::layers)).
+//!
+//! **Two routes behind one interface.** On Windows the system's compositor (DirectComposition)
+//! shows the content, as described below. On Linux the host is the compositor (the pixel
+//! route, `layers/pixels.rs`): the application hands the content over as pixels
+//! ([`LayerTarget::pixels`], [`LayerPixels`]) and the host lays the frame's pixels over a slot
+//! on them at every present, by the same alpha. The calls, the slot, the ground, the order of
+//! things on screen and the events are the same on both; what the target is, and so what an
+//! application attaches, differs. [`Cx::layer_capabilities`](super::Cx::layer_capabilities)
+//! says which route a window has. `docs/features/j1-layers-linux.md` says why Linux takes
+//! this route and not Wayland subsurfaces or XComposite.
 //!
 //! A layer is a rectangle of the window (its slot) in which the application shows something the
 //! toolkit's painter cannot draw: a WebView2 in composition mode, a Direct3D swap chain. The
@@ -80,7 +90,7 @@
 //! `layers/run.rs`.
 //!
 //! Deliberately not here: a WebView2 or any other engine (the crate depends on none; the
-//! example `layers` brings WebView2 as a development dependency); macOS and Linux (every call
+//! example `layers` brings WebView2 as a development dependency); macOS (every call
 //! answers [`LayerError::Unsupported`]); Sprawl's map or any other content of an application's;
 //! input for the content (the host hands the application the pointer and key events as always,
 //! and the application forwards what the content should get); layers that overlap each other
@@ -102,9 +112,12 @@
 //! drawing by pixel tests and a sheet (`layers_sheet`); the system side by the example
 //! `layers`, run in the background on Windows 11 (its own window captured with
 //! Windows.Graphics.Capture). Which commit each was run on is in
-//! `docs/features/j1-layers-core.md`. Not seen by a person. Nothing was run on another system.
+//! `docs/features/j1-layers-core.md`. The pixel route: its arithmetic and books by
+//! `layers/pixels_tests.rs` on every system, and the Linux host by CI's jobs
+//! (`docs/features/j1-layers-linux.md`). Not seen by a person.
 
-// Off Windows the calls answer `Unsupported` and nothing but the tests uses the model.
+// Off Windows and Linux the calls answer `Unsupported` and nothing but the tests uses the model;
+// on Linux the front-surface half of the model (keying, uploads) is not used.
 #![cfg_attr(not(windows), allow(dead_code))]
 
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -124,10 +137,15 @@ mod cx;
 mod run;
 #[cfg(windows)]
 pub(super) use run::Layers;
+#[path = "layers/pixels.rs"]
+mod pixels;
+pub use pixels::LayerPixels;
+#[cfg(target_os = "linux")]
+pub(super) use pixels::Soft as Layers;
 
 /// The host's layers on a system without them: never made, so [`Cx`](super::Cx)'s calls answer
 /// [`LayerError::Unsupported`].
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub(super) struct Layers;
 
 /// A device rectangle of the client area: x0, y0, x1, y1, the far edges not included.
@@ -219,6 +237,29 @@ pub struct LayerTarget {
     pub generation: u64,
     /// Whether the device is the software rasterizer (WARP).
     pub software: bool,
+    /// Linux: where the layer's content is handed over as pixels, which the host lays under
+    /// its own frame at every present ([`LayerPixels::write`]). `visual` and `device` are null
+    /// there and `software` is true: no system compositor or graphics device is involved.
+    #[cfg(target_os = "linux")]
+    pub pixels: LayerPixels,
+}
+
+/// What the composition layers can do in this window ([`Cx::layer_capabilities`](super::Cx::layer_capabilities)),
+/// for an application that picks between a layer and its child-window path at start.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct LayerCapabilities {
+    /// Layers can be made here, and their content is shown under the toolkit's menus, tooltips,
+    /// shadows and scrims. False without [`Config::layers`](super::Config::layers) and on a
+    /// system without layers (macOS). On Windows a layer can still fail to be made (no graphics
+    /// device): [`Cx::create_layer`](super::Cx::create_layer) answers that.
+    pub embedding: bool,
+    /// The content is handed over as pixels ([`LayerTarget::pixels`]) and laid under the frame
+    /// by the host (Linux, on X11, XWayland and native Wayland alike).
+    pub pixels: bool,
+    /// The content is attached to a visual of the system's compositor
+    /// ([`LayerTarget::visual`], Windows' DirectComposition).
+    pub system: bool,
 }
 
 /// What the host did for the layers after one frame's present, for an application that
@@ -401,6 +442,19 @@ impl Slots {
     }
 
     /// Where the application last put the layer, if it is to be shown.
+    /// The top-most layer (the last made) whose slot, as the application last placed it,
+    /// holds device px `(x, y)`, and that slot. Hidden layers hold nothing.
+    pub(super) fn at(&self, x: i64, y: i64) -> Option<(LayerId, WideRect)> {
+        self.slots.iter().rev().find_map(|s| {
+            let p = s.want?;
+            let inside = x >= i64::from(p.rect.0)
+                && x < i64::from(p.rect.2)
+                && y >= i64::from(p.rect.1)
+                && y < i64::from(p.rect.3);
+            inside.then_some((s.id, p.rect))
+        })
+    }
+
     pub(super) fn wanted(&self, id: LayerId) -> Option<Placed> {
         self.slots[self.index(id)?].want
     }
@@ -669,6 +723,12 @@ pub(super) fn logical(r: WideRect, scale: f32) -> crate::gfx::Rect {
 #[cfg(windows)]
 pub(super) fn for_config(on: bool, software: bool) -> Option<Layers> {
     on.then(|| Layers::new(software))
+}
+
+/// Linux: the layers of a window made with `on`, whose content wakes the host with `wake`.
+#[cfg(target_os = "linux")]
+pub(super) fn for_config_pixels(on: bool, wake: pixels::Waker) -> Option<Layers> {
+    on.then(|| Layers::new(wake))
 }
 
 /// Makes `p`, a painter the host made for a frame or a damaged piece of one, layered

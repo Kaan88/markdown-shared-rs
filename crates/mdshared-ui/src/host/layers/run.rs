@@ -271,6 +271,11 @@ impl<S: System> Books<S> {
         at.is_some_and(|(x, y)| open_at(bmp, &self.slots, x, y))
     }
 
+    /// The top-most layer whose slot holds device px `(x, y)`, and the slot.
+    pub(in crate::host) fn at(&self, x: i64, y: i64) -> Option<(LayerId, WideRect)> {
+        self.slots.at(x, y)
+    }
+
     /// Drops every system object and makes them again, as after a lost device: the layers keep
     /// their ids and their slots, every target is new, and the front surface is empty until
     /// the next frame. On failure nothing of the system's is left, and a later call tries
