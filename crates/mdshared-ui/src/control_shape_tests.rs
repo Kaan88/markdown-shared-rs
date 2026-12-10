@@ -1115,17 +1115,46 @@ enum NSt {
     Selection,
 }
 
+/// The `Gfx` of the baselines, the same on every system: the repository's own test fonts
+/// (`mdshared-text/testdata/fonts`, regular and semibold, whose glyphs are rectangles and
+/// triangles) and nothing of the system's ([`Gfx::with_fonts`]), the toolkit's own rasteriser
+/// (DirectWrite off), and greyscale antialiasing (not the system's subpixel order).
+fn fixed_gfx() -> Gfx {
+    let dir =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../mdshared-text/testdata/fonts");
+    let files = ["fixed-regular.ttf", "fixed-semibold.ttf"].map(|n| dir.join(n));
+    let refs: Vec<&std::path::Path> = files.iter().map(|f| f.as_path()).collect();
+    let fonts = mdshared_text::fixed_fonts(&refs).expect("the test fonts load");
+    let mut gfx = Gfx::with_fonts(&fonts);
+    gfx.set_directwrite(false);
+    gfx.set_subpixel(mdshared_text::Subpixel::None);
+    gfx
+}
+
+/// A 180 x 70 page of the pane at `scale`, drawn by `draw` with [`fixed_gfx`].
+fn fixed_page(pal: &Palette, scale: f32, draw: impl FnOnce(&mut Painter)) -> Bitmap {
+    let (w, h) = (180.0f32, 70.0f32);
+    let mut bmp = Bitmap::new((w * scale) as u32, (h * scale) as u32);
+    let mut gfx = fixed_gfx();
+    {
+        let mut p = Painter::new(&mut bmp, &mut gfx, scale);
+        p.fill(Rect::new(0.0, 0.0, w, h), pal.pane);
+        draw(&mut p);
+    }
+    bmp
+}
+
 /// The field of the baselines: text "abc" (empty for the placeholder), the placeholder
-/// "Filter", an error "No", the selection all, the caret on. Identical to the copy that took
-/// the hashes at 2ad01c4d, except that it draws here through `draw_shaped` with
-/// [`ControlShape::Standard`], there through the plain `draw`.
+/// "Filter", an error "No", the selection all, the caret on, in `BOX` on a [`fixed_page`].
+/// Identical to the copy that took the hashes at 2ad01c4d, except that it draws here through
+/// `draw_shaped` with [`ControlShape::Standard`], there through the plain `draw`.
 fn field_shot(pal: &Palette, scale: f32, st: FSt) -> Bitmap {
     let look = field::Look {
         focused: matches!(st, FSt::Focused | FSt::Selection),
         disabled: st == FSt::Disabled,
         ..field::Look::default()
     };
-    draw_page(pal, 180, 70, scale, |p| {
+    fixed_page(pal, scale, |p| {
         let mut f = FramedField::new().with_placeholder("Filter");
         if st != FSt::Placeholder {
             f.field_mut().set_text("abc");
@@ -1150,14 +1179,15 @@ fn field_shot(pal: &Palette, scale: f32, st: FSt) -> Bitmap {
 }
 
 /// The number box of the baselines: 4.0 between 0 and 10, an error "No", the selection all,
-/// the caret on; drawn through `draw_shaped` with [`ControlShape::Standard`].
+/// the caret on, in `BOX` on a [`fixed_page`]; drawn through `draw_shaped` with
+/// [`ControlShape::Standard`] (at 2ad01c4d through the plain `draw`).
 fn number_shot(pal: &Palette, scale: f32, st: NSt) -> Bitmap {
     let look = number::Look {
         focused: matches!(st, NSt::Focused | NSt::Selection),
         disabled: st == NSt::Disabled,
         ..number::Look::default()
     };
-    draw_page(pal, 180, 70, scale, |p| {
+    fixed_page(pal, scale, |p| {
         let mut n = NumberField::new(0.0, 10.0, 1.0, 4.0);
         if st == NSt::Error {
             n.set_error("No");
@@ -1172,138 +1202,156 @@ fn number_shot(pal: &Palette, scale: f32, st: NSt) -> Bitmap {
 #[test]
 fn the_standard_field_and_number_draws_still_give_the_pixels_hashed_at_2ad01c4d() {
     // The hashes were taken at 2ad01c4d, the commit before the shaped drawings: the plain
-    // `field::draw` and `number::draw` as that commit rendered them. Light, dark and both
-    // high-contrast palettes (rows, in that order) at scales 1, 1.25, 1.5 and 2 (four hashes a
-    // row). They are asserted here against `draw_shaped` with
-    // [`ControlShape::Standard`], so the standard-vs-shaped comparisons above, which draw the
-    // two sides through one code path, cannot both move without this test saying so.
+    // `field::draw` and `number::draw` as that commit rendered them. They are asserted here
+    // against `draw_shaped` with [`ControlShape::Standard`], so the standard-vs-shaped
+    // comparisons above, which draw the two sides through one code path, cannot both move
+    // without this test saying so.
+    //
+    // What is hashed is the same on every system: each shot is drawn on a `fixed_page`, whose
+    // `fixed_gfx` has the repository's own test fonts and none of the system's, the toolkit's
+    // own rasteriser (DirectWrite off) and greyscale antialiasing (the machine's subpixel order
+    // is not read into it); the icons are the toolkit's own drawings. The hash is FNV-1a 64
+    // (`fnv`) over the bitmap's bytes (BGRA, rows top down).
+    //
+    // The matrix: eleven states (the field's `FSt` and the number box's `NSt`, in the order the
+    // tables list them), each a row of 16 hashes: the palettes LIGHT, DARK,
+    // HIGH_CONTRAST_DARK, HIGH_CONTRAST_LIGHT, each at scales 1, 1.25, 1.5 and 2 (hash
+    // `i * 4 + j` for palette `i`, scale `j`); 176 hashes.
+    //
+    // To take them again: check out 2ad01c4d; add to `gfx/fixed.rs`'s `#[cfg(test)] impl Gfx`
+    // the `set_subpixel` it has here; put in a test module of mdshared-ui copies of `BOX`,
+    // `fnv`, `fixed_gfx`, `fixed_page`, `field_shot` and `number_shot` from here, with
+    // `field::draw(p, pal, BOX, &mut f, look, true)` and `number::draw(p, pal, BOX, &mut n,
+    // look, true)` in place of the two `draw_shaped` calls; print `fnv` of every shot in the
+    // order above; run it with `cargo test --release -p mdshared-ui --lib <the test>`. The
+    // hashes below were taken that way on Windows; CI checks them on Linux and macOS.
     let pals: [&Palette; 4] = [&LIGHT, &DARK, &HIGH_CONTRAST_DARK, &HIGH_CONTRAST_LIGHT];
     let scales = [1.0, 1.25, 1.5, 2.0];
     let field = [
         (
             FSt::Normal,
             [
-                0x60c688dea2a6927f,
-                0x6115f89b4d8b959e,
-                0x8612400ddea9278d,
-                0xc89aa2e8db9fdff2,
-                0x8cda180e3cdad36a,
-                0x7e5368d91092c7be,
-                0xf1d4424501ebf2e3,
-                0xef4050a045c4958a,
-                0x8b291856743525e0,
-                0x704d472bd4f00ed9,
-                0xf42e87bfa9238cde,
-                0x7f5e1c19edfe2d6f,
-                0x15bdb96210aebdc1,
-                0x4c688a0021794024,
-                0x11c84e23aa67f31f,
-                0x4f58a2add3362b0d,
+                0x77160a5cf132b24d,
+                0x9a7a24c9b7de1e35,
+                0x247dd7c745a32391,
+                0xc09cb23e6f462a19,
+                0x6e979444d58d3541,
+                0xe1e6a0521795a41c,
+                0xa6f450e188d7d0d6,
+                0x230cea3d56501b59,
+                0xca1ff4556f7590d4,
+                0x7b5251a52122b059,
+                0xfcab6d2908c5b82d,
+                0x94c6db1c3fc5de77,
+                0x3c6331aef4c2fe3f,
+                0x0b5e574474be7a98,
+                0xe3c9b40b2ee43d7f,
+                0xd642eec004dc19ea,
             ],
         ),
         (
             FSt::Focused,
             [
-                0xc48d1a244d4bcfbe,
-                0x1eee15086fafaddc,
-                0x88a04cd0554733f6,
-                0x611db53677f1188a,
-                0xe447daa47bd89ff2,
-                0x42253ed385b9f466,
-                0x4812d009febbb2b6,
-                0xcac33ba76a067916,
-                0xfc7eac7deb210596,
-                0x3925f30b08134e5e,
-                0xae95300f930d94c5,
-                0x74fbd99eac65b76d,
-                0xceb77d3ccf7cfeb9,
-                0x0530079a6c091cc6,
-                0x46f50cb77153c285,
-                0x351ef60718f9bf95,
+                0x981c344749a4ad79,
+                0xd2549d1f22f81cf9,
+                0x1c666aab0e2243eb,
+                0x2b7b52f92e4f3e1d,
+                0x04537ba90844142d,
+                0x71d7d686975f596b,
+                0xf2ed3198a0e85544,
+                0xb033fff14d4727f1,
+                0x39309b2466e28a48,
+                0x83fdb92e96a617f6,
+                0x3f668ee23b6b27a5,
+                0xfe464785c86d332d,
+                0x71e1a7d3fe2eb12e,
+                0xf407d184f41e4a56,
+                0x71caec5096a9cb40,
+                0x8ccdba1e1b12da56,
             ],
         ),
         (
             FSt::Disabled,
             [
-                0x0e2c3198884a8d98,
-                0xdc33d1e2bc38c244,
-                0x3f43a51035867bf2,
-                0x8eed7e9cfbd4e6f8,
-                0x711ca001a635a804,
-                0x7291caed508684d2,
-                0x0afda62739e0115b,
-                0x414f46a0fa6c883b,
-                0xdd7513ff3d5a7fdd,
-                0x43225ce0e642d361,
-                0xd40c5e5c02f450f9,
-                0xb92763e6dcc598e6,
-                0xb0755783505fff04,
-                0xbf40378327fc983b,
-                0x307d97c2c2c3d97e,
-                0x8e1176705d34b709,
+                0x195bc0f32b158c6d,
+                0xe5c3a3064aadda73,
+                0x076cfc28f35e9b87,
+                0xc6169ef0805bccf7,
+                0x28479ba3ca170bda,
+                0x455155d0083da78c,
+                0xd84a52d4cf86db48,
+                0x16e000e7d09cd574,
+                0x629d0dad25263626,
+                0x34a2efed8a7e84b8,
+                0xe1d34f02c6cddff4,
+                0x2e628da14cdf276e,
+                0x1667878fb4d150be,
+                0x84972a30f2b7d5aa,
+                0x2542e2a088fa9383,
+                0xf762daeca9e6fcc2,
             ],
         ),
         (
             FSt::Error,
             [
-                0x9e457746eb255f8b,
-                0xa3ce6c14c31892b6,
-                0x3d73a7c512de66b7,
-                0xee95e70312ef26c6,
-                0x2e980fffea02e0c6,
-                0x5d300cb3030f56fc,
-                0x56c574b6fd1781e8,
-                0xcd4f69a9c735583f,
-                0x21c0025367938cce,
-                0x948699ebd3a14b26,
-                0x2df68447907027f5,
-                0xfa51d1242ecf0820,
-                0x08ebf2c0437292b6,
-                0x4e698bb90c4f2dc6,
-                0xec5654a933952353,
-                0xa8882b2d6e9b874c,
+                0x7c62fb9adef6c6e0,
+                0xbbbf2f2689316150,
+                0x64a5587cbd0bf791,
+                0x1cf249ff92464f71,
+                0xd45095c9f15783f6,
+                0x94c02bbf40fc1a17,
+                0x5bca2449d5a3f1c1,
+                0x701c083f9db4d7a4,
+                0x9412c003fb2c05a5,
+                0x0beff6146ccd5d42,
+                0xac12a0171140ad47,
+                0x182af4aae03f0c1b,
+                0xa6682bea1661a4e5,
+                0x74af818c8d18e3d1,
+                0x62c48f1235406dc4,
+                0x57bcd8bfd97bfa48,
             ],
         ),
         (
             FSt::Placeholder,
             [
-                0x7a7aee9cee4ad6ce,
-                0x07d5d67c82ffe091,
-                0x375c9fd68cdc8672,
-                0x2a6759855a7a9034,
-                0x19a9960eb3a018f0,
-                0x0c66ffd8eafd34f8,
-                0x1fb955119ed48d37,
-                0xa64a57c0f00d6832,
-                0xff307cea3757f439,
-                0x46d224ec7c827b52,
-                0xe6d753c4934a2219,
-                0xd01dd4a374866116,
-                0x9d9e8c468c1c2d12,
-                0x936bdf48bf182245,
-                0xac2cae284bd544bf,
-                0x5aa1af221f3110e7,
+                0x57d7214b627c1ff2,
+                0x6cdf53067934a62d,
+                0x885c9e8be36ac923,
+                0x0bc6313edbdc4936,
+                0x68f2845bab5bd326,
+                0x49f202381f05ddb2,
+                0x030b51a932890364,
+                0xa4657546cac33664,
+                0x150beb1952a050bf,
+                0x478561d6cf46ea9b,
+                0xca908833c3f351c4,
+                0xfe0041698bac2855,
+                0x74760c23b1a27185,
+                0xd8db30ceacf1e628,
+                0x20bfd861c2f152ca,
+                0x328bcff937048a40,
             ],
         ),
         (
             FSt::Selection,
             [
-                0x4ed0dd74b677ad80,
-                0x34d4c44336c49e98,
-                0xbc6615cb4996820f,
-                0xa17986d91243f040,
-                0xe81daf0776d031fe,
-                0x0385cf5ee795db50,
-                0x4ed1121f10ad1eb5,
-                0x1ce3b6cd50137ee5,
-                0xe27ac5fc5440ae06,
-                0x19e2ab54a67ff7c2,
-                0x23d2fdcd8509a843,
-                0xde36f2d4cb90058a,
-                0xa3979abbde939bc7,
-                0x02479a759ddffac3,
-                0x24898b3b5476981e,
-                0x935a1fd033f5fa4c,
+                0x83171f99c37040fb,
+                0xbacd30bae335d4bc,
+                0x00b4aeeeb1f93cb9,
+                0x7684ce8fa5e556c8,
+                0x72f60e453f4c7f26,
+                0x3fc2d8d888b7a281,
+                0x5e0fc756a3144b5e,
+                0xf1e009b42142a931,
+                0x60018968e67f4117,
+                0x0332721b8c13c020,
+                0x41bacbdd4a886e7b,
+                0x29b31bcfdf1ff2ce,
+                0xffe28f8c4d371d59,
+                0x8027a943f41d1ceb,
+                0xd8181176617df29c,
+                0xcd325ed9bc2e91e9,
             ],
         ),
     ];
@@ -1319,106 +1367,106 @@ fn the_standard_field_and_number_draws_still_give_the_pixels_hashed_at_2ad01c4d(
         (
             NSt::Normal,
             [
-                0xc67ab205c0dfd289,
-                0x1a945502ee88048c,
-                0x0f7cb4abad287523,
-                0xb5ab2483e11e3255,
-                0x629c2138c3f73867,
-                0x8d5761695c6e5e06,
-                0xb47beb1c8eceada8,
-                0x7a7dd05f6c94fd1a,
-                0xaece2eaf70a15ca5,
-                0x827f311018d9a104,
-                0x8bdea8f809d58152,
-                0xd42d73fd4e47837e,
-                0x6f71b200f3d59855,
-                0x4fc762f397f889a6,
-                0x143557484335eadb,
-                0x22b38b2ab9b83dd6,
+                0x46474d64dca13ea9,
+                0xda59ceba142cf2f7,
+                0xefe93a4a907e58cd,
+                0x0e173facc8385670,
+                0x8a2126694c3dfb7f,
+                0x1bae68ffaeb8247c,
+                0x96960d02606ffed8,
+                0x4cbe9210beb3d97f,
+                0x74800807d642ecf5,
+                0x4eb7b356c8fb92cd,
+                0xef6cd7a839098ae2,
+                0x5b1f41edaebc3570,
+                0xca058b6c1f6ba414,
+                0x1389e8e53cc177fc,
+                0xe5e522d2d38772f9,
+                0xf68b4fee5c0fb47a,
             ],
         ),
         (
             NSt::Focused,
             [
-                0x005cdbc3bcc1c0b9,
-                0xec42c29d64251354,
-                0x39d8ac8de4a68801,
-                0x0e8a42903eef0179,
-                0x4f02b6b1cd9d3177,
-                0x1493b03668dfaf55,
-                0xa8d86df5df5b3747,
-                0xaae3c720eec7d15e,
-                0xf4b1f6e66f69f14d,
-                0x6efcc62570d5903f,
-                0x585165950e573acb,
-                0x00cb34edb37e7200,
-                0x1519a39421bc80d4,
-                0xce177966385217f8,
-                0x5ac284a3b076da4d,
-                0x9fe23816b2bcffda,
+                0x195ac65549632cb5,
+                0xec3cfaa6c3404233,
+                0xea0c823a34ee01c7,
+                0xa8a321c60450ded4,
+                0xe1256fe807460657,
+                0xd92ce815b09d11ef,
+                0x8462a45ca26d6d52,
+                0xc738cac22df0615f,
+                0xa180870772996309,
+                0xf68397fbb8dc45e2,
+                0x3498f658483f761e,
+                0xaa819f67e58469d2,
+                0x6c1b00ce4696efc1,
+                0x897e9523ff2c9a82,
+                0x4d3c038cc11bc0d2,
+                0xa67fc8a9c89c6926,
             ],
         ),
         (
             NSt::Disabled,
             [
-                0xc9223732292cae0d,
-                0xe738eb1f8c618a9b,
-                0x9c998e4a7157f0cb,
-                0xf104193f5a922e20,
-                0xf0247c0d705dfb4d,
-                0x8c5183ea3c1057cf,
-                0xdaf7db5516bac33d,
-                0xd3ab46ff74b0aad1,
-                0x15ff2bf29c2752bb,
-                0xf3ddb21d15c5caa3,
-                0xb9eb32d766773359,
-                0x8853ab3ca4152535,
-                0x36ee1ce26f9f9fee,
-                0x8251985003fd20e2,
-                0x044fe619b4c3fcf1,
-                0x7e77bf72e63bf348,
+                0x96c8a918c772eed8,
+                0xd8d6c9f8ab789be5,
+                0x6b4bebbd89c6eb68,
+                0x3c88097491e372d3,
+                0xb8444e30aa875b1c,
+                0x262bf03ab05092a6,
+                0xa0788952d5d61b29,
+                0x41ab867a414c22af,
+                0xfb38f736daeed489,
+                0x09338ae9a999c111,
+                0x1f0bf5abde396862,
+                0x0873ac900c09befa,
+                0x554edbf9b1ba4409,
+                0x94ef00766157f74c,
+                0xa42aa5c3ac44ff2d,
+                0xa8efdcb49cb861f2,
             ],
         ),
         (
             NSt::Error,
             [
-                0xa821136f0b1bcba9,
-                0xc4355a45322fc760,
-                0xb1623e9adfc68705,
-                0x302e23d714a27df9,
-                0x5b9623ab9699926b,
-                0xbc49b93bd9b113d8,
-                0x5bdc63f6b472df83,
-                0x0a66726187fa5bef,
-                0x69a1b7475b880ab3,
-                0xaafb7af4f0440e7b,
-                0x5e9662d549e32909,
-                0x6d52cdc9d8756a85,
-                0x8c5685fb8aa330be,
-                0xf56e4eaae35e9f70,
-                0x77547684fd7638b7,
-                0xfc133ac8bc827db3,
+                0x61044e5da42b757c,
+                0x173d6235bd49a9c2,
+                0x831e3e00da048305,
+                0x6022bc77b501a8f8,
+                0xded445b567911fc0,
+                0x591418512820e10b,
+                0xd0b7a93a68d3dc3f,
+                0x2174bb5453766782,
+                0x44b61c7cf0f226ec,
+                0x746e31add1218626,
+                0x618d90dd72c6bb24,
+                0x057af3dd506c66d0,
+                0xbf345a9b270c08aa,
+                0xd1ccee7036077cfd,
+                0xe8563c7bd6d2edb6,
+                0x3b84f8d776fed808,
             ],
         ),
         (
             NSt::Selection,
             [
-                0xedc9cb3fa8cafb38,
-                0xc54e477c94358cde,
-                0xaf3e62bcfc7b2345,
-                0x688fd49941d48709,
-                0x7dc143074a403287,
-                0x1f55817b3f3a60fc,
-                0x037c93104bd1efc6,
-                0x1c2762c4b84b6b06,
-                0x998c9c346044a046,
-                0x07395960b9ad054d,
-                0x8b1e05f6cb8b99f0,
-                0xad24a9b03d6dd0d6,
-                0x31c8926b90e95ea7,
-                0x01d3f199b8c932d4,
-                0x2503d833cc4bd8c0,
-                0xe24678776450396a,
+                0xeeb3aef4c241f0c0,
+                0x4c37ace6aaa8dce5,
+                0x8e895f3d1db514bc,
+                0x4d68218c5861a34f,
+                0xa83bba8bd8741297,
+                0xa9c54e63b8474f89,
+                0x4e9fd9e79b55b27c,
+                0xfb40661d6fbd289b,
+                0x20ab9fdaed868e5f,
+                0x9c7267717b893af5,
+                0x68dfa7e419b228a5,
+                0x1da1249efb30b5c1,
+                0xb677c2f981bd359d,
+                0x02547824f5df426d,
+                0x676562fb00eb4bc5,
+                0x16747eaef807c89a,
             ],
         ),
     ];

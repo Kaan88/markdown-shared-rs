@@ -73,6 +73,12 @@ impl Gfx {
             .map(str::to_string)
             .collect()
     }
+
+    /// Sets the antialiasing of this `Gfx`'s glyphs (see [`TextEngine::set_subpixel`]), for tests
+    /// whose pixels must not depend on the machine's own setting.
+    pub(crate) fn set_subpixel(&mut self, subpixel: mdshared_text::Subpixel) {
+        self.engine.set_subpixel(subpixel);
+    }
 }
 
 #[cfg(test)]
