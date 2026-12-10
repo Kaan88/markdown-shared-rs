@@ -630,6 +630,32 @@ impl TextEngine {
         self.draw_runs(fb, layout, (ox, oy), clip, None, Ground::OverChrome(mark));
     }
 
+    /// [`draw_layout_clipped_over_chrome`](Self::draw_layout_clipped_over_chrome) with every
+    /// glyph in the colour `rgb`, as
+    /// [`draw_layout_clipped_tinted`](Self::draw_layout_clipped_tinted) tints: on an opaque
+    /// pixel and on a pixel of alpha `mark` the ink is the tinted draw's exactly; on any other
+    /// pixel it is laid premultiplied with one coverage and the alpha rises with it.
+    #[allow(clippy::too_many_arguments)] // the tinted draw's arguments and the mark
+    pub fn draw_layout_clipped_tinted_over_chrome(
+        &mut self,
+        fb: &mut Bitmap,
+        layout: &Layout<Brush>,
+        ox: f32,
+        oy: f32,
+        clip: (i32, i32, i32, i32),
+        rgb: [u8; 3],
+        mark: u8,
+    ) {
+        self.draw_runs(
+            fb,
+            layout,
+            (ox, oy),
+            clip,
+            Some(rgb),
+            Ground::OverChrome(mark),
+        );
+    }
+
     /// The drawing of both: each run's brush, or `tint` in its place.
     fn draw_runs(
         &mut self,

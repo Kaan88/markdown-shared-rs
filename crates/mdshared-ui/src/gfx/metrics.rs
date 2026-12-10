@@ -210,9 +210,7 @@ impl Painter<'_> {
         }
         let dx = (x * self.scale).round() + self.origin.0 as f32;
         let dy = (y * self.scale).round() + self.origin.1 as f32;
-        self.gfx
-            .engine
-            .draw_layout_clipped_tinted(self.bmp, layout, dx, dy, self.clip, rgb);
+        self.lay(layout, dx, dy, Some(rgb), false);
     }
 
     /// The clip in force, `(left, top, right, bottom)` in device px of the bitmap: for a
@@ -232,9 +230,7 @@ impl Painter<'_> {
         let y = (cy * self.scale - layout.height() / 2.0).round();
         let dx = (x * self.scale).round() + self.origin.0 as f32;
         let dy = y + self.origin.1 as f32;
-        self.gfx
-            .engine
-            .draw_layout_clipped_tinted(self.bmp, layout, dx, dy, self.clip, rgb);
+        self.lay(layout, dx, dy, Some(rgb), false);
     }
 
     pub(crate) fn paint_field_layout(&mut self, layout: &Layout<Brush>, x: f32, cy: f32) {

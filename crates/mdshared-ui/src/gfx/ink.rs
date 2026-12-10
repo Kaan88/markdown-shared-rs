@@ -111,9 +111,7 @@ impl Painter<'_> {
         let ox = (x0 + x1 - (ix0 + ix1)).div_euclid(2);
         let oy = (y0 + y1 - (iy0 + iy1)).div_euclid(2);
         let layout = self.gfx.layout(face, dsize, [0, 0, 0], 0.0, text);
-        self.gfx
-            .engine
-            .draw_layout_clipped_tinted(self.bmp, &layout, ox as f32, oy as f32, self.clip, c);
+        self.lay(&layout, ox as f32, oy as f32, Some(c), false);
     }
 }
 

@@ -480,6 +480,7 @@ impl Painter<'_> {
         part: impl Fn(i32) -> f32,
     ) {
         let width = self.bmp.width as usize;
+        let layered = self.layered();
         for x in from.0.max(area.0)..from.1.min(area.1) {
             let part = part(x);
             if part <= 0.0 {
@@ -508,6 +509,9 @@ impl Painter<'_> {
                         *d = ((*d as u32 * (256 - a) + c as u32 * a + 128) >> 8) as u8;
                     }
                 }
+            }
+            if layered {
+                self.bmp.pixels[o + 3] = super::over_alpha(self.bmp.pixels[o + 3], a);
             }
         }
     }

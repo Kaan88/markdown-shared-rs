@@ -67,8 +67,8 @@ but pushes have distinct concurrency groups, so no push to `main` supersedes ano
 cargo fmt --all --check
 cargo clippy --release --workspace --all-targets -- -D warnings
 cargo test --release --workspace            # --no-fail-fast on Windows and macOS
-cargo clippy --release -p mdshared-ui --all-targets --features recycle,media-session,notify,a11y,host,term -- -D warnings
-cargo test --release -p mdshared-ui --features recycle,media-session,notify,a11y,host,term recycle -- media_session notify a11y host:: termview
+cargo clippy --release -p mdshared-ui --all-targets --features recycle,media-session,notify,a11y,host,term,layers -- -D warnings
+cargo test --release -p mdshared-ui --features recycle,media-session,notify,a11y,host,term,layers recycle -- media_session notify a11y host:: termview
 cargo clippy --release -p mdshared-ui --all-targets --features host -- -D warnings
 cargo test --release -p mdshared-ui --features host host::
 cargo clippy --release -p mdshared-md-preview --features server --all-targets -- -D warnings

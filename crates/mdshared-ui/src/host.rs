@@ -115,6 +115,24 @@
 //! it under a scrim. On macOS, hide or park children that intersect an overlay and draw a
 //! placeholder beneath it. See [`crate::child_window`] for the visibility rules.
 //!
+//! [`Cx::register_focus_child`] registers a Win32 child for its focus alone (the keyboard window
+//! of a web view shown by a layer): the same focus events, and no placement or visibility.
+//!
+//! **Composition layers** (feature `layers`, Windows, opt-in with `Config::layers`). Content
+//! of the system's compositor (a WebView2 in composition mode, a swap chain) in slots of the
+//! window, above the frame and under the toolkit's own menus and dialogs: [`layers`]. The
+//! present described above is not changed by it; without `Config::layers` the window has no
+//! layer state and the host only finds that out (after a present, at a press, at a turn's end).
+//!
+//! **A size asked for during a frame** (Windows). winit 0.30 holds back the events that arrive
+//! while `RedrawRequested` is handled until an event of another kind comes, so a
+//! `Window::request_inner_size` (or a maximize) made from [`App::draw`] or [`App::presented`]
+//! used to leave the window at its old layout until something else woke the loop. The host now
+//! sees after the frame that the window's size is one it has not read and turns the loop once,
+//! which brings the `Resized` and the frame at the new size, and with it whatever else was
+//! held back in that frame. Events held back in a frame that did not change the window's size
+//! (a focus change made from a draw) still wait for the next event.
+//!
 //! **The backdrop** (Windows only). Mica or Acrylic ([`Cx::set_backdrop`]) is asked for through
 //! [`frost::Frost`](crate::frost::Frost): never under high contrast
 //! ([`tokens::allowed_backdrop`](crate::tokens::allowed_backdrop), with the contrast the host
@@ -181,7 +199,8 @@
 //!
 //! The parts: `cx` (what the application may ask), `input` (winit's input reduced), `frame`
 //! (the damage, the deadlines, the present), `margin` (the Linux shadow, content and surface), `presents` (the frame counter and the report),
-//! `timers` (the named timers) and `run` (the loop).
+//! `timers` (the named timers), `layers` (the composition layers, with the feature) and `run`
+//! (the loop).
 
 use std::time::Instant;
 
@@ -203,6 +222,8 @@ mod frame;
 mod gtk_loop;
 mod ime;
 mod input;
+#[cfg(feature = "layers")]
+pub mod layers;
 mod margin;
 mod native_menu;
 mod presents;
@@ -214,6 +235,8 @@ mod timers;
 pub use file_drop::FileDrop;
 
 pub use cx::Cx;
+#[cfg(feature = "layers")]
+pub use layers::{LayerError, LayerFrame, LayerId, LayerTarget};
 pub use presents::Presented;
 pub use run::run;
 #[cfg(all(target_os = "linux", feature = "host-gtk"))]
@@ -402,6 +425,17 @@ pub enum Event {
     /// has an adapter that sends any).
     #[cfg(feature = "a11y")]
     Action(accesskit::ActionRequest),
+    /// The system's side of the composition layers was dropped (feature `layers`): the
+    /// graphics device was lost, a call on it failed (in a frame's layer work or in
+    /// [`Cx::remove_layer`]), or the application asked
+    /// ([`Cx::rebuild_layers`]). Every [`LayerTarget`] handed out before is dead when the
+    /// handler of this event returns (the host keeps what they point at alive until then): let go of
+    /// what was attached, ask [`Cx::layer_target`] for each layer again and attach again. The
+    /// layers keep their ids and their slots, and the whole window is drawn after this. When
+    /// the devices could not be made again `layer_target` answers
+    /// [`LayerError::Failed`]; [`Cx::rebuild_layers`] tries once more.
+    #[cfg(feature = "layers")]
+    LayersRebuilt,
 }
 
 // ---- the application -------------------------------------------------------------------------
@@ -557,6 +591,10 @@ pub struct Config {
     release_when_hidden: bool,
     background: bool,
     file_drop_points: bool,
+    #[cfg(feature = "layers")]
+    layers: bool,
+    #[cfg(feature = "layers")]
+    layers_software: bool,
 }
 
 /// The environment variable [`Config::background_from_env`] reads: `1`, `true`, `yes` or `on`
@@ -581,6 +619,10 @@ impl Config {
             release_when_hidden: false,
             background: false,
             file_drop_points: false,
+            #[cfg(feature = "layers")]
+            layers: false,
+            #[cfg(feature = "layers")]
+            layers_software: false,
         }
     }
 
@@ -729,6 +771,32 @@ impl Config {
         self
     }
 
+    /// Lets the window have composition layers ([`layers`](crate::host::layers), feature
+    /// `layers`): [`Cx::create_layer`] then works. Off by default, and off the window has no
+    /// layer state: every layer call answers [`LayerError::Disabled`], nothing is made, and
+    /// the window is presented exactly as without the feature. On, nothing is made either
+    /// until the first layer is, or [`Cx::rebuild_layers`] is asked (the devices are made
+    /// then), and a frame that changes nothing a layer shows makes no system call for them. Off Windows the calls answer
+    /// [`LayerError::Unsupported`] whatever is set here.
+    ///
+    /// On, a press that lands on a layer's content with nothing of the toolkit's drawn over it
+    /// no longer takes the keyboard back from a native child of the window (the focus window
+    /// of a web view, [`Cx::register_focus_child`]); every other press still does.
+    #[cfg(feature = "layers")]
+    pub fn layers(mut self, enabled: bool) -> Config {
+        self.layers = enabled;
+        self
+    }
+
+    /// Makes the layers' graphics device the software rasterizer (WARP) even where a hardware
+    /// device could be made: for tests, and for a machine whose driver misbehaves. Off by
+    /// default: hardware first, WARP when that fails. Nothing without [`layers`](Self::layers).
+    #[cfg(feature = "layers")]
+    pub fn layers_software(mut self, software: bool) -> Config {
+        self.layers_software = software;
+        self
+    }
+
     /// [`background`](Self::background)`(true)` when the environment variable
     /// [`BACKGROUND_ENV`] (`MDSHARED_BACKGROUND`) is `1`, `true`, `yes` or `on`, any case. Any
     /// other value, or none, leaves the config as it was: an application's own
@@ -781,6 +849,10 @@ enum Wake<M> {
     ChildFocus,
     /// The contrast watch saw high contrast switch, or its colours change (Windows).
     Contrast,
+    /// Nothing to do: sent by the host to itself so that winit turns its loop once more and
+    /// hands over the events it kept back while a frame was drawn (see `run.rs`, the redraw).
+    #[cfg(windows)]
+    Turn,
     /// The system's wish for less motion changed while the window had the keyboard (Windows'
     /// "Animation effects", Linux's portal).
     Motion,
