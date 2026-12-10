@@ -586,11 +586,11 @@ pub struct Painter<'a> {
     /// True only inside [`over_chrome_ink`](Painter::over_chrome_ink): text and icons are laid
     /// over translucent premultiplied pixels as such.
     ink_over_chrome: bool,
-    /// Whether this painter's bitmap holds a slot of a composition layer
-    /// ([`note_layer_slot`](Painter::note_layer_slot)): see [`layered`](Painter::layered).
-    /// False in every window without layers, and then nothing changes.
+    /// Whether this painter is [`layered`](Painter::layered)
+    /// ([`set_layered`](Painter::set_layered)). False in every window without layers, and
+    /// then nothing changes.
     #[cfg(feature = "layers")]
-    layer_slots: bool,
+    layered: bool,
 }
 
 /// The alpha of a pixel of a layered painter ([`Painter::layered`]) after a blend at `a` parts
@@ -617,39 +617,53 @@ impl<'a> Painter<'a> {
             over_chrome: false,
             ink_over_chrome: false,
             #[cfg(feature = "layers")]
-            layer_slots: false,
+            layered: false,
         }
     }
 
-    /// Says that a rectangle of the bitmap was just made a composition layer's slot
-    /// (`host::layers`, `Cx::place_layer`): its pixels hold the slot's ground colour with
-    /// alpha 0. From here on this painter is [`layered`](Self::layered).
+    /// Makes this painter [`layered`](Self::layered) for the rest of its life. The host does
+    /// it for every painter it makes for a window with composition layers
+    /// (`Config::layers`, while no backdrop key is in force), before the application draws,
+    /// so that every frame and every damaged piece of such a window draws by one rule;
+    /// `Cx::place_layer` does it too (`host::layers::paint_slot`), for a painter made
+    /// elsewhere.
     #[cfg(feature = "layers")]
-    pub(crate) fn note_layer_slot(&mut self) {
-        self.layer_slots = true;
+    pub(crate) fn set_layered(&mut self) {
+        self.layered = true;
     }
 
     /// Whether this painter keeps the fourth byte of the pixels it blends into as the alpha
-    /// of what has been drawn over a layer's slot.
+    /// of what has been drawn over a layer's slot, and blends by the one rule that makes
+    /// that alpha and the colour agree.
     ///
     /// A slot's pixel starts as the ground colour at alpha 0. Its three colour bytes are
-    /// always what the drawing looks like over the ground, blended exactly as anywhere else;
-    /// its fourth says how much of the pixel is the toolkit's (0 nothing, 255 all), so that
-    /// the host can take the ground out again and show the rest over the layer's content
-    /// with its true alpha. So in a layered painter every blend that does not cover a pixel
-    /// completely also raises that pixel's alpha, `a + (1 - a) * old`, unless the pixel is
-    /// opaque already (255) or frosted chrome ([`crate::frost::MARK`]); text and icons are
-    /// laid on such pixels with one coverage for the three channels, as inside
-    /// [`over_chrome_ink`](Self::over_chrome_ink); and a soft shadow is one blend of the ten
-    /// boxes' joint cover there, not ten.
+    /// always what the drawing looks like over the ground; its fourth says how much of the
+    /// pixel is the toolkit's (0 nothing, 255 all), so that the host can take the ground out
+    /// again and show the rest over the layer's content with its true alpha. So in a layered
+    /// painter every blend that does not cover a pixel completely also raises that pixel's
+    /// alpha, `a + (1 - a) * old`, unless the pixel is opaque already (255) or frosted
+    /// chrome ([`crate::frost::MARK`]); text and icons are laid on such pixels with one
+    /// coverage for the three channels, as inside [`over_chrome_ink`](Self::over_chrome_ink).
     ///
-    /// Always false without the feature `layers`, and false until a slot is placed: every
-    /// byte this painter writes is then what it always was.
+    /// And for every pixel of a layered painter, over a slot or not, opaque or not, two
+    /// blends are made differently from a painter that is not layered: a flat blend rounds
+    /// colour and alpha to the nearest level (not down), so that the two stay together over
+    /// any number of blends laid on one another; and a shadow of ten boxes
+    /// ([`shadow_with`](Self::shadow_with)) is one blend of the boxes' joint cover, rounded
+    /// once, not ten blends that each round down. Both have to hold beside a slot as well as
+    /// over it, or a shadow or a translucent fill that crosses a slot's edge, or is drawn
+    /// over two frames or two damaged pieces of which only one holds a slot, would step
+    /// where the rule changed. The price: a shadow in a window with layers is not the
+    /// shadow of the same window without them (see `docs/features/j1-layers-core.md`).
+    ///
+    /// Always false without the feature `layers`, and false until
+    /// [`set_layered`](Self::set_layered): every byte this painter writes is then what it
+    /// always was.
     #[inline]
     pub(crate) fn layered(&self) -> bool {
         #[cfg(feature = "layers")]
         {
-            self.layer_slots
+            self.layered
         }
         #[cfg(not(feature = "layers"))]
         {
@@ -803,13 +817,17 @@ impl<'a> Painter<'a> {
                 }
             }
         } else if layered {
-            // The plain blend below, and the alpha of what lies over a slot raised with it.
-            let a = (a * 256.0) as u32;
+            // One rule for every pixel of a layered painter, over a slot and beside it, so
+            // that a fill that crosses a slot's edge has no step there: the alpha taken to
+            // the nearest part of 256, and colour and alpha both rounded to the nearest
+            // level. (The plain blend below cuts all three down, which over a slot would let
+            // the colour fall behind the alpha a level with every blend laid on another.)
+            let a = ((a * 256.0 + 0.5) as u32).min(256);
             let ia = 256 - a;
             for d in row.as_chunks_mut::<4>().0 {
-                d[0] = ((c[2] as u32 * a + d[0] as u32 * ia) >> 8) as u8;
-                d[1] = ((c[1] as u32 * a + d[1] as u32 * ia) >> 8) as u8;
-                d[2] = ((c[0] as u32 * a + d[2] as u32 * ia) >> 8) as u8;
+                d[0] = ((c[2] as u32 * a + d[0] as u32 * ia + 128) >> 8) as u8;
+                d[1] = ((c[1] as u32 * a + d[1] as u32 * ia + 128) >> 8) as u8;
+                d[2] = ((c[0] as u32 * a + d[2] as u32 * ia + 128) >> 8) as u8;
                 d[3] = over_alpha(d[3], a);
             }
         } else {
@@ -1052,6 +1070,15 @@ impl<'a> Painter<'a> {
     ///   smooth range. A rectangle that is not finite draws nothing on this path.
     ///
     /// It honours the clip and the offset either way.
+    ///
+    /// In a [`layered`](Self::layered) painter (a window with composition layers) every pixel
+    /// is given the ten boxes' joint cover instead, `1 - (1 - a)^n` for the `n` boxes that
+    /// cover it at `a` each (with their coverage), blended once with black and rounded once,
+    /// times the shadow scale. That is the shadow drawn straight over the layer's content too,
+    /// so it does not step where it crosses a slot's edge, and a faint one whose boxes each
+    /// round to nothing alone is still drawn. It is not the ten blends' shadow: about a sixth
+    /// heavier on a light page, about a sixth to a quarter lighter on the dark palette's panes
+    /// and nearly half lighter on a near-black one (`docs/features/j1-layers-core.md`).
     pub fn shadow_with(&mut self, r: Rect, radius: f32, dark: bool, k: f32) {
         if k.is_nan() || k <= 0.0 {
             return;
@@ -1065,7 +1092,8 @@ impl<'a> Painter<'a> {
             return;
         }
         if self.layered() {
-            // Over a slot the shadow is one blend of the ten boxes' joint cover.
+            // In a layered painter the shadow is one blend of the ten boxes' joint cover, on
+            // every pixel (see above).
             self.shadow_toward(r, radius, alpha, s.min(1.0));
             return;
         }
@@ -1088,6 +1116,11 @@ impl<'a> Painter<'a> {
     /// cut to 1/256 steps and its result shifted down), so at a `t` of 1 this is the old drawing
     /// at that alpha pixel for pixel, and at any other `t` the darkening is `t` times what that
     /// drawing darkens, on a light page and a dark one alike.
+    ///
+    /// In a [`layered`](Self::layered) painter, on every pixel: the boxes' joint cover is
+    /// worked out first, in floating point, and the pixel blended once toward black by it
+    /// times `t`, colour and alpha rounded to the nearest level; a pixel is left alone only
+    /// when that joint blend rounds to nothing (so a faint shadow is not lost box by box).
     ///
     /// A rectangle with a coordinate or size that is not finite draws nothing, as with
     /// [`soft_shadow`](Self::soft_shadow), and the device pixels are worked out with saturating
@@ -1126,6 +1159,25 @@ impl<'a> Painter<'a> {
             let row = &mut self.bmp.pixels[o..o + (x1 - x0) as usize * 4];
             for (i, d) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
                 let x = x0 + i as i32;
+                if layered {
+                    // In a layered painter, over a slot and beside it alike (a shadow that
+                    // crosses a slot's edge has no step there): what the ten boxes cover
+                    // together, worked out first, blended once and rounded once. Ten small
+                    // blends each lose a level on a dark ground, and a faint shadow's boxes
+                    // each round to nothing alone.
+                    let mut keep = 1.0f32;
+                    for b in &boxes {
+                        keep *= 1.0 - (alpha * b.cover(x, y)).clamp(0.0, 1.0);
+                    }
+                    let a = (((1.0 - keep) * t * 256.0 + 0.5) as u32).min(256);
+                    if a != 0 {
+                        for c in &mut d[..3] {
+                            *c = ((*c as u32 * (256 - a) + 128) >> 8) as u8;
+                        }
+                        d[3] = over_alpha(d[3], a);
+                    }
+                    continue;
+                }
                 // Each box's blend as `span` makes it: the alpha in 1/256 steps, cut down.
                 let mut keeps = [256u32; 10];
                 let mut any = false;
@@ -1137,21 +1189,6 @@ impl<'a> Painter<'a> {
                     }
                 }
                 if !any {
-                    continue;
-                }
-                if layered && d[3] != 255 && d[3] != crate::frost::MARK {
-                    // Over a layer's slot: what the ten boxes cover together, blended once and
-                    // rounded once, so the shadow is as heavy over the layer's content as
-                    // over any page (ten small blends on a dark ground each lose a level).
-                    let mut keep = 1.0f32;
-                    for b in &boxes {
-                        keep *= 1.0 - (alpha * b.cover(x, y)).clamp(0.0, 1.0);
-                    }
-                    let a = (((1.0 - keep) * t * 256.0 + 0.5) as u32).min(256);
-                    for c in &mut d[..3] {
-                        *c = ((*c as u32 * (256 - a) + 128) >> 8) as u8;
-                    }
-                    d[3] = over_alpha(d[3], a);
                     continue;
                 }
                 for c in &mut d[..3] {

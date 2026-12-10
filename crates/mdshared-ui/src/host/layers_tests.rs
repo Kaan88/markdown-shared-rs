@@ -12,6 +12,8 @@ use super::*;
 
 #[path = "layers_picture_tests.rs"]
 mod picture;
+#[path = "layers_stack_tests.rs"]
+mod stack;
 
 const G: Rgb = [40, 40, 40];
 const SIZE: (u32, u32) = (200, 120);

@@ -168,7 +168,7 @@ fn render(
     }
     {
         let mut p = Painter::new(&mut reference, gfx, scale);
-        p.note_layer_slot();
+        p.set_layered();
         overlay(&mut p, pal, case);
     }
 
@@ -319,7 +319,7 @@ fn outside_the_slot_and_under_opaque_overlays_the_two_pictures_are_the_same_what
     }
 }
 
-fn blit(sheet: &mut Bitmap, src: &Bitmap, x0: usize, y0: usize) {
+pub(super) fn blit(sheet: &mut Bitmap, src: &Bitmap, x0: usize, y0: usize) {
     let (sw, w) = (sheet.width as usize, src.width as usize);
     for y in 0..src.height as usize {
         let from = &src.pixels[y * w * 4..(y + 1) * w * 4];
@@ -397,6 +397,85 @@ fn layers_sheet() {
     }
 }
 
+/// Ink on one side: weight, pixels touched, coloured pixels.
+type Ink = (u64, u32, u32);
+
+/// The same two lines of text drawn beside a slot of `ground` and on its open ground, the
+/// slot then shown over content of the ground's colour: the picture, and for each side the
+/// ink's weight (how far its pixels are from the ground, summed), how many pixels it touches
+/// and how many of those are coloured (a subpixel fringe) rather than grey.
+fn text_sides(gfx: &mut Gfx, pal: &Palette, ground: Rgb, scale: f32) -> (Bitmap, Ink, Ink) {
+    let (w, h) = ((360.0 * scale) as u32, (64.0 * scale) as u32);
+    let mut bmp = Bitmap::new(w, h);
+    bmp.clear(ground);
+    let half = Rect::new(180.0, 0.0, 180.0, 64.0);
+    let d = {
+        let mut p = Painter::new(&mut bmp, gfx, scale);
+        let d =
+            paint_slot(&mut p, (0, 0, w as i32, h as i32), half, ground).expect("a slot with area");
+        for x in [10.0, 190.0] {
+            p.text(
+                Face::Ui,
+                13.0,
+                x,
+                20.0,
+                "Reply to all, Forward",
+                pal.text,
+                170.0,
+            );
+            p.text(
+                Face::Semibold,
+                11.0,
+                x,
+                44.0,
+                "small text 0123",
+                pal.text,
+                170.0,
+            );
+        }
+        (d.0 as u32, d.1 as u32, d.2 as u32, d.3 as u32)
+    };
+    // The slot as the layers show it over content of the ground's colour.
+    let mut block = Vec::new();
+    keyed(&bmp, d, ground, &mut block);
+    let sw = (d.2 - d.0) as usize;
+    for (i, k) in block.iter().enumerate() {
+        let a = k >> 24;
+        let ch = |shift: u32, under: u8| {
+            (((k >> shift) & 0xff) + (u32::from(under) * (255 - a) + 127) / 255).min(255) as u8
+        };
+        let o = ((d.1 as usize + i / sw) * w as usize + d.0 as usize + i % sw) * 4;
+        bmp.pixels[o..o + 4].copy_from_slice(&[
+            ch(0, ground[2]),
+            ch(8, ground[1]),
+            ch(16, ground[0]),
+            255,
+        ]);
+    }
+    // The ink on each side: how far the pixels are from the ground in all, and how
+    // many of them are coloured (a subpixel fringe) rather than grey.
+    let measure = |x0: u32, x1: u32| {
+        let (mut weight, mut coloured, mut inked) = (0u64, 0u32, 0u32);
+        for y in 0..h {
+            for x in x0..x1 {
+                let o = ((y * w + x) * 4) as usize;
+                let px = &bmp.pixels[o..o + 3];
+                let off: Vec<i32> = (0..3)
+                    .map(|c| i32::from(px[c]) - i32::from(ground[2 - c]))
+                    .collect();
+                let sum: i32 = off.iter().map(|v| v.abs()).sum();
+                weight += sum as u64;
+                inked += u32::from(sum > 0);
+                let spread = off.iter().max().unwrap_or(&0) - off.iter().min().unwrap_or(&0);
+                coloured += u32::from(spread > 12);
+            }
+        }
+        (weight, inked, coloured)
+    };
+    let (beside, on) = (measure(0, d.0), measure(d.0, w));
+    (bmp, beside, on)
+}
+
 /// Writes `target/specimen/layers-text-{light,dark}-s{1,15}.png` and prints what it measures:
 /// the same two lines of text drawn beside a slot (the painter's ordinary ink, with the
 /// system's subpixel masks) and on the slot's open ground (one coverage for the three
@@ -414,76 +493,8 @@ fn layers_text_sheet() {
         ("dark", &DARK, [0x1e, 0x1e, 0x1e]),
     ] {
         for (tag, scale) in [("s1", 1.0f32), ("s15", 1.5)] {
-            let (w, h) = ((360.0 * scale) as u32, (64.0 * scale) as u32);
-            let mut bmp = Bitmap::new(w, h);
-            bmp.clear(ground);
-            let half = Rect::new(180.0, 0.0, 180.0, 64.0);
-            let d = {
-                let mut p = Painter::new(&mut bmp, &mut gfx, scale);
-                let d = paint_slot(&mut p, (0, 0, w as i32, h as i32), half, ground)
-                    .expect("a slot with area");
-                for x in [10.0, 190.0] {
-                    p.text(
-                        Face::Ui,
-                        13.0,
-                        x,
-                        20.0,
-                        "Reply to all, Forward",
-                        pal.text,
-                        170.0,
-                    );
-                    p.text(
-                        Face::Semibold,
-                        11.0,
-                        x,
-                        44.0,
-                        "small text 0123",
-                        pal.text,
-                        170.0,
-                    );
-                }
-                (d.0 as u32, d.1 as u32, d.2 as u32, d.3 as u32)
-            };
-            // The slot as the layers show it over content of the ground's colour.
-            let mut block = Vec::new();
-            keyed(&bmp, d, ground, &mut block);
-            let sw = (d.2 - d.0) as usize;
-            for (i, k) in block.iter().enumerate() {
-                let a = k >> 24;
-                let ch = |shift: u32, under: u8| {
-                    (((k >> shift) & 0xff) + (u32::from(under) * (255 - a) + 127) / 255).min(255)
-                        as u8
-                };
-                let o = ((d.1 as usize + i / sw) * w as usize + d.0 as usize + i % sw) * 4;
-                bmp.pixels[o..o + 4].copy_from_slice(&[
-                    ch(0, ground[2]),
-                    ch(8, ground[1]),
-                    ch(16, ground[0]),
-                    255,
-                ]);
-            }
-            // The ink on each side: how far the pixels are from the ground in all, and how
-            // many of them are coloured (a subpixel fringe) rather than grey.
-            let measure = |x0: u32, x1: u32| {
-                let (mut weight, mut coloured, mut inked) = (0u64, 0u32, 0u32);
-                for y in 0..h {
-                    for x in x0..x1 {
-                        let o = ((y * w + x) * 4) as usize;
-                        let px = &bmp.pixels[o..o + 3];
-                        let off: Vec<i32> = (0..3)
-                            .map(|c| i32::from(px[c]) - i32::from(ground[2 - c]))
-                            .collect();
-                        let sum: i32 = off.iter().map(|v| v.abs()).sum();
-                        weight += sum as u64;
-                        inked += u32::from(sum > 0);
-                        let spread =
-                            off.iter().max().unwrap_or(&0) - off.iter().min().unwrap_or(&0);
-                        coloured += u32::from(spread > 12);
-                    }
-                }
-                (weight, inked, coloured)
-            };
-            let (beside, on) = (measure(0, d.0), measure(d.0, w));
+            let (bmp, beside, on) = text_sides(&mut gfx, pal, ground, scale);
+            let (w, h) = (bmp.width, bmp.height);
             println!(
                 "TEXT {name} {tag}: beside the slot weight {} over {} px, {} coloured | on the \
                  slot weight {} over {} px, {} coloured | weight on the slot is {:.1}% of beside",
@@ -505,6 +516,27 @@ fn layers_text_sheet() {
             }
             big.write_png(&out.join(format!("layers-text-{name}-{tag}.png")))
                 .expect("the picture");
+        }
+    }
+}
+
+#[test]
+fn text_on_a_slot_s_open_ground_weighs_what_it_weighs_beside_the_slot() {
+    // The grey coverage laid on a slot's open ground is the mean of the subpixel mask, so the
+    // ink is as heavy as the same text beside the slot (measured 100.0 to 100.1%), and none
+    // of it is coloured there.
+    let mut gfx = Gfx::new();
+    for (pal, ground) in [(&LIGHT, [0xffu8, 0xff, 0xff]), (&DARK, [0x1e, 0x1e, 0x1e])] {
+        for scale in [1.0f32, 1.5] {
+            let (_, beside, on) = text_sides(&mut gfx, pal, ground, scale);
+            let ratio = on.0 as f64 / beside.0.max(1) as f64;
+            assert!(
+                (0.98..=1.02).contains(&ratio),
+                "dark {} scale {scale}: weight on the slot {:.1}% of beside",
+                pal.dark,
+                ratio * 100.0
+            );
+            assert_eq!(on.2, 0, "no coloured pixel on the slot");
         }
     }
 }

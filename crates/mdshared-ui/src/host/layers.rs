@@ -31,15 +31,20 @@
 //! surface the host takes the ground's share, `(1 - alpha) * ground`, out again ([`lifted`]):
 //! what is left is the toolkit's own light with its true alpha, and over the layer's content
 //! it shows what the same drawing made straight over that content would, to within two levels
-//! of 255, whatever the content's colour (tested for bright content under a dark ground and
-//! the other way round). Two things are drawn differently over a slot's open ground than
-//! beside it, because the front surface has one alpha for a pixel: text and icons get one
-//! coverage for the three channels (grey edges, no subpixel fringe; the same weight), and a
-//! soft shadow is one blend of its ten boxes' joint cover (ten small blends each lose a level
-//! on a dark ground). The ground is still given with every `place_layer` call and should
-//! follow the content's own background: it is what shows while the content has nothing to
-//! show. A change of the ground has the slot drawn again (the host asks for that redraw itself
-//! when the frame did not cover the slot).
+//! of 255 for one overlay drawn over the slot and two and a half for draws stacked on one
+//! another, whatever the content's colour (tested for bright content under a dark ground and
+//! the other way round, and stacks against straight alpha compositing). Text and icons are
+//! drawn differently over a slot's open ground than beside it, because the front surface has
+//! one alpha for a pixel: one coverage for the three channels (grey edges, no subpixel fringe;
+//! the same weight, asserted). And in a window with layers every painter the host makes is
+//! layered, slot or no slot in its frame or piece ([`layer_painter`]): its flat blends round
+//! colour and alpha to the nearest level and its ten-box shadow is one blend of the boxes'
+//! joint cover on every pixel, so nothing steps at a slot's edge or between frames; that
+//! shadow is not the shadow of a window without layers (about a sixth heavier on a light
+//! page, a sixth to a quarter lighter on the dark palette's panes). The ground is still given
+//! with every `place_layer` call and should follow the content's own background: it is what
+//! shows while the content has nothing to show. A change of the ground has the slot drawn
+//! again (the host asks for that redraw itself when the frame did not cover the slot).
 //!
 //! **In step with the frame.** After a frame's present the host moves the layers' visuals,
 //! writes the front surface's changed pixels (the frame's damage inside each slot, nothing
@@ -641,8 +646,9 @@ pub(super) fn paint_slot(
     let cut = meet(meet(d, frame), own);
     if cut.0 < cut.2 && cut.1 < cut.3 {
         open(p.bmp, cut);
-        // From here on the painter keeps the alpha of what it draws over the slot.
-        p.note_layer_slot();
+        // From here on the painter keeps the alpha of what it draws over the slot (the host's
+        // painters are layered already: `layer_painter`).
+        p.set_layered();
     }
     Some(d)
 }
@@ -663,6 +669,20 @@ pub(super) fn logical(r: WideRect, scale: f32) -> crate::gfx::Rect {
 #[cfg(windows)]
 pub(super) fn for_config(on: bool, software: bool) -> Option<Layers> {
     on.then(|| Layers::new(software))
+}
+
+/// Makes `p`, a painter the host made for a frame or a damaged piece of one, layered
+/// ([`Painter::layered`](crate::gfx::Painter::layered)) when its window has layers (`on`:
+/// made with [`Config::layers`](super::Config::layers)) and no backdrop key is in force
+/// (`keyed`), before the application draws. So every frame and every piece of such a window
+/// blends by the one rule, whether or not it places a slot: a shadow redrawn in part by a
+/// frame whose damage misses the slot has no seam where the old part meets the new. A window
+/// with a backdrop key cannot place a layer ([`LayerError::Backdrop`]) and keeps the painter
+/// of a window without layers.
+pub(super) fn layer_painter(p: &mut crate::gfx::Painter, on: bool, keyed: bool) {
+    if on && !keyed {
+        p.set_layered();
+    }
 }
 
 /// Whether the pixel at device px `(x, y)` of the frame `bmp` shows a layer's content with

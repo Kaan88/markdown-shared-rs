@@ -149,12 +149,17 @@ impl Painter<'_> {
                 // Full coverage at full alpha has to come out as the colour itself.
                 let a = ((a as u32 + (a as u32 >> 7)) * alpha) >> 8;
                 let ia = 256 - a;
+                if layered {
+                    // Colour and alpha by one rule, both to the nearest level (see `span`).
+                    d[0] = ((c[2] as u32 * a + d[0] as u32 * ia + 128) >> 8) as u8;
+                    d[1] = ((c[1] as u32 * a + d[1] as u32 * ia + 128) >> 8) as u8;
+                    d[2] = ((c[0] as u32 * a + d[2] as u32 * ia + 128) >> 8) as u8;
+                    d[3] = super::over_alpha(d[3], a);
+                    continue;
+                }
                 d[0] = ((c[2] as u32 * a + d[0] as u32 * ia) >> 8) as u8;
                 d[1] = ((c[1] as u32 * a + d[1] as u32 * ia) >> 8) as u8;
                 d[2] = ((c[0] as u32 * a + d[2] as u32 * ia) >> 8) as u8;
-                if layered {
-                    d[3] = super::over_alpha(d[3], a);
-                }
             }
         }
     }
