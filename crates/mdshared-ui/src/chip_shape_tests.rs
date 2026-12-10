@@ -47,14 +47,24 @@ const H: f32 = 34.0;
 const TEXT: f32 = 13.0;
 
 fn draw_page<T>(pal: &Palette, scale: f32, draw: impl FnOnce(&mut Painter) -> T) -> (Bitmap, T) {
+    draw_on(pal, scale, PAGE, draw)
+}
+
+/// [`draw_page`] on a page of `size` logical px.
+fn draw_on<T>(
+    pal: &Palette,
+    scale: f32,
+    size: (u32, u32),
+    draw: impl FnOnce(&mut Painter) -> T,
+) -> (Bitmap, T) {
     let mut bmp = Bitmap::new(
-        (PAGE.0 as f32 * scale) as u32,
-        (PAGE.1 as f32 * scale) as u32,
+        (size.0 as f32 * scale) as u32,
+        (size.1 as f32 * scale) as u32,
     );
     let mut gfx = Gfx::new();
     let out = {
         let mut p = Painter::new(&mut bmp, &mut gfx, scale);
-        p.fill(Rect::new(0.0, 0.0, PAGE.0 as f32, PAGE.1 as f32), pal.pane);
+        p.fill(Rect::new(0.0, 0.0, size.0 as f32, size.1 as f32), pal.pane);
         draw(&mut p)
     };
     (bmp, out)
@@ -163,12 +173,122 @@ fn run_of(bmp: &Bitmap, y: usize, c: Rgb, by: u8) -> Option<(usize, usize)> {
     None
 }
 
-/// A rectangle grown out to whole device pixels at `scale`: what a partial repaint of `r`
-/// covers.
-fn device_out(r: Rect, scale: f32) -> Rect {
-    let (x0, y0) = ((r.x * scale).floor(), (r.y * scale).floor());
-    let (x1, y1) = ((r.right() * scale).ceil(), (r.bottom() * scale).ceil());
-    Rect::new(x0 / scale, y0 / scale, (x1 - x0) / scale, (y1 - y0) / scale)
+/// The device pixels of `r` at `scale` as the painter rounds a rectangle (each edge to the
+/// nearest pixel): first column, first row, end column, end row.
+fn dev(r: Rect, scale: f32) -> (usize, usize, usize, usize) {
+    let at = |v: f32| (v * scale).round().max(0.0) as usize;
+    (at(r.x), at(r.y), at(r.right()), at(r.bottom()))
+}
+
+/// The track, every option's box at rest and the thumb under the picked option, from the
+/// public parts: what the shaped selector paints under its labels and ring.
+fn grounds_only(
+    p: &mut Painter,
+    pal: &Palette,
+    r: Rect,
+    labels: &[&str],
+    s: ChipShape,
+    sel: Option<usize>,
+) -> Vec<(Rect, ChipStyle)> {
+    let tiles = selector_rects(p, r, labels);
+    if let Some(t) = s.track(pal) {
+        paint_chip_track(p, r, &t);
+    }
+    let mut out = Vec::new();
+    for (k, tile) in tiles.iter().enumerate() {
+        let style = s
+            .style(pal, sel == Some(k), ChipState::default(), pal.pane)
+            .unwrap();
+        let b = s.option_box(r, *tile);
+        paint_chip_box(p, b, &style);
+        out.push((b, style));
+    }
+    if let (Some(th), Some(k)) = (s.thumb(pal), sel) {
+        paint_chip_thumb(p, thumb_rect(r, tiles[k]), &th, 1.0, r);
+    }
+    out
+}
+
+/// A shaped bar drawn still twice, once whole and once as a partial repaint does it, clipped
+/// with [`Painter::clip`] to [`ChipShape::bounds`] (the caller's own path: the clip rounds to
+/// the nearest device pixel); the two must be the same picture.
+#[allow(clippy::too_many_arguments)] // a page, a bar, a state and a name for the failure
+fn repaint_holds(
+    pal: &Palette,
+    scale: f32,
+    size: (u32, u32),
+    r: Rect,
+    labels: &[&str],
+    st: St,
+    s: ChipShape,
+    what: &str,
+) {
+    let (sel, hov, ..) = st;
+    let (full, _) = draw_on(pal, scale, size, |p| {
+        draw_selector_shaped(p, pal, r, labels, sel, hov, look(st), s)
+    });
+    let (cut, _) = draw_on(pal, scale, size, |p| {
+        let c = p.clip(s.bounds(r));
+        draw_selector_shaped(p, pal, r, labels, sel, hov, look(st), s);
+        p.restore(c);
+    });
+    same(&full, &cut, what);
+}
+
+/// Frames of a shaped bar drawn through two animators on one clock, one whole and one clipped
+/// to [`ChipShape::bounds`] as [`repaint_holds`] clips; each frame is `ms` after the one
+/// before, in the bar `r`, in the state `st`. Every frame must be the same picture.
+fn repaint_holds_moving(
+    pal: &Palette,
+    scale: f32,
+    size: (u32, u32),
+    labels: &[&str],
+    frames: &[(u64, Rect, St)],
+    s: ChipShape,
+    what: &str,
+) {
+    let mut full_anim = Animator::new();
+    let mut clip_anim = Animator::new();
+    let clock = ManualClock::new();
+    for (n, &(ms, r, st)) in frames.iter().enumerate() {
+        clock.advance_ms(ms);
+        let (sel, hov, ..) = st;
+        full_anim.begin_frame(clock.now());
+        clip_anim.begin_frame(clock.now());
+        let (full, _) = draw_on(pal, scale, size, |p| {
+            draw_selector_animated_shaped(
+                p,
+                pal,
+                &mut full_anim,
+                "b",
+                r,
+                labels,
+                sel,
+                hov,
+                look(st),
+                s,
+            )
+        });
+        let (cut, _) = draw_on(pal, scale, size, |p| {
+            let c = p.clip(s.bounds(r));
+            draw_selector_animated_shaped(
+                p,
+                pal,
+                &mut clip_anim,
+                "b",
+                r,
+                labels,
+                sel,
+                hov,
+                look(st),
+                s,
+            );
+            p.restore(c);
+        });
+        same(&full, &cut, &format!("{what}: frame {n} {st:?} in {r:?}"));
+        full_anim.end_frame();
+        clip_anim.end_frame();
+    }
 }
 
 /// The middle row of a bar at (10, 10), [`H`] tall, as a pixel row.
@@ -1175,6 +1295,87 @@ fn the_thumbs_highlight_follows_its_rounded_corners() {
         );
         // And only in the top row.
         assert_eq!(pixel(&lit, mid, y0 + 1), pal.popup);
+        // At each corner it bends down with the outline: in the rows under the top one, in
+        // the two columns at the thumb's side, it lights a pixel (a straight strip along the
+        // top would not).
+        let rad = RADIUS as usize;
+        for xs in [[x0, x0 + 1], [x1 - 1, x1]] {
+            let bent = (y0 + 1..=y0 + rad).any(|y| {
+                xs.iter()
+                    .any(|&x| !near(pixel(&lit, x, y), pixel(&plain, x, y), 2))
+            });
+            assert!(
+                bent,
+                "{:?}: the highlight follows the corner at {xs:?}",
+                pal.dark
+            );
+        }
+    }
+}
+
+#[test]
+fn the_thumbs_highlight_lights_no_pixel_outside_its_fill_at_fractional_origins() {
+    // The fill is snapped to device pixels as the painter snaps a box; the highlight is cut
+    // from the same outline, so no pixel the fill leaves bare is lit, and the top is lit.
+    for pal in [&DARK, &LIGHT] {
+        let style = ChipShape::Segmented.thumb(pal).unwrap();
+        let bare = ThumbStyle {
+            highlight: Paint {
+                alpha: 0.0,
+                ..style.highlight
+            },
+            ..style
+        };
+        for scale in [1.0, 1.25, 1.5] {
+            for (x, y) in [(10.3, 13.6), (10.6, 13.4), (10.5, 13.5), (10.0, 13.0)] {
+                let t = Rect::new(x, y, 60.3, 28.0);
+                let track = Rect::new(x - TRACK_PAD, y - TRACK_PAD, 80.0, 34.0);
+                let draw = |s: &ThumbStyle| {
+                    draw_page(pal, scale, |p| {
+                        paint_chip_track(p, track, &ChipShape::Segmented.track(pal).unwrap());
+                        paint_chip_thumb(p, t, s, 1.0, track);
+                    })
+                    .0
+                };
+                let (lit, plain) = (draw(&style), draw(&bare));
+                // Where the fill lies: the same box painted white on black.
+                let mut cover = Bitmap::new(lit.width, lit.height);
+                {
+                    let mut gfx = Gfx::new();
+                    let mut p = Painter::new(&mut cover, &mut gfx, scale);
+                    p.fill(Rect::new(0.0, 0.0, PAGE.0 as f32, PAGE.1 as f32), [0; 3]);
+                    p.rbox(t, style.radius, [255; 3]);
+                }
+                let what = format!("x{scale} at ({x}, {y}) dark={}", pal.dark);
+                for yy in 0..lit.height as usize {
+                    for xx in 0..lit.width as usize {
+                        if pixel(&cover, xx, yy) == [0; 3] {
+                            assert_eq!(
+                                pixel(&lit, xx, yy),
+                                pixel(&plain, xx, yy),
+                                "{what}: the highlight lights ({xx}, {yy}), outside the fill"
+                            );
+                        }
+                    }
+                }
+                // The first row the fill covers wholly, in the middle, is lit: the highlight
+                // whole over the thumb (over the light palette's white popup that is the popup
+                // itself; over the dark one, a lighter grey).
+                let mid = (t.cx() * scale) as usize;
+                let top = (0..lit.height as usize)
+                    .find(|&yy| pixel(&cover, mid, yy) == [255; 3])
+                    .unwrap();
+                let want = over(pixel(&plain, mid, top), [255; 3], hi_a(pal));
+                assert!(
+                    near(pixel(&lit, mid, top), want, 1),
+                    "{what}: the top is lit: {:?}, not {want:?}",
+                    pixel(&lit, mid, top)
+                );
+                if pal.dark {
+                    assert!(!near(want, pal.popup, 2), "{what}: a highlight that shows");
+                }
+            }
+        }
     }
 }
 
@@ -1368,6 +1569,53 @@ fn narrow_chips_keep_their_labels_inside_their_boxes() {
     }
 }
 
+#[test]
+fn an_option_narrower_than_an_ellipsis_keeps_its_ellipsis_inside_its_text_area() {
+    // The last tile is left 12 px: its text area is narrower than an ellipsis, which the text
+    // call draws whole all the same, from the area's left. Only the clip keeps it in: every
+    // pixel the label changes lies in the area.
+    for pal in [&DARK, &LIGHT] {
+        for s in SHAPES {
+            for scale in [1.0, 1.5] {
+                let r = draw_page(pal, scale, |p| {
+                    Rect::new(10.0, 10.0, bar_width(p, &LABELS[..2]) + 12.0, H)
+                })
+                .1;
+                let (full, _) = draw_page(pal, scale, |p| {
+                    draw_selector_shaped(p, pal, r, &LABELS, Some(0), None, look(REST), s)
+                });
+                let (bg, boxes) =
+                    draw_page(pal, scale, |p| grounds_only(p, pal, r, &LABELS, s, Some(0)));
+                let (b, style) = boxes[2];
+                let area = style.text_area(b);
+                let ellipsis = draw_page(pal, scale, |p| p.measure(Face::Ui, TEXT, "\u{2026}")).1;
+                let what = format!("{s:?} x{scale} dark={}", pal.dark);
+                assert!(
+                    area.w > 0.0 && area.w < ellipsis,
+                    "{what}: an area of {} for an ellipsis of {ellipsis}",
+                    area.w
+                );
+                let (x0, y0, x1, y1) = dev(area, scale);
+                // The columns from the end of the middle box on.
+                let from = ((boxes[1].0.right() + 1.0) * scale).ceil() as usize;
+                let mut inked = 0;
+                for y in 0..full.height as usize {
+                    for x in from..full.width as usize {
+                        if pixel(&full, x, y) != pixel(&bg, x, y) {
+                            inked += 1;
+                            assert!(
+                                (x0..x1).contains(&x) && (y0..y1).contains(&y),
+                                "{what}: ink at ({x}, {y}), outside the area {area:?}"
+                            );
+                        }
+                    }
+                }
+                assert!(inked > 0, "{what}: some of the ellipsis shows");
+            }
+        }
+    }
+}
+
 // ---- contrast ----------------------------------------------------------------------------------
 
 /// An option's state, by itself: rest, hovered, pressed, disabled.
@@ -1493,19 +1741,215 @@ fn a_segmented_options_inks_are_the_same_picked_or_not_and_read_wherever_the_thu
     }
 }
 
+#[test]
+fn a_label_lies_on_its_boxs_own_fill_inside_the_edge_and_clear_of_the_round_ends() {
+    // Bars narrow enough that the first label is elided to fit its box: its pixels may fall
+    // only where the box's fill is plain (the style's ground), not on the box's edge (on a
+    // picked Soft pill, the accent at 62%: 2:1 under the label's ink), its antialiased round
+    // ends or the pane beside the box.
+    for pal in [&DARK, &LIGHT] {
+        for s in [
+            ChipShape::Pills,
+            ChipShape::SoftPills,
+            ChipShape::Rectangles,
+        ] {
+            for sel in [None, Some(0)] {
+                for scale in [1.0, 1.5] {
+                    for w in [50.0, 60.0, 75.0] {
+                        let r = Rect::new(10.0, 10.0, w, 28.0);
+                        let st = (sel, None, false, None, false);
+                        let (full, _) = draw_page(pal, scale, |p| {
+                            draw_selector_shaped(p, pal, r, &LABELS, sel, None, look(st), s)
+                        });
+                        let (bg, boxes) =
+                            draw_page(pal, scale, |p| grounds_only(p, pal, r, &LABELS, s, sel));
+                        let what =
+                            format!("{s:?} picked={sel:?} x{scale} {w} px dark={}", pal.dark);
+                        let mut inked = 0;
+                        for y in 0..full.height as usize {
+                            for x in 0..full.width as usize {
+                                if pixel(&full, x, y) == pixel(&bg, x, y) {
+                                    continue;
+                                }
+                                inked += 1;
+                                let lx = (x as f32 + 0.5) / scale;
+                                let Some((_, style)) =
+                                    boxes.iter().find(|(b, _)| lx >= b.x && lx < b.right())
+                                else {
+                                    panic!("{what}: ink outside every box at ({x}, {y})");
+                                };
+                                assert_eq!(
+                                    pixel(&bg, x, y),
+                                    style.ground,
+                                    "{what}: label ink at ({x}, {y}) off the box's plain fill"
+                                );
+                            }
+                        }
+                        assert!(inked > 20, "{what}: a label is drawn");
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn every_frame_of_a_resize_keeps_a_segmented_label_on_grounds_its_inks_read_on() {
+    // Labels of a space draw no ink, so every pixel where a label would sit is its ground as
+    // painted: the track, the thumb, the shadow round the thumb. The bar grows, taller and
+    // wider, while the thumb is on its way, and shrinks back; on every frame, the inks of
+    // every option read at 4.5:1 on every pixel of the rows a label takes (its middle 14 px),
+    // across its box.
+    let labels = [" "; 3];
+    let s = ChipShape::Segmented;
+    for pal in [&DARK, &LIGHT] {
+        for scale in [1.0, 1.25] {
+            for disabled in [false, true] {
+                let st = (Some(1), None, false, None, disabled);
+                let (_, natural) = draw_page(pal, scale, |p| bar_width(p, &labels));
+                let sizes = [(natural, H), (natural + 80.0, 70.0), (natural, H)];
+                let clock = ManualClock::new();
+                let mut anim = Animator::new();
+                for (w, h) in sizes {
+                    let r = Rect::new(10.0, 10.0, w, h);
+                    for step in 0..10 {
+                        clock.advance_ms(if step == 0 { 0 } else { 20 });
+                        anim.begin_frame(clock.now());
+                        let (bmp, tiles) = draw_on(pal, scale, (300, 100), |p| {
+                            draw_selector_animated_shaped(
+                                p,
+                                pal,
+                                &mut anim,
+                                "b",
+                                r,
+                                &labels,
+                                st.0,
+                                None,
+                                look(st),
+                                s,
+                            )
+                        });
+                        anim.end_frame();
+                        for (k, tile) in tiles.iter().enumerate() {
+                            let state = ChipState {
+                                disabled,
+                                ..ChipState::default()
+                            };
+                            let style = s.style(pal, st.0 == Some(k), state, pal.pane).unwrap();
+                            let b = s.option_box(r, *tile);
+                            let (x0, x1) = (
+                                (b.x * scale).ceil() as usize,
+                                (b.right() * scale).floor() as usize,
+                            );
+                            let (y0, y1) = (
+                                ((b.cy() - 7.0) * scale) as usize,
+                                ((b.cy() + 7.0) * scale) as usize,
+                            );
+                            for y in y0..=y1 {
+                                for x in x0..x1 {
+                                    let g = pixel(&bmp, x, y);
+                                    let what = format!(
+                                        "x{scale} dark={} disabled={disabled} {r:?} step {step} \
+                                         option {k} at ({x}, {y}) on {g:?}",
+                                        pal.dark
+                                    );
+                                    let (ink, count) =
+                                        (contrast(style.ink, g), contrast(style.count, g));
+                                    assert!(ink >= READABLE, "{what}: the label reads {ink:.3}");
+                                    assert!(count >= READABLE, "{what}: a count reads {count:.3}");
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_style_asked_on_a_ground_of_the_applications_own_reads_on_it() {
+    // An application that lays the group on its own surface asks with that ground. The
+    // shapes whose label sits on the box alone read on whatever it is; a Segmented label also
+    // sits on the thumb, the palette's popup colour, so it reads on every surface of the
+    // palette's own and, on a ground no ink reads on together with the thumb, takes black or
+    // white, whichever reads better on the worse of the two.
+    for pal in [&DARK, &LIGHT] {
+        let grounds = [
+            pal.pane,
+            pal.page,
+            pal.text,
+            pal.accent,
+            [0, 0, 0],
+            [255, 255, 255],
+            [128, 128, 128],
+        ];
+        for s in [
+            ChipShape::Pills,
+            ChipShape::SoftPills,
+            ChipShape::Rectangles,
+        ] {
+            for g in grounds {
+                for picked in [false, true] {
+                    for state in OPTION_STATES {
+                        let st = s.style(pal, picked, state, g).unwrap();
+                        let what = format!("{s:?} on {g:?} picked={picked} {state:?}");
+                        let (ink, count) =
+                            (contrast(st.ink, st.ground), contrast(st.count, st.ground));
+                        assert!(ink >= READABLE, "{what}: the label reads {ink:.3}");
+                        assert!(count >= READABLE, "{what}: a count reads {count:.3}");
+                    }
+                }
+            }
+        }
+        let s = ChipShape::Segmented;
+        for g in [pal.pane, pal.page, pal.popup] {
+            for picked in [false, true] {
+                for state in OPTION_STATES {
+                    let st = s.style(pal, picked, state, g).unwrap();
+                    let track = painted(g, wash(pal, W::W10));
+                    for under in [st.ground, track, pal.popup] {
+                        assert!(contrast(st.ink, under) >= READABLE, "{g:?} {state:?}");
+                        assert!(contrast(st.count, under) >= READABLE, "{g:?} {state:?}");
+                    }
+                }
+            }
+        }
+        let far = if pal.dark { [255, 255, 255] } else { [0, 0, 0] };
+        let st = s.style(pal, false, ChipState::default(), far).unwrap();
+        assert!(
+            st.ink == [0, 0, 0] || st.ink == [255, 255, 255],
+            "dark={}: {:?}",
+            pal.dark,
+            st.ink
+        );
+        let worst =
+            |ink: Rgb| contrast(ink, painted(far, wash(pal, W::W10))).min(contrast(ink, pal.popup));
+        let other = if st.ink == [0, 0, 0] {
+            [255; 3]
+        } else {
+            [0; 3]
+        };
+        assert!(worst(st.ink) >= worst(other), "dark={}", pal.dark);
+    }
+}
+
 // ---- bounds ------------------------------------------------------------------------------------
 
 #[test]
-fn the_bounds_are_the_bar_and_the_rings_reach() {
+fn the_bounds_are_the_bar_the_rings_reach_and_a_pixel_for_their_edge() {
     let bar = Rect::new(20.0, 15.0, 150.0, 30.0);
     assert_eq!(ChipShape::Standard.bounds(bar), bar);
-    assert_eq!(ChipShape::Segmented.bounds(bar), bar);
+    assert_eq!(
+        ChipShape::Segmented.bounds(bar),
+        Rect::new(19.0, 14.0, 152.0, 32.0)
+    );
     for s in [
         ChipShape::Pills,
         ChipShape::SoftPills,
         ChipShape::Rectangles,
     ] {
-        assert_eq!(s.bounds(bar), Rect::new(20.0, 12.0, 150.0, 36.0), "{s:?}");
+        assert_eq!(s.bounds(bar), Rect::new(19.0, 11.0, 152.0, 38.0), "{s:?}");
     }
 }
 
@@ -1523,42 +1967,43 @@ const REPAINT: [St; 7] = [
 
 #[test]
 fn a_repaint_clipped_to_the_bounds_is_the_whole_drawing() {
+    // The caller's own path: `Painter::clip(bounds)`, which rounds each edge to the nearest
+    // device pixel, at fractional origins and scales where that rounds inward.
     for pal in [&DARK, &LIGHT] {
         for s in ChipShape::ALL {
             for scale in [1.0, 1.25, 1.5, 2.0] {
                 for (x, y) in [(10.0, 10.0), (10.3, 10.6), (10.75, 11.25)] {
-                    for st in REPAINT {
-                        let (sel, hov, ..) = st;
-                        let bar = |p: &mut Painter| Rect::new(x, y, bar_width(p, &LABELS), H);
-                        let (full, r) = draw_page(pal, scale, |p| {
-                            let r = bar(p);
-                            draw_selector_shaped(p, pal, r, &LABELS, sel, hov, look(st), s);
-                            r
+                    // The bar at its labels' width, squeezed 40 px under it, and 1 px over it.
+                    for extra in [0.0, -40.0, 1.0] {
+                        let (_, r) = draw_page(pal, scale, |p| {
+                            Rect::new(x, y, bar_width(p, &LABELS) + extra, H)
                         });
-                        let clipped = |keep: Rect| {
-                            draw_page(pal, scale, |p| {
-                                let r = bar(p);
-                                let c = p.clip(device_out(keep, scale));
-                                draw_selector_shaped(p, pal, r, &LABELS, sel, hov, look(st), s);
-                                p.restore(c);
-                            })
-                            .0
-                        };
-                        let what = format!("{s:?} x{scale} at ({x}, {y}) {st:?}");
-                        same(&full, &clipped(s.bounds(r)), &what);
-                        // The bar alone is not enough where a ring reaches past it.
-                        let (_, _, _, focus, disabled) = st;
-                        if focus.is_some()
-                            && !disabled
-                            && matches!(
-                                s,
-                                ChipShape::Pills | ChipShape::SoftPills | ChipShape::Rectangles
-                            )
-                        {
-                            assert!(
-                                clipped(r).pixels != full.pixels,
-                                "{what}: the ring is outside the bar"
-                            );
+                        for st in REPAINT {
+                            let what = format!("{s:?} x{scale} in {r:?} {st:?}");
+                            repaint_holds(pal, scale, PAGE, r, &LABELS, st, s, &what);
+                            // The bar alone is not enough where a ring reaches past it.
+                            let (_, _, _, focus, disabled) = st;
+                            if focus.is_some()
+                                && !disabled
+                                && matches!(
+                                    s,
+                                    ChipShape::Pills | ChipShape::SoftPills | ChipShape::Rectangles
+                                )
+                            {
+                                let (sel, hov, ..) = st;
+                                let (full, _) = draw_page(pal, scale, |p| {
+                                    draw_selector_shaped(p, pal, r, &LABELS, sel, hov, look(st), s)
+                                });
+                                let (bar_only, _) = draw_page(pal, scale, |p| {
+                                    let c = p.clip(r);
+                                    draw_selector_shaped(p, pal, r, &LABELS, sel, hov, look(st), s);
+                                    p.restore(c);
+                                });
+                                assert!(
+                                    bar_only.pixels != full.pixels,
+                                    "{what}: the ring is outside the bar"
+                                );
+                            }
                         }
                     }
                 }
@@ -1568,128 +2013,160 @@ fn a_repaint_clipped_to_the_bounds_is_the_whole_drawing() {
 }
 
 #[test]
-fn every_frame_of_the_thumbs_slide_stays_in_the_bounds() {
+fn every_frame_of_a_slide_and_a_resize_stays_in_the_bounds() {
+    let r = Rect::new(10.3, 10.6, 200.0, H);
+    let wide = Rect::new(10.3, 10.6, 260.0, 40.0);
+    let narrow = Rect::new(10.3, 10.6, 150.0, 30.0);
+    let to_2 = (Some(2), None, false, Some(2), false);
+    let to_1 = (Some(1), None, false, Some(1), false);
+    let held = (Some(2), Some(0), true, Some(2), false);
+    let frames = [
+        (0, r, REST),
+        (0, r, to_2),
+        (30, r, to_2),
+        (30, r, (None, Some(0), false, None, false)),
+        (30, r, (Some(1), None, false, Some(0), false)),
+        // The bar grows while the thumb is on its way, then shrinks under the old width.
+        (10, wide, to_1),
+        (30, wide, to_1),
+        (10, narrow, held),
+        (30, narrow, held),
+        (200, narrow, held),
+    ];
     for pal in [&DARK, &LIGHT] {
-        for scale in [1.0, 1.5] {
-            let s = ChipShape::Segmented;
-            let mut full_anim = Animator::new();
-            let mut clip_anim = Animator::new();
+        for scale in [1.0, 1.25, 1.5] {
+            for s in ChipShape::ALL {
+                let what = format!("{s:?} x{scale} dark={}", pal.dark);
+                repaint_holds_moving(pal, scale, PAGE, &LABELS, &frames, s, &what);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_segmented_option_keeps_inside_the_tracks_padding_whatever_the_last_tile_is_left() {
+    // The last tile takes what is left of the bar, here 0 to 3 px: the tile before it then
+    // ends that close to the bar's end without being the last. Its box keeps the track's 3 px
+    // there all the same, so its ring stays inside the bar, at rest and while the thumb slides.
+    let s = ChipShape::Segmented;
+    for pal in [&DARK, &LIGHT] {
+        for n in [2usize, 3] {
+            let labels = &LABELS[..n];
+            for rem in [0.0, 0.5, 1.0, 1.5, 2.0, 2.5, 3.0] {
+                for scale in [1.0, 1.25, 1.5] {
+                    let (_, (r, tiles)) = draw_page(pal, scale, |p| {
+                        let r = Rect::new(10.3, 10.6, bar_width(p, &labels[..n - 1]) + rem, H);
+                        (r, selector_rects(p, r, labels))
+                    });
+                    let what = format!("{n} options, {rem} px left, x{scale}, dark={}", pal.dark);
+                    for t in &tiles {
+                        let b = s.option_box(r, *t);
+                        if b.w > 0.0 {
+                            assert!(
+                                b.x >= r.x + TRACK_PAD - 1e-3
+                                    && b.right() <= r.right() - TRACK_PAD + 1e-3,
+                                "{what}: the box {b:?} in the bar {r:?}"
+                            );
+                        }
+                    }
+                    let k = n - 2;
+                    for st in [
+                        (Some(k), None, false, Some(k), false),
+                        (Some(0), None, false, Some(k), false),
+                        (None, None, false, Some(k), false),
+                    ] {
+                        repaint_holds(pal, scale, PAGE, r, labels, st, s, &what);
+                    }
+                    let from = (Some(n - 1), None, false, Some(k), false);
+                    let to = (Some(k), None, false, Some(k), false);
+                    let frames = [(0, r, from), (0, r, to), (40, r, to), (40, r, to)];
+                    repaint_holds_moving(pal, scale, PAGE, labels, &frames, s, &what);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_shaped_standard_bar_keeps_to_its_bounds_where_the_plain_one_reaches_past_them() {
+    let s = ChipShape::Standard;
+    let none = (None, None, false, None, false);
+    let last = (Some(2), None, false, None, false);
+    for pal in [&DARK, &LIGHT] {
+        for scale in [1.0, 1.25] {
+            // An option narrower than an ellipsis, at the bar's end: the plain bar draws the
+            // ellipsis past the end.
+            let (_, r) = draw_page(pal, scale, |p| {
+                Rect::new(10.0, 10.0, bar_width(p, &LABELS[..2]) + 4.0, H)
+            });
+            let plain = |clip: bool| {
+                draw_page(pal, scale, |p| {
+                    let c = p.clip(if clip {
+                        r
+                    } else {
+                        Rect::new(0.0, 0.0, 999.0, 999.0)
+                    });
+                    draw_selector(p, pal, r, &LABELS, None, None);
+                    p.restore(c);
+                })
+                .0
+            };
+            assert!(
+                plain(false).pixels != plain(true).pixels,
+                "the plain bar reaches past its end"
+            );
+            let what = format!("x{scale} dark={}", pal.dark);
+            repaint_holds(pal, scale, PAGE, r, &LABELS, none, s, &what);
+            // Inside the bar it is the plain one.
+            let (shaped, _) = draw_page(pal, scale, |p| {
+                draw_selector_shaped(p, pal, r, &LABELS, None, None, look(none), s)
+            });
+            same(&shaped, &plain(true), &what);
+            // The frame that brings a narrower bar: the plain fill is still the old width.
+            let (_, natural) = draw_page(pal, scale, |p| bar_width(p, &LABELS));
+            let wide = Rect::new(10.0, 10.0, natural + 40.0, H);
+            let narrow = Rect::new(10.0, 10.0, natural, H);
             let clock = ManualClock::new();
-            let r = Rect::new(10.3, 10.6, 200.0, H);
-            for (ms, st) in [
-                (0, REST),
-                (0, (Some(2), None, false, Some(2), false)),
-                (30, (Some(2), None, false, Some(2), false)),
-                (30, (None, Some(0), false, None, false)),
-                (30, (Some(1), None, false, Some(0), false)),
-            ] {
-                clock.advance_ms(ms);
-                let (sel, hov, ..) = st;
-                full_anim.begin_frame(clock.now());
-                clip_anim.begin_frame(clock.now());
-                let (full, _) = draw_page(pal, scale, |p| {
-                    draw_selector_animated_shaped(
-                        p,
-                        pal,
-                        &mut full_anim,
-                        "b",
-                        r,
-                        &LABELS,
-                        sel,
-                        hov,
-                        look(st),
-                        s,
-                    )
-                });
-                let (cut, _) = draw_page(pal, scale, |p| {
-                    let c = p.clip(device_out(s.bounds(r), scale));
-                    draw_selector_animated_shaped(
-                        p,
-                        pal,
-                        &mut clip_anim,
-                        "b",
-                        r,
-                        &LABELS,
-                        sel,
-                        hov,
-                        look(st),
-                        s,
-                    );
+            let mut anim = Animator::new();
+            let mut frame = |bar: Rect, clip: Option<Rect>| {
+                anim.begin_frame(clock.now());
+                let (bmp, _) = draw_page(pal, scale, |p| {
+                    let c = p.clip(clip.unwrap_or(Rect::new(0.0, 0.0, 999.0, 999.0)));
+                    draw_selector_animated(p, pal, &mut anim, "b", bar, &LABELS, Some(2), None);
                     p.restore(c);
                 });
-                same(&full, &cut, &format!("frame {st:?} x{scale}"));
-                full_anim.end_frame();
-                clip_anim.end_frame();
-            }
+                anim.end_frame();
+                bmp
+            };
+            frame(wide, None);
+            let whole = frame(narrow, None);
+            let mut again = Animator::new();
+            again.begin_frame(clock.now());
+            let _ = draw_page(pal, scale, |p| {
+                draw_selector_animated(p, pal, &mut again, "b", wide, &LABELS, Some(2), None)
+            });
+            again.end_frame();
+            again.begin_frame(clock.now());
+            let (cut, _) = draw_page(pal, scale, |p| {
+                let c = p.clip(narrow);
+                draw_selector_animated(p, pal, &mut again, "b", narrow, &LABELS, Some(2), None);
+                p.restore(c);
+            });
+            assert!(
+                whole.pixels != cut.pixels,
+                "the plain fill reaches past the narrower bar"
+            );
+            let frames = [(0, wide, last), (0, narrow, last), (30, narrow, last)];
+            repaint_holds_moving(pal, scale, PAGE, &LABELS, &frames, s, &what);
         }
     }
 }
 
 // ---- a group of the application's own ----------------------------------------------------------
 
-/// The group drawn from the public parts alone, as the module doc's recipe gives it.
-fn own_group(p: &mut Painter, pal: &Palette, r: Rect, s: ChipShape, st: St) {
-    let (sel, hov, prs, foc, dis) = st;
-    let tiles = selector_rects(p, r, &LABELS);
-    if let Some(t) = s.track(pal) {
-        paint_chip_track(p, r, &t);
-    }
-    let mut boxes = Vec::new();
-    for (k, tile) in tiles.iter().enumerate() {
-        let state = ChipState {
-            hovered: hov == Some(k),
-            pressed: prs && hov == Some(k),
-            focused: foc == Some(k),
-            disabled: dis,
-        };
-        let style = s.style(pal, sel == Some(k), state, pal.pane).unwrap();
-        let b = s.option_box(r, *tile);
-        paint_chip_box(p, b, &style);
-        boxes.push((b, style));
-    }
-    if let (Some(th), Some(k)) = (s.thumb(pal), sel) {
-        paint_chip_thumb(p, thumb_rect(r, tiles[k]), &th, 1.0, r);
-    }
-    for (label, (b, style)) in LABELS.iter().zip(&boxes) {
-        let face = if style.semibold {
-            Face::Semibold
-        } else {
-            Face::Ui
-        };
-        let c = p.clip(*b);
-        p.text_center(face, TEXT, *b, label, style.ink);
-        p.restore(c);
-    }
-    for (b, style) in &boxes {
-        paint_chip_ring(p, *b, style);
-    }
-}
-
-#[test]
-fn a_group_drawn_from_the_public_parts_is_the_shaped_selector() {
-    for pal in [&DARK, &LIGHT] {
-        for s in SHAPES {
-            for st in STATES.into_iter().chain([
-                (Some(0), None, false, Some(0), false),
-                (None, Some(2), true, Some(2), false),
-                (Some(2), Some(0), false, Some(1), false),
-            ]) {
-                for scale in [1.0, 1.5] {
-                    let (sel, hov, ..) = st;
-                    let (want, _) = draw_page(pal, scale, |p| {
-                        let r = bar_rect(p);
-                        draw_selector_shaped(p, pal, r, &LABELS, sel, hov, look(st), s)
-                    });
-                    let (got, _) = draw_page(pal, scale, |p| {
-                        let r = bar_rect(p);
-                        own_group(p, pal, r, s, st);
-                    });
-                    same(&want, &got, &format!("{s:?} {st:?} x{scale}"));
-                }
-            }
-        }
-    }
-}
+// The group drawn from the public parts alone, from outside the crate, is held equal to the
+// shaped selector by the integration test `tests/chip_shape_parts.rs`: as an outside crate it
+// fails to build when a part the recipe needs is not public.
 
 // ---- motion ------------------------------------------------------------------------------------
 
@@ -1860,6 +2337,59 @@ fn the_hover_and_the_press_fade_in_and_out() {
             assert!(!near(got, full, 1), "{shape:?}: not at once");
             let settled = m.settle(hovered, shape);
             assert!(settled.pixels == m.still(hovered, shape).pixels);
+            // A press held on it fades its wash in over the hover's, and out when let go.
+            let held = (Some(0), Some(1), true, None, false);
+            let hover_px = pixel(&settled, at.0, at.1);
+            let press = wash(pal, W::W10);
+            let pressed_px = painted(hover_px, press);
+            let (bmp, _, more) = m.frame(0, held, shape);
+            assert!(more, "{shape:?}: the press fades in");
+            assert_eq!(
+                pixel(&bmp, at.0, at.1),
+                hover_px,
+                "{shape:?}: the press from nothing"
+            );
+            let (bmp, _, _) = m.frame(40, held, shape);
+            let want = painted(
+                hover_px,
+                Paint {
+                    alpha: press.alpha * part,
+                    ..press
+                },
+            );
+            let got = pixel(&bmp, at.0, at.1);
+            assert!(
+                near(got, want, 1),
+                "{shape:?}: the press half way {got:?}, not {want:?}"
+            );
+            assert!(
+                !near(got, pressed_px, 1),
+                "{shape:?}: the press not at once"
+            );
+            assert!(!near(got, hover_px, 1), "{shape:?}: the press under way");
+            let held_still = m.settle(held, shape);
+            assert!(held_still.pixels == m.still(held, shape).pixels);
+            assert_eq!(
+                pixel(&held_still, at.0, at.1),
+                pressed_px,
+                "{shape:?}: held"
+            );
+            let (bmp, _, more) = m.frame(0, hovered, shape);
+            assert!(more, "{shape:?}: the press fades out");
+            assert_eq!(pixel(&bmp, at.0, at.1), pressed_px, "{shape:?}: let go");
+            let (bmp, _, _) = m.frame(40, hovered, shape);
+            let want = painted(
+                hover_px,
+                Paint {
+                    alpha: press.alpha * (1.0 - part),
+                    ..press
+                },
+            );
+            assert!(
+                near(pixel(&bmp, at.0, at.1), want, 1),
+                "{shape:?}: the press fading out"
+            );
+            m.settle(hovered, shape);
             // And out again.
             let (bmp, _, more) = m.frame(0, REST, shape);
             assert!(more);

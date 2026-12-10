@@ -561,10 +561,14 @@ pub struct SelectorLook {
 /// 3 px above and below it. [`chip_shape::ChipShape::bounds`] answers the rectangle a partial
 /// repaint must cover.
 ///
-/// With [`ChipShape::Standard`] this is [`draw_selector`], pixel for pixel (`look.pressed` and
-/// `look.focused` are not read; a disabled group shows no hover, as the standard one does not).
-/// Under high contrast (a high-contrast palette, or `look.high_contrast`) every shape draws the
-/// standard look.
+/// With [`ChipShape::Standard`] this is [`draw_selector`], pixel for pixel, inside `r`
+/// (`look.pressed` and `look.focused` are not read; a disabled group shows no hover, as the
+/// standard one does not). It is kept inside `r`, which is what
+/// [`chip_shape::ChipShape::bounds`] answers for it: where the plain drawing reaches past the
+/// bar (an option narrower than an ellipsis draws the ellipsis past its tile; in the animated
+/// drawing, the accent fill of the frame after the bar shrinks is the old width), this one is
+/// cut at the bar. Under high contrast (a high-contrast palette, or `look.high_contrast`)
+/// every shape draws the standard look, kept inside `r` the same way.
 #[allow(clippy::too_many_arguments)] // the arguments of `draw_selector`, the look and the shape
 pub fn draw_selector_shaped(
     p: &mut Painter,
@@ -693,10 +697,14 @@ fn draw_shaped_bar(
     // A hovered option of a disabled group shows nothing, as the plain drawing draws none.
     let plain_hover = if disabled { None } else { hovered };
     if shape.is_standard() {
-        return match anim {
+        // Kept to the bar, which is what `ChipShape::bounds` answers for the standard look.
+        let clip = p.clip(r);
+        let rects = match anim {
             Some((anim, id)) => draw_bar_animated(p, pal, anim, id, r, segs, selected, plain_hover),
             None => draw_bar(p, pal, r, segs, selected, plain_hover),
         };
+        p.restore(clip);
+        return rects;
     }
     if segs.is_empty() || !sane(r) {
         return Vec::new();
@@ -768,13 +776,16 @@ fn draw_shaped_bar(
             None => None,
         };
         if let Some(q) = rel {
-            let at = Rect::new(r.x + q.x, r.y + q.y, q.w, q.h);
+            // Wherever the slide has got to, the thumb stays inside the track as it is now:
+            // a bar resized mid-slide does not leave it taller or shorter than the track.
+            let at = chip_shape::inside_track(r, Rect::new(r.x + q.x, r.y + q.y, q.w, q.h));
             chip_shape::paint_chip_thumb(p, at, &thumb, there, r);
         }
     }
-    // The labels, centred in their boxes and kept inside them.
+    // The labels, centred in their boxes, inside the boxes' edges and kept there.
     for (s, (box_r, st)) in segs.iter().zip(&boxes) {
-        if !sane(*box_r) {
+        let area = st.text_area(*box_r);
+        if !sane(area) {
             continue;
         }
         let face = if st.semibold {
@@ -782,8 +793,8 @@ fn draw_shaped_bar(
         } else {
             Face::Ui
         };
-        let clip = p.clip(*box_r);
-        draw_one(p, face, *box_r, s, st.ink, st.count);
+        let clip = p.clip(area);
+        draw_one(p, face, area, s, st.ink, st.count);
         p.restore(clip);
     }
     // The ring last, so that no neighbour's box, the thumb or a label covers it.

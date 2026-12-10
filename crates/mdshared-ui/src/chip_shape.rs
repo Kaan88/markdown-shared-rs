@@ -11,7 +11,10 @@
 //! The values are the mockup's, at its default rounding (`r4`, whose `--rchip` is 4 px, the
 //! toolkit's [`RADIUS`]) and its default washes, which [`crate::control_shape`] already has and
 //! which are reused here. The table is the whole of it. A "wash" is white over a dark palette
-//! and black over a light one, at the alpha the mockup's `--w06`, `--w10` and `--w16` give it.
+//! and black over a light one, at the alpha the mockup's `--w06`, `--w10` and `--w16` give it;
+//! the percentages are their names, not their values, which are the mockup's own bytes: dark
+//! `0x0f`, `0x1a`, `0x29` of 255 (5.9%, 10.2%, 16.1%), light `0x0d`, `0x14`, `0x24` (5.1%, 7.8%,
+//! 14.1%).
 //!
 //! | Shape | Option at rest | Option picked |
 //! |---|---|---|
@@ -30,10 +33,12 @@
 //!
 //! Each option's box ([`ChipShape::option_box`]) sits 3 px inside its own tile on the left and
 //! right ([`chip_rect`]), so the group reads with the mockup's 6 px of gap between the chips;
-//! Segmented has no gap (the mockup's `--cgap:0`): its options fill their tile, 3 px inside the
-//! track on the top and bottom and, for the first and the last option, at the track's ends
-//! ([`thumb_rect`]; the mockup's `--tpad` on every side). The labels are centred in the box, at
-//! the selector's size, and clipped to it.
+//! Segmented has no gap (the mockup's `--cgap:0`): its options fill their tile, cut to the
+//! inside of the track, 3 px in from it on every side ([`thumb_rect`]; the mockup's `--tpad`), so
+//! the first and last options keep the padding at the track's ends, and so does an option whose
+//! tile ends within 3 px of the end. The labels are centred in the box, at the selector's size,
+//! laid out in and clipped to the style's [`ChipStyle::text_area`]: inside the box's edge and
+//! clear of a pill's round ends, so no glyph lands on the edge.
 //!
 //! **Where the mockup is silent** a choice was made, and it is the same in light and dark:
 //!
@@ -72,12 +77,17 @@
 //!   way the painter blends a translucent fill (its alpha in 256ths, truncated), not with a
 //!   rounded mix, so a 4.5:1 ink is 4.5:1 on the pixel. A Segmented option's label can sit on
 //!   the track, on the thumb (which slides under it, or fades in and out), or on the track
-//!   beside the thumb where its shadow falls; its ink and its count's ink read at 4.5:1 on all
-//!   three, whichever option is picked, so no frame of the slide is short of it. The ground
-//!   the inks are computed on is the palette's pane, the surface the toolkit's pages are made
-//!   of; the shapes' fills are translucent, so an application that lays the group on something
-//!   far from the pane asks [`ChipShape::style`] with its own ground and draws the group itself
-//!   (below).
+//!   beside the thumb where its shadow falls (at most half the shadow's alpha there); its ink
+//!   and its count's ink read at 4.5:1 on all three, whichever option is picked. The thumb is
+//!   always as tall as the track's inside, also while a resized bar's thumb slides to its new
+//!   place, so no label sits under its bottom edge, where the shadow is darker. The ground the
+//!   inks are computed on is the palette's pane, the surface the toolkit's pages are made of;
+//!   the shapes' fills are translucent, so an application that lays the group on something
+//!   else asks [`ChipShape::style`] with its own ground and draws the group itself (below).
+//!   The text colour then moves toward black or white until it reads there; a Segmented
+//!   label also sits on the thumb, the palette's popup colour, so it needs a ground near the
+//!   palette's own surfaces (on one far from them, black or white, whichever reads better on
+//!   the worse of the two).
 //! - **Weight 600** on a picked Rectangles or Pills label (the mockup sets it for those two
 //!   only) is the toolkit's semibold UI face ([`crate::gfx::Face::Semibold`]), the face the
 //!   standard selector's chosen option already uses; it is not drawn twice to fake it.
@@ -106,8 +116,9 @@
 //! [`paint_chip_track`]); every option's box ([`ChipShape::option_box`], [`ChipShape::style`],
 //! [`paint_chip_box`], which paints the fill, the edge and the hover or press the state asks
 //! for); the thumb under the picked option ([`ChipShape::thumb`], [`thumb_rect`],
-//! [`paint_chip_thumb`]); every label, centred in its box at 13 px and clipped to it, in the
-//! style's ink and face (a count after it in the style's `count`); and last the focused
+//! [`paint_chip_thumb`]); every label, centred at 13 px in the style's
+//! [`ChipStyle::text_area`] of its box and clipped to that, in the style's ink and face (a
+//! count after it in the style's `count`); and last the focused
 //! option's ring ([`paint_chip_ring`]), so that nothing drawn after it covers it.
 //!
 //! Deliberately not here: the selection, the pointer and the keys (the caller's, as the
@@ -195,6 +206,57 @@ pub struct ChipStyle {
     pub semibold: bool,
 }
 
+impl ChipStyle {
+    /// The part of the option's box `r` its label (and count) are laid out in and clipped to:
+    /// inside the box's edge, and clear of a pill's round ends at the height of the text, so
+    /// that no glyph lands on the edge (a picked Soft pill's is the accent at 62%, on which its
+    /// ink reads at 2:1) or on the half-covered pixels where the box meets the surface. Where
+    /// the shape has neither (a Segmented option, a picked Rectangles chip) it is `r`. The
+    /// centre is the box's, so a label that fits is drawn where it would be in the box. A
+    /// rectangle that is not finite or has no area answers itself; a box too narrow for any
+    /// room answers one of no width at its centre.
+    pub fn text_area(&self, r: Rect) -> Rect {
+        if !sane(r) {
+            return r;
+        }
+        let edge = self
+            .edge
+            .map_or(0.0, |e| if e.width > 0.0 { e.width } else { 0.0 })
+            .min(r.w / 2.0)
+            .min(r.h / 2.0);
+        let rad = if self.radius > 0.0 {
+            self.radius.min(r.w / 2.0).min(r.h / 2.0)
+        } else {
+            0.0
+        };
+        // Where the text's rows run into a rounded end: how far into the corner they reach
+        // past its straight part, on the circle inside the edge.
+        let inner = (rad - edge).max(0.0);
+        let dy = (TEXT_HALF - (r.h / 2.0 - rad)).clamp(0.0, inner);
+        let curve = if dy > 0.0 {
+            rad - (inner * inner - dy * dy).max(0.0).sqrt()
+        } else {
+            edge
+        };
+        let side = curve.max(edge);
+        // Half a pixel more past a boundary for its antialiasing: the clip rounds to the
+        // nearest device pixel, which may take in the one the boundary half covers.
+        let side = if side > 0.0 { side + 0.5 } else { 0.0 };
+        let top = if edge > 0.0 { edge + 0.5 } else { 0.0 };
+        let (x, w) = if r.w > 2.0 * side {
+            (r.x + side, r.w - 2.0 * side)
+        } else {
+            (r.cx(), 0.0)
+        };
+        let (y, h) = if r.h > 2.0 * top {
+            (r.y + top, r.h - 2.0 * top)
+        } else {
+            (r.cy(), 0.0)
+        };
+        Rect::new(x, y, w, h)
+    }
+}
+
 /// The drawing of the one track a [`ChipShape::Segmented`] group sits in, behind all of its
 /// options.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -238,6 +300,18 @@ const GAP: f32 = 1.0;
 
 /// How far past an option's box the focus ring reaches: the gap and the ring.
 const REACH: f32 = GAP + crate::focus::RING;
+
+/// How far past what a shaped bar draws [`ChipShape::bounds`] reaches on every side: the
+/// antialiased edge of a ring or a track end can fall between two device pixels, and
+/// [`Painter::clip`] rounds each side of a rectangle to the nearest one, so a rectangle that
+/// stopped at the edge could lose the pixel the edge half covers. One logical px is at least
+/// half a device pixel at every scale from 0.5 up.
+const EDGE_ROOM: f32 = 1.0;
+
+/// Half the height of the rows a label's ink can take, centred on the box (13 px text with its
+/// accents and descenders, in the interface faces the toolkit uses), for
+/// [`ChipStyle::text_area`]: within it a label keeps clear of a pill's round ends.
+const TEXT_HALF: f32 = 9.0;
 
 /// A contrast aimed at a little over [`READABLE`], so that a pixel that is a level off where
 /// the painter rounds still reads at 4.5:1.
@@ -291,31 +365,36 @@ impl ChipShape {
     /// Everything a selector bar drawn in `bar` with this shape can touch: for Pills, Soft
     /// pills and Rectangles the bar and 3 px above and below it (a focused option's gap and
     /// ring; their boxes are as tall as the bar, and 3 px inside their tiles at the sides, so
-    /// the ring stays inside the bar there); for Segmented the bar itself (the ring of the
-    /// first and last option reaches the track's ends and no further, the thumb's shadow is
-    /// clipped to the bar). [`Standard`](ChipShape::Standard) answers `bar`, which the standard
-    /// selector keeps to, and so does a bar under high contrast, which draws the standard look
-    /// (the answer is then larger than needed, never smaller). A rectangle that is not finite or
-    /// has no area answers itself.
+    /// the ring stays inside the bar there); for Segmented the bar itself (every option's box
+    /// keeps the track's 3 px at its ends, so a ring reaches them and no further, and the
+    /// thumb's shadow is clipped to the bar). Both then reach 1 px further on every side, for
+    /// the antialiased edge of a ring that falls between two device pixels: the rectangle can
+    /// be given as it is to [`Painter::clip`], which rounds each side to the nearest device
+    /// pixel, and to a redraw request. [`Standard`](ChipShape::Standard) answers `bar` itself:
+    /// [`crate::segments::draw_selector_shaped`] keeps the standard drawing inside it (the
+    /// painter rounds the bar's frame as it rounds the clip). A bar under high contrast, which
+    /// draws the standard look, is answered for its shape (larger than needed, never smaller).
+    /// A rectangle that is not finite or has no area answers itself.
     ///
     /// An application that redraws only part of its window gives this rectangle, not `bar`, to
     /// its redraw request when a shaped bar changes (the focus moves, a choice is made, a frame
     /// of the thumb's slide), or a ring is cut off and stale pixels are left behind it.
     pub fn bounds(self, bar: Rect) -> Rect {
-        if !sane(bar) {
+        if !sane(bar) || self.is_standard() {
             return bar;
         }
-        match self {
-            ChipShape::Pills | ChipShape::SoftPills | ChipShape::Rectangles => {
-                Rect::new(bar.x, bar.y - REACH, bar.w, bar.h + 2.0 * REACH)
-            }
-            _ => bar,
-        }
+        let reach = match self {
+            ChipShape::Pills | ChipShape::SoftPills | ChipShape::Rectangles => REACH,
+            _ => 0.0,
+        };
+        let (x, y) = (EDGE_ROOM, reach + EDGE_ROOM);
+        Rect::new(bar.x - x, bar.y - y, bar.w + 2.0 * x, bar.h + 2.0 * y)
     }
 
     /// The box of the option whose tile is `tile` in the bar `bar`: [`thumb_rect`] for
     /// [`Segmented`](ChipShape::Segmented) (the options fill the track, inside its padding),
-    /// [`chip_rect`] for every other shape. The label is centred in it and clipped to it.
+    /// [`chip_rect`] for every other shape. The label is centred in it, in the part of it
+    /// [`ChipStyle::text_area`] gives, and clipped to that.
     pub fn option_box(self, bar: Rect, tile: Rect) -> Rect {
         if self == ChipShape::Segmented {
             thumb_rect(bar, tile)
@@ -327,7 +406,13 @@ impl ChipShape {
     /// The drawing of one option's box for `picked`, in `state`, on the surface `ground` (the
     /// colour behind the group: the pane, a card, whatever the application has there), or
     /// `None` for [`Standard`](ChipShape::Standard) (the selector draws its own). The label's
-    /// ink moves as the module doc tells until it reads at 4.5:1 on the colour it will sit on.
+    /// ink moves as the module doc tells until it reads at 4.5:1 on the colour it will sit on,
+    /// whatever `ground` is: the text colour moves toward black or white by the least that
+    /// reads there, as the soft picked ink does. A [`Segmented`](ChipShape::Segmented) label
+    /// also sits on the thumb, the palette's popup colour, and so needs a `ground` near the
+    /// palette's own surfaces: on one far from them (the palette's own text colour, say) no
+    /// ink reads on both, and the ink is black or white, whichever reads better on the worse
+    /// of the two.
     pub fn style(
         self,
         pal: &Palette,
@@ -442,7 +527,10 @@ impl ChipShape {
         }
         at = painted(painted(at, hover_paint), press_paint);
         // A Segmented label may sit on the track (washed as above), on the thumb, or on the
-        // track beside the thumb, where its shadow (whole at the thumb's edge, half there) falls.
+        // track beside the thumb, where its shadow falls: at most half its alpha there (the
+        // shadow is a blur of the thumb's box, half dark at its edge). The thumb is always as
+        // tall as the track's inside (see `inside_track`), so no label sits under its bottom
+        // edge, where the shadow, moved 1 px down, is darker.
         let grounds: Vec<Rgb> = if segmented {
             let shade = Paint {
                 color: [0, 0, 0],
@@ -452,16 +540,18 @@ impl ChipShape {
         } else {
             vec![at]
         };
+        // The text colour, moved where the ground the caller gave makes it unreadable.
+        let text = readable_on(pal.text, &grounds);
         let ink = if !live {
-            ink_on(pal.text, &grounds)
+            ink_on(text, &grounds)
         } else if picked {
             match self {
                 ChipShape::Rectangles | ChipShape::Pills => pal.on_accent,
-                ChipShape::SoftPills => readable(pal.accent, at),
-                _ => pal.text,
+                ChipShape::SoftPills => readable_on(pal.accent, &[at]),
+                _ => text,
             }
         } else {
-            pal.text
+            text
         };
         let worst = grounds
             .iter()
@@ -537,24 +627,28 @@ pub fn chip_rect(r: Rect, tile: Rect) -> Rect {
 }
 
 /// The rectangle of the [`ChipShape::Segmented`] option whose tile is `tile`, in the group `r`,
-/// which is also where the thumb sits under it when it is picked: [`TRACK_PAD`] inside the group
-/// on the top and bottom, and at the group's ends (the first option's left, the last one's
-/// right); between two options, the tile's own edge, so the options meet. The tiles, and so the
-/// hit rectangles, are not changed by it.
+/// which is also where the thumb sits under it when it is picked: the tile's columns cut to the
+/// inside of the track, [`TRACK_PAD`] in from the group on every side. So the first option keeps
+/// the padding on its left and the last one on its right, two options between them meet at
+/// their tiles' edge, and an option whose tile ends within 3 px of the group's end (because the
+/// last tile is left less than that) keeps the padding there too, its focus ring inside the
+/// group. A tile wholly in the padding gives a box of no width. The tiles, and so the hit
+/// rectangles, are not changed by it.
 pub fn thumb_rect(r: Rect, tile: Rect) -> Rect {
-    // A tile at an end of the group (to a hair: the last tile's right is computed as its x and
-    // width) keeps the track's padding there.
-    let at = |a: f32, b: f32| (a - b).abs() <= 0.01;
-    let left = if at(tile.x, r.x) { TRACK_PAD } else { 0.0 };
-    let right = if at(tile.right(), r.right()) {
-        TRACK_PAD
-    } else {
-        0.0
-    };
+    inside_track(r, tile)
+}
+
+/// `at`'s columns cut to the inside of the track `r` ([`TRACK_PAD`] in from each end), with the
+/// inside's rows: where the thumb is drawn, whatever its slide has made of `at`. A bar that is
+/// resized while the thumb slides sees it slide along and across, but never stand taller or
+/// shorter than the track's inside, so no label sits under the thumb's bottom edge.
+pub(crate) fn inside_track(r: Rect, at: Rect) -> Rect {
+    let x0 = at.x.max(r.x + TRACK_PAD);
+    let x1 = at.right().min(r.right() - TRACK_PAD);
     Rect::new(
-        tile.x + left,
+        x0,
         r.y + TRACK_PAD,
-        (tile.w - left - right).max(0.0),
+        (x1 - x0).max(0.0),
         (r.h - 2.0 * TRACK_PAD).max(0.0),
     )
 }
@@ -611,12 +705,18 @@ pub fn paint_chip_track(p: &mut Painter, r: Rect, track: &TrackStyle) {
 
 /// Paints the [`ChipShape::Segmented`] thumb `style` in `r` ([`thumb_rect`]), shown by `there`
 /// (0 to 1: at rest 1, fading in or out where a choice is made from none or taken away): its
-/// shadow, its fill and its inset top highlight, which follows the rounded corners. Everything
-/// is clipped to `clip` (the group), so the shadow lands nowhere outside it. Paint it after
-/// the options' boxes (their hover and press lie under it) and before the labels. A rectangle
-/// that is not finite or has no area draws nothing.
+/// shadow, its fill and its inset top highlight, which follows the rounded corners. The thumb
+/// is first moved to whole device pixels, as the painter places a box, and the highlight is
+/// cut from that same outline, so it lights no pixel the fill leaves bare. Everything is
+/// clipped to `clip` (the group), so the shadow lands nowhere outside it. Paint it after the
+/// options' boxes (their hover and press lie under it) and before the labels. A rectangle that
+/// is not finite or has no area draws nothing.
 pub fn paint_chip_thumb(p: &mut Painter, r: Rect, style: &ThumbStyle, there: f32, clip: Rect) {
     if !sane(r) || !sane(clip) {
+        return;
+    }
+    let r = snapped(p, r);
+    if !sane(r) {
         return;
     }
     let there = if there.is_finite() {
@@ -644,6 +744,21 @@ pub fn paint_chip_thumb(p: &mut Painter, r: Rect, style: &ThumbStyle, there: f32
         p.restore(top);
     }
     p.restore(c);
+}
+
+/// `r` in logical px moved to the device pixels the painter fills for it
+/// ([`Painter::dev_rect`]: each side rounded to the nearest one, the painter's offset taken
+/// back out), so that a path drawn from it lies exactly on a box filled in `r`.
+fn snapped(p: &Painter, r: Rect) -> Rect {
+    let (x0, y0, x1, y1) = p.dev_rect(r);
+    let (ox, oy) = p.origin();
+    let k = p.px();
+    Rect::new(
+        (x0 - ox) as f32 * k,
+        (y0 - oy) as f32 * k,
+        (x1 - x0) as f32 * k,
+        (y1 - y0) as f32 * k,
+    )
 }
 
 /// `path` with the outline of `r`, its corners rounded by `radius` (clamped to half the shorter
@@ -714,25 +829,35 @@ fn ink_on(ink: Rgb, grounds: &[Rgb]) -> Rgb {
     }
 }
 
-/// `ink` moved by the least toward black or white, whichever reads better, that reads at
-/// [`READABLE`] on `ground`; `ink` when it reads there already. The mockup's `--acct` is the
-/// accent as a text colour; where the palette's accent does not read as one on a picked Soft
-/// pill's fill, this is how it is moved.
-fn readable(ink: Rgb, ground: Rgb) -> Rgb {
-    if contrast(ink, ground) >= SAFE {
+/// `ink` moved toward black or white, whichever reads better on the worst of `grounds`, by the
+/// least that reads at [`READABLE`] on every one of them; `ink` when it reads on them already
+/// (or there are none). Where even black or white does not read on all of them (grounds on
+/// both sides of the middle), that black or white. The mockup's `--acct` is the accent as a
+/// text colour; where the palette's accent does not read as one on a picked Soft pill's fill,
+/// this is how it is moved, and so is the text colour on a ground the caller gives.
+fn readable_on(ink: Rgb, grounds: &[Rgb]) -> Rgb {
+    let worst = |c: Rgb| {
+        grounds
+            .iter()
+            .map(|&g| contrast(c, g))
+            .fold(f32::INFINITY, f32::min)
+    };
+    if worst(ink) >= SAFE {
         return ink;
     }
-    let toward = if contrast([0, 0, 0], ground) >= contrast([255, 255, 255], ground) {
+    let toward = if worst([0, 0, 0]) >= worst([255, 255, 255]) {
         [0, 0, 0]
     } else {
         [255, 255, 255]
     };
-    // Contrast rises as the ink moves toward black or white, so the least such move is the
-    // smallest share that reads: found by halving.
+    if worst(toward) < SAFE {
+        return toward;
+    }
+    // The least share that reads, found by halving; the share kept is always one that reads.
     let (mut lo, mut hi) = (0.0f32, 1.0f32);
     for _ in 0..24 {
         let mid = (lo + hi) / 2.0;
-        if contrast(mix(ink, toward, mid), ground) >= SAFE {
+        if worst(mix(ink, toward, mid)) >= SAFE {
             hi = mid;
         } else {
             lo = mid;
