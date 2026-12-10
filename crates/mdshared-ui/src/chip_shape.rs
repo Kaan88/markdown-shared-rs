@@ -138,8 +138,8 @@ use crate::theme::Palette;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum ChipShape {
-    /// The selector's own drawing: what it has always drawn. A shaped selector with this is the
-    /// plain one, pixel for pixel.
+    /// The selector's own drawing. A shaped selector with this draws the same pixels as the
+    /// plain selector inside the bar and clips the drawing to the bar.
     #[default]
     Standard,
     /// Fully round chips on a faint fill (wash 6%) with a 1 px wash 10% edge; picked, the
@@ -367,10 +367,12 @@ impl ChipShape {
     /// ring; their boxes are as tall as the bar, and 3 px inside their tiles at the sides, so
     /// the ring stays inside the bar there); for Segmented the bar itself (every option's box
     /// keeps the track's 3 px at its ends, so a ring reaches them and no further, and the
-    /// thumb's shadow is clipped to the bar). Both then reach 1 px further on every side, for
-    /// the antialiased edge of a ring that falls between two device pixels: the rectangle can
-    /// be given as it is to [`Painter::clip`], which rounds each side to the nearest device
-    /// pixel, and to a redraw request. [`Standard`](ChipShape::Standard) answers `bar` itself:
+    /// thumb's shadow is clipped to the bar). Both then reach 1 px further on every side for
+    /// antialiasing. At a scale of 0.5 or higher, that allowance is at least half a device
+    /// pixel, so the rectangle can be given directly to [`Painter::clip`], which rounds each
+    /// side to the nearest device pixel, and to a redraw request. At smaller scales, round
+    /// the rectangle outward to device pixels before clipping.
+    /// [`Standard`](ChipShape::Standard) answers `bar` itself:
     /// [`crate::segments::draw_selector_shaped`] keeps the standard drawing inside it (the
     /// painter rounds the bar's frame as it rounds the clip). A bar under high contrast, which
     /// draws the standard look, is answered for its shape (larger than needed, never smaller).
@@ -632,8 +634,8 @@ pub fn chip_rect(r: Rect, tile: Rect) -> Rect {
 /// the padding on its left and the last one on its right, two options between them meet at
 /// their tiles' edge, and an option whose tile ends within 3 px of the group's end (because the
 /// last tile is left less than that) keeps the padding there too, its focus ring inside the
-/// group. A tile wholly in the padding gives a box of no width. The tiles, and so the hit
-/// rectangles, are not changed by it.
+/// group. A tile wholly in the padding gives a box of no width. A tile with a non-finite
+/// left or right edge gives an empty box. The tiles keep their original hit rectangles.
 pub fn thumb_rect(r: Rect, tile: Rect) -> Rect {
     inside_track(r, tile)
 }
@@ -643,8 +645,12 @@ pub fn thumb_rect(r: Rect, tile: Rect) -> Rect {
 /// resized while the thumb slides sees it slide along and across, but never stand taller or
 /// shorter than the track's inside, so no label sits under the thumb's bottom edge.
 pub(crate) fn inside_track(r: Rect, at: Rect) -> Rect {
+    let right = at.right();
+    if !at.x.is_finite() || !right.is_finite() {
+        return Rect::default();
+    }
     let x0 = at.x.max(r.x + TRACK_PAD);
-    let x1 = at.right().min(r.right() - TRACK_PAD);
+    let x1 = right.min(r.right() - TRACK_PAD);
     Rect::new(
         x0,
         r.y + TRACK_PAD,

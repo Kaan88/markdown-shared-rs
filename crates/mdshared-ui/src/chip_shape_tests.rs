@@ -983,6 +983,24 @@ fn nonsense_rectangles_draw_nothing_and_do_not_panic() {
     }
 }
 
+#[test]
+fn a_segmented_tile_with_non_finite_columns_draws_no_thumb() {
+    let bar = Rect::new(10.0, 10.0, 120.0, H);
+    let thumb = ChipShape::Segmented.thumb(&LIGHT).unwrap();
+    let (blank, ()) = draw_page(&LIGHT, 1.0, |_| ());
+    for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        for tile in [
+            Rect::new(bad, bar.y, 40.0, bar.h),
+            Rect::new(30.0, bar.y, bad, bar.h),
+        ] {
+            let (got, ()) = draw_page(&LIGHT, 1.0, |p| {
+                paint_chip_thumb(p, thumb_rect(bar, tile), &thumb, 1.0, bar);
+            });
+            same(&blank, &got, &format!("non-finite tile {tile:?}"));
+        }
+    }
+}
+
 // ---- the pixels --------------------------------------------------------------------------------
 
 #[test]
@@ -1796,10 +1814,9 @@ fn a_label_lies_on_its_boxs_own_fill_inside_the_edge_and_clear_of_the_round_ends
 #[test]
 fn every_frame_of_a_resize_keeps_a_segmented_label_on_grounds_its_inks_read_on() {
     // Labels of a space draw no ink, so every pixel where a label would sit is its ground as
-    // painted: the track, the thumb, the shadow round the thumb. The bar grows, taller and
-    // wider, while the thumb is on its way, and shrinks back; on every frame, the inks of
-    // every option read at 4.5:1 on every pixel of the rows a label takes (its middle 14 px),
-    // across its box.
+    // painted: the track, the thumb and the shadow round the thumb. The bar grows taller
+    // and wider and shrinks back with the middle option selected. On each frame, the inks
+    // of every option read at 4.5:1 across its box in the middle 14 px a label takes.
     let labels = [" "; 3];
     let s = ChipShape::Segmented;
     for pal in [&DARK, &LIGHT] {
@@ -2413,6 +2430,35 @@ fn the_hover_and_the_press_fade_in_and_out() {
 /// The left edge of the thumb in the row above the labels.
 fn thumb_left(bmp: &Bitmap, pal: &Palette) -> Option<f32> {
     run_of(bmp, THUMB_ROW, pal.popup, 1).map(|(a, _)| a as f32)
+}
+
+#[test]
+fn a_sliding_segmented_thumb_keeps_the_right_padding_when_the_bar_shrinks() {
+    let shape = ChipShape::Segmented;
+    let last = (Some(2), None, false, None, false);
+    let mut m = Moving::new(&LIGHT);
+    m.frame(0, REST, shape);
+    m.frame(0, last, shape);
+    m.frame(50, last, shape);
+    let (before, _, moving) = m.frame(50, last, shape);
+    assert!(moving, "the thumb is still sliding when the bar shrinks");
+
+    m.r.w -= 12.0;
+    let padded_end = (m.r.right() - TRACK_PAD).round() as usize;
+    let (_, old_end) =
+        run_of(&before, THUMB_ROW, LIGHT.popup, 0).expect("a thumb before shrinking");
+    assert!(
+        old_end >= padded_end,
+        "the old thumb would enter the new padding"
+    );
+
+    let (after, _, _) = m.frame(0, last, shape);
+    let (_, end) = run_of(&after, THUMB_ROW, LIGHT.popup, 0).expect("a thumb after shrinking");
+    assert_eq!(
+        end + 1,
+        padded_end,
+        "the thumb ends at the track's new padding"
+    );
 }
 
 #[test]
