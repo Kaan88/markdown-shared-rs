@@ -510,23 +510,24 @@ fn weight_scene(gfx: &mut Gfx, pal: &Palette, ground: Rgb, scale: f32, layered: 
     let (w, h) = ((520.0 * scale).ceil() as u32, (260.0 * scale).ceil() as u32);
     let mut bmp = Bitmap::new(w, h);
     bmp.clear(ground);
-    let mut p = Painter::new(&mut bmp, gfx, scale);
-    if layered {
-        let corner = Rect::new(0.0, 258.0, 2.0, 2.0);
-        paint_slot(&mut p, (0, 0, w as i32, h as i32), corner, ground).expect("a slot");
+    {
+        let mut p = Painter::new(&mut bmp, gfx, scale);
+        if layered {
+            let corner = Rect::new(0.0, 258.0, 2.0, 2.0);
+            paint_slot(&mut p, (0, 0, w as i32, h as i32), corner, ground).expect("a slot");
+        }
+        edge_menu().draw_in(&mut p, pal, Rect::new(0.0, 0.0, 260.0, 260.0));
+        Bubble::tip(
+            &mut p,
+            "A tooltip's shadow",
+            Rect::new(40.0, 200.0, 60.0, 16.0),
+            250.0,
+            260.0,
+        )
+        .draw(&mut p, pal);
+        let card = Rect::new(280.0, 30.0, 210.0, 180.0);
+        overlay::draw_dialog_card(&mut p, pal, card);
     }
-    edge_menu().draw_in(&mut p, pal, Rect::new(0.0, 0.0, 260.0, 260.0));
-    Bubble::tip(
-        &mut p,
-        "A tooltip's shadow",
-        Rect::new(40.0, 200.0, 60.0, 16.0),
-        250.0,
-        260.0,
-    )
-    .draw(&mut p, pal);
-    let card = Rect::new(280.0, 30.0, 210.0, 180.0);
-    overlay::draw_dialog_card(&mut p, pal, card);
-    drop(p);
     bmp
 }
 
