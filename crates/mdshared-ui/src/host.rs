@@ -232,7 +232,7 @@ pub use file_drop::FileDrop;
 
 pub use cx::Cx;
 #[cfg(feature = "layers")]
-pub use layers::{LayerError, LayerFrame, LayerId, LayerTarget};
+pub use layers::{LayerCapabilities, LayerError, LayerFrame, LayerId, LayerTarget};
 pub use presents::Presented;
 pub use run::run;
 #[cfg(all(target_os = "linux", feature = "host-gtk"))]

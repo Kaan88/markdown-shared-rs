@@ -36,8 +36,8 @@ use windows::Win32::Graphics::Direct3D11::{
     ID3D11DeviceContext, ID3D11Resource,
 };
 use windows::Win32::Graphics::DirectComposition::{
-    IDCompositionDesktopDevice, IDCompositionTarget, IDCompositionVirtualSurface,
-    IDCompositionVisual2, IDCompositionVisual3,
+    DCOMPOSITION_BORDER_MODE_HARD, IDCompositionDesktopDevice, IDCompositionTarget,
+    IDCompositionVirtualSurface, IDCompositionVisual2, IDCompositionVisual3,
 };
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_FORMAT_B8G8R8A8_UNORM,
@@ -313,6 +313,34 @@ impl Compositor {
                     bottom: r.3 as f32 - r.1 as f32,
                 })?;
             outer3.SetVisible(true)
+        }
+    }
+
+    /// Cuts a shown layer's content to the device rectangle `r` of the client area with
+    /// corners of `radius` device px: a rectangle clip with radii in place of the square one
+    /// [`place`](Self::place) set, its edge not blended (hard), since the toolkit's front
+    /// surface carries the corners' blended edge itself. Not committed.
+    pub(crate) fn round(&self, v: &Visuals, r: (i32, i32, i32, i32), radius: u32) -> Result<()> {
+        let radius = radius as f32;
+        // SAFETY: COM calls on live objects of this compositor.
+        unsafe {
+            let clip = self.dcomp.CreateRectangleClip()?;
+            clip.SetLeft2(0.0)?;
+            clip.SetTop2(0.0)?;
+            // The sides as floats: the difference of two `i32` corners can be more than an
+            // `i32` holds.
+            clip.SetRight2(r.2 as f32 - r.0 as f32)?;
+            clip.SetBottom2(r.3 as f32 - r.1 as f32)?;
+            clip.SetTopLeftRadiusX2(radius)?;
+            clip.SetTopLeftRadiusY2(radius)?;
+            clip.SetTopRightRadiusX2(radius)?;
+            clip.SetTopRightRadiusY2(radius)?;
+            clip.SetBottomLeftRadiusX2(radius)?;
+            clip.SetBottomLeftRadiusY2(radius)?;
+            clip.SetBottomRightRadiusX2(radius)?;
+            clip.SetBottomRightRadiusY2(radius)?;
+            v.outer.SetBorderMode(DCOMPOSITION_BORDER_MODE_HARD)?;
+            v.outer.SetClip(&clip)
         }
     }
 

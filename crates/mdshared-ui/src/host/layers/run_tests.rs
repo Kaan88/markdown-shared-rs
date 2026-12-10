@@ -89,6 +89,9 @@ impl System for Fake {
     fn place(&self, (): &(), _: Option<WideRect>) -> Result<()> {
         call("place")
     }
+    fn round(&self, (): &(), _: WideRect, _: u32) -> Result<()> {
+        call("round")
+    }
     fn raw_target(&self, (): &()) -> (*mut std::ffi::c_void, *mut std::ffi::c_void) {
         (std::ptr::null_mut(), std::ptr::null_mut())
     }
@@ -126,8 +129,8 @@ fn two() -> (Books<Fake>, [LayerId; 2]) {
     let mut books = Books::<Fake>::new(false);
     let a = books.create(WINDOW.0, WINDOW.1).expect("a");
     let b = books.create(WINDOW.0, WINDOW.1).expect("b");
-    books.place(a, (2, 2, 18, 20), G).expect("placed");
-    books.place(b, (22, 2, 38, 20), G).expect("placed");
+    books.place(a, (2, 2, 18, 20), G, 0).expect("placed");
+    books.place(b, (22, 2, 38, 20), G, 0).expect("placed");
     let after = books.after_present(WINDOW.0, 1, &frame(), &ALL, true);
     assert_eq!(after, After::default());
     assert!(books.last().is_some_and(|f| f.committed));
@@ -335,4 +338,146 @@ fn a_press_with_no_place_seen_for_the_pointer_is_not_the_content_s() {
     assert!(books.open_at(&bmp, Some((5, 5))));
     assert!(!books.open_at(&bmp, None));
     assert!(!books.open_at(&bmp, Some((20, 5))), "between the slots");
+}
+
+/// An instant a second from now, for holds that must not come due by themselves.
+fn later() -> Instant {
+    Instant::now() + Duration::from_secs(1)
+}
+
+#[test]
+fn a_held_frame_sets_its_change_and_commits_only_at_the_release() {
+    let (mut books, [a, _]) = two();
+    books.hold(later());
+    books.place(a, (4, 2, 18, 20), G, 0).expect("placed");
+    books.after_present(WINDOW.0, 2, &frame(), &ALL, true);
+    let f = books.last().expect("a frame");
+    assert!(f.held && !f.committed);
+    assert_eq!(count("place"), 1);
+    assert_eq!(count("commit"), 0);
+    assert!(books.held_until().is_some());
+    assert_eq!(books.release(Some(WINDOW)), Ok(true));
+    assert_eq!(count("commit"), 1);
+    assert_eq!(books.held_until(), None);
+    // Nothing is held any more: a second release commits nothing.
+    assert_eq!(books.release(Some(WINDOW)), Ok(false));
+    assert_eq!(count("commit"), 1);
+}
+
+#[test]
+fn a_held_frame_comes_due_at_its_instant() {
+    let (mut books, _) = two();
+    let at = Instant::now() + Duration::from_millis(50);
+    books.hold(at);
+    books.after_present(WINDOW.0, 2, &frame(), &ALL, true);
+    assert_eq!(books.held_until(), Some(at));
+    assert!(!books.due(at - Duration::from_millis(1)));
+    assert!(books.due(at));
+    assert!(books.due(at + Duration::from_millis(1)));
+}
+
+#[test]
+fn of_two_holds_for_one_frame_the_earlier_instant_counts() {
+    let now = Instant::now();
+    let (soon, late) = (
+        now + Duration::from_millis(10),
+        now + Duration::from_millis(90),
+    );
+    for order in [[soon, late], [late, soon]] {
+        let (mut books, _) = two();
+        books.hold(order[0]);
+        books.hold(order[1]);
+        books.after_present(WINDOW.0, 2, &frame(), &ALL, true);
+        assert_eq!(books.held_until(), Some(soon));
+    }
+}
+
+#[test]
+fn commit_layers_and_a_frame_that_is_not_held_release_a_held_frame() {
+    let (mut books, _) = two();
+    books.hold(later());
+    books.after_present(WINDOW.0, 2, &frame(), &ALL, true);
+    assert_eq!(books.commit(), Ok(()));
+    assert_eq!(books.held_until(), None);
+    assert_eq!(count("commit"), 1);
+
+    let (mut books, _) = two();
+    books.hold(later());
+    books.after_present(WINDOW.0, 2, &frame(), &ALL, true);
+    books.after_present(WINDOW.0, 3, &frame(), &ALL, true);
+    assert_eq!(books.held_until(), None);
+    assert!(books.last().is_some_and(|f| f.committed && !f.held));
+    assert_eq!(count("commit"), 1);
+}
+
+#[test]
+fn a_hold_asked_in_a_frame_that_changes_nothing_a_layer_shows_holds_nothing() {
+    let (mut books, _) = two();
+    books.hold(later());
+    books.after_present(WINDOW.0, 2, &frame(), &[(0, 0, 40, 2)], true);
+    assert_eq!(books.held_until(), None);
+    assert!(world(|w| w.calls.is_empty()));
+    // And the hold does not wait for the next frame either.
+    books.after_present(WINDOW.0, 3, &frame(), &ALL, true);
+    assert_eq!(books.held_until(), None);
+    assert_eq!(count("commit"), 1);
+}
+
+#[test]
+fn a_held_frame_that_drew_the_whole_window_carries_the_whole_frame_at_an_unchanged_size() {
+    let (mut books, _) = two();
+    books.hold(later());
+    books.after_present(WINDOW.0, 2, &frame(), &ALL, true);
+    assert!(books.last().is_some_and(|f| f.whole));
+    assert_eq!(count("upload_bytes"), 1);
+    // Not under a backdrop key, and not for a frame that drew a part of the window.
+    let (mut books, _) = two();
+    books.hold(later());
+    books.after_present(WINDOW.0, 2, &frame(), &ALL, false);
+    assert!(books.last().is_some_and(|f| !f.whole && f.held));
+    let (mut books, _) = two();
+    books.hold(later());
+    books.after_present(WINDOW.0, 2, &frame(), &[(0, 0, 20, 24)], true);
+    assert!(books.last().is_some_and(|f| !f.whole && f.held));
+    // The frame after it, not held, goes back to the slots.
+    books.after_present(WINDOW.0, 3, &frame(), &ALL, true);
+    assert!(books.last().is_some_and(|f| !f.whole && f.committed));
+}
+
+#[test]
+fn a_release_whose_commit_fails_takes_the_layers_down_and_says_so() {
+    let (mut books, [a, _]) = two();
+    books.hold(later());
+    books.after_present(WINDOW.0, 2, &frame(), &ALL, true);
+    world(|w| w.fail = Some("commit"));
+    assert!(matches!(
+        books.release(Some(WINDOW)),
+        Err(LayerError::Failed(_))
+    ));
+    assert!(down(&books, a));
+    assert_eq!(books.held_until(), None);
+}
+
+#[test]
+fn a_rounded_slot_is_placed_then_cut_round_and_only_when_it_moves_or_its_radius_changes() {
+    let (mut books, [a, _]) = two();
+    books.place(a, (2, 2, 18, 20), G, 4).expect("placed");
+    books.after_present(WINDOW.0, 2, &frame(), &[], true);
+    assert_eq!(
+        world(|w| w.calls.clone()),
+        ["lost", "place", "round", "trim", "commit"]
+    );
+    forget_calls();
+    books.after_present(WINDOW.0, 3, &frame(), &[], true);
+    assert_eq!(count("round"), 0);
+}
+
+#[test]
+fn a_hold_dropped_with_its_frame_does_not_hold_the_next_one() {
+    let (mut books, _) = two();
+    books.hold(later());
+    books.drop_hold();
+    books.after_present(WINDOW.0, 2, &frame(), &ALL, true);
+    assert_eq!(books.held_until(), None);
+    assert!(books.last().is_some_and(|f| f.committed && !f.held));
 }

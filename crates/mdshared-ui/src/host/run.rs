@@ -942,6 +942,12 @@ impl<A: App> Host<A> {
         if self.st.vis.hidden() {
             return;
         }
+        // A held layer frame ([`Cx::hold_layers`]) is the last one drawn until it is committed:
+        // the damage waits, so the frame that follows is laid out at the size of its own time.
+        #[cfg(all(feature = "layers", windows))]
+        if self.layers_held() {
+            return;
+        }
         let Some(win) = self.win.as_mut() else {
             return;
         };
@@ -1101,10 +1107,10 @@ impl<A: App> Host<A> {
         let (Some(layers), Some(win)) = (self.st.layers.as_mut(), self.win.as_ref()) else {
             return;
         };
-        if *sent == Sent::Nothing {
-            return;
-        }
-        let Some(h) = hwnd(&win.window) else {
+        let h = hwnd(&win.window);
+        let Some(h) = h.filter(|_| *sent != Sent::Nothing) else {
+            // A hold asked in this frame's draw is this frame's or nothing.
+            layers.drop_hold();
             return;
         };
         let after = layers.after_present(h, frame, &win.bmp, presented, !keyed);
@@ -1116,6 +1122,34 @@ impl<A: App> Host<A> {
             self.st.layers_reset = true;
             self.st.damage.all();
         }
+    }
+
+    /// Whether a layer frame is held ([`Cx::hold_layers`]): no frame is drawn meanwhile.
+    #[cfg(all(feature = "layers", windows))]
+    fn layers_held(&self) -> bool {
+        self.st
+            .layers
+            .as_ref()
+            .is_some_and(|l| l.held_until().is_some())
+    }
+
+    /// Commits a held layer frame ([`Cx::hold_layers`]) whose instant has come, and answers
+    /// the instant of the one still held, if any. A failed commit has the system's side let go
+    /// of and the whole window drawn again; the application is told at the end of the next
+    /// turn, which that redraw brings.
+    #[cfg(all(feature = "layers", windows))]
+    fn release_due_layers(&mut self, now: Instant) -> Option<Instant> {
+        let win = self.win.as_ref()?;
+        let layers = self.st.layers.as_mut()?;
+        if layers.due(now) {
+            let size = win.window.inner_size();
+            let window = hwnd(&win.window).map(|h| (h, (size.width, size.height)));
+            if layers.release(window).is_err() {
+                self.st.layers_reset = true;
+                self.st.damage.all();
+            }
+        }
+        self.st.layers.as_ref()?.held_until()
     }
 
     /// Records how frame `id`'s present went and tells the application
@@ -1774,9 +1808,20 @@ impl<A: App> ApplicationHandler<Wake<A::Message>> for Host<A> {
             self.st
                 .children
                 .before_wait(Instant::now(), &self.st.deadlines, &self.timers, hidden);
+        // A held layer frame is committed at its instant, and the loop wakes for it.
+        #[cfg(all(feature = "layers", windows))]
+        let next = match (next, self.release_due_layers(Instant::now())) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
         self.repaint_released_covers();
+        #[cfg(all(feature = "layers", windows))]
+        let held = self.layers_held();
+        #[cfg(not(all(feature = "layers", windows)))]
+        let held = false;
         if wants_frame(hidden, &self.st.damage)
             && !self.requested
+            && !held
             && let Some(win) = self.win.as_ref()
         {
             self.requested = true;

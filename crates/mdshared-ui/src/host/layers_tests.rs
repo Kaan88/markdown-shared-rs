@@ -982,3 +982,317 @@ fn errors_say_what_refused() {
         assert!(e.to_string().contains(word), "{e}");
     }
 }
+
+/// A frame of `SIZE` with `rect` open (alpha 0) and a box of the toolkit's over part of it.
+fn open_frame(rect: DevRect, over: DevRect) -> Bitmap {
+    let mut bmp = Bitmap::new(SIZE.0, SIZE.1);
+    bmp.clear([96, 96, 96]);
+    let w = SIZE.0 as usize;
+    for y in rect.1..rect.3 {
+        for x in rect.0..rect.2 {
+            let i = (y as usize * w + x as usize) * 4;
+            let inside_box = x >= over.0 && x < over.2 && y >= over.1 && y < over.3;
+            bmp.pixels[i + 3] = if inside_box { 255 } else { 0 };
+        }
+    }
+    bmp
+}
+
+#[test]
+fn open_layer_at_answers_what_the_frame_s_alpha_says_at_every_pixel() {
+    let slot: WideRect = (20, 10, 140, 90);
+    let (mut slots, id) = one_placed(slot);
+    let bmp = open_frame((20, 10, 140, 90), (60, 30, 100, 50));
+    let plan = slots.plan(SIZE, &[ALL], true);
+    for up in &plan.uploads {
+        slots.note_open(up.slot, up.rect, &bmp);
+    }
+    for y in -2..SIZE.1 as i64 + 2 {
+        for x in -2..SIZE.0 as i64 + 2 {
+            let want = open_at(&bmp, &slots, x, y).then_some((id, slot));
+            assert_eq!(slots.open_layer_at(x, y), want, "at {x},{y}");
+        }
+    }
+    assert_eq!(slots.open_layer_at(25, 15), Some((id, slot)));
+    assert_eq!(slots.open_layer_at(70, 40), None);
+}
+
+#[test]
+fn open_layer_at_knows_nothing_of_a_slot_until_a_frame_has_told_about_its_place() {
+    let (mut slots, id) = one_placed((20, 10, 140, 90));
+    let bmp = open_frame((20, 10, 140, 90), (0, 0, 0, 0));
+    let plan = slots.plan(SIZE, &[ALL], true);
+    for up in &plan.uploads {
+        slots.note_open(up.slot, up.rect, &bmp);
+    }
+    assert_eq!(slots.open_layer_at(30, 20), Some((id, (20, 10, 140, 90))));
+    // Moved, and the frame drew none of the new place: nothing is known there yet.
+    slots.place(id, (30, 10, 150, 90), G).expect("placed");
+    slots.plan(SIZE, &[], true);
+    assert_eq!(slots.open_layer_at(40, 20), None);
+    // Hidden: nothing.
+    slots.hide(id).expect("hidden");
+    slots.plan(SIZE, &[], true);
+    assert_eq!(slots.open_layer_at(40, 20), None);
+}
+
+#[test]
+fn of_two_overlapping_slots_the_later_answers_and_a_block_outside_notes_nothing() {
+    let mut slots = Slots::default();
+    let a = slots.create().expect("a");
+    let b = slots.create().expect("b");
+    slots.place(a, (10, 10, 100, 100), G).expect("placed");
+    slots.place(b, (50, 10, 150, 100), G).expect("placed");
+    let bmp = open_frame((10, 10, 150, 100), (0, 0, 0, 0));
+    let plan = slots.plan(SIZE, &[ALL], true);
+    for up in &plan.uploads {
+        slots.note_open(up.slot, up.rect, &bmp);
+    }
+    assert_eq!(slots.open_layer_at(20, 20), Some((a, (10, 10, 100, 100))));
+    assert_eq!(slots.open_layer_at(60, 20), Some((b, (50, 10, 150, 100))));
+    assert_eq!(slots.open_layer_at(120, 20), Some((b, (50, 10, 150, 100))));
+    // Nonsense in: nothing out, no panic.
+    slots.note_open(9, (0, 0, 10, 10), &bmp);
+    slots.note_open(0, (500, 500, 900, 900), &bmp);
+    slots.note_open(0, (0, 0, 10, 10), &Bitmap::new(1, 1));
+    assert_eq!(slots.open_layer_at(i64::MIN, i64::MAX), None);
+    assert_eq!(slots.open_layer_at(-1, 20), None);
+}
+
+#[test]
+fn the_slot_alone_answers_at_the_top_most_placed_layer_and_hidden_ones_hold_nothing() {
+    let mut slots = Slots::default();
+    let a = slots.create().expect("a");
+    let b = slots.create().expect("b");
+    slots.place(a, (10, 10, 100, 100), G).expect("placed");
+    slots.place(b, (50, 10, 150, 100), G).expect("placed");
+    // Placed, not yet planned or drawn: the slot as the application placed it answers.
+    assert_eq!(slots.at(10, 10), Some((a, (10, 10, 100, 100))));
+    assert_eq!(slots.at(60, 20), Some((b, (50, 10, 150, 100))));
+    assert_eq!(slots.at(149, 99), Some((b, (50, 10, 150, 100))));
+    assert_eq!(slots.at(150, 20), None, "the far edge is not in");
+    assert_eq!(slots.at(9, 20), None);
+    // Against the plain overlap test of every slot, later first.
+    let rects = [(a, (10, 10, 100, 100)), (b, (50, 10, 150, 100))];
+    for y in -2..120 {
+        for x in -2..170 {
+            let want = rects
+                .iter()
+                .rev()
+                .find(|(_, r)| x >= r.0 && x < r.2 && y >= r.1 && y < r.3)
+                .map(|&(id, r)| (id, r));
+            assert_eq!(slots.at(i64::from(x), i64::from(y)), want, "at {x},{y}");
+        }
+    }
+    slots.hide(b).expect("hidden");
+    assert_eq!(slots.at(60, 20), Some((a, (10, 10, 100, 100))));
+    assert_eq!(slots.at(120, 20), None);
+    assert_eq!(slots.at(i64::MIN, i64::MAX), None);
+}
+
+#[test]
+fn capabilities_are_the_window_s_layers_on_windows_and_nothing_elsewhere() {
+    assert_eq!(capabilities(false), LayerCapabilities::default());
+    let on = capabilities(true);
+    if cfg!(windows) {
+        assert!(on.embedding && on.system && on.rounded_clip && on.front && on.hold);
+        assert!(
+            !on.pixels,
+            "Windows shows the content by the system's compositor"
+        );
+    } else {
+        assert_eq!(on, LayerCapabilities::default());
+    }
+}
+
+// ---- rounded slots -----------------------------------------------------------------------------
+
+#[test]
+fn a_rounded_slot_moves_with_its_corners_and_a_change_of_radius_alone_moves_it_again() {
+    let mut slots = Slots::default();
+    let id = slots.create().expect("a layer");
+    slots
+        .place_rounded(id, (20, 10, 140, 90), G, 12)
+        .expect("placed");
+    let plan = slots.plan(SIZE, &[ALL], true);
+    assert_eq!(plan.moves, vec![(0, Some((20, 10, 140, 90)))]);
+    assert_eq!(plan.rounds, vec![(0, (20, 10, 140, 90), 12)]);
+    // At rest: nothing.
+    let plan = slots.plan(SIZE, &[], true);
+    assert!(plan.moves.is_empty() && plan.rounds.is_empty());
+    // The radius alone changes: the visual is set again, rounded anew.
+    slots
+        .place_rounded(id, (20, 10, 140, 90), G, 6)
+        .expect("placed");
+    let plan = slots.plan(SIZE, &[], true);
+    assert_eq!(plan.rounds, vec![(0, (20, 10, 140, 90), 6)]);
+    // Square again: moved (which cuts it square), not rounded.
+    slots
+        .place_rounded(id, (20, 10, 140, 90), G, 0)
+        .expect("placed");
+    let plan = slots.plan(SIZE, &[], true);
+    assert_eq!(plan.moves, vec![(0, Some((20, 10, 140, 90)))]);
+    assert!(plan.rounds.is_empty());
+    // The radius is held to half the shorter side.
+    slots
+        .place_rounded(id, (20, 10, 140, 30), G, 500)
+        .expect("placed");
+    let plan = slots.plan(SIZE, &[], true);
+    assert_eq!(plan.rounds, vec![(0, (20, 10, 140, 30), 10)]);
+}
+
+#[test]
+fn the_cover_of_a_rounded_corner_follows_a_fine_sampling_of_the_curve() {
+    let d: WideRect = (10, 20, 70, 90);
+    let r = 12.0f32;
+    let inside = |x: f32, y: f32| {
+        let (l, t, rr, b) = (
+            d.0 as f32 + r,
+            d.1 as f32 + r,
+            d.2 as f32 - r,
+            d.3 as f32 - r,
+        );
+        let ox = if x < l {
+            x - l
+        } else if x > rr {
+            x - rr
+        } else {
+            0.0
+        };
+        let oy = if y < t {
+            y - t
+        } else if y > b {
+            y - b
+        } else {
+            0.0
+        };
+        x >= d.0 as f32
+            && y >= d.1 as f32
+            && x < d.2 as f32
+            && y < d.3 as f32
+            && ox * ox + oy * oy <= r * r
+    };
+    for y in d.1 - 2..d.3 + 2 {
+        for x in d.0 - 2..d.2 + 2 {
+            let n = 16;
+            let mut hit = 0;
+            for j in 0..n {
+                for i in 0..n {
+                    let sx = x as f32 + (i as f32 + 0.5) / n as f32;
+                    let sy = y as f32 + (j as f32 + 0.5) / n as f32;
+                    hit += usize::from(inside(sx, sy));
+                }
+            }
+            let area = hit as f32 / (n * n) as f32;
+            let cover = rounded_cover(d, r, x, y);
+            assert!(
+                (cover - area).abs() <= 0.12,
+                "at {x},{y}: {cover} against {area}"
+            );
+            if area == 0.0 {
+                assert_eq!(cover, 0.0, "at {x},{y}");
+            }
+            if area == 1.0 {
+                assert_eq!(cover, 1.0, "at {x},{y}");
+            }
+        }
+    }
+}
+
+/// A frame of 120 x 80 over grey with a rounded slot painted at (20, 10) 80 x 60, radius `r`.
+fn painted_rounded(r: f32) -> (Bitmap, Option<(WideRect, u32)>) {
+    let mut gfx = crate::gfx::Gfx::new();
+    let mut bmp = Bitmap::new(120, 80);
+    bmp.clear([200, 200, 200]);
+    let mut p = crate::gfx::Painter::new(&mut bmp, &mut gfx, 1.0);
+    let out = paint_slot_rounded(
+        &mut p,
+        (0, 0, 120, 80),
+        crate::gfx::Rect::new(20.0, 10.0, 80.0, 60.0),
+        G,
+        r,
+    );
+    (bmp, out)
+}
+
+#[test]
+fn a_rounded_slot_opens_inside_its_curve_blends_its_edge_and_leaves_its_corners() {
+    let (bmp, out) = painted_rounded(10.0);
+    assert_eq!(out, Some(((20, 10, 100, 70), 10)));
+    // Inside: open ground.
+    assert_eq!(pixel(&bmp, 50, 40), [G[2], G[1], G[0], 0]);
+    assert_eq!(
+        pixel(&bmp, 20, 40),
+        [G[2], G[1], G[0], 0],
+        "the straight side"
+    );
+    // The very corner, outside the curve: what was drawn there, the toolkit's.
+    assert_eq!(pixel(&bmp, 20, 10), [200, 200, 200, 255]);
+    assert_eq!(pixel(&bmp, 99, 69), [200, 200, 200, 255]);
+    // On the curve: between the two, the alpha the share outside, the colour the ground laid
+    // over what was there by the share inside.
+    let mut edges = 0;
+    for y in 10..20 {
+        for x in 20..30 {
+            let c = rounded_cover((20, 10, 100, 70), 10.0, x, y);
+            let px = pixel(&bmp, x as usize, y as usize);
+            if c > 0.0 && c < 1.0 {
+                edges += 1;
+                let want_a = (255.0 * (1.0 - c)).round() as u8;
+                assert_eq!(px[3], want_a, "at {x},{y}");
+                let want_g = (200.0 * (1.0 - c) + f32::from(G[1]) * c).round() as u8;
+                assert_eq!(px[1], want_g, "at {x},{y}");
+            }
+        }
+    }
+    assert!(edges > 5, "the curve has blended pixels");
+    // Every pixel the frame calls open is inside the curve, and every pixel inside it is open.
+    let mut slots = Slots::default();
+    let id = slots.create().expect("a layer");
+    slots
+        .place_rounded(id, (20, 10, 100, 70), G, 10)
+        .expect("placed");
+    slots.plan((120, 80), &[(0, 0, 120, 80)], true);
+    for y in 0..80 {
+        for x in 0..120 {
+            let c = rounded_cover((20, 10, 100, 70), 10.0, x, y);
+            assert_eq!(
+                open_at(&bmp, &slots, x.into(), y.into()),
+                c >= 1.0,
+                "at {x},{y}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_rounded_slot_of_no_radius_is_the_square_slot_pixel_for_pixel() {
+    let square = {
+        let mut gfx = crate::gfx::Gfx::new();
+        let mut bmp = Bitmap::new(120, 80);
+        bmp.clear([200, 200, 200]);
+        let mut p = crate::gfx::Painter::new(&mut bmp, &mut gfx, 1.0);
+        let slot = crate::gfx::Rect::new(20.0, 10.0, 80.0, 60.0);
+        assert!(paint_slot(&mut p, (0, 0, 120, 80), slot, G).is_some());
+        bmp
+    };
+    for r in [0.0, 0.4, -3.0, f32::NAN, f32::INFINITY] {
+        let (bmp, out) = painted_rounded(r);
+        if r.is_infinite() {
+            // Held to half the shorter side.
+            assert_eq!(out, Some(((20, 10, 100, 70), 30)));
+            continue;
+        }
+        assert_eq!(out, Some(((20, 10, 100, 70), 0)), "radius {r}");
+        assert_eq!(bmp.pixels, square.pixels, "radius {r}");
+    }
+    // A slot of nonsense paints nothing, rounded or not.
+    let mut gfx = crate::gfx::Gfx::new();
+    let mut bmp = Bitmap::new(20, 20);
+    let mut p = crate::gfx::Painter::new(&mut bmp, &mut gfx, 1.0);
+    let bad = crate::gfx::Rect::new(f32::NAN, 0.0, 10.0, 10.0);
+    assert_eq!(
+        paint_slot_rounded(&mut p, (0, 0, 20, 20), bad, G, 4.0),
+        None
+    );
+}

@@ -422,6 +422,11 @@ const BITMAP_WRITERS: &[(&str, &str, &str)] = &[
         "makes the slot: ground at alpha 0",
     ),
     (
+        "host/layers.rs",
+        "open_rounded",
+        "makes a rounded slot: ground at alpha 0, the curve's edge at the share outside",
+    ),
+    (
         "host/run.rs",
         "paint_regions",
         "the host's frame: makes the painters",

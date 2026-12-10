@@ -3,7 +3,7 @@
 //! window made without [`Config::layers`](crate::host::Config::layers),
 //! [`LayerError::Disabled`].
 
-use super::{LayerError, LayerFrame, LayerId, LayerTarget};
+use super::{LayerCapabilities, LayerError, LayerFrame, LayerId, LayerTarget};
 use crate::gfx::{Painter, Rect, Rgb};
 use crate::host::Cx;
 
@@ -16,7 +16,7 @@ const NONE: LayerError = LayerError::Unsupported;
 impl<M: 'static> Cx<'_, M> {
     /// The window's size in device px and its handle, for the layers' devices.
     #[cfg(windows)]
-    fn layer_window(&self) -> Result<(isize, (u32, u32)), LayerError> {
+    pub(super) fn layer_window(&self) -> Result<(isize, (u32, u32)), LayerError> {
         let hwnd = crate::host::run::hwnd(self.window)
             .ok_or_else(|| LayerError::Failed(String::from("no window handle")))?;
         let size = self.window.inner_size();
@@ -114,6 +114,40 @@ impl<M: 'static> Cx<'_, M> {
         slot: Rect,
         ground: Rgb,
     ) -> Result<(), LayerError> {
+        self.place_layer_with(p, layer, slot, ground, None)
+    }
+
+    /// [`place_layer`](Self::place_layer) for a slot with rounded corners of `radius` logical
+    /// px (a card, a preview): the ground fills the rounded slot only, what was drawn in the
+    /// corners outside the curve stays the toolkit's and shows above the content, and the
+    /// content is cut to the same corners by the system's compositor (a rectangle clip with
+    /// radii), so nothing of it shows past the curve even where the front surface is clear.
+    /// The curve's blended edge is the toolkit's: its pixels carry what lies outside at the
+    /// share outside, over the content. The radius is held to half the slot's shorter side; 0,
+    /// below one device pixel, or not a number gives the square slot of `place_layer`. Where
+    /// the system cannot cut to rounded corners
+    /// ([`LayerCapabilities::rounded_clip`](crate::host::LayerCapabilities) false) the
+    /// content is cut square and the corners drawn over it hide it as long as nothing there is
+    /// clear. Errors as `place_layer`.
+    pub fn place_layer_rounded(
+        &mut self,
+        p: &mut Painter,
+        layer: LayerId,
+        slot: Rect,
+        ground: Rgb,
+        radius: f32,
+    ) -> Result<(), LayerError> {
+        self.place_layer_with(p, layer, slot, ground, Some(radius))
+    }
+
+    fn place_layer_with(
+        &mut self,
+        p: &mut Painter,
+        layer: LayerId,
+        slot: Rect,
+        ground: Rgb,
+        radius: Option<f32>,
+    ) -> Result<(), LayerError> {
         #[cfg(windows)]
         {
             let Some((frame, keyed)) = self.drawing else {
@@ -130,15 +164,19 @@ impl<M: 'static> Cx<'_, M> {
                 layers.hide(layer)?;
                 return Err(LayerError::Backdrop);
             }
-            match super::paint_slot(p, frame, slot, ground) {
-                Some(d) => layers.place(layer, d, ground)?,
+            let painted = match radius {
+                None => super::paint_slot(p, frame, slot, ground).map(|d| (d, 0)),
+                Some(r) => super::paint_slot_rounded(p, frame, slot, ground, r),
+            };
+            match painted {
+                Some((d, r)) => layers.place(layer, d, ground, r)?,
                 None => layers.hide(layer)?,
             }
             Ok(())
         }
         #[cfg(not(windows))]
         {
-            let _ = (p, layer, slot, ground);
+            let _ = (p, layer, slot, ground, radius);
             Err(NONE)
         }
     }
@@ -189,7 +227,7 @@ impl<M: 'static> Cx<'_, M> {
     pub fn commit_layers(&mut self) -> Result<(), LayerError> {
         #[cfg(windows)]
         {
-            self.st.layers.as_ref().ok_or(NONE)?.commit()
+            self.st.layers.as_mut().ok_or(NONE)?.commit()
         }
         #[cfg(not(windows))]
         Err(NONE)
@@ -226,5 +264,44 @@ impl<M: 'static> Cx<'_, M> {
         }
         #[cfg(not(windows))]
         None
+    }
+
+    /// The top-most layer whose slot holds the logical point `(x, y)` of the window, as the
+    /// application last placed it, and the point measured from the slot's top-left corner in
+    /// logical px: where a pointer event for the content lands, for an application that
+    /// forwards it (a web view's mouse input). Hidden layers hold nothing; `None` off a slot,
+    /// for a point that is not made of numbers, in a window without layers and on a system
+    /// without them.
+    ///
+    /// The slot alone decides: whether something of the toolkit's (a menu, a dialog's scrim)
+    /// lies over the point is the application's to know, as it drew it, and its own hit tests
+    /// come first. To have the last frame's pixels decide that instead, ask
+    /// [`layer_open_at`](Self::layer_open_at).
+    pub fn layer_at(&self, x: f32, y: f32) -> Option<(LayerId, f32, f32)> {
+        #[cfg(windows)]
+        {
+            if !x.is_finite() || !y.is_finite() {
+                return None;
+            }
+            let s = self.st.scale;
+            let (dx, dy) = ((x * s).floor() as i64, (y * s).floor() as i64);
+            let (id, slot) = self.st.layers.as_ref()?.at(dx, dy)?;
+            Some((id, x - slot.0 as f32 / s, y - slot.1 as f32 / s))
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (x, y);
+            None
+        }
+    }
+
+    /// What the composition layers can do in this window ([`LayerCapabilities`]): read it in
+    /// [`App::start`](crate::host::App::start) to choose between a layer and a child window
+    /// for content such as a web view. `embedding` is false without
+    /// [`Config::layers`](crate::host::Config::layers) and on a system without layers;
+    /// `system`, `rounded_clip` and `hold` are true on Windows, where the system's compositor
+    /// shows the content; `front` goes with `embedding`. Nothing is asked of the system.
+    pub fn layer_capabilities(&self) -> LayerCapabilities {
+        super::capabilities(self.st.layers.is_some())
     }
 }
