@@ -516,6 +516,13 @@ pub struct Rail {
     id: Id,
 }
 
+/// Lets go of a press the window lost: [`cancel`](Self::cancel).
+impl crate::press::LetGo for Rail {
+    fn let_go(&mut self) -> bool {
+        self.cancel()
+    }
+}
+
 impl Rail {
     /// A rail of `items`, expanded, with nothing selected. Those marked [`Item::at_foot`] go
     /// after the others, each group in the order given. A second item with an id already used,
@@ -744,6 +751,11 @@ impl Rail {
     /// Lets go of a press the window lost (`Event::PressLost` of `host`, `Focus(false)` without
     /// it): no row is held and nothing is taken, and a later release does nothing. Answers
     /// whether a row was held, which is whether to draw again.
+    ///
+    /// One call lets go of every such widget: this is the widget's
+    /// [`press::LetGo`](crate::press::LetGo), for the list an application gives
+    /// [`press::let_go_all`](crate::press::let_go_all) on a lost press, a lost keyboard and a
+    /// change of scale.
     pub fn cancel(&mut self) -> bool {
         self.pressed.take().is_some()
     }

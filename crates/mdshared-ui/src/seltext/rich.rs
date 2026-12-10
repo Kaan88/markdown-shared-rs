@@ -255,6 +255,13 @@ fn char_at(lines: &[Line], text: &str, x: f32, y: f32) -> usize {
     best.0
 }
 
+/// Lets go of a press the window lost: [`cancel`](Self::cancel).
+impl crate::press::LetGo for RichView {
+    fn let_go(&mut self) -> bool {
+        self.cancel()
+    }
+}
+
 impl RichView {
     /// A view with nothing selected, pressed or scrolled, that keeps a selection inside the
     /// scroller it started in and sets its timer under [`RICH_TIMER`].
@@ -905,6 +912,11 @@ impl RichView {
 
     /// A press that will never be released (the window lost the keyboard): drops the arm and the
     /// drag and keeps the selection. Returns whether there was anything to drop.
+    ///
+    /// One call lets go of every such widget: this is the widget's
+    /// [`press::LetGo`](crate::press::LetGo), for the list an application gives
+    /// [`press::let_go_all`](crate::press::let_go_all) on a lost press, a lost keyboard and a
+    /// change of scale.
     pub fn cancel(&mut self) -> bool {
         let had = self.drag.is_some() || self.arm.is_some() || self.edge.is_some();
         self.drag = None;

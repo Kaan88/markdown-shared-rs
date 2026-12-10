@@ -183,6 +183,13 @@ pub struct Dropdown<T> {
     dismissal_focus_revision: Option<u64>,
 }
 
+/// Lets go of a press the window lost: [`cancel`](Self::cancel).
+impl<T> crate::press::LetGo for Dropdown<T> {
+    fn let_go(&mut self) -> bool {
+        self.cancel()
+    }
+}
+
 impl<T> Dropdown<T> {
     /// A closed drop-down of `options`, each a value and the label shown for it, with the option
     /// at `selected` chosen. An index past the last option chooses the last; with no options
@@ -609,6 +616,11 @@ impl<T> Dropdown<T> {
 
     /// Drops a press under way, on the field or in the menu, with no change (the window lost
     /// the pointer). The menu stays open. Returns true if there was one.
+    ///
+    /// One call lets go of every such widget: this is the widget's
+    /// [`press::LetGo`](crate::press::LetGo), for the list an application gives
+    /// [`press::let_go_all`](crate::press::let_go_all) on a lost press, a lost keyboard and a
+    /// change of scale.
     pub fn cancel(&mut self) -> bool {
         let had = self.pressed || self.menu_pressed.is_some();
         self.pressed = false;

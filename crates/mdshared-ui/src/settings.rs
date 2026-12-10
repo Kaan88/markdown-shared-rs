@@ -2100,6 +2100,10 @@ impl Form {
     ///
     /// Returns `Changed` as above, `Redraw` when another press was dropped (a pressed control
     /// is drawn pressed), and `None` when nothing was held.
+    ///
+    /// Call it by hand in the application's one let-go function, beside
+    /// [`press::let_go_all`](crate::press::let_go_all): this form is not a
+    /// [`press::LetGo`](crate::press::LetGo), because `Changed` must be applied and saved.
     pub fn cancel(&mut self) -> Outcome {
         let text = self.text_pointer.held || self.popup_text_held();
         self.cancel_text_pointer();

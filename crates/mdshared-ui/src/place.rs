@@ -122,10 +122,29 @@ fn inset(whole: Rect, insets: [f64; 4], scale: f64) -> Option<Rect> {
 /// later, and a failure there is silent. False where nothing can be done (Wayland on another
 /// desktop), so the caller can show a hint.
 pub fn set(window: &Window, rect: Rect) -> bool {
+    set_then_maximize(window, rect, false)
+}
+
+/// [`set`], then maximizes the window when `maximize` is true, in the order the desktop needs.
+/// Under KDE on Wayland the move is a KWin script run a moment later on a helper thread, and that
+/// script un-maximizes the window before it sets the rectangle, so a `set_maximized(true)` made
+/// right after [`set`] can come first and be undone; here the maximize is the script's own last
+/// step instead. Everywhere else it is [`set`] and then `Window::set_maximized(true)`. True as
+/// for [`set`]; false, and the window not maximized, where nothing can be done.
+pub(crate) fn set_then_maximize(window: &Window, rect: Rect, maximize: bool) -> bool {
     #[cfg(target_os = "linux")]
     if is_wayland(window) {
-        return kde_session() && kwin::place(window, rect);
+        return kde_session() && kwin::place(window, rect, maximize);
     }
+    set_now(window, rect);
+    if maximize {
+        window.set_maximized(true);
+    }
+    true
+}
+
+/// The move and resize of [`set`] where the window system does it at once (not Wayland).
+fn set_now(window: &Window, rect: Rect) {
     use winit::dpi::{PhysicalPosition, PhysicalSize};
     window.set_maximized(false);
     // The rectangle is the outer one; the size asked for is the inner one.
@@ -139,7 +158,6 @@ pub fn set(window: &Window, rect: Rect) -> bool {
         rect.w.saturating_sub(frame_w).max(1),
         rect.h.saturating_sub(frame_h).max(1),
     ));
-    true
 }
 
 /// The window's outer rectangle, where the desktop tells (a Wayland client is not told its
@@ -360,10 +378,16 @@ fn lists_kde(desktops: &str) -> bool {
 
 /// The KWin script that places the window of process `pid` at `rect`, in KWin's logical pixels,
 /// kept inside the area the panels of the screen it lands on leave free (the window's own screen
-/// when no screen holds the rectangle's centre).
+/// when no screen holds the rectangle's centre). With `maximize` the window is maximized after
+/// that, so the rectangle is the one it restores to.
 #[cfg(target_os = "linux")]
-fn kwin_script(pid: u32, rect: Rect) -> String {
+fn kwin_script(pid: u32, rect: Rect, maximize: bool) -> String {
     let Rect { x, y, w, h } = rect;
+    let then = if maximize {
+        "\tw.setMaximize(true, true);\n"
+    } else {
+        ""
+    };
     format!(
         "var list = workspace.windowList ? workspace.windowList() : workspace.clientList();\n\
          for (var i = 0; i < list.length; i++) {{\n\
@@ -381,6 +405,7 @@ fn kwin_script(pid: u32, rect: Rect) -> String {
          \tif (right <= left || bottom <= top) {{ left = {x}; top = {y}; right = {x} + {w}; bottom = {y} + {h}; }}\n\
          \tw.setMaximize(false, false);\n\
          \tw.frameGeometry = {{x: left, y: top, width: right - left, height: bottom - top}};\n\
+         {then}\
          }}\n"
     )
 }
@@ -389,8 +414,9 @@ fn kwin_script(pid: u32, rect: Rect) -> String {
 mod kwin {
     use super::{Rect, Window, kwin_script};
 
-    /// Asks KWin, on a helper thread, to place the window. KWin works in logical pixels.
-    pub fn place(window: &Window, rect: Rect) -> bool {
+    /// Asks KWin, on a helper thread, to place the window, and to maximize it after that when
+    /// `maximize`. KWin works in logical pixels.
+    pub fn place(window: &Window, rect: Rect, maximize: bool) -> bool {
         let scale = window.scale_factor().max(0.1);
         let logical = |v: f64| (v / scale).round() as i32;
         let rect = Rect {
@@ -402,7 +428,7 @@ mod kwin {
         let pid = std::process::id();
         std::thread::Builder::new()
             .name("mdshared-place".into())
-            .spawn(move || _ = run(pid, &kwin_script(pid, rect)))
+            .spawn(move || _ = run(pid, &kwin_script(pid, rect, maximize)))
             .is_ok()
     }
 
@@ -601,6 +627,7 @@ mod tests {
                 w: 800,
                 h: 600,
             },
+            false,
         );
         assert!(script.contains("w.pid !== 4242"), "{script}");
         assert!(script.contains("Math.max(10, a.x)") && script.contains("Math.max(-20, a.y)"));
@@ -609,6 +636,35 @@ mod tests {
         assert!(script.contains("w.frameGeometry ="));
         assert!(script.contains("KWin.PlacementArea") && script.contains("screens[s].geometry"));
         assert_eq!(script.matches('{').count(), script.matches('}').count());
+        assert!(!script.contains("setMaximize(true"), "{script}");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_kwin_script_that_maximizes_does_it_after_the_rectangle_inside_the_window_loop() {
+        let rect = Rect {
+            x: 0,
+            y: 0,
+            w: 640,
+            h: 480,
+        };
+        let script = kwin_script(7, rect, true);
+        let unmax = script
+            .find("w.setMaximize(false, false)")
+            .expect("un-maximize");
+        let geometry = script.find("w.frameGeometry =").expect("geometry");
+        let max = script.find("w.setMaximize(true, true);").expect("maximize");
+        assert!(unmax < geometry && geometry < max, "{script}");
+        // In the loop's body, for the matching window only: before the loop's closing brace.
+        let loop_end = script.rfind('}').unwrap();
+        assert!(max < loop_end, "{script}");
+        assert_eq!(script.matches('{').count(), script.matches('}').count());
+        assert_eq!(script.matches("setMaximize").count(), 2);
+        // Without the maximize the script is the same text less that one line.
+        assert_eq!(
+            script.replace("\tw.setMaximize(true, true);\n", ""),
+            kwin_script(7, rect, false)
+        );
     }
 
     #[cfg(target_os = "linux")]

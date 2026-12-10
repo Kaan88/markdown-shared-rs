@@ -119,6 +119,13 @@ impl std::fmt::Debug for NumberField {
     }
 }
 
+/// Lets go of a press the window lost: [`cancel_press`](Self::cancel_press).
+impl crate::press::LetGo for NumberField {
+    fn let_go(&mut self) -> bool {
+        self.cancel_press()
+    }
+}
+
 impl NumberField {
     /// A field from `min` to `max` stepped by `step`, showing `value`. Nonsense is made sane: a
     /// least of NaN is 0, an infinite end is the greatest finite number of its sign (a field
@@ -455,6 +462,11 @@ impl NumberField {
     }
 
     /// Lets go of a held button for a press the window lost; the step already made stays.
+    ///
+    /// One call lets go of every such widget: this is the widget's
+    /// [`press::LetGo`](crate::press::LetGo), for the list an application gives
+    /// [`press::let_go_all`](crate::press::let_go_all) on a lost press, a lost keyboard and a
+    /// change of scale.
     pub fn cancel_press(&mut self) -> bool {
         self.release()
     }

@@ -128,6 +128,13 @@ pub struct Popover {
     swallow_escape: bool,
 }
 
+/// Lets go of a press the window lost: [`cancel`](Self::cancel).
+impl crate::press::LetGo for Popover {
+    fn let_go(&mut self) -> bool {
+        self.cancel()
+    }
+}
+
 impl Popover {
     /// An open popover on `flyout`. A press outside it is consumed; see
     /// [`pass_through_outside`](Self::pass_through_outside).
@@ -303,6 +310,11 @@ impl Popover {
     /// The press was lost (the window lost the keyboard with a button held, so no release is
     /// coming): forgets the release it was waiting to swallow. Returns whether it was waiting
     /// for one.
+    ///
+    /// One call lets go of every such widget: this is the widget's
+    /// [`press::LetGo`](crate::press::LetGo), for the list an application gives
+    /// [`press::let_go_all`](crate::press::let_go_all) on a lost press, a lost keyboard and a
+    /// change of scale.
     pub fn cancel(&mut self) -> bool {
         #[cfg(feature = "host")]
         {

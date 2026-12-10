@@ -215,6 +215,15 @@ impl Default for FieldInput {
     }
 }
 
+/// Lets go of a press the window lost: [`cancel`](Self::cancel).
+impl crate::press::LetGo for FieldInput {
+    fn let_go(&mut self) -> bool {
+        let held = self.is_dragging();
+        let menu = self.cancel();
+        held || menu
+    }
+}
+
 impl FieldInput {
     /// An input with the system's double-click time and distance, the English menu, the
     /// toolkit's menu look and [`INPUT_TIMER`].
@@ -543,6 +552,11 @@ impl FieldInput {
     /// Ends a drag, breaks a run of clicks and closes the menu: when the window loses the
     /// keyboard, when the field is hidden or removed, when the scale changes. True when a
     /// menu was closed (draw again). The text, caret and selection stay as they are.
+    ///
+    /// One call lets go of every such widget: this is the widget's
+    /// [`press::LetGo`](crate::press::LetGo), for the list an application gives
+    /// [`press::let_go_all`](crate::press::let_go_all) on a lost press, a lost keyboard and a
+    /// change of scale.
     pub fn cancel(&mut self) -> bool {
         self.end_drag();
         self.close_menu()

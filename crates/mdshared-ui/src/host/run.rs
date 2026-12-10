@@ -22,7 +22,7 @@ use super::frame::{
     Damage, Deadlines, DevBox, Release, Visibility, let_go, minimized, present, wants_frame,
 };
 use super::input::{
-    Clicks, Held, button, clean_scale, click_slop, count_press, key, logical, wheel,
+    Clicks, Held, button, clean_scale, click_slop, count_press, key, logical, moved, wheel,
 };
 use super::margin::{HostShadow, Swallowed};
 use super::presents::{Presents, Sent};
@@ -367,6 +367,53 @@ pub(super) fn style(w: &Window, dark: bool, corners: Corners) {
     }
     #[cfg(not(windows))]
     let _ = (w, dark, corners);
+}
+
+/// Keeps the title-bar mode `dark`, which the application chose, on the window through the
+/// system's settings changes (Windows, [`platform::title_theme`]; nothing elsewhere, where the
+/// mode does not exist). When the window's procedure cannot be replaced the mode is not kept,
+/// and lasts until the next settings change as it did before.
+pub(super) fn keep_dark(w: &Window, dark: bool) {
+    #[cfg(windows)]
+    if let Some(h) = hwnd(w) {
+        platform::title_theme::keep(h, dark);
+    }
+    #[cfg(not(windows))]
+    let _ = (w, dark);
+}
+
+/// Puts the keeper of the title-bar mode in front of the window's procedure with no mode kept
+/// yet, so that a later [`keep_dark`] only records the mode (Windows; nothing elsewhere). Called
+/// when the window is made, before AccessKit subclasses it.
+fn watch_dark(w: &Window) {
+    #[cfg(windows)]
+    if let Some(h) = hwnd(w) {
+        platform::title_theme::install(h);
+    }
+    #[cfg(not(windows))]
+    let _ = w;
+}
+
+/// Whether a title-bar mode is kept on the window (Windows); true elsewhere, where there is no
+/// mode to correct.
+pub(super) fn dark_kept(w: &Window) -> bool {
+    #[cfg(windows)]
+    {
+        hwnd(w).is_some_and(|h| platform::title_theme::kept(h).is_some())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = w;
+        true
+    }
+}
+
+/// Whether [`Cx::set_dark`](super::Cx::set_dark) sets the mode on the window: when it differs
+/// from the one the host last set (`current`), and also at the first pin (`pinned` false), since
+/// winit may have put the system's mode on an unpinned window at a settings change without the
+/// host knowing, so `current` is not then what the window shows.
+pub(super) fn must_style(current: bool, wanted: bool, pinned: bool) -> bool {
+    current != wanted || !pinned
 }
 
 /// `d` (device px, x0, y0, x1, y1) as a rectangle in logical px at `scale`.
@@ -1359,6 +1406,9 @@ impl<A: App> Host<A> {
                 self.st.touched = true;
                 Event::Scale(self.st.scale)
             }
+            WindowEvent::Moved(at) => {
+                return moved((at.x, at.y), scale, window.is_minimized() == Some(true));
+            }
             WindowEvent::ThemeChanged(t) => {
                 self.read_contrast(now, false);
                 Event::Theme {
@@ -1591,6 +1641,12 @@ impl<A: App> ApplicationHandler<Wake<A::Message>> for Host<A> {
         };
         window::created(&window);
         style(&window, self.st.dark, self.st.corners);
+        // Before AccessKit's adapter subclasses the window: see `title_theme`'s **Order**.
+        if self.config.dark_pinned {
+            keep_dark(&window, self.st.dark);
+        } else {
+            watch_dark(&window);
+        }
         let shadow = HostShadow::attach(
             &window,
             self.config.corners,

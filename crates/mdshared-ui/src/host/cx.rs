@@ -747,6 +747,31 @@ impl<M: 'static> Cx<'_, M> {
         });
     }
 
+    /// Puts the window where the settings value `saved` says it was when
+    /// [`window_state::Saver`](crate::window_state::Saver) (or
+    /// [`window_state::capture`](crate::window_state::capture)) wrote it: on its monitor if that
+    /// still exists, else on the nearest, at that monitor's scale, shrunk and moved onto its
+    /// work area, and maximized if it was
+    /// ([`window_state::restore_place`](crate::window_state::restore_place), which under KDE on
+    /// Wayland has KWin maximize after its move). Call it from
+    /// [`App::start`](super::App::start), while the window is still hidden, so that it is first
+    /// seen in its place. True when the window was placed.
+    ///
+    /// False, and nothing done, when the value does not read (a first start, a damaged
+    /// settings line) or the desktop does not let a window be placed (Wayland outside KDE):
+    /// the window then opens at [`Config::size`](super::Config::size) where the system puts it.
+    /// In the background ([`Config::background`](super::Config::background)) it neither
+    /// activates nor raises the window. The size the host reports follows by an
+    /// [`Event::Resize`](super::Event::Resize).
+    pub fn restore_place(&mut self, saved: &str) -> bool {
+        let window = self.window;
+        super::run::quietly(self.st.background, || {
+            // One call for both: under KDE on Wayland the move is KWin's, a moment later, and
+            // a maximize made here after it would be undone by it.
+            crate::window_state::restore_place(window, saved).is_some()
+        })
+    }
+
     /// Whether the window is kept in the background
     /// ([`Config::background`](super::Config::background)).
     pub fn background(&self) -> bool {
@@ -840,12 +865,18 @@ impl<M: 'static> Cx<'_, M> {
         }
     }
 
-    /// The dark title-bar mode of Windows; see [`Config::dark`](super::Config::dark).
+    /// The dark title-bar mode of Windows; see [`Config::dark`](super::Config::dark). The mode
+    /// set here is kept from now on through the system's settings changes, which would
+    /// otherwise put the system's own mode back on the window: an application that pins dark
+    /// or light calls it once, and one that follows the system calls it from
+    /// [`Event::Theme`](super::Event::Theme).
     pub fn set_dark(&mut self, dark: bool) {
-        if self.st.dark != dark {
+        let pinned = super::run::dark_kept(self.window);
+        if super::run::must_style(self.st.dark, dark, pinned) {
             self.st.dark = dark;
             super::run::style(self.window, dark, self.st.corners);
         }
+        super::run::keep_dark(self.window, dark);
     }
 
     /// Something in the accessibility tree changed: the host asks

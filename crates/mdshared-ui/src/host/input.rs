@@ -64,6 +64,18 @@ pub(super) fn logical(x: f64, y: f64, scale: f32) -> (f32, f32) {
     (c(x), c(y))
 }
 
+/// A move of the window to `position` (winit's outer position, physical screen px) as
+/// [`Event::Moved`], in logical px at `scale` (a scale that is not a positive number counts as
+/// 1). `None` while the window is `minimized`: Windows moves a minimized window to a parking
+/// place far off the screen, which is no place to remember.
+pub(super) fn moved(position: (i32, i32), scale: f32, minimized: bool) -> Option<Event> {
+    if minimized {
+        return None;
+    }
+    let (x, y) = logical(f64::from(position.0), f64::from(position.1), scale);
+    Some(Event::Moved { x, y })
+}
+
 /// winit's button as the toolkit's, `None` for the others.
 pub(super) fn button(b: MouseButton) -> Option<Button> {
     Some(match b {
