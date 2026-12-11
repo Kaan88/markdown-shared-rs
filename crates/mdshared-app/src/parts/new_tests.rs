@@ -509,6 +509,59 @@ fn a_note_that_failed_keeps_its_lines_and_receipts_are_checked_against_their_row
     assert_eq!(p.rename_new_note(1, "x"), Err(TitleFault::UnknownRow));
 }
 
+/// Review of mdedit #51, finding 5: renamed, a row can match one row by its key (`Cats`) and
+/// another by its file name (`Cat.md` is `cat.md`). Both are merged into the earliest row, so no
+/// two live rows share a file name, and every part of the three is in the one that is left.
+#[test]
+fn a_rename_that_matches_two_rows_merges_all_of_them_and_no_file_name_is_left_twice() {
+    let mut p = plan_new(
+        dump(),
+        &[],
+        &[],
+        &[
+            fresh(3, 3, "Fruit"),
+            fresh(4, 4, "Cats"),
+            fresh(5, 5, "Cat.md"),
+        ],
+    );
+    let names = |p: &Plan| -> Vec<(usize, String)> {
+        p.new_notes()
+            .map(|(i, n)| (i, n.file_name.clone()))
+            .collect()
+    };
+    assert_eq!(
+        names(&p),
+        [
+            (0, "fruit.md".to_string()),
+            (1, "cats.md".to_string()),
+            (2, "cat.md".to_string())
+        ]
+    );
+    assert_eq!(p.rename_new_note(0, "Cat"), Ok(Renamed::Row(0)));
+    assert_eq!(names(&p), [(0, "cat.md".to_string())]);
+    assert_eq!(
+        p.parts().iter().map(Part::new_note).collect::<Vec<_>>(),
+        [Some(0), Some(0), Some(0)]
+    );
+    assert_eq!(
+        made(&p, 0).text,
+        "# Cat\n\n- cargo builds\n\n- pasta with garlic\n\n- clippy lints\n"
+    );
+    // The same from the last row: the earliest of the three keeps its spelling.
+    let mut p = plan_new(
+        dump(),
+        &[],
+        &[],
+        &[
+            fresh(3, 3, "Cats"),
+            fresh(4, 4, "Cat.md"),
+            fresh(5, 5, "Fruit"),
+        ],
+    );
+    assert_eq!(p.rename_new_note(2, "Cat"), Ok(Renamed::Row(0)));
+    assert_eq!(names(&p), [(0, "cats.md".to_string())]);
+}
+
 #[test]
 fn a_rename_to_a_sent_note_s_name_files_the_parts_there_and_bad_words_change_nothing() {
     let mut p = the_wiki_dump();
@@ -758,6 +811,11 @@ fn five_hundred_hostile_answers_do_not_panic_and_every_note_made_is_proved_and_w
             })
             .count();
         let rows: Vec<(usize, NewNote)> = p.new_notes().map(|(i, n)| (i, n.clone())).collect();
+        // Every live row has a file name of its own, whatever the renames did (finding 5).
+        let mut names: Vec<String> = rows.iter().map(|(_, n)| n.file_name.to_lowercase()).collect();
+        names.sort();
+        names.dedup();
+        assert_eq!(names.len(), rows.len(), "{rows:?}");
         for (row, note) in rows {
             assert_eq!(
                 new_note_file_name(&note.words).as_ref(),
