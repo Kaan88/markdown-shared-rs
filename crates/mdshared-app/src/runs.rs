@@ -2394,6 +2394,24 @@ pub struct LinksAdded {
 /// the same add: the library's writer smooths that difference over, so a line end another
 /// editor added or took between this read and the add would otherwise be undone with the run.
 fn add_through(gate: &mut dyn Gate, file: &Path, links: &[Link]) -> Result<Option<String>, String> {
+    add_reading(gate, file, links).map(|added| added.kept)
+}
+
+/// What [`add_reading`] knows of the text an add started from.
+struct AddRead {
+    /// The text the record may keep for undo ([`add_through`]'s answer).
+    kept: Option<String>,
+    /// The text the add started from, as near as can be known, for the section headings it
+    /// had: the gate's own word, or the text read just before the gate was asked. `None` when
+    /// the file could not be read.
+    started: Option<String>,
+}
+
+/// [`add_through`], with the text the headings the run wrote are judged by (review of toolkit
+/// #371, finding 8): the text the gate says its add read, or the text read here just before the
+/// gate was asked, never a read made earlier, which another editor's heading added in between
+/// would make the run's own.
+fn add_reading(gate: &mut dyn Gate, file: &Path, links: &[Link]) -> Result<AddRead, String> {
     let read = library_text_of(file);
     let strip = |t: String| match t.strip_prefix('\u{FEFF}') {
         Some(rest) => rest.to_string(),
@@ -2402,10 +2420,46 @@ fn add_through(gate: &mut dyn Gate, file: &Path, links: &[Link]) -> Result<Optio
     Ok(match gate.add_links_read(file, links)? {
         Some(seen) => {
             let (before, after) = (strip(seen.before), strip(seen.after));
-            (with_links_added(&before, links) == after).then_some(before)
+            AddRead {
+                kept: (with_links_added(&before, links) == after).then(|| before.clone()),
+                started: Some(before),
+            }
         }
-        None => read.filter(|before| text_before_add(before, links)),
+        None => AddRead {
+            kept: read.clone().filter(|before| text_before_add(before, links)),
+            started: read,
+        },
     })
+}
+
+/// The section headings `links` need that the library file's text `before` does not have, as
+/// heading paths from the outermost, each once and in the order first needed, leaving out those
+/// `known` names: the headings an add of `links` to `before` writes, which are the run's own
+/// for undo. `base` is the library file's folder. No text known gives every heading the links
+/// need.
+fn headings_added(
+    before: Option<&str>,
+    base: &Path,
+    links: &[Link],
+    known: &[Vec<String>],
+) -> Vec<Vec<String>> {
+    let parsed = before.map(|text| library::parse(text, base));
+    let mut added: Vec<Vec<String>> = Vec::new();
+    for link in links {
+        for n in 1..=link.sections.len() {
+            let path: Vec<String> = link.sections[..n].to_vec();
+            let had = parsed
+                .as_ref()
+                .is_some_and(|p| p.sections.iter().any(|s| sections_eq(s, &path)));
+            if !had
+                && !added.iter().any(|s| sections_eq(s, &path))
+                && !known.iter().any(|s| sections_eq(s, &path))
+            {
+                added.push(path);
+            }
+        }
+    }
+    added
 }
 
 /// Whether `before` is the only text, among it and the texts that differ from it by a final
@@ -2721,26 +2775,20 @@ fn write_of(req: &Request, kind: Kind, gate: &mut dyn Gate, secs: u64, started: 
         };
         if group_ready {
             let links: Vec<Link> = sound.iter().map(|&i| Link::new(&req.notes[i])).collect();
-            // The headings the file does not have yet are the run's own, for undo.
-            let before = std::fs::read_to_string(&req.group.file).ok().map(|text| {
-                library::parse(&text, req.group.file.parent().unwrap_or(Path::new("")))
-            });
-            let mut added: Vec<Vec<String>> = Vec::new();
-            for note in sound.iter().map(|&i| &req.notes[i]) {
-                for n in 1..=note.sections.len() {
-                    let path: Vec<String> = note.sections[..n].to_vec();
-                    let known = before
-                        .as_ref()
-                        .is_some_and(|p| p.sections.iter().any(|s| sections_eq(s, &path)));
-                    if !known && !added.iter().any(|s| sections_eq(s, &path)) {
-                        added.push(path);
-                    }
-                }
-            }
-            match add_through(gate, &req.group.file, &links) {
-                Ok(text_before) => {
-                    record.sections_added = added;
-                    record.keep_added(&req.group.file, text_before, &links, &req.library);
+            // The headings the file does not have yet are the run's own, for undo: judged by
+            // the text the add started from, not by a read before it (review of toolkit #371,
+            // finding 8).
+            let base = req
+                .group
+                .file
+                .parent()
+                .unwrap_or(Path::new(""))
+                .to_path_buf();
+            match add_reading(gate, &req.group.file, &links) {
+                Ok(read) => {
+                    record.sections_added =
+                        headings_added(read.started.as_deref(), &base, &links, &[]);
+                    record.keep_added(&req.group.file, read.kept, &links, &req.library);
                     report.linked.push(req.group.file.clone());
                     record.note_done(
                         &record_path,
@@ -5684,9 +5732,6 @@ pub fn finish(path: &Path, record: &Record, library: &Path, gate: &mut dyn Gate)
     let present = read_regular(&record.group.file, library::MAX_FILE_BYTES as u64, true)
         .map(|b| library::parse(&crate::files::decode(&b).0, library));
     let mut links: Vec<Link> = Vec::new();
-    // The headings the file does not have yet, as the write works them out: the run's own, so
-    // undo takes them out again with its lines (audit 4, A F4).
-    let mut added: Vec<Vec<String>> = Vec::new();
     for note in &record.notes {
         if !digest_of(&note.path).is_some_and(|d| d.eq_ignore_ascii_case(&note.sha256)) {
             report.left_out.push(note.path.clone());
@@ -5700,18 +5745,6 @@ pub fn finish(path: &Path, record: &Record, library: &Path, gate: &mut dyn Gate)
         if already {
             report.present += 1;
             continue;
-        }
-        for n in 1..=note.sections.len() {
-            let path: Vec<String> = note.sections[..n].to_vec();
-            let known = present
-                .as_ref()
-                .is_some_and(|p| p.sections.iter().any(|s| sections_eq(s, &path)));
-            if !known
-                && !added.iter().any(|s| sections_eq(s, &path))
-                && !record.sections_added.iter().any(|s| sections_eq(s, &path))
-            {
-                added.push(path);
-            }
         }
         // The link is the recorded line, with the path as the line spells it: the same text a
         // write of the run would have put in the file, so that undo finds it as the run's own.
@@ -5730,11 +5763,19 @@ pub fn finish(path: &Path, record: &Record, library: &Path, gate: &mut dyn Gate)
     }
     let mut closed = record.clone();
     if !links.is_empty() {
-        match add_through(gate, &record.group.file, &links) {
-            Ok(text_before) => {
+        match add_reading(gate, &record.group.file, &links) {
+            Ok(read) => {
                 report.added = links.len();
-                closed.sections_added.extend(added);
-                closed.keep_added(&record.group.file, text_before, &links, library);
+                // The headings the file did not have when the add started: the run's own, so
+                // undo takes them out again with its lines (audit 4, A F4), judged by the text
+                // the add started from (review of toolkit #371, finding 8).
+                closed.sections_added.extend(headings_added(
+                    read.started.as_deref(),
+                    library,
+                    &links,
+                    &record.sections_added,
+                ));
+                closed.keep_added(&record.group.file, read.kept, &links, library);
             }
             Err(why) => report.failures.push(Failure::new(&record.group.file, why)),
         }

@@ -547,3 +547,121 @@ fn a_later_run_s_line_in_another_library_file_is_not_counted_in_this_one() {
     assert_eq!(count(&text_of(&other)), 1, "the later run's line stays");
     assert_eq!(text_of(&rust), m.new[0].text, "the later run's note stays");
 }
+
+/// A gate before whose add another editor writes `edit` over the library file's text. With
+/// `says`, it hands back what its add read ([`Gate::add_links_read`]).
+struct EditBeforeTheAdd {
+    inner: TestGate,
+    edit: fn(&str) -> String,
+    says: bool,
+}
+
+impl EditBeforeTheAdd {
+    fn edit(&self, file: &Path) {
+        let text = std::fs::read_to_string(file).unwrap();
+        std::fs::write(file, (self.edit)(&text)).unwrap();
+    }
+}
+
+impl Gate for EditBeforeTheAdd {
+    fn add_links(&mut self, file: &Path, links: &[Link]) -> Result<(), String> {
+        self.edit(file);
+        self.inner.add_links(file, links)
+    }
+
+    fn add_links_read(
+        &mut self,
+        file: &Path,
+        links: &[Link],
+    ) -> Result<Option<LinksAdded>, String> {
+        if !self.says {
+            return self.add_links(file, links).map(|()| None);
+        }
+        self.edit(file);
+        self.inner.add_links_read(file, links)
+    }
+
+    fn remove_links(
+        &mut self,
+        file: &Path,
+        links: &[LinkRemoval],
+        headings: &[Vec<String>],
+    ) -> Result<(), String> {
+        self.inner.remove_links(file, links, headings)
+    }
+
+    fn remove_links_added(
+        &mut self,
+        file: &Path,
+        links: &[LinkRemoval],
+        headings: &[Vec<String>],
+        added: &Added,
+    ) -> Result<(), String> {
+        self.inner.remove_links_added(file, links, headings, added)
+    }
+}
+
+/// Finding 8: another editor wrote the heading `## Tokyo` into the group's file just before
+/// the gate's add, which then put the split's note under it. The gate says what its add read,
+/// so the heading is not counted as the run's: undo takes the run's line out and leaves the
+/// heading, the other editor's.
+#[test]
+fn a_heading_written_just_before_the_add_is_not_the_run_s() {
+    let dir = scratch("review371-heading");
+    let library = dir.join("library");
+    std::fs::create_dir_all(&library).unwrap();
+    let source = source(&dir);
+    let req = plan(&library, &source, &[("One", "# One\n", &["Tokyo"])]);
+    let mut gate = EditBeforeTheAdd {
+        inner: TestGate::new(),
+        edit: |text| format!("{text}\n## Tokyo\n"),
+        says: true,
+    };
+    let started = "2026-11-21T14:03:11Z";
+    let report = write_at(&req, &mut gate, secs_of(started).unwrap(), started);
+    assert_eq!(report.state(), Some(State::Done));
+    let path = report.record_path.expect("a record");
+    let record = load(&path, &library).unwrap();
+    assert!(record.sections_added.is_empty(), "{record:?}");
+    let group = library.join("Trip.md");
+    assert_eq!(
+        read(&group).matches("## Tokyo").count(),
+        1,
+        "{}",
+        read(&group)
+    );
+    let done = undo(&path, &record, &library, &mut TestGate::new());
+    assert!(done.refusal.is_none(), "{done:?}");
+    assert_eq!(done.removed_links, 1, "{done:?}");
+    assert!(read(&group).contains("## Tokyo"), "{}", read(&group));
+    assert!(!read(&group).contains("One.md"), "{}", read(&group));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Finding 8, for Finish: the split's add was refused, and Finish adds its line; another
+/// editor wrote `## Tokyo` just before Finish's add. The heading is not the run's.
+#[test]
+fn a_heading_written_just_before_finish_s_add_is_not_the_run_s() {
+    let dir = scratch("review371-heading-finish");
+    let library = dir.join("library");
+    std::fs::create_dir_all(&library).unwrap();
+    let source = source(&dir);
+    let req = plan(&library, &source, &[("One", "# One\n", &["Tokyo"])]);
+    let mut refusing = TestGate::new();
+    refusing.refusals.push(library.join("Trip.md"));
+    let started = "2026-11-21T14:03:11Z";
+    let report = write_at(&req, &mut refusing, secs_of(started).unwrap(), started);
+    assert_eq!(report.state(), Some(State::LinksPending));
+    let path = report.record_path.expect("a record");
+    let record = load(&path, &library).unwrap();
+    let mut gate = EditBeforeTheAdd {
+        inner: TestGate::new(),
+        edit: |text| format!("{text}\n## Tokyo\n"),
+        says: true,
+    };
+    let done = finish(&path, &record, &library, &mut gate);
+    assert_eq!(done.added, 1, "{done:?}");
+    let record = load(&path, &library).unwrap();
+    assert!(record.sections_added.is_empty(), "{record:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
