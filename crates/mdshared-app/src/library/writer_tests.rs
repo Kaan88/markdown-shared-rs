@@ -1,6 +1,7 @@
 //! The library file writers' promises from the review of mdedit #53: each untouched line keeps its
 //! own line ending and an unended last line stays so (F8); a section is found by the heading
-//! written as the path names it, not by the first one that matches in another case (F6).
+//! written as the path names it, not by the first one that matches in another case (F6); a note
+//! moved to another group's file is written there as it was written where it was (F5).
 
 use super::*;
 
@@ -181,5 +182,99 @@ fn a_section_is_found_by_the_heading_written_as_its_path_names_it_before_one_in_
     assert_eq!(
         add_note("# Notes\n\n## Money\n", &lower, "N", n),
         "# Notes\n\n## Money\n- [N](n.md)\n"
+    );
+}
+
+/// A group's notes written in ways a link rebuilt from a title and a path does not keep: brackets
+/// in the title, `%20` in the target, a path with no title, a relative path out of the library
+/// folder, a backslash, a nested list item.
+const WRITTEN: &str = "# Work\n\n\
+                       - [Plan [v2]](notes/plan%20a.md)\n\
+                       - notes/bare.md\n\
+                       - [Far](../outside/far.md)\n\
+                       * [Back](notes\\back.md)\n  \
+                       - [Deep](<notes/deep one.md>)\n";
+
+/// A group file a note is moved into.
+const INTO: &str = "# Home\n\n- [x](x.md)\n\n## Sub\n\n+ [y](y.md)\n";
+
+#[test]
+fn a_note_moved_to_another_group_is_written_there_as_it_was_written_and_reads_as_the_same_note() {
+    let base = Path::new("/lib");
+    let from = parse(WRITTEN, base).entries;
+    assert_eq!(from.len(), 5);
+    for entry in &from {
+        let body = written_note(WRITTEN, entry.line).unwrap();
+        let line = WRITTEN.lines().nth(entry.line - 1).unwrap();
+        assert!(line.ends_with(&body), "{body:?} is the end of {line:?}");
+        assert!(!body.starts_with(['-', '*', '+', ' ']), "{body:?}");
+
+        // Above `x`, in the group's own notes; above `y`, in `Sub`, with its marker; at the end
+        // of `Sub`. Each time the line is the source's, and it reads back as the same note.
+        let cases = [
+            (add_written_before(INTO, 3, &body).unwrap(), 3, "- ", vec![]),
+            (
+                add_written_before(INTO, 7, &body).unwrap(),
+                7,
+                "+ ",
+                at(&["Sub"]),
+            ),
+            (
+                add_written_in_group(INTO, &at(&["Sub"]), &body).unwrap(),
+                8,
+                "- ",
+                at(&["Sub"]),
+            ),
+            (
+                add_written_in_group(INTO, &[], line).unwrap(),
+                4,
+                "- ",
+                vec![],
+            ),
+        ];
+        for (text, at_line, lead, section) in cases {
+            assert_eq!(
+                text.lines().nth(at_line - 1),
+                Some(format!("{lead}{body}").as_str()),
+                "{text}"
+            );
+            let added = parse(&text, base)
+                .entries
+                .into_iter()
+                .find(|e| e.line == at_line)
+                .unwrap();
+            assert_eq!(added.path, entry.path, "the same file");
+            assert_eq!(added.title, entry.title, "the same title");
+            assert_eq!(added.sections, section, "in the place it was put");
+            assert_eq!(
+                parse(&text, base).entries.len(),
+                3,
+                "and nothing else moved"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_written_note_is_refused_when_it_is_not_one_note_line() {
+    assert_eq!(written_note(WRITTEN, 1), None, "a heading");
+    assert_eq!(written_note(WRITTEN, 2), None, "a blank line");
+    assert_eq!(written_note(WRITTEN, 99), None);
+    assert_eq!(written_note(WRITTEN, 0), None);
+    for bad in [
+        "",
+        "   ",
+        "# Heading",
+        "plain prose here",
+        "- [a](a.md)\n- [b](b.md)",
+        "[a](a.md)\r",
+    ] {
+        assert_eq!(add_written_before(INTO, 3, bad), None, "{bad:?}");
+        assert_eq!(add_written_in_group(INTO, &[], bad), None, "{bad:?}");
+    }
+    assert_eq!(
+        add_written_before(INTO, 1, "[a](a.md)"),
+        None,
+        "before a line that is not a note"
     );
 }

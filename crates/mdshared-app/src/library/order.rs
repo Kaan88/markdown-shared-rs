@@ -346,6 +346,31 @@ pub fn add_note_before(text: &str, before: usize, title: &str, path: &Path) -> O
     Some(doc.into_text())
 }
 
+/// Writes the note `written` just above the note written on `before` and gives the new text: the
+/// manual sort's drop of a note from another group between two notes of this one, the note
+/// written exactly as it was in its own file ([`super::written_note`]) and not rebuilt from its
+/// title and path as [`add_note_before`] writes one (review of mdedit #53, F5). `written` is the
+/// source line, whole or less its marker; it takes the list marker and indentation of the note it
+/// stands above when that one has a marker, `- ` otherwise. A relative target reads as the same
+/// file here, as every group file of a library takes one from the library folder. `None` when
+/// `before` is not a note line or `written` is not one note line.
+pub fn add_written_before(text: &str, before: usize, written: &str) -> Option<String> {
+    let body = super::note_body(written)?;
+    let mut doc = Text::new(text);
+    let at = before.checked_sub(1)?;
+    let Some(Row::Note(next)) = doc.rows.get(at) else {
+        return None;
+    };
+    let marked = next.lead.trim_end().ends_with(['-', '*', '+']);
+    let line = if marked {
+        format!("{}{body}", next.lead)
+    } else {
+        format!("- {body}")
+    };
+    doc.lines.insert(at, line.into());
+    Some(doc.into_text())
+}
+
 #[cfg(test)]
 #[path = "order_tests.rs"]
 mod tests;

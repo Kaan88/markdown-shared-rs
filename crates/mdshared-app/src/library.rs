@@ -40,7 +40,7 @@ pub mod put;
 pub mod times;
 pub mod tree;
 
-pub use order::{add_note_before, move_note_before};
+pub use order::{add_note_before, add_written_before, move_note_before};
 
 #[cfg(test)]
 mod compat_tests;
@@ -1018,6 +1018,53 @@ pub fn add_note(text: &str, section: &[String], title: &str, path: &Path) -> Str
 /// [`add_note`] writes it. The file's line ending is kept.
 pub fn add_note_in_group(text: &str, section: &[String], title: &str, path: &Path) -> String {
     Text::new(text).place_in_group(section, &link_line(title, path))
+}
+
+/// The note written on `line` (counted from 1) of a library file's text, exactly as it is written
+/// there less its indentation and list marker: `[Title](target)` with the target as written
+/// (`<>`, `%20`, a relative path, a backslash), or a path on its own. What
+/// [`add_written_in_group`] and [`add_written_before`] take to write the same note into another
+/// group's file, so that a move between groups keeps the link as the owner wrote it rather than
+/// rebuild it from a title and a path (review of mdedit #53, F5). `None` when that line is not a
+/// note: a heading, prose, a blank line, a line inside a code fence, no such line.
+pub fn written_note(text: &str, line: usize) -> Option<String> {
+    let doc = Text::new(text);
+    match doc.rows.get(line.checked_sub(1)?) {
+        Some(Row::Note(_)) => note_body(&doc.lines[line - 1]).map(str::to_string),
+        _ => None,
+    }
+}
+
+/// A note line less its indentation and list marker; `None` when it is not one note line (a line
+/// break in it included).
+fn note_body(line: &str) -> Option<&str> {
+    if line.contains(['\r', '\n']) || heading(line).is_some() || home_line(line).is_some() {
+        return None;
+    }
+    note_line(line)?;
+    let t = line.trim();
+    let body = t
+        .strip_prefix("- ")
+        .or_else(|| t.strip_prefix("* "))
+        .or_else(|| t.strip_prefix("+ "))
+        .unwrap_or(t)
+        .trim();
+    Some(body)
+}
+
+/// Writes the note `written` into a library file's text under the heading path `section`, as
+/// [`add_note_in_group`] places a note, and gives the new text: the move of a note from another
+/// group's file to the end of a section (or of the group's own notes), the note written exactly
+/// as it was there. `written` is the source line, whole or as [`written_note`] gives it; its
+/// indentation and marker are not kept, and it is written as a list item, `- ` and the note.
+///
+/// A relative target is kept as written, which reads as the same file in every group, since every
+/// group file of a library takes a relative path from the library folder ([`read`]). So the note
+/// reads back as the same file, under the same title, in `section`. `None` when `written` is not
+/// one note line.
+pub fn add_written_in_group(text: &str, section: &[String], written: &str) -> Option<String> {
+    let body = note_body(written)?;
+    Some(Text::new(text).place_in_group(section, &format!("- {body}")))
 }
 
 /// Removes the note written on `line` and gives the new text; `None` when that line is not one
