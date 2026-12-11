@@ -1011,18 +1011,30 @@ fn a_rectangle_chip_is_a_washed_box_with_a_stronger_edge_and_a_pill_is_round() {
         let edge = over(fill, wash_ink(pal), a);
         // Rectangles: the interior is the wash 10% fill (sampled beside the label), the edge a
         // wash 10% over it.
-        let (bmp, r, rects) = shaped(pal, ChipShape::Rectangles, REST);
-        let b = chip_rect(r, rects[1]);
-        let side = (b.x + 6.0) as usize;
+        let (bmp, b) = draw_page(pal, 1.0, |p| {
+            let mut r = bar_rect(p);
+            // Put the second box a sixteenth of a pixel past a column whatever the first label's
+            // width. The painter rounds that edge back to the column.
+            let left = r.x + bar_width(p, &LABELS[..1]) + SIDE_PAD;
+            r.x += left.floor() + 0.0625 - left;
+            let rects = draw_selector_shaped(
+                p,
+                pal,
+                r,
+                &LABELS,
+                Some(0),
+                None,
+                look(REST),
+                ChipShape::Rectangles,
+            );
+            chip_rect(r, rects[1])
+        });
+        let (bx, by, _, _) = dev(b, 1.0);
+        let side = bx + 6;
         assert!(near(pixel(&bmp, side, CY), fill, 1), "rect interior");
-        assert!(near(pixel(&bmp, side, b.y as usize), edge, 2), "rect edge");
-        assert_eq!(
-            pixel(&bmp, side, b.y as usize - 1),
-            pal.pane,
-            "nothing above"
-        );
+        assert!(near(pixel(&bmp, side, by), edge, 2), "rect edge");
+        assert_eq!(pixel(&bmp, side, by - 1), pal.pane, "nothing above");
         // The box's corner is rounded away.
-        let (bx, by) = (b.x.ceil() as usize, b.y as usize);
         assert!(near(pixel(&bmp, bx, by), pal.pane, 4), "rect corner");
         assert!(near(pixel(&bmp, bx + 3, by + 3), fill, 3), "rect corner in");
         // Pills: the fill is wash 6%, and the round ends leave the ground at the corners.
@@ -1589,16 +1601,21 @@ fn narrow_chips_keep_their_labels_inside_their_boxes() {
 
 #[test]
 fn an_option_narrower_than_an_ellipsis_keeps_its_ellipsis_inside_its_text_area() {
-    // The last tile is left 12 px: its text area is narrower than an ellipsis, which the text
-    // call draws whole all the same, from the area's left. Only the clip keeps it in: every
-    // pixel the label changes lies in the area.
+    // An ellipsis is drawn whole from the area's left even when it does not fit. Leave room
+    // for half its measured advance after the shape's padding and check that the clip is used.
     for pal in [&DARK, &LIGHT] {
         for s in SHAPES {
             for scale in [1.0, 1.5] {
-                let r = draw_page(pal, scale, |p| {
-                    Rect::new(10.0, 10.0, bar_width(p, &LABELS[..2]) + 12.0, H)
-                })
-                .1;
+                let (_, (r, ellipsis)) = draw_page(pal, scale, |p| {
+                    let ellipsis = p.measure(Face::Ui, TEXT, "\u{2026}");
+                    let first_two = bar_width(p, &LABELS[..2]);
+                    let tile = Rect::new(10.0 + first_two, 10.0, 12.0, H);
+                    let bar = Rect::new(10.0, 10.0, first_two + tile.w, H);
+                    let style = s.style(pal, false, ChipState::default(), pal.pane).unwrap();
+                    let padding = tile.w - style.text_area(s.option_box(bar, tile)).w;
+                    let r = Rect::new(bar.x, bar.y, first_two + padding + ellipsis / 2.0, H);
+                    (r, ellipsis)
+                });
                 let (full, _) = draw_page(pal, scale, |p| {
                     draw_selector_shaped(p, pal, r, &LABELS, Some(0), None, look(REST), s)
                 });
@@ -1606,7 +1623,6 @@ fn an_option_narrower_than_an_ellipsis_keeps_its_ellipsis_inside_its_text_area()
                     draw_page(pal, scale, |p| grounds_only(p, pal, r, &LABELS, s, Some(0)));
                 let (b, style) = boxes[2];
                 let area = style.text_area(b);
-                let ellipsis = draw_page(pal, scale, |p| p.measure(Face::Ui, TEXT, "\u{2026}")).1;
                 let what = format!("{s:?} x{scale} dark={}", pal.dark);
                 assert!(
                     area.w > 0.0 && area.w < ellipsis,
@@ -1614,8 +1630,25 @@ fn an_option_narrower_than_an_ellipsis_keeps_its_ellipsis_inside_its_text_area()
                     area.w
                 );
                 let (x0, y0, x1, y1) = dev(area, scale);
-                // The columns from the end of the middle box on.
-                let from = ((boxes[1].0.right() + 1.0) * scale).ceil() as usize;
+                let (unclipped, _) = draw_page(pal, scale, |p| {
+                    p.text(
+                        Face::Ui,
+                        TEXT,
+                        area.x,
+                        area.cy(),
+                        "\u{2026}",
+                        style.ink,
+                        f32::INFINITY,
+                    )
+                });
+                assert!(
+                    (y0..y1).any(|y| (x1..unclipped.width as usize)
+                        .any(|x| pixel(&unclipped, x, y) != pal.pane)),
+                    "{what}: the unclipped ellipsis reaches past the text area"
+                );
+                // Scan from the end of the preceding label's clip, including the whole last
+                // option and the pixels to its right.
+                let (_, _, from, _) = dev(boxes[1].1.text_area(boxes[1].0), scale);
                 let mut inked = 0;
                 for y in 0..full.height as usize {
                     for x in from..full.width as usize {
