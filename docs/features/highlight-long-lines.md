@@ -21,7 +21,9 @@ highlighter is made.
   outside double quotes after a space before a letter; outside double quotes after a space or
   a closing `;` `,` `)` `}` `]`; the same two inside double quotes; else the plain character
   count. Double quotes are followed from the line's start, a backslash inside them escaping
-  the next character. So a piece rarely starts with `#`, `-`, `>`, a digit or an indent that a
+  the next character. One double quote that opens no string (`'"'`, a quote in a comment or a
+  regular expression, a line that starts inside a multi-line string) turns this around for
+  the rest of the line. So a piece rarely starts with `#`, `-`, `>`, a digit or an indent that a
   grammar would read as the start of a block, and rarely inside a string. Every cut is on a
   char boundary, and every piece but the last holds more than half of the size, so the number
   of pieces is linear in the line's length.
@@ -38,20 +40,29 @@ highlighter is made.
   cut, and so does a string longer than half a piece in a language whose strings end with the
   line. In TOML a piece starts as a line does: a value cut from its key is coloured as a key,
   and a piece starting with `[` as a table header. TOML lines over 1,000 characters are rare,
-  so the TOML scanner's context is not carried across a cut.
+  so the TOML scanner's context is not carried across a cut. A stray double quote, as above,
+  sends cuts into strings for the rest of its line.
 - **Kept work.** The spans of each long line are kept by line and handed out again until
   `invalidate_from` reaches the line or `set_dark` changes the theme; `long_lines` forgets
   them. After each `spans` call the kept spans are cut back to about 262,000 (about 3 MiB),
-  dropping lines outside that call's range, farthest first; the range's own lines are never
-  dropped. A `spans` call that stops at its deadline also keeps the lines it made, and the next
-  call for the same range goes on from there; another range, `invalidate_from` or `set_dark`
-  drops it. mdedit's worker asks again with a doubled slice after each `None` (8 ms up to 2 s).
+  the line farthest from that call's range first; the lines of the last two different ranges
+  asked for are never dropped, so an editor's view and its minimap, asked for in turn, do not
+  drop each other's lines. A `spans` call that stops at its deadline also keeps the lines it
+  made, and the next call for the same range goes on from there. A call for another range
+  that runs drops it, and so do `invalidate_from`, `set_dark` and `long_lines`; a call that
+  returns at once (past the frontier, for no lines, on a plain text) leaves it. mdedit's worker asks again with a doubled slice after each `None` (8 ms up to 2 s).
   Without this, each retry threw its work away: 8 + 16 + 32 + 64 + 128 ms for one 50,000
   character line, and a view whose long lines needed more than 2 s together was never
   answered. Now every call moves on by at least one line, and no long line is made twice. The
   resumption is part of the opt-in: without `long_lines`, `spans` behaves exactly as before.
-- **Cost.** Paid only when `spans` are asked for the line, and once. Linear in the coloured
-  length. Measured with the ignored test `long_line_timing` (release build, Windows, a busy
+- **Edits.** `invalidate_from` drops the kept spans of every long line at or after the edited
+  line, since the state they were made from may have changed. So each long line below an edit
+  that is shown again, in the view or the minimap, is made again at the cost below. While
+  someone types above long lines, their colours below the caret settle a moment after typing
+  pauses, the more so the more long lines are on screen.
+- **Cost.** Paid only when `spans` are asked for the line, and once until an edit reaches it
+  or the theme changes. Linear in the coloured length: about 2.5 to 4.5 µs a character for Rust
+  and minified JavaScript, 0.1 to 1.6 µs for Markdown. Measured with the ignored test `long_line_timing` (release build, Windows, a busy
   machine, best of three, a fresh highlighter each time, so nothing kept):
 
   | line | 5,000 chars | 20,000 | 50,000 | 250,000 (50,000 coloured) |
@@ -99,7 +110,10 @@ break that. The opt-in is a builder method that defaults to off, as the toolkit'
   from the frontier and from a checkpoint, with each long line made once.
 - Long lines are made once across ranges, made again from the edited line on after
   `invalidate_from`, and all made again in the new colours after `set_dark`.
-- The kept spans are cut back farthest first, never inside the range asked for.
+- The kept spans are cut back farthest first, never inside the last two ranges asked for.
+- The work of a stopped call is not used for a range with another start, nor after an edit of
+  a line it had made; a resumed call leaves the frontier, the checkpoints and the frontier's
+  state right, also with `advance` run between the stopped call and its retries.
 - Turkish, CJK with emoji and mixed text cut on char boundaries in Markdown, Rust, Python,
   TOML, Kotlin and TypeScript.
 - `cut_piece` against the cut rules, the quotes and the piece-count bound.

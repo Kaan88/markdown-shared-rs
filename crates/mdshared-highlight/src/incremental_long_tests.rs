@@ -1,5 +1,6 @@
 //! Lines over the language's limit under [`LineHighlighter::long_lines`], and [`cut_piece`].
 
+use super::long::{LONG_LINE_CACHE_SPANS, cut_piece};
 use super::*;
 use crate::tokens;
 use std::time::Duration;
@@ -388,13 +389,62 @@ fn a_deadline_too_short_for_a_long_line_still_finishes_when_the_call_is_repeated
         // Nothing was made twice.
         assert_eq!(h.long_runs, range.filter(|i| i % 3 == 1).count());
     }
-    // The work of a stopped call is not used for other lines, nor after an edit.
+}
+
+/// Asks for `range` with a deadline already passed until it is answered.
+fn spans_by_retries(h: &mut LineHighlighter, text: &Text, range: Range<usize>) -> Vec<Vec<Span>> {
+    for _ in 0..=range.end {
+        if let Some(got) = h.spans(text, range.clone(), Instant::now()) {
+            return got;
+        }
+    }
+    panic!("{range:?}: no progress");
+}
+
+#[test]
+fn the_work_of_a_stopped_call_is_used_only_for_the_same_lines_of_the_same_text() {
+    let text = mixed_rust(40);
+    let fresh = all_spans(rust(), LONG_LINE_CHARS, &text);
+    // A call for other lines, starting elsewhere, does not take it up.
     let mut h = long_highlighter(false, &text);
-    assert!(h.spans(&text, 0..10, Instant::now()).is_none());
-    assert_eq!(h.spans(&text, 0..5, far()).unwrap()[..], fresh[0..5]);
-    assert!(h.spans(&text, 0..10, Instant::now()).is_none());
+    for _ in 0..3 {
+        assert!(h.spans(&text, 0..10, Instant::now()).is_none());
+    }
+    assert_eq!(h.spans(&text, 3..8, far()).unwrap()[..], fresh[3..8]);
+    // Nor a call after an edit: line 0 changes, and a stale line 0 would be handed out.
+    let mut h = long_highlighter(false, &text);
+    for _ in 0..3 {
+        assert!(h.spans(&text, 0..10, Instant::now()).is_none());
+    }
+    let mut edited = Text(text.0.clone());
+    edited.0[0] = "/* now a comment".into();
     h.invalidate_from(0, 40, 0);
-    assert_eq!(h.spans(&text, 0..10, far()).unwrap()[..], fresh[0..10]);
+    let after = h.spans(&edited, 0..10, far()).unwrap();
+    assert_eq!(after, all_spans(rust(), LONG_LINE_CHARS, &edited)[0..10]);
+    assert_ne!(after[0], fresh[0]);
+}
+
+#[test]
+fn a_resumed_call_leaves_the_frontier_checkpoints_and_state_right() {
+    let text = mixed_rust(40);
+    let fresh = all_spans(rust(), LONG_LINE_CHARS, &text);
+    // From the frontier: the state it leaves at line 20 is the one the next call starts from.
+    let mut h = long_highlighter(false, &text);
+    assert_eq!(spans_by_retries(&mut h, &text, 0..20)[..], fresh[0..20]);
+    assert_eq!(h.frontier(), 20);
+    assert_eq!(h.checkpoint_count(), 2);
+    assert_eq!(h.spans(&text, 20..40, far()).unwrap()[..], fresh[20..40]);
+    assert!(h.done());
+    assert_eq!(h.checkpoint_count(), 3);
+    assert_eq!(h.spans(&text, 33..37, far()).unwrap()[..], fresh[33..37]);
+    // With `advance` run to the end between the stopped call and its retries.
+    let mut h = long_highlighter(false, &text);
+    assert!(h.spans(&text, 0..20, Instant::now()).is_none());
+    while h.advance(&text, far()) {}
+    assert_eq!(spans_by_retries(&mut h, &text, 0..20)[..], fresh[0..20]);
+    assert!(h.done());
+    assert_eq!(h.checkpoint_count(), 3);
+    assert_eq!(h.spans(&text, 17..40, far()).unwrap()[..], fresh[17..40]);
 }
 
 #[test]
@@ -408,6 +458,7 @@ fn long_lines_are_made_once_until_an_edit_or_the_theme_changes_them() {
     assert_eq!(h.spans(&text, 5..30, far()).unwrap()[..], all[5..30]);
     assert_eq!(h.spans(&text, 1..2, far()).unwrap()[..], all[1..2]);
     assert_eq!(h.long_runs, long);
+    assert_eq!(h.recent, [Some(1..2), Some(5..30)]);
     // An edit of line 22, a long line: the long lines from 22 on are made again, from the new
     // text; those before it are kept.
     text.0[22] = format!("let changed = {};", repeated("\"t\" + 2 + ", 20_000));
@@ -441,19 +492,28 @@ fn the_kept_long_lines_are_cut_back_outside_the_lines_asked_for() {
     for line in [0, 5, 10, 15] {
         keep(&mut h, line);
     }
-    h.trim_long_spans(5..6);
+    h.recent = [Some(5..6), None];
+    h.trim_long_spans();
     // Farthest first: 15, ten lines away; then 0 and 10, five away each, the earlier first.
     assert_eq!(
         h.long_spans.keys().copied().collect::<Vec<_>>(),
         vec![5, 10]
     );
     assert_eq!(h.long_spans_count, 2 * big);
-    // The lines asked for are kept even over the bound.
+    // The lines of the last two ranges are kept even over the bound: a view and a minimap
+    // asked for in turn.
     for line in [20, 21] {
         keep(&mut h, line);
     }
-    h.trim_long_spans(0..30);
+    h.recent = [Some(20..22), Some(0..11)];
+    h.trim_long_spans();
     assert_eq!(h.long_spans.len(), 4);
+    keep(&mut h, 60);
+    h.trim_long_spans();
+    assert_eq!(
+        h.long_spans.keys().copied().collect::<Vec<_>>(),
+        vec![5, 10, 20, 21]
+    );
     assert_eq!(h.long_spans_count, 4 * big);
 }
 
