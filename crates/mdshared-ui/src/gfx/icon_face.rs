@@ -59,6 +59,8 @@ impl Painter<'_> {
         let box_width = (i64::from(right) - i64::from(left)) as f32;
         let box_height = (i64::from(bottom) - i64::from(top)) as f32;
         let mut device_size = (size * self.scale).round();
+        // As `blit_icon_mask`: a layered painter keeps true alpha over a slot.
+        let ink_over_chrome = self.ink_over_chrome || self.layered();
         while let Some((width, coverage)) = self.gfx.engine.system_icon_mask_dev(code, device_size)
         {
             let height = coverage.len() / width;
@@ -67,7 +69,7 @@ impl Painter<'_> {
                 Self::blit_icon_coverage(
                     self.bmp,
                     clip,
-                    self.ink_over_chrome,
+                    ink_over_chrome,
                     (
                         centered_start(left, right, width),
                         centered_start(top, bottom, height),

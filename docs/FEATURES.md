@@ -85,6 +85,8 @@ requests adding different features do not touch the same lines.
 - [icon-face.md](features/icon-face.md): Windows icon font glyphs centred and painted in one colour (`Gfx::has_system_icon`, `Painter::system_icon`)
 - [infobar-action-rects.md](features/infobar-action-rects.md): The layout rectangle of an InfoBar action, including disabled buttons (`InfoBar::action_rect`)
 - [infobar-f-overflow-and-bottom-row.md](features/infobar-f-overflow-and-bottom-row.md): InfoBar F: primary action, "..." overflow menu, bottom row unless one line
+- [j1-layers-core.md](features/j1-layers-core.md): Composition layers beside the host's present: content of the system's compositor under the toolkit's menus and dialogs (`host::layers`, `Cx::create_layer`, `place_layer`, `layer_target`), a focus-only child registration, and the resize asked for during a frame
+- [j1-layers-linux.md](features/j1-layers-linux.md): Composition layers on Linux: the study (Wayland subsurfaces, WPE, WebKitGTK off screen, XComposite) and the pixel route it chose, content handed over as pixels and laid under the frame by the host (`LayerPixels`, `Cx::layer_at`, `Cx::layer_capabilities`, `host::run_gtk_native`)
 - [k-appmenu-textarea-context-menu.md](features/k-appmenu-textarea-context-menu.md): App commands in the text area's context menu (`ContextSection`, `ContextMenu`)
 - [k-caret-textarea-caret-height.md](features/k-caret-textarea-caret-height.md): The text area's caret as tall as the text, not the line, when the caller sets a line height
 - [k-dropdown-focus.md](features/k-dropdown-focus.md): Leave an open dropdown with Tab or Shift+Tab, or return to its button with Escape

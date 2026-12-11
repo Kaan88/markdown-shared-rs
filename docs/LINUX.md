@@ -41,8 +41,11 @@ in the editor, none for ASCII.
 | X11 | `host::run_gtk` with feature `host-gtk` and GTK3 | The `linux-host-gtk` CI job uses Xvfb and a session bus. It checks a GTK-only wake, the resulting frame on the X server, a host timer, idle UI thread activity, clean exit and the error for a Wayland-only `GDK_BACKEND`. |
 | XWayland | `host::run_gtk` uses the same X11 route against XWayland | XWayland desktop runtime remains unverified. |
 | Native Wayland | `host::run` uses winit's own loop | GTK embedded children are unavailable. The `linux-child-x11` CI job tests the host's fallback under headless Weston with no X11 display. |
+| Any, GTK off screen | `host::run_gtk_native` with `host-gtk`: winit and GDK each on what the session offers (native Wayland where there is one) | No X11 children. For GTK content drawn off screen into a composition layer (feature `layers`, its pixel route); the `linux-child-x11` job runs a WebKitGTK page in a layer under headless Weston and under Xvfb. |
 
 See [GTK3 and the X11 host](features/k3-host-gtk.md) for the event sources and test command.
+See [Composition layers on Linux](features/j1-layers-linux.md) for a web page under the toolkit's
+menus and dialogs on every session (the pixel route) and why Wayland subsurfaces were not taken.
 See [X11 children in a host layout slot](features/k3-x11-child-windows.md) for WebKitGTK embedding
 and the Xvfb and Weston probes.
 

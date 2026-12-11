@@ -1385,7 +1385,7 @@ fn all_damage_pieces_submit_before_native_placement_and_present() {
             }));
             trace.borrow_mut().push(-1);
         },
-        |_| {
+        |_, _| {
             assert_eq!(*trace.borrow(), [0, 20, -3, -1]);
             trace.borrow_mut().push(-2);
         },
@@ -1437,7 +1437,7 @@ fn a_frame_whose_children_do_not_move_draws_places_and_presents_with_no_reveal()
             },
             |_, _, _| trace.borrow_mut().push("reveal"),
             |_, _| trace.borrow_mut().push("place"),
-            |_| trace.borrow_mut().push("present"),
+            |_, _| trace.borrow_mut().push("present"),
         );
         assert_eq!(trace.into_inner(), ["draw", "plan", "place", "present"]);
     }
@@ -1486,7 +1486,7 @@ fn strip_frame(
             says(format!("move {moved:?}"));
             c.settle(&plan);
         },
-        |_| says("present".into()),
+        |_, _| says("present".into()),
     );
     trace.into_inner()
 }
@@ -1738,7 +1738,7 @@ fn traced_frame(plan: super::children::Plan) -> (Vec<String>, Option<bool>) {
             let moved: Vec<_> = plan.changes_for_test();
             says(format!("move {moved:?}"));
         },
-        |_| says("present".into()),
+        |_, _| says("present".into()),
     );
     (trace.into_inner(), revealed.get())
 }
