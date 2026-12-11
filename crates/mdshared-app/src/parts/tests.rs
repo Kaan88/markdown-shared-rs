@@ -2,6 +2,8 @@ use super::*;
 use crate::runs::esc;
 use std::{fmt::Write as _, hint::black_box, time::Instant};
 
+#[path = "new_tests.rs"]
+mod new_notes;
 #[path = "review_tests.rs"]
 mod review;
 

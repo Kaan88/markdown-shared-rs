@@ -33,9 +33,11 @@ mod confined;
 #[cfg(windows)]
 pub(crate) mod file_id_windows;
 mod key;
+mod made;
 mod seal;
 
 pub use key::{KeyStatus, key_status};
+pub use made::{PartsNewNote, start_parts_new};
 pub(crate) use seal::move_refusal;
 pub use seal::{RECORD_NOT_CHECKED, Standing, UNSIGNED_MOVE, standing};
 #[cfg(test)]
@@ -55,6 +57,13 @@ const RECORD_MAX: u64 = 4 * 1024 * 1024;
 /// The record format this program writes and reads. A record of a later version is not read, not
 /// acted on, and never deleted: it is shown as written by a newer version.
 pub const RECORD_VERSION: u32 = 1;
+
+/// The version of a record of parts that makes new notes ([`start_parts_new`]). Every other
+/// record keeps [`RECORD_VERSION`]. A reader from before it (mdedit 1.7.x) does not read such a
+/// record: it lists it as a newer version's and never acts on it, so its undo cannot put the
+/// source back and leave the new notes, which would be half an undo. This version reads it
+/// only for [`Kind::Parts`].
+pub const RECORD_VERSION_NEW_NOTES: u32 = 2;
 
 /// The most of one file undo reads to compare it with its recorded digest, whatever the record
 /// says about it. A note or a source of more is not checked, so it is not removed and undo is not
@@ -937,10 +946,13 @@ impl Record {
     pub fn from_json(text: &str, library: &Path) -> Option<Record> {
         let json = parse_json(text)?;
         let version = u32::try_from(json.get("version")?.uint()?).ok()?;
-        if version > RECORD_VERSION {
+        if version > RECORD_VERSION && version != RECORD_VERSION_NEW_NOTES {
             return None;
         }
         let kind = Kind::parse(json.get("kind")?.str()?)?;
+        if version == RECORD_VERSION_NEW_NOTES && kind != Kind::Parts {
+            return None;
+        }
         let started = json.get("started")?.str()?.to_string();
         let started_secs = secs_of(&started).unwrap_or(0);
         let state = State::parse(json.get("state")?.str()?)?;
@@ -1274,6 +1286,8 @@ impl Record {
     /// In a writing record they describe what was planned, not necessarily what was written.
     /// After undo, [`UndoReport::restore_kept`] names destinations left as edited. The
     /// application can use those paths to explain that undo did not take their filed lines out.
+    /// The notes a run of [`start_parts_new`] made, or planned to make, are counted among the
+    /// notes and said again: `→ 3 notes (1 new)`.
     pub fn parts_sentence(&self) -> Option<String> {
         (self.kind == Kind::Parts).then(|| {
             let parts = self.notes.iter().map(|note| note.ranges.len()).sum();
@@ -1282,8 +1296,18 @@ impl Record {
             } else {
                 "Parts filed"
             };
+            let new = self
+                .notes
+                .iter()
+                .filter(|note| !made::has_original(&self.originals, &note.path))
+                .count();
+            let new = if new == 0 {
+                String::new()
+            } else {
+                format!(" ({new} new)")
+            };
             format!(
-                "{label} · {} → {} · {}",
+                "{label} · {} → {}{new} · {}",
                 self.source_name(),
                 count(self.notes.len(), "note", "notes"),
                 count(parts, "part", "parts")
@@ -1358,6 +1382,11 @@ impl Record {
         saved_source.written = crate::update::sha256_hex(&encoded(source_after, source.bom));
         saved.originals.retain(|original| !failed(&original.path));
         saved.notes.retain(|note| !failed(&note.path));
+        // A new note that was not made is not one the record lists ([`Record::mark_note_made`]).
+        let originals = saved.originals.clone();
+        saved
+            .notes
+            .retain(|note| note.created || made::has_original(&originals, &note.path));
         saved.close(path, library)?;
         *self = saved;
         Ok(())
@@ -1455,6 +1484,19 @@ pub fn start_parts(
     source: &RewriteFile,
     notes: &[PartsNote],
 ) -> io::Result<(PathBuf, Record)> {
+    start_parts_of(library, instruction, sent, source, notes, &[], None)
+}
+
+/// [`start_parts`], and [`start_parts_new`]'s planned new notes (none for `start_parts`).
+fn start_parts_of(
+    library: &Path,
+    instruction: &str,
+    sent: Option<Sent>,
+    source: &RewriteFile,
+    notes: &[PartsNote],
+    new_notes: &[PartsNewNote],
+    listed_in: Option<&Path>,
+) -> io::Result<(PathBuf, Record)> {
     if notes
         .iter()
         .flat_map(|note| &note.ranges)
@@ -1512,6 +1554,9 @@ pub fn start_parts(
         }
         paths.push(canonical);
     }
+    if !new_notes.is_empty() {
+        made::check_planned(library, source, new_notes, listed_in, &paths)?;
+    }
     let original = original_of(source);
     let (secs, started) = now_utc();
     let mut record = Record {
@@ -1557,6 +1602,9 @@ pub fn start_parts(
             line: String::new(),
         });
         record.originals.push(original);
+    }
+    if !new_notes.is_empty() {
+        made::plan_into(&mut record, library, new_notes, listed_in);
     }
     // Reserve room for the actual source digest, then leave it empty on disk until the
     // outcome is saved. The planned digest has the same length as the eventual one.
@@ -1904,22 +1952,27 @@ fn inspect(path: &Path, library: &Path) -> Result<Record, bool> {
 }
 
 /// Whether a text that is not a record of this version is one of a later version: valid JSON
-/// whose version is past [`RECORD_VERSION`], or whose kind or state this version has no word for.
+/// whose version is past [`RECORD_VERSION`] (and is not a record of parts at
+/// [`RECORD_VERSION_NEW_NOTES`]), or whose kind or state this version has no word for.
 fn written_by_newer(text: &str) -> bool {
     let Some(json) = parse_json(text) else {
         return false;
     };
     let version = json.get("version").and_then(Json::uint);
-    version.is_some_and(|v| v > u64::from(RECORD_VERSION))
-        || (version.is_some()
-            && (json
-                .get("kind")
+    let parts = json.get("kind").and_then(Json::str) == Some(Kind::Parts.as_str());
+    version.is_some_and(|v| {
+        v > u64::from(RECORD_VERSION_NEW_NOTES)
+            || (v > u64::from(RECORD_VERSION)
+                && !(v == u64::from(RECORD_VERSION_NEW_NOTES) && parts))
+    }) || (version.is_some()
+        && (json
+            .get("kind")
+            .and_then(Json::str)
+            .is_some_and(|k| Kind::parse(k).is_none())
+            || json
+                .get("state")
                 .and_then(Json::str)
-                .is_some_and(|k| Kind::parse(k).is_none())
-                || json
-                    .get("state")
-                    .and_then(Json::str)
-                    .is_some_and(|s| State::parse(s).is_none())))
+                .is_some_and(|s| State::parse(s).is_none())))
 }
 
 /// The time a record's file name holds: `2026-11-21T14-03-11Z-split.json`, as an ISO stamp.
@@ -3197,6 +3250,7 @@ impl UndoPlan {
                     note.display()
                 ));
             }
+            made::sentence(self, group, &mut s);
             return s;
         }
         let mut goes: Vec<String> = Vec::new();
@@ -3809,7 +3863,7 @@ fn plan_of(record: &Record, library: &Path) -> (UndoPlan, Option<Reach>) {
         return (plan, None);
     }
     if record.kind == Kind::Parts {
-        return (plan_parts(record), None);
+        return (plan_parts(record, library), None);
     }
     // A rewrite touches only the files it names, and puts back what each held: there is no
     // library in it, and nothing is created or removed. Each file goes back only while it still
@@ -4237,7 +4291,12 @@ fn undo_checked(
         return undo_rewrite(path, record, library, plan, report, &writes);
     }
     if record.kind == Kind::Parts {
-        return undo_parts(path, record, library, plan, report, &writes);
+        let made = made::Undo {
+            gate,
+            bin,
+            disposal,
+        };
+        return undo_parts_making(path, record, library, plan, report, &writes, Some(made));
     }
     let Some(reach) = reach else {
         report.refusal = plan.refusal.clone();
@@ -4455,8 +4514,14 @@ fn parts_refusal(record: &Record, reason: &str) -> String {
     )
 }
 
-fn plan_parts(record: &Record) -> UndoPlan {
+fn plan_parts(record: &Record, library: &Path) -> UndoPlan {
     let mut plan = UndoPlan::default();
+    // The notes the run made are checked first: a record that names one no run of parts makes
+    // is not acted on at all.
+    if let Err(why) = made::check_made(record, library) {
+        plan.refusal = Some(why);
+        return plan;
+    }
     let Some((source, notes)) = parts_originals(record) else {
         plan.refusal = Some(parts_refusal(
             record,
@@ -4493,18 +4558,35 @@ fn plan_parts(record: &Record) -> UndoPlan {
             None => plan.restore_gone += 1,
         }
     }
+    made::plan_made(record, library, &mut plan);
     plan
 }
 
 /// The source goes back first. Even if undo is interrupted, no destination loses its lines
 /// before the source has them. A failed source write blocks all the notes and can be retried.
+/// Undo itself calls [`undo_parts_making`]; this is its form without new notes, for tests.
+#[cfg(test)]
 fn undo_parts(
+    path: &Path,
+    record: &Record,
+    library: &Path,
+    plan: UndoPlan,
+    report: UndoReport,
+    writes: &seal::Writes,
+) -> UndoReport {
+    undo_parts_making(path, record, library, plan, report, writes, None)
+}
+
+/// [`undo_parts`], and then the notes the run made ([`start_parts_new`]) with the application's
+/// gate and bin, only once the source holds its original again.
+fn undo_parts_making(
     path: &Path,
     record: &Record,
     library: &Path,
     plan: UndoPlan,
     mut report: UndoReport,
     writes: &seal::Writes,
+    made: Option<made::Undo<'_, '_>>,
 ) -> UndoReport {
     let Some((source, notes)) = parts_originals(record) else {
         report.refusal = Some(parts_refusal(
@@ -4563,6 +4645,9 @@ fn undo_parts(
             restore_original(note, note, &mut report, writes);
         }
     }
+    if let Some(made) = made {
+        made.run(record, library, &plan, &mut report, writes);
+    }
     close_restore(path, record, library, plan, report, writes)
 }
 
@@ -4617,7 +4702,8 @@ fn close_restore(
     writes: &seal::Writes,
 ) -> UndoReport {
     let mut marked = record.clone();
-    marked.state = if report.failures.is_empty() {
+    // A new note the bin would not take is still on disk: undo is offered again for it.
+    marked.state = if report.failures.is_empty() && report.bin_failures.is_empty() {
         State::Undone
     } else {
         State::UndoPending
@@ -5062,6 +5148,7 @@ mod tests {
     mod copies;
     mod disposal;
     mod notes;
+    mod parts_new;
     mod parts_run;
     mod signed;
     use std::sync::atomic::{AtomicUsize, Ordering};
