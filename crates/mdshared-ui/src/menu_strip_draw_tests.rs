@@ -8,7 +8,7 @@ use super::tests::*;
 use super::*;
 use crate::anim::{Clock, ManualClock};
 use crate::gfx::{Gfx, Rgb, mix, rgb};
-use crate::theme::{DARK, LIGHT};
+use crate::theme::{DARK, LIGHT, Palette};
 use mdshared_text::Bitmap;
 
 // ---------------------------------------------------------------- drawing
@@ -524,10 +524,10 @@ fn the_mockups_options_menu_is_drawn_with_its_title_filled_its_columns_in_line_a
                 assert!(menu.rect().w < menu::MAX_WIDTH, "{what}");
             }
 
-            // The shortcut advances end in one column, 10 px from the row's right.
-            // The visible ink may end sooner by a different amount for each last glyph.
+            // The shortcut texts share a right edge 10 px from the row's right. Compare
+            // each rendered ending with its own glyphs, whose bearings vary by font.
             let rows = [sub.row_rect(0), sub.row_rect(1)];
-            let shortcuts = drawn(scale, menu_pal.popup, |p| {
+            let reference = drawn(scale, menu_pal.popup, |p| {
                 for (row, node) in rows.into_iter().zip(map()) {
                     let hint = &node.item.hint;
                     let width = p.measure(Face::Ui, 12.0, hint);
@@ -542,11 +542,14 @@ fn the_mockups_options_menu_is_drawn_with_its_title_filled_its_columns_in_line_a
                     );
                 }
             });
-            for (i, row) in rows.into_iter().enumerate() {
+            for row in rows {
                 let end = |image| rightmost_ink(image, scale, row, menu_pal.popup, row.right());
-                let expected = end(&shortcuts);
-                assert!(expected > (row.x * scale) as usize, "{what}: shortcut {i}");
-                assert_eq!(end(&bmp), expected, "{what}: shortcut {i}");
+                let wanted = end(&reference);
+                assert!(
+                    (wanted as f32) > row.cx() * scale,
+                    "{what}: shortcut is visible"
+                );
+                assert_eq!(end(&bmp), wanted, "{what}: shortcut at row {}", row.y);
             }
             // And a shortcut is clear of its label: Settings' label ends well before it.
             let settings = root.row_rect(ROW_SETTINGS);

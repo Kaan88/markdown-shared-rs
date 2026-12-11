@@ -157,8 +157,8 @@ impl<T: Clone> Menu<T> {
             }
             let band = Rect::new(view.x + 1.0, y, (view.w - 2.0).max(0.0), HEADING_H);
             let old = p.clip(band);
-            p.fill(band, pal.popup);
-            rows::draw_heading(p, pal, self.rect, band.cy(), name);
+            self.fill_card(p, pal, band);
+            rows::draw_heading(p, self.detail_ink(pal), self.rect, band.cy(), name);
             p.restore(old);
         }
         p.restore(clip);

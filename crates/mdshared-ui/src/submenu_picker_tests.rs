@@ -500,6 +500,44 @@ fn a_disclosure_toggles_only_in_tree_mode_and_hover_does_not_replace_keyboard_se
 }
 
 #[test]
+fn the_frosted_picker_marks_the_keyboard_row_that_enter_chooses() {
+    let pal = Palette {
+        text: [0; 3],
+        muted: [0; 3],
+        faint: [0; 3],
+        accent: [0; 3],
+        popup: [80; 3],
+        hover: [0; 3],
+        page: [80; 3],
+        ..LIGHT
+    };
+    let mut c = cascade(&[(1, "First", 0), (2, "Second", 0)]).with_look(Look {
+        glass: Some(crate::menu::Glass::DEFAULT),
+        ..Look::ROUNDED
+    });
+    open(&mut c);
+    shot(&mut c, &pal, AREA, 1.0);
+    assert_eq!(c.key(&KeyName::Down), Outcome::Changed);
+    let menu = c.menu(1).unwrap();
+    let keyboard = menu.row_rect(1);
+    let pointer = menu.row_rect(0);
+    let clock = ManualClock::new();
+    c.pointer(pointer.cx(), pointer.cy(), clock.now());
+    let menu = c.menu(1).unwrap();
+    assert_eq!(menu.hover, Some(1));
+    assert_eq!(menu.picker.as_ref().unwrap().pointer, Some(0));
+    let marked = shot(&mut c, &pal, AREA, 1.0);
+    let has_mark = |r: Rect| {
+        let x = r.cx() as usize;
+        let y = r.bottom().round() as usize - 3;
+        pixel(&marked, x, y)[..3] == [0; 3] && pixel(&marked, x, y + 1)[..3] == [255; 3]
+    };
+    assert!(has_mark(keyboard), "the keyboard row has the mark");
+    assert!(!has_mark(pointer), "the pointer row has no keyboard mark");
+    assert_eq!(c.key(&KeyName::Enter), Outcome::Chosen(2));
+}
+
+#[test]
 fn fresh_escape_clears_raw_spaces_then_closes_just_the_level_and_repeat_is_taken() {
     let mut c = cascade(&[(1, "Alpha", 0)]);
     open(&mut c);

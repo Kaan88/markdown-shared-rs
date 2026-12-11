@@ -75,6 +75,7 @@ requests adding different features do not touch the same lines.
 - [focus-g-inner-glow.md](features/focus-g-inner-glow.md): The default focus look of text fields: accent border and a 2 px inner glow (focus G)
 - [focus-pane-groups.md](features/focus-pane-groups.md): Pane groups: F6 between a window's panes (`focus`)
 - [form-row-marks.md](features/form-row-marks.md): Four row marks of the settings form: a note, a disabled row with its reason, a read-only value, a forced drop-down (`settings::Form`)
+- [highlight-long-lines.md](features/highlight-long-lines.md): Lines over the highlighting limit coloured in pieces (`LineHighlighter::long_lines`)
 - [highlight-vue-svelte.md](features/highlight-vue-svelte.md): Vue and Svelte highlighting
 - [host-background.md](features/host-background.md): A host window kept in the background (`host::Config::background`)
 - [host-present-result.md](features/host-present-result.md): Each frame's present result: its number, success or failure, the Windows reveal's result (`host::Presented`, `App::presented`, `Cx::next_frame`, `Cx::last_present`)
@@ -142,8 +143,10 @@ requests adding different features do not touch the same lines.
 - [mdmix-bipolar-slider.md](features/mdmix-bipolar-slider.md): A slider filled from the middle of its track, and its bare track for a value not known (`slider::draw_bipolar`, `draw_bipolar_animated`, `draw_track`), from mdmix
 - [mdmix-glyphs.md](features/mdmix-glyphs.md): Seven glyphs from mdmix: `MUTED` (the speaker's twin), `MIC`, `MIXER`, `CHIP`, `WAVE`, `BULB`, `CHAIN`
 - [menu-access-keys.md](features/menu-access-keys.md): Access keys in menus
+- [menu-frosted.md](features/menu-frosted.md): Frosted menus: the window's content under a menu, blurred and tinted (`menu::Glass`, `gfx::Blurred`, `under_changed`)
 - [menu-key.md](features/menu-key.md): The Menu key (`host::Event::MenuKey`, `keys::is_menu_key`, `keys::opens_context_menu`)
 - [menu-radio-marks.md](features/menu-radio-marks.md): Radio marks for menu choices
+- [menu-strip-joined.md](features/menu-strip-joined.md): The menu bar's open title drawn as a tab of its menu (`MenuStrip::joined`)
 - [menu-strip.md](features/menu-strip.md): A menu bar inside the window (`menu_strip`)
 - [mu1-macos-update-safety.md](features/mu1-macos-update-safety.md): Safe self-update of a macOS bundle (`bundle`, `updater`)
 - [number-field.md](features/number-field.md): A number field with step buttons (`controls::number`)

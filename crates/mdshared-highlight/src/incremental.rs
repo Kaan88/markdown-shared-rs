@@ -8,15 +8,30 @@
 //! calls that stop after the line during which the deadline passes. Numbers and limits come from
 //! the editor's spike "highlight" (`markdown-editor-rs/spikes/highlight/RESULTS.md`).
 //!
+//! A line longer than its language's [`Limits::max_line_chars`] is plain by default. An editor
+//! that wants such lines coloured opts in with [`LineHighlighter::long_lines`]: the line is then
+//! parsed in pieces of at most [`LONG_LINE_PIECE_CHARS`] characters, mostly cut where a word
+//! starts outside quotes, up to a total the caller chooses ([`LONG_LINE_CHARS`] is the suggested
+//! one), and the rest of the line stays plain. The parse state after such a line is the one
+//! before it, as without the opt-in, so the lines below are coloured the same either way. The
+//! spans of long lines are kept until an edit reaches them or the theme changes, and a call
+//! stopped by its deadline is taken up again by the next call for the same lines.
+//!
 //! No threads and no text type: the text is read through [`Lines`], so this module needs no rope.
 
 use super::{scope_color, syntax, syntaxes, theme};
 use crate::scan::{self, Lang};
+use std::collections::BTreeMap;
 use std::ops::Range;
 use std::path::Path;
 use std::time::Instant;
 use syntect::highlighting::{HighlightIterator, HighlightState, Highlighter};
 use syntect::parsing::{ParseState, ScopeStack, SyntaxReference};
+
+#[path = "incremental_long.rs"]
+mod long;
+use long::Resume;
+pub use long::{LONG_LINE_CHARS, LONG_LINE_PIECE_CHARS};
 
 /// What a file is highlighted as.
 #[derive(Clone, Copy)]
@@ -155,7 +170,8 @@ impl std::fmt::Debug for Language {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Limits {
     /// A longer line is not parsed: it gets no spans and the parse state passes over it
-    /// unchanged.
+    /// unchanged. [`LineHighlighter::long_lines`] colours such lines in pieces instead; the
+    /// state still passes over them unchanged.
     pub max_line_chars: usize,
     /// A larger file is not highlighted at all.
     pub max_file_bytes: usize,
@@ -405,6 +421,9 @@ struct Engine {
     language: Language,
     dark: bool,
     max_line_chars: usize,
+    /// How many characters of a line over `max_line_chars` are coloured; 0 leaves such a line
+    /// plain ([`LineHighlighter::long_lines`]).
+    long_line_chars: usize,
     highlighter: Highlighter<'static>,
     toml: TomlColors,
     scan: scan::Colors,
@@ -417,6 +436,7 @@ impl Engine {
             language,
             dark,
             max_line_chars: language.limits().max_line_chars,
+            long_line_chars: 0,
             highlighter: Highlighter::new(theme(dark)),
             toml: TomlColors::new(dark),
             scan: scan::Colors::new(theme(dark)),
@@ -434,12 +454,29 @@ impl Engine {
 
     /// Runs one line, whose text is in `buf` without its break. Spans are made when `out` is
     /// given. A line over the limit leaves `run` as it was, and so does one syntect fails on;
-    /// both come out plain.
+    /// both come out plain, except that with `long_line_chars` set a line over the limit is
+    /// coloured by [`step_long`](Self::step_long) when spans are asked for.
     fn step(&self, run: &mut Run, buf: &mut String, out: Option<&mut Vec<Span>>) {
-        let len = buf.len();
-        if len > self.max_line_chars && buf.chars().count() > self.max_line_chars {
+        if self.over_limit(buf) {
+            if let Some(out) = out
+                && self.long_line_chars > 0
+            {
+                self.step_long(run, buf, out);
+            }
             return;
         }
+        self.step_piece(run, buf, out);
+    }
+
+    /// The line is longer than `max_line_chars` characters.
+    fn over_limit(&self, line: &str) -> bool {
+        line.len() > self.max_line_chars && line.chars().count() > self.max_line_chars
+    }
+
+    /// Runs one line, or one piece of a long line, with no length check: the body of
+    /// [`step`](Self::step).
+    fn step_piece(&self, run: &mut Run, buf: &mut String, out: Option<&mut Vec<Span>>) {
+        let len = buf.len();
         match run {
             Run::Toml { open } => {
                 let mut scratch = Vec::new();
@@ -459,7 +496,7 @@ impl Engine {
                     Ok(ops) => ops,
                     Err(_) => {
                         *parse = backup;
-                        buf.pop();
+                        buf.truncate(len);
                         return;
                     }
                 };
@@ -498,7 +535,7 @@ impl Engine {
                 for (_, op) in &ops {
                     let _ = scopes.apply(op);
                 }
-                buf.pop();
+                buf.truncate(len);
             }
         }
     }
@@ -518,6 +555,20 @@ pub struct LineHighlighter {
     /// The state at `frontier`; `None` only while a call is running, or when plain.
     run: Option<Run>,
     buf: String,
+    /// Under the opt-in: the spans of lines over the limit, by line, made from the text and the
+    /// theme as they are now. Dropped from a line on by `invalidate_from`, wholly by `set_dark`.
+    long_spans: BTreeMap<usize, Vec<Span>>,
+    /// The number of spans in `long_spans`.
+    long_spans_count: usize,
+    /// Under the opt-in: the work of a `spans` call that stopped at its deadline, which the next
+    /// call for the same lines goes on from.
+    resume: Option<Resume>,
+    /// Under the opt-in: the last two different ranges `spans` ran for, latest first, whose
+    /// long lines `trim_long_spans` keeps.
+    recent: [Option<Range<usize>>; 2],
+    /// Lines coloured by `step_long`, not taken from `long_spans`, for the tests.
+    #[cfg(test)]
+    long_runs: usize,
 }
 
 impl LineHighlighter {
@@ -545,6 +596,12 @@ impl LineHighlighter {
             frontier: 0,
             run,
             buf: String::new(),
+            long_spans: BTreeMap::new(),
+            long_spans_count: 0,
+            resume: None,
+            recent: [None, None],
+            #[cfg(test)]
+            long_runs: 0,
         }
     }
 
@@ -571,6 +628,7 @@ impl LineHighlighter {
         if let Some(run) = &mut self.run {
             run.forget_colors();
         }
+        self.forget_long_work();
     }
 
     /// The parse has reached the start of this line: spans can be made for any range starting at
@@ -609,7 +667,26 @@ impl LineHighlighter {
         out: Option<&mut Vec<Span>>,
     ) {
         src.line(pos, &mut self.buf);
-        self.engine.step(run, &mut self.buf, out);
+        match out {
+            Some(out) if self.engine.colours_long(&self.buf) => {
+                // The state passes over a long line unchanged, so its spans depend only on its
+                // text, the state at its start and the theme: kept until one of them changes.
+                if let Some(kept) = self.long_spans.get(&pos) {
+                    out.extend_from_slice(kept);
+                } else {
+                    let mut spans = Vec::new();
+                    self.engine.step_long(run, &self.buf, &mut spans);
+                    out.extend_from_slice(&spans);
+                    self.long_spans_count += spans.len();
+                    self.long_spans.insert(pos, spans);
+                    #[cfg(test)]
+                    {
+                        self.long_runs += 1;
+                    }
+                }
+            }
+            out => self.engine.step(run, &mut self.buf, out),
+        }
         if lead {
             let next = pos + 1;
             self.frontier = next;
@@ -647,7 +724,16 @@ impl LineHighlighter {
     /// the frontier, or when `deadline` passed first (checkpoints made on the way are kept, so the
     /// next call starts further on). A line's spans are sorted, do not overlap and cover its text
     /// from 0 to its length; an empty `Vec` is a plain line (over the line limit, or no colour
-    /// change), drawn in [`foreground`].
+    /// change), drawn in [`foreground`]. A line over the limit has spans too under
+    /// [`long_lines`](Self::long_lines), and can take far longer than a line within it: the
+    /// deadline is looked at between lines only, after at least one line. Under that opt-in the
+    /// spans of long lines are kept for later calls, and a call that stops at its deadline
+    /// keeps the lines it made, so the next call for the same `lines` (after clamping to the
+    /// text) goes on after them. A call for other lines that gets as far as running a line
+    /// drops that stopped work, and so do `invalidate_from`, `set_dark` and `long_lines`; a call
+    /// that returns at once (past the frontier, for no lines, or on a plain text) leaves it.
+    /// See [`long_lines`](Self::long_lines). Without the opt-in a stopped call's work is lost,
+    /// as before.
     pub fn spans<L: Lines + ?Sized>(
         &mut self,
         src: &L,
@@ -665,20 +751,32 @@ impl LineHighlighter {
         if start == end {
             return Some(Vec::new());
         }
-        let (mut pos, mut run, mut lead) = if start == self.frontier {
+        if self.engine.long_line_chars > 0 && self.recent[0] != Some(start..end) {
+            self.recent = [Some(start..end), self.recent[0].take()];
+        }
+        let resumed = self.resume.take().filter(|r| r.lines == (start..end));
+        let (mut pos, mut run, mut lead, mut result) = if let Some(r) = resumed {
+            // The state is the one at `r.pos`; the frontier is at or past it, so `lead` turns on
+            // in the loop if the two meet.
+            (r.pos, r.run, false, r.result)
+        } else if start == self.frontier {
             let run = self
                 .run
                 .take()
                 .expect("a highlighter that is not plain has a state");
-            (start, run, true)
+            (start, run, true, Vec::with_capacity(end - start))
         } else {
             // The nearest checkpoint at or before `start`. One is always there (line 0's); a
             // missing later one costs running more lines, never a wrong state.
             let at = (start / self.spacing).min(self.checkpoints.len().saturating_sub(1));
             let from = self.checkpoints.get(at).cloned()?;
-            (at * self.spacing, from, false)
+            (
+                at * self.spacing,
+                from,
+                false,
+                Vec::with_capacity(end - start),
+            )
         };
-        let mut result = Vec::with_capacity(end - start);
         let mut finished = true;
         while pos < end {
             if pos == self.frontier {
@@ -697,10 +795,26 @@ impl LineHighlighter {
                 break;
             }
         }
+        let answer = if finished {
+            Some(result)
+        } else {
+            if self.engine.long_line_chars > 0 {
+                self.resume = Some(Resume {
+                    lines: start..end,
+                    pos,
+                    run: run.clone(),
+                    result,
+                });
+            }
+            None
+        };
         if lead {
             self.run = Some(run);
         }
-        finished.then_some(result)
+        if self.engine.long_line_chars > 0 {
+            self.trim_long_spans();
+        }
+        answer
     }
 
     /// The text changed from `line` on and now has `total_lines` lines (`line_delta` more than
@@ -712,6 +826,9 @@ impl LineHighlighter {
     pub fn invalidate_from(&mut self, line: usize, total_lines: usize, line_delta: isize) {
         let _ = line_delta;
         self.total_lines = total_lines;
+        let gone = self.long_spans.split_off(&line);
+        self.long_spans_count -= gone.values().map(Vec::len).sum::<usize>();
+        self.resume = None;
         if self.plain {
             return;
         }
@@ -1243,3 +1360,7 @@ mod tests {
 #[cfg(test)]
 #[path = "incremental_scan_tests.rs"]
 mod scan_tests;
+
+#[cfg(test)]
+#[path = "incremental_long_tests.rs"]
+mod long_tests;
