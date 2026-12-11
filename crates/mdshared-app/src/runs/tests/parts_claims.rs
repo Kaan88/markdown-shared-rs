@@ -98,3 +98,55 @@ fn a_gap_below_the_undone_record_s_number_leaves_a_lower_number_unordered() {
     assert!(report.refusal.is_none(), "{report:?}");
     assert!(!rust.exists());
 }
+
+/// Finding 3: an entry of the library folder that cannot be read, or a `.md` name whose kind
+/// cannot be asked, may hide a file that lists a note: the listing is not complete, so undo
+/// refuses rather than take that note for unlisted. A name gone since the folder was read lists
+/// nothing, and the listing stays complete.
+#[test]
+fn a_library_entry_that_cannot_be_read_makes_the_listing_incomplete() {
+    let m = Making::new();
+    let inbox = m.inbox.clone();
+    let hidden = m.library.join("hidden.md");
+    let entries = |broken: bool| {
+        let mut entries: Vec<io::Result<PathBuf>> = vec![Ok(inbox.clone())];
+        if broken {
+            entries.push(Err(io::Error::other(
+                "the folder's next entry could not be read",
+            )));
+        }
+        entries
+    };
+    let is_file = |answer: fn() -> io::Result<bool>| {
+        let hidden = hidden.clone();
+        move |path: &Path| {
+            if same_path(path, &hidden) {
+                answer()
+            } else {
+                std::fs::metadata(path).map(|m| m.is_file())
+            }
+        }
+    };
+    let whole = listed_from(&m.library, entries(false), is_file(|| Ok(true)));
+    assert!(whole.complete);
+    assert_eq!(whole.entries.len(), 1, "the source's line in the inbox");
+    let broken = listed_from(&m.library, entries(true), is_file(|| Ok(true)));
+    assert!(!broken.complete, "an entry that could not be read");
+    let mut with_hidden = entries(false);
+    with_hidden.push(Ok(hidden.clone()));
+    let denied = listed_from(
+        &m.library,
+        with_hidden,
+        is_file(|| Err(io::Error::from(io::ErrorKind::PermissionDenied))),
+    );
+    assert!(!denied.complete, "a .md name whose kind could not be asked");
+    let mut with_hidden = entries(false);
+    with_hidden.push(Ok(hidden.clone()));
+    let gone = listed_from(
+        &m.library,
+        with_hidden,
+        is_file(|| Err(io::Error::from(io::ErrorKind::NotFound))),
+    );
+    assert!(gone.complete, "a name gone since lists nothing");
+    assert_eq!(gone.entries.len(), 1);
+}

@@ -4045,20 +4045,49 @@ pub(crate) struct Listed {
 /// file of more than the reader's cap as the reader takes it (it lists nothing). The reader keeps
 /// at most [`library::MAX_FILES`] files; this looks at more, so a note listed by the 513th file is
 /// still seen, and says it is not complete past [`LISTING_MAX_FILES`].
+///
+/// An entry of the folder that cannot be read, or a `.md` name whose kind cannot be asked for
+/// any reason but its being gone, makes the listing not complete: what it hides may list a note
+/// (review of toolkit #371, finding 3). A name gone since the folder was read lists nothing.
 pub(crate) fn list_library(library: &Path) -> Listed {
+    match std::fs::read_dir(library) {
+        Ok(dir) => listed_from(library, dir.map(|e| e.map(|e| e.path())), |path| {
+            std::fs::metadata(path).map(|m| m.is_file())
+        }),
+        Err(_) => Listed {
+            complete: false,
+            entries: Vec::new(),
+        },
+    }
+}
+
+/// [`list_library`] from the folder's `entries` as read, with `is_file` the question asked of
+/// each `.md` name: whether it leads to a file.
+fn listed_from(
+    library: &Path,
+    entries: impl IntoIterator<Item = io::Result<PathBuf>>,
+    is_file: impl Fn(&Path) -> io::Result<bool>,
+) -> Listed {
     let mut listed = Listed {
         complete: true,
         entries: Vec::new(),
     };
-    let Ok(dir) = std::fs::read_dir(library) else {
-        listed.complete = false;
-        return listed;
-    };
-    let mut files: Vec<PathBuf> = dir
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| has_extension(p, &["md"]) && p.is_file())
-        .collect();
+    let mut files: Vec<PathBuf> = Vec::new();
+    for entry in entries {
+        let Ok(path) = entry else {
+            listed.complete = false;
+            continue;
+        };
+        if !has_extension(&path, &["md"]) {
+            continue;
+        }
+        match is_file(&path) {
+            Ok(true) => files.push(path),
+            Ok(false) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(_) => listed.complete = false,
+        }
+    }
     files.sort();
     if files.len() > LISTING_MAX_FILES {
         listed.complete = false;
