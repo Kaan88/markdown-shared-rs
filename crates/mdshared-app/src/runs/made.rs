@@ -153,7 +153,11 @@ pub(super) fn check_planned(
     Ok(())
 }
 
-/// Puts the planned new notes into a record being started.
+/// Puts the planned new notes into a record being started. A note whose link line the library
+/// file `listed_in` already holds, the same line under the same section, keeps no line in the
+/// record: that line is not the run's, so [`Record::link_made_notes`] does not add it again
+/// and undo does not take it out (review of toolkit #369, finding 7: undo counted on the one
+/// line it found, which could be the owner's last one).
 pub(super) fn plan_into(
     record: &mut Record,
     library: &Path,
@@ -170,7 +174,17 @@ pub(super) fn plan_into(
     } else {
         record.group.file = library.to_path_buf();
     }
+    // The library file as it is before the run: a planned line it holds already is not the
+    // run's (review of toolkit #369, finding 7).
+    let there = listed_in.and_then(|file| {
+        let text = super::library_text_of(file)?;
+        let base = file.parent().unwrap_or(library).to_path_buf();
+        Some((text, base))
+    });
     for note in new_notes {
+        let held = there.as_ref().is_some_and(|(text, base)| {
+            !note.line.is_empty() && holds_line(text, base, &note.path, &note.sections, &note.line)
+        });
         record.notes.push(NoteRec {
             path: note.path.clone(),
             created: false,
@@ -179,9 +193,28 @@ pub(super) fn plan_into(
             heading_shift: 0,
             title_added: note.title_added,
             sections: note.sections.clone(),
-            line: note.line.clone(),
+            line: if held {
+                String::new()
+            } else {
+                note.line.clone()
+            },
         });
     }
+}
+
+/// Whether the library file's `text` holds, under `sections`, a line that reads `line` and
+/// lists `path`: the line undo would take out for a run's note ([`plan_made`]), the same test
+/// [`super::with_links_removed`] makes. `base` is the library file's folder.
+fn holds_line(text: &str, base: &Path, path: &Path, sections: &[String], line: &str) -> bool {
+    let target = super::link_target(path, base);
+    crate::library::parse(text, base).entries.iter().any(|e| {
+        same_path(&e.path, &target)
+            && sections_eq(&e.sections, sections)
+            && text
+                .lines()
+                .nth(e.line.saturating_sub(1))
+                .is_some_and(|l| l.trim_end() == line.trim_end())
+    })
 }
 
 /// The new notes a record of [`start_parts_new`] says its run made: marked made, at the version

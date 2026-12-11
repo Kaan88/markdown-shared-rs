@@ -569,6 +569,70 @@ fn an_add_whose_record_cannot_be_written_after_is_an_error_and_claims_no_line() 
     assert!(record.added.is_empty());
 }
 
+/// The inbox with the owner's line for `rust.md`, the same as the run's, written; gives it.
+fn owners_line_for(m: &Making) -> String {
+    let note = &m.new[0];
+    let owners = with_links_added(
+        INBOX,
+        &[Link {
+            path: note.path.clone(),
+            title: link_parts(&note.line).0,
+            sections: note.sections.clone(),
+            line: note.line.clone(),
+        }],
+    );
+    std::fs::write(&m.inbox, &owners).unwrap();
+    owners
+}
+
+/// Review of toolkit #369, finding 7: the library already had the line the run plans for
+/// `rust.md` (the owner's, the same as the run's), and the application's own add of the
+/// run's lines then failed. The record does not count that line as the run's, so undo leaves
+/// the owner's only line, and the note it lists; and `link_made_notes` would not add it again.
+#[test]
+fn a_planned_line_the_library_holds_already_is_not_the_run_s() {
+    let m = Making::new();
+    let note = &m.new[0];
+    let owners = owners_line_for(&m);
+    let (path, mut record) = m.start();
+    assert!(record.notes[1].line.is_empty(), "{record:?}");
+    assert_eq!(record.notes[2].line, m.new[1].line);
+    for n in &m.new {
+        crate::files::create_new(&n.path, n.text.as_bytes()).unwrap();
+        record.mark_note_made(&path, &m.library, &n.path).unwrap();
+    }
+    // The application's own add failed: no line of the run's is in the library.
+    crate::files::replace(&m.dest.file.path, m.dest.file.after.as_bytes()).unwrap();
+    record
+        .save_parts_outcome(&path, &m.library, &m.source.after, &[])
+        .unwrap();
+    crate::files::replace(&m.source.path, m.source.after.as_bytes()).unwrap();
+    record.state = State::Done;
+    record.close(&path, &m.library).unwrap();
+    let report = m.undo(&path);
+    assert!(report.refusal.is_none(), "{report:?}");
+    assert_eq!(report.removed_links, 0, "{report:?}");
+    assert_eq!(m.inbox(), owners, "the owner's line stays");
+    assert_eq!(
+        text_of(&note.path),
+        note.text,
+        "and so does the note it lists"
+    );
+    assert_eq!(report.removed_notes, [m.new[1].path.clone()], "{report:?}");
+    // Through `link_made_notes`, only the line the library does not hold is added.
+    let m = Making::new();
+    owners_line_for(&m);
+    let mut gate = TestGate::new();
+    let (_, linked) = complete_linked(&m, &mut gate);
+    assert_eq!(linked.unwrap(), [m.new[1].path.clone()]);
+    assert_eq!(
+        m.inbox().matches("/rust.md)").count(),
+        1,
+        "no second line for rust.md: {}",
+        m.inbox()
+    );
+}
+
 /// Finding 7: `link_made_notes` is the writing record's alone, and links nothing for a run
 /// whose notes have no line.
 #[test]
