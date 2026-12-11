@@ -62,6 +62,20 @@ there is no `rust-toolchain.toml`. `Swatinem/rust-cache` caches the registry and
 Linux job installs the system packages the windowing crates link against (fontconfig, freetype,
 X11/xcb, xkbcommon, cmake).
 
+## audit.yml and the pinned actions
+
+`audit` runs `cargo audit` (cargo-audit 0.23.0, a prebuilt binary installed by
+`taiki-e/install-action`, itself pinned by commit) on `Cargo.lock` against the RustSec advisory
+database. It runs on a push to `main`, on every pull request and every Monday, and by hand; it is
+a separate workflow so the weekly run does not start the build matrix. An advisory fails the run.
+Do not silence one: update the crate, or, for an advisory that does not apply, ignore it in
+`.cargo/audit.toml` with the reason in a comment. cargo-audit's version is in `audit.yml`; move it
+by hand.
+
+Every `uses:` in every workflow is pinned to a full commit SHA with the tag in a trailing comment
+(`dtolnay/rust-toolchain` to a commit of `master`; the toolchain comes from its `toolchain:` input).
+Dependabot's `github-actions` entry moves the SHAs. When adding an action, pin it the same way.
+
 The separate `linux-host-gtk` job installs GTK3, Xvfb and a D-Bus session daemon. It lints
 `host-gtk`, runs the headless deadline test, and runs `host_gtk_smoke` under Xvfb and a session
 bus with a 15-second watchdog. The `linux` workspace job builds without GTK3.

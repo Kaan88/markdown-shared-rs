@@ -1,0 +1,33 @@
+# Dependency advisory check: runs cargo-audit on Cargo.lock against the RustSec advisory
+# database. On a push to main and every pull request, like ci, and weekly, because an advisory
+# can be filed against a crate the lockfile already holds. Kept out of ci.yml so the weekly
+# run does not start the build matrix. See docs/CI.md.
+name: audit
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "17 5 * * 1"
+  workflow_dispatch:
+
+concurrency:
+  group: audit-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      # A prebuilt binary, pinned by version here and by commit for the action: no compile.
+      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
+        with:
+          tool: cargo-audit@0.23.0
+      - name: Audit the lockfile
+        run: cargo audit
