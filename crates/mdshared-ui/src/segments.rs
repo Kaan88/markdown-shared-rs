@@ -14,6 +14,12 @@
 //! of the bar's functions ([`bar_width_with`], [`selector_rects_with`], [`draw_selector_with`],
 //! [`draw_selector_animated_with`]). The `&str` forms are those forms over options without one.
 //!
+//! How the options are drawn, as one choice (the mockup's chips: pills, soft pills, a segmented
+//! track with a thumb, rectangles), is [`chip_shape::ChipShape`] and the `_shaped` forms of the
+//! bar's functions ([`draw_selector_shaped`], [`draw_selector_animated_shaped`], and their
+//! `_with` forms). With [`chip_shape::ChipShape::Standard`] they are the plain functions, pixel
+//! for pixel.
+//!
 //! [`draw_segments_underline`] gives a tab strip a sliding underline (with
 //! [`draw_segments_underline_animated`]), count pills and a keyboard focus ring. Its tabs are
 //! spaced apart and use [`underline_rects`] for their hit rectangles.
@@ -23,6 +29,8 @@
 //! accessibility layer one rectangle per option.
 
 use crate::anim::{Animator, AsId, Id, fluent};
+use crate::chip_shape::{self, ChipShape, ChipState};
+use crate::control_shape::sane;
 use crate::cover::contrast;
 use crate::gfx::{Face, Painter, Rect, Rgb, mix};
 use crate::keys::KeyName;
@@ -200,7 +208,7 @@ fn widths(p: &mut Painter, segs: &[Segment]) -> Vec<f32> {
 /// The ink of a count: the label's `ink` 80 % strong over `ground`, moved back toward the
 /// label's ink by the least that reaches 4.5:1 where 80 % would not. A label that does not reach
 /// 4.5:1 itself gives its own ink.
-fn count_ink(ink: Rgb, ground: Rgb) -> Rgb {
+pub(crate) fn count_ink(ink: Rgb, ground: Rgb) -> Rgb {
     let faded = mix(ink, ground, COUNT_FADE);
     if contrast(ink, ground) < COUNT_CONTRAST {
         return ink;
@@ -521,6 +529,279 @@ pub fn draw_selector_feedback(
         None,
         Some((feedback, &feels)),
     )
+}
+
+/// What a shaped selector bar shows besides its choice and its hover
+/// ([`draw_selector_shaped`]): a held press, the keyboard's option, a disabled group, and the
+/// caller's own word for high contrast. The default is none of them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SelectorLook {
+    /// A press is held on the hovered option.
+    pub pressed: bool,
+    /// The option the keyboard is on: it wears the shape's focus ring.
+    pub focused: Option<usize>,
+    /// The whole group cannot be used: no hover, no press, no ring, and quiet inks.
+    pub disabled: bool,
+    /// High contrast is on, by the caller's own reckoning: every shape draws the standard look.
+    /// The toolkit's two high-contrast palettes are recognised without it; a palette made from
+    /// the system's colours ([`crate::tokens::Tokens::from_system_colors`]) is not, and needs it.
+    pub high_contrast: bool,
+}
+
+/// Draws a selector bar in `r` as the chip shape `shape` says ([`chip_shape::ChipShape`]): the
+/// mockup's pills, soft pills, segmented track with a thumb, or rectangles, instead of the
+/// standard frame. `selected` is the picked option and `hovered` the one under the pointer, as
+/// [`draw_selector`] takes them; `look` says whether a press is held on the hovered option, which
+/// option the keyboard is on (it wears the shape's focus ring), whether the group is disabled
+/// (it drops the hover, the press and the ring) and whether the caller has high contrast on.
+/// Returns the options' rectangles, as [`draw_selector`] does: the shape changes the drawing,
+/// never the layout or the hits. With no labels it draws nothing and returns no rectangles.
+///
+/// The drawing can reach past `r`: a focused Pills, Soft pills or Rectangles option's ring lies
+/// 3 px above and below it. [`chip_shape::ChipShape::bounds`] answers the rectangle a partial
+/// repaint must cover.
+///
+/// With [`ChipShape::Standard`] this is [`draw_selector`], pixel for pixel, inside `r`
+/// (`look.pressed` and `look.focused` are not read; a disabled group shows no hover, as the
+/// standard one does not). It is kept inside `r`, which is what
+/// [`chip_shape::ChipShape::bounds`] answers for it: where the plain drawing reaches past the
+/// bar (an option narrower than an ellipsis draws the ellipsis past its tile; in the animated
+/// drawing, the accent fill of the frame after the bar shrinks is the old width), this one is
+/// cut at the bar. Under high contrast (a high-contrast palette, or `look.high_contrast`)
+/// every shape draws the standard look, kept inside `r` the same way.
+#[allow(clippy::too_many_arguments)] // the arguments of `draw_selector`, the look and the shape
+pub fn draw_selector_shaped(
+    p: &mut Painter,
+    pal: &Palette,
+    r: Rect,
+    labels: &[&str],
+    selected: Option<usize>,
+    hovered: Option<usize>,
+    look: SelectorLook,
+    shape: ChipShape,
+) -> Vec<Rect> {
+    draw_shaped_bar(
+        p,
+        pal,
+        r,
+        &plain(labels),
+        selected,
+        hovered,
+        look,
+        shape,
+        None,
+    )
+}
+
+/// [`draw_selector_shaped`] for options that may carry a count, as [`draw_selector_with`] is to
+/// [`draw_selector`]: the count follows the label in the shape's count ink
+/// ([`chip_shape::ChipStyle::count`]), centred with it in the option's box. With no counts it
+/// draws exactly [`draw_selector_shaped`].
+#[allow(clippy::too_many_arguments)] // the arguments of `draw_selector_shaped`
+pub fn draw_selector_shaped_with(
+    p: &mut Painter,
+    pal: &Palette,
+    r: Rect,
+    segments: &[Segment],
+    selected: Option<usize>,
+    hovered: Option<usize>,
+    look: SelectorLook,
+    shape: ChipShape,
+) -> Vec<Rect> {
+    draw_shaped_bar(p, pal, r, segments, selected, hovered, look, shape, None)
+}
+
+/// [`draw_selector_shaped`] with motion, as [`draw_selector_animated`] is to [`draw_selector`]:
+/// every shape's hover and press fade in and out on [`fluent::FADE`], and a
+/// [`ChipShape::Segmented`] thumb slides to the option that is now picked on [`fluent::MOVE`]
+/// (fading in where a choice is made from none, and out where it is taken away; the other
+/// shapes' picked fills change at once, as the mockup's chips transition their colour and
+/// border but not their fill). The other arguments are [`draw_selector_shaped`]'s. At rest, and
+/// on every frame when the animator does not animate (reduced motion), this draws exactly
+/// [`draw_selector_shaped`]. As with every animated drawing, the caller ends its frame with
+/// [`Animator::end_frame`] and draws again when that asks for it; a partial repaint covers
+/// [`chip_shape::ChipShape::bounds`].
+#[allow(clippy::too_many_arguments)] // the arguments of `draw_selector_shaped`, the animator and a name
+pub fn draw_selector_animated_shaped(
+    p: &mut Painter,
+    pal: &Palette,
+    anim: &mut Animator,
+    id: impl AsId,
+    r: Rect,
+    labels: &[&str],
+    selected: Option<usize>,
+    hovered: Option<usize>,
+    look: SelectorLook,
+    shape: ChipShape,
+) -> Vec<Rect> {
+    draw_shaped_bar(
+        p,
+        pal,
+        r,
+        &plain(labels),
+        selected,
+        hovered,
+        look,
+        shape,
+        Some((anim, Id::new(id))),
+    )
+}
+
+/// [`draw_selector_animated_shaped`] for options that may carry a count. With no counts it
+/// draws exactly [`draw_selector_animated_shaped`].
+#[allow(clippy::too_many_arguments)] // the arguments of `draw_selector_animated_shaped`
+pub fn draw_selector_animated_shaped_with(
+    p: &mut Painter,
+    pal: &Palette,
+    anim: &mut Animator,
+    id: impl AsId,
+    r: Rect,
+    segments: &[Segment],
+    selected: Option<usize>,
+    hovered: Option<usize>,
+    look: SelectorLook,
+    shape: ChipShape,
+) -> Vec<Rect> {
+    draw_shaped_bar(
+        p,
+        pal,
+        r,
+        segments,
+        selected,
+        hovered,
+        look,
+        shape,
+        Some((anim, Id::new(id))),
+    )
+}
+
+/// The pixels the shaped drawings make, still or animated (`anim` is `None` for the still ones,
+/// whose hover shows at once). [`ChipShape::Standard`] is the plain drawing, whatever the rest
+/// of the arguments say. The order is the one the `chip_shape` module doc gives a group of the
+/// application's own: the track, every option's box (its hover and press included), the thumb,
+/// the labels, and last the focus ring.
+#[allow(clippy::too_many_arguments)] // the arguments of every `_shaped` form above
+fn draw_shaped_bar(
+    p: &mut Painter,
+    pal: &Palette,
+    r: Rect,
+    segs: &[Segment],
+    selected: Option<usize>,
+    hovered: Option<usize>,
+    look: SelectorLook,
+    shape: ChipShape,
+    mut anim: Option<(&mut Animator, Id)>,
+) -> Vec<Rect> {
+    let shape = chip_shape::effective(shape, pal, look.high_contrast);
+    let disabled = look.disabled;
+    // A hovered option of a disabled group shows nothing, as the plain drawing draws none.
+    let plain_hover = if disabled { None } else { hovered };
+    if shape.is_standard() {
+        // Kept to the bar, which is what `ChipShape::bounds` answers for the standard look.
+        let clip = p.clip(r);
+        let rects = match anim {
+            Some((anim, id)) => draw_bar_animated(p, pal, anim, id, r, segs, selected, plain_hover),
+            None => draw_bar(p, pal, r, segs, selected, plain_hover),
+        };
+        p.restore(clip);
+        return rects;
+    }
+    if segs.is_empty() || !sane(r) {
+        return Vec::new();
+    }
+    let widths = widths(p, segs);
+    let rects = segment_rects(r, &widths);
+    if let Some(track) = shape.track(pal) {
+        chip_shape::paint_chip_track(p, r, &track);
+    }
+    // Every option's box, with its hover and press (fading, when animated). A picked option
+    // takes neither; a fade it had is dropped, so that it does not run on unseen.
+    let mut boxes = Vec::with_capacity(rects.len());
+    for (k, tile) in rects.iter().enumerate() {
+        let picked = selected == Some(k);
+        let over = hovered == Some(k);
+        let state = ChipState {
+            hovered: over,
+            pressed: look.pressed && over,
+            focused: look.focused == Some(k),
+            disabled,
+        };
+        let live = !disabled && !picked;
+        let (mut hover, mut press) = (
+            if live && over { 1.0 } else { 0.0 },
+            if live && state.pressed { 1.0 } else { 0.0 },
+        );
+        if let Some((a, id)) = anim.as_mut() {
+            let (hk, pk) = (id.with(("hover", k)), id.with(("press", k)));
+            if live {
+                hover = a.toggle(hk, hover > 0.0, fluent::FADE);
+                press = a.toggle(pk, press > 0.0, fluent::FADE);
+            } else {
+                a.set(hk, 0.0_f32);
+                a.set(pk, 0.0_f32);
+            }
+        }
+        let box_r = shape.option_box(r, *tile);
+        let Some(st) = shape.style_at(pal, picked, state, pal.pane, hover, press) else {
+            return rects;
+        };
+        chip_shape::paint_chip_box(p, box_r, &st);
+        boxes.push((box_r, st));
+    }
+    // The thumb rides over the options' hover and press and under the labels.
+    if let Some(thumb) = shape.thumb(pal) {
+        let chosen = selected.filter(|&k| k < rects.len());
+        let mut there = if chosen.is_some() { 1.0 } else { 0.0 };
+        if let Some((a, id)) = anim.as_mut() {
+            there = a.toggle(id.with("thumb-on"), chosen.is_some(), fluent::FADE);
+        }
+        let rel: Option<Rect> = match chosen {
+            Some(k) => {
+                let at = chip_shape::thumb_rect(r, rects[k]);
+                let q = Rect::new(at.x - r.x, at.y - r.y, at.w, at.h);
+                // Kept relative to the bar, so a bar that moves with its window does not set
+                // the thumb sliding: the same trick the standard accent fill uses.
+                if let Some((a, id)) = anim.as_mut() {
+                    Some(a.value(id.with("thumb"), q, fluent::MOVE))
+                } else {
+                    Some(q)
+                }
+            }
+            // A choice taken away fades out where it was (going on where it was going).
+            None if there > 0.0 => anim.as_mut().and_then(|(a, id)| {
+                let key = id.with("thumb");
+                a.keep(key);
+                a.get::<Rect>(key)
+            }),
+            None => None,
+        };
+        if let Some(q) = rel {
+            // Wherever the slide has got to, the thumb stays inside the track as it is now:
+            // a bar resized mid-slide does not leave it taller or shorter than the track.
+            let at = chip_shape::inside_track(r, Rect::new(r.x + q.x, r.y + q.y, q.w, q.h));
+            chip_shape::paint_chip_thumb(p, at, &thumb, there, r);
+        }
+    }
+    // The labels, centred in their boxes, inside the boxes' edges and kept there.
+    for (s, (box_r, st)) in segs.iter().zip(&boxes) {
+        let area = st.text_area(*box_r);
+        if !sane(area) {
+            continue;
+        }
+        let face = if st.semibold {
+            Face::Semibold
+        } else {
+            Face::Ui
+        };
+        let clip = p.clip(area);
+        draw_one(p, face, area, s, st.ink, st.count);
+        p.restore(clip);
+    }
+    // The ring last, so that no neighbour's box, the thumb or a label covers it.
+    for (box_r, st) in &boxes {
+        chip_shape::paint_chip_ring(p, *box_r, st);
+    }
+    rects
 }
 
 /// The pixels both plain drawings make: a switch and a selector bar look the same.
