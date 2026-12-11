@@ -20,6 +20,8 @@ pub(crate) use win32::NativeChild;
 
 #[cfg(target_os = "macos")]
 mod appkit;
+#[cfg(all(target_os = "macos", feature = "layers"))]
+pub(crate) use appkit::{FocusView, parent_view};
 #[cfg(target_os = "macos")]
 pub(crate) use appkit::{InputWatch, NativeChild, NativeCover};
 

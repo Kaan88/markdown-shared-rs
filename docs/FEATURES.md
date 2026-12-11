@@ -85,6 +85,8 @@ requests adding different features do not touch the same lines.
 - [icon-face.md](features/icon-face.md): Windows icon font glyphs centred and painted in one colour (`Gfx::has_system_icon`, `Painter::system_icon`)
 - [infobar-action-rects.md](features/infobar-action-rects.md): The layout rectangle of an InfoBar action, including disabled buttons (`InfoBar::action_rect`)
 - [infobar-f-overflow-and-bottom-row.md](features/infobar-f-overflow-and-bottom-row.md): InfoBar F: primary action, "..." overflow menu, bottom row unless one line
+- [j1-layers-core.md](features/j1-layers-core.md): Composition layers beside the host's present: content of the system's compositor under the toolkit's menus and dialogs (`host::layers`, `Cx::create_layer`, `place_layer`, `layer_target`), a focus-only child registration, and the resize asked for during a frame
+- [j1-layers-linux.md](features/j1-layers-linux.md): Composition layers on Linux: the study (Wayland subsurfaces, WPE, WebKitGTK off screen, XComposite) and the pixel route it chose, content handed over as pixels and laid under the frame by the host (`LayerPixels`, `Cx::layer_at`, `Cx::layer_capabilities`, `host::run_gtk_native`)
 - [k-appmenu-textarea-context-menu.md](features/k-appmenu-textarea-context-menu.md): App commands in the text area's context menu (`ContextSection`, `ContextMenu`)
 - [k-caret-textarea-caret-height.md](features/k-caret-textarea-caret-height.md): The text area's caret as tall as the text, not the line, when the caller sets a line height
 - [k-dropdown-focus.md](features/k-dropdown-focus.md): Leave an open dropdown with Tab or Shift+Tab, or return to its button with Escape
@@ -136,6 +138,8 @@ requests adding different features do not touch the same lines.
 - [l21-field-edit-menu-damage.md](features/l21-field-edit-menu-damage.md): Damage for a field's edit menu
 - [l4-table-column-chooser.md](features/l4-table-column-chooser.md): A table's columns hidden, shown and moved by the user, with a header menu, a title drag and the settings line (`table`)
 - [l5-rename.md](features/l5-rename.md): Rename in place (`rename`)
+- [look-control-shapes.md](features/look-control-shapes.md): Control shapes: outlined, soft filled, Windows stock (`control_shape`)
+- [look-press-feedback.md](features/look-press-feedback.md): Press feedback: lift and sink, press-in, clear fade, faint (`press_feedback`)
 - [macos-guarded-identity.md](features/macos-guarded-identity.md): A guarded macOS update keeps a bundle that replaced its own (`updater::Guarded`)
 - [mdmix-bipolar-slider.md](features/mdmix-bipolar-slider.md): A slider filled from the middle of its track, and its bare track for a value not known (`slider::draw_bipolar`, `draw_bipolar_animated`, `draw_track`), from mdmix
 - [mdmix-glyphs.md](features/mdmix-glyphs.md): Seven glyphs from mdmix: `MUTED` (the speaker's twin), `MIC`, `MIXER`, `CHIP`, `WAVE`, `BULB`, `CHAIN`

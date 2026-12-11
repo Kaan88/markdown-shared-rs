@@ -21,7 +21,7 @@ env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
   RUST_TOOLCHAIN: 1.99.1
-  UI_FEATURES: recycle,media-session,notify,a11y,host,term
+  UI_FEATURES: recycle,media-session,notify,a11y,host,term,layers
 
 jobs:
   linux:
@@ -98,6 +98,9 @@ jobs:
           key: linux-host-gtk
       - run: cargo clippy --locked --release -p mdshared-ui --all-targets --features host-gtk -- -D warnings
       - run: cargo test --locked --release -p mdshared-ui --lib --features host-gtk host::gtk_loop
+      # The layers' pixel route with GTK's loops (`run_gtk_native`).
+      - run: cargo clippy --locked --release -p mdshared-ui --all-targets --features host-gtk,layers -- -D warnings
+      - run: cargo test --locked --release -p mdshared-ui --lib --features host-gtk,layers host::layers
       - name: Run the X11 GTK host smoke test
         run: |
           cargo build --locked --release -p mdshared-ui --features host-gtk --example host_gtk_smoke
@@ -129,7 +132,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: linux-child-x11
-          workspaces: crates/mdshared-ui/examples/webview_child_x11 -> ../../../../target
+          workspaces: |
+            crates/mdshared-ui/examples/webview_child_x11 -> ../../../../target
+            crates/mdshared-ui/examples/layers_webkit -> ../../../../target
       - name: Check and build the WebKitGTK example
         run: |
           cargo fmt --check --manifest-path "$EXAMPLE"
@@ -177,6 +182,51 @@ jobs:
                 target/release/webview-child-x11
               '
           done
+      # A WebKitGTK page drawn off screen into a composition layer (the pixel route of
+      # `host::layers`, docs/features/j1-layers-linux.md): on X11 under both GTK loops, with the
+      # window's pixels read back, and on native Wayland (headless Weston) with both toolkits
+      # there, where nothing can be read back.
+      - name: Check and build the WebKitGTK layer example
+        env:
+          LAYERS: crates/mdshared-ui/examples/layers_webkit/Cargo.toml
+        run: |
+          cargo fmt --check --manifest-path "$LAYERS"
+          cargo clippy --locked --release --manifest-path "$LAYERS" -- -D warnings
+          cargo build --locked --release --manifest-path "$LAYERS"
+      - name: A WebKitGTK page in a layer on X11
+        run: |
+          for mode in "" --gtk-x11; do
+            timeout 60s dbus-run-session -- xvfb-run -a -s "-screen 0 1280x900x24" \
+              env GDK_BACKEND=x11 WEBKIT_DISABLE_COMPOSITING_MODE=1 LIBGL_ALWAYS_SOFTWARE=1 \
+              MODE="$mode" bash -euc '
+                openbox > openbox.log 2>&1 &
+                wm=$!
+                trap "kill $wm 2>/dev/null || true; cat openbox.log" EXIT
+                for i in {1..50}; do
+                  xprop -root _NET_SUPPORTING_WM_CHECK | grep -q "window id #" && break
+                  kill -0 "$wm"
+                  sleep .1
+                done
+                target/release/layers-webkit $MODE
+              '
+          done
+      - name: A WebKitGTK page in a layer on native Wayland
+        run: |
+          timeout 60s dbus-run-session -- env -u DISPLAY bash -euc '
+            export XDG_RUNTIME_DIR=$(mktemp -d)
+            export WAYLAND_DISPLAY=mdshared-layers
+            weston --backend=headless-backend.so --socket="$WAYLAND_DISPLAY" --idle-time=0 > weston.log 2>&1 &
+            wm=$!
+            trap "kill $wm 2>/dev/null || true; cat weston.log" EXIT
+            for i in {1..50}; do
+              [[ -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ]] && break
+              kill -0 "$wm"
+              sleep .1
+            done
+            test -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY"
+            GDK_BACKEND=wayland WEBKIT_DISABLE_COMPOSITING_MODE=1 LIBGL_ALWAYS_SOFTWARE=1 \
+              target/release/layers-webkit --wayland
+          '
       # The same probe under the host's client-drawn shadow (host-shadow, client-margin and the
       # patched winit and softbuffer, in a manifest of their own): route client-x11, children
       # moved by the margin and cut to the rounded content, 24-bit containers, the menu's anchor.
@@ -291,3 +341,11 @@ jobs:
       - name: AppKit child WebView and native context menu smoke test
         timeout-minutes: 2
         run: target/release/examples/webview_child_appkit
+      # Composition layers on macOS: a WKWebView and a plain view in two layers under the
+      # toolkit's pixels, checked in a real window (frames, presses, colours read back from
+      # the window server, focus, rebuild, removal). Focus and colour checks say SKIP where
+      # the runner cannot give them.
+      - run: cargo build --release -p mdshared-ui --features host,layers --example layers_appkit
+      - name: Composition layers smoke test
+        timeout-minutes: 2
+        run: target/release/examples/layers_appkit

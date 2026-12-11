@@ -40,6 +40,7 @@
 //! ```
 
 use crate::anim::{Animator, AsId, Id, fluent};
+use crate::control_shape::{ControlShape, ControlState, effective, paint_switch};
 use crate::focus::draw_ring;
 use crate::gfx::{Painter, Rect, mix};
 use crate::keys::{KeyName, Mods};
@@ -184,6 +185,70 @@ pub fn draw_toggle_animated(
     draw_at(p, pal, r, t, look);
 }
 
+/// [`draw_toggle`] in a [`ControlShape`]: the track, its edge, the knob and the focus ring are the
+/// shape's (the Outlined and Soft filled kinds draw the same switch: a filled track and a
+/// white knob with a soft shadow; the Windows stock kind an outlined track and a small knob). A
+/// disabled switch is washed with the popup colour as [`draw_toggle`] washes it. The hover and
+/// press looks of the standard knob (it grows) are not in the shaped kinds, which have none:
+/// `look.hovered` and `look.pressed` are ignored. Standard is [`draw_toggle`], pixel for pixel;
+/// under high contrast every shape draws as Standard does.
+pub fn draw_toggle_shaped(
+    p: &mut Painter,
+    pal: &Palette,
+    r: Rect,
+    toggle: &Toggle,
+    look: Look,
+    shape: ControlShape,
+) {
+    draw_shaped_at(p, pal, r, if toggle.on { 1.0 } else { 0.0 }, look, shape);
+}
+
+/// [`draw_toggle_shaped`] with motion: the knob slides as [`draw_toggle_animated`]'s does
+/// ([`fluent::MOVE`]) while the accent track fades in or out. Standard is
+/// [`draw_toggle_animated`]. At rest it draws what [`draw_toggle_shaped`] draws.
+#[allow(clippy::too_many_arguments)] // drawing call: a rectangle, the model, its style and shape
+pub fn draw_toggle_animated_shaped(
+    p: &mut Painter,
+    pal: &Palette,
+    anim: &mut Animator,
+    id: impl AsId,
+    r: Rect,
+    toggle: &Toggle,
+    look: Look,
+    shape: ControlShape,
+) {
+    if effective(shape, pal, false).is_standard() {
+        return draw_toggle_animated(p, pal, anim, id, r, toggle, look);
+    }
+    let t = anim.toggle(Id::new(id).with("on"), toggle.on, fluent::MOVE);
+    draw_shaped_at(p, pal, r, t, look, shape);
+}
+
+fn draw_shaped_at(
+    p: &mut Painter,
+    pal: &Palette,
+    r: Rect,
+    t: f32,
+    look: Look,
+    shape: ControlShape,
+) {
+    let state = ControlState {
+        hovered: false,
+        focused: look.focused,
+        disabled: look.disabled,
+    };
+    let Some(style) = effective(shape, pal, false).switch_style(pal, state) else {
+        return draw_at(p, pal, r, t, look);
+    };
+    if !usable(r) {
+        return;
+    }
+    paint_switch(p, r, &style, t);
+    if look.disabled {
+        p.rbox_a(r.inset(-1.0), r.h / 2.0, pal.popup, WASH);
+    }
+}
+
 /// The settings dialog's switch with the knob `t` of the way from off to on, for the motion of
 /// `settings::Form::draw_animated`: [`draw_at`] with no ring and not disabled.
 pub(crate) fn switch_at(
@@ -232,6 +297,16 @@ fn draw_at(p: &mut Painter, pal: &Palette, r: Rect, t: f32, look: Look) {
     if !live {
         p.rbox_a(r.inset(-1.0), r.h / 2.0, pal.popup, WASH);
     }
+}
+
+/// Everything the standard switch's knob can cover in `r`, at either end and at the largest
+/// size it takes (pressed), for [`ControlShape::bounds`]: inside `r` unless `r` is narrower or
+/// shorter than the knob and its insets, as a narrow switch drawn in the standard look is.
+pub(crate) fn knob_reach(r: Rect) -> Rect {
+    let k = knob_size(true, true);
+    let x0 = (r.x + 4.0).min(r.right() - 4.0 - k);
+    let x1 = (r.x + 4.0 + k).max(r.right() - 4.0);
+    Rect::new(x0, r.cy() - k / 2.0, x1 - x0, k)
 }
 
 fn knob_size(hovered: bool, pressed: bool) -> f32 {

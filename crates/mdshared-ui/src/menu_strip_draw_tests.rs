@@ -524,10 +524,10 @@ fn the_mockups_options_menu_is_drawn_with_its_title_filled_its_columns_in_line_a
                 assert!(menu.rect().w < menu::MAX_WIDTH, "{what}");
             }
 
-            // The shortcut texts share a right edge 10 px from the row's right. Compare
-            // each rendered ending with its own glyphs, whose bearings vary by font.
+            // The shortcut advances end in one column, 10 px from the row's right.
+            // The visible ink may end sooner by a different amount for each last glyph.
             let rows = [sub.row_rect(0), sub.row_rect(1)];
-            let reference = drawn(scale, menu_pal.popup, |p| {
+            let shortcuts = drawn(scale, menu_pal.popup, |p| {
                 for (row, node) in rows.into_iter().zip(map()) {
                     let hint = &node.item.hint;
                     let width = p.measure(Face::Ui, 12.0, hint);
@@ -542,14 +542,14 @@ fn the_mockups_options_menu_is_drawn_with_its_title_filled_its_columns_in_line_a
                     );
                 }
             });
-            for row in rows {
+            for (i, row) in rows.into_iter().enumerate() {
                 let end = |image| rightmost_ink(image, scale, row, menu_pal.popup, row.right());
-                let wanted = end(&reference);
+                let expected = end(&shortcuts);
                 assert!(
-                    (wanted as f32) > row.cx() * scale,
-                    "{what}: shortcut is visible"
+                    (expected as f32) > row.cx() * scale,
+                    "{what}: visible shortcut {i}"
                 );
-                assert_eq!(end(&bmp), wanted, "{what}: shortcut at row {}", row.y);
+                assert_eq!(end(&bmp), expected, "{what}: shortcut {i}");
             }
             // And a shortcut is clear of its label: Settings' label ends well before it.
             let settings = root.row_rect(ROW_SETTINGS);

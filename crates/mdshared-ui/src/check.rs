@@ -14,8 +14,9 @@
 //! (see [`State::toggled`](crate::controls::checkbox::State::toggled)).
 
 use crate::anim::{Animator, fluent, pop};
+use crate::control_shape::{ControlShape, ControlState, TickStyle, effective, paint_tick_box};
 use crate::controls::checkbox::State;
-use crate::gfx::{Painter, Rect, mix};
+use crate::gfx::{Painter, Rect, Rgb, mix};
 use crate::glyph;
 use crate::theme::Palette;
 
@@ -95,11 +96,9 @@ pub fn draw_tick(p: &mut Painter, pal: &Palette, r: Rect, tick: Tick) {
         if tick.focused && tick.enabled {
             p.frame(r.inset(1.0), 3.0, fill, mix(pal.accent, pal.on_accent, 0.6));
         }
-        p.icon(
-            glyph::CHECK,
-            CHECK,
-            r.cx(),
-            r.cy(),
+        draw_check_mark(
+            p,
+            r,
             if tick.enabled {
                 pal.on_accent
             } else {
@@ -142,6 +141,12 @@ pub fn draw_tick_mixed(p: &mut Painter, pal: &Palette, r: Rect, tick: Tick) {
     } else {
         pal.faint
     };
+    draw_mixed_bar(p, r, ink);
+}
+
+/// The bar of a mixed box in `r`, in `ink`, snapped to whole device pixels as
+/// [`draw_tick_mixed`] says.
+fn draw_mixed_bar(p: &mut Painter, r: Rect, ink: Rgb) {
     let bar = mixed_bar(r);
     let (x0, y0, x1, y1) = p.dev_rect(r);
     let (dw, dh) = (x1.saturating_sub(x0), y1.saturating_sub(y0));
@@ -155,6 +160,90 @@ pub fn draw_tick_mixed(p: &mut Painter, pal: &Palette, r: Rect, tick: Tick) {
     }
     let (bx, by) = (x0 + (dw - w) / 2, y0 + (dh - h) / 2);
     p.fill_dev(bx, by, bx + w, by + h, ink, 1.0);
+}
+
+/// [`draw_tick`] in a [`ControlShape`]: the box (fill, edge, focus ring) is the shape's; the tick
+/// mark is the same check, in `on_accent` (`faint` when disabled). A rectangle with no area or
+/// non-finite coordinates draws nothing. For a drawable rectangle Standard uses [`draw_tick`],
+/// as does every shape under high contrast. A tick box has no hover look. The drawing responds
+/// immediately to changes of state.
+pub fn draw_tick_shaped(p: &mut Painter, pal: &Palette, r: Rect, tick: Tick, shape: ControlShape) {
+    if !sane(r) {
+        return;
+    }
+    let Some(style) = shaped_tick(pal, tick, tick.on, shape) else {
+        return draw_tick(p, pal, r, tick);
+    };
+    paint_tick_box(p, r, &style);
+    if tick.on {
+        draw_check_mark(p, r, style.mark);
+    }
+}
+
+/// Draws the check at its usual size, clipped to the tick box when the box is smaller.
+fn draw_check_mark(p: &mut Painter, r: Rect, ink: Rgb) {
+    let clip = p.clip(r);
+    p.icon(glyph::CHECK, CHECK, r.cx(), r.cy(), ink);
+    p.restore(clip);
+}
+
+/// [`draw_tick_mixed`] in a [`ControlShape`]: the shape's box of an on box, with the bar across
+/// it as [`draw_tick_mixed`] draws it. Standard is [`draw_tick_mixed`], pixel for pixel.
+pub fn draw_tick_mixed_shaped(
+    p: &mut Painter,
+    pal: &Palette,
+    r: Rect,
+    tick: Tick,
+    shape: ControlShape,
+) {
+    let Some(style) = shaped_tick(pal, tick, true, shape) else {
+        return draw_tick_mixed(p, pal, r, tick);
+    };
+    paint_tick_box(p, r, &style);
+    if sane(r) {
+        draw_mixed_bar(p, r, style.mark);
+    }
+}
+
+/// [`draw_tick_state`] in a [`ControlShape`]: [`draw_tick_shaped`] or [`draw_tick_mixed_shaped`].
+pub fn draw_tick_state_shaped(
+    p: &mut Painter,
+    pal: &Palette,
+    r: Rect,
+    state: State,
+    tick: Tick,
+    shape: ControlShape,
+) {
+    match state {
+        State::Mixed => draw_tick_mixed_shaped(p, pal, r, tick, shape),
+        State::Checked | State::Unchecked => draw_tick_shaped(
+            p,
+            pal,
+            r,
+            Tick {
+                on: state == State::Checked,
+                ..tick
+            },
+            shape,
+        ),
+    }
+}
+
+fn shaped_tick(pal: &Palette, tick: Tick, on: bool, shape: ControlShape) -> Option<TickStyle> {
+    effective(shape, pal, false).tick_style(
+        pal,
+        on,
+        ControlState {
+            hovered: false,
+            focused: tick.focused,
+            disabled: !tick.enabled,
+        },
+    )
+}
+
+/// A rectangle that can be drawn: finite, with both sides positive.
+fn sane(r: Rect) -> bool {
+    [r.x, r.y, r.w, r.h].iter().all(|v| v.is_finite()) && r.w > 0.0 && r.h > 0.0
 }
 
 /// Draws a tick box in `r` for `state`: [`State::Checked`] and [`State::Unchecked`] are

@@ -79,6 +79,18 @@ pub(super) struct Shared {
     /// The application asked that the next press start a new click count
     /// ([`Cx::forget_click`]).
     pub(super) forget_click: bool,
+    /// The window's composition layers: `None` unless it was made with
+    /// [`Config::layers`](super::Config::layers) (and on every system but Windows).
+    #[cfg(feature = "layers")]
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub(super) layers: Option<super::layers::Layers>,
+    /// The layers' system side was dropped: the application is told at the end of the turn.
+    #[cfg(feature = "layers")]
+    pub(super) layers_reset: bool,
+    /// macOS: the watch over the slots' mouse input (presses on the content, moves over the
+    /// toolkit's pixels), made with the window's first layer.
+    #[cfg(all(feature = "layers", target_os = "macos"))]
+    pub(super) layer_input: Option<crate::platform::layers::SlotInput>,
     /// AppKit tracked a menu while the host callback was on the stack. Its
     /// tracking loop may have consumed releases for presses held by the host.
     #[cfg(target_os = "macos")]
@@ -475,6 +487,78 @@ impl<M: 'static> Cx<'_, M> {
         bounds: Option<Rc<dyn SetBounds>>,
     ) -> Result<ChildId, ChildError> {
         self.st.children.register_x11(child, bounds)
+    }
+
+    /// Registers a Win32 child of [`window`](Self::window) for its focus alone: the host says
+    /// [`Event::ChildFocus`](super::Event::ChildFocus) with the id when the keyboard goes to
+    /// that window (or to a window inside it) and `ChildFocus(None)` when it comes back,
+    /// instead of taking the move for the whole window losing the keyboard
+    /// ([`Event::Focus`](super::Event::Focus)`(false)`, with the modifiers reset and held
+    /// presses dropped). Nothing else is done to the window: the host never moves, shows,
+    /// hides, covers or captures it, and [`place_child`](Self::place_child) and the other
+    /// child calls answer [`ChildError::UnknownChild`] for its id.
+    ///
+    /// Meant for the window a WebView2 in composition mode keeps for the keyboard (a 0 x 0
+    /// `Chrome_WidgetWin_0` that is a direct child of the host's window): the page is shown
+    /// by a layer ([`create_layer`](Self::create_layer)), and this makes the host see the
+    /// keyboard in the page as a move within its window. Keys pressed in the page go to that
+    /// window and to WebView2's own events (`AcceleratorKeyPressed`); the host neither sees
+    /// nor stops them. A press in the host's window takes the keyboard back, as for a child
+    /// registered with [`register_child`](Self::register_child), except, with
+    /// [`Config::layers`](super::Config::layers), a press on a layer's content with nothing
+    /// drawn over it.
+    ///
+    /// Needs [`Config::native_children`](super::Config::native_children) or, with the feature
+    /// `layers`, `Config::layers`: [`ChildError::Disabled`] otherwise. The window must be a
+    /// live direct child on this thread ([`ChildError::InvalidWindow`]) that is not registered
+    /// already ([`ChildError::AlreadyRegistered`]). [`unregister_child`](Self::unregister_child)
+    /// ends it; do that before the window is destroyed. Linux answers
+    /// [`ChildError::Unsupported`].
+    ///
+    /// macOS, with the feature `layers` and `Config::layers`: `child` is an AppKit handle whose
+    /// view is a layer's target ([`LayerTarget::visual`](super::LayerTarget::visual)), and the
+    /// child has the keyboard while the key window's first responder is that view or one inside
+    /// it (the `WKWebView` put there, or its own subviews). Any other view is
+    /// [`ChildError::InvalidWindow`] (a raw pointer to a view the host does not hold carries no
+    /// lifetime). Unregister it before the layer is removed or rebuilt, and register the new
+    /// target after [`Event::LayersRebuilt`](super::Event::LayersRebuilt). Without
+    /// `Config::layers` macOS answers [`ChildError::Unsupported`], as before.
+    pub fn register_focus_child(&mut self, child: RawWindowHandle) -> Result<ChildId, ChildError> {
+        #[cfg(windows)]
+        {
+            #[cfg(feature = "layers")]
+            let also = self.st.layers.is_some();
+            #[cfg(not(feature = "layers"))]
+            let also = false;
+            self.st.children.register_focus(self.window, child, also)
+        }
+        #[cfg(all(target_os = "macos", feature = "layers"))]
+        {
+            use winit::raw_window_handle::RawWindowHandle;
+            // Without layers macOS has nothing to register here, as before.
+            let Some(layers) = self.st.layers.as_ref() else {
+                return Err(ChildError::Unsupported);
+            };
+            // Only a view the host made and holds (a layer's target) is taken: a raw pointer
+            // to any other view carries no lifetime.
+            let RawWindowHandle::AppKit(handle) = child else {
+                return Err(ChildError::InvalidWindow);
+            };
+            let view = layers
+                .target_view(handle.ns_view.as_ptr())
+                .ok_or(ChildError::InvalidWindow)?;
+            let proxy = self.proxy.0.clone();
+            self.st
+                .children
+                .register_focus_view(self.window, &view, move || {
+                    let _ = proxy.send_event(super::Wake::ChildFocus);
+                })
+        }
+        #[cfg(not(any(windows, all(target_os = "macos", feature = "layers"))))]
+        {
+            let _ = child;
+            Err(ChildError::Unsupported)
+        }
     }
 
     /// Like [`register_child`](Self::register_child), with the OS bounds method of an engine
