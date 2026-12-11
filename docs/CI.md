@@ -70,6 +70,12 @@ The `linux-child-x11` job builds the isolated WebKitGTK 4.1 example. It runs two
 embedded pages at scales 1 and 2 under Xvfb and Openbox, tests winit and GDK on
 separate Xvfb servers, and checks the native Wayland fallback under headless Weston.
 
+The `macos-appkit-smoke` job (macos-15) runs two real windows: `webview_child_appkit` (WKWebView
+children and a native context menu) and `layers_appkit` (composition layers: a WKWebView and a
+plain view under the toolkit's pixels, with its frames, presses, colours read back from the
+window server, focus, rebuild and removal checked; it prints `RESULT PASS` or `RESULT FAIL`,
+and says SKIP for colour and focus checks the runner cannot give).
+
 The two applications (mdedit, mdview) pin these crates by commit, so a change here reaches them
 only when their pin moves; their own CI builds against the pinned commit.
 

@@ -238,19 +238,122 @@ fn return_focus(child: &NSView, parent: &NSView, window: &NSWindow) -> bool {
     owns_responder(child, window) && window.makeFirstResponder(Some(parent))
 }
 
+/// Winit's view of `window`, on the main thread.
+#[cfg(feature = "layers")]
+pub(crate) fn parent_view(window: &Window) -> Option<Retained<NSView>> {
+    MainThreadMarker::new()?;
+    let RawWindowHandle::AppKit(handle) = window.window_handle().ok()?.as_raw() else {
+        return None;
+    };
+    // SAFETY: winit lends its live NSView for the lifetime of the window handle above, and
+    // this is the main thread; the view is retained before the borrow ends.
+    let view = unsafe { handle.ns_view.cast::<NSView>().as_ref() };
+    Some(objc2::Message::retain(view))
+}
+
+/// A view registered for its focus alone (feature `layers`: a layer's target view, which the
+/// host made and holds): it is never placed, shown or hidden here. It has the keyboard while
+/// the key window's first responder is it or a view inside it.
+#[cfg(feature = "layers")]
+pub(crate) struct FocusView {
+    view: Weak<NSView>,
+    parent: Weak<NSView>,
+}
+
+#[cfg(feature = "layers")]
+impl FocusView {
+    /// `view` inside `parent`, winit's view.
+    pub(crate) fn new(view: &NSView, parent: &NSView) -> Self {
+        Self {
+            view: Weak::new(view),
+            parent: Weak::new(parent),
+        }
+    }
+
+    /// Whether this is `view`.
+    pub(crate) fn is(&self, view: &NSView) -> bool {
+        self.view.load().is_some_and(|v| ptr::eq(&*v, view))
+    }
+
+    fn live(&self) -> Option<(Retained<NSView>, Retained<NSView>, Retained<NSWindow>)> {
+        MainThreadMarker::new()?;
+        let view = self.view.load()?;
+        let parent = self.parent.load()?;
+        let window = parent.window()?;
+        Some((view, parent, window))
+    }
+
+    pub(crate) fn has_focus(&self) -> bool {
+        self.live().is_some_and(|(view, _, window)| {
+            window.isKeyWindow()
+                && !view.isHiddenOrHasHiddenAncestor()
+                && owns_responder(&view, &window)
+        })
+    }
+
+    pub(crate) fn focus_parent(&self) -> bool {
+        self.live().is_some_and(|(view, parent, window)| {
+            window.isKeyWindow() && return_focus(&view, &parent, &window)
+        })
+    }
+}
+
 /// Per-parent input setup, kept while at least one child is registered. The run-loop
 /// observer sees first-responder changes that need not generate a winit event. The tracking
 /// area sends mouse moves to winit's view even when a WebKit descendant has the keyboard.
 pub(crate) struct InputWatch {
     observer: CFRetained<CFRunLoopObserver>,
     parent: Weak<NSView>,
-    tracking: Retained<NSTrackingArea>,
+    tracking: Option<Retained<NSTrackingArea>>,
 }
 
 impl InputWatch {
     pub(crate) fn new(child: &NativeChild, wake: impl Fn() + 'static) -> Option<Self> {
         let (_, parent, window) = child.attached()?;
-        let window = Weak::new(&*window);
+        let observer = Self::observer(&window, wake)?;
+        // Winit's view implements mouseMoved: and turns it into CursorMoved. AppKit also
+        // delivers ordinary mouse moves when that view has focus, so duplicates can occur.
+        let options = NSTrackingAreaOptions::MouseMoved
+            | NSTrackingAreaOptions::ActiveInKeyWindow
+            | NSTrackingAreaOptions::InVisibleRect;
+        // SAFETY: The attached parent is winit's live NSView on the main thread. It handles
+        // the tracking area's mouseMoved: selector, and no user info is passed.
+        let tracking = unsafe {
+            NSTrackingArea::initWithRect_options_owner_userInfo(
+                NSTrackingArea::alloc(),
+                parent.bounds(),
+                options,
+                Some(&parent),
+                None,
+            )
+        };
+        parent.addTrackingArea(&tracking);
+        Some(Self {
+            observer,
+            parent: Weak::new(&*parent),
+            tracking: Some(tracking),
+        })
+    }
+
+    /// The run-loop observer alone, for views registered for their focus: the layers' own
+    /// tracking area already brings winit's view the mouse moves.
+    #[cfg(feature = "layers")]
+    pub(crate) fn observe(parent: &NSView, wake: impl Fn() + 'static) -> Option<Self> {
+        let window = parent.window()?;
+        Some(Self {
+            observer: Self::observer(&window, wake)?,
+            parent: Weak::new(parent),
+            tracking: None,
+        })
+    }
+
+    /// Wakes the host at the end of each run-loop turn in which the key window's first
+    /// responder changed.
+    fn observer(
+        window: &NSWindow,
+        wake: impl Fn() + 'static,
+    ) -> Option<CFRetained<CFRunLoopObserver>> {
+        let window = Weak::new(window);
         let loop_ = CFRunLoop::main()?;
         let last = RefCell::new(None::<Weak<NSResponder>>);
         let sample = RcBlock::new(move |_, _| {
@@ -275,37 +378,15 @@ impl InputWatch {
         }?;
         // SAFETY: This is Core Foundation's process-lifetime common modes constant.
         loop_.add_observer(Some(&observer), unsafe { kCFRunLoopCommonModes });
-
-        // Winit's view implements mouseMoved: and turns it into CursorMoved. AppKit also
-        // delivers ordinary mouse moves when that view has focus, so duplicates can occur.
-        let options = NSTrackingAreaOptions::MouseMoved
-            | NSTrackingAreaOptions::ActiveInKeyWindow
-            | NSTrackingAreaOptions::InVisibleRect;
-        // SAFETY: The attached parent is winit's live NSView on the main thread. It handles
-        // the tracking area's mouseMoved: selector, and no user info is passed.
-        let tracking = unsafe {
-            NSTrackingArea::initWithRect_options_owner_userInfo(
-                NSTrackingArea::alloc(),
-                parent.bounds(),
-                options,
-                Some(&parent),
-                None,
-            )
-        };
-        parent.addTrackingArea(&tracking);
-        Some(Self {
-            observer,
-            parent: Weak::new(&*parent),
-            tracking,
-        })
+        Some(observer)
     }
 }
 
 impl Drop for InputWatch {
     fn drop(&mut self) {
         self.observer.invalidate();
-        if let Some(parent) = self.parent.load() {
-            parent.removeTrackingArea(&self.tracking);
+        if let (Some(parent), Some(tracking)) = (self.parent.load(), &self.tracking) {
+            parent.removeTrackingArea(tracking);
         }
     }
 }

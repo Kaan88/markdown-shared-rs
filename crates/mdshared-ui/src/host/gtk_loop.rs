@@ -1,4 +1,5 @@
-//! Wait for X11 host work on GTK's main context. The host still owns event handling and deadlines.
+//! Wait for host work on GTK's main context: the X11 host of `run_gtk`, and the host on either
+//! window system of `run_gtk_native`. The host still owns event handling and deadlines.
 //! Deliberately outside this loop are WebKit views and their native window placement.
 
 use std::ffi::OsStr;
@@ -29,6 +30,15 @@ pub(super) fn init() -> Result<(), glib::BoolError> {
         return Err(glib::bool_error!("GTK needs an X11 display for the host"));
     }
     Ok(())
+}
+
+/// GTK on whichever window system GDK picks (`GDK_BACKEND`, else Wayland where there is one),
+/// for [`run_gtk_native`](super::run::run_gtk_native). Only the thread is checked.
+pub(super) fn init_native() -> Result<(), glib::BoolError> {
+    if gtk::is_initialized() && !gtk::is_initialized_main_thread() {
+        return Err(glib::bool_error!("GTK was initialized on another thread"));
+    }
+    gtk::init()
 }
 
 fn allows_x11(backends: Option<&OsStr>) -> bool {

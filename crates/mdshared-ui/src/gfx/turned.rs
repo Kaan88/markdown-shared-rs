@@ -89,10 +89,12 @@ impl Painter<'_> {
         }
         let x0 = (cx * self.scale - side / 2.0).round() as i32 + mask.left + self.origin.0;
         let y0 = (cy * self.scale - side / 2.0).round() as i32 + mask.top + self.origin.1;
+        // A layered painter (feature `layers`) keeps true alpha over a slot: ink as over chrome.
+        let ink_over_chrome = self.ink_over_chrome || self.layered();
         Self::blit_icon_coverage(
             self.bmp,
             self.clip,
-            self.ink_over_chrome,
+            ink_over_chrome,
             (x0, y0),
             (mask.width, &mask.data),
             c,

@@ -1,0 +1,18 @@
+[package]
+name = "layers-webkit"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99.1"
+publish = false
+
+# The example has its own workspace so normal toolkit builds and CI jobs never build
+# WebKitGTK. The application's browser is not a dependency of mdshared-ui. The versions are
+# those wry 0.57.2 (the other WebKitGTK example) already locks.
+[workspace]
+
+[dependencies]
+gtk = "=0.18.2"
+mdshared-ui = { path = "../..", features = ["host-gtk", "layers"] }
+webkit2gtk = { version = "=2.0.2", features = ["v2_38"] }
+winit = { version = "=0.30.13", default-features = false, features = ["rwh_06"] }
+x11rb = { version = "=0.13.2", default-features = false, features = ["image"] }

@@ -175,6 +175,21 @@ fn blend_pixel(d: &mut [u8], px: [f32; 4], cover: f32) {
     }
 }
 
+/// After [`blend_pixel`] in a layered painter ([`Painter::layered`]): the pixel's alpha raised
+/// by what the picture pixel covered of it (`covered`, its alpha times its cover, 0 to 1). A
+/// pixel covered completely is the toolkit's own (255).
+#[cfg(feature = "layers")]
+#[inline]
+fn raise(d: &mut [u8; 4], covered: f32) {
+    // What is kept of the destination no longer changes a byte.
+    const ALL: f32 = 1.0 - 1.0 / 510.0;
+    d[3] = if covered >= ALL && d[3] != crate::frost::MARK {
+        255
+    } else {
+        super::over_alpha(d[3], (covered.clamp(0.0, 1.0) * 256.0 + 0.5) as u32)
+    };
+}
+
 /// A picture squeezed to `w` by `h` device pixels, as straight RGBA with the rounded corners
 /// of `radius` (device px) already folded into alpha: what a [`Picture`](crate::picture) draws
 /// again and again.
@@ -261,6 +276,8 @@ impl Painter<'_> {
             .min((y1 as i64 - y0 as i64) as f32 / 2.0)
             .max(0.0);
         let vis_w = scaled.vis_w;
+        #[cfg(feature = "layers")]
+        let layered = self.layered();
         for r in 0..scaled.rows.cells.len() {
             let y = vy0 + r as i32;
             let o = (y as usize * self.bmp.width as usize + vx0 as usize) * 4;
@@ -269,6 +286,10 @@ impl Painter<'_> {
                 let px = scaled.pixel(r, i);
                 let cover = alpha * corner_cover(vx0 + i as i32, y, (x0, y0, x1, y1), rad);
                 blend_pixel(d, px, cover);
+                #[cfg(feature = "layers")]
+                if layered {
+                    raise(d, px[3].min(1.0) * cover);
+                }
             }
         }
     }
@@ -311,6 +332,8 @@ impl Painter<'_> {
         if x0 >= x1 || y0 >= y1 {
             return;
         }
+        #[cfg(feature = "layers")]
+        let layered = self.layered();
         for y in y0..y1 {
             let sy = (y - dy) as usize;
             let s = (sy * w as usize + (x0 - dx) as usize) * 4;
@@ -323,6 +346,10 @@ impl Painter<'_> {
                 let a = s[3] as f32 / 255.0 * alpha;
                 let px = [s[0] as f32 * a, s[1] as f32 * a, s[2] as f32 * a, a];
                 blend_pixel(d, px, 1.0);
+                #[cfg(feature = "layers")]
+                if layered {
+                    raise(d, a);
+                }
             }
         }
     }

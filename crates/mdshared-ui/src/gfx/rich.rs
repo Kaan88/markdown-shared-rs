@@ -123,9 +123,7 @@ impl Painter<'_> {
         );
         let dx = (x * self.scale).round() + self.origin.0 as f32;
         let dy = (y * self.scale).round() + self.origin.1 as f32;
-        self.gfx
-            .engine
-            .draw_layout_clipped(self.bmp, layout, dx, dy, self.clip);
+        self.lay(layout, dx, dy, None, false);
         size
     }
 
