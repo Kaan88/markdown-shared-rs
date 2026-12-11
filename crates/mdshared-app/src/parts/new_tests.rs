@@ -73,8 +73,8 @@ fn the_wiki_dump_files_its_bullets_into_a_sent_note_and_two_new_notes_one_per_to
     assert_eq!(rows[1].1.file_name, "gardening.md");
     let rust = made(&p, 0);
     assert_eq!(
-        rust.text,
-        "# Rust tooling\n\n- cargo builds\n\n- clippy lints\n- clippy config\n"
+        rust.text, "# Rust tooling\n\n- cargo builds\n- clippy lints\n- clippy config\n",
+        "the tight source list stays one tight list across the two parts"
     );
     assert!(rust.title_added);
     assert_eq!(rust.file_name, "rust-tooling.md");
@@ -311,8 +311,8 @@ fn check_4_parts_with_one_title_share_one_note_in_source_order() {
     assert_eq!(rows, ["rust tooling", "Food"], "rows in source order");
     let rust = made(&p, 0);
     assert_eq!(
-        rust.text,
-        "# rust tooling\n\n- cargo builds\n\n- clippy lints\n\n- roses in spring\n"
+        rust.text, "# rust tooling\n\n- cargo builds\n- clippy lints\n- roses in spring\n",
+        "three parts of one tight source list come out as one tight list"
     );
     assert_eq!(
         p.parts().iter().map(Part::new_note).collect::<Vec<_>>(),
@@ -419,6 +419,154 @@ fn check_7_a_first_part_that_starts_with_a_level_one_heading_is_its_own_title() 
     assert_eq!(edit.text, "# Rust \\*tools\\*\r\n\r\nclippy\r\n");
 }
 
+/// Check 7's tight join, the owner's case: items that were one tight list in the source
+/// are written with no blank line between their parts, whether the seam was adjacent in
+/// the source or another part's items were filed in between.
+#[test]
+fn check_7_items_of_one_tight_source_list_join_without_a_blank_line() {
+    let src = "# dump\n\n- alpha\n- beta\n- gamma\n- delta\n- epsilon\n- zeta\n";
+    let p = plan_new(
+        note(src),
+        &[],
+        &[],
+        &[
+            fresh(3, 3, "One"), // alpha
+            fresh(8, 8, "One"), // zeta: the lines between go elsewhere or stay
+            fresh(4, 5, "Two"), // beta, gamma
+            fresh(6, 6, "Two"), // delta, adjacent to gamma in the source
+        ],
+    );
+    // The seam is not adjacent (beta is filed between alpha and zeta): the list around it
+    // is tight and nothing is blank, so the two parts come out as one list.
+    assert_eq!(made(&p, 0).text, "# One\n\n- alpha\n- zeta\n");
+    // gamma and delta were adjacent items: the join copies the source's own adjacency.
+    assert_eq!(made(&p, 1).text, "# Two\n\n- beta\n- gamma\n- delta\n");
+}
+
+/// Check 7's guard: a blank line in the source's list stays a blank line in the note,
+/// whether it sat on the seam or inside one of the parts.
+#[test]
+fn check_7_a_blank_in_the_source_s_list_keeps_the_blank_line() {
+    // A blank directly before the later part's first line was a blank between two items
+    // of the source's list, which is what makes a list loose.
+    let src = "# dump\n\n- alpha\n\n- beta\n- gamma\n";
+    let p = plan_new(
+        note(src),
+        &[],
+        &[],
+        &[fresh(3, 3, "One"), fresh(5, 6, "One")],
+    );
+    assert_eq!(made(&p, 0).text, "# One\n\n- alpha\n\n- beta\n- gamma\n");
+    // A blank inside the first part: its own list is loose, whatever the seam looks like.
+    let src = "# dump\n\n- alpha\n\n- beta\n- gamma\n- delta\n";
+    let p = plan_new(
+        note(src),
+        &[],
+        &[],
+        &[fresh(3, 5, "One"), fresh(7, 7, "One")],
+    );
+    assert_eq!(made(&p, 0).text, "# One\n\n- alpha\n\n- beta\n\n- delta\n");
+}
+
+/// Check 7's kind rule: a seam between two different lists keeps the blank line, so the
+/// note never reads as one list what the source held as two.
+#[test]
+fn check_7_two_different_lists_at_the_seam_keep_the_blank_line() {
+    // A bullet, then an ordered item: different kinds.
+    let src = "# dump\n\n- alpha\n1. beta\n";
+    let p = plan_new(
+        note(src),
+        &[],
+        &[],
+        &[fresh(3, 3, "One"), fresh(4, 4, "One")],
+    );
+    assert_eq!(made(&p, 0).text, "# One\n\n- alpha\n\n1. beta\n");
+    // Two bullets of different markers are two lists too.
+    let src = "# dump\n\n- alpha\n* beta\n";
+    let p = plan_new(
+        note(src),
+        &[],
+        &[],
+        &[fresh(3, 3, "One"), fresh(4, 4, "One")],
+    );
+    assert_eq!(made(&p, 0).text, "# One\n\n- alpha\n\n* beta\n");
+}
+
+/// Check 7's level rule: a nested item at the seam is a different column, so the join is
+/// refused and the blank line stays.
+#[test]
+fn check_7_a_nested_item_at_the_seam_keeps_the_blank_line() {
+    let src = "# dump\n\n- alpha\n  - inner\n- beta\n";
+    let p = plan_new(
+        note(src),
+        &[],
+        &[],
+        &[fresh(3, 4, "One"), fresh(5, 5, "One")],
+    );
+    assert_eq!(made(&p, 0).text, "# One\n\n- alpha\n  - inner\n\n- beta\n");
+}
+
+/// Check 7's item rule: a part that ends in a paragraph is no list item, so the blank
+/// line between it and a list part stays.
+#[test]
+fn check_7_a_part_that_is_a_paragraph_then_a_list_item_keeps_the_blank_line() {
+    let src = "# dump\n\nintro\n- alpha\n- beta\n";
+    let p = plan_new(
+        note(src),
+        &[],
+        &[],
+        &[fresh(3, 3, "One"), fresh(4, 5, "One")],
+    );
+    assert_eq!(made(&p, 0).text, "# One\n\nintro\n\n- alpha\n- beta\n");
+}
+
+/// Check 7 with CRLF parts: a tight join takes the source's own line break, once.
+#[test]
+fn check_7_crlf_parts_join_tight_with_the_source_s_own_breaks() {
+    let src = "# dump\r\n\r\n- alpha\r\n- beta\r\n- gamma\r\n";
+    let p = plan_new(
+        note(src),
+        &[],
+        &[],
+        &[fresh(3, 3, "One"), fresh(5, 5, "One")],
+    );
+    assert_eq!(made(&p, 0).text, "# One\r\n\r\n- alpha\r\n- gamma\r\n");
+}
+
+/// Check 8 on a tight join: the composed text is proved whole, one changed byte fails it,
+/// and the blank line the join left out fails it too.
+#[test]
+fn check_8_the_proof_refuses_a_changed_byte_and_a_regained_blank_in_a_tight_join() {
+    let src = "# dump\n\n- alpha\n- beta\n- gamma\n";
+    let p = plan_new(
+        note(src),
+        &[],
+        &[],
+        &[fresh(3, 3, "One"), fresh(5, 5, "One")],
+    );
+    let edit = made(&p, 0);
+    assert_eq!(edit.text, "# One\n\n- alpha\n- gamma\n");
+    assert_eq!(p.prove_new_note(0, &edit.file_name, &edit.text), Ok(()));
+    let bytes = edit.text.as_bytes();
+    for i in 0..bytes.len() {
+        let mut changed = bytes.to_vec();
+        changed[i] ^= 0x01;
+        let Ok(changed) = String::from_utf8(changed) else {
+            continue;
+        };
+        assert_eq!(
+            p.prove_new_note(0, &edit.file_name, &changed),
+            Err(ProofError::DifferentText),
+            "byte {i}"
+        );
+    }
+    let loose = edit.text.replace("- alpha\n- gamma", "- alpha\n\n- gamma");
+    assert_eq!(
+        p.prove_new_note(0, &edit.file_name, &loose),
+        Err(ProofError::DifferentText)
+    );
+}
+
 #[test]
 fn check_8_the_proof_fails_on_any_changed_byte_a_foreign_title_or_another_name() {
     let p = the_wiki_dump();
@@ -442,7 +590,9 @@ fn check_8_the_proof_fails_on_any_changed_byte_a_foreign_title_or_another_name()
         edit.text.replace("# Rust tooling\n\n", ""),
         format!("{}x", edit.text),
         edit.text.trim_end().to_owned(),
-        edit.text.replace("\n\n- clippy", "\n- clippy"),
+        // The tight join must not gain its blank line back either.
+        edit.text
+            .replace("- cargo builds\n- clippy", "- cargo builds\n\n- clippy"),
     ] {
         assert!(
             p.prove_new_note(0, &edit.file_name, &wrong).is_err(),
@@ -503,7 +653,8 @@ fn a_note_that_failed_keeps_its_lines_and_receipts_are_checked_against_their_row
     assert_eq!(p.new_notes().count(), 1);
     assert_eq!(
         made(&p, 0).text,
-        "# Rust tooling\n\n- cargo builds\n\n- clippy lints\n- clippy config\n\n- roses in spring\n"
+        "# Rust tooling\n\n- cargo builds\n- clippy lints\n- clippy config\n- roses in spring\n",
+        "the merged row's three parts are one tight list"
     );
     assert_eq!(p.compose_new_note(1), Err(ProofError::UnknownNote));
     assert_eq!(p.rename_new_note(1, "x"), Err(TitleFault::UnknownRow));
