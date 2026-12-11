@@ -119,9 +119,12 @@ Each ink's goal is capped at its contrast against the opaque `popup`. With black
 `popup = #505050` and a white highlight, the solid fill gives about 2.60:1. Over white
 content the menu accepts the requested tint of 0.40. Over black it needs full tint to reach
 the capped goal. Custom hover colours can be blended at less than the usual 0.62 when they
-would reduce an ink's contrast even at full tint. If the blend would be zero, two
-adjacent contrasting strokes mark the selected row. A current row keeps one fitted fill
-as the pointer or keyboard highlight moves on or off it.
+would reduce an ink's contrast even at full tint. The selection gets two contrasting
+strokes when the highlight's rounded blend at the row's centre differs from the blurred
+fill there by less than 1.10:1. The strokes stay inside the row. A one-device-pixel row
+gets whichever of black and white contrasts more. In a folder picker the mark follows the
+keyboard selection, and the pointer still uses its weaker hover fill. A current row keeps
+one fitted fill as the pointer or keyboard highlight moves on or off it.
 
 Enabled shortcut and secondary text can move from `faint` and `muted` toward `text` in
 sixteenths. A fallback keeps the original role's capped contrast, even when the ink changes.
@@ -232,6 +235,15 @@ and runs none of this, and a closed menu's copy goes with the menu.
 - Sheet: `cargo test --release -p mdshared-ui frosted_menus_sheet -- --ignored` writes
   `target/specimen/menu-frosted.png` and `menu-frosted-150.png`. Looked at by the agent that
   wrote it; not seen by a person.
+- Round four checked the selection mark against a nonzero blend that rounds to the same
+  colour, a mark in short and narrow rows at both scales, and a folder picker with separate
+  pointer and keyboard rows. Each regression test failed with the previous behaviour.
+- Round four ran 123 headless sheet and specimen tests on Windows. Against `d0857afa`,
+  653 of 661 PNGs were byte-identical. The two adaptive tint sheets, two row sheets and two
+  joined strip sheets changed only at frosted selection marks. The two menu sheets also
+  changed where a submenu blurs its marked parent. Glass-off and high-contrast comparison
+  panels were pixel-identical. The round-four sheets were compared by pixels and have not
+  been seen by a person.
 - Run on Windows only. Not run on Linux or macOS; nothing in it is platform code.
 - Not done: a frosted card for other popups (flyouts, the palette, tooltips, dialogs, the
   title-row search, which share `menu::draw_card` and stay opaque); noise over the tint. A

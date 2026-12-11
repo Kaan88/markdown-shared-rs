@@ -61,7 +61,7 @@
 //! [`HINT_CONTRAST`]. Danger labels and icons are fitted with their actual error ink. Each goal
 //! is capped at the role's contrast against the opaque `popup`. The same goals apply through
 //! the row highlight, including during fades. A current row gets one highlight, and two
-//! contrasting strokes mark the selected row when the highlight fill would have zero alpha.
+//! contrasting strokes mark the selected row when the highlight barely changes its fill.
 //! Shortcut and secondary text can move toward `text` ([`Glass::held_ink`]). Shortcut pills
 //! are fitted against their own solid fill. Disabled text and caller-supplied colors keep their
 //! own inks. Large captures and a glass held for any content use the any-content tint.
@@ -541,15 +541,32 @@ fn union(a: Rect, b: Rect) -> Rect {
     )
 }
 
-/// Marks a selected row when the fitted fill is clear. The adjacent black and white
-/// strokes contrast with each other regardless of the glass underneath them.
-pub(super) fn draw_row_cue(p: &mut Painter, row: Rect) {
-    let px = p.px();
-    let x = row.x + 6.0;
-    let w = row.w - 12.0;
-    let y = row.bottom() - 3.0 * px;
-    p.fill(Rect::new(x, y, w, px), [0; 3]);
-    p.fill(Rect::new(x, y + px, w, px), [255; 3]);
+/// Marks the selected row with two contrasting strokes. A one-device-pixel row gets
+/// whichever of black or white contrasts more with its fill.
+fn draw_row_cue(p: &mut Painter, row: Rect, fill: Rgb) {
+    let (x0, y0, x1, y1) = p.dev_rect(row);
+    let (w, h) = (x1.saturating_sub(x0), y1.saturating_sub(y0));
+    if w <= 0 || h <= 0 {
+        return;
+    }
+    let margin = ((6.0 * p.scale).round() as i32).clamp(0, w / 4);
+    let (left, right) = (x0 + margin, x1 - margin);
+    let y = y1 - h.min(3);
+    let old = p.clip_to_dev(x0, y0, x1, y1);
+    let (black, white) = ([0; 3], [255; 3]);
+    if h >= 2 {
+        p.fill_dev(left, y, right, y + 1, black, 1.0);
+        p.fill_dev(left, y + 1, right, y + 2, white, 1.0);
+    } else {
+        let contrast = crate::cover::contrast;
+        let ink = if contrast(fill, white) >= contrast(fill, black) {
+            white
+        } else {
+            black
+        };
+        p.fill_dev(left, y, right, y + 1, ink, 1.0);
+    }
+    p.restore(old);
 }
 
 impl<T: Clone> Menu<T> {
@@ -688,6 +705,28 @@ impl<T: Clone> Menu<T> {
             .fitted
             .as_ref()
             .map_or(1.0, |f| f.fit.lit_alpha as f32 / 256.0)
+    }
+
+    /// Marks a selected row if its rounded highlight blend changes the fill at the row's
+    /// centre by less than 1.10:1. The kept copy supplies the unlit pixel even when damage
+    /// clips the centre out of this draw.
+    pub(super) fn draw_glass_row_cue(&self, p: &mut Painter, row: Rect, hover: Rgb, alpha: f32) {
+        let Some(copy) = self.held_glass() else {
+            return;
+        };
+        let (x0, y0, x1, y1) = p.dev_rect(row);
+        let (bx0, by0, bx1, by1) = copy.dev_rect();
+        let (x0, y0, x1, y1) = (x0.max(bx0), y0.max(by0), x1.min(bx1), y1.min(by1));
+        if x0 >= x1 || y0 >= y1 {
+            return;
+        }
+        let Some(fill) = copy.color_dev(x0.midpoint(x1), y0.midpoint(y1)) else {
+            return;
+        };
+        let lit = lit_over(fill, hover, (alpha * 256.0) as u32);
+        if crate::cover::contrast(fill, lit) < 1.10 {
+            draw_row_cue(p, row, lit);
+        }
     }
 
     /// Tells this frosted submenu what the menus under it have drawn near it, now that they

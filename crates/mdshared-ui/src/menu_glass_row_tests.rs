@@ -88,6 +88,86 @@ fn the_keyboard_selection_is_visible_when_the_highlight_fill_has_zero_alpha() {
 }
 
 #[test]
+fn a_nonzero_highlight_that_rounds_to_the_fill_still_marks_the_selected_row() {
+    let pal = Palette {
+        text: [0; 3],
+        muted: [0; 3],
+        faint: [0; 3],
+        accent: [0x84; 3],
+        popup: [0x50; 3],
+        hover: [0x70; 3],
+        ..LIGHT
+    };
+    let mut menu = rows(vec![Item::new(1, "").into(); 2], Some(Glass::DEFAULT));
+    let idle = frame(1.0, pal.popup, |p| menu.draw_in(p, &pal, AREA));
+    menu.step(true);
+    let first = frame(1.0, pal.popup, |p| menu.draw_in(p, &pal, AREA));
+    let a = menu.row_rect(0);
+    assert_eq!(menu.lit_alpha(), 7.0 / 256.0);
+    assert_eq!(at(&first, 1.0, a.cx(), a.cy()), pal.popup);
+    menu.step(true);
+    let second = frame(1.0, pal.popup, |p| menu.draw_in(p, &pal, AREA));
+    let b = menu.row_rect(1);
+    let cue_y = |row: Rect| row.bottom() - 2.0;
+    assert_ne!(
+        at(&first, 1.0, a.cx(), cue_y(a)),
+        at(&idle, 1.0, a.cx(), cue_y(a))
+    );
+    assert_eq!(
+        at(&second, 1.0, a.cx(), cue_y(a)),
+        at(&idle, 1.0, a.cx(), cue_y(a))
+    );
+    assert_ne!(
+        at(&second, 1.0, b.cx(), cue_y(b)),
+        at(&idle, 1.0, b.cx(), cue_y(b))
+    );
+}
+
+#[test]
+fn the_mark_uses_the_captured_color_when_it_matches_the_hover_ink() {
+    let pal = LIGHT;
+    let mut menu = rows(vec![Item::new(1, "").into()], Some(Glass::new(0.0, 0.0)));
+    let idle = frame(1.0, pal.hover, |p| menu.draw_in(p, &pal, AREA));
+    menu.step(true);
+    let lit = frame(1.0, pal.hover, |p| menu.draw_in(p, &pal, AREA));
+    let row = menu.row_rect(0);
+    assert_eq!(menu.glass_tint(), Some(0.0));
+    assert!(menu.lit_alpha() > 0.5);
+    assert_eq!(at(&lit, 1.0, row.cx(), row.cy()), pal.hover);
+    let y = row.bottom() - 2.0;
+    assert_ne!(at(&idle, 1.0, row.cx(), y), at(&lit, 1.0, row.cx(), y));
+}
+
+#[test]
+fn the_selection_mark_fits_short_and_narrow_rows_without_touching_other_pixels() {
+    for scale in [1.0, 1.5] {
+        for (w, h) in [(50.0, 1.0), (12.0, 16.0), (1.0, 1.0)] {
+            let row = Rect::new(24.0, 24.0, w, h);
+            let mut bounds = (0, 0, 0, 0);
+            let surface = [0x50; 3];
+            let bmp = frame(scale, surface, |p| {
+                bounds = p.dev_rect(row);
+                draw_row_cue(p, row, surface);
+            });
+            let (x0, y0, x1, y1) = bounds;
+            let mut seen = 0;
+            for (i, pixel) in bmp.pixels.as_chunks::<4>().0.iter().enumerate() {
+                if pixel == &[surface[2], surface[1], surface[0], 255] {
+                    continue;
+                }
+                let (x, y) = ((i as u32 % bmp.width) as i32, (i as u32 / bmp.width) as i32);
+                assert!(
+                    (x0..x1).contains(&x) && (y0..y1).contains(&y),
+                    "{w}×{h} at {scale}: ({x}, {y})"
+                );
+                seen += 1;
+            }
+            assert!(seen > 0, "visible mark in {w}×{h} at {scale}");
+        }
+    }
+}
+
+#[test]
 fn secondary_text_with_a_stronger_opaque_ink_keeps_its_own_floor() {
     let pal = Palette {
         text: [80; 3],

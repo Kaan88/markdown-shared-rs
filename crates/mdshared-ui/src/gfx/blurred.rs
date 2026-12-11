@@ -145,6 +145,16 @@ impl Blurred {
         let o = ((y - self.y0) as usize * self.w as usize + (x0 - self.x0) as usize) * 4;
         &self.pixels[o..o + (x1 - x0) as usize * 4]
     }
+
+    /// The colour already laid down by the copy at a device pixel inside it.
+    pub(crate) fn color_dev(&self, x: i32, y: i32) -> Option<Rgb> {
+        let (x0, y0, x1, y1) = self.dev_rect();
+        if !(x0..x1).contains(&x) || !(y0..y1).contains(&y) {
+            return None;
+        }
+        let pixel = self.row(y, x, x + 1);
+        Some([pixel[2], pixel[1], pixel[0]])
+    }
 }
 
 /// The device rectangle cut to the bitmap; `None` when nothing is left.

@@ -1120,14 +1120,11 @@ impl<T: Clone> Menu<T> {
             let r = self.rows[i];
             if let Some(picker) = &self.picker {
                 if r.y < body.bottom() && r.bottom() > body.y && body.h > 0.0 {
-                    if self.hover == Some(i) || picker.pointer == Some(i) {
-                        if lit_alpha == 0.0 {
-                            glass::draw_row_cue(p, r);
-                        } else if self.hover == Some(i) {
-                            p.rbox_a(r, look.hover_radius, pal.hover, lit_alpha);
-                        } else {
-                            p.rbox_a(r, look.hover_radius, pal.hover, 0.5 * lit_alpha);
-                        }
+                    if self.hover == Some(i) {
+                        p.rbox_a(r, look.hover_radius, pal.hover, lit_alpha);
+                        self.draw_glass_row_cue(p, r, pal.hover, lit_alpha);
+                    } else if picker.pointer == Some(i) {
+                        p.rbox_a(r, look.hover_radius, pal.hover, 0.5 * lit_alpha);
                     }
                     picker.draw_row(p, pal, i, r, look.text);
                 }
@@ -1145,7 +1142,8 @@ impl<T: Clone> Menu<T> {
             let lit = self.hover == Some(i) && item.enabled;
             let strong = lit && self.high_contrast;
             let current_on_glass = glass && self.is_current(i);
-            match self.fade.as_ref().and_then(|f| f.get(i).copied()) {
+            let fade = self.fade.as_ref().and_then(|f| f.get(i).copied());
+            match fade {
                 // The current row draws its own highlight for the whole hover transition.
                 _ if current_on_glass => {}
                 // Under high contrast the highlight is at once, as the system's.
@@ -1170,8 +1168,13 @@ impl<T: Clone> Menu<T> {
                 }
             }
             self.draw_current(p, pal, i, r, current_on_glass);
-            if lit && lit_alpha == 0.0 {
-                glass::draw_row_cue(p, r);
+            if glass && lit {
+                let alpha = if current_on_glass {
+                    lit_alpha
+                } else {
+                    fade.unwrap_or(1.0).min(1.0) * lit_alpha
+                };
+                self.draw_glass_row_cue(p, r, pal.hover, alpha);
             }
             if self.draw_rich(p, pal, i, r, strong) {
                 continue;
