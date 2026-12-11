@@ -1,0 +1,234 @@
+//! The times of a library's notes: when each file last changed, when it was made, and when an app
+//! of the family last opened it. They are what the library is sorted by ([`super::order`]) and
+//! what a pane writes beside a note inside a group, "2 h" or "3 d" ([`Times::age`]).
+//!
+//! [`Times::read`] takes them all at once, one look at the disk per note and one read of the
+//! opened log, when the library itself is read; after that a pane asks [`Times`] every frame and
+//! the disk nothing. Who keeps them current is the app: [`Times::refresh`] after it saves a note,
+//! [`Times::opened`] beside [`record_open`] when it opens one.
+//!
+//! **Last opened** is kept in the library folder, in [`OPENED_FILE`] beside the group files, so
+//! every app of the family that shows the library writes the same log and it travels with the
+//! folder as the groups do. Its lines are `opened=<seconds since 1970> <path>`, newest first, at
+//! most [`OPENED_MAX`] of them; a path inside the library folder is written relative to it, with
+//! forward slashes, as a note's link is. It is not a `.md` file, so no reader of the library takes
+//! it for a group (mdedit 1.7.1 and mdview 1.3.0 included), and [`super::Library::changed`] does
+//! not see it change.
+//!
+//! **Created** is the file system's creation time. Windows keeps one, and mdedit's saves keep it
+//! (they replace the file with `ReplaceFileW`). macOS keeps one, but a save that renames a new
+//! file over the old one, as mdedit's does there and on Linux, gives the note a new one, so it
+//! reads as the last such save. Where the system keeps none at all (a Linux file system or kernel
+//! without a birth time), it is the last change.
+//!
+//! Deliberately not here: a watch of the notes (the app's `dirwatch` or `watch` says when to
+//! [`Times::refresh`]), a clock (every "now" is the caller's), and the words of a sort menu.
+
+use super::Library;
+use super::tree::{lexical, link_path};
+use crate::{files, fmt, paths, settings};
+use std::collections::HashMap;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+/// The log of opens, in the library folder beside the group files.
+pub const OPENED_FILE: &str = "opened.ini";
+
+/// The most notes the log of opens remembers; an open past this many pushes the oldest out, and
+/// that note sorts as never opened.
+pub const OPENED_MAX: usize = 1_000;
+
+/// The log is read at most this far; a larger one (not written by this module) is read as empty
+/// and is written small again at the next open.
+const OPENED_BYTES: usize = 256 * 1024;
+
+/// The section header of the log.
+const SECTION: &str = "opened";
+
+/// The key of each line of the log.
+const KEY: &str = "opened";
+
+/// The three times of one note. Each is `None` when it is not known: a note that is not on disk
+/// has no change or creation time, and one no app has opened since the log began has no opened
+/// time.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FileTimes {
+    /// The file's last change.
+    pub changed: Option<SystemTime>,
+    /// When the file was made, or its last change where the system keeps no creation time (see
+    /// the module's notes).
+    pub created: Option<SystemTime>,
+    /// When an app of the family last opened it, from [`OPENED_FILE`].
+    pub opened: Option<SystemTime>,
+}
+
+/// The times of every note of a library, taken once ([`Times::read`]). Asked by the note's path
+/// as the library lists it ([`super::Entry::path`], a pane row's `Kind::Note` path), so a pane's
+/// question is one hash look-up.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Times {
+    notes: HashMap<PathBuf, FileTimes>,
+}
+
+impl Times {
+    /// The times of every note of `library`: one look at the disk per note (a note listed twice is
+    /// looked at once) and one read of the library folder's [`OPENED_FILE`]. A note that cannot
+    /// be looked at has no change or creation time; a log that is not there, cannot be read or is
+    /// not one gives no opened times. Called where the library is read, so it is never on the
+    /// launch path and never in a frame.
+    pub fn read(library: &Library) -> Times {
+        let log = read_log(&library.dir);
+        let opened: HashMap<String, SystemTime> = log
+            .iter()
+            .map(|(when, path)| (norm(&super::resolve(path, &library.dir)), *when))
+            .rev() // The newest line of a note wins: it is first in the file.
+            .collect();
+        let mut notes = HashMap::new();
+        for (_, entry) in library.entries() {
+            notes.entry(entry.path.clone()).or_insert_with(|| {
+                let mut times = disk_times(&entry.path);
+                times.opened = opened.get(&norm(&entry.path)).copied();
+                times
+            });
+        }
+        Times { notes }
+    }
+
+    /// Times made up by a test, with no disk.
+    #[cfg(test)]
+    pub(super) fn of(notes: impl IntoIterator<Item = (PathBuf, FileTimes)>) -> Times {
+        Times {
+            notes: notes.into_iter().collect(),
+        }
+    }
+
+    /// The times of the note at `note`, as the library lists it; `None` for a path the library
+    /// did not list when the times were read.
+    pub fn get(&self, note: &Path) -> Option<FileTimes> {
+        self.notes.get(note).copied()
+    }
+
+    /// How long ago the note at `note` last changed, as [`fmt::age`] writes it ("2 h", "3 d"), at
+    /// the moment `now`: what a pane draws beside a note inside a group (D-307 in mdedit). `None`
+    /// when the note is not on disk or was not listed. No disk is read, so it can be asked for
+    /// every row of every frame.
+    pub fn age(&self, note: &Path, now: SystemTime) -> Option<String> {
+        let changed = self.get(note)?.changed?;
+        let secs = now.duration_since(changed).map_or(0, |d| d.as_secs());
+        Some(fmt::age(secs))
+    }
+
+    /// Looks at the note at `note` on disk again, after the app saved it, and keeps its opened
+    /// time: every listing of that file is updated (the paths may be spelled differently). A path
+    /// the library does not list is left out, so a file saved elsewhere costs nothing.
+    pub fn refresh(&mut self, note: &Path) {
+        let mut fresh = None;
+        for (path, times) in &mut self.notes {
+            if super::tree::same_note(path, note) {
+                let disk = *fresh.get_or_insert_with(|| disk_times(path));
+                times.changed = disk.changed;
+                times.created = disk.created;
+            }
+        }
+    }
+
+    /// Notes in these times that the note at `note` was opened at `when`, beside
+    /// [`record_open`], which writes it down: the times taken before then do not have to be read
+    /// again for the "last opened" sort to show it.
+    pub fn opened(&mut self, note: &Path, when: SystemTime) {
+        for (path, times) in &mut self.notes {
+            if super::tree::same_note(path, note) {
+                times.opened = Some(when);
+            }
+        }
+    }
+}
+
+/// Writes down that the note at `note` was opened at `when`, in the log of the library folder
+/// `dir` ([`OPENED_FILE`]): its line goes to the top, an older line of the same note goes, and the
+/// log keeps the [`OPENED_MAX`] newest. Pass the note's path as the library lists it (the entry
+/// [`super::tree::listing`] finds for the file the app opened), and only for a note the library
+/// lists, so the log holds nothing else. The log is read and written whole, through a temporary
+/// file and a rename ([`settings::write_atomic`]), so two apps writing at once lose at most the
+/// other's one line and never the file. A `when` before 1970 is written as 1970.
+pub fn record_open(dir: &Path, note: &Path, when: SystemTime) -> io::Result<()> {
+    let written = written(&link_path(dir, note));
+    let key = norm(&super::resolve(&written, dir));
+    let mut log = read_log(dir);
+    log.retain(|(_, path)| norm(&super::resolve(path, dir)) != key);
+    log.insert(0, (when, written));
+    log.truncate(OPENED_MAX);
+    settings::write_atomic(&dir.join(OPENED_FILE), &log_text(&log))
+}
+
+/// The change and creation times of one file on disk, none when it cannot be looked at.
+fn disk_times(path: &Path) -> FileTimes {
+    match std::fs::metadata(path) {
+        Ok(m) => {
+            let changed = m.modified().ok();
+            FileTimes {
+                changed,
+                created: m.created().ok().or(changed),
+                opened: None,
+            }
+        }
+        Err(_) => FileTimes::default(),
+    }
+}
+
+/// A path as the log writes it: forward slashes, as a note's link is written.
+fn written(path: &Path) -> String {
+    path.to_string_lossy().replace('\\', "/")
+}
+
+/// A path as the log and the library compare it: `.` and `..` folded away, one separator, and the
+/// platform's idea of case.
+fn norm(path: &Path) -> String {
+    let text = lexical(path).to_string_lossy().replace('\\', "/");
+    if paths::NAMES_IGNORE_CASE {
+        text.to_lowercase()
+    } else {
+        text
+    }
+}
+
+/// The lines of the log of `dir`, in the order written (newest first): when, and the path as
+/// written. Nothing when there is no log, it cannot be read, or it is larger than any this module
+/// writes. A line that is not one is left out.
+fn read_log(dir: &Path) -> Vec<(SystemTime, String)> {
+    let Ok(loaded) = files::read_stable(&dir.join(OPENED_FILE), OPENED_BYTES) else {
+        return Vec::new();
+    };
+    let text = files::decode(&loaded.bytes).0.into_owned();
+    parse_log(&text)
+}
+
+/// The lines of a log's text: `opened=<seconds> <path>`, with the path escaped as a settings value
+/// is. A line with no number, no path, or a number no clock can hold is not one.
+fn parse_log(text: &str) -> Vec<(SystemTime, String)> {
+    settings::pairs(text)
+        .filter(|(key, _)| *key == KEY)
+        .filter_map(|(_, value)| {
+            let (secs, path) = value.trim_start().split_once(' ')?;
+            let when = UNIX_EPOCH.checked_add(Duration::from_secs(secs.parse().ok()?))?;
+            let path = settings::unescape(path);
+            (!path.trim().is_empty()).then_some((when, path))
+        })
+        .take(OPENED_MAX)
+        .collect()
+}
+
+/// The text of a log.
+fn log_text(log: &[(SystemTime, String)]) -> String {
+    let mut out = settings::Writer::new(SECTION);
+    for (when, path) in log {
+        let secs = when.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        out.line(KEY, &format!("{secs} {}", settings::escape(path)));
+    }
+    out.finish()
+}
+
+#[cfg(test)]
+#[path = "times_tests.rs"]
+mod tests;
