@@ -150,3 +150,41 @@ fn a_library_entry_that_cannot_be_read_makes_the_listing_incomplete() {
     assert!(gone.complete, "a name gone since lists nothing");
     assert_eq!(gone.entries.len(), 1);
 }
+
+/// Finding 2: a destination not passed as failed held its original when it was read and was
+/// gone a moment later (a sync client took it away). Each destination is read once and that
+/// read is compared with what the run wrote, so the outcome is refused, naming it: two reads
+/// with a test each passed it, the original at the first and nothing at the second.
+#[test]
+fn a_destination_is_judged_on_one_read_against_what_the_run_wrote() {
+    let m = Making::new();
+    let (path, mut record) = m.start();
+    m.make(&path, &mut record, 0);
+    m.make(&path, &mut record, 1);
+    // The destination still holds its original: the application says it wrote it.
+    let food = m.dest.file.path.clone();
+    let reads = std::rc::Rc::new(std::cell::Cell::new(0));
+    let seen = reads.clone();
+    let watched = food.clone();
+    BEFORE_DIGEST.with(|hook| {
+        *hook.borrow_mut() = Some(Box::new(move |read: &Path| {
+            if same_path(read, &watched) {
+                seen.set(seen.get() + 1);
+                if seen.get() == 2 {
+                    let _ = std::fs::remove_file(&watched);
+                }
+            }
+        }));
+    });
+    let saved = record.save_parts_outcome(&path, &m.library, &m.source.after, &[]);
+    BEFORE_DIGEST.with(|hook| hook.borrow_mut().take());
+    let err = saved.unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::InvalidData, "{err}");
+    assert!(err.to_string().contains("food.md"), "{err}");
+    assert_eq!(reads.get(), 1, "one read of the destination");
+    assert!(
+        load(&path, &m.library).unwrap().originals[0]
+            .written
+            .is_empty()
+    );
+}

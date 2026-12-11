@@ -1396,9 +1396,6 @@ impl Record {
         // application said it wrote: it must hold what the run wrote, and its original is a
         // change too (review of toolkit #369, finding 6).
         let confirmed = !source.written.is_empty();
-        let holds = |path: &Path, digest: &str| {
-            digest_of(path).is_some_and(|d| d.eq_ignore_ascii_case(digest))
-        };
         let mut changed: Vec<PathBuf> = notes
             .iter()
             .filter(|note| match digest_of(&note.path) {
@@ -1410,11 +1407,7 @@ impl Record {
             })
             .map(|note| note.path.clone())
             .collect();
-        changed.extend(
-            made::made_notes(self)
-                .filter(|note| !holds(&note.path, &note.sha256))
-                .map(|note| note.path.clone()),
-        );
+        changed.extend(made::made_notes_changed(self));
         changed
     }
 
@@ -1485,26 +1478,21 @@ impl Record {
         // Each receipt checked again, just before the source is cut: a note another program
         // (a sync client) replaced since this run wrote it may no longer hold the lines, and
         // the source would then be the only place left that has them (review of mdedit #51,
-        // finding 6).
-        let mut changed: Vec<PathBuf> = self
-            .parts_receipts_changed()
-            .into_iter()
-            .filter(|path| !failed(path))
+        // finding 6). A destination not among the failed ones is a success the application
+        // confirms: it must hold what the run wrote, its original included as a change (one
+        // written and then put back by a sync client; review of toolkit #369, finding 6). Each
+        // is read once and that one read is compared with what the run wrote: two reads with a
+        // test each could pass a file that held its original at the first and nothing at the
+        // second (review of toolkit #371, finding 2).
+        let mut changed: Vec<PathBuf> = notes
+            .iter()
+            .filter(|note| !failed(&note.path))
+            .filter(|note| {
+                !digest_of(&note.path).is_some_and(|d| d.eq_ignore_ascii_case(&note.written))
+            })
+            .map(|note| note.path.clone())
             .collect();
-        // A destination not among the failed ones is a success the application confirms: it
-        // must hold what the run wrote. One back at its original was written and then put back
-        // (a sync client), and its lines would be in no file once the source is cut (review of
-        // toolkit #369, finding 6).
-        changed.extend(
-            notes
-                .iter()
-                .filter(|note| !failed(&note.path))
-                .filter(|note| !note.written.eq_ignore_ascii_case(&note.sha256))
-                .filter(|note| {
-                    digest_of(&note.path).is_some_and(|d| d.eq_ignore_ascii_case(&note.sha256))
-                })
-                .map(|note| note.path.clone()),
-        );
+        changed.extend(made::made_notes_changed(self));
         if !changed.is_empty() {
             let named: Vec<String> = changed.iter().map(|p| p.display().to_string()).collect();
             return Err(io::Error::new(
@@ -2748,6 +2736,14 @@ thread_local! {
     static DIES_AT: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
 }
 
+#[cfg(test)]
+thread_local! {
+    /// What a test does to a file just before [`digest_of`] reads it: another program changing
+    /// it between two reads.
+    pub(crate) static BEFORE_DIGEST: std::cell::RefCell<Option<Box<dyn FnMut(&Path)>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
 /// Whether a test asked [`write_of`] to stop at `step`; never in a build of the program.
 fn dies_at(step: &str) -> bool {
     #[cfg(test)]
@@ -3746,6 +3742,12 @@ pub(crate) fn read_regular(path: &Path, max: u64, follow: bool) -> Option<Vec<u8
 }
 
 pub(crate) fn digest_of(path: &Path) -> Option<String> {
+    #[cfg(test)]
+    BEFORE_DIGEST.with(|hook| {
+        if let Some(hook) = hook.borrow_mut().as_mut() {
+            hook(path);
+        }
+    });
     let bytes = read_regular(path, DIGEST_MAX_BYTES, false)?;
     Some(crate::update::sha256_hex(&bytes))
 }

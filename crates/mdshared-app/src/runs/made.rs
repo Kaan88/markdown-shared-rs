@@ -228,6 +228,15 @@ pub(super) fn made_notes(record: &Record) -> impl Iterator<Item = &NoteRec> {
     })
 }
 
+/// The new notes `record` says its run made ([`made_notes`]) that do not hold the bytes it
+/// wrote now, each read once: changed, gone or unreadable.
+pub(super) fn made_notes_changed(record: &Record) -> Vec<PathBuf> {
+    made_notes(record)
+        .filter(|note| !digest_of(&note.path).is_some_and(|d| d.eq_ignore_ascii_case(&note.sha256)))
+        .map(|note| note.path.clone())
+        .collect()
+}
+
 /// Whether the record holds an original for `path`: a destination's, not a new note's.
 pub(super) fn has_original(originals: &[Original], path: &Path) -> bool {
     originals.iter().any(|o| same_path(&o.path, path))
