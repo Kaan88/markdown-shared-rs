@@ -10,10 +10,10 @@
 //! **Last opened** is kept in the library folder, in [`OPENED_FILE`] beside the group files, so
 //! every app of the family that shows the library writes the same log and it travels with the
 //! folder as the groups do. Its lines are `opened=<seconds since 1970> <path>`, newest first, at
-//! most [`OPENED_MAX`] of them; a path inside the library folder is written relative to it, with
-//! forward slashes, as a note's link is. It is not a `.md` file, so no reader of the library takes
-//! it for a group (mdedit 1.7.1 and mdview 1.3.0 included), and [`super::Library::changed`] does
-//! not see it change.
+//! most [`OPENED_MAX`] of them and never more bytes than its reader takes; a path inside the
+//! library folder is written relative to it, with forward slashes, as a note's link is. It is not
+//! a `.md` file, so no reader of the library takes it for a group (mdedit 1.7.1 and mdview 1.3.0
+//! included), and [`super::Library::changed`] does not see it change.
 //!
 //! **Created** is the file system's creation time. Windows keeps one, and mdedit's saves keep it
 //! (they replace the file with `ReplaceFileW`). macOS keeps one, but a save that renames a new
@@ -147,7 +147,9 @@ impl Times {
 
 /// Writes down that the note at `note` was opened at `when`, in the log of the library folder
 /// `dir` ([`OPENED_FILE`]): its line goes to the top, an older line of the same note goes, and the
-/// log keeps the [`OPENED_MAX`] newest. Pass the note's path as the library lists it (the entry
+/// log keeps the [`OPENED_MAX`] newest, fewer when their lines would be more bytes than
+/// [`Times::read`] takes (the oldest go). An error, and nothing written, when the note's own line
+/// is more than that. Pass the note's path as the library lists it (the entry
 /// [`super::tree::listing`] finds for the file the app opened), and only for a note the library
 /// lists, so the log holds nothing else. The log is read and written whole, through a temporary
 /// file and a rename ([`settings::write_atomic`]), so two apps writing at once lose at most the
@@ -159,7 +161,29 @@ pub fn record_open(dir: &Path, note: &Path, when: SystemTime) -> io::Result<()> 
     log.retain(|(_, path)| norm(&super::resolve(path, dir)) != key);
     log.insert(0, (when, written));
     log.truncate(OPENED_MAX);
+    if fit(&mut log) == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "the note's path is too long for the log of opens",
+        ));
+    }
     settings::write_atomic(&dir.join(OPENED_FILE), &log_text(&log))
+}
+
+/// Drops the oldest lines of `log` until its text is no larger than the reader takes
+/// ([`OPENED_BYTES`]), so a log of long paths is never written past what [`Times::read`] reads,
+/// which would read it as no log at all (review of mdedit #53, F15). Gives how many are kept.
+fn fit(log: &mut Vec<(SystemTime, String)>) -> usize {
+    let mut size = log_text(&[]).len();
+    let keep = log
+        .iter()
+        .take_while(|(when, path)| {
+            size += log_line(*when, path).len();
+            size <= OPENED_BYTES
+        })
+        .count();
+    log.truncate(keep);
+    keep
 }
 
 /// The change and creation times of one file on disk, none when it cannot be looked at.
@@ -219,14 +243,21 @@ fn parse_log(text: &str) -> Vec<(SystemTime, String)> {
         .collect()
 }
 
-/// The text of a log.
+/// The text of a log: its section header, then [`log_line`] for each line.
 fn log_text(log: &[(SystemTime, String)]) -> String {
-    let mut out = settings::Writer::new(SECTION);
+    let mut out = settings::Writer::new(SECTION).finish();
     for (when, path) in log {
-        let secs = when.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
-        out.line(KEY, &format!("{secs} {}", settings::escape(path)));
+        out.push_str(&log_line(*when, path));
     }
-    out.finish()
+    out
+}
+
+/// One line of a log, its line ending included: `opened=<seconds> <path>`, the path escaped as a
+/// settings value is, a time before 1970 written as 1970.
+fn log_line(when: SystemTime, path: &str) -> String {
+    let secs = when.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    // As `settings::Writer::line` writes a line.
+    format!("{KEY}={secs} {}\n", settings::escape(path))
 }
 
 #[cfg(test)]

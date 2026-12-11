@@ -292,3 +292,55 @@ fn a_note_listed_twice_has_the_same_times_in_both_places() {
     assert_eq!(times.get(&second).unwrap().changed, Some(at(1_700_000_000)));
     let _ = std::fs::remove_dir_all(root);
 }
+
+#[test]
+fn a_log_near_the_readers_limit_is_kept_under_it_and_still_read() {
+    let (root, lib) = folder("bytes");
+    let library = library::read(&lib);
+    let a = path_of(&library, "A");
+    // Opens of notes with long paths, ten bytes short of what the reader takes: the next open
+    // would take it over, and a log over it reads as no log at all.
+    let mut old: Vec<(SystemTime, String)> = Vec::new();
+    let room = OPENED_BYTES - 10;
+    while log_text(&old).len() + 2 * 600 < room {
+        let i = old.len();
+        old.push((
+            at(5_000_000 - i as u64),
+            format!("{}/{i}.md", "n".repeat(500)),
+        ));
+    }
+    let i = old.len();
+    let last = format!("opened={} \n", 5_000_000 - i).len() + format!("/{i}.md").len();
+    let fill = room - log_text(&old).len() - last;
+    old.push((
+        at(5_000_000 - i as u64),
+        format!("{}/{i}.md", "n".repeat(fill)),
+    ));
+    assert_eq!(log_text(&old).len(), room);
+    assert!(old.len() < OPENED_MAX, "the count is not what is over");
+    std::fs::write(lib.join(OPENED_FILE), log_text(&old)).unwrap();
+    assert_eq!(read_log(&lib), old, "read whole before the open");
+
+    record_open(&lib, &a, at(1_800_000_000)).unwrap();
+    let written = std::fs::read(lib.join(OPENED_FILE)).unwrap();
+    assert!(
+        written.len() <= OPENED_BYTES,
+        "{} bytes written, the reader takes {OPENED_BYTES}",
+        written.len()
+    );
+    assert_eq!(
+        Times::read(&library).get(&a).unwrap().opened,
+        Some(at(1_800_000_000)),
+        "the open just written is read back"
+    );
+    let log = read_log(&lib);
+    let newest = (at(1_800_000_000), "a.md".to_string());
+    assert_eq!(log[0], newest);
+    assert_eq!(log[1..], old[..log.len() - 1], "the newest kept, in order");
+    assert_eq!(log.len(), old.len(), "the oldest went to make room");
+    // As many as fit: one more would not.
+    let mut more = log.clone();
+    more.push(old[log.len() - 1].clone());
+    assert!(log_text(&more).len() > OPENED_BYTES);
+    let _ = std::fs::remove_dir_all(root);
+}
