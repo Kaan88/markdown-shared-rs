@@ -30,7 +30,7 @@ Cases that change (all on Windows, the only place the check runs):
   ones above: was "built" through the ancestor walk, is now "installed".
 - A folder named `release`, `debug` or `deps` with no cargo tag above it: was "built" by name
   alone, is now "installed". A genuine cargo build always has the tag, so no genuine case is
-  lost; a hand-made `release` folder is no longer special.
+  lost (wrong: see the section below); a hand-made `release` folder is no longer special.
 - A tag that merely mentions "created by cargo": no longer counts.
 
 ## C12: reading the tag
@@ -52,3 +52,31 @@ Run on Windows: the tests above and the CI checks listed in the pull request. No
 macOS (the check is Windows-only; the helpers compile in tests there but were not run), and the
 new tests were not run against the old code (they fail on it by reading: it walked every
 ancestor and read the whole file).
+
+## The profile folder's `.cargo-lock` (2026-12-11)
+
+"A genuine cargo build always has the tag" was wrong. Cargo writes `CACHEDIR.TAG` in the
+target folder only when it creates that folder itself (`create_dir_all_excluded_from_backups_atomic`
+returns at once for a folder that exists), so a `target` made before cargo's first build has
+none. With `build.build-dir` set, as on the owner's PC, that is common: `target` holds only the
+uplifted binaries, and a script or a test that writes under `target` first leaves it untagged.
+`target/release/mdview.exe` then counted as installed.
+
+Seen on Windows with cargo 1.99.1 and 1.100.0, on a throwaway crate, `--release` and a custom
+profile, with `build.build-dir` set: a fresh `target` gets the tag, a pre-made one does not;
+every profile folder in `target` holds `.cargo-lock` and `.cargo-artifact-lock` in both cases.
+In cargo's source (`src/compiler/layout.rs`, tags 0.100.0 and 0.101.0) `Layout::new` opens
+`<target>/<profile>/.cargo-lock` for every build unless the folder is on an NFS mount; it has
+been there far longer than `.cargo-artifact-lock`, so it is the mark chosen. The build
+directory's profile folder holds `.cargo-build-lock` instead, but cargo always creates the build
+directory, and its tag, itself; the tag rule still covers binaries there.
+
+So `cargo_built` now also takes a regular file `.cargo-lock` in the profile folder of cargo's
+layout (any profile name, since a custom profile's artifact folder holds no `.fingerprint`).
+It is not looked for in any other folder: a lock file one or more levels above an install, or
+above a folder named `release`, does not count, nor does a folder of that name.
+
+Tests: `an_artifact_folder_with_cargos_lock_counts_as_built_without_a_tag` (fails without the
+fix), `a_release_folder_without_cargos_lock_or_tag_is_an_install` and
+`a_lock_planted_above_an_install_does_not_disable_updates` (both fail against a check that walks
+the ancestors for any entry of that name).

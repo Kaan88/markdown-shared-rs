@@ -183,8 +183,8 @@ impl Files {
 }
 
 /// This process's executable (and the engine beside it, there or not), when this copy can update
-/// itself: the folder is not a cargo build's output (see `cargo_built`: cargo's layout under a
-/// target directory that carries cargo's own tag).
+/// itself: the folder is not a cargo build's output (see `cargo_built`: cargo's layout, with
+/// cargo's `.cargo-lock` in the profile folder or cargo's own tag on the target directory).
 #[cfg(windows)]
 pub fn installed_files(app: &App) -> Option<Files> {
     let exe = std::env::current_exe().ok()?;
@@ -220,18 +220,29 @@ const CARGO_TAG_SIGNATURE: &str = "Signature: 8a477f597d28d172789f06886806bc55";
 #[cfg(any(windows, test))]
 const CARGO_TAG_READ_LIMIT: u64 = 256;
 
-/// Whether `dir` is where cargo put a binary. Two things must both hold: the folder sits in
-/// cargo's output layout, and the target directory above that layout carries cargo's own
-/// `CACHEDIR.TAG`. The layouts are `<profile>`, `<profile>/deps`, `<profile>/examples` and, since
-/// cargo 1.100 keeps test and build binaries there, `<profile>/build/<package>/<hash>/out`, with
-/// the profile folder either directly in the target directory or one folder lower, in
-/// `<target-triple>`. A profile named `release` or `debug` needs nothing more; a custom profile
-/// has to hold cargo's `.fingerprint` or `build` folder, so an arbitrary folder name does not
-/// count. Cargo 1.100 can put its build artifacts in `build` without `.fingerprint`. The tag
-/// is looked for only in the target directory itself (the profile folder's parent, or that
-/// parent's parent for a target triple), never in every ancestor: a tag planted higher up a
-/// volume cannot turn off the updates of a program installed below it, and a folder that only
-/// happens to be called `release` is not cargo's output either, when no cargo tag is above it.
+/// Whether `dir` is where cargo put a binary. The folder must sit in cargo's output layout:
+/// `<profile>`, `<profile>/deps`, `<profile>/examples` or, since cargo 1.100 keeps test and build
+/// binaries there, `<profile>/build/<package>/<hash>/out`, with the profile folder either
+/// directly in the target (or build) directory or one folder lower, in `<target-triple>`. Then
+/// either of two cargo marks must be found, and only in these fixed places:
+///
+/// - the profile folder holds cargo's `.cargo-lock`, the empty file cargo opens in every profile
+///   folder of the target directory it builds into (cargo 1.99 and 1.100, whether or not
+///   `build.build-dir` sends the intermediates elsewhere). It is the one mark next to the
+///   binaries cargo uplifts there: cargo writes the target directory's `CACHEDIR.TAG` only when
+///   it creates that directory itself, so a `target` that existed before cargo's first build
+///   (one a script or a test made, as a separate build directory makes common) has none;
+/// - or the target directory above the layout (the profile folder's parent, or that parent's
+///   parent for a target triple) carries cargo's own `CACHEDIR.TAG`. That is how a binary in a
+///   separate build directory (`<build-dir>/<profile>/deps` or `.../out`) is told, as cargo
+///   keeps `.cargo-build-lock` there and no `.cargo-lock`. For this mark a profile named
+///   `release` or `debug` needs nothing more; a custom profile has to hold cargo's
+///   `.fingerprint` or `build` folder, so an arbitrary folder name does not count. Cargo 1.100
+///   can put its build artifacts in `build` without `.fingerprint`.
+///
+/// Neither mark is looked for in every ancestor: a tag or lock file planted higher up a volume
+/// cannot turn off the updates of a program installed below it, and a folder that only happens
+/// to be called `release` is not cargo's output either, with no cargo mark in it or above it.
 #[cfg(any(windows, test))]
 fn cargo_built(dir: &std::path::Path) -> bool {
     let name = |p: &std::path::Path| p.file_name().and_then(|n| n.to_str()).map(str::to_owned);
@@ -247,6 +258,9 @@ fn cargo_built(dir: &std::path::Path) -> bool {
         _ => Some(dir),
     };
     let Some(profile) = profile else { return false };
+    if has_cargo_lock(profile) {
+        return true;
+    }
     let named = matches!(name(profile).as_deref(), Some("release" | "debug"));
     if !named && !profile.join(".fingerprint").is_dir() && !profile.join("build").is_dir() {
         return false;
@@ -256,6 +270,13 @@ fn cargo_built(dir: &std::path::Path) -> bool {
     };
     // `<target>/<profile>` or `<target>/<triple>/<profile>`.
     has_cargo_tag(target) || target.parent().is_some_and(has_cargo_tag)
+}
+
+/// Whether the profile folder `dir` holds cargo's `.cargo-lock`: a regular file (not a folder or
+/// a link of that name). Its contents are not read; cargo leaves it empty.
+#[cfg(any(windows, test))]
+fn has_cargo_lock(dir: &std::path::Path) -> bool {
+    std::fs::symlink_metadata(dir.join(".cargo-lock")).is_ok_and(|m| m.is_file())
 }
 
 /// Whether `dir` holds a `CACHEDIR.TAG` that starts the way cargo's does: the signature line,
