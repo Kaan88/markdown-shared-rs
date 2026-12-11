@@ -2082,6 +2082,11 @@ pub struct Unread {
 
 /// Reads one record; `Err(newer)` when it cannot be used, saying whether a later version wrote it.
 fn inspect(path: &Path, library: &Path) -> Result<Record, bool> {
+    inspect_text(path, library).map(|(record, _)| record)
+}
+
+/// [`inspect`], with the file's text.
+fn inspect_text(path: &Path, library: &Path) -> Result<(Record, String), bool> {
     let meta = std::fs::metadata(path).map_err(|_| false)?;
     if !meta.is_file() || meta.len() > RECORD_MAX {
         return Err(false);
@@ -2090,10 +2095,52 @@ fn inspect(path: &Path, library: &Path) -> Result<Record, bool> {
     match Record::from_json(&text, library) {
         Some(record) => {
             seal::after_read(path, &text, &record);
-            Ok(record)
+            Ok((record, text))
         }
         None => Err(written_by_newer(&text)),
     }
+}
+
+/// Whether what a record, read from `text` as `record`, claims can be taken at its
+/// word by [`claimed_later`] (review of toolkit #371, finding 5). A reader forgives much in a
+/// record, which is right for listing it and undoing it, and wrong for trusting it to say what
+/// it does not own: a note row that does not parse is dropped, a missing `created` reads as
+/// not made, a start time that does not read is 0 (so the run reads as earlier than every
+/// other). Such a record says less than its run did. So a record is taken at its word only
+/// when its signature, if it has one, is this account's over its text; its start time reads;
+/// and every row of its notes, pictures and originals was
+/// read, each note and picture saying whether its run made it. Any other record claims
+/// everything, as one that cannot be read does.
+fn claims_whole(text: &str, record: &Record) -> bool {
+    if seal::standing(record) == Standing::Refused {
+        return false;
+    }
+    if secs_of(&record.started).is_none() {
+        return false;
+    }
+    // A move's record is read by its own reader, and names no note a run made.
+    if record.kind == Kind::Move {
+        return true;
+    }
+    let Some(json) = parse_json(text) else {
+        return false;
+    };
+    let rows = |key: &str| json.get(key).and_then(Json::arr);
+    let made_said = |rows: &[Json]| {
+        rows.iter()
+            .all(|row| row.get("created").and_then(Json::bool).is_some())
+    };
+    let notes_whole =
+        rows("notes").is_some_and(|notes| notes.len() == record.notes.len() && made_said(notes));
+    let pictures_whole = match rows("pictures") {
+        Some(pictures) => pictures.len() == record.pictures.len() && made_said(pictures),
+        None => json.get("pictures").is_none() && record.pictures.is_empty(),
+    };
+    let originals_whole = match rows("originals") {
+        Some(originals) => originals.len() == record.originals.len(),
+        None => json.get("originals").is_none() && record.originals.is_empty(),
+    };
+    notes_whole && pictures_whole && originals_whole
 }
 
 /// Whether a text that is not a record of this version is one of a later version: valid JSON
@@ -4471,21 +4518,28 @@ fn claimed_later(record: &Record, library: &Path) -> Later {
         named.push((path, secs));
     }
     // `record`'s own file, so the others of its second can be ordered against it.
-    let mut read: Vec<(PathBuf, u64, Result<Record, bool>)> = named
-        .into_iter()
-        .map(|(path, secs)| {
-            let other = inspect(&path, library);
-            (path, secs, other)
-        })
-        .collect();
     // The same record, or one that writes the same text (a path the record keeps empty reads
     // back as the library folder).
     let text = record.to_json(library);
-    let own = read.iter().position(|(_, _, other)| {
-        other
-            .as_ref()
-            .is_ok_and(|o| o == record || o.to_json(library) == text)
-    });
+    let is_own = |other: &Record| other == record || other.to_json(library) == text;
+    // A record whose claims cannot be taken at their word is one that cannot be read
+    // ([`claims_whole`]), unless it is `record`'s own file, found below.
+    let mut read: Vec<(PathBuf, u64, Result<Record, bool>)> = named
+        .into_iter()
+        .map(|(path, secs)| {
+            let other = inspect_text(&path, library);
+            let other = match other {
+                Ok((other, text)) if claims_whole(&text, &other) => Ok(other),
+                Ok((other, _)) if is_own(&other) => Ok(other),
+                Ok(_) => Err(false),
+                Err(newer) => Err(newer),
+            };
+            (path, secs, other)
+        })
+        .collect();
+    let own = read
+        .iter()
+        .position(|(_, _, other)| other.as_ref().is_ok_and(is_own));
     let own = own.map(|i| read.remove(i));
     let own_number = own
         .filter(|(_, secs, _)| *secs == mine)

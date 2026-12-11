@@ -249,3 +249,82 @@ fn a_run_that_died_after_its_own_add_takes_the_line_it_added() {
     assert_eq!(report.removed_notes.len(), 2, "{report:?}");
     assert_eq!(m.inbox(), super::parts_new::INBOX);
 }
+
+/// Finding 5: the owner took the made note `rust.md` away, and a later run of parts made it
+/// again; then that later run's record was damaged in a way the reader forgives. Each such
+/// record claims everything: undo of the earlier run names it and leaves every note it made,
+/// where the record read at its word would have claimed nothing and let undo take `rust.md`.
+#[test]
+fn a_later_record_damaged_but_readable_claims_everything() {
+    fn rust_row(text: &str) -> (usize, usize) {
+        let at = text.find("rust.md").unwrap();
+        let start = text[..at].rfind('{').unwrap();
+        let end = at + text[at..].find('}').unwrap() + 1;
+        (start, end)
+    }
+    let damages: [(&str, fn(&str) -> String); 5] = [
+        ("a note row that does not parse", |text| {
+            let (start, end) = rust_row(text);
+            format!(
+                "{}{{\"path\": 7, \"created\": true}}{}",
+                &text[..start],
+                &text[end..]
+            )
+        }),
+        ("a note row with no word of being made", |text| {
+            let (start, end) = rust_row(text);
+            let row = text[start..end].replace("\"created\": true, ", "");
+            format!("{}{row}{}", &text[..start], &text[end..])
+        }),
+        ("a start time that does not read", |text| {
+            let at = text.find("\"started\": \"").unwrap() + "\"started\": \"".len();
+            format!("{}garbled{}", &text[..at], &text[at + 20..])
+        }),
+        ("an original row that does not parse", |text| {
+            text.replacen("\"originals\": [{", "\"originals\": [{\"path\": 1}, {", 1)
+        }),
+        (
+            "a signature that is not this account's over the text",
+            |text| {
+                text.replacen(
+                    "\"instruction\": \"Again.\"",
+                    "\"instruction\": \"Again!\"",
+                    1,
+                )
+            },
+        ),
+    ];
+    for (i, (what, damage)) in damages.into_iter().enumerate() {
+        let m = Making::new();
+        let earlier = m.complete();
+        let rust = m.new[0].path.clone();
+        std::fs::remove_file(&rust).unwrap();
+        std::fs::write(&m.inbox, without_line_of(&m.inbox(), &rust)).unwrap();
+        let later = later_run_making(&m, 0);
+        let record = super::parts_review::started_earlier(&earlier, &m.library);
+        let text = std::fs::read_to_string(&later).unwrap();
+        // The last one keeps its signature; the others are as a record without one.
+        let text = if i == 4 {
+            text
+        } else {
+            seal::without_signature(&text)
+        };
+        let damaged = damage(&text);
+        assert_ne!(damaged, text, "{what}");
+        std::fs::write(&later, &damaged).unwrap();
+        assert!(
+            load(&later, &m.library).is_some(),
+            "{what}: the reader forgives it"
+        );
+        let plan = prepare(&record, &m.library);
+        assert_eq!(
+            plan.later_unread,
+            std::slice::from_ref(&later),
+            "{what}: {plan:?}"
+        );
+        assert!(plan.notes.is_empty(), "{what}: {plan:?}");
+        let report = undo(&earlier, &record, &m.library, &mut TestGate::new());
+        assert!(report.refusal.is_none(), "{what}: {report:?}");
+        assert!(rust.exists() && m.new[1].path.exists(), "{what}");
+    }
+}
