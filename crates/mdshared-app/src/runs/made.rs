@@ -288,6 +288,10 @@ pub(super) fn check_made(record: &Record, library: &Path) -> Result<(), String> 
     Ok(())
 }
 
+/// Why undo does not take a made note or its line now: the library could not be read in full.
+const INCOMPLETE: &str = "The library could not be read in full, so there is no telling which \
+     notes a line still lists. Nothing was removed.";
+
 /// What undo would do with the notes the run made, added to `plan`, which the source's and
 /// the destinations' have already filled. A note goes when it holds the bytes the run wrote and
 /// nothing lists it once the run's line is out; one changed since is kept with its line.
@@ -297,6 +301,13 @@ pub(super) fn plan_made(record: &Record, library: &Path, plan: &mut UndoPlan) {
         return;
     }
     let listed = list_library(library);
+    // A library that could not be read in full cannot say which lines still list a note: undo
+    // does nothing at all then, as undo of every other run does (review of mdedit #51,
+    // finding 8). The source is not put back either, so the run is whole as it was.
+    if !listed.complete {
+        plan.refusal = Some(INCOMPLETE.to_string());
+        return;
+    }
     // What a later run made under the same names, and the lines it wrote for them: that run's,
     // not this one's (review of mdedit #51, finding 4).
     let later = super::claimed_later(record, library);
@@ -374,6 +385,15 @@ impl Undo<'_, '_> {
         report.links_kept.extend(plan.links_kept.iter().cloned());
         report.held_back.extend(plan.held.iter().cloned());
         report.later.extend(plan.later.iter().cloned());
+        // Read again now: the source is back, and the plan was made a while ago. A library that
+        // cannot be read in full now keeps every line and every note, and the run stays to be
+        // undone again (finding 8).
+        if (!plan.links.is_empty() || !plan.notes.is_empty()) && !list_library(library).complete
+        {
+            report.held_back.extend(plan.notes.iter().cloned());
+            report.failures.push(Failure::new(library, INCOMPLETE.to_string()));
+            return;
+        }
         for (file, removals) in &plan.links {
             let removed = if !writes.may_rewrite(file) {
                 Err(super::confined::outside(file).to_string())

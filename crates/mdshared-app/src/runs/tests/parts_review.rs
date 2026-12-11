@@ -3,7 +3,7 @@
 //! the source is cut (6), the link lines a run really added (7), and the bin handed only the file
 //! undo checked (9).
 
-use super::parts_new::{Making, text_of};
+use super::parts_new::{INBOX, Making, text_of};
 use super::*;
 
 /// The inbox without the lines that link `note`.
@@ -106,4 +106,81 @@ fn undo_of_an_earlier_parts_run_leaves_a_note_a_later_parts_run_made_again() {
     assert_eq!(report.removed_notes, [rust.clone()], "{report:?}");
     assert!(!rust.exists());
     assert_eq!(line_count(&m.inbox()), 0);
+}
+
+/// Fills the library folder past what its listing reads, so the listing is not complete.
+fn crowd(library: &Path) {
+    for i in 0..=LISTING_MAX_FILES {
+        std::fs::write(library.join(format!("zz-crowd-{i:05}.md")), "").unwrap();
+    }
+}
+
+fn uncrowd(library: &Path) {
+    for entry in std::fs::read_dir(library).unwrap() {
+        let path = entry.unwrap().path();
+        if path
+            .file_name()
+            .is_some_and(|n| n.to_string_lossy().starts_with("zz-crowd-"))
+        {
+            std::fs::remove_file(path).unwrap();
+        }
+    }
+}
+
+/// Finding 8: a library that cannot be read in full cannot say which lines still list a made
+/// note. Undo refuses, as undo of every other run does, and nothing is touched: the source keeps
+/// what the run left, the notes and their lines stay, and the run is not marked.
+#[test]
+fn a_parts_undo_with_made_notes_refuses_while_the_library_cannot_be_read_in_full() {
+    let m = Making::new();
+    let path = m.complete();
+    let inbox = m.inbox();
+    crowd(&m.library);
+    let record = load(&path, &m.library).unwrap();
+    let plan = prepare(&record, &m.library);
+    assert!(
+        plan.refusal
+            .as_deref()
+            .is_some_and(|r| r.contains("could not be read in full")),
+        "{plan:?}"
+    );
+    let report = m.undo(&path);
+    assert!(report.refusal.is_some(), "{report:?}");
+    assert!(report.restored.is_empty() && report.removed_notes.is_empty());
+    assert_eq!(text_of(&m.source.path), m.source.after);
+    assert!(m.new.iter().all(|n| text_of(&n.path) == n.text));
+    assert_eq!(m.inbox(), inbox);
+    assert_eq!(load(&path, &m.library).unwrap().state, State::Done);
+    uncrowd(&m.library);
+    let report = m.undo(&path);
+    assert_eq!(report.removed_notes.len(), 2, "{report:?}");
+    assert_eq!(m.inbox(), INBOX);
+}
+
+/// Finding 8, the library read in part only after the plan: the source goes back, but every
+/// line and every made note stays, and the run is left to be undone again, which then finishes.
+#[test]
+fn a_library_read_in_part_after_the_plan_keeps_the_lines_and_notes_and_leaves_undo_pending() {
+    let m = Making::new();
+    let path = m.complete();
+    let inbox = m.inbox();
+    let library = m.library.clone();
+    seal::AFTER_PLAN.with(|hook| {
+        *hook.borrow_mut() = Some(Box::new(move || {
+            crowd(&library);
+        }))
+    });
+    let report = m.undo(&path);
+    assert!(report.refusal.is_none(), "{report:?}");
+    assert_eq!(text_of(&m.source.path), m.source.before);
+    assert!(report.removed_notes.is_empty() && report.removed_links == 0);
+    assert!(!report.failures.is_empty(), "{report:?}");
+    assert!(m.new.iter().all(|n| text_of(&n.path) == n.text));
+    assert_eq!(m.inbox(), inbox);
+    assert_eq!(load(&path, &m.library).unwrap().state, State::UndoPending);
+    uncrowd(&m.library);
+    let report = m.undo(&path);
+    assert_eq!(report.removed_notes.len(), 2, "{report:?}");
+    assert_eq!(m.inbox(), INBOX);
+    assert_eq!(load(&path, &m.library).unwrap().state, State::Undone);
 }
