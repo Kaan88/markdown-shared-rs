@@ -134,10 +134,31 @@ pub fn new_note_file_name(words: &str) -> Option<String> {
     if !stem.chars().any(char::is_alphanumeric) {
         return None;
     }
-    let stem = crate::library::folder_name(stem);
+    let mut stem = crate::library::folder_name(stem);
     // The slug is lower case, so the capital `Untitled` is the empty name's stand-in.
-    (stem != "Untitled").then(|| format!("{stem}.md"))
+    if stem == "Untitled" {
+        return None;
+    }
+    // A name is at most 255 bytes on Linux and macOS (and 255 UTF-16 units on Windows, never
+    // more than its UTF-8 bytes): 64 characters of four bytes each would pass it, so the stem
+    // is cut to leave room for `.md`, at a character's edge, and again before any space or dot
+    // the cut left at its end (review of mdedit #51, finding 17).
+    if stem.len() > NAME_MAX_BYTES - 3 {
+        let mut cut = NAME_MAX_BYTES - 3;
+        while !stem.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        stem.truncate(cut);
+        stem.truncate(stem.trim_end_matches([' ', '.']).len());
+        if !stem.chars().any(char::is_alphanumeric) {
+            return None;
+        }
+    }
+    Some(format!("{stem}.md"))
 }
+
+/// The longest file name, in bytes, [`new_note_file_name`] gives, `.md` included.
+const NAME_MAX_BYTES: usize = 255;
 
 /// The names a new note's words are compared with, for each sent note.
 #[derive(Debug)]
@@ -448,8 +469,9 @@ impl Plan {
 
     /// Renames a new note with the checks of a proposal (1 to 5 of [`super::parse_new`]). Bad
     /// words, or a file name the folder has, leave the row as it was. Words that name a sent
-    /// note send the parts to its end and retire the row; words another row has merge the two
-    /// into the earlier row, which keeps its spelling and tick. A taken row that is renamed to
+    /// note send the parts to its end and retire the row; words other rows have (by their key or
+    /// their file name) merge them all into the earliest of them, which keeps its spelling and
+    /// tick, so no two live rows ever share a file name. A taken row that is renamed to
     /// a free name is ticked. The parts keep their own ticks throughout.
     pub fn rename_new_note(&mut self, row: usize, words: &str) -> Result<Renamed, TitleFault> {
         let Some(Some(old)) = self.new.rows.get(row) else {
@@ -489,15 +511,20 @@ impl Plan {
             file_name: file,
             key,
         };
-        let other = self
+        // Every other row the new words match, by key or by file name, found before anything
+        // changes: one row can match by its key and another by its file name, and merging only
+        // the first left two live rows with one file name (review of mdedit #51, finding 5).
+        let others: Vec<usize> = self
             .new_notes()
-            .find(|&(i, n)| i != row && same_group(Some(n), &new.key, &new.file_name))
-            .map(|(i, _)| i);
-        let mut kept = row;
-        if let Some(other) = other {
-            // Rows were made in source order, and a merge always keeps the earlier.
-            kept = row.min(other);
-            let retired = row.max(other);
+            .filter(|&(i, n)| i != row && same_group(Some(n), &new.key, &new.file_name))
+            .map(|(i, _)| i)
+            .collect();
+        // Rows were made in source order, and a merge always keeps the earliest.
+        let kept = others.iter().copied().fold(row, usize::min);
+        for retired in std::iter::once(row)
+            .chain(others.iter().copied())
+            .filter(|&i| i != kept)
+        {
             for part in self
                 .parts
                 .iter_mut()

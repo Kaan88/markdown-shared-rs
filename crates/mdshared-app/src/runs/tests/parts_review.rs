@@ -1,0 +1,488 @@
+//! File its parts with new notes: the toolkit's findings of the review of mdedit #51. A later
+//! run's claim on a made note (4), a library read in part (8), each receipt checked again before
+//! the source is cut (6), the link lines a run really added (7), and the bin handed only the file
+//! undo checked (9).
+
+use super::parts_new::{INBOX, Making, text_of};
+use super::*;
+
+/// The inbox without the lines that link `note`.
+fn without_line_of(text: &str, note: &Path) -> String {
+    let name = note.file_name().unwrap().to_string_lossy().into_owned();
+    text.lines()
+        .filter(|l| !l.contains(&format!("/{name})")))
+        .map(|l| format!("{l}\n"))
+        .collect()
+}
+
+/// A later run of parts, from another source in the same folder, that makes `m.new[i]` again
+/// with the same text and lists it with the same line. Gives its record's path.
+fn later_run_making(m: &Making, i: usize) -> PathBuf {
+    let note = &m.new[i];
+    let source = RewriteFile {
+        path: m.source.path.with_file_name("b-dump.md"),
+        before: "- cargo\n- other\n".into(),
+        after: "- other\n".into(),
+        bom: false,
+    };
+    std::fs::write(&source.path, &source.before).unwrap();
+    let new = PartsNewNote {
+        ranges: vec![(1, 1)],
+        ..note.clone()
+    };
+    let (path, mut record) = start_parts_new(
+        &m.library,
+        "Again.",
+        None,
+        &source,
+        &[],
+        std::slice::from_ref(&new),
+        Some(&m.inbox),
+    )
+    .unwrap();
+    crate::files::create_new(&note.path, note.text.as_bytes()).unwrap();
+    record
+        .mark_note_made(&path, &m.library, &note.path)
+        .unwrap();
+    let link = Link {
+        path: note.path.clone(),
+        title: link_parts(&note.line).0,
+        sections: note.sections.clone(),
+        line: note.line.clone(),
+    };
+    std::fs::write(&m.inbox, with_links_added(&m.inbox(), &[link])).unwrap();
+    record
+        .save_parts_outcome(&path, &m.library, &source.after, &[])
+        .unwrap();
+    crate::files::replace(&source.path, source.after.as_bytes()).unwrap();
+    record.state = State::Done;
+    record.close(&path, &m.library).unwrap();
+    path
+}
+
+/// The record at `path`, written again as if its run had started ten seconds earlier, so that a
+/// run started since is a later one.
+fn started_earlier(path: &Path, library: &Path) -> Record {
+    let mut record = load(path, library).unwrap();
+    record.started_secs -= 10;
+    record.started = utc(record.started_secs);
+    record.close(path, library).unwrap();
+    let record = load(path, library).unwrap();
+    assert!(secs_of(&record.started).is_some());
+    record
+}
+
+/// Finding 4: the owner took a made note away, file and line, and a later run of parts made it
+/// again with the same bytes and the same line. Undo of the earlier run leaves that note and its
+/// line, which are the later run's; the later run's own undo takes them.
+#[test]
+fn undo_of_an_earlier_parts_run_leaves_a_note_a_later_parts_run_made_again() {
+    let m = Making::new();
+    let earlier = m.complete();
+    let rust = m.new[0].path.clone();
+    std::fs::remove_file(&rust).unwrap();
+    std::fs::write(&m.inbox, without_line_of(&m.inbox(), &rust)).unwrap();
+    let later = later_run_making(&m, 0);
+    let line_count = |text: &str| text.lines().filter(|l| l.contains("/rust.md)")).count();
+    assert_eq!(line_count(&m.inbox()), 1);
+    let record = started_earlier(&earlier, &m.library);
+    let plan = prepare(&record, &m.library);
+    assert_eq!(plan.later, std::slice::from_ref(&rust), "{plan:?}");
+    assert_eq!(plan.notes, [m.new[1].path.clone()], "{plan:?}");
+    let sentence = plan.sentence("inbox");
+    assert!(
+        sentence.contains("1 new note this run made is a later run's now"),
+        "{sentence}"
+    );
+    let report = undo(&earlier, &record, &m.library, &mut TestGate::new());
+    assert!(report.refusal.is_none(), "{report:?}");
+    assert_eq!(report.later, std::slice::from_ref(&rust), "{report:?}");
+    assert_eq!(text_of(&rust), m.new[0].text);
+    assert_eq!(line_count(&m.inbox()), 1, "the later run's line stays");
+    assert!(!m.new[1].path.exists(), "the earlier run's own note goes");
+    // The later run's undo takes its note and its line.
+    let report = m.undo(&later);
+    assert!(report.refusal.is_none(), "{report:?}");
+    assert_eq!(
+        report.removed_notes,
+        std::slice::from_ref(&rust),
+        "{report:?}"
+    );
+    assert!(!rust.exists());
+    assert_eq!(line_count(&m.inbox()), 0);
+}
+
+/// Fills the library folder past what its listing reads, so the listing is not complete.
+fn crowd(library: &Path) {
+    for i in 0..=LISTING_MAX_FILES {
+        std::fs::write(library.join(format!("zz-crowd-{i:05}.md")), "").unwrap();
+    }
+}
+
+fn uncrowd(library: &Path) {
+    for entry in std::fs::read_dir(library).unwrap() {
+        let path = entry.unwrap().path();
+        if path
+            .file_name()
+            .is_some_and(|n| n.to_string_lossy().starts_with("zz-crowd-"))
+        {
+            std::fs::remove_file(path).unwrap();
+        }
+    }
+}
+
+/// Finding 8: a library that cannot be read in full cannot say which lines still list a made
+/// note. Undo refuses, as undo of every other run does, and nothing is touched: the source keeps
+/// what the run left, the notes and their lines stay, and the run is not marked.
+#[test]
+fn a_parts_undo_with_made_notes_refuses_while_the_library_cannot_be_read_in_full() {
+    let m = Making::new();
+    let path = m.complete();
+    let inbox = m.inbox();
+    crowd(&m.library);
+    let record = load(&path, &m.library).unwrap();
+    let plan = prepare(&record, &m.library);
+    assert!(
+        plan.refusal
+            .as_deref()
+            .is_some_and(|r| r.contains("could not be read in full")),
+        "{plan:?}"
+    );
+    let report = m.undo(&path);
+    assert!(report.refusal.is_some(), "{report:?}");
+    assert!(report.restored.is_empty() && report.removed_notes.is_empty());
+    assert_eq!(text_of(&m.source.path), m.source.after);
+    assert!(m.new.iter().all(|n| text_of(&n.path) == n.text));
+    assert_eq!(m.inbox(), inbox);
+    assert_eq!(load(&path, &m.library).unwrap().state, State::Done);
+    uncrowd(&m.library);
+    let report = m.undo(&path);
+    assert_eq!(report.removed_notes.len(), 2, "{report:?}");
+    assert_eq!(m.inbox(), INBOX);
+}
+
+/// Finding 8, the library read in part only after the plan: the source goes back, but every
+/// line and every made note stays, and the run is left to be undone again, which then finishes.
+#[test]
+fn a_library_read_in_part_after_the_plan_keeps_the_lines_and_notes_and_leaves_undo_pending() {
+    let m = Making::new();
+    let path = m.complete();
+    let inbox = m.inbox();
+    let library = m.library.clone();
+    seal::AFTER_PLAN.with(|hook| {
+        *hook.borrow_mut() = Some(Box::new(move || {
+            crowd(&library);
+        }))
+    });
+    let report = m.undo(&path);
+    assert!(report.refusal.is_none(), "{report:?}");
+    assert_eq!(text_of(&m.source.path), m.source.before);
+    assert!(report.removed_notes.is_empty() && report.removed_links == 0);
+    assert!(!report.failures.is_empty(), "{report:?}");
+    assert!(m.new.iter().all(|n| text_of(&n.path) == n.text));
+    assert_eq!(m.inbox(), inbox);
+    assert_eq!(load(&path, &m.library).unwrap().state, State::UndoPending);
+    uncrowd(&m.library);
+    let report = m.undo(&path);
+    assert_eq!(report.removed_notes.len(), 2, "{report:?}");
+    assert_eq!(m.inbox(), INBOX);
+    assert_eq!(load(&path, &m.library).unwrap().state, State::Undone);
+}
+
+/// The run up to its outcome: both notes made and linked, the destination written.
+fn up_to_the_outcome(m: &Making) -> (PathBuf, Record) {
+    let (path, mut record) = m.start();
+    m.make(&path, &mut record, 0);
+    m.make(&path, &mut record, 1);
+    crate::files::replace(&m.dest.file.path, m.dest.file.after.as_bytes()).unwrap();
+    (path, record)
+}
+
+/// Finding 6: a made note another program replaced after it was marked made, or a destination
+/// replaced after it was written, would leave their lines in no live file once the source is
+/// cut. The outcome is refused and names the file, the record stays as it was, so the source
+/// is not written; and the check the application makes just before the source write names it.
+#[test]
+fn a_receipt_whose_file_changed_since_the_run_wrote_it_keeps_the_source_whole() {
+    for changed in [0, 1] {
+        let m = Making::new();
+        let (path, mut record) = up_to_the_outcome(&m);
+        assert!(record.parts_receipts_changed().is_empty());
+        let file = if changed == 0 {
+            m.new[0].path.clone()
+        } else {
+            m.dest.file.path.clone()
+        };
+        std::fs::write(&file, "# Synced\n\nanother program's text\n").unwrap();
+        assert_eq!(record.parts_receipts_changed(), std::slice::from_ref(&file));
+        let before = record.clone();
+        let err = record
+            .save_parts_outcome(&path, &m.library, &m.source.after, &[])
+            .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData, "{err}");
+        assert!(
+            err.to_string().contains(&file.display().to_string()),
+            "{err}"
+        );
+        assert_eq!(record, before);
+        assert_eq!(load(&path, &m.library).unwrap(), before);
+        // Gone counts as changed too.
+        std::fs::remove_file(&file).unwrap();
+        assert_eq!(record.parts_receipts_changed(), std::slice::from_ref(&file));
+    }
+}
+
+/// Finding 6: a destination the run could not write is passed as failed and is not checked;
+/// once the outcome is saved, the check just before the source write still sees a change.
+#[test]
+fn a_failed_destination_is_not_a_receipt_and_the_check_runs_again_after_the_outcome() {
+    let m = Making::new();
+    let (path, mut record) = m.start();
+    m.make(&path, &mut record, 0);
+    m.make(&path, &mut record, 1);
+    // The destination was not written: it holds its original, and is a failure.
+    let failed = [m.dest.file.path.clone()];
+    record
+        .save_parts_outcome(&path, &m.library, &m.source.after, &failed)
+        .unwrap();
+    assert!(record.parts_receipts_changed().is_empty());
+    std::fs::write(&m.new[1].path, "# Garden\n\n- weeds\n").unwrap();
+    assert_eq!(record.parts_receipts_changed(), [m.new[1].path.clone()]);
+}
+
+/// The whole run with the notes' lines added through [`Record::link_made_notes`] and `gate`;
+/// gives the record's path and what the linking said.
+fn complete_linked(m: &Making, gate: &mut TestGate) -> (PathBuf, io::Result<Vec<PathBuf>>) {
+    let (path, mut record) = m.start();
+    for note in &m.new {
+        crate::files::create_new(&note.path, note.text.as_bytes()).unwrap();
+        record
+            .mark_note_made(&path, &m.library, &note.path)
+            .unwrap();
+    }
+    let linked = record.link_made_notes(&path, &m.library, gate);
+    crate::files::replace(&m.dest.file.path, m.dest.file.after.as_bytes()).unwrap();
+    record
+        .save_parts_outcome(&path, &m.library, &m.source.after, &[])
+        .unwrap();
+    crate::files::replace(&m.source.path, m.source.after.as_bytes()).unwrap();
+    record.state = State::Done;
+    record.close(&path, &m.library).unwrap();
+    (path, linked)
+}
+
+/// Finding 7: the record keeps what the add really did, so undo gives the library file back
+/// byte for byte: its Windows line ends and its last line without a break, as they were.
+#[test]
+fn undo_gives_the_library_file_back_byte_for_byte_after_the_run_s_own_add() {
+    let m = Making::new();
+    let shape = "# Inbox\r\n\r\n## Wiki\r\n\r\n- [Wiki dump](notes/wiki-dump.md)";
+    std::fs::write(&m.inbox, shape).unwrap();
+    let (path, linked) = complete_linked(&m, &mut TestGate::new());
+    assert_eq!(
+        linked.unwrap(),
+        [m.new[0].path.clone(), m.new[1].path.clone()]
+    );
+    assert!(m.inbox().contains("[Rust]") && m.inbox().contains("[Garden]"));
+    let record = load(&path, &m.library).unwrap();
+    assert_eq!(record.added.len(), 1, "{:?}", record.added);
+    assert_eq!(record.added[0].before, shape);
+    let report = m.undo(&path);
+    assert!(report.refusal.is_none(), "{report:?}");
+    assert_eq!(report.removed_notes.len(), 2, "{report:?}");
+    assert_eq!(std::fs::read(&m.inbox).unwrap(), shape.as_bytes());
+}
+
+/// Finding 7: the library already had a line for `rust.md` (the owner's, the same as the
+/// run's), and the run's own add was refused. The record forgets the run's lines, so undo
+/// leaves the owner's line, and the note it lists; the other note, listed by nothing, goes.
+#[test]
+fn undo_leaves_a_line_that_was_there_before_when_the_run_s_own_add_was_refused() {
+    let m = Making::new();
+    let note = &m.new[0];
+    let owners = with_links_added(
+        INBOX,
+        &[Link {
+            path: note.path.clone(),
+            title: link_parts(&note.line).0,
+            sections: note.sections.clone(),
+            line: note.line.clone(),
+        }],
+    );
+    std::fs::write(&m.inbox, &owners).unwrap();
+    let mut refusing = TestGate::new();
+    refusing.refusals.push(m.inbox.clone());
+    let (path, linked) = complete_linked(&m, &mut refusing);
+    let why = linked.unwrap_err();
+    assert!(why.to_string().contains("unsaved changes"), "{why}");
+    let record = load(&path, &m.library).unwrap();
+    assert!(
+        record
+            .notes
+            .iter()
+            .filter(|n| n.created)
+            .all(|n| n.line.is_empty()),
+        "{record:?}"
+    );
+    assert!(record.added.is_empty());
+    let report = m.undo(&path);
+    assert!(report.refusal.is_none(), "{report:?}");
+    assert_eq!(report.removed_links, 0, "{report:?}");
+    assert_eq!(
+        report.held_back,
+        std::slice::from_ref(&note.path),
+        "{report:?}"
+    );
+    assert_eq!(report.removed_notes, [m.new[1].path.clone()], "{report:?}");
+    assert_eq!(text_of(&note.path), note.text);
+    assert_eq!(m.inbox(), owners);
+    assert_eq!(text_of(&m.source.path), m.source.before);
+}
+
+/// Finding 7: `link_made_notes` is the writing record's alone, and links nothing for a run
+/// whose notes have no line.
+#[test]
+fn link_made_notes_refuses_a_record_that_is_not_writing_new_notes() {
+    let m = Making::new();
+    let path = m.complete();
+    let mut done = load(&path, &m.library).unwrap();
+    let mut gate = TestGate::new();
+    assert!(done.link_made_notes(&path, &m.library, &mut gate).is_err());
+    assert!(gate.added.is_empty());
+    let (path, mut fresh) = m.start();
+    // Nothing made yet: nothing to link.
+    assert_eq!(
+        fresh.link_made_notes(&path, &m.library, &mut gate).unwrap(),
+        Vec::<PathBuf>::new()
+    );
+    assert!(gate.added.is_empty());
+}
+
+/// A bin that moves what it takes into a folder, says it can be taken back, records each call,
+/// and says it would remove the files in `for_good` for good (a drive with no Recycle Bin).
+struct FolderBin {
+    into: PathBuf,
+    calls: Vec<PathBuf>,
+    for_good: Vec<PathBuf>,
+}
+
+impl FolderBin {
+    fn new(m: &Making) -> FolderBin {
+        let into = m.dir.join("bin");
+        std::fs::create_dir_all(&into).unwrap();
+        FolderBin {
+            into,
+            calls: Vec::new(),
+            for_good: Vec::new(),
+        }
+    }
+
+    fn holds(&self, path: &Path) -> bool {
+        self.into.join(path.file_name().unwrap()).exists()
+    }
+}
+
+impl Bin for FolderBin {
+    fn recycle(&mut self, path: &Path) -> Result<(), String> {
+        self.calls.push(path.to_path_buf());
+        std::fs::rename(path, self.into.join(path.file_name().unwrap())).map_err(|e| e.to_string())
+    }
+
+    fn recoverable(&self) -> bool {
+        true
+    }
+
+    fn removes_for_good_at(&self, path: &Path) -> bool {
+        self.for_good.iter().any(|p| same_path(p, path))
+    }
+}
+
+/// The record at `path`, signed as written or with its signature taken off.
+fn read_as(path: &Path, library: &Path, signed: bool) -> Record {
+    if !signed {
+        super::signed::unsign(path);
+    }
+    let record = super::signed::read_later(path, library, &load(path, library).unwrap());
+    assert_eq!(standing(&record) == Standing::Signed, signed);
+    record
+}
+
+const SAVED: &str = "# Rust\n\nSaved by an editor just then.\n";
+
+/// Finding 9: undo checked a made note's bytes, then an editor saved over it before the bin
+/// was handed it. The bin is not handed the saved file: it is kept with what was saved, the
+/// report says why, and the run stays to be undone again. The other note goes to the bin.
+#[test]
+fn a_made_note_saved_over_just_before_the_bin_is_not_handed_to_the_bin() {
+    for signed in [true, false] {
+        let m = Making::new();
+        let path = m.complete();
+        let record = read_as(&path, &m.library, signed);
+        let rust = m.new[0].path.clone();
+        let save = {
+            let rust = rust.clone();
+            move |at: &Path| {
+                assert!(same_path(at, &rust), "the first note disposed of");
+                std::fs::write(&rust, SAVED).unwrap();
+            }
+        };
+        seal::BEFORE_DISPOSAL.with(|hook| *hook.borrow_mut() = Some(Box::new(save)));
+        let mut bin = FolderBin::new(&m);
+        let report = undo_with(&path, &record, &m.library, &mut TestGate::new(), &mut bin);
+        assert!(report.refusal.is_none(), "{report:?}");
+        assert!(!bin.calls.iter().any(|p| same_path(p, &rust)), "{report:?}");
+        assert_eq!(text_of(&rust), SAVED);
+        assert!(
+            report
+                .bin_failures
+                .iter()
+                .any(|f| same_path(&f.path, &rust) && f.why.contains("changed after undo")),
+            "{report:?}"
+        );
+        assert!(bin.holds(&m.new[1].path), "signed: {signed}, {report:?}");
+        assert_eq!(load(&path, &m.library).unwrap().state, State::UndoPending);
+    }
+}
+
+/// Finding 9, and the bin mdedit's item 2 needs: a note on a drive the bin says has no bin is
+/// not handed to it, and is removed by undo itself, through the handle it checks the bytes by,
+/// so a save just then is kept; the others go to the bin as before.
+#[test]
+fn a_note_the_bin_would_remove_for_good_is_removed_by_undo_itself_checked() {
+    for signed in [true, false] {
+        let m = Making::new();
+        let path = m.complete();
+        let record = read_as(&path, &m.library, signed);
+        let rust = m.new[0].path.clone();
+        let mut bin = FolderBin::new(&m);
+        bin.for_good.push(rust.clone());
+        let report = undo_with(&path, &record, &m.library, &mut TestGate::new(), &mut bin);
+        assert!(report.refusal.is_none(), "{report:?}");
+        assert_eq!(report.removed_notes.len(), 2, "{report:?}");
+        assert!(!rust.exists() && !bin.holds(&rust), "removed, not binned");
+        assert!(!bin.calls.iter().any(|p| same_path(p, &rust)));
+        assert!(bin.holds(&m.new[1].path));
+        assert_eq!(load(&path, &m.library).unwrap().state, State::Undone);
+    }
+    // A save in the moment before that removal keeps the note.
+    let m = Making::new();
+    let path = m.complete();
+    let record = load(&path, &m.library).unwrap();
+    let rust = m.new[0].path.clone();
+    let save = {
+        let rust = rust.clone();
+        move |_: &Path| std::fs::write(&rust, SAVED).unwrap()
+    };
+    seal::BEFORE_DISPOSAL.with(|hook| *hook.borrow_mut() = Some(Box::new(save)));
+    let mut bin = FolderBin::new(&m);
+    bin.for_good.push(rust.clone());
+    let report = undo_with(&path, &record, &m.library, &mut TestGate::new(), &mut bin);
+    assert_eq!(text_of(&rust), SAVED, "{report:?}");
+    assert!(
+        report
+            .bin_failures
+            .iter()
+            .any(|f| same_path(&f.path, &rust)),
+        "{report:?}"
+    );
+}

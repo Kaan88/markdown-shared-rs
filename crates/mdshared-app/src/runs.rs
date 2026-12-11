@@ -1315,12 +1315,52 @@ impl Record {
         })
     }
 
+    /// The files a writing run of parts gave lines to that do not hold now the bytes it wrote
+    /// there: each new note marked made ([`Record::mark_note_made`]) that does not hold its
+    /// digest, and each destination still in the record that holds neither what the run wrote
+    /// ([`Original::written`]) nor its original; gone or unreadable ones included. A destination
+    /// that holds its original is not named: the application may not have written it (and then
+    /// gave no receipt for it), which only it knows, so one a sync client put back to its
+    /// original bytes is the application's to see. Empty for a record that is not a run of
+    /// parts. [`Record::save_parts_outcome`]
+    /// refuses while it names any but the failed destinations; call it again just before the
+    /// source is written, and leave the source whole when it names any: their lines would
+    /// otherwise be in no file but the record (review of mdedit #51, finding 6). It reads each
+    /// file once and changes nothing.
+    pub fn parts_receipts_changed(&self) -> Vec<PathBuf> {
+        let Some((_, notes)) = parts_originals(self).filter(|_| self.kind == Kind::Parts) else {
+            return Vec::new();
+        };
+        let holds = |path: &Path, digest: &str| {
+            digest_of(path).is_some_and(|d| d.eq_ignore_ascii_case(digest))
+        };
+        let mut changed: Vec<PathBuf> = notes
+            .iter()
+            .filter(|note| match digest_of(&note.path) {
+                Some(d) => {
+                    !d.eq_ignore_ascii_case(&note.written) && !d.eq_ignore_ascii_case(&note.sha256)
+                }
+                None => true,
+            })
+            .map(|note| note.path.clone())
+            .collect();
+        changed.extend(
+            made::made_notes(self)
+                .filter(|note| !holds(&note.path, &note.sha256))
+                .map(|note| note.path.clone()),
+        );
+        changed
+    }
+
     /// Saves the actual source replacement's digest and drops the failed destinations'
     /// originals and listing rows, in one record write. Give the paths as they were passed to
     /// [`start_parts`] and `source_after` without the byte order mark, which the record keeps.
     /// Call this once, after attempting the notes and before writing the source. It refuses a
     /// record already sealed with a source digest, a stale copy of the record, and a failed note
-    /// that cannot be checked or that holds the run's replacement rather than its original.
+    /// that cannot be checked or that holds the run's replacement rather than its original. It
+    /// refuses too, with [`io::ErrorKind::InvalidData`] and the files named, while a new note
+    /// marked made, or a destination not among `failed_notes`, holds bytes the run did not
+    /// leave there ([`Record::parts_receipts_changed`]).
     /// It changes neither the state nor any source or note file. If the save fails, the record
     /// in memory is left as it was and the caller must not write the source.
     pub fn save_parts_outcome(
@@ -1375,6 +1415,26 @@ impl Record {
             }
         }
         let failed = |path: &Path| failed_notes.iter().any(|note| same_path(path, note));
+        // Each receipt checked again, just before the source is cut: a note another program
+        // (a sync client) replaced since this run wrote it may no longer hold the lines, and
+        // the source would then be the only place left that has them (review of mdedit #51,
+        // finding 6).
+        let changed: Vec<PathBuf> = self
+            .parts_receipts_changed()
+            .into_iter()
+            .filter(|path| !failed(path))
+            .collect();
+        if !changed.is_empty() {
+            let named: Vec<String> = changed.iter().map(|p| p.display().to_string()).collect();
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!(
+                    "{} changed after this run wrote {}, so the source is left whole.",
+                    named.join(", "),
+                    if changed.len() == 1 { "it" } else { "them" }
+                ),
+            ));
+        }
         let mut saved = self.clone();
         let Some(saved_source) = saved.originals.first_mut() else {
             return Err(io::Error::other("The run's record has no source original."));
@@ -3018,6 +3078,23 @@ pub trait Bin {
     fn may_remove(&mut self, path: &Path) -> Result<(), String> {
         self.may_write(path)
     }
+
+    /// Whether [`Bin::recycle`] would remove the file at `path` for good, though it puts other
+    /// files where they can be taken back from: the system's Recycle Bin on a drive that has
+    /// none. Undo then does not hand it that file: it asks [`Bin::may_remove`] and removes the
+    /// file itself, through the handle it read the bytes by, as for a bin that removes for
+    /// good ([`Bin::removes_for_good`]), and for a record with no signature only inside the
+    /// library folder (OH2). So an application need not delete a file by its path in its own
+    /// bin, where a file saved over it in between would go for good (review of mdedit #51,
+    /// finding 2); its bin can then refuse ([`Bin::recycle`]'s `Err`) every file it cannot
+    /// take for another reason, and undo keeps those and stays pending.
+    ///
+    /// Asked of each file just before it is disposed of. The default is
+    /// [`Bin::removes_for_good`], so a bin that does not know of this method is used as before.
+    fn removes_for_good_at(&self, path: &Path) -> bool {
+        let _ = path;
+        self.removes_for_good()
+    }
 }
 
 /// The "bin" that removes the file: what undo did before the Recycle Bin was built (D-071), and
@@ -4047,25 +4124,28 @@ fn plan_of(record: &Record, library: &Path) -> (UndoPlan, Option<Reach>) {
 /// own (A F9); a later run of the same plan found the names free and wrote them, so they are that
 /// run's; or it found them there with its bytes and listed them, and counts on them (review of
 /// the audit 4 fixes, S2). Undo of the earlier run leaves them. Only the records named as
-/// started later are read. Rewrites, moves, and parts runs do not make or link notes here, so
-/// undo's question does not read their originals. Two runs started in the same second are not
-/// told apart.
+/// started later are read. Rewrites and moves make no notes, so undo's question does not read
+/// them. Of a later run of parts only the new notes it made count ([`start_parts_new`]), with
+/// their link lines: its destinations were there before it (review of mdedit #51, finding 4).
+/// Two runs started in the same second are not told apart.
 fn claimed_later(record: &Record, library: &Path) -> Vec<PathBuf> {
     let Ok(entries) = std::fs::read_dir(library.join(RUNS_DIR)) else {
         return Vec::new();
     };
     let mut out = Vec::new();
     for path in entries.filter_map(|e| e.ok()).map(|e| e.path()) {
-        if !can_claim_by_name(&path, record.started_secs) {
+        let parts_named = is_later_record(&path, record.started_secs) && named_as_parts(&path);
+        if !parts_named && !can_claim_by_name(&path, record.started_secs) {
             continue;
         }
         let Ok(other) = inspect(&path, library) else {
             continue;
         };
-        if other.kind == Kind::Parts
-            || !other.state.live()
-            || other.started_secs <= record.started_secs
-        {
+        if !other.state.live() || other.started_secs <= record.started_secs {
+            continue;
+        }
+        if other.kind == Kind::Parts {
+            out.extend(made::made_notes(&other).map(|n| n.path.clone()));
             continue;
         }
         out.extend(other.notes.iter().map(|n| n.path.clone()));
@@ -4074,23 +4154,36 @@ fn claimed_later(record: &Record, library: &Path) -> Vec<PathBuf> {
     out
 }
 
-/// Whether a file is worth opening for [`claimed_later`]. Parts records with their ordinary
-/// names, including the numbered names used on a collision, are skipped without parsing.
+/// Whether a file is worth opening for [`claimed_later`]'s claims of runs other than parts.
+/// Parts records with their ordinary names, including the numbered names used on a collision,
+/// are skipped without parsing: [`claimed_later`] opens those by [`named_as_parts`], for their
+/// made notes alone.
 fn can_claim_by_name(path: &Path, started_secs: u64) -> bool {
-    if !path
-        .extension()
-        .is_some_and(|x| x.eq_ignore_ascii_case("json"))
-        || !secs_of(&name_stamp(path)).is_some_and(|s| s > started_secs)
-    {
+    if !is_later_record(path, started_secs) {
         return false;
     }
     let stem = path.file_stem().unwrap_or_default().to_string_lossy();
     let kind = stem.get(21..).unwrap_or_default();
-    let parts = kind == Kind::Parts.as_str()
+    !(kind.starts_with(Kind::Rewrite.as_str())
+        || kind.starts_with(Kind::Move.as_str())
+        || named_as_parts(path))
+}
+
+/// Whether `path` is named as a record started after `started_secs`.
+fn is_later_record(path: &Path, started_secs: u64) -> bool {
+    path.extension()
+        .is_some_and(|x| x.eq_ignore_ascii_case("json"))
+        && secs_of(&name_stamp(path)).is_some_and(|s| s > started_secs)
+}
+
+/// Whether `path` has a parts record's ordinary name, a numbered one included.
+fn named_as_parts(path: &Path) -> bool {
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+    let kind = stem.get(21..).unwrap_or_default();
+    kind == Kind::Parts.as_str()
         || kind
             .strip_prefix("parts-")
-            .is_some_and(|n| !n.is_empty() && n.bytes().all(|byte| byte.is_ascii_digit()));
-    !(kind.starts_with(Kind::Rewrite.as_str()) || kind.starts_with(Kind::Move.as_str()) || parts)
+            .is_some_and(|n| !n.is_empty() && n.bytes().all(|byte| byte.is_ascii_digit()))
 }
 
 /// What undo did.
@@ -4251,9 +4344,12 @@ pub fn undo(path: &Path, record: &Record, library: &Path, gate: &mut dyn Gate) -
 /// - For a record with no signature, a file outside the library folder goes only to a bin that
 ///   says what it takes can be taken back ([`Bin::recoverable`]); with any other bin it is kept
 ///   (C10). Its empty folders outside the library are kept whatever the bin.
-/// - Otherwise each file is handed to the bin by path, as before. The bytes are checked just
-///   before; a save in the instant between that check and the bin's own call is not seen, and
-///   what the bin takes then goes where the bin puts it.
+/// - Otherwise each file is handed to the bin by path, as before, and read again just before:
+///   one that no longer holds the bytes undo checked is kept, with the reason in
+///   `bin_failures` (review of mdedit #51, finding 9). A save in the instant between that read
+///   and the bin's own open is not seen, and what the bin takes then goes where the bin puts
+///   it. A file the bin says it would remove for good ([`Bin::removes_for_good_at`]) is not
+///   handed to it: undo removes it itself, as for a bin that removes for good.
 pub fn undo_with(
     path: &Path,
     record: &Record,
@@ -5149,6 +5245,7 @@ mod tests {
     mod disposal;
     mod notes;
     mod parts_new;
+    mod parts_review;
     mod parts_run;
     mod signed;
     use std::sync::atomic::{AtomicUsize, Ordering};

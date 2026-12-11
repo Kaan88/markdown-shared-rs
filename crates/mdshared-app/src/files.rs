@@ -1,11 +1,15 @@
 //! Reading files from disk: change stamps, a read that waits out a half-finished save, text
 //! decoding, writing a new file that never replaces one, and replacing a file of the owner's
-//! through a temporary name that cannot be one of the owner's.
+//! through a temporary name that cannot be one of the owner's. The rename that never replaces
+//! a file is the system's own, in `files/no_replace.rs` (feature `full`).
 
 use std::fmt;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
+
+#[cfg(feature = "full")]
+mod no_replace;
 
 /// What the change detector compares: a missing file is a state of its own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -162,13 +166,26 @@ const TEMP_TRIES: u32 = 8;
 /// When the name is taken it returns [`io::ErrorKind::AlreadyExists`], and the file that is
 /// there is not opened, changed or read.
 ///
-/// The last step is a check that the name is still free and then a rename, and the pair is not
-/// atomic against another process creating the same name at that instant: a file that appears
-/// between the check and the rename is replaced by this one, on Windows and on Unix alike. No
-/// standard-library call closes that window on every platform — a hard link does, but only on
-/// file systems that have them — so two programs that choose the same new name at the same
-/// moment may lose one of the two files. Two calls of this function in one process cannot
-/// collide with each other: each writes a temporary of its own.
+/// The last step puts the temporary under its name only while nothing has that name, in one
+/// step the file system takes, so a file another program makes under the name at the last
+/// instant is never replaced: that is [`io::ErrorKind::AlreadyExists`] too, the other file is
+/// left as it is, and the temporary is removed (review of mdedit #51, finding 1). The step is,
+/// in turn, the first of these the system and the file system can do:
+///
+/// 1. With the `full` feature, a rename that refuses a taken name: `MoveFileExW` without
+///    `MOVEFILE_REPLACE_EXISTING` on Windows, `renameat2(RENAME_NOREPLACE)` on Linux (x86-64
+///    and ARM64), `renamex_np(RENAME_EXCL)` on macOS.
+/// 2. A hard link from the name to the temporary, which fails when the name is taken, and then
+///    the temporary's own name removed (a removal that fails leaves that second name behind,
+///    and the file is made all the same). Without the `full` feature this is the first way.
+/// 3. Where neither exists (a file system with no hard links and no such rename, say FAT
+///    without the `full` feature, or an old network share), a check that the name is still
+///    free and then a plain rename, as before: a file that appears between the two is
+///    replaced. Two programs that choose the same new name at that moment may then lose one of
+///    the two files.
+///
+/// Two calls of this function in one process cannot collide with each other: each writes a
+/// temporary of its own.
 ///
 /// The folder is not made: a missing parent is [`io::ErrorKind::NotFound`]. The bytes are
 /// written as given, with no BOM added and no line ending changed.
@@ -190,8 +207,8 @@ pub fn create_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
         let _ = std::fs::remove_file(&temp);
         return Err(e);
     }
-    // The real refusal: the check above is only an early one, and the name may have been taken
-    // while the bytes were being written.
+    // A second early refusal: the name may have been taken while the bytes were being written.
+    // The real one is the step below, which refuses a taken name by itself.
     match std::fs::symlink_metadata(path) {
         Ok(_) => {
             let _ = std::fs::remove_file(&temp);
@@ -203,9 +220,16 @@ pub fn create_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
             return Err(e);
         }
     }
-    if let Err(e) = std::fs::rename(&temp, path) {
+    #[cfg(test)]
+    if let Some(now) = BEFORE_PUBLISH.with(|hook| hook.borrow_mut().take()) {
+        now();
+    }
+    if let Err(e) = publish(&temp, path) {
         let _ = std::fs::remove_file(&temp);
-        return Err(e);
+        return Err(match e.kind() {
+            io::ErrorKind::AlreadyExists => already_exists(path),
+            _ => e,
+        });
     }
     // The rename itself, on systems where a folder can be synced.
     #[cfg(unix)]
@@ -215,6 +239,53 @@ pub fn create_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
         let _ = d.sync_all();
     }
     Ok(())
+}
+
+#[cfg(test)]
+thread_local! {
+    /// A test's moment in [`create_new`] between its last check that the name is free and the
+    /// step that puts the file under it: what another program making the same name might do
+    /// just then.
+    static BEFORE_PUBLISH: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Puts the finished temporary `temp` under the name `path`, never over a file: the first of
+/// the ways [`create_new`] lists that this system and file system can do. `AlreadyExists` when
+/// the name is taken, and the temporary is then still there for the caller to remove.
+fn publish(temp: &Path, path: &Path) -> io::Result<()> {
+    #[cfg(feature = "full")]
+    match no_replace::rename(temp, path) {
+        Err(e) if e.kind() == io::ErrorKind::Unsupported => {}
+        done => return done,
+    }
+    match publish_by_link(temp, path) {
+        Err(e) if e.kind() == io::ErrorKind::Unsupported => {}
+        done => return done,
+    }
+    // No way that refuses a taken name by itself: the check and the rename of before.
+    match std::fs::symlink_metadata(path) {
+        Ok(_) => return Err(already_exists(path)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    std::fs::rename(temp, path)
+}
+
+/// The second way of [`publish`]: a hard link from `path` to `temp`, which the system refuses
+/// when the name is taken, and then `temp`'s own name removed. `Unsupported` when the link
+/// could not be made for any other reason (a file system with no hard links), so the caller
+/// goes on to its last way.
+fn publish_by_link(temp: &Path, path: &Path) -> io::Result<()> {
+    match std::fs::hard_link(temp, path) {
+        Ok(()) => {
+            // The file is under its name, whole; a temporary name left behind is only clutter.
+            let _ = std::fs::remove_file(temp);
+            Ok(())
+        }
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Err(e),
+        Err(e) => Err(io::Error::new(io::ErrorKind::Unsupported, e)),
+    }
 }
 
 /// Writes `bytes` over the file at `path`, or makes it when it is not there: the write for a
@@ -483,6 +554,58 @@ mod tests {
             io::ErrorKind::AlreadyExists
         );
         assert_eq!(names(&dir), vec!["free.md", "taken.md"]);
+        _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Review of mdedit #51, finding 1: a file another program makes under the name after the
+    /// last check and before the file is put there is not replaced. `create_new` refuses with
+    /// `AlreadyExists`, the other file keeps its bytes, and no temporary is left behind.
+    #[test]
+    fn create_new_does_not_replace_a_file_made_at_the_last_instant() {
+        let dir = scratch("last-instant");
+        let path = dir.join("note.md");
+        let theirs = path.clone();
+        BEFORE_PUBLISH.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move || {
+                std::fs::write(&theirs, "made by another program").unwrap();
+            }))
+        });
+        let err = create_new(&path, b"ours").unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::AlreadyExists, "{err}");
+        assert_eq!(std::fs::read(&path).unwrap(), b"made by another program");
+        assert_eq!(names(&dir), vec!["note.md"]);
+        _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The hard link way refuses a taken name and leaves both files; given a free one it puts
+    /// the file there and the temporary's name goes.
+    #[test]
+    fn the_hard_link_way_refuses_a_taken_name_and_takes_a_free_one() {
+        let dir = scratch("link-way");
+        let temp = dir.join("note.md.part");
+        std::fs::write(&temp, "ours").unwrap();
+        let taken = dir.join("taken.md");
+        std::fs::write(&taken, "theirs").unwrap();
+        let err = publish_by_link(&temp, &taken).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::AlreadyExists, "{err}");
+        assert_eq!(std::fs::read(&taken).unwrap(), b"theirs");
+        assert_eq!(std::fs::read(&temp).unwrap(), b"ours");
+        let free = dir.join("note.md");
+        publish_by_link(&temp, &free).unwrap();
+        assert_eq!(std::fs::read(&free).unwrap(), b"ours");
+        assert_eq!(names(&dir), vec!["note.md", "taken.md"]);
+        _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A new file whose name is as long as a name can be (255) is made, past the old limit of
+    /// 260 characters on a whole path on Windows.
+    #[test]
+    fn create_new_makes_a_file_with_the_longest_name() {
+        let dir = scratch("long-new");
+        let path = dir.join(format!("{}.md", "a".repeat(252)));
+        create_new(&path, b"x").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"x");
+        assert_eq!(names(&dir).len(), 1);
         _ = std::fs::remove_dir_all(&dir);
     }
 
