@@ -1021,31 +1021,64 @@ fn a_genuine_cargo_layout_with_cargos_tag_counts_as_built() {
 }
 
 fn cargo_locked(profile: &std::path::Path) {
+    cargo_locked_as(profile, ".cargo-lock");
+}
+
+fn cargo_locked_as(profile: &std::path::Path, lock: &str) {
     std::fs::create_dir_all(profile).unwrap();
-    std::fs::write(profile.join(".cargo-lock"), "").unwrap();
+    std::fs::write(profile.join(lock), "").unwrap();
 }
 
 /// With `build.build-dir` set, or a `target` that existed before cargo's first build, the target
 /// directory has no `CACHEDIR.TAG`; the profile folder cargo uplifts the binaries to still has
-/// cargo's `.cargo-lock`.
+/// cargo's `.cargo-lock`, and the build directory's has `.cargo-build-lock`.
 #[test]
 fn an_artifact_folder_with_cargos_lock_counts_as_built_without_a_tag() {
     let root = cargo_scratch("uplifted");
-    for (profile, sub) in [
-        ("release", ""),
-        ("debug", "examples"),
-        ("release", "deps"),
-        ("x86_64-pc-windows-msvc/release", ""),
-        // A custom profile's artifact folder holds no `.fingerprint`: the lock is enough.
-        ("dist", ""),
+    std::fs::create_dir_all(root.join("dist").join(".fingerprint")).unwrap();
+    for (profile, lock, sub) in [
+        ("release", ".cargo-lock", ""),
+        ("debug", ".cargo-lock", "examples"),
+        ("release", ".cargo-lock", "deps"),
+        ("x86_64-pc-windows-msvc/release", ".cargo-lock", ""),
+        // Through the `out` branch: cargo 1.100's test binaries in the build directory.
+        ("debug", ".cargo-lock", "build/pkg/0123abcd/out"),
+        (
+            "build-dir/release",
+            ".cargo-build-lock",
+            "build/pkg/0123abcd/out",
+        ),
+        ("build-dir/release", ".cargo-build-lock", "deps"),
+        // A custom profile that holds cargo's `.fingerprint` (no separate build directory).
+        ("dist", ".cargo-lock", ""),
     ] {
         let profile = root.join(profile);
-        cargo_locked(&profile);
+        cargo_locked_as(&profile, lock);
         let dir = profile.join(sub);
         std::fs::create_dir_all(&dir).unwrap();
         assert!(cargo_built(&dir), "{}", dir.display());
     }
     assert!(!root.join("CACHEDIR.TAG").exists());
+    assert!(!root.join("build-dir").join("CACHEDIR.TAG").exists());
+    _ = std::fs::remove_dir_all(&root);
+}
+
+/// The lock travels with a copy of the folder: only a folder that still looks like cargo's
+/// profile folder counts.
+#[test]
+fn a_copied_artifact_folder_under_another_name_is_an_install() {
+    let root = cargo_scratch("copied");
+    // `target/release` copied to `C:/Tools/mdview`, its lock and all.
+    let copy = root.join("Tools").join("mdview");
+    cargo_locked(&copy);
+    cargo_locked_as(&copy, ".cargo-build-lock");
+    std::fs::write(copy.join("mdview.exe"), "").unwrap();
+    assert!(!cargo_built(&copy));
+    // A custom profile's artifact folder with only the lock (its `.fingerprint` is in a separate
+    // build directory) counts as installed too: the price of the rule above.
+    let dist = root.join("target").join("dist");
+    cargo_locked(&dist);
+    assert!(!cargo_built(&dist));
     _ = std::fs::remove_dir_all(&root);
 }
 
@@ -1059,8 +1092,30 @@ fn a_release_folder_without_cargos_lock_or_tag_is_an_install() {
     std::fs::write(release.join(".cargo-artifact-lock"), "").unwrap();
     std::fs::write(release.join("app.d"), "").unwrap();
     assert!(!cargo_built(&release));
-    // Nor is a folder of the lock's name.
+    // Nor is a folder of either lock's name.
     std::fs::create_dir_all(release.join(".cargo-lock")).unwrap();
+    std::fs::create_dir_all(release.join(".cargo-build-lock")).unwrap();
+    assert!(!cargo_built(&release));
+    _ = std::fs::remove_dir_all(&root);
+}
+
+/// A link named like the lock is not cargo's lock, even when it points at a real file.
+#[test]
+fn a_linked_lock_does_not_count() {
+    let root = cargo_scratch("linked-lock");
+    let release = root.join("release");
+    std::fs::create_dir_all(&release).unwrap();
+    let real = root.join("real-lock");
+    std::fs::write(&real, "").unwrap();
+    #[cfg(windows)]
+    if std::os::windows::fs::symlink_file(&real, release.join(".cargo-lock")).is_err() {
+        eprintln!("skipped: this machine does not let a test make a symbolic link");
+        _ = std::fs::remove_dir_all(&root);
+        return;
+    }
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&real, release.join(".cargo-lock")).unwrap();
+    assert!(release.join(".cargo-lock").is_file(), "the link resolves");
     assert!(!cargo_built(&release));
     _ = std::fs::remove_dir_all(&root);
 }
@@ -1076,10 +1131,17 @@ fn a_lock_planted_above_an_install_does_not_disable_updates() {
     std::fs::create_dir_all(&install).unwrap();
     std::fs::create_dir_all(&release).unwrap();
     std::fs::write(root.join("Programs").join(".cargo-lock"), "").unwrap();
-    // Not in the folder itself: a lock one, two or three levels up does not count.
+    // Not in the profile folder: a lock one, two or three levels up does not count.
     assert!(!cargo_built(&install));
     assert!(!cargo_built(&release));
     assert!(!cargo_built(&apps.join("Tool").join("release")));
+    // `C:/Tools/examples/app.exe` beside `C:/Tools/.cargo-lock`: `Tools` takes the profile's
+    // place in the layout, but it is not a profile folder.
+    let tools = root.join("Tools");
+    cargo_locked(&tools);
+    let examples = tools.join("examples");
+    std::fs::create_dir_all(&examples).unwrap();
+    assert!(!cargo_built(&examples));
     _ = std::fs::remove_dir_all(&root);
 }
 
