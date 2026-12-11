@@ -79,15 +79,16 @@ existing enum gained a variant.
 
 ## What was run
 
-On Windows, Rust 1.99.1, on `fix/review-51-parts` (`6429a625`): `cargo test -p mdshared-app
---lib parts::` (the eleven `parts::put` tests: a part put in another sent note, in a new note
-of the plan and in one named here; the title rules and refusals; a note not made and the limit;
-a part blocked by an unclosed block at the note's end or in its own lines; a plan from `parse`;
-a part the answer could not place; a note that already holds the lines; `can_name`; the
-by-hand mark through a rename; the proofs and an old receipt over an edited plan). Each piece
-of `put_part`, `can_put` and `can_name` was seen to fail a test with it taken out (19 pieces in
-`put.rs`, and the mark kept through a rename in `new.rs`). The one parts test that fails on this
-branch, `a_rename_that_matches_two_rows_merges_all_of_them_and_no_file_name_is_left_twice`,
-fails on `6429a625` without this change too (the tight join of 2026-12-11 meets the #51 test).
-Not run: Linux and macOS (CI). Nothing here draws, so nothing was seen by a person; mdedit's
-card is built against this branch by a local `[patch]` and comes with its pin move.
+On Windows, Rust 1.99.1, on `feat/parts-put-in` with `main` at `f8b920b3` merged in: `cargo test
+-p mdshared-app --lib parts::` (96 passed; the eleven `parts::put` tests among them: a part put
+in another sent note, in a new note of the plan and in one named here; the title rules and
+refusals; a note not made and the limit; a part blocked by an unclosed block at the note's end
+or in its own lines; a plan from `parse`; a part the answer could not place; a note that already
+holds the lines; `can_name`; the by-hand mark through a rename; the proofs and an old receipt
+over an edited plan). Each piece of `put_part`, `can_put` and `can_name` was seen to fail a test
+with it taken out (19 pieces in `put.rs`, and the mark kept through a rename in `new.rs`).
+mdedit's card was built against this branch by a local `[patch]` and run there (its tests, its
+shots). `cargo fmt --all --check`, `cargo clippy --release --workspace --all-targets -- -D warnings`
+and the `--no-default-features` clippy of `mdshared-app` clean; `cargo test --release --workspace`
+5,689 passed, one failed: `mdshared-md-render`'s `fixtures_match_the_goldens`, which fails on this
+machine on `main` too and does not touch `mdshared-app`. Not run: Linux and macOS (CI). Nothing here draws, so nothing was seen by a person.
