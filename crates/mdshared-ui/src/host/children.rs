@@ -52,10 +52,24 @@ pub(super) struct Children<T = NativeCover> {
     enabled: bool,
     capabilities: Capabilities,
     children: Vec<Child<T>>,
+    /// Children registered for their focus only ([`Children::register_focus`]): the host
+    /// reports the keyboard going to them and coming back, and never places, shows, hides,
+    /// covers, reveals or captures them. Kept apart so that nothing that walks `children` sees
+    /// them.
+    #[cfg(windows)]
+    focus_only: Vec<(Id, NativeChild)>,
     can_cover: bool,
     exposed_cover: Option<DeviceRect>,
     #[cfg(target_os = "macos")]
     input_watch: Option<child_window::InputWatch>,
+    /// macOS: layer target views registered for their focus alone
+    /// ([`Children::register_focus_view`]), and the run-loop observer that wakes the host
+    /// when the first responder moves while there are any. Apart from `children` and
+    /// `input_watch`, so nothing that walks or drops those sees them.
+    #[cfg(all(target_os = "macos", feature = "layers"))]
+    focus_views: Vec<(Id, child_window::FocusView)>,
+    #[cfg(all(target_os = "macos", feature = "layers"))]
+    focus_watch: Option<child_window::InputWatch>,
     #[cfg(all(target_os = "linux", feature = "host-gtk"))]
     x11: Option<Rc<child_window::X11Server>>,
 }
@@ -81,10 +95,16 @@ impl<T> Children<T> {
             enabled,
             capabilities: Capabilities::default(),
             children: Vec::new(),
+            #[cfg(windows)]
+            focus_only: Vec::new(),
             can_cover: false,
             exposed_cover: None,
             #[cfg(target_os = "macos")]
             input_watch: None,
+            #[cfg(all(target_os = "macos", feature = "layers"))]
+            focus_views: Vec::new(),
+            #[cfg(all(target_os = "macos", feature = "layers"))]
+            focus_watch: None,
             #[cfg(all(target_os = "linux", feature = "host-gtk"))]
             x11: None,
         }
@@ -161,6 +181,32 @@ impl<T> Children<T> {
         self.register_native(native, adapter)
     }
 
+    /// Registers `raw`, a direct Win32 child of `window` on this thread, for its focus alone:
+    /// [`focused`](Self::focused) answers its id while it (or a window inside it) has the
+    /// keyboard, and [`focus_parent`](Self::focus_parent) takes the keyboard back from it.
+    /// Nothing else is ever done to the window: it is not placed, shown, hidden, covered,
+    /// revealed or captured, and no placement can be submitted for its id
+    /// ([`Error::UnknownChild`]). Allowed when native children are managed or `also` is true
+    /// (the window has composition layers). A window registered either way already is
+    /// [`Error::AlreadyRegistered`].
+    #[cfg(windows)]
+    pub(super) fn register_focus(
+        &mut self,
+        window: &impl HasWindowHandle,
+        raw: RawWindowHandle,
+        also: bool,
+    ) -> Result<Id, Error> {
+        let native = NativeChild::new(window, raw, self.enabled || also)?;
+        if self.children.iter().any(|c| c.native == native)
+            || self.focus_only.iter().any(|(_, n)| *n == native)
+        {
+            return Err(Error::AlreadyRegistered);
+        }
+        let id = self.issue()?;
+        self.focus_only.push((id, native));
+        Ok(id)
+    }
+
     #[cfg(target_os = "macos")]
     pub(super) fn register_appkit(
         &mut self,
@@ -179,6 +225,38 @@ impl<T> Children<T> {
             self.input_watch = Some(watch);
         }
         self.children.last_mut().unwrap().native.manage_frame();
+        Ok(id)
+    }
+
+    /// Registers `view`, a layer's target view inside `window`'s view, for its focus
+    /// alone: [`focused`](Self::focused) answers its id while the key window's first responder
+    /// is it or a view inside it, and [`focus_parent`](Self::focus_parent) takes the keyboard
+    /// back from it. Nothing else is ever done to the view. `wake` is called at the end of a
+    /// run-loop turn in which the first responder changed. A view registered already is
+    /// [`Error::AlreadyRegistered`]; one not in a window, [`Error::InvalidWindow`].
+    #[cfg(all(target_os = "macos", feature = "layers"))]
+    pub(super) fn register_focus_view(
+        &mut self,
+        window: &Window,
+        view: &objc2_app_kit::NSView,
+        wake: impl Fn() + 'static,
+    ) -> Result<Id, Error> {
+        let parent = child_window::parent_view(window).ok_or(Error::InvalidWindow)?;
+        let parent = &*parent;
+        if self.focus_views.iter().any(|(_, f)| f.is(view)) {
+            return Err(Error::AlreadyRegistered);
+        }
+        let watch = if self.focus_watch.is_none() {
+            Some(child_window::InputWatch::observe(parent, wake).ok_or(Error::InvalidWindow)?)
+        } else {
+            None
+        };
+        let id = self.issue()?;
+        if let Some(watch) = watch {
+            self.focus_watch = Some(watch);
+        }
+        self.focus_views
+            .push((id, child_window::FocusView::new(view, parent)));
         Ok(id)
     }
 
@@ -208,6 +286,10 @@ impl<T> Children<T> {
         if self.children.iter().any(|c| c.native == native) {
             return Err(Error::AlreadyRegistered);
         }
+        #[cfg(windows)]
+        if self.focus_only.iter().any(|(_, n)| *n == native) {
+            return Err(Error::AlreadyRegistered);
+        }
         let id = self.issue()?;
         self.children.push(Child {
             id,
@@ -234,6 +316,19 @@ impl<T> Children<T> {
     pub(super) fn remove(&mut self, id: Id) -> bool {
         #[cfg(any(target_os = "macos", all(target_os = "linux", feature = "host-gtk")))]
         self.forget_detached();
+        #[cfg(windows)]
+        if let Some(i) = self.focus_only.iter().position(|(f, _)| *f == id) {
+            self.focus_only.remove(i);
+            return true;
+        }
+        #[cfg(all(target_os = "macos", feature = "layers"))]
+        if let Some(i) = self.focus_views.iter().position(|(f, _)| *f == id) {
+            self.focus_views.remove(i);
+            if self.focus_views.is_empty() {
+                self.focus_watch = None;
+            }
+            return true;
+        }
         if let Some(i) = self.index(id) {
             let mut child = self.children.remove(i);
             exposed(&mut self.exposed_cover, child.cover.clear());
@@ -521,10 +616,23 @@ impl<T> Children<T> {
     pub(super) fn focus_parent(&self) {
         // A press in the main window did not hit a child. Do not take focus from any other
         // window, and do not call SetFocus at all when the parent already has it.
-        self.children.iter().any(|c| c.native.focus_parent());
+        let taken = self.children.iter().any(|c| c.native.focus_parent());
+        #[cfg(windows)]
+        let taken = taken || self.focus_only.iter().any(|(_, n)| n.focus_parent());
+        #[cfg(all(target_os = "macos", feature = "layers"))]
+        let taken = taken || self.focus_views.iter().any(|(_, f)| f.focus_parent());
+        let _ = taken;
     }
 
     pub(super) fn any(&self) -> bool {
+        #[cfg(windows)]
+        if !self.focus_only.is_empty() {
+            return true;
+        }
+        #[cfg(all(target_os = "macos", feature = "layers"))]
+        if !self.focus_views.is_empty() {
+            return true;
+        }
         !self.children.is_empty()
     }
 
@@ -533,10 +641,26 @@ impl<T> Children<T> {
         if let Some((owner, _)) = self.x11_focus() {
             return owner;
         }
-        self.children
+        let placed = self
+            .children
             .iter()
             .find(|c| c.native.has_focus())
-            .map(|c| c.id)
+            .map(|c| c.id);
+        #[cfg(windows)]
+        let placed = placed.or_else(|| {
+            self.focus_only
+                .iter()
+                .find(|(_, n)| n.has_focus())
+                .map(|(id, _)| *id)
+        });
+        #[cfg(all(target_os = "macos", feature = "layers"))]
+        let placed = placed.or_else(|| {
+            self.focus_views
+                .iter()
+                .find(|(_, f)| f.has_focus())
+                .map(|(id, _)| *id)
+        });
+        placed
     }
 
     #[cfg(all(target_os = "linux", feature = "host-gtk"))]
@@ -1330,5 +1454,85 @@ mod tests {
         assert!(!children.any());
         assert!(children.focused().is_none());
         children.focus_parent();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_focus_only_child_needs_one_of_the_two_opt_ins_and_a_live_window() {
+        struct NoWindow;
+        impl HasWindowHandle for NoWindow {
+            fn window_handle(&self) -> Result<WindowHandle<'_>, HandleError> {
+                Err(HandleError::Unavailable)
+            }
+        }
+        let raw = Win32WindowHandle::new(NonZeroIsize::MIN).into();
+        // Neither native children nor layers: refused before the window is looked at.
+        let mut off = Children::new(false);
+        assert_eq!(
+            off.register_focus(&NoWindow, raw, false),
+            Err(Error::Disabled)
+        );
+        // Either one lets it through to the check of the window itself.
+        assert_eq!(
+            off.register_focus(&NoWindow, raw, true),
+            Err(Error::InvalidWindow)
+        );
+        let mut on = Children::new(true);
+        assert_eq!(
+            on.register_focus(&NoWindow, raw, false),
+            Err(Error::InvalidWindow)
+        );
+        assert!(!off.any() && !on.any());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_focus_only_child_is_tracked_for_focus_and_seen_by_nothing_else() {
+        let mut children = Children::with_fakes(1);
+        let placed = children.ids()[0];
+        let id = Id(u64::MAX);
+        children.focus_only.push((id, NativeChild::fake(77)));
+        assert!(children.any());
+        // The fake names no window: nobody has the keyboard, and taking it back does nothing.
+        assert!(children.focused().is_none());
+        children.focus_parent();
+        // No placement, order, cover or capture can name it.
+        let slot = Rect::new(0.0, 0.0, 10.0, 10.0);
+        assert_eq!(
+            children.place(id, slot, Visibility::Shown),
+            Err(Error::UnknownChild)
+        );
+        assert_eq!(
+            children.set_order(id, PresentOrder::MoveThenPresent),
+            Err(Error::UnknownChild)
+        );
+        assert_eq!(children.set_cover(id, None), Err(Error::UnknownChild));
+        assert_eq!(
+            children.capture(id, CaptureSource::Child),
+            Err(Error::UnknownChild)
+        );
+        assert!(children.cover_target(id).is_none());
+        // What a frame plans is what it plans without it.
+        children
+            .place(placed, slot, Visibility::Shown)
+            .expect("the placed child");
+        let with = children.plan(1.0, (100, 100));
+        let mut alone = Children::with_fakes(1);
+        let only = alone.ids()[0];
+        alone
+            .place(only, slot, Visibility::Shown)
+            .expect("the placed child");
+        assert_eq!(with, alone.plan(1.0, (100, 100)));
+        assert_eq!(children.ids(), vec![placed]);
+        // The same window cannot be registered as a placed child too.
+        assert_eq!(
+            children.register_native(NativeChild::fake(77), None),
+            Err(Error::AlreadyRegistered)
+        );
+        // Unregistering ends the tracking and leaves the placed child alone.
+        assert!(children.remove(id));
+        assert!(!children.remove(id));
+        assert!(children.any());
+        assert_eq!(children.ids(), vec![placed]);
     }
 }

@@ -12,8 +12,17 @@ pub(crate) mod child_window;
 #[cfg(all(windows, feature = "host"))]
 pub(crate) mod cursor;
 
+#[cfg(all(windows, feature = "layers"))]
+pub(crate) mod hold_timer;
 #[cfg(all(windows, feature = "host"))]
 pub(crate) mod ime;
+#[cfg(all(windows, feature = "layers"))]
+pub(crate) mod layers;
+#[cfg(all(target_os = "macos", feature = "layers"))]
+#[path = "platform/layers_appkit.rs"]
+pub(crate) mod layers;
+#[cfg(all(windows, feature = "host"))]
+pub(crate) mod raw_cursor;
 #[cfg(feature = "recycle")]
 mod recycle;
 pub(crate) mod secret_memory;

@@ -19,7 +19,7 @@ use super::cover::DeviceRect;
 use super::cx::{Cx, Shared};
 use super::file_drop::{DropBatch, read_point};
 use super::frame::{
-    Damage, Deadlines, Release, Visibility, let_go, minimized, present, wants_frame,
+    Damage, Deadlines, DevBox, Release, Visibility, let_go, minimized, present, wants_frame,
 };
 use super::input::{
     Clicks, Held, button, clean_scale, click_slop, count_press, key, logical, moved, wheel,
@@ -178,6 +178,28 @@ pub fn run_gtk<A: App>(config: Config, app: A) -> Result<(), Box<dyn std::error:
     Ok(())
 }
 
+/// Runs the host and GTK3 together on the main thread, each on the window system it picks for
+/// itself: native Wayland where the session has it (winit's choice; GDK's, as `GDK_BACKEND`
+/// allows), else X11. For an application whose GTK content is not a window of the host's but
+/// is drawn off screen, such as a WebKitGTK view whose frames are handed to a composition
+/// layer ([`LayerTarget::pixels`](super::LayerTarget::pixels), feature `layers`): GTK's main
+/// context then runs while the host waits, as with [`run_gtk`]. Call it once per process, on
+/// Linux with the feature `host-gtk`. Returns an error when winit or GTK cannot start.
+///
+/// No X11 children: the two toolkits may be on different window systems, so use [`run_gtk`]
+/// for [`Cx::register_x11_child`](super::Cx::register_x11_child) (its focus tracking is not
+/// set up here). Nothing is done about Xlib's error handler either: GTK's windows are not the
+/// host's children here, so an X error on GTK's connection is GDK's own.
+#[cfg(all(target_os = "linux", feature = "host-gtk"))]
+pub fn run_gtk_native<A: App>(config: Config, app: A) -> Result<(), Box<dyn std::error::Error>> {
+    let collect = app.damage_regions();
+    let mut event_loop = EventLoop::<Wake<A::Message>>::with_user_event().build()?;
+    super::gtk_loop::init_native()?;
+    let mut host = make_host(&event_loop, config, app, collect);
+    super::gtk_loop::run(&mut event_loop, &mut host)?;
+    Ok(())
+}
+
 fn make_host<A: App>(
     event_loop: &EventLoop<Wake<A::Message>>,
     config: Config,
@@ -229,6 +251,28 @@ fn make_host<A: App>(
         on_screen: false,
         background: config.background,
         forget_click: false,
+        #[cfg(all(feature = "layers", any(windows, target_os = "macos")))]
+        layers: super::layers::for_config(config.layers, config.layers_software),
+        // The content's wake may be called on any thread: the proxy is kept behind a lock. Made
+        // only for a window with layers.
+        #[cfg(all(feature = "layers", target_os = "linux"))]
+        layers: super::layers::for_config_pixels(config.layers, || {
+            let wake = std::sync::Mutex::new(proxy.0.clone());
+            std::sync::Arc::new(move || {
+                if let Ok(wake) = wake.lock() {
+                    let _ = wake.send_event(Wake::Layers);
+                }
+            })
+        }),
+        #[cfg(all(
+            feature = "layers",
+            not(any(windows, target_os = "macos", target_os = "linux"))
+        ))]
+        layers: None,
+        #[cfg(feature = "layers")]
+        layers_reset: false,
+        #[cfg(all(feature = "layers", target_os = "macos"))]
+        layer_input: None,
         #[cfg(target_os = "macos")]
         menu_closed: false,
     };
@@ -295,6 +339,22 @@ impl<M: Send + 'static> accesskit::ActivationHandler for Latest<M> {
             return None;
         }
         Some(access.tree.full(access.focus))
+    }
+}
+
+/// The handle the layers' system side is made on: the `HWND` on Windows, the address of
+/// winit's `NSView` on macOS.
+#[cfg(all(feature = "layers", any(windows, target_os = "macos")))]
+pub(super) fn layer_handle(w: &Window) -> Option<isize> {
+    #[cfg(windows)]
+    return hwnd(w);
+    #[cfg(target_os = "macos")]
+    {
+        use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        match w.window_handle().ok()?.as_raw() {
+            RawWindowHandle::AppKit(h) => Some(h.ns_view.as_ptr() as isize),
+            _ => None,
+        }
     }
 }
 
@@ -456,7 +516,7 @@ pub(super) fn draw_place_present<S, R>(
     plan: impl FnOnce(&mut S) -> Plan,
     reveal: impl FnOnce(&S, &Plan, &Bitmap),
     place: impl FnOnce(&mut S, Plan),
-    present: impl FnOnce(&Bitmap) -> R,
+    present: impl FnOnce(&S, &Bitmap) -> R,
 ) -> R {
     draw(state, bmp);
     let plan = plan(state);
@@ -464,7 +524,20 @@ pub(super) fn draw_place_present<S, R>(
         reveal(state, &plan, bmp);
     }
     place(state, plan);
-    present(bmp)
+    present(state, bmp)
+}
+
+/// What a present lays under the frame's pixels over a slot (`frame::Under`): the content of
+/// the window's layers on Linux's pixel route, nothing elsewhere and in a window without layers.
+fn under(st: &Shared) -> impl Fn(&Bitmap, &mut [u32], usize, usize, DevBox) + '_ {
+    move |bmp, dst, stride, m, r| {
+        #[cfg(all(feature = "layers", target_os = "linux"))]
+        if let Some(layers) = st.layers.as_ref() {
+            layers.lay(bmp, dst, stride, m, r);
+        }
+        #[cfg(not(all(feature = "layers", target_os = "linux")))]
+        let _ = (st, bmp, dst, stride, m, r);
+    }
 }
 
 /// Fires the named timers of one turn: the names due when the turn began (earliest first, set
@@ -807,6 +880,7 @@ impl<A: App> Host<A> {
                 &[area],
                 self.frost.key(),
                 &mut win.shadow,
+                &under(&self.st),
             );
         }
     }
@@ -816,11 +890,17 @@ impl<A: App> Host<A> {
         let Some(win) = self.win.as_ref() else {
             return;
         };
-        let want = self
-            .edge(self.pointer)
-            .map_or(self.st.cursor, Cursor::of_resize);
+        let edge = self.edge(self.pointer);
+        let want = edge.map_or(self.st.cursor, Cursor::of_resize);
         if let Some(icon) = self.cursor.set(want) {
             win.window.set_cursor(icon);
+        }
+        // A raw cursor ([`Cx::set_raw_cursor`]) stands aside for the resize cursors. After
+        // winit's cursor is set, which shows it at once: back from the band, the raw cursor
+        // is shown last, with no move of winit's cursor over it.
+        #[cfg(windows)]
+        if let Some(h) = hwnd(&win.window) {
+            crate::platform::raw_cursor::stand_aside(h, edge.is_some());
         }
     }
 
@@ -979,6 +1059,21 @@ impl<A: App> Host<A> {
         if self.st.vis.hidden() {
             return;
         }
+        // A held layer frame ([`Cx::hold_layers`]) is the last one drawn until it is committed:
+        // the damage waits, so the frame that follows is laid out at the size of its own time.
+        // One whose time has come is committed here too (a redraw the system asks for inside
+        // its sizing loop comes before the loop's own deadline would).
+        #[cfg(all(feature = "layers", windows))]
+        {
+            let _ = self.release_due_layers(now);
+            if self.layers_held() {
+                return;
+            }
+            // A hold asked in a draw is that frame's alone: nothing left over from before.
+            if let Some(layers) = self.st.layers.as_mut() {
+                layers.drop_hold();
+            }
+        }
         let Some(win) = self.win.as_mut() else {
             return;
         };
@@ -1039,6 +1134,15 @@ impl<A: App> Host<A> {
         let (margin, radius) = shadow.clip();
         let presented: &[(u32, u32, u32, u32)] = if regioned { &pieces } else { &[union] };
         let revealed = std::cell::Cell::new(None);
+        // macOS: the frame's draw (where the application may size its content), the present
+        // (whose own transaction nests in this one) and the layers' work below are one Core
+        // Animation change, so a slot moves and resizes with the window's pixels.
+        #[cfg(all(feature = "layers", target_os = "macos"))]
+        let transaction = self
+            .st
+            .layers
+            .as_ref()
+            .map(|_| crate::platform::layers::Transaction::begin());
         let sent = draw_place_present(
             &mut self.st,
             bmp,
@@ -1054,6 +1158,8 @@ impl<A: App> Host<A> {
                         scale,
                         presented,
                         |p, anim, timers, region, clip| {
+                            #[cfg(feature = "layers")]
+                            super::layers::layer_painter(p, st.layers.is_some(), key.is_some());
                             let mut cx = Cx {
                                 window,
                                 anim,
@@ -1078,6 +1184,8 @@ impl<A: App> Host<A> {
                     let mut p = Painter::new(bmp, gfx, scale);
                     p.set_frost_key(key);
                     p.clip(damage);
+                    #[cfg(feature = "layers")]
+                    super::layers::layer_painter(&mut p, st.layers.is_some(), key.is_some());
                     let mut cx = Cx {
                         window,
                         anim,
@@ -1102,8 +1210,26 @@ impl<A: App> Host<A> {
             },
             |st, plan, bmp| revealed.set(st.children.reveal(plan, bmp, key.as_ref())),
             |st, plan| st.children.apply_plan(plan),
-            |bmp| present(surface, bmp, presented, key.as_ref(), shadow),
+            |st, bmp| {
+                // What other presents laid since the last frame (an expose, a released cover,
+                // the content alone) is not this frame's: its figures start here.
+                #[cfg(all(feature = "layers", target_os = "linux"))]
+                if let Some(layers) = st.layers.as_ref() {
+                    layers.forget_laid();
+                }
+                present(surface, bmp, presented, key.as_ref(), shadow, &under(st))
+            },
         );
+        // Right after the frame's pixels went to the window: the layers move and the front
+        // surface takes this frame's pixels over them, in one composition change.
+        #[cfg(all(feature = "layers", any(windows, target_os = "macos")))]
+        self.layers_after_present(id, presented, key.is_some(), &sent);
+        #[cfg(all(feature = "layers", target_os = "macos"))]
+        drop(transaction);
+        // Linux: the content was laid under the frame in the present itself; the books take
+        // this frame's slots as shown.
+        #[cfg(all(feature = "layers", target_os = "linux"))]
+        self.layers_after_frame(id, presented, &sent);
         self.sync_window();
         // Asked for before the frame (and kept for it by `after`), or said during it: the tree
         // reads the layout just drawn. A redraw asked for while drawing does not count.
@@ -1111,6 +1237,171 @@ impl<A: App> Host<A> {
             self.refresh_tree(false);
         }
         self.report(id, sent, revealed.get(), false, now);
+    }
+
+    /// Brings the composition layers up to the frame just presented
+    /// ([`Layers::after_present`](super::layers::Layers)): nothing without
+    /// [`Config::layers`], and nothing for a frame that presented nothing. What the layers ask
+    /// to have drawn again is added to the damage, and a reset of their system side is kept
+    /// for the end of the turn, when the application is told. `keyed` is true while a backdrop
+    /// key is in force, which keeps the front surface to the slots.
+    #[cfg(all(feature = "layers", any(windows, target_os = "macos")))]
+    fn layers_after_present(
+        &mut self,
+        frame: u64,
+        presented: &[(u32, u32, u32, u32)],
+        keyed: bool,
+        sent: &Sent,
+    ) {
+        let (Some(layers), Some(win)) = (self.st.layers.as_mut(), self.win.as_ref()) else {
+            return;
+        };
+        let h = layer_handle(&win.window);
+        let Some(h) = h.filter(|_| *sent != Sent::Nothing) else {
+            // A hold asked in this frame's draw is this frame's or nothing.
+            layers.drop_hold();
+            return;
+        };
+        // On macOS the window's pixels and the layers are one transaction: a frame at a new
+        // size needs no whole frame on the front.
+        let whole_ok = !keyed && cfg!(windows);
+        let after = layers.after_present(h, frame, &win.bmp, presented, whole_ok);
+        let held = layers.held_until();
+        let scale = self.st.scale;
+        for r in after.redraw {
+            self.st.damage.add(region_rect(r, scale));
+        }
+        if after.reset {
+            self.st.layers_reset = true;
+            self.st.damage.all();
+        }
+        // Only Windows holds ([`Cx::hold_layers`]).
+        #[cfg(windows)]
+        if let Some(until) = held {
+            self.arm_hold_timer(until);
+        }
+        #[cfg(not(windows))]
+        let _ = held;
+    }
+
+    /// Sets a system timer for a held layer frame's instant (`platform::hold_timer`): it is
+    /// dispatched inside the system's modal loops too, where `about_to_wait` and its
+    /// deadline do not come while the pointer is still (a border drag).
+    #[cfg(all(feature = "layers", windows))]
+    fn arm_hold_timer(&self, until: Instant) {
+        let Some(h) = self.win.as_ref().and_then(|w| hwnd(&w.window)) else {
+            return;
+        };
+        let proxy = self.proxy.0.clone();
+        let wake: std::rc::Rc<dyn Fn()> = std::rc::Rc::new(move || {
+            let _ = proxy.send_event(Wake::LayersDue);
+        });
+        // A millisecond more: the system's timer may come a little before the instant.
+        let after = until.saturating_duration_since(Instant::now()) + Duration::from_millis(1);
+        platform::hold_timer::arm(h, after, wake);
+    }
+
+    /// Asks winit for a redraw when there is damage to draw, none is asked for yet, and no
+    /// layer frame is held.
+    fn ask_frame(&mut self) {
+        #[cfg(all(feature = "layers", windows))]
+        let held = self.layers_held();
+        #[cfg(not(all(feature = "layers", windows)))]
+        let held = false;
+        if wants_frame(self.st.vis.hidden(), &self.st.damage)
+            && !self.requested
+            && !held
+            && let Some(win) = self.win.as_ref()
+        {
+            self.requested = true;
+            win.window.request_redraw();
+        }
+    }
+
+    /// Whether a layer frame is held ([`Cx::hold_layers`]): no frame is drawn meanwhile.
+    #[cfg(all(feature = "layers", windows))]
+    fn layers_held(&self) -> bool {
+        self.st
+            .layers
+            .as_ref()
+            .is_some_and(|l| l.held_until().is_some())
+    }
+
+    /// Commits a held layer frame ([`Cx::hold_layers`]) whose instant has come, and answers
+    /// the instant of the one still held, if any. A failed commit has the system's side let go
+    /// of and the whole window drawn again; the application is told at the end of the next
+    /// turn, which that redraw brings.
+    #[cfg(all(feature = "layers", windows))]
+    fn release_due_layers(&mut self, now: Instant) -> Option<Instant> {
+        let win = self.win.as_ref()?;
+        let layers = self.st.layers.as_mut()?;
+        if layers.due(now) {
+            let size = win.window.inner_size();
+            let window = hwnd(&win.window).map(|h| (h, (size.width, size.height)));
+            if layers.release(window).is_err() {
+                self.st.layers_reset = true;
+                self.st.damage.all();
+            }
+        }
+        self.st.layers.as_ref()?.held_until()
+    }
+
+    /// Linux's pixel route after a frame: the books take its slots as shown, and a slot that
+    /// moved or changed ground where the frame did not draw it is drawn again.
+    #[cfg(all(feature = "layers", target_os = "linux"))]
+    fn layers_after_frame(&mut self, frame: u64, presented: &[(u32, u32, u32, u32)], sent: &Sent) {
+        let (Some(layers), Some(win)) = (self.st.layers.as_mut(), self.win.as_ref()) else {
+            return;
+        };
+        if *sent == Sent::Nothing {
+            return;
+        }
+        let redraw = layers.after_frame(frame, &win.bmp, presented);
+        let scale = self.st.scale;
+        for r in redraw {
+            self.st.damage.add(region_rect(r, scale));
+        }
+    }
+
+    /// Linux's pixel route: presents what changed in the layers' content since the last turn,
+    /// laid under the frame the window already has, without asking the application to draw.
+    /// Nothing while the window cannot be seen (the change waits for the next frame), and
+    /// nothing from a bitmap of another size than the window's content (a resize whose frame
+    /// is not drawn yet, a bitmap let go of): the changes are dropped and the whole frame that
+    /// is asked for lays every content.
+    #[cfg(all(feature = "layers", target_os = "linux"))]
+    fn present_layers(&mut self) {
+        if self.st.vis.hidden() {
+            return;
+        }
+        let (Some(layers), Some(win)) = (self.st.layers.as_mut(), self.win.as_mut()) else {
+            return;
+        };
+        let size = (win.bmp.width, win.bmp.height);
+        let content = win.content_size();
+        let window = (content.0.max(1), content.1.max(1));
+        let rects = layers.take_changes(size, window);
+        if size != window {
+            // The frame that reallocates the bitmap draws everything (`frame`).
+            self.st.damage.all();
+            return;
+        }
+        if rects.is_empty() {
+            return;
+        }
+        let layers = &*layers;
+        let _ = present(
+            &mut win.surface,
+            &win.bmp,
+            &rects,
+            None,
+            &mut win.shadow,
+            &|bmp, dst, stride, m, r| {
+                layers.lay(bmp, dst, stride, m, r);
+            },
+        );
+        // Not a frame: what it laid is not in the next frame's figures.
+        layers.forget_laid();
     }
 
     /// Records how frame `id`'s present went and tells the application
@@ -1139,6 +1430,7 @@ impl<A: App> Host<A> {
             &[(0, 0, w, h)],
             key.as_ref(),
             &mut win.shadow,
+            &under(&self.st),
         );
         let id = self.st.presents.drawn();
         self.report(id, sent, None, true, now);
@@ -1186,6 +1478,20 @@ impl<A: App> Host<A> {
                 self.frame(now);
                 if expose {
                     self.present_all(now);
+                }
+                // winit 0.30 on Windows keeps back every event that arrives while the
+                // application handles `RedrawRequested` and hands it over only with the next
+                // event of another kind. A size the window took during the frame (a
+                // `request_inner_size` from `draw` or `presented`) is such an event: its
+                // `Resized` would wait, and the window stay at the old layout, until something
+                // else woke the loop. One empty wake turns the loop and brings it.
+                #[cfg(windows)]
+                {
+                    let surface = window.inner_size();
+                    if super::resize::unreported(self.surface_read, (surface.width, surface.height))
+                    {
+                        let _ = self.proxy.0.send_event(Wake::Turn);
+                    }
                 }
                 return None;
             }
@@ -1582,7 +1888,47 @@ impl<A: App> ApplicationHandler<Wake<A::Message>> for Host<A> {
             Wake::Message(m) => self.call(now, |app, cx| app.message(cx, m)),
             #[cfg(any(target_os = "macos", all(target_os = "linux", feature = "host-gtk")))]
             Wake::ChildFocus => self.settle_child_focus(now),
+            #[cfg(all(feature = "layers", target_os = "macos"))]
+            Wake::LayerPress(press) => {
+                let layer = self
+                    .st
+                    .layers
+                    .as_ref()
+                    .and_then(|l| l.layer_of_target(press.target as *const std::ffi::c_void));
+                let button = super::layers::content_button(press.button);
+                if let (Some(layer), Some(button)) = (layer, button) {
+                    let (x, y) = (press.x as f32, press.y as f32);
+                    self.call(now, |app, cx| {
+                        app.event(
+                            cx,
+                            Event::LayerPress {
+                                layer,
+                                x,
+                                y,
+                                button,
+                            },
+                        )
+                    });
+                }
+            }
             Wake::Contrast => self.read_contrast(now, true),
+            // Sent to turn the loop (the redraw's note); the turn is all it is for.
+            #[cfg(windows)]
+            Wake::Turn => {}
+            // A held frame's time limit: committed here, and what waited is drawn, whichever
+            // loop the thread is in (a border drag's sizing loop calls no `about_to_wait`
+            // while the pointer is still).
+            #[cfg(all(feature = "layers", windows))]
+            Wake::LayersDue => {
+                // Come a little early: set again for what is left.
+                if let Some(until) = self.release_due_layers(now) {
+                    self.arm_hold_timer(until);
+                }
+                self.ask_frame();
+            }
+            // A layer's content has a new frame: presented at the end of the turn.
+            #[cfg(all(feature = "layers", target_os = "linux"))]
+            Wake::Layers => {}
             Wake::Motion => {
                 self.anim.set_system_reduced(platform::motion_reduced());
                 // What moves now snaps, or what was still starts: the frame says which.
@@ -1624,16 +1970,37 @@ impl<A: App> ApplicationHandler<Wake<A::Message>> for Host<A> {
         };
         #[cfg(all(feature = "a11y", windows))]
         win.adapter.process_event(&win.window, &event);
-        if self.config.native_children
-            && matches!(
-                event,
-                WindowEvent::MouseInput {
-                    state: ElementState::Pressed,
-                    ..
-                }
-            )
-            && id == win.window.id()
-        {
+        let pressed = matches!(
+            event,
+            WindowEvent::MouseInput {
+                state: ElementState::Pressed,
+                ..
+            }
+        ) && id == win.window.id();
+        // A press in the window takes the keyboard back from a native child. With layers, a
+        // press on a layer's content with nothing drawn over it is the content's, and does not.
+        #[cfg(not(feature = "layers"))]
+        let takes = pressed && self.config.native_children;
+        #[cfg(feature = "layers")]
+        let takes = pressed && {
+            #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+            let open = self.st.layers.as_ref().map(|layers| {
+                let s = self.st.scale;
+                // A press with no place seen for the pointer (none yet, or it left) is not
+                // known to be on a layer's content: it takes the keyboard back.
+                let at = self.pointer_seen.then(|| {
+                    (
+                        (self.pointer.0 * s).floor() as i64,
+                        (self.pointer.1 * s).floor() as i64,
+                    )
+                });
+                layers.open_at(&win.bmp, at)
+            });
+            #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+            let open = None;
+            super::layers::press_takes_focus(self.config.native_children, open)
+        };
+        if takes {
             self.st.children.focus_parent();
         }
         let now = Instant::now();
@@ -1657,6 +2024,16 @@ impl<A: App> ApplicationHandler<Wake<A::Message>> for Host<A> {
         // Winit does not send another Focused(false) when the main window deactivates
         // while a child owns the keyboard. Reconcile on loop turns, with no polling timer.
         self.settle_child_focus(now);
+        // The layers' system side was dropped in this turn: the application attaches again.
+        #[cfg(feature = "layers")]
+        if std::mem::take(&mut self.st.layers_reset) {
+            self.call(now, |app, cx| app.event(cx, Event::LayersRebuilt));
+            // Told: what the old targets pointed at was kept alive until here.
+            #[cfg(any(windows, target_os = "macos"))]
+            if let Some(layers) = self.st.layers.as_mut() {
+                layers.released();
+            }
+        }
         // A show asked for from a draw (where `after` does not run) is done here.
         if std::mem::take(&mut self.st.show) {
             #[cfg(all(target_os = "linux", feature = "host-gtk"))]
@@ -1730,14 +2107,17 @@ impl<A: App> ApplicationHandler<Wake<A::Message>> for Host<A> {
             self.st
                 .children
                 .before_wait(Instant::now(), &self.st.deadlines, &self.timers, hidden);
+        // A held layer frame is committed at its instant, and the loop wakes for it.
+        #[cfg(all(feature = "layers", windows))]
+        let next = match (next, self.release_due_layers(Instant::now())) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
         self.repaint_released_covers();
-        if wants_frame(hidden, &self.st.damage)
-            && !self.requested
-            && let Some(win) = self.win.as_ref()
-        {
-            self.requested = true;
-            win.window.request_redraw();
-        }
+        // New frames of the layers' content, presented under the frame the window has.
+        #[cfg(all(feature = "layers", target_os = "linux"))]
+        self.present_layers();
+        self.ask_frame();
         el.set_control_flow(match next {
             Some(t) => ControlFlow::WaitUntil(t),
             None => ControlFlow::Wait,
