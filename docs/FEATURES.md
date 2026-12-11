@@ -139,6 +139,7 @@ requests adding different features do not touch the same lines.
 - [l21-field-edit-menu-damage.md](features/l21-field-edit-menu-damage.md): Damage for a field's edit menu
 - [l4-table-column-chooser.md](features/l4-table-column-chooser.md): A table's columns hidden, shown and moved by the user, with a header menu, a title drag and the settings line (`table`)
 - [l5-rename.md](features/l5-rename.md): Rename in place (`rename`)
+- [library-sort-ages-manual.md](features/library-sort-ages-manual.md): The notes library sorted by name, change, open or creation time or by hand, kept with the library; a note's age for the pane (`library::order`, `library::times`, `fmt::age`)
 - [macos-guarded-identity.md](features/macos-guarded-identity.md): A guarded macOS update keeps a bundle that replaced its own (`updater::Guarded`)
 - [mdmix-bipolar-slider.md](features/mdmix-bipolar-slider.md): A slider filled from the middle of its track, and its bare track for a value not known (`slider::draw_bipolar`, `draw_bipolar_animated`, `draw_track`), from mdmix
 - [mdmix-glyphs.md](features/mdmix-glyphs.md): Seven glyphs from mdmix: `MUTED` (the speaker's twin), `MIC`, `MIXER`, `CHIP`, `WAVE`, `BULB`, `CHAIN`
