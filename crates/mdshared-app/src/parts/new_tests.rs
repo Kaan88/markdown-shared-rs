@@ -213,6 +213,37 @@ fn check_2_the_file_name_is_the_split_s_slug_made_safe_for_a_file_system() {
     assert_eq!(new_note_file_name(&row.words).unwrap(), row.file_name);
 }
 
+/// Review of mdedit #51, finding 17: 64 characters of four bytes each would be a name of 259
+/// bytes; the name is cut to 255 with `.md`, at a character's edge, and never ends in a space
+/// or a dot the cut left. Names of fewer bytes keep their 64 characters.
+#[test]
+fn check_2_a_file_name_is_at_most_255_bytes_cut_at_a_character() {
+    let name = |w: &str| new_note_file_name(w).unwrap();
+    let four = name(&"\u{20000}".repeat(80));
+    assert!(four.len() <= 255, "{} bytes", four.len());
+    assert_eq!(four, format!("{}.md", "\u{20000}".repeat(63)));
+    // Three-byte letters: 64 of them are 192 bytes, and stay.
+    assert_eq!(name(&"\u{4E00}".repeat(80)).chars().count(), 64 + 3);
+    // A cut that lands after a dot or a space takes them off too.
+    let dotted = format!("{}.{}", "\u{20000}".repeat(62), "\u{20000}".repeat(10));
+    let cut = name(&dotted);
+    assert!(cut.len() <= 255 && !cut.trim_end_matches(".md").ends_with('.'), "{cut}");
+    // Every name made from long words fits, whatever the mix of widths.
+    let mut seed = 7u32;
+    for _ in 0..200 {
+        let words: String = (0..80)
+            .map(|_| {
+                seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+                ['a', 'é', '\u{4E00}', '\u{20000}', '.', ' '][(seed >> 16) as usize % 6]
+            })
+            .collect();
+        if let Some(file) = new_note_file_name(&words) {
+            assert!(file.len() <= 255 && file.ends_with(".md"), "{words:?}: {file}");
+            assert_eq!(new_note_file_name(&words), Some(file));
+        }
+    }
+}
+
 #[test]
 fn check_3_a_title_that_names_a_sent_note_files_the_part_at_its_end() {
     let sauces = Note {

@@ -131,10 +131,31 @@ pub fn new_note_file_name(words: &str) -> Option<String> {
     if !stem.chars().any(char::is_alphanumeric) {
         return None;
     }
-    let stem = crate::library::folder_name(stem);
+    let mut stem = crate::library::folder_name(stem);
     // The slug is lower case, so the capital `Untitled` is the empty name's stand-in.
-    (stem != "Untitled").then(|| format!("{stem}.md"))
+    if stem == "Untitled" {
+        return None;
+    }
+    // A name is at most 255 bytes on Linux and macOS (and 255 UTF-16 units on Windows, never
+    // more than its UTF-8 bytes): 64 characters of four bytes each would pass it, so the stem
+    // is cut to leave room for `.md`, at a character's edge, and again before any space or dot
+    // the cut left at its end (review of mdedit #51, finding 17).
+    if stem.len() > NAME_MAX_BYTES - 3 {
+        let mut cut = NAME_MAX_BYTES - 3;
+        while !stem.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        stem.truncate(cut);
+        stem.truncate(stem.trim_end_matches([' ', '.']).len());
+        if !stem.chars().any(char::is_alphanumeric) {
+            return None;
+        }
+    }
+    Some(format!("{stem}.md"))
 }
+
+/// The longest file name, in bytes, [`new_note_file_name`] gives, `.md` included.
+const NAME_MAX_BYTES: usize = 255;
 
 /// The names a new note's words are compared with, for each sent note.
 #[derive(Debug)]
