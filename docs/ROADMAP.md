@@ -516,6 +516,11 @@ other pieces of this stretch are the K rows above.
   lock is tried: a repair while another copy holds the installation still makes that one request
   (found in mdedit#39's review). Wanted: a form that takes a fetch for the manifest and tries the
   lock first — open.
+- `runs`' private `in_library` (`runs/seal.rs`), the test undo uses for an unsigned run's writes,
+  is rebuilt by mdedit from `paths::comparable` and `same_path` to mark such runs before Undo is
+  pressed (mdedit#42; its review noted the copy can drift). Wanted: export it, additively — open.
+- `wipe_string` is `pub(crate)`, so mdedit wipes its typed API key with a copy of it (mdedit's
+  `feat/p1-bars`). Wanted: make it public, additively — open.
 
 ## Windows file identity for filing note parts
 
