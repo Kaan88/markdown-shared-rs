@@ -323,6 +323,36 @@ fn a_receipt_whose_file_changed_since_the_run_wrote_it_keeps_the_source_whole() 
     }
 }
 
+/// Review of toolkit #369, finding 6: a destination the run wrote and another program then
+/// put back to its original bytes is not a success. The outcome that does not pass it as
+/// failed is refused and names it; and once an outcome is saved, the check just before the
+/// source write names a destination put back to its original.
+#[test]
+fn a_destination_put_back_to_its_original_is_not_a_receipt() {
+    let m = Making::new();
+    let (path, mut record) = up_to_the_outcome(&m);
+    let dest = m.dest.file.path.clone();
+    std::fs::write(&dest, &m.dest.file.before).unwrap();
+    let before = record.clone();
+    let err = record
+        .save_parts_outcome(&path, &m.library, &m.source.after, &[])
+        .unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::InvalidData, "{err}");
+    assert!(
+        err.to_string().contains(&dest.display().to_string()),
+        "{err}"
+    );
+    assert_eq!(record, before);
+    // Written again, the outcome is saved; put back after that, the last check names it.
+    std::fs::write(&dest, &m.dest.file.after).unwrap();
+    record
+        .save_parts_outcome(&path, &m.library, &m.source.after, &[])
+        .unwrap();
+    assert!(record.parts_receipts_changed().is_empty());
+    std::fs::write(&dest, &m.dest.file.before).unwrap();
+    assert_eq!(record.parts_receipts_changed(), std::slice::from_ref(&dest));
+}
+
 /// Finding 6: a destination the run could not write is passed as failed and is not checked;
 /// once the outcome is saved, the check just before the source write still sees a change.
 #[test]

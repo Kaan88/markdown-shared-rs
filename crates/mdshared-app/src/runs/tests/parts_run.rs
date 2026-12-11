@@ -652,6 +652,8 @@ fn the_parts_outcome_can_only_be_saved_once_even_if_the_source_stayed_whole() {
     let f = Filing::new();
     let (path, mut record) = f.start();
     let mut stale = record.clone();
+    // The destinations written: one not passed as failed must hold what the run wrote.
+    f.write_notes(3);
     record
         .save_parts_outcome(&path, &f.library, &f.source.before, &[])
         .unwrap();
