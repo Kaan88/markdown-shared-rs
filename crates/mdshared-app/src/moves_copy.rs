@@ -80,17 +80,213 @@ pub const INSIDE: &str = "already inside the library's folder: linked where it i
 pub fn plan(wanted: &[Wanted], inside: &[PathBuf]) -> Vec<Planned> {
     let mut taken: Vec<PathBuf> = Vec::new();
     // First the names, from the files' own bytes.
+    let copies: Vec<Copy> = wanted
+        .iter()
+        .map(|w| first_copy(w, inside, &mut taken))
+        .collect();
+    plan_rest(wanted, &[], inside, copies, taken)
+}
+
+/// Why a copy cannot have the name it was given ([`plan_named`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NameFault {
+    /// The name is not one file name a file system takes on every system: empty, more than
+    /// [`NAME_MAX_BYTES`] bytes, a separator or a character Windows forbids, a leading dot or
+    /// space, a trailing dot or space, or a device name such as `CON`.
+    NotAName,
+    /// An earlier file of the same run is copied to that name in that folder, compared as the
+    /// file system compares names (case aside on Windows and macOS). Its place in `wanted`.
+    TakenByRun(usize),
+    /// A file or folder of that name is in the folder already. A named copy is never written
+    /// over anything, nor linked to a file that is there: the name is the run's to give.
+    There,
+}
+
+/// A named copy [`plan_named`] refused: the file's place in `wanted`, the folder, the name, and
+/// why.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Refused {
+    pub index: usize,
+    pub to: PathBuf,
+    pub fault: NameFault,
+}
+
+/// The longest file name, in bytes, [`name_from_title`] gives and [`plan_named`] takes: 255, what
+/// Linux and macOS allow (Windows counts UTF-16 units, never more than the UTF-8 bytes).
+pub const NAME_MAX_BYTES: usize = 255;
+
+/// The name a copy of `from` takes from the words of a title: the stem [`crate::parts::new_note_file_name`]
+/// makes of them (lower case, a hyphen for each run of spaces, no character a file system
+/// refuses, no device name, at most 64 characters), `from`'s own extension after it (a stem
+/// that already ends in that extension does not double it), cut at a character's edge to
+/// [`NAME_MAX_BYTES`] bytes. `None` when the words give no name (no letter or digit in them),
+/// when `from` has no name or an extension that is not UTF-8, or when the cut leaves nothing:
+/// the copy then keeps `from`'s own name, by [`plan`]'s rules.
+pub fn name_from_title(words: &str, from: &Path) -> Option<String> {
+    from.file_name()?;
+    let ext = match from.extension() {
+        Some(e) => Some(e.to_str()?),
+        None => None,
+    };
+    let made = crate::parts::new_note_file_name(words)?;
+    let mut stem = made.strip_suffix(".md")?.to_string();
+    if let Some(e) = ext {
+        let tail = format!(".{}", e.to_lowercase());
+        if stem.len() > tail.len() && stem.to_lowercase().ends_with(&tail) {
+            stem.truncate(stem.len() - tail.len());
+            stem.truncate(stem.trim_end_matches([' ', '.']).len());
+        }
+    }
+    let room = NAME_MAX_BYTES.checked_sub(ext.map_or(0, |e| e.len() + 1))?;
+    if stem.len() > room {
+        let mut cut = room;
+        while !stem.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        stem.truncate(cut);
+        stem.truncate(stem.trim_end_matches([' ', '.']).len());
+    }
+    if !stem.chars().any(char::is_alphanumeric) {
+        return None;
+    }
+    let name = match ext {
+        Some(e) => format!("{stem}.{e}"),
+        None => stem,
+    };
+    one_name(&name).then_some(name)
+}
+
+/// Whether `name` is one file name every system takes, as [`NameFault::NotAName`] says.
+fn one_name(name: &str) -> bool {
+    if name.is_empty()
+        || name.len() > NAME_MAX_BYTES
+        || name.starts_with(['.', ' '])
+        || name.ends_with(['.', ' '])
+        || name.chars().any(|c| {
+            c.is_control() || matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*')
+        })
+    {
+        return false;
+    }
+    let stem = name.split('.').next().unwrap_or(name).trim_end();
+    !crate::library::RESERVED_NAMES
+        .iter()
+        .any(|r| stem.eq_ignore_ascii_case(r))
+}
+
+/// [`plan`], with a name of its own for some of the files: `names[i]` is the name file `i`'s copy
+/// takes in its folder (a missing or `None` entry keeps [`plan`]'s rules: the file's own name,
+/// the same bytes linked, `-2` and on). A named copy is planned before the others, in order, and
+/// it takes its name or nothing: a name that is not one file name, that an earlier file of the
+/// run takes, or that a file in the folder has already, is refused, and then nothing is planned
+/// at all: `Err` lists every refusal, for each row to say. A file that stays where it is (inside
+/// the library, not a plain file, not readable, a path too long) stays as [`plan`] says, its
+/// name unused. The record and undo need nothing new: a copy is recorded by its path.
+pub fn plan_named(
+    wanted: &[Wanted],
+    names: &[Option<String>],
+    inside: &[PathBuf],
+) -> Result<Vec<Planned>, Vec<Refused>> {
+    let mut taken: Vec<PathBuf> = Vec::new();
+    let mut claimed: Vec<(PathBuf, usize)> = Vec::new();
+    let mut refused: Vec<Refused> = Vec::new();
+    let mut copies: Vec<Option<Copy>> = vec![None; wanted.len()];
+    for (i, w) in wanted.iter().enumerate() {
+        let Some(name) = names.get(i).and_then(Option::as_deref) else {
+            continue;
+        };
+        match named_copy(w, name, inside, &claimed) {
+            Ok(copy) => {
+                if let Copy::New { to, .. } = &copy {
+                    taken.push(to.clone());
+                    claimed.push((to.clone(), i));
+                }
+                copies[i] = Some(copy);
+            }
+            Err(fault) => refused.push(Refused {
+                index: i,
+                to: w.dir.join(name),
+                fault,
+            }),
+        }
+    }
+    if !refused.is_empty() {
+        return Err(refused);
+    }
+    let copies: Vec<Copy> = wanted
+        .iter()
+        .zip(copies)
+        .map(|(w, copy)| copy.unwrap_or_else(|| first_copy(w, inside, &mut taken)))
+        .collect();
+    Ok(plan_rest(wanted, names, inside, copies, taken))
+}
+
+/// The copy of one file under `name`: as [`first_copy`] decides a file stays, and otherwise the
+/// name or a refusal. `claimed` are the earlier named copies of the run.
+fn named_copy(
+    w: &Wanted,
+    name: &str,
+    inside: &[PathBuf],
+    claimed: &[(PathBuf, usize)],
+) -> Result<Copy, NameFault> {
+    if inside.iter().any(|d| below(d, &w.from).is_some()) {
+        return Ok(Copy::Stays {
+            why: INSIDE.to_string(),
+        });
+    }
+    if !plain(&w.from) {
+        return Ok(Copy::Stays {
+            why: "not a file that can be copied: linked where it is".to_string(),
+        });
+    }
+    if !one_name(name) {
+        return Err(NameFault::NotAName);
+    }
+    if let Some(blocker) = in_the_way(&w.dir) {
+        return Ok(Copy::Stays {
+            why: format!("{blocker} is a file where a folder must be: linked where it is"),
+        });
+    }
+    let to = w.dir.join(name);
+    if chars(&to) > PATH_MAX_CHARS {
+        return Ok(Copy::Stays {
+            why: format!(
+                "its copy's path would be {} characters: linked where it is",
+                chars(&to)
+            ),
+        });
+    }
+    if let Some((_, k)) = claimed.iter().find(|(t, _)| same_path(t, &to)) {
+        return Err(NameFault::TakenByRun(*k));
+    }
+    if exists(&to) {
+        return Err(NameFault::There);
+    }
+    if read_regular(&w.from, DIGEST_MAX_BYTES, false).is_none() {
+        return Ok(Copy::Stays {
+            why: "could not be read: linked where it is".to_string(),
+        });
+    }
+    Ok(Copy::New { to, text: None })
+}
+
+/// The pictures and the links of a plan whose first names are `copies`, in `taken`.
+fn plan_rest(
+    wanted: &[Wanted],
+    names: &[Option<String>],
+    inside: &[PathBuf],
+    copies: Vec<Copy>,
+    mut taken: Vec<PathBuf>,
+) -> Vec<Planned> {
     let mut out: Vec<Planned> = wanted
         .iter()
-        .map(|w| {
-            let copy = first_copy(w, inside, &mut taken);
-            Planned {
-                from: w.from.clone(),
-                copy,
-                pictures: Vec::new(),
-                rewrites: 0,
-                note: None,
-            }
+        .zip(copies)
+        .map(|(w, copy)| Planned {
+            from: w.from.clone(),
+            copy,
+            pictures: Vec::new(),
+            rewrites: 0,
+            note: None,
         })
         .collect();
     // Then the pictures each Markdown file shows, once (Fable's review of C1: planned again,
@@ -147,7 +343,12 @@ pub fn plan(wanted: &[Wanted], inside: &[PathBuf]) -> Vec<Planned> {
                 .as_deref()
                 .map(str::as_bytes)
                 .unwrap_or(text.as_bytes());
-            out[i].copy = match free_name(w, bytes, &mut taken) {
+            let name = names.get(i).and_then(Option::as_deref);
+            let free = match name {
+                Some(name) => named_free(w, name, &mut taken),
+                None => free_name(w, bytes, &mut taken),
+            };
+            out[i].copy = match free {
                 Ok((to, true)) => Copy::There { to },
                 Ok((to, false)) => Copy::New { to, text: wants },
                 Err(why) => Copy::Stays { why },
@@ -888,6 +1089,17 @@ fn free_name(
     Err(format!(
         "every name up to -{NAMES_MAX} is taken: linked where it is"
     ))
+}
+
+/// A named copy's place again, once its text has changed: its name, while no other file of the
+/// run took it and nothing is there; never another name.
+fn named_free(w: &Wanted, name: &str, taken: &mut Vec<PathBuf>) -> Result<(PathBuf, bool), String> {
+    let to = w.dir.join(name);
+    if taken.iter().any(|t| same_path(t, &to)) || exists(&to) {
+        return Err(format!("{name} is taken: linked where it is"));
+    }
+    taken.push(to.clone());
+    Ok((to, false))
 }
 
 /// The pictures `text` (a file in `from_dir`) shows from its own folder or below, each to the
