@@ -862,15 +862,18 @@ fn a_paragraph_wraps_into_its_column_and_is_as_tall_as_its_lines() {
     drawn(&mut f, &LIGHT, 1.0);
     let lines = f.paragraph_lines(PARA).expect("laid out").to_vec();
     assert!(lines.len() >= 5, "{lines:?}");
-    // Where the first sentence wraps depends on the font (Linux has other metrics); that it
-    // wraps onto a second line which ends at the `\n` does not.
-    assert!(
-        lines[1].ends_with("if history is on.") && !lines[0].contains("history is on."),
-        "the first sentence wraps, and its line ends at the \\n: {lines:?}"
-    );
+    // Where and how often the first sentence wraps depends on the font (Linux has other
+    // metrics); that it wraps, and that its last line ends at the `\n`, does not.
+    let end = lines
+        .iter()
+        .position(|l| l.ends_with("if history is on."))
+        .unwrap_or_else(|| panic!("the first sentence ends a line: {lines:?}"));
+    assert!(end >= 1, "the first sentence wraps: {lines:?}");
     assert!(
         lines[0].starts_with("Clear deletes every saved snapshot;")
-            && lines[2].starts_with("Left alone:"),
+            && lines
+                .get(end + 1)
+                .is_some_and(|l| l.starts_with("Left alone:")),
         "a new line at the \\n: {lines:?}"
     );
     assert!(
