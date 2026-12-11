@@ -262,7 +262,8 @@ fn a_later_record_damaged_but_readable_claims_everything() {
         let end = at + text[at..].find('}').unwrap() + 1;
         (start, end)
     }
-    let damages: [(&str, fn(&str) -> String); 5] = [
+    type Damage = (&'static str, fn(&str) -> String);
+    let damages: [Damage; 5] = [
         ("a note row that does not parse", |text| {
             let (start, end) = rust_row(text);
             format!(

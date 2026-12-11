@@ -2882,11 +2882,15 @@ thread_local! {
     static DIES_AT: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
 }
 
+/// What a test does to a file just before [`digest_of`] reads it.
+#[cfg(test)]
+pub(crate) type DigestHook = Box<dyn FnMut(&Path)>;
+
 #[cfg(test)]
 thread_local! {
     /// What a test does to a file just before [`digest_of`] reads it: another program changing
     /// it between two reads.
-    pub(crate) static BEFORE_DIGEST: std::cell::RefCell<Option<Box<dyn FnMut(&Path)>>> =
+    pub(crate) static BEFORE_DIGEST: std::cell::RefCell<Option<DigestHook>> =
         const { std::cell::RefCell::new(None) };
 }
 
