@@ -23,7 +23,8 @@ impl<M: 'static> Cx<'_, M> {
     /// where each frame's present laid the content under it, the same record of one bit a
     /// pixel as the Windows and macOS routes keep for the blocks they key for the front (on
     /// macOS the same pixels decide where AppKit sends a press: the slot's hit test reads the
-    /// front's alpha).
+    /// front's alpha). The answer is for the last frame drawn: during a held frame
+    /// ([`hold_layers`](Self::hold_layers), Windows) that is the held one, not yet on screen.
     ///
     /// [`layer_at`](Self::layer_at) answers by the slot alone, leaving what lies over it to the
     /// application's own hit tests.

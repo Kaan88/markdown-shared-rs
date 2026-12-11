@@ -13,6 +13,9 @@
 //! Escape closes what is open. The pointer over the page is forwarded to it while nothing of
 //! the toolkit's is open.
 //!
+//! `--rounded` gives both slots corners of 14 px (`Cx::place_layer_rounded`); the pictures of
+//! `--shots` are then named `layers-demo-rounded-*`.
+//!
 //! `--shots` runs by itself: it shows the four pictures in turn, saves what
 //! Windows.Graphics.Capture sees of the window for each under `target/specimen`, then gives
 //! the page the keyboard and posts F6 and Escape to it (messages in this process's own queue,
@@ -89,6 +92,8 @@ pub struct Demo {
     rebuilds: usize,
     frames: u64,
     commits: u64,
+    /// The radius of the slots' corners, logical px (`--rounded`): 0 for square slots.
+    radius: f32,
 }
 
 impl Demo {
@@ -115,7 +120,14 @@ impl Demo {
             rebuilds: 0,
             frames: 0,
             commits: 0,
+            radius: 0.0,
         }
+    }
+
+    /// Both slots with corners of `radius` logical px (`Cx::place_layer_rounded`).
+    pub fn rounded(mut self, radius: f32) -> Demo {
+        self.radius = radius;
+        self
     }
 
     pub fn config(&self) -> Config {
@@ -124,6 +136,11 @@ impl Demo {
             .layers(true)
             .layers_software(self.software)
             .background_from_env()
+    }
+
+    /// The pictures' name part for a run with rounded slots.
+    fn tag(&self) -> &'static str {
+        if self.radius > 0.0 { "-rounded" } else { "" }
     }
 
     fn pal(&self) -> &'static Palette {
@@ -343,20 +360,20 @@ impl Demo {
                 self.set_open(cx, Open::Menu);
             }
             1 => {
-                self.save("layers-demo-light-menu.png");
+                self.save(&format!("layers-demo{}-light-menu.png", self.tag()));
                 self.set_open(cx, Open::Dialog);
             }
             2 => {
-                self.save("layers-demo-light-dialog.png");
+                self.save(&format!("layers-demo{}-light-dialog.png", self.tag()));
                 self.set_dark(cx, true);
                 self.set_open(cx, Open::Menu);
             }
             3 => {
-                self.save("layers-demo-dark-menu.png");
+                self.save(&format!("layers-demo{}-dark-menu.png", self.tag()));
                 self.set_open(cx, Open::Dialog);
             }
             4 => {
-                self.save("layers-demo-dark-dialog.png");
+                self.save(&format!("layers-demo{}-dark-dialog.png", self.tag()));
                 // The keyboard goes into the page; F6 is posted to the page's focus window.
                 let (focused, has, posted) = self.web.as_ref().map_or((false, false, false), |w| {
                     let focused = w.focus();
@@ -398,7 +415,7 @@ impl Demo {
                 println!("REBUILD asked: {:?}", cx.rebuild_layers());
             }
             7 => {
-                self.save("layers-demo-after-rebuild.png");
+                self.save(&format!("layers-demo{}-after-rebuild.png", self.tag()));
                 println!(
                     "REBUILD LayersRebuilt events: {} | frames {} | frames that committed {}",
                     self.rebuilds, self.frames, self.commits
@@ -584,11 +601,11 @@ impl App for Demo {
         let (left, right) = Self::slots((w, h));
         // Each slot's ground first, then everything that may lie over it.
         if let Some(layer) = self.web_layer {
-            let _ = cx.place_layer(p, layer, left, self.page_ground());
+            let _ = cx.place_layer_rounded(p, layer, left, self.page_ground(), self.radius);
             self.web_slot = p.dev_rect(left);
         }
         if let Some(layer) = self.chain_layer {
-            let _ = cx.place_layer(p, layer, right, self.chain_ground());
+            let _ = cx.place_layer_rounded(p, layer, right, self.chain_ground(), self.radius);
         }
         match self.open {
             Open::Nothing => {}

@@ -731,34 +731,32 @@ fn underline_options_do_not_change_the_pixels_or_hits_of_the_filled_selectors() 
                 draw_selector_with(p, &pal, ROW, &opt_in, Some(0), Some(1))
             });
             assert_eq!(hits, rects);
-            assert!(bmp.pixels == expected.pixels, "static selector at {scale}");
-
-            // Compare the options within the same drawing path, beginning at rest in both.
-            let mut animated = |segments: &[Segment<'_>]| {
+            assert!(bmp.pixels == expected.pixels);
+            // Compare both options from the same animation state. The system font can
+            // give the selector different widths at each scale.
+            let mut animated = |options: &[Segment<'_>]| {
                 let mut anim = Animator::new();
                 anim.begin_frame(clock.now());
-                let (bmp, hits) = shot(&mut gfx, &pal, scale, |p| {
+                let frame = shot(&mut gfx, &pal, scale, |p| {
                     draw_selector_animated_with(
                         p,
                         &pal,
                         &mut anim,
                         "filled",
                         ROW,
-                        segments,
+                        options,
                         Some(0),
                         Some(1),
                     )
                 });
-                assert_eq!(hits, rects);
                 assert!(anim.end_frame().is_none());
-                bmp
+                frame
             };
-            let expected = animated(&plain);
-            let bmp = animated(&opt_in);
-            assert!(
-                bmp.pixels == expected.pixels,
-                "animated selector at {scale}"
-            );
+            let (expected, plain_hits) = animated(&plain);
+            let (bmp, hits) = animated(&opt_in);
+            assert_eq!(plain_hits, rects);
+            assert_eq!(hits, rects);
+            assert!(bmp.pixels == expected.pixels);
         }
     }
 }

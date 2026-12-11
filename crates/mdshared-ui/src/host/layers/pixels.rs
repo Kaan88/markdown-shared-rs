@@ -413,6 +413,7 @@ impl Soft {
                 whole: false,
                 uploaded: laid.0,
                 committed: false,
+                held: false,
                 key: laid.1,
                 upload: Duration::ZERO,
                 commit: Duration::ZERO,

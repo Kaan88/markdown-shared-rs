@@ -4,7 +4,7 @@
 //! `cargo run --release -p mdshared-ui --features host,layers --example layers -- <what>`, with
 //! `MDSHARED_BACKGROUND=1` to keep the window from taking the keyboard. `<what>` is one of:
 //!
-//! - nothing, or `demo [--shots] [--software] [--seconds N]`: two slots, a WebView2 page in
+//! - nothing, or `demo [--shots] [--software] [--seconds N] [--rounded]`: two slots, a WebView2 page in
 //!   composition mode and a swap chain whose picture moves, under a menu with its shadow or a
 //!   dialog with its scrim, light and dark (`layers/demo.rs` has the keys). The WebView2 is a
 //!   development dependency of this example only (`webview2-com`, already used by the example
@@ -14,6 +14,11 @@
 //!   of the window itself (`layers/sync.rs`): 600 scrolled frames, or 200 resize steps.
 //! - `cost [WxH] [--frames N] [--software]`: what the layers add to a frame on the loop's
 //!   thread (`layers/cost.rs`), at 2560x1440 unless a size is given.
+//! - `webresize [--bounds presented|draw|hold] [--interval MS] [--cycles N] [--silent] [--drag]`: a WebView2 page
+//!   in a slot that follows the window's edges while the window is resized in steps, read by
+//!   Windows.Graphics.Capture: whether the page's edge and the window's own pixels move in the
+//!   same composed picture (`layers/webresize.rs`), with the page sized at one of three
+//!   moments; `hold` is `Cx::hold_layers` and `Cx::release_layers` at work.
 //!
 //! That a window made without `Config::layers` has nothing of the layers is the example
 //! `layers_off`'s to show.
@@ -39,6 +44,9 @@ mod sync;
 #[cfg(windows)]
 #[path = "layers/web.rs"]
 mod web;
+#[cfg(windows)]
+#[path = "layers/webresize.rs"]
+mod webresize;
 
 /// Where the pictures and tables go: the workspace's `target/specimen`.
 #[cfg(windows)]
@@ -103,6 +111,30 @@ fn main() {
             });
             host::run(app.config(), app)
         }
+        Some("webresize") => {
+            let (bounds, name) = match value("--bounds").as_deref() {
+                Some("draw") => (webresize::Bounds::Draw, "draw"),
+                Some("hold") => (webresize::Bounds::Hold, "hold"),
+                _ => (webresize::Bounds::Presented, "presented"),
+            };
+            let app = webresize::WebResize::new(webresize::Opts {
+                bounds,
+                interval: std::time::Duration::from_millis(
+                    value("--interval")
+                        .and_then(|v| v.parse().ok())
+                        .unwrap_or(16),
+                ),
+                cycles: value("--cycles").and_then(|v| v.parse().ok()).unwrap_or(2),
+                label: format!(
+                    "webresize-{name}{}{}",
+                    if has("--silent") { "-silent" } else { "" },
+                    if has("--drag") { "-drag" } else { "" }
+                ),
+                silent: has("--silent"),
+                drag: has("--drag"),
+            });
+            host::run(app.config(), app)
+        }
         Some("cost") => {
             let size = args
                 .get(1)
@@ -114,11 +146,12 @@ fn main() {
         }
         None | Some("demo") => {
             let seconds = value("--seconds").and_then(|v| v.parse().ok());
-            let app = demo::Demo::new(has("--shots"), software, seconds);
+            let app = demo::Demo::new(has("--shots"), software, seconds)
+                .rounded(if has("--rounded") { 14.0 } else { 0.0 });
             host::run(app.config(), app)
         }
         Some(other) => {
-            eprintln!("layers: unknown mode {other}; one of demo, sync, cost");
+            eprintln!("layers: unknown mode {other}; one of demo, sync, cost, webresize");
             Ok(())
         }
     };
