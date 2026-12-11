@@ -808,3 +808,242 @@ fn a_file_the_library_lists_already_is_left_where_it_is() {
     assert!(mp.removes.iter().any(|r| r.path == b), "{mp:?}");
     assert!(!mp.removes.iter().any(|r| r.path == a || r.path == pic));
 }
+
+// ---- a copy named from a title (mdedit phase 5, File them) --------------------------------------
+
+fn named(name: &str) -> Vec<Option<String>> {
+    vec![Some(name.to_string())]
+}
+
+#[test]
+fn a_named_copy_takes_its_name_and_the_original_keeps_its_own() {
+    let w = World::new("named");
+    let from = w.outside.join("IMG_0042.txt");
+    put(&from, b"the owner's words\n");
+    let plan = plan_named(&[w.want(&from)], &named("shopping-list.txt"), &w.inside())
+        .expect("the name is free");
+    let to = w.group.join("shopping-list.txt");
+    assert_eq!(
+        plan[0].copy,
+        Copy::New {
+            to: to.clone(),
+            text: None
+        }
+    );
+    let done = write(&plan, &w.library, &w.group).expect("written");
+    assert_eq!(bytes(&to), b"the owner's words\n");
+    assert_eq!(
+        bytes(&from),
+        b"the owner's words\n",
+        "the original is not touched"
+    );
+    assert!(
+        !w.group.join("IMG_0042.txt").exists(),
+        "no copy under the old name"
+    );
+    assert_eq!(
+        done.files[0].path, to,
+        "the record names the copy by the name written"
+    );
+    assert_eq!(done.files[0].original.as_deref(), Some(from.as_path()));
+}
+
+#[test]
+fn a_named_copy_is_refused_where_a_file_has_the_name_whatever_its_bytes() {
+    let w = World::new("named-there");
+    let from = w.outside.join("a.md");
+    put(&from, b"# A\n");
+    put(&w.group.join("pasta.md"), b"someone else's\n");
+    put(&w.group.join("same.md"), b"# A\n");
+    for name in ["pasta.md", "same.md"] {
+        let refused = plan_named(&[w.want(&from)], &named(name), &w.inside())
+            .expect_err("a taken name is refused");
+        assert_eq!(
+            refused,
+            vec![Refused {
+                index: 0,
+                to: w.group.join(name),
+                fault: NameFault::There
+            }]
+        );
+    }
+    assert_eq!(
+        text(&w.group.join("pasta.md")),
+        "someone else's\n",
+        "never written over"
+    );
+    assert!(!w.group.join("pasta-2.md").exists() && !w.group.join("a.md").exists());
+}
+
+#[test]
+fn a_second_named_copy_of_one_name_is_refused_and_nothing_is_planned() {
+    let w = World::new("named-twice");
+    let a = w.outside.join("a.md");
+    let b = w.outside.join("b.md");
+    let c = w.outside.join("c.md");
+    put(&a, b"# A\n");
+    put(&b, b"# B\n");
+    put(&c, b"# C\n");
+    let names = vec![
+        Some("pasta.md".to_string()),
+        None,
+        Some(if cfg!(any(windows, target_os = "macos")) {
+            "Pasta.md".to_string()
+        } else {
+            "pasta.md".to_string()
+        }),
+    ];
+    let refused = plan_named(&[w.want(&a), w.want(&b), w.want(&c)], &names, &w.inside())
+        .expect_err("the second is refused");
+    assert_eq!(refused.len(), 1, "{refused:?}");
+    assert_eq!(refused[0].index, 2);
+    assert_eq!(refused[0].fault, NameFault::TakenByRun(0));
+}
+
+#[test]
+fn a_file_of_its_own_name_steps_round_a_named_copy() {
+    let w = World::new("named-first");
+    let a = w.outside.join("one").join("pasta.md");
+    let b = w.outside.join("two").join("notes.md");
+    put(&a, b"# Mine\n");
+    put(&b, b"# Named\n");
+    // The unnamed file comes first in the run, the named one claims its name all the same.
+    let names = vec![None, Some("pasta.md".to_string())];
+    let plan = plan_named(&[w.want(&a), w.want(&b)], &names, &w.inside()).expect("planned");
+    assert_eq!(plan[1].target(), w.group.join("pasta.md").as_path());
+    assert_eq!(plan[0].target(), w.group.join("pasta-2.md").as_path());
+}
+
+#[test]
+fn a_name_that_is_not_one_file_name_is_refused() {
+    let w = World::new("named-bad");
+    let from = w.outside.join("a.md");
+    put(&from, b"# A\n");
+    for bad in [
+        "",
+        "sub/a.md",
+        "sub\\a.md",
+        "..",
+        ".hidden.md",
+        "trailing.",
+        "space.md ",
+        " lead.md",
+        "CON.md",
+        "com1",
+        "what?.md",
+        &"a".repeat(NAME_MAX_BYTES + 1),
+    ] {
+        let refused =
+            plan_named(&[w.want(&from)], &named(bad), &w.inside()).expect_err("not a name");
+        assert_eq!(refused[0].fault, NameFault::NotAName, "{bad:?}");
+    }
+    assert!(!w.group.exists(), "nothing made");
+}
+
+#[test]
+fn a_file_inside_the_library_stays_whatever_its_name() {
+    let w = World::new("named-inside");
+    let from = w.library.join("Old").join("kept.md");
+    put(&from, b"# Kept\n");
+    let plan = plan_named(&[w.want(&from)], &named("fresh.md"), &w.inside()).expect("planned");
+    assert_eq!(
+        plan[0].copy,
+        Copy::Stays {
+            why: INSIDE.to_string()
+        }
+    );
+}
+
+#[test]
+fn a_link_to_a_named_copy_leads_to_its_new_name() {
+    let w = World::new("named-links");
+    let a = w.outside.join("a").join("one.md");
+    let b = w.outside.join("b").join("two.md");
+    put(&a, "# One\n\nSee [two](../b/two.md).\n".as_bytes());
+    put(&b, b"# Two\n");
+    let names = vec![Some("first.md".to_string()), Some("second.md".to_string())];
+    let plan = plan_named(&[w.want(&a), w.want(&b)], &names, &w.inside()).expect("planned");
+    assert_eq!(plan[0].target(), w.group.join("first.md").as_path());
+    write(&plan, &w.library, &w.group).expect("written");
+    let copy = text(&w.group.join("first.md"));
+    assert!(copy.contains("](second.md)"), "{copy}");
+    assert_eq!(text(&w.group.join("second.md")), "# Two\n");
+}
+
+#[test]
+fn no_names_plan_as_plan_does() {
+    let w = World::new("named-none");
+    let a = w.outside.join("one").join("readme.md");
+    let b = w.outside.join("two").join("readme.md");
+    put(&a, b"# One\n");
+    put(&b, b"# Two\n");
+    put(&w.group.join("readme.md"), b"# One\n");
+    let wanted = [w.want(&a), w.want(&b)];
+    assert_eq!(
+        plan_named(&wanted, &[None, None], &w.inside()).expect("planned"),
+        plan(&wanted, &w.inside())
+    );
+    assert_eq!(
+        plan_named(&wanted, &[], &w.inside()).expect("planned"),
+        plan(&wanted, &w.inside())
+    );
+}
+
+#[test]
+fn a_title_makes_a_name_with_the_file_s_own_extension() {
+    let from = Path::new("C:/desk/IMG 1.TXT");
+    assert_eq!(
+        name_from_title("Shopping List: May", from).as_deref(),
+        Some("shopping-list_-may.TXT")
+    );
+    assert_eq!(
+        name_from_title("notes.txt", Path::new("/d/a.txt")).as_deref(),
+        Some("notes.txt"),
+        "an extension the words end in is not doubled"
+    );
+    assert_eq!(
+        name_from_title("Report", Path::new("/d/Makefile")).as_deref(),
+        Some("report"),
+        "no extension, none added"
+    );
+    assert_eq!(
+        name_from_title("a/b\\c", Path::new("/d/x.md")).as_deref(),
+        Some("a_b_c.md")
+    );
+    assert_eq!(
+        name_from_title("..Hidden", Path::new("/d/x.md")).as_deref(),
+        Some("hidden.md")
+    );
+    assert_eq!(
+        name_from_title("CON", Path::new("/d/x.md")).as_deref(),
+        Some("con_.md")
+    );
+    assert_eq!(
+        name_from_title("Trailing. . ", Path::new("/d/x.md")).as_deref(),
+        Some("trailing.-.md")
+    );
+    for none in ["", "   ", "!!! ...", "—"] {
+        assert_eq!(
+            name_from_title(none, Path::new("/d/x.md")),
+            None,
+            "{none:?}"
+        );
+    }
+}
+
+#[test]
+fn a_title_s_name_is_at_most_255_bytes_cut_at_a_character() {
+    let long = "\u{20000}".repeat(64);
+    let ext = "e".repeat(20);
+    let from = PathBuf::from(format!("/d/x.{ext}"));
+    let name = name_from_title(&long, &from).expect("a name");
+    assert!(name.len() <= NAME_MAX_BYTES, "{} bytes", name.len());
+    assert!(name.ends_with(&format!(".{ext}")), "{name}");
+    assert!(name.starts_with('\u{20000}'));
+    // Every name it gives is one the plan takes.
+    for words in ["Pasta", "CON", "a/b", &long, "Mañana — the list"] {
+        if let Some(n) = name_from_title(words, &from) {
+            assert!(one_name(&n), "{n:?}");
+        }
+    }
+}
