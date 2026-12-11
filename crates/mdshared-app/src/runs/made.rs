@@ -21,9 +21,9 @@
 //! record at the older version that says it made one, is not acted on at all.
 
 use super::{
-    Bin, Failure, Gate, Kind, LinkRemoval, NoteRec, Original, PartsNote, RECORD_VERSION_NEW_NOTES,
-    Reach, Record, RewriteFile, Sent, State, UndoPlan, UndoReport, count, digest_of, has_extension,
-    has_parent_dir, list_library, load, named_in, seal, sections_eq,
+    Bin, Failure, Gate, Kind, Link, LinkRemoval, NoteRec, Original, PartsNote,
+    RECORD_VERSION_NEW_NOTES, Reach, Record, RewriteFile, Sent, State, UndoPlan, UndoReport, count,
+    digest_of, has_extension, has_parent_dir, list_library, load, named_in, seal, sections_eq,
 };
 use crate::paths::same_path;
 use std::io;
@@ -153,7 +153,11 @@ pub(super) fn check_planned(
     Ok(())
 }
 
-/// Puts the planned new notes into a record being started.
+/// Puts the planned new notes into a record being started. A note whose link line the library
+/// file `listed_in` already holds, the same line under the same section, keeps no line in the
+/// record: that line is not the run's, so [`Record::link_made_notes`] does not add it again
+/// and undo does not take it out (review of toolkit #369, finding 7: undo counted on the one
+/// line it found, which could be the owner's last one).
 pub(super) fn plan_into(
     record: &mut Record,
     library: &Path,
@@ -170,7 +174,17 @@ pub(super) fn plan_into(
     } else {
         record.group.file = library.to_path_buf();
     }
+    // The library file as it is before the run: a planned line it holds already is not the
+    // run's (review of toolkit #369, finding 7).
+    let there = listed_in.and_then(|file| {
+        let text = super::library_text_of(file)?;
+        let base = file.parent().unwrap_or(library).to_path_buf();
+        Some((text, base))
+    });
     for note in new_notes {
+        let held = there.as_ref().is_some_and(|(text, base)| {
+            !note.line.is_empty() && holds_line(text, base, &note.path, &note.sections, &note.line)
+        });
         record.notes.push(NoteRec {
             path: note.path.clone(),
             created: false,
@@ -179,9 +193,39 @@ pub(super) fn plan_into(
             heading_shift: 0,
             title_added: note.title_added,
             sections: note.sections.clone(),
-            line: note.line.clone(),
+            line: if held {
+                String::new()
+            } else {
+                note.line.clone()
+            },
         });
     }
+}
+
+/// Whether the library file's `text` holds, under `sections`, a line that reads `line` and
+/// lists `path`: the line undo would take out for a run's note ([`plan_made`]), the same test
+/// [`super::with_links_removed`] makes. `base` is the library file's folder.
+fn holds_line(text: &str, base: &Path, path: &Path, sections: &[String], line: &str) -> bool {
+    let target = super::link_target(path, base);
+    crate::library::parse(text, base).entries.iter().any(|e| {
+        same_path(&e.path, &target)
+            && sections_eq(&e.sections, sections)
+            && text
+                .lines()
+                .nth(e.line.saturating_sub(1))
+                .is_some_and(|l| l.trim_end() == line.trim_end())
+    })
+}
+
+/// The new notes a record of [`start_parts_new`] says its run made: marked made, at the version
+/// that makes them, and not one of its destinations. None for any other record.
+pub(super) fn made_notes(record: &Record) -> impl Iterator<Item = &NoteRec> {
+    record.notes.iter().filter(move |n| {
+        record.kind == Kind::Parts
+            && record.version == RECORD_VERSION_NEW_NOTES
+            && n.created
+            && !has_original(&record.originals, &n.path)
+    })
 }
 
 /// Whether the record holds an original for `path`: a destination's, not a new note's.
@@ -240,6 +284,120 @@ impl Record {
     }
 }
 
+impl Record {
+    /// Step 3 of the plan's 3.6, recorded: adds the link lines of the new notes this run made
+    /// ([`Record::mark_note_made`]) to the library file that lists the source (the `listed_in`
+    /// of [`start_parts_new`]), through the application's `gate`, and keeps in the record what
+    /// that add really did (review of mdedit #51, finding 7). Gives the notes linked, in the
+    /// record's order; nothing to link gives an empty list and writes nothing.
+    ///
+    /// - When the gate adds them, the file's text from before the add is kept beside the text
+    ///   the add left ([`super::Added`], as a run of Write notes keeps it), when the file then
+    ///   holds exactly those lines added to it; undo, while the file still holds what the add
+    ///   left, gives it back byte for byte (its line ends, its last line, its blank lines).
+    /// - When the gate refuses, the record forgets those notes' lines, in one record write,
+    ///   and the gate's words are the error ([`io::ErrorKind::Other`]): undo then takes no line
+    ///   out for them, so a line that was there before the run, the same as this run's, stays,
+    ///   and so does the note it lists. Before this, a record kept every planned line whether
+    ///   or not it was written.
+    ///
+    /// Call it after the notes are made and marked, and before the destinations and
+    /// [`Record::save_parts_outcome`]; it refuses (and changes nothing) unless this is a
+    /// writing record of [`start_parts_new`] whose outcome is not saved and the record on disk
+    /// is this one.
+    ///
+    /// The record never claims a line the gate did not add (review of toolkit #369, finding
+    /// 4): before the gate is asked, the record is written without these notes' lines, and
+    /// they come back into it only after the gate added them. A record that cannot be written
+    /// is the error, as the system gave it: before the gate, the gate is not asked and nothing
+    /// is added; after it, the lines are in the library file and the record does not claim
+    /// them, so undo leaves them, and the notes they list. Either way the application stops
+    /// the run there (the record it would go on writing is not writable).
+    pub fn link_made_notes(
+        &mut self,
+        path: &Path,
+        library: &Path,
+        gate: &mut dyn Gate,
+    ) -> io::Result<Vec<PathBuf>> {
+        if self.kind != Kind::Parts
+            || self.version != RECORD_VERSION_NEW_NOTES
+            || self.state != State::Writing
+            || self.originals.first().is_none_or(|s| !s.written.is_empty())
+        {
+            return Err(invalid(
+                "This is not the writing record of a run that makes notes.".to_string(),
+            ));
+        }
+        if load(path, library).as_ref() != Some(&*self) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "The parts record on disk is missing, unreadable, or has changed.",
+            ));
+        }
+        let noted: Vec<&NoteRec> = made_notes(self).filter(|n| !n.line.is_empty()).collect();
+        if noted.is_empty() {
+            return Ok(Vec::new());
+        }
+        let file = self.group.file.clone();
+        let reach = Reach {
+            library: library.to_path_buf(),
+            home: None,
+        };
+        if !reach.is_library_file(&file) {
+            return Err(invalid(format!(
+                "{} is not a library file directly in the library folder.",
+                file.display()
+            )));
+        }
+        // Each link leads where the recorded line leads, written as that line writes it (a
+        // path relative to the library file stays relative), so the line the gate writes is the
+        // line the record keeps and undo finds its own line (review of toolkit #369, finding 9).
+        // A line whose target is not the note is written with the note's own path, as before.
+        let base = file.parent().unwrap_or(library);
+        let notes: Vec<PathBuf> = noted.iter().map(|n| n.path.clone()).collect();
+        let links: Vec<Link> = noted
+            .iter()
+            .map(|n| {
+                let (title, written) = super::link_parts(&n.line);
+                let written = PathBuf::from(written);
+                let path = if same_path(&super::link_target(&written, base), &n.path) {
+                    written
+                } else {
+                    n.path.clone()
+                };
+                Link {
+                    path,
+                    title,
+                    sections: n.sections.clone(),
+                    line: n.line.clone(),
+                }
+            })
+            .collect();
+        let linked = |path: &Path| notes.iter().any(|n| same_path(n, path));
+        // Before the gate is asked, the record on disk stops claiming the lines: it claims
+        // them again only once the gate has added them (review of toolkit #369, finding 4).
+        // A record that cannot be written here is the answer, and the gate is not asked.
+        let mut unclaimed = self.clone();
+        for note in unclaimed
+            .notes
+            .iter_mut()
+            .filter(|n| n.created && linked(&n.path))
+        {
+            note.line.clear();
+        }
+        unclaimed.close(path, library)?;
+        let claimed = std::mem::replace(self, unclaimed);
+        // The text the add started from, as the gate says it, or as read just before when that
+        // cannot be mistaken (review of toolkit #369, finding 8).
+        let before = super::add_through(gate, &file, &links).map_err(io::Error::other)?;
+        let mut saved = claimed;
+        saved.keep_added(&file, before, &links, library);
+        saved.close(path, library)?;
+        *self = saved;
+        Ok(notes)
+    }
+}
+
 /// Why undo does not act on a record of parts at all because of a note it says it made: one
 /// that is not a new note beside the source, a made note in a record at the older version, or
 /// a link line in a file that is not a library file.
@@ -277,6 +435,10 @@ pub(super) fn check_made(record: &Record, library: &Path) -> Result<(), String> 
     Ok(())
 }
 
+/// Why undo does not take a made note or its line now: the library could not be read in full.
+const INCOMPLETE: &str = "The library could not be read in full, so there is no telling which \
+     notes a line still lists. Nothing was removed.";
+
 /// What undo would do with the notes the run made, added to `plan`, which the source's and
 /// the destinations' have already filled. A note goes when it holds the bytes the run wrote and
 /// nothing lists it once the run's line is out; one changed since is kept with its line.
@@ -286,8 +448,32 @@ pub(super) fn plan_made(record: &Record, library: &Path, plan: &mut UndoPlan) {
         return;
     }
     let listed = list_library(library);
+    // A library that could not be read in full cannot say which lines still list a note: undo
+    // does nothing at all then, as undo of every other run does (review of mdedit #51,
+    // finding 8). The source is not put back either, so the run is whole as it was.
+    if !listed.complete {
+        plan.refusal = Some(INCOMPLETE.to_string());
+        return;
+    }
+    // What a later run made under the same names, and the lines it wrote for them: that run's,
+    // not this one's (review of mdedit #51, finding 4).
+    let later = super::claimed_later(record, library);
+    plan.later_unread = later.unread.clone();
     let mut removals = Vec::new();
     for note in made {
+        if later.claims(&note.path) {
+            plan.later.push(note.path.clone());
+            // The note is the later run's; this run's own line beside its line is not
+            // (review of toolkit #369, finding 10).
+            if later.leaves_own_line(&listed, &record.group.file, note) {
+                removals.push(LinkRemoval {
+                    path: note.path.clone(),
+                    sections: note.sections.clone(),
+                    line: note.line.clone(),
+                });
+            }
+            continue;
+        }
         let named = named_in(&listed, &note.path);
         let in_group: Vec<_> = named
             .iter()
@@ -355,6 +541,17 @@ impl Undo<'_, '_> {
         report.kept.extend(plan.kept.iter().cloned());
         report.links_kept.extend(plan.links_kept.iter().cloned());
         report.held_back.extend(plan.held.iter().cloned());
+        report.later.extend(plan.later.iter().cloned());
+        // Read again now: the source is back, and the plan was made a while ago. A library that
+        // cannot be read in full now keeps every line and every note, and the run stays to be
+        // undone again (finding 8).
+        if (!plan.links.is_empty() || !plan.notes.is_empty()) && !list_library(library).complete {
+            report.held_back.extend(plan.notes.iter().cloned());
+            report
+                .failures
+                .push(Failure::new(library, INCOMPLETE.to_string()));
+            return;
+        }
         for (file, removals) in &plan.links {
             let removed = if !writes.may_rewrite(file) {
                 Err(super::confined::outside(file).to_string())
@@ -373,8 +570,18 @@ impl Undo<'_, '_> {
             return;
         }
         let listed = list_library(library);
+        // A library that cannot be read in full now keeps every note, and that is a failure:
+        // the run stays to be undone again, not marked undone with its notes left (review of
+        // toolkit #369, finding 11).
+        if !listed.complete {
+            report.held_back.extend(plan.notes.iter().cloned());
+            report
+                .failures
+                .push(Failure::new(library, INCOMPLETE.to_string()));
+            return;
+        }
         for note in &plan.notes {
-            if !listed.complete || !named_in(&listed, note).is_empty() {
+            if !named_in(&listed, note).is_empty() {
                 report.held_back.push(note.clone());
                 continue;
             }
@@ -435,5 +642,23 @@ pub(super) fn sentence(plan: &UndoPlan, group: &str, s: &mut String) {
             },
             if plan.held.len() == 1 { "it" } else { "them" },
         ));
+    }
+    if !plan.later.is_empty() {
+        s.push_str(&format!(
+            " {} this run made {} a later run's now, with {} line, and {}.",
+            count(plan.later.len(), "new note", "new notes"),
+            if plan.later.len() == 1 { "is" } else { "are" },
+            if plan.later.len() == 1 {
+                "its"
+            } else {
+                "their"
+            },
+            if plan.later.len() == 1 {
+                "stays"
+            } else {
+                "stay"
+            },
+        ));
+        super::unread_sentence(plan, s);
     }
 }

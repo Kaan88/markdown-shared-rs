@@ -352,17 +352,24 @@ fn root_of<'a>(library: &'a Path, home: Option<&'a Path>, path: &Path) -> Option
 ///   signature only inside the library folder, and a file in the group's folder outside it is
 ///   kept: nothing says the bin would not remove it for good (C10).
 ///
+/// A bin that is handed files by path is asked first, for each one, whether it would remove
+/// that one for good ([`super::Bin::removes_for_good_at`]: a drive with no Recycle Bin): such a
+/// file is removed by undo itself as for a bin that removes for good, by the handle it checked
+/// it through and, for a record with no signature, only inside the library folder. Every other
+/// file is read again just before it is handed over, and kept when it no longer holds the bytes
+/// undo checked (review of mdedit #51, finding 9). The bin opens the file by its path after
+/// that read, so a save in the instant between the two still goes to the bin, which keeps it
+/// where it can be taken back from; no handle can be held across the bin's call, which must be
+/// free to move the file.
+///
 /// [`may_remove`]: super::Bin::may_remove
 pub(super) enum Disposal<'a> {
-    /// Handed to the bin by path.
-    Recycle,
+    /// Handed to the bin by path. `unsigned` is the library folder, pinned before the plan, for
+    /// a record with no signature: where the bin would remove a file for good, undo removes it
+    /// itself, only inside that folder. `None` for a signed record.
+    Recycle { unsigned: Option<Pinned<'a>> },
     /// Handed to the bin by path inside the library folder; kept outside it.
-    RecycleInside {
-        library: &'a Path,
-        /// The folder the group's library file names, when it names one: only to tell a file
-        /// there (kept, with the reason) from one outside both.
-        home: Option<PathBuf>,
-    },
+    RecycleInside(Pinned<'a>),
     /// Removed by undo itself, through the handle it read the file by, from the folder the
     /// path leads to (a signed record).
     Remove,
@@ -374,6 +381,17 @@ pub(super) enum Disposal<'a> {
         root: std::io::Result<super::confined::Root>,
         home: Option<PathBuf>,
     },
+}
+
+/// The library folder of a record with no signature, opened before undo's plan, and the folder
+/// its group's library file names.
+pub(super) struct Pinned<'a> {
+    library: &'a Path,
+    /// The library folder, opened before undo's plan, or why it could not be.
+    root: std::io::Result<super::confined::Root>,
+    /// The folder the group's library file names, when it names one: only to tell a file there
+    /// (kept, with the reason) from one outside both.
+    home: Option<PathBuf>,
 }
 
 /// What a test does at [`BEFORE_DISPOSAL`], given the file about to be disposed of.
@@ -389,11 +407,15 @@ thread_local! {
 
 impl<'a> Disposal<'a> {
     /// The way undo of `record` disposes of what it removes, with the application's `bin`.
-    /// Asked before the plan: for a record with no signature that removes by handle, the
-    /// library folder is opened here.
+    /// Asked before the plan: for a record with no signature, the library folder is opened here.
     pub(super) fn of(record: &Record, library: &'a Path, bin: &dyn super::Bin) -> Disposal<'a> {
         let signed = standing(record) == Standing::Signed;
         let home = || super::declared_home(&record.group.file, library);
+        let pinned = || Pinned {
+            library,
+            root: super::confined::Root::pin(library),
+            home: home(),
+        };
         match (bin.removes_for_good(), signed) {
             (true, true) => Disposal::Remove,
             (true, false) => Disposal::RemoveInside {
@@ -401,12 +423,11 @@ impl<'a> Disposal<'a> {
                 root: super::confined::Root::pin(library),
                 home: home(),
             },
-            (false, true) => Disposal::Recycle,
-            (false, false) if bin.recoverable() => Disposal::Recycle,
-            (false, false) => Disposal::RecycleInside {
-                library,
-                home: home(),
+            (false, true) => Disposal::Recycle { unsigned: None },
+            (false, false) if bin.recoverable() => Disposal::Recycle {
+                unsigned: Some(pinned()),
             },
+            (false, false) => Disposal::RecycleInside(pinned()),
         }
     }
 
@@ -423,39 +444,102 @@ impl<'a> Disposal<'a> {
         if let Some(now) = BEFORE_DISPOSAL.with(|hook| hook.borrow_mut().take()) {
             now(path);
         }
-        let accept = |bytes: &[u8]| crate::update::sha256_hex(bytes).eq_ignore_ascii_case(sha256);
-        let max = super::DIGEST_MAX_BYTES;
         match self {
-            Disposal::Recycle => bin.recycle(path),
-            Disposal::RecycleInside { library, home } => {
-                match root_of(library, home.as_deref(), path) {
-                    Some(root) if root == *library => bin.recycle(path),
+            Disposal::Recycle { unsigned } => recycle(bin, path, sha256, unsigned.as_ref()),
+            Disposal::RecycleInside(pinned) => {
+                match root_of(pinned.library, pinned.home.as_deref(), path) {
+                    Some(root) if root == pinned.library => {
+                        recycle(bin, path, sha256, Some(pinned))
+                    }
                     Some(_) => Err(not_recoverable(path).to_string()),
                     None => Err(super::confined::outside(path).to_string()),
                 }
             }
-            Disposal::Remove => {
-                bin.may_remove(path)?;
-                super::confined::remove_checked_at(path, max, &accept).map_err(|e| e.to_string())
-            }
+            Disposal::Remove => remove_at(bin, path, sha256),
             Disposal::RemoveInside {
                 library,
                 root,
                 home,
-            } => match root_of(library, home.as_deref(), path) {
-                Some(inside) if inside == *library => {
-                    bin.may_remove(path)?;
-                    let removed = match root {
-                        Ok(pinned) => super::confined::remove_checked(pinned, path, max, &accept),
-                        Err(e) => Err(unpinned(e)),
-                    };
-                    removed.map_err(|e| e.to_string())
-                }
-                Some(_) => Err(unsigned_kept(path).to_string()),
-                None => Err(super::confined::outside(path).to_string()),
-            },
+            } => remove_inside(bin, library, root, home.as_deref(), path, sha256),
         }
     }
+}
+
+/// Hands the file at `path` to a bin that takes files by path, or, where the bin would remove
+/// that one for good, removes it as a bin that removes for good has it removed: by path for a
+/// signed record (`unsigned` is `None`), only inside the pinned library folder otherwise.
+/// Just before the bin is handed the file, it is read again and kept when it no longer holds
+/// the bytes `sha256` names (finding 9).
+fn recycle(
+    bin: &mut dyn super::Bin,
+    path: &Path,
+    sha256: &str,
+    unsigned: Option<&Pinned>,
+) -> Result<(), String> {
+    if bin.removes_for_good_at(path) {
+        return match unsigned {
+            None => remove_at(bin, path, sha256),
+            Some(pinned) => remove_inside(
+                bin,
+                pinned.library,
+                &pinned.root,
+                pinned.home.as_deref(),
+                path,
+                sha256,
+            ),
+        };
+    }
+    if !super::digest_of(path).is_some_and(|d| d.eq_ignore_ascii_case(sha256)) {
+        return Err(changed_before_bin(path).to_string());
+    }
+    bin.recycle(path)
+}
+
+/// Removes the file at `path` itself, for a signed record: the bin's [`may_remove`] asked, then
+/// read and removed through one handle, only while it holds the bytes `sha256` names (C8).
+///
+/// [`may_remove`]: super::Bin::may_remove
+fn remove_at(bin: &mut dyn super::Bin, path: &Path, sha256: &str) -> Result<(), String> {
+    let accept = |bytes: &[u8]| crate::update::sha256_hex(bytes).eq_ignore_ascii_case(sha256);
+    bin.may_remove(path)?;
+    super::confined::remove_checked_at(path, super::DIGEST_MAX_BYTES, &accept)
+        .map_err(|e| e.to_string())
+}
+
+/// [`remove_at`] for a record with no signature: only inside `library`, from the folder pinned
+/// before the plan (`root`); a file in `home` outside the library is kept (OH2).
+fn remove_inside(
+    bin: &mut dyn super::Bin,
+    library: &Path,
+    root: &std::io::Result<super::confined::Root>,
+    home: Option<&Path>,
+    path: &Path,
+    sha256: &str,
+) -> Result<(), String> {
+    let accept = |bytes: &[u8]| crate::update::sha256_hex(bytes).eq_ignore_ascii_case(sha256);
+    match root_of(library, home, path) {
+        Some(inside) if inside == library => {
+            bin.may_remove(path)?;
+            let removed = match root {
+                Ok(pinned) => {
+                    super::confined::remove_checked(pinned, path, super::DIGEST_MAX_BYTES, &accept)
+                }
+                Err(e) => Err(unpinned(e)),
+            };
+            removed.map_err(|e| e.to_string())
+        }
+        Some(_) => Err(unsigned_kept(path).to_string()),
+        None => Err(super::confined::outside(path).to_string()),
+    }
+}
+
+/// Why undo did not hand a file to the bin: it no longer held the bytes undo checked a moment
+/// before (finding 9).
+fn changed_before_bin(path: &Path) -> std::io::Error {
+    std::io::Error::other(format!(
+        "{} changed after undo checked it (a program wrote to it just then), so it was kept",
+        path.display()
+    ))
 }
 
 /// Why undo keeps a file or folder of a record with no signature that lies outside the library

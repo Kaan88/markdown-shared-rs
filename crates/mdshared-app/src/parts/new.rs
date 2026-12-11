@@ -4,6 +4,7 @@
 //! What the model gives is the words of a title and nothing else. The words are cleaned as a new
 //! heading's are; the file name is made from them by [`new_note_file_name`]; the note's text is
 //! the title line, a blank line and the parts in source order, one blank line between them
+//! (a single line break where two consecutive parts join as one tight list, `joins_tight`)
 //! ([`Plan::compose_new_note`]); and before the text is handed out it is proved: taking the title
 //! line and the app's line breaks out of it gives the source's lines of its ticked parts, byte for
 //! byte, and the title line and the file name, made again from the words, are the same.
@@ -37,9 +38,31 @@ pub struct NewNote {
     /// be ticked until it is renamed ([`Plan::rename_new_note`]).
     pub taken: bool,
     key: heading::Key,
+    /// Named in review ([`Plan::put_part`]), not proposed by the answer: its title is the
+    /// owner's words.
+    named: bool,
 }
 
 impl NewNote {
+    /// A ticked row named in review ([`Plan::put_part`]): the words cleaned, the file name made
+    /// from them and free.
+    pub(super) fn named(words: String, file_name: String, key: heading::Key) -> Self {
+        Self {
+            words,
+            file_name,
+            ticked: true,
+            taken: false,
+            key,
+            named: true,
+        }
+    }
+
+    /// Whether the note was named in review ("Put in…" with a new name, [`Plan::put_part`]):
+    /// its title line is then the owner's words, not the answer's.
+    pub fn by_hand(&self) -> bool {
+        self.named
+    }
+
     /// The title line as it will be written (without a break): `# ` and the escaped words.
     /// It is not written when the note's first part starts with a level-1 heading of its own
     /// ([`NewNoteEdit::title_added`]).
@@ -82,7 +105,7 @@ pub enum TitleFault {
 }
 
 impl TitleFault {
-    fn of(fault: HeadingFault) -> Self {
+    pub(super) fn of(fault: HeadingFault) -> Self {
         match fault {
             HeadingFault::NotString => Self::NotString,
             HeadingFault::Address => Self::Address,
@@ -107,7 +130,9 @@ pub struct NewNoteEdit {
     pub file_name: String,
     /// The whole text: the title line (unless `title_added` is false), a blank line, then the
     /// parts in source order with one blank line between them, ending in a line break. The line
-    /// breaks are the source's. There is no byte order mark.
+    /// breaks are the source's. There is no byte order mark. Two consecutive parts that
+    /// `joins_tight` joins as one tight list get a single line break between them instead of
+    /// the blank line.
     pub text: String,
     /// The first line is the app's title line, made from the model's words. False when the
     /// first part starts with a level-1 heading, which then is the title.
@@ -131,10 +156,31 @@ pub fn new_note_file_name(words: &str) -> Option<String> {
     if !stem.chars().any(char::is_alphanumeric) {
         return None;
     }
-    let stem = crate::library::folder_name(stem);
+    let mut stem = crate::library::folder_name(stem);
     // The slug is lower case, so the capital `Untitled` is the empty name's stand-in.
-    (stem != "Untitled").then(|| format!("{stem}.md"))
+    if stem == "Untitled" {
+        return None;
+    }
+    // A name is at most 255 bytes on Linux and macOS (and 255 UTF-16 units on Windows, never
+    // more than its UTF-8 bytes): 64 characters of four bytes each would pass it, so the stem
+    // is cut to leave room for `.md`, at a character's edge, and again before any space or dot
+    // the cut left at its end (review of mdedit #51, finding 17).
+    if stem.len() > NAME_MAX_BYTES - 3 {
+        let mut cut = NAME_MAX_BYTES - 3;
+        while !stem.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        stem.truncate(cut);
+        stem.truncate(stem.trim_end_matches([' ', '.']).len());
+        if !stem.chars().any(char::is_alphanumeric) {
+            return None;
+        }
+    }
+    Some(format!("{stem}.md"))
 }
+
+/// The longest file name, in bytes, [`new_note_file_name`] gives, `.md` included.
+const NAME_MAX_BYTES: usize = 255;
 
 /// The names a new note's words are compared with, for each sent note.
 #[derive(Debug)]
@@ -226,12 +272,25 @@ impl State {
         self.rows.len()
     }
 
+    /// Adds a row at the end; gives its number.
+    pub(super) fn push_row(&mut self, note: NewNote) -> usize {
+        self.rows.push(Some(note));
+        self.rows.len() - 1
+    }
+
+    /// Retires a row: it is gone from [`Plan::new_notes`] and its number is not used again.
+    pub(super) fn retire_row(&mut self, row: usize) {
+        if let Some(slot) = self.rows.get_mut(row) {
+            *slot = None;
+        }
+    }
+
     pub(super) fn close(&mut self) {
         self.over_count = self.over.len();
         self.over = Vec::new();
     }
 
-    fn sent_note(&self, key: &heading::Key, file: &str) -> Option<usize> {
+    pub(super) fn sent_note(&self, key: &heading::Key, file: &str) -> Option<usize> {
         self.sent.iter().position(|sent| {
             sent.name.matches(key)
                 || sent.first.as_ref().is_some_and(|first| first.matches(key))
@@ -239,7 +298,7 @@ impl State {
         })
     }
 
-    fn is_taken(&self, file: &str) -> bool {
+    pub(super) fn is_taken(&self, file: &str) -> bool {
         self.taken.contains(&file.to_lowercase())
     }
 
@@ -267,7 +326,7 @@ impl State {
     }
 }
 
-fn same_group(row: Option<&NewNote>, key: &heading::Key, file: &str) -> bool {
+pub(super) fn same_group(row: Option<&NewNote>, key: &heading::Key, file: &str) -> bool {
     row.is_some_and(|n| n.key.matches(key) || n.file_name == file)
 }
 
@@ -336,6 +395,7 @@ pub(super) fn read(plan: &mut Plan, part: &mut Part, entry: &Json) -> Read {
             ticked: !taken,
             taken,
             key,
+            named: false,
         }));
         return Read::Row;
     }
@@ -350,10 +410,61 @@ pub(super) fn read(plan: &mut Plan, part: &mut Part, entry: &Json) -> Read {
             ticked: false,
             taken: false,
             key,
+            named: false,
         });
     }
     part.new_checks.push(NewCheck::Limit);
     Read::Stays
+}
+
+/// Whether consecutive ticked parts `a` then `b` of one new note are written with a single
+/// line break between them instead of a blank line, so items that were a tight list in the
+/// source stay one tight list in the note. All three rules must hold, and anything else
+/// keeps the blank line, which is never wrong Markdown.
+///
+/// First, the seam sits inside one list. The last line of `a` and the first line of `b`
+/// are each a list item by [`scan::list_item`] with the same mark (a bullet `-`, `*` or
+/// `+`, or an ordered delimiter `.` or `)`) and the same content column, so in the note
+/// they are two items of one list at one level. A quote marker, four spaces of indent, a
+/// different mark, a deeper or shallower item, or a part that ends or begins in anything
+/// but an item (a paragraph, a heading, a fence) keeps the blank line. The mark being
+/// equal is the whole kind check by the owner's decision: an ordered join is not compared
+/// by its numbers, and CommonMark reads the note's numbering as it reads any list.
+///
+/// Second, no line of either part is blank, so far as each part shows it, its run of items
+/// was uninterrupted in the source. A blank line inside a part means the list it came from
+/// was loose, or the part holds more than one block; the note keeps the blank. The parts
+/// are the whole extent this rule sees: what the source held above, between or after them
+/// is not read, so this can only refuse a join, never invent one.
+///
+/// Third, the source line directly before `b`'s first line is not blank. When the parts
+/// are adjacent that line is `a`'s last item, so the first rule already covers it. A blank
+/// directly before the joined item was a blank between two items of the source's list,
+/// and a blank between items is what makes a list loose: the note keeps it.
+///
+/// Deliberately conservative: the whole source list is never reconstructed. Two items the
+/// source held in two lists of the same kind and indent (each tight) do join, which is the
+/// owner's case of a wiki dump filed by topic; everything a rule cannot see refuses.
+fn joins_tight(source: &super::Snapshot, a: &Part, b: &Part) -> bool {
+    let Some(last) = a.range.end.checked_sub(1) else {
+        return false;
+    };
+    let first = b.range.start;
+    let (Some(left), Some(right)) = (
+        source.line(last).and_then(scan::list_item),
+        source.line(first).and_then(scan::list_item),
+    ) else {
+        return false;
+    };
+    if left.mark != right.mark || left.column != right.column {
+        return false;
+    }
+    let unbroken = |part: &Part| part.range.clone().all(|i| !source.is_blank(i));
+    unbroken(a)
+        && unbroken(b)
+        && first
+            .checked_sub(1)
+            .is_some_and(|before| !source.is_blank(before))
 }
 
 impl Plan {
@@ -395,8 +506,9 @@ impl Plan {
 
     /// Renames a new note with the checks of a proposal (1 to 5 of [`super::parse_new`]). Bad
     /// words, or a file name the folder has, leave the row as it was. Words that name a sent
-    /// note send the parts to its end and retire the row; words another row has merge the two
-    /// into the earlier row, which keeps its spelling and tick. A taken row that is renamed to
+    /// note send the parts to its end and retire the row; words other rows have (by their key or
+    /// their file name) merge them all into the earliest of them, which keeps its spelling and
+    /// tick, so no two live rows ever share a file name. A taken row that is renamed to
     /// a free name is ticked. The parts keep their own ticks throughout.
     pub fn rename_new_note(&mut self, row: usize, words: &str) -> Result<Renamed, TitleFault> {
         let Some(Some(old)) = self.new.rows.get(row) else {
@@ -435,16 +547,22 @@ impl Plan {
             words,
             file_name: file,
             key,
+            named: old.named,
         };
-        let other = self
+        // Every other row the new words match, by key or by file name, found before anything
+        // changes: one row can match by its key and another by its file name, and merging only
+        // the first left two live rows with one file name (review of mdedit #51, finding 5).
+        let others: Vec<usize> = self
             .new_notes()
-            .find(|&(i, n)| i != row && same_group(Some(n), &new.key, &new.file_name))
-            .map(|(i, _)| i);
-        let mut kept = row;
-        if let Some(other) = other {
-            // Rows were made in source order, and a merge always keeps the earlier.
-            kept = row.min(other);
-            let retired = row.max(other);
+            .filter(|&(i, n)| i != row && same_group(Some(n), &new.key, &new.file_name))
+            .map(|(i, _)| i)
+            .collect();
+        // Rows were made in source order, and a merge always keeps the earliest.
+        let kept = others.iter().copied().fold(row, usize::min);
+        for retired in std::iter::once(row)
+            .chain(others.iter().copied())
+            .filter(|&i| i != kept)
+        {
             for part in self
                 .parts
                 .iter_mut()
@@ -552,7 +670,11 @@ impl Plan {
         for (j, part) in parts.iter().enumerate() {
             if j > 0 {
                 visit(Cow::Borrowed(eol))?;
-                visit(Cow::Borrowed(eol))?;
+                // One blank line between parts, unless the two join as one tight list
+                // (`joins_tight`), which takes only the line break just written.
+                if !joins_tight(&self.source, parts[j - 1], part) {
+                    visit(Cow::Borrowed(eol))?;
+                }
             }
             for (k, line) in part.range.clone().enumerate() {
                 if k > 0 {

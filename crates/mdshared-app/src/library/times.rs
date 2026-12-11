@@ -10,10 +10,10 @@
 //! **Last opened** is kept in the library folder, in [`OPENED_FILE`] beside the group files, so
 //! every app of the family that shows the library writes the same log and it travels with the
 //! folder as the groups do. Its lines are `opened=<seconds since 1970> <path>`, newest first, at
-//! most [`OPENED_MAX`] of them; a path inside the library folder is written relative to it, with
-//! forward slashes, as a note's link is. It is not a `.md` file, so no reader of the library takes
-//! it for a group (mdedit 1.7.1 and mdview 1.3.0 included), and [`super::Library::changed`] does
-//! not see it change.
+//! most [`OPENED_MAX`] of them and never more bytes than its reader takes; a path inside the
+//! library folder is written relative to it, with forward slashes, as a note's link is. It is not
+//! a `.md` file, so no reader of the library takes it for a group (mdedit 1.7.1 and mdview 1.3.0
+//! included), and [`super::Library::changed`] does not see it change.
 //!
 //! **Created** is the file system's creation time. Windows keeps one, and mdedit's saves keep it
 //! (they replace the file with `ReplaceFileW`). macOS keeps one, but a save that renames a new
@@ -25,11 +25,13 @@
 //! [`Times::refresh`]), a clock (every "now" is the caller's), and the words of a sort menu.
 
 use super::Library;
-use super::tree::{lexical, link_path};
+use super::own::{self, Own};
+use super::tree::lexical;
 use crate::{files, fmt, paths, settings};
 use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// The log of opens, in the library folder beside the group files.
@@ -39,8 +41,9 @@ pub const OPENED_FILE: &str = "opened.ini";
 /// that note sorts as never opened.
 pub const OPENED_MAX: usize = 1_000;
 
-/// The log is read at most this far; a larger one (not written by this module) is read as empty
-/// and is written small again at the next open.
+/// The log is read at most this far, and never written larger; a larger one is read as empty,
+/// and the next open writes it small again when it is a log of ours ([`OPENED_SCAN`]) and
+/// refuses it otherwise.
 const OPENED_BYTES: usize = 256 * 1024;
 
 /// The section header of the log.
@@ -48,6 +51,18 @@ const SECTION: &str = "opened";
 
 /// The key of each line of the log.
 const KEY: &str = "opened";
+
+/// The most a log is read to be written again: past [`OPENED_BYTES`], since a log of ours that
+/// an older version wrote past that (review of mdedit #53, F15) is recognised and written small.
+const OPENED_SCAN: usize = 4 * 1024 * 1024;
+
+/// What a log of ours holds, for [`record_open`] to tell one from another program's file.
+const OWN: Own = Own {
+    name: OPENED_FILE,
+    section: SECTION,
+    keys: &[KEY],
+    max: OPENED_SCAN,
+};
 
 /// The three times of one note. Each is `None` when it is not known: a note that is not on disk
 /// has no change or creation time, and one no app has opened since the log began has no opened
@@ -147,19 +162,110 @@ impl Times {
 
 /// Writes down that the note at `note` was opened at `when`, in the log of the library folder
 /// `dir` ([`OPENED_FILE`]): its line goes to the top, an older line of the same note goes, and the
-/// log keeps the [`OPENED_MAX`] newest. Pass the note's path as the library lists it (the entry
+/// log keeps the [`OPENED_MAX`] newest, fewer when their lines would be more bytes than
+/// [`Times::read`] takes (the oldest go). An error, and nothing written, when the note's own line
+/// is more than that. Pass the note's path as the library lists it (the entry
 /// [`super::tree::listing`] finds for the file the app opened), and only for a note the library
-/// lists, so the log holds nothing else. The log is read and written whole, through a temporary
-/// file and a rename ([`settings::write_atomic`]), so two apps writing at once lose at most the
-/// other's one line and never the file. A `when` before 1970 is written as 1970.
+/// lists, so the log holds nothing else. It is written by that path, with no link followed, so
+/// [`Times::read`] finds it again under it.
+///
+/// A log that is there is written over only when it is recognised as one of ours (every line
+/// blank, `[opened]` or an `opened=` line, as every one this module has written is); a log that
+/// is not there is made new. A file of that name that holds anything else, is not UTF-8 text,
+/// is not a file or cannot be read is left as it is, and the error says so in words an app can
+/// show (review of mdedit #53, F17). The log is read and written whole, through a temporary
+/// file and a rename ([`settings::write_atomic`]). Two threads of one process recording at once
+/// are held one after the other by a lock of the library folder's, and both opens are kept; two
+/// apps writing at once lose at most the other's one line and never the file. When the log
+/// already holds a later open of the note, the later one is kept, and the log stays newest first.
+/// A `when` before 1970 is written as 1970.
 pub fn record_open(dir: &Path, note: &Path, when: SystemTime) -> io::Result<()> {
-    let written = written(&link_path(dir, note));
+    let written = written(&log_path(dir, note));
     let key = norm(&super::resolve(&written, dir));
-    let mut log = read_log(dir);
-    log.retain(|(_, path)| norm(&super::resolve(path, dir)) != key);
-    log.insert(0, (when, written));
-    log.truncate(OPENED_MAX);
-    settings::write_atomic(&dir.join(OPENED_FILE), &log_text(&log))
+    let lock = lock_of(dir);
+    let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
+    own::update(dir, &OWN, |now| {
+        let mut log = now.map(parse_log).unwrap_or_default();
+        #[cfg(test)]
+        tests::meanwhile();
+        // The newer of this open and one already written for the note wins, so an open that
+        // reaches the log late never hides a later one.
+        let mut when = when;
+        log.retain(|(at, path)| {
+            let same = norm(&super::resolve(path, dir)) == key;
+            if same && *at > when {
+                when = *at;
+            }
+            !same
+        });
+        let at = log
+            .iter()
+            .position(|(at, _)| *at <= when)
+            .unwrap_or(log.len());
+        log.insert(at, (when, written.clone()));
+        log.truncate(OPENED_MAX);
+        if fit(&mut log) == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "the note's path is too long for the log of opens",
+            ));
+        }
+        Ok(log_text(&log))
+    })
+}
+
+/// The lock of the log of the library folder `dir` in this process, the same for every spelling of
+/// the folder: [`record_open`] holds it from its read of the log to its write, so two opens
+/// recorded at once by two threads both stay in the log rather than the later write drop the
+/// earlier (review of mdedit #53, F11). Two processes are not held by it: between them the last
+/// write wins whole, as the log's notes say.
+fn lock_of(dir: &Path) -> Arc<Mutex<()>> {
+    static LOCKS: OnceLock<Mutex<HashMap<String, Arc<Mutex<()>>>>> = OnceLock::new();
+    let key = norm(&paths::canonical_or_absolute(dir));
+    let mut locks = LOCKS
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    locks.entry(key).or_default().clone()
+}
+
+/// Drops the oldest lines of `log` until its text is no larger than the reader takes
+/// ([`OPENED_BYTES`]), so a log of long paths is never written past what [`Times::read`] reads,
+/// which would read it as no log at all (review of mdedit #53, F15). Gives how many are kept.
+fn fit(log: &mut Vec<(SystemTime, String)>) -> usize {
+    let mut size = log_text(&[]).len();
+    let keep = log
+        .iter()
+        .take_while(|(when, path)| {
+            size += log_line(*when, path).len();
+            size <= OPENED_BYTES
+        })
+        .count();
+    log.truncate(keep);
+    keep
+}
+
+/// The path the log writes the note at `note` under: relative to the library folder `dir` when
+/// it is inside it, as it is otherwise, by the text of the two paths alone (`.` and `..` folded,
+/// [`paths::NAMES_IGNORE_CASE`] for the folder's part), with no link followed. So it is the path
+/// the library lists, the one [`Times::read`] looks the note up by; a note listed through a link
+/// was written under the file the link leads to and was never found again (review of mdedit #53,
+/// F16).
+fn log_path(dir: &Path, note: &Path) -> PathBuf {
+    let (dir, note) = (lexical(dir), lexical(note));
+    let mut parts = note.components();
+    for part in dir.components() {
+        match parts.next() {
+            Some(p) if paths::same_path(Path::new(p.as_os_str()), Path::new(part.as_os_str())) => {}
+            _ => return note,
+        }
+    }
+    let inside = parts.as_path();
+    if inside.as_os_str().is_empty() {
+        note
+    } else {
+        inside.to_path_buf()
+    }
 }
 
 /// The change and creation times of one file on disk, none when it cannot be looked at.
@@ -219,14 +325,21 @@ fn parse_log(text: &str) -> Vec<(SystemTime, String)> {
         .collect()
 }
 
-/// The text of a log.
+/// The text of a log: its section header, then [`log_line`] for each line.
 fn log_text(log: &[(SystemTime, String)]) -> String {
-    let mut out = settings::Writer::new(SECTION);
+    let mut out = settings::Writer::new(SECTION).finish();
     for (when, path) in log {
-        let secs = when.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
-        out.line(KEY, &format!("{secs} {}", settings::escape(path)));
+        out.push_str(&log_line(*when, path));
     }
-    out.finish()
+    out
+}
+
+/// One line of a log, its line ending included: `opened=<seconds> <path>`, the path escaped as a
+/// settings value is, a time before 1970 written as 1970.
+fn log_line(when: SystemTime, path: &str) -> String {
+    let secs = when.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    // As `settings::Writer::line` writes a line.
+    format!("{KEY}={secs} {}\n", settings::escape(path))
 }
 
 #[cfg(test)]
