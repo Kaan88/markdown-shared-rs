@@ -242,3 +242,103 @@ fn a_failed_destination_is_not_a_receipt_and_the_check_runs_again_after_the_outc
     std::fs::write(&m.new[1].path, "# Garden\n\n- weeds\n").unwrap();
     assert_eq!(record.parts_receipts_changed(), [m.new[1].path.clone()]);
 }
+
+/// The whole run with the notes' lines added through [`Record::link_made_notes`] and `gate`;
+/// gives the record's path and what the linking said.
+fn complete_linked(m: &Making, gate: &mut TestGate) -> (PathBuf, io::Result<Vec<PathBuf>>) {
+    let (path, mut record) = m.start();
+    for note in &m.new {
+        crate::files::create_new(&note.path, note.text.as_bytes()).unwrap();
+        record
+            .mark_note_made(&path, &m.library, &note.path)
+            .unwrap();
+    }
+    let linked = record.link_made_notes(&path, &m.library, gate);
+    crate::files::replace(&m.dest.file.path, m.dest.file.after.as_bytes()).unwrap();
+    record
+        .save_parts_outcome(&path, &m.library, &m.source.after, &[])
+        .unwrap();
+    crate::files::replace(&m.source.path, m.source.after.as_bytes()).unwrap();
+    record.state = State::Done;
+    record.close(&path, &m.library).unwrap();
+    (path, linked)
+}
+
+/// Finding 7: the record keeps what the add really did, so undo gives the library file back
+/// byte for byte: its Windows line ends and its last line without a break, as they were.
+#[test]
+fn undo_gives_the_library_file_back_byte_for_byte_after_the_run_s_own_add() {
+    let m = Making::new();
+    let shape = "# Inbox\r\n\r\n## Wiki\r\n\r\n- [Wiki dump](notes/wiki-dump.md)";
+    std::fs::write(&m.inbox, shape).unwrap();
+    let (path, linked) = complete_linked(&m, &mut TestGate::new());
+    assert_eq!(
+        linked.unwrap(),
+        [m.new[0].path.clone(), m.new[1].path.clone()]
+    );
+    assert!(m.inbox().contains("[Rust]") && m.inbox().contains("[Garden]"));
+    let record = load(&path, &m.library).unwrap();
+    assert_eq!(record.added.len(), 1, "{:?}", record.added);
+    assert_eq!(record.added[0].before, shape);
+    let report = m.undo(&path);
+    assert!(report.refusal.is_none(), "{report:?}");
+    assert_eq!(report.removed_notes.len(), 2, "{report:?}");
+    assert_eq!(std::fs::read(&m.inbox).unwrap(), shape.as_bytes());
+}
+
+/// Finding 7: the library already had a line for `rust.md` (the owner's, the same as the
+/// run's), and the run's own add was refused. The record forgets the run's lines, so undo
+/// leaves the owner's line, and the note it lists; the other note, listed by nothing, goes.
+#[test]
+fn undo_leaves_a_line_that_was_there_before_when_the_run_s_own_add_was_refused() {
+    let m = Making::new();
+    let note = &m.new[0];
+    let owners = with_links_added(
+        INBOX,
+        &[Link {
+            path: note.path.clone(),
+            title: link_parts(&note.line).0,
+            sections: note.sections.clone(),
+            line: note.line.clone(),
+        }],
+    );
+    std::fs::write(&m.inbox, &owners).unwrap();
+    let mut refusing = TestGate::new();
+    refusing.refusals.push(m.inbox.clone());
+    let (path, linked) = complete_linked(&m, &mut refusing);
+    let why = linked.unwrap_err();
+    assert!(why.to_string().contains("unsaved changes"), "{why}");
+    let record = load(&path, &m.library).unwrap();
+    assert!(
+        record.notes.iter().filter(|n| n.created).all(|n| n.line.is_empty()),
+        "{record:?}"
+    );
+    assert!(record.added.is_empty());
+    let report = m.undo(&path);
+    assert!(report.refusal.is_none(), "{report:?}");
+    assert_eq!(report.removed_links, 0, "{report:?}");
+    assert_eq!(report.held_back, [note.path.clone()], "{report:?}");
+    assert_eq!(report.removed_notes, [m.new[1].path.clone()], "{report:?}");
+    assert_eq!(text_of(&note.path), note.text);
+    assert_eq!(m.inbox(), owners);
+    assert_eq!(text_of(&m.source.path), m.source.before);
+}
+
+/// Finding 7: `link_made_notes` is the writing record's alone, and links nothing for a run
+/// whose notes have no line.
+#[test]
+fn link_made_notes_refuses_a_record_that_is_not_writing_new_notes() {
+    let m = Making::new();
+    let path = m.complete();
+    let mut done = load(&path, &m.library).unwrap();
+    let mut gate = TestGate::new();
+    assert!(done.link_made_notes(&path, &m.library, &mut gate).is_err());
+    assert!(gate.added.is_empty());
+    let (path, mut fresh) = m.start();
+    // Nothing made yet: nothing to link.
+    assert_eq!(
+        fresh.link_made_notes(&path, &m.library, &mut gate).unwrap(),
+        Vec::<PathBuf>::new()
+    );
+    assert!(gate.added.is_empty());
+}

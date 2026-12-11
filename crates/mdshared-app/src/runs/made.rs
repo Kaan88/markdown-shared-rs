@@ -21,7 +21,7 @@
 //! record at the older version that says it made one, is not acted on at all.
 
 use super::{
-    Bin, Failure, Gate, Kind, LinkRemoval, NoteRec, Original, PartsNote, RECORD_VERSION_NEW_NOTES,
+    Bin, Failure, Gate, Kind, Link, LinkRemoval, NoteRec, Original, PartsNote, RECORD_VERSION_NEW_NOTES,
     Reach, Record, RewriteFile, Sent, State, UndoPlan, UndoReport, count, digest_of, has_extension,
     has_parent_dir, list_library, load, named_in, seal, sections_eq,
 };
@@ -248,6 +248,95 @@ impl Record {
         saved.close(path, library)?;
         *self = saved;
         Ok(())
+    }
+}
+
+impl Record {
+    /// Step 3 of the plan's 3.6, recorded: adds the link lines of the new notes this run made
+    /// ([`Record::mark_note_made`]) to the library file that lists the source (the `listed_in`
+    /// of [`start_parts_new`]), through the application's `gate`, and keeps in the record what
+    /// that add really did (review of mdedit #51, finding 7). Gives the notes linked, in the
+    /// record's order; nothing to link gives an empty list and writes nothing.
+    ///
+    /// - When the gate adds them, the file's text from before the add is kept beside the text
+    ///   the add left ([`super::Added`], as a run of Write notes keeps it), when the file then
+    ///   holds exactly those lines added to it; undo, while the file still holds what the add
+    ///   left, gives it back byte for byte (its line ends, its last line, its blank lines).
+    /// - When the gate refuses, the record forgets those notes' lines, in one record write,
+    ///   and the gate's words are the error ([`io::ErrorKind::Other`]): undo then takes no line
+    ///   out for them, so a line that was there before the run, the same as this run's, stays,
+    ///   and so does the note it lists. Before this, a record kept every planned line whether
+    ///   or not it was written.
+    ///
+    /// Call it after the notes are made and marked, and before the destinations and
+    /// [`Record::save_parts_outcome`]; it refuses (and changes nothing) unless this is a
+    /// writing record of [`start_parts_new`] whose outcome is not saved and the record on disk
+    /// is this one. A record that cannot be written again after the gate's answer keeps what
+    /// it said before, as a record of an application that does not call this does: every
+    /// planned line, which undo takes out as before.
+    pub fn link_made_notes(
+        &mut self,
+        path: &Path,
+        library: &Path,
+        gate: &mut dyn Gate,
+    ) -> io::Result<Vec<PathBuf>> {
+        if self.kind != Kind::Parts
+            || self.version != RECORD_VERSION_NEW_NOTES
+            || self.state != State::Writing
+            || self.originals.first().is_none_or(|s| !s.written.is_empty())
+        {
+            return Err(invalid(
+                "This is not the writing record of a run that makes notes.".to_string(),
+            ));
+        }
+        if load(path, library).as_ref() != Some(&*self) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "The parts record on disk is missing, unreadable, or has changed.",
+            ));
+        }
+        let links: Vec<Link> = made_notes(self)
+            .filter(|n| !n.line.is_empty())
+            .map(|n| Link {
+                path: n.path.clone(),
+                title: super::link_parts(&n.line).0,
+                sections: n.sections.clone(),
+                line: n.line.clone(),
+            })
+            .collect();
+        if links.is_empty() {
+            return Ok(Vec::new());
+        }
+        let file = self.group.file.clone();
+        let reach = Reach {
+            library: library.to_path_buf(),
+            home: None,
+        };
+        if !reach.is_library_file(&file) {
+            return Err(invalid(format!(
+                "{} is not a library file directly in the library folder.",
+                file.display()
+            )));
+        }
+        let before = super::library_text_of(&file);
+        let linked = |path: &Path| links.iter().any(|l| same_path(&l.path, path));
+        let mut saved = self.clone();
+        let answer = gate.add_links(&file, &links);
+        match &answer {
+            Ok(()) => saved.keep_added(&file, before, &links, library),
+            Err(_) => {
+                for note in saved.notes.iter_mut().filter(|n| n.created && linked(&n.path)) {
+                    note.line.clear();
+                }
+            }
+        }
+        if saved != *self && saved.close(path, library).is_ok() {
+            *self = saved;
+        }
+        match answer {
+            Ok(()) => Ok(links.into_iter().map(|l| l.path).collect()),
+            Err(why) => Err(io::Error::other(why)),
+        }
     }
 }
 
