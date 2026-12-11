@@ -1,5 +1,21 @@
 use super::*;
 use crate::library;
+use std::cell::RefCell;
+use std::sync::mpsc;
+
+type Meanwhile = Option<Box<dyn FnOnce()>>;
+
+thread_local! {
+    /// What happens while [`record_open`] holds the log it read and has not written it yet: run
+    /// once, on the thread that set it.
+    static MEANWHILE: RefCell<Meanwhile> = const { RefCell::new(None) };
+}
+
+pub(super) fn meanwhile() {
+    if let Some(f) = MEANWHILE.with(|m| m.borrow_mut().take()) {
+        f();
+    }
+}
 
 fn scratch(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("mdshared-times-{name}-{}", std::process::id()));
@@ -393,5 +409,62 @@ fn an_open_of_a_note_listed_through_a_link_is_found_again_under_the_path_listed(
     let log = read_log(&lib);
     assert_eq!(log.len(), 2, "{log:?}");
     assert_eq!(log[0], (at(1_800_000_200), "alias/a.md".to_string()));
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn two_opens_at_once_in_one_process_are_both_kept() {
+    let (root, lib) = folder("together");
+    let library = library::read(&lib);
+    let (a, outside) = (path_of(&library, "A"), path_of(&library, "Outside"));
+    // A log that is there, so both writes replace it (a log made new is made exclusively, and a
+    // writer that finds it made meanwhile reads it again).
+    record_open(&lib, &a, at(1)).unwrap();
+    let (handle_out, handle_in) = mpsc::channel();
+    let (lib2, outside2) = (lib.clone(), outside.clone());
+    MEANWHILE.with(|m| {
+        *m.borrow_mut() = Some(Box::new(move || {
+            // Another thread records its open while this one holds the log it read. Without a
+            // lock it writes now, and this one's write, made from the older log, drops it.
+            let (done, finished) = mpsc::channel();
+            let other = std::thread::spawn(move || {
+                let wrote = record_open(&lib2, &outside2, at(1_800_000_100));
+                let _ = done.send(());
+                wrote
+            });
+            let _ = finished.recv_timeout(Duration::from_millis(500));
+            handle_out.send(other).unwrap();
+        }))
+    });
+    record_open(&lib, &a, at(1_800_000_000)).unwrap();
+    let other = handle_in.recv_timeout(Duration::from_secs(5)).unwrap();
+    other.join().unwrap().unwrap();
+    let times = Times::read(&library);
+    assert_eq!(times.get(&a).unwrap().opened, Some(at(1_800_000_000)));
+    assert_eq!(
+        times.get(&outside).unwrap().opened,
+        Some(at(1_800_000_100)),
+        "the other thread's open was lost"
+    );
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn an_older_open_written_after_a_newer_one_keeps_the_newer_and_the_log_newest_first() {
+    let (root, lib) = folder("newest");
+    let library = library::read(&lib);
+    let (a, outside) = (path_of(&library, "A"), path_of(&library, "Outside"));
+    record_open(&lib, &a, at(300)).unwrap();
+    record_open(&lib, &a, at(100)).unwrap();
+    record_open(&lib, &outside, at(200)).unwrap();
+    let log = read_log(&lib);
+    assert_eq!(
+        log[0],
+        (at(300), "a.md".to_string()),
+        "the newer open of a.md stays"
+    );
+    assert_eq!(log[1].0, at(200));
+    assert_eq!(log.len(), 2);
+    assert_eq!(Times::read(&library).get(&a).unwrap().opened, Some(at(300)));
     let _ = std::fs::remove_dir_all(root);
 }

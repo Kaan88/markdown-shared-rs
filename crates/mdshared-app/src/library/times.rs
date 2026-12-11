@@ -31,6 +31,7 @@ use crate::{files, fmt, paths, settings};
 use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// The log of opens, in the library folder beside the group files.
@@ -173,15 +174,35 @@ impl Times {
 /// is not there is made new. A file of that name that holds anything else, is not UTF-8 text,
 /// is not a file or cannot be read is left as it is, and the error says so in words an app can
 /// show (review of mdedit #53, F17). The log is read and written whole, through a temporary
-/// file and a rename ([`settings::write_atomic`]), so two apps writing at once lose at most the
-/// other's one line and never the file. A `when` before 1970 is written as 1970.
+/// file and a rename ([`settings::write_atomic`]). Two threads of one process recording at once
+/// are held one after the other by a lock of the library folder's, and both opens are kept; two
+/// apps writing at once lose at most the other's one line and never the file. When the log
+/// already holds a later open of the note, the later one is kept, and the log stays newest first.
+/// A `when` before 1970 is written as 1970.
 pub fn record_open(dir: &Path, note: &Path, when: SystemTime) -> io::Result<()> {
     let written = written(&log_path(dir, note));
     let key = norm(&super::resolve(&written, dir));
+    let lock = lock_of(dir);
+    let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
     own::update(dir, &OWN, |now| {
         let mut log = now.map(parse_log).unwrap_or_default();
-        log.retain(|(_, path)| norm(&super::resolve(path, dir)) != key);
-        log.insert(0, (when, written.clone()));
+        #[cfg(test)]
+        tests::meanwhile();
+        // The newer of this open and one already written for the note wins, so an open that
+        // reaches the log late never hides a later one.
+        let mut when = when;
+        log.retain(|(at, path)| {
+            let same = norm(&super::resolve(path, dir)) == key;
+            if same && *at > when {
+                when = *at;
+            }
+            !same
+        });
+        let at = log
+            .iter()
+            .position(|(at, _)| *at <= when)
+            .unwrap_or(log.len());
+        log.insert(at, (when, written.clone()));
         log.truncate(OPENED_MAX);
         if fit(&mut log) == 0 {
             return Err(io::Error::new(
@@ -191,6 +212,21 @@ pub fn record_open(dir: &Path, note: &Path, when: SystemTime) -> io::Result<()> 
         }
         Ok(log_text(&log))
     })
+}
+
+/// The lock of the log of the library folder `dir` in this process, the same for every spelling of
+/// the folder: [`record_open`] holds it from its read of the log to its write, so two opens
+/// recorded at once by two threads both stay in the log rather than the later write drop the
+/// earlier (review of mdedit #53, F11). Two processes are not held by it: between them the last
+/// write wins whole, as the log's notes say.
+fn lock_of(dir: &Path) -> Arc<Mutex<()>> {
+    static LOCKS: OnceLock<Mutex<HashMap<String, Arc<Mutex<()>>>>> = OnceLock::new();
+    let key = norm(&paths::canonical_or_absolute(dir));
+    let mut locks = LOCKS
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    locks.entry(key).or_default().clone()
 }
 
 /// Drops the oldest lines of `log` until its text is no larger than the reader takes
