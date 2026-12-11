@@ -544,7 +544,9 @@ them from toolkit `7613c96` (mdview#12, `6fabc5e`), one copy of each toolkit cra
 lockfile. Since that pin the toolkit refuses a document's image on this PC or the local network
 unless the app allows it, so mdview has a setting for it, "Load local network images", off by
 default (mdview#13, `ae68d2d`, labelled by #14, `10f0fbc`); an app that embeds the renderer decides
-the same for its own fetcher. For a new
+the same for its own fetcher. mdview's `main` (`1dd8506`, not released) uses toolkit `ce0a195`
+(mdview#20) and takes its frosted menus (`menu::Glass`), `scroll::BarPointer`, the toast pieces,
+`updater::Guarded` (with `exchange-required` on macOS) and `press::let_go_all`. For a new
 dependency, use those packages, pinned to the same toolkit commit as your other toolkit crates.
 The table below is the last mdview revision with crates of its own,
 `https://github.com/Kaan88/markdown-viewer-rs` · `rev = "01f67b2aba1a89e0e1ccfba5f423b1b8085a6b99"`,
@@ -586,13 +588,15 @@ its preview is this toolkit's `mdshared-md-preview` at `7613c96`, the revision t
 editor pins (mdedit#20, which also calls `allow_engine_env` and `allow_manifest_env` first thing in
 `main`), so its lockfile has one copy of each toolkit crate. The exception is deliberate: a
 dev-dependency, `mdshared-app-106` (`mdshared-app` at `49de4ec`), with which the release
-manifest test reads the update manifest as mdedit 1.0.6 does. It is not a pin to move.
+manifest test reads the update manifest as mdedit 1.0.6 does. It is not a pin to move. mdedit's
+`main` (`c86d4e6`, not released) pins `ce0a195` (mdedit#38), with the 1.0.6 dev-dependency
+unchanged.
 
 ### Other sibling libraries
 
 | Repository (`git`) | Repository `rev` |
 |---|---|
-| [markdown-editor-rs](https://github.com/Kaan88/markdown-editor-rs) | `d920b9d12e6b61cfed148303b40c9696ad7a5dc5` |
+| [markdown-editor-rs](https://github.com/Kaan88/markdown-editor-rs) | `c86d4e68cbb8e8139ec938388ec98c5d3854387f` |
 | [mdmix](https://github.com/Kaan88/mdmix) (the Rust workspace is in `rust/` on `main`) | `16050119e5a394ea40b10cf7855b0a4a5564e3c2` |
 | [purge](https://github.com/Kaan88/purge) (UI port on `ui/rust`, toolkit pin `34a3da2`) | `766f2e3` |
 | [claude-switch](https://github.com/Kaan88/claude-switch) | `617f2dd7` |
@@ -600,8 +604,8 @@ manifest test reads the update manifest as mdedit 1.0.6 does. It is not a pin to
 
 | Repository | Crate | Path | For | Toolkit pin |
 |---|---|---|---|---|
-| mdedit | `mdedit-core` | `crates/mdedit-core` | Headless editor: text buffer, editing and search | `7613c96` (`mdshared-app`) |
-| mdedit | `mdedit-highlight` | `crates/mdedit-highlight` | Background syntax highlighting over rope snapshots | `7613c96` (`mdshared-highlight`) |
+| mdedit | `mdedit-core` | `crates/mdedit-core` | Headless editor: text buffer, editing and search | `ce0a195` (`mdshared-app`) |
+| mdedit | `mdedit-highlight` | `crates/mdedit-highlight` | Background syntax highlighting over rope snapshots | `ce0a195` (`mdshared-highlight`) |
 | mdedit | `mdedit-outline` | `crates/mdedit-outline` | Find headings, functions and types for an outline | None |
 | mdmix | `g6-proto` | `rust/g6-proto` | Sound BlasterX G6 packet builders and status parsers, without I/O | None |
 | mdmix | `g6-device` | `rust/g6-device` | G6 device access over HID | None |

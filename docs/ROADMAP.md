@@ -512,6 +512,10 @@ other pieces of this stretch are the K rows above.
 - F1–F2: clipped plan rename hits and click counting in field padding — implemented; not seen by a person.
 - Follow-up review (U2/U3/U5): take the AppImage claim only after the download, recover abandoned
   local claims, and preserve a short first clipboard line even when the remaining text is large.
+- `Guarded::restore_engine` takes the manifest's bytes, so a caller fetches the manifest before the
+  lock is tried: a repair while another copy holds the installation still makes that one request
+  (found in mdedit#39's review). Wanted: a form that takes a fetch for the manifest and tries the
+  lock first — open.
 
 ## Windows file identity for filing note parts
 
