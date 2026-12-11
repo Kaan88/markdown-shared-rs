@@ -260,7 +260,11 @@ cap on with `DocumentRenderer::set_list_picture_cap(true)` (off by default; noth
 until you call it): a picture inside a list item draws at the smaller of its item's text
 width and 400 logical px, aspect kept. On a click, `Hit::image` names the picture under the
 point (`ImageHit::id`, and `capped` when the cap drew it smaller than it would otherwise be
-drawn), and `DocumentRenderer::image_pixels(id)` gives it whole, decoded, full size.
+drawn), and `DocumentRenderer::image_pixels(id)` gives it whole, decoded, full size. In an
+editor's preview (`mdshared-md-preview`), send `Request::Pictures { cap, open }` once: `cap`
+turns the cap on, and `open` makes a click on a picture (press and release, no move) answer it
+whole in `Update::picture` (a `Picture`, straight RGBA for `Painter::image`) and the pointer
+over a picture a hand.
 
 | Module or crate | For | Start at |
 |---|---|---|
@@ -271,7 +275,7 @@ drawn), and `DocumentRenderer::image_pixels(id)` gives it whole, decoded, full s
 | `mdshared-md-render` (`mdshared_md_render`) | Page layout, bounded bitmap drawing, animated images and export, with no window system; image paths and caller-supplied base directories are checked before probing, and layout uses one normalized scale; HTML export takes local images only from inside the base folder unless the caller says `LocalImages::Anywhere`; the engine's memory limit is the caller's to set; pictures in list items draw capped at min(item text width, 400 px) under an opt-in, and a click names the picture under it | `DocumentRenderer`, `view_frame_sized`, `Options`, `render`, `render_slice`, `decode_image`, `set_list_picture_cap`, `Hit::image`, `image_pixels`, `export_html`, `export_html_with_images`, `LocalImages`, `set_engine_path`, `allow_engine_env` (a release build reads `MDV_ENGINE` only after it), `set_engine_memory_limit` |
 | `mdshared-md-engine-proto` (`mdshared_md_engine_proto`) | Versionless request and reply frames between the renderer and the separate rasterizer, and the engine's memory-limit argument | `Request`, `Reply`, `write_request`, `read_reply`, `DEFAULT_MEMORY_LIMIT`, `MEMORY_LIMIT_ARG`, `memory_limit_from_args` |
 | `mdshared-md-engine` (`mdshared_md_engine`) | Separate process that draws SVG, TeX and Mermaid; its default SVG options do not load filesystem image references; it limits its own memory at startup (1 GiB unless `--memory-limit=<bytes>`); its stall hook exists only with the `test-hooks` feature | `mdview-engine` binary; `options`, `render_svg`, `render_math`, `render_mermaid` |
-| `mdshared-md-preview` (`mdshared_md_preview`) | Version 7 editor preview frames; `server` opts into the drawing loop | `Request`, `Update`, `wire::MAGIC`, `Server`, `serve` |
+| `mdshared-md-preview` (`mdshared_md_preview`) | Version 7 editor preview frames; `server` opts into the drawing loop; an editor may ask for pictures in lists capped and for a clicked picture whole | `Request`, `Update`, `Request::Pictures`, `Update::picture`, `Picture`, `wire::MAGIC`, `Server`, `serve` |
 
 ## Widgets (`mdshared-ui`)
 

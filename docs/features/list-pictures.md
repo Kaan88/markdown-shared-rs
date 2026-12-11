@@ -128,3 +128,40 @@ but not tested here specifically.
 - A cap in table cells, headings or `<details>` summaries; the cap is the list item's text,
   which those are not.
 - The 400 px as a setting: it is a constant of the layout, like the 26 px of list indent.
+
+## In an editor's preview (2026-12-12)
+
+mdedit draws its preview through `mdshared-md-preview` (in its own process, or `mdview
+--preview-server` over a pipe), which owns the renderer, so the opt-in above could not be
+reached from the editor. The preview gains one request and one answer:
+
+```rust
+pane.send(Request::Pictures { cap: true, open: true });
+// later, in an update:
+if let Some(picture) = update.picture {
+    // picture.width, picture.height, picture.rgba (straight RGBA), picture.capped
+}
+```
+
+- `cap` is `set_list_picture_cap`: turning it on or off lays the page out again, sends it
+  whole and brings the followed line back into view, as a new pane size does.
+- `open`: the server notes the picture under a single press (`Hit::image`); on the release, if
+  the press did not move, the update carries that picture whole from `image_pixels`, once. A
+  drag from a picture selects as before and opens nothing; a double or triple click, a click on
+  text and a picture whose pixels are gone give none. `Hover` over a picture answers `Hand`.
+- The press still places the selection's anchor as before, so the page's selection behaves as
+  it did.
+- On the pipe: the request is kind 19 with two `u32` flags; the update appends `1`, the width,
+  the height, `capped` and the pixels after the block answer, only when there is a picture,
+  and only when it fits in `MAX_MESSAGE` with the rest. So an update without one is
+  byte-identical to before (`tests/wire_bytes.rs` unchanged), an mdview too old to know the
+  request skips it as it skips any unknown kind, and an editor too old to know the field reads
+  past it.
+
+Run: `cargo test -p mdshared-md-preview --features server` on Windows (Rust 1.99.1), with two
+server tests (capped at 400 x 225 from 1600 x 900 and a click giving 1600 x 900 whole, none
+without the request, none for a drag, a double click or text, cap alone and cap turned off;
+the loop carrying the picture once in its update) and a wire test (written only when there is
+one, a short picture neither written nor read). Each was seen to fail with its piece undone
+(the request ignored; the loop not carrying it; the reader not reading it). Not run on Linux or
+macOS (CI does). mdedit's wiring and its shots are in mdedit's pin move.

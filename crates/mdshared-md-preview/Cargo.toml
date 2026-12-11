@@ -13,3 +13,6 @@ server = ["dep:mdshared-md-core", "dep:mdshared-md-render"]
 [dependencies]
 mdshared-md-core = { path = "../mdshared-md-core", optional = true }
 mdshared-md-render = { path = "../mdshared-md-render", optional = true }
+
+[dev-dependencies]
+mdshared-text = { path = "../mdshared-text" }

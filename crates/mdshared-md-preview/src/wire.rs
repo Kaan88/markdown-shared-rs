@@ -74,6 +74,12 @@ pub enum Request {
     Unfollow,
     /// Stop: the server ends.
     Quit,
+    /// Opt-in, off until sent: with `cap`, a picture inside a list item is drawn at most 400
+    /// logical px wide (`DocumentRenderer::set_list_picture_cap`); with `open`, a click on a
+    /// picture (a press and a release that did not move) answers it whole in
+    /// [`Update::picture`], and the pointer over a picture is [`Pointer::Hand`]. A server too
+    /// old to know this request reads past it and draws as before.
+    Pictures { cap: bool, open: bool },
 }
 
 /// One drawn frame: what changed since the last one.
@@ -116,6 +122,33 @@ pub struct Update {
     /// The answer to [`Request::BlockAt`] or [`Request::BlockOfLine`]: `Some(None)` when no
     /// block is there.
     pub block: Option<Option<BlockLines>>,
+    /// A click on a picture, while [`Request::Pictures`] asks for it: the picture whole.
+    pub picture: Option<Picture>,
+}
+
+/// A picture the reader clicked, whole: its full size, decoded, whatever box the page drew it
+/// in. The answer to a click while [`Request::Pictures`] has `open`.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Picture {
+    pub width: u32,
+    pub height: u32,
+    /// `width * height * 4` bytes of straight (not premultiplied) RGBA, top down, as
+    /// `Painter::image` takes them.
+    pub rgba: Vec<u8>,
+    /// The list-picture cap drew it smaller than it would otherwise be drawn.
+    pub capped: bool,
+}
+
+impl Picture {
+    /// Whether the pixels are exactly `width * height * 4` bytes and neither side is zero.
+    pub fn is_whole(&self) -> bool {
+        self.width > 0
+            && self.height > 0
+            && (self.width as usize)
+                .checked_mul(self.height as usize)
+                .and_then(|n| n.checked_mul(4))
+                == Some(self.rgba.len())
+    }
 }
 
 /// A top-level block's source lines, the answer to [`Request::BlockAt`] and
@@ -245,6 +278,7 @@ const GAP: u32 = 14;
 const BLOCK_AT: u32 = 15;
 const BLOCK_OF_LINE: u32 = 17;
 const UNFOLLOW: u32 = 18;
+const PICTURES: u32 = 19;
 const UPDATE: u32 = 16;
 
 fn put_u32(out: &mut Vec<u8>, v: u32) {
@@ -406,6 +440,11 @@ pub fn write_request(w: &mut impl Write, req: &Request) -> io::Result<()> {
         }
         Request::Unfollow => UNFOLLOW,
         Request::Quit => QUIT,
+        Request::Pictures { cap, open } => {
+            put_u32(&mut b, *cap as u32);
+            put_u32(&mut b, *open as u32);
+            PICTURES
+        }
     };
     frame(kind, &b, w)
 }
@@ -474,6 +513,10 @@ pub fn read_request(r: &mut impl Read) -> io::Result<Option<Request>> {
             BLOCK_OF_LINE => Request::BlockOfLine { line: f.u32()? },
             UNFOLLOW => Request::Unfollow,
             QUIT => Request::Quit,
+            PICTURES => Request::Pictures {
+                cap: f.u32()? != 0,
+                open: f.u32()? != 0,
+            },
             _ => continue,
         };
         return Ok(Some(req));
@@ -558,6 +601,17 @@ pub fn write_update(w: &mut impl Write, u: &Update) -> io::Result<()> {
             }
         }
     }
+    // Written only when there is one, so every other update keeps its bytes; a reader too old
+    // to know it reads past the end. A picture the message cannot carry is left out.
+    if let Some(p) = u.picture.as_ref().filter(|p| p.is_whole())
+        && b.len() + p.rgba.len() + 20 <= MAX_MESSAGE
+    {
+        put_u32(&mut b, 1);
+        put_u32(&mut b, p.width);
+        put_u32(&mut b, p.height);
+        put_u32(&mut b, p.capped as u32);
+        put_bytes(&mut b, &p.rgba);
+    }
     frame(UPDATE, &b, w)
 }
 
@@ -634,6 +688,25 @@ pub fn read_update(r: &mut impl Read) -> io::Result<Option<Update>> {
                 }))
             }
         };
+        // An update from a server that writes no picture ends here.
+        let picture = if !f.0.is_empty() && f.u32()? != 0 {
+            let (width, height, capped) = (f.u32()?, f.u32()?, f.u32()? != 0);
+            let picture = Picture {
+                width,
+                height,
+                rgba: f.bytes()?.to_vec(),
+                capped,
+            };
+            if !picture.is_whole() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "invalid preview picture",
+                ));
+            }
+            Some(picture)
+        } else {
+            None
+        };
         return Ok(Some(Update {
             width,
             height,
@@ -651,6 +724,7 @@ pub fn read_update(r: &mut impl Read) -> io::Result<Option<Update>> {
             pointer,
             gap_y,
             block,
+            picture,
         }));
     }
 }
@@ -729,6 +803,14 @@ mod tests {
             Request::BlockAt { x: 3.0, y: 44.5 },
             Request::BlockOfLine { line: 12 },
             Request::Unfollow,
+            Request::Pictures {
+                cap: true,
+                open: false,
+            },
+            Request::Pictures {
+                cap: false,
+                open: true,
+            },
             Request::Quit,
         ];
         let mut buf = Vec::new();
@@ -765,6 +847,12 @@ mod tests {
                 next: None,
                 at: Some((0.25, 0.5)),
             })),
+            picture: Some(Picture {
+                width: 2,
+                height: 1,
+                rgba: vec![1, 2, 3, 4, 5, 6, 7, 8],
+                capped: true,
+            }),
         };
         let mut buf = Vec::new();
         write_update(&mut buf, &u).unwrap();
@@ -794,6 +882,53 @@ mod tests {
             write_update(&mut buf, &u).unwrap();
             assert_eq!(read_update(&mut &buf[..]).unwrap(), Some(u));
         }
+    }
+
+    /// A picture goes over the pipe only when there is one: an update with none keeps the bytes
+    /// it had before pictures were answered, and one from such a server reads as none.
+    #[test]
+    fn a_picture_is_written_only_when_there_is_one_and_a_broken_one_is_refused() {
+        let plain = Update {
+            task: Some((4, false)),
+            ..Update::ack(2)
+        };
+        let mut without = Vec::new();
+        write_update(&mut without, &plain).unwrap();
+        assert_eq!(read_update(&mut &without[..]).unwrap(), Some(plain.clone()));
+        let with = Update {
+            picture: Some(Picture {
+                width: 1,
+                height: 1,
+                rgba: vec![9, 8, 7, 255],
+                capped: false,
+            }),
+            ..plain.clone()
+        };
+        let mut bytes = Vec::new();
+        write_update(&mut bytes, &with).unwrap();
+        assert_eq!(bytes.len(), without.len() + 4 * 5 + 4);
+        assert_eq!(read_update(&mut &bytes[..]).unwrap(), Some(with.clone()));
+        // A picture whose pixels are not its size is not written, and not read.
+        let short = Update {
+            picture: Some(Picture {
+                rgba: vec![1, 2, 3],
+                ..with.picture.clone().unwrap()
+            }),
+            ..plain.clone()
+        };
+        let mut bytes = Vec::new();
+        write_update(&mut bytes, &short).unwrap();
+        assert_eq!(bytes, without);
+        let mut forged = without.clone();
+        let body = [1u32, 2, 2, 0, 3]
+            .iter()
+            .flat_map(|v| v.to_le_bytes())
+            .chain([1, 2, 3])
+            .collect::<Vec<u8>>();
+        forged.extend_from_slice(&body);
+        let len = (forged.len() - 8) as u32;
+        forged[4..8].copy_from_slice(&len.to_le_bytes());
+        assert!(read_update(&mut &forged[..]).is_err());
     }
 
     #[test]
