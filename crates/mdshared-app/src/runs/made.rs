@@ -410,9 +410,10 @@ pub(super) fn plan_made(record: &Record, library: &Path, plan: &mut UndoPlan) {
     // What a later run made under the same names, and the lines it wrote for them: that run's,
     // not this one's (review of mdedit #51, finding 4).
     let later = super::claimed_later(record, library);
+    plan.later_unread = later.unread.clone();
     let mut removals = Vec::new();
     for note in made {
-        if later.iter().any(|p| same_path(p, &note.path)) {
+        if later.claims(&note.path) {
             plan.later.push(note.path.clone());
             continue;
         }
@@ -591,5 +592,6 @@ pub(super) fn sentence(plan: &UndoPlan, group: &str, s: &mut String) {
                 "stay"
             },
         ));
+        super::unread_sentence(plan, s);
     }
 }

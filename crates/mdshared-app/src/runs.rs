@@ -3249,6 +3249,10 @@ pub struct UndoPlan {
     /// wrote them. They are that run's, and stay with their lines (review of the audit 4 fixes,
     /// S2).
     pub later: Vec<PathBuf>,
+    /// Record files named as started in this run's second or after that could not be read
+    /// (damaged, or of a later version): what their runs made is not known, so everything
+    /// this run made stays, in [`UndoPlan::later`] (review of toolkit #369, finding 3).
+    pub later_unread: Vec<PathBuf>,
     /// Copies a [`Kind::Notes`] run made that stay because a note undo keeps (changed since,
     /// still listed, there before the run, a later run's) shows them: removing one would break
     /// that note's picture (plan section 10). Also in `kept`. Empty for every other kind.
@@ -3499,9 +3503,32 @@ impl UndoPlan {
                     "stay"
                 }
             ));
+            unread_sentence(self, &mut s);
         }
         s
     }
+}
+
+/// The question's words for later records that could not be read ([`UndoPlan::later_unread`]),
+/// after the sentence of what is a later run's.
+fn unread_sentence(plan: &UndoPlan, s: &mut String) {
+    if plan.later_unread.is_empty() {
+        return;
+    }
+    let named: Vec<String> = plan
+        .later_unread
+        .iter()
+        .map(|p| {
+            p.file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| p.display().to_string())
+        })
+        .collect();
+    s.push_str(&format!(
+        " A run started at the same time or later may have made {}: its record cannot be read ({}).",
+        if plan.later.len() == 1 { "it" } else { "them" },
+        named.join(", ")
+    ));
 }
 
 fn count(n: usize, one: &str, many: &str) -> String {
@@ -4010,9 +4037,10 @@ fn plan_of(record: &Record, library: &Path) -> (UndoPlan, Option<Reach>) {
         if record.notes.iter().any(|n| n.created) || record.pictures.iter().any(|p| p.created) {
             claimed_later(record, library)
         } else {
-            Vec::new()
+            Later::default()
         };
-    let later_run_wrote = |path: &Path| later.iter().any(|p| same_path(p, path));
+    plan.later_unread = later.unread.clone();
+    let later_run_wrote = |path: &Path| later.claims(path);
     // Each recorded note: its line, then its file.
     let mut removals: Vec<LinkRemoval> = Vec::new();
     for note in &record.notes {
@@ -4119,6 +4147,29 @@ fn plan_of(record: &Record, library: &Path) -> (UndoPlan, Option<Reach>) {
     (plan, Some(reach))
 }
 
+/// What the runs started after `record` claim: the names they mark as their own, and the
+/// record files that may be of such a run and could not be read ([`claimed_later`]).
+#[derive(Debug, Default)]
+pub(crate) struct Later {
+    /// The notes and pictures later runs name as their own.
+    pub(crate) paths: Vec<PathBuf>,
+    /// Record files named as started no earlier than `record` that could not be read (damaged,
+    /// or of a later version): what they claim is not known, so they claim everything.
+    pub(crate) unread: Vec<PathBuf>,
+}
+
+impl Later {
+    /// Whether no later run claims anything.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.paths.is_empty() && self.unread.is_empty()
+    }
+
+    /// Whether a later run may own `path`: it names it, or a later record cannot be read.
+    pub(crate) fn claims(&self, path: &Path) -> bool {
+        !self.unread.is_empty() || self.paths.iter().any(|p| same_path(p, path))
+    }
+}
+
 /// The notes and pictures that the runs started after `record` name, from the records in
 /// `library/.runs` that are not undone. A run that died before its notes had marked them as its
 /// own (A F9); a later run of the same plan found the names free and wrote them, so they are that
@@ -4127,39 +4178,109 @@ fn plan_of(record: &Record, library: &Path) -> (UndoPlan, Option<Reach>) {
 /// started later are read. Rewrites and moves make no notes, so undo's question does not read
 /// them. Of a later run of parts only the new notes it made count ([`start_parts_new`]), with
 /// their link lines: its destinations were there before it (review of mdedit #51, finding 4).
-/// Two runs started in the same second are not told apart.
-fn claimed_later(record: &Record, library: &Path) -> Vec<PathBuf> {
-    let Ok(entries) = std::fs::read_dir(library.join(RUNS_DIR)) else {
-        return Vec::new();
+///
+/// **Order within one second** (review of toolkit #369, finding 3). A record's name holds the
+/// second its run started, then its kind, then a number when that name was taken: `-2`, `-3`,
+/// and so on, the lowest free one ([`Record::create`]). Two runs of one kind started in one
+/// second are ordered by that number: the higher one was made later. Runs of different kinds
+/// in one second, or any run of `record`'s second when `record`'s own file is not found among
+/// them, cannot be ordered: each counts as a later run, so what it names stays. A record named
+/// as started in `record`'s second or after that cannot be read counts as a later run whose
+/// claims are not known ([`Later::unread`]), so everything `record` made stays; a runs folder
+/// that cannot be listed counts as one such record.
+fn claimed_later(record: &Record, library: &Path) -> Later {
+    let runs = library.join(RUNS_DIR);
+    let mut later = Later::default();
+    let Ok(entries) = std::fs::read_dir(&runs) else {
+        later.unread.push(runs);
+        return later;
     };
-    let mut out = Vec::new();
+    let mine = record.started_secs;
+    // The record files named in `record`'s second or after, that may claim a name.
+    let mut named: Vec<(PathBuf, u64)> = Vec::new();
     for path in entries.filter_map(|e| e.ok()).map(|e| e.path()) {
-        let parts_named = is_later_record(&path, record.started_secs) && named_as_parts(&path);
-        if !parts_named && !can_claim_by_name(&path, record.started_secs) {
-            continue;
-        }
-        let Ok(other) = inspect(&path, library) else {
+        let Some(secs) = record_secs(&path) else {
             continue;
         };
-        if !other.state.live() || other.started_secs <= record.started_secs {
+        if !(secs >= mine && named_as_parts(&path)) && !can_claim_by_name(&path, mine) {
             continue;
+        }
+        named.push((path, secs));
+    }
+    // `record`'s own file, so the others of its second can be ordered against it.
+    let mut read: Vec<(PathBuf, u64, Result<Record, bool>)> = named
+        .into_iter()
+        .map(|(path, secs)| {
+            let other = inspect(&path, library);
+            (path, secs, other)
+        })
+        .collect();
+    // The same record, or one that writes the same text (a path the record keeps empty reads
+    // back as the library folder).
+    let text = record.to_json(library);
+    let own = read.iter().position(|(_, _, other)| {
+        other
+            .as_ref()
+            .is_ok_and(|o| o == record || o.to_json(library) == text)
+    });
+    let own = own.map(|i| read.remove(i));
+    let own_number = own
+        .filter(|(_, secs, _)| *secs == mine)
+        .and_then(|(path, _, _)| number_in_name(&path, record.kind));
+    for (path, secs, other) in read {
+        let other = match other {
+            Ok(other) => other,
+            Err(_) => {
+                later.unread.push(path);
+                continue;
+            }
+        };
+        if !other.state.live() || other.started_secs < mine {
+            continue;
+        }
+        if secs == mine && other.started_secs == mine {
+            // Of one kind, the higher number is the later run; anything else is unordered.
+            let earlier = other.kind == record.kind
+                && own_number
+                    .is_some_and(|own| number_in_name(&path, other.kind).is_some_and(|n| n < own));
+            if earlier {
+                continue;
+            }
         }
         if other.kind == Kind::Parts {
-            out.extend(made::made_notes(&other).map(|n| n.path.clone()));
+            later
+                .paths
+                .extend(made::made_notes(&other).map(|n| n.path.clone()));
             continue;
         }
-        out.extend(other.notes.iter().map(|n| n.path.clone()));
-        out.extend(other.pictures.iter().map(|p| p.path.clone()));
+        later
+            .paths
+            .extend(other.notes.iter().map(|n| n.path.clone()));
+        later
+            .paths
+            .extend(other.pictures.iter().map(|p| p.path.clone()));
     }
-    out
+    later
 }
 
-/// Whether a file is worth opening for [`claimed_later`]'s claims of runs other than parts.
-/// Parts records with their ordinary names, including the numbered names used on a collision,
-/// are skipped without parsing: [`claimed_later`] opens those by [`named_as_parts`], for their
-/// made notes alone.
+/// The second a record's file name holds, when it is named as a record (`.json`, a stamp).
+fn record_secs(path: &Path) -> Option<u64> {
+    if !path
+        .extension()
+        .is_some_and(|x| x.eq_ignore_ascii_case("json"))
+    {
+        return None;
+    }
+    secs_of(&name_stamp(path))
+}
+
+/// Whether a file is worth opening for [`claimed_later`]'s claims of runs other than parts:
+/// named as a record started in the second `started_secs` or later, and not a rewrite's or a
+/// move's, which make no notes. Parts records with their ordinary names, including the
+/// numbered names used on a collision, are skipped without parsing: [`claimed_later`] opens
+/// those by [`named_as_parts`], for their made notes alone.
 fn can_claim_by_name(path: &Path, started_secs: u64) -> bool {
-    if !is_later_record(path, started_secs) {
+    if record_secs(path).is_none_or(|secs| secs < started_secs) {
         return false;
     }
     let stem = path.file_stem().unwrap_or_default().to_string_lossy();
@@ -4169,11 +4290,19 @@ fn can_claim_by_name(path: &Path, started_secs: u64) -> bool {
         || named_as_parts(path))
 }
 
-/// Whether `path` is named as a record started after `started_secs`.
-fn is_later_record(path: &Path, started_secs: u64) -> bool {
-    path.extension()
-        .is_some_and(|x| x.eq_ignore_ascii_case("json"))
-        && secs_of(&name_stamp(path)).is_some_and(|s| s > started_secs)
+/// The number a record's file name holds after its kind: 1 for `<stamp>-<kind>.json`, `n` for
+/// `<stamp>-<kind>-<n>.json` ([`Record::create`]); `None` for a name of another kind or shape.
+fn number_in_name(path: &Path, kind: Kind) -> Option<u32> {
+    let stem = path.file_stem()?.to_str()?;
+    let rest = stem.get(21..)?.strip_prefix(kind.as_str())?;
+    if rest.is_empty() {
+        return Some(1);
+    }
+    let digits = rest.strip_prefix('-')?;
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse().ok()
 }
 
 /// Whether `path` has a parts record's ordinary name, a numbered one included.
@@ -7659,6 +7788,39 @@ mod tests {
             assert!(sentence.starts_with(words), "{sentence}");
             let _ = std::fs::remove_dir_all(&dir);
         }
+    }
+
+    /// Review of toolkit #369, finding 3, for a split: a record named as started after this
+    /// run that cannot be read may be of a run that wrote the same notes, so undo keeps every
+    /// note this run wrote, and names the record. Without it, the notes go.
+    #[test]
+    fn undo_of_a_split_keeps_its_notes_while_a_later_record_cannot_be_read() {
+        let none: &[&str] = &[];
+        let dir = scratch("review369-unread");
+        let library = dir.join("library");
+        std::fs::create_dir_all(&library).expect("the library");
+        let source = source(&dir);
+        let req = plan(
+            &library,
+            &source,
+            &[("One", "# One\n", none), ("Two", "# Two\n", none)],
+        );
+        let report = write_at(&req, &mut TestGate::new(), 3, "1970-01-01T00:00:03Z");
+        let path = report.record_path.expect("a record");
+        let record = load(&path, &library).expect("the record");
+        let unread = path.with_file_name(format!("{}.json", stamp(9, Kind::Split)));
+        std::fs::write(&unread, "not a record").expect("the damaged record");
+        let plan = prepare(&record, &library);
+        assert_eq!(plan.later_unread, std::slice::from_ref(&unread), "{plan:?}");
+        assert_eq!(plan.later.len(), 2, "{plan:?}");
+        assert!(plan.notes.is_empty() && plan.links.is_empty(), "{plan:?}");
+        assert!(plan.sentence("Trip").contains("its record cannot be read"));
+        let done = undo(&path, &record, &library, &mut TestGate::new());
+        assert!(done.removed_notes.is_empty(), "{done:?}");
+        std::fs::remove_file(&unread).expect("the damaged record goes");
+        let plan = prepare(&record, &library);
+        assert_eq!(plan.notes.len(), 2, "{plan:?}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     // ---- the review of the audit 4 fixes -----------------------------------------------------

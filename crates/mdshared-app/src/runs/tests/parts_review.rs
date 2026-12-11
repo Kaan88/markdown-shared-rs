@@ -112,6 +112,97 @@ fn undo_of_an_earlier_parts_run_leaves_a_note_a_later_parts_run_made_again() {
     assert_eq!(line_count(&m.inbox()), 0);
 }
 
+/// The record at `path` moved to the name `name` in the runs folder and written again as
+/// started in the second `secs`. Gives its new path.
+fn renamed_to(path: &Path, library: &Path, name: &str, secs: u64) -> PathBuf {
+    let to = path.with_file_name(name);
+    std::fs::rename(path, &to).unwrap();
+    let mut record = load(&to, library).unwrap();
+    record.started_secs = secs;
+    record.started = utc(secs);
+    record.close(&to, library).unwrap();
+    assert_eq!(load(&to, library).unwrap().started_secs, secs);
+    to
+}
+
+/// Finding 4's setting, with the later run in the earlier run's second: the owner took
+/// `rust.md` away, file and line, and another run made it again. Gives the earlier record's
+/// path and the later run's record path, named `later_name(stem)` in the same second.
+fn later_in_the_same_second(m: &Making, later_name: impl Fn(&str) -> String) -> (PathBuf, PathBuf) {
+    let earlier = m.complete();
+    let rust = m.new[0].path.clone();
+    std::fs::remove_file(&rust).unwrap();
+    std::fs::write(&m.inbox, without_line_of(&m.inbox(), &rust)).unwrap();
+    let later = later_run_making(m, 0);
+    let secs = load(&earlier, &m.library).unwrap().started_secs;
+    let stem = stamp(secs, Kind::Parts);
+    let later = renamed_to(&later, &m.library, &later_name(&stem), secs);
+    (earlier, later)
+}
+
+/// Review of toolkit #369, finding 3: two runs of parts started in one second are ordered by
+/// the number in the record's name, the higher one made later. Undo of the earlier run leaves
+/// the note the later one made again; undo of the later run takes it.
+#[test]
+fn a_later_run_of_the_same_second_is_ordered_by_the_number_in_its_name() {
+    let m = Making::new();
+    let (earlier, later) = later_in_the_same_second(&m, |stem| format!("{stem}-2.json"));
+    let rust = m.new[0].path.clone();
+    let record = load(&earlier, &m.library).unwrap();
+    let plan = prepare(&record, &m.library);
+    assert_eq!(plan.later, std::slice::from_ref(&rust), "{plan:?}");
+    assert!(plan.later_unread.is_empty());
+    // The earlier run is not a later run's claim on the later run's own note.
+    let later_record = load(&later, &m.library).unwrap();
+    let plan = prepare(&later_record, &m.library);
+    assert!(plan.later.is_empty(), "{plan:?}");
+    assert_eq!(plan.notes, std::slice::from_ref(&rust), "{plan:?}");
+    let report = undo(&earlier, &record, &m.library, &mut TestGate::new());
+    assert!(report.refusal.is_none(), "{report:?}");
+    assert_eq!(text_of(&rust), m.new[0].text, "the later run's note stays");
+    assert!(!m.new[1].path.exists(), "the earlier run's own note goes");
+}
+
+/// Finding 3: a run of the same second whose record's name does not order it against this one
+/// (here a name of no number) counts as a later run: what it made stays.
+#[test]
+fn a_run_of_the_same_second_that_cannot_be_ordered_counts_as_later() {
+    let m = Making::new();
+    let (earlier, _) = later_in_the_same_second(&m, |stem| format!("{stem}-imported.json"));
+    let rust = m.new[0].path.clone();
+    let record = load(&earlier, &m.library).unwrap();
+    let plan = prepare(&record, &m.library);
+    assert_eq!(plan.later, std::slice::from_ref(&rust), "{plan:?}");
+    let report = undo(&earlier, &record, &m.library, &mut TestGate::new());
+    assert!(report.refusal.is_none(), "{report:?}");
+    assert_eq!(text_of(&rust), m.new[0].text);
+}
+
+/// Finding 3: a record named as started in this run's second or later that cannot be read
+/// may be of a run that made the same names: everything this run made stays, the plan names
+/// that record, and the question says so.
+#[test]
+fn an_unreadable_later_record_keeps_everything_the_run_made() {
+    let m = Making::new();
+    let earlier = m.complete();
+    let record = load(&earlier, &m.library).unwrap();
+    let stem = stamp(record.started_secs + 5, Kind::Parts);
+    let unread = earlier.with_file_name(format!("{stem}.json"));
+    std::fs::write(&unread, "{ \"version\": 2, \"kind\": \"parts\", damaged").unwrap();
+    let plan = prepare(&record, &m.library);
+    assert_eq!(plan.later_unread, std::slice::from_ref(&unread), "{plan:?}");
+    assert_eq!(plan.later.len(), 2, "{plan:?}");
+    assert!(plan.notes.is_empty(), "{plan:?}");
+    let sentence = plan.sentence("inbox");
+    assert!(sentence.contains("its record cannot be read"), "{sentence}");
+    let inbox = m.inbox();
+    let report = m.undo(&earlier);
+    assert!(report.refusal.is_none(), "{report:?}");
+    assert!(m.new.iter().all(|n| text_of(&n.path) == n.text));
+    assert_eq!(m.inbox(), inbox, "the lines stay with their notes");
+    assert_eq!(text_of(&m.source.path), m.source.before);
+}
+
 /// Fills the library folder past what its listing reads, so the listing is not complete.
 fn crowd(library: &Path) {
     for i in 0..=LISTING_MAX_FILES {
