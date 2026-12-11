@@ -1122,7 +1122,7 @@ impl<T: Clone> Menu<T> {
                 if r.y < body.bottom() && r.bottom() > body.y && body.h > 0.0 {
                     if self.hover == Some(i) {
                         p.rbox_a(r, look.hover_radius, pal.hover, lit_alpha);
-                        self.draw_glass_row_cue(p, r, pal.hover, lit_alpha);
+                        self.draw_glass_row_cue(p, r, pal.hover, lit_alpha, false);
                     } else if picker.pointer == Some(i) {
                         p.rbox_a(r, look.hover_radius, pal.hover, 0.5 * lit_alpha);
                     }
@@ -1174,7 +1174,7 @@ impl<T: Clone> Menu<T> {
                 } else {
                     fade.unwrap_or(1.0).min(1.0) * lit_alpha
                 };
-                self.draw_glass_row_cue(p, r, pal.hover, alpha);
+                self.draw_glass_row_cue(p, r, pal.hover, alpha, current_on_glass);
             }
             if self.draw_rich(p, pal, i, r, strong) {
                 continue;

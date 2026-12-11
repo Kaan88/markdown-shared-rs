@@ -124,7 +124,8 @@ strokes when the highlight's rounded blend at the row's centre differs from the 
 fill there by less than 1.10:1. The strokes stay inside the row. A one-device-pixel row
 gets whichever of black and white contrasts more. In a folder picker the mark follows the
 keyboard selection, and the pointer still uses its weaker hover fill. A current row keeps
-one fitted fill as the pointer or keyboard highlight moves on or off it.
+one fitted fill as the pointer or keyboard highlight moves on or off it. Selecting a current
+row always draws the mark because its fill and accent bar are already visible.
 
 Enabled shortcut and secondary text can move from `faint` and `muted` toward `text` in
 sixteenths. A fallback keeps the original role's capped contrast, even when the ink changes.
@@ -264,6 +265,10 @@ and runs none of this, and a closed menu's copy goes with the menu.
   changed where a submenu blurs its marked parent. Glass-off and high-contrast comparison
   panels were pixel-identical. The round-four sheets were compared by pixels and have not
   been seen by a person.
+- Round five checked Down onto an already-current frosted row with the stock light palette
+  at full tint. The regression failed at both scales before the fix. All 673 merge specimens
+  were byte-identical. In the two new before-and-after sheets, the fix changed 436 pixels at
+  scale 1 and 654 at scale 1.5, all in the selected row's two strokes.
 - Run on Windows only. Not run on Linux or macOS; nothing in it is platform code.
 - Not done: a frosted card for other popups (flyouts, the palette, tooltips, dialogs, the
   title-row search, which share `menu::draw_card` and stay opaque); noise over the tint. A

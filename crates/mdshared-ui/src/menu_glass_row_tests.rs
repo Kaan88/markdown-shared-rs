@@ -1,12 +1,14 @@
 //! Renders frosted rows over controlled backgrounds to check their inks and selection.
 
 use super::more_tests::strongest;
-use super::tests::{AREA, H, W, at, frosted};
+use super::tests::{AREA, H, W, at, dev, frosted};
 use super::*;
 use crate::anim::{Animator, Clock, ManualClock};
 use crate::cover::contrast;
 use crate::gfx::Gfx;
+use crate::keys::KeyName;
 use crate::menu::{Item, MarkedItem};
+use crate::submenu::{Cascade, MarkedNode, Outcome};
 use crate::theme::{DARK, LIGHT};
 use mdshared_text::Bitmap;
 use std::time::Duration;
@@ -249,6 +251,60 @@ fn a_current_row_keeps_its_fill_and_contrast_while_hover_fades_out() {
     let actual = contrast(pal.text, fill(&fading));
     assert!(actual >= TEXT_CONTRAST, "mid-fade contrast {actual}");
     assert_eq!(fill(&fading), fill(&lit));
+}
+
+fn current_row_frames(scale: f32) -> (Bitmap, Bitmap, Rect) {
+    let mut look = frosted();
+    look.glass = Some(Glass::new(16.0, 1.0));
+    let mut cascade = Cascade::new_marked(
+        vec![
+            MarkedNode::new(Item::new(1, "Current folder").current()),
+            MarkedNode::new(Item::new(2, "Other folder")),
+        ],
+        Rect::new(60.0, 60.0, 0.0, 0.0),
+    )
+    .min_width(240.0)
+    .with_look(look);
+    let before = frame(scale, LIGHT.page, |p| cascade.draw_in(p, &LIGHT, AREA));
+    let row = cascade.menu(0).unwrap().row_rect(0);
+    assert_eq!(cascade.key(&KeyName::Down), Outcome::Changed);
+    let after = frame(scale, LIGHT.page, |p| cascade.draw_in(p, &LIGHT, AREA));
+    (before, after, row)
+}
+
+#[test]
+fn down_marks_a_current_frosted_row_whose_fill_stays_the_same() {
+    let marks = [1.0, 1.5].map(|scale| {
+        let (before, after, row) = current_row_frames(scale);
+        let fill = at(&before, scale, row.cx(), row.cy());
+        assert!(contrast(fill, LIGHT.popup) >= 1.10);
+        assert_eq!(at(&after, scale, row.cx(), row.cy()), fill);
+        let x = (row.cx() * scale) as usize;
+        let bottom = (row.bottom() * scale).round() as usize;
+        let mark = |bmp| [dev(bmp, x, bottom - 3), dev(bmp, x, bottom - 2)];
+        assert_ne!(mark(&before), [[0; 3], [255; 3]]);
+        mark(&after)
+    });
+    assert_eq!(marks, [[[0; 3], [255; 3]]; 2]);
+}
+
+/// The current row before (left) and after (right) Down selects it on glass.
+#[test]
+#[ignore = "writes specimens for a person to look at"]
+fn frosted_current_row_sheet() {
+    let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/specimen");
+    std::fs::create_dir_all(&out).unwrap();
+    for (scale, suffix) in [(1.0, ""), (1.5, "-150")] {
+        let (before, after, _) = current_row_frames(scale);
+        let mut bmp = Bitmap::new(2 * before.width, before.height);
+        let mut gfx = Gfx::new();
+        let mut p = Painter::new(&mut bmp, &mut gfx, scale);
+        let (w, h) = (before.width as i32, before.height as i32);
+        p.blit(&before, 0, h, 0, 0);
+        p.blit(&after, 0, h, w, 0);
+        bmp.write_png(&out.join(format!("menu-frosted-current{suffix}.png")))
+            .unwrap();
+    }
 }
 
 /// Renders solid, high-contrast and frosted rows at both specimen scales. The last
