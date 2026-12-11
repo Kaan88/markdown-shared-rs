@@ -524,17 +524,33 @@ fn the_mockups_options_menu_is_drawn_with_its_title_filled_its_columns_in_line_a
                 assert!(menu.rect().w < menu::MAX_WIDTH, "{what}");
             }
 
-            // The shortcut texts end in one column, 10 px from the row's right.
-            let (a, b) = (sub.row_rect(0), sub.row_rect(1));
-            let ends =
-                [a, b].map(|row| rightmost_ink(&bmp, scale, row, menu_pal.popup, row.right()));
-            assert!(ends[0].abs_diff(ends[1]) <= 1, "{what}: {ends:?}");
-            let want = (a.right() - 10.0) * scale;
-            assert!(
-                (ends[0] as f32 + 1.0 - want).abs() <= 2.0,
-                "{what}: {} for {want}",
-                ends[0]
-            );
+            // The shortcut texts share a right edge 10 px from the row's right. Compare
+            // each rendered ending with its own glyphs, whose bearings vary by font.
+            let rows = [sub.row_rect(0), sub.row_rect(1)];
+            let reference = drawn(scale, menu_pal.popup, |p| {
+                for (row, node) in rows.into_iter().zip(map()) {
+                    let hint = &node.item.hint;
+                    let width = p.measure(Face::Ui, 12.0, hint);
+                    p.text(
+                        Face::Ui,
+                        12.0,
+                        row.right() - 10.0 - width,
+                        row.cy(),
+                        hint,
+                        menu_pal.faint,
+                        f32::INFINITY,
+                    );
+                }
+            });
+            for row in rows {
+                let end = |image| rightmost_ink(image, scale, row, menu_pal.popup, row.right());
+                let wanted = end(&reference);
+                assert!(
+                    (wanted as f32) > row.cx() * scale,
+                    "{what}: shortcut is visible"
+                );
+                assert_eq!(end(&bmp), wanted, "{what}: shortcut at row {}", row.y);
+            }
             // And a shortcut is clear of its label: Settings' label ends well before it.
             let settings = root.row_rect(ROW_SETTINGS);
             let label_end = settings.x + 36.0 + widths[0];

@@ -12,6 +12,10 @@
 //!   not a keyboard stop, the pointer does nothing on it, and it reports nothing. It is as tall
 //!   as the line and its padding, so it is shorter than a row with a control. Any row with an id
 //!   can be a note, and a note wins over every other mark on the row.
+//! - **A paragraph** ([`Form::show_as_paragraph`]) is a note whose words wrap onto as many lines
+//!   as its column needs, the row as tall as they are (inline only: in the dialog form it is a
+//!   note). No line is drawn above it or inside it, so it reads as part of the row before it: the
+//!   longer explanation, or what pressing that row's button will do.
 //! - **A disabled row** is drawn as the paged dialog draws a disabled
 //!   [`Item`](super::pages::Item): its label faint, its control faded, and its reason in the place
 //!   of the help line, muted, so the row is as tall as a row with help. It is skipped by Tab and
@@ -34,19 +38,23 @@
 //!
 //! Deliberately not here: a way to disable a whole group at once (mark each row), a value row
 //! that opens an editor when clicked (that is a button), and a reason that wraps over several
-//! lines (it is one line, cut where the column ends, like any help line).
+//! lines (it is one line, cut where the column ends, like any help line: a paragraph under the
+//! row is the way to say more).
 
 use super::{Form, Row, TOGGLE_H, number_text};
 use crate::gfx::{Face, Painter, Rect};
 use crate::theme::Palette as Colors;
 
-/// The ids the four marks were given, and each disabled row's reason.
+/// The ids the four marks were given, and each disabled row's reason; the notes that are
+/// paragraphs, and their lines as last laid out.
 #[derive(Default)]
 pub(super) struct Marks {
     notes: Vec<u32>,
     values: Vec<u32>,
     dropdowns: Vec<u32>,
     disabled: Vec<(u32, String)>,
+    paragraphs: Vec<u32>,
+    lines: Vec<(u32, Vec<String>)>,
 }
 
 impl Marks {
@@ -58,6 +66,11 @@ impl Marks {
 
 /// The side room of a plain row's text, as a control has it.
 const SIDE: f32 = 14.0;
+
+/// A paragraph's line, and the room above its first line and below its last.
+pub(super) const PARAGRAPH_LINE: f32 = 18.0;
+const PARAGRAPH_PAD: f32 = 8.0;
+const PARAGRAPH_PAD_COMPACT: f32 = 6.0;
 
 impl Form {
     /// Draws the row `id` as a note: one muted line of its label, with no control. The row is not
@@ -92,6 +105,7 @@ impl Form {
             return false;
         }
         self.marks.notes.retain(|k| *k != id);
+        self.marks.paragraphs.retain(|k| *k != id);
         if !self.marks.values.contains(&id) {
             self.marks.values.push(id);
         }
@@ -103,6 +117,35 @@ impl Form {
                     if *k == id
             )
         })
+    }
+
+    /// Draws the row `id` as a paragraph: a note ([`show_as_note`](Self::show_as_note)) whose
+    /// words wrap onto as many lines as its column needs, the row as tall as they are. A `\n` in
+    /// the label starts a new line; a word wider than the column (a long path) is broken after a
+    /// backslash or a slash where it has one. It reads as part of the row above it: no line is
+    /// drawn between them, as none is inside it. Inline only: in the dialog form it is a note,
+    /// one line. Kept by id through [`set_rows`](Self::set_rows); a later
+    /// [`show_as_value`](Self::show_as_value) takes it back. Returns whether the form has a row
+    /// with that id now.
+    pub fn show_as_paragraph(&mut self, id: u32) -> bool {
+        let there = self.show_as_note(id);
+        if !self.marks.paragraphs.contains(&id) {
+            self.marks.paragraphs.push(id);
+        }
+        self.marks_changed();
+        there
+    }
+
+    /// The lines paragraph `id` was wrapped into at the last layout ([`show_as_paragraph`]):
+    /// `None` before one, for a row that is no paragraph, and in the dialog form.
+    ///
+    /// [`show_as_paragraph`]: Self::show_as_paragraph
+    pub fn paragraph_lines(&self, id: u32) -> Option<&[String]> {
+        self.marks
+            .lines
+            .iter()
+            .find(|(k, _)| *k == id)
+            .map(|(_, l)| l.as_slice())
     }
 
     /// Draws the choice row `id` as the drop-down however few and short its options are, where
@@ -191,6 +234,56 @@ impl Form {
         self.id_in(i, &self.marks.notes)
     }
 
+    /// Whether row `i` is a paragraph (inline): a note on several lines.
+    pub(super) fn is_paragraph(&self, i: usize) -> bool {
+        self.inline.is_some()
+            && !self.marks.paragraphs.is_empty()
+            && self.is_note(i)
+            && self.id_in(i, &self.marks.paragraphs)
+    }
+
+    /// The height of paragraph row `i` as last wrapped.
+    pub(super) fn paragraph_height(&self, i: usize, compact: bool) -> f32 {
+        let n = self
+            .rows
+            .get(i)
+            .and_then(Row::id)
+            .and_then(|id| self.paragraph_lines(id))
+            .map_or(1, |l| l.len().max(1));
+        let pad = if compact {
+            PARAGRAPH_PAD_COMPACT
+        } else {
+            PARAGRAPH_PAD
+        };
+        2.0 * pad + n as f32 * PARAGRAPH_LINE
+    }
+
+    /// Wraps each paragraph's label to `column_w`, the width of the column its rows stand in.
+    pub(super) fn wrap_paragraphs(&mut self, p: &mut Painter, column_w: f32) {
+        self.marks.lines.clear();
+        if self.marks.paragraphs.is_empty() {
+            return;
+        }
+        for i in 0..self.rows.len() {
+            if !self.is_paragraph(i) {
+                continue;
+            }
+            let Some(id) = self.rows[i].id() else {
+                continue;
+            };
+            // the row stands 1 px inside its column's card; its text from the label's place
+            // to the side room at its right
+            let indent = if self.is_child(i) {
+                super::inline::INLINE_CHILD_INDENT
+            } else {
+                super::inline::INLINE_ROW_PAD_X
+            };
+            let room = (column_w - 2.0 - indent - SIDE).max(40.0);
+            let lines = wrap(p, room, self.rows[i].label());
+            self.marks.lines.push((id, lines));
+        }
+    }
+
     /// Whether row `i` is drawn as a read-only value: marked, a text (not secret), number or
     /// choice row, and not a note.
     pub(super) fn is_value(&self, i: usize) -> bool {
@@ -254,6 +347,26 @@ impl Form {
             row.x + 12.0
         };
         let right = row.right() - SIDE;
+        if self.is_paragraph(i) {
+            let id = self.rows[i].id();
+            let lines = id
+                .and_then(|id| self.paragraph_lines(id))
+                .unwrap_or_default();
+            let pad = (row.h - lines.len() as f32 * PARAGRAPH_LINE).max(0.0) / 2.0;
+            for (k, line) in lines.iter().enumerate() {
+                let cy = row.y + pad + (k as f32 + 0.5) * PARAGRAPH_LINE;
+                p.text(
+                    Face::Ui,
+                    13.0,
+                    x,
+                    cy,
+                    line,
+                    pal.muted,
+                    (right - x).max(40.0),
+                );
+            }
+            return;
+        }
         if self.is_note(i) {
             p.text(
                 Face::Ui,
@@ -342,4 +455,47 @@ impl Form {
         };
         p.rbox_a(c.inset(-1.0), radius + 1.0, ground, 0.55);
     }
+}
+
+/// `text` as lines at most `room` wide at the note's size: words kept whole where they fit, a
+/// `\n` starting a new line, and a word wider than a line broken after its last backslash or
+/// slash that fits, else at the last character that fits.
+pub(super) fn wrap(p: &mut Painter, room: f32, text: &str) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    for hard in text.split('\n') {
+        let first = lines.len();
+        for word in hard.split_whitespace() {
+            if lines.len() > first {
+                let last = lines.last_mut().expect("a line");
+                let joined = format!("{last} {word}");
+                if p.measure(Face::Ui, 13.0, &joined) <= room {
+                    *last = joined;
+                    continue;
+                }
+            }
+            let mut rest = word;
+            while p.measure(Face::Ui, 13.0, rest) > room {
+                let fits = rest
+                    .char_indices()
+                    .map(|(at, c)| at + c.len_utf8())
+                    .take_while(|&end| p.measure(Face::Ui, 13.0, &rest[..end]) <= room)
+                    .last()
+                    .unwrap_or_else(|| rest.chars().next().map_or(rest.len(), char::len_utf8));
+                let cut = rest[..fits]
+                    .rfind(['\\', '/'])
+                    .map(|at| at + 1)
+                    .filter(|&at| at > 0)
+                    .unwrap_or(fits);
+                lines.push(rest[..cut].to_string());
+                rest = &rest[cut..];
+            }
+            if !rest.is_empty() {
+                lines.push(rest.to_string());
+            }
+        }
+        if lines.len() == first {
+            lines.push(String::new());
+        }
+    }
+    lines
 }

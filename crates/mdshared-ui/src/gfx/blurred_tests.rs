@@ -555,8 +555,8 @@ fn the_spread_of_one_colour_is_that_colour_within_its_bin_and_of_nothing_is_empt
                 0.5
             });
             assert_eq!((spread.low.len(), spread.high.len()), (1, 1), "{radius}");
-            for k in 0..3 {
-                let want = c[k] as i32 * 16;
+            for (k, &ck) in c.iter().enumerate() {
+                let want = ck as i32 * 16;
                 // A sixty-fourth of the range in red and green, a sixteenth of a level and
                 // the slack in blue.
                 let (lo, hi) = (spread.low[0][k] as i32, spread.high[0][k] as i32);

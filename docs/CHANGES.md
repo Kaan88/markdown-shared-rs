@@ -123,6 +123,10 @@ Not `#[deprecated]` but superseded (old entry points kept): the updater's unguar
 
 ## Changes
 
+### 2026-12-11
+
+- `<merge>` **mdshared-ui**: A settings note can be a paragraph: `Form::show_as_paragraph(id)` makes a note's words wrap onto as many lines as its column needs (inline forms), the row as tall as they are (8 px above and below, 18 px a line; 6 px in two-column compact rows), with no line drawn above it or inside it, so it reads as part of the row before it. A `\n` in the label starts a line; a word wider than the column (a long path) breaks after a backslash or slash. In the dialog form it stays a one-line note. `Form::paragraph_lines(id)` gives the lines as last laid out. [opt-in: `Form::show_as_paragraph`, `Form::paragraph_lines`]
+
 ### 2026-12-10
 
 - `<merge>` **mdshared-ui**: A menu bar can draw its open title joined to its menu, the title a tab of the drop-down (one fill, no seam, the outline and the shadow round both, a curve at the inside corner): `MenuStrip::joined(true)` (or `set_joined`), with `draw_bar` and `draw_menus` called as before. The strip does what `menu::join_under` and `join_over` callers did by hand, in order, and redraws the title's text on the tab with its access-key underline; a menu that cannot hang flush under its title (opened above the bar, pushed off it, or its title cut off) is drawn unjoined; the tab follows the open menu along the bar. `tab_rect(i)` is the tab; `MenuStrip::under_changed()` passes [frosted menus](features/menu-frosted.md) the word that the content under them changed. `draw_bar` and `draw_menus` moved to a file of their own and are re-exported under the same paths. [opt-in: `MenuStrip::joined(true)`; an application that joined by hand removes its own `join_under`/`join_over` calls and the second drawing of the title] [The menu bar's joined mode](features/menu-strip-joined.md)

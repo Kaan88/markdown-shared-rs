@@ -251,6 +251,9 @@ impl Form {
         if let Some(h) = self.picker_height(i) {
             return h;
         }
+        if self.is_paragraph(i) {
+            return self.paragraph_height(i, two_columns);
+        }
         if let Row::Header(_) = row {
             let d = if self.description(i).is_empty() {
                 0.0
@@ -292,6 +295,27 @@ impl Form {
             .collect()
     }
 
+    /// The inline page's width in `window`, and whether it has two columns. With room for two
+    /// columns the page keeps one column's width and the compact rows even when fewer than two
+    /// groups have rows (a search that leaves one), so the cards do not double in width while
+    /// the user filters.
+    pub(super) fn inline_page_w(&self, window: Rect) -> (f32, bool) {
+        let w = self
+            .inline
+            .unwrap_or(INLINE_COLUMN_W)
+            .min(window.w)
+            .max(0.0);
+        (w, self.inline_two_columns && w >= INLINE_TWO_COLUMNS_MIN_W)
+    }
+
+    /// One column's width on the inline page in `window` (the page's, when it has one column).
+    pub(super) fn inline_column_w(&self, window: Rect) -> f32 {
+        match self.inline_page_w(window) {
+            (w, true) => (w - COLUMN_GAP) / 2.0,
+            (w, false) => w,
+        }
+    }
+
     /// Places the inline page in the current viewport.
     pub(super) fn layout_inline(&mut self, mut window: Rect) -> Rect {
         if self.inline_two_columns
@@ -310,15 +334,7 @@ impl Form {
         {
             window = Rect::default();
         }
-        let w = self
-            .inline
-            .unwrap_or(INLINE_COLUMN_W)
-            .min(window.w)
-            .max(0.0);
-        // With room for two columns the page keeps one column's width and the compact rows
-        // even when fewer than two groups have rows (a search that leaves one), so the cards
-        // do not double in width while the user filters.
-        let two_columns = self.inline_two_columns && w >= INLINE_TWO_COLUMNS_MIN_W;
+        let (w, two_columns) = self.inline_page_w(window);
         let candidates = if two_columns {
             self.inline_split_candidates()
         } else {
@@ -443,9 +459,13 @@ impl Form {
                 continue;
             }
             p.frame(r, INLINE_CARD_RADIUS, fill, pal.line);
-            // The lines between the rows.
+            // The lines between the rows; none above a paragraph, which belongs to the row
+            // above it.
             let px = p.px().max(1.0);
             for i in k.0 + 1..=k.1 {
+                if self.is_paragraph(i) {
+                    continue;
+                }
                 let row = self.inline_row_rect(i);
                 p.fill(Rect::new(row.x, row.y - px, row.w, px), pal.line);
             }

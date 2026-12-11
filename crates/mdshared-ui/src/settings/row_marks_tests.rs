@@ -829,3 +829,152 @@ fn escape_after_disabling_a_dragged_number_puts_nothing_back() {
     assert_eq!(f.value(SIZE), moved, "no rollback");
     assert_eq!(f.release(v.cx(), v.cy()), Outcome::None, "the drag is over");
 }
+
+const PARA: u32 = 20;
+const AFTER: u32 = 21;
+const LONG: &str = "Clear deletes every saved snapshot; scans you make later are kept again if history is on.\nLeft alone: 2 snapshot files in C:\\Users\\Example\\AppData\\Local\\Sprawl\\snapshots\\0123456789abcdef0123456789abcdef, a folder History can't tell the scanned folder of.";
+
+fn with_paragraph(paragraph: bool) -> Form {
+    let mut f = Form::new(
+        "",
+        vec![
+            Row::header("Group"),
+            Row::action(RESET, "History on disk", "Clear"),
+            Row::toggle(PARA, LONG, false),
+            Row::toggle(AFTER, "After", false),
+        ],
+    )
+    .inline(420.0);
+    if paragraph {
+        assert!(f.show_as_paragraph(PARA));
+    } else {
+        assert!(f.show_as_note(PARA));
+    }
+    f
+}
+
+/// A paragraph wraps its words into lines that fit its column, starts a line at each `\n`,
+/// breaks a path too long for a line after a backslash, and is as tall as its lines: the row
+/// after it starts below it.
+#[test]
+fn a_paragraph_wraps_into_its_column_and_is_as_tall_as_its_lines() {
+    let mut f = with_paragraph(true);
+    drawn(&mut f, &LIGHT, 1.0);
+    let lines = f.paragraph_lines(PARA).expect("laid out").to_vec();
+    assert!(lines.len() >= 5, "{lines:?}");
+    // Where and how often the first sentence wraps depends on the font (Linux has other
+    // metrics); that it wraps, and that its last line ends at the `\n`, does not.
+    let end = lines
+        .iter()
+        .position(|l| l.ends_with("if history is on."))
+        .unwrap_or_else(|| panic!("the first sentence ends a line: {lines:?}"));
+    assert!(end >= 1, "the first sentence wraps: {lines:?}");
+    assert!(
+        lines[0].starts_with("Clear deletes every saved snapshot;")
+            && lines
+                .get(end + 1)
+                .is_some_and(|l| l.starts_with("Left alone:")),
+        "a new line at the \\n: {lines:?}"
+    );
+    assert!(
+        lines.iter().any(|l| l.ends_with('\\')),
+        "the path breaks after a backslash: {lines:?}"
+    );
+    assert_eq!(
+        lines.join(" ").split_whitespace().collect::<String>(),
+        LONG.split_whitespace().collect::<String>(),
+        "every word, in order"
+    );
+    let r = f.rect_of_row(row_of(&f, PARA));
+    let mut bmp = Bitmap::new(8, 8);
+    let mut gfx = Gfx::new();
+    let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
+    let room = r.w - 14.0 - 14.0;
+    for l in &lines {
+        assert!(
+            p.measure(crate::gfx::Face::Ui, 13.0, l) <= room + 0.01,
+            "{l:?} is wider than {room}"
+        );
+    }
+    assert_eq!(r.h, 2.0 * 8.0 + lines.len() as f32 * 18.0);
+    assert_eq!(f.rect_of_row(row_of(&f, AFTER)).y, r.bottom());
+    // as a note it was one line, cut
+    let mut note = with_paragraph(false);
+    drawn(&mut note, &LIGHT, 1.0);
+    assert!(note.paragraph_lines(PARA).is_none());
+    assert!(note.rect_of_row(row_of(&note, PARA)).h < r.h);
+}
+
+/// No line is drawn above a paragraph or inside it; a note has the line above it.
+#[test]
+fn no_line_is_drawn_above_or_inside_a_paragraph() {
+    for pal in [&LIGHT, &DARK] {
+        let mut note = with_paragraph(false);
+        let b = drawn(&mut note, pal, 1.0);
+        let r = note.rect_of_row(row_of(&note, PARA));
+        let x = (r.right() - 4.0) as u32;
+        assert_eq!(
+            at(&b, x, r.y as u32 - 1),
+            pal.line,
+            "a note has the line above it"
+        );
+        let mut para = with_paragraph(true);
+        let b = drawn(&mut para, pal, 1.0);
+        let r = para.rect_of_row(row_of(&para, PARA));
+        let x = (r.right() - 4.0) as u32;
+        let fill = at(&b, x, (r.y + 4.0) as u32);
+        assert_ne!(fill, pal.line);
+        for y in r.y as u32 - 1..r.bottom() as u32 - 1 {
+            assert_eq!(
+                at(&b, x, y),
+                fill,
+                "no line at y {y} above or inside the paragraph"
+            );
+        }
+        assert_eq!(
+            at(&b, x, r.bottom() as u32 - 1),
+            pal.line,
+            "the row after it has its line"
+        );
+    }
+}
+
+/// In the dialog form a paragraph is a note; a later value mark takes it back; it is kept
+/// through new rows and survives sizes too small for it.
+#[test]
+fn a_paragraph_in_the_dialog_or_taken_back_is_a_note_or_a_value() {
+    let mut f = Form::new(
+        "Settings",
+        vec![
+            Row::header("G"),
+            Row::toggle(PARA, LONG, false),
+            Row::text(NAME, "Name", "abc"),
+        ],
+    );
+    assert!(f.show_as_paragraph(PARA));
+    let mut bmp = Bitmap::new(900, 700);
+    let mut gfx = Gfx::new();
+    let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
+    f.draw(&mut p, &LIGHT, Rect::new(0.0, 0.0, 900.0, 700.0), false);
+    assert!(f.paragraph_lines(PARA).is_none(), "a note in the dialog");
+    let mut f = Form::new("", vec![Row::header("G"), Row::text(NAME, "Name", "abc")]).inline(400.0);
+    assert!(f.show_as_paragraph(NAME));
+    assert!(f.show_as_value(NAME));
+    f.draw(&mut p, &LIGHT, Rect::new(0.0, 0.0, 400.0, 300.0), false);
+    assert!(f.paragraph_lines(NAME).is_none(), "a value now");
+    let mut f = with_paragraph(true);
+    f.set_rows(f.rows().to_vec());
+    for (w, h) in [
+        (0.0, 0.0),
+        (5.0, 5.0),
+        (60.0, 30.0),
+        (f32::NAN, 10.0),
+        (640.0, 400.0),
+    ] {
+        f.draw(&mut p, &DARK, Rect::new(0.0, 0.0, w, h), true);
+    }
+    assert!(
+        f.paragraph_lines(PARA).is_some_and(|l| !l.is_empty()),
+        "kept through set_rows"
+    );
+}
