@@ -192,7 +192,7 @@ const LIGHT_W: [f32; 5] = [
 
 /// The mockup's wash steps, by the number in their name.
 #[derive(Clone, Copy)]
-enum W {
+pub(crate) enum W {
     W06,
     W10,
     W16,
@@ -200,7 +200,7 @@ enum W {
     W55,
 }
 
-fn wash(pal: &Palette, step: W) -> Paint {
+pub(crate) fn wash(pal: &Palette, step: W) -> Paint {
     let a = if pal.dark { DARK_W } else { LIGHT_W };
     Paint {
         color: if pal.dark { [255, 255, 255] } else { [0, 0, 0] },
@@ -465,7 +465,7 @@ impl ControlShape {
 }
 
 /// A rectangle that can be drawn: finite, with both sides positive.
-fn sane(r: Rect) -> bool {
+pub(crate) fn sane(r: Rect) -> bool {
     [r.x, r.y, r.w, r.h].iter().all(|v| v.is_finite()) && r.w > 0.0 && r.h > 0.0
 }
 
@@ -494,7 +494,7 @@ fn knob(r: Rect, inset: f32, t: f32) -> Rect {
 
 /// `e` as a line just inside `r` (a ring when `outside`: just outside), along the rounded
 /// corners of `radius`.
-fn stroke_along(p: &mut Painter, r: Rect, radius: f32, e: Edge, outside: bool) {
+pub(crate) fn stroke_along(p: &mut Painter, r: Rect, radius: f32, e: Edge, outside: bool) {
     if !(e.width > 0.0 && e.alpha > 0.0) {
         return;
     }

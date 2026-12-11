@@ -138,6 +138,7 @@ requests adding different features do not touch the same lines.
 - [l21-field-edit-menu-damage.md](features/l21-field-edit-menu-damage.md): Damage for a field's edit menu
 - [l4-table-column-chooser.md](features/l4-table-column-chooser.md): A table's columns hidden, shown and moved by the user, with a header menu, a title drag and the settings line (`table`)
 - [l5-rename.md](features/l5-rename.md): Rename in place (`rename`)
+- [look-chip-shapes.md](features/look-chip-shapes.md): Chip shapes: pills, soft pills, a segmented track with a sliding thumb, rectangles, for a selector bar's options (`chip_shape`)
 - [look-control-shapes.md](features/look-control-shapes.md): Control shapes: outlined, soft filled, Windows stock (`control_shape`)
 - [look-press-feedback.md](features/look-press-feedback.md): Press feedback: lift and sink, press-in, clear fade, faint (`press_feedback`)
 - [macos-guarded-identity.md](features/macos-guarded-identity.md): A guarded macOS update keeps a bundle that replaced its own (`updater::Guarded`)
