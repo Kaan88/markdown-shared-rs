@@ -166,6 +166,84 @@ in `recycle`: it refuses there instead, and undo keeps the file. Its `SparingUns
 (`removes_for_good()`, false) hides the inner bin's answer. Its `may_remove` needs nothing: the
 default asks its `may_write`, which already refuses a note a tab holds unsaved.
 
+## The review of toolkit #369 (2026-12-12)
+
+The findings of the review of the merge of #369 (`f8b920b3`), each shown first by a test that
+fails without its fix.
+
+- **No way left that can replace (1, 16).** `files::create_new` tries the system's rename that
+  refuses a taken name, then a hard link; each goes on to the next only on the system's "not
+  supported here" answer. Where neither exists, nothing is written: `Unsupported`, in words an
+  application can show. The check and plain rename that was the last way is gone. A hard link
+  is "not supported" only for `ERROR_INVALID_FUNCTION`, `ERROR_NOT_SUPPORTED` (Windows),
+  `EPERM`, `EOPNOTSUPP` (Linux), `ENOTSUP`, `EOPNOTSUPP` (macOS); every other error is the
+  answer. The tests inject each way's outcome (`publish_with` and a test stand-in in
+  `create_new`), and make another file just before each way's own call.
+- **The rename's fallback codes (2).** Only `ERROR_INVALID_FUNCTION` and `ERROR_NOT_SUPPORTED`
+  on Windows, `EINVAL`, `ENOSYS`, `EOPNOTSUPP` on Linux (`EINVAL` is `renameat2`'s documented
+  answer for a flag a file system does not take), `ENOTSUP`, `ENOSYS` on macOS fall back; a bad
+  parameter or a long path is a failure.
+- **Windows paths (13).** A path shorter than 248 units, whole, goes to `MoveFileExW` as given,
+  so the system drops a trailing dot or space as it does everywhere ("note.md." made a file
+  named with the dot before); a longer one is made whole by the system (`std::path::absolute`)
+  and then given `\\?\` or `\\?\UNC\`, its UTF-16 units kept (no lossy server or share).
+- **Runs of one second (3).** Decided: a record's name holds the second its run started, its
+  kind, and a number when that name was taken (`-2`, `-3`, the lowest free one), so of two runs
+  of one kind started in one second the one with the higher number was made later. A run of
+  the same second that the name cannot order against the one undone (another kind, a name of
+  no number, or the undone record's own file not found) counts as later: what it names stays.
+  A record named as started in that second or later that cannot be read (damaged, or a later
+  version's) claims everything the undone run made; `UndoPlan::later_unread` names it and the
+  question says so. A runs folder that cannot be listed counts as such a record. This is
+  `claimed_later`, for every kind that makes notes.
+- **No claimed line the gate did not add (4).** `link_made_notes` writes the record without
+  the made notes' lines before it asks the gate, and puts them back only after the gate added
+  them. A record that cannot be written is the error: before the gate, the gate is not asked;
+  after it, the lines stay in the library unclaimed, and undo leaves them and their notes. The
+  application stops the run on that error.
+- **A later run's destination (5).** A destination the owner removed that a later run made
+  again with the very bytes this run wrote is not put back to its original by this run's undo
+  (`UndoPlan::restore_later`, the report's `later`). `claimed_later` tells the files later runs
+  wrote themselves from those they only linked.
+- **A destination put back (6).** `save_parts_outcome` refuses, naming it, a destination not
+  passed as failed that holds its original; after the outcome, `parts_receipts_changed` names
+  one put back to its original.
+- **The owner's identical line (7).** `start_parts_new` reads the library file that lists the
+  source once: a planned line it already holds (same note, same section, same text) is not the
+  run's, and the record keeps that note's line empty, so it is neither added again nor taken
+  out. A run adds at most one line per note, so "there or not" is the whole baseline.
+- **The gate's own input (8).** `Gate::add_links_read` (default: `add_links` and `None`) hands
+  back what the add read and wrote (`LinksAdded`); the record keeps that text. A gate that does
+  not say has the text read just before kept only when no text differing from it by a final
+  line end gives the same add (the library's writer smooths that over); otherwise none is kept
+  and undo takes the lines out of the file as it is. Every run's add goes this way
+  (`add_through`): split, Write notes, Finish, `link_made_notes`.
+- **A relative link (9).** `link_made_notes` gives the gate each link with the target the
+  recorded line writes, when it leads to the note, so the line written is the line recorded.
+- **Per occurrence (10).** For a made note a later run claims, undo takes one of its own lines
+  out when the library file holds more identical lines than the later runs record as theirs;
+  the note stays. Parts only: a later split does not list a note twice, so the case was not
+  shown for other kinds.
+- **The last listing (11).** When the library is read in part for the notes after the lines
+  are out, every note stays and a failure says why, so the run is "undo pending".
+- **The pending digest (12).** A run of parts whose source digest is not saved yet is measured
+  with its 64 bytes, so what a link's add keeps cannot push the record past the size at which
+  it is still signed once the outcome is saved.
+- **Not fixed (14, 15).** Unix's removal for good checks the file's identity through a handle
+  and then removes it by name; a file swapped in between is removed. No test on this machine
+  can show it (Windows); the ROADMAP row says what a fix needs. The read-to-bin race (15) is
+  the row this note already had.
+
+**What mdedit changes on this pin.** Its gate passed to `link_made_notes` (and to `write`,
+`finish`) implements `add_links_read`, giving the text its add read and the text it wrote,
+to keep byte-for-byte undo when a library file ends without a line break (without it, undo
+still takes the lines out). An error from `link_made_notes` stops the run (the record could
+not be written, or the gate refused). Every destination it did not write is passed to
+`save_parts_outcome` as failed (it already is). `create_new` may now answer `Unsupported`
+on a drive with no hard links and no such rename: say so and keep the note in the source.
+`Record::link_made_notes`, `parts_receipts_changed` and `Bin::removes_for_good_at` keep
+their signatures.
+
 ## API added
 
 `mdshared_app::parts`: `SYSTEM_NEW`, `MAX_NEW_NOTES`, `parse_new`, `new_note_file_name`,
@@ -176,7 +254,8 @@ prove_new_note}`, `PlacedParts::new_note`.
 
 `mdshared_app::runs`: `RECORD_VERSION_NEW_NOTES`, `PartsNewNote`, `start_parts_new`,
 `Record::mark_note_made`; from the review of mdedit #51, `Record::parts_receipts_changed`,
-`Record::link_made_notes` and `Bin::removes_for_good_at`.
+`Record::link_made_notes` and `Bin::removes_for_good_at`; from the review of toolkit #369,
+`Gate::add_links_read`, `LinksAdded`, `UndoPlan::later_unread` and `UndoPlan::restore_later`.
 
 Changed for every caller, without opting in: `Part::can_tick` is also true for a part of a new
 note (none exist in a plan from `parse`); `Record::from_json` reads a version-2 parts record
@@ -187,7 +266,18 @@ replaces a file made under the name at the last instant (`AlreadyExists`); `new_
 gives at most 255 bytes; `Plan::rename_new_note` merges every matching row;
 `save_parts_outcome` refuses while a receipt's file has changed; undo of a parts run leaves a
 later parts run's note and refuses while the library is read in part; and undo of every run
-kind keeps a file saved over between its check and the bin.
+kind keeps a file saved over between its check and the bin. From the review of toolkit #369,
+each making an existing promise true: `files::create_new` writes nothing (`Unsupported`) where
+no way refuses a taken name, gives a way's own failure as it came, and on Windows names a
+short path as the system does; undo of every run that makes notes orders runs of one second by
+the number in the record's name and keeps what an unordered or unreadable later run may own;
+`link_made_notes` never leaves the record claiming a line the gate did not add, and its record
+write failing is an error; `start_parts_new` does not claim a planned line the library holds
+already; `save_parts_outcome` and `parts_receipts_changed` count a destination back at its
+original as changed; undo of parts leaves a destination a later run made again, takes its own
+line out beside a later run's note, and stays pending when its last listing is in part; every
+run's add keeps the text the gate says it read, or no text when a final line end makes the
+one read ambiguous.
 
 ## What was run
 
@@ -223,3 +313,13 @@ the bin out, and the `removes_for_good_at` branch out). `cargo test -p mdshared-
 workspace tests on the final head. The no-replace rename for Linux and macOS was type-checked
 from Windows with clippy (`--target x86_64-unknown-linux-gnu` and `x86_64-apple-darwin`):
 compiled, not linked, not run (CI runs them). Not run: mdedit on the new pin.
+
+The review of toolkit #369 (2026-12-12), on Windows, Rust 1.99.1: one test or more per finding
+(1 to 13, 16), each seen to fail with its fix taken out (named in each commit). `cargo test -p
+mdshared-app` and the workspace's fmt, clippy and tests on the final head (the mdshared-md-render
+golden page-size test fails on this machine on `origin/main` too). The Linux and macOS code
+(the rename's codes, the hard link's codes) was type-checked from Windows with clippy for
+`x86_64-unknown-linux-gnu` and `x86_64-apple-darwin`: compiled, not linked, not run. Three
+existing tests that saved an outcome without writing their destinations now write them first,
+every assertion as it was; the old verbatim test, which pinned the short-path form finding 13
+removes, is replaced. Not run: mdedit on this pin; Linux and macOS (CI).

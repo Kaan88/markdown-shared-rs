@@ -566,7 +566,8 @@ drops the other's line. Open.
 
 ## Filing parts into new notes (2026-12-12)
 
-From the review of mdedit #51 (finding 9, and the gap left after its fix). Open.
+From the review of mdedit #51 (finding 9, and the gap left after its fix), and of toolkit #369
+(findings 14 and 15). Open.
 
 - **A save between undo's last read and the bin's own open:** undo reads a made note (and every
   run kind's file) again just before it hands the path to the application's bin, and keeps it
@@ -575,7 +576,18 @@ From the review of mdedit #51 (finding 9, and the gap left after its fix). Open.
   good is never handed it (`Bin::removes_for_good_at`). Wanted: a bin call that takes the handle
   undo checked (the Recycle Bin is asked by path, so this may need the file moved aside by its
   handle first, then binned from there), or a check after the bin that the file it holds is the
-  one undo checked.
+  one undo checked. (Review of toolkit #369, finding 15: still so.)
+- **Unix: removal for good checks the file by a handle, then removes it by name** (review of
+  toolkit #369, finding 14; `runs/seal.rs` and `runs/confined/unix.rs`): undo opens the made
+  note without following a link, checks its bytes and its identity (device and inode) through
+  that handle, then `unlinkat`s the name; a file another program renames over that name in
+  between is the one removed. Unix has no removal by handle. Wanted: move the name aside first,
+  in one step that cannot replace (`renameat2(RENAME_NOREPLACE)` on Linux, `renamex_np(RENAME_EXCL)`
+  on macOS) to a name of undo's own in the same folder, check that the file now under that
+  name is the one checked (identity and bytes), and remove it there; when it is not, move it
+  back with the same no-replace rename (or leave it under the aside name and say so). Needs a
+  test on Linux and macOS that swaps the file between the check and the removal (a hook like
+  `seal::AFTER_PLAN`); not run on this machine, which is Windows, so not changed here.
 
 ## The system's high contrast on Linux (2026-12-12)
 
