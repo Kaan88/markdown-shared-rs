@@ -700,9 +700,10 @@ fn a_rename_that_matches_two_rows_merges_all_of_them_and_no_file_name_is_left_tw
         p.parts().iter().map(Part::new_note).collect::<Vec<_>>(),
         [Some(0), Some(0), Some(0)]
     );
+    // The three parts were one tight list in the source, and stay one (the tight join).
     assert_eq!(
         made(&p, 0).text,
-        "# Cat\n\n- cargo builds\n\n- pasta with garlic\n\n- clippy lints\n"
+        "# Cat\n\n- cargo builds\n- pasta with garlic\n- clippy lints\n"
     );
     // The same from the last row: the earliest of the three keeps its spelling.
     let mut p = plan_new(
