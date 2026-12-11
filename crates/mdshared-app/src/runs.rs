@@ -1968,12 +1968,28 @@ pub fn rewrite_fits(record: &Record, library: &Path, file: &RewriteFile) -> bool
 
 /// Whether `record` is one this program reads back ([`RECORD_MAX`]) in whatever state it is
 /// closed with, signed: its JSON and the signature its file ends with (`runs/seal.rs`) fit
-/// together, so a version from before signing reads the file too. Its state is left as the
-/// longest.
+/// together, so a version from before signing reads the file too, and the source digest a run
+/// of parts has still to save. Its state is left as the longest.
 fn reads_back(record: &mut Record, library: &Path) -> bool {
+    // A run of parts whose source digest is not saved yet will grow by it
+    // ([`Record::save_parts_outcome`]): a record that fits only without it would lose its
+    // signature then (review of toolkit #369, finding 12).
+    let pending = if record.kind == Kind::Parts
+        && record
+            .originals
+            .first()
+            .is_some_and(|s| s.written.is_empty())
+    {
+        SOURCE_DIGEST
+    } else {
+        0
+    };
     record.state = State::longest();
-    record.to_json(library).len() as u64 + seal::SIGNATURE <= RECORD_MAX
+    record.to_json(library).len() as u64 + pending + seal::SIGNATURE <= RECORD_MAX
 }
+
+/// The length of a digest in a record: SHA-256, in hexadecimal.
+const SOURCE_DIGEST: u64 = 64;
 
 /// The record's entry for one file of a rewrite: its original text, and the digests before and
 /// after.

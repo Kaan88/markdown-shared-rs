@@ -432,6 +432,37 @@ fn a_library_read_in_part_after_the_lines_keeps_the_notes_and_leaves_undo_pendin
     assert_eq!(load(&path, &m.library).unwrap().state, State::Undone);
 }
 
+/// Review of toolkit #369, finding 12: a run of parts whose record, with what a link's add
+/// keeps ([`Added`]), fits only without the source digest it has still to save does not read
+/// back: it would lose its signature when the outcome is saved. One that fits with it does.
+#[test]
+fn a_parts_record_is_measured_with_the_source_digest_it_has_still_to_save() {
+    let m = Making::new();
+    let (_, record) = m.start();
+    assert!(record.originals[0].written.is_empty());
+    let with = |n: usize| {
+        let mut probe = record.clone();
+        probe.added.push(Added {
+            file: m.inbox.clone(),
+            before: "x".repeat(n),
+            written: "0".repeat(64),
+        });
+        probe
+    };
+    let mut probe = with(0);
+    probe.state = State::longest();
+    let room = RECORD_MAX - seal::SIGNATURE - probe.to_json(&m.library).len() as u64;
+    // Ten bytes under the cap without the digest, fifty-four over it with.
+    let mut near = with(room as usize - 10);
+    assert!(!reads_back(&mut near, &m.library));
+    let mut fits = with(room as usize - 64);
+    assert!(reads_back(&mut fits, &m.library));
+    // Once the digest is saved there is nothing pending, and the same bytes are measured.
+    let mut saved = with(room as usize - 64);
+    saved.originals[0].written = "0".repeat(64);
+    assert!(reads_back(&mut saved, &m.library));
+}
+
 /// The run up to its outcome: both notes made and linked, the destination written.
 fn up_to_the_outcome(m: &Making) -> (PathBuf, Record) {
     let (path, mut record) = m.start();
