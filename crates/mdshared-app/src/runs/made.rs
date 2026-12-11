@@ -334,16 +334,8 @@ impl Record {
                 "The parts record on disk is missing, unreadable, or has changed.",
             ));
         }
-        let links: Vec<Link> = made_notes(self)
-            .filter(|n| !n.line.is_empty())
-            .map(|n| Link {
-                path: n.path.clone(),
-                title: super::link_parts(&n.line).0,
-                sections: n.sections.clone(),
-                line: n.line.clone(),
-            })
-            .collect();
-        if links.is_empty() {
+        let noted: Vec<&NoteRec> = made_notes(self).filter(|n| !n.line.is_empty()).collect();
+        if noted.is_empty() {
             return Ok(Vec::new());
         }
         let file = self.group.file.clone();
@@ -357,7 +349,31 @@ impl Record {
                 file.display()
             )));
         }
-        let linked = |path: &Path| links.iter().any(|l| same_path(&l.path, path));
+        // Each link leads where the recorded line leads, written as that line writes it (a
+        // path relative to the library file stays relative), so the line the gate writes is the
+        // line the record keeps and undo finds its own line (review of toolkit #369, finding 9).
+        // A line whose target is not the note is written with the note's own path, as before.
+        let base = file.parent().unwrap_or(library);
+        let notes: Vec<PathBuf> = noted.iter().map(|n| n.path.clone()).collect();
+        let links: Vec<Link> = noted
+            .iter()
+            .map(|n| {
+                let (title, written) = super::link_parts(&n.line);
+                let written = PathBuf::from(written);
+                let path = if same_path(&super::link_target(&written, base), &n.path) {
+                    written
+                } else {
+                    n.path.clone()
+                };
+                Link {
+                    path,
+                    title,
+                    sections: n.sections.clone(),
+                    line: n.line.clone(),
+                }
+            })
+            .collect();
+        let linked = |path: &Path| notes.iter().any(|n| same_path(n, path));
         // Before the gate is asked, the record on disk stops claiming the lines: it claims
         // them again only once the gate has added them (review of toolkit #369, finding 4).
         // A record that cannot be written here is the answer, and the gate is not asked.
@@ -378,7 +394,7 @@ impl Record {
         saved.keep_added(&file, before, &links, library);
         saved.close(path, library)?;
         *self = saved;
-        Ok(links.into_iter().map(|l| l.path).collect())
+        Ok(notes)
     }
 }
 

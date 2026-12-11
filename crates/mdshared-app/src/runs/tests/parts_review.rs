@@ -765,6 +765,42 @@ fn undo_keeps_a_change_made_between_the_run_s_read_and_the_gate_s_add() {
     }
 }
 
+/// Review of toolkit #369, finding 9: the planned lines link the notes by a path relative to
+/// the library file, as an application writes them. The gate writes each line as it was
+/// recorded, so undo finds its own lines, takes them out, and the notes go with them.
+#[test]
+fn a_recorded_relative_link_is_written_and_undone_as_it_was_recorded() {
+    let mut m = Making::new();
+    for (note, title) in m.new.iter_mut().zip(["Rust", "Garden"]) {
+        let name = note
+            .path
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        note.line = library::link_line(title, Path::new(&format!("notes/{name}")));
+    }
+    let (path, linked) = complete_linked(&m, &mut TestGate::new());
+    assert_eq!(
+        linked.unwrap(),
+        [m.new[0].path.clone(), m.new[1].path.clone()]
+    );
+    assert!(
+        m.inbox().contains("- [Rust](notes/rust.md)"),
+        "{}",
+        m.inbox()
+    );
+    assert!(
+        !m.inbox()
+            .contains(&m.library.display().to_string().replace('\\', "/"))
+    );
+    let report = m.undo(&path);
+    assert!(report.refusal.is_none(), "{report:?}");
+    assert_eq!(report.removed_links, 2, "{report:?}");
+    assert_eq!(report.removed_notes.len(), 2, "{report:?}");
+    assert_eq!(m.inbox(), INBOX);
+}
+
 /// Finding 7: `link_made_notes` is the writing record's alone, and links nothing for a run
 /// whose notes have no line.
 #[test]
