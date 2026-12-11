@@ -342,3 +342,129 @@ fn link_made_notes_refuses_a_record_that_is_not_writing_new_notes() {
     );
     assert!(gate.added.is_empty());
 }
+
+/// A bin that moves what it takes into a folder, says it can be taken back, records each call,
+/// and says it would remove the files in `for_good` for good (a drive with no Recycle Bin).
+struct FolderBin {
+    into: PathBuf,
+    calls: Vec<PathBuf>,
+    for_good: Vec<PathBuf>,
+}
+
+impl FolderBin {
+    fn new(m: &Making) -> FolderBin {
+        let into = m.dir.join("bin");
+        std::fs::create_dir_all(&into).unwrap();
+        FolderBin {
+            into,
+            calls: Vec::new(),
+            for_good: Vec::new(),
+        }
+    }
+
+    fn holds(&self, path: &Path) -> bool {
+        self.into.join(path.file_name().unwrap()).exists()
+    }
+}
+
+impl Bin for FolderBin {
+    fn recycle(&mut self, path: &Path) -> Result<(), String> {
+        self.calls.push(path.to_path_buf());
+        std::fs::rename(path, self.into.join(path.file_name().unwrap())).map_err(|e| e.to_string())
+    }
+
+    fn recoverable(&self) -> bool {
+        true
+    }
+
+    fn removes_for_good_at(&self, path: &Path) -> bool {
+        self.for_good.iter().any(|p| same_path(p, path))
+    }
+}
+
+/// The record at `path`, signed as written or with its signature taken off.
+fn read_as(path: &Path, library: &Path, signed: bool) -> Record {
+    if !signed {
+        super::signed::unsign(path);
+    }
+    let record = super::signed::read_later(path, library, &load(path, library).unwrap());
+    assert_eq!(standing(&record) == Standing::Signed, signed);
+    record
+}
+
+const SAVED: &str = "# Rust\n\nSaved by an editor just then.\n";
+
+/// Finding 9: undo checked a made note's bytes, then an editor saved over it before the bin
+/// was handed it. The bin is not handed the saved file: it is kept with what was saved, the
+/// report says why, and the run stays to be undone again. The other note goes to the bin.
+#[test]
+fn a_made_note_saved_over_just_before_the_bin_is_not_handed_to_the_bin() {
+    for signed in [true, false] {
+        let m = Making::new();
+        let path = m.complete();
+        let record = read_as(&path, &m.library, signed);
+        let rust = m.new[0].path.clone();
+        let save = {
+            let rust = rust.clone();
+            move |at: &Path| {
+                assert!(same_path(at, &rust), "the first note disposed of");
+                std::fs::write(&rust, SAVED).unwrap();
+            }
+        };
+        seal::BEFORE_DISPOSAL.with(|hook| *hook.borrow_mut() = Some(Box::new(save)));
+        let mut bin = FolderBin::new(&m);
+        let report = undo_with(&path, &record, &m.library, &mut TestGate::new(), &mut bin);
+        assert!(report.refusal.is_none(), "{report:?}");
+        assert!(!bin.calls.iter().any(|p| same_path(p, &rust)), "{report:?}");
+        assert_eq!(text_of(&rust), SAVED);
+        assert!(
+            report
+                .bin_failures
+                .iter()
+                .any(|f| same_path(&f.path, &rust) && f.why.contains("changed after undo")),
+            "{report:?}"
+        );
+        assert!(bin.holds(&m.new[1].path), "signed: {signed}, {report:?}");
+        assert_eq!(load(&path, &m.library).unwrap().state, State::UndoPending);
+    }
+}
+
+/// Finding 9, and the bin mdedit's item 2 needs: a note on a drive the bin says has no bin is
+/// not handed to it, and is removed by undo itself, through the handle it checks the bytes by,
+/// so a save just then is kept; the others go to the bin as before.
+#[test]
+fn a_note_the_bin_would_remove_for_good_is_removed_by_undo_itself_checked() {
+    for signed in [true, false] {
+        let m = Making::new();
+        let path = m.complete();
+        let record = read_as(&path, &m.library, signed);
+        let rust = m.new[0].path.clone();
+        let mut bin = FolderBin::new(&m);
+        bin.for_good.push(rust.clone());
+        let report = undo_with(&path, &record, &m.library, &mut TestGate::new(), &mut bin);
+        assert!(report.refusal.is_none(), "{report:?}");
+        assert_eq!(report.removed_notes.len(), 2, "{report:?}");
+        assert!(!rust.exists() && !bin.holds(&rust), "removed, not binned");
+        assert!(!bin.calls.iter().any(|p| same_path(p, &rust)));
+        assert!(bin.holds(&m.new[1].path));
+        assert_eq!(load(&path, &m.library).unwrap().state, State::Undone);
+    }
+    // A save in the moment before that removal keeps the note.
+    let m = Making::new();
+    let path = m.complete();
+    let record = load(&path, &m.library).unwrap();
+    let rust = m.new[0].path.clone();
+    let save = {
+        let rust = rust.clone();
+        move |_: &Path| std::fs::write(&rust, SAVED).unwrap()
+    };
+    seal::BEFORE_DISPOSAL.with(|hook| *hook.borrow_mut() = Some(Box::new(save)));
+    let mut bin = FolderBin::new(&m);
+    bin.for_good.push(rust.clone());
+    let report = undo_with(&path, &record, &m.library, &mut TestGate::new(), &mut bin);
+    assert_eq!(text_of(&rust), SAVED, "{report:?}");
+    assert!(
+        report.bin_failures.iter().any(|f| same_path(&f.path, &rust)),
+        "{report:?}"
+    );
+}

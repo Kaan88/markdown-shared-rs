@@ -3078,6 +3078,23 @@ pub trait Bin {
     fn may_remove(&mut self, path: &Path) -> Result<(), String> {
         self.may_write(path)
     }
+
+    /// Whether [`Bin::recycle`] would remove the file at `path` for good, though it puts other
+    /// files where they can be taken back from: the system's Recycle Bin on a drive that has
+    /// none. Undo then does not hand it that file: it asks [`Bin::may_remove`] and removes the
+    /// file itself, through the handle it read the bytes by, as for a bin that removes for
+    /// good ([`Bin::removes_for_good`]), and for a record with no signature only inside the
+    /// library folder (OH2). So an application need not delete a file by its path in its own
+    /// bin, where a file saved over it in between would go for good (review of mdedit #51,
+    /// finding 2); its bin can then refuse ([`Bin::recycle`]'s `Err`) every file it cannot
+    /// take for another reason, and undo keeps those and stays pending.
+    ///
+    /// Asked of each file just before it is disposed of. The default is
+    /// [`Bin::removes_for_good`], so a bin that does not know of this method is used as before.
+    fn removes_for_good_at(&self, path: &Path) -> bool {
+        let _ = path;
+        self.removes_for_good()
+    }
 }
 
 /// The "bin" that removes the file: what undo did before the Recycle Bin was built (D-071), and
@@ -4327,9 +4344,12 @@ pub fn undo(path: &Path, record: &Record, library: &Path, gate: &mut dyn Gate) -
 /// - For a record with no signature, a file outside the library folder goes only to a bin that
 ///   says what it takes can be taken back ([`Bin::recoverable`]); with any other bin it is kept
 ///   (C10). Its empty folders outside the library are kept whatever the bin.
-/// - Otherwise each file is handed to the bin by path, as before. The bytes are checked just
-///   before; a save in the instant between that check and the bin's own call is not seen, and
-///   what the bin takes then goes where the bin puts it.
+/// - Otherwise each file is handed to the bin by path, as before, and read again just before:
+///   one that no longer holds the bytes undo checked is kept, with the reason in
+///   `bin_failures` (review of mdedit #51, finding 9). A save in the instant between that read
+///   and the bin's own open is not seen, and what the bin takes then goes where the bin puts
+///   it. A file the bin says it would remove for good ([`Bin::removes_for_good_at`]) is not
+///   handed to it: undo removes it itself, as for a bin that removes for good.
 pub fn undo_with(
     path: &Path,
     record: &Record,
