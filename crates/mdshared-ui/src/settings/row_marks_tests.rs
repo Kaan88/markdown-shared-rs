@@ -862,8 +862,10 @@ fn a_paragraph_wraps_into_its_column_and_is_as_tall_as_its_lines() {
     drawn(&mut f, &LIGHT, 1.0);
     let lines = f.paragraph_lines(PARA).expect("laid out").to_vec();
     assert!(lines.len() >= 5, "{lines:?}");
-    assert_eq!(
-        lines[1], "again if history is on.",
+    // Where the first sentence wraps depends on the font (Linux has other metrics); that it
+    // wraps onto a second line which ends at the `\n` does not.
+    assert!(
+        lines[1].ends_with("if history is on.") && !lines[0].contains("history is on."),
         "the first sentence wraps, and its line ends at the \\n: {lines:?}"
     );
     assert!(
