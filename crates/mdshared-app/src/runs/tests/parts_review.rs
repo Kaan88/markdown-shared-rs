@@ -339,6 +339,115 @@ fn undo_leaves_a_line_that_was_there_before_when_the_run_s_own_add_was_refused()
     assert_eq!(text_of(&m.source.path), m.source.before);
 }
 
+/// A gate that answers as `inner` does and, from its add on, makes every write of the record
+/// at `record` fail: a record that cannot be written again after the gate answered.
+struct RecordLostAfterAdd {
+    inner: TestGate,
+    record: PathBuf,
+    refused: Option<crate::settings::refused::Guard>,
+}
+
+impl Gate for RecordLostAfterAdd {
+    fn add_links(&mut self, file: &Path, links: &[Link]) -> Result<(), String> {
+        self.refused = Some(crate::settings::refused::writes_to(&self.record));
+        self.inner.add_links(file, links)
+    }
+
+    fn remove_links(
+        &mut self,
+        file: &Path,
+        links: &[LinkRemoval],
+        headings: &[Vec<String>],
+    ) -> Result<(), String> {
+        self.inner.remove_links(file, links, headings)
+    }
+}
+
+/// The run's notes made and marked, then [`Record::link_made_notes`] through a gate after
+/// whose answer the record cannot be written. Gives the record's path, the gate and what the
+/// linking said.
+fn linked_then_record_lost(m: &Making, inner: TestGate) -> (PathBuf, io::Result<Vec<PathBuf>>) {
+    let (path, mut record) = m.start();
+    for note in &m.new {
+        crate::files::create_new(&note.path, note.text.as_bytes()).unwrap();
+        record
+            .mark_note_made(&path, &m.library, &note.path)
+            .unwrap();
+    }
+    let mut gate = RecordLostAfterAdd {
+        inner,
+        record: path.clone(),
+        refused: None,
+    };
+    let linked = record.link_made_notes(&path, &m.library, &mut gate);
+    drop(gate);
+    let on_disk = load(&path, &m.library).unwrap();
+    assert_eq!(on_disk, record, "the record in memory is the one on disk");
+    (path, linked)
+}
+
+/// Review of toolkit #369, finding 4: the gate refused the run's lines, and the record could
+/// not be written after that answer. The record on disk claims none of the lines, so undo
+/// leaves the owner's line that reads the same, and the note it lists.
+#[test]
+fn a_refused_add_whose_record_cannot_be_written_after_leaves_no_claimed_line() {
+    let m = Making::new();
+    let note = &m.new[0];
+    let owners = with_links_added(
+        INBOX,
+        &[Link {
+            path: note.path.clone(),
+            title: link_parts(&note.line).0,
+            sections: note.sections.clone(),
+            line: note.line.clone(),
+        }],
+    );
+    std::fs::write(&m.inbox, &owners).unwrap();
+    let mut refusing = TestGate::new();
+    refusing.refusals.push(m.inbox.clone());
+    let (path, linked) = linked_then_record_lost(&m, refusing);
+    assert!(linked.is_err());
+    let record = load(&path, &m.library).unwrap();
+    assert!(
+        record
+            .notes
+            .iter()
+            .filter(|n| n.created)
+            .all(|n| n.line.is_empty()),
+        "{record:?}"
+    );
+    let mut record = record;
+    record.state = State::Stopped;
+    record.close(&path, &m.library).unwrap();
+    let report = m.undo(&path);
+    assert!(report.refusal.is_none(), "{report:?}");
+    assert_eq!(report.removed_links, 0, "{report:?}");
+    assert_eq!(m.inbox(), owners);
+    assert_eq!(text_of(&note.path), note.text);
+}
+
+/// Finding 4: the gate added the lines and the record could not be written after. That is the
+/// answer (an error, not the notes linked), and the record on disk claims no line, so undo
+/// leaves the lines in the library file, and the notes they list.
+#[test]
+fn an_add_whose_record_cannot_be_written_after_is_an_error_and_claims_no_line() {
+    let m = Making::new();
+    let (path, linked) = linked_then_record_lost(&m, TestGate::new());
+    let err = linked.unwrap_err();
+    assert!(err.to_string().contains("refuses"), "{err}");
+    assert!(m.inbox().contains("[Rust]") && m.inbox().contains("[Garden]"));
+    let record = load(&path, &m.library).unwrap();
+    assert!(
+        record
+            .notes
+            .iter()
+            .filter(|n| n.created)
+            .all(|n| n.line.is_empty()),
+        "{record:?}"
+    );
+    assert!(record.added.is_empty());
+}
+
 /// Finding 7: `link_made_notes` is the writing record's alone, and links nothing for a run
 /// whose notes have no line.
 #[test]

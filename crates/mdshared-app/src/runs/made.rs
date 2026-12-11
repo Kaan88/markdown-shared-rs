@@ -271,9 +271,15 @@ impl Record {
     /// Call it after the notes are made and marked, and before the destinations and
     /// [`Record::save_parts_outcome`]; it refuses (and changes nothing) unless this is a
     /// writing record of [`start_parts_new`] whose outcome is not saved and the record on disk
-    /// is this one. A record that cannot be written again after the gate's answer keeps what
-    /// it said before, as a record of an application that does not call this does: every
-    /// planned line, which undo takes out as before.
+    /// is this one.
+    ///
+    /// The record never claims a line the gate did not add (review of toolkit #369, finding
+    /// 4): before the gate is asked, the record is written without these notes' lines, and
+    /// they come back into it only after the gate added them. A record that cannot be written
+    /// is the error, as the system gave it: before the gate, the gate is not asked and nothing
+    /// is added; after it, the lines are in the library file and the record does not claim
+    /// them, so undo leaves them, and the notes they list. Either way the application stops
+    /// the run there (the record it would go on writing is not writable).
     pub fn link_made_notes(
         &mut self,
         path: &Path,
@@ -320,27 +326,27 @@ impl Record {
         }
         let before = super::library_text_of(&file);
         let linked = |path: &Path| links.iter().any(|l| same_path(&l.path, path));
-        let mut saved = self.clone();
-        let answer = gate.add_links(&file, &links);
-        match &answer {
-            Ok(()) => saved.keep_added(&file, before, &links, library),
-            Err(_) => {
-                for note in saved
-                    .notes
-                    .iter_mut()
-                    .filter(|n| n.created && linked(&n.path))
-                {
-                    note.line.clear();
-                }
-            }
+        // Before the gate is asked, the record on disk stops claiming the lines: it claims
+        // them again only once the gate has added them (review of toolkit #369, finding 4).
+        // A record that cannot be written here is the answer, and the gate is not asked.
+        let mut unclaimed = self.clone();
+        for note in unclaimed
+            .notes
+            .iter_mut()
+            .filter(|n| n.created && linked(&n.path))
+        {
+            note.line.clear();
         }
-        if saved != *self && saved.close(path, library).is_ok() {
-            *self = saved;
+        unclaimed.close(path, library)?;
+        let claimed = std::mem::replace(self, unclaimed);
+        if let Err(why) = gate.add_links(&file, &links) {
+            return Err(io::Error::other(why));
         }
-        match answer {
-            Ok(()) => Ok(links.into_iter().map(|l| l.path).collect()),
-            Err(why) => Err(io::Error::other(why)),
-        }
+        let mut saved = claimed;
+        saved.keep_added(&file, before, &links, library);
+        saved.close(path, library)?;
+        *self = saved;
+        Ok(links.into_iter().map(|l| l.path).collect())
     }
 }
 
