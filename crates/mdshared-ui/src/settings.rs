@@ -1047,7 +1047,11 @@ impl Form {
         self.content = y + 8.0;
 
         if self.inline.is_some() {
-            let w = self.inline_column_w(if window.w.is_finite() { window } else { Rect::default() });
+            let w = self.inline_column_w(if window.w.is_finite() {
+                window
+            } else {
+                Rect::default()
+            });
             self.wrap_paragraphs(p, w);
             return self.layout_inline(window);
         }

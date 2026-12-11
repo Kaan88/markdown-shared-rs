@@ -141,7 +141,11 @@ impl Form {
     ///
     /// [`show_as_paragraph`]: Self::show_as_paragraph
     pub fn paragraph_lines(&self, id: u32) -> Option<&[String]> {
-        self.marks.lines.iter().find(|(k, _)| *k == id).map(|(_, l)| l.as_slice())
+        self.marks
+            .lines
+            .iter()
+            .find(|(k, _)| *k == id)
+            .map(|(_, l)| l.as_slice())
     }
 
     /// Draws the choice row `id` as the drop-down however few and short its options are, where
@@ -232,13 +236,25 @@ impl Form {
 
     /// Whether row `i` is a paragraph (inline): a note on several lines.
     pub(super) fn is_paragraph(&self, i: usize) -> bool {
-        self.inline.is_some() && !self.marks.paragraphs.is_empty() && self.is_note(i) && self.id_in(i, &self.marks.paragraphs)
+        self.inline.is_some()
+            && !self.marks.paragraphs.is_empty()
+            && self.is_note(i)
+            && self.id_in(i, &self.marks.paragraphs)
     }
 
     /// The height of paragraph row `i` as last wrapped.
     pub(super) fn paragraph_height(&self, i: usize, compact: bool) -> f32 {
-        let n = self.rows.get(i).and_then(Row::id).and_then(|id| self.paragraph_lines(id)).map_or(1, |l| l.len().max(1));
-        let pad = if compact { PARAGRAPH_PAD_COMPACT } else { PARAGRAPH_PAD };
+        let n = self
+            .rows
+            .get(i)
+            .and_then(Row::id)
+            .and_then(|id| self.paragraph_lines(id))
+            .map_or(1, |l| l.len().max(1));
+        let pad = if compact {
+            PARAGRAPH_PAD_COMPACT
+        } else {
+            PARAGRAPH_PAD
+        };
         2.0 * pad + n as f32 * PARAGRAPH_LINE
     }
 
@@ -252,10 +268,16 @@ impl Form {
             if !self.is_paragraph(i) {
                 continue;
             }
-            let Some(id) = self.rows[i].id() else { continue };
+            let Some(id) = self.rows[i].id() else {
+                continue;
+            };
             // the row stands 1 px inside its column's card; its text from the label's place
             // to the side room at its right
-            let indent = if self.is_child(i) { super::inline::INLINE_CHILD_INDENT } else { super::inline::INLINE_ROW_PAD_X };
+            let indent = if self.is_child(i) {
+                super::inline::INLINE_CHILD_INDENT
+            } else {
+                super::inline::INLINE_ROW_PAD_X
+            };
             let room = (column_w - 2.0 - indent - SIDE).max(40.0);
             let lines = wrap(p, room, self.rows[i].label());
             self.marks.lines.push((id, lines));
@@ -327,11 +349,21 @@ impl Form {
         let right = row.right() - SIDE;
         if self.is_paragraph(i) {
             let id = self.rows[i].id();
-            let lines = id.and_then(|id| self.paragraph_lines(id)).unwrap_or_default();
+            let lines = id
+                .and_then(|id| self.paragraph_lines(id))
+                .unwrap_or_default();
             let pad = (row.h - lines.len() as f32 * PARAGRAPH_LINE).max(0.0) / 2.0;
             for (k, line) in lines.iter().enumerate() {
                 let cy = row.y + pad + (k as f32 + 0.5) * PARAGRAPH_LINE;
-                p.text(Face::Ui, 13.0, x, cy, line, pal.muted, (right - x).max(40.0));
+                p.text(
+                    Face::Ui,
+                    13.0,
+                    x,
+                    cy,
+                    line,
+                    pal.muted,
+                    (right - x).max(40.0),
+                );
             }
             return;
         }
@@ -449,7 +481,11 @@ pub(super) fn wrap(p: &mut Painter, room: f32, text: &str) -> Vec<String> {
                     .take_while(|&end| p.measure(Face::Ui, 13.0, &rest[..end]) <= room)
                     .last()
                     .unwrap_or_else(|| rest.chars().next().map_or(rest.len(), char::len_utf8));
-                let cut = rest[..fits].rfind(['\\', '/']).map(|at| at + 1).filter(|&at| at > 0).unwrap_or(fits);
+                let cut = rest[..fits]
+                    .rfind(['\\', '/'])
+                    .map(|at| at + 1)
+                    .filter(|&at| at > 0)
+                    .unwrap_or(fits);
                 lines.push(rest[..cut].to_string());
                 rest = &rest[cut..];
             }

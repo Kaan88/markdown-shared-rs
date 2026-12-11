@@ -862,17 +862,34 @@ fn a_paragraph_wraps_into_its_column_and_is_as_tall_as_its_lines() {
     drawn(&mut f, &LIGHT, 1.0);
     let lines = f.paragraph_lines(PARA).expect("laid out").to_vec();
     assert!(lines.len() >= 5, "{lines:?}");
-    assert_eq!(lines[1], "again if history is on.", "the first sentence wraps, and its line ends at the \\n: {lines:?}");
-    assert!(lines[0].starts_with("Clear deletes every saved snapshot;") && lines[2].starts_with("Left alone:"), "a new line at the \\n: {lines:?}");
-    assert!(lines.iter().any(|l| l.ends_with('\\')), "the path breaks after a backslash: {lines:?}");
-    assert_eq!(lines.join(" ").split_whitespace().collect::<String>(), LONG.split_whitespace().collect::<String>(), "every word, in order");
+    assert_eq!(
+        lines[1], "again if history is on.",
+        "the first sentence wraps, and its line ends at the \\n: {lines:?}"
+    );
+    assert!(
+        lines[0].starts_with("Clear deletes every saved snapshot;")
+            && lines[2].starts_with("Left alone:"),
+        "a new line at the \\n: {lines:?}"
+    );
+    assert!(
+        lines.iter().any(|l| l.ends_with('\\')),
+        "the path breaks after a backslash: {lines:?}"
+    );
+    assert_eq!(
+        lines.join(" ").split_whitespace().collect::<String>(),
+        LONG.split_whitespace().collect::<String>(),
+        "every word, in order"
+    );
     let r = f.rect_of_row(row_of(&f, PARA));
     let mut bmp = Bitmap::new(8, 8);
     let mut gfx = Gfx::new();
     let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
     let room = r.w - 14.0 - 14.0;
     for l in &lines {
-        assert!(p.measure(crate::gfx::Face::Ui, 13.0, l) <= room + 0.01, "{l:?} is wider than {room}");
+        assert!(
+            p.measure(crate::gfx::Face::Ui, 13.0, l) <= room + 0.01,
+            "{l:?} is wider than {room}"
+        );
     }
     assert_eq!(r.h, 2.0 * 8.0 + lines.len() as f32 * 18.0);
     assert_eq!(f.rect_of_row(row_of(&f, AFTER)).y, r.bottom());
@@ -891,7 +908,11 @@ fn no_line_is_drawn_above_or_inside_a_paragraph() {
         let b = drawn(&mut note, pal, 1.0);
         let r = note.rect_of_row(row_of(&note, PARA));
         let x = (r.right() - 4.0) as u32;
-        assert_eq!(at(&b, x, r.y as u32 - 1), pal.line, "a note has the line above it");
+        assert_eq!(
+            at(&b, x, r.y as u32 - 1),
+            pal.line,
+            "a note has the line above it"
+        );
         let mut para = with_paragraph(true);
         let b = drawn(&mut para, pal, 1.0);
         let r = para.rect_of_row(row_of(&para, PARA));
@@ -899,9 +920,17 @@ fn no_line_is_drawn_above_or_inside_a_paragraph() {
         let fill = at(&b, x, (r.y + 4.0) as u32);
         assert_ne!(fill, pal.line);
         for y in r.y as u32 - 1..r.bottom() as u32 - 1 {
-            assert_eq!(at(&b, x, y), fill, "no line at y {y} above or inside the paragraph");
+            assert_eq!(
+                at(&b, x, y),
+                fill,
+                "no line at y {y} above or inside the paragraph"
+            );
         }
-        assert_eq!(at(&b, x, r.bottom() as u32 - 1), pal.line, "the row after it has its line");
+        assert_eq!(
+            at(&b, x, r.bottom() as u32 - 1),
+            pal.line,
+            "the row after it has its line"
+        );
     }
 }
 
@@ -909,7 +938,14 @@ fn no_line_is_drawn_above_or_inside_a_paragraph() {
 /// through new rows and survives sizes too small for it.
 #[test]
 fn a_paragraph_in_the_dialog_or_taken_back_is_a_note_or_a_value() {
-    let mut f = Form::new("Settings", vec![Row::header("G"), Row::toggle(PARA, LONG, false), Row::text(NAME, "Name", "abc")]);
+    let mut f = Form::new(
+        "Settings",
+        vec![
+            Row::header("G"),
+            Row::toggle(PARA, LONG, false),
+            Row::text(NAME, "Name", "abc"),
+        ],
+    );
     assert!(f.show_as_paragraph(PARA));
     let mut bmp = Bitmap::new(900, 700);
     let mut gfx = Gfx::new();
@@ -923,8 +959,17 @@ fn a_paragraph_in_the_dialog_or_taken_back_is_a_note_or_a_value() {
     assert!(f.paragraph_lines(NAME).is_none(), "a value now");
     let mut f = with_paragraph(true);
     f.set_rows(f.rows().to_vec());
-    for (w, h) in [(0.0, 0.0), (5.0, 5.0), (60.0, 30.0), (f32::NAN, 10.0), (640.0, 400.0)] {
+    for (w, h) in [
+        (0.0, 0.0),
+        (5.0, 5.0),
+        (60.0, 30.0),
+        (f32::NAN, 10.0),
+        (640.0, 400.0),
+    ] {
         f.draw(&mut p, &DARK, Rect::new(0.0, 0.0, w, h), true);
     }
-    assert!(f.paragraph_lines(PARA).is_some_and(|l| !l.is_empty()), "kept through set_rows");
+    assert!(
+        f.paragraph_lines(PARA).is_some_and(|l| !l.is_empty()),
+        "kept through set_rows"
+    );
 }
