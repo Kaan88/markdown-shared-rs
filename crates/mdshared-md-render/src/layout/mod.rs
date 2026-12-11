@@ -169,12 +169,29 @@ pub struct Hit {
     pub task: Option<u32>,
     /// The formula or diagram drawn at the point, when it is inside the picture itself.
     pub source: Option<Source>,
+    /// The picture under the point: an image drawn inline in its line, or one floated to a
+    /// side of its paragraph. Pass its `id` to [`DocumentRenderer::image_pixels`] for the
+    /// picture whole; `capped` says the list-picture cap drew it smaller than it would
+    /// otherwise be drawn, which is a picture an app may hint opens whole. A picture whose
+    /// pixels are not here yet (the tinted reserved box of a declared size) is not reported.
+    pub image: Option<ImageHit>,
     /// The code box the point is in, whether on its text or beside it.
     pub code: Option<Code>,
     /// Whether the point is on a line of text, rather than beside, above or below the nearest
     /// one. `offset` is the nearest position either way, which is what a drag wants; a link or
     /// footnote is reported only when the point is on it.
     pub on_text: bool,
+}
+
+/// A picture under a click: how to get it whole, and whether the page drew it capped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ImageHit {
+    /// The image's id in the renderer's store, for [`DocumentRenderer::image_pixels`].
+    pub id: u32,
+    /// The list-picture cap
+    /// ([`set_list_picture_cap`](DocumentRenderer::set_list_picture_cap)) drew this picture
+    /// smaller than it would be drawn without it, so the page is not showing it whole.
+    pub capped: bool,
 }
 
 /// What a rendered picture was made from.
@@ -349,6 +366,16 @@ impl DocumentRenderer {
         let dark = options.theme.name == "dark";
         // The page has it already; a click may ask for it again after the store let its pixels go.
         let (id, _) = self.store.mermaid(source, scale, dark, true);
+        self.store.pixels(id)
+    }
+
+    /// The decoded pixels of the picture a [`Hit::image`] names, whole: full size, as the file
+    /// (or the remote source) decoded, whatever box the page drew it in. What a shell shows
+    /// when the reader opens a picture the list cap drew small. A local file the store let go
+    /// of under its byte cap is read and decoded again; a remote one the store let go of, or
+    /// one that has not arrived, gives `None`. An animation gives the full-size frame the
+    /// layout keeps, not the frame on screen now. `None` for an id nothing laid out.
+    pub fn image_pixels(&mut self, id: u32) -> Option<std::rc::Rc<crate::image::DecodedImage>> {
         self.store.pixels(id)
     }
 

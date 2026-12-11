@@ -688,3 +688,80 @@ fn list_pictures_sheet() {
         eprintln!("specimen: {}", out.display());
     }
 }
+
+/// A click on the capped picture under a bullet names it, says the cap drew it small, and the
+/// id gives the picture whole: 1600 x 900, whatever the page drew.
+#[test]
+fn a_click_on_a_capped_picture_names_it_and_gives_it_whole() {
+    let dir = temp_dir("list-picture-hit");
+    write_red_png_of(&dir.join("shot.png"), 1600, 900);
+    let doc = mdshared_md_core::parse("- hello\n\n  ![shot](shot.png)\n");
+    let options = Options {
+        width: 780.0,
+        scale: 1.0,
+        theme: LIGHT,
+        max_height: None,
+        base_dir: Some(dir),
+    };
+    let mut renderer = DocumentRenderer::new();
+    renderer.set_list_picture_cap(true);
+    renderer.layout_exact(&doc, &options);
+    let total = renderer.page_layout().unwrap().total_height();
+    let view = renderer.view(&doc, &options, 0.0, total);
+    let box_ = red_box(&view.bitmap);
+    let hit = renderer
+        .hit_test(
+            &doc,
+            &options,
+            (box_.0 + box_.1) as f32 / 2.0,
+            (box_.2 + box_.3) as f32 / 2.0,
+        )
+        .expect("a click on the picture");
+    let image = hit.image.expect("the click names the picture");
+    assert!(image.capped, "the cap drew it small, and the hit says so");
+    let whole = renderer.image_pixels(image.id).expect("the picture whole");
+    assert_eq!((whole.width, whole.height), (1600, 900));
+}
+
+/// The picture is a picture whatever the option: without the cap the same click says
+/// `capped: false`, and a click on the item's text names no picture at all.
+#[test]
+fn a_click_on_a_picture_says_so_without_the_cap_and_text_says_nothing() {
+    let dir = temp_dir("list-picture-hit-off");
+    write_red_png_of(&dir.join("shot.png"), 1600, 900);
+    let doc = mdshared_md_core::parse("- hello\n\n  ![shot](shot.png)\n");
+    let options = Options {
+        width: 780.0,
+        scale: 1.0,
+        theme: LIGHT,
+        max_height: None,
+        base_dir: Some(dir),
+    };
+    let mut renderer = DocumentRenderer::new();
+    renderer.layout_exact(&doc, &options);
+    let total = renderer.page_layout().unwrap().total_height();
+    let view = renderer.view(&doc, &options, 0.0, total);
+    let box_ = red_box(&view.bitmap);
+    let hit = renderer
+        .hit_test(
+            &doc,
+            &options,
+            (box_.0 + box_.1) as f32 / 2.0,
+            (box_.2 + box_.3) as f32 / 2.0,
+        )
+        .expect("a click on the picture");
+    let image = hit.image.expect("the click names the picture");
+    assert!(!image.capped, "nothing capped it");
+    let hello = doc.text.find("hello").unwrap() as u32;
+    let rect = renderer.selection_rects(&doc, &options, hello, hello + 5)[0];
+    let text = renderer
+        .hit_test(&doc, &options, rect.x + rect.w / 2.0, rect.y + rect.h / 2.0)
+        .expect("a click on the item's text");
+    assert!(
+        text.image.is_none(),
+        "text is not a picture: {:?}",
+        text.image
+    );
+    // An id nothing laid out gives nothing.
+    assert!(renderer.image_pixels(u32::MAX).is_none());
+}

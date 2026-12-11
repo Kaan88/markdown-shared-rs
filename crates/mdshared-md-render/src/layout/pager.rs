@@ -3,7 +3,7 @@
 //! emits their glyphs, chips, decorations and inline images.
 
 use super::floats::{Float, band};
-use super::hit::{FloatBox, LineGeom, SourceBox, TaskBox};
+use super::hit::{FloatBox, ImageHitBox, LineGeom, SourceBox, TaskBox};
 use super::inline::{ImageBox, Inline, RubyNote, Style};
 use super::media::ImageUse;
 use super::paint::Paint;
@@ -53,6 +53,8 @@ pub(super) struct Pager<'a, 'b> {
     /// Caret geometry for the block being laid out, in page coordinates until it moves into the
     /// cache, where it is stored relative to that block's top like the paints.
     pub(super) hits: Vec<LineGeom>,
+    /// The pictures drawn inline in the block being laid out, kept like `hits`.
+    pub(super) image_hits: Vec<ImageHitBox>,
     /// The formulas and diagrams of the block being laid out, kept like `hits`.
     pub(super) sources: Vec<SourceBox>,
     pub(super) tasks: Vec<TaskBox>,
@@ -154,6 +156,7 @@ impl<'a, 'b> Pager<'a, 'b> {
             paints: Vec::new(),
             blocks: Vec::new(),
             hits: Vec::new(),
+            image_hits: Vec::new(),
             sources: Vec::new(),
             tasks: Vec::new(),
             codes: Vec::new(),
@@ -840,6 +843,21 @@ impl<'a, 'b> Pager<'a, 'b> {
                                 start: *start,
                                 end: *end,
                             },
+                        });
+                    }
+                    if self.record
+                        && let Some(picture) = image
+                        && picture.math.is_none()
+                        && !picture.reserved
+                        && inline_box.width > 0.0
+                    {
+                        self.image_hits.push(ImageHitBox {
+                            x: x + inline_box.x,
+                            y: y + inline_box.y,
+                            w: inline_box.width,
+                            h: inline_box.height,
+                            id: inline_box.id as u32,
+                            capped: inline_box.id & CAPPED != 0,
                         });
                     }
                     if inline_box.id & RESERVED != 0 {
