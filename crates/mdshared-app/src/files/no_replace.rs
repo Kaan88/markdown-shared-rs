@@ -115,21 +115,23 @@ fn verbatim(path: &Path) -> std::path::PathBuf {
 
 /// The C string of a path, or `InvalidInput` when it holds a NUL byte.
 #[cfg(any(
-    all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")),
+    all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ),
     target_os = "macos"
 ))]
 fn c_path(path: &Path) -> io::Result<std::ffi::CString> {
     use std::os::unix::ffi::OsStrExt;
-    std::ffi::CString::new(path.as_os_str().as_bytes()).map_err(|_| {
-        io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "a path holds a NUL character",
-        )
-    })
+    std::ffi::CString::new(path.as_os_str().as_bytes())
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "a path holds a NUL character"))
 }
 
 /// [`rename`] on Linux: `renameat2(RENAME_NOREPLACE)`.
-#[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+#[cfg(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
 pub(super) fn rename(from: &Path, to: &Path) -> io::Result<()> {
     let (from, to) = (c_path(from)?, c_path(to)?);
     // SAFETY: the system call takes two folder descriptors (the current folder's stand-in),
@@ -175,7 +177,10 @@ pub(super) fn rename(from: &Path, to: &Path) -> io::Result<()> {
 /// [`rename`] elsewhere: none, so the caller tries a hard link.
 #[cfg(not(any(
     windows,
-    all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")),
+    all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ),
     target_os = "macos"
 )))]
 pub(super) fn rename(_from: &Path, _to: &Path) -> io::Result<()> {

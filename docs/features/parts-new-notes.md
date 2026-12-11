@@ -99,6 +99,73 @@ record that says it made anything, is not acted on at all. A bin failure leaves 
 version-2 record as a newer version's and never read it, so their undo cannot put the source
 back and leave the new notes. This reader reads version 2 only for `parts`.
 
+## The review of mdedit #51 (2026-12-12)
+
+The toolkit's findings of that review (1, 4 to 9, 17); mdedit's own (2, 3, 10 to 16, 18) come
+with its pin move, on the calls named at the end of this section.
+
+- **No replace at the last instant (1).** `files::create_new` put its temporary under the name
+  by a check and then a rename, so a file another program made there in between was replaced.
+  The last step is now the first of these the system and the file system can do: with the
+  `full` feature, a rename that refuses a taken name (`MoveFileExW` without
+  `MOVEFILE_REPLACE_EXISTING` on Windows, with the `\\?\` form for a long path;
+  `renameat2(RENAME_NOREPLACE)` on Linux x86-64 and ARM64; `renamex_np(RENAME_EXCL)` on
+  macOS), in `files/no_replace.rs`; then a hard link and the temporary's name removed; and only
+  where neither exists (FAT without `full`, an old share) the check and rename of before, which
+  the doc comment says. A name taken then is `AlreadyExists`, the other file is left as it was,
+  and no temporary stays.
+- **255 bytes (17).** `new_note_file_name` cuts the stem to 252 bytes at a character's edge,
+  then before any space or dot the cut left at its end, and adds `.md`: 64 characters of four
+  bytes each were 259 bytes, past what Linux and macOS take in a name.
+- **One file name per live row (5).** `Plan::rename_new_note` finds every row the new words
+  match (by key or by file name) before it changes anything, and merges them all into the
+  earliest, which keeps its spelling and tick. Fruit / Cats / Cat.md with Fruit renamed "Cat"
+  is one row, `cat.md`, with all three parts.
+- **A later run's note (4).** `claimed_later` also opens later parts records and counts the new
+  notes they made (not their destinations, which were there before them). Undo of an earlier
+  parts run leaves such a note and its line (`UndoPlan::later`, `UndoReport::later`), and the
+  question says so.
+- **The whole library read (8).** Undo of a parts run with made notes refuses, touching nothing,
+  when the plan finds the library read in part, as undo of every other run does. When it can
+  only be read in part after the plan (the source is back by then), every line and made note
+  stays, the report says why, and the run stays "undo pending".
+- **Receipts checked again (6).** `Record::parts_receipts_changed()` names each made note that
+  does not hold its digest, and each destination that holds neither what the run wrote nor its
+  original (gone or unreadable included). `save_parts_outcome` refuses with `InvalidData`,
+  naming them, while it names any destination not passed as failed or any made note, and then
+  changes nothing. The application calls `parts_receipts_changed` again just before the source
+  write and leaves the source whole when it names anything. A destination back at its original
+  is not named: whether the application wrote it is the application's to know.
+- **The lines a run added (7).** `Record::link_made_notes(path, library, gate)` is step 3 of the
+  plan's 3.6, done through the application's gate and recorded. When the gate adds the made
+  notes' lines, the library file's text from before is kept beside the text the add left
+  (`Added`, as a run of Write notes keeps it), and undo gives the file back byte for byte (line
+  ends, last line, blank lines) while it holds what the add left. When the gate refuses, the
+  record forgets those lines (one record write), so undo takes out no line of the owner's that
+  reads the same. A record of an application that adds the lines itself is undone as before.
+- **The file checked is the file binned (9).** A file handed to a bin by path is read again
+  inside the disposal, just before, and kept (in `bin_failures`, the run pending) when it no
+  longer holds the bytes undo checked; this applies to every run kind's bin. New
+  `Bin::removes_for_good_at(path)` (default `removes_for_good()`): a bin that says it would
+  remove that file for good (the Recycle Bin on a drive with none) is not handed it; undo asks
+  `may_remove` and removes it through the handle it read the bytes by, and for an unsigned
+  record only inside the library folder pinned before the plan. What remains: a save between
+  undo's last read and the bin's own open still goes to the bin, where it can be taken back
+  from. No handle can be held across the bin's call, which must be free to move the file
+  ([ROADMAP](../ROADMAP.md), "Filing parts into new notes").
+
+**What mdedit calls on the new pin.** In place of its own add of the made notes' links,
+`record.link_made_notes(&record_path, &library, &mut gate)`, after the notes are made and
+marked and before the destinations. Just before the source write,
+`record.parts_receipts_changed()`: when it names any file, the source is not written and the
+window says which note changed (`save_parts_outcome` already refuses on the same files). Its
+`recycle::ForUndo` keeps the typed `BinRefusal` of `recycle_refusal` (not its text), answers
+`removes_for_good_at(path)` with `true` for `BinRefusal::NoBin`, and no longer deletes by path
+in `recycle`: it refuses there instead, and undo keeps the file. Its `SparingUnsaved` passes
+`removes_for_good_at` through to the bin it wraps; without that, the default
+(`removes_for_good()`, false) hides the inner bin's answer. Its `may_remove` needs nothing: the
+default asks its `may_write`, which already refuses a note a tab holds unsaved.
+
 ## API added
 
 `mdshared_app::parts`: `SYSTEM_NEW`, `MAX_NEW_NOTES`, `parse_new`, `new_note_file_name`,
@@ -108,12 +175,19 @@ part_moves, set_new_note_ticked, untick_new_notes, rename_new_note, compose_new_
 prove_new_note}`, `PlacedParts::new_note`.
 
 `mdshared_app::runs`: `RECORD_VERSION_NEW_NOTES`, `PartsNewNote`, `start_parts_new`,
-`Record::mark_note_made`.
+`Record::mark_note_made`; from the review of mdedit #51, `Record::parts_receipts_changed`,
+`Record::link_made_notes` and `Bin::removes_for_good_at`.
 
 Changed for every caller, without opting in: `Part::can_tick` is also true for a part of a new
 note (none exist in a plan from `parse`); `Record::from_json` reads a version-2 parts record
 (no version-2 record existed before); `Record::parts_sentence` adds `(n new)` for a record with
 new notes; the undo question of a parts run adds the made notes' sentences when there are any.
+From the review of mdedit #51, each making an existing promise true: `files::create_new` never
+replaces a file made under the name at the last instant (`AlreadyExists`); `new_note_file_name`
+gives at most 255 bytes; `Plan::rename_new_note` merges every matching row;
+`save_parts_outcome` refuses while a receipt's file has changed; undo of a parts run leaves a
+later parts run's note and refuses while the library is read in part; and undo of every run
+kind keeps a file saved over between its check and the bin.
 
 ## What was run
 
@@ -139,3 +213,13 @@ blank rules out, the kind and column rule out). `cargo fmt --all --check`, `carg
 clean on the final head (the mdshared-md-render golden page-size test fails on this machine
 on `origin/main` too). Not run: Linux and macOS (CI), mdedit's own runs (its window and write
 come with its pin move), and nothing here draws, so nothing was seen by a person.
+
+The review of mdedit #51 (2026-12-12), on Windows, Rust 1.99.1: one test or more per finding,
+each seen to fail with its fix taken out (the plain rename put back; the cut out; the merge cut
+back to one row; either half of `claimed_later`'s change out; each half of the library check
+out; the receipts check out; `Added` not kept, and the lines not forgotten; the re-read before
+the bin out, and the `removes_for_good_at` branch out). `cargo test -p mdshared-app runs::`
+(242 passed), then fmt, clippy (workspace and `mdshared-app --no-default-features`) and the
+workspace tests on the final head. The no-replace rename for Linux and macOS was type-checked
+from Windows with clippy (`--target x86_64-unknown-linux-gnu` and `x86_64-apple-darwin`):
+compiled, not linked, not run (CI runs them). Not run: mdedit on the new pin.

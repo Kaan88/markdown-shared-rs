@@ -227,7 +227,10 @@ fn check_2_a_file_name_is_at_most_255_bytes_cut_at_a_character() {
     // A cut that lands after a dot or a space takes them off too.
     let dotted = format!("{}.{}", "\u{20000}".repeat(62), "\u{20000}".repeat(10));
     let cut = name(&dotted);
-    assert!(cut.len() <= 255 && !cut.trim_end_matches(".md").ends_with('.'), "{cut}");
+    assert!(
+        cut.len() <= 255 && !cut.trim_end_matches(".md").ends_with('.'),
+        "{cut}"
+    );
     // Every name made from long words fits, whatever the mix of widths.
     let mut seed = 7u32;
     for _ in 0..200 {
@@ -238,7 +241,10 @@ fn check_2_a_file_name_is_at_most_255_bytes_cut_at_a_character() {
             })
             .collect();
         if let Some(file) = new_note_file_name(&words) {
-            assert!(file.len() <= 255 && file.ends_with(".md"), "{words:?}: {file}");
+            assert!(
+                file.len() <= 255 && file.ends_with(".md"),
+                "{words:?}: {file}"
+            );
             assert_eq!(new_note_file_name(&words), Some(file));
         }
     }
@@ -694,9 +700,10 @@ fn a_rename_that_matches_two_rows_merges_all_of_them_and_no_file_name_is_left_tw
         p.parts().iter().map(Part::new_note).collect::<Vec<_>>(),
         [Some(0), Some(0), Some(0)]
     );
+    // The three parts were one tight list in the source, and stay one (the tight join).
     assert_eq!(
         made(&p, 0).text,
-        "# Cat\n\n- cargo builds\n\n- pasta with garlic\n\n- clippy lints\n"
+        "# Cat\n\n- cargo builds\n- pasta with garlic\n- clippy lints\n"
     );
     // The same from the last row: the earliest of the three keeps its spelling.
     let mut p = plan_new(
@@ -963,7 +970,10 @@ fn five_hundred_hostile_answers_do_not_panic_and_every_note_made_is_proved_and_w
             .count();
         let rows: Vec<(usize, NewNote)> = p.new_notes().map(|(i, n)| (i, n.clone())).collect();
         // Every live row has a file name of its own, whatever the renames did (finding 5).
-        let mut names: Vec<String> = rows.iter().map(|(_, n)| n.file_name.to_lowercase()).collect();
+        let mut names: Vec<String> = rows
+            .iter()
+            .map(|(_, n)| n.file_name.to_lowercase())
+            .collect();
         names.sort();
         names.dedup();
         assert_eq!(names.len(), rows.len(), "{rows:?}");

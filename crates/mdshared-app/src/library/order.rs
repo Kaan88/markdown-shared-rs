@@ -40,6 +40,14 @@ const FILE_BYTES: usize = 256 * 1024;
 /// Its section header.
 const SECTION: &str = "library";
 
+/// What a [`FILE`] of ours holds, for [`Order::write`] to tell one from another program's file.
+const OWN: super::own::Own = super::own::Own {
+    name: FILE,
+    section: SECTION,
+    keys: &["sort", "group"],
+    max: FILE_BYTES,
+};
+
 /// How a library's notes and groups are ordered. A sort may be added later, so a `match` on it
 /// needs a `_` arm; [`Sort::ALL`] and [`Sort::label`] list them all.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -138,9 +146,17 @@ impl Order {
     }
 
     /// Writes [`FILE`] in the library folder `dir`, whole, through a temporary file and a rename
-    /// ([`settings::write_atomic`]).
+    /// ([`settings::write_atomic`]); a library folder with no such file has it made new, never
+    /// over a file that appears meanwhile.
+    ///
+    /// A [`FILE`] that is there is written over only when it is recognised as one of ours: every
+    /// line blank, `[library]`, or a `sort=` or `group=` line, as every one this module has
+    /// written is. One that holds anything else, is not UTF-8 text, is larger than any this
+    /// module writes, is not a file or cannot be read belongs to someone else or cannot be
+    /// checked: it is left as it is and the error says so, in words an app can show (review of
+    /// mdedit #53, F17). [`Order::read`] still reads such a file as the default order.
     pub fn write(&self, dir: &Path) -> io::Result<()> {
-        settings::write_atomic(&dir.join(FILE), &self.to_text())
+        super::own::update(dir, &OWN, |_| Ok(self.to_text()))
     }
 
     /// The order a [`FILE`]'s text holds: the first `sort=` line that names a sort, and every
@@ -342,7 +358,32 @@ pub fn add_note_before(text: &str, before: usize, title: &str, path: &Path) -> O
         (true, Some(rest)) => format!("{}{rest}", next.lead),
         _ => link,
     };
-    doc.lines.insert(at, line);
+    doc.lines.insert(at, line.into());
+    Some(doc.into_text())
+}
+
+/// Writes the note `written` just above the note written on `before` and gives the new text: the
+/// manual sort's drop of a note from another group between two notes of this one, the note
+/// written exactly as it was in its own file ([`super::written_note`]) and not rebuilt from its
+/// title and path as [`add_note_before`] writes one (review of mdedit #53, F5). `written` is the
+/// source line, whole or less its marker; it takes the list marker and indentation of the note it
+/// stands above when that one has a marker, `- ` otherwise. A relative target reads as the same
+/// file here, as every group file of a library takes one from the library folder. `None` when
+/// `before` is not a note line or `written` is not one note line.
+pub fn add_written_before(text: &str, before: usize, written: &str) -> Option<String> {
+    let body = super::note_body(written)?;
+    let mut doc = Text::new(text);
+    let at = before.checked_sub(1)?;
+    let Some(Row::Note(next)) = doc.rows.get(at) else {
+        return None;
+    };
+    let marked = next.lead.trim_end().ends_with(['-', '*', '+']);
+    let line = if marked {
+        format!("{}{body}", next.lead)
+    } else {
+        format!("- {body}")
+    };
+    doc.lines.insert(at, line.into());
     Some(doc.into_text())
 }
 

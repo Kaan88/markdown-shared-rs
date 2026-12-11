@@ -551,6 +551,43 @@ D-320 to D-322) and the info bar (mdedit#46). Each is open.
   bar grows to a second row (80 px). Wanted: an `inline_actions` option that lets the title
   shrink below 160 px (ellipsised) so the bar stays one row.
 
+## The notes library's logs between processes (2026-12-11)
+
+From the review of mdedit #53 (F11). `library::times::record_open` holds a lock of the library
+folder from its read of `opened.ini` to its write, so two threads of one process both keep their
+opens. Two processes (mdedit and mdview on one library, or two windows that are two processes)
+are not held by it: each reads, adds its line and renames the whole over, and the later rename
+drops the other's line. Open.
+
+- **One ordered writer of `opened.ini` across processes:** a lock file beside the log (made
+  exclusively, with a stale-lock rule), or a lock on the file itself where the system has one,
+  held from the read to the rename; and a drain of pending opens on exit. `library.ini`'s writes
+  (a sort chosen, a group dragged) could take the same lock.
+
+## Filing parts into new notes (2026-12-12)
+
+From the review of mdedit #51 (finding 9, and the gap left after its fix). Open.
+
+- **A save between undo's last read and the bin's own open:** undo reads a made note (and every
+  run kind's file) again just before it hands the path to the application's bin, and keeps it
+  when it changed; but a save in the instant between that read and the bin's open of the path
+  still goes to the bin. It can be taken back from there, and a bin that would remove a file for
+  good is never handed it (`Bin::removes_for_good_at`). Wanted: a bin call that takes the handle
+  undo checked (the Recycle Bin is asked by path, so this may need the file moved aside by its
+  handle first, then binned from there), or a check after the bin that the file it holds is the
+  one undo checked.
+
+## The system's high contrast on Linux (2026-12-12)
+
+Found in the review of mdedit #49. Open.
+
+- **`platform::system_high_contrast()` blocks up to 500 ms on Linux:** it asks the settings
+  portal over D-Bus on a helper thread and waits for it on the caller's thread for up to half a
+  second (`system_accent` the same). mdedit now reads it on a thread of its own; a caller on its
+  window's thread can hold a frame that long. Wanted: a form that does not block (the last
+  answer kept and refreshed in the background), or a watcher of the portal's `SettingChanged`
+  that wakes the window loop.
+
 ## Windows file identity for filing note parts
 
 - Refuse hard-linked aliases in `mdshared-app`'s `runs::start_parts` on Windows — implemented, merged in
