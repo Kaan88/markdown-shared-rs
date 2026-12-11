@@ -551,6 +551,19 @@ D-320 to D-322) and the info bar (mdedit#46). Each is open.
   bar grows to a second row (80 px). Wanted: an `inline_actions` option that lets the title
   shrink below 160 px (ellipsised) so the bar stays one row.
 
+## The notes library's logs between processes (2026-12-11)
+
+From the review of mdedit #53 (F11). `library::times::record_open` holds a lock of the library
+folder from its read of `opened.ini` to its write, so two threads of one process both keep their
+opens. Two processes (mdedit and mdview on one library, or two windows that are two processes)
+are not held by it: each reads, adds its line and renames the whole over, and the later rename
+drops the other's line. Open.
+
+- **One ordered writer of `opened.ini` across processes:** a lock file beside the log (made
+  exclusively, with a stale-lock rule), or a lock on the file itself where the system has one,
+  held from the read to the rename; and a drain of pending opens on exit. `library.ini`'s writes
+  (a sort chosen, a group dragged) could take the same lock.
+
 ## Windows file identity for filing note parts
 
 - Refuse hard-linked aliases in `mdshared-app`'s `runs::start_parts` on Windows — implemented, merged in
