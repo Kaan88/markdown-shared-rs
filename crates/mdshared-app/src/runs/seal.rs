@@ -521,12 +521,9 @@ fn remove_inside(
         Some(inside) if inside == library => {
             bin.may_remove(path)?;
             let removed = match root {
-                Ok(pinned) => super::confined::remove_checked(
-                    pinned,
-                    path,
-                    super::DIGEST_MAX_BYTES,
-                    &accept,
-                ),
+                Ok(pinned) => {
+                    super::confined::remove_checked(pinned, path, super::DIGEST_MAX_BYTES, &accept)
+                }
                 Err(e) => Err(unpinned(e)),
             };
             removed.map_err(|e| e.to_string())

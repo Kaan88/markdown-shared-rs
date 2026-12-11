@@ -216,7 +216,10 @@ fn a_receipt_whose_file_changed_since_the_run_wrote_it_keeps_the_source_whole() 
             .save_parts_outcome(&path, &m.library, &m.source.after, &[])
             .unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::InvalidData, "{err}");
-        assert!(err.to_string().contains(&file.display().to_string()), "{err}");
+        assert!(
+            err.to_string().contains(&file.display().to_string()),
+            "{err}"
+        );
         assert_eq!(record, before);
         assert_eq!(load(&path, &m.library).unwrap(), before);
         // Gone counts as changed too.
@@ -310,7 +313,11 @@ fn undo_leaves_a_line_that_was_there_before_when_the_run_s_own_add_was_refused()
     assert!(why.to_string().contains("unsaved changes"), "{why}");
     let record = load(&path, &m.library).unwrap();
     assert!(
-        record.notes.iter().filter(|n| n.created).all(|n| n.line.is_empty()),
+        record
+            .notes
+            .iter()
+            .filter(|n| n.created)
+            .all(|n| n.line.is_empty()),
         "{record:?}"
     );
     assert!(record.added.is_empty());
@@ -464,7 +471,10 @@ fn a_note_the_bin_would_remove_for_good_is_removed_by_undo_itself_checked() {
     let report = undo_with(&path, &record, &m.library, &mut TestGate::new(), &mut bin);
     assert_eq!(text_of(&rust), SAVED, "{report:?}");
     assert!(
-        report.bin_failures.iter().any(|f| same_path(&f.path, &rust)),
+        report
+            .bin_failures
+            .iter()
+            .any(|f| same_path(&f.path, &rust)),
         "{report:?}"
     );
 }

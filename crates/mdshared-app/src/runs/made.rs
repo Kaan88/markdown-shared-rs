@@ -21,9 +21,9 @@
 //! record at the older version that says it made one, is not acted on at all.
 
 use super::{
-    Bin, Failure, Gate, Kind, Link, LinkRemoval, NoteRec, Original, PartsNote, RECORD_VERSION_NEW_NOTES,
-    Reach, Record, RewriteFile, Sent, State, UndoPlan, UndoReport, count, digest_of, has_extension,
-    has_parent_dir, list_library, load, named_in, seal, sections_eq,
+    Bin, Failure, Gate, Kind, Link, LinkRemoval, NoteRec, Original, PartsNote,
+    RECORD_VERSION_NEW_NOTES, Reach, Record, RewriteFile, Sent, State, UndoPlan, UndoReport, count,
+    digest_of, has_extension, has_parent_dir, list_library, load, named_in, seal, sections_eq,
 };
 use crate::paths::same_path;
 use std::io;
@@ -325,7 +325,11 @@ impl Record {
         match &answer {
             Ok(()) => saved.keep_added(&file, before, &links, library),
             Err(_) => {
-                for note in saved.notes.iter_mut().filter(|n| n.created && linked(&n.path)) {
+                for note in saved
+                    .notes
+                    .iter_mut()
+                    .filter(|n| n.created && linked(&n.path))
+                {
                     note.line.clear();
                 }
             }
@@ -477,10 +481,11 @@ impl Undo<'_, '_> {
         // Read again now: the source is back, and the plan was made a while ago. A library that
         // cannot be read in full now keeps every line and every note, and the run stays to be
         // undone again (finding 8).
-        if (!plan.links.is_empty() || !plan.notes.is_empty()) && !list_library(library).complete
-        {
+        if (!plan.links.is_empty() || !plan.notes.is_empty()) && !list_library(library).complete {
             report.held_back.extend(plan.notes.iter().cloned());
-            report.failures.push(Failure::new(library, INCOMPLETE.to_string()));
+            report
+                .failures
+                .push(Failure::new(library, INCOMPLETE.to_string()));
             return;
         }
         for (file, removals) in &plan.links {
@@ -569,7 +574,11 @@ pub(super) fn sentence(plan: &UndoPlan, group: &str, s: &mut String) {
             " {} this run made {} a later run's now, with {} line, and {}.",
             count(plan.later.len(), "new note", "new notes"),
             if plan.later.len() == 1 { "is" } else { "are" },
-            if plan.later.len() == 1 { "its" } else { "their" },
+            if plan.later.len() == 1 {
+                "its"
+            } else {
+                "their"
+            },
             if plan.later.len() == 1 {
                 "stays"
             } else {
