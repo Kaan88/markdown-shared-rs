@@ -252,6 +252,10 @@ pub fn create_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
+/// A way of putting a temporary under its name, as a test gives it to [`create_new`].
+#[cfg(test)]
+type Way = Box<dyn FnOnce(&Path, &Path) -> io::Result<()>>;
+
 #[cfg(test)]
 thread_local! {
     /// A test's moment in [`create_new`] between its last check that the name is free and the
@@ -261,8 +265,7 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
     /// A test's stand-in for [`publish`] in [`create_new`]: usually [`publish_with`] with each
     /// way's answer chosen, as a system might give it.
-    static WAYS: std::cell::RefCell<Option<Box<dyn FnOnce(&Path, &Path) -> io::Result<()>>>> =
-        const { std::cell::RefCell::new(None) };
+    static WAYS: std::cell::RefCell<Option<Way>> = const { std::cell::RefCell::new(None) };
 }
 
 /// Puts the finished temporary `temp` under the name `path`, never over a file: the first of

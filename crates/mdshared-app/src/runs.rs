@@ -4288,6 +4288,7 @@ pub(crate) struct Later {
 
 impl Later {
     /// Whether no later run claims anything.
+    #[cfg(test)]
     pub(crate) fn is_empty(&self) -> bool {
         self.paths.is_empty() && self.unread.is_empty()
     }

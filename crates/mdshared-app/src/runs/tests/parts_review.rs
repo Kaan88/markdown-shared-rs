@@ -248,7 +248,11 @@ fn undo_does_not_put_an_original_back_over_a_destination_a_later_run_made_again(
     record.close(&path, &m.library).unwrap();
     let record = started_earlier(&earlier, &m.library);
     let plan = prepare(&record, &m.library);
-    assert_eq!(plan.restore, [m.source.path.clone()], "{plan:?}");
+    assert_eq!(
+        plan.restore,
+        std::slice::from_ref(&m.source.path),
+        "{plan:?}"
+    );
     assert_eq!(plan.restore_later, std::slice::from_ref(&food), "{plan:?}");
     let sentence = plan.sentence("inbox");
     assert!(
