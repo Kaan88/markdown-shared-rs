@@ -156,6 +156,55 @@ fn stamp(secs: u64, kind: Kind) -> String {
     format!("{stem}Z-{}", kind.as_str())
 }
 
+/// The most records of one second and kind: the highest number a record's name takes.
+const RECORD_NUMBERS: u32 = 99;
+
+/// A record's file name: `<stem>.json` for the first of its second and kind, `<stem>-<n>.json`
+/// after it ([`Record::create`]).
+fn record_name(stem: &str, n: u32) -> String {
+    if n <= 1 {
+        format!("{stem}.json")
+    } else {
+        format!("{stem}-{n}.json")
+    }
+}
+
+/// The number a file name in the runs folder holds as a record of `stem` (a second and a kind,
+/// [`stamp`]): 1 for `<stem>.json`, `n` for `<stem>-<n>.json`, letters of either case; `None`
+/// for any other name.
+fn number_of(name: &str, stem: &str) -> Option<u32> {
+    let body = name.get(..name.len().checked_sub(5)?)?;
+    if !name.get(body.len()..)?.eq_ignore_ascii_case(".json") {
+        return None;
+    }
+    let head = body.get(..stem.len())?;
+    if !head.eq_ignore_ascii_case(stem) {
+        return None;
+    }
+    let rest = body.get(stem.len()..)?;
+    if rest.is_empty() {
+        return Some(1);
+    }
+    let digits = rest.strip_prefix('-')?;
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse().ok()
+}
+
+/// The highest number of a record of `stem` in the runs folder `dir`, 0 for none. Any entry
+/// that cannot be read is the error: a number it hid could be higher.
+fn highest_number(dir: &Path, stem: &str) -> io::Result<u32> {
+    let mut highest = 0;
+    for entry in std::fs::read_dir(dir)? {
+        let name = entry?.file_name();
+        if let Some(n) = name.to_str().and_then(|name| number_of(name, stem)) {
+            highest = highest.max(n);
+        }
+    }
+    Ok(highest)
+}
+
 // ---- the record -----------------------------------------------------------------------------------
 
 /// What a run did to the owner's files.
@@ -1208,7 +1257,16 @@ impl Record {
     }
 
     /// Writes the record as a new file in `<library>/.runs`, and gives its path. A name that is
-    /// taken is another run's record: the next number is used, and no file is ever replaced.
+    /// taken is another run's record, and no file is ever replaced.
+    ///
+    /// The name is the run's second and kind, numbered after the highest number the runs
+    /// folder holds for that second and kind: `<stamp>-<kind>.json` when it holds none, then
+    /// `-2`, `-3`, and so on. A number freed since (a record taken away) is never used again
+    /// while a higher one is there, so of two records of one second and kind the higher number
+    /// was made later (review of toolkit #371, finding 1: the lowest free number gave a newer run
+    /// the name of an older one that was gone, and undo then read it as the earlier run). A
+    /// runs folder that cannot be listed in full is the error, and nothing is written: the
+    /// number could not be known to come after the others.
     ///
     /// The file is signed with the account's key when there is one (`runs/seal.rs`), and the
     /// record is [`Standing::Signed`] from here on.
@@ -1217,13 +1275,14 @@ impl Record {
         std::fs::create_dir_all(&dir)?;
         let stem = stamp(self.started_secs, self.kind);
         let text = seal::for_new(self, library, self.to_json(library));
-        for n in 1..=99 {
-            let name = if n == 1 {
-                format!("{stem}.json")
-            } else {
-                format!("{stem}-{n}.json")
-            };
-            let path = dir.join(name);
+        // Another run may take the number between the listing and the write: the folder is
+        // listed again, and the number after its highest tried.
+        for _ in 0..RECORD_NUMBERS {
+            let n = highest_number(&dir, &stem)? + 1;
+            if n > RECORD_NUMBERS {
+                break;
+            }
+            let path = dir.join(record_name(&stem, n));
             match create_new(&path, text.as_bytes()) {
                 Ok(()) => return Ok(path),
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
@@ -4340,8 +4399,11 @@ impl Later {
 ///
 /// **Order within one second** (review of toolkit #369, finding 3). A record's name holds the
 /// second its run started, then its kind, then a number when that name was taken: `-2`, `-3`,
-/// and so on, the lowest free one ([`Record::create`]). Two runs of one kind started in one
-/// second are ordered by that number: the higher one was made later. Runs of different kinds
+/// and so on, after the highest one there ([`Record::create`]; the lowest free one before the
+/// review of toolkit #371). Two runs of one kind started in one second are ordered by that
+/// number: the higher one was made later, but only while every number below `record`'s own is
+/// there; with one missing, a lower number may be a run of an older version that took a freed
+/// number after `record`, and orders nothing (review of toolkit #371, finding 1). Runs of different kinds
 /// in one second, or any run of `record`'s second when `record`'s own file is not found among
 /// them, cannot be ordered: each counts as a later run, so what it names stays. A record named
 /// as started in `record`'s second or after that cannot be read counts as a later run whose
@@ -4355,9 +4417,20 @@ fn claimed_later(record: &Record, library: &Path) -> Later {
         return later;
     };
     let mine = record.started_secs;
+    let stem = stamp(mine, record.kind);
+    // The numbers the runs folder holds for `record`'s second and kind, to find a gap below
+    // its own.
+    let mut numbers: Vec<u32> = Vec::new();
     // The record files named in `record`'s second or after, that may claim a name.
     let mut named: Vec<(PathBuf, u64)> = Vec::new();
     for path in entries.filter_map(|e| e.ok()).map(|e| e.path()) {
+        if let Some(n) = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .and_then(|n| number_of(n, &stem))
+        {
+            numbers.push(n);
+        }
         let Some(secs) = record_secs(&path) else {
             continue;
         };
@@ -4398,10 +4471,15 @@ fn claimed_later(record: &Record, library: &Path) -> Later {
             continue;
         }
         if secs == mine && other.started_secs == mine {
-            // Of one kind, the higher number is the later run; anything else is unordered.
+            // Of one kind, the higher number is the later run; anything else is unordered. A
+            // number missing below `record`'s own is a record taken away, whose number a run
+            // of an older version may have taken again after `record` was made: then a lower
+            // number orders nothing (review of toolkit #371, finding 1).
             let earlier = other.kind == record.kind
-                && own_number
-                    .is_some_and(|own| number_in_name(&path, other.kind).is_some_and(|n| n < own));
+                && own_number.is_some_and(|own| {
+                    (1..own).all(|k| numbers.contains(&k))
+                        && number_in_name(&path, other.kind).is_some_and(|n| n < own)
+                });
             if earlier {
                 continue;
             }
@@ -5568,6 +5646,7 @@ mod tests {
     mod copies;
     mod disposal;
     mod notes;
+    mod parts_claims;
     mod parts_new;
     mod parts_review;
     mod parts_run;
