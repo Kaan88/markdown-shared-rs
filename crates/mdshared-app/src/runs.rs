@@ -4293,12 +4293,18 @@ fn plan_of(record: &Record, library: &Path) -> (UndoPlan, Option<Reach>) {
         put_back_plan(record, &mut plan);
     }
     // What a later run wrote under the names this one marked: not this run's to take.
-    let later =
-        if record.notes.iter().any(|n| n.created) || record.pictures.iter().any(|p| p.created) {
-            claimed_later(record, library)
-        } else {
-            Later::default()
-        };
+    // Read for every run that names anything: a later run may count on a line this run
+    // added, the group file it made or a folder it made, not only on a file it wrote (review of
+    // toolkit #371, finding 6).
+    let later = if record.notes.is_empty()
+        && record.pictures.is_empty()
+        && !record.group.created
+        && record.folders.is_empty()
+    {
+        Later::default()
+    } else {
+        claimed_later(record, library)
+    };
     plan.later_unread = later.unread.clone();
     let later_run_wrote = |path: &Path| later.claims(path);
     // Each recorded note: its line, then its file.
@@ -4316,6 +4322,12 @@ fn plan_of(record: &Record, library: &Path) -> (UndoPlan, Option<Reach>) {
         let exact = in_group.iter().any(|l| {
             sections_eq(&l.sections, &note.sections) && l.line.trim_end() == note.line.trim_end()
         });
+        // A note that was there before: only its line is the run's, and not while the lines
+        // later runs record for it are all the ones there (review of toolkit #371, finding 6).
+        if !note.created && exact && !later.leaves_own_line(&listed, &record.group.file, note) {
+            plan.later.push(note.path.clone());
+            continue;
+        }
         // The file first: a note changed since is kept, and so is its line.
         let mut file_goes = false;
         if !note.created {
@@ -4397,11 +4409,18 @@ fn plan_of(record: &Record, library: &Path) -> (UndoPlan, Option<Reach>) {
     if !removals.is_empty() {
         plan.links = vec![(record.group.file.clone(), removals)];
     }
-    // The group's file when this run made it, and the folders this run made, deepest first.
-    if record.group.created && record.group.file.is_file() {
+    // The group's file when this run made it, and the folders this run made, deepest first:
+    // not one a later run made again or counts on, which is that run's (review of toolkit
+    // #371, finding 6). A group file kept so is not in the plan, as one the run did not make.
+    if record.group.created && record.group.file.is_file() && !later.counts_on(&record.group.file) {
         plan.group_file = Some(record.group.file.clone());
     }
-    let mut folders = record.folders.clone();
+    let mut folders: Vec<PathBuf> = record
+        .folders
+        .iter()
+        .filter(|f| !later.counts_on(f))
+        .cloned()
+        .collect();
     folders.sort_by_key(|f| std::cmp::Reverse(f.components().count()));
     plan.folders = folders;
     (plan, Some(reach))
@@ -4421,6 +4440,8 @@ pub(crate) struct Later {
     /// Record files named as started no earlier than `record` that could not be read (damaged,
     /// or of a later version): what they claim is not known, so they claim everything.
     pub(crate) unread: Vec<PathBuf>,
+    /// The library files later runs wrote their lines into, and the folders they made.
+    pub(crate) places: Vec<PathBuf>,
 }
 
 impl Later {
@@ -4457,6 +4478,15 @@ impl Later {
             .filter(|(path, sections, line)| same_path(path, &note.path) && same(sections, line))
             .count();
         there > theirs
+    }
+
+    /// Whether a later run counts on the library file or the folder at `path`: it wrote its
+    /// lines into that file or made that folder, a note or picture it names is inside that
+    /// folder, or a later record cannot be read.
+    pub(crate) fn counts_on(&self, path: &Path) -> bool {
+        !self.unread.is_empty()
+            || self.places.iter().any(|p| same_path(p, path))
+            || self.paths.iter().any(|p| p.starts_with(path))
     }
 
     /// Whether a later run may have written the file at `path` itself: it made it, or a later
@@ -4570,6 +4600,10 @@ fn claimed_later(record: &Record, library: &Path) -> Later {
             }
         }
         let line = |n: &NoteRec| (n.path.clone(), n.sections.clone(), n.line.clone());
+        if !other.group.file.as_os_str().is_empty() && !same_path(&other.group.file, library) {
+            later.places.push(other.group.file.clone());
+        }
+        later.places.extend(other.folders.iter().cloned());
         if other.kind == Kind::Parts {
             let made: Vec<PathBuf> = made::made_notes(&other).map(|n| n.path.clone()).collect();
             later.lines.extend(

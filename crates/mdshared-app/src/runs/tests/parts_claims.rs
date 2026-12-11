@@ -328,3 +328,84 @@ fn a_later_record_damaged_but_readable_claims_everything() {
         assert!(rust.exists() && m.new[1].path.exists(), "{what}");
     }
 }
+
+/// Finding 6: a run of links listed `pasta.md`, a note that was there before; the owner took
+/// the line out, and a later run listed it again with the same line. That line is the later
+/// run's: undo of the earlier run leaves it.
+#[test]
+fn undo_leaves_a_line_a_later_run_wrote_again_for_a_note_that_was_there_before() {
+    let dir = scratch("review371-before-line");
+    let library = dir.join("library");
+    let group = library.join("food.md");
+    write_file(&group, "# Food\n");
+    let pasta = dir.join("pasta.md");
+    write_file(&pasta, "# Pasta\n");
+    let links = links_of(&library, &[(&pasta, "Pasta", &[])]);
+    let before = read(&group);
+    let with_line = with_links_added(&before, &links);
+    let g = Group {
+        name: "Food".to_string(),
+        file: group.clone(),
+        created: false,
+        home: library.clone(),
+    };
+    std::fs::write(&group, &with_line).unwrap();
+    let (earlier, record) = links_record(&library, "First", g.clone(), &links, &before).unwrap();
+    // The owner takes the line out; a later run of links puts the same line in again.
+    std::fs::write(&group, &before).unwrap();
+    std::fs::write(&group, &with_line).unwrap();
+    links_record(&library, "Again", g, &links, &before).unwrap();
+    let plan = prepare(&record, &library);
+    assert!(plan.links.is_empty(), "{plan:?}");
+    assert_eq!(plan.later, std::slice::from_ref(&pasta), "{plan:?}");
+    let report = undo(&earlier, &record, &library, &mut TestGate::new());
+    assert!(report.refusal.is_none(), "{report:?}");
+    assert_eq!(read(&group), with_line, "the later run's line stays");
+    assert_eq!(read(&pasta), "# Pasta\n");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Finding 6: a split made `Trip.md` and the folder `Trip`; the owner took all of it away, and
+/// a later split made them again, and its note; then the owner took that note and its line
+/// away. The group file, down to its heading, and the empty folder are the later run's: undo
+/// of the earlier run leaves them.
+#[test]
+fn undo_leaves_a_group_file_and_a_folder_a_later_run_made_again() {
+    let none: &[&str] = &[];
+    let dir = scratch("review371-places");
+    let library = dir.join("library");
+    std::fs::create_dir_all(&library).unwrap();
+    let source = source(&dir);
+    let req = plan(&library, &source, &[("One", "# One\n", none)]);
+    let started = "2026-11-21T14:03:11Z";
+    let secs = secs_of(started).unwrap();
+    let report = write_at(&req, &mut TestGate::new(), secs, started);
+    let earlier = report.record_path.expect("a record");
+    let trip = library.join("Trip");
+    let group = library.join("Trip.md");
+    std::fs::remove_dir_all(&trip).unwrap();
+    std::fs::remove_file(&group).unwrap();
+    let report = write_at(
+        &req,
+        &mut TestGate::new(),
+        secs + 10,
+        "2026-11-21T14:03:21Z",
+    );
+    assert_eq!(report.state(), Some(State::Done));
+    std::fs::remove_file(trip.join("One.md")).unwrap();
+    let kept: String = read(&group)
+        .lines()
+        .filter(|l| !l.contains("One.md"))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    std::fs::write(&group, &kept).unwrap();
+    let record = load(&earlier, &library).unwrap();
+    let plan = prepare(&record, &library);
+    assert!(plan.group_file.is_none(), "{plan:?}");
+    assert!(plan.folders.is_empty(), "{plan:?}");
+    let done = undo(&earlier, &record, &library, &mut TestGate::new());
+    assert!(done.refusal.is_none(), "{done:?}");
+    assert_eq!(read(&group), kept, "the later run's group file stays");
+    assert!(trip.is_dir(), "the later run's folder stays");
+    let _ = std::fs::remove_dir_all(&dir);
+}
