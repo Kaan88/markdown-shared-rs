@@ -290,23 +290,51 @@ fn publish_with(
         done => return done,
     }
     match link(temp, path) {
-        Err(e) if e.kind() == io::ErrorKind::Unsupported => Err(no_safe_way(path)),
+        Err(e) if e.kind() == io::ErrorKind::Unsupported => Err(no_safe_way(path, &e)),
         done => done,
     }
 }
 
 /// What [`create_new`] says when the file system has no way to add a file that refuses a
-/// taken name: nothing was written, and why, in words an application can show.
-fn no_safe_way(path: &Path) -> io::Error {
+/// taken name: nothing was written, and why, in words an application can show, with what the
+/// system said of the hard link (`link`) after them, so its own cause (a Linux `EPERM` has more
+/// than one) is not lost (review of toolkit #371, finding 10). The error inside is `link`'s,
+/// for an application that reads it ([`std::error::Error::source`]).
+fn no_safe_way(path: &Path, link: &io::Error) -> io::Error {
+    let said = link
+        .get_ref()
+        .map_or_else(|| link.to_string(), ToString::to_string);
     io::Error::new(
         io::ErrorKind::Unsupported,
-        format!(
-            "this drive cannot add a file without the risk of replacing one of the same name \
-             (it has no hard links and no rename that refuses a taken name), so nothing was \
-             written: {}",
-            path.display()
-        ),
+        NoSafeWay {
+            words: format!(
+                "this drive cannot add a file without the risk of replacing one of the same \
+                 name (it has no hard links and no rename that refuses a taken name), so \
+                 nothing was written: {} (the system said: {said})",
+                path.display()
+            ),
+            link: io::Error::new(link.kind(), said),
+        },
     )
+}
+
+/// The error of [`no_safe_way`]: its words, and the hard link's own error as its source.
+#[derive(Debug)]
+struct NoSafeWay {
+    words: String,
+    link: io::Error,
+}
+
+impl std::fmt::Display for NoSafeWay {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.words)
+    }
+}
+
+impl std::error::Error for NoSafeWay {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.link)
+    }
 }
 
 /// The first way of [`publish`]: the system's rename that refuses a taken name, with the
@@ -781,6 +809,35 @@ mod tests {
         assert_eq!(err.kind(), io::ErrorKind::Unsupported, "{err}");
         assert!(err.to_string().contains("nothing was written"), "{err}");
         assert!(names(&dir).is_empty(), "{:?}", names(&dir));
+        _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Review of toolkit #371, finding 10: the hard link's own refusal, which said the drive has
+    /// none (a Linux `EPERM`, which can mean more), is kept in the answer's words and as its
+    /// source, not lost behind "no safe way".
+    #[test]
+    fn no_safe_way_keeps_what_the_system_said_of_the_link() {
+        let dir = scratch("no-way-cause");
+        let path = dir.join("note.md");
+        let cause = io::Error::new(
+            io::ErrorKind::Unsupported,
+            io::Error::other("Operation not permitted (os error 1)"),
+        );
+        let (made, _) =
+            create_new_with(&path, answer(io::ErrorKind::Unsupported), Some(Err(cause)));
+        let err = made.unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::Unsupported, "{err}");
+        assert!(err.to_string().contains("nothing was written"), "{err}");
+        assert!(
+            err.to_string()
+                .contains("Operation not permitted (os error 1)"),
+            "{err}"
+        );
+        let source = std::error::Error::source(err.get_ref().unwrap()).map(ToString::to_string);
+        assert_eq!(
+            source.as_deref(),
+            Some("Operation not permitted (os error 1)")
+        );
         _ = std::fs::remove_dir_all(&dir);
     }
 
