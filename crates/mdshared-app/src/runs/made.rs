@@ -357,7 +357,6 @@ impl Record {
                 file.display()
             )));
         }
-        let before = super::library_text_of(&file);
         let linked = |path: &Path| links.iter().any(|l| same_path(&l.path, path));
         // Before the gate is asked, the record on disk stops claiming the lines: it claims
         // them again only once the gate has added them (review of toolkit #369, finding 4).
@@ -372,9 +371,9 @@ impl Record {
         }
         unclaimed.close(path, library)?;
         let claimed = std::mem::replace(self, unclaimed);
-        if let Err(why) = gate.add_links(&file, &links) {
-            return Err(io::Error::other(why));
-        }
+        // The text the add started from, as the gate says it, or as read just before when that
+        // cannot be mistaken (review of toolkit #369, finding 8).
+        let before = super::add_through(gate, &file, &links).map_err(io::Error::other)?;
         let mut saved = claimed;
         saved.keep_added(&file, before, &links, library);
         saved.close(path, library)?;

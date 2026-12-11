@@ -436,7 +436,7 @@ fn a_failed_destination_is_not_a_receipt_and_the_check_runs_again_after_the_outc
 
 /// The whole run with the notes' lines added through [`Record::link_made_notes`] and `gate`;
 /// gives the record's path and what the linking said.
-fn complete_linked(m: &Making, gate: &mut TestGate) -> (PathBuf, io::Result<Vec<PathBuf>>) {
+fn complete_linked(m: &Making, gate: &mut dyn Gate) -> (PathBuf, io::Result<Vec<PathBuf>>) {
     let (path, mut record) = m.start();
     for note in &m.new {
         crate::files::create_new(&note.path, note.text.as_bytes()).unwrap();
@@ -694,6 +694,75 @@ fn a_planned_line_the_library_holds_already_is_not_the_run_s() {
         "no second line for rust.md: {}",
         m.inbox()
     );
+}
+
+/// A gate before whose add another editor puts `text` in the library file: the change made
+/// between the run's own read of the file and the gate's. With `says`, it hands back what its
+/// add read and wrote ([`Gate::add_links_read`]); without, it is a gate that does not.
+struct EditedBeforeTheAdd {
+    inner: TestGate,
+    text: String,
+    says: bool,
+}
+
+impl Gate for EditedBeforeTheAdd {
+    fn add_links(&mut self, file: &Path, links: &[Link]) -> Result<(), String> {
+        std::fs::write(file, &self.text).unwrap();
+        self.inner.add_links(file, links)
+    }
+
+    fn add_links_read(
+        &mut self,
+        file: &Path,
+        links: &[Link],
+    ) -> Result<Option<LinksAdded>, String> {
+        if !self.says {
+            return self.add_links(file, links).map(|()| None);
+        }
+        std::fs::write(file, &self.text).unwrap();
+        self.inner.add_links_read(file, links)
+    }
+
+    fn remove_links(
+        &mut self,
+        file: &Path,
+        links: &[LinkRemoval],
+        headings: &[Vec<String>],
+    ) -> Result<(), String> {
+        self.inner.remove_links(file, links, headings)
+    }
+}
+
+/// Review of toolkit #369, finding 8: the library file ended without a line break when the run
+/// read it, and another editor added one just before the gate's add, which gives the same text
+/// either way. A gate that says what its add read has the record keep that text, so undo gives
+/// back the line break; a gate that does not leaves the record no text to give back, and undo
+/// takes the lines out of the file as it is, line break and all.
+#[test]
+fn undo_keeps_a_change_made_between_the_run_s_read_and_the_gate_s_add() {
+    for says in [true, false] {
+        let m = Making::new();
+        let read = INBOX.trim_end().to_string();
+        std::fs::write(&m.inbox, &read).unwrap();
+        let mut gate = EditedBeforeTheAdd {
+            inner: TestGate::new(),
+            text: INBOX.to_string(),
+            says,
+        };
+        let (path, linked) = complete_linked(&m, &mut gate);
+        assert_eq!(linked.unwrap().len(), 2);
+        let record = load(&path, &m.library).unwrap();
+        if says {
+            assert_eq!(record.added.len(), 1, "{:?}", record.added);
+            assert_eq!(record.added[0].before, INBOX);
+        } else {
+            assert!(record.added.is_empty(), "{:?}", record.added);
+        }
+        let report = m.undo(&path);
+        assert!(report.refusal.is_none(), "{report:?}");
+        assert_eq!(report.removed_notes.len(), 2, "{report:?}");
+        assert_eq!(m.inbox(), INBOX, "says: {says}");
+    }
 }
 
 /// Finding 7: `link_made_notes` is the writing record's alone, and links nothing for a run

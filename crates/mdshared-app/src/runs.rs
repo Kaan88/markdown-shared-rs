@@ -2227,6 +2227,21 @@ pub trait Gate {
     /// Adds every link of one library file in one atomic write.
     fn add_links(&mut self, file: &Path, links: &[Link]) -> Result<(), String>;
 
+    /// [`Gate::add_links`], and what that add read and wrote ([`LinksAdded`]) when the gate
+    /// says so: the record then keeps the text the add really started from, so undo gives the
+    /// file back as it was just before the add, a change another editor made between the
+    /// run's own read and the add included (review of toolkit #369, finding 8). The trait's
+    /// own does the add and says nothing (`None`): the record then keeps the text it read just
+    /// before, only when no text that differs from it by a final line end would give the same
+    /// add ([`text_before_add`]).
+    fn add_links_read(
+        &mut self,
+        file: &Path,
+        links: &[Link],
+    ) -> Result<Option<LinksAdded>, String> {
+        self.add_links(file, links).map(|()| None)
+    }
+
     /// Takes every removal out of one library file in one atomic write, and then the section
     /// headings the run wrote that have nothing under them.
     fn remove_links(
@@ -2250,6 +2265,53 @@ pub trait Gate {
         let _ = added;
         self.remove_links(file, links, headings)
     }
+}
+
+/// What one add of links read and wrote ([`Gate::add_links_read`]): the library file's text the
+/// add started from and the text it wrote, both whole. A byte order mark at the start of either
+/// is not counted.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LinksAdded {
+    pub before: String,
+    pub after: String,
+}
+
+/// Adds `links` to `file` through `gate`, and gives the file's text from before the add that
+/// the record may keep for undo ([`Record::keep_added`]), or `None` when there is none it can
+/// trust. With the gate's own word ([`Gate::add_links_read`]) that is the text the add read,
+/// when what it wrote is that text with exactly these links added. Without it, the text read
+/// here just before the add, when no text that differs from it by a final line end would give
+/// the same add: the library's writer smooths that difference over, so a line end another
+/// editor added or took between this read and the add would otherwise be undone with the run.
+fn add_through(gate: &mut dyn Gate, file: &Path, links: &[Link]) -> Result<Option<String>, String> {
+    let read = library_text_of(file);
+    let strip = |t: String| match t.strip_prefix('\u{FEFF}') {
+        Some(rest) => rest.to_string(),
+        None => t,
+    };
+    Ok(match gate.add_links_read(file, links)? {
+        Some(seen) => {
+            let (before, after) = (strip(seen.before), strip(seen.after));
+            (with_links_added(&before, links) == after).then_some(before)
+        }
+        None => read.filter(|before| text_before_add(before, links)),
+    })
+}
+
+/// Whether `before` is the only text, among it and the texts that differ from it by a final
+/// line end, that adding `links` turns into what it turns `before` into ([`add_through`]).
+fn text_before_add(before: &str, links: &[Link]) -> bool {
+    let added = with_links_added(before, links);
+    let mut others = vec![format!("{before}\n"), format!("{before}\r\n")];
+    if let Some(less) = before
+        .strip_suffix("\r\n")
+        .or_else(|| before.strip_suffix('\n'))
+    {
+        others.push(less.to_string());
+    }
+    !others
+        .iter()
+        .any(|other| with_links_added(other, links) == added)
 }
 
 /// Why one file was left out.
@@ -2565,9 +2627,8 @@ fn write_of(req: &Request, kind: Kind, gate: &mut dyn Gate, secs: u64, started: 
                     }
                 }
             }
-            let text_before = library_text_of(&req.group.file);
-            match gate.add_links(&req.group.file, &links) {
-                Ok(()) => {
+            match add_through(gate, &req.group.file, &links) {
+                Ok(text_before) => {
                     record.sections_added = added;
                     record.keep_added(&req.group.file, text_before, &links, &req.library);
                     report.linked.push(req.group.file.clone());
@@ -5407,9 +5468,8 @@ pub fn finish(path: &Path, record: &Record, library: &Path, gate: &mut dyn Gate)
     }
     let mut closed = record.clone();
     if !links.is_empty() {
-        let text_before = library_text_of(&record.group.file);
-        match gate.add_links(&record.group.file, &links) {
-            Ok(()) => {
+        match add_through(gate, &record.group.file, &links) {
+            Ok(text_before) => {
                 report.added = links.len();
                 closed.sections_added.extend(added);
                 closed.keep_added(&record.group.file, text_before, &links, library);
@@ -5519,40 +5579,19 @@ mod tests {
 
     impl Gate for TestGate {
         fn add_links(&mut self, file: &Path, links: &[Link]) -> Result<(), String> {
-            if self.refusals.iter().any(|p| same_path(p, file)) {
-                return Err("The group's library file has unsaved changes.".to_string());
+            self.add(file, links).map(|_| ())
+        }
+
+        fn add_links_read(
+            &mut self,
+            file: &Path,
+            links: &[Link],
+        ) -> Result<Option<LinksAdded>, String> {
+            if self.plain {
+                return self.add_links(file, links).map(|()| None);
             }
-            let text = std::fs::read_to_string(file).map_err(|e| e.to_string())?;
-            let base = file.parent().unwrap_or(Path::new(""));
-            let new = with_links_added(&text, links);
-            if !check_links_added(
-                &library::parse(&text, base),
-                &library::parse(&new, base),
-                links,
-                base,
-            ) {
-                return Err(format!(
-                    "the file would not read back as its notes: old {:?} new {:?} links {:?} text {:?}",
-                    library::parse(&text, base)
-                        .entries
-                        .iter()
-                        .map(|e| (&e.path, &e.sections, &e.title))
-                        .collect::<Vec<_>>(),
-                    library::parse(&new, base)
-                        .entries
-                        .iter()
-                        .map(|e| (&e.path, &e.sections, &e.title))
-                        .collect::<Vec<_>>(),
-                    links
-                        .iter()
-                        .map(|l| (&l.path, &l.sections, &l.title))
-                        .collect::<Vec<_>>(),
-                    new
-                ));
-            }
-            crate::settings::write_atomic(file, &new).map_err(|e| e.to_string())?;
-            self.added.push((file.to_path_buf(), links.len()));
-            Ok(())
+            self.add(file, links)
+                .map(|(before, after)| Some(LinksAdded { before, after }))
         }
 
         fn remove_links(
@@ -5589,6 +5628,45 @@ mod tests {
     }
 
     impl TestGate {
+        /// One add, checked and written as the window's gate does: gives the text it read and
+        /// the text it wrote.
+        fn add(&mut self, file: &Path, links: &[Link]) -> Result<(String, String), String> {
+            if self.refusals.iter().any(|p| same_path(p, file)) {
+                return Err("The group's library file has unsaved changes.".to_string());
+            }
+            let text = std::fs::read_to_string(file).map_err(|e| e.to_string())?;
+            let base = file.parent().unwrap_or(Path::new(""));
+            let new = with_links_added(&text, links);
+            if !check_links_added(
+                &library::parse(&text, base),
+                &library::parse(&new, base),
+                links,
+                base,
+            ) {
+                return Err(format!(
+                    "the file would not read back as its notes: old {:?} new {:?} links {:?} text {:?}",
+                    library::parse(&text, base)
+                        .entries
+                        .iter()
+                        .map(|e| (&e.path, &e.sections, &e.title))
+                        .collect::<Vec<_>>(),
+                    library::parse(&new, base)
+                        .entries
+                        .iter()
+                        .map(|e| (&e.path, &e.sections, &e.title))
+                        .collect::<Vec<_>>(),
+                    links
+                        .iter()
+                        .map(|l| (&l.path, &l.sections, &l.title))
+                        .collect::<Vec<_>>(),
+                    new
+                ));
+            }
+            crate::settings::write_atomic(file, &new).map_err(|e| e.to_string())?;
+            self.added.push((file.to_path_buf(), links.len()));
+            Ok((text, new))
+        }
+
         /// One removal, composed by `change`, checked and written as the window's gate does.
         fn remove_with(
             &mut self,
