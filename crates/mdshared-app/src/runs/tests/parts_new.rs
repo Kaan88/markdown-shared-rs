@@ -259,6 +259,7 @@ fn a_note_is_marked_made_only_once_it_exists_with_the_planned_bytes() {
     // A stale copy of the record, and a record whose outcome is saved, mark nothing.
     let mut stale = before;
     assert!(stale.mark_note_made(&path, &m.library, &note.path).is_err());
+    crate::files::replace(&m.dest.file.path, m.dest.file.after.as_bytes()).unwrap();
     record
         .save_parts_outcome(&path, &m.library, &m.source.after, &[])
         .unwrap();
@@ -275,6 +276,7 @@ fn the_outcome_drops_the_new_notes_that_were_not_made() {
     let m = Making::new();
     let (path, mut record) = m.start();
     m.make(&path, &mut record, 0);
+    crate::files::replace(&m.dest.file.path, m.dest.file.after.as_bytes()).unwrap();
     record
         .save_parts_outcome(&path, &m.library, &m.source.after, &[])
         .unwrap();
