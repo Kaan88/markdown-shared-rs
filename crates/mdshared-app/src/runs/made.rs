@@ -362,26 +362,45 @@ impl Record {
         // path relative to the library file stays relative), so the line the gate writes is the
         // line the record keeps and undo finds its own line (review of toolkit #369, finding 9).
         // A line whose target is not the note is written with the note's own path, as before.
-        let base = file.parent().unwrap_or(library);
+        let base = file.parent().unwrap_or(library).to_path_buf();
         let notes: Vec<PathBuf> = noted.iter().map(|n| n.path.clone()).collect();
+        let link_of = |n: &NoteRec| {
+            let (title, written) = super::link_parts(&n.line);
+            let written = PathBuf::from(written);
+            let path = if same_path(&super::link_target(&written, &base), &n.path) {
+                written
+            } else {
+                n.path.clone()
+            };
+            Link {
+                path,
+                title,
+                sections: n.sections.clone(),
+                line: n.line.clone(),
+            }
+        };
+        // A note whose line the file holds already, as recorded or as the library's writer
+        // writes it, is not added again: the file did not hold it when the run started
+        // ([`plan_into`]), so it is this run's from an earlier call (review of toolkit #371,
+        // finding 7: a second call added every line twice).
+        let now = super::library_text_of(&file);
+        let held = |n: &NoteRec| {
+            now.as_ref().is_some_and(|text| {
+                let link = link_of(n);
+                let written = crate::library::link_line(&link.title, &link.path);
+                [n.line.as_str(), written.as_str()]
+                    .iter()
+                    .any(|line| holds_line(text, &base, &n.path, &n.sections, line))
+            })
+        };
         let links: Vec<Link> = noted
             .iter()
-            .map(|n| {
-                let (title, written) = super::link_parts(&n.line);
-                let written = PathBuf::from(written);
-                let path = if same_path(&super::link_target(&written, base), &n.path) {
-                    written
-                } else {
-                    n.path.clone()
-                };
-                Link {
-                    path,
-                    title,
-                    sections: n.sections.clone(),
-                    line: n.line.clone(),
-                }
-            })
+            .filter(|n| !held(n))
+            .map(|n| link_of(n))
             .collect();
+        if links.is_empty() {
+            return Ok(notes);
+        }
         let linked = |path: &Path| notes.iter().any(|n| same_path(n, path));
         // Before the gate is asked, the record on disk stops claiming the lines: it claims
         // them again only once the gate has added them (review of toolkit #369, finding 4).
@@ -400,6 +419,26 @@ impl Record {
         // cannot be mistaken (review of toolkit #369, finding 8).
         let before = super::add_through(gate, &file, &links).map_err(io::Error::other)?;
         let mut saved = claimed;
+        // Each line as the add wrote it: the library's writer spells a path its own way (`<>`
+        // around one with a space), so a planned `notes/a%20b.md` is written `<notes/a b.md>`.
+        // The record keeps the line the file holds, so undo finds it (review of toolkit #371,
+        // finding 7).
+        if let Some(text) = super::library_text_of(&file) {
+            for link in &links {
+                let written = crate::library::link_line(&link.title, &link.path);
+                let Some(note) = saved.notes.iter_mut().find(|n| {
+                    n.created && linked(&n.path) && n.line == link.line && !n.line.is_empty()
+                }) else {
+                    continue;
+                };
+                if written != note.line
+                    && !holds_line(&text, &base, &note.path, &note.sections, &note.line)
+                    && holds_line(&text, &base, &note.path, &note.sections, &written)
+                {
+                    note.line = written;
+                }
+            }
+        }
         saved.keep_added(&file, before, &links, library);
         saved.close(path, library)?;
         *self = saved;

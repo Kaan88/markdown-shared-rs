@@ -2,7 +2,7 @@
 //! record's claims are worth, the receipts and the library listing read once and whole, and the
 //! lines a run of parts says it added.
 
-use super::parts_new::Making;
+use super::parts_new::{Making, text_of};
 use super::parts_review::{later_run_making, renamed_to, without_line_of};
 use super::*;
 
@@ -408,4 +408,142 @@ fn undo_leaves_a_group_file_and_a_folder_a_later_run_made_again() {
     assert_eq!(read(&group), kept, "the later run's group file stays");
     assert!(trip.is_dir(), "the later run's folder stays");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Finding 7: the planned line links the note by a path spelled with `%20`, and the library's
+/// writer spells it `<notes/my rust.md>`. The record keeps the line as the file holds it, so
+/// undo finds it, takes it out, and the note goes with it.
+#[test]
+fn a_planned_line_spelled_otherwise_is_recorded_as_the_add_wrote_it() {
+    let mut m = Making::new();
+    let notes = m.source.path.parent().unwrap().to_path_buf();
+    m.new[0].path = notes.join("my rust.md");
+    m.new[0].line = "- [Rust](notes/my%20rust.md)".to_string();
+    let (path, mut record) = m.start();
+    for note in &m.new {
+        crate::files::create_new(&note.path, note.text.as_bytes()).unwrap();
+        record
+            .mark_note_made(&path, &m.library, &note.path)
+            .unwrap();
+    }
+    record
+        .link_made_notes(&path, &m.library, &mut TestGate::new())
+        .unwrap();
+    assert!(
+        m.inbox().contains("- [Rust](<notes/my rust.md>)"),
+        "{}",
+        m.inbox()
+    );
+    assert_eq!(record.notes[1].line, "- [Rust](<notes/my rust.md>)");
+    crate::files::replace(&m.dest.file.path, m.dest.file.after.as_bytes()).unwrap();
+    record
+        .save_parts_outcome(&path, &m.library, &m.source.after, &[])
+        .unwrap();
+    crate::files::replace(&m.source.path, m.source.after.as_bytes()).unwrap();
+    record.state = State::Done;
+    record.close(&path, &m.library).unwrap();
+    let report = m.undo(&path);
+    assert!(report.refusal.is_none(), "{report:?}");
+    assert_eq!(report.removed_links, 2, "{report:?}");
+    assert_eq!(report.removed_notes.len(), 2, "{report:?}");
+    assert_eq!(m.inbox(), super::parts_new::INBOX);
+}
+
+/// Finding 7: `link_made_notes` called a second time after it succeeded adds nothing: the
+/// lines the file holds already are the run's from the first call.
+#[test]
+fn a_second_link_made_notes_adds_no_line_twice() {
+    let m = Making::new();
+    let (path, mut record) = m.start();
+    for note in &m.new {
+        crate::files::create_new(&note.path, note.text.as_bytes()).unwrap();
+        record
+            .mark_note_made(&path, &m.library, &note.path)
+            .unwrap();
+    }
+    let mut gate = TestGate::new();
+    let first = record
+        .link_made_notes(&path, &m.library, &mut gate)
+        .unwrap();
+    let once = m.inbox();
+    let again = record
+        .link_made_notes(&path, &m.library, &mut gate)
+        .unwrap();
+    assert_eq!(first, again);
+    assert_eq!(m.inbox(), once, "no line twice");
+    assert_eq!(
+        gate.added.len(),
+        1,
+        "the gate was asked once: {:?}",
+        gate.added
+    );
+    assert_eq!(load(&path, &m.library).unwrap(), record);
+}
+
+/// A later run of parts, from another source, that makes `m.new[i]` again with the same text
+/// and lists it in the library file `listed_in` with the same line, through
+/// `link_made_notes`. Gives its record's path.
+pub(super) fn later_run_listing(m: &Making, i: usize, listed_in: &Path) -> PathBuf {
+    let note = &m.new[i];
+    let source = RewriteFile {
+        path: m.source.path.with_file_name("b-dump.md"),
+        before: "- cargo\n- other\n".into(),
+        after: "- other\n".into(),
+        bom: false,
+    };
+    std::fs::write(&source.path, &source.before).unwrap();
+    let new = PartsNewNote {
+        ranges: vec![(1, 1)],
+        ..note.clone()
+    };
+    let (path, mut record) = start_parts_new(
+        &m.library,
+        "Again.",
+        None,
+        &source,
+        &[],
+        std::slice::from_ref(&new),
+        Some(listed_in),
+    )
+    .unwrap();
+    crate::files::create_new(&note.path, note.text.as_bytes()).unwrap();
+    record
+        .mark_note_made(&path, &m.library, &note.path)
+        .unwrap();
+    record
+        .link_made_notes(&path, &m.library, &mut TestGate::new())
+        .unwrap();
+    record
+        .save_parts_outcome(&path, &m.library, &source.after, &[])
+        .unwrap();
+    crate::files::replace(&source.path, source.after.as_bytes()).unwrap();
+    record.state = State::Done;
+    record.close(&path, &m.library).unwrap();
+    path
+}
+
+/// Finding 7: the owner took the made note `rust.md` away but kept its line in the inbox; a
+/// later run made the note again and listed it in another library file, with a line that
+/// reads the same. The later run's line is in that file, not in the inbox: undo of the
+/// earlier run takes its own line out of the inbox, and leaves the note, the later run's.
+#[test]
+fn a_later_run_s_line_in_another_library_file_is_not_counted_in_this_one() {
+    let m = Making::new();
+    let earlier = m.complete();
+    let rust = m.new[0].path.clone();
+    std::fs::remove_file(&rust).unwrap();
+    let other = m.library.join("other.md");
+    std::fs::write(&other, "# Other\n\n## Wiki\n").unwrap();
+    later_run_listing(&m, 0, &other);
+    let count = |text: &str| text.lines().filter(|l| l.contains("/rust.md)")).count();
+    assert_eq!(count(&m.inbox()), 1, "{}", m.inbox());
+    assert_eq!(count(&text_of(&other)), 1, "{}", text_of(&other));
+    let record = super::parts_review::started_earlier(&earlier, &m.library);
+    let plan = prepare(&record, &m.library);
+    assert_eq!(plan.later, std::slice::from_ref(&rust), "{plan:?}");
+    let report = undo(&earlier, &record, &m.library, &mut TestGate::new());
+    assert!(report.refusal.is_none(), "{report:?}");
+    assert_eq!(count(&m.inbox()), 0, "{}", m.inbox());
+    assert_eq!(count(&text_of(&other)), 1, "the later run's line stays");
+    assert_eq!(text_of(&rust), m.new[0].text, "the later run's note stays");
 }

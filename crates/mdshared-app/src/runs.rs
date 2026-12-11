@@ -4434,9 +4434,9 @@ pub(crate) struct Later {
     pub(crate) paths: Vec<PathBuf>,
     /// Of those, the files later runs wrote themselves (made, not found there and linked).
     pub(crate) written: Vec<PathBuf>,
-    /// The link lines later runs record for the names they claim: the note, its sections and
-    /// its line, one entry per line.
-    pub(crate) lines: Vec<(PathBuf, Vec<String>, String)>,
+    /// The link lines later runs record for the names they claim: the library file it is in,
+    /// the note, its sections and its line, one entry per line.
+    pub(crate) lines: Vec<(PathBuf, PathBuf, Vec<String>, String)>,
     /// Record files named as started no earlier than `record` that could not be read (damaged,
     /// or of a later version): what they claim is not known, so they claim everything.
     pub(crate) unread: Vec<PathBuf>,
@@ -4472,10 +4472,14 @@ impl Later {
             .iter()
             .filter(|l| same_path(&l.file, group) && same(&l.sections, &l.line))
             .count();
+        // Only the lines later runs record in the same library file: a line of theirs in
+        // another file is not one of these (review of toolkit #371, finding 7).
         let theirs = self
             .lines
             .iter()
-            .filter(|(path, sections, line)| same_path(path, &note.path) && same(sections, line))
+            .filter(|(file, path, sections, line)| {
+                same_path(file, group) && same_path(path, &note.path) && same(sections, line)
+            })
             .count();
         there > theirs
     }
@@ -4599,7 +4603,15 @@ fn claimed_later(record: &Record, library: &Path) -> Later {
                 continue;
             }
         }
-        let line = |n: &NoteRec| (n.path.clone(), n.sections.clone(), n.line.clone());
+        let file = other.group.file.clone();
+        let line = |n: &NoteRec| {
+            (
+                file.clone(),
+                n.path.clone(),
+                n.sections.clone(),
+                n.line.clone(),
+            )
+        };
         if !other.group.file.as_os_str().is_empty() && !same_path(&other.group.file, library) {
             later.places.push(other.group.file.clone());
         }
