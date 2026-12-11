@@ -1315,12 +1315,52 @@ impl Record {
         })
     }
 
+    /// The files a writing run of parts gave lines to that do not hold now the bytes it wrote
+    /// there: each new note marked made ([`Record::mark_note_made`]) that does not hold its
+    /// digest, and each destination still in the record that holds neither what the run wrote
+    /// ([`Original::written`]) nor its original; gone or unreadable ones included. A destination
+    /// that holds its original is not named: the application may not have written it (and then
+    /// gave no receipt for it), which only it knows, so one a sync client put back to its
+    /// original bytes is the application's to see. Empty for a record that is not a run of
+    /// parts. [`Record::save_parts_outcome`]
+    /// refuses while it names any but the failed destinations; call it again just before the
+    /// source is written, and leave the source whole when it names any: their lines would
+    /// otherwise be in no file but the record (review of mdedit #51, finding 6). It reads each
+    /// file once and changes nothing.
+    pub fn parts_receipts_changed(&self) -> Vec<PathBuf> {
+        let Some((_, notes)) = parts_originals(self).filter(|_| self.kind == Kind::Parts) else {
+            return Vec::new();
+        };
+        let holds = |path: &Path, digest: &str| {
+            digest_of(path).is_some_and(|d| d.eq_ignore_ascii_case(digest))
+        };
+        let mut changed: Vec<PathBuf> = notes
+            .iter()
+            .filter(|note| match digest_of(&note.path) {
+                Some(d) => {
+                    !d.eq_ignore_ascii_case(&note.written) && !d.eq_ignore_ascii_case(&note.sha256)
+                }
+                None => true,
+            })
+            .map(|note| note.path.clone())
+            .collect();
+        changed.extend(
+            made::made_notes(self)
+                .filter(|note| !holds(&note.path, &note.sha256))
+                .map(|note| note.path.clone()),
+        );
+        changed
+    }
+
     /// Saves the actual source replacement's digest and drops the failed destinations'
     /// originals and listing rows, in one record write. Give the paths as they were passed to
     /// [`start_parts`] and `source_after` without the byte order mark, which the record keeps.
     /// Call this once, after attempting the notes and before writing the source. It refuses a
     /// record already sealed with a source digest, a stale copy of the record, and a failed note
-    /// that cannot be checked or that holds the run's replacement rather than its original.
+    /// that cannot be checked or that holds the run's replacement rather than its original. It
+    /// refuses too, with [`io::ErrorKind::InvalidData`] and the files named, while a new note
+    /// marked made, or a destination not among `failed_notes`, holds bytes the run did not
+    /// leave there ([`Record::parts_receipts_changed`]).
     /// It changes neither the state nor any source or note file. If the save fails, the record
     /// in memory is left as it was and the caller must not write the source.
     pub fn save_parts_outcome(
@@ -1375,6 +1415,26 @@ impl Record {
             }
         }
         let failed = |path: &Path| failed_notes.iter().any(|note| same_path(path, note));
+        // Each receipt checked again, just before the source is cut: a note another program
+        // (a sync client) replaced since this run wrote it may no longer hold the lines, and
+        // the source would then be the only place left that has them (review of mdedit #51,
+        // finding 6).
+        let changed: Vec<PathBuf> = self
+            .parts_receipts_changed()
+            .into_iter()
+            .filter(|path| !failed(path))
+            .collect();
+        if !changed.is_empty() {
+            let named: Vec<String> = changed.iter().map(|p| p.display().to_string()).collect();
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!(
+                    "{} changed after this run wrote {}, so the source is left whole.",
+                    named.join(", "),
+                    if changed.len() == 1 { "it" } else { "them" }
+                ),
+            ));
+        }
         let mut saved = self.clone();
         let Some(saved_source) = saved.originals.first_mut() else {
             return Err(io::Error::other("The run's record has no source original."));

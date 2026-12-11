@@ -184,3 +184,61 @@ fn a_library_read_in_part_after_the_plan_keeps_the_lines_and_notes_and_leaves_un
     assert_eq!(m.inbox(), INBOX);
     assert_eq!(load(&path, &m.library).unwrap().state, State::Undone);
 }
+
+/// The run up to its outcome: both notes made and linked, the destination written.
+fn up_to_the_outcome(m: &Making) -> (PathBuf, Record) {
+    let (path, mut record) = m.start();
+    m.make(&path, &mut record, 0);
+    m.make(&path, &mut record, 1);
+    crate::files::replace(&m.dest.file.path, m.dest.file.after.as_bytes()).unwrap();
+    (path, record)
+}
+
+/// Finding 6: a made note another program replaced after it was marked made, or a destination
+/// replaced after it was written, would leave their lines in no live file once the source is
+/// cut. The outcome is refused and names the file, the record stays as it was, so the source
+/// is not written; and the check the application makes just before the source write names it.
+#[test]
+fn a_receipt_whose_file_changed_since_the_run_wrote_it_keeps_the_source_whole() {
+    for changed in [0, 1] {
+        let m = Making::new();
+        let (path, mut record) = up_to_the_outcome(&m);
+        assert!(record.parts_receipts_changed().is_empty());
+        let file = if changed == 0 {
+            m.new[0].path.clone()
+        } else {
+            m.dest.file.path.clone()
+        };
+        std::fs::write(&file, "# Synced\n\nanother program's text\n").unwrap();
+        assert_eq!(record.parts_receipts_changed(), [file.clone()]);
+        let before = record.clone();
+        let err = record
+            .save_parts_outcome(&path, &m.library, &m.source.after, &[])
+            .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData, "{err}");
+        assert!(err.to_string().contains(&file.display().to_string()), "{err}");
+        assert_eq!(record, before);
+        assert_eq!(load(&path, &m.library).unwrap(), before);
+        // Gone counts as changed too.
+        std::fs::remove_file(&file).unwrap();
+        assert_eq!(record.parts_receipts_changed(), [file.clone()]);
+    }
+}
+
+/// Finding 6: a destination the run could not write is passed as failed and is not checked;
+/// once the outcome is saved, the check just before the source write still sees a change.
+#[test]
+fn a_failed_destination_is_not_a_receipt_and_the_check_runs_again_after_the_outcome() {
+    let m = Making::new();
+    let (path, mut record) = m.start();
+    m.make(&path, &mut record, 0);
+    m.make(&path, &mut record, 1);
+    // The destination was not written: it holds its original, and is a failure.
+    let failed = [m.dest.file.path.clone()];
+    record
+        .save_parts_outcome(&path, &m.library, &m.source.after, &failed)
+        .unwrap();
+    assert!(record.parts_receipts_changed().is_empty());
+    std::fs::write(&m.new[1].path, "# Garden\n\n- weeds\n").unwrap();
+    assert_eq!(record.parts_receipts_changed(), [m.new[1].path.clone()]);
+}
