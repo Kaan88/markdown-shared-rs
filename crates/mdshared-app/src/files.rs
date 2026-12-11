@@ -656,6 +656,48 @@ mod tests {
         _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Review of toolkit #369, finding 16: a file another program makes under the name at the
+    /// last instant, just before the way that puts ours there, whichever way that is (the
+    /// system's rename, or the hard link after a rename this system does not have), is not
+    /// replaced: the answer is `AlreadyExists` (or `Unsupported` where the file system has no
+    /// hard links), the other file keeps its bytes, and no temporary is left.
+    #[test]
+    fn create_new_does_not_replace_a_file_made_just_before_either_way() {
+        let ways: [fn(&Path, &Path) -> io::Result<()>; 2] = [
+            |temp, to| {
+                std::fs::write(to, "made by another program").unwrap();
+                publish_with(temp, to, native_rename, publish_by_link)
+            },
+            |temp, to| {
+                publish_with(
+                    temp,
+                    to,
+                    |_, _| Err(io::Error::from(io::ErrorKind::Unsupported)),
+                    |temp, to| {
+                        std::fs::write(to, "made by another program").unwrap();
+                        publish_by_link(temp, to)
+                    },
+                )
+            },
+        ];
+        for (i, way) in ways.into_iter().enumerate() {
+            let dir = scratch("last-race");
+            let path = dir.join("note.md");
+            WAYS.with(|ways| *ways.borrow_mut() = Some(Box::new(way)));
+            let err = create_new(&path, b"ours").unwrap_err();
+            assert!(
+                matches!(
+                    err.kind(),
+                    io::ErrorKind::AlreadyExists | io::ErrorKind::Unsupported
+                ),
+                "{i}: {err}"
+            );
+            assert_eq!(std::fs::read(&path).unwrap(), b"made by another program");
+            assert_eq!(names(&dir), vec!["note.md"], "{i}");
+            _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
     /// The hard link way refuses a taken name and leaves both files; given a free one it puts
     /// the file there and the temporary's name goes.
     #[test]
@@ -666,6 +708,14 @@ mod tests {
         let taken = dir.join("taken.md");
         std::fs::write(&taken, "theirs").unwrap();
         let err = publish_by_link(&temp, &taken).unwrap_err();
+        // A file system with no hard links says so, and nothing changed (review of toolkit
+        // #369, finding 16: this test assumed hard links).
+        if err.kind() == io::ErrorKind::Unsupported {
+            assert_eq!(std::fs::read(&taken).unwrap(), b"theirs");
+            assert_eq!(std::fs::read(&temp).unwrap(), b"ours");
+            _ = std::fs::remove_dir_all(&dir);
+            return;
+        }
         assert_eq!(err.kind(), io::ErrorKind::AlreadyExists, "{err}");
         assert_eq!(std::fs::read(&taken).unwrap(), b"theirs");
         assert_eq!(std::fs::read(&temp).unwrap(), b"ours");
