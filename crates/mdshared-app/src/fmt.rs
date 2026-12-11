@@ -56,6 +56,27 @@ pub fn duration(secs: u64) -> String {
     }
 }
 
+/// How long ago something happened, in the few characters a list has room for beside a name:
+/// `"now"` under a minute, then `"5 min"`, `"2 h"`, `"3 d"` (up to 30 days), `"4 mo"` (up to a
+/// year) and `"2 y"`. Each unit is rounded down, so the text never says more time has passed
+/// than has. A month is 30 days and a year 365, as a person counts them for this. The caller
+/// works out the seconds from its own clock; a moment in the future (a file stamped by a clock
+/// that runs ahead) is 0 seconds, `"now"`.
+pub fn age(secs: u64) -> String {
+    const MIN: u64 = 60;
+    const HOUR: u64 = 60 * MIN;
+    const DAY: u64 = 24 * HOUR;
+    match secs {
+        s if s < MIN => "now".to_string(),
+        s if s < HOUR => format!("{} min", s / MIN),
+        s if s < DAY => format!("{} h", s / HOUR),
+        s if s < 31 * DAY => format!("{} d", s / DAY),
+        // 31 to 364 days: 1 to 11 months, never "0 mo" and never "12 mo" for less than a year.
+        s if s < 365 * DAY => format!("{} mo", (s / DAY / 30).clamp(1, 11)),
+        s => format!("{} y", s / (365 * DAY)),
+    }
+}
+
 /// A moment as the fields of a calendar and a clock.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Civil {
@@ -237,6 +258,70 @@ mod tests {
             assert_eq!(duration(secs), text);
         }
         assert!(duration(u64::MAX).ends_with(":15"));
+    }
+
+    #[test]
+    fn an_age_is_the_largest_whole_unit_that_has_passed() {
+        const M: u64 = 60;
+        const H: u64 = 3600;
+        const D: u64 = 86_400;
+        for (secs, text) in [
+            (0, "now"),
+            (59, "now"),
+            (M, "1 min"),
+            (59 * M + 59, "59 min"),
+            (H, "1 h"),
+            (2 * H + 59 * M, "2 h"),
+            (D - 1, "23 h"),
+            (D, "1 d"),
+            (3 * D + 5 * H, "3 d"),
+            (30 * D + 23 * H, "30 d"),
+            (31 * D, "1 mo"),
+            (59 * D, "1 mo"),
+            (60 * D, "2 mo"),
+            (364 * D, "11 mo"),
+            (365 * D, "1 y"),
+            (3 * 365 * D + 100 * D, "3 y"),
+        ] {
+            assert_eq!(age(secs), text, "{secs} seconds");
+        }
+        assert!(age(u64::MAX).ends_with(" y"));
+    }
+
+    #[test]
+    fn an_age_never_goes_down_as_time_goes_on() {
+        // Against a second way of reading the text: the number of seconds it stands for at
+        // least. Over a sweep from seconds to years, a later moment never reads as less.
+        let floor = |text: &str| -> u64 {
+            if text == "now" {
+                return 0;
+            }
+            let (n, unit) = text.split_once(' ').expect("a number and a unit");
+            let n: u64 = n.parse().expect("a number");
+            n * match unit {
+                "min" => 60,
+                "h" => 3600,
+                "d" => 86_400,
+                "mo" => 30 * 86_400,
+                "y" => 365 * 86_400,
+                other => panic!("unit {other}"),
+            }
+        };
+        let mut secs = 0u64;
+        let mut last = 0;
+        let mut seed = 12_345u64;
+        while secs < 20 * 365 * 86_400 {
+            let shown = floor(&age(secs));
+            assert!(shown >= last, "{secs}: {} after {last}", age(secs));
+            assert!(
+                shown <= secs,
+                "{secs}: {} says more than has passed",
+                age(secs)
+            );
+            last = shown;
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            secs += 1 + (seed >> 33) % (secs / 50 + 60);
+        }
     }
 
     #[test]

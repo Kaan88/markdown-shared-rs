@@ -118,9 +118,67 @@ pub fn rows(library: &Library, folded: &HashSet<String>) -> Vec<Row> {
     rows
 }
 
+/// Where a note dropped between two rows of the tree goes in the manual sort ([`note_drop`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NoteDrop {
+    /// The row of the group whose file it goes into: its file is the group whose
+    /// `key_of(&group.file, &[])` is that row's key.
+    pub group: usize,
+    /// The heading path it goes under; empty for the group's own notes.
+    pub section: Vec<String>,
+    /// The line of the note it goes just above ([`super::move_note_before`],
+    /// [`super::add_note_before`]); `None` for the end of `section`'s own notes
+    /// ([`super::move_note`], [`super::move_note_in_group`], [`super::add_note_in_group`]).
+    pub before: Option<usize>,
+}
+
+/// Where a note dropped between row `at - 1` and row `at` of `rows` goes, `at` being the place a
+/// drag gives (`dnd::place::Place::Before(at)` in `mdshared-ui`; `rows.len()` is after the last
+/// row): just above the note on row `at`, in that note's section; or, when row `at` is a heading
+/// (or there is none), at the end of the place row `at - 1` belongs to: the section of the note
+/// on it, the section or group it is the heading of. `None` above the first group, and next to a
+/// row a name is being typed in. Pure: the rows hold all it needs.
+pub fn note_drop(rows: &[Row], at: usize) -> Option<NoteDrop> {
+    let prev = at.checked_sub(1)?;
+    if rows.get(prev)?.kind == Kind::Editing
+        || rows.get(at).is_some_and(|r| r.kind == Kind::Editing)
+    {
+        return None;
+    }
+    let (row, before) = match rows.get(at) {
+        Some(Row {
+            kind: Kind::Note { line, .. },
+            ..
+        }) => (at, Some(*line)),
+        _ => (prev, None),
+    };
+    let (place, section) = match rows[row].kind {
+        Kind::Note { .. } => {
+            let depth = rows[row].depth;
+            let head = (0..row).rev().find(|&i| rows[i].depth < depth)?;
+            (head, rows[head].section.clone())
+        }
+        _ => (row, rows[row].section.clone()),
+    };
+    let group = (0..=place).rev().find(|&i| rows[i].kind == Kind::Group)?;
+    Some(NoteDrop {
+        group,
+        section,
+        before,
+    })
+}
+
+/// The group a group dropped between row `at - 1` and row `at` of `rows` goes just above, as the
+/// index of its row; `None` for after the last group. A drop among a group's sections and notes
+/// goes after that group, above the next. For [`super::order::Order::move_group`], with the
+/// file of the group on that row.
+pub fn group_drop(rows: &[Row], at: usize) -> Option<usize> {
+    (at..rows.len()).find(|&i| rows[i].kind == Kind::Group)
+}
+
 /// A path with its `.` and `..` folded away, by its text alone: a note linked as
 /// `../notes/a.md` from the library folder and the tab that opened `notes/a.md` are one file.
-fn lexical(path: &Path) -> PathBuf {
+pub(super) fn lexical(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for part in path.components() {
         match part {
@@ -505,5 +563,132 @@ mod tests {
             Some("511 of 583 groups shown")
         );
         assert_eq!(omitted_label(3, 3, 0), None, "nothing left out, no row");
+    }
+
+    /// Two groups parsed from text, so every note has its real line.
+    fn written() -> Library {
+        let personal = "# Personal\n\n- [Inbox](a.md)\n- [Later](b.md)\n\n## Money\n\n- [Taxes](c.md)\n\n### 2026\n\n- [This year](d.md)\n\n## Trips\n";
+        let work = "# Work\n\n- [Plan](e.md)\n";
+        let group = |file: &str, text: &str| {
+            let parsed = super::super::parse(text, Path::new("D:/lib"));
+            Group {
+                name: parsed.name.unwrap_or_default(),
+                home: None,
+                file: PathBuf::from(file),
+                stamp: crate::files::FileStamp::Missing,
+                sections: parsed.sections,
+                entries: parsed.entries,
+            }
+        };
+        Library {
+            dir: PathBuf::from("D:/lib"),
+            groups: vec![
+                group("D:/lib/personal.md", personal),
+                group("D:/lib/work.md", work),
+            ],
+            omitted: 0,
+        }
+    }
+
+    fn drop_at(group: usize, section: &[&str], before: Option<usize>) -> Option<NoteDrop> {
+        Some(NoteDrop {
+            group,
+            section: section.iter().map(|s| (*s).to_string()).collect(),
+            before,
+        })
+    }
+
+    #[test]
+    fn a_note_dropped_between_rows_goes_above_the_next_note_or_at_the_end_of_the_place_above() {
+        let rows = rows(&written(), &HashSet::new());
+        let shown: Vec<&str> = rows.iter().map(|r| r.label.as_str()).collect();
+        assert_eq!(
+            shown,
+            [
+                "Personal",
+                "Inbox",
+                "Later",
+                "Money",
+                "Taxes",
+                "2026",
+                "This year",
+                "Trips",
+                "Work",
+                "Plan"
+            ]
+        );
+        assert_eq!(
+            note_drop(&rows, 0),
+            None,
+            "above the first group is no place"
+        );
+        assert_eq!(note_drop(&rows, 1), drop_at(0, &[], Some(3)), "above Inbox");
+        assert_eq!(note_drop(&rows, 2), drop_at(0, &[], Some(4)), "above Later");
+        assert_eq!(
+            note_drop(&rows, 3),
+            drop_at(0, &[], None),
+            "above the Money heading: the end of the group's own notes"
+        );
+        assert_eq!(note_drop(&rows, 4), drop_at(0, &["Money"], Some(8)));
+        assert_eq!(note_drop(&rows, 5), drop_at(0, &["Money"], None));
+        assert_eq!(
+            note_drop(&rows, 6),
+            drop_at(0, &["Money", "2026"], Some(12))
+        );
+        assert_eq!(note_drop(&rows, 7), drop_at(0, &["Money", "2026"], None));
+        assert_eq!(
+            note_drop(&rows, 8),
+            drop_at(0, &["Trips"], None),
+            "under an empty section's heading: into it"
+        );
+        assert_eq!(
+            note_drop(&rows, 9),
+            drop_at(8, &[], Some(3)),
+            "above Plan, in Work"
+        );
+        assert_eq!(
+            note_drop(&rows, 10),
+            drop_at(8, &[], None),
+            "after the last row"
+        );
+        assert_eq!(note_drop(&rows, 11), None, "past the rows");
+        assert_eq!(note_drop(&[], 0), None);
+        assert_eq!(note_drop(&[], 3), None);
+    }
+
+    #[test]
+    fn a_note_dropped_next_to_a_row_being_named_goes_nowhere() {
+        let mut rows = rows(&written(), &HashSet::new());
+        rows.insert(
+            3,
+            Row {
+                kind: Kind::Editing,
+                label: String::new(),
+                depth: 1,
+                key: String::new(),
+                section: Vec::new(),
+                home: None,
+            },
+        );
+        assert_eq!(note_drop(&rows, 3), None);
+        assert_eq!(note_drop(&rows, 4), None);
+        assert_eq!(note_drop(&rows, 2), drop_at(0, &[], Some(4)));
+    }
+
+    #[test]
+    fn a_group_dropped_between_rows_goes_above_the_next_group() {
+        let rows = rows(&written(), &HashSet::new());
+        assert_eq!(group_drop(&rows, 0), Some(0));
+        for inside in 1..=8 {
+            assert_eq!(group_drop(&rows, inside), Some(8), "row {inside}");
+        }
+        assert_eq!(
+            group_drop(&rows, 9),
+            None,
+            "among the last group's notes: the end"
+        );
+        assert_eq!(group_drop(&rows, 10), None);
+        assert_eq!(group_drop(&rows, 99), None);
+        assert_eq!(group_drop(&[], 0), None);
     }
 }

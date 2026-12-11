@@ -32,9 +32,20 @@
 //! one, so it stays off the launch path by being called when the library is first shown.
 //!
 //! [`tree`] is the library as a pane lists it: its rows, the fold keys, and which note a path is.
+//! [`order`] is the order it is listed in (a sort, or the order the owner dragged it into) and
+//! [`times`] the times of its notes that the sorts go by and a pane writes beside a note.
 
+pub mod order;
 pub mod put;
+pub mod times;
 pub mod tree;
+
+pub use order::{add_note_before, move_note_before};
+
+#[cfg(test)]
+mod compat_tests;
+#[cfg(test)]
+mod old_reader;
 
 use crate::files::{self, FileStamp};
 use std::path::{Path, PathBuf};
