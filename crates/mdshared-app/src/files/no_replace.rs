@@ -34,10 +34,6 @@ fn unsupported() -> io::Error {
 #[cfg(windows)]
 pub(super) fn rename(from: &Path, to: &Path) -> io::Result<()> {
     use std::os::windows::ffi::OsStrExt;
-    use windows_sys::Win32::Foundation::{
-        ERROR_FILENAME_EXCED_RANGE, ERROR_INVALID_FUNCTION, ERROR_INVALID_PARAMETER,
-        ERROR_NOT_SUPPORTED,
-    };
     use windows_sys::Win32::Storage::FileSystem::{MOVEFILE_WRITE_THROUGH, MoveFileExW};
     let wide = |path: &Path| -> io::Result<Vec<u16>> {
         let mut units: Vec<u16> = verbatim(path).as_os_str().encode_wide().collect();
@@ -57,15 +53,58 @@ pub(super) fn rename(from: &Path, to: &Path) -> io::Result<()> {
     if moved != 0 {
         return Ok(());
     }
-    let error = io::Error::last_os_error();
-    let code = error.raw_os_error().and_then(|c| u32::try_from(c).ok());
-    match code {
-        Some(
-            ERROR_INVALID_FUNCTION
-            | ERROR_INVALID_PARAMETER
-            | ERROR_NOT_SUPPORTED
-            | ERROR_FILENAME_EXCED_RANGE,
-        ) => Err(unsupported()),
+    answer(io::Error::last_os_error())
+}
+
+/// Whether the system's error `code` says that this system or this file system has no rename
+/// that refuses a taken name, and nothing else (review of toolkit #369, finding 2): every other
+/// error, a bad parameter or a path too long among them, is a real failure and is given as
+/// it came, not hidden behind the next way.
+///
+/// - Windows: `ERROR_INVALID_FUNCTION` and `ERROR_NOT_SUPPORTED`, what a file system or a
+///   share that cannot do the move says.
+/// - Linux: `EINVAL` (the documented answer of `renameat2` for a flag the file system does not
+///   take; for a file's rename its other causes, a folder moved into itself, cannot be),
+///   `ENOSYS` (a kernel before 3.15) and `EOPNOTSUPP`.
+/// - macOS: `ENOTSUP` (the documented answer of `renamex_np` for a flag the file system does
+///   not take) and `ENOSYS`; not `EINVAL`.
+#[cfg(any(
+    windows,
+    all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ),
+    target_os = "macos"
+))]
+fn not_supported(code: i32) -> bool {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::{ERROR_INVALID_FUNCTION, ERROR_NOT_SUPPORTED};
+        u32::try_from(code).is_ok_and(|c| c == ERROR_INVALID_FUNCTION || c == ERROR_NOT_SUPPORTED)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        matches!(code, libc::EINVAL | libc::ENOSYS | libc::EOPNOTSUPP)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        matches!(code, libc::ENOTSUP | libc::ENOSYS)
+    }
+}
+
+/// The answer of [`rename`] for the system's error: [`unsupported`] when it says there is no
+/// such rename here ([`not_supported`]), the error as it came otherwise.
+#[cfg(any(
+    windows,
+    all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ),
+    target_os = "macos"
+))]
+fn answer(error: io::Error) -> io::Result<()> {
+    match error.raw_os_error() {
+        Some(code) if not_supported(code) => Err(unsupported()),
         _ => Err(error),
     }
 }
@@ -150,11 +189,7 @@ pub(super) fn rename(from: &Path, to: &Path) -> io::Result<()> {
     if done == 0 {
         return Ok(());
     }
-    let error = io::Error::last_os_error();
-    match error.raw_os_error() {
-        Some(libc::EINVAL | libc::ENOSYS | libc::EOPNOTSUPP) => Err(unsupported()),
-        _ => Err(error),
-    }
+    answer(io::Error::last_os_error())
 }
 
 /// [`rename`] on macOS: `renamex_np(RENAME_EXCL)`.
@@ -167,11 +202,7 @@ pub(super) fn rename(from: &Path, to: &Path) -> io::Result<()> {
     if done == 0 {
         return Ok(());
     }
-    let error = io::Error::last_os_error();
-    match error.raw_os_error() {
-        Some(libc::EINVAL | libc::ENOTSUP | libc::ENOSYS) => Err(unsupported()),
-        _ => Err(error),
-    }
+    answer(io::Error::last_os_error())
 }
 
 /// [`rename`] elsewhere: none, so the caller tries a hard link.
@@ -226,6 +257,55 @@ mod tests {
         assert_eq!(std::fs::read(&free).unwrap(), b"new");
         assert!(!from.exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Review of toolkit #369, finding 2: only the system's "not supported here" answers make
+    /// the rename unsupported; a bad parameter, a path too long, a refused permission are
+    /// failures of their own and are given as they came.
+    #[cfg(any(
+        windows,
+        all(
+            target_os = "linux",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ),
+        target_os = "macos"
+    ))]
+    #[test]
+    fn only_a_not_supported_answer_falls_back_to_the_next_way() {
+        let kind = |code: i32| match answer(io::Error::from_raw_os_error(code)) {
+            Err(e) => e.kind(),
+            Ok(()) => panic!("an error is not a rename"),
+        };
+        #[cfg(windows)]
+        {
+            // ERROR_INVALID_FUNCTION, ERROR_NOT_SUPPORTED.
+            for code in [1, 50] {
+                assert_eq!(kind(code), io::ErrorKind::Unsupported, "{code}");
+            }
+            // ERROR_ACCESS_DENIED, ERROR_INVALID_PARAMETER, ERROR_FILENAME_EXCED_RANGE,
+            // ERROR_SHARING_VIOLATION.
+            for code in [5, 87, 206, 32] {
+                assert_ne!(kind(code), io::ErrorKind::Unsupported, "{code}");
+            }
+        }
+        #[cfg(target_os = "linux")]
+        {
+            for code in [libc::EINVAL, libc::ENOSYS, libc::EOPNOTSUPP] {
+                assert_eq!(kind(code), io::ErrorKind::Unsupported, "{code}");
+            }
+            for code in [libc::EACCES, libc::EPERM, libc::ENAMETOOLONG, libc::EIO] {
+                assert_ne!(kind(code), io::ErrorKind::Unsupported, "{code}");
+            }
+        }
+        #[cfg(target_os = "macos")]
+        {
+            for code in [libc::ENOTSUP, libc::ENOSYS] {
+                assert_eq!(kind(code), io::ErrorKind::Unsupported, "{code}");
+            }
+            for code in [libc::EINVAL, libc::EACCES, libc::EPERM, libc::ENAMETOOLONG] {
+                assert_ne!(kind(code), io::ErrorKind::Unsupported, "{code}");
+            }
+        }
     }
 
     /// Windows: a path past 260 characters is given in its `\\?\` form, and one that cannot be
