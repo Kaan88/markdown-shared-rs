@@ -468,8 +468,20 @@ pub(super) fn plan_made(record: &Record, library: &Path, plan: &mut UndoPlan) {
     // not this one's (review of mdedit #51, finding 4).
     let later = super::claimed_later(record, library);
     plan.later_unread = later.unread.clone();
+    let confirmed = lines_confirmed(record);
     let mut removals = Vec::new();
     for note in made {
+        // A line the record cannot show the gate added is not the run's to take out.
+        let unconfirmed;
+        let note = if confirmed || note.line.is_empty() {
+            note
+        } else {
+            unconfirmed = NoteRec {
+                line: String::new(),
+                ..note.clone()
+            };
+            &unconfirmed
+        };
         if later.claims(&note.path) {
             plan.later.push(note.path.clone());
             // The note is the later run's; this run's own line beside its line is not
@@ -526,6 +538,27 @@ pub(super) fn plan_made(record: &Record, library: &Path, plan: &mut UndoPlan) {
     if !removals.is_empty() {
         plan.links.push((record.group.file.clone(), removals));
     }
+}
+
+/// Whether the link lines `record` keeps for its made notes are lines the run added, as far as
+/// the record can show (review of toolkit #371, finding 4). The record keeps each planned line
+/// from its start, and the same field holds it once the gate has added it
+/// ([`Record::link_made_notes`]), so a run that died, or whose record could not be written,
+/// between marking a note made and that add leaves a record that names a line nobody wrote; an
+/// identical line of the owner's would then be taken out by undo, and the note with it. The
+/// lines are the run's once its outcome is saved ([`Record::save_parts_outcome`], called only
+/// after the lines are added or forgotten), or when the record keeps what the gate's add did
+/// to the library file ([`super::Added`], kept only when the file holds exactly that add).
+/// Before either, undo takes out no line of a made note, and a note a line lists stays.
+fn lines_confirmed(record: &Record) -> bool {
+    record
+        .originals
+        .first()
+        .is_some_and(|source| !source.written.is_empty())
+        || record
+            .added
+            .iter()
+            .any(|added| same_path(&added.file, &record.group.file))
 }
 
 /// What undo needs for the notes a run of parts made: the application's gate for the library

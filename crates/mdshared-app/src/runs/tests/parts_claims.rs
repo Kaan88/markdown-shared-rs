@@ -188,3 +188,64 @@ fn a_destination_is_judged_on_one_read_against_what_the_run_wrote() {
             .is_empty()
     );
 }
+
+/// Finding 4: the run made and marked `rust.md` and died before its own add of the line (or
+/// the record could not be written before the gate was asked), so no line of the run's is in
+/// the library; the owner then listed the note with a line that reads as the run's would.
+/// The record names that line, but cannot show the gate added it: undo leaves it, and the note
+/// it lists.
+#[test]
+fn a_planned_line_the_gate_never_added_is_not_taken_out() {
+    let m = Making::new();
+    let (path, mut record) = m.start();
+    let note = &m.new[0];
+    crate::files::create_new(&note.path, note.text.as_bytes()).unwrap();
+    record
+        .mark_note_made(&path, &m.library, &note.path)
+        .unwrap();
+    // The run dies here. The owner lists the note by hand, as the run would have.
+    let owners = with_links_added(
+        &m.inbox(),
+        &[Link {
+            path: note.path.clone(),
+            title: link_parts(&note.line).0,
+            sections: note.sections.clone(),
+            line: note.line.clone(),
+        }],
+    );
+    std::fs::write(&m.inbox, &owners).unwrap();
+    let record = load(&path, &m.library).unwrap();
+    assert_eq!(record.notes[1].line, note.line, "the record names the line");
+    let plan = prepare(&record, &m.library);
+    assert!(plan.links.is_empty(), "{plan:?}");
+    assert_eq!(plan.held, std::slice::from_ref(&note.path), "{plan:?}");
+    let report = m.undo(&path);
+    assert!(report.refusal.is_none(), "{report:?}");
+    assert_eq!(report.removed_links, 0, "{report:?}");
+    assert_eq!(m.inbox(), owners, "the owner's line stays");
+    assert_eq!(std::fs::read_to_string(&note.path).unwrap(), note.text);
+}
+
+/// Finding 4: the run added its lines through `link_made_notes`, which kept what the add did,
+/// and died before its outcome. Those lines are the run's: undo takes them out, and the notes.
+#[test]
+fn a_run_that_died_after_its_own_add_takes_the_line_it_added() {
+    let m = Making::new();
+    let (path, mut record) = m.start();
+    for note in &m.new {
+        crate::files::create_new(&note.path, note.text.as_bytes()).unwrap();
+        record
+            .mark_note_made(&path, &m.library, &note.path)
+            .unwrap();
+    }
+    record
+        .link_made_notes(&path, &m.library, &mut TestGate::new())
+        .unwrap();
+    assert_eq!(record.added.len(), 1, "{record:?}");
+    // The run dies here, before its outcome.
+    let report = m.undo(&path);
+    assert!(report.refusal.is_none(), "{report:?}");
+    assert_eq!(report.removed_links, 2, "{report:?}");
+    assert_eq!(report.removed_notes.len(), 2, "{report:?}");
+    assert_eq!(m.inbox(), super::parts_new::INBOX);
+}
