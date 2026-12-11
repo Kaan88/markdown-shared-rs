@@ -760,3 +760,96 @@ fn the_blank_line_variants_take_any_text() {
         "{variants:?}"
     );
 }
+
+/// Finding 13: two runs of links in one second wrote records alike to the byte, the second
+/// after the owner took the first one's line out, putting it back. Neither record
+/// can be told to be the one undone, so the other counts as a later run: undo of the first
+/// leaves the line. Once the first is undone (its record no longer alike), undo of the second
+/// takes it.
+#[test]
+fn of_records_alike_to_the_byte_none_is_ordered_by_its_number() {
+    let dir = scratch("review371-alike");
+    let library = dir.join("library");
+    let group = library.join("food.md");
+    write_file(&group, "# Food\n");
+    let pasta = dir.join("pasta.md");
+    write_file(&pasta, "# Pasta\n");
+    let links = links_of(&library, &[(&pasta, "Pasta", &[])]);
+    let before = read(&group);
+    let with_line = with_links_added(&before, &links);
+    let g = Group {
+        name: "Food".to_string(),
+        file: group.clone(),
+        created: false,
+        home: library.clone(),
+    };
+    std::fs::write(&group, &with_line).unwrap();
+    let (first, record) = links_record(&library, "", g, &links, &before).unwrap();
+    std::fs::write(&group, &before).unwrap();
+    std::fs::write(&group, &with_line).unwrap();
+    // The second run's record, alike to the byte, in the same second: the next name.
+    let second = record.create(&library).unwrap();
+    let again = load(&second, &library).unwrap();
+    assert_eq!(text_of(&first), text_of(&second), "alike to the byte");
+    let plan = prepare(&record, &library);
+    assert!(plan.links.is_empty(), "{plan:?}");
+    let report = undo(&first, &record, &library, &mut TestGate::new());
+    assert!(report.refusal.is_none(), "{report:?}");
+    assert_eq!(read(&group), with_line, "the line stays");
+    let report = undo(&second, &again, &library, &mut TestGate::new());
+    assert!(report.refusal.is_none(), "{report:?}");
+    assert_eq!(report.removed_links, 1, "{report:?}");
+    assert_eq!(read(&group), before);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Finding 13: an entry of the runs folder that cannot be read may be a later record: the
+/// folder counts as a record that cannot be read, and everything the run made stays.
+#[test]
+fn a_runs_folder_entry_that_cannot_be_read_claims_everything() {
+    let m = Making::new();
+    let earlier = m.complete();
+    let record = load(&earlier, &m.library).unwrap();
+    let runs = m.library.join(RUNS_DIR);
+    let entries: Vec<io::Result<PathBuf>> = vec![
+        Ok(earlier.clone()),
+        Err(io::Error::other(
+            "the folder's next entry could not be read",
+        )),
+    ];
+    let later = claimed_later_from(&record, &m.library, entries);
+    assert_eq!(later.unread, std::slice::from_ref(&runs));
+    assert!(later.claims(&m.new[0].path));
+    let whole = claimed_later_from(&record, &m.library, vec![Ok(earlier.clone())]);
+    assert!(whole.is_empty(), "{whole:?}");
+}
+
+/// Finding 13 (and 4): the record cannot be written for `link_made_notes`'s first write, the
+/// one that stops it claiming the lines before the gate is asked. That is the error, the gate
+/// is not asked, no line is added, and the record on disk is the one in memory. Its undo takes
+/// out no line (none was added, and the record cannot show one was) and removes the notes,
+/// which nothing lists.
+#[test]
+fn link_made_notes_whose_first_record_write_fails_asks_no_gate() {
+    let m = Making::new();
+    let (path, mut record) = m.start();
+    for note in &m.new {
+        crate::files::create_new(&note.path, note.text.as_bytes()).unwrap();
+        record
+            .mark_note_made(&path, &m.library, &note.path)
+            .unwrap();
+    }
+    let mut gate = TestGate::new();
+    let refused = crate::settings::refused::writes_to(&path);
+    let linked = record.link_made_notes(&path, &m.library, &mut gate);
+    drop(refused);
+    assert!(linked.is_err());
+    assert!(gate.added.is_empty(), "{:?}", gate.added);
+    assert_eq!(m.inbox(), super::parts_new::INBOX);
+    assert_eq!(load(&path, &m.library).unwrap(), record);
+    let report = m.undo(&path);
+    assert!(report.refusal.is_none(), "{report:?}");
+    assert_eq!(report.removed_links, 0, "{report:?}");
+    assert_eq!(report.removed_notes.len(), 2, "{report:?}");
+    assert_eq!(m.inbox(), super::parts_new::INBOX);
+}

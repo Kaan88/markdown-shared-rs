@@ -4622,11 +4622,38 @@ impl Later {
 /// that cannot be listed counts as one such record.
 fn claimed_later(record: &Record, library: &Path) -> Later {
     let runs = library.join(RUNS_DIR);
+    match std::fs::read_dir(&runs) {
+        Ok(entries) => claimed_later_from(record, library, entries.map(|e| e.map(|e| e.path()))),
+        Err(_) => Later {
+            unread: vec![runs],
+            ..Later::default()
+        },
+    }
+}
+
+/// [`claimed_later`] from the runs folder's entries as read. An entry that cannot be read may
+/// be a later record: the runs folder then counts as one that cannot be read (review of toolkit
+/// #371, finding 13). Of two or more records that read as `record` (a run's record copied, or
+/// two runs whose records are alike to the byte), none can be told to be the one undone, so its
+/// number orders nothing, and the others count as later runs.
+fn claimed_later_from(
+    record: &Record,
+    library: &Path,
+    entries: impl IntoIterator<Item = io::Result<PathBuf>>,
+) -> Later {
+    let runs = library.join(RUNS_DIR);
     let mut later = Later::default();
-    let Ok(entries) = std::fs::read_dir(&runs) else {
-        later.unread.push(runs);
-        return later;
-    };
+    let mut paths: Vec<PathBuf> = Vec::new();
+    for entry in entries {
+        match entry {
+            Ok(path) => paths.push(path),
+            Err(_) => {
+                if !later.unread.iter().any(|p| same_path(p, &runs)) {
+                    later.unread.push(runs.clone());
+                }
+            }
+        }
+    }
     let mine = record.started_secs;
     let stem = stamp(mine, record.kind);
     // The numbers the runs folder holds for `record`'s second and kind, to find a gap below
@@ -4634,7 +4661,7 @@ fn claimed_later(record: &Record, library: &Path) -> Later {
     let mut numbers: Vec<u32> = Vec::new();
     // The record files named in `record`'s second or after, that may claim a name.
     let mut named: Vec<(PathBuf, u64)> = Vec::new();
-    for path in entries.filter_map(|e| e.ok()).map(|e| e.path()) {
+    for path in paths {
         if let Some(n) = path
             .file_name()
             .and_then(|n| n.to_str())
@@ -4670,12 +4697,16 @@ fn claimed_later(record: &Record, library: &Path) -> Later {
             (path, secs, other)
         })
         .collect();
+    let alike = read
+        .iter()
+        .filter(|(_, _, other)| other.as_ref().is_ok_and(is_own))
+        .count();
     let own = read
         .iter()
         .position(|(_, _, other)| other.as_ref().is_ok_and(is_own));
     let own = own.map(|i| read.remove(i));
     let own_number = own
-        .filter(|(_, secs, _)| *secs == mine)
+        .filter(|(_, secs, _)| *secs == mine && alike == 1)
         .and_then(|(path, _, _)| number_in_name(&path, record.kind));
     for (path, secs, other) in read {
         let other = match other {
