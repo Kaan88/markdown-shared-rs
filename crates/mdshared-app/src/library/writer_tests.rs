@@ -1,5 +1,6 @@
-//! The library file writers' promises about the text they leave alone: each untouched line keeps
-//! its own line ending and the file keeps its final-newline state (review of mdedit #53, F8).
+//! The library file writers' promises from the review of mdedit #53: each untouched line keeps its
+//! own line ending and an unended last line stays so (F8); a section is found by the heading
+//! written as the path names it, not by the first one that matches in another case (F6).
 
 use super::*;
 
@@ -141,5 +142,44 @@ fn a_file_that_ends_in_a_line_ending_still_does_and_an_empty_one_takes_one() {
     assert_eq!(
         add_note("\n", &[], "One", Path::new("one.md")),
         "\n- [One](one.md)\n"
+    );
+}
+
+/// Two sections whose names differ only in case: two sections to the reader, so two to a writer.
+const CASES: &str = "# Notes\n\n## Money\n\n- [a](a.md)\n\n## money\n\n- [b](b.md)\n";
+
+#[test]
+fn a_section_is_found_by_the_heading_written_as_its_path_names_it_before_one_in_another_case() {
+    let read = parse(CASES, Path::new("/lib"));
+    assert_eq!(read.sections, [at(&["Money"]), at(&["money"])]);
+    let lower = at(&["money"]);
+    let n = Path::new("n.md");
+    // The end of `## money`'s own notes, after `b`: not after `a`, under `## Money`.
+    let expected = "# Notes\n\n## Money\n\n- [a](a.md)\n\n## money\n\n- [b](b.md)\n- [N](n.md)\n";
+    assert_eq!(add_note(CASES, &lower, "N", n), expected);
+    assert_eq!(add_note_in_group(CASES, &lower, "N", n), expected);
+    let moved = move_note(CASES, 5, &lower).unwrap();
+    assert_eq!(
+        moved,
+        "# Notes\n\n## Money\n\n\n## money\n\n- [b](b.md)\n- [a](a.md)\n"
+    );
+    let entry = parse(&moved, Path::new("/lib"))
+        .entries
+        .into_iter()
+        .find(|e| e.title == "a")
+        .unwrap();
+    assert_eq!(entry.sections, lower, "and reads back in that section");
+    assert_eq!(section_line(CASES, &lower), Some(7));
+    assert_eq!(section_line(CASES, &at(&["Money"])), Some(3));
+    assert_eq!(
+        add_section(CASES, &lower, "Sub").unwrap(),
+        "# Notes\n\n## Money\n\n- [a](a.md)\n\n## money\n\n- [b](b.md)\n\n### Sub\n"
+    );
+
+    // A path written in no case but another still finds its heading, as before.
+    assert_eq!(section_line(CASES, &at(&["MONEY"])), Some(3));
+    assert_eq!(
+        add_note("# Notes\n\n## Money\n", &lower, "N", n),
+        "# Notes\n\n## Money\n- [N](n.md)\n"
     );
 }

@@ -949,7 +949,23 @@ fn after_notes(rows: &[Row], start: usize) -> usize {
 /// The line of the heading `want` names, with the level it is written at: the headings are
 /// followed as a path, so `["Money", "2026"]` finds `### 2026` inside `## Money` and not a
 /// `### 2026` under another section.
+///
+/// The heading written exactly as the path names it comes first, so a file with `## Money` and
+/// `## money` (two sections to the reader, [`parse`]) has each found as its own, and a note
+/// dropped at the end of the second goes there and not under the first (review of mdedit #53,
+/// F6). Only when no heading is written exactly so is the path matched in any ASCII case, as it
+/// always was, so a caller that spells a heading in another case still finds it.
 fn heading_line<S: AsRef<str>>(lines: &[S], want: &[String]) -> Option<(usize, usize)> {
+    heading_line_by(lines, want, |t, w| t == w)
+        .or_else(|| heading_line_by(lines, want, |t, w| t.eq_ignore_ascii_case(w)))
+}
+
+/// [`heading_line`] with the comparison of one heading's text with one name of the path given.
+fn heading_line_by<S: AsRef<str>>(
+    lines: &[S],
+    want: &[String],
+    same: impl Fn(&str, &str) -> bool,
+) -> Option<(usize, usize)> {
     let mut open: Vec<(usize, String)> = Vec::new();
     let mut fence: Option<String> = None;
     for (i, line) in lines.iter().enumerate() {
@@ -979,12 +995,7 @@ fn heading_line<S: AsRef<str>>(lines: &[S], want: &[String]) -> Option<(usize, u
             open.pop();
         }
         open.push((level, text.to_string()));
-        if open.len() == want.len()
-            && open
-                .iter()
-                .zip(want)
-                .all(|((_, t), w)| t.eq_ignore_ascii_case(w.trim()))
-        {
+        if open.len() == want.len() && open.iter().zip(want).all(|((_, t), w)| same(t, w.trim())) {
             return Some((i, level));
         }
     }
