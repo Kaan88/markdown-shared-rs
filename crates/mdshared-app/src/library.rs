@@ -46,6 +46,8 @@ pub use order::{add_note_before, move_note_before};
 mod compat_tests;
 #[cfg(test)]
 mod old_reader;
+#[cfg(test)]
+mod writer_tests;
 
 use crate::files::{self, FileStamp};
 use std::path::{Path, PathBuf};
@@ -648,19 +650,102 @@ fn note_parts(line: &str) -> Option<NoteLine> {
     })
 }
 
-/// A library file's text as its lines, each read once, and the line ending to write it back
-/// with.
+/// One line of a library file: its text, and the line ending it was read with. A line a writer
+/// rewrites keeps the ending it had, and so the lines a writer leaves alone are written back
+/// exactly as they were read, whatever mix of endings the file has (review of mdedit #53, F8).
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Line {
+    text: String,
+    end: End,
+}
+
+/// How a [`Line`] ends.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum End {
+    /// The ending it was read with, `\r\n` or `\n`.
+    Own(&'static str),
+    /// It was the file's last line and had no ending: it has none while it stays last, and takes
+    /// the file's ending when a line comes after it.
+    Unended,
+    /// A writer wrote it: it takes the file's ending ([`Text::eol`]), even as the last line, as
+    /// a line added to a file always has.
+    New,
+}
+
+impl From<String> for Line {
+    fn from(text: String) -> Line {
+        Line {
+            text,
+            end: End::New,
+        }
+    }
+}
+
+impl From<&str> for Line {
+    fn from(text: &str) -> Line {
+        Line::from(text.to_string())
+    }
+}
+
+impl std::ops::Deref for Line {
+    type Target = str;
+    fn deref(&self) -> &str {
+        &self.text
+    }
+}
+
+impl AsRef<str> for Line {
+    fn as_ref(&self) -> &str {
+        &self.text
+    }
+}
+
+impl PartialEq<String> for Line {
+    fn eq(&self, other: &String) -> bool {
+        self.text == *other
+    }
+}
+
+/// The lines of `text` as `str::lines` splits them, each with the ending it had.
+fn split_lines(text: &str) -> Vec<Line> {
+    text.split_inclusive('\n')
+        .map(|piece| match piece.strip_suffix('\n') {
+            Some(rest) => match rest.strip_suffix('\r') {
+                Some(rest) => Line {
+                    text: rest.to_string(),
+                    end: End::Own("\r\n"),
+                },
+                None => Line {
+                    text: rest.to_string(),
+                    end: End::Own("\n"),
+                },
+            },
+            None => Line {
+                text: piece.to_string(),
+                end: End::Unended,
+            },
+        })
+        .collect()
+}
+
+/// A library file's text as its lines, each read once with its own line ending, the line ending
+/// a new line is written with, and whether the file ends in one.
 struct Text {
-    lines: Vec<String>,
+    lines: Vec<Line>,
     rows: Vec<Row>,
+    /// The ending of a line a writer adds: CRLF when any line of the file has it, as before.
     eol: &'static str,
+    /// The file's last line ends in a line ending; an empty file counts as one that does.
+    ended: bool,
 }
 
 impl Text {
     fn new(text: &str) -> Text {
+        let lines = split_lines(text);
         let mut rows = Vec::new();
         let mut fence: Option<String> = None;
-        for line in text.lines() {
+        for line in &lines {
+            let line = line.text.as_str();
             if let Some(marker) = fence_marker(line) {
                 fence = match &fence {
                     Some(open) if closes(&marker, open) => None,
@@ -682,17 +767,27 @@ impl Text {
             }
         }
         Text {
-            lines: text.lines().map(str::to_string).collect(),
+            lines,
             rows,
             eol: if text.contains("\r\n") { "\r\n" } else { "\n" },
+            ended: text.is_empty() || text.ends_with('\n'),
         }
     }
 
-    /// The whole file again, with the line ending it came with.
+    /// The whole file again: each line with the ending it was read with and a new one with the
+    /// file's ([`End`]). A file that had no ending after its last line still has none when its
+    /// last line is one a writer did not write (the old last line, or another untouched line
+    /// once that one was taken away); a line a writer added last is ended, as it always was.
     fn into_text(self) -> String {
-        let mut out = self.lines.join(self.eol);
-        if !out.is_empty() {
-            out.push_str(self.eol);
+        let mut out = String::new();
+        let last = self.lines.len().saturating_sub(1);
+        for (i, line) in self.lines.iter().enumerate() {
+            out.push_str(&line.text);
+            out.push_str(match line.end {
+                End::Own(_) | End::Unended if i == last && !self.ended => "",
+                End::Own(end) => end,
+                End::Unended | End::New => self.eol,
+            });
         }
         out
     }
@@ -731,7 +826,7 @@ impl Text {
         match found {
             Some((start, _)) => {
                 let at = after_notes(&self.rows, start);
-                self.lines.insert(at, line.to_string());
+                self.lines.insert(at, line.into());
             }
             None if !want.is_empty() => {
                 // The part of the path that is there already; the rest is written under it, and
@@ -750,21 +845,21 @@ impl Text {
                 };
                 for name in &want[from..] {
                     level += 1;
-                    self.lines.insert(at, String::new());
+                    self.lines.insert(at, Line::from(""));
                     self.lines
-                        .insert(at + 1, format!("{} {name}", "#".repeat(level)));
+                        .insert(at + 1, format!("{} {name}", "#".repeat(level)).into());
                     at += 2;
                 }
-                self.lines.insert(at, String::new());
-                self.lines.insert(at + 1, line.to_string());
+                self.lines.insert(at, Line::from(""));
+                self.lines.insert(at + 1, line.into());
             }
             None => {
                 if self.lines.last().is_some_and(|l| !l.trim().is_empty())
                     && self.lines.last().is_some_and(|l| note_line(l).is_none())
                 {
-                    self.lines.push(String::new());
+                    self.lines.push(Line::from(""));
                 }
-                self.lines.push(line.to_string());
+                self.lines.push(line.into());
             }
         }
         self.into_text()
@@ -827,7 +922,7 @@ impl Text {
         if before_heading {
             add.push(String::new());
         }
-        self.lines.splice(at..at, add);
+        self.lines.splice(at..at, add.into_iter().map(Line::from));
         self.into_text()
     }
 }
@@ -854,10 +949,11 @@ fn after_notes(rows: &[Row], start: usize) -> usize {
 /// The line of the heading `want` names, with the level it is written at: the headings are
 /// followed as a path, so `["Money", "2026"]` finds `### 2026` inside `## Money` and not a
 /// `### 2026` under another section.
-fn heading_line(lines: &[String], want: &[String]) -> Option<(usize, usize)> {
+fn heading_line<S: AsRef<str>>(lines: &[S], want: &[String]) -> Option<(usize, usize)> {
     let mut open: Vec<(usize, String)> = Vec::new();
     let mut fence: Option<String> = None;
     for (i, line) in lines.iter().enumerate() {
+        let line = line.as_ref();
         if let Some(marker) = fence_marker(line) {
             fence = match &fence {
                 Some(o) if closes(&marker, o) => None,
@@ -939,7 +1035,7 @@ pub fn rename_note(text: &str, line: usize, title: &str) -> Option<String> {
     if doc.lines[line - 1] == new {
         return None;
     }
-    doc.lines[line - 1] = new;
+    doc.lines[line - 1].text = new;
     Some(doc.into_text())
 }
 
@@ -961,7 +1057,7 @@ pub fn set_note_path(text: &str, line: usize, path: &Path) -> Option<String> {
     } else {
         format!("{}{}", note.lead, target)
     };
-    doc.lines[line - 1] = new;
+    doc.lines[line - 1].text = new;
     Some(doc.into_text())
 }
 
@@ -979,7 +1075,7 @@ pub fn rename_section(text: &str, line: usize, name: &str) -> Option<String> {
     if doc.lines[line - 1] == new {
         return None;
     }
-    doc.lines[line - 1] = new;
+    doc.lines[line - 1].text = new;
     Some(doc.into_text())
 }
 
@@ -1018,7 +1114,7 @@ pub fn add_section(text: &str, parent: &[String], name: &str) -> Option<String> 
         add.push(String::new());
     }
     add.push(format!("{} {name}", "#".repeat(level + 1)));
-    doc.lines.splice(at..at, add);
+    doc.lines.splice(at..at, add.into_iter().map(Line::from));
     Some(doc.into_text())
 }
 
@@ -1057,7 +1153,7 @@ pub fn set_group_name(text: &str, name: &str) -> Option<String> {
     if doc.lines[at] == new {
         return None;
     }
-    doc.lines[at] = new;
+    doc.lines[at].text = new;
     Some(doc.into_text())
 }
 
@@ -1072,7 +1168,7 @@ pub fn set_group_home(text: &str, home: &Path) -> Option<String> {
         if home_line(&doc.lines[at]).is_some_and(|said| same_path(&said, &value)) {
             return None;
         }
-        doc.lines[at] = format!("home: {value}");
+        doc.lines[at].text = format!("home: {value}");
         return Some(doc.into_text());
     }
     let heading = doc
@@ -1089,7 +1185,8 @@ pub fn set_group_home(text: &str, home: &Path) -> Option<String> {
     {
         add.push(String::new());
     }
-    doc.lines.splice(heading + 1..heading + 1, add);
+    doc.lines
+        .splice(heading + 1..heading + 1, add.into_iter().map(Line::from));
     Some(doc.into_text())
 }
 
@@ -1131,7 +1228,7 @@ pub fn move_note(text: &str, line: usize, to_path: &[String]) -> Option<String> 
     if !matches!(doc.rows.get(line.checked_sub(1)?), Some(Row::Note(_))) {
         return None;
     }
-    let moved = doc.lines[line - 1].clone();
+    let moved = doc.lines[line - 1].text.clone();
     let without = remove_note(text, line)?;
     Some(Text::new(&without).place(to_path, &moved))
 }
@@ -1145,7 +1242,7 @@ pub fn move_note_in_group(text: &str, line: usize) -> Option<String> {
     if !matches!(doc.rows.get(line.checked_sub(1)?), Some(Row::Note(_))) {
         return None;
     }
-    let moved = doc.lines[line - 1].clone();
+    let moved = doc.lines[line - 1].text.clone();
     let without = remove_note(text, line)?;
     Some(Text::new(&without).place_in_group(&[], &moved))
 }

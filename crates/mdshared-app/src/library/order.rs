@@ -342,7 +342,7 @@ pub fn add_note_before(text: &str, before: usize, title: &str, path: &Path) -> O
         (true, Some(rest)) => format!("{}{rest}", next.lead),
         _ => link,
     };
-    doc.lines.insert(at, line);
+    doc.lines.insert(at, line.into());
     Some(doc.into_text())
 }
 
