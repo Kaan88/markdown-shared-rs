@@ -2,7 +2,7 @@
 //! and the raster step that draws a paint list into a bitmap.
 
 use super::Code;
-use super::hit::{FloatBox, LineGeom, SourceBox, TaskBox};
+use super::hit::{FloatBox, ImageHitBox, LineGeom, SourceBox, TaskBox};
 use super::pager::Pager;
 use super::{Rendered, Slice};
 use crate::bitmap::Bitmap;
@@ -68,6 +68,8 @@ pub(super) struct CachedBlock {
     pub(super) lines: Vec<LineGeom>,
     /// The formulas and diagrams drawn in the block.
     pub(super) sources: Vec<SourceBox>,
+    /// The pictures drawn inline in the block, with their store ids.
+    pub(super) images: Vec<ImageHitBox>,
     /// The task-list boxes drawn in the block.
     pub(super) tasks: Vec<TaskBox>,
     /// The code boxes drawn in the block.

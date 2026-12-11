@@ -4,7 +4,7 @@ use super::hit::TaskBox;
 use super::pager::{Pager, Txt};
 use super::paint::Paint;
 use crate::theme::Color;
-use mdshared_md_core::model::Align;
+use mdshared_md_core::model::{Align, BlockKind};
 use parley::{Alignment, AlignmentOptions};
 
 impl<'a, 'b> Pager<'a, 'b> {
@@ -70,6 +70,27 @@ impl<'a, 'b> Pager<'a, 'b> {
         self.px(22.0)
     }
 
+    /// The list-picture cap for `block`, in device px, when the shell turned the cap on and the
+    /// block sits in a list item (any depth; a task item's text is a paragraph in a
+    /// `ListItem` like any other). The walk is the parents' alone, so it is as deep as the
+    /// nesting and runs only under the opt-in.
+    fn list_picture_cap(&self, block: u32) -> Option<f32> {
+        if !self.list_pictures {
+            return None;
+        }
+        let mut b = block;
+        loop {
+            let current = &self.doc.blocks[b as usize];
+            if matches!(current.kind, BlockKind::ListItem { .. }) {
+                return Some(self.px(super::containers::LIST_PICTURE_CAP));
+            }
+            if current.parent == mdshared_md_core::model::NONE {
+                return None;
+            }
+            b = current.parent;
+        }
+    }
+
     pub(super) fn paragraph(&mut self, b: u32, left: f32, width: f32, color: Color, align: Align) {
         let mut inline = self.inline_of(b);
         let task = inline.task;
@@ -113,8 +134,10 @@ impl<'a, 'b> Pager<'a, 'b> {
             color,
             max: Some(text_width),
         };
+        self.list_cap = self.list_picture_cap(b);
         let mut layout = self.text_layout(&inline, &txt);
         self.wrap = None;
+        self.list_cap = None;
         if align == Align::Justify {
             // Every line but the last is stretched to the column; carets follow the layout.
             layout.align(Alignment::Justify, AlignmentOptions::default());
@@ -177,8 +200,10 @@ impl<'a, 'b> Pager<'a, 'b> {
             color,
             max: Some(text_width),
         };
+        self.list_cap = self.list_picture_cap(b);
         let mut layout = self.text_layout(&inline, &txt);
         self.wrap = None;
+        self.list_cap = None;
         self.apply_dir(&mut layout, b, align);
         let height = layout
             .height()
