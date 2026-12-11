@@ -522,6 +522,35 @@ other pieces of this stretch are the K rows above.
 - `wipe_string` is `pub(crate)`, so mdedit wipes its typed API key with a copy of it (mdedit's
   `feat/p1-bars`). Wanted: make it public, additively — open.
 
+## mdedit's frosted menus and info bar (2026-12-11)
+
+Found while mdedit took up the menu pieces at `ce0a195` (mdedit#49, its DESIGN section 102 and
+D-320 to D-322) and the info bar (mdedit#46). Each is open.
+
+- **A joined menu taller than the room under its control:** `Around::Clear`, the way the
+  toolkit's drop-downs cut a menu to the room below its control and scroll it, is not public, so
+  an app cannot hang a tall joined menu from its button. mdedit's main menu is drawn apart from
+  its button in any window under about 830 px tall (1280 x 800 among them). Wanted: a public,
+  additive way to place a joined menu cut to the room below its control, scrolling.
+- **A submenu's copy when its parent changes:** the cascade would watch the parent for the
+  submenu's blur, but an app that draws its popups one by one (mdedit's `draw_popup`) cannot
+  use that, so mdedit hashes the parent's pixels where the submenu's blur reads them
+  (`Popup::glass_over`) to know when to take a new copy. Wanted: a call that tells a frosted
+  submenu its parent was drawn anew under it, without the app hashing pixels.
+- **The opening frame of a frosted menu:** taking the copy costs 8.8 ms at scale 1.5 on a busy
+  machine (4.0 ms at scale 1), over the 4 ms frame budget once per opening, in mdedit and
+  mdview alike. Wanted: a cheaper first copy (a smaller blur source, or the copy taken off the
+  frame that opens the menu), measured on a quiet machine first.
+- **The lit row's strokes during the hover fade:** on a frosted menu a lit row is marked with
+  two strokes while its fill is too faint to tell from the glass, which includes the first
+  frames of every row's hover fade: the strokes show while a row fades in and go once its
+  fill can be seen (mdedit tests the fade on an opaque menu for this reason). Wanted: decide
+  whether the strokes should fade with the fill; the owner looks at it first.
+- **The info bar's action in a narrow window:** `InfoBar` keeps its action on the title row only
+  while the title has `MIN_INLINE_TEXT` (160 px) beside it, so under about 440 px mdedit's AI
+  bar grows to a second row (80 px). Wanted: an `inline_actions` option that lets the title
+  shrink below 160 px (ellipsised) so the bar stays one row.
+
 ## Windows file identity for filing note parts
 
 - Refuse hard-linked aliases in `mdshared-app`'s `runs::start_parts` on Windows — implemented, merged in
