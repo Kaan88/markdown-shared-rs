@@ -15,11 +15,13 @@
 mod compose;
 mod heading;
 mod new;
+mod put;
 mod request;
 mod scan;
 
 pub use compose::{NoteEdit, PlacedParts, ProofError};
 pub use new::{NewCheck, NewNote, NewNoteEdit, Renamed, TitleFault, new_note_file_name};
+pub use put::{PutFault, Target};
 pub use request::{Request, TooLong, request};
 
 use crate::{
@@ -232,6 +234,8 @@ pub struct Part {
     new_note: Option<usize>,
     /// What the new-note checks found about this part ([`parse_new`] only).
     new_checks: Vec<NewCheck>,
+    /// The review put this part where it is ([`Plan::put_part`]), not the answer.
+    by_hand: bool,
 }
 
 impl Part {
@@ -246,6 +250,12 @@ impl Part {
     /// empty in a plan made by [`parse`].
     pub fn new_checks(&self) -> &[NewCheck] {
         &self.new_checks
+    }
+
+    /// Whether the review put this part where it is with [`Plan::put_part`] ("Put in…"), rather
+    /// than the answer. Always false in a plan no part was put in.
+    pub fn by_hand(&self) -> bool {
+        self.by_hand
     }
 
     /// Whether the app can tick this part. An uncertain part or an invalid heading
@@ -667,6 +677,7 @@ fn parse_with(
             ticked: false,
             new_note: None,
             new_checks: Vec::new(),
+            by_hand: false,
         };
         // Only `parse_new` reads `new`, and only where the entry gave no `note`.
         let mut to_sent_note = false;

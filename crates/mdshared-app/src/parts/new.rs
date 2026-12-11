@@ -38,9 +38,31 @@ pub struct NewNote {
     /// be ticked until it is renamed ([`Plan::rename_new_note`]).
     pub taken: bool,
     key: heading::Key,
+    /// Named in review ([`Plan::put_part`]), not proposed by the answer: its title is the
+    /// owner's words.
+    named: bool,
 }
 
 impl NewNote {
+    /// A ticked row named in review ([`Plan::put_part`]): the words cleaned, the file name made
+    /// from them and free.
+    pub(super) fn named(words: String, file_name: String, key: heading::Key) -> Self {
+        Self {
+            words,
+            file_name,
+            ticked: true,
+            taken: false,
+            key,
+            named: true,
+        }
+    }
+
+    /// Whether the note was named in review ("Put in…" with a new name, [`Plan::put_part`]):
+    /// its title line is then the owner's words, not the answer's.
+    pub fn by_hand(&self) -> bool {
+        self.named
+    }
+
     /// The title line as it will be written (without a break): `# ` and the escaped words.
     /// It is not written when the note's first part starts with a level-1 heading of its own
     /// ([`NewNoteEdit::title_added`]).
@@ -83,7 +105,7 @@ pub enum TitleFault {
 }
 
 impl TitleFault {
-    fn of(fault: HeadingFault) -> Self {
+    pub(super) fn of(fault: HeadingFault) -> Self {
         match fault {
             HeadingFault::NotString => Self::NotString,
             HeadingFault::Address => Self::Address,
@@ -250,12 +272,25 @@ impl State {
         self.rows.len()
     }
 
+    /// Adds a row at the end; gives its number.
+    pub(super) fn push_row(&mut self, note: NewNote) -> usize {
+        self.rows.push(Some(note));
+        self.rows.len() - 1
+    }
+
+    /// Retires a row: it is gone from [`Plan::new_notes`] and its number is not used again.
+    pub(super) fn retire_row(&mut self, row: usize) {
+        if let Some(slot) = self.rows.get_mut(row) {
+            *slot = None;
+        }
+    }
+
     pub(super) fn close(&mut self) {
         self.over_count = self.over.len();
         self.over = Vec::new();
     }
 
-    fn sent_note(&self, key: &heading::Key, file: &str) -> Option<usize> {
+    pub(super) fn sent_note(&self, key: &heading::Key, file: &str) -> Option<usize> {
         self.sent.iter().position(|sent| {
             sent.name.matches(key)
                 || sent.first.as_ref().is_some_and(|first| first.matches(key))
@@ -263,7 +298,7 @@ impl State {
         })
     }
 
-    fn is_taken(&self, file: &str) -> bool {
+    pub(super) fn is_taken(&self, file: &str) -> bool {
         self.taken.contains(&file.to_lowercase())
     }
 
@@ -291,7 +326,7 @@ impl State {
     }
 }
 
-fn same_group(row: Option<&NewNote>, key: &heading::Key, file: &str) -> bool {
+pub(super) fn same_group(row: Option<&NewNote>, key: &heading::Key, file: &str) -> bool {
     row.is_some_and(|n| n.key.matches(key) || n.file_name == file)
 }
 
@@ -360,6 +395,7 @@ pub(super) fn read(plan: &mut Plan, part: &mut Part, entry: &Json) -> Read {
             ticked: !taken,
             taken,
             key,
+            named: false,
         }));
         return Read::Row;
     }
@@ -374,6 +410,7 @@ pub(super) fn read(plan: &mut Plan, part: &mut Part, entry: &Json) -> Read {
             ticked: false,
             taken: false,
             key,
+            named: false,
         });
     }
     part.new_checks.push(NewCheck::Limit);
@@ -510,6 +547,7 @@ impl Plan {
             words,
             file_name: file,
             key,
+            named: old.named,
         };
         // Every other row the new words match, by key or by file name, found before anything
         // changes: one row can match by its key and another by its file name, and merging only
