@@ -155,9 +155,10 @@ impl<T: Send + 'static> Job<T> {
     /// So during the last wake, and for a moment after it, this can still say true. A caller
     /// that handles a wake must look for the result with [`Job::take`] rather than decide by
     /// this flag, or a wake handled at once (on another thread, or by a loop that was already
-    /// awake) can find the job still running and never be told again.
+    /// awake) can find the job still running and never be told again. [`Job::finished`] makes
+    /// both looks in one call that cannot miss a result.
     pub fn running(&self) -> bool {
-        self.core.running.load(Ordering::Relaxed)
+        self.core.running.load(Ordering::Acquire)
     }
 
     /// Whether [`Job::cancel`] was called. It does not say the work noticed: a work that never
@@ -178,6 +179,31 @@ impl<T: Send + 'static> Job<T> {
     pub fn take(&self) -> Option<T> {
         let mut done = self.done.lock().unwrap_or_else(|e| e.into_inner());
         done.take()
+    }
+
+    /// The result once the work has stopped, in one call that cannot miss it: what a caller polls
+    /// on each wake, and drops the job when it gives `Some`.
+    ///
+    /// - `None` while the work runs: poll again at the next wake.
+    /// - `Some(Some(result))` once the work has returned, with what it returned.
+    /// - `Some(None)` once it has stopped with no result to give: it panicked, or the result was
+    ///   taken already ([`Job::take`]).
+    ///
+    /// [`Job::take`] then [`Job::running`] is two looks, and the work can end between them: the
+    /// first finds no result, the second finds the job stopped, and a caller that drops the job
+    /// then drops the result with it (review of mdedit #53, F14). Here a job seen stopped is
+    /// looked at for its result once more, and the result is stored before the job says it has
+    /// stopped, so a `Some(None)` is never a result that was there.
+    pub fn finished(&self) -> Option<Option<T>> {
+        if let Some(out) = self.take() {
+            return Some(Some(out));
+        }
+        #[cfg(test)]
+        tests::between(&self.core);
+        if self.core.running.load(Ordering::Acquire) {
+            return None;
+        }
+        Some(self.take())
     }
 }
 
@@ -200,14 +226,84 @@ impl<T> Drop for Ending<T> {
         // The wake goes before the flag: a caller that sees `running` false has had its last
         // wake already, and no wake can follow that it has not seen.
         (self.wake)();
-        self.core.running.store(false, Ordering::Relaxed);
+        // Released, so a caller that sees the flag down sees the result stored above it.
+        self.core.running.store(false, Ordering::Release);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::RefCell;
     use std::sync::atomic::AtomicUsize;
+    use std::sync::mpsc;
+
+    type Between = Option<Box<dyn FnOnce(&Core)>>;
+
+    thread_local! {
+        /// What happens between [`Job::finished`]'s look for a result and its look at the flag:
+        /// run once, on the thread that polls.
+        static BETWEEN: RefCell<Between> = const { RefCell::new(None) };
+    }
+
+    pub(super) fn between(core: &Core) {
+        if let Some(f) = BETWEEN.with(|b| b.borrow_mut().take()) {
+            f(core);
+        }
+    }
+
+    /// A job whose work waits for the gate it gives, then returns 7.
+    fn gated() -> (Job<u32>, mpsc::Sender<()>) {
+        let (open, gate) = mpsc::channel::<()>();
+        let job = Job::start(
+            || {},
+            move |_, _| {
+                let _ = gate.recv_timeout(Duration::from_secs(2));
+                7u32
+            },
+        )
+        .unwrap();
+        (job, open)
+    }
+
+    #[test]
+    fn a_job_that_ends_between_the_look_for_its_result_and_the_look_at_its_flag_keeps_its_result() {
+        // The two looks a caller made: no result yet, then the work ends, then the flag is
+        // down. A caller that dropped the job there dropped a result that was in place.
+        let (job, open) = gated();
+        assert_eq!(job.take(), None);
+        open.send(()).unwrap();
+        wait_for(|| !job.running());
+        assert_eq!(
+            job.take(),
+            Some(7),
+            "the result the two looks would have dropped"
+        );
+
+        // `finished`, with the work ending at that same moment: the result is still handed over.
+        let (job, open) = gated();
+        BETWEEN.with(|b| {
+            *b.borrow_mut() = Some(Box::new(move |core: &Core| {
+                open.send(()).unwrap();
+                wait_for(|| !core.running.load(Ordering::Acquire));
+            }))
+        });
+        assert_eq!(job.finished(), Some(Some(7)));
+        assert_eq!(job.finished(), Some(None), "handed over once");
+    }
+
+    #[test]
+    fn finished_says_none_while_the_work_runs_and_none_inside_some_after_a_panic() {
+        let (job, open) = gated();
+        assert_eq!(job.finished(), None, "the work waits at its gate");
+        open.send(()).unwrap();
+        wait_for(|| !job.running());
+        assert_eq!(job.finished(), Some(Some(7)));
+
+        let job = Job::<u32>::start(|| {}, |_, _| panic!("a work that panics")).unwrap();
+        wait_for(|| !job.running());
+        assert_eq!(job.finished(), Some(None));
+    }
 
     /// Waits for `done`, up to two seconds, so a broken job fails a test instead of hanging it.
     fn wait_for(mut done: impl FnMut() -> bool) {
