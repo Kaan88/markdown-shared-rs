@@ -25,7 +25,7 @@
 //! [`Times::refresh`]), a clock (every "now" is the caller's), and the words of a sort menu.
 
 use super::Library;
-use super::tree::{lexical, link_path};
+use super::tree::lexical;
 use crate::{files, fmt, paths, settings};
 use std::collections::HashMap;
 use std::io;
@@ -151,11 +151,12 @@ impl Times {
 /// [`Times::read`] takes (the oldest go). An error, and nothing written, when the note's own line
 /// is more than that. Pass the note's path as the library lists it (the entry
 /// [`super::tree::listing`] finds for the file the app opened), and only for a note the library
-/// lists, so the log holds nothing else. The log is read and written whole, through a temporary
+/// lists, so the log holds nothing else. It is written by that path, with no link followed, so
+/// [`Times::read`] finds it again under it. The log is read and written whole, through a temporary
 /// file and a rename ([`settings::write_atomic`]), so two apps writing at once lose at most the
 /// other's one line and never the file. A `when` before 1970 is written as 1970.
 pub fn record_open(dir: &Path, note: &Path, when: SystemTime) -> io::Result<()> {
-    let written = written(&link_path(dir, note));
+    let written = written(&log_path(dir, note));
     let key = norm(&super::resolve(&written, dir));
     let mut log = read_log(dir);
     log.retain(|(_, path)| norm(&super::resolve(path, dir)) != key);
@@ -184,6 +185,29 @@ fn fit(log: &mut Vec<(SystemTime, String)>) -> usize {
         .count();
     log.truncate(keep);
     keep
+}
+
+/// The path the log writes the note at `note` under: relative to the library folder `dir` when
+/// it is inside it, as it is otherwise, by the text of the two paths alone (`.` and `..` folded,
+/// [`paths::NAMES_IGNORE_CASE`] for the folder's part), with no link followed. So it is the path
+/// the library lists, the one [`Times::read`] looks the note up by; a note listed through a link
+/// was written under the file the link leads to and was never found again (review of mdedit #53,
+/// F16).
+fn log_path(dir: &Path, note: &Path) -> PathBuf {
+    let (dir, note) = (lexical(dir), lexical(note));
+    let mut parts = note.components();
+    for part in dir.components() {
+        match parts.next() {
+            Some(p) if paths::same_path(Path::new(p.as_os_str()), Path::new(part.as_os_str())) => {}
+            _ => return note,
+        }
+    }
+    let inside = parts.as_path();
+    if inside.as_os_str().is_empty() {
+        note
+    } else {
+        inside.to_path_buf()
+    }
 }
 
 /// The change and creation times of one file on disk, none when it cannot be looked at.

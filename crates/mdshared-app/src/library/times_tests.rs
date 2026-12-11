@@ -344,3 +344,54 @@ fn a_log_near_the_readers_limit_is_kept_under_it_and_still_read() {
     assert!(log_text(&more).len() > OPENED_BYTES);
     let _ = std::fs::remove_dir_all(root);
 }
+
+/// Makes `link` a link to the folder `target`: a junction on Windows, which needs no privilege,
+/// a symbolic link elsewhere. The test cannot check anything without one, so it fails then.
+fn link_folder(target: &Path, link: &Path) {
+    #[cfg(unix)]
+    let made = std::os::unix::fs::symlink(target, link).is_ok();
+    #[cfg(windows)]
+    let made = std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(link)
+        .arg(target)
+        .output()
+        .is_ok_and(|o| o.status.success());
+    #[cfg(not(any(unix, windows)))]
+    let made = false;
+    assert!(made, "no link could be made at {}", link.display());
+}
+
+#[test]
+fn an_open_of_a_note_listed_through_a_link_is_found_again_under_the_path_listed() {
+    let root = scratch("linked");
+    let lib = root.join("library");
+    std::fs::create_dir_all(lib.join("real")).unwrap();
+    note(&lib.join("real").join("a.md"), 1_700_000_000);
+    note(&lib.join("real").join("b.md"), 1_700_000_000);
+    // `alias` in the library folder and `outlink` beside it both lead to `real`.
+    link_folder(&lib.join("real"), &lib.join("alias"));
+    link_folder(&lib.join("real"), &root.join("outlink"));
+    std::fs::write(
+        lib.join("notes.md"),
+        format!(
+            "# Notes\n\n- [A](alias/a.md)\n- [B]({}/b.md)\n",
+            root.join("outlink").to_string_lossy().replace('\\', "/")
+        ),
+    )
+    .unwrap();
+    let library = library::read(&lib);
+    let (a, b) = (path_of(&library, "A"), path_of(&library, "B"));
+    assert!(!a.starts_with(lib.join("real")) && !b.starts_with(lib.join("real")));
+    record_open(&lib, &a, at(1_800_000_000)).unwrap();
+    record_open(&lib, &b, at(1_800_000_100)).unwrap();
+    let times = Times::read(&library);
+    assert_eq!(times.get(&a).unwrap().opened, Some(at(1_800_000_000)));
+    assert_eq!(times.get(&b).unwrap().opened, Some(at(1_800_000_100)));
+    // Written as listed, so a second open of the same note replaces its line.
+    record_open(&lib, &a, at(1_800_000_200)).unwrap();
+    let log = read_log(&lib);
+    assert_eq!(log.len(), 2, "{log:?}");
+    assert_eq!(log[0], (at(1_800_000_200), "alias/a.md".to_string()));
+    let _ = std::fs::remove_dir_all(root);
+}
