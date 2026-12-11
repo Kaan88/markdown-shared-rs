@@ -40,8 +40,10 @@ const FILE_BYTES: usize = 256 * 1024;
 /// Its section header.
 const SECTION: &str = "library";
 
-/// How a library's notes and groups are ordered.
+/// How a library's notes and groups are ordered. A sort may be added later, so a `match` on it
+/// needs a `_` arm; [`Sort::ALL`] and [`Sort::label`] list them all.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum Sort {
     /// By title, and the groups by name, in the order a person expects names in
     /// ([`natural_cmp`]).
