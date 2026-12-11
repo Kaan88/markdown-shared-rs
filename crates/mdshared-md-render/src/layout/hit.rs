@@ -3,7 +3,7 @@
 //! footnote reference or a `<details>` summary.
 
 use super::inline::Inline;
-use super::{Code, DocumentRenderer, Hit, Options, Source};
+use super::{Code, DocumentRenderer, Hit, ImageHit, Options, Source};
 use crate::text::Brush;
 use mdshared_md_core::model::{BlockKind, Document, NONE, SpanKind};
 use parley::{Cluster, ClusterSide, Layout};
@@ -92,6 +92,27 @@ pub(super) struct FloatBox {
     /// The leaf block the image was written in, and its offset in `Document::text`.
     pub(super) block: u32,
     pub(super) at: u32,
+    /// The image's store id, for [`Hit::image`].
+    pub(super) id: u32,
+}
+
+/// Where an inline picture is drawn, relative to its block like the lines, with its store id
+/// and whether the list-picture cap drew it smaller, so a click can name the picture and say
+/// it opens whole. A picture whose pixels are not here yet (a reserved box) is not recorded.
+#[derive(Clone, Copy)]
+pub(super) struct ImageHitBox {
+    pub(super) x: f32,
+    pub(super) y: f32,
+    pub(super) w: f32,
+    pub(super) h: f32,
+    pub(super) id: u32,
+    pub(super) capped: bool,
+}
+
+impl ImageHitBox {
+    pub(super) fn shift(&mut self, dy: f32) {
+        self.y += dy;
+    }
 }
 
 impl FloatBox {
@@ -123,6 +144,15 @@ impl DocumentRenderer {
             .iter()
             .find(|b| x >= b.x && x <= b.x + b.w && local >= b.y && local <= b.y + b.h)
             .map(|b| b.source);
+        // The picture under the point, if any: its store id and whether the cap drew it small.
+        let image = cached
+            .images
+            .iter()
+            .find(|b| x >= b.x && x <= b.x + b.w && local >= b.y && local <= b.y + b.h)
+            .map(|b| ImageHit {
+                id: b.id,
+                capped: b.capped,
+            });
         // The code box under the point, in page coordinates.
         let top = span.y - cached.phase;
         let code = cached
@@ -178,6 +208,7 @@ impl DocumentRenderer {
             details: None,
             task,
             source,
+            image,
             code,
             on_text,
         };
@@ -255,6 +286,10 @@ impl DocumentRenderer {
                     details: None,
                     task: None,
                     source: None,
+                    image: Some(ImageHit {
+                        id: found.id,
+                        capped: false,
+                    }),
                     code: None,
                     on_text: false,
                 });

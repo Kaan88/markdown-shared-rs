@@ -1,0 +1,130 @@
+# Pictures in list items, capped, whole on a click
+
+`mdshared-md-render`, from mdedit's work plan (phase 3, item 1, the owner's): the Markdown
+preview caps a picture inside a list item at the smaller of its item's text width and 400 px,
+and shows it whole on a click. The case that matters is a wiki dump: a screenshot pasted
+under a bullet draws as wide as the item's text column today (674 px at the default page
+width), so each pasted shot fills its item. The files are unchanged; both applications'
+pages render through this crate.
+
+## Today's behaviour
+
+A picture is an inline box in its paragraph's text, sized by `sized_image` (the HTML
+`width`/`height` honoured, the natural size otherwise) and shrunk by `build_layout` to the
+`Txt::max` it lays out in. For a picture in a list item that max is the item's text column -
+the page's content column less 26 px of list indent for every level of nesting (22 px more
+for a task item's checkbox) - so a large screenshot under a bullet is drawn as wide as that
+column, however big the file is. A picture alone at the top level draws as wide as the
+content column; a picture with `<img align="left|right">` leaves its line and floats, but
+only when its width already leaves 120 px for text beside it, so a floated picture is never
+the wide case. An unloaded local file stands in a 400 x 240 box (`GUESS_IMAGE`), so the
+400 px already had a foothold: the gap opens when the file loads. Diagrams and display
+formulas are block pictures, centred and shrunk to their block's width; inline formulas are
+their own probe-sized boxes. None of these changes.
+
+For a click, `hit_test` mapped the point to the nearest text line's document offset. A
+formula or a diagram under the point comes back in `Hit::source`, and a floated picture gave
+its own `Hit` through the float boxes - but a picture drawn inline in a line was not named
+anywhere, and there was no way to get its pixels (a diagram's, only, through
+`diagram_raster`). mdview's zoom view shows a `DecodedImage`; it had no source for a file
+picture.
+
+## The cap
+
+```rust
+renderer.set_list_picture_cap(true);
+```
+
+A `DocumentRenderer` flag, off by default (there is no field on `Options`: mdview,
+mdv-bench and the preview server build `Options` with full struct literals, so any new
+field would break them; the renderer carries it like `set_animation` and `set_subpixel`
+carry theirs). `render`, `layout` and `render_slice`, the free functions, cannot see it and
+draw every page as before. Turning it on or off drops the layout, so the next call that
+needs one lays it out again, as a width change does.
+
+With it on, a paragraph or a tight item's text in a `ListItem` ancestor (any depth; task
+items included, their text being a paragraph like any other) lays its inline pictures out
+with a cap of 400 logical px ([`containers::LIST_PICTURE_CAP`]) beside the usual column:
+`build_layout` shrinks a box wider than the smaller of the two, aspect kept, which is the
+same arithmetic the column shrink already ran. A picture smaller than the cap is untouched,
+and so is everything else: a top-level picture, a diagram, a formula, a floated picture, a
+table cell (cells already shrink to their column and take no cap). A declared `<img width>`
+that reaches past the cap is capped like a natural size. Estimates do not apply the cap -
+they only steer the scroll bar until the block is measured, and every block a frame shows
+is measured exactly.
+
+A box the cap, not the column, drew smaller is marked on its inline box (`CAPPED`, 1 << 34,
+beside the `RESERVED` and `SPACER` marks the paint id's low 32 bits already ride under) for
+the click below.
+
+## The click
+
+`Hit` gains `image: Option<ImageHit>`:
+
+```rust
+if let Some(hit) = renderer.hit_test(&doc, &options, x, y)
+    && let Some(image) = hit.image
+{
+    if image.capped {
+        // a cursor hint: the page is not showing this picture whole
+    }
+    if let Some(whole) = renderer.image_pixels(image.id) {
+        // Rc<DecodedImage>, full size, whatever box the page drew
+    }
+}
+```
+
+`emit` records each drawn inline picture (its box, its store id, its cap mark) with the per
+block cache beside the lines, formula and diagram boxes, task boxes and floats it already
+keeps; `hit_test` reports the picture under the point as it reports a source box. A picture
+whose pixels are not here yet (the tinted reserved box of a declared size awaiting a remote
+fetch) is not recorded - there is nothing whole to show yet. `image_pixels(id)` answers the
+store's full-size raster: it reloads a local file the byte cap let go, and answers `None`
+for a remote picture the store let go of or that has not arrived, and for an id nothing
+laid out. An animation answers the full-size frame the layout keeps, not the frame on
+screen now. A click on a picture still resolves the nearest text offset as before, so a
+caret and a selection do not move; the picture is extra. Floated pictures now say their
+store id too (`capped: false`, since a floated picture is never capped). The existing
+formula and diagram path (`Hit::source`, `diagram_raster`) is untouched.
+
+## What was run
+
+- Cargo tests of `mdshared-md-render`, release, all targets: 53 render tests (both new
+  groups included), the floats, relayout, lazy, gap, incremental, many_styles and export
+  suites, and the 86 lib tests, green. The goldens: `fixtures_match_the_goldens` fails on
+  this machine for page size (780 x 3592 against the golden's 780 x 4644) exactly as on
+  `origin/main` - a pre-existing failure of this machine, checked by stashing this work and
+  running the test at the base commit. The other two golden tests pass.
+- New tests, each seen failing with its piece undone (the cap's by neutering
+  `set_list_picture_cap`, the click's by not recording the boxes): capped in an item at
+  400 x 225 from 1600 x 900; nested two levels in takes the smaller of the item width and
+  the cap (and is byte-identical to off where the item is narrower than the cap); a small
+  picture unchanged; a top-level picture unchanged with only the list block shorter; the
+  option off byte-identical from `render`, a fresh `page`, one told `false` and one toggled
+  on and off; a click on a capped picture says `capped` and gives 1600 x 900 whole; a click
+  without the cap says `capped: false`; a click on the item's text names no picture;
+  `u32::MAX` gives `None`.
+- The off tests and the untouched goldens hold "an app that does not opt in draws exactly
+  what it drew".
+- Layout budget: a page of 50 pictures in list items lays out in 1.2-1.3 ms with the cap
+  off and on alike (release, best of 5, on a busy machine), the page 22,840 px tall off and
+  15,140 px on. With the option off the only new work on the path is one `Option` check per
+  inline box; the parent walk runs only under the opt-in, and is as deep as the nesting.
+- An ignored specimen sheet (`list_pictures_sheet`) writes the capped page in both themes
+  at scales 1 and 1.5 under `target/specimen/`.
+
+## What was not verified
+
+Nothing here was seen by a person in an application: mdedit and mdview have not moved
+their pins, and the sheet has not been looked at by the owner. Not run on Linux or macOS
+(CI runs them). Remote pictures (a capped one hit before its bytes arrive), animations
+zoomed while playing, and scales other than 1.0 and 1.5 are covered by the shared paths
+but not tested here specifically.
+
+## Deliberately not here
+
+- Any application change: mdview wiring the click to its zoom view, and mdedit's preview,
+  move their own pins and decide their own cursors.
+- A cap in table cells, headings or `<details>` summaries; the cap is the list item's text,
+  which those are not.
+- The 400 px as a setting: it is a constant of the layout, like the 26 px of list indent.

@@ -242,6 +242,7 @@ impl DocumentRenderer {
             &self.details,
             self.gap,
         );
+        pager.list_pictures = self.list_pictures;
         pager.allow = allow;
         pager.max_y = f32::MAX;
         pager.y = top;
@@ -274,6 +275,7 @@ impl DocumentRenderer {
         let mut paints = std::mem::take(&mut pager.paints);
         let mut lines = std::mem::take(&mut pager.hits);
         let mut sources = std::mem::take(&mut pager.sources);
+        let mut images = std::mem::take(&mut pager.image_hits);
         let mut tasks = std::mem::take(&mut pager.tasks);
         let mut codes = std::mem::take(&mut pager.codes);
         let mut floats = std::mem::take(&mut pager.float_boxes);
@@ -283,6 +285,7 @@ impl DocumentRenderer {
                 paints.iter_mut().for_each(|paint| paint.shift(-base));
                 lines.iter_mut().for_each(|line| line.shift(-base));
                 sources.iter_mut().for_each(|source| source.shift(-base));
+                images.iter_mut().for_each(|image| image.shift(-base));
                 tasks.iter_mut().for_each(|task| task.shift(-base));
                 codes.iter_mut().for_each(|code| code.shift(-base));
                 floats.iter_mut().for_each(|float| float.shift(-base));
@@ -293,6 +296,7 @@ impl DocumentRenderer {
                         paints,
                         lines,
                         sources,
+                        images,
                         tasks,
                         codes,
                         floats,

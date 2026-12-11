@@ -169,12 +169,29 @@ pub struct Hit {
     pub task: Option<u32>,
     /// The formula or diagram drawn at the point, when it is inside the picture itself.
     pub source: Option<Source>,
+    /// The picture under the point: an image drawn inline in its line, or one floated to a
+    /// side of its paragraph. Pass its `id` to [`DocumentRenderer::image_pixels`] for the
+    /// picture whole; `capped` says the list-picture cap drew it smaller than it would
+    /// otherwise be drawn, which is a picture an app may hint opens whole. A picture whose
+    /// pixels are not here yet (the tinted reserved box of a declared size) is not reported.
+    pub image: Option<ImageHit>,
     /// The code box the point is in, whether on its text or beside it.
     pub code: Option<Code>,
     /// Whether the point is on a line of text, rather than beside, above or below the nearest
     /// one. `offset` is the nearest position either way, which is what a drag wants; a link or
     /// footnote is reported only when the point is on it.
     pub on_text: bool,
+}
+
+/// A picture under a click: how to get it whole, and whether the page drew it capped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ImageHit {
+    /// The image's id in the renderer's store, for [`DocumentRenderer::image_pixels`].
+    pub id: u32,
+    /// The list-picture cap
+    /// ([`set_list_picture_cap`](DocumentRenderer::set_list_picture_cap)) drew this picture
+    /// smaller than it would be drawn without it, so the page is not showing it whole.
+    pub capped: bool,
 }
 
 /// What a rendered picture was made from.
@@ -294,6 +311,9 @@ pub struct DocumentRenderer {
     undrawn_changes: u64,
     /// Which blocks can start a float and what each measured block leaves open for the next.
     floats: floats::FloatBook,
+    /// Whether pictures inside list items draw at the smaller of their item's text width and
+    /// [`containers::LIST_PICTURE_CAP`] (400) logical px. Off: every page draws as before.
+    list_pictures: bool,
 }
 
 impl Default for DocumentRenderer {
@@ -321,6 +341,7 @@ impl DocumentRenderer {
             undrawn: Vec::new(),
             undrawn_changes: 0,
             floats: floats::FloatBook::default(),
+            list_pictures: false,
         }
     }
 
@@ -345,6 +366,16 @@ impl DocumentRenderer {
         let dark = options.theme.name == "dark";
         // The page has it already; a click may ask for it again after the store let its pixels go.
         let (id, _) = self.store.mermaid(source, scale, dark, true);
+        self.store.pixels(id)
+    }
+
+    /// The decoded pixels of the picture a [`Hit::image`] names, whole: full size, as the file
+    /// (or the remote source) decoded, whatever box the page drew it in. What a shell shows
+    /// when the reader opens a picture the list cap drew small. A local file the store let go
+    /// of under its byte cap is read and decoded again; a remote one the store let go of, or
+    /// one that has not arrived, gives `None`. An animation gives the full-size frame the
+    /// layout keeps, not the frame on screen now. `None` for an id nothing laid out.
+    pub fn image_pixels(&mut self, id: u32) -> Option<std::rc::Rc<crate::image::DecodedImage>> {
         self.store.pixels(id)
     }
 
@@ -435,6 +466,25 @@ impl DocumentRenderer {
         }
     }
 
+    /// Caps pictures inside list items at the smaller of their item's text width and 400 logical
+    /// px ([`containers::LIST_PICTURE_CAP`]), their aspect kept, when they would be drawn wider:
+    /// a screenshot pasted under a bullet no longer fills the item. Off by default, so a shell
+    /// that never calls this draws every page exactly as before. A picture smaller than the cap
+    /// is unchanged, and so are a top-level picture, a diagram and a formula; a picture floated
+    /// to a side of its item (`<img align>`) keeps its size, since one floats only when it
+    /// already leaves room for text beside it. The cap reaches a picture at any depth of
+    /// nesting, in an ordered, unordered or task item, through a paragraph or a tight item's
+    /// own text; estimates do not apply it, and the blocks a frame shows are measured exactly.
+    ///
+    /// Turning it on or off forgets the layout, so the next call that needs one lays it out
+    /// again; the viewport's place comes back from [`top`](Self::top) as with any fresh layout.
+    pub fn set_list_picture_cap(&mut self, on: bool) {
+        if self.list_pictures != on {
+            self.list_pictures = on;
+            self.drop_layout();
+        }
+    }
+
     /// Paints the whole page into one bitmap in one top-down pass. For tests, goldens and small
     /// documents; scrolling uses [`layout`](Self::layout) and [`view_frame`](Self::view_frame).
     pub fn page(&mut self, doc: &Document, options: &Options) -> Rendered {
@@ -449,6 +499,7 @@ impl DocumentRenderer {
             &self.details,
             self.gap,
         );
+        pager.list_pictures = self.list_pictures;
         let requested = options
             .max_height
             .map_or(u32::MAX, |h| (h * pager.scale).ceil() as u32);

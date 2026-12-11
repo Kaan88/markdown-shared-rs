@@ -14,6 +14,11 @@ pub(super) const DEFINITION_INDENT: f32 = 16.0;
 pub(super) const DEFINITION_GAP: f32 = 12.0;
 /// Logical px of side margin on a `<figure>`, as the browser default and GitHub give it.
 pub(super) const FIGURE_MARGIN: f32 = 40.0;
+/// Logical px a picture inside a list item is capped at when the shell turned the cap on
+/// ([`DocumentRenderer::set_list_picture_cap`]): a screenshot pasted under a bullet draws at
+/// the smaller of its item's text width and this, rather than as wide as the item. A picture
+/// narrower than both is unchanged.
+pub(super) const LIST_PICTURE_CAP: f32 = 400.0;
 
 impl<'a, 'b> Pager<'a, 'b> {
     pub(super) fn quote(

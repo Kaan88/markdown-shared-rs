@@ -16,8 +16,8 @@ pub use engine::{allow_engine_env, set_engine_memory_limit, set_engine_path};
 pub use export::{ExportOptions, LocalImages, export_html, export_html_with_images};
 pub use image::{DecodedImage, decode_image};
 pub use layout::{
-    AnimationTick, BlockBox, Code, DocumentRenderer, Frame, Gap, Hit, ImageStats, Jump, Options,
-    PageLayout, Rect, RemoteState, Rendered, Slice, Source, SourceKind, layout, render,
+    AnimationTick, BlockBox, Code, DocumentRenderer, Frame, Gap, Hit, ImageHit, ImageStats, Jump,
+    Options, PageLayout, Rect, RemoteState, Rendered, Slice, Source, SourceKind, layout, render,
     render_slice,
 };
 pub use mdshared_text::shared_fonts;
