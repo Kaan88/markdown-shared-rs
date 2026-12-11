@@ -87,7 +87,7 @@ fn undo_of_an_earlier_parts_run_leaves_a_note_a_later_parts_run_made_again() {
     assert_eq!(line_count(&m.inbox()), 1);
     let record = started_earlier(&earlier, &m.library);
     let plan = prepare(&record, &m.library);
-    assert_eq!(plan.later, [rust.clone()], "{plan:?}");
+    assert_eq!(plan.later, std::slice::from_ref(&rust), "{plan:?}");
     assert_eq!(plan.notes, [m.new[1].path.clone()], "{plan:?}");
     let sentence = plan.sentence("inbox");
     assert!(
@@ -96,14 +96,18 @@ fn undo_of_an_earlier_parts_run_leaves_a_note_a_later_parts_run_made_again() {
     );
     let report = undo(&earlier, &record, &m.library, &mut TestGate::new());
     assert!(report.refusal.is_none(), "{report:?}");
-    assert_eq!(report.later, [rust.clone()], "{report:?}");
+    assert_eq!(report.later, std::slice::from_ref(&rust), "{report:?}");
     assert_eq!(text_of(&rust), m.new[0].text);
     assert_eq!(line_count(&m.inbox()), 1, "the later run's line stays");
     assert!(!m.new[1].path.exists(), "the earlier run's own note goes");
     // The later run's undo takes its note and its line.
     let report = m.undo(&later);
     assert!(report.refusal.is_none(), "{report:?}");
-    assert_eq!(report.removed_notes, [rust.clone()], "{report:?}");
+    assert_eq!(
+        report.removed_notes,
+        std::slice::from_ref(&rust),
+        "{report:?}"
+    );
     assert!(!rust.exists());
     assert_eq!(line_count(&m.inbox()), 0);
 }
@@ -210,7 +214,7 @@ fn a_receipt_whose_file_changed_since_the_run_wrote_it_keeps_the_source_whole() 
             m.dest.file.path.clone()
         };
         std::fs::write(&file, "# Synced\n\nanother program's text\n").unwrap();
-        assert_eq!(record.parts_receipts_changed(), [file.clone()]);
+        assert_eq!(record.parts_receipts_changed(), std::slice::from_ref(&file));
         let before = record.clone();
         let err = record
             .save_parts_outcome(&path, &m.library, &m.source.after, &[])
@@ -224,7 +228,7 @@ fn a_receipt_whose_file_changed_since_the_run_wrote_it_keeps_the_source_whole() 
         assert_eq!(load(&path, &m.library).unwrap(), before);
         // Gone counts as changed too.
         std::fs::remove_file(&file).unwrap();
-        assert_eq!(record.parts_receipts_changed(), [file.clone()]);
+        assert_eq!(record.parts_receipts_changed(), std::slice::from_ref(&file));
     }
 }
 
@@ -324,7 +328,11 @@ fn undo_leaves_a_line_that_was_there_before_when_the_run_s_own_add_was_refused()
     let report = m.undo(&path);
     assert!(report.refusal.is_none(), "{report:?}");
     assert_eq!(report.removed_links, 0, "{report:?}");
-    assert_eq!(report.held_back, [note.path.clone()], "{report:?}");
+    assert_eq!(
+        report.held_back,
+        std::slice::from_ref(&note.path),
+        "{report:?}"
+    );
     assert_eq!(report.removed_notes, [m.new[1].path.clone()], "{report:?}");
     assert_eq!(text_of(&note.path), note.text);
     assert_eq!(m.inbox(), owners);
