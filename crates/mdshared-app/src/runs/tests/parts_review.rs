@@ -266,6 +266,33 @@ fn undo_does_not_put_an_original_back_over_a_destination_a_later_run_made_again(
     assert!(report.later.contains(&food), "{report:?}");
 }
 
+/// Review of toolkit #369, finding 10: the owner took the made note `rust.md` away but kept its
+/// line, and a later run made the note again and listed it once more: two lines, one of them
+/// this run's. Undo of the earlier run leaves the note, the later run's, and takes its own
+/// line out, one occurrence, as many as the later runs do not record as theirs.
+#[test]
+fn undo_takes_its_own_line_out_beside_a_later_run_s_note() {
+    let m = Making::new();
+    let earlier = m.complete();
+    let rust = m.new[0].path.clone();
+    std::fs::remove_file(&rust).unwrap();
+    later_run_making(&m, 0);
+    let count = |text: &str| text.lines().filter(|l| l.contains("/rust.md)")).count();
+    assert_eq!(count(&m.inbox()), 2, "{}", m.inbox());
+    let record = started_earlier(&earlier, &m.library);
+    let plan = prepare(&record, &m.library);
+    assert_eq!(plan.later, std::slice::from_ref(&rust), "{plan:?}");
+    assert_eq!(
+        plan.links.iter().map(|(_, r)| r.len()).sum::<usize>(),
+        2,
+        "rust.md's line and garden.md's: {plan:?}"
+    );
+    let report = undo(&earlier, &record, &m.library, &mut TestGate::new());
+    assert!(report.refusal.is_none(), "{report:?}");
+    assert_eq!(count(&m.inbox()), 1, "{}", m.inbox());
+    assert_eq!(text_of(&rust), m.new[0].text, "the later run's note stays");
+}
+
 /// Fills the library folder past what its listing reads, so the listing is not complete.
 fn crowd(library: &Path) {
     for i in 0..=LISTING_MAX_FILES {

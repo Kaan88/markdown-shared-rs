@@ -463,6 +463,15 @@ pub(super) fn plan_made(record: &Record, library: &Path, plan: &mut UndoPlan) {
     for note in made {
         if later.claims(&note.path) {
             plan.later.push(note.path.clone());
+            // The note is the later run's; this run's own line beside its line is not
+            // (review of toolkit #369, finding 10).
+            if later.leaves_own_line(&listed, &record.group.file, note) {
+                removals.push(LinkRemoval {
+                    path: note.path.clone(),
+                    sections: note.sections.clone(),
+                    line: note.line.clone(),
+                });
+            }
             continue;
         }
         let named = named_in(&listed, &note.path);

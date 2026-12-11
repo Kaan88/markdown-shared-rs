@@ -4262,6 +4262,9 @@ pub(crate) struct Later {
     pub(crate) paths: Vec<PathBuf>,
     /// Of those, the files later runs wrote themselves (made, not found there and linked).
     pub(crate) written: Vec<PathBuf>,
+    /// The link lines later runs record for the names they claim: the note, its sections and
+    /// its line, one entry per line.
+    pub(crate) lines: Vec<(PathBuf, Vec<String>, String)>,
     /// Record files named as started no earlier than `record` that could not be read (damaged,
     /// or of a later version): what they claim is not known, so they claim everything.
     pub(crate) unread: Vec<PathBuf>,
@@ -4276,6 +4279,30 @@ impl Later {
     /// Whether a later run may own `path`: it names it, or a later record cannot be read.
     pub(crate) fn claims(&self, path: &Path) -> bool {
         !self.unread.is_empty() || self.paths.iter().any(|p| same_path(p, path))
+    }
+
+    /// Whether this run's own line for `note`, a name a later run claims, is in `listed` beside
+    /// the lines later runs record for it: the library file of `group` holds more lines that
+    /// read as this run's, under its sections, than later runs say are theirs. Then one of
+    /// them is this run's, and undo may take one out; the note itself stays (review of toolkit
+    /// #369, finding 10). Never while a later record cannot be read.
+    pub(crate) fn leaves_own_line(&self, listed: &Listed, group: &Path, note: &NoteRec) -> bool {
+        if !self.unread.is_empty() || note.line.is_empty() {
+            return false;
+        }
+        let same = |sections: &[String], line: &str| {
+            sections_eq(sections, &note.sections) && line.trim_end() == note.line.trim_end()
+        };
+        let there = named_in(listed, &note.path)
+            .iter()
+            .filter(|l| same_path(&l.file, group) && same(&l.sections, &l.line))
+            .count();
+        let theirs = self
+            .lines
+            .iter()
+            .filter(|(path, sections, line)| same_path(path, &note.path) && same(sections, line))
+            .count();
+        there > theirs
     }
 
     /// Whether a later run may have written the file at `path` itself: it made it, or a later
@@ -4362,12 +4389,21 @@ fn claimed_later(record: &Record, library: &Path) -> Later {
                 continue;
             }
         }
+        let line = |n: &NoteRec| (n.path.clone(), n.sections.clone(), n.line.clone());
         if other.kind == Kind::Parts {
             let made: Vec<PathBuf> = made::made_notes(&other).map(|n| n.path.clone()).collect();
+            later.lines.extend(
+                made::made_notes(&other)
+                    .filter(|n| !n.line.is_empty())
+                    .map(line),
+            );
             later.written.extend(made.iter().cloned());
             later.paths.extend(made);
             continue;
         }
+        later
+            .lines
+            .extend(other.notes.iter().filter(|n| !n.line.is_empty()).map(line));
         later
             .paths
             .extend(other.notes.iter().map(|n| n.path.clone()));
