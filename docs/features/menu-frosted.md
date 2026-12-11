@@ -175,6 +175,26 @@ terminal view's translucent cells): it is blurred premultiplied, colour and alph
 and what it leaves see-through shows the tint, since the desktop that would show there is
 not known. The copy is always opaque, so the rows are drawn on it by the ordinary calls.
 
+Over a composition layer's slot (a window with `Config::layers`, feature `layers`, whose
+painters are layered: [j1-layers-core.md](j1-layers-core.md)) the frame holds the slot's
+ground colour, not the layer's content: the web page or swap chain is shown by the system's
+compositor and is in no pixel the painter can read. So a layered painter takes every pixel
+as the colour it shows in the frame, whatever its alpha byte; over open ground that is the
+ground the application gave `place_layer`, with whatever the toolkit drew over it. **The
+limit: a frosted menu over a slot shows the ground blurred and tinted, not the page, and is
+opaque there; the page never shows through it.** Pass the page's own background as the
+ground (which `place_layer` asks for anyway) and a menu over a page that is mostly its
+background looks right; over a busy page it is a tinted flat colour. Before this rule a black
+ground (0, 0, 0 at alpha 0) was read as see-through and showed the tint alone (236, 236, 240
+for a light popup tint at 0.3, where the ground's blur gives 71, 71, 72), a translucent
+overlay over a dark ground was read partly see-through, and every other ground was opaque.
+Laid down over a slot, the copy raises each pixel's alpha by what it covers, as `rbox` does:
+255 inside, the curve's coverage on its corners and a joined tab's edges (before, the
+corners' colour was blended and their alpha left at 0, a glow the front surface cannot show).
+A painter that is not layered, and so every window without layers, writes every byte it
+wrote before (`gfx/layered_tests.rs`: `blurred`, `blurred_frame` and `blur_in_place` driven
+over a slot, frozen against `8daf1b28`, and a test of the blur over open ground).
+
 ## Cost
 
 These measurements are from the initial implementation in release on the developer's Windows

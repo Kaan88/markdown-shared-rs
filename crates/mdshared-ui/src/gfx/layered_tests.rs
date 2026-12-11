@@ -16,11 +16,13 @@
 
 use mdshared_text::Bitmap;
 
-use super::{Along, Face, Gfx, Hatch, Painter, Path, Rect, Rgb, Shade, Wrap};
+use super::{Along, Blurred, Face, Gfx, Hatch, Painter, Path, Rect, Rgb, Shade, Wrap};
 
 const W: u32 = 200;
 const H: u32 = 150;
 const INK: Rgb = [200, 60, 40];
+/// A frosted menu's tint, a light popup fill.
+const TINT: Rgb = [236, 236, 240];
 
 type Call = (&'static str, fn(&mut Painter));
 
@@ -39,6 +41,29 @@ fn picture() -> Vec<u8> {
     (0..200)
         .flat_map(|i| [220, 30, 30, if i % 20 < 10 { 255 } else { 128 }])
         .collect()
+}
+
+/// A blurred copy as a frosted menu holds one, taken from a bitmap of its own the size of
+/// `p`'s (colours that change across it, every pixel opaque), so that what is laid down over
+/// a slot is the same over every ground.
+fn held_copy(p: &mut Painter) -> Blurred {
+    let mut src = Bitmap::new(p.bmp.width, p.bmp.height);
+    let w = src.width as usize;
+    for (i, px) in src.pixels.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        let (x, y) = (i % w, i / w);
+        *px = [
+            (x * 3 % 256) as u8,
+            (y * 5 % 256) as u8,
+            ((x + y) * 2 % 256) as u8,
+            255,
+        ];
+    }
+    Painter::new(&mut src, p.gfx, p.scale).blur_behind(
+        Rect::new(0.0, 0.0, W as f32, H as f32),
+        6.0,
+        TINT,
+        0.3,
+    )
 }
 
 /// Every public drawing call of the painter, by the name it has in the source.
@@ -213,6 +238,21 @@ const CALLS: &[Call] = &[
         p.text(Face::Ui, 13.0, 30.0, 110.0, "Fading in", INK, 120.0);
         p.fade(&under, 0.4);
     }),
+    ("blurred", |p| {
+        let copy = held_copy(p);
+        p.blurred(&copy, area(), 12.0);
+    }),
+    ("blurred_frame", |p| {
+        let copy = held_copy(p);
+        p.blurred_frame(&copy, area(), 10.0, [90, 90, 96]);
+    }),
+    ("blur_in_place", |p| {
+        // Over content of the toolkit's: a blur of the open ground is the ground's colour,
+        // which differs from ground to ground by design (see the test of it below).
+        p.fill(Rect::new(0.0, 0.0, W as f32, H as f32), [235, 235, 240]);
+        p.rbox(Rect::new(40.0, 30.0, 60.0, 50.0), 12.0, INK);
+        p.blur_in_place(area(), 12.0, 6.0, TINT, 0.3);
+    }),
 ];
 
 /// Public functions of the painter that draw nothing: they measure, move or answer.
@@ -244,6 +284,10 @@ const DRAW_NOTHING: &[&str] = &[
     "paragraph_metrics_wrapped",
     "field_layout",
     "shadow_k",
+    // A blurred copy of the frame, and a hash of it: they read it and draw nothing.
+    "blur_behind",
+    "blur_behind_fit",
+    "hash_frame",
 ];
 
 /// Functions of the painter that only other drawing calls of it use, each driven through
@@ -253,6 +297,10 @@ const DRIVEN_THROUGH: &[(&str, &str)] = &[
     ("blit_icon_mask", "icon, icon_rotated"),
     ("blit_icon_coverage", "icon, icon_rotated, system_icon"),
     ("lay", "every text call"),
+    (
+        "blurred_dev",
+        "blurred, blurred_frame, blur_in_place (and a frosted menu's joined tab)",
+    ),
 ];
 
 /// Every source file of this crate that is not a test file, read from disk, as (path from
@@ -677,7 +725,9 @@ fn frozen_now() -> Vec<(String, u64)> {
 }
 
 /// The hashes [`frozen_now`] gave at `959ffc62`, the tree before the layered painter, on
-/// Windows (the system's fonts make the text calls' pixels, so another system's differ).
+/// Windows (the system's fonts make the text calls' pixels, so another system's differ). The
+/// three frosted calls, which came later, by the frosted menus' code before they met the
+/// layered painter (`8daf1b28`'s `gfx/blurred.rs`, unchanged in the merge `d2d37b44`).
 #[cfg(windows)]
 const FROZEN: &[(&str, u64)] = &[
     ("fill 1 1", 0x5b675b2d59f5be25),
@@ -780,6 +830,12 @@ const FROZEN: &[(&str, u64)] = &[
     ("paint_field_layout_tinted 1.5 1", 0x95880dc3d3e1a821),
     ("fade 1 1", 0x4f5bb6774d753b32),
     ("fade 1.5 1", 0xe7f136d6199cb94a),
+    ("blurred 1 1", 0x914a165fe6ce0653),
+    ("blurred 1.5 1", 0xe9b6ef9bf3520714),
+    ("blurred_frame 1 1", 0x861c586f907527e6),
+    ("blurred_frame 1.5 1", 0x2ff5eda259907b6e),
+    ("blur_in_place 1 1", 0x2763a15a6387329c),
+    ("blur_in_place 1.5 1", 0xd6e1299995340a53),
 ];
 
 #[cfg(windows)]
@@ -847,6 +903,57 @@ fn a_painter_with_no_slot_writes_the_fourth_byte_as_it_always_did() {
                     i / W as usize
                 );
             }
+        }
+    }
+}
+
+// ---- a frosted surface over open ground -----------------------------------------------------
+
+#[test]
+fn a_frosted_surface_over_open_ground_is_opaque_and_shows_the_ground_blurred() {
+    // The layer's content is in no pixel of the frame: a blur over a slot sees the ground the
+    // application gave, as the window's own pixels show it, and covers the slot with it,
+    // tinted (a black ground too, which a premultiplied reading took for see-through and
+    // showed as the tint alone). Its curved edge raises the alpha by what it covers, exactly
+    // as `rbox` raises it, and its colour there is the copy over the ground by that cover.
+    let mut gfx = Gfx::new();
+    let s = (0.3f32 * 256.0).round() / 256.0;
+    for scale in [1.0f32, 1.5] {
+        for ground in [[0, 0, 0], [255, 255, 255], [40, 90, 160]] {
+            let bmp = over(&mut gfx, ground, scale, |p| {
+                p.blur_in_place(area(), 12.0, 6.0, TINT, 0.3)
+            });
+            let shape = over(&mut gfx, ground, scale, |p| p.rbox(area(), 12.0, INK));
+            let width = bmp.width as usize;
+            let mut edge = 0;
+            for (i, (px, want)) in bmp
+                .pixels
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(shape.pixels.as_chunks::<4>().0)
+                .enumerate()
+            {
+                let at = format!("{ground:?} at {scale}, pixel {},{}", i % width, i / width);
+                assert_eq!(px[3], want[3], "{at}: the alpha rbox gives");
+                edge += usize::from(px[3] != 0 && px[3] != 255);
+                let a = f32::from(px[3]) / 255.0;
+                for c in 0..3 {
+                    let g = f32::from(ground[2 - c]);
+                    let copy = g * (1.0 - s) + f32::from(TINT[2 - c]) * s;
+                    let expect = copy * a + g * (1.0 - a);
+                    assert!(
+                        (f32::from(px[c]) - expect).abs() <= 1.5,
+                        "{at}: channel {c} is {}, the tinted ground over the ground by \
+                         {a:.3} is {expect:.1}",
+                        px[c]
+                    );
+                }
+            }
+            assert!(
+                edge > 20,
+                "{ground:?} at {scale}: the curve was drawn: {edge}"
+            );
         }
     }
 }

@@ -38,6 +38,14 @@
 //! never filled leaves) is taken as opaque. The result is always opaque, so text and icons are
 //! drawn on it by the ordinary calls.
 //!
+//! In a [layered](Painter::layered) painter (a window with composition layers) every pixel is
+//! taken as the colour it shows, whatever its alpha byte: over a layer's slot the frame holds
+//! the slot's ground with what the toolkit drew over it, and the layer's own content (a web
+//! page) is in no pixel the painter can read. A surface over a slot so shows the ground
+//! blurred, opaque, never the content. Laid down, its pixels raise the alpha by what they cover
+//! as [`rbox`](Painter::rbox) raises it, so its curved edge shows over the content as an
+//! `rbox`'s does.
+//!
 //! Deliberately not here: a blur of what is drawn afterwards (it is a copy of the frame at the
 //! moment of the call), noise or a texture over the tint, a blur wider than [`MAX_BLUR`],
 //! and motion.
@@ -168,11 +176,12 @@ fn within(bmp: &Bitmap, (x0, y0, x1, y1): (i32, i32, i32, i32)) -> Option<(i32, 
 }
 
 /// One pixel of the frame as the blur takes it: blue, green, red and alpha at the working
-/// precision, premultiplied. See the module's documentation for which alphas are opaque.
+/// precision, premultiplied. See the module's documentation for which alphas are opaque;
+/// `opaque` takes every pixel as opaque (a layered painter's frame).
 #[inline]
-fn taken(px: &[u8]) -> [u32; 4] {
+fn taken(px: &[u8], opaque: bool) -> [u32; 4] {
     let (b, g, r, a) = (px[0] as u32, px[1] as u32, px[2] as u32, px[3] as u32);
-    if px[3] >= MARK || b.max(g).max(r) > a {
+    if opaque || px[3] >= MARK || b.max(g).max(r) > a {
         [b, g, r, 255]
     } else {
         [b, g, r, a]
@@ -298,7 +307,14 @@ struct Cells {
 impl Cells {
     /// The rectangle `x0..x1`, `y0..y1` of `bmp` (inside it, not empty), blurred by a Gaussian
     /// of deviation `sigma` device px; `tint` is what shows where the frame is see-through.
-    fn blur(bmp: &Bitmap, (x0, y0, x1, y1): (i32, i32, i32, i32), sigma: f32, tint: Rgb) -> Cells {
+    /// `opaque`: every pixel is taken as the colour it shows (a layered painter's frame).
+    fn blur(
+        bmp: &Bitmap,
+        (x0, y0, x1, y1): (i32, i32, i32, i32),
+        sigma: f32,
+        tint: Rgb,
+        opaque: bool,
+    ) -> Cells {
         let (w, h) = ((x1 - x0) as usize, (y1 - y0) as usize);
         // A wide blur is made on a smaller frame: each cell the mean of f x f pixels.
         let f: usize = if sigma >= 12.0 {
@@ -337,7 +353,7 @@ impl Cells {
                     &bmp.pixels[y * bmp.width as usize * 4..(y + 1) * bmp.width as usize * 4];
                 for (sum, xs) in sums.iter_mut().zip(xs.chunks_exact(f)) {
                     for &x in xs {
-                        let px = taken(&line[x..x + 4]);
+                        let px = taken(&line[x..x + 4], opaque);
                         for c in 0..4 {
                             sum[c] += px[c];
                         }
@@ -646,7 +662,9 @@ impl<'a> Painter<'a> {
         };
         let (x0, y0, x1, y1) = rect.unwrap_or((0, 0, 0, 0));
         let sigma = (radius * self.scale).min(MAX_DEV_BLUR);
-        let (strength, pixels) = finish(rect.map(|rect| Cells::blur(self.bmp, rect, sigma, tint)));
+        let opaque = self.layered();
+        let (strength, pixels) =
+            finish(rect.map(|rect| Cells::blur(self.bmp, rect, sigma, tint, opaque)));
         Blurred {
             x0,
             y0,
@@ -775,7 +793,8 @@ impl<'a> Painter<'a> {
     }
 
     /// The pixels of `b` in row `y` from `x0` to `x1`, cut to the clip and to what `b` holds,
-    /// blended at `a` as [`span`](Self::span) blends a colour: copied whole at 1.
+    /// blended at `a` as [`span`](Self::span) blends a colour: copied whole at 1. In a
+    /// layered painter a blend rounds to the nearest level and raises the alpha as `span`'s.
     fn blurred_span(&mut self, b: &Blurred, y: i32, x0: i32, x1: i32, a: f32) {
         let (bx0, by0, bx1, by1) = b.dev_rect();
         let (x0, x1) = (x0.max(self.clip.0).max(bx0), x1.min(self.clip.2).min(bx1));
@@ -786,10 +805,25 @@ impl<'a> Painter<'a> {
             return;
         }
         let o = (y as usize * self.bmp.width as usize + x0 as usize) * 4;
+        let layered = self.layered();
         let row = &mut self.bmp.pixels[o..o + (x1 - x0) as usize * 4];
         let from = b.row(y, x0, x1);
         if a >= 1.0 {
             row.copy_from_slice(from);
+        } else if layered {
+            let a = ((a * 256.0 + 0.5) as u32).min(256);
+            let ia = 256 - a;
+            for (d, s) in row
+                .as_chunks_mut::<4>()
+                .0
+                .iter_mut()
+                .zip(from.as_chunks::<4>().0)
+            {
+                d[0] = ((s[0] as u32 * a + d[0] as u32 * ia + 128) >> 8) as u8;
+                d[1] = ((s[1] as u32 * a + d[1] as u32 * ia + 128) >> 8) as u8;
+                d[2] = ((s[2] as u32 * a + d[2] as u32 * ia + 128) >> 8) as u8;
+                d[3] = super::over_alpha(d[3], a);
+            }
         } else {
             let a = (a * 256.0) as u32;
             let ia = 256 - a;
