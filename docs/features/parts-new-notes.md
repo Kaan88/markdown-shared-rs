@@ -35,10 +35,20 @@ The checks, none of which can panic:
 6. At most `MAX_NEW_NOTES` (50) new notes; the parts of further titles stay in the source
    (`NewCheck::Limit`), and `Plan::over_new_notes` counts the titles.
 7. `Plan::compose_new_note(row)` makes the text: `# ` and the escaped words, a blank line, the
-   parts in source order with one blank line between them, a final line break, all breaks the
-   source's, no byte order mark. When the first part starts on a level-1 heading of the source
-   (the application's heading list, ATX or setext), no title line is written
-   (`NewNoteEdit::title_added` is false) and the file is still named from the words.
+   parts in source order, a final line break, all breaks the source's, no byte order mark.
+   Between two consecutive parts the separator is a blank line, except that two parts are
+   written with a single line break, as one tight list, when all three of these hold: the
+   last line of the earlier part and the first line of the later are list items with the same
+   mark (`-`, `*`, `+` for a bullet, `.` or `)` for an ordered item) and the same content
+   column (`scan::list_item`, the filing scanner's own reading of a line, so a quote marker,
+   four spaces of indent or a thematic break is no item); no line of either part is blank;
+   and the source line directly before the later part's first line is not blank. Anything
+   else at the seam — a paragraph, a heading, a fence, a different mark or delimiter, a
+   deeper or shallower item, a blank inside a part, a blank before the seam — keeps the blank
+   line, which is never wrong Markdown; when unsure, the blank stays. When the first part
+   starts on a level-1 heading of the source (the application's heading list, ATX or setext),
+   no title line is written (`NewNoteEdit::title_added` is false) and the file is still named
+   from the words.
 8. Before the text is handed out it is proved (`prove_new_note`): the file name is the row's and
    is made again from its words; the title line, made again from the words, is the one in the
    text; the rest is the source's lines of the ticked parts, byte for byte, with only the app's
@@ -116,3 +126,16 @@ with its fix taken out. Once by hand: the real `7613c96` crate's `list_all`, `lo
 on a library holding a version-2 record: listed as newer, not read, not pruned, the file
 unchanged (not committed). Not run: Linux and macOS (CI), and nothing of mdedit's (its window
 and write come with its pin move). Not seen by a person: nothing here draws.
+
+The tight join of check 7 (2026-12-11): the parts tests above, the tight-join tests added with
+it (items of one tight source list, adjacent and with other parts filed between; a blank on
+the seam and a blank inside a part; two different lists at the seam; a nested item at the
+seam; a paragraph part before a list part; CRLF; the proof's one-byte refusal and the blank
+the join left out), and a scan test that `list_item` and the boundary scanner `enter` agree
+wherever `enter` steps into a list, against 4,000 generated lines. The three rules of the
+join were each seen to fail their tests with that rule taken out (the walk's join out, the
+blank rules out, the kind and column rule out). `cargo fmt --all --check`, `cargo clippy
+--release --workspace --all-targets -- -D warnings` and `cargo test --release --workspace`
+clean on the final head (the mdshared-md-render golden page-size test fails on this machine
+on `origin/main` too). Not run: Linux and macOS (CI), mdedit's own runs (its window and write
+come with its pin move), and nothing here draws, so nothing was seen by a person.

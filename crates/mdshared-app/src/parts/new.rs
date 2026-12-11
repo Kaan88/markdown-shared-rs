@@ -4,6 +4,7 @@
 //! What the model gives is the words of a title and nothing else. The words are cleaned as a new
 //! heading's are; the file name is made from them by [`new_note_file_name`]; the note's text is
 //! the title line, a blank line and the parts in source order, one blank line between them
+//! (a single line break where two consecutive parts join as one tight list, `joins_tight`)
 //! ([`Plan::compose_new_note`]); and before the text is handed out it is proved: taking the title
 //! line and the app's line breaks out of it gives the source's lines of its ticked parts, byte for
 //! byte, and the title line and the file name, made again from the words, are the same.
@@ -107,7 +108,9 @@ pub struct NewNoteEdit {
     pub file_name: String,
     /// The whole text: the title line (unless `title_added` is false), a blank line, then the
     /// parts in source order with one blank line between them, ending in a line break. The line
-    /// breaks are the source's. There is no byte order mark.
+    /// breaks are the source's. There is no byte order mark. Two consecutive parts that
+    /// `joins_tight` joins as one tight list get a single line break between them instead of
+    /// the blank line.
     pub text: String,
     /// The first line is the app's title line, made from the model's words. False when the
     /// first part starts with a level-1 heading, which then is the title.
@@ -356,6 +359,56 @@ pub(super) fn read(plan: &mut Plan, part: &mut Part, entry: &Json) -> Read {
     Read::Stays
 }
 
+/// Whether consecutive ticked parts `a` then `b` of one new note are written with a single
+/// line break between them instead of a blank line, so items that were a tight list in the
+/// source stay one tight list in the note. All three rules must hold, and anything else
+/// keeps the blank line, which is never wrong Markdown.
+///
+/// First, the seam sits inside one list. The last line of `a` and the first line of `b`
+/// are each a list item by [`scan::list_item`] with the same mark (a bullet `-`, `*` or
+/// `+`, or an ordered delimiter `.` or `)`) and the same content column, so in the note
+/// they are two items of one list at one level. A quote marker, four spaces of indent, a
+/// different mark, a deeper or shallower item, or a part that ends or begins in anything
+/// but an item (a paragraph, a heading, a fence) keeps the blank line. The mark being
+/// equal is the whole kind check by the owner's decision: an ordered join is not compared
+/// by its numbers, and CommonMark reads the note's numbering as it reads any list.
+///
+/// Second, no line of either part is blank, so far as each part shows it, its run of items
+/// was uninterrupted in the source. A blank line inside a part means the list it came from
+/// was loose, or the part holds more than one block; the note keeps the blank. The parts
+/// are the whole extent this rule sees: what the source held above, between or after them
+/// is not read, so this can only refuse a join, never invent one.
+///
+/// Third, the source line directly before `b`'s first line is not blank. When the parts
+/// are adjacent that line is `a`'s last item, so the first rule already covers it. A blank
+/// directly before the joined item was a blank between two items of the source's list,
+/// and a blank between items is what makes a list loose: the note keeps it.
+///
+/// Deliberately conservative: the whole source list is never reconstructed. Two items the
+/// source held in two lists of the same kind and indent (each tight) do join, which is the
+/// owner's case of a wiki dump filed by topic; everything a rule cannot see refuses.
+fn joins_tight(source: &super::Snapshot, a: &Part, b: &Part) -> bool {
+    let Some(last) = a.range.end.checked_sub(1) else {
+        return false;
+    };
+    let first = b.range.start;
+    let (Some(left), Some(right)) = (
+        source.line(last).and_then(scan::list_item),
+        source.line(first).and_then(scan::list_item),
+    ) else {
+        return false;
+    };
+    if left.mark != right.mark || left.column != right.column {
+        return false;
+    }
+    let unbroken = |part: &Part| part.range.clone().all(|i| !source.is_blank(i));
+    unbroken(a)
+        && unbroken(b)
+        && first
+            .checked_sub(1)
+            .is_some_and(|before| !source.is_blank(before))
+}
+
 impl Plan {
     /// The live new-note rows with stable row numbers ([`super::parse_new`] only). A rename can
     /// merge or retire a row; other row numbers do not change.
@@ -552,7 +605,11 @@ impl Plan {
         for (j, part) in parts.iter().enumerate() {
             if j > 0 {
                 visit(Cow::Borrowed(eol))?;
-                visit(Cow::Borrowed(eol))?;
+                // One blank line between parts, unless the two join as one tight list
+                // (`joins_tight`), which takes only the line break just written.
+                if !joins_tight(&self.source, parts[j - 1], part) {
+                    visit(Cow::Borrowed(eol))?;
+                }
             }
             for (k, line) in part.range.clone().enumerate() {
                 if k > 0 {
