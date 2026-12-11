@@ -1,4 +1,4 @@
-//! Lines over the language's limit under [`LineHighlighter::long_lines`], and [`piece_end`].
+//! Lines over the language's limit under [`LineHighlighter::long_lines`], and [`cut_piece`].
 
 use super::*;
 use crate::tokens;
@@ -100,6 +100,65 @@ fn a_long_line_in_one_piece_gets_the_viewers_colours() {
             let token = expected.iter().find(|t| t.range.contains(&i)).unwrap();
             assert_eq!(*color, token.color, "{name} byte {i}");
         }
+    }
+}
+
+/// Every byte of `line`, coloured under the opt-in, against the viewer's `tokens`, which parses
+/// it whole. Returns the colours and the first cut.
+fn assert_as_the_viewer(name: &str, line: &str) -> (Vec<[u8; 3]>, usize) {
+    let language = Language::by_token(name).unwrap();
+    let text = Text(vec![line.to_owned()]);
+    let colors = byte_colors(line, &all_spans(language, LONG_LINE_CHARS, &text)[0]);
+    let expected = tokens(line, Some(name), false).unwrap();
+    let cut = cut_piece(line, 0, LONG_LINE_PIECE_CHARS, false).0;
+    assert!(cut < line.len(), "{name}: one piece");
+    for (i, color) in colors.iter().enumerate() {
+        let token = expected.iter().find(|t| t.range.contains(&i)).unwrap();
+        assert_eq!(*color, token.color, "{name} byte {i} (first cut at {cut})");
+    }
+    (colors, cut)
+}
+
+#[test]
+fn minified_json_and_javascript_are_cut_outside_their_strings() {
+    // Strings with spaces in them, so a cut before a word would fall inside one; and JSON and
+    // JavaScript strings end at the end of a line, which a cut is to syntect.
+    let json = format!(
+        "[{}{{}}]",
+        repeated(
+            "{\"name\":\"some words in it\",\"n\":12,\"ok\":true},",
+            25_000
+        )
+    );
+    assert_as_the_viewer("json", &json);
+    let js = repeated(
+        "var a=\"some words in it\";function f(b){return b+1}",
+        25_000,
+    );
+    assert_as_the_viewer("js", &js);
+}
+
+#[test]
+fn a_string_or_comment_across_a_cut_is_carried_into_the_next_piece() {
+    let words = repeated("words in a quoted run ", 12_000);
+    // A Rust string runs across lines, so a cut inside it is safe when the state is carried;
+    // so is a block comment.
+    for (line, from) in [
+        (
+            format!("let v = 1; let s = \"{words}\"; let w = 0x1f;"),
+            "\"words",
+        ),
+        (format!("let v = 1; /* {words} */ let w = \"s\";"), "/*"),
+    ] {
+        let (colors, cut) = assert_as_the_viewer("rust", &line);
+        let inside = line.find(from).unwrap() + 1;
+        assert!(inside < cut, "the cut is inside the run");
+        assert!(
+            colors[inside..cut + 20]
+                .iter()
+                .all(|c| *c == colors[inside]),
+            "one colour from {inside} to past the cut at {cut}"
+        );
     }
 }
 
@@ -229,36 +288,47 @@ fn long_lines_of_multi_byte_text_are_cut_on_char_boundaries_in_every_language() 
 }
 
 #[test]
-fn piece_end_cuts_before_a_word_on_char_boundaries_and_always_moves_on() {
+fn cut_piece_cuts_before_a_word_on_char_boundaries_and_always_moves_on() {
     // A cut after a space and before a letter wins over a later cut after a space, which is
     // before '#' here.
-    assert_eq!(piece_end("aaaa bbbb cccc #ddd", 0, 15), 10);
+    assert_eq!(cut_piece("aaaa bbbb cccc #ddd", 0, 15, false).0, 10);
     // Not before '#', '-', '>' or a digit, which would start a block: after a space or `;`.
-    assert_eq!(piece_end("aaaaaaa #bb", 0, 10), 8);
-    assert_eq!(piece_end("aaaaaa;-bbbb", 0, 10), 7);
+    assert_eq!(cut_piece("aaaaaaa #bb", 0, 10, false).0, 8);
+    assert_eq!(cut_piece("aaaaaa;-bbbb", 0, 10, false).0, 7);
+    // Outside double quotes first: after the space before the quote, not inside the string,
+    // though the cuts inside it come later and before a word.
+    assert_eq!(cut_piece("aaaaaaa; \"b c d\"x", 0, 16, false), (9, false));
+    // The quotes are followed from the state given, and the state at the cut is returned.
+    assert_eq!(cut_piece("bb cc\" dd ee", 0, 10, true), (10, false));
+    assert_eq!(cut_piece("bb cc\" dd ee", 0, 10, false), (10, true));
+    // An escaped quote does not close the string.
+    assert!(cut_piece("a\\\" b c d e", 0, 10, true).1);
     // No such place in the second half: the character count.
-    assert_eq!(piece_end("a bbbbbbbbbbbbbb", 0, 10), 10);
+    assert_eq!(cut_piece("a bbbbbbbbbbbbbb", 0, 10, false).0, 10);
     // The rest fits.
-    assert_eq!(piece_end("short", 0, 10), 5);
-    assert_eq!(piece_end("short", 2, 3), 5);
+    assert_eq!(cut_piece("short", 0, 10, false).0, 5);
+    assert_eq!(cut_piece("short", 2, 3, false).0, 5);
     // Nonsense in: past the end, inside a character, a zero size.
-    assert_eq!(piece_end("short", 9, 3), 5);
-    assert_eq!(piece_end("\u{e9}t\u{e9}", 1, 1), 5);
-    assert_eq!(piece_end("abcdef", 0, 0), 2);
+    assert_eq!(cut_piece("short", 9, 3, false).0, 5);
+    assert_eq!(cut_piece("\u{e9}t\u{e9}", 1, 1, false).0, 5);
+    assert_eq!(cut_piece("abcdef", 0, 0, false).0, 2);
     // Every piece of every text: on a char boundary, moving on, at most `max` characters, and
     // more than half of `max` but for the last.
     let texts = [
         repeated("\u{130}stanbul'da \u{e7}ok g\u{fc}zel ", 3_000),
         repeated("\u{65e5}\u{672c}\u{8a9e}\u{1f600}", 3_000),
         repeated("a;b,c)d}e]f -g #h ", 3_000),
+        repeated("\"q \\\" r\", s ", 3_000),
         repeated("x", 3_000),
     ];
     for text in &texts {
         for max in [2, 3, 7, 64, 1_000] {
             let mut start = 0;
             let mut pieces = 0;
+            let mut quoted = false;
             while start < text.len() {
-                let end = piece_end(text, start, max);
+                let (end, quoted_at_end) = cut_piece(text, start, max, quoted);
+                quoted = quoted_at_end;
                 assert!(end > start && text.is_char_boundary(end), "{max} {start}");
                 let chars = text[start..end].chars().count();
                 assert!(chars <= max, "{max}: {chars}");
@@ -271,6 +341,120 @@ fn piece_end_cuts_before_a_word_on_char_boundaries_and_always_moves_on() {
             assert!(pieces <= 2 * text.chars().count() / max + 1);
         }
     }
+}
+
+/// `lines` lines of Rust, every third (1, 4, 7, ...) over the limit at 20,000 characters.
+fn mixed_rust(lines: usize) -> Text {
+    Text(
+        (0..lines)
+            .map(|i| {
+                if i % 3 == 1 {
+                    format!("let v{i} = {};", repeated("foo(1, \"s\") + ", 20_000))
+                } else {
+                    format!("let x{i} = \"{i}\"; // {i}")
+                }
+            })
+            .collect(),
+    )
+}
+
+fn long_highlighter(dark: bool, text: &Text) -> LineHighlighter {
+    let bytes = text.0.iter().map(|l| l.len() + 1).sum();
+    LineHighlighter::new(rust(), dark, text.len_lines(), bytes).long_lines(LONG_LINE_CHARS)
+}
+
+#[test]
+fn a_deadline_too_short_for_a_long_line_still_finishes_when_the_call_is_repeated() {
+    // As mdedit's worker does: the same lines asked for again after each `None`. Each call runs
+    // at least one line before it looks at the deadline, and the next call goes on from there.
+    let text = mixed_rust(40);
+    let fresh = all_spans(rust(), LONG_LINE_CHARS, &text);
+    for (range, behind) in [(0..40, false), (20..35, true)] {
+        let mut h = long_highlighter(false, &text);
+        if behind {
+            // The frontier past the range: the calls start from a checkpoint.
+            while h.advance(&text, far()) {}
+        }
+        let mut calls = 0;
+        let got = loop {
+            calls += 1;
+            assert!(calls <= range.end + 1, "{range:?}: no progress");
+            if let Some(got) = h.spans(&text, range.clone(), Instant::now()) {
+                break got;
+            }
+        };
+        assert!(calls > 1);
+        assert_eq!(got[..], fresh[range.clone()], "{range:?}");
+        // Nothing was made twice.
+        assert_eq!(h.long_runs, range.filter(|i| i % 3 == 1).count());
+    }
+    // The work of a stopped call is not used for other lines, nor after an edit.
+    let mut h = long_highlighter(false, &text);
+    assert!(h.spans(&text, 0..10, Instant::now()).is_none());
+    assert_eq!(h.spans(&text, 0..5, far()).unwrap()[..], fresh[0..5]);
+    assert!(h.spans(&text, 0..10, Instant::now()).is_none());
+    h.invalidate_from(0, 40, 0);
+    assert_eq!(h.spans(&text, 0..10, far()).unwrap()[..], fresh[0..10]);
+}
+
+#[test]
+fn long_lines_are_made_once_until_an_edit_or_the_theme_changes_them() {
+    let mut text = mixed_rust(40);
+    let mut h = long_highlighter(false, &text);
+    let all = h.spans(&text, 0..40, far()).unwrap();
+    let long = (0..40).filter(|i| i % 3 == 1).count();
+    assert_eq!(h.long_runs, long);
+    // Other ranges over the same lines take them as they were made.
+    assert_eq!(h.spans(&text, 5..30, far()).unwrap()[..], all[5..30]);
+    assert_eq!(h.spans(&text, 1..2, far()).unwrap()[..], all[1..2]);
+    assert_eq!(h.long_runs, long);
+    // An edit of line 22, a long line: the long lines from 22 on are made again, from the new
+    // text; those before it are kept.
+    text.0[22] = format!("let changed = {};", repeated("\"t\" + 2 + ", 20_000));
+    h.invalidate_from(22, 40, 0);
+    let edited = h.spans(&text, 0..40, far()).unwrap();
+    assert_eq!(edited, all_spans(rust(), LONG_LINE_CHARS, &text));
+    assert_ne!(edited[22], all[22]);
+    assert_eq!(h.long_runs, long + (22..40).filter(|i| i % 3 == 1).count());
+    // The theme: every long line is made again, in the dark theme's colours.
+    let before = h.long_runs;
+    h.set_dark(true);
+    let dark = h.spans(&text, 0..40, far()).unwrap();
+    let mut fresh = long_highlighter(true, &text);
+    assert_eq!(dark, fresh.spans(&text, 0..40, far()).unwrap());
+    assert_eq!(h.long_runs, before + long);
+}
+
+#[test]
+fn the_kept_long_lines_are_cut_back_outside_the_lines_asked_for() {
+    let mut h = LineHighlighter::new(rust(), false, 100, 10).long_lines(LONG_LINE_CHARS);
+    let span = Span {
+        start: 0,
+        end: 1,
+        color: [0; 3],
+    };
+    let big = LONG_LINE_CACHE_SPANS / 3 + 1;
+    let keep = |h: &mut LineHighlighter, line: usize| {
+        h.long_spans.insert(line, vec![span; big]);
+        h.long_spans_count += big;
+    };
+    for line in [0, 5, 10, 15] {
+        keep(&mut h, line);
+    }
+    h.trim_long_spans(5..6);
+    // Farthest first: 15, ten lines away; then 0 and 10, five away each, the earlier first.
+    assert_eq!(
+        h.long_spans.keys().copied().collect::<Vec<_>>(),
+        vec![5, 10]
+    );
+    assert_eq!(h.long_spans_count, 2 * big);
+    // The lines asked for are kept even over the bound.
+    for line in [20, 21] {
+        keep(&mut h, line);
+    }
+    h.trim_long_spans(0..30);
+    assert_eq!(h.long_spans.len(), 4);
+    assert_eq!(h.long_spans_count, 4 * big);
 }
 
 #[test]
@@ -300,6 +484,10 @@ fn long_line_timing() {
     let kinds = [
         ("Markdown, dense inline markup", markdown(), "", DENSE),
         ("Markdown, backticks left open", markdown(), "", "`a "),
+        ("Markdown, only [", markdown(), "", "["),
+        ("Markdown, only *", markdown(), "", "*"),
+        ("Markdown, only <", markdown(), "", "<"),
+        ("Markdown, only backticks", markdown(), "", "`"),
         (
             "Markdown, prose",
             markdown(),

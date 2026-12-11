@@ -10,15 +10,18 @@
 //!
 //! A line longer than its language's [`Limits::max_line_chars`] is plain by default. An editor
 //! that wants such lines coloured opts in with [`LineHighlighter::long_lines`]: the line is then
-//! parsed in pieces of at most [`LONG_LINE_PIECE_CHARS`] characters, each cut where a word starts,
-//! up to a total the caller chooses ([`LONG_LINE_CHARS`] is the suggested one), and the rest of the
-//! line stays plain. The parse state after such a line is the one before it, as without the
-//! opt-in, so the lines below are coloured the same either way.
+//! parsed in pieces of at most [`LONG_LINE_PIECE_CHARS`] characters, mostly cut where a word
+//! starts outside quotes, up to a total the caller chooses ([`LONG_LINE_CHARS`] is the suggested
+//! one), and the rest of the line stays plain. The parse state after such a line is the one
+//! before it, as without the opt-in, so the lines below are coloured the same either way. The
+//! spans of long lines are kept until an edit reaches them or the theme changes, and a call
+//! stopped by its deadline is taken up again by the next call for the same lines.
 //!
 //! No threads and no text type: the text is read through [`Lines`], so this module needs no rope.
 
 use super::{scope_color, syntax, syntaxes, theme};
 use crate::scan::{self, Lang};
+use std::collections::BTreeMap;
 use std::ops::Range;
 use std::path::Path;
 use std::time::Instant;
@@ -205,42 +208,73 @@ pub const LONG_LINE_CHARS: usize = 50_000;
 /// which a piece carried on from the piece before it does not pay again.
 pub const LONG_LINE_PIECE_CHARS: usize = 10_000;
 
-/// Where the piece of `line` that starts at byte `start` ends: a char boundary after `start`, at
-/// most `max_chars` characters on, `line.len()` when the rest fits. In the second half of the
-/// piece it prefers, from the end, a cut after a space before a letter (so the next piece starts
-/// with a word, not with `#`, `-`, `>`, a digit or an indent that a grammar would read as the
-/// start of a block), then a cut after a space or a closing `;` `,` `)` `}` `]`, then the plain
-/// character count. Every piece but the last holds more than `max_chars / 2` characters, so a
-/// line is cut into at most `2 * chars / max_chars + 1` pieces. `start` past the end or not on
-/// a char boundary gives `line.len()`.
-fn piece_end(line: &str, start: usize, max_chars: usize) -> usize {
+/// Under [`LineHighlighter::long_lines`], the spans of long lines kept for reuse are cut back to
+/// about this many (12 bytes each, so about 3 MiB) after each call of `spans`, dropping lines
+/// outside the call's range first, farthest first. The lines of the range asked for are always
+/// kept, so a call retried after its deadline never loses them.
+const LONG_LINE_CACHE_SPANS: usize = 1 << 18;
+
+/// Where the piece of `line` that starts at byte `start` ends, and whether that end is inside
+/// double quotes. The end is a char boundary after `start`, at most `max_chars` characters on,
+/// `line.len()` when the rest fits. `quoted` says whether `start` is inside double quotes; the
+/// quotes are followed through the piece, a backslash inside them escaping the next character.
+///
+/// The cut is looked for in the second half of the piece, the last of the best kind found:
+/// first, outside double quotes, after a space before a letter (so the next piece starts with a
+/// word, not with `#`, `-`, `>`, a digit or an indent that a grammar would read as the start of
+/// a block); then, outside double quotes, after a space or a closing `;` `,` `)` `}` `]`; then
+/// the same two inside double quotes; then the plain character count. Outside quotes comes
+/// first because many grammars (JSON, JavaScript, C, Python) end a string where a line ends,
+/// and syntect's `$` matches at the end of a piece, so a cut inside such a string ends it early
+/// and turns the colours after the cut inside out. Every piece but the last holds more than
+/// `max_chars / 2` characters, so a line is cut into at most `2 * chars / max_chars + 1`
+/// pieces. `start` past the end or not on a char boundary gives `line.len()`.
+fn cut_piece(line: &str, start: usize, max_chars: usize, quoted: bool) -> (usize, bool) {
     let Some(rest) = line.get(start..) else {
-        return line.len();
+        return (line.len(), quoted);
     };
     let max_chars = max_chars.max(2);
     let Some((hard, _)) = rest.char_indices().nth(max_chars) else {
-        return line.len();
+        return (line.len(), quoted);
     };
     let half = rest
         .char_indices()
         .nth(max_chars / 2)
         .map_or(hard, |(i, _)| i);
-    let mut next = rest[hard..].chars().next();
-    let mut second = None;
-    for (i, c) in rest[..hard].char_indices().rev() {
+    let mut quoted = quoted;
+    let mut escaped = false;
+    // The last cut of each kind, best kind first, with whether it is inside quotes.
+    let mut best: [Option<(usize, bool)>; 4] = [None; 4];
+    for (i, c) in rest[..hard].char_indices() {
+        if quoted {
+            if escaped {
+                escaped = false;
+            } else if c == '\\' {
+                escaped = true;
+            } else if c == '"' {
+                quoted = false;
+            }
+        } else if c == '"' {
+            quoted = true;
+        }
         let cut = i + c.len_utf8();
         if cut <= half {
-            break;
+            continue;
         }
-        if c.is_whitespace() && next.is_some_and(char::is_alphabetic) {
-            return start + cut;
-        }
-        if second.is_none() && (c.is_whitespace() || matches!(c, ';' | ',' | ')' | '}' | ']')) {
-            second = Some(cut);
-        }
-        next = Some(c);
+        let before_word =
+            c.is_whitespace() && rest[cut..].chars().next().is_some_and(char::is_alphabetic);
+        let soft = c.is_whitespace() || matches!(c, ';' | ',' | ')' | '}' | ']');
+        let kind = match (quoted, before_word, soft) {
+            (false, true, _) => 0,
+            (false, false, true) => 1,
+            (true, true, _) => 2,
+            (true, false, true) => 3,
+            _ => continue,
+        };
+        best[kind] = Some((cut, quoted));
     }
-    start + second.unwrap_or(hard)
+    let (cut, quoted) = best.into_iter().flatten().next().unwrap_or((hard, quoted));
+    (start + cut, quoted)
 }
 
 /// A coloured run of one line, in byte offsets of the line's text (line break excluded).
@@ -538,8 +572,7 @@ impl Engine {
     /// both come out plain, except that with `long_line_chars` set a line over the limit is
     /// coloured by [`step_long`](Self::step_long) when spans are asked for.
     fn step(&self, run: &mut Run, buf: &mut String, out: Option<&mut Vec<Span>>) {
-        let len = buf.len();
-        if len > self.max_line_chars && buf.chars().count() > self.max_line_chars {
+        if self.over_limit(buf) {
             if let Some(out) = out
                 && self.long_line_chars > 0
             {
@@ -550,12 +583,28 @@ impl Engine {
         self.step_piece(run, buf, out);
     }
 
+    /// The line is longer than `max_line_chars` characters.
+    fn over_limit(&self, line: &str) -> bool {
+        line.len() > self.max_line_chars && line.chars().count() > self.max_line_chars
+    }
+
+    /// The line is over the limit and coloured by [`step_long`](Self::step_long) when its
+    /// spans are asked for.
+    fn colours_long(&self, line: &str) -> bool {
+        self.long_line_chars > 0 && self.over_limit(line)
+    }
+
     /// Colours a line over the limit into `out` and leaves `run` as it was. The first
-    /// `long_line_chars` characters are cut into pieces by [`piece_end`]; each piece is run as
-    /// if it were a line of its own, from the state the piece before it left (a fresh copy of
-    /// `run` for the first), so a block comment or a string that crosses a cut stays one. A
-    /// piece syntect fails on, and the text past `long_line_chars`, are drawn in the foreground.
-    /// The spans cover the line and fall on char boundaries, since every cut does.
+    /// `long_line_chars` characters are cut into pieces by [`cut_piece`]; each piece is run as a
+    /// line of its own, from the state the piece before it left (a fresh copy of `run` for the
+    /// first). To syntect a cut is therefore the end of a line. Leaving out the line break after
+    /// a piece does not change that, since `$` matches at the end of the text given (tried: the
+    /// colours were the same), so a piece is given one, as a line is. What crosses a cut goes on
+    /// only where the grammar lets it run across lines: a block comment, a Rust string. A JSON,
+    /// JavaScript, C or Python string ends at a cut, which is why [`cut_piece`] cuts outside
+    /// double quotes where it can. A piece syntect fails on, and the text past
+    /// `long_line_chars`, are drawn in the foreground. The spans cover the line and fall on char
+    /// boundaries, since every cut does.
     fn step_long(&self, run: &Run, buf: &str, out: &mut Vec<Span>) {
         let colored = buf
             .char_indices()
@@ -566,9 +615,11 @@ impl Engine {
         let mut piece = String::new();
         let mut piece_spans = Vec::new();
         let mut start = 0;
+        let mut quoted = false;
         while start < text.len() {
-            let end = piece_end(text, start, LONG_LINE_PIECE_CHARS);
-            // `piece_end` always moves on; this keeps a mistake there from looping forever.
+            let (end, quoted_at_end) = cut_piece(text, start, LONG_LINE_PIECE_CHARS, quoted);
+            quoted = quoted_at_end;
+            // `cut_piece` always moves on; this keeps a mistake there from looping forever.
             let end = if end > start { end } else { text.len() };
             piece.clear();
             piece.push_str(&text[start..end]);
@@ -608,7 +659,7 @@ impl Engine {
                     Ok(ops) => ops,
                     Err(_) => {
                         *parse = backup;
-                        buf.pop();
+                        buf.truncate(len);
                         return;
                     }
                 };
@@ -647,7 +698,7 @@ impl Engine {
                 for (_, op) in &ops {
                     let _ = scopes.apply(op);
                 }
-                buf.pop();
+                buf.truncate(len);
             }
         }
     }
@@ -667,6 +718,26 @@ pub struct LineHighlighter {
     /// The state at `frontier`; `None` only while a call is running, or when plain.
     run: Option<Run>,
     buf: String,
+    /// Under the opt-in: the spans of lines over the limit, by line, made from the text and the
+    /// theme as they are now. Dropped from a line on by `invalidate_from`, wholly by `set_dark`.
+    long_spans: BTreeMap<usize, Vec<Span>>,
+    /// The number of spans in `long_spans`.
+    long_spans_count: usize,
+    /// Under the opt-in: the work of a `spans` call that stopped at its deadline, which the next
+    /// call for the same lines goes on from.
+    resume: Option<Resume>,
+    /// Lines coloured by `step_long`, not taken from `long_spans`, for the tests.
+    #[cfg(test)]
+    long_runs: usize,
+}
+
+/// Where a `spans` call stopped at its deadline: the lines it asked for, the next line to run,
+/// the state at its start and the spans made so far.
+struct Resume {
+    lines: Range<usize>,
+    pos: usize,
+    run: Run,
+    result: Vec<Vec<Span>>,
 }
 
 impl LineHighlighter {
@@ -694,6 +765,46 @@ impl LineHighlighter {
             frontier: 0,
             run,
             buf: String::new(),
+            long_spans: BTreeMap::new(),
+            long_spans_count: 0,
+            resume: None,
+            #[cfg(test)]
+            long_runs: 0,
+        }
+    }
+
+    /// Forgets the spans kept for long lines and any stopped call's work.
+    fn forget_long_work(&mut self) {
+        self.long_spans.clear();
+        self.long_spans_count = 0;
+        self.resume = None;
+    }
+
+    /// Cuts the kept spans of long lines back to [`LONG_LINE_CACHE_SPANS`], keeping `keep`'s
+    /// lines and dropping the line farthest from them first.
+    fn trim_long_spans(&mut self, keep: Range<usize>) {
+        while self.long_spans_count > LONG_LINE_CACHE_SPANS {
+            let before = self
+                .long_spans
+                .keys()
+                .next()
+                .copied()
+                .filter(|&k| k < keep.start);
+            let after = self
+                .long_spans
+                .keys()
+                .next_back()
+                .copied()
+                .filter(|&k| k >= keep.end);
+            let victim = match (before, after) {
+                (Some(a), Some(b)) if keep.start - a >= b + 1 - keep.end => a,
+                (_, Some(b)) => b,
+                (Some(a), None) => a,
+                (None, None) => break,
+            };
+            if let Some(gone) = self.long_spans.remove(&victim) {
+                self.long_spans_count -= gone.len();
+            }
         }
     }
 
@@ -702,20 +813,33 @@ impl LineHighlighter {
     /// [`foreground`]. [`LONG_LINE_CHARS`] (50,000) is the suggested value; 0, the default, keeps
     /// every line over the limit plain, as before.
     ///
-    /// Such a line is parsed in pieces of at most [`LONG_LINE_PIECE_CHARS`] characters, each cut
-    /// after a space before a word where it can be (so a word or a span is rarely split, and a
-    /// piece never starts on a character a grammar reads as the start of a block), and each
-    /// carried on from the state the piece before it ended in. A cut can still show: a colour
-    /// that runs to the end of a line, such as a `//` comment, stops at the cut. Its cost is
-    /// linear in the coloured length and is paid only when [`spans`](Self::spans) are asked for
-    /// it; [`advance`](Self::advance) passes over it as before. The parse state after the line
-    /// is the state before it, exactly as without the opt-in, so every other line's spans are
-    /// the same with it and without it, and so are the spans of the lines within the limit.
+    /// Such a line is parsed in pieces of at most [`LONG_LINE_PIECE_CHARS`] characters, each run
+    /// from the state the piece before it ended in. A cut is looked for outside double quotes,
+    /// after a space before a letter, so a word, a string or a span is rarely split and a piece
+    /// rarely starts on a character a grammar reads as the start of a block; failing that, after
+    /// a space or a closing bracket, then inside quotes, then anywhere. A cut can still show: a
+    /// colour that runs to the end of a line (a `//` comment, a string longer than a piece in a
+    /// language whose strings end with the line) stops at it, and in TOML a piece starts as a
+    /// line does, so a value cut from its key is coloured as a key, and a piece that starts with
+    /// `[` as a table header. The parse state after the line is the state before it, exactly as
+    /// without the opt-in, so every other line's spans are the same with it and without it, and
+    /// so are the spans of the lines within the limit.
     ///
-    /// Call it when the highlighter is made, before any spans: spans already handed out for a
-    /// long line are not made again.
+    /// The cost is linear in the coloured length: about 2.5 to 3 µs a character for Rust and
+    /// minified JavaScript, 0.5 to 1.5 µs for Markdown ([`LONG_LINE_CHARS`] has the figures). It
+    /// is paid only when [`spans`](Self::spans) are asked for the line, never by
+    /// [`advance`](Self::advance), and once: the spans of each long line are kept, by line, and
+    /// handed out again until [`invalidate_from`](Self::invalidate_from) reaches the line or
+    /// [`set_dark`](Self::set_dark) changes the theme (about 3 MiB of them at most beyond the
+    /// lines of the latest call, the farthest lines dropped first). A call of `spans` that stops
+    /// at its deadline keeps its work too, so the same call made again goes on from where it
+    /// stopped: an application that asks again after `None` always gets its answer, whatever
+    /// its deadlines, and nothing is made twice.
+    ///
+    /// Call it when the highlighter is made. Calling it again forgets the kept spans.
     pub fn long_lines(mut self, max_chars: usize) -> Self {
         self.engine.long_line_chars = max_chars;
+        self.forget_long_work();
         self
     }
 
@@ -748,6 +872,7 @@ impl LineHighlighter {
         if let Some(run) = &mut self.run {
             run.forget_colors();
         }
+        self.forget_long_work();
     }
 
     /// The parse has reached the start of this line: spans can be made for any range starting at
@@ -786,7 +911,26 @@ impl LineHighlighter {
         out: Option<&mut Vec<Span>>,
     ) {
         src.line(pos, &mut self.buf);
-        self.engine.step(run, &mut self.buf, out);
+        match out {
+            Some(out) if self.engine.colours_long(&self.buf) => {
+                // The state passes over a long line unchanged, so its spans depend only on its
+                // text, the state at its start and the theme: kept until one of them changes.
+                if let Some(kept) = self.long_spans.get(&pos) {
+                    out.extend_from_slice(kept);
+                } else {
+                    let mut spans = Vec::new();
+                    self.engine.step_long(run, &self.buf, &mut spans);
+                    out.extend_from_slice(&spans);
+                    self.long_spans_count += spans.len();
+                    self.long_spans.insert(pos, spans);
+                    #[cfg(test)]
+                    {
+                        self.long_runs += 1;
+                    }
+                }
+            }
+            out => self.engine.step(run, &mut self.buf, out),
+        }
         if lead {
             let next = pos + 1;
             self.frontier = next;
@@ -826,7 +970,12 @@ impl LineHighlighter {
     /// from 0 to its length; an empty `Vec` is a plain line (over the line limit, or no colour
     /// change), drawn in [`foreground`]. A line over the limit has spans too under
     /// [`long_lines`](Self::long_lines), and can take far longer than a line within it: the
-    /// deadline is looked at between lines only.
+    /// deadline is looked at between lines only, after at least one line. Under that opt-in the
+    /// spans of long lines are kept for later calls, and a call that stops at its deadline
+    /// keeps the lines it made, so the next call for the same `lines` goes on after them; any
+    /// other call, `invalidate_from` and `set_dark` drop that stopped work (see
+    /// [`long_lines`](Self::long_lines)). Without the opt-in a stopped call's work is lost, as
+    /// before.
     pub fn spans<L: Lines + ?Sized>(
         &mut self,
         src: &L,
@@ -844,20 +993,29 @@ impl LineHighlighter {
         if start == end {
             return Some(Vec::new());
         }
-        let (mut pos, mut run, mut lead) = if start == self.frontier {
+        let resumed = self.resume.take().filter(|r| r.lines == (start..end));
+        let (mut pos, mut run, mut lead, mut result) = if let Some(r) = resumed {
+            // The state is the one at `r.pos`; the frontier is at or past it, so `lead` turns on
+            // in the loop if the two meet.
+            (r.pos, r.run, false, r.result)
+        } else if start == self.frontier {
             let run = self
                 .run
                 .take()
                 .expect("a highlighter that is not plain has a state");
-            (start, run, true)
+            (start, run, true, Vec::with_capacity(end - start))
         } else {
             // The nearest checkpoint at or before `start`. One is always there (line 0's); a
             // missing later one costs running more lines, never a wrong state.
             let at = (start / self.spacing).min(self.checkpoints.len().saturating_sub(1));
             let from = self.checkpoints.get(at).cloned()?;
-            (at * self.spacing, from, false)
+            (
+                at * self.spacing,
+                from,
+                false,
+                Vec::with_capacity(end - start),
+            )
         };
-        let mut result = Vec::with_capacity(end - start);
         let mut finished = true;
         while pos < end {
             if pos == self.frontier {
@@ -876,10 +1034,26 @@ impl LineHighlighter {
                 break;
             }
         }
+        let answer = if finished {
+            Some(result)
+        } else {
+            if self.engine.long_line_chars > 0 {
+                self.resume = Some(Resume {
+                    lines: start..end,
+                    pos,
+                    run: run.clone(),
+                    result,
+                });
+            }
+            None
+        };
         if lead {
             self.run = Some(run);
         }
-        finished.then_some(result)
+        if self.engine.long_line_chars > 0 {
+            self.trim_long_spans(start..end);
+        }
+        answer
     }
 
     /// The text changed from `line` on and now has `total_lines` lines (`line_delta` more than
@@ -891,6 +1065,9 @@ impl LineHighlighter {
     pub fn invalidate_from(&mut self, line: usize, total_lines: usize, line_delta: isize) {
         let _ = line_delta;
         self.total_lines = total_lines;
+        let gone = self.long_spans.split_off(&line);
+        self.long_spans_count -= gone.values().map(Vec::len).sum::<usize>();
+        self.resume = None;
         if self.plain {
             return;
         }
