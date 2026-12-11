@@ -708,9 +708,16 @@ impl<T: Clone> Menu<T> {
     }
 
     /// Marks a selected row if its rounded highlight blend changes the fill at the row's
-    /// centre by less than 1.10:1. The kept copy supplies the unlit pixel even when damage
-    /// clips the centre out of this draw.
-    pub(super) fn draw_glass_row_cue(&self, p: &mut Painter, row: Rect, hover: Rgb, alpha: f32) {
+    /// centre by less than 1.10:1. A current row already has that highlight before selection.
+    /// The kept copy supplies the unlit pixel even when damage clips the centre out of this draw.
+    pub(super) fn draw_glass_row_cue(
+        &self,
+        p: &mut Painter,
+        row: Rect,
+        hover: Rgb,
+        alpha: f32,
+        already_lit: bool,
+    ) {
         let Some(copy) = self.held_glass() else {
             return;
         };
@@ -724,7 +731,7 @@ impl<T: Clone> Menu<T> {
             return;
         };
         let lit = lit_over(fill, hover, (alpha * 256.0) as u32);
-        if crate::cover::contrast(fill, lit) < 1.10 {
+        if already_lit || crate::cover::contrast(fill, lit) < 1.10 {
             draw_row_cue(p, row, lit);
         }
     }
