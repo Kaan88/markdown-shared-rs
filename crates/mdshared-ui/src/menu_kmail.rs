@@ -24,6 +24,11 @@ use crate::infobar::{Severity, severity_colors_in};
 use crate::keys::{KeyName, Mods};
 use crate::theme::Palette;
 
+/// The shortcut pill's own opaque background on both glass and solid rows.
+pub(super) fn hint_pill_fill(pal: &Palette) -> Rgb {
+    mix(pal.popup, pal.text, if pal.dark { 0.14 } else { 0.08 })
+}
+
 /// The height of a menu's filter header ([`Menu::with_filter`]): 8 px, the 32 px field, 4 px.
 pub const FILTER_H: f32 = 44.0;
 /// The room round the filter field, at its top and its sides.
@@ -572,12 +577,19 @@ impl<T: Clone> Menu<T> {
     }
 
     /// The fill of the current row and the bar at its left, drawn before its text.
-    pub(super) fn draw_current(&self, p: &mut Painter, pal: &Palette, index: usize, r: Rect) {
+    pub(super) fn draw_current(
+        &self,
+        p: &mut Painter,
+        pal: &Palette,
+        index: usize,
+        r: Rect,
+        on_glass: bool,
+    ) {
         if !self.is_current(index) {
             return;
         }
-        if self.hover != Some(index) {
-            p.rbox(r, self.look.hover_radius, pal.hover);
+        if on_glass || self.hover != Some(index) {
+            p.rbox_a(r, self.look.hover_radius, pal.hover, self.lit_alpha());
         }
         let h = (r.h - 20.0).max(12.0);
         p.rbox(
@@ -623,9 +635,12 @@ impl<T: Clone> Menu<T> {
             let (fill, text) = if strong {
                 (mix(pal.accent, pal.on_accent, 0.25), pal.on_accent)
             } else {
-                let t = if pal.dark { 0.14 } else { 0.08 };
-                let text = if item.enabled { pal.muted } else { pal.faint };
-                (mix(pal.popup, pal.text, t), text)
+                let text = if !item.enabled {
+                    pal.faint
+                } else {
+                    self.pill_hint_ink(pal)
+                };
+                (hint_pill_fill(pal), text)
             };
             p.rbox(pill, PILL_H / 2.0, fill);
             p.text_center(Face::Ui, PILL_TEXT, pill, &item.hint, text);
@@ -637,7 +652,11 @@ impl<T: Clone> Menu<T> {
                 right - 10.0,
                 r.cy(),
                 &item.hint,
-                ink(pal.faint),
+                ink(if item.enabled {
+                    self.hint_ink(pal)
+                } else {
+                    pal.faint
+                }),
             ) + 18.0
         };
         arrow + hint

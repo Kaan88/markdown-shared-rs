@@ -8,7 +8,7 @@ use super::tests::*;
 use super::*;
 use crate::anim::{Clock, ManualClock};
 use crate::gfx::{Gfx, Rgb, mix, rgb};
-use crate::theme::{DARK, LIGHT};
+use crate::theme::{DARK, LIGHT, Palette};
 use mdshared_text::Bitmap;
 
 // ---------------------------------------------------------------- drawing
@@ -545,7 +545,10 @@ fn the_mockups_options_menu_is_drawn_with_its_title_filled_its_columns_in_line_a
             for (i, row) in rows.into_iter().enumerate() {
                 let end = |image| rightmost_ink(image, scale, row, menu_pal.popup, row.right());
                 let expected = end(&shortcuts);
-                assert!(expected > (row.x * scale) as usize, "{what}: shortcut {i}");
+                assert!(
+                    (expected as f32) > row.cx() * scale,
+                    "{what}: visible shortcut {i}"
+                );
                 assert_eq!(end(&bmp), expected, "{what}: shortcut {i}");
             }
             // And a shortcut is clear of its label: Settings' label ends well before it.

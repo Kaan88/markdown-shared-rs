@@ -734,7 +734,7 @@ fn underline_options_do_not_change_the_pixels_or_hits_of_the_filled_selectors() 
             assert!(bmp.pixels == expected.pixels, "static selector at {scale}");
 
             // Compare the options within the same drawing path, beginning at rest in both.
-            let mut animated = |segments: &[Segment]| {
+            let mut animated = |segments: &[Segment<'_>]| {
                 let mut anim = Animator::new();
                 anim.begin_frame(clock.now());
                 let (bmp, hits) = shot(&mut gfx, &pal, scale, |p| {

@@ -267,7 +267,7 @@ impl<T: Clone> Menu<T> {
         let item = &self.items[index];
         if rich.heading {
             let (label, _) = self.shown(&item.label);
-            draw_heading(p, pal, self.rect, r.cy(), &label);
+            draw_heading(p, self.detail_ink(pal), self.rect, r.cy(), &label);
             return true;
         }
         let Some(detail) = &rich.detail else {
@@ -303,7 +303,11 @@ impl<T: Clone> Menu<T> {
         {
             p.underline_range(Face::Ui, self.look.text, x, r.cy() - 9.0, &label, key, main);
         }
-        let quiet = ink(if item.enabled { pal.muted } else { pal.faint });
+        let quiet = ink(if item.enabled {
+            self.detail_ink(pal)
+        } else {
+            pal.faint
+        });
         p.text(Face::Ui, DETAIL_TEXT, x, r.cy() + 9.0, detail, quiet, room);
         self.draw_chip(p, pal, index, (x, r.cy() + 9.0, room), detail);
         if item.checked && !rich.current {
@@ -323,10 +327,10 @@ pub(super) fn heading_width(p: &mut Painter, label: &str) -> f32 {
     2.0 * HEADING_PAD + p.measure(Face::Semibold, HEADING_TEXT, label)
 }
 
-pub(super) fn draw_heading(p: &mut Painter, pal: &Palette, card: Rect, cy: f32, label: &str) {
+pub(super) fn draw_heading(p: &mut Painter, ink: Rgb, card: Rect, cy: f32, label: &str) {
     let x = card.x + HEADING_PAD;
     let room = card.right() - HEADING_PAD - x;
-    p.text(Face::Semibold, HEADING_TEXT, x, cy, label, pal.muted, room);
+    p.text(Face::Semibold, HEADING_TEXT, x, cy, label, ink, room);
 }
 
 /// The side of a [`Lead::Dot`] as the menu draws it, and so as a drop-down's field does.
