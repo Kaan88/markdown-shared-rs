@@ -370,6 +370,68 @@ fn a_library_read_in_part_after_the_plan_keeps_the_lines_and_notes_and_leaves_un
     assert_eq!(load(&path, &m.library).unwrap().state, State::Undone);
 }
 
+/// A gate that, once it has taken the lines out, fills the library folder past what its
+/// listing reads: the library can be read in full for the lines and not for the notes after.
+struct CrowdedAfterRemoval {
+    inner: TestGate,
+    library: PathBuf,
+}
+
+impl Gate for CrowdedAfterRemoval {
+    fn add_links(&mut self, file: &Path, links: &[Link]) -> Result<(), String> {
+        self.inner.add_links(file, links)
+    }
+
+    fn remove_links(
+        &mut self,
+        file: &Path,
+        links: &[LinkRemoval],
+        headings: &[Vec<String>],
+    ) -> Result<(), String> {
+        let done = self.inner.remove_links(file, links, headings);
+        crowd(&self.library);
+        done
+    }
+
+    fn remove_links_added(
+        &mut self,
+        file: &Path,
+        links: &[LinkRemoval],
+        headings: &[Vec<String>],
+        added: &Added,
+    ) -> Result<(), String> {
+        let done = self.inner.remove_links_added(file, links, headings, added);
+        crowd(&self.library);
+        done
+    }
+}
+
+/// Review of toolkit #369, finding 11: the library could be read in full for the lines, and
+/// then not for the notes. Every made note stays, the report says why, and the run is left
+/// "undo pending", to be undone again, which then finishes.
+#[test]
+fn a_library_read_in_part_after_the_lines_keeps_the_notes_and_leaves_undo_pending() {
+    let m = Making::new();
+    let path = m.complete();
+    let record = load(&path, &m.library).unwrap();
+    let mut gate = CrowdedAfterRemoval {
+        inner: TestGate::new(),
+        library: m.library.clone(),
+    };
+    let report = undo(&path, &record, &m.library, &mut gate);
+    assert!(report.refusal.is_none(), "{report:?}");
+    assert_eq!(report.removed_links, 2, "{report:?}");
+    assert!(report.removed_notes.is_empty(), "{report:?}");
+    assert_eq!(report.held_back.len(), 2, "{report:?}");
+    assert!(!report.failures.is_empty(), "{report:?}");
+    assert!(m.new.iter().all(|n| text_of(&n.path) == n.text));
+    assert_eq!(load(&path, &m.library).unwrap().state, State::UndoPending);
+    uncrowd(&m.library);
+    let report = m.undo(&path);
+    assert_eq!(report.removed_notes.len(), 2, "{report:?}");
+    assert_eq!(load(&path, &m.library).unwrap().state, State::Undone);
+}
+
 /// The run up to its outcome: both notes made and linked, the destination written.
 fn up_to_the_outcome(m: &Making) -> (PathBuf, Record) {
     let (path, mut record) = m.start();

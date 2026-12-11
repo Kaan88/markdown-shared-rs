@@ -570,8 +570,18 @@ impl Undo<'_, '_> {
             return;
         }
         let listed = list_library(library);
+        // A library that cannot be read in full now keeps every note, and that is a failure:
+        // the run stays to be undone again, not marked undone with its notes left (review of
+        // toolkit #369, finding 11).
+        if !listed.complete {
+            report.held_back.extend(plan.notes.iter().cloned());
+            report
+                .failures
+                .push(Failure::new(library, INCOMPLETE.to_string()));
+            return;
+        }
         for note in &plan.notes {
-            if !listed.complete || !named_in(&listed, note).is_empty() {
+            if !named_in(&listed, note).is_empty() {
                 report.held_back.push(note.clone());
                 continue;
             }
