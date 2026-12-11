@@ -566,8 +566,8 @@ drops the other's line. Open.
 
 ## Filing parts into new notes (2026-12-12)
 
-From the review of mdedit #51 (finding 9, and the gap left after its fix), and of toolkit #369
-(findings 14 and 15). Open.
+From the review of mdedit #51 (finding 9, and the gap left after its fix), of toolkit #369
+(findings 14 and 15), and of toolkit #371 (findings 4, 6, 9, 11, 13). Open.
 
 - **A save between undo's last read and the bin's own open:** undo reads a made note (and every
   run kind's file) again just before it hands the path to the application's bin, and keeps it
@@ -588,6 +588,41 @@ From the review of mdedit #51 (finding 9, and the gap left after its fix), and o
   back with the same no-replace rename (or leave it under the aside name and say so). Needs a
   test on Linux and macOS that swaps the file between the check and the removal (a hook like
   `seal::AFTER_PLAN`); not run on this machine, which is Windows, so not changed here.
+- **A planned line and an added line, kept apart in the record** (review of toolkit #371,
+  finding 4): a made note's `NoteRec::line` holds the planned line from the run's start and
+  the same field holds it once the gate added it, so a run that died between marking the note
+  and `link_made_notes` leaves a record naming a line nobody wrote. Undo now counts such a line
+  as the run's only once the outcome is saved or the record keeps the add (`Added`); a record
+  of an application that adds the lines itself and died before its outcome keeps its line and
+  note. Wanted: a per-note "added" mark in the record (or the planned lines kept apart), which
+  needs a field in `NoteRec` or `Record`; mdedit builds both with struct literals, so that is
+  the owner's decision (a non-exhaustive struct, or a constructor, first).
+- **Later runs' claims read again as undo acts** (finding 6): `claimed_later` is read when
+  the plan is made; a run started between the question and the answer is not seen by the
+  removals. Wanted: `claimed_later` read again in `undo_with` just before the lines, notes,
+  group file and folders go, and the plan's removals cut down by it (not grown), with a hook
+  to make a later record appear between the plan and the undo in a test.
+- **Compact claims of later records** (finding 9): `claimed_later` holds every candidate
+  record parsed at once (each up to `RECORD_MAX`, 4 MiB, with its originals' texts) before it
+  finds the undone record's own among them. Wanted: read each record, keep only what it claims
+  (its paths, files written, lines, places, kind, number, state) and whether it is the undone
+  one, and drop the rest before the next is read.
+- **Saying that `create_new` left a temporary name** (finding 11): after a hard link made the
+  file, a temporary name that cannot be removed (a scanner holding the file on Windows) stays
+  beside it, and the answer is still that the file is made (an error would say it was not).
+  Wanted: a variant that returns what it left (`create_new_reporting`), so an application can
+  say so or remove it later.
+- **Runs across a clock set back** (finding 13): a run started after the system clock was put
+  back has a record named as started earlier, so undo of the run before it does not see its
+  claims. A record's name cannot order these. Wanted: a sequence number kept in the folder
+  (the highest written, read and raised by each new record), or the file's creation time where
+  the system keeps one, as a second order; and the same field question as the first row.
+- **A later run that counted on this run's line** (found writing finding 13's tests): a later
+  run of parts whose planned line the library already held (this run's) records no line, and
+  lists its note by this run's line; undo of this run takes that line out, and the later run's
+  note is then listed by nothing (the file stays). The later record cannot say whether it had
+  no line or relied on one. Wanted: a parts record that keeps "held" lines as relied on, and
+  `leaves_own_line` counting those as the later run's.
 
 ## The system's high contrast on Linux (2026-12-12)
 

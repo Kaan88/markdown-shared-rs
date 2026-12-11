@@ -244,6 +244,60 @@ on a drive with no hard links and no such rename: say so and keep the note in th
 `Record::link_made_notes`, `parts_receipts_changed` and `Bin::removes_for_good_at` keep
 their signatures.
 
+## The review of toolkit #371 (2026-12-12)
+
+The findings of the review of the merge of #371 (`3e8f27b0`), each shown first by a test that
+fails without its fix (`runs/tests/parts_claims.rs` unless named), or set aside with a
+ROADMAP row.
+
+- **A record's number proves its order (1).** `Record::create` numbers a record after the
+  highest number the runs folder holds for its second and kind, never a number freed since;
+  a folder that cannot be listed in full is the error. `claimed_later` orders a lower number
+  as earlier only while every number below the undone record's own is there: a gap may be a
+  freed number an older version took again.
+- **One read per destination (2).** `save_parts_outcome` reads each destination not passed as
+  failed once and compares that read with what the run wrote (and each made note once): a file
+  at its original at one read and gone at the next no longer passes.
+- **The library listing hides nothing (3).** An entry of the library folder that cannot be
+  read, or a `.md` name whose kind cannot be asked (but for its being gone), makes the listing
+  not complete, and undo refuses as for a library read in part.
+- **Only lines the record shows were added (4).** A made note's line counts as the run's only
+  once the outcome is saved, or when the record keeps the gate's add (`Added`). A run that died
+  between marking a note and adding its line, or whose record could not be written before the
+  gate, takes out no line of the owner's that reads the same. Kept apart in the record: a
+  ROADMAP row (it needs a field applications build with literals).
+- **A damaged later record claims everything (5).** A later record counts as one that cannot be
+  read (`later_unread`) unless its signature, if any, is this account's, its start time reads,
+  and every row of its notes, pictures and originals was read, each note and picture saying
+  whether it was made.
+- **What later runs count on (6).** Undo of every run reads the later runs' claims, and leaves
+  the line of a note that was there before when later runs record as many such lines as the
+  file holds, the group file it made when a later run wrote into it, and a folder it made when
+  a later run made it or names a file in it. The claims are not read again as undo acts: a
+  ROADMAP row.
+- **Link lines (7).** `link_made_notes` keeps each line as the add wrote it (`<notes/a b.md>`
+  for a planned `notes/a%20b.md`), adds no line the file holds already (a second call adds
+  nothing), and a later run's line counts against this run's only in the same library file.
+- **Headings and blank lines (8).** A split and Finish judge the headings they wrote by the
+  text the add started from (the gate's word, or the text read just before the gate), not an
+  earlier read. Without the gate's word, a blank line put in or taken out beside a place the add
+  wrote makes the text read ambiguous, and no text is kept for undo.
+- **Not fixed (9, 11).** The later records held at once, and saying that `create_new` left a
+  temporary name: ROADMAP rows. A test now makes the temporary's removal fail after a hard link
+  and checks what the doc comment promises (`files.rs`).
+- **Windows paths and the link's cause (10).** A path the system cannot make whole is the
+  rename's error, not a path given as it was (`files/no_replace.rs`); the `Unsupported` answer
+  of `create_new` ends with what the system said of the hard link, which is also its source.
+- **Tests (13).** Slot reuse (1), records alike to the byte (none of them orders anything now),
+  an entry of the runs folder that cannot be read (the folder counts as unread now), the first
+  record write of `link_made_notes` failing, and a later run that lists its note through
+  `link_made_notes` in another library file. A clock set back cannot be ordered by a record's
+  name: a ROADMAP row, with one found while writing these tests (a later run that counted on
+  this run's line).
+- **`UndoPlan` (12).** Its two fields from #369 stay. mdedit builds it five times, each with
+  `..Default::default()`, and destructures it nowhere; mdview does not use `runs`. Nothing
+  here adds a public field.
+
 ## API added
 
 `mdshared_app::parts`: `SYSTEM_NEW`, `MAX_NEW_NOTES`, `parse_new`, `new_note_file_name`,
@@ -277,7 +331,20 @@ already; `save_parts_outcome` and `parts_receipts_changed` count a destination b
 original as changed; undo of parts leaves a destination a later run made again, takes its own
 line out beside a later run's note, and stays pending when its last listing is in part; every
 run's add keeps the text the gate says it read, or no text when a final line end makes the
-one read ambiguous.
+one read ambiguous. From the review of toolkit #371, each making an existing promise true:
+a record is numbered after the highest of its second and kind, and undo orders a lower number
+only with no gap below; `save_parts_outcome` judges each destination on one read; the library
+listing is not complete when an entry or a name's kind cannot be read; undo of parts takes out
+a made note's line only once the outcome is saved or the record keeps the add (a record of an
+application that adds the lines itself and died before its outcome now keeps that line and its
+note); a later record the reader had to forgive, or alike to the undone one to the byte, or an
+unreadable entry of the runs folder, claims everything or orders nothing; undo of every run
+leaves a before note's line, a group file and a folder a later run counts on; `link_made_notes`
+records each line as written, adds none twice, and a later run's line counts only in its own
+file; the headings a split or Finish wrote are judged by the text the add started from, and a
+blank line beside the add makes the text read ambiguous; `create_new`'s `Unsupported` answer
+says what the system said of the hard link, and on Windows a path the system cannot make whole
+is an error.
 
 ## What was run
 
@@ -323,3 +390,15 @@ golden page-size test fails on this machine on `origin/main` too). The Linux and
 existing tests that saved an outcome without writing their destinations now write them first,
 every assertion as it was; the old verbatim test, which pinned the short-path form finding 13
 removes, is replaced. Not run: mdedit on this pin; Linux and macOS (CI).
+
+The review of toolkit #371 (2026-12-12), on Windows, Rust 1.99.1: one test or more per finding
+fixed (1 to 8, 10, 13), each seen to fail with its fix taken out (named in each commit); the
+test of finding 11 checks the promised behaviour and has no fix to take out. `cargo test -p
+mdshared-app` and the workspace's fmt, clippy (with `mdshared-app --no-default-features`) and
+tests on the final head (the mdshared-md-render golden page-size test fails on this machine on
+`origin/main` too); clippy for `-p mdshared-app --all-targets` type-checked for
+`x86_64-unknown-linux-gnu` and `x86_64-apple-darwin`: compiled, not linked, not run. One
+existing test changed its expectation (`a_run_that_died_before_marking_its_note_leaves_that_note_alone`:
+the first note, whose line the application added itself before the run died, is now held, not
+removed; finding 4), and one existing test of `verbatim` unwraps its new `Result`. Not run:
+mdedit on this branch; Linux and macOS (CI).
