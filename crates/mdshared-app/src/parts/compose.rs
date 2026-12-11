@@ -22,23 +22,34 @@ pub struct NoteEdit {
 /// duplicates as well as new insertions. Only composing an edit makes a receipt.
 #[derive(Clone, Debug)]
 pub struct PlacedParts {
-    plan: Arc<()>,
-    note: usize,
-    parts: Vec<usize>,
+    pub(super) plan: Arc<()>,
+    pub(super) note: usize,
+    pub(super) parts: Vec<usize>,
+    /// The receipt of a new note ([`Plan::compose_new_note`]): `note` is its row.
+    pub(super) new: bool,
 }
 
 impl PartialEq for PlacedParts {
     fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.plan, &other.plan) && self.note == other.note && self.parts == other.parts
+        Arc::ptr_eq(&self.plan, &other.plan)
+            && self.note == other.note
+            && self.parts == other.parts
+            && self.new == other.new
     }
 }
 
 impl Eq for PlacedParts {}
 
 impl PlacedParts {
-    /// The destination number of the proved edit.
+    /// The destination number of the proved edit, or for a new note's receipt its row in
+    /// [`Plan::new_notes`] ([`PlacedParts::new_note`] tells them apart).
     pub fn note(&self) -> usize {
         self.note
+    }
+
+    /// The new note's row, for the receipt of a new note that was made; `None` for a sent note.
+    pub fn new_note(&self) -> Option<usize> {
+        self.new.then_some(self.note)
     }
 
     /// The indices in [`Plan::parts`] actually accounted for by the edit, in source order.
@@ -152,7 +163,7 @@ fn break_count(s: &str) -> usize {
     count
 }
 
-fn eol(dest: &Snapshot) -> &'static str {
+pub(super) fn eol(dest: &Snapshot) -> &'static str {
     let body = dest.text.as_str();
     let first = dest.text.line_range(0).end;
     let rest = body.get(first..).unwrap_or_default();
@@ -210,6 +221,7 @@ impl Plan {
                 plan: Arc::clone(&self.receipt_id),
                 note,
                 parts,
+                new: false,
             },
         }))
     }
@@ -338,7 +350,8 @@ impl Plan {
 
     /// Composes and proves source removals for the parts in the supplied receipts, ignoring
     /// current ticks. Pass receipts for successful writes only (including verified unchanged
-    /// destinations). `remove == false` or no placed part gives `None`: do not write the source.
+    /// destinations, and new notes that were made). `remove == false` or no placed part gives
+    /// `None`: do not write the source.
     pub fn compose_source(
         &self,
         remove: bool,
@@ -379,14 +392,18 @@ impl Plan {
             return Ok(None);
         }
         let mut placed = vec![None; self.notes.len()];
+        let mut placed_new = vec![None; self.new.rows()];
         let mut filed = vec![false; self.parts.len()];
         for receipt in written {
             if !Arc::ptr_eq(&receipt.plan, &self.receipt_id) {
                 return Err(ProofError::InvalidReceipt);
             }
-            let note = placed
-                .get_mut(receipt.note)
-                .ok_or(ProofError::InvalidReceipt)?;
+            let note = if receipt.new {
+                placed_new.get_mut(receipt.note)
+            } else {
+                placed.get_mut(receipt.note)
+            }
+            .ok_or(ProofError::InvalidReceipt)?;
             if let Some(previous) = *note {
                 if previous != receipt.parts.as_slice() {
                     return Err(ProofError::InvalidReceipt);
@@ -396,7 +413,12 @@ impl Plan {
             *note = Some(receipt.parts.as_slice());
             for &i in &receipt.parts {
                 let part = self.parts.get(i).ok_or(ProofError::InvalidReceipt)?;
-                if part.note != Some(receipt.note) {
+                let owned = if receipt.new {
+                    part.note.is_none() && part.new_note == Some(receipt.note)
+                } else {
+                    part.note == Some(receipt.note)
+                };
+                if !owned {
                     return Err(ProofError::InvalidReceipt);
                 }
                 *filed.get_mut(i).ok_or(ProofError::InvalidReceipt)? = true;
@@ -477,12 +499,12 @@ fn retain_line(ranges: &mut Vec<Range<usize>>, line: usize) {
     }
 }
 
-fn consume(text: &mut &str, bytes: &str) -> Result<(), ProofError> {
+pub(super) fn consume(text: &mut &str, bytes: &str) -> Result<(), ProofError> {
     *text = text.strip_prefix(bytes).ok_or(ProofError::DifferentText)?;
     Ok(())
 }
 
-fn finish(text: &str) -> Result<(), ProofError> {
+pub(super) fn finish(text: &str) -> Result<(), ProofError> {
     if text.is_empty() {
         Ok(())
     } else {
