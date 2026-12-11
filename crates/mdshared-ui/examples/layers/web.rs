@@ -349,3 +349,117 @@ impl Web {
 
 pub const VK_ESCAPE: u32 = 0x1b;
 pub const VK_F6: u32 = 0x75;
+
+/// Keeps the display on while the process runs (the measuring modes need the compositor at the
+/// monitor's full rate: a display that went to sleep composes every second refresh or slower).
+/// Resets the display's idle timer; changes nothing else.
+pub fn keep_display_on() {
+    const ES_CONTINUOUS: u32 = 0x8000_0000;
+    const ES_DISPLAY_REQUIRED: u32 = 0x0000_0002;
+    const ES_SYSTEM_REQUIRED: u32 = 0x0000_0001;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn SetThreadExecutionState(flags: u32) -> u32;
+    }
+    // SAFETY: a call with plain flags; it only changes the power manager's idle timers.
+    unsafe {
+        SetThreadExecutionState(ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED);
+    }
+}
+
+/// The system's performance counter in 100 ns units: the clock of the capture's time stamps.
+pub fn qpc_100ns() -> i64 {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn QueryPerformanceCounter(count: *mut i64) -> i32;
+        fn QueryPerformanceFrequency(freq: *mut i64) -> i32;
+    }
+    let (mut c, mut f) = (0i64, 0i64);
+    // SAFETY: two reads of the system's counter into live locals.
+    unsafe {
+        QueryPerformanceCounter(&mut c);
+        QueryPerformanceFrequency(&mut f);
+    }
+    if f <= 0 {
+        return 0;
+    }
+    (i128::from(c) * 10_000_000 / i128::from(f)) as i64
+}
+
+/// When a border drag ([`drag_border`]) stopped moving and when it let go, on [`qpc_100ns`]'s
+/// clock; `on_window` says whether the press landed on the window it was meant for.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Drag {
+    pub on_window: bool,
+    pub still_from: i64,
+    pub released_at: i64,
+}
+
+/// A real drag of a window's border by the mouse, for the system's own sizing loop: the
+/// pointer is put on the screen point `at` (on the window's right edge band), the left button
+/// pressed, the pointer moved `steps` times by `step` px to the right `interval` apart, held
+/// still for `still`, and the button let go. The window is put above every other one first.
+/// Meant for a thread of its own: the window's
+/// thread is inside the sizing loop meanwhile. It moves the person's real pointer.
+pub fn drag_border(
+    window: HWND,
+    at: (i32, i32),
+    steps: usize,
+    step: i32,
+    interval: std::time::Duration,
+    still: std::time::Duration,
+) -> Drag {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEINPUT,
+        SendInput,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GA_ROOT, GetAncestor, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetCursorPos,
+        SetWindowPos, WindowFromPoint,
+    };
+    let button = |flags| {
+        let input = INPUT {
+            r#type: INPUT_MOUSE,
+            Anonymous: INPUT_0 {
+                mi: MOUSEINPUT {
+                    dwFlags: flags,
+                    ..Default::default()
+                },
+            },
+        };
+        // SAFETY: one live input record of the size given.
+        unsafe { SendInput(&[input], std::mem::size_of::<INPUT>() as i32) };
+    };
+    let mut drag = Drag::default();
+    // SAFETY: plain calls on screen points and a window handle.
+    unsafe {
+        // Above every other window, so that the press lands on it (no activation needed).
+        let _ = SetWindowPos(
+            window,
+            Some(HWND_TOPMOST),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+        );
+        let _ = SetCursorPos(at.0, at.1);
+        std::thread::sleep(std::time::Duration::from_millis(80));
+        let _ = SetCursorPos(at.0, at.1);
+        std::thread::sleep(std::time::Duration::from_millis(80));
+        let under = WindowFromPoint(POINT { x: at.0, y: at.1 });
+        drag.on_window = GetAncestor(under, GA_ROOT) == window;
+    }
+    button(MOUSEEVENTF_LEFTDOWN);
+    std::thread::sleep(std::time::Duration::from_millis(120));
+    for i in 1..=steps as i32 {
+        // SAFETY: a plain call on a screen point.
+        let _ = unsafe { SetCursorPos(at.0 + i * step, at.1) };
+        std::thread::sleep(interval);
+    }
+    drag.still_from = qpc_100ns();
+    std::thread::sleep(still);
+    drag.released_at = qpc_100ns();
+    button(MOUSEEVENTF_LEFTUP);
+    drag
+}

@@ -1,5 +1,7 @@
 # CI (GitHub Actions)
 
+Three workflows live in `.github/workflows/`: `ci`, `changes-entry` and `audit` (the last section).
+
 `.github/workflows/ci.yml` runs on a push to `main`, `feat/linux` or `f/macos`, on every pull
 request and by hand (`workflow_dispatch`). Runs of the same workflow and pull request share a
 concurrency group: a newer run cancels the older one. Other runs have a group of their own, so
@@ -105,3 +107,17 @@ were not changed, so on Linux that test checks only that the pages fit in height
 
 Known limits: no ARM Windows or ARM Linux. The tests run headless; the Windows smoke run
 deliberately shows a window.
+
+## audit.yml and the pinned actions
+
+`audit` runs `cargo audit` (cargo-audit 0.23.0, a prebuilt binary installed by
+`taiki-e/install-action`, itself pinned by commit) on `Cargo.lock` against the RustSec advisory
+database. It runs on a push to `main`, on every pull request and every Monday, and by hand; it is
+a separate workflow so the weekly run does not start the build matrix. An advisory fails the run.
+Do not silence one: update the crate, or, for an advisory that does not apply, ignore it in
+`.cargo/audit.toml` with the reason in a comment. cargo-audit's version is in `audit.yml`; move it
+by hand.
+
+Every `uses:` in every workflow is pinned to a full commit SHA with the tag in a trailing comment
+(`dtolnay/rust-toolchain` to a commit of `master`; the toolchain comes from its `toolchain:` input).
+Dependabot's `github-actions` entry moves the SHAs. When adding an action, pin it the same way.

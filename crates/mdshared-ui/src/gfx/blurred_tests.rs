@@ -486,7 +486,7 @@ fn blurred_4k_capture_cost() {
     let mut gfx = Gfx::new();
     let p = Painter::new(&mut bmp, &mut gfx, 1.0);
     let r = Rect::new(0.0, 0.0, 3840.0, 2160.0);
-    let cells = Cells::blur(p.bmp, (0, 0, 3840, 2160), 16.0, tint);
+    let cells = Cells::blur(p.bmp, (0, 0, 3840, 2160), 16.0, tint, false);
     let contributing = |map: &[(usize, u32)], size: usize| {
         (map.last().unwrap().0 + 1).min(size - 1) - map[0].0 + 1
     };

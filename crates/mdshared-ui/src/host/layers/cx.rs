@@ -19,7 +19,7 @@ impl<M: 'static> Cx<'_, M> {
     /// The window's size in device px and its handle, for the layers' devices: the `HWND` on
     /// Windows, winit's `NSView*` on macOS.
     #[cfg(any(windows, target_os = "macos"))]
-    fn layer_window(&self) -> Result<(isize, (u32, u32)), LayerError> {
+    pub(super) fn layer_window(&self) -> Result<(isize, (u32, u32)), LayerError> {
         let hwnd = crate::host::run::layer_handle(self.window)
             .ok_or_else(|| LayerError::Failed(String::from("no window handle")))?;
         let size = self.window.inner_size();
@@ -153,6 +153,40 @@ impl<M: 'static> Cx<'_, M> {
         slot: Rect,
         ground: Rgb,
     ) -> Result<(), LayerError> {
+        self.place_layer_with(p, layer, slot, ground, None)
+    }
+
+    /// [`place_layer`](Self::place_layer) for a slot with rounded corners of `radius` logical
+    /// px (a card, a preview): the ground fills the rounded slot only, what was drawn in the
+    /// corners outside the curve stays the toolkit's and shows above the content, and the
+    /// content is cut to the same corners by the system's compositor (a rectangle clip with
+    /// radii), so nothing of it shows past the curve even where the front surface is clear.
+    /// The curve's blended edge is the toolkit's: its pixels carry what lies outside at the
+    /// share outside, over the content. The radius is held to half the slot's shorter side; 0,
+    /// below one device pixel, or not a number gives the square slot of `place_layer`. Where
+    /// the system cannot cut to rounded corners
+    /// ([`LayerCapabilities::rounded_clip`](crate::host::LayerCapabilities) false) the
+    /// content is cut square and the corners drawn over it hide it as long as nothing there is
+    /// clear. Errors as `place_layer`.
+    pub fn place_layer_rounded(
+        &mut self,
+        p: &mut Painter,
+        layer: LayerId,
+        slot: Rect,
+        ground: Rgb,
+        radius: f32,
+    ) -> Result<(), LayerError> {
+        self.place_layer_with(p, layer, slot, ground, Some(radius))
+    }
+
+    fn place_layer_with(
+        &mut self,
+        p: &mut Painter,
+        layer: LayerId,
+        slot: Rect,
+        ground: Rgb,
+        radius: Option<f32>,
+    ) -> Result<(), LayerError> {
         #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
         {
             let Some((frame, keyed)) = self.drawing else {
@@ -169,15 +203,26 @@ impl<M: 'static> Cx<'_, M> {
                 layers.hide(layer)?;
                 return Err(LayerError::Backdrop);
             }
-            match super::paint_slot(p, frame, slot, ground) {
-                Some(d) => layers.place(layer, d, ground)?,
+            let painted = match radius {
+                None => super::paint_slot(p, frame, slot, ground).map(|d| (d, 0)),
+                Some(r) => super::paint_slot_rounded(p, frame, slot, ground, r),
+            };
+            match painted {
+                // The shared runner: DirectComposition cuts the content to the corners too;
+                // on macOS the slot stays square under the frame's own corner pixels.
+                #[cfg(any(windows, target_os = "macos"))]
+                Some((d, r)) => layers.place(layer, d, ground, r)?,
+                // The pixel route lays the content under the frame, whose corners outside the
+                // curve are the toolkit's own pixels: they hide what lies past it.
+                #[cfg(target_os = "linux")]
+                Some((d, _)) => layers.place(layer, d, ground)?,
                 None => layers.hide(layer)?,
             }
             Ok(())
         }
         #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
         {
-            let _ = (p, layer, slot, ground);
+            let _ = (p, layer, slot, ground, radius);
             Err(NONE)
         }
     }
@@ -227,10 +272,15 @@ impl<M: 'static> Cx<'_, M> {
     /// the host's own commits come only with frames that change something a layer shows. Not
     /// needed for what the content does by itself (a swap chain's presents, a web view's
     /// painting).
+    ///
+    /// **It releases a held frame** ([`hold_layers`](Self::hold_layers)): the commit takes
+    /// what the held frame set with it, so the frame shows at once whether or not the content
+    /// has painted. While waiting for content, attach or change nothing that needs a commit, or
+    /// accept that the hold ends there. [`remove_layer`](Self::remove_layer) commits too.
     pub fn commit_layers(&mut self) -> Result<(), LayerError> {
         #[cfg(any(windows, target_os = "macos"))]
         {
-            self.st.layers.as_ref().ok_or(NONE)?.commit()
+            self.st.layers.as_mut().ok_or(NONE)?.commit()
         }
         #[cfg(target_os = "linux")]
         {
@@ -317,6 +367,9 @@ impl<M: 'static> Cx<'_, M> {
     /// true with it on Windows, macOS and Linux; `pixels` is true on Linux, where the content is
     /// handed over as pixels on X11, XWayland and native Wayland alike; `system` on Windows and
     /// macOS, where the system's compositor shows it (a DirectComposition visual; an `NSView`).
+    /// `rounded_clip` and `hold` are Windows' alone ([`place_layer_rounded`]
+    /// (Self::place_layer_rounded) cuts the content itself there, [`hold_layers`]
+    /// (Self::hold_layers) holds); `front` goes with `embedding`.
     ///
     /// **Gate the attach path on this, not on [`create_layer`](Self::create_layer)
     /// succeeding:** with `system`, attach to [`LayerTarget::visual`] (a visual on Windows, an
@@ -326,11 +379,6 @@ impl<M: 'static> Cx<'_, M> {
     /// (it answered `Unsupported` before the pixel route), so an application that took success
     /// to mean "a DirectComposition visual" would attach to a null pointer.
     pub fn layer_capabilities(&self) -> LayerCapabilities {
-        let on = self.st.layers.is_some();
-        LayerCapabilities {
-            embedding: on && cfg!(any(windows, target_os = "macos", target_os = "linux")),
-            pixels: on && cfg!(target_os = "linux"),
-            system: on && cfg!(any(windows, target_os = "macos")),
-        }
+        super::capabilities(self.st.layers.is_some())
     }
 }

@@ -68,6 +68,15 @@
 //! surface carries the whole frame, slots keyed out, and the window's own pixels are covered
 //! until the first frame at an unchanged size goes back to the slots alone. That whole-frame
 //! path is left out while a backdrop key is in force ([`Cx::frosted`](super::Cx::frosted)).
+//! Content that paints on its own time (a web view given a new size) lags its slot by a
+//! composed picture or more; an application holds the frame of a growing slot until the
+//! content has painted ([`Cx::hold_layers`](super::Cx::hold_layers),
+//! [`Cx::release_layers`](super::Cx::release_layers)), and the two move together.
+//!
+//! **Also.** What the layers can do ([`Cx::layer_capabilities`](super::Cx::layer_capabilities)),
+//! which layer's slot holds a point ([`Cx::layer_at`](super::Cx::layer_at)) and where its
+//! content is open in the last frame ([`Cx::layer_open_at`](super::Cx::layer_open_at)), a
+//! slot with rounded corners ([`Cx::place_layer_rounded`](super::Cx::place_layer_rounded)).
 //!
 //! **Who owns what.** The application owns its content and every call on it (bounds of a web
 //! view, a swap chain's presents, input forwarded to a web view), the layer ids, and the rule
@@ -163,6 +172,8 @@ use crate::gfx::Rgb;
 
 #[path = "layers/cx.rs"]
 mod cx;
+#[path = "layers/hold.rs"]
+mod hold;
 #[path = "layers/query.rs"]
 mod query;
 #[cfg(any(windows, target_os = "macos"))]
@@ -188,6 +199,18 @@ pub(super) type WideRect = (i32, i32, i32, i32);
 
 /// The most layers one window keeps. A window is expected to have about eight.
 pub const MAX_LAYERS: usize = 64;
+
+/// The longest a frame is held ([`Cx::hold_layers`](super::Cx::hold_layers)), from the draw
+/// that holds it: an `until` further away is brought in to this. The content waited for is
+/// another process's (a web page's), and the window's own frame waits with it.
+pub const MAX_HOLD: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// The instant a hold asked until `until` during a draw at `now` lasts until: `until`, at most
+/// [`MAX_HOLD`] after `now`.
+#[cfg_attr(not(windows), allow(dead_code))] // the hold is Windows' (macOS shares the runner, never holds)
+pub(super) fn hold_limit(until: std::time::Instant, now: std::time::Instant) -> std::time::Instant {
+    until.min(now + MAX_HOLD)
+}
 
 /// The last id handed out by any host of the process: an id is never used twice.
 static LAST_ID: AtomicU64 = AtomicU64::new(0);
@@ -305,6 +328,32 @@ pub struct LayerCapabilities {
     /// ([`LayerTarget::visual`]: Windows' DirectComposition visual, or on macOS an `NSView`
     /// shown by Core Animation).
     pub system: bool,
+    /// [`Cx::place_layer_rounded`](super::Cx::place_layer_rounded) cuts the content itself to
+    /// the rounded corners (Windows: a DirectComposition rectangle clip with radii). Where it
+    /// is false the content is cut to the square slot and the corners the toolkit draws over
+    /// it hide what lies past the curve.
+    pub rounded_clip: bool,
+    /// What the toolkit draws over a slot shows above the content (menus, tooltips, dialogs,
+    /// their shadows): wherever [`embedding`](Self::embedding) is.
+    pub front: bool,
+    /// [`Cx::hold_layers`](super::Cx::hold_layers) holds a frame's composition change until
+    /// the content has painted (Windows).
+    pub hold: bool,
+}
+
+/// The capabilities of a window's layers on this system: `on` when the window was made with
+/// [`Config::layers`](super::Config::layers) (and so has layer state).
+pub(super) fn capabilities(on: bool) -> LayerCapabilities {
+    let embedding = on && cfg!(any(windows, target_os = "macos", target_os = "linux"));
+    let win = on && cfg!(windows);
+    LayerCapabilities {
+        embedding,
+        pixels: on && cfg!(target_os = "linux"),
+        system: on && cfg!(any(windows, target_os = "macos")),
+        rounded_clip: win,
+        front: embedding,
+        hold: win,
+    }
 }
 
 /// What the host did for the layers after one frame's present, for an application that
@@ -322,6 +371,10 @@ pub struct LayerFrame {
     /// Whether a composition change was committed. False for a frame that changed nothing a
     /// layer shows: such a frame makes no system call for the layers.
     pub committed: bool,
+    /// The frame's composition change was set on the system's objects but not committed: the
+    /// application held it ([`Cx::hold_layers`](super::Cx::hold_layers)), and it shows at the
+    /// release, the next frame that is not held, or the hold's instant.
+    pub held: bool,
     /// Copying the pixels out of the frame and taking the ground colour out of them.
     pub key: Duration,
     /// Writing them to the front surface, and moving and trimming.
@@ -337,6 +390,8 @@ pub struct LayerFrame {
 pub(super) struct Placed {
     pub(super) rect: WideRect,
     pub(super) ground: Rgb,
+    /// The radius of the slot's corners in device px; 0 for square ones.
+    pub(super) radius: u32,
 }
 
 #[derive(Clone, Debug)]
@@ -384,6 +439,26 @@ impl Open {
     }
 }
 
+/// Writes the open bits of one row of a slot's pixels `px`, the first being bit `i`: set where
+/// the alpha is 0, cleared elsewhere. A word at a time: up to 64 pixels make one word, which
+/// replaces its part of the bits in one write. Bits past the end of `bits` are not written.
+fn note_row(bits: &mut [u64], mut i: usize, mut px: &[[u8; 4]]) {
+    while !px.is_empty() {
+        let (word, bit) = (i / 64, i % 64);
+        let n = (64 - bit).min(px.len());
+        let mut v = 0u64;
+        for (k, p) in px[..n].iter().enumerate() {
+            v |= u64::from(p[3] == 0) << k;
+        }
+        let mask = if n == 64 { u64::MAX } else { (1u64 << n) - 1 } << bit;
+        if let Some(w) = bits.get_mut(word) {
+            *w = (*w & !mask) | ((v << bit) & mask);
+        }
+        px = &px[n..];
+        i += n;
+    }
+}
+
 /// One block of the frame to key and write to the front surface.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Upload {
@@ -408,6 +483,9 @@ pub(super) struct Plan {
     pub(super) whole: bool,
     /// Layers whose visual moves, shows or hides (`None`).
     pub(super) moves: Vec<(usize, Option<WideRect>)>,
+    /// Of the layers that move or show, those whose content is cut to rounded corners: the
+    /// rectangle and the radius in device px, set after the move (which cuts it square).
+    pub(super) rounds: Vec<(usize, WideRect, u32)>,
     pub(super) uploads: Vec<Upload>,
     /// The rectangles the front surface keeps; everything else turns transparent.
     pub(super) trim: Option<Vec<DevRect>>,
@@ -513,9 +591,27 @@ impl Slots {
         rect: WideRect,
         ground: Rgb,
     ) -> Result<(), LayerError> {
+        self.place_rounded(id, rect, ground, 0)
+    }
+
+    /// As [`place`](Self::place), the content cut to corners of `radius` device px (0:
+    /// square). The radius is held to half the slot's shorter side.
+    pub(super) fn place_rounded(
+        &mut self,
+        id: LayerId,
+        rect: WideRect,
+        ground: Rgb,
+        radius: u32,
+    ) -> Result<(), LayerError> {
         let i = self.index(id).ok_or(LayerError::UnknownLayer)?;
-        self.slots[i].want =
-            (rect.0 < rect.2 && rect.1 < rect.3).then_some(Placed { rect, ground });
+        let side =
+            (i64::from(rect.2) - i64::from(rect.0)).min(i64::from(rect.3) - i64::from(rect.1));
+        let radius = radius.min(u32::try_from(side.max(0) / 2).unwrap_or(u32::MAX));
+        self.slots[i].want = (rect.0 < rect.2 && rect.1 < rect.3).then_some(Placed {
+            rect,
+            ground,
+            radius,
+        });
         Ok(())
     }
 
@@ -572,6 +668,22 @@ impl Slots {
     /// The plan is taken as done: the books are brought up to it here. A caller whose system
     /// call then fails makes its devices again and says [`reset`](Self::reset).
     pub(super) fn plan(&mut self, size: (u32, u32), presented: &[DevRect], whole_ok: bool) -> Plan {
+        self.plan_held(size, presented, whole_ok, false)
+    }
+
+    /// [`plan`](Self::plan) for a frame whose composition change the application holds
+    /// ([`Cx::hold_layers`](super::Cx::hold_layers)) when `held`: such a frame carries the
+    /// whole frame on the front surface whenever it drew the whole window, at a new size or
+    /// not, so that while it waits for its commit nothing of the window's own pixels, which
+    /// reach the screen at once, can be seen apart from the composition the screen still
+    /// shows (the front surface of the frame before, when that one was whole too).
+    pub(super) fn plan_held(
+        &mut self,
+        size: (u32, u32),
+        presented: &[DevRect],
+        whole_ok: bool,
+        held: bool,
+    ) -> Plan {
         let mut plan = Plan::default();
         if size.0 == 0 || size.1 == 0 || (self.slots.is_empty() && !self.whole) {
             return plan;
@@ -585,14 +697,16 @@ impl Slots {
         let any_shown = self.slots.iter().any(|s| s.want.is_some());
         // A frame at a new size carries everything, so that the window's own pixels, which
         // take another way to the screen, are covered while the two could be seen apart.
-        plan.whole =
-            whole_ok && resized && !first && any_shown && presented.iter().any(|&d| within(all, d));
+        plan.whole = whole_ok
+            && ((resized && !first) || held)
+            && any_shown
+            && presented.iter().any(|&d| within(all, d));
         let was_whole = std::mem::replace(&mut self.whole, plan.whole);
         let mut retrim = was_whole && !plan.whole;
         // Where the front surface may hold pixels before this plan: the places of the slots
         // that are not known clear. `clear` is said of a slot, the surface is laid out by
         // place, so a slot that moves keeps its `clear` only where it lands on none of these.
-        let held: Vec<WideRect> = self
+        let occupied: Vec<WideRect> = self
             .slots
             .iter()
             .filter(|s| !s.clear)
@@ -601,12 +715,15 @@ impl Slots {
         let meets = |a: WideRect, b: WideRect| a.0 < b.2 && b.0 < a.2 && a.1 < b.3 && b.1 < a.3;
         for (i, s) in self.slots.iter_mut().enumerate() {
             let changed = s.want != s.shown;
-            let moved = s.want.map(|p| p.rect) != s.shown.map(|p| p.rect);
+            let moved = s.want.map(|p| (p.rect, p.radius)) != s.shown.map(|p| (p.rect, p.radius));
             if moved {
                 plan.moves.push((i, s.want.map(|p| p.rect)));
+                if let Some(p) = s.want.filter(|p| p.radius > 0) {
+                    plan.rounds.push((i, p.rect, p.radius));
+                }
                 retrim |= !plan.whole;
                 if let Some(to) = s.want
-                    && held.iter().any(|&h| meets(h, to.rect))
+                    && occupied.iter().any(|&h| meets(h, to.rect))
                 {
                     // Another slot's overlay may still lie there (the trim keeps the place,
                     // which is this slot's now): a block with no overlay must be written.
@@ -656,19 +773,6 @@ impl Slots {
         plan
     }
 
-    /// The caller wrote (or skipped) a planned block: `overlay` says whether any pixel of it
-    /// was not fully transparent.
-    pub(super) fn wrote(&mut self, upload: &Upload, overlay: bool) {
-        let Some(s) = self.slots.get_mut(upload.slot) else {
-            return;
-        };
-        if overlay {
-            s.clear = false;
-        } else if upload.covers {
-            s.clear = true;
-        }
-    }
-
     /// Notes which pixels of the device rectangle `block` of the frame `bmp` show slot `slot`'s
     /// content with nothing drawn over them (alpha 0), for [`open_layer_at`](Self::open_layer_at). The
     /// slot's place is its shown one, cut to the window of the last plan; when that changed
@@ -696,16 +800,8 @@ impl Slots {
         for y in b.1..b.3 {
             let row = &bmp.pixels
                 [(y as usize * w + b.0 as usize) * 4..(y as usize * w + b.2 as usize) * 4];
-            let base = (y - rect.1) as usize * rw + (b.0 - rect.0) as usize;
-            for (k, px) in row.as_chunks::<4>().0.iter().enumerate() {
-                let i = base + k;
-                let bit = 1u64 << (i % 64);
-                if px[3] == 0 {
-                    s.open.bits[i / 64] |= bit;
-                } else {
-                    s.open.bits[i / 64] &= !bit;
-                }
-            }
+            let i = (y - rect.1) as usize * rw + (b.0 - rect.0) as usize;
+            note_row(&mut s.open.bits, i, row.as_chunks::<4>().0);
         }
     }
 
@@ -725,6 +821,19 @@ impl Slots {
         let shown = s.shown?;
         let rect = cut(shown.rect, self.size)?;
         (s.open.rect == rect && s.open.at(x, y)).then_some((s.id, shown.rect))
+    }
+
+    /// The caller wrote (or skipped) a planned block: `overlay` says whether any pixel of it
+    /// was not fully transparent.
+    pub(super) fn wrote(&mut self, upload: &Upload, overlay: bool) {
+        let Some(s) = self.slots.get_mut(upload.slot) else {
+            return;
+        };
+        if overlay {
+            s.clear = false;
+        } else if upload.covers {
+            s.clear = true;
+        }
     }
 }
 
@@ -848,6 +957,129 @@ pub(super) fn paint_slot(
         p.set_layered();
     }
     Some(d)
+}
+
+/// How much of the device pixel `(x, y)` lies inside the rounded rectangle `d` with corners of
+/// `r` device px, from 0 to 1, read at the pixel's centre with a one-pixel ramp across the
+/// curve. The straight sides lie on pixel edges, so a pixel of `d` away from the corners is
+/// wholly inside.
+fn rounded_cover(d: WideRect, r: f32, x: i32, y: i32) -> f32 {
+    if x < d.0 || y < d.1 || x >= d.2 || y >= d.3 {
+        return 0.0;
+    }
+    let (cx, cy) = (x as f32 + 0.5, y as f32 + 0.5);
+    let (l, t, rr, b) = (
+        d.0 as f32 + r,
+        d.1 as f32 + r,
+        d.2 as f32 - r,
+        d.3 as f32 - r,
+    );
+    let ox = if cx < l {
+        cx - l
+    } else if cx > rr {
+        cx - rr
+    } else {
+        0.0
+    };
+    let oy = if cy < t {
+        cy - t
+    } else if cy > b {
+        cy - b
+    } else {
+        0.0
+    };
+    if ox == 0.0 || oy == 0.0 {
+        return 1.0;
+    }
+    (r - (ox * ox + oy * oy).sqrt() + 0.5).clamp(0.0, 1.0)
+}
+
+/// [`open`] for a slot with rounded corners: inside `cut` (a part of the slot `d`), each pixel
+/// wholly inside the rounded rectangle becomes `ground` at alpha 0, open ground of the slot;
+/// a pixel on its curve becomes `ground` laid over what was drawn there by the pixel's share
+/// inside, with an alpha of what lies outside (the share outside times the pixel's alpha), so
+/// that the front surface carries the corner's blended edge over the content; a pixel outside
+/// the curve is left as it is.
+fn open_rounded(bmp: &mut Bitmap, d: WideRect, cut: WideRect, r: f32, ground: Rgb) {
+    let (w, h) = (bmp.width as i32, bmp.height as i32);
+    // Nothing outside the slot is touched.
+    let (x0, x1) = (cut.0.max(d.0).clamp(0, w), cut.2.min(d.2).clamp(0, w));
+    let (y0, y1) = (cut.1.max(d.1).clamp(0, h), cut.3.min(d.3).clamp(0, h));
+    let stride = bmp.width as usize;
+    // BGRA in memory.
+    let g = [ground[2], ground[1], ground[0]];
+    // Only the four corner squares, `r` on a side, hold the curve: every other pixel of the
+    // slot is wholly inside ([`rounded_cover`] answers 1 there).
+    let ri = r as i32;
+    for y in y0..y1 {
+        let corner_row = y < d.1.saturating_add(ri) || y >= d.3.saturating_sub(ri);
+        for x in x0..x1 {
+            let corner = corner_row && (x < d.0.saturating_add(ri) || x >= d.2.saturating_sub(ri));
+            if !corner {
+                let i = (y as usize * stride + x as usize) * 4;
+                let px = &mut bmp.pixels[i..i + 4];
+                px[..3].copy_from_slice(&g);
+                px[3] = 0;
+                continue;
+            }
+            let cover = rounded_cover(d, r, x, y);
+            if cover <= 0.0 {
+                continue;
+            }
+            let i = (y as usize * stride + x as usize) * 4;
+            let px = &mut bmp.pixels[i..i + 4];
+            if cover >= 1.0 {
+                px[..3].copy_from_slice(&g);
+                px[3] = 0;
+                continue;
+            }
+            for c in 0..3 {
+                let v = f32::from(px[c]) * (1.0 - cover) + f32::from(g[c]) * cover;
+                px[c] = v.round().clamp(0.0, 255.0) as u8;
+            }
+            px[3] = (f32::from(px[3]) * (1.0 - cover)).round() as u8;
+        }
+    }
+}
+
+/// [`paint_slot`] for a slot with corners of `radius` logical px: the ground fills the rounded
+/// slot only, and the corners outside the curve keep what was drawn there. Answers the slot in
+/// device px and the radius in device px, held to half the slot's shorter side; a radius of 0
+/// (or not made of numbers) is [`paint_slot`]'s square slot.
+pub(super) fn paint_slot_rounded(
+    p: &mut crate::gfx::Painter,
+    frame: WideRect,
+    slot: crate::gfx::Rect,
+    ground: Rgb,
+    radius: f32,
+) -> Option<(WideRect, u32)> {
+    let side = slot.w.min(slot.h) / 2.0;
+    let dev = (radius.max(0.0).min(side) * p.scale).floor();
+    if !(dev.is_finite() && dev >= 1.0) {
+        return paint_slot(p, frame, slot, ground).map(|d| (d, 0));
+    }
+    let sane = [slot.x, slot.y, slot.w, slot.h]
+        .iter()
+        .all(|v| v.is_finite())
+        && slot.w > 0.0
+        && slot.h > 0.0;
+    if !sane {
+        return None;
+    }
+    let d = p.dev_rect(slot);
+    if d.0 >= d.2 || d.1 >= d.3 {
+        return None;
+    }
+    let half = (i64::from(d.2) - i64::from(d.0)).min(i64::from(d.3) - i64::from(d.1)) / 2;
+    let r = (dev as i64).min(half).max(0) as u32;
+    let own = p.clip(crate::gfx::Rect::new(-1.0e7, -1.0e7, 2.0e7, 2.0e7));
+    let meet = |a: WideRect, b: WideRect| (a.0.max(b.0), a.1.max(b.1), a.2.min(b.2), a.3.min(b.3));
+    let cut = meet(meet(d, frame), own);
+    if cut.0 < cut.2 && cut.1 < cut.3 {
+        open_rounded(p.bmp, d, cut, r as f32, ground);
+        p.set_layered();
+    }
+    Some((d, r))
 }
 
 /// The device rectangle `r` in logical px at `scale`. The sides are taken as floats: the

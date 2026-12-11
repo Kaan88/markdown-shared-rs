@@ -55,9 +55,11 @@ crates/mdshared-ui/src/platform/child_window/x11/errors.rs
 crates/mdshared-ui/src/platform/child_window/x11/keyboard.rs
 crates/mdshared-ui/src/platform/clipboard_owner.rs
 crates/mdshared-ui/src/platform/cursor.rs
+crates/mdshared-ui/src/platform/hold_timer.rs
 crates/mdshared-ui/src/platform/ime.rs
 crates/mdshared-ui/src/platform/layers.rs
 crates/mdshared-ui/src/platform/layers_appkit.rs
+crates/mdshared-ui/src/platform/raw_cursor.rs
 crates/mdshared-ui/src/platform/recycle.rs
 crates/mdshared-ui/src/platform/secret_memory.rs
 crates/mdshared-ui/src/platform/secret_memory/allocator.rs

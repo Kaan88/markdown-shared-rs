@@ -9,7 +9,7 @@
 //! The system is reached through [`System`], which [`Compositor`] is the one real case of:
 //! the tests (`run_tests.rs`) put a recording one in its place, with calls that fail on demand.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use mdshared_text::Bitmap;
 
@@ -42,6 +42,8 @@ pub(in crate::host) trait System: Sized {
     fn add(&self) -> SysResult<Self::Visuals>;
     fn remove(&self, v: &Self::Visuals) -> SysResult<()>;
     fn place(&self, v: &Self::Visuals, to: Option<WideRect>) -> SysResult<()>;
+    /// Cuts a shown layer's content to `rect` with corners of `radius` device px.
+    fn round(&self, v: &Self::Visuals, rect: WideRect, radius: u32) -> SysResult<()>;
     fn raw_target(&self, v: &Self::Visuals) -> (*mut std::ffi::c_void, *mut std::ffi::c_void);
     fn keep(&self, v: &Self::Visuals) -> Self::Kept;
     fn resize_front(&mut self, size: (u32, u32)) -> SysResult<()>;
@@ -71,6 +73,19 @@ impl System for Compositor {
     }
     fn place(&self, v: &Visuals, to: Option<WideRect>) -> SysResult<()> {
         self.place(v, to)
+    }
+    fn round(&self, v: &Visuals, rect: WideRect, radius: u32) -> SysResult<()> {
+        // DirectComposition cuts to rounded corners; on macOS the slot stays square, and the
+        // frame's own pixels in the corners hide what lies past the curve.
+        #[cfg(windows)]
+        {
+            self.round(v, rect, radius)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (v, rect, radius);
+            Ok(())
+        }
     }
     fn raw_target(&self, v: &Visuals) -> (*mut std::ffi::c_void, *mut std::ffi::c_void) {
         self.raw_target(v)
@@ -121,6 +136,12 @@ pub(in crate::host) struct Books<S: System> {
     lost_run: u8,
     scratch: Vec<u32>,
     last: Option<LayerFrame>,
+    /// The application asked, during the frame being drawn, that its composition change wait
+    /// until this instant at the latest ([`hold`](Self::hold)).
+    hold_next: Option<Instant>,
+    /// A frame's composition change is waiting for its commit, until this instant at the
+    /// latest ([`release`](Self::release), [`due`](Self::due)).
+    held_until: Option<Instant>,
 }
 
 fn failed(e: Error) -> LayerError {
@@ -140,6 +161,8 @@ impl<S: System> Books<S> {
             lost_run: 0,
             scratch: Vec::new(),
             last: None,
+            hold_next: None,
+            held_until: None,
         }
     }
 
@@ -190,7 +213,7 @@ impl<S: System> Books<S> {
     /// when a call of it failed: what the screen shows is then not known, so the system's
     /// objects were let go of as after any failure ([`fail`](Self::fail)) and the caller has
     /// the application told. `window` is the host's window and its size, for a device that is
-    /// made again.
+    /// made again. The commit takes a held frame's change with it: nothing is held after.
     pub(in crate::host) fn remove(
         &mut self,
         id: LayerId,
@@ -205,6 +228,8 @@ impl<S: System> Books<S> {
                 .remove(&gone)
                 .and_then(|()| comp.trim(&self.slots.kept()))
                 .and_then(|()| comp.commit());
+            // Committed or let go of: a held frame's change is not waiting any more.
+            self.held_until = None;
             if done.is_err() {
                 // The layer's content or its overlay may still be on screen, and no id names
                 // it any more.
@@ -220,8 +245,9 @@ impl<S: System> Books<S> {
         id: LayerId,
         rect: WideRect,
         ground: Rgb,
+        radius: u32,
     ) -> Result<(), LayerError> {
-        self.slots.place(id, rect, ground)
+        self.slots.place_rounded(id, rect, ground, radius)
     }
 
     pub(in crate::host) fn hide(&mut self, id: LayerId) -> Result<(), LayerError> {
@@ -252,16 +278,76 @@ impl<S: System> Books<S> {
         })
     }
 
-    /// Commits what the application set on its targets.
-    pub(in crate::host) fn commit(&self) -> Result<(), LayerError> {
+    /// Commits what the application set on its targets, and a held frame's change with it.
+    pub(in crate::host) fn commit(&mut self) -> Result<(), LayerError> {
         match self.comp.as_ref() {
-            Some(comp) => comp.commit().map_err(failed),
+            Some(comp) => {
+                comp.commit().map_err(failed)?;
+                self.held_until = None;
+                Ok(())
+            }
             None => Err(LayerError::Failed(String::from("no device"))),
         }
     }
 
+    /// The frame being drawn keeps its composition change uncommitted until
+    /// [`release`](Self::release), [`commit`](Self::commit), a later frame that is not held
+    /// (the host draws none while one is held), or `until`, whichever is first. A hold already
+    /// in force, or asked before in the same frame, keeps its own instant when that is
+    /// earlier.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub(in crate::host) fn hold(&mut self, until: Instant) {
+        let until = self.held_until.map_or(until, |t| t.min(until));
+        self.hold_next = Some(self.hold_next.map_or(until, |t| t.min(until)));
+    }
+
+    /// Forgets a hold asked during a frame that brought no layer work (it presented nothing).
+    pub(in crate::host) fn drop_hold(&mut self) {
+        self.hold_next = None;
+    }
+
+    /// Commits a held frame's change now. `Ok(false)` when nothing was held; `Err` when the
+    /// commit failed, after which the system's objects were let go of as after any failure
+    /// (the caller has the application told). `window` is as for [`remove`](Self::remove).
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub(in crate::host) fn release(
+        &mut self,
+        window: Option<(isize, (u32, u32))>,
+    ) -> Result<bool, LayerError> {
+        if self.held_until.take().is_none() {
+            return Ok(false);
+        }
+        let Some(comp) = self.comp.as_ref() else {
+            return Ok(false);
+        };
+        match comp.commit() {
+            Ok(()) => Ok(true),
+            Err(e) => {
+                self.fail(window);
+                Err(failed(e))
+            }
+        }
+    }
+
+    /// The instant a held frame's change is committed at the latest, while one waits.
+    pub(in crate::host) fn held_until(&self) -> Option<Instant> {
+        self.held_until
+    }
+
+    /// Whether a frame's change is held and `now` is past its instant.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub(in crate::host) fn due(&self, now: Instant) -> bool {
+        self.held_until.is_some_and(|t| now >= t)
+    }
+
     pub(in crate::host) fn last(&self) -> Option<LayerFrame> {
         self.last
+    }
+
+    /// The layer whose content shows at device px `(x, y)` with nothing of the toolkit's over
+    /// it in the last frame, and its slot ([`Slots::open_layer_at`]).
+    pub(in crate::host) fn open_layer_at(&self, x: i64, y: i64) -> Option<(LayerId, WideRect)> {
+        self.slots.open_layer_at(x, y)
     }
 
     /// Whether a press at device px `at` of the frame `bmp` lands on a layer's content with
@@ -274,12 +360,6 @@ impl<S: System> Books<S> {
     /// The top-most layer whose slot holds device px `(x, y)`, and the slot.
     pub(in crate::host) fn at(&self, x: i64, y: i64) -> Option<(LayerId, WideRect)> {
         self.slots.at(x, y)
-    }
-
-    /// The layer whose content shows at device px `(x, y)` with nothing of the toolkit's over
-    /// it in the last frame, and its slot ([`Slots::open_layer_at`]).
-    pub(in crate::host) fn open_layer_at(&self, x: i64, y: i64) -> Option<(LayerId, WideRect)> {
-        self.slots.open_layer_at(x, y)
     }
 
     /// Drops every system object and makes them again, as after a lost device: the layers keep
@@ -306,6 +386,9 @@ impl<S: System> Books<S> {
         self.visuals.clear();
         self.slots.reset();
         self.generation = self.generation.saturating_add(1);
+        // Nothing uncommitted outlives the objects it was set on.
+        self.held_until = None;
+        self.hold_next = None;
     }
 
     /// The application has been told (`Event::LayersRebuilt`): the targets of the objects let
@@ -342,13 +425,17 @@ impl<S: System> Books<S> {
         whole_ok: bool,
     ) -> After {
         let mut after = After::default();
+        // Asked during this frame's draw, so it is this frame's or nothing.
+        let hold = self.hold_next.take();
         // No device: no layer was made yet, or a rebuild failed and nothing is tried again
         // until the application asks.
         if self.comp.is_none() {
             return after;
         }
         let size = (bmp.width, bmp.height);
-        let mut plan = self.slots.plan(size, presented, whole_ok);
+        let mut plan = self
+            .slots
+            .plan_held(size, presented, whole_ok, hold.is_some());
         after.redraw.clone_from(&plan.redraw);
         if plan.is_empty() {
             self.last = Some(LayerFrame {
@@ -356,6 +443,7 @@ impl<S: System> Books<S> {
                 whole: false,
                 uploaded: 0,
                 committed: false,
+                held: false,
                 key: Default::default(),
                 upload: Default::default(),
                 commit: Default::default(),
@@ -371,13 +459,15 @@ impl<S: System> Books<S> {
             }
             // The books were reset with the devices: this frame is planned again from nothing.
             made_again = true;
-            plan = self.slots.plan(size, presented, whole_ok);
+            plan = self
+                .slots
+                .plan_held(size, presented, whole_ok, hold.is_some());
             after.redraw.clone_from(&plan.redraw);
             if plan.is_empty() {
                 return after;
             }
         }
-        match self.carry_out(frame, bmp, &plan) {
+        match self.carry_out(frame, bmp, &plan, hold) {
             Ok(report) => {
                 self.last = Some(report);
                 if !made_again {
@@ -392,7 +482,13 @@ impl<S: System> Books<S> {
         after
     }
 
-    fn carry_out(&mut self, frame: u64, bmp: &Bitmap, plan: &Plan) -> SysResult<LayerFrame> {
+    fn carry_out(
+        &mut self,
+        frame: u64,
+        bmp: &Bitmap,
+        plan: &Plan,
+        hold: Option<Instant>,
+    ) -> SysResult<LayerFrame> {
         let Some(comp) = self.comp.as_mut() else {
             return Err(no_device());
         };
@@ -410,6 +506,11 @@ impl<S: System> Books<S> {
         for &(i, to) in &plan.moves {
             if let Some(v) = self.visuals.get(i) {
                 comp.place(v, to)?;
+            }
+        }
+        for &(i, rect, radius) in &plan.rounds {
+            if let Some(v) = self.visuals.get(i) {
+                comp.round(v, rect, radius)?;
             }
         }
         for up in &plan.uploads {
@@ -435,17 +536,24 @@ impl<S: System> Books<S> {
             || plan.trim.is_some()
             || uploaded > 0;
         let t = Instant::now();
-        if changed {
+        let held = changed && hold.is_some();
+        if held {
+            // Set on the system's objects, shown at the release.
+            self.held_until = hold;
+        } else if changed || self.held_until.is_some() {
+            // A frame that is not held commits what an earlier held one left too.
             comp.commit()?;
+            self.held_until = None;
         }
         Ok(LayerFrame {
             frame,
             whole: plan.whole,
             uploaded,
-            committed: changed,
+            committed: changed && !held,
+            held,
             key,
             upload,
-            commit: t.elapsed(),
+            commit: if held { Duration::ZERO } else { t.elapsed() },
         })
     }
 }

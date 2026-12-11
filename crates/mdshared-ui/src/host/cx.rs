@@ -165,9 +165,12 @@ impl<M: 'static> Cx<'_, M> {
     }
 
     /// The cursor the application wants where the pointer is. The host shows it (and the resize
-    /// cursors on the edge band), telling the window only on a change.
+    /// cursors on the edge band), telling the window only on a change. It ends a raw cursor
+    /// ([`set_raw_cursor`](Self::set_raw_cursor)).
     pub fn set_cursor(&mut self, cursor: Cursor) {
         self.st.cursor = cursor;
+        #[cfg(windows)]
+        self.end_raw_cursor();
     }
 
     /// The window's animator. Use it during [`App::draw`](super::App::draw), where the host has
