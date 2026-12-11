@@ -5,19 +5,19 @@
 use super::*;
 
 /// A source in the library's notes folder, listed by `inbox.md`; one destination; two new notes.
-struct Making {
-    dir: PathBuf,
-    library: PathBuf,
-    inbox: PathBuf,
-    source: RewriteFile,
-    dest: PartsNote,
-    new: [PartsNewNote; 2],
+pub(super) struct Making {
+    pub(super) dir: PathBuf,
+    pub(super) library: PathBuf,
+    pub(super) inbox: PathBuf,
+    pub(super) source: RewriteFile,
+    pub(super) dest: PartsNote,
+    pub(super) new: [PartsNewNote; 2],
 }
 
-const INBOX: &str = "# Inbox\n\n## Wiki\n\n- [Wiki dump](notes/wiki-dump.md)\n";
+pub(super) const INBOX: &str = "# Inbox\n\n## Wiki\n\n- [Wiki dump](notes/wiki-dump.md)\n";
 
 impl Making {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let dir = scratch("parts-new");
         let library = dir.join("library");
         let notes = library.join("notes");
@@ -61,7 +61,7 @@ impl Making {
         }
     }
 
-    fn start(&self) -> (PathBuf, Record) {
+    pub(super) fn start(&self) -> (PathBuf, Record) {
         start_parts_new(
             &self.library,
             "By topic.",
@@ -75,7 +75,7 @@ impl Making {
     }
 
     /// Steps 2 and 3: the note is made, marked, and linked.
-    fn make(&self, path: &Path, record: &mut Record, i: usize) {
+    pub(super) fn make(&self, path: &Path, record: &mut Record, i: usize) {
         let note = &self.new[i];
         crate::files::create_new(&note.path, note.text.as_bytes()).unwrap();
         record
@@ -92,7 +92,7 @@ impl Making {
     }
 
     /// The whole order of the plan's 3.6, both notes made.
-    fn complete(&self) -> PathBuf {
+    pub(super) fn complete(&self) -> PathBuf {
         let (path, mut record) = self.start();
         self.make(&path, &mut record, 0);
         self.make(&path, &mut record, 1);
@@ -106,12 +106,12 @@ impl Making {
         path
     }
 
-    fn undo(&self, path: &Path) -> UndoReport {
+    pub(super) fn undo(&self, path: &Path) -> UndoReport {
         let record = load(path, &self.library).unwrap();
         undo(path, &record, &self.library, &mut TestGate::new())
     }
 
-    fn inbox(&self) -> String {
+    pub(super) fn inbox(&self) -> String {
         std::fs::read_to_string(&self.inbox).unwrap()
     }
 }
@@ -122,7 +122,7 @@ impl Drop for Making {
     }
 }
 
-fn text_of(path: &Path) -> String {
+pub(super) fn text_of(path: &Path) -> String {
     std::fs::read_to_string(path).unwrap()
 }
 

@@ -4047,25 +4047,28 @@ fn plan_of(record: &Record, library: &Path) -> (UndoPlan, Option<Reach>) {
 /// own (A F9); a later run of the same plan found the names free and wrote them, so they are that
 /// run's; or it found them there with its bytes and listed them, and counts on them (review of
 /// the audit 4 fixes, S2). Undo of the earlier run leaves them. Only the records named as
-/// started later are read. Rewrites, moves, and parts runs do not make or link notes here, so
-/// undo's question does not read their originals. Two runs started in the same second are not
-/// told apart.
+/// started later are read. Rewrites and moves make no notes, so undo's question does not read
+/// them. Of a later run of parts only the new notes it made count ([`start_parts_new`]), with
+/// their link lines: its destinations were there before it (review of mdedit #51, finding 4).
+/// Two runs started in the same second are not told apart.
 fn claimed_later(record: &Record, library: &Path) -> Vec<PathBuf> {
     let Ok(entries) = std::fs::read_dir(library.join(RUNS_DIR)) else {
         return Vec::new();
     };
     let mut out = Vec::new();
     for path in entries.filter_map(|e| e.ok()).map(|e| e.path()) {
-        if !can_claim_by_name(&path, record.started_secs) {
+        let parts_named = is_later_record(&path, record.started_secs) && named_as_parts(&path);
+        if !parts_named && !can_claim_by_name(&path, record.started_secs) {
             continue;
         }
         let Ok(other) = inspect(&path, library) else {
             continue;
         };
-        if other.kind == Kind::Parts
-            || !other.state.live()
-            || other.started_secs <= record.started_secs
-        {
+        if !other.state.live() || other.started_secs <= record.started_secs {
+            continue;
+        }
+        if other.kind == Kind::Parts {
+            out.extend(made::made_notes(&other).map(|n| n.path.clone()));
             continue;
         }
         out.extend(other.notes.iter().map(|n| n.path.clone()));
@@ -4074,23 +4077,36 @@ fn claimed_later(record: &Record, library: &Path) -> Vec<PathBuf> {
     out
 }
 
-/// Whether a file is worth opening for [`claimed_later`]. Parts records with their ordinary
-/// names, including the numbered names used on a collision, are skipped without parsing.
+/// Whether a file is worth opening for [`claimed_later`]'s claims of runs other than parts.
+/// Parts records with their ordinary names, including the numbered names used on a collision,
+/// are skipped without parsing: [`claimed_later`] opens those by [`named_as_parts`], for their
+/// made notes alone.
 fn can_claim_by_name(path: &Path, started_secs: u64) -> bool {
-    if !path
-        .extension()
-        .is_some_and(|x| x.eq_ignore_ascii_case("json"))
-        || !secs_of(&name_stamp(path)).is_some_and(|s| s > started_secs)
-    {
+    if !is_later_record(path, started_secs) {
         return false;
     }
     let stem = path.file_stem().unwrap_or_default().to_string_lossy();
     let kind = stem.get(21..).unwrap_or_default();
-    let parts = kind == Kind::Parts.as_str()
+    !(kind.starts_with(Kind::Rewrite.as_str())
+        || kind.starts_with(Kind::Move.as_str())
+        || named_as_parts(path))
+}
+
+/// Whether `path` is named as a record started after `started_secs`.
+fn is_later_record(path: &Path, started_secs: u64) -> bool {
+    path.extension()
+        .is_some_and(|x| x.eq_ignore_ascii_case("json"))
+        && secs_of(&name_stamp(path)).is_some_and(|s| s > started_secs)
+}
+
+/// Whether `path` has a parts record's ordinary name, a numbered one included.
+fn named_as_parts(path: &Path) -> bool {
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+    let kind = stem.get(21..).unwrap_or_default();
+    kind == Kind::Parts.as_str()
         || kind
             .strip_prefix("parts-")
-            .is_some_and(|n| !n.is_empty() && n.bytes().all(|byte| byte.is_ascii_digit()));
-    !(kind.starts_with(Kind::Rewrite.as_str()) || kind.starts_with(Kind::Move.as_str()) || parts)
+            .is_some_and(|n| !n.is_empty() && n.bytes().all(|byte| byte.is_ascii_digit()))
 }
 
 /// What undo did.
@@ -5149,6 +5165,7 @@ mod tests {
     mod disposal;
     mod notes;
     mod parts_new;
+    mod parts_review;
     mod parts_run;
     mod signed;
     use std::sync::atomic::{AtomicUsize, Ordering};

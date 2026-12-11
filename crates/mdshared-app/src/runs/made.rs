@@ -184,6 +184,17 @@ pub(super) fn plan_into(
     }
 }
 
+/// The new notes a record of [`start_parts_new`] says its run made: marked made, at the version
+/// that makes them, and not one of its destinations. None for any other record.
+pub(super) fn made_notes(record: &Record) -> impl Iterator<Item = &NoteRec> {
+    record.notes.iter().filter(move |n| {
+        record.kind == Kind::Parts
+            && record.version == RECORD_VERSION_NEW_NOTES
+            && n.created
+            && !has_original(&record.originals, &n.path)
+    })
+}
+
 /// Whether the record holds an original for `path`: a destination's, not a new note's.
 pub(super) fn has_original(originals: &[Original], path: &Path) -> bool {
     originals.iter().any(|o| same_path(&o.path, path))
@@ -286,8 +297,15 @@ pub(super) fn plan_made(record: &Record, library: &Path, plan: &mut UndoPlan) {
         return;
     }
     let listed = list_library(library);
+    // What a later run made under the same names, and the lines it wrote for them: that run's,
+    // not this one's (review of mdedit #51, finding 4).
+    let later = super::claimed_later(record, library);
     let mut removals = Vec::new();
     for note in made {
+        if later.iter().any(|p| same_path(p, &note.path)) {
+            plan.later.push(note.path.clone());
+            continue;
+        }
         let named = named_in(&listed, &note.path);
         let in_group: Vec<_> = named
             .iter()
@@ -355,6 +373,7 @@ impl Undo<'_, '_> {
         report.kept.extend(plan.kept.iter().cloned());
         report.links_kept.extend(plan.links_kept.iter().cloned());
         report.held_back.extend(plan.held.iter().cloned());
+        report.later.extend(plan.later.iter().cloned());
         for (file, removals) in &plan.links {
             let removed = if !writes.may_rewrite(file) {
                 Err(super::confined::outside(file).to_string())
@@ -434,6 +453,19 @@ pub(super) fn sentence(plan: &UndoPlan, group: &str, s: &mut String) {
                 "stay"
             },
             if plan.held.len() == 1 { "it" } else { "them" },
+        ));
+    }
+    if !plan.later.is_empty() {
+        s.push_str(&format!(
+            " {} this run made {} a later run's now, with {} line, and {}.",
+            count(plan.later.len(), "new note", "new notes"),
+            if plan.later.len() == 1 { "is" } else { "are" },
+            if plan.later.len() == 1 { "its" } else { "their" },
+            if plan.later.len() == 1 {
+                "stays"
+            } else {
+                "stay"
+            },
         ));
     }
 }
