@@ -25,6 +25,7 @@
 //! [`Times::refresh`]), a clock (every "now" is the caller's), and the words of a sort menu.
 
 use super::Library;
+use super::own::{self, Own};
 use super::tree::lexical;
 use crate::{files, fmt, paths, settings};
 use std::collections::HashMap;
@@ -39,8 +40,9 @@ pub const OPENED_FILE: &str = "opened.ini";
 /// that note sorts as never opened.
 pub const OPENED_MAX: usize = 1_000;
 
-/// The log is read at most this far; a larger one (not written by this module) is read as empty
-/// and is written small again at the next open.
+/// The log is read at most this far, and never written larger; a larger one is read as empty,
+/// and the next open writes it small again when it is a log of ours ([`OPENED_SCAN`]) and
+/// refuses it otherwise.
 const OPENED_BYTES: usize = 256 * 1024;
 
 /// The section header of the log.
@@ -48,6 +50,18 @@ const SECTION: &str = "opened";
 
 /// The key of each line of the log.
 const KEY: &str = "opened";
+
+/// The most a log is read to be written again: past [`OPENED_BYTES`], since a log of ours that
+/// an older version wrote past that (review of mdedit #53, F15) is recognised and written small.
+const OPENED_SCAN: usize = 4 * 1024 * 1024;
+
+/// What a log of ours holds, for [`record_open`] to tell one from another program's file.
+const OWN: Own = Own {
+    name: OPENED_FILE,
+    section: SECTION,
+    keys: &[KEY],
+    max: OPENED_SCAN,
+};
 
 /// The three times of one note. Each is `None` when it is not known: a note that is not on disk
 /// has no change or creation time, and one no app has opened since the log began has no opened
@@ -152,23 +166,31 @@ impl Times {
 /// is more than that. Pass the note's path as the library lists it (the entry
 /// [`super::tree::listing`] finds for the file the app opened), and only for a note the library
 /// lists, so the log holds nothing else. It is written by that path, with no link followed, so
-/// [`Times::read`] finds it again under it. The log is read and written whole, through a temporary
+/// [`Times::read`] finds it again under it.
+///
+/// A log that is there is written over only when it is recognised as one of ours (every line
+/// blank, `[opened]` or an `opened=` line, as every one this module has written is); a log that
+/// is not there is made new. A file of that name that holds anything else, is not UTF-8 text,
+/// is not a file or cannot be read is left as it is, and the error says so in words an app can
+/// show (review of mdedit #53, F17). The log is read and written whole, through a temporary
 /// file and a rename ([`settings::write_atomic`]), so two apps writing at once lose at most the
 /// other's one line and never the file. A `when` before 1970 is written as 1970.
 pub fn record_open(dir: &Path, note: &Path, when: SystemTime) -> io::Result<()> {
     let written = written(&log_path(dir, note));
     let key = norm(&super::resolve(&written, dir));
-    let mut log = read_log(dir);
-    log.retain(|(_, path)| norm(&super::resolve(path, dir)) != key);
-    log.insert(0, (when, written));
-    log.truncate(OPENED_MAX);
-    if fit(&mut log) == 0 {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "the note's path is too long for the log of opens",
-        ));
-    }
-    settings::write_atomic(&dir.join(OPENED_FILE), &log_text(&log))
+    own::update(dir, &OWN, |now| {
+        let mut log = now.map(parse_log).unwrap_or_default();
+        log.retain(|(_, path)| norm(&super::resolve(path, dir)) != key);
+        log.insert(0, (when, written.clone()));
+        log.truncate(OPENED_MAX);
+        if fit(&mut log) == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "the note's path is too long for the log of opens",
+            ));
+        }
+        Ok(log_text(&log))
+    })
 }
 
 /// Drops the oldest lines of `log` until its text is no larger than the reader takes

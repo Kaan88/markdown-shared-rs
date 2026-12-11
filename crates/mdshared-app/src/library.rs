@@ -36,6 +36,7 @@
 //! [`times`] the times of its notes that the sorts go by and a pane writes beside a note.
 
 pub mod order;
+mod own;
 pub mod put;
 pub mod times;
 pub mod tree;
