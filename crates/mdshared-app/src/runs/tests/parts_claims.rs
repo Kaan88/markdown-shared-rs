@@ -665,3 +665,98 @@ fn a_heading_written_just_before_finish_s_add_is_not_the_run_s() {
     assert!(record.sections_added.is_empty(), "{record:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Finding 8: the inbox had no blank line between its heading and `## Wiki` when the run read
+/// it, and another editor put one there just before the gate's add, which puts a note of no
+/// section between them. The library's writer gives the same text either way. A gate that
+/// does not say what its add read leaves the record no text it could mistake: undo takes the
+/// lines out of the file as it is, and the other editor's blank line stays.
+#[test]
+fn a_blank_line_put_in_beside_the_add_leaves_no_text_to_give_back() {
+    let mut m = Making::new();
+    m.new[0].sections = Vec::new();
+    // Only `rust.md` is listed: an add at the file's end would be ambiguous by its last line
+    // end already.
+    m.new[1].line = String::new();
+    let read = super::parts_new::INBOX.replacen("# Inbox\n\n", "# Inbox\n", 1);
+    std::fs::write(&m.inbox, &read).unwrap();
+    let (path, mut record) = m.start();
+    for note in &m.new {
+        crate::files::create_new(&note.path, note.text.as_bytes()).unwrap();
+        record
+            .mark_note_made(&path, &m.library, &note.path)
+            .unwrap();
+    }
+    let mut gate = EditBeforeTheAdd {
+        inner: TestGate::new(),
+        edit: |text| text.replacen("# Inbox\n", "# Inbox\n\n", 1),
+        says: false,
+    };
+    // Without the blank line, the add gives what it gives with it.
+    let links: Vec<Link> = m.new[..1]
+        .iter()
+        .map(|n| Link {
+            path: n.path.clone(),
+            title: link_parts(&n.line).0,
+            sections: n.sections.clone(),
+            line: n.line.clone(),
+        })
+        .collect();
+    assert_eq!(
+        with_links_added(&read, &links),
+        with_links_added(super::parts_new::INBOX, &links)
+    );
+    record
+        .link_made_notes(&path, &m.library, &mut gate)
+        .unwrap();
+    assert!(record.added.is_empty(), "{:?}", record.added);
+    crate::files::replace(&m.dest.file.path, m.dest.file.after.as_bytes()).unwrap();
+    record
+        .save_parts_outcome(&path, &m.library, &m.source.after, &[])
+        .unwrap();
+    record.state = State::Done;
+    record.close(&path, &m.library).unwrap();
+    let report = m.undo(&path);
+    assert!(report.refusal.is_none(), "{report:?}");
+    assert_eq!(report.removed_links, 1, "{report:?}");
+    // Not the text the run read: the lines come out of the file as it is, and the other
+    // editor's blank line under the heading stays.
+    let after = m.inbox();
+    assert_ne!(after, read);
+    assert!(after.starts_with("# Inbox\n\n"), "{after:?}");
+    assert!(
+        !after.contains("rust.md") && !after.contains("garden.md"),
+        "{after:?}"
+    );
+}
+
+/// Finding 8: the blank-line texts are made from any text without a fault: empty, without a
+/// last line end, with Windows line ends, and an "add" that is not one.
+#[test]
+fn the_blank_line_variants_take_any_text() {
+    for (before, added) in [
+        ("", ""),
+        ("", "- [A](a.md)\n"),
+        ("# H", "# H\n\n- [A](a.md)"),
+        (
+            "# H\r\n\r\n## S\r\n",
+            "# H\r\n\r\n- [A](a.md)\r\n\r\n## S\r\n",
+        ),
+        ("\n\n\n", "x"),
+        ("a\nb\n", ""),
+    ] {
+        for variant in blank_line_variants(before, added) {
+            assert_ne!(variant, before, "{before:?} {added:?}");
+        }
+    }
+    let variants = blank_line_variants("# H\n## S\n", "# H\n\n- [A](a.md)\n\n## S\n");
+    assert!(
+        variants.contains(&"# H\n\n## S\n".to_string()),
+        "{variants:?}"
+    );
+    let variants = blank_line_variants("# H\r\n\r\n## S\r\n", "# H\r\n\r\n- x\r\n\r\n## S\r\n");
+    assert!(
+        variants.contains(&"# H\r\n## S\r\n".to_string()),
+        "{variants:?}"
+    );
+}

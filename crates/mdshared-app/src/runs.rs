@@ -2463,7 +2463,11 @@ fn headings_added(
 }
 
 /// Whether `before` is the only text, among it and the texts that differ from it by a final
-/// line end, that adding `links` turns into what it turns `before` into ([`add_through`]).
+/// line end or by one blank line beside a place the add wrote, that adding `links` turns into
+/// what it turns `before` into ([`add_through`]). The library's writer puts a blank line
+/// between a note and a heading when there is none, so a blank line another editor added or
+/// took there between this read and the add gives the same add (review of toolkit #371,
+/// finding 8); without the gate's word, the text read cannot be told from that one.
 fn text_before_add(before: &str, links: &[Link]) -> bool {
     let added = with_links_added(before, links);
     let mut others = vec![format!("{before}\n"), format!("{before}\r\n")];
@@ -2473,9 +2477,56 @@ fn text_before_add(before: &str, links: &[Link]) -> bool {
     {
         others.push(less.to_string());
     }
+    others.extend(blank_line_variants(before, &added));
     !others
         .iter()
-        .any(|other| with_links_added(other, links) == added)
+        .any(|other| other != before && with_links_added(other, links) == added)
+}
+
+/// The texts that differ from `before` by one blank line put in or taken out beside a place
+/// where `added` (an add to `before`, which only puts lines in) has lines `before` does not:
+/// within a line of each such place. Line ends are kept as `before` writes them.
+fn blank_line_variants(before: &str, added: &str) -> Vec<String> {
+    let pieces: Vec<&str> = before.split_inclusive('\n').collect();
+    let line = |piece: &str| piece.trim_end_matches(['\r', '\n']).to_string();
+    let old: Vec<String> = pieces.iter().map(|p| line(p)).collect();
+    let new: Vec<String> = added.split_inclusive('\n').map(line).collect();
+    // Where the add put lines in, as places between `before`'s lines.
+    let mut places: Vec<usize> = Vec::new();
+    let (mut i, mut j) = (0, 0);
+    while j < new.len() {
+        if i < old.len() && old[i] == new[j] {
+            i += 1;
+        } else if places.last() != Some(&i) {
+            places.push(i);
+        }
+        j += 1;
+    }
+    let eol = if before.contains("\r\n") {
+        "\r\n"
+    } else {
+        "\n"
+    };
+    let ended = before.is_empty() || before.ends_with('\n');
+    let mut variants: Vec<String> = Vec::new();
+    for &place in &places {
+        for at in place.saturating_sub(1)..=(place + 1).min(pieces.len()) {
+            // A blank line put in before the line `at` (at the end only after a line end).
+            if at < pieces.len() || ended {
+                let mut text: String = pieces[..at].concat();
+                text.push_str(eol);
+                text.push_str(&pieces[at..].concat());
+                variants.push(text);
+            }
+            // The blank line `at` taken out.
+            if old.get(at).is_some_and(|l| l.trim().is_empty()) {
+                let mut text: String = pieces[..at].concat();
+                text.push_str(&pieces[at + 1..].concat());
+                variants.push(text);
+            }
+        }
+    }
+    variants
 }
 
 /// Why one file was left out.
