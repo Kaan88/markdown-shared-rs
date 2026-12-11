@@ -109,47 +109,49 @@ fn answer(error: io::Error) -> io::Result<()> {
     }
 }
 
-/// `path` in its `\\?\` form when it is absolute and can be written so, which lifts the old
-/// limit of 260 characters on a path; as it was otherwise (a relative path, one already in
-/// that form, or one with a `..` in it, which that form would not resolve).
+/// `path` as the system's own calls take it, written as the standard library writes a long one
+/// (review of toolkit #369, finding 13). A path whose whole form is shorter than 248 UTF-16
+/// units goes as it was given, so the system reads it as it reads every path: trailing dots and
+/// spaces of a name dropped, `.` and `..` resolved, a relative path against the current folder.
+/// A longer one is made whole first by the system (`GetFullPathNameW`, which does the same
+/// reading), and only then given the `\\?\` form (`\\?\UNC\` for a share), which lifts the
+/// old limit of 260 characters and is read as it is written. The UTF-16 units are kept as they
+/// are, a name that is not valid Unicode included. A path already in that form, or a device
+/// path (`\\.\`), goes as it was.
 #[cfg(windows)]
 fn verbatim(path: &Path) -> std::path::PathBuf {
-    use std::path::{Component, Prefix};
-    let mut components = path.components();
-    let Some(Component::Prefix(prefix)) = components.next() else {
+    use std::ffi::OsString;
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+    /// The standard library's threshold: a folder's path must leave room for an 8.3 name.
+    const LONG: usize = 248;
+    let starts = |units: &[u16], with: &str| {
+        let with: Vec<u16> = with.encode_utf16().collect();
+        units.starts_with(&with)
+    };
+    let given: Vec<u16> = path.as_os_str().encode_wide().collect();
+    if starts(&given, r"\\?\") || starts(&given, r"\\.\") {
+        return path.to_path_buf();
+    }
+    let Ok(whole) = std::path::absolute(path) else {
         return path.to_path_buf();
     };
-    let mut out = match prefix.kind() {
-        Prefix::Disk(letter) => format!(r"\\?\{}:", char::from(letter)),
-        Prefix::UNC(server, share) => format!(
-            r"\\?\UNC\{}\{}",
-            server.to_string_lossy(),
-            share.to_string_lossy()
-        ),
-        _ => return path.to_path_buf(),
-    };
-    if !matches!(components.next(), Some(Component::RootDir)) {
+    let whole: Vec<u16> = whole.as_os_str().encode_wide().collect();
+    if whole.len() < LONG {
         return path.to_path_buf();
     }
-    let mut any = false;
-    for component in components {
-        match component {
-            Component::Normal(name) => match name.to_str() {
-                Some(name) => {
-                    out.push('\\');
-                    out.push_str(name);
-                    any = true;
-                }
-                None => return path.to_path_buf(),
-            },
-            Component::CurDir => {}
-            _ => return path.to_path_buf(),
-        }
-    }
-    if !any {
+    let mut out: Vec<u16>;
+    if starts(&whole, r"\\?\") || starts(&whole, r"\\.\") {
+        out = whole;
+    } else if starts(&whole, r"\\") {
+        out = r"\\?\UNC\".encode_utf16().collect();
+        out.extend_from_slice(whole.get(2..).unwrap_or_default());
+    } else if whole.get(1) == Some(&u16::from(b':')) {
+        out = r"\\?\".encode_utf16().collect();
+        out.extend_from_slice(&whole);
+    } else {
         return path.to_path_buf();
     }
-    std::path::PathBuf::from(out)
+    std::path::PathBuf::from(OsString::from_wide(&out))
 }
 
 /// The C string of a path, or `InvalidInput` when it holds a NUL byte.
@@ -308,24 +310,54 @@ mod tests {
         }
     }
 
-    /// Windows: a path past 260 characters is given in its `\\?\` form, and one that cannot be
-    /// (relative, or with `..`) as it was.
+    /// Windows: a path whose whole form is long is given in its `\\?\` form, made whole by the
+    /// system first (relative, `.` and `..` resolved, a share's form); a short one as it was,
+    /// so the system reads it as it reads every path (review of toolkit #369, finding 13).
     #[cfg(windows)]
     #[test]
-    fn a_long_absolute_path_is_written_in_its_verbatim_form() {
+    fn only_a_long_path_is_written_in_its_verbatim_form() {
+        use std::os::windows::ffi::{OsStrExt, OsStringExt};
+        let long = "a".repeat(250);
         assert_eq!(
-            verbatim(Path::new(r"C:\a\b.md")),
-            std::path::PathBuf::from(r"\\?\C:\a\b.md")
+            verbatim(Path::new(&format!(r"C:\x\{long}\b.md"))),
+            std::path::PathBuf::from(format!(r"\\?\C:\x\{long}\b.md"))
         );
         assert_eq!(
-            verbatim(Path::new("C:/a/./b.md")),
-            std::path::PathBuf::from(r"\\?\C:\a\b.md")
+            verbatim(Path::new(&format!("C:/x/./y/../{long}/b.md"))),
+            std::path::PathBuf::from(format!(r"\\?\C:\x\{long}\b.md"))
         );
         assert_eq!(
-            verbatim(Path::new(r"\\server\share\b.md")),
-            std::path::PathBuf::from(r"\\?\UNC\server\share\b.md")
+            verbatim(Path::new(&format!(r"\\server\share\{long}\b.md"))),
+            std::path::PathBuf::from(format!(r"\\?\UNC\server\share\{long}\b.md"))
         );
-        for kept in [r"a\b.md", r"C:\a\..\b.md", r"\\?\C:\a\b.md", r"C:\"] {
+        // The system drops a trailing dot of a name in a long path as in a short one.
+        assert_eq!(
+            verbatim(Path::new(&format!(r"C:\x\{long}\b.md."))),
+            std::path::PathBuf::from(format!(r"\\?\C:\x\{long}\b.md"))
+        );
+        // A long relative path is made whole against the current folder.
+        let relative = verbatim(Path::new(&format!(r"{long}\b.md")));
+        assert!(
+            relative.to_string_lossy().starts_with(r"\\?\"),
+            "{relative:?}"
+        );
+        // A share's name that is not valid Unicode keeps its units.
+        let mut units: Vec<u16> = r"\\server\sh".encode_utf16().collect();
+        units.push(0xD800);
+        units.extend(format!(r"re\{long}\b.md").encode_utf16());
+        let odd = std::path::PathBuf::from(std::ffi::OsString::from_wide(&units));
+        let wide: Vec<u16> = verbatim(&odd).as_os_str().encode_wide().collect();
+        assert!(wide.contains(&0xD800), "{:?}", verbatim(&odd));
+        // Short paths, and paths already in a verbatim or device form, go as they were.
+        for kept in [
+            r"C:\a\b.md",
+            r"C:\a\b.md.",
+            r"a\b.md",
+            r"C:\a\..\b.md",
+            r"\\server\share\b.md",
+            r"\\?\C:\a\b.md",
+            r"\\.\pipe\x",
+        ] {
             assert_eq!(verbatim(Path::new(kept)), std::path::PathBuf::from(kept));
         }
     }

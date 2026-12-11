@@ -848,6 +848,29 @@ mod tests {
         }
     }
 
+    /// Review of toolkit #369, finding 13: on Windows a name given with a trailing dot or space
+    /// names the file the system names for it everywhere else, without them, in a short path
+    /// as in a long one, not a file only a verbatim path can reach; and the taken name is
+    /// refused as such.
+    #[cfg(all(windows, feature = "full"))]
+    #[test]
+    fn create_new_names_the_file_the_system_names_for_a_trailing_dot() {
+        let dir = scratch("trailing-dot");
+        create_new(&dir.join("note.md."), b"ours").unwrap();
+        assert_eq!(names(&dir), vec!["note.md"]);
+        assert_eq!(
+            create_new(&dir.join("note.md "), b"again")
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::AlreadyExists
+        );
+        let deep = dir.join("d".repeat(200)).join("e".repeat(60));
+        std::fs::create_dir_all(&deep).unwrap();
+        create_new(&deep.join("note.md."), b"ours").unwrap();
+        assert_eq!(names(&deep), vec!["note.md"]);
+        _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A new file whose name is as long as a name can be (255) is made, past the old limit of
     /// 260 characters on a whole path on Windows.
     #[test]
