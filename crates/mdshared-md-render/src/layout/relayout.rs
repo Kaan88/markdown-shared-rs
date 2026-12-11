@@ -242,6 +242,7 @@ impl DocumentRenderer {
             &self.details,
             self.gap,
         );
+        pager.list_pictures = self.list_pictures;
         pager.allow = allow;
         pager.max_y = f32::MAX;
         pager.y = top;

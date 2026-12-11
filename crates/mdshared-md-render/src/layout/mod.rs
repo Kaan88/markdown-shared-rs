@@ -294,6 +294,9 @@ pub struct DocumentRenderer {
     undrawn_changes: u64,
     /// Which blocks can start a float and what each measured block leaves open for the next.
     floats: floats::FloatBook,
+    /// Whether pictures inside list items draw at the smaller of their item's text width and
+    /// [`containers::LIST_PICTURE_CAP`] (400) logical px. Off: every page draws as before.
+    list_pictures: bool,
 }
 
 impl Default for DocumentRenderer {
@@ -321,6 +324,7 @@ impl DocumentRenderer {
             undrawn: Vec::new(),
             undrawn_changes: 0,
             floats: floats::FloatBook::default(),
+            list_pictures: false,
         }
     }
 
@@ -435,6 +439,25 @@ impl DocumentRenderer {
         }
     }
 
+    /// Caps pictures inside list items at the smaller of their item's text width and 400 logical
+    /// px ([`containers::LIST_PICTURE_CAP`]), their aspect kept, when they would be drawn wider:
+    /// a screenshot pasted under a bullet no longer fills the item. Off by default, so a shell
+    /// that never calls this draws every page exactly as before. A picture smaller than the cap
+    /// is unchanged, and so are a top-level picture, a diagram and a formula; a picture floated
+    /// to a side of its item (`<img align>`) keeps its size, since one floats only when it
+    /// already leaves room for text beside it. The cap reaches a picture at any depth of
+    /// nesting, in an ordered, unordered or task item, through a paragraph or a tight item's
+    /// own text; estimates do not apply it, and the blocks a frame shows are measured exactly.
+    ///
+    /// Turning it on or off forgets the layout, so the next call that needs one lays it out
+    /// again; the viewport's place comes back from [`top`](Self::top) as with any fresh layout.
+    pub fn set_list_picture_cap(&mut self, on: bool) {
+        if self.list_pictures != on {
+            self.list_pictures = on;
+            self.drop_layout();
+        }
+    }
+
     /// Paints the whole page into one bitmap in one top-down pass. For tests, goldens and small
     /// documents; scrolling uses [`layout`](Self::layout) and [`view_frame`](Self::view_frame).
     pub fn page(&mut self, doc: &Document, options: &Options) -> Rendered {
@@ -449,6 +472,7 @@ impl DocumentRenderer {
             &self.details,
             self.gap,
         );
+        pager.list_pictures = self.list_pictures;
         let requested = options
             .max_height
             .map_or(u32::MAX, |h| (h * pager.scale).ceil() as u32);

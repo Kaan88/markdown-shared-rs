@@ -132,6 +132,38 @@ fn write_red_png(path: &std::path::Path) {
     writer.write_image_data(&data).unwrap();
 }
 
+/// A red picture of any size, so a test can say what the renderer drew of a big screenshot.
+fn write_red_png_of(path: &std::path::Path, width: u32, height: u32) {
+    let file = std::fs::File::create(path).unwrap();
+    let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), width, height);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    let mut writer = encoder.write_header().unwrap();
+    let mut data = Vec::with_capacity(width as usize * height as usize * 4);
+    for _ in 0..width * height {
+        data.extend_from_slice(&[220, 30, 30, 255]);
+    }
+    writer.write_image_data(&data).unwrap();
+}
+
+/// The bounding box of the red picture on a page, in device px, as
+/// `(first column, last column, first row, last row)`.
+fn red_box(bitmap: &mdshared_md_render::Bitmap) -> (u32, u32, u32, u32) {
+    let mut span = (u32::MAX, 0, u32::MAX, 0);
+    for (i, p) in bitmap.pixels.as_chunks::<4>().0.iter().enumerate() {
+        if p[2] > 180 && p[0] < 80 && p[1] < 80 {
+            let (x, y) = ((i as u32) % bitmap.width, (i as u32) / bitmap.width);
+            span = (span.0.min(x), span.1.max(x), span.2.min(y), span.3.max(y));
+        }
+    }
+    assert!(span.0 != u32::MAX, "no red picture on the page");
+    span
+}
+
+fn columns(box_: (u32, u32, u32, u32)) -> u32 {
+    box_.1 - box_.0 + 1
+}
+
 #[test]
 fn an_html_image_honours_its_width_and_height() {
     let dir = temp_dir("image-attrs");
@@ -450,4 +482,209 @@ fn cached_scroll_frames_match_a_fresh_slice() {
     let second = renderer.view(&doc, &options, 400.0, 300.0);
     let fresh = render_slice(&doc, &options, 400.0, 300.0);
     assert_eq!(second.bitmap.pixels, fresh.bitmap.pixels);
+}
+
+/// A page at 780 logical px gives a content column of 700 and a first-level list item's text
+/// 674, so a 1600 x 900 screenshot under a bullet draws 674 wide today and 400 under the cap.
+#[test]
+fn a_picture_in_a_list_item_draws_at_400_when_the_cap_is_on() {
+    let dir = temp_dir("list-picture-cap");
+    write_red_png_of(&dir.join("shot.png"), 1600, 900);
+    let doc = mdshared_md_core::parse("- hello\n\n  ![shot](shot.png)\n");
+    let options = Options {
+        width: 780.0,
+        scale: 1.0,
+        theme: LIGHT,
+        max_height: None,
+        base_dir: Some(dir),
+    };
+    let whole = render(&doc, &options);
+    let whole_columns = columns(red_box(&whole.bitmap));
+    assert!(
+        whole_columns > 500,
+        "without the cap the item's text column draws it wide: {whole_columns}"
+    );
+    let mut renderer = DocumentRenderer::new();
+    renderer.set_list_picture_cap(true);
+    let capped = renderer.page(&doc, &options);
+    let box_ = red_box(&capped.bitmap);
+    let drawn = columns(box_);
+    assert!(
+        (398..=402).contains(&drawn),
+        "capped at 400 logical px, drew {drawn}"
+    );
+    let tall = box_.3 - box_.2 + 1;
+    assert!(
+        (223..=227).contains(&tall),
+        "the aspect is kept, 16:9 at 400 wide is 225 tall, drew {tall}"
+    );
+    assert!(
+        drawn < whole_columns,
+        "the cap did draw it smaller: {drawn} against {whole_columns}"
+    );
+}
+
+/// 64 px is under the cap and under the column, so the option must not move a pixel.
+#[test]
+fn a_picture_in_a_list_item_smaller_than_the_cap_is_unchanged() {
+    let dir = temp_dir("list-picture-small");
+    write_red_png(&dir.join("badge.png"));
+    let doc = mdshared_md_core::parse("- hello\n\n  ![badge](badge.png)\n");
+    let options = Options {
+        width: 780.0,
+        scale: 1.0,
+        theme: LIGHT,
+        max_height: None,
+        base_dir: Some(dir),
+    };
+    let off = render(&doc, &options);
+    let mut renderer = DocumentRenderer::new();
+    renderer.set_list_picture_cap(true);
+    let on = renderer.page(&doc, &options);
+    assert_eq!(on.bitmap.pixels, off.bitmap.pixels);
+}
+
+/// At 520 logical px the content column is 440: one level of indent leaves 414, so the cap
+/// binds there; two leave 388, under the cap, so the deeper picture draws as it always did.
+#[test]
+fn a_nested_picture_takes_the_smaller_of_its_item_width_and_the_cap() {
+    let dir = temp_dir("list-picture-nested");
+    write_red_png_of(&dir.join("shot.png"), 1600, 900);
+    let shallow = mdshared_md_core::parse("- a\n\n  ![shot](shot.png)\n");
+    let deep = mdshared_md_core::parse("- a\n\n  - b\n\n    ![shot](shot.png)\n");
+    let options = Options {
+        width: 520.0,
+        scale: 1.0,
+        theme: LIGHT,
+        max_height: None,
+        base_dir: Some(dir),
+    };
+    let mut renderer = DocumentRenderer::new();
+    renderer.set_list_picture_cap(true);
+    let capped = columns(red_box(&renderer.page(&shallow, &options).bitmap));
+    assert!(
+        (398..=402).contains(&capped),
+        "one level in, min(414, 400) draws {capped}"
+    );
+    let deep_capped = renderer.page(&deep, &options);
+    let deep_off = render(&deep, &options);
+    assert_eq!(
+        deep_capped.bitmap.pixels, deep_off.bitmap.pixels,
+        "two levels in, 388 is under the cap and the page draws as before"
+    );
+    let deep_columns = columns(red_box(&deep_capped.bitmap));
+    assert!(
+        (386..=390).contains(&deep_columns),
+        "two levels in the item's own width binds: {deep_columns}"
+    );
+}
+
+/// The cap is about list items: a picture of its own paragraph, whatever the option, draws
+/// the same page, and in a mixed page only the item's block gets shorter.
+#[test]
+fn a_top_level_picture_is_unchanged_by_the_cap() {
+    let dir = temp_dir("list-picture-top");
+    write_red_png_of(&dir.join("shot.png"), 1600, 900);
+    let doc = mdshared_md_core::parse("![shot](shot.png)\n\n- hello\n\n  ![shot](shot.png)\n");
+    let options = Options {
+        width: 780.0,
+        scale: 1.0,
+        theme: LIGHT,
+        max_height: None,
+        base_dir: Some(dir),
+    };
+    let off = render(&doc, &options);
+    let mut renderer = DocumentRenderer::new();
+    renderer.set_list_picture_cap(true);
+    let on = renderer.page(&doc, &options);
+    assert_eq!(
+        on.blocks[0].height, off.blocks[0].height,
+        "the top-level picture's block is as tall as before"
+    );
+    let picture_off = columns(red_box(&off.bitmap));
+    assert!(
+        picture_off > 600,
+        "the top-level picture is as wide as the column: {picture_off}"
+    );
+    assert!(
+        on.blocks[1].height < off.blocks[1].height,
+        "only the list item's block got shorter: {} against {}",
+        on.blocks[1].height,
+        off.blocks[1].height
+    );
+}
+
+/// Every caller that does not turn the cap on draws what it drew: the one-shot `render`, a
+/// fresh renderer's `page`, one told `false` in so many words, and one that toggled on and
+/// back off again.
+#[test]
+fn the_cap_off_draws_exactly_as_before() {
+    let dir = temp_dir("list-picture-off");
+    write_red_png_of(&dir.join("shot.png"), 1600, 900);
+    let doc = mdshared_md_core::parse(
+        "![shot](shot.png)\n\n- [x] shot under a task\n\n  ![shot](shot.png)\n\n  - nested\n\n    ![shot](shot.png)\n",
+    );
+    let options = Options {
+        width: 640.0,
+        scale: 1.0,
+        theme: LIGHT,
+        max_height: None,
+        base_dir: Some(dir),
+    };
+    let before = render(&doc, &options).bitmap.pixels;
+    let fresh = DocumentRenderer::new().page(&doc, &options).bitmap.pixels;
+    assert_eq!(fresh, before, "a fresh renderer without the option");
+    let mut told_off = DocumentRenderer::new();
+    told_off.set_list_picture_cap(false);
+    assert_eq!(
+        told_off.page(&doc, &options).bitmap.pixels,
+        before,
+        "the option set to false in so many words"
+    );
+    let mut toggled = DocumentRenderer::new();
+    toggled.set_list_picture_cap(true);
+    toggled.set_list_picture_cap(false);
+    assert_eq!(
+        toggled.page(&doc, &options).bitmap.pixels,
+        before,
+        "on and off again"
+    );
+}
+
+/// A sheet for a person: a screenshot under a bullet, nested and not, beside one at the top
+/// level, with the cap on, in both themes at scales 1 and 1.5, under `target/specimen/`.
+#[test]
+#[ignore]
+fn list_pictures_sheet() {
+    let dir = temp_dir("list-picture-sheet");
+    write_red_png_of(&dir.join("shot.png"), 1600, 900);
+    let doc = mdshared_md_core::parse(
+        "# Screenshots under bullets\n\n![shot](shot.png)\n\nTop level, unchanged.\n\n- hello\n\n  ![shot](shot.png)\n\n  Capped at 400.\n\n  - nested\n\n    ![shot](shot.png)\n\n    Also capped, 24 px narrower than its parent's item.\n",
+    );
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/specimen")
+        .join(format!("list-pictures-{}", std::process::id()));
+    std::fs::create_dir_all(&root).unwrap();
+    for (name, theme, scale) in [
+        ("light@1.0", LIGHT, 1.0),
+        ("light@1.5", LIGHT, 1.5),
+        ("dark@1.0", DARK, 1.0),
+        ("dark@1.5", DARK, 1.5),
+    ] {
+        let mut renderer = DocumentRenderer::new();
+        renderer.set_list_picture_cap(true);
+        let rendered = renderer.page(
+            &doc,
+            &Options {
+                width: 780.0,
+                scale,
+                theme,
+                max_height: None,
+                base_dir: Some(dir.clone()),
+            },
+        );
+        let out = root.join(format!("{name}.png"));
+        rendered.bitmap.write_png(&out).unwrap();
+        eprintln!("specimen: {}", out.display());
+    }
 }

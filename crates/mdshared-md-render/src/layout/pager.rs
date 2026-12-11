@@ -94,6 +94,14 @@ pub(super) struct Pager<'a, 'b> {
     /// The blocks an editor is showing as source, and the top-level block that takes the gap's
     /// height (the others in it take none). See [`Gap`].
     pub(super) gap: Option<(Gap, Option<u32>)>,
+    /// Whether the shell turned the list-picture cap on; the renderer's
+    /// [`set_list_picture_cap`](super::DocumentRenderer::set_list_picture_cap) copies it into
+    /// every pager it makes. Off by default, which draws every page as before.
+    pub(super) list_pictures: bool,
+    /// Set around the one `text_layout` call of a paragraph or tight text in a list item when
+    /// `list_pictures` is on: the cap, in device px, its inline pictures draw at. Cleared right
+    /// after, so no other text layout sees it. `None` otherwise.
+    pub(super) list_cap: Option<f32>,
 }
 
 /// The underline size given to a broken wiki-link's run. Nothing else sets one, so a run that
@@ -105,6 +113,10 @@ const DOTTED_UNDERLINE: f32 = 2.0;
 const RESERVED: u64 = 1 << 32;
 /// Marks a zero-width box that only makes its line taller, to leave room for a ruby annotation.
 const SPACER: u64 = 1 << 33;
+/// Marks an inline image the list-picture cap drew smaller than it would otherwise be drawn
+/// (see [`DocumentRenderer::set_list_picture_cap`]), so a click on it can say it opens whole.
+/// The paint's store id is the low 32 bits, so the marks ride above them.
+const CAPPED: u64 = 1 << 34;
 /// The longest ruby base (in characters) that is kept on one line.
 const RUBY_WHOLE_MAX: usize = 40;
 /// The most stretches of text with a style of their own in one layout: see `build_layout`.
@@ -163,6 +175,8 @@ impl<'a, 'b> Pager<'a, 'b> {
             break_words: false,
             details,
             gap: gap.map(|g| (g, g.lead(doc))),
+            list_pictures: false,
+            list_cap: None,
         }
     }
 
@@ -561,7 +575,18 @@ impl<'a, 'b> Pager<'a, 'b> {
             (MAX_STYLE_STRETCHES - stretches) / 2,
         );
         for (image, &(id, mut width, mut height, mut baseline)) in inline.boxes.iter().zip(&boxes) {
-            if let Some(max) = txt.max
+            // The list-picture cap: in a list item, with the shell's opt-in, a picture draws at
+            // the smaller of its item's text width (`txt.max`) and the cap. A formula's box is
+            // excluded: it is a probe `box_size` resizes, and a formula is not a picture to
+            // open whole.
+            let cap = if image.math.is_none() {
+                self.list_cap
+            } else {
+                None
+            };
+            let limit = cap.map_or(txt.max, |cap| Some(txt.max.map_or(cap, |max| max.min(cap))));
+            let natural = width;
+            if let Some(max) = limit
                 && width > max
             {
                 let shrink = max / width;
@@ -569,6 +594,10 @@ impl<'a, 'b> Pager<'a, 'b> {
                 baseline = baseline.map(|b| b * shrink);
                 width = max;
             }
+            // The cap, not merely the column, is what drew it smaller: a click may then say it
+            // opens whole. Equal to the cap or the column, it is unchanged and says nothing.
+            let capped =
+                cap.is_some_and(|cap| cap < natural && !txt.max.is_some_and(|max| cap >= max));
             if baseline.is_none() {
                 // `align` on an image: `middle` centres it on the lowercase letters, `top` hangs
                 // it from the top of the text. Anything else sits on the baseline.
@@ -580,11 +609,9 @@ impl<'a, 'b> Pager<'a, 'b> {
                 };
             }
             builder.push_inline_box(InlineBox {
-                id: if image.reserved {
-                    RESERVED | u64::from(id)
-                } else {
-                    u64::from(id)
-                },
+                id: u64::from(id)
+                    | if image.reserved { RESERVED } else { 0 }
+                    | if capped { CAPPED } else { 0 },
                 kind: InlineBoxKind::InFlow,
                 index: image.at,
                 width,
