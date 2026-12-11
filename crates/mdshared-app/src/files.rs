@@ -178,11 +178,15 @@ const TEMP_TRIES: u32 = 8;
 /// 2. A hard link from the name to the temporary, which fails when the name is taken, and then
 ///    the temporary's own name removed (a removal that fails leaves that second name behind,
 ///    and the file is made all the same). Without the `full` feature this is the first way.
-/// 3. Where neither exists (a file system with no hard links and no such rename, say FAT
-///    without the `full` feature, or an old network share), a check that the name is still
-///    free and then a plain rename, as before: a file that appears between the two is
-///    replaced. Two programs that choose the same new name at that moment may then lose one of
-///    the two files.
+///
+/// Each way goes on to the next only when the system says it cannot do it here (the few
+/// "not supported" answers of each system, nothing else): any other failure of the rename or
+/// of the link (a refused permission, a full disk, a broken network) is the answer, as the
+/// system gave it. Where neither way exists (a file system with no hard links and no such
+/// rename, say FAT without the `full` feature, or an old network share), nothing is written:
+/// the answer is [`io::ErrorKind::Unsupported`], in words an application can show. There is
+/// no way left that could replace a file (review of toolkit #369, finding 1: the check and
+/// plain rename that was the last way before could replace a file made between the two).
 ///
 /// Two calls of this function in one process cannot collide with each other: each writes a
 /// temporary of its own.
@@ -224,7 +228,14 @@ pub fn create_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
     if let Some(now) = BEFORE_PUBLISH.with(|hook| hook.borrow_mut().take()) {
         now();
     }
-    if let Err(e) = publish(&temp, path) {
+    #[cfg(test)]
+    let published = match WAYS.with(|ways| ways.borrow_mut().take()) {
+        Some(ways) => ways(&temp, path),
+        None => publish(&temp, path),
+    };
+    #[cfg(not(test))]
+    let published = publish(&temp, path);
+    if let Err(e) = published {
         let _ = std::fs::remove_file(&temp);
         return Err(match e.kind() {
             io::ErrorKind::AlreadyExists => already_exists(path),
@@ -248,44 +259,112 @@ thread_local! {
     /// just then.
     static BEFORE_PUBLISH: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
         const { std::cell::RefCell::new(None) };
+    /// A test's stand-in for [`publish`] in [`create_new`]: usually [`publish_with`] with each
+    /// way's answer chosen, as a system might give it.
+    static WAYS: std::cell::RefCell<Option<Box<dyn FnOnce(&Path, &Path) -> io::Result<()>>>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 /// Puts the finished temporary `temp` under the name `path`, never over a file: the first of
 /// the ways [`create_new`] lists that this system and file system can do. `AlreadyExists` when
-/// the name is taken, and the temporary is then still there for the caller to remove.
+/// the name is taken, `Unsupported` when no way here refuses a taken name, and the temporary
+/// is then still there for the caller to remove.
 fn publish(temp: &Path, path: &Path) -> io::Result<()> {
+    publish_with(temp, path, native_rename, publish_by_link)
+}
+
+/// [`publish`] with its two ways given, so a test can make each answer what a system might.
+/// The second way is tried only when the first says `Unsupported`; when both do, the answer is
+/// [`no_safe_way`], and nothing has been written under `path`.
+fn publish_with(
+    temp: &Path,
+    path: &Path,
+    native: impl FnOnce(&Path, &Path) -> io::Result<()>,
+    link: impl FnOnce(&Path, &Path) -> io::Result<()>,
+) -> io::Result<()> {
+    match native(temp, path) {
+        Err(e) if e.kind() == io::ErrorKind::Unsupported => {}
+        done => return done,
+    }
+    match link(temp, path) {
+        Err(e) if e.kind() == io::ErrorKind::Unsupported => Err(no_safe_way(path)),
+        done => done,
+    }
+}
+
+/// What [`create_new`] says when the file system has no way to add a file that refuses a
+/// taken name: nothing was written, and why, in words an application can show.
+fn no_safe_way(path: &Path) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::Unsupported,
+        format!(
+            "this drive cannot add a file without the risk of replacing one of the same name \
+             (it has no hard links and no rename that refuses a taken name), so nothing was \
+             written: {}",
+            path.display()
+        ),
+    )
+}
+
+/// The first way of [`publish`]: the system's rename that refuses a taken name, with the
+/// `full` feature; `Unsupported` without it.
+fn native_rename(temp: &Path, path: &Path) -> io::Result<()> {
     #[cfg(feature = "full")]
-    match no_replace::rename(temp, path) {
-        Err(e) if e.kind() == io::ErrorKind::Unsupported => {}
-        done => return done,
+    return no_replace::rename(temp, path);
+    #[cfg(not(feature = "full"))]
+    {
+        let _ = (temp, path);
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "no rename that refuses a taken name without the full feature",
+        ))
     }
-    match publish_by_link(temp, path) {
-        Err(e) if e.kind() == io::ErrorKind::Unsupported => {}
-        done => return done,
-    }
-    // No way that refuses a taken name by itself: the check and the rename of before.
-    match std::fs::symlink_metadata(path) {
-        Ok(_) => return Err(already_exists(path)),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-        Err(e) => return Err(e),
-    }
-    std::fs::rename(temp, path)
 }
 
 /// The second way of [`publish`]: a hard link from `path` to `temp`, which the system refuses
-/// when the name is taken, and then `temp`'s own name removed. `Unsupported` when the link
-/// could not be made for any other reason (a file system with no hard links), so the caller
-/// goes on to its last way.
+/// when the name is taken, and then `temp`'s own name removed. `Unsupported` only when the
+/// system says this file system has no hard links ([`no_hard_links`]); every other failure as
+/// the system gave it.
 fn publish_by_link(temp: &Path, path: &Path) -> io::Result<()> {
-    match std::fs::hard_link(temp, path) {
-        Ok(()) => {
-            // The file is under its name, whole; a temporary name left behind is only clutter.
-            let _ = std::fs::remove_file(temp);
-            Ok(())
-        }
-        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Err(e),
-        Err(e) => Err(io::Error::new(io::ErrorKind::Unsupported, e)),
+    link_answer(std::fs::hard_link(temp, path))?;
+    // The file is under its name, whole; a temporary name left behind is only clutter.
+    let _ = std::fs::remove_file(temp);
+    Ok(())
+}
+
+/// What a hard link's answer means for [`publish_by_link`]: a refusal that says the file
+/// system has no hard links becomes `Unsupported`, so the caller knows no way is left; a taken
+/// name and every other error stay as they are.
+fn link_answer(linked: io::Result<()>) -> io::Result<()> {
+    match linked {
+        Err(e) if no_hard_links(&e) => Err(io::Error::new(io::ErrorKind::Unsupported, e)),
+        other => other,
     }
+}
+
+/// Whether a hard link's error is the system saying that this file system has no hard links,
+/// and nothing else: `ERROR_INVALID_FUNCTION` and `ERROR_NOT_SUPPORTED` on Windows (FAT,
+/// exFAT, some shares); `EPERM` and `EOPNOTSUPP` on Linux (`link(2)` gives `EPERM` for a file
+/// system that has none; for the temporary, a file this process just made, its other causes,
+/// a folder or an immutable file, cannot be); `ENOTSUP` and `EOPNOTSUPP` on macOS. Rust's own
+/// `Unsupported` (no such call on this system) too. The numbers are written out because
+/// `libc` is there only with the `full` feature.
+fn no_hard_links(e: &io::Error) -> bool {
+    if e.kind() == io::ErrorKind::Unsupported {
+        return true;
+    }
+    let Some(code) = e.raw_os_error() else {
+        return false;
+    };
+    #[cfg(windows)]
+    let codes: &[i32] = &[1, 50]; // ERROR_INVALID_FUNCTION, ERROR_NOT_SUPPORTED
+    #[cfg(target_os = "linux")]
+    let codes: &[i32] = &[1, 95]; // EPERM, EOPNOTSUPP
+    #[cfg(target_os = "macos")]
+    let codes: &[i32] = &[45, 102]; // ENOTSUP, EOPNOTSUPP
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+    let codes: &[i32] = &[];
+    codes.contains(&code)
 }
 
 /// Writes `bytes` over the file at `path`, or makes it when it is not there: the write for a
@@ -595,6 +674,178 @@ mod tests {
         assert_eq!(std::fs::read(&free).unwrap(), b"ours");
         assert_eq!(names(&dir), vec!["note.md", "taken.md"]);
         _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The answer of a way, as a system might give it, for [`WAYS`].
+    fn answer(kind: io::ErrorKind) -> io::Result<()> {
+        Err(io::Error::new(kind, "as the test says"))
+    }
+
+    /// Runs `create_new` with [`publish_with`]'s two ways answering as given (`None`: the real
+    /// hard link), and says whether each way was asked.
+    fn create_new_with(
+        path: &Path,
+        native: io::Result<()>,
+        link: Option<io::Result<()>>,
+    ) -> (io::Result<()>, bool) {
+        let asked = std::rc::Rc::new(std::cell::Cell::new(false));
+        let told = asked.clone();
+        WAYS.with(|ways| {
+            *ways.borrow_mut() = Some(Box::new(move |temp: &Path, to: &Path| {
+                publish_with(
+                    temp,
+                    to,
+                    |_, _| native,
+                    |temp: &Path, to: &Path| {
+                        told.set(true);
+                        match link {
+                            Some(answer) => answer,
+                            None => publish_by_link(temp, to),
+                        }
+                    },
+                )
+            }))
+        });
+        let made = create_new(path, b"ours");
+        (made, asked.get())
+    }
+
+    /// Review of toolkit #369, finding 1: when neither the rename nor the hard link can refuse
+    /// a taken name here, nothing is written and the answer says so (`Unsupported`, in words
+    /// an application can show), with no temporary left. Before, a check and a plain rename
+    /// made the file, and could replace one made between the two.
+    #[test]
+    fn create_new_writes_nothing_when_no_way_refuses_a_taken_name() {
+        let dir = scratch("no-way");
+        let path = dir.join("note.md");
+        let (made, asked) = create_new_with(
+            &path,
+            answer(io::ErrorKind::Unsupported),
+            Some(answer(io::ErrorKind::Unsupported)),
+        );
+        assert!(asked);
+        let err = made.unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::Unsupported, "{err}");
+        assert!(err.to_string().contains("nothing was written"), "{err}");
+        assert!(names(&dir).is_empty(), "{:?}", names(&dir));
+        _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Finding 1: each way's answer, through `create_new`. A rename that refuses the name, or
+    /// fails for a reason of its own, is the answer and no link is tried; a rename the system
+    /// does not have goes on to the link, whose refusal or own failure is the answer; a link
+    /// that works makes the file. No temporary is left on any of these ways, and a file that
+    /// is there keeps its bytes.
+    #[test]
+    fn create_new_gives_each_ways_answer() {
+        use io::ErrorKind::{AlreadyExists, PermissionDenied, Unsupported};
+        let dir = scratch("each-way");
+        let path = dir.join("note.md");
+        // The rename refuses: the link is not asked.
+        let (made, asked) = create_new_with(&path, answer(AlreadyExists), None);
+        assert_eq!(made.unwrap_err().kind(), AlreadyExists);
+        assert!(!asked);
+        // The rename fails for a reason of its own: that is the answer.
+        let (made, asked) = create_new_with(&path, answer(PermissionDenied), None);
+        assert_eq!(made.unwrap_err().kind(), PermissionDenied);
+        assert!(!asked);
+        // No rename here, and the link refuses the name.
+        let (made, asked) =
+            create_new_with(&path, answer(Unsupported), Some(answer(AlreadyExists)));
+        assert_eq!(made.unwrap_err().kind(), AlreadyExists);
+        assert!(asked);
+        // No rename here, and the link fails for a reason of its own.
+        let (made, _) = create_new_with(&path, answer(Unsupported), Some(answer(PermissionDenied)));
+        assert_eq!(made.unwrap_err().kind(), PermissionDenied);
+        assert!(names(&dir).is_empty(), "{:?}", names(&dir));
+        // No rename here, and the real link makes the file.
+        let (made, asked) = create_new_with(&path, answer(Unsupported), None);
+        made.unwrap();
+        assert!(asked);
+        assert_eq!(std::fs::read(&path).unwrap(), b"ours");
+        assert_eq!(names(&dir), vec!["note.md"]);
+        // No rename here, and the real link finds the name taken: the file keeps its bytes.
+        let (made, _) = create_new_with(&path, answer(Unsupported), None);
+        assert_eq!(made.unwrap_err().kind(), AlreadyExists);
+        assert_eq!(std::fs::read(&path).unwrap(), b"ours");
+        assert_eq!(names(&dir), vec!["note.md"]);
+        _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Finding 1: a hard link's failure is `Unsupported` only when the system says the file
+    /// system has no hard links; a refused permission or a failing disk is the answer as it
+    /// came, so it is not taken for a missing way. A taken name stays `AlreadyExists`.
+    #[test]
+    fn only_a_file_system_without_hard_links_makes_the_link_way_unsupported() {
+        let kind = |e: io::Error| link_answer(Err(e)).unwrap_err().kind();
+        assert_eq!(
+            kind(io::Error::from(io::ErrorKind::AlreadyExists)),
+            io::ErrorKind::AlreadyExists
+        );
+        assert_eq!(
+            kind(io::Error::from(io::ErrorKind::PermissionDenied)),
+            io::ErrorKind::PermissionDenied
+        );
+        assert_eq!(
+            kind(io::Error::other("a disk that fails")),
+            io::ErrorKind::Other
+        );
+        assert_eq!(
+            kind(io::Error::from(io::ErrorKind::Unsupported)),
+            io::ErrorKind::Unsupported
+        );
+        #[cfg(windows)]
+        {
+            // ERROR_INVALID_FUNCTION and ERROR_NOT_SUPPORTED: no hard links here.
+            for code in [1, 50] {
+                assert_eq!(
+                    kind(io::Error::from_raw_os_error(code)),
+                    io::ErrorKind::Unsupported
+                );
+            }
+            // ERROR_ACCESS_DENIED, ERROR_DISK_FULL, ERROR_INVALID_PARAMETER: real failures.
+            for code in [5, 112, 87] {
+                assert_ne!(
+                    kind(io::Error::from_raw_os_error(code)),
+                    io::ErrorKind::Unsupported,
+                    "{code}"
+                );
+            }
+        }
+        #[cfg(target_os = "linux")]
+        {
+            for code in [1, 95] {
+                assert_eq!(
+                    kind(io::Error::from_raw_os_error(code)),
+                    io::ErrorKind::Unsupported
+                );
+            }
+            // EACCES, ENOSPC, EIO.
+            for code in [13, 28, 5] {
+                assert_ne!(
+                    kind(io::Error::from_raw_os_error(code)),
+                    io::ErrorKind::Unsupported,
+                    "{code}"
+                );
+            }
+        }
+        #[cfg(target_os = "macos")]
+        {
+            for code in [45, 102] {
+                assert_eq!(
+                    kind(io::Error::from_raw_os_error(code)),
+                    io::ErrorKind::Unsupported
+                );
+            }
+            // EPERM, EACCES, ENOSPC, EIO.
+            for code in [1, 13, 28, 5] {
+                assert_ne!(
+                    kind(io::Error::from_raw_os_error(code)),
+                    io::ErrorKind::Unsupported,
+                    "{code}"
+                );
+            }
+        }
     }
 
     /// A new file whose name is as long as a name can be (255) is made, past the old limit of
