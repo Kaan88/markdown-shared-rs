@@ -203,6 +203,69 @@ fn an_unreadable_later_record_keeps_everything_the_run_made() {
     assert_eq!(text_of(&m.source.path), m.source.before);
 }
 
+/// Review of toolkit #369, finding 5: the owner took the run's destination `food.md` away, and
+/// a later run of parts made it again as a new note, with the very bytes this run wrote there.
+/// Undo of the earlier run puts its source back but not its original over that note, which is
+/// the later run's now; the question says so.
+#[test]
+fn undo_does_not_put_an_original_back_over_a_destination_a_later_run_made_again() {
+    let m = Making::new();
+    let earlier = m.complete();
+    let food = m.dest.file.path.clone();
+    std::fs::remove_file(&food).unwrap();
+    let source = RewriteFile {
+        path: m.source.path.with_file_name("b-dump.md"),
+        before: "- soup\n- other\n".into(),
+        after: "- other\n".into(),
+        bom: false,
+    };
+    std::fs::write(&source.path, &source.before).unwrap();
+    let again = PartsNewNote {
+        path: food.clone(),
+        text: m.dest.file.after.clone(),
+        ranges: vec![(1, 1)],
+        title_added: true,
+        sections: vec!["Wiki".into()],
+        line: library::link_line("Food", &food),
+    };
+    let (path, mut record) = start_parts_new(
+        &m.library,
+        "Again.",
+        None,
+        &source,
+        &[],
+        std::slice::from_ref(&again),
+        Some(&m.inbox),
+    )
+    .unwrap();
+    crate::files::create_new(&food, again.text.as_bytes()).unwrap();
+    record.mark_note_made(&path, &m.library, &food).unwrap();
+    record
+        .save_parts_outcome(&path, &m.library, &source.after, &[])
+        .unwrap();
+    crate::files::replace(&source.path, source.after.as_bytes()).unwrap();
+    record.state = State::Done;
+    record.close(&path, &m.library).unwrap();
+    let record = started_earlier(&earlier, &m.library);
+    let plan = prepare(&record, &m.library);
+    assert_eq!(plan.restore, [m.source.path.clone()], "{plan:?}");
+    assert_eq!(plan.restore_later, std::slice::from_ref(&food), "{plan:?}");
+    let sentence = plan.sentence("inbox");
+    assert!(
+        sentence.contains("1 file this run rewrote was made again by a later run and stays"),
+        "{sentence}"
+    );
+    let report = undo(&earlier, &record, &m.library, &mut TestGate::new());
+    assert!(report.refusal.is_none(), "{report:?}");
+    assert_eq!(text_of(&m.source.path), m.source.before);
+    assert_eq!(
+        text_of(&food),
+        m.dest.file.after,
+        "the later run's note stays"
+    );
+    assert!(report.later.contains(&food), "{report:?}");
+}
+
 /// Fills the library folder past what its listing reads, so the listing is not complete.
 fn crowd(library: &Path) {
     for i in 0..=LISTING_MAX_FILES {

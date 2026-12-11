@@ -3275,6 +3275,11 @@ pub struct UndoPlan {
     /// (damaged, or of a later version): what their runs made is not known, so everything
     /// this run made stays, in [`UndoPlan::later`] (review of toolkit #369, finding 3).
     pub later_unread: Vec<PathBuf>,
+    /// Files a run of parts rewrote (its destinations) that hold what it wrote, and that a
+    /// later run made again after the owner took them away: they are that run's now, and the
+    /// original is not put back over them (review of toolkit #369, finding 5). Empty for every
+    /// other kind.
+    pub restore_later: Vec<PathBuf>,
     /// Copies a [`Kind::Notes`] run made that stay because a note undo keeps (changed since,
     /// still listed, there before the run, a later run's) shows them: removing one would break
     /// that note's picture (plan section 10). Also in `kept`. Empty for every other kind.
@@ -3346,6 +3351,25 @@ impl UndoPlan {
                         "files already hold their originals"
                     )
                 ));
+            }
+            if !self.restore_later.is_empty() {
+                s.push_str(&format!(
+                    " {} this run rewrote {} made again by a later run and {}.",
+                    count(self.restore_later.len(), "file", "files"),
+                    if self.restore_later.len() == 1 {
+                        "was"
+                    } else {
+                        "were"
+                    },
+                    if self.restore_later.len() == 1 {
+                        "stays"
+                    } else {
+                        "stay"
+                    }
+                ));
+                if self.later.is_empty() {
+                    unread_sentence(self, &mut s);
+                }
             }
             for note in &self.notes_kept {
                 s.push_str(&format!(
@@ -4175,6 +4199,8 @@ fn plan_of(record: &Record, library: &Path) -> (UndoPlan, Option<Reach>) {
 pub(crate) struct Later {
     /// The notes and pictures later runs name as their own.
     pub(crate) paths: Vec<PathBuf>,
+    /// Of those, the files later runs wrote themselves (made, not found there and linked).
+    pub(crate) written: Vec<PathBuf>,
     /// Record files named as started no earlier than `record` that could not be read (damaged,
     /// or of a later version): what they claim is not known, so they claim everything.
     pub(crate) unread: Vec<PathBuf>,
@@ -4189,6 +4215,12 @@ impl Later {
     /// Whether a later run may own `path`: it names it, or a later record cannot be read.
     pub(crate) fn claims(&self, path: &Path) -> bool {
         !self.unread.is_empty() || self.paths.iter().any(|p| same_path(p, path))
+    }
+
+    /// Whether a later run may have written the file at `path` itself: it made it, or a later
+    /// record cannot be read. A later run that only linked a file there does not own its bytes.
+    pub(crate) fn made(&self, path: &Path) -> bool {
+        !self.unread.is_empty() || self.written.iter().any(|p| same_path(p, path))
     }
 }
 
@@ -4270,9 +4302,9 @@ fn claimed_later(record: &Record, library: &Path) -> Later {
             }
         }
         if other.kind == Kind::Parts {
-            later
-                .paths
-                .extend(made::made_notes(&other).map(|n| n.path.clone()));
+            let made: Vec<PathBuf> = made::made_notes(&other).map(|n| n.path.clone()).collect();
+            later.written.extend(made.iter().cloned());
+            later.paths.extend(made);
             continue;
         }
         later
@@ -4281,6 +4313,20 @@ fn claimed_later(record: &Record, library: &Path) -> Later {
         later
             .paths
             .extend(other.pictures.iter().map(|p| p.path.clone()));
+        later.written.extend(
+            other
+                .notes
+                .iter()
+                .filter(|n| n.created)
+                .map(|n| n.path.clone()),
+        );
+        later.written.extend(
+            other
+                .pictures
+                .iter()
+                .filter(|p| p.created)
+                .map(|p| p.path.clone()),
+        );
     }
     later
 }
@@ -4791,6 +4837,14 @@ fn plan_parts(record: &Record, library: &Path) -> UndoPlan {
             return plan;
         }
     }
+    // A destination the owner took away and a later run made again, with the very bytes this
+    // run wrote there, is that run's note now: putting this run's original over it would take
+    // the later run's lines away (review of toolkit #369, finding 5).
+    let later = if notes.is_empty() {
+        Later::default()
+    } else {
+        claimed_later(record, library)
+    };
     for note in notes {
         if checked_original(note).is_none() {
             plan.notes_kept.push(note.path.clone());
@@ -4798,6 +4852,10 @@ fn plan_parts(record: &Record, library: &Path) -> UndoPlan {
         }
         match digest_of(&note.path) {
             Some(d) if d.eq_ignore_ascii_case(&note.sha256) => plan.restore_already_original += 1,
+            Some(d) if d.eq_ignore_ascii_case(&note.written) && later.made(&note.path) => {
+                plan.later_unread.clone_from(&later.unread);
+                plan.restore_later.push(note.path.clone());
+            }
             Some(d) if d.eq_ignore_ascii_case(&note.written) => {
                 plan.restore.push(note.path.clone());
             }
@@ -4880,6 +4938,8 @@ fn undo_parts_making(
     }
     report.kept.extend(plan.restore_kept.iter().cloned());
     report.restore_kept = plan.restore_kept.clone();
+    report.kept.extend(plan.restore_later.iter().cloned());
+    report.later.extend(plan.restore_later.iter().cloned());
     for note in &plan.notes_kept {
         report.kept.push(note.clone());
         report.failures.push(Failure::new(
