@@ -421,7 +421,7 @@ impl<'a, 'b> Pager<'a, 'b> {
                     h: image.height,
                     block,
                     at: image.doc,
-                    id: image.id,
+                    id: (!image.reserved).then_some(image.id),
                 });
             }
             self.floats.push(Float {

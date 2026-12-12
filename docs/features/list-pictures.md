@@ -142,17 +142,27 @@ if let Some(picture) = update.picture {
 }
 ```
 
-- `cap` is `set_list_picture_cap`: turning it on or off lays the page out again, sends it
-  whole and brings the followed line back into view, as a new pane size does. `Align`,
-  `BlockAt` and `BlockOfLine` later in the same batch can read the rebuilt layout before
-  the next frame.
+- Turning `cap` on or off keeps unrelated measurements. Affected blocks keep their heights
+  as estimates until they are needed, so a toggle can leave distant pictures unloaded.
+  Measuring a long list releases earlier picture pixels as the image cache fills. Painting
+  a viewport loads pixels that reach the painted rows. The next frame is sent whole and a
+  followed line is brought back into view.
+- Sending `Pictures` opts into settled geometry across batches. `BlockAt` and pointer
+  requests measure their viewport before reading it. A press after a resize uses one hit to
+  decide whether to toggle a task, start a selection or open a picture. `Align` can retry
+  when measuring a destination changes the scroll map. If the map keeps moving, it keeps
+  the last measured destination after four attempts. `BlockOfLine` reads the existing
+  source order. The server measures selections before drawing and reads their rectangles
+  without moving any rows after the frame has been captured.
 - `open`: the server notes the picture under a single press (`Hit::image`); on the release, if
   the pointer stayed at the press point, the update carries that picture whole from
   `image_pixels`, once. A drag from a picture selects as before and opens nothing, even when
   the entire drag maps to one text offset. A double or triple click, a click on text and a
   picture whose pixels are gone give none. `Hover` over a picture answers `Hand`.
 - If several single clicks share a batch, the last one supplies the picture answer. A later
-  click on text, new `Text`, or `Pictures { open: false, .. }` clears a pending answer. The
+  click on text or a task box, new `Text`, or `Pictures { open: false, .. }` clears a pending
+  answer. Changing the cap cancels a picture press whose release has yet to arrive. An
+  in-progress text click can still clear the earlier answer when released. The
   server shares the decoded pixels with the renderer until the batch is answered and copies
   only the picture it returns.
 - The press still places the selection's anchor as before, so the page's selection behaves as
@@ -186,6 +196,19 @@ feature run passed 667 with 11 ignored, and the host-only run passed 396. The re
 run had 5,721 passes, 154 ignored tests and the known `showcase-light@1.0` page-size mismatch
 (780 × 3593 against 780 × 4644). Linux, macOS and application visuals were outside this run.
 
+For the second review of #373, the two geometry tests compare the same-batch answers to a
+viewport drawn with the cap already enabled. The other checks cover replacing a pending
+picture with a task click, releasing a picture press after a cap change, keeping unrelated
+measurements through repeated toggles, and documenting the picture cursor opt-in. All six
+failed at the base revision `9cbd5c57` with the tests added and passed with the fixes on
+Windows. The added measurement runs for queries between a cap change and its next frame.
+
+On Windows with Rust 1.99.1, formatting and all five Clippy configurations passed. The
+preview server passed 36 tests, the combined UI features passed 667 with 11 ignored, and
+the host-only run passed 396. The workspace passed 5,750 tests with 154 ignored and the
+known `showcase-light@1.0` page-size failure (780 × 3593 against 780 × 4644). Linux,
+macOS and application visuals were outside this run.
+
 ## Picture hits
 
 A picture alone in a list item can be hit inside its drawn rectangle. When the hit has
@@ -198,7 +221,8 @@ only a picture has an empty text range, so the renderer follows the span's paren
 keeps the result with the positioned picture. Adjacent pictures can share one text
 offset and still return their own links, including when right-to-left layout reverses
 their order on screen. Applications can give `Hit::link` priority over `Hit::image` for
-opening a destination.
+opening a destination. A reserved floated image still gives a position and an enclosing
+link while its pixels load. Its hit leaves `Hit::image` empty until those pixels arrive.
 
 Bilinear scaling also clamps both primary source indices. Very large source dimensions
 can round up in single precision and otherwise put one of the four samples outside the
@@ -229,6 +253,28 @@ retry. Formatting, all five Clippy configurations and the three repository scrip
 passed. The combined UI run passed 667 tests with 11 ignored, the host-only run passed
 396, and the preview server passed 31. Linux, macOS and visual checks in the
 applications were outside this run.
+
+## Preview follow-up review
+
+The cap change reuses the index of picture blocks in the current layout. Image users and
+pending corrections use sets, so repeated references do not scan an accumulating list.
+
+In the eight-picture regression, the merged baseline decoded all eight again after a
+toggle and held 2,880,000 bytes of decoded pixels against a 720,000-byte cache budget.
+The corrected preview needs one reload for the viewport and stays within that budget.
+A separate test covers a single long list and compares its viewport pixels with a
+fresh capped layout.
+
+The baseline also failed the next-batch block query, final Align destination, first
+task press after resizing, text click across a toggle, frame and selection ordering,
+and reserved-float hit tests. Turning off the long-list protection or rebuilding the
+candidate index independently also failed their targeted tests.
+
+On Windows with Rust 1.99.1, formatting, all five Clippy configurations and all three
+repository scripts passed. The workspace passed 5,758 tests with 154 ignored, including
+all three goldens with the local Markdown engine. The preview server passed 41 tests.
+The combined UI features passed 667 with 11 ignored, and the host-only run passed 396.
+Linux, macOS and visual checks in applications were outside this run.
 
 ## Picture hit edges and selection
 

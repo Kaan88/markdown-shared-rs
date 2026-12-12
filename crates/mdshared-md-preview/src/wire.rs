@@ -77,8 +77,8 @@ pub enum Request {
     /// Opt-in, off until sent: with `cap`, a picture inside a list item is drawn at most 400
     /// logical px wide (`DocumentRenderer::set_list_picture_cap`); with `open`, a click on a
     /// picture (a press and a release that did not move) answers it whole in
-    /// [`Update::picture`], and the pointer over a picture is [`Pointer::Hand`]. A server too
-    /// old to know this request reads past it and draws as before.
+    /// [`Update::picture`], and the pointer over an available picture is [`Pointer::Hand`].
+    /// Sending this request also opts into settled preview geometry. An older server skips it.
     Pictures { cap: bool, open: bool },
 }
 
@@ -170,8 +170,8 @@ pub struct BlockLines {
     pub at: Option<(f32, f32)>,
 }
 
-/// The cursor over a place of the page, as mdview shows it there: a hand over a task box (the
-/// one thing on the pane a click does), the text cursor over text, the arrow elsewhere.
+/// The cursor over a place on the page. A hand marks a task box or a picture that can open
+/// ([`Request::Pictures`] with `open` set). Text gets the text cursor and other places get the arrow.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Pointer {
     Arrow,
@@ -744,6 +744,14 @@ pub fn read_magic(r: &mut impl Read) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_pointer_documentation_links_to_the_picture_opening_opt_in() {
+        let wire = include_str!("wire.rs");
+        let (before_pointer, _) = wire.split_once("pub enum Pointer {").unwrap();
+        let (_, doc) = before_pointer.rsplit_once("/// The cursor ").unwrap();
+        assert!(doc.contains("[`Request::Pictures`]") && doc.contains("`open`"));
+    }
 
     /// Audit 4, E10: a count is held to the bytes the message has left.
     #[test]
