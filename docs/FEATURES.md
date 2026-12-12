@@ -53,6 +53,7 @@ requests adding different features do not touch the same lines.
 - [colour-picker-while-open.md](features/colour-picker-while-open.md): While a colour picker is open (`settings::Form`)
 - [combo-box.md](features/combo-box.md): An editable combo box (`combo`)
 - [controls-small-badge.md](features/controls-small-badge.md): A small badge for an icon's corner (`controls::display::BadgeSize`)
+- [copy-names-review-62.md](features/copy-names-review-62.md): Preserve extensions, refuse late name clashes, and handle Windows superscript device names when filing copies or moves
 - [cs1-translucent-terminal-background.md](features/cs1-translucent-terminal-background.md): A translucent terminal background (`termview`)
 - [cs19-windows-update-lock.md](features/cs19-windows-update-lock.md): One Windows install lock for staging, swapping, cleanup and companion recovery (`updater::Guarded`)
 - [cs20-windows-executable-replacement.md](features/cs20-windows-executable-replacement.md): Replace the running executable without leaving the installed name empty (`selfupdate`)

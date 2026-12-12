@@ -84,7 +84,7 @@ pub fn plan(wanted: &[Wanted], inside: &[PathBuf]) -> Vec<Planned> {
         .iter()
         .map(|w| first_copy(w, inside, &mut taken))
         .collect();
-    plan_rest(wanted, &[], inside, copies, taken)
+    plan_rest(wanted, &[], inside, copies, taken).0
 }
 
 /// Why a copy cannot have the name it was given ([`plan_named`]).
@@ -119,7 +119,8 @@ pub const NAME_MAX_BYTES: usize = 255;
 /// makes of them (lower case, a hyphen for each run of spaces, no character a file system
 /// refuses, no device name, at most 64 characters), `from`'s own extension after it (a stem
 /// that already ends in that extension does not double it), cut at a character's edge to
-/// [`NAME_MAX_BYTES`] bytes. `None` when the words give no name (no letter or digit in them),
+/// [`NAME_MAX_BYTES`] bytes. For an extensionless source, dots in the stem become hyphens so
+/// the copy also has no extension. `None` when the words give no name (no letter or digit in them),
 /// when `from` has no name or an extension that is not UTF-8, or when the cut leaves nothing:
 /// the copy then keeps `from`'s own name, by [`plan`]'s rules.
 pub fn name_from_title(words: &str, from: &Path) -> Option<String> {
@@ -151,7 +152,7 @@ pub fn name_from_title(words: &str, from: &Path) -> Option<String> {
     }
     let name = match ext {
         Some(e) => format!("{stem}.{e}"),
-        None => stem,
+        None => stem.replace('.', "-"),
     };
     one_name(&name).then_some(name)
 }
@@ -179,7 +180,8 @@ fn one_name(name: &str) -> bool {
 /// the same bytes linked, `-2` and on). A named copy is planned before the others, in order, and
 /// it takes its name or nothing: a name that is not one file name, that an earlier file of the
 /// run takes, or that a file in the folder has already, is refused, and then nothing is planned
-/// at all: `Err` lists every refusal, for each row to say. A file that stays where it is (inside
+/// at all. A named destination found occupied while rewriting links is also refused. `Err`
+/// lists the refusals, for each row to say. A file that stays where it is (inside
 /// the library, not a plain file, not readable, a path too long) stays as [`plan`] says, its
 /// name unused. The record and undo need nothing new: a copy is recorded by its path.
 pub fn plan_named(
@@ -218,7 +220,14 @@ pub fn plan_named(
         .zip(copies)
         .map(|(w, copy)| copy.unwrap_or_else(|| first_copy(w, inside, &mut taken)))
         .collect();
-    Ok(plan_rest(wanted, names, inside, copies, taken))
+    #[cfg(test)]
+    tests::before_named_rewrites();
+    let (plan, late_refusals) = plan_rest(wanted, names, inside, copies, taken);
+    if late_refusals.is_empty() {
+        Ok(plan)
+    } else {
+        Err(late_refusals)
+    }
 }
 
 /// The copy of one file under `name`: as [`first_copy`] decides a file stays, and otherwise the
@@ -270,14 +279,16 @@ fn named_copy(
     Ok(Copy::New { to, text: None })
 }
 
-/// The pictures and the links of a plan whose first names are `copies`, in `taken`.
+/// The pictures and links of a plan whose first names are `copies`, in `taken`, and any named
+/// destinations found occupied while rewriting links.
 fn plan_rest(
     wanted: &[Wanted],
     names: &[Option<String>],
     inside: &[PathBuf],
     copies: Vec<Copy>,
     mut taken: Vec<PathBuf>,
-) -> Vec<Planned> {
+) -> (Vec<Planned>, Vec<Refused>) {
+    let mut refused = Vec::new();
     let mut out: Vec<Planned> = wanted
         .iter()
         .zip(copies)
@@ -308,10 +319,9 @@ fn plan_rest(
         out[i].pictures = pictures_of(&text, from_dir, &w.dir, inside, &out, i, &mut taken);
         texts[i] = Some(text);
     }
-    // Then each Markdown file's links. A file whose text changes is no longer the bytes it was
-    // named by, so its name is chosen again from the text it will hold: a file there may hold
-    // exactly that, or the name may be taken by other bytes. That can change where another
-    // file's link must lead, so this is done again until nothing moves.
+    // Then each Markdown file's links. A file whose text changes may now match a different
+    // existing copy. Choose its name again when it uses its source name. That can change where
+    // another file's link must lead, so repeat until nothing moves.
     for _ in 0..passes_max(out.len()) {
         let mut moved = false;
         for i in 0..out.len() {
@@ -338,17 +348,29 @@ fn plan_rest(
                 continue;
             }
             let before = out[i].target().to_path_buf();
+            if names.get(i).is_some_and(Option::is_some) {
+                // Keep the named destination reserved while checking other rows in this pass.
+                if exists(&before) {
+                    refused.push(Refused {
+                        index: i,
+                        to: before,
+                        fault: NameFault::There,
+                    });
+                    texts[i] = None;
+                } else {
+                    out[i].copy = Copy::New {
+                        to: before,
+                        text: wants,
+                    };
+                }
+                continue;
+            }
             taken.retain(|t| !same_path(t, &before));
             let bytes = wants
                 .as_deref()
                 .map(str::as_bytes)
                 .unwrap_or(text.as_bytes());
-            let name = names.get(i).and_then(Option::as_deref);
-            let free = match name {
-                Some(name) => named_free(w, name, &mut taken),
-                None => free_name(w, bytes, &mut taken),
-            };
-            out[i].copy = match free {
+            out[i].copy = match free_name(w, bytes, &mut taken) {
                 Ok((to, true)) => Copy::There { to },
                 Ok((to, false)) => Copy::New { to, text: wants },
                 Err(why) => Copy::Stays { why },
@@ -364,7 +386,7 @@ fn plan_rest(
             break;
         }
     }
-    out
+    (out, refused)
 }
 
 fn rewritten(text: &str, from: &Path, to: &Path, plan: &[Planned], i: usize) -> (String, usize) {
@@ -1089,17 +1111,6 @@ fn free_name(
     Err(format!(
         "every name up to -{NAMES_MAX} is taken: linked where it is"
     ))
-}
-
-/// A named copy's place again, once its text has changed: its name, while no other file of the
-/// run took it and nothing is there; never another name.
-fn named_free(w: &Wanted, name: &str, taken: &mut Vec<PathBuf>) -> Result<(PathBuf, bool), String> {
-    let to = w.dir.join(name);
-    if taken.iter().any(|t| same_path(t, &to)) || exists(&to) {
-        return Err(format!("{name} is taken: linked where it is"));
-    }
-    taken.push(to.clone());
-    Ok((to, false))
 }
 
 /// The pictures `text` (a file in `from_dir`) shows from its own folder or below, each to the
