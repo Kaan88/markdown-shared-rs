@@ -1322,7 +1322,14 @@ fn undo_keeps_a_note_when_something_is_at_its_old_place_or_its_folder_is_gone() 
     let w = world("undoplace");
     let report = do_write(&group_plan(&w).request(), &mut gate(), &mut flaky());
     let path = report.record_path.expect("record");
-    let record = runs::load(&path, &w.library).expect("record");
+    let mut record = runs::load(&path, &w.library).expect("record");
+    if let Some(m) = record.moved.as_mut() {
+        m.emptied.clear();
+    }
+    // Saved as the run's own record: one only record in memory has no signature, and a move
+    // with none is not undone at all (ROADMAP I14).
+    record.close(&path, &w.library).expect("saved");
+
     put(&w.library.join("Work/Tokyo/a.md"), "# somebody else's\n");
     let question = prepare(&record, &w.library);
     assert!(
@@ -1341,15 +1348,8 @@ fn undo_keeps_a_note_when_something_is_at_its_old_place_or_its_folder_is_gone() 
     assert!(w.work.join("Tokyo/a.md").is_file());
     assert!(back.kept.len() == 1);
     // A folder the run did not remove, that is gone, is not made again.
-    let mut changed = record.clone();
-    if let Some(m) = changed.moved.as_mut() {
-        m.emptied.clear();
-    }
-    // Saved as the run's own record: one only changed in memory has no signature, and a move
-    // with none is not undone at all (ROADMAP I14).
-    changed.close(&path, &w.library).expect("saved");
     std::fs::remove_dir_all(w.library.join("Work")).expect("removed");
-    let question = prepare(&changed, &w.library);
+    let question = prepare(&record, &w.library);
     assert!(
         question
             .kept
