@@ -125,6 +125,10 @@ Not `#[deprecated]` but superseded (old entry points kept): the updater's unguar
 
 ### 2026-12-12
 
+- **Per-part keep in File its parts** (mdshared-app).
+  **[opt-in: `Plan::set_part_kept`, `start_parts_with_kept`]** lets a filed part keep its
+  original lines and records the copied source ranges.
+
 - **mdshared-app**. Run undo, second round of the review of mdedit #63.
   **[opt-in: `Record::write_parts_source`]** saves a parts run's outcome, cuts the source
   and closes the record under one run lock, so no undo can run between them; it replaces
