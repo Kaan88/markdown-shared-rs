@@ -176,6 +176,30 @@ fn the_gap_between_a_menu_and_its_submenu_is_the_cascades() {
 }
 
 #[test]
+fn a_cascades_pointer_gap_follows_its_revealing_submenu_and_disappears_when_hidden() {
+    let (mut c, now) = open_cascade(Look::ROUNDED);
+    let parent = c.menu(0).unwrap().rect();
+    let child = c.menu(1).unwrap().rect();
+    let x = parent.right() + GAP / 2.0;
+    let bottom = child.bottom() - 1.0;
+    assert!(c.route_pointer(x, bottom, now).over);
+    for (opacity, has_gap) in [(0.5, true), (0.0, false)] {
+        painted(|p| {
+            c.menu_mut(1).unwrap().draw_in_theme_motion(
+                p,
+                &crate::theme::LIGHT,
+                AREA,
+                0.0,
+                opacity,
+            );
+        });
+        assert!(!c.route_pointer(x, bottom, now).over);
+        assert_eq!(c.route_pointer(x, child.cy(), now).over, has_gap);
+        assert_eq!(c.route_wheel(x, child.cy(), 10.0).over, has_gap);
+    }
+}
+
+#[test]
 fn a_flat_cascade_with_no_gap_and_nonsense_points_are_handled() {
     let (mut c, now) = open_cascade(Look::FLAT);
     let (a, b) = (c.menu(0).unwrap().rect(), c.menu(1).unwrap().rect());

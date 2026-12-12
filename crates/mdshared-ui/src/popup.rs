@@ -154,12 +154,16 @@ impl<T: Clone> Menu<T> {
     /// application closes it and, as Windows does, keeps the press from what is under it;
     /// [`Outcome::Changed`] or [`Outcome::Nothing`] for the rest of the menu (a disabled row,
     /// a separator, the padding), which takes the click and stays open. A point that is not a
-    /// number is [`Outcome::Nothing`]. A row made by [`Item::multi_check`](crate::menu::Item::multi_check)
+    /// number is [`Outcome::Nothing`]. A fully transparent theme-motion menu treats every
+    /// finite click as outside. A row made by [`Item::multi_check`](crate::menu::Item::multi_check)
     /// turns its mark over before it is chosen; leave the menu open when
     /// [`keeps_open`](Self::keeps_open) is true.
     pub fn click(&mut self, x: f32, y: f32) -> Outcome<T> {
-        if !finite(x, y) || self.theme_hidden() {
+        if !finite(x, y) {
             return Outcome::Nothing;
+        }
+        if self.theme_hidden() {
+            return Outcome::Outside;
         }
         let changed = self.pointer(x, y);
         if !self.contains(x, y) {
@@ -180,7 +184,7 @@ impl<T: Clone> Cascade<T> {
     fn covers(&self, x: f32, y: f32) -> bool {
         self.contains(x, y)
             || (1..self.depth()).any(|k| match (self.menu(k - 1), self.menu(k)) {
-                (Some(a), Some(b)) => between(a.rect(), b.rect(), x, y),
+                (Some(a), Some(b)) => between(a.pointer_rect(), b.pointer_rect(), x, y),
                 _ => false,
             })
     }

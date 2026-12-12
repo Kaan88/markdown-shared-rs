@@ -325,7 +325,7 @@ pub fn draw_tabs_styled(
         };
         if rect.h >= LABEL_LINE_H {
             let scale = feedback.map_or(1.0, surface::Pose::scale);
-            let pill = if look.disabled {
+            let pill = if look.disabled && !(selected && hc) {
                 (pal.popup_line, ink)
             } else if selected && style.shape == TabShape::Underline {
                 (pal.accent, pal.on_accent)

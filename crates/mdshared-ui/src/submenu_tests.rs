@@ -315,6 +315,40 @@ fn the_aim_test_is_the_triangle_to_the_near_edge() {
 }
 
 #[test]
+fn the_cascade_keeps_its_opener_lit_when_the_pointer_aims_at_the_revealing_submenu() {
+    let mut c = opened();
+    let now = ManualClock::new().now();
+    let row = c.menu(0).unwrap().row_rect(1);
+    let from = (row.x + 20.0, row.y + 1.0);
+    assert_eq!(c.click(from.0, from.1), Outcome::Changed);
+    place(&mut c, AREA);
+    let child = c.menu(1).unwrap().rect();
+    let x = c.menu(0).unwrap().rect().right() - 8.0;
+    let slope = (child.y - SLACK - from.1) / (child.x - from.0);
+    let to = (x, from.1 + slope * (x - from.0) - 2.0);
+    assert!(c.menu(0).unwrap().row_rect(0).contains(to.0, to.1));
+    assert!(!aims_at(from, to, child));
+    c.pointer(to.0, to.1, now);
+    assert_eq!(hover(&c, 0), Some(0));
+
+    let mut bmp = Bitmap::new(8, 8);
+    let mut gfx = Gfx::new();
+    let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
+    c.menu_mut(1)
+        .unwrap()
+        .draw_in_theme_motion(&mut p, &LIGHT, AREA, 0.0, 0.5);
+    c.pointer(from.0, from.1, now);
+    c.pointer(to.0, to.1, now);
+    assert_eq!(hover(&c, 0), Some(1));
+
+    c.menu_mut(1)
+        .unwrap()
+        .draw_in_theme_motion(&mut p, &LIGHT, AREA, 0.0, 0.0);
+    c.pointer(to.0, to.1, now);
+    assert_eq!(hover(&c, 0), Some(0));
+}
+
+#[test]
 fn the_aim_test_agrees_with_the_slopes_to_the_ends_of_the_edge() {
     let mut rng = Lcg(11);
     let (mut ins, mut outs) = (0, 0);

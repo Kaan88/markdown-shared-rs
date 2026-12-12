@@ -854,7 +854,7 @@ impl<T: Clone> Cascade<T> {
                 let row = self.row_at(k, x, y);
                 let open = self.path.get(k).copied();
                 let aimed = match (open, self.apex) {
-                    (Some(_), Some(apex)) => aims_at(apex, point, self.menus[k + 1].rect()),
+                    (Some(_), Some(apex)) => aims_at(apex, point, self.menus[k + 1].pointer_rect()),
                     _ => false,
                 };
                 if aimed && row != open {

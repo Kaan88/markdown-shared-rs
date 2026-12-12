@@ -57,7 +57,7 @@ impl Gfx {
             cache_text: 0,
             cache_old: HashMap::new(),
             icons: HashMap::new(),
-            control_strokes: HashMap::new(),
+            control_strokes: super::shapes::ControlStrokes::default(),
             inks: HashMap::new(),
         }
     }

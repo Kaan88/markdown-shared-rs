@@ -76,6 +76,34 @@ fn release<T>(d: &mut Dropdown<T>, (x, y): (f32, f32)) -> InputOutcome<usize> {
     .0
 }
 
+#[test]
+fn every_mouse_button_dismisses_a_transparent_list_on_an_outside_press() {
+    for button in [Button::Left, Button::Right, Button::Middle] {
+        let mut d = sizes();
+        open(&mut d);
+        let mut bmp = Bitmap::new(8, 8);
+        let mut gfx = Gfx::new();
+        let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
+        super::super::draw_dropdown_menu_styled(&mut p, &LIGHT, &mut d, AREA, 0.0, 0.0);
+        let (x, y) = OFF;
+        assert_eq!(
+            send(
+                &mut d,
+                false,
+                Event::Press {
+                    x,
+                    y,
+                    button,
+                    clicks: 1
+                }
+            ),
+            (InputOutcome::Redraw, false)
+        );
+        assert!(!d.is_open(), "{button:?}");
+        assert_eq!(d.selected(), Some(1));
+    }
+}
+
 fn key<T>(d: &mut Dropdown<T>, name: KeyName, mods: Mods) -> InputOutcome<usize> {
     key_rep(d, name, mods, false)
 }

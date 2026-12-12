@@ -561,10 +561,6 @@ impl<T> Dropdown<T> {
     pub fn press(&mut self, field: Rect, x: f32, y: f32) -> Outcome {
         self.pressed = false;
         if let Some(menu) = &mut self.menu {
-            if menu.theme_hidden() {
-                self.menu_pressed = None;
-                return Outcome::Redraw;
-            }
             if x.is_finite() && y.is_finite() && menu.contains(x, y) {
                 menu.pointer(x, y);
                 self.menu_pressed = menu.hover;
