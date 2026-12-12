@@ -313,25 +313,29 @@ ROADMAP row.
 - **Retry and recovery.** Undo creates a sibling `<run>.undo-intent` file before its
   first operation and keeps it through the last checkpoint. A retry uses the on-disk
   record only if its claims are the same as the caller's or have moved forward.
-  Undo checks the record revision at each checkpoint write. A kept Markdown copy
-  protects its pictures. An unreadable Markdown original or rewritten note in a
-  move prevents deletion of its copies.
+  Toolkit record writers share an OS lock per run. Undo and Finish check the
+  record revision under that lock before making changes. Undo checks that its
+  checkpoints can fit before starting. A kept Markdown copy protects both the
+  primary image copies and the assets it shows. An unreadable Markdown original
+  or rewritten note in a move prevents deletion of its copies.
 - **Interrupted undo.** A failed checkpoint or interrupted attempt can leave the
-  intent file in place. Undo refuses while it remains. To reconcile it, first
+  intent file in place when a step may have taken effect without its checkpoint.
+  Undo and Finish refuse while it remains and return its path in
+  `UndoReport::recovery` or `FinishReport::recovery`. Pruning keeps the record and its
+  step log during recovery. To reconcile it, first
   establish that the previous attempt has stopped. Inspect the checkpoint, the
   affected library files and any bin results. Bring them back to the checkpoint's
   state or finish the remaining undo by hand before clearing the intent. If the
-  result cannot be established, leave the intent in place. Automatic reconciliation
-  and recovery from a rolled-back record when the caller has no newer checkpoint
-  are outside this guard.
+  result cannot be established, leave the intent in place. The lock coordinates toolkit
+  writers. An editor that writes the files directly can still change them during a run.
 - **Approval.** Pass the plan from `prepare` and its record to
   `runs::undo_with_approved`. It recomputes the plan, checks the record again, and
   rejects any extra actions. The legacy entry points still prepare their own
   plan.
 - **Group counts and library roots (finding 4).** An identical line in a different
   group counts only there. When the same group is read through an alias of the library
-  root, its claims are matched and a run recognizes its own record. The parts writer
-  preserves a working relative link through an alias and undo can take it out.
+  root, its claims are matched and a run recognizes its own record. Parts creation,
+  loading and listing use the same resolved base for relative paths.
 
 ## API added
 

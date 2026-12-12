@@ -292,8 +292,7 @@ impl<'a> Writes<'a> {
             .ok_or_else(|| not_a_record(path))
     }
 
-    /// Replaces the revision undo actually read or last saved. The intent serializes
-    /// other undo attempts. A record changed by another writer stops this one.
+    /// Replaces the revision the caller read or last saved while holding the run lock.
     pub(super) fn checkpoint(
         &self,
         record: &Record,
@@ -303,7 +302,9 @@ impl<'a> Writes<'a> {
     ) -> std::io::Result<String> {
         let current = self.record_text(path)?;
         if current != expected {
-            return Err(std::io::Error::other("The run record changed during undo."));
+            return Err(std::io::Error::other(
+                "The run record changed before it could be saved.",
+            ));
         }
         let body = record.to_json(library);
         if body.len() as u64 + SIGNATURE > RECORD_MAX {
@@ -319,20 +320,6 @@ impl<'a> Writes<'a> {
             super::confined::replace(self.root(path)?, path, text.as_bytes())?;
         }
         Ok(text)
-    }
-
-    /// Closes a run outside undo against the revision it reads at the write.
-    pub(super) fn close(
-        &self,
-        record: &Record,
-        path: &Path,
-        library: &Path,
-    ) -> std::io::Result<()> {
-        let current = self.record_text(path)?;
-        if Record::from_json(&current, library).is_none() {
-            return Err(not_a_record(path));
-        }
-        self.checkpoint(record, path, library, &current).map(|_| ())
     }
 
     /// Makes `path` with `bytes` when nothing has its name: never over a file.

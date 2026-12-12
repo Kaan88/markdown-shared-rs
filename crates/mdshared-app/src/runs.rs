@@ -192,6 +192,56 @@ fn number_of(name: &str, stem: &str) -> Option<u32> {
     digits.parse().ok()
 }
 
+/// Every toolkit writer holds this OS lock while checking the revision and writing. The
+/// empty lock file stays in place so no two writers can lock different files for one run.
+pub(crate) struct RunLock {
+    _file: std::fs::File,
+}
+
+impl RunLock {
+    fn acquire(path: &Path) -> io::Result<Self> {
+        let dir = path
+            .parent()
+            .and_then(Path::parent)
+            .ok_or_else(record_changed)?;
+        let name = path.file_name().ok_or_else(record_changed)?;
+        let dir = dir.join(".run-locks");
+        match std::fs::create_dir(&dir) {
+            Ok(()) => {}
+            Err(e)
+                if e.kind() == io::ErrorKind::AlreadyExists && dir.symlink_metadata()?.is_dir() => {
+            }
+            Err(e) => return Err(e),
+        }
+        let lock = dir.join(name).with_extension("lock");
+        match lock.symlink_metadata() {
+            Ok(meta) if meta.is_file() => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+            Ok(_) => return Err(io::Error::other("The run lock is not a regular file.")),
+        }
+        let file = std::fs::File::options()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(lock)?;
+        file.try_lock().map_err(io::Error::from)?;
+        Ok(Self { _file: file })
+    }
+
+    pub(crate) fn for_write(path: &Path) -> io::Result<Self> {
+        let lock = Self::acquire(path)?;
+        if let Some(recovery) = undo_recovery(path) {
+            return Err(io::Error::other(format!(
+                "{UNCERTAIN_UNDO} {}",
+                recovery.marker.display()
+            )));
+        }
+        Ok(lock)
+    }
+}
+
 /// The highest number of a record of `stem` in the runs folder `dir`, 0 for none. Any entry
 /// that cannot be read is the error: a number it hid could be higher.
 fn highest_number(dir: &Path, stem: &str) -> io::Result<u32> {
@@ -1270,20 +1320,28 @@ impl Record {
     /// The file is signed with the account's key when there is one (`runs/seal.rs`), and the
     /// record is [`Standing::Signed`] from here on.
     pub fn create(&self, library: &Path) -> io::Result<PathBuf> {
+        self.create_locked(library).map(|(path, _lock)| path)
+    }
+
+    pub(crate) fn create_locked(&self, library: &Path) -> io::Result<(PathBuf, RunLock)> {
+        let base = record_library(library);
+        let library = base.as_ref();
         let dir = library.join(RUNS_DIR);
         std::fs::create_dir_all(&dir)?;
         let stem = stamp(self.started_secs, self.kind);
         let text = seal::for_new(self, library, self.to_json(library));
-        // Another run may take the number between the listing and the write: the folder is
-        // listed again, and the number after its highest tried.
-        for _ in 0..RECORD_NUMBERS {
-            let n = highest_number(&dir, &stem)? + 1;
-            if n > RECORD_NUMBERS {
-                break;
-            }
+        for n in highest_number(&dir, &stem)?.saturating_add(1)..=RECORD_NUMBERS {
             let path = dir.join(record_name(&stem, n));
+            let lock = match RunLock::acquire(&path) {
+                Ok(lock) => lock,
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => continue,
+                Err(e) => return Err(e),
+            };
+            if undo_recovery(&path).is_some() {
+                continue;
+            }
             match create_new(&path, text.as_bytes()) {
-                Ok(()) => return Ok(path),
+                Ok(()) => return Ok((path, lock)),
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
                 Err(e) => return Err(e),
             }
@@ -1300,12 +1358,43 @@ impl Record {
     /// It is signed again only when the file it replaces is a genuine record: one written over
     /// a record with no signature, or with one that is not this account's, has none.
     pub fn close(&self, path: &Path, library: &Path) -> io::Result<()> {
+        let expected = close_revision(path)?;
+        let lock = RunLock::for_write(path)?;
+        let current = close_revision(path)?;
+        if current != expected
+            || current
+                .as_deref()
+                .and_then(|text| Record::from_json(text, library))
+                .is_some_and(|on_disk| {
+                    matches!(on_disk.state, State::UndoPending | State::Undone)
+                        && !same_revision(self, &on_disk, library)
+                })
+        {
+            return Err(record_changed());
+        }
+        self.close_locked(path, library, &lock)
+    }
+
+    pub(crate) fn close_locked(
+        &self,
+        path: &Path,
+        library: &Path,
+        _lock: &RunLock,
+    ) -> io::Result<()> {
+        let base = record_library(library);
+        let library = base.as_ref();
         let text = seal::for_close(self, path, library, self.to_json(library));
         crate::settings::write_atomic(path, &text)
     }
 
     /// Appends one line to the `<same name>.done` beside the record.
     pub fn note_done(&self, path: &Path, line: &str) {
+        if let Ok(lock) = RunLock::for_write(path) {
+            self.note_done_locked(path, line, &lock);
+        }
+    }
+
+    pub(crate) fn note_done_locked(&self, path: &Path, line: &str, _lock: &RunLock) {
         let done = path.with_extension("done");
         if let Ok(mut file) = std::fs::OpenOptions::new()
             .create(true)
@@ -1442,6 +1531,7 @@ impl Record {
                 "The parts outcome can only be saved before the source digest is recorded.",
             ));
         }
+        let lock = RunLock::for_write(path)?;
         if load(path, library).as_ref() != Some(self) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -1515,7 +1605,7 @@ impl Record {
         saved
             .notes
             .retain(|note| note.created || made::has_original(&originals, &note.path));
-        saved.close(path, library)?;
+        saved.close_locked(path, library, &lock)?;
         *self = saved;
         Ok(())
     }
@@ -1625,6 +1715,8 @@ fn start_parts_of(
     new_notes: &[PartsNewNote],
     listed_in: Option<&Path>,
 ) -> io::Result<(PathBuf, Record)> {
+    let base = record_library(library);
+    let library = base.as_ref();
     if notes
         .iter()
         .flat_map(|note| &note.ranges)
@@ -1958,6 +2050,9 @@ pub fn rewrite_into(
     if record.kind != Kind::Rewrite {
         return Err("This record is not a rewrite's.".to_string());
     }
+    let lock = RunLock::for_write(record_path)
+        .and_then(|lock| record_revision(record_path, record, library, &lock).map(|_| lock))
+        .map_err(|e| format!("The record could not be written, so nothing was: {e}"))?;
     let bytes = read_regular(&file.path, DIGEST_MAX_BYTES, false)
         .ok_or_else(|| "The file could not be read. It was not rewritten.".to_string())?;
     let (bom, body) = match bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
@@ -1980,7 +2075,7 @@ pub fn rewrite_into(
     record.originals.push(original_of(file));
     // Whatever fails after this point takes the original out of the record again, in memory and
     // on disk, so the record never names a file it did not rewrite (audit 4, B6).
-    if let Err(e) = record.close(record_path, library) {
+    if let Err(e) = record.close_locked(record_path, library, &lock) {
         record.originals.pop();
         return Err(format!(
             "The record could not be written, so nothing was: {e}"
@@ -1988,7 +2083,7 @@ pub fn rewrite_into(
     }
     if let Err(e) = crate::files::replace(&file.path, &after) {
         record.originals.pop();
-        let _ = record.close(record_path, library);
+        let _ = record.close_locked(record_path, library, &lock);
         return Err(format!("The file could not be written: {e}"));
     }
     Ok(())
@@ -2079,6 +2174,41 @@ pub struct Unread {
     pub started: String,
 }
 
+fn close_revision(path: &Path) -> io::Result<Option<String>> {
+    match path.symlink_metadata() {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+        Ok(_) => read_regular(path, RECORD_MAX, false)
+            .and_then(|bytes| String::from_utf8(bytes).ok())
+            .map(Some)
+            .ok_or_else(record_changed),
+    }
+}
+
+fn record_changed() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidData,
+        "The run record is missing, unreadable, or has changed.",
+    )
+}
+
+fn same_revision(record: &Record, current: &Record, library: &Path) -> bool {
+    record == current || record.to_json(library) == current.to_json(library)
+}
+
+/// Reads the caller's expected revision while the caller holds the run lock.
+pub(crate) fn record_revision(
+    path: &Path,
+    record: &Record,
+    library: &Path,
+    _lock: &RunLock,
+) -> io::Result<String> {
+    match inspect_text(path, library) {
+        Ok((current, text)) if same_revision(record, &current, library) => Ok(text),
+        _ => Err(record_changed()),
+    }
+}
+
 /// Reads one record; `Err(newer)` when it cannot be used, saying whether a later version wrote it.
 fn inspect(path: &Path, library: &Path) -> Result<Record, bool> {
     inspect_text(path, library).map(|(record, _)| record)
@@ -2086,7 +2216,7 @@ fn inspect(path: &Path, library: &Path) -> Result<Record, bool> {
 
 /// [`inspect`], with the file's text.
 fn inspect_text(path: &Path, library: &Path) -> Result<(Record, String), bool> {
-    let base = undo_library(library);
+    let base = record_library(library);
     let library = base.as_ref();
     let meta = std::fs::metadata(path).map_err(|_| false)?;
     if !meta.is_file() || meta.len() > RECORD_MAX {
@@ -2197,6 +2327,8 @@ pub fn list(library: &Path) -> Vec<Run> {
 /// [`list`], and with it the record files this version cannot use, newest first by the time in
 /// their names, so a window can say that they are there.
 pub fn list_all(library: &Path) -> (Vec<Run>, Vec<Unread>) {
+    let base = record_library(library);
+    let library = base.as_ref();
     let dir = library.join(RUNS_DIR);
     let Ok(entries) = std::fs::read_dir(&dir) else {
         return (Vec::new(), Vec::new());
@@ -2232,8 +2364,11 @@ pub fn list_all(library: &Path) -> (Vec<Run>, Vec<Unread>) {
 /// Deletes the records older than the newest [`KEEP_RUNS`] and older than [`KEEP_DAYS`]. Their
 /// notes and their `.done` files beside them go only when the record goes. A file that does not
 /// load as a record of this version is not counted among the newest and is never deleted: it may
-/// be the record of a later version, and its undo with it.
+/// be the record of a later version, and its undo with it. A record with an unresolved undo
+/// intent is also kept, along with its step log.
 pub fn prune(library: &Path, now: u64) {
+    let base = record_library(library);
+    let library = base.as_ref();
     let dir = library.join(RUNS_DIR);
     let Ok(entries) = std::fs::read_dir(&dir) else {
         return;
@@ -2253,8 +2388,11 @@ pub fn prune(library: &Path, now: u64) {
     all.sort_by_key(|(secs, _)| std::cmp::Reverse(*secs));
     for (i, (secs, path)) in all.into_iter().enumerate() {
         let old = i >= KEEP_RUNS && (now.saturating_sub(secs)) > KEEP_DAYS * 86_400;
-        if old {
-            let _ = std::fs::remove_file(&path);
+        if old
+            && let Ok(_lock) = RunLock::for_write(&path)
+            && load(&path, library).is_some_and(|record| record.started_secs == secs)
+            && std::fs::remove_file(&path).is_ok()
+        {
             let _ = std::fs::remove_file(path.with_extension("done"));
         }
     }
@@ -2354,7 +2492,8 @@ pub trait Gate {
     }
 
     /// Takes every removal out of one library file in one atomic write, and then the section
-    /// headings the run wrote that have nothing under them.
+    /// headings the run wrote that have nothing under them. Return an error only when no
+    /// removal was written.
     fn remove_links(
         &mut self,
         file: &Path,
@@ -2379,7 +2518,8 @@ pub trait Gate {
 
     /// Takes out approved links using the receipt's expected group digest. The gate must
     /// use the text it reads for the actual write and pass it to [`with_removals_verified`]. A changed
-    /// file must return an error before writing. The default refuses so that a gate using
+    /// file must return an error before writing. An error leaves the removal uncommitted.
+    /// The default refuses so that a gate using
     /// ordinary link removal cannot perform a verified unlink.
     fn remove_links_verified(
         &mut self,
@@ -2647,15 +2787,15 @@ fn write_of(req: &Request, kind: Kind, gate: &mut dyn Gate, secs: u64, started: 
     // puts the mark right for every note once it knows, and the record is written again after
     // step 5.
     let mut record = planned(req, kind, secs, started, source);
-    let record_path = match record.create(&req.library) {
-        Ok(path) => path,
+    let (record_path, lock) = match record.create_locked(&req.library) {
+        Ok(created) => created,
         Err(e) => {
             report.start_error = Some(format!("The run could not start: {e}"));
             return report;
         }
     };
     report.record_path = Some(record_path.clone());
-    record.note_done(&record_path, "started");
+    record.note_done_locked(&record_path, "started", &lock);
 
     // 2. Folders. A folder that cannot be made fails the notes that needed it, at 4.
     for folder in &req.folders {
@@ -2721,7 +2861,7 @@ fn write_of(req: &Request, kind: Kind, gate: &mut dyn Gate, secs: u64, started: 
                     original_sha256: String::new(),
                 });
                 report.pictures_written.push(path.clone());
-                record.note_done(&record_path, &format!("picture {path:?}"));
+                record.note_done_locked(&record_path, &format!("picture {path:?}"), &lock);
             }
             Ok((path, false)) => {
                 // The same bytes are already there: the picture counts as copied, and the file
@@ -2746,7 +2886,7 @@ fn write_of(req: &Request, kind: Kind, gate: &mut dyn Gate, secs: u64, started: 
     // The folders and the pictures are the run's from here on: a run that dies while it writes
     // its notes leaves a record that owns them too (audit 4, W5).
     if !record.folders.is_empty() || !record.pictures.is_empty() {
-        let _ = record.close(&record_path, &req.library);
+        let _ = record.close_locked(&record_path, &req.library, &lock);
     }
     if dies_at("before the notes") {
         return report;
@@ -2773,7 +2913,11 @@ fn write_of(req: &Request, kind: Kind, gate: &mut dyn Gate, secs: u64, started: 
                     rec.created = true;
                 }
                 report.notes_written.push(note.path.clone());
-                record.note_done(&record_path, &format!("note {}", shown(&note.path)));
+                record.note_done_locked(
+                    &record_path,
+                    &format!("note {}", shown(&note.path)),
+                    &lock,
+                );
                 if dies_at("after a note") {
                     return report;
                 }
@@ -2811,7 +2955,11 @@ fn write_of(req: &Request, kind: Kind, gate: &mut dyn Gate, secs: u64, started: 
             Ok(()) => sound.push(i),
             Err(why) => {
                 report.check_failures.push(Failure::new(&note.path, why));
-                record.note_done(&record_path, &format!("check failed {}", shown(&note.path)));
+                record.note_done_locked(
+                    &record_path,
+                    &format!("check failed {}", shown(&note.path)),
+                    &lock,
+                );
             }
         }
     }
@@ -2819,7 +2967,7 @@ fn write_of(req: &Request, kind: Kind, gate: &mut dyn Gate, secs: u64, started: 
     // What the run has made so far goes into the record now, before any library file is touched:
     // a run that stops after this point can be undone, and undo knows exactly which folders and
     // notes are its own. A failure to write it again is reported by step 7, which tries once more.
-    let _ = record.close(&record_path, &req.library);
+    let _ = record.close_locked(&record_path, &req.library, &lock);
 
     // 6. The library: the group's file, then each file's links in one atomic write.
     if !sound.is_empty() {
@@ -2827,8 +2975,12 @@ fn write_of(req: &Request, kind: Kind, gate: &mut dyn Gate, secs: u64, started: 
             match create_group(req) {
                 Ok(()) => {
                     record.group.created = true;
-                    let _ = record.close(&record_path, &req.library);
-                    record.note_done(&record_path, &format!("group {}", shown(&req.group.file)));
+                    let _ = record.close_locked(&record_path, &req.library, &lock);
+                    record.note_done_locked(
+                        &record_path,
+                        &format!("group {}", shown(&req.group.file)),
+                        &lock,
+                    );
                     true
                 }
                 Err(e) => {
@@ -2856,9 +3008,10 @@ fn write_of(req: &Request, kind: Kind, gate: &mut dyn Gate, secs: u64, started: 
                         headings_added(read.started.as_deref(), &base, &links, &[]);
                     record.keep_added(&req.group.file, read.kept, &links, &req.library);
                     report.linked.push(req.group.file.clone());
-                    record.note_done(
+                    record.note_done_locked(
                         &record_path,
                         &format!("links {} in {}", links.len(), shown(&req.group.file)),
+                        &lock,
                     );
                 }
                 Err(why) => report
@@ -2874,10 +3027,10 @@ fn write_of(req: &Request, kind: Kind, gate: &mut dyn Gate, secs: u64, started: 
     } else {
         State::LinksPending
     };
-    match record.close(&record_path, &req.library) {
+    match record.close_locked(&record_path, &req.library, &lock) {
         Ok(()) => {
             report.closed = true;
-            record.note_done(&record_path, record.state.as_str());
+            record.note_done_locked(&record_path, record.state.as_str(), &lock);
         }
         Err(e) => report.close_error = Some(e.to_string()),
     }
@@ -3471,6 +3624,8 @@ pub fn recycle_source(
     if !same_path(&record.source.path, &req.source) {
         return Err("the run's record names another file".to_string());
     }
+    let lock = RunLock::for_write(&record_path).map_err(|e| e.to_string())?;
+    record_revision(&record_path, record, library, &lock).map_err(|e| e.to_string())?;
     match source_state(&record.source) {
         SourceState::Same => {}
         SourceState::Gone => return Err("it is not where it was".to_string()),
@@ -3481,10 +3636,10 @@ pub fn recycle_source(
     }
     bin.recycle(&record.source.path)?;
     record.source.recycled = true;
-    if let Err(e) = record.close(&record_path, library) {
+    if let Err(e) = record.close_locked(&record_path, library, &lock) {
         report.close_error = Some(e.to_string());
     }
-    record.note_done(&record_path, "recycled");
+    record.note_done_locked(&record_path, "recycled", &lock);
     Ok(())
 }
 
@@ -4217,6 +4372,8 @@ pub(crate) struct Listed {
 /// any reason but its being gone, makes the listing not complete: what it hides may list a note
 /// (review of toolkit #371, finding 3). A name gone since the folder was read lists nothing.
 pub(crate) fn list_library(library: &Path) -> Listed {
+    let base = record_library(library);
+    let library = base.as_ref();
     match std::fs::read_dir(library) {
         Ok(dir) => listed_from(library, dir.map(|e| e.map(|e| e.path())), |path| {
             std::fs::metadata(path).map(|m| m.is_file())
@@ -4323,11 +4480,11 @@ pub(crate) fn same_file(a: &Path, b: &Path) -> bool {
 
 /// Works out what undo would do, reading the disk and never writing it.
 pub fn prepare(record: &Record, library: &Path) -> UndoPlan {
-    plan_of(record, &undo_library(library)).0
+    plan_of(record, &record_library(library)).0
 }
 
 /// Resolve a root alias before using it as the base of a record's relative paths.
-fn undo_library(library: &Path) -> std::borrow::Cow<'_, Path> {
+fn record_library(library: &Path) -> std::borrow::Cow<'_, Path> {
     if library.is_absolute() && has_parent_dir(library) {
         std::borrow::Cow::Owned(crate::paths::comparable(library))
     } else {
@@ -4532,14 +4689,22 @@ fn plan_of(record: &Record, library: &Path) -> (UndoPlan, Option<Reach>) {
         }
     }
     // A copy a note that stays shows stays with it.
-    if matches!(record.kind, Kind::Notes | Kind::Copies) && !plan.pictures.is_empty() {
+    if matches!(record.kind, Kind::Notes | Kind::Copies)
+        && (!plan.pictures.is_empty() || plan.notes.iter().any(|p| primary_picture(record, p)))
+    {
         let shows = KeptNotes::of(record, &plan.notes);
-        let (kept, going): (Vec<PathBuf>, Vec<PathBuf>) = std::mem::take(&mut plan.pictures)
-            .into_iter()
-            .partition(|p| shows.show(p));
-        plan.pictures = going;
-        plan.kept.extend(kept.iter().cloned());
-        plan.shown = kept;
+        let mut keep_if_shown = |picture: &PathBuf| {
+            if shows.show(picture) {
+                plan.shown.push(picture.clone());
+                false
+            } else {
+                true
+            }
+        };
+        plan.pictures.retain(&mut keep_if_shown);
+        plan.notes
+            .retain(|p| !primary_picture(record, p) || keep_if_shown(p));
+        plan.kept.extend(plan.shown.iter().cloned());
     }
     if !removals.is_empty() {
         plan.links = vec![(record.group.file.clone(), removals)];
@@ -4908,9 +5073,18 @@ fn named_as_parts(path: &Path) -> bool {
             .is_some_and(|n| !n.is_empty() && n.bytes().all(|byte| byte.is_ascii_digit()))
 }
 
+/// An undo whose last step needs reconciliation before the run can be changed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UndoRecovery {
+    /// The intent file to check against the run record and the library.
+    pub marker: PathBuf,
+}
+
 /// What undo did.
 #[derive(Clone, Debug, Default)]
 pub struct UndoReport {
+    /// An outstanding intent that must be reconciled before retrying.
+    pub recovery: Option<UndoRecovery>,
     pub refusal: Option<String>,
     pub plan: Option<UndoPlan>,
     pub removed_notes: Vec<PathBuf>,
@@ -5104,11 +5278,12 @@ pub fn undo_with(
 
 /// Runs undo with the actions from a previously approved [`prepare`] plan as an upper bound.
 /// Pass the record and plan the application used for confirmation. The toolkit reads the
-/// library again and refuses before any write if the record changed, the approved plan was
+/// library again and refuses before applying the plan if the record changed, the approved plan was
 /// refused, or the new plan would remove any additional link, note, picture, group file or
 /// folder, or put back any additional original. The actual plan may do less if a file changed.
 /// Link removals require an add receipt that matches the group file and proves the run added
-/// each occurrence. A refusal is returned in [`UndoReport::refusal`] before any write.
+/// each occurrence. The gate verifies the receipt again at unlink time, after any earlier
+/// restore steps. An unresolved intent is returned in [`UndoReport::recovery`].
 pub fn undo_with_approved(
     path: &Path,
     record: &Record,
@@ -5278,6 +5453,18 @@ fn unproven_link_file<'a>(record: &Record, plan: &'a UndoPlan) -> Option<&'a Pat
 const UNCERTAIN_UNDO: &str =
     "An undo intent is still present. Reconcile the previous undo before trying again.";
 
+fn undo_recovery(path: &Path) -> Option<UndoRecovery> {
+    let marker = path.with_extension("undo-intent");
+    if marker
+        .symlink_metadata()
+        .is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
+    {
+        None
+    } else {
+        Some(UndoRecovery { marker })
+    }
+}
+
 fn undo_checked(
     path: &Path,
     record: &Record,
@@ -5288,18 +5475,24 @@ fn undo_checked(
 ) -> UndoReport {
     let changed =
         || "The run or its undo plan changed. Review the new plan before undoing.".to_string();
-    if !path
-        .with_extension("undo-intent")
-        .symlink_metadata()
-        .is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
-    {
+    let _lock = match RunLock::acquire(path) {
+        Ok(lock) => lock,
+        Err(e) => {
+            return UndoReport {
+                refusal: Some(e.to_string()),
+                ..UndoReport::default()
+            };
+        }
+    };
+    if let Some(recovery) = undo_recovery(path) {
         return UndoReport {
             refusal: Some(UNCERTAIN_UNDO.to_string()),
+            recovery: Some(recovery),
             ..UndoReport::default()
         };
     }
     let requested_base = library;
-    let base = undo_library(library);
+    let base = record_library(library);
     let library = base.as_ref();
     let Ok((current, snapshot)) = inspect_text(path, library) else {
         return UndoReport {
@@ -5307,9 +5500,7 @@ fn undo_checked(
             ..UndoReport::default()
         };
     };
-    let matches = |on_disk: &Record, base: &Path| {
-        on_disk == record || on_disk.to_json(base) == record.to_json(base)
-    };
+    let matches = |on_disk: &Record, base: &Path| same_revision(record, on_disk, base);
     let matches_at = |base: &Path| {
         Record::from_json(&snapshot, base).is_some_and(|on_disk| matches(&on_disk, base))
     };
@@ -5416,7 +5607,19 @@ fn undo_checked(
             .iter()
             .find(|n| n.created && same_path(&n.path, p))
     };
-    for note in &plan.notes {
+    let is_picture = |path: &PathBuf| primary_picture(record, path);
+    let (pictures, notes): (Vec<_>, Vec<_>) = plan.notes.iter().partition(|p| is_picture(p));
+    let mut shows = None;
+    for note in notes.into_iter().chain(pictures) {
+        if is_picture(note)
+            && shows
+                .get_or_insert_with(|| KeptNotes::of(record, &report.removed_notes))
+                .show(note)
+        {
+            report.shown.push(note.clone());
+            report.kept.push(note.clone());
+            continue;
+        }
         let still_listed = !listed.complete || !named_in(&listed, note).is_empty();
         if still_listed {
             report.held_back.push(note.clone());
@@ -5451,10 +5654,12 @@ fn undo_checked(
         }
     }
     // The notes that stay, read again now that the others went: a copy one of them shows stays.
-    let shows = matches!(record.kind, Kind::Notes | Kind::Copies)
-        .then(|| KeptNotes::of(record, &report.removed_notes));
     for picture in &plan.pictures {
-        if shows.as_ref().is_some_and(|s| s.show(picture)) {
+        if matches!(record.kind, Kind::Notes | Kind::Copies)
+            && shows
+                .get_or_insert_with(|| KeptNotes::of(record, &report.removed_notes))
+                .show(picture)
+        {
             report.shown.push(picture.clone());
             report.kept.push(picture.clone());
             continue;
@@ -5801,6 +6006,7 @@ struct UndoWork<'a> {
     remaining: Record,
     revision: String,
     verified: bool,
+    uncertain: bool,
 }
 
 impl<'a> UndoWork<'a> {
@@ -5821,18 +6027,15 @@ impl<'a> UndoWork<'a> {
             remaining,
             revision,
             verified,
+            uncertain: false,
         }
     }
 
     fn begin(&self, report: &mut UndoReport) -> bool {
-        let intent = self.path.with_extension("undo-intent");
-        match self.writes.create_new(
-            &intent,
-            b"Undo started. Check the library and run record before clearing this intent.\n",
-        ) {
-            Ok(()) => {}
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-                report.refusal = Some(UNCERTAIN_UNDO.to_string());
+        match self.writes.record_text(self.path) {
+            Ok(text) if text == self.revision => {}
+            Ok(_) => {
+                report.mark_error = Some(record_changed().to_string());
                 return false;
             }
             Err(e) => {
@@ -5840,14 +6043,28 @@ impl<'a> UndoWork<'a> {
                 return false;
             }
         }
-        if !self
-            .writes
-            .record_text(self.path)
-            .is_ok_and(|text| text == self.revision)
+        // Each true -> false claim adds a byte. Successful steps shrink or keep the size of
+        // every other field, including the fixed-length digests and the final "undone" state.
+        let growth = u64::from(self.remaining.group.created)
+            + self.remaining.notes.iter().filter(|n| n.created).count() as u64
+            + self.remaining.pictures.iter().filter(|p| p.created).count() as u64;
+        if self.remaining.to_json(self.library).len() as u64 + seal::SIGNATURE + growth > RECORD_MAX
         {
-            report.mark_error = Some("The run record changed before undo could start.".to_string());
-            // No operation has started. A failed cleanup still blocks the next attempt.
-            let _ = self.writes.remove_file(&intent, None);
+            report.refusal = Some("The run record has no room for undo checkpoints.".into());
+            return false;
+        }
+        let intent = self.path.with_extension("undo-intent");
+        if let Err(e) = self.writes.create_new(
+            &intent,
+            b"Undo started. Check the library and run record before clearing this intent.
+",
+        ) {
+            report.recovery = undo_recovery(self.path);
+            if e.kind() == io::ErrorKind::AlreadyExists {
+                report.refusal = Some(UNCERTAIN_UNDO.to_string());
+            } else {
+                report.mark_error = Some(e.to_string());
+            }
             return false;
         }
         true
@@ -5855,13 +6072,19 @@ impl<'a> UndoWork<'a> {
 
     /// Save the spent claims. On failure the intent remains in place.
     fn save(&mut self, report: &mut UndoReport, consume: impl FnOnce(&mut Record)) -> bool {
+        self.uncertain = true;
         consume(&mut self.remaining);
+        self.checkpoint(report)
+    }
+
+    fn checkpoint(&mut self, report: &mut UndoReport) -> bool {
         match self
             .writes
             .checkpoint(&self.remaining, self.path, self.library, &self.revision)
         {
             Ok(revision) => {
                 self.revision = revision;
+                self.uncertain = false;
                 true
             }
             Err(e) => {
@@ -5915,6 +6138,7 @@ impl<'a> UndoWork<'a> {
         let matched_after = expected_after
             .filter(|expected| library_text_of(file).is_some_and(|text| text == *expected));
         if self.verified && matched_after.is_none() {
+            self.uncertain = true;
             report.mark_error = Some(
                 "The group changed during its verified unlink. Reconcile the undo before retrying."
                     .into(),
@@ -5993,15 +6217,17 @@ impl<'a> UndoWork<'a> {
             if report.failures.is_empty() && report.bin_failures.is_empty() {
                 self.remaining.state = State::Undone;
             }
-            report.marked = self.save(&mut report, |_| {});
+            report.marked = self.checkpoint(&mut report);
         }
-        if report.mark_error.is_none()
+        if !self.uncertain
             && let Err(e) = self
                 .writes
                 .remove_file(&self.path.with_extension("undo-intent"), None)
+            && e.kind() != io::ErrorKind::NotFound
         {
-            report.mark_error = Some(e.to_string());
+            report.mark_error.get_or_insert_with(|| e.to_string());
         }
+        report.recovery = undo_recovery(self.path);
         report.plan = Some(plan);
         report
     }
@@ -6165,10 +6391,16 @@ fn put_back(
                     return;
                 }
             }
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+            Err(e)
+                if e.kind() == io::ErrorKind::AlreadyExists
+                    || r.path
+                        .symlink_metadata()
+                        .is_err_and(|e| e.kind() == io::ErrorKind::NotFound) =>
+            {
                 report.failures.push(Failure::new(&r.path, e.to_string()));
             }
             Err(e) => {
+                work.uncertain = true;
                 report.mark_error = Some(format!(
                     "Restoring {} may have left a partial file: {e}",
                     r.path.display()
@@ -6214,6 +6446,10 @@ fn put_back(
         .restore_kept
         .extend(plan.put_back_kept.iter().cloned());
     report.kept.extend(plan.put_back_kept.iter().cloned());
+}
+
+fn primary_picture(record: &Record, path: &Path) -> bool {
+    record.kind == Kind::Copies && has_extension(path, &PICTURE_EXTENSIONS)
 }
 
 /// The notes of a [`Kind::Notes`] run that stay on disk after undo: every note the record names
@@ -6325,6 +6561,8 @@ fn only_heading_and_home(path: &Path) -> bool {
 /// What Finish did: the links it added, and the record it closed.
 #[derive(Clone, Debug, Default)]
 pub struct FinishReport {
+    /// Undo needs reconciliation before Finish can change this run.
+    pub recovery: Option<UndoRecovery>,
     pub added: usize,
     /// Notes the library file lists already: nothing to add for them.
     pub present: usize,
@@ -6345,6 +6583,20 @@ pub struct FinishReport {
 /// link put there since (review finding C7).
 pub fn finish(path: &Path, record: &Record, library: &Path, gate: &mut dyn Gate) -> FinishReport {
     let mut report = FinishReport::default();
+    let base = record_library(library);
+    let library = base.as_ref();
+    let lock = match RunLock::acquire(path) {
+        Ok(lock) => lock,
+        Err(e) => {
+            report.error = Some(e.to_string());
+            return report;
+        }
+    };
+    if let Some(recovery) = undo_recovery(path) {
+        report.recovery = Some(recovery);
+        report.error = Some(UNCERTAIN_UNDO.to_string());
+        return report;
+    }
     if !record.state.live() {
         report.error = Some("This run is undone already.".to_string());
         return report;
@@ -6374,6 +6626,14 @@ pub fn finish(path: &Path, record: &Record, library: &Path, gate: &mut dyn Gate)
         report.error = Some(why);
         return report;
     }
+    let expected = match record_revision(path, record, library, &lock) {
+        Ok(expected) => expected,
+        Err(e) => {
+            report.error = Some(e.to_string());
+            return report;
+        }
+    };
+    let writes = seal::Writes::of(record, library, pinned);
     let present = read_regular(&record.group.file, library::MAX_FILE_BYTES as u64, true)
         .map(|b| library::parse(&crate::files::decode(&b).0, library));
     let mut links: Vec<Link> = Vec::new();
@@ -6406,6 +6666,10 @@ pub fn finish(path: &Path, record: &Record, library: &Path, gate: &mut dyn Gate)
             line: note.line.clone(),
         });
     }
+    if !writes.record_text(path).is_ok_and(|text| text == expected) {
+        report.error = Some(record_changed().to_string());
+        return report;
+    }
     let mut closed = record.clone();
     if !links.is_empty() {
         match add_reading(gate, &record.group.file, &links) {
@@ -6430,8 +6694,8 @@ pub fn finish(path: &Path, record: &Record, library: &Path, gate: &mut dyn Gate)
     } else {
         State::LinksPending
     };
-    match seal::Writes::of(record, library, pinned).close(&closed, path, library) {
-        Ok(()) => report.state = Some(closed.state),
+    match writes.checkpoint(&closed, path, library, &expected) {
+        Ok(_) => report.state = Some(closed.state),
         Err(e) => report.error = Some(e.to_string()),
     }
     report
@@ -8986,6 +9250,7 @@ mod tests {
         .expect("the write");
         assert_eq!(load(&path, &library).map(|r| r.state), Some(State::Writing));
         // Every state the record can be closed with reads back.
+        let lock = RunLock::for_write(&path).unwrap();
         for state in [
             State::Writing,
             State::LinksPending,
@@ -8996,7 +9261,9 @@ mod tests {
         ] {
             let mut closed = record.clone();
             closed.state = state;
-            closed.close(&path, &library).expect("written");
+            closed
+                .close_locked(&path, &library, &lock)
+                .expect("written");
             assert_eq!(
                 load(&path, &library).map(|r| r.state),
                 Some(state),
@@ -9004,7 +9271,10 @@ mod tests {
                 std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0)
             );
         }
-        record.close(&path, &library).expect("written");
+        record
+            .close_locked(&path, &library, &lock)
+            .expect("written");
+        drop(lock);
         // And the probe's way: an undo that cannot write the file leaves "undo pending", which
         // is read back and undone again once it can.
         let set_readonly = |on: bool| {

@@ -1758,6 +1758,7 @@ struct Job {
 
 /// The record while it is written: the file is written again as the run goes.
 struct Journal {
+    lock: runs::RunLock,
     record: Record,
     path: PathBuf,
     library: PathBuf,
@@ -1765,7 +1766,9 @@ struct Journal {
 
 impl Journal {
     fn flush(&self) {
-        let _ = self.record.close(&self.path, &self.library);
+        let _ = self
+            .record
+            .close_locked(&self.path, &self.library, &self.lock);
     }
 
     fn moved(&mut self) -> &mut Moved {
@@ -1779,7 +1782,7 @@ impl Journal {
     }
 
     fn note(&self, line: &str) {
-        self.record.note_done(&self.path, line);
+        self.record.note_done_locked(&self.path, line, &self.lock);
     }
 }
 
@@ -2636,16 +2639,17 @@ pub fn write_at(
         copied: Vec::new(),
         removed: Vec::new(),
     };
-    let record_path = match record.create(&req.library) {
-        Ok(path) => path,
+    let (record_path, lock) = match record.create_locked(&req.library) {
+        Ok(created) => created,
         Err(e) => {
             report.start_error = Some(format!("The run could not start: {e}"));
             return report;
         }
     };
     report.record_path = Some(record_path.clone());
-    record.note_done(&record_path, "started");
+    record.note_done_locked(&record_path, "started", &lock);
     let mut journal = Journal {
+        lock,
         record,
         path: record_path,
         library: req.library.clone(),
@@ -2686,10 +2690,10 @@ pub fn write_at(
     } else {
         State::Done
     };
-    match record.close(&journal.path, &req.library) {
+    match record.close_locked(&journal.path, &req.library, &journal.lock) {
         Ok(()) => {
             report.closed = true;
-            record.note_done(&journal.path, record.state.as_str());
+            record.note_done_locked(&journal.path, record.state.as_str(), &journal.lock);
         }
         Err(e) => report.close_error = Some(e.to_string()),
     }
@@ -3182,6 +3186,15 @@ pub fn undo(
         prefer: m.changes.iter().map(|c| c.edit.clone()).collect(),
         removable: &removable,
     };
+    let lock = match runs::RunLock::for_write(path)
+        .and_then(|lock| runs::record_revision(path, record, library, &lock).map(|_| lock))
+    {
+        Ok(lock) => lock,
+        Err(e) => {
+            report.start_error = Some(e.to_string());
+            return report;
+        }
+    };
     if let Err(why) = undo_preflight(&rows, &setup, gate) {
         report.start_error = Some(why);
         return report;
@@ -3193,7 +3206,7 @@ pub fn undo(
     } else {
         State::Undone
     };
-    match marked.close(path, library) {
+    match marked.close_locked(path, library, &lock) {
         Ok(()) => report.closed = true,
         Err(e) => report.close_error = Some(e.to_string()),
     }

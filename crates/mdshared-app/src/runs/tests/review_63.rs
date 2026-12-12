@@ -369,7 +369,7 @@ fn approved_undo_refuses_a_record_replaced_after_planning() {
     let (p, lib, mut replacement) = (path.clone(), m.library.clone(), record.clone());
     replacement.instruction.push_str(" changed");
     seal::AFTER_PLAN.with(|hook| {
-        *hook.borrow_mut() = Some(Box::new(move || replacement.close(&p, &lib).unwrap()));
+        *hook.borrow_mut() = Some(Box::new(move || write_file(&p, &replacement.to_json(&lib))));
     });
     let mut gate = TestGate::new();
     let mut bin = TestBin::new(&m.dir);
@@ -388,6 +388,9 @@ struct ChangingGate {
 
 impl Gate for ChangingGate {
     fn add_links(&mut self, file: &Path, links: &[Link]) -> Result<(), String> {
+        if let Some(before) = self.before.take() {
+            before();
+        }
         self.inner.add_links(file, links)
     }
 
@@ -486,7 +489,7 @@ fn an_older_pending_record_cannot_revive_links_already_spent() {
     let checkpoint = load(&path, &m.library).unwrap();
     assert_eq!(checkpoint.state, State::UndoPending);
     older.state = State::UndoPending;
-    older.close(&path, &m.library).unwrap();
+    write_file(&path, &older.to_json(&m.library));
     write_file(&m.inbox, &owner);
 
     let retry = undo(&path, &checkpoint, &m.library, &mut gate);
@@ -534,7 +537,7 @@ fn a_checkpoint_refuses_to_overwrite_a_record_changed_inside_the_gate() {
         inner: TestGate::new(),
         before: None,
         after: Some(Box::new(move || {
-            replacement.close(&record_path, &library).unwrap()
+            write_file(&record_path, &replacement.to_json(&library))
         })),
     };
     let report = undo(&path, &record, &m.library, &mut gate);
@@ -663,4 +666,198 @@ fn an_oversize_checkpoint_leaves_the_readable_record_in_place() {
         .unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::FileTooLarge);
     assert_eq!(read(&path), previous);
+}
+
+#[test]
+fn pruning_keeps_an_old_run_and_its_log_until_the_intent_is_cleared() {
+    let m = Making::new();
+    let (path, mut record) = m.start();
+    record.note_done(&path, "started");
+    let marker = path.with_extension("undo-intent");
+    let log = path.with_extension("done");
+    write_file(&marker, "Needs reconciliation");
+    let now = record.started_secs + (KEEP_DAYS + 1) * 86_400;
+    for n in 0..KEEP_RUNS {
+        record.started_secs = now - n as u64;
+        record.started = utc(record.started_secs);
+        record.create(&m.library).unwrap();
+    }
+    prune(&m.library, now);
+    assert!(path.is_file() && log.is_file() && marker.is_file());
+    std::fs::remove_file(marker).unwrap();
+    prune(&m.library, now);
+    assert!(!path.exists() && !log.exists());
+}
+
+fn awaiting_finish(m: &Making) -> (PathBuf, Record) {
+    let req = plan(
+        &m.library,
+        &m.source.path,
+        &[(
+            "One",
+            "# One
+",
+            &[],
+        )],
+    );
+    let mut gate = TestGate::new();
+    gate.refusals.push(req.group.file.clone());
+    let secs = 1_795_000_000;
+    let path = write_at(&req, &mut gate, secs, &utc(secs))
+        .record_path
+        .unwrap();
+    let record = load(&path, &m.library).unwrap();
+    assert_eq!(record.state, State::LinksPending);
+    (path, record)
+}
+
+#[test]
+fn finish_refuses_while_an_undo_intent_exists() {
+    let m = Making::new();
+    let (path, record) = awaiting_finish(&m);
+    let marker = path.with_extension("undo-intent");
+    write_file(&marker, "Needs reconciliation");
+    let before = read(&record.group.file);
+    let stopped = finish(&path, &record, &m.library, &mut TestGate::new());
+    assert_eq!(stopped.added, 0, "{stopped:?}");
+    assert_eq!(stopped.recovery, Some(UndoRecovery { marker }));
+    assert_eq!(read(&record.group.file), before);
+    assert_eq!(load(&path, &m.library).unwrap(), record);
+}
+
+#[test]
+fn finish_refuses_a_stale_record_before_adding_links() {
+    let m = Making::new();
+    let (path, record) = awaiting_finish(&m);
+    let mut current = record.clone();
+    current.instruction = "Updated by another writer".into();
+    current.close(&path, &m.library).unwrap();
+    let before = read(&record.group.file);
+    let stopped = finish(&path, &record, &m.library, &mut TestGate::new());
+    assert_eq!(stopped.added, 0, "{stopped:?}");
+    assert_eq!(read(&record.group.file), before);
+    assert_eq!(load(&path, &m.library).unwrap(), current);
+}
+
+#[test]
+fn finish_holds_the_run_lock_through_the_gate() {
+    let m = Making::new();
+    let (path, record) = awaiting_finish(&m);
+    let (p, library, mut replacement) = (path.clone(), m.library.clone(), record.clone());
+    replacement.instruction.push_str(" changed");
+    let mut gate = ChangingGate {
+        inner: TestGate::new(),
+        before: Some(Box::new(move || {
+            assert!(replacement.close(&p, &library).is_err())
+        })),
+        after: None,
+    };
+    let done = finish(&path, &record, &m.library, &mut gate);
+    assert_eq!(done.added, 1, "{done:?}");
+    assert_eq!(done.state, Some(State::Done));
+}
+
+#[test]
+fn undo_reports_the_marker_that_needs_reconciliation() {
+    let m = Making::new();
+    let path = m.complete();
+    let marker = path.with_extension("undo-intent");
+    write_file(&marker, "Needs reconciliation");
+    assert_eq!(m.undo(&path).recovery, Some(UndoRecovery { marker }));
+}
+
+#[test]
+fn a_definite_no_effect_failure_does_not_leave_an_intent() {
+    let m = Making::new();
+    let file = &m.inbox;
+    let link = Link {
+        path: m.source.path.clone(),
+        title: "New listing".into(),
+        sections: vec![],
+        line: library::link_line("New listing", &m.source.path),
+    };
+    let before = "# Inbox
+";
+    let after = with_links_added(before, std::slice::from_ref(&link));
+    write_file(file, &after);
+    let group = Group {
+        name: "Inbox".into(),
+        file: file.clone(),
+        created: false,
+        home: PathBuf::new(),
+    };
+    let (path, record) = links_record(&m.library, "", group, &[link], before).unwrap();
+    let mut gate = TestGate::new();
+    gate.refusals.push(file.clone());
+    let refused = crate::settings::refused::writes_to(&path);
+    let failed = undo(&path, &record, &m.library, &mut gate);
+    assert_eq!(failed.removed_links, 0, "{failed:?}");
+    assert!(failed.mark_error.is_some(), "{failed:?}");
+    assert_eq!(read(file), after);
+    assert!(!path.with_extension("undo-intent").exists());
+    assert!(failed.recovery.is_none(), "{failed:?}");
+    drop(refused);
+    assert_eq!(m.undo(&path).removed_links, 1);
+}
+
+#[test]
+fn forward_parts_uses_the_same_library_root_to_create_save_and_list() {
+    let m = Making::new();
+    let alias = m.library.join("..").join("library");
+    let (path, mut record) = start_parts(
+        &alias,
+        "By topic.",
+        None,
+        &m.source,
+        std::slice::from_ref(&m.dest),
+    )
+    .unwrap();
+    assert_eq!(load(&path, &alias), Some(record.clone()));
+    write_file(&m.dest.file.path, &m.dest.file.after);
+    record
+        .save_parts_outcome(&path, &alias, &m.source.after, &[])
+        .unwrap();
+    let (listed, unread) = list_all(&alias);
+    assert!(unread.is_empty());
+    assert_eq!(listed[0].library, m.library);
+    assert_eq!(listed[0].path, path);
+    assert_eq!(listed[0].record, record);
+
+    let new_note = &m.new[0];
+    let (path, mut record) = start_parts_new(
+        &alias,
+        "By topic.",
+        None,
+        &m.source,
+        &[],
+        std::slice::from_ref(new_note),
+        Some(&m.inbox),
+    )
+    .unwrap();
+    write_file(&new_note.path, &new_note.text);
+    record
+        .mark_note_made(&path, &alias, &new_note.path)
+        .unwrap();
+    assert_eq!(
+        record
+            .link_made_notes(&path, &alias, &mut TestGate::new())
+            .unwrap(),
+        [new_note.path.clone()]
+    );
+    assert_eq!(load(&path, &alias), Some(record));
+}
+
+#[test]
+fn undo_refuses_a_record_that_cannot_fit_its_checkpoints_before_restoring() {
+    let m = Making::new();
+    let path = m.complete();
+    let mut record = load(&path, &m.library).unwrap();
+    let space = (RECORD_MAX - seal::SIGNATURE) as usize - record.to_json(&m.library).len();
+    record.instruction.push_str(&"X".repeat(space));
+    record.close(&path, &m.library).unwrap();
+    let report = m.undo(&path);
+    assert!(report.refusal.is_some(), "{report:?}");
+    assert!(report.recovery.is_none(), "{report:?}");
+    assert_eq!(read(&m.source.path), m.source.after);
+    assert!(m.new.iter().all(|note| note.path.is_file()));
 }

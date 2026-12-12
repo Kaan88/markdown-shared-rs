@@ -871,3 +871,70 @@ fn an_unreadable_restored_markdown_keeps_move_copies_on_retry() {
     let retry = undo(&r.record_path, &pending, &r.library, &mut gate);
     assert!(r.copy.is_file(), "{retry:?}");
 }
+
+#[test]
+fn a_primary_picture_stays_when_an_edited_copy_shows_it() {
+    let (r, record) = run_with_primary_picture();
+    write_file(
+        &r.copy,
+        "# Trip
+
+The edited note still shows ![Beach](img/beach.png).
+",
+    );
+    let plan = prepare(&record, &r.library);
+    assert!(plan.shown.contains(&r.picture), "{plan:?}");
+    let report = undo(&r.record_path, &record, &r.library, &mut TestGate::new());
+    assert!(r.picture.is_file(), "{report:?}");
+}
+
+#[test]
+fn a_primary_picture_stays_when_the_bin_refuses_the_copy_that_shows_it() {
+    let (r, record) = run_with_primary_picture();
+    struct KeepNote(PathBuf);
+    impl Bin for KeepNote {
+        fn recycle(&mut self, path: &Path) -> Result<(), String> {
+            if same_path(&self.0, path) {
+                return Err("The note is in use.".into());
+            }
+            std::fs::remove_file(path).map_err(|e| e.to_string())
+        }
+        fn recoverable(&self) -> bool {
+            true
+        }
+    }
+    let plan = prepare(&record, &r.library);
+    assert!(plan.notes.contains(&r.picture));
+    let report = undo_with(
+        &r.record_path,
+        &record,
+        &r.library,
+        &mut TestGate::new(),
+        &mut KeepNote(r.copy.clone()),
+    );
+    assert!(report.shown.contains(&r.picture), "{report:?}");
+    assert!(r.copy.is_file() && r.picture.is_file());
+}
+
+fn run_with_primary_picture() -> (Run1, Record) {
+    let r = run("copies-primary-picture");
+    // Use the same record layout as copy_in when an image is itself one of the selected files.
+    let mut record = r.record.clone();
+    let picture = record.pictures.pop().unwrap();
+    record.copied.push(picture.clone());
+    record.notes.insert(
+        0,
+        NoteRec {
+            path: picture.path,
+            created: picture.created,
+            sha256: picture.sha256,
+            ranges: vec![],
+            heading_shift: 0,
+            title_added: false,
+            sections: vec![],
+            line: String::new(),
+        },
+    );
+    record.close(&r.record_path, &r.library).unwrap();
+    (r, record)
+}

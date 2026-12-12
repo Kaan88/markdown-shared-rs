@@ -261,6 +261,7 @@ impl Record {
         if self.originals.first().is_none_or(|s| !s.written.is_empty()) {
             return refuse("The run's notes are made before its outcome is saved.");
         }
+        let lock = super::RunLock::for_write(path)?;
         if load(path, library).as_ref() != Some(&*self) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -288,7 +289,7 @@ impl Record {
         if let Some(rec) = saved.notes.get_mut(at) {
             rec.created = true;
         }
-        saved.close(path, library)?;
+        saved.close_locked(path, library, &lock)?;
         *self = saved;
         Ok(())
     }
@@ -316,9 +317,9 @@ impl Record {
     /// writing record of [`start_parts_new`] whose outcome is not saved and the record on disk
     /// is this one.
     ///
-    /// The record never claims a line the gate did not add (review of toolkit #369, finding
-    /// 4): before the gate is asked, the record is written without these notes' lines, and
-    /// they come back into it only after the gate added them. A record that cannot be written
+    /// Before the gate is asked, the record is written without these notes' lines. After a
+    /// successful add, the lines and any available group receipt are saved. Approved undo
+    /// checks that receipt before treating a line as the run's own. A record that cannot be written
     /// is the error, as the system gave it: before the gate, the gate is not asked and nothing
     /// is added; after it, the lines are in the library file and the record does not claim
     /// them, so undo leaves them, and the notes they list. Either way the application stops
@@ -329,6 +330,8 @@ impl Record {
         library: &Path,
         gate: &mut dyn Gate,
     ) -> io::Result<Vec<PathBuf>> {
+        let base = super::record_library(library);
+        let library = base.as_ref();
         if self.kind != Kind::Parts
             || self.version != RECORD_VERSION_NEW_NOTES
             || self.state != State::Writing
@@ -338,6 +341,7 @@ impl Record {
                 "This is not the writing record of a run that makes notes.".to_string(),
             ));
         }
+        let lock = super::RunLock::for_write(path)?;
         if load(path, library).as_ref() != Some(&*self) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -414,7 +418,7 @@ impl Record {
         {
             note.line.clear();
         }
-        unclaimed.close(path, library)?;
+        unclaimed.close_locked(path, library, &lock)?;
         let claimed = std::mem::replace(self, unclaimed);
         // The text the add started from, as the gate says it, or as read just before when that
         // cannot be mistaken (review of toolkit #369, finding 8).
@@ -441,7 +445,7 @@ impl Record {
             }
         }
         saved.keep_added(&file, before, &links, library);
-        saved.close(path, library)?;
+        saved.close_locked(path, library, &lock)?;
         *self = saved;
         Ok(notes)
     }

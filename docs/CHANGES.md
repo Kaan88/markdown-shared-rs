@@ -125,6 +125,14 @@ Not `#[deprecated]` but superseded (old entry points kept): the updater's unguar
 
 ### 2026-12-12
 
+- **mdshared-app**. **[behaviour change: run recovery]** Undo, Finish, pruning and other
+  toolkit run writers share a per-run lock. An unresolved undo intent blocks writes
+  and pruning. Undo clears it when failure leaves no uncheckpointed changes, and
+  refuses before starting if its checkpoints would exceed the record size limit.
+  Parts creation and history use the same library base through an alias. Undo keeps
+  primary image copies shown by Markdown copies that stay. **[opt-in: undo recovery]**
+  Applications can show the intent path from `UndoReport::recovery` or
+  `FinishReport::recovery`. [Details](features/parts-new-notes.md#the-review-of-mdedit-63-2026-12-12).
 - **mdshared-app**: Approved undo uses the new `Gate::remove_links_verified` hook and the
   `with_removals_verified` helper to check the add receipt against the text the gate
   actually reads. The default gate implementation refuses verified unlinking. Approved
