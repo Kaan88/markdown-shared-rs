@@ -422,6 +422,7 @@ impl<'a, 'b> Pager<'a, 'b> {
                     block,
                     at: image.doc,
                     id: (!image.reserved).then_some(image.id),
+                    link: enclosing_link(self.doc, image.span_parent),
                 });
             }
             self.floats.push(Float {
@@ -454,14 +455,4 @@ impl<'a, 'b> Pager<'a, 'b> {
     pub(super) fn bounds_floats(&self, parent: u32) -> bool {
         !matches!(self.doc.blocks[parent as usize].kind, BlockKind::Div { .. })
     }
-}
-
-/// The link a floated image sits in, if any: the nearest `Link` span around the image's own
-/// in leaf block `block`.
-pub(super) fn link_of_image(doc: &Document, block: u32, at: u32) -> Option<u32> {
-    let range = doc.blocks.get(block as usize)?.spans.usize();
-    let image = range
-        .into_iter()
-        .find(|&i| doc.spans[i].start == at && matches!(doc.spans[i].kind, SpanKind::Image(_)))?;
-    enclosing_link(doc, doc.spans[image].parent)
 }

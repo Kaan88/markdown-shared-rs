@@ -8,7 +8,10 @@
 //!   of the file.
 //! - [`put_note`]: one note written into a library file, checked to read back, written whole.
 
-use super::{Library, TEMPLATE, add_note_in_group, parse, title_of, tree};
+use super::{
+    Library, MAX_FILE_BYTES, ReadTextError, TEMPLATE, add_note_in_group, parse, read_text_bounded,
+    title_of, tree,
+};
 use crate::{files, paths, settings};
 use std::path::{Path, PathBuf};
 
@@ -119,9 +122,14 @@ pub fn listed_as(library: &Library, note: &Path) -> Option<String> {
 /// notes when it is empty), making the file from [`TEMPLATE`] when it is not there. A note
 /// inside the library folder `dir` is linked relative to it. The new text is written only when
 /// it reads back as the notes there were plus this one at its place, and in one atomic write
-/// ([`files::replace`]). A file that is not UTF-8 text is refused rather than written back
+/// ([`files::replace`]; a file that was not there is made with [`files::create_new`], which
+/// never writes over one another program made meanwhile: that is [`PutError::Changed`] too).
+/// A file that is not UTF-8 text is refused rather than written back
 /// changed ([`PutError::NotUtf8`]); one that begins with a UTF-8 byte order mark keeps it; one
-/// that changed on disk since it was read is not written over ([`PutError::Changed`]). Whether
+/// that changed on disk since it was read is not written over ([`PutError::Changed`]). The
+/// file is read at most [`MAX_FILE_BYTES`] far ([`read_text_bounded`]): a larger one is not
+/// read or written, and a note that would make the file larger than that is not written
+/// either, both [`PutError::Io`] with words that say so. Whether
 /// the file is open with changes not saved is the caller's to ask first. Gives the title the
 /// note was listed under.
 pub fn put_note(
@@ -136,17 +144,11 @@ pub fn put_note(
         std::fs::create_dir_all(parent).map_err(io)?;
     }
     let stamp = files::stamp(file);
-    let (text, bom) = match std::fs::read(file) {
-        Ok(bytes) => {
-            let utf16 = files::utf16_marked(&bytes);
-            let (text, invalid) = files::decode(&bytes);
-            if utf16 || invalid {
-                return Err(PutError::NotUtf8);
-            }
-            (text.into_owned(), bytes.starts_with(&[0xEF, 0xBB, 0xBF]))
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (TEMPLATE.to_string(), false),
-        Err(e) => return Err(io(e)),
+    let (text, bom, new_file) = match read_text_bounded(file) {
+        Ok((text, bom)) => (text, bom, false),
+        Err(ReadTextError::NotFound) => (TEMPLATE.to_string(), false, true),
+        Err(ReadTextError::NotUtf8) => return Err(PutError::NotUtf8),
+        Err(e) => return Err(PutError::Io(e.to_string())),
     };
     let base = file.parent().map(Path::to_path_buf).unwrap_or_default();
     let new = add_note_in_group(&text, section, &title, &tree::link_path(&base, note));
@@ -160,16 +162,35 @@ pub fn put_note(
     if !added {
         return Err(PutError::WouldNotReadBack);
     }
-    #[cfg(test)]
-    tests::meanwhile();
-    if files::stamp(file) != stamp {
-        return Err(PutError::Changed);
-    }
     let mut bytes = Vec::with_capacity(new.len() + 3);
     if bom {
         bytes.extend_from_slice(&[0xEF, 0xBB, 0xBF]);
     }
     bytes.extend_from_slice(new.as_bytes());
+    // A file larger than the library reads would be listed empty from then on, and no writer
+    // here would take it again: the note that would make it so is not written.
+    if bytes.len() > MAX_FILE_BYTES {
+        return Err(PutError::Io(format!(
+            "the file would be larger than a library file can be ({} KB) with this note in it",
+            MAX_FILE_BYTES / 1024
+        )));
+    }
+    #[cfg(test)]
+    tests::meanwhile();
+    if files::stamp(file) != stamp {
+        return Err(PutError::Changed);
+    }
+    #[cfg(test)]
+    tests::meanwhile();
+    if new_file || stamp == files::FileStamp::Missing {
+        // There was no file when it was looked at: it is made new and never written over one
+        // that another program made since, even after the look just above.
+        return match files::create_new(file, &bytes) {
+            Ok(()) => Ok(title),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(PutError::Changed),
+            Err(e) => Err(io(e)),
+        };
+    }
     files::replace(file, &bytes).map_err(io)?;
     Ok(title)
 }
@@ -194,6 +215,8 @@ mod tests {
         static MEANWHILE: RefCell<Meanwhile> = const { RefCell::new(None) };
     }
 
+    /// Called twice by [`put_note`]: before the file is looked at again, and after that look,
+    /// just before the write. A test sets what the call it means does.
     pub(super) fn meanwhile() {
         if let Some(f) = MEANWHILE.with(|m| m.borrow_mut().take()) {
             f();
@@ -229,6 +252,65 @@ mod tests {
         // Left alone, the same call writes.
         assert!(put_note(&file, &[], &note, &lib).is_ok());
         assert!(std::fs::read_to_string(&file).unwrap().contains("[N]"));
+    }
+
+    /// Release review, finding 2: a file another program makes after the last look, where
+    /// there was none, is not written over: the new file is made, never replaced.
+    #[test]
+    fn a_file_made_after_the_last_look_where_there_was_none_is_not_written_over() {
+        let s = scratch("made-late");
+        let lib = s.join("library");
+        std::fs::create_dir_all(&lib).unwrap();
+        let note = s.join("N.md");
+        std::fs::write(&note, "# N\n").unwrap();
+        let file = lib.join("New.md");
+        let theirs = "# New\n\n- [Theirs](theirs.md)\n";
+        let made = file.clone();
+        // The first call (before the look) does nothing; the second makes the file.
+        MEANWHILE.with(|m| {
+            *m.borrow_mut() = Some(Box::new(move || {
+                MEANWHILE.with(|m| {
+                    *m.borrow_mut() =
+                        Some(Box::new(move || std::fs::write(&made, theirs).unwrap()));
+                });
+            }));
+        });
+        assert_eq!(put_note(&file, &[], &note, &lib), Err(PutError::Changed));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), theirs);
+    }
+
+    /// Release review, finding 1: a library file larger than the library reads is not read
+    /// and not written; one a note would push past the limit is left as it is.
+    #[test]
+    fn a_file_over_the_limit_or_one_the_note_would_push_over_it_is_left_as_it_is() {
+        let s = scratch("large");
+        let lib = s.join("library");
+        std::fs::create_dir_all(&lib).unwrap();
+        let note = s.join("N.md");
+        std::fs::write(&note, "# N\n").unwrap();
+        let file = lib.join("Personal.md");
+        let line = "- [A](a.md)\n";
+        let over = line.repeat(MAX_FILE_BYTES / line.len() + 1);
+        assert!(over.len() > MAX_FILE_BYTES);
+        std::fs::write(&file, &over).unwrap();
+        let e = put_note(&file, &[], &note, &lib).unwrap_err();
+        assert!(
+            matches!(&e, PutError::Io(why) if *why == ReadTextError::TooLarge.to_string()),
+            "{e:?}"
+        );
+        assert_eq!(std::fs::read_to_string(&file).unwrap().len(), over.len());
+
+        // Just under the limit: it is read, and the note would push it over.
+        let head = "# Personal\n\n";
+        let full = format!("{head}{}\n", "x".repeat(MAX_FILE_BYTES - head.len() - 1));
+        assert_eq!(full.len(), MAX_FILE_BYTES);
+        std::fs::write(&file, &full).unwrap();
+        let e = put_note(&file, &[], &note, &lib).unwrap_err();
+        assert!(
+            matches!(&e, PutError::Io(why) if why.contains("would be larger")),
+            "{e:?}"
+        );
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), full);
     }
 
     #[test]

@@ -590,6 +590,41 @@ fn hits_and_selections_follow_the_narrowed_lines() {
     }
 }
 
+/// Two floated pictures written one after the other, each in a link of its own: a point on
+/// each gives that picture's link, not the first one's (release review, finding 4).
+#[test]
+fn adjacent_floated_pictures_each_keep_their_own_link() {
+    let options = options(780.0, 1.0);
+    let doc = mdshared_md_core::parse(&format!(
+        "<a href=\"https://example.com/one\"><img src=\"assets/tall.png\" width=\"100\" align=\"left\"></a>\
+         <a href=\"https://example.com/two\"><img src=\"assets/tall.png\" width=\"100\" align=\"right\"></a>\
+         <img src=\"assets/tall.png\" width=\"100\" align=\"left\">\n\n{}\n",
+        WORDS.repeat(12)
+    ));
+    for lazy in [false, true] {
+        let mut renderer = DocumentRenderer::new();
+        if lazy {
+            renderer.layout(&doc, &options);
+        } else {
+            renderer.layout_exact(&doc, &options);
+        }
+        // The first is at the left edge (40..140), the second at the right (640..740), and
+        // the third, in no link, below the first (140 tall each).
+        let mut dest = |x: f32, y: f32| {
+            let hit = renderer.hit_test(&doc, &options, x, y).unwrap();
+            assert!(!hit.on_text && hit.image.is_some(), "{x}, {y}: {hit:?}");
+            hit.link
+                .map(|link| doc.str(doc.links[link as usize].dest).to_string())
+        };
+        assert_eq!(dest(90.0, 60.0).as_deref(), Some("https://example.com/one"));
+        assert_eq!(
+            dest(690.0, 60.0).as_deref(),
+            Some("https://example.com/two")
+        );
+        assert_eq!(dest(90.0, 230.0), None, "the picture in no link has none");
+    }
+}
+
 /// Floats that open while others are still open, floats inside containers and a `<details>`,
 /// measured in a scrambled order (jumps, hit tests, selections and refinement slices mixed):
 /// the layout ends where the eager one does, and every frame shows the page's rows.

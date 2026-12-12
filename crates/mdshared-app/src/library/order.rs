@@ -155,8 +155,52 @@ impl Order {
     /// module writes, is not a file or cannot be read belongs to someone else or cannot be
     /// checked: it is left as it is and the error says so, in words an app can show (review of
     /// mdedit #53, F17). [`Order::read`] still reads such a file as the default order.
+    ///
+    /// The file is written whole from this value, whatever it holds now: a sort or a group
+    /// order another app wrote since this value was read is written over. An app that shares
+    /// the library folder with another writes with [`Order::write_merged`] instead.
     pub fn write(&self, dir: &Path) -> io::Result<()> {
         super::own::update(dir, &OWN, |_| Ok(self.to_text()))
+    }
+
+    /// Writes to [`FILE`] only what this value changes from `read`, the order as the caller
+    /// last read or wrote it, onto the file as it is at the moment of the write, and gives the
+    /// order written: keep it as the next `read`, and show it. So a sort or a group order
+    /// another app wrote since `read` is kept when the caller did not change that part
+    /// itself, where [`Order::write`] would write the caller's older copy over it (release
+    /// review, finding 3).
+    ///
+    /// The file is read again inside the write and [`Order::merged`] is written; which files
+    /// are written over and how is as [`Order::write`] says, and so are the errors. A file
+    /// that is not there counts as the default order. When the file already holds the merged
+    /// order it is written again all the same, as [`Order::write`] does.
+    pub fn write_merged(&self, dir: &Path, read: &Order) -> io::Result<Order> {
+        let mut written = self.clone();
+        super::own::update(dir, &OWN, |now| {
+            let now = now.map(Order::parse).unwrap_or_default();
+            written = self.merged(read, &now);
+            Ok(written.to_text())
+        })?;
+        Ok(written)
+    }
+
+    /// `now` with what this value changes from `read` put onto it, part by part: the sort is
+    /// this value's when it differs from `read`'s and `now`'s otherwise, and the same for the
+    /// order of the groups as a whole. A part both changed is this value's: the caller's
+    /// change is the later one. With `now` equal to `read` it is this value.
+    pub fn merged(&self, read: &Order, now: &Order) -> Order {
+        Order {
+            sort: if self.sort != read.sort {
+                self.sort
+            } else {
+                now.sort
+            },
+            groups: if self.groups != read.groups {
+                self.groups.clone()
+            } else {
+                now.groups.clone()
+            },
+        }
     }
 
     /// The order a [`FILE`]'s text holds: the first `sort=` line that names a sort, and every

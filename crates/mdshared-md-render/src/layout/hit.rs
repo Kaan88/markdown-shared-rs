@@ -94,6 +94,10 @@ pub(super) struct FloatBox {
     pub(super) at: u32,
     /// The store id of a drawn image. A reserved box still has a location and link.
     pub(super) id: Option<u32>,
+    /// The link around this image's own span. Two floated images written one after the other
+    /// are at the same offset of `Document::text` (an image has no text of its own), so the
+    /// offset cannot tell their links apart: each box keeps its own.
+    pub(super) link: Option<u32>,
 }
 
 /// Where an inline picture is drawn, relative to its block like the lines, with its store id
@@ -331,7 +335,7 @@ impl DocumentRenderer {
                 let hit = Hit {
                     block: span.block,
                     offset: found.at,
-                    link: super::floats::link_of_image(doc, found.block, found.at),
+                    link: found.link,
                     footnote: None,
                     details: None,
                     task: None,

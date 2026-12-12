@@ -90,18 +90,38 @@ pub fn read_stable(path: &Path, max_bytes: usize) -> Result<Loaded, LoadError> {
 }
 
 fn read_limited(path: &Path, max_bytes: usize) -> Result<Vec<u8>, LoadError> {
-    let io_error = |e: io::Error| LoadError::Io(e.to_string());
-    let file = std::fs::File::open(path).map_err(io_error)?;
-    let len = file.metadata().map_err(io_error)?.len();
+    read_bounded(path, max_bytes).map_err(|e| match e.kind() {
+        io::ErrorKind::FileTooLarge => LoadError::TooLarge,
+        _ => LoadError::Io(e.to_string()),
+    })
+}
+
+/// The bytes of the file `path` when it holds at most `max_bytes`, read once and never further
+/// than one byte past the limit: the file is opened, its length asked of the open file, and the
+/// read itself stops at `max_bytes + 1`, so a file that grows after its length was asked (or
+/// one whose length the system does not tell) still costs no more memory than the limit. A
+/// larger file is [`io::ErrorKind::FileTooLarge`]; a file that is not there or cannot be read
+/// is the system's own error, kind kept ([`io::ErrorKind::NotFound`] for no file).
+///
+/// This is one read with no waiting: [`read_stable`] is the read that waits out a save in
+/// progress, for a file that is shown.
+pub fn read_bounded(path: &Path, max_bytes: usize) -> io::Result<Vec<u8>> {
+    let too_large = || {
+        io::Error::new(
+            io::ErrorKind::FileTooLarge,
+            format!("the file holds more than {max_bytes} bytes"),
+        )
+    };
+    let file = std::fs::File::open(path)?;
+    let len = file.metadata()?.len();
     if len > max_bytes as u64 {
-        return Err(LoadError::TooLarge);
+        return Err(too_large());
     }
     let mut bytes = Vec::with_capacity(len as usize);
     file.take((max_bytes as u64).saturating_add(1))
-        .read_to_end(&mut bytes)
-        .map_err(io_error)?;
+        .read_to_end(&mut bytes)?;
     if bytes.len() > max_bytes {
-        return Err(LoadError::TooLarge);
+        return Err(too_large());
     }
     Ok(bytes)
 }
@@ -560,6 +580,36 @@ const NAME_MAX: usize = 255;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Release review, finding 1: the bounded read gives a file at the limit, refuses one a
+    /// byte larger without reading it whole, and keeps the kind of a missing file's error.
+    #[test]
+    fn a_bounded_read_gives_at_most_the_limit_and_says_what_it_refused() {
+        let dir =
+            std::env::temp_dir().join(format!("mdshared-bounded-read-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("a.txt");
+        assert_eq!(
+            read_bounded(&path, 8).unwrap_err().kind(),
+            io::ErrorKind::NotFound
+        );
+        std::fs::write(&path, b"12345678").unwrap();
+        assert_eq!(read_bounded(&path, 8).unwrap(), b"12345678");
+        assert_eq!(read_bounded(&path, 100).unwrap(), b"12345678");
+        assert_eq!(
+            read_bounded(&path, 7).unwrap_err().kind(),
+            io::ErrorKind::FileTooLarge
+        );
+        assert_eq!(
+            read_bounded(&path, 0).unwrap_err().kind(),
+            io::ErrorKind::FileTooLarge
+        );
+        std::fs::write(&path, b"").unwrap();
+        assert_eq!(read_bounded(&path, 0).unwrap(), b"");
+        assert!(read_bounded(&dir, 8).is_err(), "a folder is no file");
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     /// RB3: a file whose name is too long to carry `.part` is still replaced, through a short
     /// temporary that is gone after; a name that can carry it uses `name.part` as before.
