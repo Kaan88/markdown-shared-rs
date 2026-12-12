@@ -7,6 +7,7 @@
 //! by its owner in a [`Picture`](crate::picture).
 
 use super::{IconMask, Painter, Rect, Rgb, mix};
+use std::collections::HashMap;
 use std::rc::Rc;
 use zeno::{Command, Point};
 
@@ -18,10 +19,43 @@ pub(crate) enum ControlStroke {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-pub(super) struct StrokeKey {
+struct StrokeKey {
     kind: ControlStroke,
-    geometry: [u32; 7],
-    ink: Rgb,
+    geometry: [u32; 5],
+    phase: [u8; 2],
+}
+
+/// A window's settled control masks, ordered by the last draw that used each one.
+#[derive(Default)]
+pub(super) struct ControlStrokes {
+    masks: HashMap<StrokeKey, (u64, Rc<IconMask>)>,
+    used: u64,
+}
+
+impl ControlStrokes {
+    fn mask(&mut self, key: StrokeKey, rasterize: impl FnOnce() -> IconMask) -> Rc<IconMask> {
+        self.used = self.used.wrapping_add(1);
+        if let Some((used, mask)) = self.masks.get_mut(&key) {
+            *used = self.used;
+            return Rc::clone(mask);
+        }
+        if self.masks.len() == MAX_CONTROL_STROKES {
+            let (&oldest, _) = self
+                .masks
+                .iter()
+                .max_by_key(|(_, (used, _))| self.used.wrapping_sub(*used))
+                .expect("a full stroke cache has at least one mask");
+            self.masks.remove(&oldest);
+        }
+        let mask = Rc::new(rasterize());
+        self.masks.insert(key, (self.used, Rc::clone(&mask)));
+        mask
+    }
+
+    #[cfg(test)]
+    pub(super) fn len(&self) -> usize {
+        self.masks.len()
+    }
 }
 
 /// Keep the cache for small controls. Oversized drawing still goes through the normal clipped
@@ -252,8 +286,8 @@ impl Painter<'_> {
     }
 
     /// Draws a settled control stroke, building its path only on a cache miss. The factory
-    /// takes the same rectangle moved near the origin. Whole device-pixel moves share a mask,
-    /// while different fractions of a device pixel keep their own coverage.
+    /// takes the rectangle moved near the origin, with its device-pixel phase snapped to
+    /// the nearest 1/64 pixel. Colours and whole device-pixel moves share the same mask.
     pub(crate) fn stroke_control_path(
         &mut self,
         kind: (ControlStroke, f32),
@@ -263,46 +297,67 @@ impl Painter<'_> {
         alpha: f32,
         path: impl FnOnce(Rect) -> Path,
     ) {
-        if self.clip.0 >= self.clip.2 || self.clip.1 >= self.clip.3 {
+        if self.clip.0 >= self.clip.2
+            || self.clip.1 >= self.clip.3
+            || !width.is_finite()
+            || width <= 0.0
+            || !alpha.is_finite()
+            || alpha <= 0.0
+            || r.w <= 0.0
+            || r.h <= 0.0
+            || ![r.w, r.h, kind.1].into_iter().all(f32::is_finite)
+        {
             return;
         }
         let s = self.scale;
         let (x, y) = (r.x * s, r.y * s);
-        if !s.is_finite() || s <= 0.0 || !x.is_finite() || !y.is_finite() {
+        if !s.is_finite()
+            || s <= 0.0
+            || ![x, y, r.right() * s, r.bottom() * s]
+                .into_iter()
+                .all(f32::is_finite)
+        {
             return;
         }
-        if (r.w.max(r.h) + width) * s > MAX_CONTROL_STROKE_SIDE {
+        let side = (r.w.max(r.h) + width) * s;
+        if !side.is_finite() {
+            return;
+        }
+        if side > MAX_CONTROL_STROKE_SIDE {
             return self.stroke_path(&path(r), width, ink, alpha);
         }
-        let (left, top) = (x.floor(), y.floor());
-        let (dx, dy) = (x - left, y - top);
+        let snap = |v: f32| {
+            let whole = v.floor();
+            let phase = ((v - whole) * 64.0).round() as u8;
+            (whole + f32::from(phase / 64), phase % 64)
+        };
+        let (left, dx) = snap(x);
+        let (top, dy) = snap(y);
         let key = StrokeKey {
             kind: kind.0,
-            geometry: [r.w, r.h, s, dx, dy, kind.1, width].map(f32::to_bits),
-            ink,
+            geometry: [r.w, r.h, s, kind.1, width].map(f32::to_bits),
+            phase: [dx, dy],
         };
-        let mask = if let Some(mask) = self.gfx.control_strokes.get(&key) {
-            Rc::clone(mask)
-        } else {
-            let path = path(Rect::new(dx / s, dy / s, r.w, r.h));
+        let mask = self.gfx.control_strokes.mask(key, || {
+            let path = path(Rect::new(
+                (f32::from(dx) / 64.0) / s,
+                (f32::from(dy) / 64.0) / s,
+                r.w,
+                r.h,
+            ));
             let mut stroke = zeno::Stroke::new(width);
             stroke.cap(zeno::Cap::Round).join(zeno::Join::Round);
             let (data, at) = zeno::Mask::new(&path.commands)
                 .style(stroke)
                 .transform(Some(zeno::Transform::scale(s, s)))
                 .render();
-            let mask = Rc::new(IconMask {
+            IconMask {
                 left: at.left,
                 top: at.top,
                 width: at.width as usize,
                 data,
-            });
-            if self.gfx.control_strokes.len() == MAX_CONTROL_STROKES {
-                self.gfx.control_strokes.clear();
             }
-            self.gfx.control_strokes.insert(key, Rc::clone(&mask));
-            mask
-        };
+        });
         let x = (left as i32)
             .saturating_add(self.origin.0)
             .saturating_add(mask.left);
@@ -578,7 +633,15 @@ mod tests {
             assert_eq!(p.gfx.cached_control_strokes(), before);
             p.restore(old);
 
-            p.stroke_control_path(kind, r, 1.5, RED, 1.0, path);
+            let reference = page(80, 72, scale, |p| {
+                p.offset(2.0, 2.0);
+                p.stroke_path(&path(r), 1.5, RED, 1.0);
+            });
+            p.bmp.clear(WHITE);
+            p.stroke_control_path(kind, r, 1.5, RED, 1.0, |_| {
+                panic!("a change of ink rebuilt the path")
+            });
+            assert!(p.bmp.pixels == reference.pixels, "scale {scale}");
             p.stroke_control_path(
                 kind,
                 Rect::new(r.x + 0.25, r.y, r.w, r.h),
@@ -598,8 +661,70 @@ mod tests {
             p.stroke_control_path((ControlStroke::TickOutline, 3.0), r, 1.5, BLACK, 1.0, |r| {
                 crate::focus::rounded_rect(r, 3.0)
             });
-            assert_eq!(p.gfx.cached_control_strokes(), before + 4);
+            assert_eq!(p.gfx.cached_control_strokes(), before + 3);
         }
+    }
+
+    #[test]
+    fn a_full_stroke_cache_evicts_one_old_mask_and_keeps_the_masks_still_in_use() {
+        let mut gfx = Gfx::new();
+        let mut bmp = Bitmap::new(40, 40);
+        let mut p = Painter::new(&mut bmp, &mut gfx, 1.0);
+        let kind = (ControlStroke::TickOutline, 2.0);
+        let rect = |i: usize| Rect::new(4.0, 4.0, 20.0 + i as f32 / 64.0, 20.0);
+        let path = |r| crate::focus::rounded_rect(r, 2.0);
+        for i in 0..(2 * MAX_CONTROL_STROKES) {
+            p.stroke_control_path(kind, rect(i), 1.5, BLACK, 1.0, path);
+            p.stroke_control_path(kind, rect(0), 1.5, BLACK, 1.0, |_| {
+                panic!("a frequently used mask was evicted")
+            });
+            assert_eq!(
+                p.gfx.cached_control_strokes(),
+                (i + 1).min(MAX_CONTROL_STROKES)
+            );
+        }
+        let mut rebuilt = false;
+        p.stroke_control_path(kind, rect(1), 1.5, BLACK, 1.0, |r| {
+            rebuilt = true;
+            path(r)
+        });
+        assert!(rebuilt);
+        assert_eq!(p.gfx.cached_control_strokes(), MAX_CONTROL_STROKES);
+    }
+
+    #[test]
+    fn an_invalid_control_stroke_does_not_build_a_path_or_touch_pixels() {
+        let r = Rect::new(4.0, 4.0, 18.0, 18.0);
+        let bmp = page(40, 40, 1.0, |p| {
+            for (r, width) in [
+                (r, 0.0),
+                (r, -1.0),
+                (r, f32::NAN),
+                (r, f32::INFINITY),
+                (Rect { x: f32::NAN, ..r }, 1.5),
+                (Rect { w: f32::NAN, ..r }, 1.5),
+                (
+                    Rect {
+                        h: f32::INFINITY,
+                        ..r
+                    },
+                    1.5,
+                ),
+                (Rect { w: -1.0, ..r }, 1.5),
+                (Rect { h: 0.0, ..r }, 1.5),
+            ] {
+                p.stroke_control_path(
+                    (ControlStroke::TickOutline, 2.0),
+                    r,
+                    width,
+                    BLACK,
+                    1.0,
+                    |_| panic!("an invalid stroke built a path"),
+                );
+            }
+            assert_eq!(p.gfx.cached_control_strokes(), 0);
+        });
+        assert_eq!(ink(&bmp).0, 0);
     }
 
     #[test]

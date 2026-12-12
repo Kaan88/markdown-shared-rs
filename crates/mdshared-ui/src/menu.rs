@@ -1303,7 +1303,8 @@ impl<T: Clone> Menu<T> {
     /// [`MotionStyle::transition`](crate::controls::surface::MotionStyle::transition) and
     /// `opacity` with [`MotionStyle::fade`](crate::controls::surface::MotionStyle::fade).
     /// Both are 1 at rest. Pointer hits follow the painted menu, while the layout rectangles
-    /// and keyboard focus stay in place. A fully transparent menu ignores pointer clicks.
+    /// and keyboard focus stay in place. A fully transparent menu treats pointer presses as
+    /// outside clicks.
     /// A closing menu is drawn with this same method after the caller releases its input.
     pub fn draw_in_theme_motion(
         &mut self,
@@ -1489,6 +1490,20 @@ impl<T: Clone> Menu<T> {
 
     pub(crate) fn theme_hidden(&self) -> bool {
         matches!(self.theme_input, ThemeInput::Hidden)
+    }
+
+    /// The menu's visible rectangle in pointer coordinates for routing between menus.
+    pub(crate) fn pointer_rect(&self) -> Rect {
+        match self.theme_input {
+            ThemeInput::Rest => self.rect,
+            ThemeInput::Hidden => Rect::default(),
+            ThemeInput::Moved { scale, dx, dy } => Rect::new(
+                self.rect.x * scale + dx,
+                self.rect.y * scale + dy,
+                self.rect.w * scale,
+                self.rect.h * scale,
+            ),
+        }
     }
 
     pub(crate) fn pointer_position(&self, x: f32, y: f32) -> Option<(f32, f32)> {

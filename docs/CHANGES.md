@@ -125,6 +125,8 @@ Not `#[deprecated]` but superseded (old entry points kept): the updater's unguar
 
 ### 2026-12-12
 
+- `fix/theme-stroke-cache` **mdshared-ui**. **[behaviour change: opt-in theme styles]** Settled tick strokes share coverage across colours and nearby fractional offsets, with bounded eviction. Outlined ticks too small for their stroke skip the outline. A fully transparent popup dismisses on a pointer press, and cascade routing follows the visible submenu. Disabled selected chips and pill tabs keep the system highlight colours in high contrast.
+
 - `feat/opt-in-theme-styles` **mdshared-ui**. **[opt-in: `controls::surface`, `Painter::soft_shadow_tinted`, `button::draw_styled`, `chip::draw_choice`, `segments::{draw_tabs_styled, styled_tabs_damage}`, `field::{draw_frame, draw_styled}`, `dropdown::{draw_dropdown_styled, draw_dropdown_menu_styled}`, `check::draw_tick_styled`, `checkbox::draw_styled`, `toggle::draw_toggle_styled`, `Menu::draw_in_theme_motion`]** Choose control radii with matching button outlines, selectable chip and tab shapes, outlined or soft-filled fields, ticks with cached settled strokes, filled switches, press feedback, popup motion with matching pointer hits, and soft depth with damage bounds for pill-tab shadows. [Theme styles and the Sprawl option map](features/opt-in-theme-styles.md).
 
 - **Per-part keep in File its parts** (mdshared-app).

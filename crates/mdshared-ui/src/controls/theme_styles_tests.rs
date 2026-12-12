@@ -246,7 +246,8 @@ fn the_popup_and_dropdown_click_the_painted_row_during_a_reveal() {
                 menu.draw_in_theme_motion(p, pal, AREA, 0.0, 0.0)
             });
             assert!(menu.highlight(1));
-            assert!(matches!(menu.click(x, y), MenuOutcome::Nothing));
+            assert!(matches!(menu.click(x, y), MenuOutcome::Outside));
+            assert!(matches!(menu.click(0.0, 0.0), MenuOutcome::Outside));
             render_at(pal, scale, |p| menu.draw_in(p, pal, AREA));
             assert!(matches!(menu.click(x, y), MenuOutcome::Chosen(0)));
 
@@ -266,6 +267,99 @@ fn the_popup_and_dropdown_click_the_painted_row_during_a_reveal() {
                 dropdown::Outcome::Changed(1)
             ));
         }
+    }
+}
+
+#[test]
+fn an_invisible_dropdown_dismisses_on_press_without_changing_the_choice() {
+    for beneath_list in [false, true] {
+        let mut drop = Dropdown::new([(0, "First"), (1, "Second")], 0);
+        drop.open_menu(BOX).unwrap();
+        render(&LIGHT, |p| {
+            dropdown::draw_dropdown_menu_styled(p, &LIGHT, &mut drop, AREA, 0.0, 0.0)
+        });
+        let row = drop.menu().unwrap().row_rect(1);
+        let (x, y) = if beneath_list {
+            (row.cx(), row.cy())
+        } else {
+            (BOX.cx(), BOX.cy())
+        };
+        assert!(!drop.route_pointer(x, y).over);
+        assert!(matches!(drop.press(BOX, x, y), dropdown::Outcome::Closed));
+        assert!(matches!(drop.release(BOX, x, y), dropdown::Outcome::Unused));
+        assert!(!drop.is_open());
+        assert_eq!(drop.selected(), Some(0));
+    }
+}
+
+#[test]
+fn disabled_selected_chips_and_pill_tabs_use_the_full_highlight_pair_in_high_contrast() {
+    use crate::tokens::{HIGH_CONTRAST_DARK, HIGH_CONTRAST_LIGHT};
+
+    let draw = |pal: &Palette, scale, high_contrast, disabled| {
+        render_at(pal, scale, |p| {
+            chip::draw_choice(
+                p,
+                pal,
+                BOX,
+                "Selected",
+                ChoiceLook {
+                    disabled,
+                    high_contrast,
+                    ..Default::default()
+                },
+                chip::ChoiceStyle {
+                    selected: true,
+                    ..Default::default()
+                },
+            );
+            segments::draw_tabs_styled(
+                p,
+                pal,
+                Rect { y: 72.0, ..ROW },
+                &[Segment::new("Selected").with_count(24).disabled(disabled)],
+                UnderlineState {
+                    selected: Some(0),
+                    ..Default::default()
+                },
+                TabStyle {
+                    shape: TabShape::Pills,
+                    high_contrast,
+                    ..Default::default()
+                },
+                None,
+            );
+        })
+    };
+    let system_like = Palette {
+        accent: [0, 32, 80],
+        on_accent: [255, 230, 130],
+        ..LIGHT
+    };
+    for scale in [1.0, 1.5] {
+        for (pal, flag) in [
+            (&HIGH_CONTRAST_LIGHT, false),
+            (&HIGH_CONTRAST_DARK, false),
+            (&system_like, true),
+        ] {
+            let enabled = draw(pal, scale, flag, false);
+            let disabled = draw(pal, scale, flag, true);
+            assert!(
+                disabled.pixels == enabled.pixels,
+                "scale {scale}, palette {pal:?}"
+            );
+            for y in [BOX.y, 72.0] {
+                assert!(
+                    ((y * scale) as usize..((y + BOX.h) * scale) as usize).any(|y| {
+                        (0..disabled.width as usize)
+                            .any(|x| pixel(&disabled, x, y) == pal.on_accent)
+                    })
+                );
+            }
+        }
+        assert!(
+            draw(&LIGHT, scale, false, true).pixels != draw(&LIGHT, scale, false, false).pixels
+        );
     }
 }
 

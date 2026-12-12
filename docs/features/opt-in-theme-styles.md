@@ -37,17 +37,21 @@ Sprawl. The toolkit receives colours and looks after the app resolves those choi
 `segments::styled_tabs_damage` includes pill-tab shadows beyond the row. The row still clips
 the faces and labels. A renderer includes any focus mark it adds separately.
 `Menu::theme_motion_bounds` covers the full reveal. The popup lays out once at the resting
-scale, and pointer hits follow the last painted transform. A fully transparent popup ignores
+scale. Pointer hits, the gap between cascading menus and the pointer's aim at a submenu
+follow the last painted transform. A fully transparent popup treats presses as outside
 clicks. Native system motion and high contrast take precedence where appropriate.
 
 The hover and Faint washes use white in dark mode and black in light mode. A disabled selected
-chip or pill tab keeps the accent face and dims its label.
+chip or pill tab keeps the accent face and dims its label in regular palettes. In high
+contrast its label uses HighlightText, and a pill tab's count uses the reversed highlight pair.
 
 For styled buttons the default outline follows the face's corner radius, with room for the
 focus ring. Settled styled tick boxes reuse masks for the outline, check mark and top light
-in the window's `Gfx`. The masks follow the size, scale, ink, stroke geometry and fractional
-pixel position. In-between frames and strokes larger than 128 device pixels use the clipped
-path rasterizer. `Gfx::release_caches` also releases these masks.
+in the window's `Gfx`. The masks follow the size, scale, stroke geometry and fractional
+position rounded to the nearest 1/64 device pixel, and share coverage across colours. When
+the cache reaches 128 masks, the least recently drawn mask goes first. In-between frames
+and strokes larger than 128 device pixels use the clipped path rasterizer. Outlines need
+room for their stroke on both sides. `Gfx::release_caches` also releases these masks.
 
 Run `cargo test --release -p mdshared-ui theme_styles_sheet -- --ignored` to write the
 light and dark specimens at 1× and 1.5× to `target/specimen`. The specimens are for human
@@ -64,3 +68,13 @@ Windows host example with accessibility also ran. Cargo's configured
 build directory separates the renderer test executable from the engine, so the workspace run
 used `MDV_ENGINE` pointing to the engine in this worktree's release output.
 Linux and macOS runs and human visual review remain pending.
+
+The stroke-cache follow-up passed 5,858 Windows workspace tests and doctests on Rust 1.99.1,
+including all four pre-feature pixel goldens. The first workspace run met sandbox restrictions
+in the registry, file ownership and ConPTY tests. All three passed on retry, and the workspace
+rerun passed with normal Windows user permissions. The combined UI feature run passed 668,
+the host-only run passed 397 and the preview-server run passed 43. Formatting, all five Clippy
+configurations, the catalogue, unsafe-list and app-docs scripts, and the Windows text-sheet
+and WebView example tests passed. The two-second host example drew and closed on its timer.
+The specimen test wrote all four images. Linux and macOS were not run for the follow-up,
+and the specimens have not been seen by a person.
