@@ -125,6 +125,29 @@ Not `#[deprecated]` but superseded (old entry points kept): the updater's unguar
 
 ### 2026-12-12
 
+- **mdshared-app**, **mdshared-md-render**. Release review: bounded library reads, three
+  write races, and a floated picture's link.
+  **[opt-in: `library::read_text_bounded(path)`]** reads one library file's text for a writer:
+  at most `library::MAX_FILE_BYTES` of it, whatever its length says, as `(text, had a UTF-8
+  byte order mark)`; a larger file, a UTF-16 one and one that is not UTF-8 are errors
+  (`library::ReadTextError`), never text with letters replaced. Use it in place of an
+  application's own unbounded read of a library file. **[opt-in: `files::read_bounded(path,
+  max)`]** is the same read for any file, as bytes (`io::ErrorKind::FileTooLarge` past the
+  limit). **[opt-in: `Order::write_merged(dir, &read)`]** writes to `library.ini` only what
+  the caller changed since `read` (the order it last read or wrote) onto the file as it is
+  now, and gives the order written, to keep as the next `read`; `Order::merged` is the rule.
+  `Order::write` is unchanged and still writes its value whole over a sort or a group order
+  another application wrote since. **[action: an application that shares a library folder
+  with another writes `library.ini` with `write_merged`]**.
+  **[behaviour change: `library::put::put_note` refuses a library file larger than
+  `MAX_FILE_BYTES` and a note that would make the file larger than that
+  (`PutError::Io`, the words say which), where it read the file whole and wrote it; a file
+  that was not there is made new and never written over one another program made at the last
+  instant (`PutError::Changed`)]**. `library.ini` and `opened.ini` are read through the same
+  limit before they are rewritten (no change in what is refused).
+  **[behaviour change: `DocumentRenderer::hit_test` on a floated picture gives the link around
+  that picture; of two floated pictures written one after the other, the second gave the
+  first one's link, or none]**.
 - **mdshared-app**. Run undo, second round of the review of mdedit #63.
   **[opt-in: `Record::write_parts_source`]** saves a parts run's outcome, cuts the source
   and closes the record under one run lock, so no undo can run between them; it replaces

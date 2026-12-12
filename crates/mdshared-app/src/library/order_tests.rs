@@ -602,3 +602,103 @@ fn a_drop_in_the_tree_moves_the_note_where_it_shows() {
     assert_eq!(shown(&apply("A", 5)), ["B", "Rome", "A", "Japan"]);
     assert_eq!(shown(&apply("A", 6)), ["B", "Rome", "Japan", "A"]);
 }
+
+/// Release review, finding 3: a sort another app wrote since this app read the file is kept
+/// when this app only moved a group, and the other way round; the plain write writes over it.
+#[test]
+fn a_merged_write_keeps_what_another_app_wrote_since_the_read() {
+    let dir = scratch("merged");
+    let lib = library();
+    let file = |name: &str| PathBuf::from(format!("D:/lib/{name}"));
+    Order::default().write(&dir).unwrap();
+
+    // This app reads; the other app chooses a sort; this app moves a group and writes.
+    let read = Order::read(&dir);
+    let theirs = Order {
+        sort: Sort::Name,
+        ..Order::default()
+    };
+    theirs.write(&dir).unwrap();
+    let mut mine = read.clone();
+    assert!(mine.move_group(&lib, &file("c-empty.md"), Some(&file("a-personal.md"))));
+    let written = mine.write_merged(&dir, &read).unwrap();
+    assert_eq!(written.sort, Sort::Name, "their sort is kept");
+    assert_eq!(written.groups(), mine.groups(), "and the move is written");
+    assert_eq!(Order::read(&dir), written);
+
+    // The other way: the other app moves a group, this app chooses a sort.
+    let read = written;
+    let mut theirs = read.clone();
+    assert!(theirs.move_group(&lib, &file("b-work.md"), Some(&file("c-empty.md"))));
+    theirs.write(&dir).unwrap();
+    let mut mine = read.clone();
+    mine.sort = Sort::Created;
+    let written = mine.write_merged(&dir, &read).unwrap();
+    assert_eq!(written.sort, Sort::Created);
+    assert_eq!(
+        written.groups(),
+        theirs.groups(),
+        "their order of groups is kept"
+    );
+    assert_eq!(Order::read(&dir), written);
+
+    // Both chose a sort: the one written last is it. A sort chosen back to what was read is
+    // a change from the last write, since the order written is the next `read`.
+    let read = written;
+    Order {
+        sort: Sort::Opened,
+        ..read.clone()
+    }
+    .write(&dir)
+    .unwrap();
+    let mut mine = read.clone();
+    mine.sort = Sort::Manual;
+    let read = mine.write_merged(&dir, &read).unwrap();
+    assert_eq!(read.sort, Sort::Manual);
+    mine.sort = Sort::Created;
+    let read = mine.write_merged(&dir, &read).unwrap();
+    mine.sort = Sort::Manual;
+    assert_eq!(mine.write_merged(&dir, &read).unwrap().sort, Sort::Manual);
+    assert_eq!(Order::read(&dir).sort, Sort::Manual);
+
+    // Nothing changed on disk: the merged write is the plain write, byte for byte.
+    let read = Order::read(&dir);
+    let mut mine = read.clone();
+    mine.sort = Sort::Changed;
+    assert!(mine.move_group(&lib, &file("b-work.md"), None));
+    assert_eq!(mine.write_merged(&dir, &read).unwrap(), mine);
+    let merged = std::fs::read_to_string(dir.join(FILE)).unwrap();
+    mine.write(&dir).unwrap();
+    assert_eq!(std::fs::read_to_string(dir.join(FILE)).unwrap(), merged);
+
+    // No file: made new, from the default order. A file that is not ours: refused, as written.
+    std::fs::remove_file(dir.join(FILE)).unwrap();
+    assert_eq!(mine.write_merged(&dir, &Order::default()).unwrap(), mine);
+    assert_eq!(Order::read(&dir), mine);
+    std::fs::write(dir.join(FILE), "my own notes\n").unwrap();
+    assert!(mine.write_merged(&dir, &read).is_err());
+    assert_eq!(
+        std::fs::read_to_string(dir.join(FILE)).unwrap(),
+        "my own notes\n"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_merge_takes_each_part_from_the_one_who_changed_it() {
+    let order = |sort, groups: &[&str]| Order {
+        sort,
+        groups: groups.iter().map(PathBuf::from).collect(),
+    };
+    let read = order(Sort::Manual, &["a.md", "b.md"]);
+    let now = order(Sort::Name, &["b.md", "a.md"]);
+    assert_eq!(read.merged(&read, &now), now, "no change of mine: theirs");
+    let mine = order(Sort::Opened, &["a.md", "b.md"]);
+    assert_eq!(
+        mine.merged(&read, &now),
+        order(Sort::Opened, &["b.md", "a.md"])
+    );
+    let mine = order(Sort::Manual, &[]);
+    assert_eq!(mine.merged(&read, &now), order(Sort::Name, &[]));
+    assert_eq!(mine.merged(&read, &read), mine, "nothing new on disk: mine");
+}

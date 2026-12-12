@@ -42,25 +42,20 @@ pub(super) fn read(dir: &Path, own: &Own) -> io::Result<Option<String>> {
     if !meta.is_file() {
         return Err(refused(own, "is not a file", io::ErrorKind::InvalidData));
     }
-    if meta.len() > own.max as u64 {
-        return Err(refused(
-            own,
-            "is larger than any this app writes",
-            io::ErrorKind::InvalidData,
-        ));
-    }
-    let bytes = match std::fs::read(&path) {
+    // Read through the limit: the length is asked of the open file and the read stops one
+    // byte past it, so a file that grows after the check above is never read whole.
+    let bytes = match files::read_bounded(&path, own.max) {
         Ok(bytes) => bytes,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) if e.kind() == io::ErrorKind::FileTooLarge => {
+            return Err(refused(
+                own,
+                "is larger than any this app writes",
+                io::ErrorKind::InvalidData,
+            ));
+        }
         Err(e) => return Err(refused(own, &format!("could not be read ({e})"), e.kind())),
     };
-    if bytes.len() > own.max {
-        return Err(refused(
-            own,
-            "is larger than any this app writes",
-            io::ErrorKind::InvalidData,
-        ));
-    }
     let (text, invalid) = files::decode(&bytes);
     if invalid || files::utf16_marked(&bytes) {
         return Err(refused(

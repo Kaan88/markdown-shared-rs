@@ -35,12 +35,14 @@
 //! [`order`] is the order it is listed in (a sort, or the order the owner dragged it into) and
 //! [`times`] the times of its notes that the sorts go by and a pane writes beside a note.
 
+mod bounded;
 pub mod order;
 mod own;
 pub mod put;
 pub mod times;
 pub mod tree;
 
+pub use bounded::{ReadTextError, read_text_bounded};
 pub use order::{add_note_before, add_written_before, move_note_before};
 
 #[cfg(test)]
