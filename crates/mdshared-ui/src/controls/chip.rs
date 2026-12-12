@@ -3,7 +3,7 @@
 //! this model says so; the model does not choose where focus goes after removal.
 
 use super::{ChoiceLook, button, plain, sane};
-use crate::gfx::{Face, Painter, Rect};
+use crate::gfx::{Face, Painter, Rect, Rgb, mix};
 use crate::glyph;
 use crate::keys::{KeyName, Mods};
 use crate::theme::Palette;
@@ -169,6 +169,121 @@ pub fn draw(p: &mut Painter, pal: &Palette, r: Rect, chip: &Chip, look: ChoiceLo
         p.icon(glyph::CLOSE, 12.0, remove.cx(), remove.cy(), look.ink(pal));
     }
     p.restore(clip);
+}
+
+/// The corner of a selectable chip, whose selection and input are owned by the caller.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Shape {
+    /// Fully round ends.
+    #[default]
+    Pill,
+    /// A 10 logical pixel radius, held to half the chip's shorter side.
+    SoftPill,
+    /// A rectangle with the specified logical radius, or square at zero.
+    Rectangle(f32),
+}
+
+/// Appearance of a selectable chip. This is independent of the passive or removable [`Chip`].
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ChoiceStyle {
+    /// The shape of the chip.
+    pub shape: Shape,
+    /// Whether the chip is selected.
+    pub selected: bool,
+    /// The frame's finish.
+    pub finish: super::surface::Finish,
+    /// The caller's sampled press pose. `None` uses the palette's pointer state colours.
+    pub feedback: Option<super::surface::Pose>,
+}
+
+/// Draws a selectable chip with an accent face and semibold label when selected. A chip at
+/// rest has a quiet outlined face. The caller owns the value, input, focus and damage.
+/// Measure with [`Chip::width`] for a passive label, or reserve room for the semibold label
+/// using [`Painter::measure`] plus 20 logical pixels. An invalid rectangle draws nothing.
+pub fn draw_choice(
+    p: &mut Painter,
+    pal: &Palette,
+    r: Rect,
+    label: &str,
+    look: ChoiceLook,
+    style: ChoiceStyle,
+) {
+    if !sane(r) {
+        return;
+    }
+    let (posed, face, ink) = choice_surface(p, pal, r, look, style, true);
+    let scale = style
+        .feedback
+        .filter(|_| !look.disabled && !button::high_contrast(pal, look.high_contrast))
+        .map_or(1.0, super::surface::Pose::scale);
+    let clip = p.clip(posed);
+    p.text_center(face, TEXT * scale, posed.inset(PAD * scale), label, ink);
+    p.restore(clip);
+}
+
+pub(crate) fn choice_surface(
+    p: &mut Painter,
+    pal: &Palette,
+    r: Rect,
+    look: ChoiceLook,
+    style: ChoiceStyle,
+    quiet_face: bool,
+) -> (Rect, Face, Rgb) {
+    use super::surface::{Depth, Finish, Surface};
+    let hc = button::high_contrast(pal, look.high_contrast);
+    let selected = style.selected && !look.disabled;
+    let hover_fill = look.hovered && style.feedback.is_none() && !look.disabled;
+    let (fill, edge, ink, face) = if selected {
+        (Some(pal.accent), None, pal.on_accent, Face::Semibold)
+    } else if !(quiet_face || hover_fill) {
+        (None, None, look.ink(pal), Face::Ui)
+    } else {
+        let fill = if look.disabled || hc || hover_fill {
+            look.fill(pal)
+        } else {
+            mix(pal.page, pal.text, 0.06)
+        };
+        let edge = if hc {
+            pal.line
+        } else {
+            mix(fill, pal.text, 0.10)
+        };
+        (
+            Some(fill),
+            quiet_face.then_some(edge),
+            look.ink(pal),
+            Face::Ui,
+        )
+    };
+    let radius = match style.shape {
+        Shape::Pill => r.h / 2.0,
+        Shape::SoftPill => 10.0,
+        Shape::Rectangle(radius) => radius,
+    };
+    let pose = style
+        .feedback
+        .filter(|_| !hc && !look.disabled)
+        .unwrap_or_default();
+    let posed = Surface {
+        radius,
+        fill,
+        edge,
+        depth: if selected {
+            Depth::Selected
+        } else {
+            Depth::Control
+        },
+        finish: if hc || look.disabled {
+            Finish::Flat
+        } else {
+            style.finish
+        },
+    }
+    .draw(p, pal, r, pose);
+    if look.focused && !look.disabled {
+        crate::focus::draw_ring(p, pal, r, radius);
+    }
+    (posed, face, ink)
 }
 
 #[cfg(test)]

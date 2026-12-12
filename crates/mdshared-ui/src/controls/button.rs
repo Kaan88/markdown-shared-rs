@@ -234,6 +234,23 @@ pub struct Look {
     pub high_contrast: bool,
 }
 
+impl Look {
+    /// The state to pass to a surface press style. An open button counts as pressed. A
+    /// disabled button or a held press dragged outside has no pointer feedback.
+    pub fn surface_state(self) -> super::surface::State {
+        use super::surface::State;
+        if self.disabled {
+            State::Rest
+        } else if self.open || (self.hovered && self.pressed) {
+            State::Pressed
+        } else if self.hovered {
+            State::Hovered
+        } else {
+            State::Rest
+        }
+    }
+}
+
 /// Whether `pal` is a high-contrast palette: the caller's `flag`, or one of the toolkit's two
 /// high-contrast palettes, recognised by identity as [`crate::infobar::severity_colors_in`] does.
 pub(crate) fn high_contrast(pal: &Palette, flag: bool) -> bool {
@@ -481,6 +498,84 @@ pub(crate) fn draw_box_corners(
 /// outlines extend outside `r`.
 pub fn draw(p: &mut Painter, pal: &Palette, r: Rect, label: &str, kind: Kind, look: Look) {
     draw_corners(p, pal, r, label, kind, look, Corners::ALL);
+}
+
+/// A button's optional painted finish and radius, with feedback sampled by the caller.
+/// With the default and no sampled feedback [`draw_styled`] draws exactly [`draw`].
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SurfaceStyle {
+    /// Override the existing corner radius in logical pixels.
+    pub radius: Option<f32>,
+    /// Finish of the enabled button's face.
+    pub finish: super::surface::Finish,
+    /// The sampled pointer feedback. `None` keeps the button's usual state colours.
+    pub feedback: Option<super::surface::Pose>,
+}
+
+/// Draws a button using a caller-selected radius, finish or pointer feedback. Pointer hits
+/// stay on `r` when the face and label move. A disabled button keeps its quiet colours and
+/// high contrast keeps the toolkit's own state colours and focus markers. Use the surface's
+/// damage bounds when it casts a shadow.
+pub fn draw_styled(
+    p: &mut Painter,
+    pal: &Palette,
+    r: Rect,
+    label: &str,
+    kind: Kind,
+    look: Look,
+    appearance: SurfaceStyle,
+) {
+    use super::surface::{Depth, Finish, Surface};
+    if appearance == SurfaceStyle::default() || high_contrast(pal, look.high_contrast) {
+        return draw(p, pal, r, label, kind, look);
+    }
+    if !sane(r) {
+        return;
+    }
+    let radius = appearance.radius.unwrap_or(RADIUS);
+    let base = style(pal, kind, false);
+    let (fill, edge, ink) = if look.disabled {
+        (Some(pal.field), Some(pal.line), pal.faint)
+    } else if appearance.feedback.is_some() {
+        (base.fill, base.border, base.ink)
+    } else {
+        let (fill, ink) = state(&base, look);
+        (fill, base.border, ink)
+    };
+    let pose = if look.disabled {
+        None
+    } else {
+        appearance.feedback
+    }
+    .unwrap_or_default();
+    let posed = Surface {
+        radius,
+        fill,
+        edge,
+        finish: if look.disabled {
+            Finish::Flat
+        } else {
+            appearance.finish
+        },
+        depth: if kind == Kind::Primary {
+            Depth::Primary
+        } else {
+            Depth::Control
+        },
+    }
+    .draw(p, pal, r, pose);
+    if !look.disabled && look.focused {
+        draw_ring(p, pal, r, radius);
+    }
+    if !look.disabled && look.default {
+        draw_default_mark(p, pal, r, look.focused);
+    }
+    let face = if look.disabled {
+        Face::Semibold
+    } else {
+        face(kind)
+    };
+    p.text_center(face, TEXT * pose.scale(), posed, label, ink);
 }
 
 /// [`draw`] with only the sides `corners` names rounded ([`Corners`]); with [`Corners::ALL`] it

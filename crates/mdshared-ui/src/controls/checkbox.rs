@@ -137,6 +137,55 @@ pub fn rect(p: &mut Painter, available: Rect, label: &str) -> Rect {
 /// enabled but have different marks. A short row clips its text, and an invalid row draws
 /// nothing. Only the keyboard focus ring may extend outside the row.
 pub fn draw(p: &mut Painter, pal: &Palette, r: Rect, label: &str, state: State, look: ChoiceLook) {
+    draw_labelled(p, pal, r, label, look, |p, m| {
+        draw_mark(p, pal, m, state, look)
+    });
+}
+
+/// Draws the usual label and target with an opt-in tick box. Use the same input and layout
+/// methods as for [`draw`]. The caller's pointer state supplies `TickStyle::pressed`.
+/// A toolkit tick shape draws the old pixels.
+#[allow(clippy::too_many_arguments)] // the usual control arguments, plus look and animation
+pub fn draw_styled(
+    p: &mut Painter,
+    pal: &Palette,
+    r: Rect,
+    label: &str,
+    state: State,
+    look: ChoiceLook,
+    mut style: crate::check::TickStyle,
+    anim: Option<(&mut crate::anim::Animator, crate::anim::Id)>,
+) {
+    use crate::check::{Tick, TickShape, draw_tick_styled};
+    if style.shape == TickShape::Toolkit {
+        return draw(p, pal, r, label, state, look);
+    }
+    style.pressed = look.hovered && look.pressed;
+    style.high_contrast |= look.high_contrast;
+    draw_labelled(p, pal, r, label, look, |p, m| {
+        draw_tick_styled(
+            p,
+            pal,
+            m,
+            state,
+            Tick {
+                enabled: !look.disabled,
+                ..Tick::default()
+            },
+            style,
+            anim,
+        );
+    });
+}
+
+fn draw_labelled(
+    p: &mut Painter,
+    pal: &Palette,
+    r: Rect,
+    label: &str,
+    look: ChoiceLook,
+    draw_mark: impl FnOnce(&mut Painter, Rect),
+) {
     if !sane(r) {
         return;
     }
@@ -149,19 +198,7 @@ pub fn draw(p: &mut Painter, pal: &Palette, r: Rect, label: &str, state: State, 
     }
     let m = mark(r);
     if sane(m) {
-        let active = state != State::Unchecked && !look.disabled;
-        let ink = if active { pal.on_accent } else { look.ink(pal) };
-        p.frame(
-            m,
-            4.0,
-            if active { pal.accent } else { look.fill(pal) },
-            if active { pal.accent } else { look.edge(pal) },
-        );
-        match state {
-            State::Unchecked => {}
-            State::Checked => p.icon(glyph::CHECK, m.w * 0.72, m.cx(), m.cy(), ink),
-            State::Mixed => p.rbox(crate::check::mixed_bar(m), 1.0, ink),
-        }
+        draw_mark(p, m);
     }
     let x = m.right() + LABEL_GAP;
     p.text(
@@ -174,6 +211,22 @@ pub fn draw(p: &mut Painter, pal: &Palette, r: Rect, label: &str, state: State, 
         (r.right() - x - MARK_PAD).max(0.0),
     );
     p.restore(clip);
+}
+
+fn draw_mark(p: &mut Painter, pal: &Palette, m: Rect, state: State, look: ChoiceLook) {
+    let active = state != State::Unchecked && !look.disabled;
+    let ink = if active { pal.on_accent } else { look.ink(pal) };
+    p.frame(
+        m,
+        4.0,
+        if active { pal.accent } else { look.fill(pal) },
+        if active { pal.accent } else { look.edge(pal) },
+    );
+    match state {
+        State::Unchecked => {}
+        State::Checked => p.icon(glyph::CHECK, m.w * 0.72, m.cx(), m.cy(), ink),
+        State::Mixed => p.rbox(crate::check::mixed_bar(m), 1.0, ink),
+    }
 }
 
 #[cfg(test)]
