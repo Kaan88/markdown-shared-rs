@@ -264,9 +264,10 @@ width and 400 logical px, aspect kept. On a click, `Hit::image` names the pictur
 point (`ImageHit::id`, and `capped` when the cap drew it smaller than it would otherwise be
 drawn), and `DocumentRenderer::image_pixels(id)` gives it whole, decoded, full size. In an
 editor's preview (`mdshared-md-preview`), send `Request::Pictures { cap, open }` once: `cap`
-turns the cap on, and `open` makes a click on a picture (press and release, no move) answer it
-whole in `Update::picture` (a `Picture`, straight RGBA for `Painter::image`) and the pointer
-over a picture a hand.
+turns the cap on before later queries in the same batch. `open` makes a click on a picture
+(press and release at the same point, with no drag) answer it whole in `Update::picture`
+(a `Picture`, straight RGBA for `Painter::image`) and the pointer over a picture a hand.
+The last single click in a batch supplies the answer. New text or turning `open` off discards it.
 
 | Module or crate | For | Start at |
 |---|---|---|

@@ -1,3 +1,5 @@
+mod picture_batches;
+
 use super::scroll_sync::{line_of_row, row_of_line};
 use super::*;
 use mdshared_md_render::BlockBox;

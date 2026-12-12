@@ -455,6 +455,14 @@ Claude Switch also asked for CS16–CS18, the font settings below; the owner app
 | GC1 | **The painter's label cache keeps one layout per colour.** `Gfx`'s cache key holds the colour, since the colour is a style of the parley layout, so a label drawn in several colours (a hover or theme fade) is shaped and kept once for each, up to the clear past 4000. Measured on Sözlük (2026-11-29, toolkit ffffe3e, a scratch count, one run: five words looked up, Settings, the line check, the full view): 2298 entries for 1198 distinct face, size, wrap and text, about 7 MB of Rust heap in all. Fix: colour the glyphs when drawing, or keep the colour out of the key some other way; and evict by use rather than clear all | S | medium | `gfx`, `mdshared_text::text` | open |
 | IBR1 | **InfoBar action rectangles for Purge.** Expose the rectangles of visible actions and the overflow button, including while disabled | S | low | `mdshared-ui` `infobar` | Implemented on `feat/infobar-rects` as [`InfoBar::action_rect`](features/infobar-action-rects.md). |
 
+## Markdown preview follow-ups (2026-12-12)
+
+| ID | Work | Size | Risk | Builds on | Status |
+|---|---|---|---|---|---|
+| PV1 | **Validate picture dimensions before copying the wire payload.** `wire::read_update` copies the borrowed RGBA field from the message body before it checks the dimensions and length. Keep the existing wire bytes and test that a rejected picture makes no second allocation for its pixels. | S | low | `mdshared-md-preview` `wire` | open, from review of #373 |
+| PV2 | **Bound the preview queues.** The preview can accumulate requests and updates while the other side is busy. Set limits or coalesce work while preserving request ordering where it matters and accounting for every request in the update acknowledgements. | M | medium | `mdshared-md-preview` `serve`, `serve_stdio`, preview clients | open, predates #373 |
+| PV3 | **Make the largest advertised preview frame fit on the pipe.** An 8192 × 8192 full frame with all optional fields absent has a body eight bytes over `MAX_MESSAGE`. Account for the fixed fields and any optional answers when sizing or splitting an update. Test the limit with and without optional answers. | M | medium | `mdshared-md-preview` `wire`, `Server::frame` | open, predates #373 |
+
 ## The owner's numbering
 
 The task that set out this work (2026-11-24) numbered the items differently. The same items:

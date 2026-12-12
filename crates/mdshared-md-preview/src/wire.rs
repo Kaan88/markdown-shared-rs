@@ -122,7 +122,8 @@ pub struct Update {
     /// The answer to [`Request::BlockAt`] or [`Request::BlockOfLine`]: `Some(None)` when no
     /// block is there.
     pub block: Option<Option<BlockLines>>,
-    /// A click on a picture, while [`Request::Pictures`] asks for it: the picture whole.
+    /// The last single click in the batch, while [`Request::Pictures`] asks for it, gives
+    /// the picture whole if there is one. New text or turning picture opening off clears it.
     pub picture: Option<Picture>,
 }
 
@@ -142,12 +143,17 @@ pub struct Picture {
 impl Picture {
     /// Whether the pixels are exactly `width * height * 4` bytes and neither side is zero.
     pub fn is_whole(&self) -> bool {
-        self.width > 0
-            && self.height > 0
-            && (self.width as usize)
-                .checked_mul(self.height as usize)
+        Self::has_whole_pixels(self.width, self.height, self.rgba.len())
+    }
+
+    /// Checks dimensions against the byte count while the caller still borrows the pixels.
+    pub(crate) fn has_whole_pixels(width: u32, height: u32, bytes: usize) -> bool {
+        width > 0
+            && height > 0
+            && (width as usize)
+                .checked_mul(height as usize)
                 .and_then(|n| n.checked_mul(4))
-                == Some(self.rgba.len())
+                == Some(bytes)
     }
 }
 

@@ -9,14 +9,23 @@ use scroll_sync::{Sync, knots};
 
 use crate::wire::{self, BlockLines, Copied, Picture, Pointer, Request, Update};
 use mdshared_md_core::model::Document;
-use mdshared_md_render::{DARK, DocumentRenderer, Gap, Jump, LIGHT, Options};
+use mdshared_md_render::{
+    DARK, DecodedImage, DocumentRenderer, Gap, ImageHit, Jump, LIGHT, Options,
+};
 use std::io::{self, BufReader, BufWriter, Write};
+use std::rc::Rc;
 use std::sync::mpsc::{self, Receiver};
 use std::time::Instant;
 
 /// Where a followed line goes: this far below the pane's top (logical px), as mdview puts a
 /// line it jumps to.
 const MARGIN: f32 = 24.0;
+
+/// A single press while pictures can open. A press on text has no image hit.
+struct PicturePress {
+    point: (f32, f32),
+    hit: Option<ImageHit>,
+}
 
 /// The state of one preview: the document, the pane and where the page is.
 pub struct Server {
@@ -59,10 +68,10 @@ pub struct Server {
     list_cap: bool,
     /// [`Request::Pictures`]'s `open`: a click on a picture answers it whole.
     open_pictures: bool,
-    /// The picture under the press in progress, while a click on it would open it.
-    pressed_picture: Option<mdshared_md_render::ImageHit>,
-    /// The picture a click opened, until it is sent.
-    picture: Option<Picture>,
+    /// The press in progress, while its release would answer a click.
+    picture_press: Option<PicturePress>,
+    /// The full-size pixels and cap flag from the last click, shared until the batch is answered.
+    picture: Option<(Rc<DecodedImage>, bool)>,
     /// Something changed since the last frame (or there has been none).
     dirty: bool,
     /// The editor's copy of the frame is gone: the next frame is sent whole.
@@ -98,7 +107,7 @@ impl Server {
             block: None,
             list_cap: false,
             open_pictures: false,
-            pressed_picture: None,
+            picture_press: None,
             picture: None,
             dirty: true,
             whole: true,
@@ -124,7 +133,8 @@ impl Server {
                 // The offsets were into the old text.
                 self.selection = None;
                 self.press = None;
-                self.pressed_picture = None;
+                self.picture_press = None;
+                self.picture = None;
                 self.selection_dirty = true;
                 // A tick not answered yet was found in the old text, so its offset says nothing
                 // of this one: it is dropped (the click does nothing), and this text is not the
@@ -190,10 +200,13 @@ impl Server {
             }
             Request::Press { x, y, clicks } => {
                 self.press = None;
-                self.pressed_picture = None;
-                if self.open_pictures && clicks <= 1 {
-                    self.pressed_picture = self.picture_at(x, y);
-                }
+                self.picture_press =
+                    (self.open_pictures && clicks <= 1 && x.is_finite() && y.is_finite()).then(
+                        || PicturePress {
+                            point: (x, y),
+                            hit: self.picture_at(x, y),
+                        },
+                    );
                 if let Some(flip) = (clicks <= 1).then(|| self.task_at(x, y)).flatten() {
                     // A click on a task box ticks it in the editor's text, not a selection.
                     self.task = Some(flip);
@@ -213,6 +226,16 @@ impl Server {
                 }
             }
             Request::Drag { x, y } => {
+                // Moving across a picture can leave the text offset unchanged.
+                if x.is_finite()
+                    && y.is_finite()
+                    && self
+                        .picture_press
+                        .as_ref()
+                        .is_some_and(|press| (x, y) != press.point)
+                {
+                    self.picture_press = None;
+                }
                 if let Some(((a, b), _)) = self.press
                     && let Some((_, offset)) = self.offset_at(x, y)
                 {
@@ -238,13 +261,17 @@ impl Server {
             Request::Release => {
                 // A click that did not move clears the selection; a drag leaves it. A click on a
                 // picture, while asked for, answers it whole.
-                let pressed = self.pressed_picture.take();
+                let pressed = self.picture_press.take();
                 if let Some((_, false)) = self.press.take() {
                     if self.selection.take().is_some() {
                         self.selection_dirty = true;
                     }
-                    if let Some(hit) = pressed {
-                        self.picture = self.whole_picture(hit);
+                    if let Some(press) = pressed {
+                        self.picture = press.hit.and_then(|hit| {
+                            self.renderer
+                                .image_pixels(hit.id)
+                                .map(|image| (image, hit.capped))
+                        });
                     }
                 }
             }
@@ -281,12 +308,16 @@ impl Server {
             Request::Pictures { cap, open } => {
                 self.open_pictures = open;
                 if !open {
-                    self.pressed_picture = None;
+                    self.picture_press = None;
+                    self.picture = None;
                 }
                 if cap != self.list_cap {
-                    // The renderer drops its layout; the page is laid out and sent again whole.
+                    // Queries later in the batch need the new layout before the next frame.
                     self.list_cap = cap;
                     self.renderer.set_list_picture_cap(cap);
+                    if let (Some(doc), Some(_)) = (&self.doc, self.size) {
+                        self.renderer.layout(doc, &self.options);
+                    }
                     self.whole = true;
                     self.selection_dirty = true;
                     if let Some((line, column)) = self.follow {
@@ -411,32 +442,33 @@ impl Server {
     }
 
     /// The picture at pane point `x, y` (device pixels), when one is drawn there.
-    fn picture_at(&mut self, x: f32, y: f32) -> Option<mdshared_md_render::ImageHit> {
-        if !(x.is_finite() && y.is_finite()) {
-            return None;
-        }
+    fn picture_at(&mut self, x: f32, y: f32) -> Option<ImageHit> {
         let doc = self.doc.as_ref()?;
         self.renderer
             .hit_test(doc, &self.options, x, y + self.top)?
             .image
     }
 
-    /// The picture `hit` names, whole: `None` when its pixels are gone (a remote picture the
-    /// store let go of).
-    fn whole_picture(&mut self, hit: mdshared_md_render::ImageHit) -> Option<Picture> {
-        let image = self.renderer.image_pixels(hit.id)?;
-        let picture = Picture {
-            width: image.width,
-            height: image.height,
-            rgba: image.rgba.clone(),
-            capped: hit.capped,
-        };
-        picture.is_whole().then_some(picture)
-    }
-
-    /// The picture a click opened since the last answer, for [`Update::picture`].
+    /// The picture the last click in the batch opened, for [`Update::picture`]. Its pixels
+    /// are copied here if the renderer still holds them. New text or disabling picture
+    /// opening discards the answer.
     pub fn take_picture(&mut self) -> Option<Picture> {
-        self.picture.take()
+        let (image, capped) = self.picture.take()?;
+        if !Picture::has_whole_pixels(image.width, image.height, image.rgba.len()) {
+            return None;
+        }
+        let DecodedImage {
+            width,
+            height,
+            rgba,
+            ..
+        } = Rc::unwrap_or_clone(image);
+        Some(Picture {
+            width,
+            height,
+            rgba,
+            capped,
+        })
     }
 
     /// The top-level block at pane point `x, y` and its source lines, from the layout: a point
