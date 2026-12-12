@@ -122,19 +122,21 @@ pub fn draw_tick_styled(
             };
             let width = if hc { p.px() } else { 1.5 };
             let outline = r.inset(width / 2.0);
-            let radius = (radius - width / 2.0).max(0.0);
-            let path = |r| crate::focus::rounded_rect(r, radius);
-            if settled {
-                p.stroke_control_path(
-                    (ControlStroke::TickOutline, radius),
-                    outline,
-                    width,
-                    edge,
-                    1.0,
-                    path,
-                );
-            } else {
-                p.stroke_path(&path(outline), width, edge, 1.0);
+            if outline.w > 0.0 && outline.h > 0.0 {
+                let radius = (radius - width / 2.0).max(0.0);
+                let path = |r| crate::focus::rounded_rect(r, radius);
+                if settled {
+                    p.stroke_control_path(
+                        (ControlStroke::TickOutline, radius),
+                        outline,
+                        width,
+                        edge,
+                        1.0,
+                        path,
+                    );
+                } else {
+                    p.stroke_path(&path(outline), width, edge, 1.0);
+                }
             }
         }
     }
@@ -211,6 +213,68 @@ mod tests {
     use crate::gfx::Gfx;
     use crate::theme::{DARK, LIGHT};
     use mdshared_text::Bitmap;
+
+    #[test]
+    fn scrolling_ticks_reuse_a_few_masks_across_rows_and_inks() {
+        for scale in [1.0, 1.5] {
+            let mut gfx = Gfx::new();
+            let mut bmp = Bitmap::new(48, 254);
+            let style = TickStyle {
+                shape: TickShape::Round,
+                finish: surface::Finish::SoftDepth,
+                ..TickStyle::default()
+            };
+            for frame in 0..300 {
+                let phase = if frame % 2 == 0 { 0.2 } else { 0.7 };
+                let scroll = (3.0 * frame as f32 + phase) / scale;
+                let first = (scroll / 24.0).ceil() as usize;
+                let mut p = Painter::new(&mut bmp, &mut gfx, scale);
+                for row in first..first + 6 {
+                    let tint = [(frame + row * 37) as u8, 30, 90];
+                    let pal = Palette {
+                        muted: tint,
+                        on_accent: tint,
+                        ..LIGHT
+                    };
+                    let state = if row % 2 == 0 {
+                        State::Unchecked
+                    } else {
+                        State::Checked
+                    };
+                    let r = Rect::new(8.0, row as f32 * 24.0 - scroll, 18.0, 18.0);
+                    draw_tick_styled(&mut p, &pal, r, state, Tick::new(true), style, None);
+                }
+            }
+            // Two fractional offsets each for the outline, check mark and top light.
+            assert_eq!(gfx.cached_control_strokes(), 6, "scale {scale}");
+        }
+    }
+
+    #[test]
+    fn an_unchecked_tick_smaller_than_its_stroke_has_no_outline() {
+        for (pal, scale) in [(&LIGHT, 1.0), (&DARK, 1.5)] {
+            let mut gfx = Gfx::new();
+            let mut bmp = Bitmap::new(48, 48);
+            bmp.clear(pal.page);
+            let blank = bmp.pixels.clone();
+            for (w, h) in [(1.25, 18.0), (18.0, 1.25), (1.5, 18.0)] {
+                draw_tick_styled(
+                    &mut Painter::new(&mut bmp, &mut gfx, scale),
+                    pal,
+                    Rect::new(8.0, 8.0, w, h),
+                    State::Unchecked,
+                    Tick::new(true),
+                    TickStyle {
+                        shape: TickShape::Round,
+                        ..TickStyle::default()
+                    },
+                    None,
+                );
+            }
+            assert!(bmp.pixels == blank);
+            assert_eq!(gfx.cached_control_strokes(), 0);
+        }
+    }
 
     #[test]
     fn settled_ticks_reuse_masks_and_partial_check_and_press_frames_leave_the_cache_alone() {

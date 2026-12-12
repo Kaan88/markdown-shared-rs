@@ -198,7 +198,8 @@ pub struct ChoiceStyle {
 
 /// Draws a selectable chip with an accent face and semibold label when selected. A chip at
 /// rest has a quiet outlined face. A disabled selected chip keeps its accent face with
-/// a dimmed label. The caller owns the value, input, focus and damage.
+/// a dimmed label in regular palettes and the system selection ink in high contrast.
+/// The caller owns the value, input, focus and damage.
 /// Measure with [`Chip::width`] for a passive label, or reserve room for the semibold label
 /// using [`Painter::measure`] plus 20 logical pixels. An invalid rectangle draws nothing.
 pub fn draw_choice(
@@ -236,7 +237,7 @@ pub(crate) fn choice_surface(
     let selected = style.selected;
     let hover_fill = look.hovered && style.feedback.is_none() && !look.disabled;
     let (fill, edge, ink, face) = if selected {
-        let ink = if look.disabled {
+        let ink = if look.disabled && !hc {
             mix(pal.on_accent, pal.accent, 0.6)
         } else {
             pal.on_accent
