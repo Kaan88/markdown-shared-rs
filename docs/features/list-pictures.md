@@ -82,10 +82,9 @@ fetch) is not recorded - there is nothing whole to show yet. `image_pixels(id)` 
 store's full-size raster: it reloads a local file the byte cap let go, and answers `None`
 for a remote picture the store let go of or that has not arrived, and for an id nothing
 laid out. An animation answers the full-size frame the layout keeps, not the frame on
-screen now. A click on a picture still resolves the nearest text offset as before, so a
-caret and a selection do not move; the picture is extra. Floated pictures now say their
-store id too (`capped: false`, since a floated picture is never capped). The existing
-formula and diagram path (`Hit::source`, `diagram_raster`) is untouched.
+screen now. When a text line is available, a picture hit uses the nearest text offset
+for selection. Floated pictures report their store id with `capped: false`. Formulas and
+diagrams use `Hit::source` and `diagram_raster`.
 
 ## What was run
 
@@ -201,3 +200,46 @@ preview server passed 36 tests, the combined UI features passed 667 with 11 igno
 the host-only run passed 396. The workspace passed 5,750 tests with 154 ignored and the
 known `showcase-light@1.0` page-size failure (780 × 3593 against 780 × 4644). Linux,
 macOS and application visuals were outside this run.
+
+## Picture hits
+
+A picture alone in a list item can be hit anywhere inside its drawn rectangle. When the
+block has no text line, the hit uses the image span's offset in `Document::text` and reports
+`on_text: false`.
+
+An inline picture now reports the link that encloses its image span. A link containing
+only a picture has an empty text range, so the renderer follows the span's parents and
+keeps the result with the positioned picture. Adjacent pictures can share one text
+offset and still return their own links, including when right-to-left layout reverses
+their order on screen. Applications can give `Hit::link` priority over `Hit::image` for
+opening a destination.
+
+Bilinear scaling also clamps both primary source indices. Very large source dimensions
+can round up in single precision and otherwise put one of the four samples outside the
+source pixels.
+
+On Windows with Rust 1.99.1, the three regressions failed against the original code.
+The picture-only list item gave no hit, the inline picture gave no link, and the
+sampler indexed past the source buffer. The sampler test also failed with either
+clamp removed independently.
+
+With the engine unavailable, all eight fixture renders and two text-only renders had
+matching dimensions and pixel hashes before and after the fixes. All four showcase
+renders had the same existing size mismatch against the approved files. The table and
+float renders had zero pixels outside the approved tolerance. On the busy Windows
+machine, an isolated bilinear draw from 640 × 360 to 780 × 439 took a median of 6.75 ms
+at the base and 6.40 ms with the clamp, over 15 batches of ten draws each.
+
+On this machine Cargo puts the tests under its split build directory and the engine
+in `target/release`. The default golden run misses the engine and stops at the known
+`showcase-light@1.0` size mismatch (780 × 3593 against 780 × 4644). Pointing
+`MDV_ENGINE` at the built `mdview-engine.exe` lets all three golden tests pass both
+before and after the fixes.
+
+The release workspace run passed 5,752 tests with 154 ignored and the one known
+golden failure. A rerun with the engine path passed 5,753 with 154 ignored. The Windows
+terminal resize test timed out during an earlier overlapping run and passed on the
+retry. Formatting, all five Clippy configurations and the three repository scripts
+passed. The combined UI run passed 667 tests with 11 ignored, the host-only run passed
+396, and the preview server passed 31. Linux, macOS and visual checks in the
+applications were outside this run.

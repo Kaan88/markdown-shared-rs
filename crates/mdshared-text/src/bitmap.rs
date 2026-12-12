@@ -343,6 +343,7 @@ impl Bitmap {
         let (left, top) = (x.round() as i32, y.round() as i32);
         let (draw_width, draw_height) = (w.round().max(1.0) as i32, h.round().max(1.0) as i32);
         let (sw, sh) = (source_width as f32, source_height as f32);
+        let (last_x, last_y) = (source_width as usize - 1, source_height as usize - 1);
         let sample = |sx: usize, sy: usize| -> [f32; 4] {
             let i = (sy * source_width as usize + sx) * 4;
             [
@@ -358,9 +359,11 @@ impl Bitmap {
                 continue;
             }
             let sy = ((row as f32 + 0.5) / draw_height as f32 * sh - 0.5).clamp(0.0, sh - 1.0);
-            let y1 = sy.floor() as usize;
-            let y2 = (y1 + 1).min(source_height as usize - 1);
-            let fy = sy - y1 as f32;
+            // The floating-point upper bound can round past the last source pixel.
+            let sy_floor = sy.floor();
+            let y1 = (sy_floor as usize).min(last_y);
+            let y2 = (y1 + 1).min(last_y);
+            let fy = sy - sy_floor;
             for column in 0..draw_width {
                 let px = left + column;
                 if px < 0 || px >= frame_width {
@@ -368,9 +371,10 @@ impl Bitmap {
                 }
                 let sx =
                     ((column as f32 + 0.5) / draw_width as f32 * sw - 0.5).clamp(0.0, sw - 1.0);
-                let x1 = sx.floor() as usize;
-                let x2 = (x1 + 1).min(source_width as usize - 1);
-                let fx = sx - x1 as f32;
+                let sx_floor = sx.floor();
+                let x1 = (sx_floor as usize).min(last_x);
+                let x2 = (x1 + 1).min(last_x);
+                let fx = sx - sx_floor;
                 let (a, b, c, d) = (
                     sample(x1, y1),
                     sample(x2, y1),
@@ -536,6 +540,26 @@ mod tests {
         assert_eq!(&row[..50], &[255; 50]);
         assert_eq!(row[50], 191, "the edge cell is three quarters covered");
         assert_eq!(&row[51..], &[0; 49]);
+    }
+
+    #[test]
+    fn bilinear_sampling_stays_on_the_last_source_pixel_when_f32_rounds_past_it() {
+        // This length rounds up in f32, and subtracting 1.0 rounds back to the same value.
+        let len = 16_777_219;
+        let draw = 16_777_220.0;
+        let origin = -16_777_218.0;
+        let mut image = vec![0; len as usize * 4];
+        let last = (len as usize - 1) * 4;
+        image[last..].copy_from_slice(&[23, 67, 151, 255]);
+        for (width, height, x, y, w, h, frame_w, frame_h) in [
+            (len, 1, origin, 0.0, draw, 1.0, 2, 1),
+            (1, len, 0.0, origin, 1.0, draw, 1, 2),
+        ] {
+            let mut bitmap = Bitmap::new(frame_w, frame_h);
+            bitmap.clear([0, 0, 0]);
+            bitmap.image(&image, width, height, x, y, w, h);
+            assert_eq!(&bitmap.pixels[4..8], &[151, 67, 23, 255]);
+        }
     }
 
     #[test]

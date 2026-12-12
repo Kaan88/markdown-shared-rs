@@ -107,6 +107,9 @@ pub(super) struct ImageHitBox {
     pub(super) h: f32,
     pub(super) id: u32,
     pub(super) capped: bool,
+    /// The picture's position in the document and the link that contains its image span.
+    pub(super) at: u32,
+    pub(super) link: Option<u32>,
 }
 
 impl ImageHitBox {
@@ -144,15 +147,10 @@ impl DocumentRenderer {
             .iter()
             .find(|b| x >= b.x && x <= b.x + b.w && local >= b.y && local <= b.y + b.h)
             .map(|b| b.source);
-        // The picture under the point, if any: its store id and whether the cap drew it small.
-        let image = cached
+        let picture = cached
             .images
             .iter()
-            .find(|b| x >= b.x && x <= b.x + b.w && local >= b.y && local <= b.y + b.h)
-            .map(|b| ImageHit {
-                id: b.id,
-                capped: b.capped,
-            });
+            .find(|b| x >= b.x && x <= b.x + b.w && local >= b.y && local <= b.y + b.h);
         // The code box under the point, in page coordinates.
         let top = span.y - cached.phase;
         let code = cached
@@ -189,12 +187,14 @@ impl DocumentRenderer {
                 .then_with(|| beside(a).total_cmp(&beside(b)))
                 .then_with(|| a.top.total_cmp(&b.top))
         });
-        // A display formula or a diagram has no text line: the picture itself is the target.
-        let offset = match (line, source) {
-            (Some(line), _) => offset_at(line, x, local),
-            (None, Some(source)) => source.start,
+        // Keep the text offset for selection where there is a line. A picture on its own
+        // supplies an offset the same way a display formula or a diagram does.
+        let offset = match (line, source, picture) {
+            (Some(line), _, _) => offset_at(line, x, local),
+            (None, Some(source), _) => source.start,
+            (None, None, Some(picture)) => picture.at,
             // A task item with no text is only its box.
-            (None, None) => doc.blocks.get(task? as usize)?.text.start,
+            (None, None, None) => doc.blocks.get(task? as usize)?.text.start,
         };
         let on_text = line.is_some_and(|line| {
             let slack = 2.0 * scale;
@@ -203,12 +203,15 @@ impl DocumentRenderer {
         let mut hit = Hit {
             block: span.block,
             offset,
-            link: None,
+            link: picture.and_then(|b| b.link),
             footnote: None,
             details: None,
             task,
             source,
-            image,
+            image: picture.map(|b| ImageHit {
+                id: b.id,
+                capped: b.capped,
+            }),
             code,
             on_text,
         };
@@ -239,7 +242,9 @@ impl DocumentRenderer {
             for i in spans {
                 let span = &doc.spans[i];
                 match span.kind {
-                    SpanKind::Link(link) if span.start <= offset && offset < span.end => {
+                    SpanKind::Link(link)
+                        if picture.is_none() && span.start <= offset && offset < span.end =>
+                    {
                         hit.link = Some(link);
                     }
                     SpanKind::FootnoteRef(note) if span.start == offset => {

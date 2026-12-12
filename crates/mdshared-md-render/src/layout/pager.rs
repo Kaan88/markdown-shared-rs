@@ -4,7 +4,7 @@
 
 use super::floats::{Float, band};
 use super::hit::{FloatBox, ImageHitBox, LineGeom, SourceBox, TaskBox};
-use super::inline::{ImageBox, Inline, RubyNote, Style};
+use super::inline::{ImageBox, Inline, RubyNote, Style, enclosing_link};
 use super::media::ImageUse;
 use super::paint::Paint;
 use super::store::{Found, ImageStore};
@@ -119,6 +119,9 @@ const SPACER: u64 = 1 << 33;
 /// (see [`DocumentRenderer::set_list_picture_cap`]), so a click on it can say it opens whole.
 /// The paint's store id is the low 32 bits, so the marks ride above them.
 const CAPPED: u64 = 1 << 34;
+/// Above the store id and flags, the box's index in `Inline::boxes`. It fits in the remaining
+/// 29 bits under the Markdown input size limit and follows the box through bidi reordering.
+const BOX_INDEX_SHIFT: u32 = 35;
 /// The longest ruby base (in characters) that is kept on one line.
 const RUBY_WHOLE_MAX: usize = 40;
 /// The most stretches of text with a style of their own in one layout: see `build_layout`.
@@ -577,7 +580,9 @@ impl<'a, 'b> Pager<'a, 'b> {
             family,
             (MAX_STYLE_STRETCHES - stretches) / 2,
         );
-        for (image, &(id, mut width, mut height, mut baseline)) in inline.boxes.iter().zip(&boxes) {
+        for (index, (image, &(id, mut width, mut height, mut baseline))) in
+            inline.boxes.iter().zip(&boxes).enumerate()
+        {
             // The list-picture cap: in a list item, with the shell's opt-in, a picture draws at
             // the smaller of its item's text width (`txt.max`) and the cap. A formula's box is
             // excluded: it is a probe `box_size` resizes, and a formula is not a picture to
@@ -614,7 +619,8 @@ impl<'a, 'b> Pager<'a, 'b> {
             builder.push_inline_box(InlineBox {
                 id: u64::from(id)
                     | if image.reserved { RESERVED } else { 0 }
-                    | if capped { CAPPED } else { 0 },
+                    | if capped { CAPPED } else { 0 }
+                    | (index as u64) << BOX_INDEX_SHIFT,
                 kind: InlineBoxKind::InFlow,
                 index: image.at,
                 width,
@@ -814,8 +820,6 @@ impl<'a, 'b> Pager<'a, 'b> {
         let track = self.record && !inline.origins.is_empty();
         let source = track.then(|| Rc::new(inline.clone()));
         let mut images = Vec::new();
-        // The layout's boxes come in the order of `inline.boxes`, spacers aside.
-        let mut boxes = inline.boxes.iter();
         for line in layout.lines() {
             if y + line.metrics().block_min_coord >= self.max_y {
                 break;
@@ -825,7 +829,9 @@ impl<'a, 'b> Pager<'a, 'b> {
                     if inline_box.id & SPACER != 0 {
                         continue;
                     }
-                    let image = boxes.next();
+                    let image = inline
+                        .boxes
+                        .get((inline_box.id >> BOX_INDEX_SHIFT) as usize);
                     if self.record
                         && let Some(ImageBox {
                             math: Some((start, end)),
@@ -858,6 +864,8 @@ impl<'a, 'b> Pager<'a, 'b> {
                             h: inline_box.height,
                             id: inline_box.id as u32,
                             capped: inline_box.id & CAPPED != 0,
+                            at: picture.doc,
+                            link: enclosing_link(self.doc, picture.span_parent),
                         });
                     }
                     if inline_box.id & RESERVED != 0 {

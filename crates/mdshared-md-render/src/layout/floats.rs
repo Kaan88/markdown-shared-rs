@@ -31,7 +31,7 @@
 //! frame also paints the owners of the floats open at its first block (`frame.rs`).
 
 use super::hit::FloatBox;
-use super::inline::{ImageBox, Inline};
+use super::inline::{ImageBox, Inline, enclosing_link};
 use super::pager::{Pager, Wrap};
 use super::paint::Paint;
 use mdshared_md_core::model::{Align, BlockKind, Clear, Document, ImageAlign, SpanKind};
@@ -463,12 +463,5 @@ pub(super) fn link_of_image(doc: &Document, block: u32, at: u32) -> Option<u32> 
     let image = range
         .into_iter()
         .find(|&i| doc.spans[i].start == at && matches!(doc.spans[i].kind, SpanKind::Image(_)))?;
-    let mut span = doc.spans[image].parent;
-    while let Some(parent) = doc.spans.get(span as usize) {
-        match parent.kind {
-            SpanKind::Link(link) => return Some(link),
-            _ => span = parent.parent,
-        }
-    }
-    None
+    enclosing_link(doc, doc.spans[image].parent)
 }
