@@ -236,6 +236,7 @@ pub struct Part {
     new_checks: Vec<NewCheck>,
     /// The review put this part where it is ([`Plan::put_part`]), not the answer.
     by_hand: bool,
+    keep_in_source: bool,
 }
 
 impl Part {
@@ -256,6 +257,11 @@ impl Part {
     /// than the answer. Always false in a plan no part was put in.
     pub fn by_hand(&self) -> bool {
         self.by_hand
+    }
+
+    /// Whether the reviewer marked this part to stay in the source even when filed.
+    pub fn keep_in_source(&self) -> bool {
+        self.keep_in_source
     }
 
     /// Whether the app can tick this part. An uncertain part or an invalid heading
@@ -678,6 +684,7 @@ fn parse_with(
             new_note: None,
             new_checks: Vec::new(),
             by_hand: false,
+            keep_in_source: false,
         };
         // Only `parse_new` reads `new`, and only where the entry gave no `note`.
         let mut to_sent_note = false;
@@ -847,7 +854,7 @@ impl Plan {
         self.counts
     }
 
-    /// Whether a part leaves the source if its write succeeds: it is ticked, and it goes to a
+    /// Whether a part is filed if its write succeeds: it is ticked, and it goes to a
     /// sent note or to a new note that is ticked and not taken. For a plan made by [`parse`]
     /// this is the part's tick.
     pub fn part_moves(&self, index: usize) -> bool {
@@ -860,6 +867,16 @@ impl Plan {
                 None => true,
                 Some(row) => self.new.row(row).is_some_and(|n| n.ticked && !n.taken),
             }
+    }
+
+    /// Sets the keep mark of a part by its index in [`Plan::parts`]. It has no effect on its
+    /// tick or destination. Returns false for an unknown row or one that cannot be filed.
+    pub fn set_part_kept(&mut self, index: usize, kept: bool) -> bool {
+        let Some(part) = self.parts.get_mut(index).filter(|part| part.can_tick()) else {
+            return false;
+        };
+        part.keep_in_source = kept;
+        true
     }
 
     /// Sets the tick of a part by its index in [`Plan::parts`]. Returns false for an unknown

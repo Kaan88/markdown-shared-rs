@@ -125,6 +125,9 @@ Not `#[deprecated]` but superseded (old entry points kept): the updater's unguar
 
 ### 2026-12-12
 
+- **Per-part keep in File its parts** (mdshared-app).
+  **[opt-in: `Plan::set_part_kept`, `start_parts_with_kept`]** lets a filed part keep its
+  original lines and records the copied source ranges.
 - **mdshared-app**, **mdshared-md-render**. Release review: bounded library reads, three
   write races, and a floated picture's link.
   **[opt-in: `library::read_text_bounded(path)`]** reads one library file's text for a writer:
