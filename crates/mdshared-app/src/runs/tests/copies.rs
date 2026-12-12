@@ -640,3 +640,80 @@ fn a_copy_a_kept_note_leads_to_stays() {
         "{report:?}"
     );
 }
+
+// ---- a copy named from a title (mdedit phase 5) ----------------------------------------------
+
+/// A copy named from its title is recorded by the name written, and undo takes it away and
+/// leaves the original; a move's undo puts the original back under its own name.
+#[test]
+fn undo_takes_away_a_copy_named_from_its_title_and_puts_a_moved_original_back_as_it_was() {
+    for moving in [false, true] {
+        let dir = crate::paths::canonical_or_absolute(&scratch(if moving {
+            "named-move"
+        } else {
+            "named-copy"
+        }));
+        let library = dir.join("library");
+        let group = library.join("docs.md");
+        write_file(&group, "# Docs\n");
+        let from = dir.join("desk").join("IMG_0042.txt");
+        write_file(&from, "the list\n");
+        let home = library.join("Docs");
+        let wanted = [Wanted {
+            from: from.clone(),
+            dir: home.clone(),
+        }];
+        let plan = copy_in::plan_named(
+            &wanted,
+            &[Some("shopping-list.txt".to_string())],
+            std::slice::from_ref(&library),
+        )
+        .expect("planned");
+        let written = copy_in::write(&plan, &library, &home).expect("written");
+        let to = home.join("shopping-list.txt");
+        assert!(same_path(&written.files[0].path, &to));
+        let links = vec![Link {
+            path: to.clone(),
+            title: "Shopping list".to_string(),
+            sections: Vec::new(),
+            line: library::link_line("Shopping list", &to),
+        }];
+        let before = read(&group);
+        std::fs::write(&group, with_links_added(&before, &links)).expect("the add");
+        let g = Group {
+            name: "Docs".to_string(),
+            file: group.clone(),
+            created: false,
+            home: home.clone(),
+        };
+        let (path, _) = if moving {
+            let mp = copy_in::move_plan(&plan, &written, &library, &home, &[]);
+            assert_eq!(mp.removes.len(), 1, "{mp:?}");
+            let made =
+                move_in_record(&library, "", g, &links, &before, &written, &mp).expect("made");
+            let out = copy_in::move_out(&mp, &mut Delete);
+            assert!(out.failures.is_empty() && !from.exists(), "{out:?}");
+            made
+        } else {
+            copies_record(&library, "", g, &links, &before, &written).expect("made")
+        };
+        let loaded = load(&path, &library).expect("it reads back");
+        assert!(
+            loaded.copied.iter().any(|c| same_path(&c.path, &to)
+                && c.original.as_deref().is_some_and(|o| same_path(o, &from))),
+            "the record names the copy by its name and its original by its own"
+        );
+        let undo_plan = prepare(&loaded, &library);
+        assert!(undo_plan.refusal.is_none(), "{:?}", undo_plan.refusal);
+        let mut gate = TestGate::new();
+        let report = undo(&path, &loaded, &library, &mut gate);
+        assert!(!to.exists(), "the named copy goes: {report:?}");
+        assert_eq!(
+            read(&from),
+            "the list\n",
+            "the original as it was: {report:?}"
+        );
+        assert_eq!(read(&group), before);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
