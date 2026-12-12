@@ -100,6 +100,8 @@ pub(super) struct Pager<'a, 'b> {
     /// [`set_list_picture_cap`](super::DocumentRenderer::set_list_picture_cap) copies it into
     /// every pager it makes. Off by default, which draws every page as before.
     pub(super) list_pictures: bool,
+    /// A picture outside the painted band does not need to load its pixels again.
+    pub(super) viewport_images_only: bool,
     /// Set around the one `text_layout` call of a paragraph or tight text in a list item when
     /// `list_pictures` is on: the cap, in device px, its inline pictures draw at. Cleared right
     /// after, so no other text layout sees it. `None` otherwise.
@@ -182,6 +184,7 @@ impl<'a, 'b> Pager<'a, 'b> {
             details,
             gap: gap.map(|g| (g, g.lead(doc))),
             list_pictures: false,
+            viewport_images_only: false,
             list_cap: None,
         }
     }

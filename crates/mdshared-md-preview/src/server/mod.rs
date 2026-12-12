@@ -10,7 +10,7 @@ use scroll_sync::{Sync, knots};
 use crate::wire::{self, BlockLines, Copied, Picture, Pointer, Request, Update};
 use mdshared_md_core::model::Document;
 use mdshared_md_render::{
-    DARK, DecodedImage, DocumentRenderer, Gap, ImageHit, Jump, LIGHT, Options,
+    DARK, DecodedImage, DocumentRenderer, Gap, Hit, ImageHit, Jump, LIGHT, Options,
 };
 use std::io::{self, BufReader, BufWriter, Write};
 use std::rc::Rc;
@@ -20,6 +20,8 @@ use std::time::Instant;
 /// Where a followed line goes: this far below the pane's top (logical px), as mdview puts a
 /// line it jumps to.
 const MARGIN: f32 = 24.0;
+/// Refining one viewport can move the row that the sync map chooses for the same line.
+const ALIGN_PASSES: usize = 4;
 
 /// A single press while pictures can open. A press on text has no image hit.
 struct PicturePress {
@@ -66,8 +68,8 @@ pub struct Server {
     block: Option<Option<BlockLines>>,
     /// [`Request::Pictures`]'s `cap`, as the renderer was told it.
     list_cap: bool,
-    /// A cap change may change positions in the viewport before the next frame.
-    cap_changed: bool,
+    /// The editor has sent the picture request and uses settled preview geometry.
+    picture_geometry: bool,
     /// [`Request::Pictures`]'s `open`: a click on a picture answers it whole.
     open_pictures: bool,
     /// The press in progress, while its release would answer a click.
@@ -108,7 +110,7 @@ impl Server {
             pointer: None,
             block: None,
             list_cap: false,
-            cap_changed: false,
+            picture_geometry: false,
             open_pictures: false,
             picture_press: None,
             picture: None,
@@ -201,37 +203,9 @@ impl Server {
                 self.end = (tail.is_finite() && end.is_finite()).then_some((tail, end));
                 self.align(line);
             }
-            Request::Press { x, y, clicks } => {
-                self.top = self.settle_cap_view(self.top);
-                self.press = None;
-                self.picture_press = None;
-                if let Some(flip) = (clicks <= 1).then(|| self.task_at(x, y)).flatten() {
-                    // A click on a task box ticks it in the editor's text, not a selection.
-                    self.picture = None;
-                    self.task = Some(flip);
-                    self.keep_top = true;
-                    if self.selection.take().is_some() {
-                        self.selection_dirty = true;
-                    }
-                } else if let Some((doc, offset)) = self.offset_at(x, y) {
-                    let anchor = match clicks {
-                        0 | 1 => (offset, offset),
-                        2 => mdshared_md_core::select::word_range(doc, offset),
-                        _ => mdshared_md_core::select::block_range(doc, offset),
-                    };
-                    self.selection = Some(anchor);
-                    self.press = Some((anchor, clicks > 1));
-                    self.selection_dirty = true;
-                    if self.open_pictures && clicks <= 1 {
-                        self.picture_press = Some(PicturePress {
-                            point: (x, y),
-                            hit: self.picture_at(x, y),
-                        });
-                    }
-                }
-            }
+            Request::Press { x, y, clicks } => self.pointer_press(x, y, clicks),
             Request::Drag { x, y } => {
-                self.top = self.settle_cap_view(self.top);
+                self.top = self.settle_query_view(self.top);
                 // Moving across a picture can leave the text offset unchanged.
                 if x.is_finite()
                     && y.is_finite()
@@ -262,7 +236,7 @@ impl Server {
                 }
             }
             Request::Hover { x, y } => {
-                self.top = self.settle_cap_view(self.top);
+                self.top = self.settle_query_view(self.top);
                 self.pointer = Some(self.pointer_at(x, y));
             }
             Request::Release => {
@@ -308,14 +282,16 @@ impl Server {
                 let empty = Document::default();
                 self.renderer
                     .set_gap(self.doc.as_ref().unwrap_or(&empty), gap);
+                self.selection_dirty |= self.picture_geometry;
             }
             Request::BlockAt { x, y } => {
-                self.top = self.settle_cap_view(self.top);
+                self.top = self.settle_query_view(self.top);
                 self.block = Some(self.block_at(x, y));
             }
             Request::BlockOfLine { line } => self.block = Some(self.block_of_line(line)),
             Request::Unfollow => self.follow = None,
             Request::Pictures { cap, open } => {
+                self.picture_geometry = true;
                 self.open_pictures = open;
                 if !open {
                     self.picture_press = None;
@@ -323,8 +299,13 @@ impl Server {
                 }
                 if cap != self.list_cap {
                     self.list_cap = cap;
-                    self.cap_changed = true;
-                    self.picture_press = None;
+                    if self
+                        .picture_press
+                        .as_ref()
+                        .is_some_and(|press| press.hit.is_some())
+                    {
+                        self.picture_press = None;
+                    }
                     if let Some(doc) = &self.doc {
                         self.renderer.set_list_picture_cap_for_layout(doc, cap);
                     } else {
@@ -343,9 +324,9 @@ impl Server {
         true
     }
 
-    /// Queries in the same batch as a cap change use measured rows even before the frame.
-    fn settle_cap_view(&mut self, top: f32) -> f32 {
-        if let (true, Some(doc), Some(size)) = (self.cap_changed, &self.doc, self.size) {
+    /// An opted-in preview settles the requested viewport even when the last batch drew elsewhere.
+    fn settle_query_view(&mut self, top: f32) -> f32 {
+        if let (true, Some(doc), Some(size)) = (self.picture_geometry, &self.doc, self.size) {
             self.renderer
                 .measure_view_sized(doc, &self.options, top, size)
         } else {
@@ -391,18 +372,24 @@ impl Server {
         if !line.is_finite() {
             return;
         }
-        self.top = self.settle_cap_view(self.top);
+        self.top = self.settle_query_view(self.top);
         let Some(sync) = self.sync() else {
             return;
         };
-        self.top = sync.row(line).round();
-        if self.cap_changed {
-            // The target can be outside the old viewport. Measure there before taking its row.
-            self.settle_cap_view(self.top);
-            if let Some(sync) = self.sync() {
-                self.top = sync.row(line).round();
+        let mut target = sync.row(line).round();
+        if self.picture_geometry {
+            for _ in 0..ALIGN_PASSES {
+                self.top = self.settle_query_view(target);
+                let next = self.sync().map_or(self.top, |sync| sync.row(line).round());
+                if next == self.top {
+                    break;
+                }
+                target = next;
             }
+        } else {
+            self.top = target;
         }
+        // If the map is still changing, keep the last measured viewport.
         self.renderer.set_top(self.top);
     }
 
@@ -422,31 +409,71 @@ impl Server {
         })
     }
 
-    /// The text offset under pane point `x, y` (device pixels), with the document. Finding it
-    /// may lay out the block there, which the next frame shows.
-    fn offset_at(&mut self, x: f32, y: f32) -> Option<(&Document, u32)> {
-        if !(x.is_finite() && y.is_finite()) {
-            return None;
+    fn pointer_press(&mut self, x: f32, y: f32, clicks: u32) {
+        self.top = self.settle_query_view(self.top);
+        self.press = None;
+        self.picture_press = None;
+        let single = (clicks <= 1).then(|| self.hit_at(x, y)).flatten();
+        if let Some(flip) = single
+            .and_then(|hit| hit.task)
+            .and_then(|block| self.task_mark(block))
+        {
+            self.picture = None;
+            self.task = Some(flip);
+            self.keep_top = true;
+            self.selection_dirty |= self.selection.take().is_some();
+            return;
         }
-        let doc = self.doc.as_ref()?;
-        let hit = self
-            .renderer
-            .hit_test(doc, &self.options, x, y + self.top)?;
-        Some((doc, hit.offset))
+        // An opted-in pane has already settled after a resize, so all outcomes use one hit.
+        let hit = if self.picture_geometry && clicks <= 1 {
+            single
+        } else {
+            self.hit_at(x, y)
+        };
+        let (Some(doc), Some(hit)) = (&self.doc, hit) else {
+            return;
+        };
+        let offset = hit.offset;
+        let anchor = match clicks {
+            0 | 1 => (offset, offset),
+            2 => mdshared_md_core::select::word_range(doc, offset),
+            _ => mdshared_md_core::select::block_range(doc, offset),
+        };
+        self.selection = Some(anchor);
+        self.press = Some((anchor, clicks > 1));
+        self.selection_dirty = true;
+        if self.open_pictures && clicks <= 1 {
+            self.picture_press = Some(PicturePress {
+                point: (x, y),
+                hit: hit.image,
+            });
+        }
     }
 
-    /// The task box at `x, y` (pane pixels), when there is one and the text agrees with the page
-    /// about every box: the byte offset of its mark in the text and the state a click gives it.
-    fn task_at(&mut self, x: f32, y: f32) -> Option<(u32, bool)> {
+    /// The hit under a pane point, in device pixels.
+    fn hit_at(&mut self, x: f32, y: f32) -> Option<Hit> {
         if !(x.is_finite() && y.is_finite()) {
             return None;
         }
-        let doc = self.doc.as_ref()?;
-        let block = self
-            .renderer
-            .hit_test(doc, &self.options, x, y + self.top)?
-            .task?;
-        let boxes = mdshared_md_core::tasks::document_boxes(doc);
+        self.renderer
+            .hit_test(self.doc.as_ref()?, &self.options, x, y + self.top)
+    }
+
+    /// The text offset under a pane point, with its document.
+    fn offset_at(&mut self, x: f32, y: f32) -> Option<(&Document, u32)> {
+        let offset = self.hit_at(x, y)?.offset;
+        Some((self.doc.as_ref()?, offset))
+    }
+
+    #[cfg(test)]
+    fn task_at(&mut self, x: f32, y: f32) -> Option<(u32, bool)> {
+        let block = self.hit_at(x, y)?.task?;
+        self.task_mark(block)
+    }
+
+    /// The byte offset and new state of a task mark, when the source agrees with the layout.
+    fn task_mark(&self, block: u32) -> Option<(u32, bool)> {
+        let boxes = mdshared_md_core::tasks::document_boxes(self.doc.as_ref()?);
         let index = boxes.iter().position(|&(b, _)| b == block)?;
         let states: Vec<bool> = boxes.iter().map(|&(_, checked)| checked).collect();
         let (at, byte) =
@@ -456,14 +483,8 @@ impl Server {
 
     /// The cursor for `x, y` (pane pixels). Task boxes and pictures that can open get a hand.
     fn pointer_at(&mut self, x: f32, y: f32) -> Pointer {
-        if !(x.is_finite() && y.is_finite()) {
-            return Pointer::Arrow;
-        }
-        let Some(doc) = self.doc.as_ref() else {
-            return Pointer::Arrow;
-        };
         let open = self.open_pictures;
-        match self.renderer.hit_test(doc, &self.options, x, y + self.top) {
+        match self.hit_at(x, y) {
             Some(hit) if hit.task.is_some() => Pointer::Hand,
             Some(hit) if open && hit.image.is_some() => Pointer::Hand,
             Some(hit) if hit.on_text => Pointer::Text,
@@ -471,12 +492,9 @@ impl Server {
         }
     }
 
-    /// The picture at pane point `x, y` (device pixels), when one is drawn there.
+    #[cfg(test)]
     fn picture_at(&mut self, x: f32, y: f32) -> Option<ImageHit> {
-        let doc = self.doc.as_ref()?;
-        self.renderer
-            .hit_test(doc, &self.options, x, y + self.top)?
-            .image
+        self.hit_at(x, y)?.image
     }
 
     /// The picture the last click in the batch opened, for [`Update::picture`]. Its pixels
@@ -583,6 +601,14 @@ impl Server {
     /// (`drew`: a frame was drawn, which can move the blocks under them), and the selected text
     /// when the editor asked for it.
     pub fn selection_answer(&mut self, drew: bool) -> (Option<Vec<[f32; 4]>>, Option<Copied>) {
+        self.selection_update(drew, drew && self.picture_geometry)
+    }
+
+    fn selection_update(
+        &mut self,
+        drew: bool,
+        cached: bool,
+    ) -> (Option<Vec<[f32; 4]>>, Option<Copied>) {
         let copied = std::mem::take(&mut self.copy).then(|| match (self.selected(), &self.doc) {
             (Some((from, to)), Some(doc)) => Copied {
                 text: doc
@@ -600,12 +626,14 @@ impl Server {
             return (None, copied);
         }
         let rects: Vec<[f32; 4]> = match (self.selected(), &self.doc) {
-            (Some((from, to)), Some(doc)) if self.size.is_some() => self
-                .renderer
-                .selection_rects(doc, &self.options, from, to)
-                .into_iter()
-                .map(|r| [r.x, r.y, r.w, r.h])
-                .collect(),
+            (Some((from, to)), Some(doc)) if self.size.is_some() => {
+                let rects = if cached {
+                    self.renderer.cached_selection_rects(doc, from, to)
+                } else {
+                    self.renderer.selection_rects(doc, &self.options, from, to)
+                };
+                rects.into_iter().map(|r| [r.x, r.y, r.w, r.h]).collect()
+            }
             _ => Vec::new(),
         };
         if rects == self.shown {
@@ -621,12 +649,23 @@ impl Server {
         if !self.dirty {
             return None;
         }
+        let started = Instant::now();
+        if self.picture_geometry
+            && self.selection_dirty
+            && let (Some((from, to)), Some(_), Some(_)) = (self.selected(), &self.doc, self.size)
+        {
+            self.top = self.settle_query_view(self.top);
+            self.renderer.set_top(self.top);
+            if let Some(doc) = &self.doc {
+                self.renderer
+                    .measure_selection(doc, &self.options, from, to);
+                self.top = self.renderer.top().unwrap_or(self.top).round();
+            }
+        }
         let (Some(doc), Some(size)) = (&self.doc, self.size) else {
             return None;
         };
         self.dirty = false;
-        self.cap_changed = false;
-        let started = Instant::now();
         let frame = self
             .renderer
             .view_frame_sized(doc, &self.options, self.top, size);
@@ -700,7 +739,7 @@ pub fn serve(requests: Receiver<Request>, mut send: impl FnMut(Update) -> bool) 
         }
         // Every batch is answered, a frame or an ack, so the editor knows nothing is pending.
         let drawn = server.frame();
-        let (selection, copied) = server.selection_answer(drawn.is_some());
+        let (selection, copied) = server.selection_update(drawn.is_some(), server.picture_geometry);
         let update = Update {
             selection,
             copied,

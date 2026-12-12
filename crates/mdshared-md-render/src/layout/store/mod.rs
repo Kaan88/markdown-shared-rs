@@ -215,6 +215,7 @@ pub(super) struct ImageStore {
     bytes: u64,
     cap: u64,
     clock: u64,
+    bounded_measurement: bool,
     stats: ImageStats,
     /// Remote URLs looked up while nobody had decided about them, oldest first, without repeats.
     remote_new: Vec<QueuedUrl>,
@@ -231,6 +232,7 @@ impl ImageStore {
             bytes: 0,
             cap,
             clock: 1,
+            bounded_measurement: false,
             stats: ImageStats::default(),
             remote_new: Vec::new(),
             remote_queued: HashSet::new(),
@@ -263,6 +265,16 @@ impl ImageStore {
     /// Starts a frame: what it uses from here on is protected from eviction until the next one.
     pub(super) fn begin_frame(&mut self) {
         self.clock += 1;
+    }
+
+    /// Layout can visit all the pictures in one long block. The paint cache holds image ids,
+    /// so such a pass can release old pixels even before a new screen is painted.
+    pub(super) fn bound_measurement(&mut self, bounded: bool) {
+        self.bounded_measurement = bounded;
+        if bounded && self.bytes > self.cap {
+            self.begin_frame();
+            self.evict();
+        }
     }
 
     fn intern(&mut self, key: ImageKey) -> u32 {
@@ -323,6 +335,9 @@ impl ImageStore {
     fn replace(&mut self, id: u32, slot: Slot, density: f32) {
         if let Slot::Ready(image) = &slot {
             self.bytes += image.rgba.len() as u64;
+            if self.bounded_measurement && self.bytes > self.cap {
+                self.begin_frame();
+            }
         }
         let clock = self.clock;
         let entry = &mut self.entries[id as usize];

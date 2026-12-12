@@ -77,8 +77,8 @@ pub enum Request {
     /// Opt-in, off until sent: with `cap`, a picture inside a list item is drawn at most 400
     /// logical px wide (`DocumentRenderer::set_list_picture_cap`); with `open`, a click on a
     /// picture (a press and a release that did not move) answers it whole in
-    /// [`Update::picture`], and the pointer over a picture is [`Pointer::Hand`]. A server too
-    /// old to know this request reads past it and draws as before.
+    /// [`Update::picture`], and the pointer over an available picture is [`Pointer::Hand`].
+    /// Sending this request also opts into settled preview geometry. An older server skips it.
     Pictures { cap: bool, open: bool },
 }
 

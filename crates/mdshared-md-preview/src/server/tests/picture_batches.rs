@@ -5,6 +5,178 @@ use crate::server::{Server, serve};
 use crate::wire::{Pointer, Request, Update};
 use std::sync::mpsc;
 
+#[test]
+fn a_text_click_still_supersedes_an_earlier_picture_when_the_cap_changes() {
+    let dir = picture_folder("text-click-across-cap", 800, 300);
+    let mut s = shown_in(LIST_PICTURE, &dir, Some((false, true)));
+    let (x, y, _, _) = picture_box(&mut s);
+    let x = (x + 40) as f32;
+    let text_y = (0..y)
+        .rev()
+        .find(|&y| s.pointer_at(x, y as f32) == Pointer::Text)
+        .unwrap() as f32;
+    s.apply(Request::Press {
+        x,
+        y: (y + 40) as f32,
+        clicks: 1,
+    });
+    s.apply(Request::Release);
+    assert!(s.picture.is_some());
+    s.apply(Request::Press {
+        x,
+        y: text_y,
+        clicks: 1,
+    });
+    s.apply(Request::Pictures {
+        cap: true,
+        open: true,
+    });
+    s.apply(Request::Release);
+    assert!(s.take_picture().is_none());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_block_query_after_scrolling_in_the_next_batch_matches_the_drawn_destination() {
+    let dir = picture_folder("cap-scroll-query", 800, 300);
+    let document = format!("{}\n{LIST_PICTURE}\n{}", text(45), text(20));
+    let mut s = shown_in(&document, &dir, Some((true, false)));
+    let mut fresh = shown_in(&document, &dir, Some((true, false)));
+    let list = 45;
+    let top = fresh.renderer.page_layout().unwrap().blocks()[list].y;
+    fresh.apply(Request::Scroll { by: top });
+    fresh.frame().unwrap();
+    let following = fresh.renderer.page_layout().unwrap().blocks()[list + 1];
+    let block_at = Request::BlockAt {
+        x: 200.0,
+        y: following.y + 2.0 - fresh.top,
+    };
+    fresh.apply(block_at.clone());
+    let expected = fresh.take_block().unwrap().unwrap();
+    assert_eq!(expected.first, 96);
+
+    s.apply(Request::Scroll { by: top });
+    s.apply(block_at);
+    assert_eq!(s.take_block(), Some(Some(expected)));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn the_first_press_after_a_resize_ticks_the_box_in_the_new_layout() {
+    let dir = picture_folder("resize-task-hit", 800, 100);
+    let document = "![short picture](shot.png)\n\n- [ ] the task\n\nA paragraph here.";
+    let view = Request::View {
+        width: 570,
+        height: 700,
+        scale: 1.0,
+        dark: false,
+    };
+    let mut fresh = shown_in(document, &dir, Some((false, true)));
+    fresh.apply(view.clone());
+    fresh.frame().unwrap();
+    let (x, y) = (0..350)
+        .step_by(3)
+        .flat_map(|y| (0..250).step_by(3).map(move |x| (x as f32, y as f32)))
+        .find(|&(x, y)| fresh.task_at(x, y).is_some())
+        .expect("the task box");
+    let press = Request::Press { x, y, clicks: 1 };
+    fresh.apply(press.clone());
+    let expected = fresh.take_task().unwrap();
+
+    let mut s = shown_in(document, &dir, Some((false, true)));
+    s.apply(view);
+    s.apply(press);
+    assert_eq!(s.take_task(), Some(expected));
+    assert!(s.selection.is_none());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn the_selection_and_frame_in_an_update_use_the_same_measured_page() {
+    let dir = picture_folder("cap-selection-before-frame", 800, 300);
+    let document = format!("{}\n{LIST_PICTURE}\n{}", text(40), text(10));
+    let requests = [
+        Request::View {
+            width: 900,
+            height: 220,
+            scale: 1.0,
+            dark: false,
+        },
+        Request::Pictures {
+            cap: true,
+            open: true,
+        },
+        Request::Text {
+            text: document,
+            base_dir: Some(dir.clone()),
+        },
+        Request::SelectAll,
+    ];
+    let mut fresh = Server::new();
+    for request in requests.clone() {
+        fresh.apply(request);
+    }
+    let expected_selection = fresh.selection_answer(false).0;
+    let expected = fresh.frame().unwrap();
+
+    let (tx, rx) = mpsc::channel();
+    for request in requests {
+        tx.send(request).unwrap();
+    }
+    drop(tx);
+    serve(rx, |update| {
+        assert_eq!(update.total, expected.total);
+        assert_eq!(update.selection, expected_selection);
+        false
+    });
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn align_settles_the_destination_it_finally_reports() {
+    let dir = picture_folder("cap-align-destination", 800, 50);
+    let document = (0..18)
+        .map(|i| {
+            let name = format!("shot{i}.png");
+            std::fs::copy(dir.join("shot.png"), dir.join(&name)).unwrap();
+            let picture = LIST_PICTURE.replace("shot.png", &name);
+            format!("{}\n{picture}\n", text(2))
+        })
+        .collect::<String>();
+    for line in (17..140).step_by(4).map(|line| line as f32) {
+        let mut s = shown_in(&document, &dir, Some((true, false)));
+        s.apply(Request::View {
+            width: 900,
+            height: 95,
+            scale: 1.0,
+            dark: false,
+        });
+        s.frame().unwrap();
+        s.apply(Request::Pictures {
+            cap: false,
+            open: false,
+        });
+        s.apply(Request::Align {
+            line,
+            tail: 1.0,
+            end: 146.0,
+        });
+        let page = s.renderer.page_layout().unwrap();
+        let before = (s.top, page.total_height(), page.generation());
+        let drawn = s.frame().unwrap();
+        assert_eq!(
+            (
+                drawn.top,
+                drawn.total,
+                s.renderer.page_layout().unwrap().generation()
+            ),
+            before,
+            "line {line}"
+        );
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// The origin and size of the picture as drawn on this pane.
 fn picture_box(s: &mut Server) -> (u32, u32, u32, u32) {
     s.whole = true;

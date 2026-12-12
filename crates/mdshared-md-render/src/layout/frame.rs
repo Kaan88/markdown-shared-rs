@@ -68,7 +68,9 @@ impl DocumentRenderer {
     /// Measures what a frame of this device-pixel size would show, without drawing it.
     /// This settles pending block corrections, moves the viewport anchor to `top`, and
     /// returns the clamped device row the frame would start at. A non-finite top starts at
-    /// the page's beginning. Blocks elsewhere may still be estimated.
+    /// the page's beginning. Pass the document and options used to make the layout. After an
+    /// edit, call [`layout`](Self::layout) first. Off-screen positions and total height can still
+    /// depend on estimates.
     pub fn measure_view_sized(
         &mut self,
         doc: &Document,
@@ -120,6 +122,7 @@ impl DocumentRenderer {
             &self.details,
             self.gap,
         );
+        pager.viewport_images_only = self.list_pictures || self.view.cap_blocks.is_some();
         let same_size = self
             .frame
             .as_ref()
@@ -228,6 +231,7 @@ impl DocumentRenderer {
             &self.details,
             self.gap,
         );
+        pager.viewport_images_only = self.list_pictures || self.view.cap_blocks.is_some();
         collect(page, &self.cache, &self.floats, &mut pager, top, height);
         pager.finish_slice(top, height, total_height, &mut self.engine)
     }

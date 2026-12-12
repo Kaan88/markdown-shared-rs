@@ -142,11 +142,18 @@ if let Some(picture) = update.picture {
 }
 ```
 
-- Turning `cap` on or off keeps unrelated measurements and marks blocks with list pictures
-  for correction with `set_list_picture_cap_for_layout`. The server sends the next frame
-  whole and brings a followed line back into view. `BlockAt` and `Align` measure what their
-  viewport shows with `measure_view_sized` before reading positions in the same batch.
-  `BlockOfLine` reads source lines from the existing block order.
+- Turning `cap` on or off keeps unrelated measurements. Affected blocks keep their heights
+  as estimates until they are needed, so a toggle can leave distant pictures unloaded.
+  Measuring a long list releases earlier picture pixels as the image cache fills. Painting
+  a viewport loads pixels that reach the painted rows. The next frame is sent whole and a
+  followed line is brought back into view.
+- Sending `Pictures` opts into settled geometry across batches. `BlockAt` and pointer
+  requests measure their viewport before reading it. A press after a resize uses one hit to
+  decide whether to toggle a task, start a selection or open a picture. `Align` can retry
+  when measuring a destination changes the scroll map. If the map keeps moving, it keeps
+  the last measured destination after four attempts. `BlockOfLine` reads the existing
+  source order. The server measures selections before drawing and reads their rectangles
+  without moving any rows after the frame has been captured.
 - `open`: the server notes the picture under a single press (`Hit::image`); on the release, if
   the pointer stayed at the press point, the update carries that picture whole from
   `image_pixels`, once. A drag from a picture selects as before and opens nothing, even when
@@ -154,7 +161,8 @@ if let Some(picture) = update.picture {
   picture whose pixels are gone give none. `Hover` over a picture answers `Hand`.
 - If several single clicks share a batch, the last one supplies the picture answer. A later
   click on text or a task box, new `Text`, or `Pictures { open: false, .. }` clears a pending
-  answer. Changing the cap cancels a picture press whose release has yet to arrive. The
+  answer. Changing the cap cancels a picture press whose release has yet to arrive. An
+  in-progress text click can still clear the earlier answer when released. The
   server shares the decoded pixels with the renderer until the batch is answered and copies
   only the picture it returns.
 - The press still places the selection's anchor as before, so the page's selection behaves as
@@ -212,7 +220,8 @@ only a picture has an empty text range, so the renderer follows the span's paren
 keeps the result with the positioned picture. Adjacent pictures can share one text
 offset and still return their own links, including when right-to-left layout reverses
 their order on screen. Applications can give `Hit::link` priority over `Hit::image` for
-opening a destination.
+opening a destination. A reserved floated image still gives a position and an enclosing
+link while its pixels load. Its hit leaves `Hit::image` empty until those pixels arrive.
 
 Bilinear scaling also clamps both primary source indices. Very large source dimensions
 can round up in single precision and otherwise put one of the four samples outside the
@@ -243,3 +252,25 @@ retry. Formatting, all five Clippy configurations and the three repository scrip
 passed. The combined UI run passed 667 tests with 11 ignored, the host-only run passed
 396, and the preview server passed 31. Linux, macOS and visual checks in the
 applications were outside this run.
+
+## Preview follow-up review
+
+The cap change reuses the index of picture blocks in the current layout. Image users and
+pending corrections use sets, so repeated references do not scan an accumulating list.
+
+In the eight-picture regression, the merged baseline decoded all eight again after a
+toggle and held 2,880,000 bytes of decoded pixels against a 720,000-byte cache budget.
+The corrected preview needs one reload for the viewport and stays within that budget.
+A separate test covers a single long list and compares its viewport pixels with a
+fresh capped layout.
+
+The baseline also failed the next-batch block query, final Align destination, first
+task press after resizing, text click across a toggle, frame and selection ordering,
+and reserved-float hit tests. Turning off the long-list protection or rebuilding the
+candidate index independently also failed their targeted tests.
+
+On Windows with Rust 1.99.1, formatting, all five Clippy configurations and all three
+repository scripts passed. The workspace passed 5,758 tests with 154 ignored, including
+all three goldens with the local Markdown engine. The preview server passed 41 tests.
+The combined UI features passed 667 with 11 ignored, and the host-only run passed 396.
+Linux, macOS and visual checks in applications were outside this run.
