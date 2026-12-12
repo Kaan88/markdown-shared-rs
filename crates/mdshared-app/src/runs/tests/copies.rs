@@ -779,3 +779,162 @@ fn undo_takes_away_a_copy_named_from_its_title_and_puts_a_moved_original_back_as
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+#[test]
+fn a_relinked_note_still_needs_its_original_after_that_restore_was_checkpointed() {
+    let r = move_run("move-retry-dependency");
+    struct Refusing<'a>(&'a Path);
+    impl Bin for Refusing<'_> {
+        fn may_write(&mut self, path: &Path) -> Result<(), String> {
+            if same_path(path, self.0) {
+                Err("Unsaved".into())
+            } else {
+                Ok(())
+            }
+        }
+
+        fn recycle(&mut self, _: &Path) -> Result<(), String> {
+            Err("In use".into())
+        }
+    }
+    let relinked = read(&r.note);
+    let mut gate = TestGate::new();
+    // Keep the run pending even when its kept copy protects its own picture.
+    gate.refusals.push(r.record.group.file.clone());
+    let first = undo_with(
+        &r.record_path,
+        &r.record,
+        &r.library,
+        &mut gate,
+        &mut Refusing(&r.note),
+    );
+    assert!(r.md.is_file(), "{first:?}");
+    assert_eq!(read(&r.note), relinked);
+    let pending = load(&r.record_path, &r.library).unwrap();
+    assert_eq!(pending.state, State::UndoPending, "{first:?}");
+    std::fs::remove_file(&r.md).unwrap();
+    gate.refusals.clear();
+
+    let retry = undo(&r.record_path, &pending, &r.library, &mut gate);
+    assert_eq!(read(&r.note), relinked, "{retry:?}");
+    assert!(r.copy.is_file() && !r.md.exists());
+    assert!(retry.restore_kept.contains(&r.note), "{retry:?}");
+}
+
+#[test]
+fn a_restored_move_original_edited_to_link_to_a_copy_keeps_that_copy_on_retry() {
+    let r = move_run("move-restored-dependency");
+    let relinked = read(&r.note);
+    let mut gate = TestGate::new();
+    let mut bin = TestBin::new(&r.dir);
+    bin.refuse = Some("In use".into());
+    let first = undo_with(&r.record_path, &r.record, &r.library, &mut gate, &mut bin);
+    assert!(first.restored.contains(&r.note), "{first:?}");
+    let pending = load(&r.record_path, &r.library).unwrap();
+    assert_eq!(pending.state, State::UndoPending);
+    let owner_edit = format!("{relinked}\nThe owner kept the link to the copy.\n");
+    assert!(crate::moves::links_to(
+        &owner_edit,
+        r.note.parent().unwrap(),
+        &r.copy,
+    ));
+    write_file(&r.note, &owner_edit);
+
+    let retry = undo(&r.record_path, &pending, &r.library, &mut gate);
+    assert_eq!(read(&r.note), owner_edit);
+    assert!(r.copy.exists(), "{retry:?}");
+    assert!(retry.led_to.contains(&r.copy), "{retry:?}");
+}
+
+#[test]
+fn a_kept_markdown_copy_protects_the_picture_it_uses() {
+    let r = run("kept-copy-picture");
+    let text = format!("{}\nOwner edited this copy.\n", read(&r.copy));
+    write_file(&r.copy, &text);
+    let record = load(&r.record_path, &r.library).unwrap();
+    let plan = prepare(&record, &r.library);
+    assert!(plan.shown.contains(&r.picture), "{plan:?}");
+    let report = undo(&r.record_path, &record, &r.library, &mut TestGate::new());
+    assert!(r.picture.is_file() && r.copy.is_file(), "{report:?}");
+}
+
+#[test]
+fn an_unreadable_restored_markdown_keeps_move_copies_on_retry() {
+    let r = move_run("move-unreadable-retry");
+    let mut gate = TestGate::new();
+    let mut bin = TestBin::new(&r.dir);
+    bin.refuse = Some("In use".into());
+    let first = undo_with(&r.record_path, &r.record, &r.library, &mut gate, &mut bin);
+    assert!(first.restored.contains(&r.note), "{first:?}");
+    std::fs::write(&r.note, [0xff]).unwrap();
+    let pending = load(&r.record_path, &r.library).unwrap();
+    let retry = undo(&r.record_path, &pending, &r.library, &mut gate);
+    assert!(r.copy.is_file(), "{retry:?}");
+}
+
+#[test]
+fn a_primary_picture_stays_when_an_edited_copy_shows_it() {
+    let (r, record) = run_with_primary_picture();
+    write_file(
+        &r.copy,
+        "# Trip
+
+The edited note still shows ![Beach](img/beach.png).
+",
+    );
+    let plan = prepare(&record, &r.library);
+    assert!(plan.shown.contains(&r.picture), "{plan:?}");
+    let report = undo(&r.record_path, &record, &r.library, &mut TestGate::new());
+    assert!(r.picture.is_file(), "{report:?}");
+}
+
+#[test]
+fn a_primary_picture_stays_when_the_bin_refuses_the_copy_that_shows_it() {
+    let (r, record) = run_with_primary_picture();
+    struct KeepNote(PathBuf);
+    impl Bin for KeepNote {
+        fn recycle(&mut self, path: &Path) -> Result<(), String> {
+            if same_path(&self.0, path) {
+                return Err("The note is in use.".into());
+            }
+            std::fs::remove_file(path).map_err(|e| e.to_string())
+        }
+        fn recoverable(&self) -> bool {
+            true
+        }
+    }
+    let plan = prepare(&record, &r.library);
+    assert!(plan.notes.contains(&r.picture));
+    let report = undo_with(
+        &r.record_path,
+        &record,
+        &r.library,
+        &mut TestGate::new(),
+        &mut KeepNote(r.copy.clone()),
+    );
+    assert!(report.shown.contains(&r.picture), "{report:?}");
+    assert!(r.copy.is_file() && r.picture.is_file());
+}
+
+fn run_with_primary_picture() -> (Run1, Record) {
+    let r = run("copies-primary-picture");
+    // Use the same record layout as copy_in when an image is itself one of the selected files.
+    let mut record = r.record.clone();
+    let picture = record.pictures.pop().unwrap();
+    record.copied.push(picture.clone());
+    record.notes.insert(
+        0,
+        NoteRec {
+            path: picture.path,
+            created: picture.created,
+            sha256: picture.sha256,
+            ranges: vec![],
+            heading_shift: 0,
+            title_added: false,
+            sections: vec![],
+            line: String::new(),
+        },
+    );
+    record.close(&r.record_path, &r.library).unwrap();
+    (r, record)
+}

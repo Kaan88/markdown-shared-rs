@@ -162,6 +162,7 @@ requests adding different features do not touch the same lines.
 - [p8-single-instance-mutex.md](features/p8-single-instance-mutex.md): One instance per session with no socket (`single_mutex`, Windows)
 - [p8b-handover-to-winit-window.md](features/p8b-handover-to-winit-window.md): A second launch's hand-over reaching a winit window (`handover`)
 - [parts-filing-note-parts.md](features/parts-filing-note-parts.md): File parts of a note into existing notes (`mdshared_app::parts`)
+- [parts-keep.md](features/parts-keep.md): Keep a filed part in the source too and record its range.
 - [parts-new-notes.md](features/parts-new-notes.md): File its parts may make new notes, and undo takes them away whole (`parts::parse_new`, `runs::start_parts_new`)
 - [pieces-for-the-next-applications.md](features/pieces-for-the-next-applications.md): Pieces for the next applications (2026-11-24)
 - [popup-pointer-routing.md](features/popup-pointer-routing.md): The pointer under an open popup (`popup::PointerOutcome`)

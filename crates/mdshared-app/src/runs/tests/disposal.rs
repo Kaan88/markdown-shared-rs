@@ -133,28 +133,29 @@ fn an_unsigned_undo_does_not_write_its_record_through_a_runs_folder_swapped_for_
 fn an_unsigned_undo_writes_its_record_only_over_a_record_in_the_runs_folder() {
     let (r, loaded) = read_run("c7-place", false);
     let writes = seal::Writes::of(&loaded, &r.library, seal::pin(&loaded, &r.library));
+    let text = read(&r.record_path);
     let mut marked = loaded.clone();
     marked.state = State::Undone;
     // A file that is not a record, in the runs folder: kept.
     let other = r.library.join(RUNS_DIR).join("other.json");
     write_file(&other, "{\"not\": \"a record\"}\n");
     let refused = writes
-        .close(&marked, &other, &r.library)
+        .checkpoint(&marked, &other, &r.library, &text)
         .expect_err("not a record");
-    assert!(
-        refused.to_string().contains("not a run's record"),
-        "{refused}"
-    );
+    assert!(refused.to_string().contains("record changed"), "{refused}");
     assert_eq!(read(&other), "{\"not\": \"a record\"}\n");
     // A record's text, but elsewhere in the library: kept.
-    let text = read(&r.record_path);
     let astray = r.library.join("Old").join("astray.json");
     write_file(&astray, &text);
-    assert!(writes.close(&marked, &astray, &r.library).is_err());
+    assert!(
+        writes
+            .checkpoint(&marked, &astray, &r.library, &text)
+            .is_err()
+    );
     assert_eq!(read(&astray), text);
     // Its own file: written, without a signature.
     writes
-        .close(&marked, &r.record_path, &r.library)
+        .checkpoint(&marked, &r.record_path, &r.library, &text)
         .expect("written");
     let after = load(&r.record_path, &r.library).expect("a record");
     assert_eq!(after.state, State::Undone);
@@ -271,7 +272,15 @@ impl Bin for Refusing {
 fn a_bin_that_removes_for_good_still_refuses_a_file_before_undo_removes_it() {
     for (signed, own) in [(false, false), (true, false), (false, true), (true, true)] {
         let tag = format!("c10-veto-{signed}-{own}");
-        let (r, loaded) = read_run(&tag, signed);
+        let (r, mut loaded) = read_run(&tag, signed);
+        let spare = r.picture.with_file_name("spare.png");
+        write_file(&spare, &read(&r.picture));
+        loaded.pictures.push(PictureRec {
+            path: spare.clone(),
+            ..loaded.pictures[0].clone()
+        });
+        loaded.close(&r.record_path, &r.library).unwrap();
+        let loaded = load(&r.record_path, &r.library).unwrap();
         let mut bin = Refusing {
             refuse: r.copy.clone(),
             own,
@@ -298,7 +307,11 @@ fn a_bin_that_removes_for_good_still_refuses_a_file_before_undo_removes_it() {
             "{tag}: {report:?}"
         );
         assert_eq!(bin.recycled, 0, "{tag}: undo removes by handle");
-        // The picture, which the bin does not refuse, is removed by undo itself.
-        assert!(!r.picture.exists(), "{tag}: {report:?}");
+        // The kept note protects its picture, while undo removes an unrelated picture.
+        assert!(r.picture.exists() && !spare.exists(), "{tag}: {report:?}");
+        assert!(
+            report.removed_pictures.contains(&spare),
+            "{tag}: {report:?}"
+        );
     }
 }

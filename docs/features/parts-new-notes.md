@@ -298,6 +298,93 @@ ROADMAP row.
   `..Default::default()`, and destructures it nowhere; mdview does not use `runs`. Nothing
   here adds a public field.
 
+## The review of mdedit #63 (2026-12-12)
+
+- **Link ownership.** Approved undo checks that the current group matches the add
+  receipt. Each proposed target, section and line must be absent from the receipt's
+  before-text and occur often enough in the current text. A matching earlier
+  occurrence makes the removal ambiguous and prevents the approved undo. For the
+  actual replacement, the application implements `Gate::remove_links_verified` and
+  passes the text it reads there to `with_removals_verified`. The default verified
+  hook refuses. If the group changes after planning, the gate can refuse the unlink
+  while earlier completed steps remain checkpointed. A partial unlink refreshes the
+  receipt when undo can verify its exact result. Per-note receipts are in
+  [ROADMAP.md](../ROADMAP.md#filing-parts-into-new-notes-2026-12-12).
+- **Retry and recovery.** Undo creates a sibling `<run>.undo-intent` file before its
+  first operation and keeps it through the last checkpoint. A retry uses the on-disk
+  record only if its claims are the same as the caller's or have moved forward.
+  Toolkit record writers share an OS lock per run. Undo and Finish check the
+  record revision under that lock before making changes. Undo checks that its
+  checkpoints can fit before starting. A kept Markdown copy protects both the
+  primary image copies and the assets it shows. An unreadable Markdown original
+  or rewritten note in a move prevents deletion of its copies.
+- **Interrupted undo.** A failed checkpoint or interrupted attempt can leave the
+  intent file in place when a step may have taken effect without its checkpoint.
+  Undo and Finish refuse while it remains and return its path in
+  `UndoReport::recovery` or `FinishReport::recovery`. Pruning keeps the record and its
+  step log during recovery. To reconcile it, first
+  establish that the previous attempt has stopped. Inspect the checkpoint, the
+  affected library files and any bin results. Bring them back to the checkpoint's
+  state or finish the remaining undo by hand before clearing the intent. If the
+  result cannot be established, leave the intent in place. The lock coordinates toolkit
+  writers. An editor that writes the files directly can still change them during a run.
+- **Approval.** Pass the plan from `prepare` and its record to
+  `runs::undo_with_approved`. It recomputes the plan, checks the record again, and
+  rejects any extra actions. The legacy entry points still prepare their own
+  plan.
+- **Group counts and library roots (finding 4).** An identical line in a different
+  group counts only there. When the same group is read through an alias of the library
+  root, its claims are matched and a run recognizes its own record. Parts creation,
+  loading and listing use the same resolved base for relative paths.
+
+## The review of mdedit #63, second round (2026-12-12)
+
+The rule these keep: undo may refuse, but it never deletes or overwrites the owner's work,
+and it never blocks with no way out.
+
+- **The source is cut under the lock (finding 1).** `Record::write_parts_source(path,
+  library, source_after, failed_notes)` checks that the source holds its original, saves the
+  outcome as `save_parts_outcome` does, checks the source again, replaces it
+  (`files::replace`) and closes the record as done, all under one run lock. Undo is refused
+  for the whole of it and changes nothing. A source that changed by the second check is left
+  as it is and the record is written back as it was before the outcome, so the call can be
+  made again. The three separate calls still work but stay unsafe against a concurrent undo:
+  callers must move to `write_parts_source`. For them undo has a second guard, which narrows
+  the gap and does not close it: after the destinations are back and before the run's new notes go
+  and the run is marked undone, it reads the source again; one that is not the original is a
+  failure, the record stays "undo pending", and the next undo puts the source back from the
+  record.
+- **One list of picture extensions (finding 2).** `runs::PICTURE_EXTENSIONS` is the list the
+  copy and move writers take pictures along by and the list undo reads their records by. The
+  writers' list had `.ico` and undo's had not, so such a run could never be undone.
+- **The group file (finding 3).** Undo removes the group's library file only when its lines
+  that are not blank are exactly what the run wrote: the heading from the record's group name
+  and the `home:` line from its folder, worked out again (or, for a run of links, the whole
+  text it recorded). The file is read and removed through one handle
+  (`confined::remove_checked_at`). On Windows the file is held meanwhile, so a save between
+  the two is refused and the saving program must retry (the run's file goes); on Unix the
+  save lands and the file is kept. Any
+  other file is kept (`UndoReport::group_kept`).
+- **The way out of an intent (finding 4).** `runs::clear_undo_intent(path)` takes the run's
+  lock and removes `<run>.undo-intent`; it refuses while a writer holds the lock. Undo then
+  goes on from the record on disk and takes only what that record claims and the files
+  prove. The refusal names the call.
+- **Lines that cannot be proven (finding 5).** Approved undo used to refuse everything when
+  a library file changed since the add or the record had no receipt of it. Now those lines
+  stay (`links_kept`), each note they list stays (`held_back`), and for a split the pictures
+  stay too; the rest is undone. Once undo has begun, the file is in
+  `UndoReport::failures` with the way out (take
+  the lines out by hand and undo again), and the run stays "undo pending".
+- **Small ones.** A record is made only with room for the bytes its undo checkpoints add
+  (finding 7; `copies_record`, `rewrite_fits` and the kept add refuse a few bytes earlier). A
+  lock the system cannot take is `runs::LOCK_UNSUPPORTED`, not a busy run, and `prune`
+  removes the lock file of a record it removes (finding 8). Finding 6 (read again just
+  before a restored file is replaced) was already so in `restore_original`, `put_back` and
+  the source's restore; the read and the replace are still two steps, see the ROADMAP.
+- **Tests (17 new, 4 changed)** in `runs/tests/review_63_fixes.rs`, `review_63.rs` and
+  `moves_links.rs`. Each was run with its fix undone and failed. Run on Windows 11 only;
+  the Unix halves of the group-file save test are compiled by CI, not run here.
+
 ## API added
 
 `mdshared_app::parts`: `SYSTEM_NEW`, `MAX_NEW_NOTES`, `parse_new`, `new_note_file_name`,
@@ -310,6 +397,8 @@ prove_new_note}`, `PlacedParts::new_note`.
 `Record::mark_note_made`; from the review of mdedit #51, `Record::parts_receipts_changed`,
 `Record::link_made_notes` and `Bin::removes_for_good_at`; from the review of toolkit #369,
 `Gate::add_links_read`, `LinksAdded`, `UndoPlan::later_unread` and `UndoPlan::restore_later`.
+The review of mdedit #63 added `undo_with_approved`. The third toolkit review
+added `Gate::remove_links_verified` and `with_removals_verified`.
 
 Changed for every caller, without opting in: `Part::can_tick` is also true for a part of a new
 note (none exist in a plan from `parse`); `Record::from_json` reads a version-2 parts record
@@ -402,3 +491,41 @@ existing test changed its expectation (`a_run_that_died_before_marking_its_note_
 the first note, whose line the application added itself before the run died, is now held, not
 removed; finding 4), and one existing test of `verbatim` unwraps its new `Result`. Not run:
 mdedit on this branch; Linux and macOS (CI).
+
+The review of mdedit #63 (2026-12-12), on Windows with Rust 1.99.1. Eight regressions
+passed and were seen failing before their fixes or with the relevant change removed.
+The retry tests covered an owner's restored link and the claim on a preexisting note.
+The confirmation test removed another group's listing after review, which would have
+allowed an extra note to go. The alias tests covered the group counts, matching the
+run to its own record in both path spellings, a relative link's removal and the parts
+writer retaining the relative link. The version-2 planned-line repro is recorded in
+the roadmap. The focused `runs::` suite passed all 285 tests. Formatting and release
+Clippy with warnings denied passed for the workspace and for `mdshared-app` with
+default features disabled. The final release workspace run with `--no-fail-fast`
+passed 5,751 tests, with 154 ignored and one failure. That was the known
+`showcase-light@1.0` page-size golden in `mdshared-md-render`. The ConPTY resize test
+that timed out in the first run passed in isolation and in the final workspace run.
+Clippy passed for the combined UI features, host without accessibility, and preview
+server. Those configurations passed 667, 396 and 22 tests respectively, with 11
+ignored in the combined UI run. The catalogue and unsafe-list checks passed. This work
+used headless tests on Windows. Linux, macOS and mdedit on the new pin were outside
+this run.
+
+The second review of toolkit #376 ran on Windows with Rust 1.99.1. The eleven
+regressions failed before their fixes or with the relevant check removed. They
+covered missing and mixed-batch link receipts, a changed group digest, a replaced
+record, alias and constructor retries, an unresolved identity, a restored note
+and its picture, both move dependency cases, and the history counts. All 297
+focused undo tests passed. Formatting, workspace and no-default-features app
+Clippy, the catalogue check and the unsafe-list check passed. The release
+workspace run with no fail-fast and four test threads passed 5,768 tests, with
+154 ignored and only the known showcase-light golden failure. The earlier process
+timeouts cleared on that run. Verification covered the toolkit headlessly on
+Windows. The editor still needs to opt in to the approved entry point.
+
+The third review of toolkit #376 exercised 12 failures before their fixes or with
+the relevant guard disabled. The cases cover edits inside the removal gate,
+checkpoint rollback, an interrupted unlink, a record rewrite during a gate call,
+partial approved and legacy unlinks, alias approval, duplicates, large checkpoints,
+heading round trips, kept-copy pictures and unreadable move dependencies. All 309
+focused undo tests passed on Windows with Rust 1.99.1.

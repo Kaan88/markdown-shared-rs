@@ -580,7 +580,8 @@ drops the other's line. Open.
 ## Filing parts into new notes (2026-12-12)
 
 From the review of mdedit #51 (finding 9, and the gap left after its fix), of toolkit #369
-(findings 14 and 15), and of toolkit #371 (findings 4, 6, 9, 11, 13). Open.
+(findings 14 and 15), of toolkit #371 (findings 4, 6, 9, 11, 13), and of mdedit #63
+(toolkit findings 1 and 2). Open.
 
 - **A save between undo's last read and the bin's own open:** undo reads a made note (and every
   run kind's file) again just before it hands the path to the application's bin, and keeps it
@@ -601,15 +602,28 @@ From the review of mdedit #51 (finding 9, and the gap left after its fix), of to
   back with the same no-replace rename (or leave it under the aside name and say so). Needs a
   test on Linux and macOS that swaps the file between the check and the removal (a hook like
   `seal::AFTER_PLAN`); not run on this machine, which is Windows, so not changed here.
-- **A planned line and an added line, kept apart in the record** (review of toolkit #371,
-  finding 4): a made note's `NoteRec::line` holds the planned line from the run's start and
-  the same field holds it once the gate added it, so a run that died between marking the note
-  and `link_made_notes` leaves a record naming a line nobody wrote. Undo now counts such a line
-  as the run's only once the outcome is saved or the record keeps the add (`Added`); a record
-  of an application that adds the lines itself and died before its outcome keeps its line and
-  note. Wanted: a per-note "added" mark in the record (or the planned lines kept apart), which
-  needs a field in `NoteRec` or `Record`; mdedit builds both with struct literals, so that is
-  the owner's decision (a non-exhaustive struct, or a constructor, first).
+- **Record a per-note link receipt.** Approved undo now proves its removals from the
+  before-text and post-add digest. A future record format can track planned and committed
+  lines separately and accept receipts from applications that write their own lines. This
+  would let undo verify ownership after unrelated edits to the group file. Migrate existing
+  records and literal callers through an additive API.
+- **Reconcile an interrupted undo automatically.** The persistent undo intent now blocks a
+  retry if the process stopped before clearing it, until `runs::clear_undo_intent` removes it
+  (by hand, once the owner has looked). Recovery still needs a receipt for each
+  gate, bin or file operation so it can prove which effects happened before spending their
+  claims or making them available again.
+- **Restore through one handle** (review of mdedit #63, second round, finding 6): undo reads
+  a file again just before it writes the original over it (`restore_original`, `put_back`,
+  the parts source), but the read and the replace are two steps, so a save between them is
+  written over. Wanted: a compare-and-replace by one handle, as `confined::remove_checked_at`
+  is for removals.
+- **A split's record is not measured when it is made** (same review, finding 7): `write_of`
+  creates and closes its record without `reads_back`, so a split near `RECORD_MAX` can still
+  be refused its undo for want of checkpoint room. Records of copies, rewrites and parts are
+  measured.
+- **The question still offers a group file undo will keep** (same review, finding 3):
+  `UndoPlan::group_file` is set whenever the run made the file; whether it holds only what
+  the run wrote is known once the lines are out, so it is judged at removal.
 - **Later runs' claims read again as undo acts** (finding 6): `claimed_later` is read when
   the plan is made; a run started between the question and the answer is not seen by the
   removals. Wanted: `claimed_later` read again in `undo_with` just before the lines, notes,

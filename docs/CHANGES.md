@@ -127,6 +127,58 @@ Not `#[deprecated]` but superseded (old entry points kept): the updater's unguar
 
 - `feat/opt-in-theme-styles` **mdshared-ui**. **[opt-in: `controls::surface`, `Painter::soft_shadow_tinted`, `button::draw_styled`, `chip::draw_choice`, `segments::draw_tabs_styled`, `field::{draw_frame, draw_styled}`, `dropdown::{draw_dropdown_styled, draw_dropdown_menu_styled}`, `check::draw_tick_styled`, `checkbox::draw_styled`, `toggle::draw_toggle_styled`, `Menu::draw_in_theme_motion`]** Choose control radii, selectable chip and tab shapes, outlined or soft-filled fields, stroked ticks, filled switches, press feedback, popup motion and soft depth per draw. [Theme styles and the Sprawl option map](features/opt-in-theme-styles.md).
 
+- **Per-part keep in File its parts** (mdshared-app).
+  **[opt-in: `Plan::set_part_kept`, `start_parts_with_kept`]** lets a filed part keep its
+  original lines and records the copied source ranges.
+
+- **mdshared-app**. Run undo, second round of the review of mdedit #63.
+  **[opt-in: `Record::write_parts_source`]** saves a parts run's outcome, cuts the source
+  and closes the record under one run lock, so no undo can run between them; it replaces
+  `save_parts_outcome` + the application's source write + `close`. That old path still
+  compiles and runs but **stays unsafe against a concurrent undo**: nothing holds the lock
+  between its calls, and undo's new look at the source afterwards (the run stays "undo
+  pending", undoing again puts the source back) narrows the gap without closing it.
+  **[action: a parts writer must use `write_parts_source`]**; `save_parts_outcome` is kept
+  only for callers that have not moved, and its doc and the CATALOGUE say so (it carries no
+  `#[deprecated]`, so nothing warns). **[opt-in: `runs::clear_undo_intent(path)`]** removes a stopped
+  undo's intent under the run lock (refused while a writer holds it): the way out of
+  `UndoReport::recovery`. **[behaviour change: undo]** A group file the run made is
+  removed only when it holds exactly the heading and `home:` line the run wrote (a changed
+  heading or folder keeps it, `group_kept`). `undo_with_approved` no longer refuses the
+  whole undo when a library file cannot prove the run's lines: those lines stay
+  (`links_kept`) with their notes (`held_back`), the rest is undone, the file is named in
+  `failures` and the run stays "undo pending". `.ico` pictures a copy took along are
+  undone (they blocked the run's undo before). A record is made only with room for its
+  undo checkpoints. A file system with no locks answers `runs::LOCK_UNSUPPORTED`; pruning
+  removes a record's lock file.
+  [Details](features/parts-new-notes.md#the-review-of-mdedit-63-second-round-2026-12-12).
+- **mdshared-app**. **[behaviour change: run recovery]** Undo, Finish, pruning and other
+  toolkit run writers share a per-run lock. An unresolved undo intent blocks writes
+  and pruning. Undo clears it when failure leaves no uncheckpointed changes, and
+  refuses before starting if its checkpoints would exceed the record size limit.
+  Parts creation and history use the same library base through an alias. Undo keeps
+  primary image copies shown by Markdown copies that stay. **[opt-in: undo recovery]**
+  Applications can show the intent path from `UndoReport::recovery` or
+  `FinishReport::recovery`. [Details](features/parts-new-notes.md#the-review-of-mdedit-63-2026-12-12).
+- **mdshared-app**: Approved undo uses the new `Gate::remove_links_verified` hook and the
+  `with_removals_verified` helper to check the add receipt against the text the gate
+  actually reads. The default gate implementation refuses verified unlinking. Approved
+  undo refuses ambiguous duplicate lines. A proven partial unlink updates the expected
+  digest. Undo writes a persistent intent before changing files, compares record revisions
+  before checkpoint writes, and refuses a retry while an intent remains. Legacy checkpoints
+  can only spend claims. Kept Markdown copies protect pictures they show, and unreadable
+  move dependencies keep the copies. Preparation and execution use the same library base.
+  [Details](features/parts-new-notes.md#the-review-of-mdedit-63-2026-12-12).
+- `fix/review-63-undo` **mdshared-app**: Undo ownership from the review of mdedit #63.
+  **[opt-in: `runs::undo_with_approved`]** Pass the original record and the plan made
+  by `runs::prepare` for confirmation. Undo refuses before writing if the record changed,
+  the new plan includes an extra action, or the group file's add receipt cannot prove
+  every proposed link removal. **[behaviour change: run undo]** Undo saves the remaining
+  claims after each successful step and uses the record on disk for retries, including
+  through another spelling of the library root. It retains history rows and checks the
+  dependencies of restored notes before removing their copies. A checkpoint write
+  failure stops undo and is reported in `UndoReport::mark_error`.
+  [Details](features/parts-new-notes.md#the-review-of-mdedit-63-2026-12-12).
 - `fix/picture-hits-2` **mdshared-md-render, mdshared-md-preview, mdshared-md-core**. **[behaviour change: picture edges, disclosures and selection]** Inline picture hits follow the drawn pixel bounds and pick the last painted picture at an overlap. A picture uses its own block to identify a disclosure summary. Double and triple clicks in the preview select a word or block within the picture's own text block. **[opt-in: `DocumentRenderer::selection_anchor_at`, `select::click_range`]**. [Picture hit details](features/list-pictures.md#picture-hit-edges-and-selection).
 
 - `fix/preview-followups` **mdshared-md-preview**, **mdshared-md-render**. **[opt-in: `Request::Pictures`, `DocumentRenderer::{set_list_picture_cap_for_layout, measure_view_sized}`]** Cap changes leave off-screen blocks for later measurement and bound decoded picture retention even in a single long list. The preview settles query destinations across batches and resolves a press from one hit after a resize. A cap change cancels a picture press in progress. A text or task click can clear a pending picture, including when a text click spans a cap change. Frame and selection geometry are taken from the same measured page. A reserved float keeps its position and link while it loads. **[opt-in: `DocumentRenderer::{measure_selection, cached_selection_rects}`]** Measure a selection before drawing and read its rectangles without moving the page. [Feature note](features/list-pictures.md#in-an-editors-preview-2026-12-12).

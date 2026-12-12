@@ -22,8 +22,9 @@
 
 use super::{
     Bin, Failure, Gate, Kind, Link, LinkRemoval, NoteRec, Original, PartsNote,
-    RECORD_VERSION_NEW_NOTES, Reach, Record, RewriteFile, Sent, State, UndoPlan, UndoReport, count,
-    digest_of, has_extension, has_parent_dir, list_library, load, named_in, seal, sections_eq,
+    RECORD_VERSION_NEW_NOTES, Reach, Record, RewriteFile, Sent, State, UndoPlan, UndoReport,
+    UndoWork, count, digest_of, has_extension, has_parent_dir, list_library, load, named_in,
+    same_file, seal, sections_eq,
 };
 use crate::paths::same_path;
 use std::io;
@@ -68,15 +69,42 @@ pub fn start_parts_new(
     new_notes: &[PartsNewNote],
     listed_in: Option<&Path>,
 ) -> io::Result<(PathBuf, Record)> {
-    super::start_parts_of(
+    start_parts_with_kept(
         library,
         instruction,
         sent,
         source,
         notes,
-        new_notes,
-        listed_in,
+        PartsOptions {
+            new_notes,
+            listed_in,
+            kept: &[],
+        },
     )
+}
+
+/// The optional new notes, their listing and the ranges copied while staying in the source.
+#[derive(Default)]
+pub struct PartsOptions<'a> {
+    /// Planned new notes, as in [`start_parts_new`].
+    pub new_notes: &'a [PartsNewNote],
+    /// The library file that lists them.
+    pub listed_in: Option<&'a Path>,
+    /// The one-based, inclusive ranges of planned copies. Each must match a planned part.
+    pub kept: &'a [(usize, usize)],
+}
+
+/// Starts [`start_parts_new`]'s record and also records the planned copies. The keep ranges
+/// describe the choice in review. The source replacement and undo still use the file digests.
+pub fn start_parts_with_kept(
+    library: &Path,
+    instruction: &str,
+    sent: Option<Sent>,
+    source: &RewriteFile,
+    notes: &[PartsNote],
+    options: PartsOptions<'_>,
+) -> io::Result<(PathBuf, Record)> {
+    super::start_parts_of(library, instruction, sent, source, notes, options)
 }
 
 fn invalid(message: String) -> io::Error {
@@ -208,7 +236,7 @@ pub(super) fn plan_into(
 fn holds_line(text: &str, base: &Path, path: &Path, sections: &[String], line: &str) -> bool {
     let target = super::link_target(path, base);
     crate::library::parse(text, base).entries.iter().any(|e| {
-        same_path(&e.path, &target)
+        same_file(&e.path, &target)
             && sections_eq(&e.sections, sections)
             && text
                 .lines()
@@ -260,6 +288,7 @@ impl Record {
         if self.originals.first().is_none_or(|s| !s.written.is_empty()) {
             return refuse("The run's notes are made before its outcome is saved.");
         }
+        let lock = super::RunLock::for_write(path)?;
         if load(path, library).as_ref() != Some(&*self) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -287,7 +316,7 @@ impl Record {
         if let Some(rec) = saved.notes.get_mut(at) {
             rec.created = true;
         }
-        saved.close(path, library)?;
+        saved.close_locked(path, library, &lock)?;
         *self = saved;
         Ok(())
     }
@@ -315,9 +344,9 @@ impl Record {
     /// writing record of [`start_parts_new`] whose outcome is not saved and the record on disk
     /// is this one.
     ///
-    /// The record never claims a line the gate did not add (review of toolkit #369, finding
-    /// 4): before the gate is asked, the record is written without these notes' lines, and
-    /// they come back into it only after the gate added them. A record that cannot be written
+    /// Before the gate is asked, the record is written without these notes' lines. After a
+    /// successful add, the lines and any available group receipt are saved. Approved undo
+    /// checks that receipt before treating a line as the run's own. A record that cannot be written
     /// is the error, as the system gave it: before the gate, the gate is not asked and nothing
     /// is added; after it, the lines are in the library file and the record does not claim
     /// them, so undo leaves them, and the notes they list. Either way the application stops
@@ -328,6 +357,8 @@ impl Record {
         library: &Path,
         gate: &mut dyn Gate,
     ) -> io::Result<Vec<PathBuf>> {
+        let base = super::record_library(library);
+        let library = base.as_ref();
         if self.kind != Kind::Parts
             || self.version != RECORD_VERSION_NEW_NOTES
             || self.state != State::Writing
@@ -337,6 +368,7 @@ impl Record {
                 "This is not the writing record of a run that makes notes.".to_string(),
             ));
         }
+        let lock = super::RunLock::for_write(path)?;
         if load(path, library).as_ref() != Some(&*self) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -367,7 +399,7 @@ impl Record {
         let link_of = |n: &NoteRec| {
             let (title, written) = super::link_parts(&n.line);
             let written = PathBuf::from(written);
-            let path = if same_path(&super::link_target(&written, &base), &n.path) {
+            let path = if same_file(&super::link_target(&written, &base), &n.path) {
                 written
             } else {
                 n.path.clone()
@@ -413,7 +445,7 @@ impl Record {
         {
             note.line.clear();
         }
-        unclaimed.close(path, library)?;
+        unclaimed.close_locked(path, library, &lock)?;
         let claimed = std::mem::replace(self, unclaimed);
         // The text the add started from, as the gate says it, or as read just before when that
         // cannot be mistaken (review of toolkit #369, finding 8).
@@ -440,7 +472,7 @@ impl Record {
             }
         }
         saved.keep_added(&file, before, &links, library);
-        saved.close(path, library)?;
+        saved.close_locked(path, library, &lock)?;
         *self = saved;
         Ok(notes)
     }
@@ -537,7 +569,7 @@ pub(super) fn plan_made(record: &Record, library: &Path, plan: &mut UndoPlan) {
         let named = named_in(&listed, &note.path);
         let in_group: Vec<_> = named
             .iter()
-            .filter(|l| same_path(&l.file, &record.group.file))
+            .filter(|l| same_file(&l.file, &record.group.file))
             .collect();
         let exact = !note.line.is_empty()
             && in_group.iter().any(|l| {
@@ -597,7 +629,7 @@ fn lines_confirmed(record: &Record) -> bool {
         || record
             .added
             .iter()
-            .any(|added| same_path(&added.file, &record.group.file))
+            .any(|added| same_file(&added.file, &record.group.file))
 }
 
 /// What undo needs for the notes a run of parts made: the application's gate for the library
@@ -614,11 +646,11 @@ impl Undo<'_, '_> {
     pub(super) fn run(
         self,
         record: &Record,
-        library: &Path,
         plan: &UndoPlan,
         report: &mut UndoReport,
-        writes: &seal::Writes,
+        work: &mut UndoWork<'_>,
     ) {
+        let library = work.library;
         report.kept.extend(plan.kept.iter().cloned());
         report.links_kept.extend(plan.links_kept.iter().cloned());
         report.held_back.extend(plan.held.iter().cloned());
@@ -634,17 +666,8 @@ impl Undo<'_, '_> {
             return;
         }
         for (file, removals) in &plan.links {
-            let removed = if !writes.may_rewrite(file) {
-                Err(super::confined::outside(file).to_string())
-            } else {
-                match record.added.iter().find(|a| same_path(&a.file, file)) {
-                    Some(added) => self.gate.remove_links_added(file, removals, &[], added),
-                    None => self.gate.remove_links(file, removals, &[]),
-                }
-            };
-            match removed {
-                Ok(()) => report.removed_links += removals.len(),
-                Err(why) => report.failures.push(Failure::new(file, why)),
+            if !work.remove_links(self.gate, file, removals, &[], report) {
+                return;
             }
         }
         if plan.notes.is_empty() {
@@ -677,7 +700,12 @@ impl Undo<'_, '_> {
                 continue;
             };
             match self.disposal.dispose(self.bin, note, &own.sha256) {
-                Ok(()) => report.removed_notes.push(note.clone()),
+                Ok(()) => {
+                    report.removed_notes.push(note.clone());
+                    if !work.note_removed(note, report) {
+                        return;
+                    }
+                }
                 Err(why) => {
                     report.bin_failures.push(Failure::new(note, why));
                     report.kept.push(note.clone());
