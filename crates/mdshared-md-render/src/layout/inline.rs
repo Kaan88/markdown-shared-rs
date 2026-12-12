@@ -5,7 +5,7 @@
 use super::pager::Pager;
 use super::store::Found;
 use crate::theme::Color;
-use mdshared_md_core::model::{BlockKind, ImageAlign, SpanKind};
+use mdshared_md_core::model::{BlockKind, Document, ImageAlign, Span, SpanKind};
 use std::cmp::Reverse;
 use std::ops::Range;
 
@@ -102,6 +102,8 @@ pub(super) struct ImageBox {
     pub(super) align: ImageAlign,
     /// Where the image is in `Document::text`.
     pub(super) doc: u32,
+    /// The containing span, whose ancestors can include a link with no text of its own.
+    pub(super) span_parent: u32,
 }
 
 impl Inline {
@@ -246,7 +248,7 @@ impl<'a, 'b> Pager<'a, 'b> {
         let (term, caption) = self.lineage(block_index);
         let mut cuts = vec![base, end];
         let mut spans: Vec<(usize, usize, SpanKind)> = Vec::new();
-        let mut atoms: Vec<(usize, usize, SpanKind)> = Vec::new();
+        let mut atoms = Vec::new();
         let mut math_ranges: Vec<(usize, usize)> = Vec::new();
         let mut rubies: Vec<(usize, usize)> = Vec::new();
         let mut notes: Vec<(usize, usize)> = Vec::new();
@@ -254,7 +256,7 @@ impl<'a, 'b> Pager<'a, 'b> {
             let (start, stop) = (span.start as usize, span.end as usize);
             if start == stop {
                 if start >= base && start <= end {
-                    atoms.push((start, start, span.kind));
+                    atoms.push(*span);
                     cuts.push(start);
                 }
                 continue;
@@ -265,7 +267,11 @@ impl<'a, 'b> Pager<'a, 'b> {
                 cuts.push(stop);
                 if matches!(span.kind, SpanKind::Math { display: false, .. }) {
                     // Inline math becomes one image atom: no source text reaches the line.
-                    atoms.push((start, stop, span.kind));
+                    atoms.push(Span {
+                        start: start as u32,
+                        end: stop as u32,
+                        ..*span
+                    });
                     math_ranges.push((start, stop));
                 } else if span.kind == SpanKind::Ruby {
                     rubies.push((start, stop));
@@ -314,7 +320,7 @@ impl<'a, 'b> Pager<'a, 'b> {
         let mut hidden_end = 0;
         // Preserve the order of atoms sharing a byte. Visit wrappers outermost first;
         // each active entry saves the combined style, so closing it costs one pop.
-        atoms.sort_by_key(|&(start, _, _)| start);
+        atoms.sort_by_key(|span| span.start);
         let mut atoms = atoms.into_iter().peekable();
         spans.sort_by_key(|&(start, stop, _)| (start, Reverse(stop)));
         let mut spans = spans.into_iter().peekable();
@@ -327,8 +333,8 @@ impl<'a, 'b> Pager<'a, 'b> {
         for i in 0..cuts.len() {
             let at = cuts[i];
             at_inline.push((at, out.text.len()));
-            while let Some((position, end, kind)) = atoms.next_if(|a| a.0 == at) {
-                self.push_atom(&mut out, kind, position as u32, end as u32);
+            while let Some(span) = atoms.next_if(|span| span.start as usize == at) {
+                self.push_atom(&mut out, span);
             }
             if i + 1 == cuts.len() {
                 continue;
@@ -422,7 +428,13 @@ impl<'a, 'b> Pager<'a, 'b> {
         }
     }
 
-    pub(super) fn push_atom(&mut self, out: &mut Inline, kind: SpanKind, at: u32, end: u32) {
+    fn push_atom(&mut self, out: &mut Inline, span: Span) {
+        let Span {
+            start: at,
+            end,
+            kind,
+            parent,
+        } = span;
         match kind {
             SpanKind::Math {
                 display: false,
@@ -452,6 +464,7 @@ impl<'a, 'b> Pager<'a, 'b> {
                             reserved: false,
                             align: ImageAlign::None,
                             doc: at,
+                            span_parent: parent,
                         });
                         return;
                     }
@@ -505,6 +518,7 @@ impl<'a, 'b> Pager<'a, 'b> {
                         reserved,
                         align: info.align,
                         doc: at,
+                        span_parent: parent,
                     });
                     return;
                 }
@@ -615,6 +629,19 @@ impl<'a, 'b> Pager<'a, 'b> {
             self.collect_leaves(child, out);
         }
     }
+}
+
+/// The nearest link around an inline atom, even when both spans share an empty text range.
+pub(super) fn enclosing_link(doc: &Document, mut span: u32) -> Option<u32> {
+    while let Some(parent) = doc.spans.get(span as usize) {
+        match parent.kind {
+            SpanKind::Link(link) => return Some(link),
+            // A parent was opened before its child. Stop on a malformed span chain.
+            _ if parent.parent < span => span = parent.parent,
+            _ => break,
+        }
+    }
+    None
 }
 
 #[cfg(test)]

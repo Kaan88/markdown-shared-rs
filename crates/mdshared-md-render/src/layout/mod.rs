@@ -161,6 +161,8 @@ pub struct Rect {
 pub struct Hit {
     pub block: u32,
     pub offset: u32,
+    /// The link under the point. An inline picture has the link that encloses its image span,
+    /// even when the link contains no text. A click can report both a link and a picture.
     pub link: Option<u32>,
     pub footnote: Option<u32>,
     /// The `<details>` block whose summary is under the point; clicking toggles it.
@@ -177,9 +179,9 @@ pub struct Hit {
     pub image: Option<ImageHit>,
     /// The code box the point is in, whether on its text or beside it.
     pub code: Option<Code>,
-    /// Whether the point is on a line of text, rather than beside, above or below the nearest
-    /// one. `offset` is the nearest position either way, which is what a drag wants; a link or
-    /// footnote is reported only when the point is on it.
+    /// Whether the point is within the nearest text line's bounds. When a line is available,
+    /// `offset` uses its nearest text position for selection. A picture can also be hit in a
+    /// block without any text line.
     pub on_text: bool,
 }
 

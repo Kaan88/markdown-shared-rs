@@ -723,6 +723,89 @@ fn a_click_on_a_capped_picture_names_it_and_gives_it_whole() {
     assert_eq!((whole.width, whole.height), (1600, 900));
 }
 
+#[test]
+fn a_list_item_with_only_a_picture_can_be_hit_without_a_text_line() {
+    let dir = temp_dir("image-only-list-item-hit");
+    write_red_png_of(&dir.join("wide.png"), 800, 200);
+    let doc = mdshared_md_core::parse("Intro\n\n- ![Shot](wide.png)\n");
+    let options = Options {
+        base_dir: Some(dir),
+        ..Options::light()
+    };
+    let picture = doc
+        .spans
+        .iter()
+        .find(|s| matches!(s.kind, mdshared_md_core::model::SpanKind::Image(_)))
+        .unwrap();
+    assert!(picture.start > 0);
+    let mut renderer = DocumentRenderer::new();
+    renderer.set_list_picture_cap(true);
+    renderer.layout_exact(&doc, &options);
+    let total = renderer.page_layout().unwrap().total_height();
+    let view = renderer.view(&doc, &options, 0.0, total);
+    let (left, right, top, bottom) = red_box(&view.bitmap);
+    let y = (top + bottom) as f32 / 2.0;
+    let hit = renderer
+        .hit_test(&doc, &options, (left + right) as f32 / 2.0, y)
+        .expect("a hit on the picture-only list item");
+    assert_eq!(hit.offset, picture.start);
+    assert!(!hit.on_text);
+    assert_eq!(hit.link, None);
+    let image = hit.image.expect("the hit names the picture");
+    assert!(image.capped);
+    let whole = renderer.image_pixels(image.id).unwrap();
+    assert_eq!((whole.width, whole.height), (800, 200));
+    assert!(
+        renderer
+            .hit_test(&doc, &options, right as f32 + 4.0, y)
+            .is_none()
+    );
+}
+
+#[test]
+fn adjacent_inline_pictures_at_one_offset_each_report_their_own_link() {
+    let dir = temp_dir("inline-picture-links");
+    write_red_png(&dir.join("badge.png"));
+    let options = Options {
+        base_dir: Some(dir),
+        ..Options::light()
+    };
+    let first = Some("https://example.com/first");
+    let last = Some("https://example.com/last");
+    for (before, after, links) in [
+        ("Before", "after", [first, None, last]),
+        ("לפני", "אחרי", [last, None, first]),
+    ] {
+        let doc = mdshared_md_core::parse(&format!(
+            "{before} [![first](badge.png)](https://example.com/first)![plain](badge.png)[![last](badge.png)](https://example.com/last) {after}\n",
+        ));
+        let mut pictures = doc
+            .spans
+            .iter()
+            .filter(|s| matches!(s.kind, mdshared_md_core::model::SpanKind::Image(_)));
+        let offset = pictures.next().unwrap().start;
+        assert_eq!(pictures.map(|s| s.start).collect::<Vec<_>>(), [offset; 2]);
+
+        let mut renderer = DocumentRenderer::new();
+        renderer.layout_exact(&doc, &options);
+        let total = renderer.page_layout().unwrap().total_height();
+        let view = renderer.view(&doc, &options, 0.0, total);
+        let (left, right, top, bottom) = red_box(&view.bitmap);
+        let y = (top + bottom) as f32 / 2.0;
+        let dx = (right - left + 1) as f32 / links.len() as f32;
+        for (i, link) in links.into_iter().enumerate() {
+            let x = left as f32 + (i as f32 + 0.5) * dx;
+            let hit = renderer.hit_test(&doc, &options, x, y).unwrap();
+            assert!(hit.image.is_some(), "{before}, picture {i}");
+            assert_eq!(
+                hit.link.map(|link| doc.str(doc.links[link as usize].dest)),
+                link,
+                "{before}, picture {i}",
+            );
+        }
+    }
+}
+
 /// The picture is a picture whatever the option: without the cap the same click says
 /// `capped: false`, and a click on the item's text names no picture at all.
 #[test]
