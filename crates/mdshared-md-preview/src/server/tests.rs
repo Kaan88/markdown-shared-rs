@@ -1,3 +1,5 @@
+mod picture_batches;
+
 use super::scroll_sync::{line_of_row, row_of_line};
 use super::*;
 use mdshared_md_render::BlockBox;
@@ -684,4 +686,203 @@ fn the_loop_draws_once_for_everything_that_was_waiting() {
     });
     // Quit came with the rest, so nothing was drawn; a batch is answered once.
     assert!(answers.len() <= 1, "{answers:?}");
+}
+
+/// A folder of its own under the system's temporary folder, with a `w` by `h` picture of one
+/// colour in `shot.png`.
+fn picture_folder(tag: &str, w: u32, h: u32) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("mdshared-preview-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let image =
+        mdshared_text::image::Image::new(w, h, [200u8, 30, 40, 255].repeat((w * h) as usize))
+            .unwrap();
+    std::fs::write(
+        dir.join("shot.png"),
+        mdshared_text::image::encode_png(&image),
+    )
+    .unwrap();
+    dir
+}
+
+/// A server on a 900 by 700 pane showing `text` with its pictures read from `dir`.
+fn shown_in(text: &str, dir: &std::path::Path, pictures: Option<(bool, bool)>) -> Server {
+    let mut s = Server::new();
+    if let Some((cap, open)) = pictures {
+        s.apply(Request::Pictures { cap, open });
+    }
+    s.apply(Request::View {
+        width: 900,
+        height: 700,
+        scale: 1.0,
+        dark: false,
+    });
+    s.apply(Request::Text {
+        text: text.into(),
+        base_dir: Some(dir.to_path_buf()),
+    });
+    s.frame().expect("a frame");
+    s.selection_answer(true);
+    s
+}
+
+/// The rows and columns of the pane the picture's own colour covers: `(left, top, width, height)`.
+fn red_box(frame: &[u8], width: u32) -> (u32, u32, u32, u32) {
+    let (mut x0, mut y0, mut x1, mut y1) = (u32::MAX, u32::MAX, 0, 0);
+    for (i, px) in frame.as_chunks::<4>().0.iter().enumerate() {
+        // `Bitmap` keeps BGRA; the picture is (200, 30, 40), which no glyph's edge is.
+        if px[..3] == [40, 30, 200] {
+            let (x, y) = (i as u32 % width, i as u32 / width);
+            (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
+        }
+    }
+    assert!(x0 <= x1, "the picture is drawn");
+    (x0, y0, x1 - x0 + 1, y1 - y0 + 1)
+}
+
+const LIST_PICTURE: &str = "- a screenshot under a bullet\n\n  ![shot](shot.png)\n";
+
+/// mdedit's work plan, phase 3, item 1: a picture in a list item drawn capped in the preview,
+/// and a click on it gives it whole, only when the editor asks.
+#[test]
+fn pictures_in_lists_are_capped_and_a_click_gives_one_whole_only_when_asked() {
+    let dir = picture_folder("cap", 1600, 900);
+    // Not asked: drawn as before, as wide as the item's text, and a click gives no picture.
+    let mut plain = shown_in(LIST_PICTURE, &dir, None);
+    plain.whole = true;
+    plain.dirty = true;
+    let frame = plain.frame().unwrap();
+    let (x, y, w, _) = red_box(&frame.pixels, frame.width);
+    assert!(w > 600, "the item's width, {w}");
+    let (cx, cy) = ((x + w / 2) as f32, (y + 20) as f32);
+    plain.apply(Request::Press {
+        x: cx,
+        y: cy,
+        clicks: 1,
+    });
+    plain.apply(Request::Release);
+    assert_eq!(plain.take_picture(), None);
+    plain.apply(Request::Hover { x: cx, y: cy });
+    assert_ne!(plain.take_pointer(), Some(Pointer::Hand));
+
+    // Asked: capped at 400, and a click that did not move gives the picture whole.
+    let mut s = shown_in(LIST_PICTURE, &dir, Some((true, true)));
+    s.whole = true;
+    s.dirty = true;
+    let frame = s.frame().unwrap();
+    let (x, y, w, h) = red_box(&frame.pixels, frame.width);
+    assert_eq!((w, h), (400, 225));
+    let (cx, cy) = ((x + w / 2) as f32, (y + h / 2) as f32);
+    s.apply(Request::Hover { x: cx, y: cy });
+    assert_eq!(s.take_pointer(), Some(Pointer::Hand));
+    s.apply(Request::Press {
+        x: cx,
+        y: cy,
+        clicks: 1,
+    });
+    assert_eq!(s.take_picture(), None, "not before the release");
+    s.apply(Request::Release);
+    let picture = s.take_picture().expect("the picture whole");
+    assert_eq!((picture.width, picture.height), (1600, 900));
+    assert!(picture.capped && picture.is_whole());
+    assert_eq!(&picture.rgba[..4], &[200, 30, 40, 255]);
+    assert_eq!(s.take_picture(), None, "once per click");
+
+    // A drag from the picture selects, and opens nothing; nor does a double click.
+    s.apply(Request::Press {
+        x: cx,
+        y: cy,
+        clicks: 1,
+    });
+    s.apply(Request::Drag { x: 20.0, y: 10.0 });
+    s.apply(Request::Release);
+    assert_eq!(s.take_picture(), None);
+    s.apply(Request::Press {
+        x: cx,
+        y: cy,
+        clicks: 2,
+    });
+    s.apply(Request::Release);
+    assert_eq!(s.take_picture(), None);
+    // A click on the item's words opens nothing.
+    s.apply(Request::Press {
+        x: x as f32 + 4.0,
+        y: (y as f32 - 30.0).max(1.0),
+        clicks: 1,
+    });
+    s.apply(Request::Release);
+    assert_eq!(s.take_picture(), None);
+
+    // The cap alone: capped, and a click gives nothing; turned off, drawn as before.
+    let mut s = shown_in(LIST_PICTURE, &dir, Some((true, false)));
+    s.apply(Request::Press {
+        x: cx,
+        y: cy,
+        clicks: 1,
+    });
+    s.apply(Request::Release);
+    assert_eq!(s.take_picture(), None);
+    s.apply(Request::Pictures {
+        cap: false,
+        open: false,
+    });
+    let frame = s.frame().unwrap();
+    assert_eq!(frame.band, None, "laid out again and sent whole");
+    assert!(red_box(&frame.pixels, frame.width).2 > 600);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The loop carries the picture in the update that answers the release, and only there.
+#[test]
+fn the_loop_answers_a_click_on_a_picture_in_its_update() {
+    let dir = picture_folder("loop", 1600, 900);
+    let (tx, rx) = mpsc::channel();
+    let mut got = Vec::new();
+    tx.send(Request::Pictures {
+        cap: true,
+        open: true,
+    })
+    .unwrap();
+    tx.send(Request::View {
+        width: 900,
+        height: 700,
+        scale: 1.0,
+        dark: false,
+    })
+    .unwrap();
+    tx.send(Request::Text {
+        text: LIST_PICTURE.into(),
+        base_dir: Some(dir.clone()),
+    })
+    .unwrap();
+    let handle = std::thread::spawn(move || {
+        serve(rx, |u| {
+            got.push(u);
+            true
+        });
+        got
+    });
+    // The picture's place on a 900 px pane: under the bullet's line, 400 by 225.
+    let first = {
+        let mut probe = shown_in(LIST_PICTURE, &dir, Some((true, true)));
+        probe.whole = true;
+        probe.dirty = true;
+        let f = probe.frame().unwrap();
+        red_box(&f.pixels, f.width)
+    };
+    let (cx, cy) = ((first.0 + 200) as f32, (first.1 + 100) as f32);
+    tx.send(Request::Press {
+        x: cx,
+        y: cy,
+        clicks: 1,
+    })
+    .unwrap();
+    tx.send(Request::Release).unwrap();
+    // The loop ends with the requests, after answering the last of them.
+    drop(tx);
+    let got = handle.join().unwrap();
+    let pictures: Vec<_> = got.iter().filter_map(|u| u.picture.as_ref()).collect();
+    assert_eq!(pictures.len(), 1, "one click, one picture");
+    assert_eq!((pictures[0].width, pictures[0].height), (1600, 900));
+    let _ = std::fs::remove_dir_all(&dir);
 }
