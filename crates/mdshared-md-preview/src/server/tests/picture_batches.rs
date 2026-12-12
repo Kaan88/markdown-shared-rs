@@ -5,6 +5,34 @@ use crate::server::{Server, serve};
 use crate::wire::{Pointer, Request, Update};
 use std::sync::mpsc;
 
+#[test]
+fn picture_multi_clicks_copy_only_text_from_the_pictures_block() {
+    let dir = picture_folder("picture-multi-click", 64, 48);
+    for (markdown, copied) in [
+        ("![shot](shot.png)\n\nFollowing words.\n", ["", ""]),
+        ("- ![shot](shot.png)\n- Following words.\n", ["", ""]),
+        (
+            "Own words![shot](shot.png)\n\nFollowing words.\n",
+            ["words", "Own words"],
+        ),
+    ] {
+        for (open, clicks) in [(false, 2), (false, 3), (true, 2), (true, 3)] {
+            let mut s = shown_in(markdown, &dir, Some((false, open)));
+            let (x, y, w, h) = picture_box(&mut s);
+            s.apply(Request::Press {
+                x: (x + w - 2) as f32,
+                y: (y + h / 2) as f32,
+                clicks,
+            });
+            let expected = copied[(clicks - 2) as usize];
+            assert_eq!(super::copy(&mut s), expected, "after press: {markdown}");
+            s.apply(Request::Release);
+            assert_eq!(super::copy(&mut s), expected, "after release: {markdown}");
+            assert!(s.take_picture().is_none());
+        }
+    }
+}
+
 /// The origin and size of the picture as drawn on this pane.
 fn picture_box(s: &mut Server) -> (u32, u32, u32, u32) {
     s.whole = true;
