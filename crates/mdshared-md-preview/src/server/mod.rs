@@ -7,16 +7,25 @@ mod tests;
 
 use scroll_sync::{Sync, knots};
 
-use crate::wire::{self, BlockLines, Copied, Pointer, Request, Update};
+use crate::wire::{self, BlockLines, Copied, Picture, Pointer, Request, Update};
 use mdshared_md_core::model::Document;
-use mdshared_md_render::{DARK, DocumentRenderer, Gap, Jump, LIGHT, Options};
+use mdshared_md_render::{
+    DARK, DecodedImage, DocumentRenderer, Gap, ImageHit, Jump, LIGHT, Options,
+};
 use std::io::{self, BufReader, BufWriter, Write};
+use std::rc::Rc;
 use std::sync::mpsc::{self, Receiver};
 use std::time::Instant;
 
 /// Where a followed line goes: this far below the pane's top (logical px), as mdview puts a
 /// line it jumps to.
 const MARGIN: f32 = 24.0;
+
+/// A single press while pictures can open. A press on text has no image hit.
+struct PicturePress {
+    point: (f32, f32),
+    hit: Option<ImageHit>,
+}
 
 /// The state of one preview: the document, the pane and where the page is.
 pub struct Server {
@@ -55,6 +64,14 @@ pub struct Server {
     pointer: Option<Pointer>,
     /// The answer to the last `BlockAt`, until it is sent.
     block: Option<Option<BlockLines>>,
+    /// [`Request::Pictures`]'s `cap`, as the renderer was told it.
+    list_cap: bool,
+    /// [`Request::Pictures`]'s `open`: a click on a picture answers it whole.
+    open_pictures: bool,
+    /// The press in progress, while its release would answer a click.
+    picture_press: Option<PicturePress>,
+    /// The full-size pixels and cap flag from the last click, shared until the batch is answered.
+    picture: Option<(Rc<DecodedImage>, bool)>,
     /// Something changed since the last frame (or there has been none).
     dirty: bool,
     /// The editor's copy of the frame is gone: the next frame is sent whole.
@@ -88,6 +105,10 @@ impl Server {
             keep_top: false,
             pointer: None,
             block: None,
+            list_cap: false,
+            open_pictures: false,
+            picture_press: None,
+            picture: None,
             dirty: true,
             whole: true,
         }
@@ -112,6 +133,8 @@ impl Server {
                 // The offsets were into the old text.
                 self.selection = None;
                 self.press = None;
+                self.picture_press = None;
+                self.picture = None;
                 self.selection_dirty = true;
                 // A tick not answered yet was found in the old text, so its offset says nothing
                 // of this one: it is dropped (the click does nothing), and this text is not the
@@ -177,6 +200,13 @@ impl Server {
             }
             Request::Press { x, y, clicks } => {
                 self.press = None;
+                self.picture_press =
+                    (self.open_pictures && clicks <= 1 && x.is_finite() && y.is_finite()).then(
+                        || PicturePress {
+                            point: (x, y),
+                            hit: self.picture_at(x, y),
+                        },
+                    );
                 if let Some(flip) = (clicks <= 1).then(|| self.task_at(x, y)).flatten() {
                     // A click on a task box ticks it in the editor's text, not a selection.
                     self.task = Some(flip);
@@ -196,6 +226,16 @@ impl Server {
                 }
             }
             Request::Drag { x, y } => {
+                // Moving across a picture can leave the text offset unchanged.
+                if x.is_finite()
+                    && y.is_finite()
+                    && self
+                        .picture_press
+                        .as_ref()
+                        .is_some_and(|press| (x, y) != press.point)
+                {
+                    self.picture_press = None;
+                }
                 if let Some(((a, b), _)) = self.press
                     && let Some((_, offset)) = self.offset_at(x, y)
                 {
@@ -219,11 +259,20 @@ impl Server {
                 self.pointer = Some(self.pointer_at(x, y));
             }
             Request::Release => {
-                // A click that did not move clears the selection; a drag leaves it.
-                if let Some((_, false)) = self.press.take()
-                    && self.selection.take().is_some()
-                {
-                    self.selection_dirty = true;
+                // A click that did not move clears the selection; a drag leaves it. A click on a
+                // picture, while asked for, answers it whole.
+                let pressed = self.picture_press.take();
+                if let Some((_, false)) = self.press.take() {
+                    if self.selection.take().is_some() {
+                        self.selection_dirty = true;
+                    }
+                    if let Some(press) = pressed {
+                        self.picture = press.hit.and_then(|hit| {
+                            self.renderer
+                                .image_pixels(hit.id)
+                                .map(|image| (image, hit.capped))
+                        });
+                    }
                 }
             }
             Request::SelectAll => {
@@ -256,6 +305,26 @@ impl Server {
             Request::BlockAt { x, y } => self.block = Some(self.block_at(x, y)),
             Request::BlockOfLine { line } => self.block = Some(self.block_of_line(line)),
             Request::Unfollow => self.follow = None,
+            Request::Pictures { cap, open } => {
+                self.open_pictures = open;
+                if !open {
+                    self.picture_press = None;
+                    self.picture = None;
+                }
+                if cap != self.list_cap {
+                    // Queries later in the batch need the new layout before the next frame.
+                    self.list_cap = cap;
+                    self.renderer.set_list_picture_cap(cap);
+                    if let (Some(doc), Some(_)) = (&self.doc, self.size) {
+                        self.renderer.layout(doc, &self.options);
+                    }
+                    self.whole = true;
+                    self.selection_dirty = true;
+                    if let Some((line, column)) = self.follow {
+                        self.go_to(line, column);
+                    }
+                }
+            }
             Request::Quit => return false,
         }
         self.dirty = true;
@@ -363,11 +432,43 @@ impl Server {
         let Some(doc) = self.doc.as_ref() else {
             return Pointer::Arrow;
         };
+        let open = self.open_pictures;
         match self.renderer.hit_test(doc, &self.options, x, y + self.top) {
             Some(hit) if hit.task.is_some() => Pointer::Hand,
+            Some(hit) if open && hit.image.is_some() => Pointer::Hand,
             Some(hit) if hit.on_text => Pointer::Text,
             _ => Pointer::Arrow,
         }
+    }
+
+    /// The picture at pane point `x, y` (device pixels), when one is drawn there.
+    fn picture_at(&mut self, x: f32, y: f32) -> Option<ImageHit> {
+        let doc = self.doc.as_ref()?;
+        self.renderer
+            .hit_test(doc, &self.options, x, y + self.top)?
+            .image
+    }
+
+    /// The picture the last click in the batch opened, for [`Update::picture`]. Its pixels
+    /// are copied here if the renderer still holds them. New text or disabling picture
+    /// opening discards the answer.
+    pub fn take_picture(&mut self) -> Option<Picture> {
+        let (image, capped) = self.picture.take()?;
+        if !Picture::has_whole_pixels(image.width, image.height, image.rgba.len()) {
+            return None;
+        }
+        let DecodedImage {
+            width,
+            height,
+            rgba,
+            ..
+        } = Rc::unwrap_or_clone(image);
+        Some(Picture {
+            width,
+            height,
+            rgba,
+            capped,
+        })
     }
 
     /// The top-level block at pane point `x, y` and its source lines, from the layout: a point
@@ -539,6 +640,7 @@ impl Server {
             pointer: None,
             gap_y: None,
             block: None,
+            picture: None,
         })
     }
 }
@@ -575,6 +677,7 @@ pub fn serve(requests: Receiver<Request>, mut send: impl FnMut(Update) -> bool) 
             pointer: server.take_pointer(),
             block: server.take_block(),
             gap_y: server.gap_y(),
+            picture: server.take_picture(),
             ..match drawn {
                 Some(update) => Update { answers, ..update },
                 None => Update::ack(answers),

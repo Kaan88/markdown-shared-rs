@@ -128,3 +128,61 @@ but not tested here specifically.
 - A cap in table cells, headings or `<details>` summaries; the cap is the list item's text,
   which those are not.
 - The 400 px as a setting: it is a constant of the layout, like the 26 px of list indent.
+
+## In an editor's preview (2026-12-12)
+
+mdedit draws its preview through `mdshared-md-preview` (in its own process, or `mdview
+--preview-server` over a pipe), which owns the renderer, so the opt-in above could not be
+reached from the editor. The preview gains one request and one answer:
+
+```rust
+pane.send(Request::Pictures { cap: true, open: true });
+// later, in an update:
+if let Some(picture) = update.picture {
+    // picture.width, picture.height, picture.rgba (straight RGBA), picture.capped
+}
+```
+
+- `cap` is `set_list_picture_cap`: turning it on or off lays the page out again, sends it
+  whole and brings the followed line back into view, as a new pane size does. `Align`,
+  `BlockAt` and `BlockOfLine` later in the same batch can read the rebuilt layout before
+  the next frame.
+- `open`: the server notes the picture under a single press (`Hit::image`); on the release, if
+  the pointer stayed at the press point, the update carries that picture whole from
+  `image_pixels`, once. A drag from a picture selects as before and opens nothing, even when
+  the entire drag maps to one text offset. A double or triple click, a click on text and a
+  picture whose pixels are gone give none. `Hover` over a picture answers `Hand`.
+- If several single clicks share a batch, the last one supplies the picture answer. A later
+  click on text, new `Text`, or `Pictures { open: false, .. }` clears a pending answer. The
+  server shares the decoded pixels with the renderer until the batch is answered and copies
+  only the picture it returns.
+- The press still places the selection's anchor as before, so the page's selection behaves as
+  it did.
+- On the pipe: the request is kind 19 with two `u32` flags; the update appends `1`, the width,
+  the height, `capped` and the pixels after the block answer, only when there is a picture,
+  and only when it fits in `MAX_MESSAGE` with the rest. So an update without one is
+  byte-identical to before (`tests/wire_bytes.rs` unchanged), an mdview too old to know the
+  request skips it as it skips any unknown kind, and an editor too old to know the field reads
+  past it.
+
+Run: `cargo test -p mdshared-md-preview --features server` on Windows (Rust 1.99.1), with two
+server tests (capped at 400 x 225 from 1600 x 900 and a click giving 1600 x 900 whole, none
+without the request, none for a drag, a double click or text, cap alone and cap turned off;
+the loop carrying the picture once in its update) and a wire test (written only when there is
+one, a short picture neither written nor read). Each was seen to fail with its piece undone
+(the request ignored; the loop not carrying it; the reader not reading it). Not run on Linux or
+macOS (CI does). mdedit's wiring and its shots are in mdedit's pin move.
+
+The #373 follow-up also reproduces stale answers after new text, disabled opening and a
+later text click, a drag across a float that maps to one text offset, queries before the
+next frame after a cap toggle, and eager pixel copies before the last click is known. Each
+regression was seen to fail before its fix. The wire reader's extra copy, the unbounded
+queues, and the largest frame's pipe limit are in [ROADMAP.md](../ROADMAP.md#markdown-preview-follow-ups-2026-12-12).
+
+The cap toggle moves the renderer's layout pass ahead of the queries. The frame reuses that
+layout, and the server shares pixels only when picture opening is enabled and the user clicks
+a picture. The follow-up was checked headlessly on Windows with Rust 1.99.1. Formatting and
+all five Clippy configurations passed. The preview server passed 31 tests, the combined UI
+feature run passed 667 with 11 ignored, and the host-only run passed 396. The release workspace
+run had 5,721 passes, 154 ignored tests and the known `showcase-light@1.0` page-size mismatch
+(780 × 3593 against 780 × 4644). Linux, macOS and application visuals were outside this run.

@@ -2199,6 +2199,7 @@ version = "0.1.0"
 dependencies = [
  "mdshared-md-core",
  "mdshared-md-render",
+ "mdshared-text",
 ]
 
 [[package]]
