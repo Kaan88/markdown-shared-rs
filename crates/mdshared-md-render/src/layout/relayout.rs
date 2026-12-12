@@ -13,10 +13,12 @@ use super::floats::{Float, FloatBook};
 use super::page::{Measure, top_level};
 use super::pager::Pager;
 use super::paint::CachedBlock;
+use super::prose::in_list_item;
 use super::store::Slot;
 use super::{DocumentRenderer, Options, PageLayout};
 use crate::image::DecodedImage;
-use mdshared_md_core::model::{Document, NONE};
+use mdshared_md_core::model::{BlockKind, Document, NONE, SpanKind};
+use std::collections::BTreeSet;
 use std::rc::Rc;
 
 /// Where the viewport is: a block (`index`; the footnote list is the index after the last block)
@@ -41,10 +43,11 @@ pub(super) struct ViewState {
     pub(super) stale: bool,
     /// Page rows where an animated image changed frame since the kept frame was drawn.
     pub(super) repaint: Option<(f32, f32)>,
-    /// Blocks a toggle or an arrival invalidated, measured again by the next call that has the
-    /// document (a frame, a jump, a hit test, a selection) wherever they are, so a correction is
-    /// never left waiting for the block to scroll into view.
-    pub(super) pending: Vec<usize>,
+    /// Blocks invalidated by details, floats or image arrivals, in page order.
+    pub(super) pending: BTreeSet<usize>,
+    /// Top-level blocks with list pictures, found once per layout when a cap changes in place.
+    /// These keep their previous heights as estimates until something actually measures them.
+    pub(super) cap_blocks: Option<Vec<usize>>,
     /// Refinement's two cursors: the next index to look at from the anchor down, and from the
     /// top of the page. Each only moves forward, so a whole refinement looks at each block once.
     pub(super) ahead: usize,
@@ -72,6 +75,51 @@ pub enum RemoteState {
 }
 
 impl DocumentRenderer {
+    /// Changes the list-picture cap while retaining the current layout. Pass the same unchanged
+    /// document used to build that layout. After replacing or editing a document, call
+    /// [`layout`](Self::layout) first, even when its length and block count are unchanged.
+    ///
+    /// Affected blocks keep their previous heights as estimates until they are measured again.
+    /// Use [`measure_view_sized`](Self::measure_view_sized) to settle a viewport before querying it.
+    /// With no matching layout, this acts like [`set_list_picture_cap`](Self::set_list_picture_cap).
+    pub fn set_list_picture_cap_for_layout(&mut self, doc: &Document, on: bool) {
+        if self.list_pictures == on {
+            return;
+        }
+        let Some(page) = self
+            .page
+            .as_ref()
+            .filter(|page| page.shape == (doc.text.len(), doc.blocks.len()))
+        else {
+            self.set_list_picture_cap(on);
+            return;
+        };
+        self.list_pictures = on;
+        if doc.images.is_empty() {
+            return;
+        }
+        let candidates = self.view.cap_blocks.get_or_insert_with(|| {
+            page.spans
+                .iter()
+                .enumerate()
+                .filter(|(_, span)| has_list_picture(doc, span.block))
+                .map(|(index, _)| index)
+                .collect()
+        });
+        let affected: Vec<_> = candidates
+            .iter()
+            .copied()
+            .filter(|&index| page.measure_at(index) != Measure::Estimated)
+            .collect();
+        if !affected.is_empty() {
+            self.view.ahead = 0;
+            self.view.behind = 0;
+        }
+        for index in affected {
+            self.mark_unmeasured(index);
+        }
+    }
+
     /// Lays out every block now, loading every image, formula and diagram: the eager form of
     /// [`layout`](Self::layout), for tests and one-shot renders.
     pub fn layout_exact(&mut self, doc: &Document, options: &Options) -> &PageLayout {
@@ -232,6 +280,13 @@ impl DocumentRenderer {
         let allow = allow || !open.is_empty() || self.floats.is_starter(index);
         let top = page.y_at(index);
         let base = top.floor();
+        let bounded = self.list_pictures
+            || self
+                .view
+                .cap_blocks
+                .as_ref()
+                .is_some_and(|blocks| blocks.binary_search(&index).is_ok());
+        self.store.bound_measurement(bounded);
         let mut pager = Pager::new(
             doc,
             options,
@@ -280,6 +335,7 @@ impl DocumentRenderer {
         let mut codes = std::mem::take(&mut pager.codes);
         let mut floats = std::mem::take(&mut pager.float_boxes);
         drop(pager);
+        self.store.bound_measurement(false);
         match block {
             Some(block) if keep => {
                 paints.iter_mut().for_each(|paint| paint.shift(-base));
@@ -318,10 +374,7 @@ impl DocumentRenderer {
             }
         }
         for id in used {
-            let users = self.uses.entry(id).or_default();
-            if users.last() != Some(&(index as u32)) && !users.contains(&(index as u32)) {
-                users.push(index as u32);
-            }
+            self.uses.entry(id).or_default().insert(index as u32);
         }
         let changed = self.correct(index, height, measure);
         if block.is_some() && self.floats.set_out(index, left_open) && !last {
@@ -348,8 +401,14 @@ impl DocumentRenderer {
         changed
     }
 
-    /// Marks a block for measuring again and drops its cached paints.
+    /// Queues a block whose changed layout must be applied before the next query or frame.
     pub(super) fn invalidate(&mut self, index: usize) {
+        self.mark_unmeasured(index);
+        self.view.pending.insert(index);
+    }
+
+    /// Drops cached paints and keeps the old height until this block is measured again.
+    fn mark_unmeasured(&mut self, index: usize) {
         let Some(page) = self.page.as_mut() else {
             return;
         };
@@ -361,27 +420,22 @@ impl DocumentRenderer {
         // The kept frame shows the block, or a floated image of it that hangs into the frame.
         if let Some((first, last)) = self.view.span
             && ((first..=last).contains(&index)
-                || (index < first && self.floats.owners(first).contains(&index)))
+                || (index < first && self.floats.owners(first).binary_search(&index).is_ok()))
         {
             self.view.stale = true;
-        }
-        if !self.view.pending.contains(&index) {
-            self.view.pending.push(index);
         }
     }
 
     /// Measures the blocks invalidated since the last call and rebuilds positions. A block whose
     /// open floats changed invalidates the one after it, so this goes on until nothing is left.
     pub(super) fn correct_pending(&mut self, doc: &Document) {
-        while !self.view.pending.is_empty() {
-            for index in std::mem::take(&mut self.view.pending) {
-                let estimated = self
-                    .page
-                    .as_ref()
-                    .is_some_and(|page| page.measure_at(index) == Measure::Estimated);
-                if estimated {
-                    self.measure(doc, index, true, true);
-                }
+        while let Some(index) = self.view.pending.pop_first() {
+            let estimated = self
+                .page
+                .as_ref()
+                .is_some_and(|page| page.measure_at(index) == Measure::Estimated);
+            if estimated {
+                self.measure(doc, index, true, true);
             }
         }
         self.settle();
@@ -632,5 +686,133 @@ impl DocumentRenderer {
             self.invalidate(index as usize);
         }
         !users.is_empty()
+    }
+}
+
+/// Whether any paragraph or tight list text in this top-level block can draw a capped picture.
+fn has_list_picture(doc: &Document, top: u32) -> bool {
+    let Some(root) = doc.blocks.get(top as usize) else {
+        return false;
+    };
+    let Some(blocks) = doc.blocks.get(top as usize..root.end as usize) else {
+        return false;
+    };
+    blocks.iter().enumerate().any(|(offset, block)| {
+        matches!(block.kind, BlockKind::Paragraph { .. } | BlockKind::Plain)
+            && doc.spans.get(block.spans.usize()).is_some_and(|spans| {
+                spans
+                    .iter()
+                    .any(|span| matches!(span.kind, SpanKind::Image(_)))
+            })
+            && in_list_item(doc, top + offset as u32)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mdshared_text::image::{Image, encode_png};
+    use std::fmt::Write;
+
+    #[test]
+    fn picture_users_and_pending_blocks_are_sets_and_cap_candidates_are_reused() {
+        let doc = mdshared_md_core::parse(
+            "- ![a](https://example.invalid/shot.png) ![b](https://example.invalid/shot.png)\n\nBetween.\n\n- ![c](https://example.invalid/shot.png)\n",
+        );
+        let mut renderer = DocumentRenderer::new();
+        renderer.layout_exact(&doc, &Options::default());
+        let users = renderer.uses.values().next().unwrap();
+        assert_eq!(users, &std::collections::HashSet::from([0, 2]));
+        renderer.invalidate(2);
+        renderer.invalidate(2);
+        assert_eq!(renderer.view.pending, BTreeSet::from([2]));
+
+        renderer.set_list_picture_cap_for_layout(&doc, true);
+        let blocks = renderer.view.cap_blocks.as_mut().unwrap();
+        assert_eq!(blocks, &[0, 2]);
+        // Reserve extra space so rebuilding the index cannot accidentally have the same capacity.
+        blocks.reserve(64);
+        let capacity = blocks.capacity();
+        renderer.set_list_picture_cap_for_layout(&doc, false);
+        assert_eq!(
+            renderer.view.cap_blocks.as_ref().unwrap().capacity(),
+            capacity
+        );
+    }
+
+    #[test]
+    fn a_single_long_list_releases_offscreen_pixels_during_a_cap_change() {
+        let dir = std::env::temp_dir().join(format!("cap-long-list-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let bytes = 500 * 180 * 4;
+        let picture = encode_png(&Image::new(500, 180, vec![255; bytes]).unwrap());
+        let mut text = String::new();
+        for i in 0..8 {
+            std::fs::write(dir.join(format!("shot{i}.png")), &picture).unwrap();
+            writeln!(text, "- ![picture](shot{i}.png)").unwrap();
+        }
+        let doc = mdshared_md_core::parse(&text);
+        let options = Options {
+            width: 900.0,
+            base_dir: Some(dir.clone()),
+            ..Options::default()
+        };
+        let mut renderer = DocumentRenderer::new();
+        let budget = (bytes * 2) as u64;
+        renderer.store = super::super::store::ImageStore::new(budget);
+        assert_eq!(renderer.layout_exact(&doc, &options).blocks().len(), 1);
+        assert!(renderer.image_stats().bytes > budget);
+
+        renderer.set_list_picture_cap_for_layout(&doc, true);
+        let pixels = renderer
+            .view_frame_sized(&doc, &options, 0.0, (900, 120))
+            .bitmap
+            .pixels
+            .clone();
+        let after = renderer.image_stats();
+        assert!(after.bytes <= budget, "{after:?}");
+
+        let mut fresh = DocumentRenderer::new();
+        fresh.set_list_picture_cap(true);
+        assert_eq!(
+            fresh
+                .view_frame_sized(&doc, &options, 0.0, (900, 120))
+                .bitmap
+                .pixels,
+            pixels
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn toggling_the_cap_leaves_other_picture_blocks_unmeasured_and_out_of_the_store() {
+        let dir = std::env::temp_dir().join(format!("cap-lazy-reload-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let bytes = 500 * 180 * 4;
+        let picture = encode_png(&Image::new(500, 180, vec![255; bytes]).unwrap());
+        let mut text = String::new();
+        for i in 0..8 {
+            std::fs::write(dir.join(format!("shot{i}.png")), &picture).unwrap();
+            writeln!(text, "- ![picture](shot{i}.png)\n\nBetween pictures.\n").unwrap();
+        }
+        let doc = mdshared_md_core::parse(&text);
+        let options = Options {
+            width: 900.0,
+            base_dir: Some(dir.clone()),
+            ..Options::default()
+        };
+        let mut renderer = DocumentRenderer::new();
+        renderer.store = super::super::store::ImageStore::new((bytes * 2) as u64);
+        renderer.layout_exact(&doc, &options);
+        let before = renderer.image_stats();
+        assert_eq!(before.decodes, 8);
+        renderer.set_list_picture_cap_for_layout(&doc, true);
+        renderer.view_frame_sized(&doc, &options, 0.0, (900, 120));
+
+        let after = renderer.image_stats();
+        assert_eq!(after.decodes - before.decodes, 1, "{before:?}, {after:?}");
+        assert!(after.bytes <= (bytes * 2) as u64);
+        assert_eq!(renderer.page_layout().unwrap().estimated_blocks(), 7);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

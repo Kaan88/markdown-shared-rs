@@ -43,7 +43,7 @@ use mdshared_text::shared_fonts;
 use pager::Pager;
 use paint::CachedBlock;
 use parley::{FontContext, LayoutContext};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use store::ImageStore;
 
@@ -300,7 +300,7 @@ pub struct DocumentRenderer {
     view: relayout::ViewState,
     /// Which top-level blocks (by index) used each store id when last laid out, so an arriving
     /// image re-measures only those.
-    uses: HashMap<u32, Vec<u32>>,
+    uses: HashMap<u32, HashSet<u32>>,
     /// The average glyph advances estimates use, for the scale and theme they were taken at.
     metrics: Option<(
         u32,

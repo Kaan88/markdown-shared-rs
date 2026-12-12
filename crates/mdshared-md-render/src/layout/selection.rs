@@ -4,6 +4,7 @@ use super::hit::LineGeom;
 use super::{DocumentRenderer, Options, Rect};
 use mdshared_md_core::model::Document;
 use parley::Cluster;
+use std::ops::Range;
 
 impl DocumentRenderer {
     /// The page rectangles a selection between two document offsets paints. Multi-line ranges give
@@ -16,36 +17,48 @@ impl DocumentRenderer {
         from: u32,
         to: u32,
     ) -> Vec<Rect> {
-        let (start, end) = if from <= to { (from, to) } else { (to, from) };
-        if start == end {
-            return Vec::new();
+        self.measure_selection(doc, options, from, to);
+        self.cached_selection_rects(doc, from, to)
+    }
+
+    /// Measures the blocks touched by the selection. Do this before drawing a frame when its
+    /// page positions and the selection need to agree. The caller can read the rectangles
+    /// afterwards with [`cached_selection_rects`](Self::cached_selection_rects).
+    pub fn measure_selection(&mut self, doc: &Document, options: &Options, from: u32, to: u32) {
+        if from == to {
+            return;
         }
+        let (start, end) = (from.min(to), from.max(to));
         self.ensure_layout(doc, options);
         self.correct_pending(doc);
         let Some(page) = self.page.as_ref() else {
-            return Vec::new();
+            return;
         };
-        // Top-level blocks are in text order, so the ones the range touches are a run.
-        let text = |index: usize| doc.blocks[page.spans[index].block as usize].text;
-        let first = page
-            .spans
-            .partition_point(|span| doc.blocks[span.block as usize].text.end <= start);
-        let mut last = first;
-        while last < page.len() && text(last).start < end {
-            last += 1;
-        }
-        let touched: Vec<usize> = (first..last).filter(|&i| text(i).end > start).collect();
+        let touched: Vec<usize> = selected_blocks(doc, page, start, end)
+            .filter(|&index| doc.blocks[page.spans[index].block as usize].text.end > start)
+            .collect();
         for index in touched {
             if !self.ready(index) {
                 self.measure(doc, index, true, true);
             }
         }
         self.correct_pending(doc);
-        let Some(page) = self.page.as_ref() else {
+    }
+
+    /// Reads selection rectangles from the current layout without changing page positions.
+    /// Pass the same document used to make the layout. Blocks that have no cached caret
+    /// geometry give no rectangles until measured with [`measure_selection`](Self::measure_selection).
+    pub fn cached_selection_rects(&self, doc: &Document, from: u32, to: u32) -> Vec<Rect> {
+        let (start, end) = (from.min(to), from.max(to));
+        let Some(page) = self
+            .page
+            .as_ref()
+            .filter(|page| start < end && page.shape == (doc.text.len(), doc.blocks.len()))
+        else {
             return Vec::new();
         };
         let mut rects = Vec::new();
-        for span in &page.spans[first..last] {
+        for span in &page.spans[selected_blocks(doc, page, start, end)] {
             let text = doc.blocks[span.block as usize].text;
             if text.end <= start || text.start >= end {
                 continue;
@@ -73,6 +86,17 @@ impl DocumentRenderer {
         }
         rects
     }
+}
+
+/// Top-level blocks are in text order, so the selection touches one run of blocks.
+fn selected_blocks(doc: &Document, page: &super::PageLayout, start: u32, end: u32) -> Range<usize> {
+    let text = |span: &super::BlockBox| doc.blocks[span.block as usize].text;
+    let first = page.spans.partition_point(|span| text(span).end <= start);
+    let count = page.spans[first..]
+        .iter()
+        .take_while(|span| text(span).start < end)
+        .count();
+    first..first + count
 }
 
 /// The page x of a document offset on a line, from the line's own layout.

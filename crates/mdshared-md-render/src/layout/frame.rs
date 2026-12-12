@@ -65,6 +65,32 @@ impl DocumentRenderer {
         self.view_frame_inner(doc, options, top, size.0, size.1 as f32)
     }
 
+    /// Measures what a frame of this device-pixel size would show, without drawing it.
+    /// This settles pending block corrections, moves the viewport anchor to `top`, and
+    /// returns the clamped device row the frame would start at. A non-finite top starts at
+    /// the page's beginning. Pass the document and options used to make the layout. After an
+    /// edit, call [`layout`](Self::layout) first. Off-screen positions and total height can still
+    /// depend on estimates.
+    pub fn measure_view_sized(
+        &mut self,
+        doc: &Document,
+        options: &Options,
+        top: f32,
+        size: (u32, u32),
+    ) -> f32 {
+        let (_, rows) = raster_size(size.0, size.1);
+        let top = if top.is_finite() { top } else { 0.0 };
+        self.prepare_view(doc, options, top, rows as f32)
+    }
+
+    fn prepare_view(&mut self, doc: &Document, options: &Options, top: f32, height: f32) -> f32 {
+        self.ensure_layout(doc, options);
+        self.store.begin_frame();
+        self.set_top(top);
+        self.view.height = height;
+        self.settle_view(doc, height).round()
+    }
+
     fn view_frame_inner(
         &mut self,
         doc: &Document,
@@ -75,11 +101,7 @@ impl DocumentRenderer {
     ) -> &Frame {
         let (width, rows) = raster_size(width, height.ceil() as u32);
         let height = height.clamp(1.0, rows as f32).max(1.0);
-        self.ensure_layout(doc, options);
-        self.store.begin_frame();
-        self.set_top(top);
-        self.view.height = height;
-        let top = self.settle_view(doc, height).round();
+        let top = self.prepare_view(doc, options, top, height);
         self.set_top(top);
         let stale = std::mem::take(&mut self.view.stale);
         // Rows an animated image changed, cut to this viewport.
@@ -100,6 +122,7 @@ impl DocumentRenderer {
             &self.details,
             self.gap,
         );
+        pager.viewport_images_only = self.list_pictures || self.view.cap_blocks.is_some();
         let same_size = self
             .frame
             .as_ref()
@@ -208,6 +231,7 @@ impl DocumentRenderer {
             &self.details,
             self.gap,
         );
+        pager.viewport_images_only = self.list_pictures || self.view.cap_blocks.is_some();
         collect(page, &self.cache, &self.floats, &mut pager, top, height);
         pager.finish_slice(top, height, total_height, &mut self.engine)
     }

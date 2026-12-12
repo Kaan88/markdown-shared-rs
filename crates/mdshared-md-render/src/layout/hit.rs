@@ -92,8 +92,8 @@ pub(super) struct FloatBox {
     /// The leaf block the image was written in, and its offset in `Document::text`.
     pub(super) block: u32,
     pub(super) at: u32,
-    /// The image's store id, for [`Hit::image`].
-    pub(super) id: u32,
+    /// The store id of a drawn image. A reserved box still has a location and link.
+    pub(super) id: Option<u32>,
 }
 
 /// Where an inline picture is drawn, relative to its block like the lines, with its store id
@@ -336,10 +336,7 @@ impl DocumentRenderer {
                     details: None,
                     task: None,
                     source: None,
-                    image: Some(ImageHit {
-                        id: found.id,
-                        capped: false,
-                    }),
+                    image: found.id.map(|id| ImageHit { id, capped: false }),
                     code: None,
                     on_text: false,
                 };
@@ -374,6 +371,25 @@ fn summary_owner(doc: &Document, mut block: u32) -> Option<u32> {
         block = parent;
     }
     None
+}
+
+#[cfg(test)]
+#[test]
+fn a_reserved_float_preserves_its_position_without_offering_a_picture() {
+    let doc = mdshared_md_core::parse(
+        "<img src=\"https://example.invalid/shot.png\" width=\"180\" height=\"120\" align=\"left\">\n\nBeside the picture.",
+    );
+    let options = Options::default();
+    let mut renderer = DocumentRenderer::new();
+    renderer.view_frame_sized(&doc, &options, 0.0, (780, 400));
+    let span = renderer.page_layout().unwrap().blocks()[0];
+    let float = renderer.cache[&span.block].floats[0];
+    let top = span.y - renderer.cache[&span.block].phase;
+    let hit = renderer
+        .hit_test(&doc, &options, float.x + 2.0, top + float.y + 2.0)
+        .unwrap();
+    assert_eq!(hit.offset, float.at);
+    assert!(hit.image.is_none());
 }
 
 /// Vertical distance from `y` to a line, zero inside it.

@@ -177,11 +177,17 @@ impl<'a, 'b> Pager<'a, 'b> {
                 } => frame.line((a.0, a.1 - shift), (b.0, b.1 - shift), thickness, color),
                 Paint::Text { layout, x, y } => engine.draw_layout(frame, &layout, x, y - shift),
                 Paint::Image { index, x, y, w, h } => {
+                    let row = y.round() - shift;
+                    if self.viewport_images_only
+                        && (row >= frame.height as f32 || row + h.ceil() <= 0.0)
+                    {
+                        continue;
+                    }
                     if let Some((image, fitted)) = self.store.pixels_at(index, w, h) {
                         // Snapped to a page row before the shift: the bitmap rounds half away
                         // from zero, so an image whose top sits on a half row above a band's
                         // first row would otherwise land a row off from the whole-page draw.
-                        let y = y.round() - shift;
+                        let y = row;
                         if fitted {
                             copy_opaque(frame, &image, x.round() as i32, y.round() as i32);
                             continue;
