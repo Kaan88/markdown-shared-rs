@@ -515,9 +515,10 @@ const FOLDER_NAME_MAX: usize = 64;
 
 /// The names Windows keeps for a device, in any case and with any extension: no folder may be
 /// called one.
-pub(crate) const RESERVED_NAMES: [&str; 22] = [
+pub(crate) const RESERVED_NAMES: [&str; 28] = [
     "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
-    "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+    "COM9", "COM¹", "COM²", "COM³", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8",
+    "LPT9", "LPT¹", "LPT²", "LPT³",
 ];
 
 /// A name turned into the name of a folder or of a file's stem: a group, a section or a note. It is
@@ -2500,6 +2501,20 @@ mod tests {
         assert_eq!(folder_name("COM"), "COM");
         assert_eq!(folder_name("Console.txt"), "Console.txt");
     }
+
+    #[test]
+    fn superscript_device_names_are_made_safe_with_or_without_an_extension() {
+        for device in ["COM¹", "COM²", "COM³", "LPT¹", "LPT²", "LPT³"] {
+            assert_eq!(folder_name(device), format!("{device}_"));
+            let lower = device.to_ascii_lowercase();
+            assert_eq!(
+                folder_name(&format!("{lower} .tar.gz")),
+                format!("{lower}_.tar.gz")
+            );
+        }
+        assert_eq!(folder_name("LPT⁴.txt"), "LPT⁴.txt");
+    }
+
     #[test]
     fn a_note_folder_follows_the_heading_path_from_the_home() {
         let home = Path::new("D:/notes/Personal");

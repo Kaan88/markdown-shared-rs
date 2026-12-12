@@ -815,6 +815,17 @@ fn named(name: &str) -> Vec<Option<String>> {
     vec![Some(name.to_string())]
 }
 
+thread_local! {
+    static LATE_CLASH: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+
+pub(super) fn before_named_rewrites() {
+    if let Some(to) = LATE_CLASH.with(|slot| slot.take()) {
+        assert!(!to.exists(), "the name was free at first");
+        put(&to, b"someone else's file\n");
+    }
+}
+
 #[test]
 fn a_named_copy_takes_its_name_and_the_original_keeps_its_own() {
     let w = World::new("named");
@@ -941,6 +952,20 @@ fn a_name_that_is_not_one_file_name_is_refused() {
 }
 
 #[test]
+fn every_superscript_device_name_is_refused_as_an_explicit_copy_name() {
+    let w = World::new("named-device");
+    let from = w.outside.join("a.md");
+    put(&from, b"# A\n");
+    for device in ["COM¹", "COM²", "COM³", "LPT¹", "LPT²", "LPT³"] {
+        for name in [device.to_ascii_lowercase(), format!("{device}.tar.gz")] {
+            let refused = plan_named(&[w.want(&from)], &named(&name), &w.inside())
+                .expect_err("a device name is refused");
+            assert_eq!(refused[0].fault, NameFault::NotAName, "{name}");
+        }
+    }
+}
+
+#[test]
 fn a_file_inside_the_library_stays_whatever_its_name() {
     let w = World::new("named-inside");
     let from = w.library.join("Old").join("kept.md");
@@ -968,6 +993,31 @@ fn a_link_to_a_named_copy_leads_to_its_new_name() {
     let copy = text(&w.group.join("first.md"));
     assert!(copy.contains("](second.md)"), "{copy}");
     assert_eq!(text(&w.group.join("second.md")), "# Two\n");
+}
+
+#[test]
+fn a_name_taken_before_rewriting_links_refuses_the_whole_run() {
+    let w = World::new("named-late-clash");
+    let a = w.outside.join("a.md");
+    let b = w.outside.join("b.md");
+    put(&a, b"# A\n\nSee [B](b.md).\n");
+    put(&b, b"# B\n");
+    let taken = w.group.join("first.md");
+    LATE_CLASH.with(|slot| slot.replace(Some(taken.clone())));
+
+    let names = [Some("first.md".to_string()), Some("second.md".to_string())];
+    let refused = plan_named(&[w.want(&a), w.want(&b)], &names, &w.inside())
+        .expect_err("the late clash refuses the run");
+    assert_eq!(
+        refused,
+        vec![Refused {
+            index: 0,
+            to: taken.clone(),
+            fault: NameFault::There,
+        }]
+    );
+    assert_eq!(bytes(&taken), b"someone else's file\n");
+    assert!(!w.group.join("second.md").exists());
 }
 
 #[test]
@@ -1028,6 +1078,16 @@ fn a_title_makes_a_name_with_the_file_s_own_extension() {
             None,
             "{none:?}"
         );
+    }
+}
+
+#[test]
+fn a_dotted_title_keeps_an_extensionless_source_extensionless() {
+    for original in ["README", ".env", "Makefile"] {
+        let from = Path::new(original);
+        let name = name_from_title("Release 1.2", from).expect("a name");
+        assert_eq!(Path::new(&name).extension(), from.extension(), "{original}");
+        assert_eq!(name, "release-1-2");
     }
 }
 

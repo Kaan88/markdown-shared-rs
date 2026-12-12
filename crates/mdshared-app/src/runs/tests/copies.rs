@@ -452,6 +452,68 @@ fn undo_puts_the_moved_originals_back_and_takes_the_copies_away() {
     assert!(!r.copy.exists(), "the copy goes: {report:?}");
 }
 
+#[test]
+fn undo_restores_extensionless_files_moved_under_dotted_titles() {
+    let dir = crate::paths::canonical_or_absolute(&scratch("move-undo-no-extension"));
+    let library = dir.join("library");
+    let group = library.join("docs.md");
+    let home = library.join("Docs");
+    let before = "# Docs\n";
+    write_file(&group, before);
+    let files = [
+        ("README", "Release 1.2", "instructions\n"),
+        (".env", "Environment 2.0", "MODE=test\n"),
+        ("Makefile", "Build 3.4", "all:\n"),
+    ];
+    let mut wanted = Vec::new();
+    let mut names = Vec::new();
+    for (file, title, original) in files {
+        let from = dir.join("desk").join(file);
+        write_file(&from, original);
+        names.push(copy_in::name_from_title(title, &from));
+        wanted.push(Wanted {
+            from,
+            dir: home.clone(),
+        });
+    }
+    let plan = copy_in::plan_named(&wanted, &names, std::slice::from_ref(&library))
+        .expect("the names are free");
+    let written = copy_in::write(&plan, &library, &home).expect("written");
+    let links: Vec<Link> = plan
+        .iter()
+        .zip(files)
+        .map(|(p, (_, title, _))| Link {
+            path: p.target().to_path_buf(),
+            title: title.to_string(),
+            sections: Vec::new(),
+            line: library::link_line(title, p.target()),
+        })
+        .collect();
+    std::fs::write(&group, with_links_added(before, &links)).expect("the add");
+    let mp = copy_in::move_plan(&plan, &written, &library, &home, &[]);
+    assert_eq!(mp.removes.len(), files.len(), "{mp:?}");
+    let g = Group {
+        name: "Docs".to_string(),
+        file: group.clone(),
+        created: false,
+        home,
+    };
+    let (path, _) = move_in_record(&library, "", g, &links, before, &written, &mp).expect("made");
+    let out = copy_in::move_out(&mp, &mut Delete);
+    assert!(out.failures.is_empty(), "{out:?}");
+    assert!(wanted.iter().all(|w| !w.from.exists()), "moved");
+
+    let record = load(&path, &library).expect("it reads back");
+    let report = undo(&path, &record, &library, &mut TestGate::new());
+    for ((w, p), (_, _, original)) in wanted.iter().zip(&plan).zip(files) {
+        assert_ne!(w.from.file_name(), p.target().file_name(), "renamed");
+        assert_eq!(read(&w.from), original, "{report:?}");
+        assert!(!p.target().exists(), "{report:?}");
+    }
+    assert_eq!(read(&group), before);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A file put where a moved original was is never replaced: the original stays in the library,
 /// as its copy, and is listed as kept.
 #[test]
