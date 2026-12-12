@@ -605,11 +605,10 @@ From the review of mdedit #51 (finding 9, and the gap left after its fix), of to
   lines separately and accept receipts from applications that write their own lines. This
   would let undo verify ownership after unrelated edits to the group file. Migrate existing
   records and literal callers through an additive API.
-- **Recover an interrupted undo checkpoint** (mdedit #63 toolkit finding 2). Undo saves the
-  remaining claims after each successful operation and stops if that save fails. A process
-  that dies or loses the record write between a successful gate or bin operation and its
-  checkpoint can leave the old claim on disk. Recover that window with a durable record of
-  work in progress and a way to reconcile the gate or bin's result on retry.
+- **Reconcile an interrupted undo automatically.** The persistent undo intent now blocks a
+  retry if the process stopped before clearing it. Recovery still needs a receipt for each
+  gate, bin or file operation so it can prove which effects happened before spending their
+  claims or making them available again.
 - **Later runs' claims read again as undo acts** (finding 6): `claimed_later` is read when
   the plan is made; a run started between the question and the answer is not seen by the
   removals. Wanted: `claimed_later` read again in `undo_with` just before the lines, notes,

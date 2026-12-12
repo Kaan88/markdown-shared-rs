@@ -300,27 +300,34 @@ ROADMAP row.
 
 ## The review of mdedit #63 (2026-12-12)
 
-- **Planned and committed link ownership (finding 1).** Approved undo requires each
-  group's current text to match the recorded post-add digest. For every exact target,
-  section and line, the increase over the receipt's before-text must cover the number
-  of removals. A missing or ambiguous receipt refuses the whole undo before any write,
-  including when the same batch really added another link. Per-note receipts are in
+- **Link ownership.** Approved undo checks that the current group matches the add
+  receipt. Each proposed target, section and line must be absent from the receipt's
+  before-text and occur often enough in the current text. A matching earlier
+  occurrence makes the removal ambiguous and prevents the approved undo. For the
+  actual replacement, the application implements `Gate::remove_links_verified` and
+  passes the text it reads there to `with_removals_verified`. The default verified
+  hook refuses. If the group changes after planning, the gate can refuse the unlink
+  while earlier completed steps remain checkpointed. A partial unlink refreshes the
+  receipt when undo can verify its exact result. Per-note receipts are in
   [ROADMAP.md](../ROADMAP.md#filing-parts-into-new-notes-2026-12-12).
-- **Retry after partial undo (finding 2).** After each successful write or removal,
-  undo saves an `UndoPending` record with its outstanding claims and its history and
-  dependency rows. A legacy retry matches the run's identity across library aliases
-  and constructor paths, uses the pending record on disk, and refuses a mismatch. A
-  restored note can still protect a picture or a copied file. If a checkpoint cannot be written, undo
-  stops before the next operation and reports the error in `UndoReport::mark_error`.
-  Recovering from a process exit or a failed write between the operation and the
-  checkpoint requires a durable record of work in progress and is in the roadmap.
-- **Execution bounded by confirmation (finding 3).** Give `runs::undo_with_approved`
-  the record and the `UndoPlan` from `prepare` used for confirmation. It recomputes
-  the plan, reads the record again, and refuses before writing if it differs or any
-  action would extend the approved plan. Link removals are counted by file, path,
-  section and line. Show a
-  fresh plan on refusal. The earlier `undo` and `undo_with` entry points still prepare
-  their own plan.
+- **Retry and recovery.** Undo creates a sibling `<run>.undo-intent` file before its
+  first operation and keeps it through the last checkpoint. A retry uses the on-disk
+  record only if its claims are the same as the caller's or have moved forward.
+  Undo checks the record revision at each checkpoint write. A kept Markdown copy
+  protects its pictures. An unreadable Markdown original or rewritten note in a
+  move prevents deletion of its copies.
+- **Interrupted undo.** A failed checkpoint or interrupted attempt can leave the
+  intent file in place. Undo refuses while it remains. To reconcile it, first
+  establish that the previous attempt has stopped. Inspect the checkpoint, the
+  affected library files and any bin results. Bring them back to the checkpoint's
+  state or finish the remaining undo by hand before clearing the intent. If the
+  result cannot be established, leave the intent in place. Automatic reconciliation
+  and recovery from a rolled-back record when the caller has no newer checkpoint
+  are outside this guard.
+- **Approval.** Pass the plan from `prepare` and its record to
+  `runs::undo_with_approved`. It recomputes the plan, checks the record again, and
+  rejects any extra actions. The legacy entry points still prepare their own
+  plan.
 - **Group counts and library roots (finding 4).** An identical line in a different
   group counts only there. When the same group is read through an alias of the library
   root, its claims are matched and a run recognizes its own record. The parts writer
@@ -338,7 +345,8 @@ prove_new_note}`, `PlacedParts::new_note`.
 `Record::mark_note_made`; from the review of mdedit #51, `Record::parts_receipts_changed`,
 `Record::link_made_notes` and `Bin::removes_for_good_at`; from the review of toolkit #369,
 `Gate::add_links_read`, `LinksAdded`, `UndoPlan::later_unread` and `UndoPlan::restore_later`.
-The review of mdedit #63 added `undo_with_approved`.
+The review of mdedit #63 added `undo_with_approved`. The third toolkit review
+added `Gate::remove_links_verified` and `with_removals_verified`.
 
 Changed for every caller, without opting in: `Part::can_tick` is also true for a part of a new
 note (none exist in a plan from `parse`); `Record::from_json` reads a version-2 parts record
@@ -462,3 +470,10 @@ workspace run with no fail-fast and four test threads passed 5,768 tests, with
 154 ignored and only the known showcase-light golden failure. The earlier process
 timeouts cleared on that run. Verification covered the toolkit headlessly on
 Windows. The editor still needs to opt in to the approved entry point.
+
+The third review of toolkit #376 exercised 12 failures before their fixes or with
+the relevant guard disabled. The cases cover edits inside the removal gate,
+checkpoint rollback, an interrupted unlink, a record rewrite during a gate call,
+partial approved and legacy unlinks, alias approval, duplicates, large checkpoints,
+heading round trips, kept-copy pictures and unreadable move dependencies. All 309
+focused undo tests passed on Windows with Rust 1.99.1.

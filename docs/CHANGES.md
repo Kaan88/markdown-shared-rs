@@ -125,6 +125,15 @@ Not `#[deprecated]` but superseded (old entry points kept): the updater's unguar
 
 ### 2026-12-12
 
+- **mdshared-app**: Approved undo uses the new `Gate::remove_links_verified` hook and the
+  `with_removals_verified` helper to check the add receipt against the text the gate
+  actually reads. The default gate implementation refuses verified unlinking. Approved
+  undo refuses ambiguous duplicate lines. A proven partial unlink updates the expected
+  digest. Undo writes a persistent intent before changing files, compares record revisions
+  before checkpoint writes, and refuses a retry while an intent remains. Legacy checkpoints
+  can only spend claims. Kept Markdown copies protect pictures they show, and unreadable
+  move dependencies keep the copies. Preparation and execution use the same library base.
+  [Details](features/parts-new-notes.md#the-review-of-mdedit-63-2026-12-12).
 - `fix/review-63-undo` **mdshared-app**: Undo ownership from the review of mdedit #63.
   **[opt-in: `runs::undo_with_approved`]** Pass the original record and the plan made
   by `runs::prepare` for confirmation. Undo refuses before writing if the record changed,

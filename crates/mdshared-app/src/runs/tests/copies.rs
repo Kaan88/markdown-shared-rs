@@ -799,6 +799,8 @@ fn a_relinked_note_still_needs_its_original_after_that_restore_was_checkpointed(
     }
     let relinked = read(&r.note);
     let mut gate = TestGate::new();
+    // Keep the run pending even when its kept copy protects its own picture.
+    gate.refusals.push(r.record.group.file.clone());
     let first = undo_with(
         &r.record_path,
         &r.record,
@@ -811,6 +813,7 @@ fn a_relinked_note_still_needs_its_original_after_that_restore_was_checkpointed(
     let pending = load(&r.record_path, &r.library).unwrap();
     assert_eq!(pending.state, State::UndoPending, "{first:?}");
     std::fs::remove_file(&r.md).unwrap();
+    gate.refusals.clear();
 
     let retry = undo(&r.record_path, &pending, &r.library, &mut gate);
     assert_eq!(read(&r.note), relinked, "{retry:?}");
@@ -841,4 +844,30 @@ fn a_restored_move_original_edited_to_link_to_a_copy_keeps_that_copy_on_retry() 
     assert_eq!(read(&r.note), owner_edit);
     assert!(r.copy.exists(), "{retry:?}");
     assert!(retry.led_to.contains(&r.copy), "{retry:?}");
+}
+
+#[test]
+fn a_kept_markdown_copy_protects_the_picture_it_uses() {
+    let r = run("kept-copy-picture");
+    let text = format!("{}\nOwner edited this copy.\n", read(&r.copy));
+    write_file(&r.copy, &text);
+    let record = load(&r.record_path, &r.library).unwrap();
+    let plan = prepare(&record, &r.library);
+    assert!(plan.shown.contains(&r.picture), "{plan:?}");
+    let report = undo(&r.record_path, &record, &r.library, &mut TestGate::new());
+    assert!(r.picture.is_file() && r.copy.is_file(), "{report:?}");
+}
+
+#[test]
+fn an_unreadable_restored_markdown_keeps_move_copies_on_retry() {
+    let r = move_run("move-unreadable-retry");
+    let mut gate = TestGate::new();
+    let mut bin = TestBin::new(&r.dir);
+    bin.refuse = Some("In use".into());
+    let first = undo_with(&r.record_path, &r.record, &r.library, &mut gate, &mut bin);
+    assert!(first.restored.contains(&r.note), "{first:?}");
+    std::fs::write(&r.note, [0xff]).unwrap();
+    let pending = load(&r.record_path, &r.library).unwrap();
+    let retry = undo(&r.record_path, &pending, &r.library, &mut gate);
+    assert!(r.copy.is_file(), "{retry:?}");
 }

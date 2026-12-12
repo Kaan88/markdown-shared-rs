@@ -1135,7 +1135,6 @@ impl Record {
                             .collect();
                         (!names.is_empty()).then_some(names)
                     })
-                    .take(64)
                     .collect()
             })
             .unwrap_or_default();
@@ -2087,6 +2086,8 @@ fn inspect(path: &Path, library: &Path) -> Result<Record, bool> {
 
 /// [`inspect`], with the file's text.
 fn inspect_text(path: &Path, library: &Path) -> Result<(Record, String), bool> {
+    let base = undo_library(library);
+    let library = base.as_ref();
     let meta = std::fs::metadata(path).map_err(|_| false)?;
     if !meta.is_file() || meta.len() > RECORD_MAX {
         return Err(false);
@@ -2374,6 +2375,20 @@ pub trait Gate {
     ) -> Result<(), String> {
         let _ = added;
         self.remove_links(file, links, headings)
+    }
+
+    /// Takes out approved links using the receipt's expected group digest. The gate must
+    /// use the text it reads for the actual write and pass it to [`with_removals_verified`]. A changed
+    /// file must return an error before writing. The default refuses so that a gate using
+    /// ordinary link removal cannot perform a verified unlink.
+    fn remove_links_verified(
+        &mut self,
+        _file: &Path,
+        _links: &[LinkRemoval],
+        _headings: &[Vec<String>],
+        _added: &Added,
+    ) -> Result<(), String> {
+        Err("This editor does not support verified link removal.".to_string())
     }
 }
 
@@ -4308,7 +4323,16 @@ pub(crate) fn same_file(a: &Path, b: &Path) -> bool {
 
 /// Works out what undo would do, reading the disk and never writing it.
 pub fn prepare(record: &Record, library: &Path) -> UndoPlan {
-    plan_of(record, library).0
+    plan_of(record, &undo_library(library)).0
+}
+
+/// Resolve a root alias before using it as the base of a record's relative paths.
+fn undo_library(library: &Path) -> std::borrow::Cow<'_, Path> {
+    if library.is_absolute() && has_parent_dir(library) {
+        std::borrow::Cow::Owned(crate::paths::comparable(library))
+    } else {
+        std::borrow::Cow::Borrowed(library)
+    }
 }
 
 fn plan_of(record: &Record, library: &Path) -> (UndoPlan, Option<Reach>) {
@@ -4508,7 +4532,7 @@ fn plan_of(record: &Record, library: &Path) -> (UndoPlan, Option<Reach>) {
         }
     }
     // A copy a note that stays shows stays with it.
-    if record.kind == Kind::Notes && !plan.pictures.is_empty() {
+    if matches!(record.kind, Kind::Notes | Kind::Copies) && !plan.pictures.is_empty() {
         let shows = KeptNotes::of(record, &plan.notes);
         let (kept, going): (Vec<PathBuf>, Vec<PathBuf>) = std::mem::take(&mut plan.pictures)
             .into_iter()
@@ -4981,6 +5005,26 @@ pub fn with_removals_added(
     Some(removed)
 }
 
+/// Composes an approved unlink from the group text the gate will actually replace.
+/// If the text no longer has the expected digest in the add receipt, returns None.
+/// A byte order mark is excluded from the digest and is kept in the output.
+pub fn with_removals_verified(
+    text: &str,
+    links: &[LinkRemoval],
+    headings: &[Vec<String>],
+    base: &Path,
+    added: &Added,
+) -> Option<String> {
+    group_digest(text)
+        .eq_ignore_ascii_case(&added.written)
+        .then(|| with_removals_added(text, links, headings, base, added))
+        .flatten()
+}
+
+fn group_digest(text: &str) -> String {
+    crate::update::sha256_hex(text.strip_prefix('\u{FEFF}').unwrap_or(text).as_bytes())
+}
+
 /// A library file's text as its writers read it: the bytes without a UTF-8 byte order mark,
 /// when they are UTF-8 and no bigger than the reader takes; `None` otherwise.
 fn library_text_of(file: &Path) -> Option<String> {
@@ -5102,45 +5146,80 @@ fn within_approval(plan: &UndoPlan, approved: &UndoPlan) -> bool {
         })
 }
 
-/// Compare the parts of a run which survive a checkpoint. An empty path was serialized as
-/// the library itself by older constructors. Aliases of an actual path identify the same file.
+/// Apply only the claims that a checkpoint is allowed to spend, then compare the
+/// result with the record on disk. Everything else still has to identify the same run.
 fn same_undo_run(expected: &Record, current: &Record, library: &Path) -> bool {
-    fn same_slot(left: &Path, right: &Path, library: &Path) -> bool {
-        let left = if left.as_os_str().is_empty() {
-            library
-        } else {
-            left
-        };
-        let right = if right.as_os_str().is_empty() {
-            library
-        } else {
-            right
-        };
-        same_path(left, right)
-            || same_path(
-                &crate::paths::comparable(left),
-                &crate::paths::comparable(right),
-            )
+    fn adopt(left: &mut PathBuf, right: &Path, library: &Path) {
+        let normalized =
+            |p: &Path| crate::paths::comparable(if p.as_os_str().is_empty() { library } else { p });
+        if same_path(left, right) || same_path(&normalized(left), &normalized(right)) {
+            *left = right.to_path_buf();
+        }
     }
-    expected.version == current.version
-        && expected.kind == current.kind
-        && expected.started == current.started
-        && expected.instruction == current.instruction
-        && expected.sent == current.sent
-        && expected.source.len == current.source.len
-        && expected.source.sha256 == current.source.sha256
-        && expected.source.recycled == current.source.recycled
-        && same_slot(&expected.source.path, &current.source.path, library)
-        && expected.group.name == current.group.name
-        && same_slot(&expected.group.file, &current.group.file, library)
-        && same_slot(&expected.group.home, &current.group.home, library)
-        && current.notes.iter().all(|note| {
-            expected.notes.iter().any(|old| {
-                same_slot(&old.path, &note.path, library)
-                    && old.sha256 == note.sha256
-                    && old.ranges == note.ranges
-            })
+    let path = |left: &mut PathBuf, right: &Path| adopt(left, right, library);
+    let mut check = expected.clone();
+    if check.state == State::Undone && current.state != State::Undone {
+        return false;
+    }
+    check.state = current.state;
+    check.started_secs = current.started_secs;
+    check.group.created &= current.group.created;
+    path(&mut check.source.path, &current.source.path);
+    path(&mut check.group.file, &current.group.file);
+    path(&mut check.group.home, &current.group.home);
+    check.folders.retain_mut(|old| {
+        current.folders.iter().any(|new| {
+            path(old, new);
+            old == new
         })
+    });
+    let mut spent_link = false;
+    for (old, new) in check.notes.iter_mut().zip(&current.notes) {
+        path(&mut old.path, &new.path);
+        old.created &= new.created;
+        if new.line.is_empty() && !old.line.is_empty() {
+            old.line.clear();
+            spent_link = true;
+        }
+    }
+    if spent_link && current.sections_added.is_empty() {
+        check.sections_added.clear();
+    }
+    for (old, new) in check.added.iter_mut().zip(&current.added) {
+        path(&mut old.file, &new.file);
+        if spent_link {
+            old.written.clone_from(&new.written);
+        }
+    }
+    let picture_paths = |old: &mut PictureRec, new: &PictureRec| {
+        path(&mut old.path, &new.path);
+        if let (Some(old), Some(new)) = (&mut old.original, &new.original) {
+            path(old, new);
+        }
+    };
+    for (old, new) in check.pictures.iter_mut().zip(&current.pictures) {
+        picture_paths(old, new);
+        old.created &= new.created;
+    }
+    for (old, new) in check.copied.iter_mut().zip(&current.copied) {
+        picture_paths(old, new);
+    }
+    for (old, new) in check.removed.iter_mut().zip(&current.removed) {
+        picture_paths(old, new);
+        old.created |= new.created;
+    }
+    for (old, new) in check.originals.iter_mut().zip(&current.originals) {
+        path(&mut old.path, &new.path);
+        let spent = if check.kind == Kind::Parts {
+            &old.sha256
+        } else {
+            ""
+        };
+        if new.written == spent {
+            old.written.clone_from(&new.written);
+        }
+    }
+    check == *current
 }
 
 /// An approval says which links may go. The add receipt still has to prove the run put
@@ -5154,7 +5233,7 @@ fn unproven_link_file<'a>(record: &Record, plan: &'a UndoPlan) -> Option<&'a Pat
             .find(|a| same_file(&a.file, file))
             .and_then(|added| {
                 let after = library_text_of(file)?;
-                crate::update::sha256_hex(after.as_bytes())
+                group_digest(&after)
                     .eq_ignore_ascii_case(&added.written)
                     .then_some((&added.before, after))
             })
@@ -5187,13 +5266,17 @@ fn unproven_link_file<'a>(record: &Record, plan: &'a UndoPlan) -> Option<&'a Pat
                                 && other.line.trim_end() == removal.line.trim_end()
                         })
                         .count();
-                    count_in(&new, &new_lines).saturating_sub(count_in(&old, &old_lines))
-                        >= requested
+                    // With a matching occurrence already present, the gate could remove
+                    // the owner's physical line and leave the run's in another position.
+                    count_in(&old, &old_lines) == 0 && count_in(&new, &new_lines) >= requested
                 })
             });
         (!proven).then_some(file.as_path())
     })
 }
+
+const UNCERTAIN_UNDO: &str =
+    "An undo intent is still present. Reconcile the previous undo before trying again.";
 
 fn undo_checked(
     path: &Path,
@@ -5205,15 +5288,19 @@ fn undo_checked(
 ) -> UndoReport {
     let changed =
         || "The run or its undo plan changed. Review the new plan before undoing.".to_string();
+    if !path
+        .with_extension("undo-intent")
+        .symlink_metadata()
+        .is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
+    {
+        return UndoReport {
+            refusal: Some(UNCERTAIN_UNDO.to_string()),
+            ..UndoReport::default()
+        };
+    }
     let requested_base = library;
-    // Relative paths in the record must not inherit '..' from an alias of the library.
-    let normalized;
-    let library = if library.is_absolute() && has_parent_dir(library) {
-        normalized = crate::paths::comparable(library);
-        normalized.as_path()
-    } else {
-        library
-    };
+    let base = undo_library(library);
+    let library = base.as_ref();
     let Ok((current, snapshot)) = inspect_text(path, library) else {
         return UndoReport {
             refusal: Some(changed()),
@@ -5266,7 +5353,11 @@ fn undo_checked(
         }
     }
     let mut disposal = seal::Disposal::of(record, library, bin);
-    let mut work = UndoWork::new(path, record, library, &writes);
+    let mut work = UndoWork::new(path, record, library, &writes, snapshot, approved.is_some());
+    if !work.begin(&mut report) {
+        report.plan = Some(plan);
+        return report;
+    }
     if record.kind == Kind::Rewrite {
         return undo_rewrite(record, plan, report, work);
     }
@@ -5279,9 +5370,8 @@ fn undo_checked(
         return undo_parts_making(record, plan, report, work, Some(made));
     }
     let Some(reach) = reach else {
-        report.refusal = plan.refusal.clone();
-        report.plan = Some(plan);
-        return report;
+        report.refusal = Some(changed());
+        return work.finish(plan, report);
     };
     // 1b. A move's originals back where they were, and the notes it rewrote, before anything of
     //     the copies goes: a copy goes only while its original is there again (D-210).
@@ -5293,22 +5383,15 @@ fn undo_checked(
     }
     // Even a note restored in a previous attempt can now refer to a copy. Keep the
     // dependency paths after retiring the restore claims, and read what they hold today.
-    let kept_notes: Vec<_> = record
-        .originals
-        .iter()
-        .map(|o| &o.path)
-        .chain(record.removed.iter().map(|r| &r.path))
-        .filter(|p| has_extension(p, &["md", "markdown"]))
-        .filter_map(|path| {
-            let bytes = read_regular(path, DIGEST_MAX_BYTES, false)?;
-            Some((path, String::from_utf8_lossy(&bytes).into_owned()))
-        })
-        .collect();
-    let led_to = |copy: &Path| {
-        kept_notes.iter().any(|(note, text)| {
-            crate::moves::links_to(text, note.parent().unwrap_or(Path::new("")), copy)
-        })
-    };
+    let kept_notes = KeptNotes::of_paths(
+        record
+            .originals
+            .iter()
+            .map(|o| &o.path)
+            .chain(record.removed.iter().map(|r| &r.path)),
+        &[],
+    );
+    let led_to = |copy: &Path| kept_notes.links_to(copy);
     // 2. The links first, so the pane never shows a link to a file that is gone.
     for (file, removals) in &plan.links {
         let headings = if same_file(file, &record.group.file) {
@@ -5368,7 +5451,8 @@ fn undo_checked(
         }
     }
     // The notes that stay, read again now that the others went: a copy one of them shows stays.
-    let shows = (record.kind == Kind::Notes).then(|| KeptNotes::of(record, &report.removed_notes));
+    let shows = matches!(record.kind, Kind::Notes | Kind::Copies)
+        .then(|| KeptNotes::of(record, &report.removed_notes));
     for picture in &plan.pictures {
         if shows.as_ref().is_some_and(|s| s.show(picture)) {
             report.shown.push(picture.clone());
@@ -5570,16 +5654,16 @@ fn undo_parts(
     record: &Record,
     library: &Path,
     plan: UndoPlan,
-    report: UndoReport,
+    mut report: UndoReport,
     writes: &seal::Writes,
 ) -> UndoReport {
-    undo_parts_making(
-        record,
-        plan,
-        report,
-        UndoWork::new(path, record, library, writes),
-        None,
-    )
+    let revision = writes.record_text(path).expect("the test run record");
+    let work = UndoWork::new(path, record, library, writes, revision, false);
+    if !work.begin(&mut report) {
+        report.plan = Some(plan);
+        return report;
+    }
+    undo_parts_making(record, plan, report, work, None)
 }
 
 /// [`undo_parts`], and then the notes the run made ([`start_parts_new`]) with the application's
@@ -5596,8 +5680,7 @@ fn undo_parts_making(
             record,
             "has no usable original in the record",
         ));
-        report.plan = Some(plan);
-        return report;
+        return work.finish(plan, report);
     };
     match parts_source_needs_restore(source) {
         Ok(false) => {}
@@ -5628,13 +5711,11 @@ fn undo_parts_making(
                 record,
                 "changed while undo was being prepared",
             ));
-            report.plan = Some(plan);
-            return report;
+            return work.finish(plan, report);
         }
         Err(why) => {
             report.refusal = Some(parts_refusal(record, why));
-            report.plan = Some(plan);
-            return report;
+            return work.finish(plan, report);
         }
     }
     report.kept.extend(plan.restore_kept.iter().cloned());
@@ -5718,6 +5799,8 @@ struct UndoWork<'a> {
     library: &'a Path,
     writes: &'a seal::Writes<'a>,
     remaining: Record,
+    revision: String,
+    verified: bool,
 }
 
 impl<'a> UndoWork<'a> {
@@ -5726,6 +5809,8 @@ impl<'a> UndoWork<'a> {
         record: &Record,
         library: &'a Path,
         writes: &'a seal::Writes<'a>,
+        revision: String,
+        verified: bool,
     ) -> Self {
         let mut remaining = record.clone();
         remaining.state = State::UndoPending;
@@ -5734,14 +5819,51 @@ impl<'a> UndoWork<'a> {
             library,
             writes,
             remaining,
+            revision,
+            verified,
         }
     }
 
-    /// Save the work still outstanding. The caller stops on failure and reports the error.
+    fn begin(&self, report: &mut UndoReport) -> bool {
+        let intent = self.path.with_extension("undo-intent");
+        match self.writes.create_new(
+            &intent,
+            b"Undo started. Check the library and run record before clearing this intent.\n",
+        ) {
+            Ok(()) => {}
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                report.refusal = Some(UNCERTAIN_UNDO.to_string());
+                return false;
+            }
+            Err(e) => {
+                report.mark_error = Some(e.to_string());
+                return false;
+            }
+        }
+        if !self
+            .writes
+            .record_text(self.path)
+            .is_ok_and(|text| text == self.revision)
+        {
+            report.mark_error = Some("The run record changed before undo could start.".to_string());
+            // No operation has started. A failed cleanup still blocks the next attempt.
+            let _ = self.writes.remove_file(&intent, None);
+            return false;
+        }
+        true
+    }
+
+    /// Save the spent claims. On failure the intent remains in place.
     fn save(&mut self, report: &mut UndoReport, consume: impl FnOnce(&mut Record)) -> bool {
         consume(&mut self.remaining);
-        match self.writes.close(&self.remaining, self.path, self.library) {
-            Ok(()) => true,
+        match self
+            .writes
+            .checkpoint(&self.remaining, self.path, self.library, &self.revision)
+        {
+            Ok(revision) => {
+                self.revision = revision;
+                true
+            }
             Err(e) => {
                 report.mark_error = Some(e.to_string());
                 false
@@ -5759,25 +5881,50 @@ impl<'a> UndoWork<'a> {
         headings: &[Vec<String>],
         report: &mut UndoReport,
     ) -> bool {
+        let receipt = self
+            .remaining
+            .added
+            .iter()
+            .position(|a| same_file(&a.file, file));
+        let added = receipt.and_then(|i| self.remaining.added.get(i));
+        let base = file.parent().unwrap_or(Path::new(""));
+        let expected_after = added.and_then(|added| {
+            let text = library_text_of(file)?;
+            with_removals_verified(&text, removals, headings, base, added)
+        });
         let removed = if !self.writes.may_rewrite(file) {
             Err(confined::outside(file).to_string())
+        } else if self.verified {
+            match added {
+                Some(added) if expected_after.is_some() => {
+                    gate.remove_links_verified(file, removals, headings, added)
+                }
+                _ => Err("The group changed before its links could be removed.".to_string()),
+            }
         } else {
-            match self
-                .remaining
-                .added
-                .iter()
-                .find(|a| same_file(&a.file, file))
-            {
+            match added {
                 Some(added) => gate.remove_links_added(file, removals, headings, added),
                 None => gate.remove_links(file, removals, headings),
             }
         };
         if let Err(why) = removed {
             report.failures.push(Failure::new(file, why));
-            return true;
+            return !self.verified;
         }
         report.removed_links += removals.len();
+        let matched_after = expected_after
+            .filter(|expected| library_text_of(file).is_some_and(|text| text == *expected));
+        if self.verified && matched_after.is_none() {
+            report.mark_error = Some(
+                "The group changed during its verified unlink. Reconcile the undo before retrying."
+                    .into(),
+            );
+            return false;
+        }
         self.save(report, |remaining| {
+            if let Some((at, after)) = receipt.zip(matched_after) {
+                remaining.added[at].written = group_digest(&after);
+            }
             if same_file(&remaining.group.file, file) {
                 remaining.sections_added.clear();
                 for removal in removals {
@@ -5841,11 +5988,19 @@ impl<'a> UndoWork<'a> {
     }
 
     fn finish(mut self, plan: UndoPlan, mut report: UndoReport) -> UndoReport {
-        if report.mark_error.is_none() {
+        if report.mark_error.is_none() && (report.refusal.is_none() || !report.failures.is_empty())
+        {
             if report.failures.is_empty() && report.bin_failures.is_empty() {
                 self.remaining.state = State::Undone;
             }
             report.marked = self.save(&mut report, |_| {});
+        }
+        if report.mark_error.is_none()
+            && let Err(e) = self
+                .writes
+                .remove_file(&self.path.with_extension("undo-intent"), None)
+        {
+            report.mark_error = Some(e.to_string());
         }
         report.plan = Some(plan);
         report
@@ -6010,7 +6165,16 @@ fn put_back(
                     return;
                 }
             }
-            Err(e) => report.failures.push(Failure::new(&r.path, e.to_string())),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                report.failures.push(Failure::new(&r.path, e.to_string()));
+            }
+            Err(e) => {
+                report.mark_error = Some(format!(
+                    "Restoring {} may have left a partial file: {e}",
+                    r.path.display()
+                ));
+                return;
+            }
         }
     }
     for o in record
@@ -6062,29 +6226,42 @@ struct KeptNotes {
 }
 
 impl KeptNotes {
-    fn of(record: &Record, going: &[PathBuf]) -> KeptNotes {
+    fn of(record: &Record, going: &[PathBuf]) -> Self {
+        Self::of_paths(record.notes.iter().map(|note| &note.path), going)
+    }
+
+    fn of_paths<'a>(paths: impl Iterator<Item = &'a PathBuf>, going: &[PathBuf]) -> Self {
         let mut kept = KeptNotes {
             texts: Vec::new(),
             unreadable: false,
         };
-        for note in &record.notes {
-            if going.iter().any(|g| same_path(g, &note.path))
-                || note.path.symlink_metadata().is_err()
-                || kept.texts.iter().any(|(p, _, _)| same_path(p, &note.path))
+        for path in paths.filter(|path| has_extension(path, &["md", "markdown"])) {
+            if going.iter().any(|g| same_path(g, path))
+                || kept.texts.iter().any(|(p, _, _)| same_path(p, path))
+                || path
+                    .symlink_metadata()
+                    .is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
             {
                 continue;
             }
-            match read_regular(&note.path, DIGEST_MAX_BYTES, false)
+            match read_regular(path, DIGEST_MAX_BYTES, false)
                 .and_then(|b| String::from_utf8(b).ok())
             {
                 Some(text) => {
                     let lower = text.to_lowercase();
-                    kept.texts.push((note.path.clone(), text, lower));
+                    kept.texts.push((path.clone(), text, lower));
                 }
                 None => kept.unreadable = true,
             }
         }
         kept
+    }
+
+    fn links_to(&self, copy: &Path) -> bool {
+        self.unreadable
+            || self.texts.iter().any(|(note, text, _)| {
+                crate::moves::links_to(text, note.parent().unwrap_or(Path::new("")), copy)
+            })
     }
 
     /// Whether a note that stays shows `copy`: a Markdown link or picture that leads to it, or,
@@ -6396,6 +6573,21 @@ mod tests {
             }
             self.remove_with(file, links, |text, base| {
                 with_removals_added(text, links, headings, base, added)
+            })
+        }
+
+        fn remove_links_verified(
+            &mut self,
+            file: &Path,
+            links: &[LinkRemoval],
+            headings: &[Vec<String>],
+            added: &Added,
+        ) -> Result<(), String> {
+            if self.refusals.iter().any(|p| same_path(p, file)) {
+                return Err("The group's library file has unsaved changes.".to_string());
+            }
+            self.remove_with(file, links, |text, base| {
+                with_removals_verified(text, links, headings, base, added)
             })
         }
     }

@@ -379,3 +379,288 @@ fn approved_undo_refuses_a_record_replaced_after_planning() {
     assert_eq!(m.inbox(), before);
     assert_eq!(read(&m.source.path), m.source.after);
 }
+
+struct ChangingGate {
+    inner: TestGate,
+    before: Option<Box<dyn FnOnce()>>,
+    after: Option<Box<dyn FnOnce()>>,
+}
+
+impl Gate for ChangingGate {
+    fn add_links(&mut self, file: &Path, links: &[Link]) -> Result<(), String> {
+        self.inner.add_links(file, links)
+    }
+
+    fn remove_links(
+        &mut self,
+        file: &Path,
+        links: &[LinkRemoval],
+        headings: &[Vec<String>],
+    ) -> Result<(), String> {
+        if let Some(before) = self.before.take() {
+            before();
+        }
+        self.inner.remove_links(file, links, headings)?;
+        if let Some(after) = self.after.take() {
+            after();
+        }
+        Ok(())
+    }
+
+    fn remove_links_added(
+        &mut self,
+        file: &Path,
+        links: &[LinkRemoval],
+        headings: &[Vec<String>],
+        added: &Added,
+    ) -> Result<(), String> {
+        if let Some(before) = self.before.take() {
+            before();
+        }
+        self.inner
+            .remove_links_added(file, links, headings, added)?;
+        if let Some(after) = self.after.take() {
+            after();
+        }
+        Ok(())
+    }
+
+    fn remove_links_verified(
+        &mut self,
+        file: &Path,
+        links: &[LinkRemoval],
+        headings: &[Vec<String>],
+        added: &Added,
+    ) -> Result<(), String> {
+        if let Some(before) = self.before.take() {
+            before();
+        }
+        self.inner
+            .remove_links_verified(file, links, headings, added)?;
+        if let Some(after) = self.after.take() {
+            after();
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn an_owner_edit_inside_the_removal_gate_refuses_the_approved_unlink() {
+    let m = Making::new();
+    let path = complete_with_link_receipt(&m, false, false);
+    let record = load(&path, &m.library).unwrap();
+    let approved = prepare(&record, &m.library);
+    let edit = format!("{}\nOwner edited the group after planning.\n", m.inbox());
+    let (file, text) = (m.inbox.clone(), edit.clone());
+    let mut gate = ChangingGate {
+        inner: TestGate::new(),
+        before: Some(Box::new(move || write_file(&file, &text))),
+        after: None,
+    };
+    let report = undo_with_approved(
+        &path,
+        &record,
+        &m.library,
+        &mut gate,
+        &mut Delete,
+        &approved,
+    );
+    assert_eq!(report.removed_links, 0, "{report:?}");
+    assert_eq!(m.inbox(), edit);
+    assert!(m.new.iter().all(|note| note.path.is_file()));
+}
+
+#[test]
+fn an_older_pending_record_cannot_revive_links_already_spent() {
+    let m = Making::new();
+    let path = m.complete();
+    let mut older = load(&path, &m.library).unwrap();
+    let owner = m.inbox();
+    let mut bin = TestBin::new(&m.dir);
+    bin.refuse = Some("In use".into());
+    let mut gate = TestGate::new();
+    assert_eq!(
+        undo_with(&path, &older, &m.library, &mut gate, &mut bin).removed_links,
+        2
+    );
+    let checkpoint = load(&path, &m.library).unwrap();
+    assert_eq!(checkpoint.state, State::UndoPending);
+    older.state = State::UndoPending;
+    older.close(&path, &m.library).unwrap();
+    write_file(&m.inbox, &owner);
+
+    let retry = undo(&path, &checkpoint, &m.library, &mut gate);
+    assert!(retry.refusal.is_some(), "{retry:?}");
+    assert_eq!(m.inbox(), owner);
+    assert!(m.new.iter().all(|note| note.path.is_file()));
+}
+
+#[test]
+fn an_interruption_after_unlink_blocks_a_retry_of_the_uncertain_step() {
+    let m = Making::new();
+    let path = m.complete();
+    let record = load(&path, &m.library).unwrap();
+    let owner = m.inbox();
+    let mut gate = ChangingGate {
+        inner: TestGate::new(),
+        before: None,
+        after: Some(Box::new(|| {
+            panic!("the undo process stopped after unlinking")
+        })),
+    };
+    let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        undo(&path, &record, &m.library, &mut gate)
+    }));
+    assert!(stopped.is_err());
+    assert!(!m.inbox().contains(&m.new[0].line));
+    write_file(&m.inbox, &owner);
+
+    let current = load(&path, &m.library).unwrap();
+    let retry = undo(&path, &current, &m.library, &mut TestGate::new());
+    assert!(retry.refusal.is_some(), "{retry:?}");
+    assert_eq!(m.inbox(), owner);
+    assert!(m.new.iter().all(|note| note.path.is_file()));
+}
+
+#[test]
+fn a_checkpoint_refuses_to_overwrite_a_record_changed_inside_the_gate() {
+    let m = Making::new();
+    let path = m.complete();
+    let record = load(&path, &m.library).unwrap();
+    let (record_path, library) = (path.clone(), m.library.clone());
+    let mut replacement = record.clone();
+    replacement.instruction = "Changed by another writer".into();
+    let mut gate = ChangingGate {
+        inner: TestGate::new(),
+        before: None,
+        after: Some(Box::new(move || {
+            replacement.close(&record_path, &library).unwrap()
+        })),
+    };
+    let report = undo(&path, &record, &m.library, &mut gate);
+    assert!(report.mark_error.is_some(), "{report:?}");
+    assert_eq!(
+        load(&path, &m.library).unwrap().instruction,
+        "Changed by another writer"
+    );
+    assert!(m.new.iter().all(|note| note.path.is_file()));
+}
+
+#[test]
+fn an_approved_retry_can_prove_the_receipt_after_a_partial_unlink() {
+    check_receipt_after_partial_unlink(true);
+}
+
+#[test]
+fn an_approved_retry_can_prove_the_receipt_after_a_legacy_partial_unlink() {
+    check_receipt_after_partial_unlink(false);
+}
+
+fn check_receipt_after_partial_unlink(verified: bool) {
+    let m = Making::new();
+    let path = complete_with_link_receipt(&m, false, false);
+    let record = load(&path, &m.library).unwrap();
+    write_file(&m.new[1].path, "An edit keeps the second link for now.");
+    let mut bin = TestBin::new(&m.dir);
+    bin.refuse = Some("In use".into());
+    let mut gate = TestGate::new();
+    let approved = prepare(&record, &m.library);
+    let first = if verified {
+        undo_with_approved(&path, &record, &m.library, &mut gate, &mut bin, &approved)
+    } else {
+        undo_with(&path, &record, &m.library, &mut gate, &mut bin)
+    };
+    assert_eq!(first.removed_links, 1, "{first:?}");
+    let pending = load(&path, &m.library).unwrap();
+    assert_eq!(pending.state, State::UndoPending);
+    write_file(&m.new[1].path, &m.new[1].text);
+
+    let approved = prepare(&pending, &m.library);
+    let retry = undo_with_approved(
+        &path,
+        &pending,
+        &m.library,
+        &mut gate,
+        &mut Delete,
+        &approved,
+    );
+    assert_eq!(retry.removed_links, 1, "{retry:?}");
+    assert_eq!(retry.removed_notes.len(), 2, "{retry:?}");
+}
+
+#[test]
+fn approval_and_execution_agree_on_a_record_loaded_through_an_alias() {
+    let m = Making::new();
+    let path = complete_with_link_receipt(&m, false, false);
+    let alias = m.library.join("..").join("library");
+    let record = load(&path, &alias).unwrap();
+    let approved = prepare(&record, &alias);
+    assert!(approved.refusal.is_none(), "{approved:?}");
+    let report = undo_with_approved(
+        &path,
+        &record,
+        &alias,
+        &mut TestGate::new(),
+        &mut Delete,
+        &approved,
+    );
+    assert_eq!(report.removed_notes.len(), 2, "{report:?}");
+}
+
+#[test]
+fn a_record_round_trips_more_than_sixty_four_added_headings() {
+    let m = Making::new();
+    let (_, mut record) = m.start();
+    record.sections_added = (0..65).map(|n| vec![format!("Section {n}")]).collect();
+    let round_trip = Record::from_json(&record.to_json(&m.library), &m.library).unwrap();
+    assert_eq!(round_trip.sections_added, record.sections_added);
+}
+
+#[test]
+fn an_approved_unlink_refuses_to_choose_between_identical_occurrences() {
+    let m = Making::new();
+    let note = &m.source.path;
+    let link = Link {
+        path: note.clone(),
+        title: "Same".into(),
+        sections: vec![],
+        line: library::link_line("Same", note),
+    };
+    let before = format!("# Inbox\n\n{}\n", link.line);
+    let after = with_links_added(&before, std::slice::from_ref(&link));
+    write_file(&m.inbox, &after);
+    let group = Group {
+        name: "Inbox".into(),
+        file: m.inbox.clone(),
+        created: false,
+        home: PathBuf::new(),
+    };
+    let (path, record) = links_record(&m.library, "", group, &[link], &before).unwrap();
+    let approved = prepare(&record, &m.library);
+    assert_eq!(approved.links[0].1.len(), 1);
+    let retry = undo_with_approved(
+        &path,
+        &record,
+        &m.library,
+        &mut TestGate::new(),
+        &mut Delete,
+        &approved,
+    );
+    assert!(retry.refusal.is_some(), "{retry:?}");
+    assert_eq!(m.inbox(), after);
+}
+
+#[test]
+fn an_oversize_checkpoint_leaves_the_readable_record_in_place() {
+    let m = Making::new();
+    let path = m.complete();
+    let mut record = load(&path, &m.library).unwrap();
+    let writes = seal::Writes::of(&record, &m.library, seal::pin(&record, &m.library));
+    let previous = read(&path);
+    record.instruction = "X".repeat(RECORD_MAX as usize);
+    let error = writes
+        .checkpoint(&record, &path, &m.library, &previous)
+        .unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::FileTooLarge);
+    assert_eq!(read(&path), previous);
+}

@@ -273,36 +273,66 @@ impl<'a> Writes<'a> {
         }
     }
 
-    /// Writes `record` again over its own file `path`: [`Record::close`] for a signed record,
-    /// as always. For one with no signature the file is reached from the library folder pinned
-    /// before the plan, never by its path (review finding C7): it must lie directly in the
-    /// library's runs folder, reached without crossing a link, and be a run's record when it is
-    /// read there, through the same folders; it is then replaced by a file written beside it
-    /// and renamed over it in that folder. A runs folder swapped for a link to another folder
-    /// while undo ran does not lead the write there: it is refused, and the record stays as it
-    /// was. Whether the new text is signed is decided on the file read there ([`for_close`]).
+    /// Reads the exact record revision, through the pinned runs folder for unsigned runs.
+    pub(super) fn record_text(&self, path: &Path) -> std::io::Result<String> {
+        let bytes = if self.confined_to.is_none() {
+            super::read_regular(path, RECORD_MAX, false)
+        } else {
+            let root = self.root(path)?;
+            let folders = super::confined::folders_to(root, path)?;
+            if !matches!(folders.as_slice(), [only] if is_runs_dir(only))
+                || !super::has_extension(path, &["json"])
+            {
+                return Err(not_a_record(path));
+            }
+            super::confined::read(root, path, RECORD_MAX).ok()
+        };
+        bytes
+            .and_then(|bytes| String::from_utf8(bytes).ok())
+            .ok_or_else(|| not_a_record(path))
+    }
+
+    /// Replaces the revision undo actually read or last saved. The intent serializes
+    /// other undo attempts. A record changed by another writer stops this one.
+    pub(super) fn checkpoint(
+        &self,
+        record: &Record,
+        path: &Path,
+        library: &Path,
+        expected: &str,
+    ) -> std::io::Result<String> {
+        let current = self.record_text(path)?;
+        if current != expected {
+            return Err(std::io::Error::other("The run record changed during undo."));
+        }
+        let body = record.to_json(library);
+        if body.len() as u64 + SIGNATURE > RECORD_MAX {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::FileTooLarge,
+                "The undo checkpoint exceeds the run record limit.",
+            ));
+        }
+        let text = for_close_over(record, path, library, body, &current);
+        if self.confined_to.is_none() {
+            crate::settings::write_atomic(path, &text)?;
+        } else {
+            super::confined::replace(self.root(path)?, path, text.as_bytes())?;
+        }
+        Ok(text)
+    }
+
+    /// Closes a run outside undo against the revision it reads at the write.
     pub(super) fn close(
         &self,
         record: &Record,
         path: &Path,
         library: &Path,
     ) -> std::io::Result<()> {
-        if self.confined_to.is_none() {
-            return record.close(path, library);
-        }
-        let root = self.root(path)?;
-        let folders = super::confined::folders_to(root, path)?;
-        let placed = matches!(folders.as_slice(), [only] if is_runs_dir(only))
-            && super::has_extension(path, &["json"]);
-        let current = super::confined::read(root, path, RECORD_MAX)
-            .ok()
-            .and_then(|bytes| String::from_utf8(bytes).ok())
-            .filter(|text| Record::from_json(text, library).is_some());
-        let (true, Some(current)) = (placed, current) else {
+        let current = self.record_text(path)?;
+        if Record::from_json(&current, library).is_none() {
             return Err(not_a_record(path));
-        };
-        let text = for_close_over(record, path, library, record.to_json(library), &current);
-        super::confined::replace(root, path, text.as_bytes())
+        }
+        self.checkpoint(record, path, library, &current).map(|_| ())
     }
 
     /// Makes `path` with `bytes` when nothing has its name: never over a file.

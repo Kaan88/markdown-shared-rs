@@ -271,7 +271,15 @@ impl Bin for Refusing {
 fn a_bin_that_removes_for_good_still_refuses_a_file_before_undo_removes_it() {
     for (signed, own) in [(false, false), (true, false), (false, true), (true, true)] {
         let tag = format!("c10-veto-{signed}-{own}");
-        let (r, loaded) = read_run(&tag, signed);
+        let (r, mut loaded) = read_run(&tag, signed);
+        let spare = r.picture.with_file_name("spare.png");
+        write_file(&spare, &read(&r.picture));
+        loaded.pictures.push(PictureRec {
+            path: spare.clone(),
+            ..loaded.pictures[0].clone()
+        });
+        loaded.close(&r.record_path, &r.library).unwrap();
+        let loaded = load(&r.record_path, &r.library).unwrap();
         let mut bin = Refusing {
             refuse: r.copy.clone(),
             own,
@@ -298,7 +306,11 @@ fn a_bin_that_removes_for_good_still_refuses_a_file_before_undo_removes_it() {
             "{tag}: {report:?}"
         );
         assert_eq!(bin.recycled, 0, "{tag}: undo removes by handle");
-        // The picture, which the bin does not refuse, is removed by undo itself.
-        assert!(!r.picture.exists(), "{tag}: {report:?}");
+        // The kept note protects its picture, while undo removes an unrelated picture.
+        assert!(r.picture.exists() && !spare.exists(), "{tag}: {report:?}");
+        assert!(
+            report.removed_pictures.contains(&spare),
+            "{tag}: {report:?}"
+        );
     }
 }
