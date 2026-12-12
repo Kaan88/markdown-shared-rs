@@ -73,9 +73,13 @@ pub const DIGEST_MAX_BYTES: u64 = 64 * 1024 * 1024;
 /// The most library files undo reads to find out whether one still lists a note.
 const LISTING_MAX_FILES: usize = 4096;
 
-/// The pictures a run copies: the only extensions undo removes besides a note's `.md`.
-const PICTURE_EXTENSIONS: [&str; 10] = [
-    "png", "jpg", "jpeg", "gif", "webp", "bmp", "svg", "avif", "tif", "tiff",
+/// The pictures a run copies: the only extensions undo removes besides a note's `.md`. This is
+/// the one list: "Copy them in" and "Move them in" take a file along as a picture by it
+/// (`moves_links.rs`), and undo reads their records by it, so a picture a run copied is never
+/// one its own undo calls foreign (review of mdedit #63, finding 2: `.ico` was copied and then
+/// refused, which left the whole run with no undo).
+pub(crate) const PICTURE_EXTENSIONS: [&str; 11] = [
+    "png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "ico", "avif", "tif", "tiff",
 ];
 
 // ---- time -----------------------------------------------------------------------------------------
@@ -196,6 +200,24 @@ fn number_of(name: &str, stem: &str) -> Option<u32> {
 /// empty lock file stays in place so no two writers can lock different files for one run.
 pub(crate) struct RunLock {
     _file: std::fs::File,
+    /// The lock file, for [`prune`] to remove with the record it belongs to.
+    file_path: PathBuf,
+}
+
+/// What a writer is told on a system, or a file system, that has no file locks: the run is not
+/// changed, and the reason is not mistaken for another writer being at work.
+pub const LOCK_UNSUPPORTED: &str = "This system cannot lock the run's record here, so the run \
+    is not changed. Move the library to a disk that supports file locks.";
+
+/// The error of a lock that was not taken: another holder's stays as the system says it
+/// ([`io::ErrorKind::WouldBlock`]); a system with no locks says [`LOCK_UNSUPPORTED`].
+fn lock_error(error: std::fs::TryLockError) -> io::Error {
+    match io::Error::from(error) {
+        e if e.kind() == io::ErrorKind::Unsupported => {
+            io::Error::new(io::ErrorKind::Unsupported, LOCK_UNSUPPORTED)
+        }
+        e => e,
+    }
 }
 
 impl RunLock {
@@ -223,9 +245,18 @@ impl RunLock {
             .truncate(false)
             .read(true)
             .write(true)
-            .open(lock)?;
-        file.try_lock().map_err(io::Error::from)?;
-        Ok(Self { _file: file })
+            .open(&lock)?;
+        file.try_lock().map_err(lock_error)?;
+        Ok(Self {
+            _file: file,
+            file_path: lock,
+        })
+    }
+
+    /// Removes the lock file of a record that is gone, while the lock is still held, so no
+    /// other writer can have taken it. Failure leaves an empty file behind and nothing else.
+    fn remove_file(self) {
+        let _ = std::fs::remove_file(&self.file_path);
     }
 
     pub(crate) fn for_write(path: &Path) -> io::Result<Self> {
@@ -1516,8 +1547,83 @@ impl Record {
         source_after: &str,
         failed_notes: &[PathBuf],
     ) -> io::Result<()> {
-        let Some((source, notes)) = parts_originals(self).filter(|_| self.kind == Kind::Parts)
-        else {
+        self.parts_outcome_open()?;
+        let lock = RunLock::for_write(path)?;
+        self.save_parts_outcome_locked(path, library, source_after, failed_notes, &lock)
+    }
+
+    /// [`Record::save_parts_outcome`], the source's replacement and the record's close, as one
+    /// step under one run lock: call this in place of `save_parts_outcome`, the application's
+    /// own write of the source and [`Record::close`] (review of mdedit #63, finding 1). Between
+    /// those three calls nothing held the lock, so an undo that ran after the outcome was
+    /// saved found the source still holding its original, put the destinations back, marked
+    /// the run undone, and the application then cut the source: the lines were in no file.
+    /// Here undo ([`undo`], [`undo_with`], [`undo_with_approved`]) is refused from before the
+    /// outcome is saved until the record is closed, and changes nothing.
+    ///
+    /// The arguments are `save_parts_outcome`'s. In order, and stopping at the first that
+    /// fails: the source must hold its original bytes (else [`io::ErrorKind::InvalidData`],
+    /// with nothing written, so the call can be made again); the outcome is saved as
+    /// `save_parts_outcome` saves it, with its refusals; the source is read again and must
+    /// still hold its original (else `InvalidData`: it is left as it is, and the record keeps
+    /// the outcome, so undo then reads the run as one that did not cut its source); the source
+    /// is replaced with `source_after`, with its byte order mark when it had one
+    /// ([`crate::files::replace`]); and the record is closed as [`State::Done`]. When the
+    /// close fails the source is cut and the record on disk still says "writing" with the
+    /// outcome saved: undo puts everything back from that. `self` holds what the record on
+    /// disk holds after each step that succeeded.
+    pub fn write_parts_source(
+        &mut self,
+        path: &Path,
+        library: &Path,
+        source_after: &str,
+        failed_notes: &[PathBuf],
+    ) -> io::Result<()> {
+        self.parts_outcome_open()?;
+        let lock = RunLock::for_write(path)?;
+        let whole = |record: &Record| {
+            let source = record.originals.first();
+            source.is_some_and(|source| {
+                digest_of(&source.path).is_some_and(|d| d.eq_ignore_ascii_case(&source.sha256))
+            })
+        };
+        let changed = |record: &Record| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!(
+                    "{} changed since this run read it, so it is left as it is.",
+                    record.source_name()
+                ),
+            )
+        };
+        if !whole(self) {
+            return Err(changed(self));
+        }
+        self.save_parts_outcome_locked(path, library, source_after, failed_notes, &lock)?;
+        #[cfg(test)]
+        if let Some(now) = BEFORE_PARTS_SOURCE.with(|hook| hook.borrow_mut().take()) {
+            now();
+        }
+        // Read again just before it is cut: the notes were checked a moment ago, and only a
+        // source that is still the one they were cut from is written over.
+        if !whole(self) {
+            return Err(changed(self));
+        }
+        let Some(source) = self.originals.first() else {
+            return Err(io::Error::other("The run's record has no source original."));
+        };
+        crate::files::replace(&source.path, &encoded(source_after, source.bom))?;
+        let mut done = self.clone();
+        done.state = State::Done;
+        done.close_locked(path, library, &lock)?;
+        *self = done;
+        Ok(())
+    }
+
+    /// Whether this is a writing record of parts whose outcome is not saved yet: what
+    /// [`Record::save_parts_outcome`] refuses before it takes the run's lock.
+    fn parts_outcome_open(&self) -> io::Result<()> {
+        let Some((source, _)) = parts_originals(self).filter(|_| self.kind == Kind::Parts) else {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "This is not a usable record of a parts run.",
@@ -1529,7 +1635,25 @@ impl Record {
                 "The parts outcome can only be saved before the source digest is recorded.",
             ));
         }
-        let lock = RunLock::for_write(path)?;
+        Ok(())
+    }
+
+    /// [`Record::save_parts_outcome`] once [`Record::parts_outcome_open`] passed, under the
+    /// run's lock, which the caller keeps.
+    fn save_parts_outcome_locked(
+        &mut self,
+        path: &Path,
+        library: &Path,
+        source_after: &str,
+        failed_notes: &[PathBuf],
+        lock: &RunLock,
+    ) -> io::Result<()> {
+        let Some((source, notes)) = parts_originals(self) else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "This is not a usable record of a parts run.",
+            ));
+        };
         if load(path, library).as_ref() != Some(self) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -1603,7 +1727,7 @@ impl Record {
         saved
             .notes
             .retain(|note| note.created || made::has_original(&originals, &note.path));
-        saved.close_locked(path, library, &lock)?;
+        saved.close_locked(path, library, lock)?;
         *self = saved;
         Ok(())
     }
@@ -1827,7 +1951,7 @@ fn start_parts_of(
     // Reserve room for the actual source digest, then leave it empty on disk until the
     // outcome is saved. The planned digest has the same length as the eventual one.
     // And room for the signature the file is written with (`runs/seal.rs`).
-    let size = record.to_json(library).len() as u64 + seal::SIGNATURE;
+    let size = record.to_json(library).len() as u64 + undo_growth(&record) + seal::SIGNATURE;
     if size > RECORD_MAX {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -2124,7 +2248,18 @@ fn reads_back(record: &mut Record, library: &Path) -> bool {
         0
     };
     record.state = State::longest();
-    record.to_json(library).len() as u64 + pending + seal::SIGNATURE <= RECORD_MAX
+    record.to_json(library).len() as u64 + pending + undo_growth(record) + seal::SIGNATURE
+        <= RECORD_MAX
+}
+
+/// The bytes undo's checkpoints can add to `record`: one for each claim it spends, a `true`
+/// written again as `false`. Every other field a checkpoint changes keeps its length or
+/// shrinks. A record is made only with this much room left ([`reads_back`]), so its undo is
+/// never refused for want of it (review of mdedit #63, finding 7).
+fn undo_growth(record: &Record) -> u64 {
+    u64::from(record.group.created)
+        + record.notes.iter().filter(|n| n.created).count() as u64
+        + record.pictures.iter().filter(|p| p.created).count() as u64
 }
 
 /// The length of a digest in a record: SHA-256, in hexadecimal.
@@ -2363,7 +2498,7 @@ pub fn list_all(library: &Path) -> (Vec<Run>, Vec<Unread>) {
 /// notes and their `.done` files beside them go only when the record goes. A file that does not
 /// load as a record of this version is not counted among the newest and is never deleted: it may
 /// be the record of a later version, and its undo with it. A record with an unresolved undo
-/// intent is also kept, along with its step log.
+/// intent is also kept, along with its step log. A record's lock file goes with it.
 pub fn prune(library: &Path, now: u64) {
     let base = record_library(library);
     let library = base.as_ref();
@@ -2387,11 +2522,12 @@ pub fn prune(library: &Path, now: u64) {
     for (i, (secs, path)) in all.into_iter().enumerate() {
         let old = i >= KEEP_RUNS && (now.saturating_sub(secs)) > KEEP_DAYS * 86_400;
         if old
-            && let Ok(_lock) = RunLock::for_write(&path)
+            && let Ok(lock) = RunLock::for_write(&path)
             && load(&path, library).is_some_and(|record| record.started_secs == secs)
             && std::fs::remove_file(&path).is_ok()
         {
             let _ = std::fs::remove_file(path.with_extension("done"));
+            lock.remove_file();
         }
     }
 }
@@ -3058,6 +3194,10 @@ thread_local! {
     /// it between two reads.
     pub(crate) static BEFORE_DIGEST: std::cell::RefCell<Option<DigestHook>> =
         const { std::cell::RefCell::new(None) };
+    /// A test's moment inside [`Record::write_parts_source`], after the outcome is saved and
+    /// before the source is cut: what another window's undo might try just then.
+    pub(crate) static BEFORE_PARTS_SOURCE: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 /// Whether a test asked [`write_of`] to stop at `step`; never in a build of the program.
@@ -3177,8 +3317,7 @@ fn create_group(req: &Request) -> io::Result<()> {
         }
     }
     let name = req.group.name.trim();
-    let home = written_home(&req.group.home, &req.library);
-    let text = library::set_group_home(&format!("# {name}\n"), &home)
+    let text = group_text(&req.group, &req.library)
         .ok_or_else(|| io::Error::other("the group has no name"))?;
     let read = library::parse(&text, &req.library);
     if read.name.as_deref() != Some(name) || read.home.is_none() {
@@ -3187,6 +3326,15 @@ fn create_group(req: &Request) -> io::Result<()> {
         ));
     }
     create_new(&req.group.file, text.as_bytes())
+}
+
+/// The text [`create_group`] makes a group's library file with: its heading and its `home:`
+/// line. `None` when the group names no folder. Undo works it out again from the record to
+/// tell the file the run made from one the owner has written in since.
+fn group_text(group: &Group, library: &Path) -> Option<String> {
+    let name = group.name.trim();
+    let home = written_home(&group.home, library);
+    library::set_group_home(&format!("# {name}\n"), &home)
 }
 
 /// A folder as a library file writes it: relative to the library when it is inside it, so the
@@ -5280,8 +5428,12 @@ pub fn undo_with(
 /// refused, or the new plan would remove any additional link, note, picture, group file or
 /// folder, or put back any additional original. The actual plan may do less if a file changed.
 /// Link removals require an add receipt that matches the group file and proves the run added
-/// each occurrence. The gate verifies the receipt again at unlink time, after any earlier
-/// restore steps. An unresolved intent is returned in [`UndoReport::recovery`].
+/// each occurrence. Lines in a file that cannot prove them (it changed since the add, or the
+/// record keeps no receipt) are kept, in [`UndoReport::links_kept`], with the notes they list
+/// in [`UndoReport::held_back`]; the rest of the undo is done, the file is named in
+/// [`UndoReport::failures`] with the way out, and the run stays to be undone again. The gate
+/// verifies the receipt again at unlink time, after any earlier restore steps. An unresolved
+/// intent is returned in [`UndoReport::recovery`].
 pub fn undo_with_approved(
     path: &Path,
     record: &Record,
@@ -5448,8 +5600,67 @@ fn unproven_link_file<'a>(record: &Record, plan: &'a UndoPlan) -> Option<&'a Pat
     })
 }
 
-const UNCERTAIN_UNDO: &str =
-    "An undo intent is still present. Reconcile the previous undo before trying again.";
+/// Takes out of an approved `plan` the lines the record cannot prove the run added
+/// ([`unproven_link_file`]: the library file changed since the add, or the record keeps no
+/// receipt of it), so that the rest of the undo is done and not refused with them (review of
+/// mdedit #63, finding 5). The lines stay ([`UndoPlan::links_kept`]), and so does each note
+/// they list ([`UndoPlan::held`]). For a run whose notes show the pictures it copied and
+/// which has no later look at what a kept note shows (a split), the pictures stay too. Each
+/// such file is a failure in `report`, which names the way out, so the run is not marked
+/// undone and can be undone again once the lines are gone.
+fn keep_unproven_links(record: &Record, plan: &mut UndoPlan, report: &mut UndoReport) {
+    while let Some(file) = unproven_link_file(record, plan).map(Path::to_path_buf) {
+        let Some(at) = plan.links.iter().position(|(f, _)| *f == file) else {
+            return;
+        };
+        let (_, removals) = plan.links.remove(at);
+        for removal in &removals {
+            if !plan.links_kept.iter().any(|p| same_path(p, &removal.path)) {
+                plan.links_kept.push(removal.path.clone());
+            }
+            if let Some(i) = plan.notes.iter().position(|n| same_path(n, &removal.path)) {
+                let note = plan.notes.remove(i);
+                plan.held.push(note);
+            }
+        }
+        if !matches!(record.kind, Kind::Notes | Kind::Copies) {
+            let pictures = std::mem::take(&mut plan.pictures);
+            plan.kept.extend(pictures.iter().cloned());
+            plan.pictures_kept.extend(pictures);
+        }
+        report.failures.push(Failure::new(
+            &file,
+            format!(
+                "The run's link additions cannot be verified here: the file changed since the \
+                 run added them, or the record keeps no receipt of the add. Its {} and the \
+                 notes they list were kept, and the rest was undone. Take the lines out by \
+                 hand and undo again to remove those notes.",
+                count(removals.len(), "line", "lines")
+            ),
+        ));
+    }
+}
+
+const UNCERTAIN_UNDO: &str = "An undo intent is still present. Reconcile the previous undo, \
+    clear the intent (runs::clear_undo_intent), and try again.";
+
+/// Removes the undo intent beside the record at `path` ([`UndoRecovery::marker`]), under the
+/// run's lock: the way out of an undo that stopped where a step may have taken effect without
+/// its checkpoint. Until it is cleared, undo, Finish and every other writer of the run refuse.
+/// Call it once the owner (or the application) has looked at the record, the library files it
+/// names and the bin, and settled what the stopped undo did; undo then goes on from the record
+/// on disk, and takes only what that record still claims and the files still prove.
+///
+/// It refuses, with the system's error ([`io::ErrorKind::WouldBlock`]), while another writer
+/// holds the run's lock: that undo has not stopped. No intent to remove is not an error. It
+/// changes nothing but the intent file.
+pub fn clear_undo_intent(path: &Path) -> io::Result<()> {
+    let _lock = RunLock::acquire(path)?;
+    match std::fs::remove_file(path.with_extension("undo-intent")) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
 
 fn undo_recovery(path: &Path) -> Option<UndoRecovery> {
     let marker = path.with_extension("undo-intent");
@@ -5525,21 +5736,16 @@ fn undo_checked(
         return report;
     }
     let writes = seal::Writes::of(record, library, pinned);
+    let mut plan = plan;
     if let Some(approved) = approved {
         if !within_approval(&plan, approved)
             || !read_regular(path, RECORD_MAX, true).is_some_and(|now| now == snapshot.as_bytes())
         {
             report.refusal = Some(changed());
-        } else if let Some(file) = unproven_link_file(record, &plan) {
-            report.refusal = Some(format!(
-                "The run's link additions cannot be verified in {}. Nothing was changed.",
-                file.display()
-            ));
-        }
-        if report.refusal.is_some() {
             report.plan = Some(plan);
             return report;
         }
+        keep_unproven_links(record, &mut plan, &mut report);
     }
     let mut disposal = seal::Disposal::of(record, library, bin);
     let mut work = UndoWork::new(path, record, library, &writes, snapshot, approved.is_some());
@@ -5702,17 +5908,20 @@ fn undo_checked(
             }
         }
     }
-    // 4. The group's library file, only when this run made it and nothing but its heading and
-    //    its `home:` line is left in it. Not while a note the bin would not take is still on
-    //    disk: its `home:` is what lets the next undo reach that note (audit 4, A F2).
+    // 4. The group's library file, only when this run made it and it holds again exactly what
+    //    it was made with: the heading and the `home:` line `create_group` wrote, worked out
+    //    again from the record, or the text a run of links recorded. A file that only has that
+    //    shape (another heading, another folder) is the owner's now and stays (review of
+    //    mdedit #63, finding 3). It is read and removed through one handle, so an edit saved
+    //    between the two is never what is removed. Not while a note the bin would not take is
+    //    still on disk: its `home:` is what lets the next undo reach that note (audit 4, A F2).
     if let Some(file) = &plan.group_file {
         if !report.bin_failures.is_empty() {
             report.group_kept = true;
-        } else if reach.is_library_file(file)
-            && file.symlink_metadata().is_ok_and(|m| m.is_file())
-            && (only_heading_and_home(file) || holds_what_it_was_made_with(record, file))
-        {
-            if writes.remove_file(file, None).is_ok() {
+        } else if reach.is_library_file(file) {
+            let as_made = |bytes: &[u8]| group_as_made(record, library, file, bytes);
+            let max = library::MAX_FILE_BYTES as u64;
+            if writes.remove_file_checked(file, max, &as_made).is_ok() {
                 report.group_removed = true;
                 if !work.save(&mut report, |remaining| remaining.group.created = false) {
                     return work.finish(plan, report);
@@ -5940,6 +6149,21 @@ fn undo_parts_making(
             return work.finish(plan, report);
         }
     }
+    // The source read once more, now that the destinations are back and before the notes the
+    // run made go and the run is marked undone: an application that wrote the cut source
+    // meanwhile (one that does not use [`Record::write_parts_source`], which undo's lock keeps
+    // out) leaves it without the lines the destinations just lost. The run then stays to be
+    // undone again, which puts the source back from the record (review of mdedit #63,
+    // finding 1).
+    if !digest_of(&source.path).is_some_and(|d| d.eq_ignore_ascii_case(&source.sha256)) {
+        report.failures.push(Failure::new(
+            &source.path,
+            "It was changed while undo was putting the notes back, so the run is not marked \
+             undone. Undo it again to put it back."
+                .to_string(),
+        ));
+        return work.finish(plan, report);
+    }
     if let Some(made) = made {
         made.run(record, &plan, &mut report, &mut work);
     }
@@ -6043,9 +6267,7 @@ impl<'a> UndoWork<'a> {
         }
         // Each true -> false claim adds a byte. Successful steps shrink or keep the size of
         // every other field, including the fixed-length digests and the final "undone" state.
-        let growth = u64::from(self.remaining.group.created)
-            + self.remaining.notes.iter().filter(|n| n.created).count() as u64
-            + self.remaining.pictures.iter().filter(|p| p.created).count() as u64;
+        let growth = undo_growth(&self.remaining);
         if self.remaining.to_json(self.library).len() as u64 + seal::SIGNATURE + growth > RECORD_MAX
         {
             report.refusal = Some("The run record has no room for undo checkpoints.".into());
@@ -6527,31 +6749,35 @@ fn original_there(picture: &PictureRec) -> bool {
 /// A run of links makes a group from the library's template (heading, `home:` and the lines
 /// that say what the file is), and records that text as the file's text before its links. Its
 /// group goes when the file holds that text exactly again: nothing the owner wrote is in it.
-fn holds_what_it_was_made_with(record: &Record, file: &Path) -> bool {
+fn holds_what_it_was_made_with(record: &Record, file: &Path, bytes: &[u8]) -> bool {
     if !matches!(record.kind, Kind::Links | Kind::Copies) || !record.group.created {
         return false;
     }
     let Some(added) = record.added.iter().find(|a| same_path(&a.file, file)) else {
         return false;
     };
-    library_text_of(file).is_some_and(|now| now == added.before)
+    let body = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
+    std::str::from_utf8(body).is_ok_and(|now| now == added.before)
 }
 
-fn only_heading_and_home(path: &Path) -> bool {
-    let Some(bytes) = read_regular(path, library::MAX_FILE_BYTES as u64, false) else {
-        return false;
-    };
-    let text = crate::files::decode(&bytes).0.into_owned();
-    let lines: Vec<&str> = text
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty())
-        .collect();
-    lines.len() == 2
-        && lines[0].starts_with("# ")
-        && lines[1]
-            .split_once(':')
-            .is_some_and(|(k, _)| k.trim().eq_ignore_ascii_case("home"))
+/// Whether `bytes`, the group's library file `file` as it reads now, are what this run made
+/// the file with, so that removing it removes nothing of the owner's: its lines that are not
+/// blank are exactly the heading and the `home:` line [`create_group`] wrote, worked out again
+/// from the record's group ([`group_text`]), or the file is a run of links' whole text from
+/// before its links ([`holds_what_it_was_made_with`]). A heading or a folder the owner changed
+/// is a difference, and the file stays (review of mdedit #63, finding 3: any heading over any
+/// `home:` line used to pass).
+fn group_as_made(record: &Record, library: &Path, file: &Path, bytes: &[u8]) -> bool {
+    fn lines(text: &str) -> Vec<&str> {
+        text.lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .collect()
+    }
+    let text = crate::files::decode(bytes).0;
+    let made = group_text(&record.group, library);
+    made.is_some_and(|made| lines(&made) == lines(&text))
+        || holds_what_it_was_made_with(record, file, bytes)
 }
 
 // ---- finishing -----------------------------------------------------------------------------
@@ -6730,6 +6956,7 @@ mod tests {
     mod parts_review;
     mod parts_run;
     mod review_63;
+    mod review_63_fixes;
     mod signed;
     use std::sync::atomic::{AtomicUsize, Ordering};
 

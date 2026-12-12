@@ -206,7 +206,7 @@ fn the_parts_link_writer_keeps_a_relative_path_that_reaches_the_note_through_an_
     assert_eq!(done.removed_links, 1, "{done:?}");
 }
 
-fn complete_with_link_receipt(m: &Making, owner_link: bool, mixed: bool) -> PathBuf {
+pub(super) fn complete_with_link_receipt(m: &Making, owner_link: bool, mixed: bool) -> PathBuf {
     let (path, mut record) = m.start();
     let count = if mixed || !owner_link { 2 } else { 1 };
     for note in &m.new[..count] {
@@ -259,17 +259,20 @@ fn check_skipped_owner_link(mixed: bool) {
     let approved = prepare(&record, &m.library);
     assert_eq!(approved.links[0].1.len(), if mixed { 2 } else { 1 });
     let report = undo_with_approved(&path, &record, &m.library, &mut gate, &mut bin, &approved);
-    assert!(report.refusal.is_some(), "mixed={mixed}: {report:?}");
+    // The lines are kept with their notes, and the rest is undone (finding 5).
+    assert!(report.refusal.is_none(), "mixed={mixed}: {report:?}");
     assert!(gate.removed.is_empty() && bin.calls.is_empty());
-    assert_eq!(read(&m.source.path), m.source.after);
-    assert_eq!(read(&m.dest.file.path), m.dest.file.after);
+    assert_eq!(report.links_kept.len(), if mixed { 2 } else { 1 });
+    assert_eq!(report.failures.len(), 1, "mixed={mixed}: {report:?}");
+    assert_eq!(read(&m.source.path), m.source.before);
+    assert_eq!(read(&m.dest.file.path), m.dest.file.before);
     assert_eq!(m.inbox(), before);
     assert!(m.new[0].path.is_file());
-    assert_eq!(load(&path, &m.library).unwrap(), record);
+    assert_eq!(load(&path, &m.library).unwrap().state, State::UndoPending);
 }
 
 #[test]
-fn approved_undo_refuses_a_changed_post_add_digest_even_if_the_links_match() {
+fn approved_undo_keeps_the_lines_of_a_changed_post_add_digest_even_if_the_links_match() {
     let m = Making::new();
     let path = complete_with_link_receipt(&m, false, false);
     let record = load(&path, &m.library).unwrap();
@@ -279,10 +282,10 @@ fn approved_undo_refuses_a_changed_post_add_digest_even_if_the_links_match() {
     let mut gate = TestGate::new();
     let mut bin = TestBin::new(&m.dir);
     let report = undo_with_approved(&path, &record, &m.library, &mut gate, &mut bin, &approved);
-    assert!(report.refusal.is_some(), "{report:?}");
     assert!(gate.removed.is_empty() && bin.calls.is_empty());
+    assert_eq!(report.links_kept.len(), 2, "{report:?}");
     assert_eq!(m.inbox(), changed);
-    assert_eq!(read(&m.source.path), m.source.after);
+    assert!(m.new.iter().all(|note| note.path.is_file()));
 }
 
 #[test]
@@ -380,10 +383,10 @@ fn approved_undo_refuses_a_record_replaced_after_planning() {
     assert_eq!(read(&m.source.path), m.source.after);
 }
 
-struct ChangingGate {
-    inner: TestGate,
-    before: Option<Box<dyn FnOnce()>>,
-    after: Option<Box<dyn FnOnce()>>,
+pub(super) struct ChangingGate {
+    pub(super) inner: TestGate,
+    pub(super) before: Option<Box<dyn FnOnce()>>,
+    pub(super) after: Option<Box<dyn FnOnce()>>,
 }
 
 impl Gate for ChangingGate {
@@ -620,7 +623,7 @@ fn a_record_round_trips_more_than_sixty_four_added_headings() {
 }
 
 #[test]
-fn an_approved_unlink_refuses_to_choose_between_identical_occurrences() {
+fn an_approved_unlink_does_not_choose_between_identical_occurrences() {
     let m = Making::new();
     let note = &m.source.path;
     let link = Link {
@@ -649,7 +652,9 @@ fn an_approved_unlink_refuses_to_choose_between_identical_occurrences() {
         &mut Delete,
         &approved,
     );
-    assert!(retry.refusal.is_some(), "{retry:?}");
+    assert_eq!(retry.removed_links, 0, "{retry:?}");
+    assert_eq!(retry.links_kept.len(), 1, "{retry:?}");
+    assert_eq!(retry.failures.len(), 1, "{retry:?}");
     assert_eq!(m.inbox(), after);
 }
 

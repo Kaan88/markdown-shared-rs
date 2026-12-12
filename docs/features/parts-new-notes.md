@@ -337,6 +337,48 @@ ROADMAP row.
   root, its claims are matched and a run recognizes its own record. Parts creation,
   loading and listing use the same resolved base for relative paths.
 
+## The review of mdedit #63, second round (2026-12-12)
+
+The rule these keep: undo may refuse, but it never deletes or overwrites the owner's work,
+and it never blocks with no way out.
+
+- **The source is cut under the lock (finding 1).** `Record::write_parts_source(path,
+  library, source_after, failed_notes)` checks that the source holds its original, saves the
+  outcome as `save_parts_outcome` does, checks the source again, replaces it
+  (`files::replace`) and closes the record as done, all under one run lock. Undo is refused
+  for the whole of it and changes nothing. The three separate calls still work. For them
+  undo has a second guard: after the destinations are back and before the run's new notes go
+  and the run is marked undone, it reads the source again; one that is not the original is a
+  failure, the record stays "undo pending", and the next undo puts the source back from the
+  record.
+- **One list of picture extensions (finding 2).** `runs::PICTURE_EXTENSIONS` is the list the
+  copy and move writers take pictures along by and the list undo reads their records by. The
+  writers' list had `.ico` and undo's had not, so such a run could never be undone.
+- **The group file (finding 3).** Undo removes the group's library file only when its lines
+  that are not blank are exactly what the run wrote: the heading from the record's group name
+  and the `home:` line from its folder, worked out again (or, for a run of links, the whole
+  text it recorded). The file is read and removed through one handle
+  (`confined::remove_checked_at`), so an edit saved between the two is never removed. Any
+  other file is kept (`UndoReport::group_kept`).
+- **The way out of an intent (finding 4).** `runs::clear_undo_intent(path)` takes the run's
+  lock and removes `<run>.undo-intent`; it refuses while a writer holds the lock. Undo then
+  goes on from the record on disk and takes only what that record claims and the files
+  prove. The refusal names the call.
+- **Lines that cannot be proven (finding 5).** Approved undo used to refuse everything when
+  a library file changed since the add or the record had no receipt of it. Now those lines
+  stay (`links_kept`), each note they list stays (`held_back`), and for a split the pictures
+  stay too; the rest is undone. The file is in `UndoReport::failures` with the way out (take
+  the lines out by hand and undo again), and the run stays "undo pending".
+- **Small ones.** A record is made only with room for the bytes its undo checkpoints add
+  (finding 7; `copies_record`, `rewrite_fits` and the kept add refuse a few bytes earlier). A
+  lock the system cannot take is `runs::LOCK_UNSUPPORTED`, not a busy run, and `prune`
+  removes the lock file of a record it removes (finding 8). Finding 6 (read again just
+  before a restored file is replaced) was already so in `restore_original`, `put_back` and
+  the source's restore; the read and the replace are still two steps, see the ROADMAP.
+- **Tests (17 new, 4 changed)** in `runs/tests/review_63_fixes.rs`, `review_63.rs` and
+  `moves_links.rs`. Each was run with its fix undone and failed. Run on Windows 11 only;
+  the Unix halves of the group-file save test are compiled by CI, not run here.
+
 ## API added
 
 `mdshared_app::parts`: `SYSTEM_NEW`, `MAX_NEW_NOTES`, `parse_new`, `new_note_file_name`,

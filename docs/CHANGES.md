@@ -125,6 +125,24 @@ Not `#[deprecated]` but superseded (old entry points kept): the updater's unguar
 
 ### 2026-12-12
 
+- **mdshared-app**. Run undo, second round of the review of mdedit #63.
+  **[opt-in: `Record::write_parts_source`]** saves a parts run's outcome, cuts the source
+  and closes the record under one run lock, so no undo can run between them; it replaces
+  `save_parts_outcome` + the application's source write + `close`, which still work.
+  **[action: a parts writer should move to it]**: with the old three calls an undo in
+  between is now caught only afterwards (the run stays "undo pending", and undoing again
+  puts the source back). **[opt-in: `runs::clear_undo_intent(path)`]** removes a stopped
+  undo's intent under the run lock (refused while a writer holds it): the way out of
+  `UndoReport::recovery`. **[behaviour change: undo]** A group file the run made is
+  removed only when it holds exactly the heading and `home:` line the run wrote (a changed
+  heading or folder keeps it, `group_kept`). `undo_with_approved` no longer refuses the
+  whole undo when a library file cannot prove the run's lines: those lines stay
+  (`links_kept`) with their notes (`held_back`), the rest is undone, the file is named in
+  `failures` and the run stays "undo pending". `.ico` pictures a copy took along are
+  undone (they blocked the run's undo before). A record is made only with room for its
+  undo checkpoints. A file system with no locks answers `runs::LOCK_UNSUPPORTED`; pruning
+  removes a record's lock file.
+  [Details](features/parts-new-notes.md#the-review-of-mdedit-63-second-round-2026-12-12).
 - **mdshared-app**. **[behaviour change: run recovery]** Undo, Finish, pruning and other
   toolkit run writers share a per-run lock. An unresolved undo intent blocks writes
   and pruning. Undo clears it when failure leaves no uncheckpointed changes, and

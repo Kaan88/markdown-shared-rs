@@ -1,0 +1,487 @@
+//! The second round of the review of mdedit #63: the race between saving a parts outcome and
+//! cutting the source, the picture extensions, the group file undo removes, the way out of an
+//! undo intent, approved undo with lines it cannot prove, and the small ones after them.
+
+use super::parts_new::Making;
+use super::review_63::{ChangingGate, complete_with_link_receipt};
+use super::*;
+use crate::moves::copy_in::{self, Wanted};
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+/// A run of parts with its notes made and linked and its destination written: all that is
+/// left is the outcome, the source and the close.
+fn before_the_source(m: &Making) -> (PathBuf, Record) {
+    let (path, mut record) = m.start();
+    m.make(&path, &mut record, 0);
+    m.make(&path, &mut record, 1);
+    crate::files::replace(&m.dest.file.path, m.dest.file.after.as_bytes()).unwrap();
+    (path, record)
+}
+
+// ---- finding 1 --------------------------------------------------------------------------------
+
+#[test]
+fn undo_is_refused_while_the_parts_source_is_being_written_and_changes_nothing() {
+    let m = Making::new();
+    let (path, mut record) = before_the_source(&m);
+    let seen = Rc::new(Cell::new(false));
+    let hook = {
+        let (path, library, seen) = (path.clone(), m.library.clone(), seen.clone());
+        let (source, dest) = (m.source.clone(), m.dest.file.clone());
+        let notes: Vec<PathBuf> = m.new.iter().map(|n| n.path.clone()).collect();
+        let inbox = m.inbox.clone();
+        move || {
+            let saved = load(&path, &library).expect("the outcome is saved");
+            assert!(!saved.originals[0].written.is_empty());
+            let listed = read(&inbox);
+            let mut gate = TestGate::new();
+            let report = undo(&path, &saved, &library, &mut gate);
+            assert!(report.refusal.is_some(), "{report:?}");
+            assert!(report.plan.is_none() && gate.removed.is_empty());
+            assert_eq!(read(&source.path), source.before);
+            assert_eq!(read(&dest.path), dest.after);
+            assert_eq!(read(&inbox), listed);
+            assert!(notes.iter().all(|note| note.is_file()));
+            assert_eq!(load(&path, &library), Some(saved));
+            assert!(!path.with_extension("undo-intent").exists());
+            seen.set(true);
+        }
+    };
+    BEFORE_PARTS_SOURCE.with(|h| *h.borrow_mut() = Some(Box::new(hook)));
+    record
+        .write_parts_source(&path, &m.library, &m.source.after, &[])
+        .unwrap();
+    assert!(seen.get(), "the hook ran inside the call");
+    assert_eq!(read(&m.source.path), m.source.after);
+    assert_eq!(record.state, State::Done);
+    assert_eq!(load(&path, &m.library).as_ref(), Some(&record));
+    // Once the call is over the run is undone as any other.
+    let done = m.undo(&path);
+    assert!(done.refusal.is_none(), "{done:?}");
+    assert_eq!(read(&m.source.path), m.source.before);
+    assert_eq!(read(&m.dest.file.path), m.dest.file.before);
+    assert_eq!(load(&path, &m.library).unwrap().state, State::Undone);
+}
+
+#[test]
+fn the_parts_source_is_not_cut_when_it_changed_and_the_call_can_be_made_again() {
+    let m = Making::new();
+    let (path, mut record) = before_the_source(&m);
+    let before = record.clone();
+    write_file(&m.source.path, "The owner's own text.\n");
+    let refused = record
+        .write_parts_source(&path, &m.library, &m.source.after, &[])
+        .unwrap_err();
+    assert_eq!(refused.kind(), io::ErrorKind::InvalidData);
+    assert_eq!(read(&m.source.path), "The owner's own text.\n");
+    assert_eq!(record, before);
+    assert_eq!(load(&path, &m.library), Some(before));
+    write_file(&m.source.path, &m.source.before);
+    record
+        .write_parts_source(&path, &m.library, &m.source.after, &[])
+        .unwrap();
+    assert_eq!(read(&m.source.path), m.source.after);
+}
+
+#[test]
+fn a_source_cut_while_undo_puts_the_notes_back_leaves_the_run_to_be_undone_again() {
+    let m = Making::new();
+    let (path, mut record) = before_the_source(&m);
+    record
+        .save_parts_outcome(&path, &m.library, &m.source.after, &[])
+        .unwrap();
+    // The application, which does not hold the lock, writes the cut source just as undo is
+    // about to put the destination back: after undo's plan and its own look at the source.
+    let (source, after, dest) = (
+        m.source.path.clone(),
+        m.source.after.clone(),
+        m.dest.file.path.clone(),
+    );
+    let mut armed = true;
+    let cut = move |read: &Path| {
+        if armed && same_path(read, &dest) {
+            armed = false;
+            std::fs::write(&source, &after).unwrap();
+        }
+    };
+    seal::AFTER_PLAN.with(|hook| {
+        *hook.borrow_mut() = Some(Box::new(move || {
+            BEFORE_DIGEST.with(|h| *h.borrow_mut() = Some(Box::new(cut)));
+        }));
+    });
+    let first = m.undo(&path);
+    BEFORE_DIGEST.with(|h| *h.borrow_mut() = None);
+    assert!(
+        first
+            .failures
+            .iter()
+            .any(|f| same_path(&f.path, &m.source.path)),
+        "{first:?}"
+    );
+    assert_eq!(read(&m.source.path), m.source.after);
+    assert_eq!(read(&m.dest.file.path), m.dest.file.before);
+    assert!(m.new.iter().all(|note| note.path.is_file()));
+    assert_eq!(
+        load(&path, &m.library).unwrap().state,
+        State::UndoPending,
+        "{first:?}"
+    );
+
+    let second = m.undo(&path);
+    assert!(second.refusal.is_none(), "{second:?}");
+    assert!(second.failures.is_empty(), "{second:?}");
+    assert_eq!(second.restored, std::slice::from_ref(&m.source.path));
+    assert_eq!(read(&m.source.path), m.source.before);
+    assert_eq!(read(&m.dest.file.path), m.dest.file.before);
+    assert_eq!(second.removed_notes.len(), 2, "{second:?}");
+    assert_eq!(load(&path, &m.library).unwrap().state, State::Undone);
+}
+
+#[test]
+fn a_dead_run_with_its_outcome_saved_and_its_source_untouched_still_undoes() {
+    let m = Making::new();
+    let (path, mut record) = before_the_source(&m);
+    record
+        .save_parts_outcome(&path, &m.library, &m.source.after, &[])
+        .unwrap();
+    let done = m.undo(&path);
+    assert!(
+        done.refusal.is_none() && done.failures.is_empty(),
+        "{done:?}"
+    );
+    assert_eq!(read(&m.source.path), m.source.before);
+    assert_eq!(read(&m.dest.file.path), m.dest.file.before);
+    assert_eq!(done.removed_notes.len(), 2, "{done:?}");
+    assert_eq!(load(&path, &m.library).unwrap().state, State::Undone);
+}
+
+// ---- finding 2 --------------------------------------------------------------------------------
+
+#[test]
+fn a_run_of_copies_that_took_an_ico_along_plans_its_undo_and_takes_it_away() {
+    let dir = crate::paths::canonical_or_absolute(&scratch("copies-ico"));
+    let library = dir.join("library");
+    let group = library.join("trips.md");
+    let home = library.join("Trips");
+    write_file(&group, "# Trips\n");
+    let md = dir.join("desk").join("trip.md");
+    write_file(&md, "# Trip\n\n![Icon](img/app.ico)\n");
+    write_file(&dir.join("desk").join("img").join("app.ico"), "ICO bytes");
+    let wanted = [Wanted {
+        from: md,
+        dir: home.clone(),
+    }];
+    let plan = copy_in::plan(&wanted, std::slice::from_ref(&library));
+    let written = copy_in::write(&plan, &library, &home).expect("written");
+    let icon = home.join("img").join("app.ico");
+    assert!(icon.is_file(), "the writer takes the .ico along");
+    let links: Vec<Link> = plan
+        .iter()
+        .map(|p| Link {
+            path: p.target().to_path_buf(),
+            title: "trip".into(),
+            sections: Vec::new(),
+            line: library::link_line("trip", p.target()),
+        })
+        .collect();
+    let before = read(&group);
+    write_file(&group, &with_links_added(&before, &links));
+    let g = Group {
+        name: "Trips".to_string(),
+        file: group.clone(),
+        created: false,
+        home: home.clone(),
+    };
+    let (path, record) = copies_record(&library, "", g, &links, &before, &written).expect("made");
+    assert!(record.pictures.iter().any(|p| same_path(&p.path, &icon)));
+    let loaded = load(&path, &library).expect("it reads back");
+    let plan = prepare(&loaded, &library);
+    assert!(plan.refusal.is_none(), "{:?}", plan.refusal);
+    assert!(
+        plan.pictures.iter().any(|p| same_path(p, &icon)),
+        "{plan:?}"
+    );
+    let done = undo(&path, &loaded, &library, &mut TestGate::new());
+    assert!(done.refusal.is_none(), "{done:?}");
+    assert!(!icon.exists() && !home.join("trip.md").exists());
+    assert_eq!(read(&group), before);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+// ---- finding 3 --------------------------------------------------------------------------------
+
+/// A split of one note whose run made the group's file `Trip.md`.
+fn split(tag: &str) -> (PathBuf, PathBuf, PathBuf, Record) {
+    let dir = scratch(tag);
+    let library = dir.join("library");
+    std::fs::create_dir_all(&library).unwrap();
+    let req = plan(&library, &source(&dir), &[("One", "# One\n", &[])]);
+    let report = write_at(&req, &mut TestGate::new(), 10, "2026-11-21T14:03:11Z");
+    let path = report.record_path.expect("a record");
+    let record = load(&path, &library).expect("the record");
+    assert!(record.group.created);
+    (dir, library, path, record)
+}
+
+fn group_kept_after(tag: &str, edit: impl Fn(&str) -> String, holds: &str) {
+    let (dir, library, path, record) = split(tag);
+    let group = library.join("Trip.md");
+    write_file(&group, &edit(&read(&group)));
+    let done = undo(&path, &record, &library, &mut TestGate::new());
+    assert!(done.refusal.is_none(), "{done:?}");
+    assert!(done.group_kept && !done.group_removed, "{done:?}");
+    let left = read(&group);
+    assert!(left.contains(holds) && !left.contains("[One]"), "{left}");
+    // The run's own note still goes.
+    assert_eq!(done.removed_notes.len(), 1, "{done:?}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn undo_keeps_a_group_file_whose_heading_the_owner_changed() {
+    group_kept_after(
+        "group-heading",
+        |text| text.replacen("# Trip", "# Journey", 1),
+        "# Journey",
+    );
+}
+
+#[test]
+fn undo_keeps_a_group_file_whose_home_the_owner_changed() {
+    let other_home = |text: &str| {
+        let lines: Vec<&str> = text
+            .lines()
+            .map(|line| match line.starts_with("home:") {
+                true => "home: Elsewhere",
+                false => line,
+            })
+            .collect();
+        format!("{}\n", lines.join("\n"))
+    };
+    group_kept_after("group-home", other_home, "home: Elsewhere");
+}
+
+#[test]
+fn undo_still_removes_the_group_file_it_made_and_nobody_changed() {
+    let (dir, library, path, record) = split("group-as-made");
+    let done = undo(&path, &record, &library, &mut TestGate::new());
+    assert!(done.group_removed && !done.group_kept, "{done:?}");
+    assert!(!library.join("Trip.md").exists());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// An editor's save between undo's look at the group's file and its removal. The file is
+/// read and removed through one handle: on Windows the save is refused while it is held and
+/// stays beside it, on Unix the save lands and the file is kept. Either way the owner's text
+/// is on disk afterwards.
+#[test]
+fn a_save_into_the_group_file_as_undo_checks_it_is_never_removed() {
+    let (dir, library, path, record) = split("group-save");
+    let group = library.join("Trip.md");
+    let saving = library.join("Trip.saving");
+    let save = {
+        let (group, saving) = (group.clone(), saving.clone());
+        move || {
+            std::fs::write(&saving, "# Trip\nhome: Trip\n\nMine to keep.\n").unwrap();
+            let renamed = std::fs::rename(&saving, &group);
+            #[cfg(windows)]
+            assert!(renamed.is_err(), "the file is held: {renamed:?}");
+            #[cfg(not(windows))]
+            renamed.expect("renamed over");
+        }
+    };
+    // The bin takes the note by path, so the one checked removal is the group file's.
+    let mut bin = TestBin::new(&dir);
+    confined::BEFORE_REMOVING.with(|hook| *hook.borrow_mut() = Some(Box::new(save)));
+    let done = undo_with(&path, &record, &library, &mut TestGate::new(), &mut bin);
+    let taken = confined::BEFORE_REMOVING.with(|hook| hook.borrow_mut().take().is_none());
+    assert!(taken, "the file was checked and removed through one handle");
+    let kept = if group.exists() { &group } else { &saving };
+    assert!(read(kept).contains("Mine to keep."), "{done:?}");
+    #[cfg(not(windows))]
+    assert!(done.group_kept && !done.group_removed, "{done:?}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+// ---- finding 4 --------------------------------------------------------------------------------
+
+#[test]
+fn clearing_the_undo_intent_lets_a_stopped_undo_go_on_with_only_what_it_claims() {
+    let m = Making::new();
+    let path = m.complete();
+    let record = load(&path, &m.library).unwrap();
+    let marker = path.with_extension("undo-intent");
+    // The record cannot be written once the lines are out: the checkpoint fails.
+    let refused = Rc::new(RefCell::new(None));
+    let mut gate = ChangingGate {
+        inner: TestGate::new(),
+        before: None,
+        after: Some(Box::new({
+            let (refused, path) = (refused.clone(), path.clone());
+            move || *refused.borrow_mut() = Some(crate::settings::refused::writes_to(&path))
+        })),
+    };
+    let stopped = undo(&path, &record, &m.library, &mut gate);
+    refused.borrow_mut().take();
+    assert!(stopped.mark_error.is_some(), "{stopped:?}");
+    assert_eq!(
+        stopped.recovery,
+        Some(UndoRecovery {
+            marker: marker.clone()
+        })
+    );
+    let again = m.undo(&path);
+    assert!(again.refusal.is_some(), "{again:?}");
+    assert!(again.recovery.is_some(), "{again:?}");
+    assert!(m.new.iter().all(|note| note.path.is_file()));
+
+    // Not while a writer holds the run.
+    let held = RunLock::acquire(&path).unwrap();
+    assert!(clear_undo_intent(&path).is_err());
+    assert!(marker.is_file());
+    drop(held);
+    clear_undo_intent(&path).unwrap();
+    assert!(!marker.exists());
+    clear_undo_intent(&path).expect("nothing to clear is not an error");
+
+    // The owner's own note and line, which no record claims, stay through the rest.
+    let mine = m.source.path.with_file_name("mine.md");
+    write_file(&mine, "# Mine\n");
+    let listed = format!("{}- [Mine](notes/mine.md)\n", m.inbox());
+    write_file(&m.inbox, &listed);
+    let resumed = m.undo(&path);
+    assert!(resumed.refusal.is_none(), "{resumed:?}");
+    assert!(resumed.recovery.is_none(), "{resumed:?}");
+    assert_eq!(resumed.removed_links, 0, "{resumed:?}");
+    let made: Vec<PathBuf> = m.new.iter().map(|n| n.path.clone()).collect();
+    assert_eq!(resumed.removed_notes, made, "{resumed:?}");
+    assert!(mine.is_file());
+    assert_eq!(m.inbox(), listed);
+    assert_eq!(read(&m.source.path), m.source.before);
+    assert_eq!(load(&path, &m.library).unwrap().state, State::Undone);
+}
+
+// ---- finding 5 --------------------------------------------------------------------------------
+
+/// Approved undo of a run whose lines cannot be proven: they stay with their notes, the rest
+/// is done, and the run can be undone again once the lines are gone.
+fn check_unproven_lines_kept(receipt: bool) {
+    let m = Making::new();
+    let path = if receipt {
+        complete_with_link_receipt(&m, false, false)
+    } else {
+        m.complete()
+    };
+    let record = load(&path, &m.library).unwrap();
+    assert_eq!(record.added.len(), usize::from(receipt));
+    if receipt {
+        write_file(&m.inbox, &format!("{}\nAn owner's edit.\n", m.inbox()));
+    }
+    let listed = m.inbox();
+    let approved = prepare(&record, &m.library);
+    assert_eq!(approved.links[0].1.len(), 2, "{approved:?}");
+    let mut gate = TestGate::new();
+    let mut bin = TestBin::new(&m.dir);
+    let report = undo_with_approved(&path, &record, &m.library, &mut gate, &mut bin, &approved);
+    assert!(report.refusal.is_none(), "{report:?}");
+    assert!(gate.removed.is_empty() && bin.calls.is_empty());
+    let made: Vec<PathBuf> = m.new.iter().map(|n| n.path.clone()).collect();
+    assert_eq!(report.links_kept, made, "{report:?}");
+    assert_eq!(report.held_back, made, "{report:?}");
+    assert!(made.iter().all(|note| note.is_file()));
+    assert_eq!(m.inbox(), listed);
+    // The rest is done.
+    assert_eq!(read(&m.source.path), m.source.before);
+    assert_eq!(read(&m.dest.file.path), m.dest.file.before);
+    // And the way out is named, with the run left to be undone again.
+    assert_eq!(report.failures.len(), 1, "{report:?}");
+    assert!(same_path(&report.failures[0].path, &m.inbox));
+    assert!(report.failures[0].why.contains("undo again"));
+    let pending = load(&path, &m.library).unwrap();
+    assert_eq!(pending.state, State::UndoPending);
+
+    // The owner takes the two lines out; the next approved undo removes the notes.
+    let without: Vec<&str> = listed
+        .lines()
+        .filter(|line| !m.new.iter().any(|n| n.line == *line))
+        .collect();
+    write_file(&m.inbox, &format!("{}\n", without.join("\n")));
+    let approved = prepare(&pending, &m.library);
+    let done = undo_with_approved(&path, &pending, &m.library, &mut gate, &mut bin, &approved);
+    assert_eq!(done.removed_notes, made, "{done:?}");
+    assert_eq!(load(&path, &m.library).unwrap().state, State::Undone);
+}
+
+#[test]
+fn approved_undo_keeps_the_lines_of_a_group_changed_since_and_does_the_rest() {
+    check_unproven_lines_kept(true);
+}
+
+#[test]
+fn approved_undo_keeps_the_lines_it_has_no_receipt_for_and_does_the_rest() {
+    check_unproven_lines_kept(false);
+}
+
+// ---- findings 7 and 8 -------------------------------------------------------------------------
+
+#[test]
+fn a_record_that_is_made_has_room_for_every_checkpoint_of_its_undo() {
+    let r = super::copies::run("copies-headroom");
+    let mut record = r.record.clone();
+    let growth = undo_growth(&record);
+    assert!(growth > 0);
+    let mut longest = record.clone();
+    longest.state = State::longest();
+    let room = RECORD_MAX - seal::SIGNATURE - growth - longest.to_json(&r.library).len() as u64;
+    record.instruction.push_str(&"X".repeat(room as usize));
+    assert!(reads_back(&mut record.clone(), &r.library));
+    let mut over = record.clone();
+    over.instruction.push('X');
+    assert!(
+        !reads_back(&mut over, &r.library),
+        "one more byte is refused"
+    );
+    // The largest record that can be made is undone to the end.
+    record.close(&r.record_path, &r.library).unwrap();
+    let done = undo(&r.record_path, &record, &r.library, &mut TestGate::new());
+    assert!(done.refusal.is_none() && done.mark_error.is_none());
+    assert!(!r.copy.exists());
+    assert_eq!(
+        load(&r.record_path, &r.library).unwrap().state,
+        State::Undone
+    );
+}
+
+#[test]
+fn a_system_with_no_file_locks_is_its_own_refusal() {
+    let none = std::fs::TryLockError::Error(io::ErrorKind::Unsupported.into());
+    let refused = lock_error(none);
+    assert_eq!(refused.kind(), io::ErrorKind::Unsupported);
+    assert_eq!(refused.to_string(), LOCK_UNSUPPORTED);
+    // Another holder, and any other failure, stay what the system said.
+    let busy = lock_error(std::fs::TryLockError::WouldBlock);
+    assert_eq!(busy.kind(), io::ErrorKind::WouldBlock);
+    let denied = lock_error(std::fs::TryLockError::Error(
+        io::ErrorKind::PermissionDenied.into(),
+    ));
+    assert_eq!(denied.kind(), io::ErrorKind::PermissionDenied);
+}
+
+#[test]
+fn pruning_a_record_removes_its_lock_file_and_no_other() {
+    let m = Making::new();
+    let (path, mut record) = m.start();
+    let locks = m.library.join(".run-locks");
+    let lock = locks.join(path.file_name().unwrap()).with_extension("lock");
+    assert!(lock.is_file());
+    let now = record.started_secs + (KEEP_DAYS + 1) * 86_400;
+    for n in 0..KEEP_RUNS {
+        record.started_secs = now - n as u64;
+        record.started = utc(record.started_secs);
+        record.create(&m.library).unwrap();
+    }
+    prune(&m.library, now);
+    assert!(!path.exists() && !lock.exists());
+    assert_eq!(std::fs::read_dir(&locks).unwrap().count(), KEEP_RUNS);
+}

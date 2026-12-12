@@ -608,9 +608,22 @@ From the review of mdedit #51 (finding 9, and the gap left after its fix), of to
   would let undo verify ownership after unrelated edits to the group file. Migrate existing
   records and literal callers through an additive API.
 - **Reconcile an interrupted undo automatically.** The persistent undo intent now blocks a
-  retry if the process stopped before clearing it. Recovery still needs a receipt for each
+  retry if the process stopped before clearing it, until `runs::clear_undo_intent` removes it
+  (by hand, once the owner has looked). Recovery still needs a receipt for each
   gate, bin or file operation so it can prove which effects happened before spending their
   claims or making them available again.
+- **Restore through one handle** (review of mdedit #63, second round, finding 6): undo reads
+  a file again just before it writes the original over it (`restore_original`, `put_back`,
+  the parts source), but the read and the replace are two steps, so a save between them is
+  written over. Wanted: a compare-and-replace by one handle, as `confined::remove_checked_at`
+  is for removals.
+- **A split's record is not measured when it is made** (same review, finding 7): `write_of`
+  creates and closes its record without `reads_back`, so a split near `RECORD_MAX` can still
+  be refused its undo for want of checkpoint room. Records of copies, rewrites and parts are
+  measured.
+- **The question still offers a group file undo will keep** (same review, finding 3):
+  `UndoPlan::group_file` is set whenever the run made the file; whether it holds only what
+  the run wrote is known once the lines are out, so it is judged at removal.
 - **Later runs' claims read again as undo acts** (finding 6): `claimed_later` is read when
   the plan is made; a run started between the question and the answer is not seen by the
   removals. Wanted: `claimed_later` read again in `undo_with` just before the lines, notes,

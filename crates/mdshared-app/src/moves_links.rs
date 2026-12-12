@@ -19,10 +19,10 @@ pub(super) const TEXT_MAX: u64 = 8 * 1024 * 1024;
 /// The most files read to learn who else links to what. Past it, nothing is carried.
 pub(super) const USERS_MAX: usize = 10_000;
 
-/// Extensions said as "picture" on the card.
-const PICTURES: &[&str] = &[
-    "png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "ico", "avif", "tif", "tiff",
-];
+/// Extensions said as "picture" on the card, and taken along with a note that shows them: the
+/// list undo reads a run's record by ([`crate::runs::PICTURE_EXTENSIONS`]), so the two cannot
+/// differ.
+const PICTURES: &[&str] = &crate::runs::PICTURE_EXTENSIONS;
 
 /// Whether `path` is a picture, for what a row says.
 pub(super) fn is_picture(path: &Path) -> bool {
@@ -440,6 +440,24 @@ impl Users {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Review of mdedit #63, finding 2: a picture the writer takes along is one undo knows.
+    #[test]
+    fn the_writer_and_undo_take_the_same_extensions_as_pictures() {
+        let all = [
+            "png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "ico", "avif", "tif", "tiff",
+        ];
+        assert_eq!(PICTURES, crate::runs::PICTURE_EXTENSIONS);
+        for ext in all.iter().copied().chain(["md", "txt", ""]) {
+            let path = Path::new("a").with_extension(ext);
+            assert_eq!(
+                is_picture(&path),
+                has_extension(&path, &crate::runs::PICTURE_EXTENSIONS),
+                "{ext}"
+            );
+            assert_eq!(is_picture(&path), all.contains(&ext), "{ext}");
+        }
+    }
 
     #[test]
     fn a_path_is_spelled_as_the_source_spelled_its_own() {

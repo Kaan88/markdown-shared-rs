@@ -256,6 +256,26 @@ impl<'a> Writes<'a> {
         }
     }
 
+    /// [`Writes::remove_file`] for a library file undo removes only as it reads now: the file
+    /// is opened once, `accept` judges at most `max` of its bytes, and that same file is
+    /// removed ([`super::confined::remove_checked_at`]; for a record with no signature
+    /// [`super::confined::remove_checked`], only inside the library folder). A file `accept`
+    /// refuses, or one saved over in between, is kept, and the error says so.
+    pub(super) fn remove_file_checked(
+        &self,
+        path: &Path,
+        max: u64,
+        accept: &dyn Fn(&[u8]) -> bool,
+    ) -> std::io::Result<()> {
+        match self.confined_to {
+            None => super::confined::remove_checked_at(path, max, accept),
+            Some(library) => match root_of(library, None, path) {
+                Some(_) => super::confined::remove_checked(self.root(path)?, path, max, accept),
+                None => Err(super::confined::outside(path)),
+            },
+        }
+    }
+
     /// Removes the empty folder `path`: [`std::fs::remove_dir`] for a signed record, and for one
     /// with no signature only inside the library folder, reached without crossing a link. A
     /// folder in `home` outside the library is kept: an unsigned record removes nothing for good
