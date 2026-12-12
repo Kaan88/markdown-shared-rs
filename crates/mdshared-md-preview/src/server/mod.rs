@@ -66,6 +66,8 @@ pub struct Server {
     block: Option<Option<BlockLines>>,
     /// [`Request::Pictures`]'s `cap`, as the renderer was told it.
     list_cap: bool,
+    /// A cap change may change positions in the viewport before the next frame.
+    cap_changed: bool,
     /// [`Request::Pictures`]'s `open`: a click on a picture answers it whole.
     open_pictures: bool,
     /// The press in progress, while its release would answer a click.
@@ -106,6 +108,7 @@ impl Server {
             pointer: None,
             block: None,
             list_cap: false,
+            cap_changed: false,
             open_pictures: false,
             picture_press: None,
             picture: None,
@@ -199,16 +202,12 @@ impl Server {
                 self.align(line);
             }
             Request::Press { x, y, clicks } => {
+                self.top = self.settle_cap_view(self.top);
                 self.press = None;
-                self.picture_press =
-                    (self.open_pictures && clicks <= 1 && x.is_finite() && y.is_finite()).then(
-                        || PicturePress {
-                            point: (x, y),
-                            hit: self.picture_at(x, y),
-                        },
-                    );
+                self.picture_press = None;
                 if let Some(flip) = (clicks <= 1).then(|| self.task_at(x, y)).flatten() {
                     // A click on a task box ticks it in the editor's text, not a selection.
+                    self.picture = None;
                     self.task = Some(flip);
                     self.keep_top = true;
                     if self.selection.take().is_some() {
@@ -223,9 +222,16 @@ impl Server {
                     self.selection = Some(anchor);
                     self.press = Some((anchor, clicks > 1));
                     self.selection_dirty = true;
+                    if self.open_pictures && clicks <= 1 {
+                        self.picture_press = Some(PicturePress {
+                            point: (x, y),
+                            hit: self.picture_at(x, y),
+                        });
+                    }
                 }
             }
             Request::Drag { x, y } => {
+                self.top = self.settle_cap_view(self.top);
                 // Moving across a picture can leave the text offset unchanged.
                 if x.is_finite()
                     && y.is_finite()
@@ -256,6 +262,7 @@ impl Server {
                 }
             }
             Request::Hover { x, y } => {
+                self.top = self.settle_cap_view(self.top);
                 self.pointer = Some(self.pointer_at(x, y));
             }
             Request::Release => {
@@ -302,7 +309,10 @@ impl Server {
                 self.renderer
                     .set_gap(self.doc.as_ref().unwrap_or(&empty), gap);
             }
-            Request::BlockAt { x, y } => self.block = Some(self.block_at(x, y)),
+            Request::BlockAt { x, y } => {
+                self.top = self.settle_cap_view(self.top);
+                self.block = Some(self.block_at(x, y));
+            }
             Request::BlockOfLine { line } => self.block = Some(self.block_of_line(line)),
             Request::Unfollow => self.follow = None,
             Request::Pictures { cap, open } => {
@@ -312,11 +322,13 @@ impl Server {
                     self.picture = None;
                 }
                 if cap != self.list_cap {
-                    // Queries later in the batch need the new layout before the next frame.
                     self.list_cap = cap;
-                    self.renderer.set_list_picture_cap(cap);
-                    if let (Some(doc), Some(_)) = (&self.doc, self.size) {
-                        self.renderer.layout(doc, &self.options);
+                    self.cap_changed = true;
+                    self.picture_press = None;
+                    if let Some(doc) = &self.doc {
+                        self.renderer.set_list_picture_cap_for_layout(doc, cap);
+                    } else {
+                        self.renderer.set_list_picture_cap(cap);
                     }
                     self.whole = true;
                     self.selection_dirty = true;
@@ -329,6 +341,16 @@ impl Server {
         }
         self.dirty = true;
         true
+    }
+
+    /// Queries in the same batch as a cap change use measured rows even before the frame.
+    fn settle_cap_view(&mut self, top: f32) -> f32 {
+        if let (true, Some(doc), Some(size)) = (self.cap_changed, &self.doc, self.size) {
+            self.renderer
+                .measure_view_sized(doc, &self.options, top, size)
+        } else {
+            top
+        }
     }
 
     /// Moves the page so that source line `line` shows, only when that line is not in view
@@ -369,10 +391,18 @@ impl Server {
         if !line.is_finite() {
             return;
         }
+        self.top = self.settle_cap_view(self.top);
         let Some(sync) = self.sync() else {
             return;
         };
         self.top = sync.row(line).round();
+        if self.cap_changed {
+            // The target can be outside the old viewport. Measure there before taking its row.
+            self.settle_cap_view(self.top);
+            if let Some(sync) = self.sync() {
+                self.top = sync.row(line).round();
+            }
+        }
         self.renderer.set_top(self.top);
     }
 
@@ -424,7 +454,7 @@ impl Server {
         Some((at as u32, byte == b'x'))
     }
 
-    /// The cursor for `x, y` (pane pixels): a hand over a task box, the text cursor over text.
+    /// The cursor for `x, y` (pane pixels). Task boxes and pictures that can open get a hand.
     fn pointer_at(&mut self, x: f32, y: f32) -> Pointer {
         if !(x.is_finite() && y.is_finite()) {
             return Pointer::Arrow;
@@ -595,6 +625,7 @@ impl Server {
             return None;
         };
         self.dirty = false;
+        self.cap_changed = false;
         let started = Instant::now();
         let frame = self
             .renderer

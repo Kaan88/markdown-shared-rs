@@ -143,17 +143,19 @@ if let Some(picture) = update.picture {
 }
 ```
 
-- `cap` is `set_list_picture_cap`: turning it on or off lays the page out again, sends it
-  whole and brings the followed line back into view, as a new pane size does. `Align`,
-  `BlockAt` and `BlockOfLine` later in the same batch can read the rebuilt layout before
-  the next frame.
+- Turning `cap` on or off keeps unrelated measurements and marks blocks with list pictures
+  for correction with `set_list_picture_cap_for_layout`. The server sends the next frame
+  whole and brings a followed line back into view. `BlockAt` and `Align` measure what their
+  viewport shows with `measure_view_sized` before reading positions in the same batch.
+  `BlockOfLine` reads source lines from the existing block order.
 - `open`: the server notes the picture under a single press (`Hit::image`); on the release, if
   the pointer stayed at the press point, the update carries that picture whole from
   `image_pixels`, once. A drag from a picture selects as before and opens nothing, even when
   the entire drag maps to one text offset. A double or triple click, a click on text and a
   picture whose pixels are gone give none. `Hover` over a picture answers `Hand`.
 - If several single clicks share a batch, the last one supplies the picture answer. A later
-  click on text, new `Text`, or `Pictures { open: false, .. }` clears a pending answer. The
+  click on text or a task box, new `Text`, or `Pictures { open: false, .. }` clears a pending
+  answer. Changing the cap cancels a picture press whose release has yet to arrive. The
   server shares the decoded pixels with the renderer until the batch is answered and copies
   only the picture it returns.
 - The press still places the selection's anchor as before, so the page's selection behaves as
@@ -186,3 +188,16 @@ all five Clippy configurations passed. The preview server passed 31 tests, the c
 feature run passed 667 with 11 ignored, and the host-only run passed 396. The release workspace
 run had 5,721 passes, 154 ignored tests and the known `showcase-light@1.0` page-size mismatch
 (780 × 3593 against 780 × 4644). Linux, macOS and application visuals were outside this run.
+
+For the second review of #373, the two geometry tests compare the same-batch answers to a
+viewport drawn with the cap already enabled. The other checks cover replacing a pending
+picture with a task click, releasing a picture press after a cap change, keeping unrelated
+measurements through repeated toggles, and documenting the picture cursor opt-in. All six
+failed at the base revision `9cbd5c57` with the tests added and passed with the fixes on
+Windows. The added measurement runs for queries between a cap change and its next frame.
+
+On Windows with Rust 1.99.1, formatting and all five Clippy configurations passed. The
+preview server passed 36 tests, the combined UI features passed 667 with 11 ignored, and
+the host-only run passed 396. The workspace passed 5,750 tests with 154 ignored and the
+known `showcase-light@1.0` page-size failure (780 × 3593 against 780 × 4644). Linux,
+macOS and application visuals were outside this run.

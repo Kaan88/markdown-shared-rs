@@ -4,8 +4,22 @@ use super::hit::TaskBox;
 use super::pager::{Pager, Txt};
 use super::paint::Paint;
 use crate::theme::Color;
-use mdshared_md_core::model::{Align, BlockKind};
+use mdshared_md_core::model::{Align, BlockKind, Document};
 use parley::{Alignment, AlignmentOptions};
+
+/// Whether this block is a list item or sits inside one.
+pub(super) fn in_list_item(doc: &Document, mut block: u32) -> bool {
+    while let Some(current) = doc.blocks.get(block as usize) {
+        if matches!(current.kind, BlockKind::ListItem { .. }) {
+            return true;
+        }
+        if current.parent >= block {
+            return false;
+        }
+        block = current.parent;
+    }
+    false
+}
 
 impl<'a, 'b> Pager<'a, 'b> {
     /// A task-list box, drawn rather than typeset so it looks the same with any font stack.
@@ -75,20 +89,8 @@ impl<'a, 'b> Pager<'a, 'b> {
     /// `ListItem` like any other). The walk is the parents' alone, so it is as deep as the
     /// nesting and runs only under the opt-in.
     fn list_picture_cap(&self, block: u32) -> Option<f32> {
-        if !self.list_pictures {
-            return None;
-        }
-        let mut b = block;
-        loop {
-            let current = &self.doc.blocks[b as usize];
-            if matches!(current.kind, BlockKind::ListItem { .. }) {
-                return Some(self.px(super::containers::LIST_PICTURE_CAP));
-            }
-            if current.parent == mdshared_md_core::model::NONE {
-                return None;
-            }
-            b = current.parent;
-        }
+        (self.list_pictures && in_list_item(self.doc, block))
+            .then(|| self.px(super::containers::LIST_PICTURE_CAP))
     }
 
     pub(super) fn paragraph(&mut self, b: u32, left: f32, width: f32, color: Color, align: Align) {

@@ -13,10 +13,11 @@ use super::floats::{Float, FloatBook};
 use super::page::{Measure, top_level};
 use super::pager::Pager;
 use super::paint::CachedBlock;
+use super::prose::in_list_item;
 use super::store::Slot;
 use super::{DocumentRenderer, Options, PageLayout};
 use crate::image::DecodedImage;
-use mdshared_md_core::model::{Document, NONE};
+use mdshared_md_core::model::{BlockKind, Document, NONE, SpanKind};
 use std::rc::Rc;
 
 /// Where the viewport is: a block (`index`; the footnote list is the index after the last block)
@@ -72,6 +73,41 @@ pub enum RemoteState {
 }
 
 impl DocumentRenderer {
+    /// Changes the list-picture cap for the document already laid out. This keeps the other
+    /// blocks' measurements and marks measured blocks that can contain a capped picture for
+    /// correction by the next frame, jump, hit test or measured view. Blocks still estimated
+    /// use the new cap when measured. With no layout for this document, this has the same
+    /// effect as [`set_list_picture_cap`](Self::set_list_picture_cap).
+    pub fn set_list_picture_cap_for_layout(&mut self, doc: &Document, on: bool) {
+        if self.list_pictures == on {
+            return;
+        }
+        let Some(page) = self
+            .page
+            .as_ref()
+            .filter(|page| page.shape == (doc.text.len(), doc.blocks.len()))
+        else {
+            self.set_list_picture_cap(on);
+            return;
+        };
+        self.list_pictures = on;
+        if doc.images.is_empty() {
+            return;
+        }
+        let affected: Vec<_> = page
+            .spans
+            .iter()
+            .enumerate()
+            .filter(|(index, span)| {
+                page.measure_at(*index) != Measure::Estimated && has_list_picture(doc, span.block)
+            })
+            .map(|(index, _)| index)
+            .collect();
+        for index in affected {
+            self.invalidate(index);
+        }
+    }
+
     /// Lays out every block now, loading every image, formula and diagram: the eager form of
     /// [`layout`](Self::layout), for tests and one-shot renders.
     pub fn layout_exact(&mut self, doc: &Document, options: &Options) -> &PageLayout {
@@ -633,4 +669,23 @@ impl DocumentRenderer {
         }
         !users.is_empty()
     }
+}
+
+/// Whether any paragraph or tight list text in this top-level block can draw a capped picture.
+fn has_list_picture(doc: &Document, top: u32) -> bool {
+    let Some(root) = doc.blocks.get(top as usize) else {
+        return false;
+    };
+    let Some(blocks) = doc.blocks.get(top as usize..root.end as usize) else {
+        return false;
+    };
+    blocks.iter().enumerate().any(|(offset, block)| {
+        matches!(block.kind, BlockKind::Paragraph { .. } | BlockKind::Plain)
+            && doc.spans.get(block.spans.usize()).is_some_and(|spans| {
+                spans
+                    .iter()
+                    .any(|span| matches!(span.kind, SpanKind::Image(_)))
+            })
+            && in_list_item(doc, top + offset as u32)
+    })
 }

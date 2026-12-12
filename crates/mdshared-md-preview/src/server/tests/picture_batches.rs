@@ -136,29 +136,121 @@ fn a_drag_across_a_floated_picture_at_one_text_offset_opens_nothing() {
 }
 
 #[test]
-fn requests_after_a_cap_toggle_see_the_layout_before_the_next_frame() {
-    let dir = picture_folder("cap-queries", 800, 400);
+fn block_at_after_a_cap_toggle_agrees_with_the_drawn_capped_block() {
+    let dir = picture_folder("cap-block-at", 800, 300);
     let text = format!("{LIST_PICTURE}\n{}", text(50));
     let mut s = shown_in(&text, &dir, None);
-    let y = s.renderer.page_layout().unwrap().blocks()[0].y + 2.0;
+    let mut capped = shown_in(&text, &dir, Some((true, false)));
+    let y = capped.renderer.page_layout().unwrap().blocks()[1].y + 2.0;
+    let block_at = Request::BlockAt { x: 200.0, y };
+    capped.apply(block_at.clone());
+    s.apply(block_at.clone());
+    let expected = capped.take_block().unwrap().unwrap();
+    assert_ne!(s.take_block().unwrap().unwrap().first, expected.first);
+
     s.apply(Request::Pictures {
         cap: true,
         open: false,
     });
-    s.apply(Request::BlockAt { x: 200.0, y });
-    let at = s.take_block().flatten();
-    s.apply(Request::BlockOfLine { line: 3 });
-    let of_line = s.take_block().flatten();
-    s.apply(Request::Align {
-        line: 40.0,
+    s.apply(block_at);
+    assert_eq!(s.take_block(), Some(Some(expected)));
+    s.apply(Request::BlockOfLine {
+        line: expected.first,
+    });
+    let by_line = s.take_block().unwrap().unwrap();
+    assert_eq!(
+        (by_line.first, by_line.next, by_line.at),
+        (expected.first, expected.next, None)
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn aligning_after_a_cap_toggle_uses_the_capped_height_before_the_next_frame() {
+    let dir = picture_folder("cap-align", 800, 300);
+    let text = format!("{LIST_PICTURE}\n{}", text(50));
+    let mut s = shown_in(&text, &dir, None);
+    let mut capped = shown_in(&text, &dir, Some((true, false)));
+    let align = Request::Align {
+        line: 7.5,
         tail: 70.0,
         end: 80.0,
+    };
+    capped.apply(align.clone());
+    s.apply(align.clone());
+    assert_ne!(s.top, capped.top, "the picture's height changes alignment");
+    s.top = 0.0;
+
+    s.apply(Request::Pictures {
+        cap: true,
+        open: false,
     });
+    s.apply(align);
+    assert_eq!(s.top, capped.top);
     let _ = std::fs::remove_dir_all(&dir);
-    assert_eq!(
-        (at.map(|b| b.first), of_line.map(|b| b.first), s.top > 0.0),
-        (Some(1), Some(1), true)
-    );
+}
+
+#[test]
+fn repeated_cap_toggles_keep_the_measurements_of_unrelated_blocks() {
+    let dir = picture_folder("cap-estimates", 800, 300);
+    let text = format!("{LIST_PICTURE}\n{}", text(50));
+    let mut s = shown_in(&text, &dir, None);
+    let estimated = s.renderer.page_layout().unwrap().estimated_blocks();
+    for cap in [true, false, true, false] {
+        s.apply(Request::Pictures { cap, open: false });
+        assert!(s.renderer.page_layout().unwrap().estimated_blocks() <= estimated + 1);
+        s.frame().unwrap();
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_task_click_discards_a_picture_answer_in_the_same_batch() {
+    let dir = picture_folder("task-after-picture", 800, 300);
+    let text = format!("- [ ] a task\n\n{LIST_PICTURE}");
+    let mut s = shown_in(&text, &dir, Some((true, true)));
+    let (x, y, _, _) = picture_box(&mut s);
+    let task = (0..y)
+        .step_by(3)
+        .flat_map(|y| (0..x).step_by(3).map(move |x| (x as f32, y as f32)))
+        .find(|&(x, y)| s.task_at(x, y).is_some())
+        .expect("a checkbox above and left of the picture");
+    s.apply(Request::Press {
+        x: (x + 40) as f32,
+        y: (y + 40) as f32,
+        clicks: 1,
+    });
+    s.apply(Request::Release);
+    assert!(s.picture.is_some(), "the picture is pending");
+
+    s.apply(Request::Press {
+        x: task.0,
+        y: task.1,
+        clicks: 1,
+    });
+    s.apply(Request::Release);
+    assert_eq!(s.take_task(), Some((3, true)));
+    assert!(s.take_picture().is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_picture_press_cannot_open_a_picture_after_the_cap_moves_it() {
+    let dir = picture_folder("cap-between-press-and-release", 800, 300);
+    let mut s = shown_in(LIST_PICTURE, &dir, Some((false, true)));
+    let (x, y, w, _) = picture_box(&mut s);
+    let (x, y) = ((x + w - 10) as f32, (y + 40) as f32);
+    assert!(s.picture_at(x, y).is_some());
+    s.apply(Request::Press { x, y, clicks: 1 });
+    s.apply(Request::Pictures {
+        cap: true,
+        open: true,
+    });
+    s.apply(Request::Release);
+    assert!(s.take_picture().is_none());
+    picture_box(&mut s);
+    assert!(s.picture_at(x, y).is_none());
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
