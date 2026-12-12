@@ -841,8 +841,9 @@ fn forward_parts_uses_the_same_library_root_to_create_save_and_list() {
     assert_eq!(
         record
             .link_made_notes(&path, &alias, &mut TestGate::new())
-            .unwrap(),
-        [new_note.path.clone()]
+            .unwrap()
+            .as_slice(),
+        std::slice::from_ref(&new_note.path)
     );
     assert_eq!(load(&path, &alias), Some(record));
 }
@@ -860,4 +861,33 @@ fn undo_refuses_a_record_that_cannot_fit_its_checkpoints_before_restoring() {
     assert!(report.recovery.is_none(), "{report:?}");
     assert_eq!(read(&m.source.path), m.source.after);
     assert!(m.new.iter().all(|note| note.path.is_file()));
+}
+
+#[cfg(any(windows, unix))]
+#[test]
+fn finish_and_close_use_the_same_lock_through_an_alias_of_the_runs_folder() {
+    let m = Making::new();
+    let (path, record) = awaiting_finish(&m);
+    let alias_parent = m.dir.join("alias");
+    std::fs::create_dir(&alias_parent).unwrap();
+    let alias = alias_parent.join(RUNS_DIR);
+    confined::tests::must_link_folder(path.parent().unwrap(), &alias);
+    let aliased_path = alias.join(path.file_name().unwrap());
+    let (library, mut replacement) = (m.library.clone(), record.clone());
+    replacement.instruction.push_str(" changed");
+    let mut gate = ChangingGate {
+        inner: TestGate::new(),
+        before: Some(Box::new(move || {
+            let _ = replacement.close(&aliased_path, &library);
+        })),
+        after: None,
+    };
+    let done = finish(&path, &record, &m.library, &mut gate);
+    confined::tests::unlink_folder(&alias);
+    assert_eq!(done.added, 1, "{done:?}");
+    assert_eq!(done.state, Some(State::Done), "{done:?}");
+    assert_eq!(
+        load(&path, &m.library).unwrap().instruction,
+        record.instruction
+    );
 }

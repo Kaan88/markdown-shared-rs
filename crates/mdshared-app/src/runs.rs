@@ -200,12 +200,10 @@ pub(crate) struct RunLock {
 
 impl RunLock {
     fn acquire(path: &Path) -> io::Result<Self> {
-        let dir = path
-            .parent()
-            .and_then(Path::parent)
-            .ok_or_else(record_changed)?;
+        let runs = std::fs::canonicalize(path.parent().ok_or_else(record_changed)?)?;
+        let library = runs.parent().ok_or_else(record_changed)?;
         let name = path.file_name().ok_or_else(record_changed)?;
-        let dir = dir.join(".run-locks");
+        let dir = library.join(".run-locks");
         match std::fs::create_dir(&dir) {
             Ok(()) => {}
             Err(e)
