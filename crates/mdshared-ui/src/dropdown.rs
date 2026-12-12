@@ -697,6 +697,49 @@ pub fn draw_dropdown<T>(
     draw_at(p, pal, r, dropdown, look, if hot { 1.0 } else { 0.0 });
 }
 
+/// Draws the drop-down's label, colour dot and arrow in the same frame as a styled text
+/// field. Opening its menu also shows the hover edge. `Toolkit` draws [`draw_dropdown`]
+/// exactly. Draw the choice menu separately as usual.
+pub fn draw_dropdown_styled<T>(
+    p: &mut Painter,
+    pal: &Palette,
+    r: Rect,
+    dropdown: &Dropdown<T>,
+    look: Look,
+    style: crate::controls::field::FrameStyle,
+    high_contrast: bool,
+) {
+    use crate::controls::field::{FrameState, FrameStyle, draw_frame};
+    if style == FrameStyle::Toolkit {
+        return draw_dropdown(p, pal, r, dropdown, look);
+    }
+    if !usable(r) {
+        return;
+    }
+    draw_frame(
+        p,
+        pal,
+        r,
+        style,
+        FrameState {
+            hovered: look.hovered || dropdown.is_open(),
+            focused: look.focused,
+            disabled: look.disabled,
+            high_contrast,
+        },
+    );
+    let (shown, ghost) = field_label(dropdown);
+    field_content(
+        p,
+        pal,
+        r,
+        shown,
+        look.disabled,
+        dropdown.selected_dot(),
+        ghost,
+    );
+}
+
 /// [`draw_dropdown`] with motion: the hover look fades in and out ([`fluent::FADE`]). `id`
 /// names this field in `anim`. At rest, and on every frame when the animator does not animate,
 /// it draws exactly what [`draw_dropdown`] draws; a field first seen is at rest.
@@ -751,6 +794,21 @@ pub fn draw_dropdown_menu_animated<T>(
     }
 }
 
+/// Draws the open choice menu with the same scale and fade as
+/// [`Menu::draw_in_theme_motion`]. A closed drop-down draws nothing.
+pub fn draw_dropdown_menu_styled<T>(
+    p: &mut Painter,
+    pal: &Palette,
+    dropdown: &mut Dropdown<T>,
+    area: Rect,
+    travel: f32,
+    opacity: f32,
+) {
+    if let Some(menu) = &mut dropdown.menu {
+        menu.draw_in_theme_motion(p, pal, area, travel, opacity);
+    }
+}
+
 /// The field with the hover look `t` of the way in (0 none, 1 all).
 fn draw_at<T>(p: &mut Painter, pal: &Palette, r: Rect, dropdown: &Dropdown<T>, look: Look, t: f32) {
     if !usable(r) {
@@ -760,10 +818,7 @@ fn draw_at<T>(p: &mut Painter, pal: &Palette, r: Rect, dropdown: &Dropdown<T>, l
         draw_ring(p, pal, r, RADIUS);
     }
     let t = if t.is_nan() { 0.0 } else { t.clamp(0.0, 1.0) };
-    let (shown, ghost) = match (dropdown.has_choice(), dropdown.placeholder()) {
-        (false, Some(text)) => (text, true),
-        _ => (dropdown.selected_label(), false),
-    };
+    let (shown, ghost) = field_label(dropdown);
     let dot = dropdown.selected_dot();
     if t <= 0.0 || t >= 1.0 {
         let colours = field_colours(pal, t >= 1.0);
@@ -773,6 +828,13 @@ fn draw_at<T>(p: &mut Painter, pal: &Palette, r: Rect, dropdown: &Dropdown<T>, l
         let (hot_fill, hot_edge) = field_colours(pal, true);
         let colours = (mix(cold_fill, hot_fill, t), mix(cold_edge, hot_edge, t));
         field_in(p, pal, r, shown, colours, look.disabled, dot, ghost);
+    }
+}
+
+fn field_label<T>(dropdown: &Dropdown<T>) -> (&str, bool) {
+    match (dropdown.has_choice(), dropdown.placeholder()) {
+        (false, Some(text)) => (text, true),
+        _ => (dropdown.selected_label(), false),
     }
 }
 
@@ -826,6 +888,18 @@ fn field_in(
     ghost: bool,
 ) {
     p.frame(r, RADIUS, fill, edge);
+    field_content(p, pal, r, shown, off, dot, ghost);
+}
+
+fn field_content(
+    p: &mut Painter,
+    pal: &Palette,
+    r: Rect,
+    shown: &str,
+    off: bool,
+    dot: Option<Rgb>,
+    ghost: bool,
+) {
     // With a dot the text starts DOT_ROOM further right and has that much less room.
     let room = if dot.is_some() { DOT_ROOM } else { 0.0 };
     if let Some(c) = dot {

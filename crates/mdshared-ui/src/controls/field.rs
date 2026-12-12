@@ -880,6 +880,114 @@ pub struct Look {
     pub high_contrast: bool,
 }
 
+/// A field frame for editable text, a drop-down, or another input that shares their look.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum FrameStyle {
+    /// Use the widget's existing frame.
+    #[default]
+    Toolkit,
+    /// A darkened well, an outline and a 3 px accent halo at 32% while focused.
+    /// The number is the logical corner radius.
+    Outlined(f32),
+    /// A filled face with no resting outline, a hover outline and a 2 px accent ring
+    /// while focused. The number is the logical corner radius.
+    SoftFilled(f32),
+}
+
+/// The state of a field's frame, separate from the contents and any trailing buttons.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FrameState {
+    /// The pointer is over the field, or its choices are open.
+    pub hovered: bool,
+    /// The field has focus.
+    pub focused: bool,
+    /// The field cannot be used. Its frame has neither hover nor focus feedback.
+    pub disabled: bool,
+    /// The palette comes from a system high-contrast theme.
+    pub high_contrast: bool,
+}
+
+/// Draws just the face and frame. The caller draws the contents and uses the same `r` for
+/// hits. The focused ring can extend up to 3 logical pixels outside `r`. An invalid
+/// rectangle draws nothing. A negative or non-finite radius is square.
+pub fn draw_frame(p: &mut Painter, pal: &Palette, r: Rect, style: FrameStyle, state: FrameState) {
+    paint_frame(p, pal, r, style, state, None);
+}
+
+fn paint_frame(
+    p: &mut Painter,
+    pal: &Palette,
+    r: Rect,
+    style: FrameStyle,
+    state: FrameState,
+    error: Option<Rgb>,
+) {
+    if !sane(r) {
+        return;
+    }
+    let radius = match style {
+        FrameStyle::Toolkit => RADIUS,
+        FrameStyle::Outlined(radius) | FrameStyle::SoftFilled(radius) => radius,
+    };
+    let radius = if radius.is_finite() {
+        radius.clamp(0.0, r.w.min(r.h) / 2.0)
+    } else {
+        0.0
+    };
+    let hc = super::button::high_contrast(pal, state.high_contrast);
+    let active = state.focused && !state.disabled;
+    let accent = error.unwrap_or(pal.accent);
+    let soft = matches!(style, FrameStyle::SoftFilled(_)) && !hc;
+    let fill = if soft && !state.disabled {
+        if active {
+            mix(pal.hover, pal.accent, 0.08)
+        } else {
+            pal.hover
+        }
+    } else {
+        pal.field
+    };
+    let line = if hc || state.disabled {
+        pal.line
+    } else {
+        let t = if state.hovered && style != FrameStyle::Toolkit {
+            0.46
+        } else {
+            0.30
+        };
+        crate::tokens::legible(mix(pal.line, pal.text, t), fill, 3.0)
+    };
+    if style == FrameStyle::Toolkit {
+        p.frame(r, radius, fill, if active { accent } else { line });
+        if active {
+            focus_glow_round(p, r, radius, accent, hc);
+        }
+        return;
+    }
+    if active {
+        let (width, alpha) = if hc || soft { (2.0, 1.0) } else { (3.0, 0.32) };
+        let ring = r.inset(-width / 2.0);
+        p.stroke_path(
+            &crate::focus::rounded_rect(ring, radius + width / 2.0),
+            width,
+            accent,
+            alpha,
+        );
+    }
+    if soft && !state.disabled && ((!state.hovered && error.is_none()) || active) {
+        p.rbox(r, radius, fill);
+    } else {
+        let edge = if state.disabled {
+            line
+        } else if active {
+            accent
+        } else {
+            error.unwrap_or(line)
+        };
+        p.frame(r, radius, fill, edge);
+    }
+}
+
 /// The ink an error's message, glyph and frame are drawn in: `danger`, except on a dark palette
 /// that is not high contrast, where [`DARK_ERROR_INK`] is used as [`crate::infobar`] does
 /// (the palette's `danger` is the close button's hover fill and reads at less than 3:1 on a
@@ -951,6 +1059,23 @@ pub fn draw(
     draw_with_caret(p, pal, r, field, look, caret_on);
 }
 
+/// Draws the usual field contents on an opt-in [`FrameStyle`]. `hovered` is for the entire
+/// field, independently of its clear button. [`FrameStyle::Toolkit`] draws the usual pixels.
+/// Include `r.inset(-3.0)` in damage when a styled field changes focus.
+#[allow(clippy::too_many_arguments)] // the usual draw arguments, plus the new frame and its hover
+pub fn draw_styled(
+    p: &mut Painter,
+    pal: &Palette,
+    r: Rect,
+    field: &mut FramedField,
+    look: Look,
+    caret_on: bool,
+    style: FrameStyle,
+    hovered: bool,
+) {
+    draw_field(p, pal, r, field, look, caret_on, (style, hovered));
+}
+
 /// Draws the frame and reports the text caret at the horizontal scroll used to draw it.
 pub(crate) fn draw_with_caret(
     p: &mut Painter,
@@ -959,6 +1084,26 @@ pub(crate) fn draw_with_caret(
     field: &mut FramedField,
     look: Look,
     caret_on: bool,
+) -> Option<Rect> {
+    draw_field(
+        p,
+        pal,
+        r,
+        field,
+        look,
+        caret_on,
+        (FrameStyle::Toolkit, false),
+    )
+}
+
+fn draw_field(
+    p: &mut Painter,
+    pal: &Palette,
+    r: Rect,
+    field: &mut FramedField,
+    look: Look,
+    caret_on: bool,
+    (style, hovered): (FrameStyle, bool),
 ) -> Option<Rect> {
     if !sane(r) {
         return None;
@@ -972,7 +1117,21 @@ pub(crate) fn draw_with_caret(
         crate::tokens::legible(mix(pal.line, pal.text, 0.3), pal.field, 3.0)
     };
     let radius = field.radius(r);
-    if field.underline_edge && !field.round_ends && !look.disabled && !error && !hc {
+    if style != FrameStyle::Toolkit {
+        paint_frame(
+            p,
+            pal,
+            r,
+            style,
+            FrameState {
+                hovered,
+                focused: look.focused,
+                disabled: look.disabled,
+                high_contrast: hc,
+            },
+            error.then_some(ink),
+        );
+    } else if field.underline_edge && !field.round_ends && !look.disabled && !error && !hc {
         // The underline edge: a calm `line` frame, the contrast carried by the bottom alone.
         p.frame(r, RADIUS, pal.field, pal.line);
         let corner = RADIUS.min(r.w / 2.0);

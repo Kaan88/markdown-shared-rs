@@ -14,6 +14,10 @@
 use crate::gfx::{Face, LIGHT_SHADOW, Painter, Rect, Rgb, Shade, soft_bounds};
 use crate::scroll;
 use crate::theme::Palette;
+
+#[cfg(test)]
+#[path = "controls/theme_styles_tests.rs"]
+mod theme_styles_tests;
 use std::borrow::Cow;
 use std::ops::Range;
 
@@ -1093,6 +1097,10 @@ impl<T: Clone> Menu<T> {
     /// Places the menu inside `area` ([`place_in`](Self::place_in)) and draws it.
     pub fn draw_in(&mut self, p: &mut Painter, pal: &Palette, area: Rect) {
         self.place_in(p, area);
+        self.draw_placed(p, pal);
+    }
+
+    fn draw_placed(&mut self, p: &mut Painter, pal: &Palette) {
         let (marks, icons) = self.mark_columns();
         let look = self.look;
         // A frosted menu draws its own card; its lit rows let some of it through.
@@ -1277,6 +1285,59 @@ impl<T: Clone> Menu<T> {
         };
         let bounds = self.shadow_bounds();
         crate::anim::pop(p, bounds, t, (0.0, drop), |p| self.draw_in(p, pal, area));
+    }
+
+    /// Places and draws a menu that fades in from 5 logical pixels above and grows from
+    /// 97% around its top-left corner. Sample `travel` with
+    /// [`MotionStyle::transition`](crate::controls::surface::MotionStyle::transition) and
+    /// `opacity` with [`MotionStyle::fade`](crate::controls::surface::MotionStyle::fade).
+    /// Both are 1 at rest. The resting hit rectangles and keyboard focus stay in place.
+    /// A closing menu is drawn with this same method after the caller releases its input.
+    pub fn draw_in_theme_motion(
+        &mut self,
+        p: &mut Painter,
+        pal: &Palette,
+        area: Rect,
+        travel: f32,
+        opacity: f32,
+    ) {
+        self.place_in(p, area);
+        if opacity <= 0.0 || opacity.is_nan() {
+            return;
+        }
+        if travel == 1.0 && opacity >= 1.0 {
+            return self.draw_placed(p, pal);
+        }
+        let t = if travel.is_nan() {
+            1.0
+        } else {
+            travel.clamp(0.0, 1.25)
+        };
+        let progress = 1.0 - t;
+        let scale = 1.0 - 0.03 * progress;
+        let under = (opacity < 1.0).then(|| p.snapshot(self.theme_motion_bounds()));
+        let origin = p.offset(
+            self.rect.x * (1.0 - scale),
+            self.rect.y * (1.0 - scale) - 5.0 * progress,
+        );
+        let original_scale = p.scale;
+        p.scale *= scale;
+        self.draw_placed(p, pal);
+        p.scale = original_scale;
+        p.restore_offset(origin);
+        if let Some(under) = under {
+            p.fade(&under, opacity);
+        }
+    }
+
+    /// Everything [`Self::draw_in_theme_motion`] can touch for the last placed menu,
+    /// including overshoot and its shadow. Use this for damage throughout the transition.
+    pub fn theme_motion_bounds(&self) -> Rect {
+        let b = self.shadow_bounds();
+        // Keep room both for the initial dip into the shadow and for the largest scaled box
+        // during an overshoot, plus device rounding of the transform.
+        let pad = 0.03 * b.w.max(b.h) + 7.0;
+        b.inset(-pad)
     }
 
     /// Everything [`draw_in_presence`](Self::draw_in_presence) and
