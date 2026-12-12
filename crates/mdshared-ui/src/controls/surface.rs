@@ -7,7 +7,7 @@
 //! `cargo test -p mdshared-ui theme_styles_sheet -- --ignored`.
 
 use crate::anim::{Animator, AsId, Easing, Id, Motion};
-use crate::gfx::{Painter, Path, Rect, Rgb, Shade, mix};
+use crate::gfx::{ControlStroke, Painter, Path, Rect, Rgb, Shade, mix};
 use crate::theme::Palette;
 
 const PRESS_BEZIER_Y2: f32 = 1.35;
@@ -410,16 +410,42 @@ fn radius_in(r: Rect, radius: f32) -> f32 {
 /// Paints a one-logical-pixel light along the top and around its rounded corners.
 /// The lower edge stays untouched. An empty or non-finite rectangle draws nothing.
 pub fn top_light(p: &mut Painter, r: Rect, radius: f32, ink: Rgb, alpha: f32) {
+    top_light_with_cache(p, r, radius, ink, alpha, false);
+}
+
+pub(crate) fn top_light_with_cache(
+    p: &mut Painter,
+    r: Rect,
+    radius: f32,
+    ink: Rgb,
+    alpha: f32,
+    settled_tick: bool,
+) {
     if !super::sane(r) || r.h <= 1.0 || r.w <= 1.0 {
         return;
     }
     let r = r.inset(0.5);
     let radius = (radius_in(r, radius) - 0.5).max(0.0);
+    if settled_tick {
+        p.stroke_control_path(
+            (ControlStroke::TickLight, radius),
+            r,
+            1.0,
+            ink,
+            alpha,
+            |r| top_light_path(r, radius),
+        );
+    } else {
+        p.stroke_path(&top_light_path(r, radius), 1.0, ink, alpha);
+    }
+}
+
+fn top_light_path(r: Rect, radius: f32) -> Path {
     let x = r.x;
     let y = r.y;
     let right = r.right();
     let arc = radius * 0.552_284_8;
-    let path = Path::new()
+    Path::new()
         .move_to(x, y + radius)
         .curve_to((x, y + radius - arc), (x + radius - arc, y), x + radius, y)
         .line_to(right - radius, y)
@@ -428,8 +454,7 @@ pub fn top_light(p: &mut Painter, r: Rect, radius: f32, ink: Rgb, alpha: f32) {
             (right, y + radius - arc),
             right,
             y + radius,
-        );
-    p.stroke_path(&path, 1.0, ink, alpha);
+        )
 }
 
 #[cfg(test)]

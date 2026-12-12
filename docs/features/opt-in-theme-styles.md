@@ -43,15 +43,21 @@ clicks. Native system motion and high contrast take precedence where appropriate
 The hover and Faint washes use white in dark mode and black in light mode. A disabled selected
 chip or pill tab keeps the accent face and dims its label.
 
+For styled buttons the default outline follows the face's corner radius, with room for the
+focus ring. Settled styled tick boxes reuse masks for the outline, check mark and top light
+in the window's `Gfx`. The masks follow the size, scale, ink, stroke geometry and fractional
+pixel position. In-between frames and strokes larger than 128 device pixels use the clipped
+path rasterizer. `Gfx::release_caches` also releases these masks.
+
 Run `cargo test --release -p mdshared-ui theme_styles_sheet -- --ignored` to write the
 light and dark specimens at 1× and 1.5× to `target/specimen`. The specimens are for human
 review. Pixel tests cover the opt-in fixes in both palettes at both scales. The default
 controls, menu and shadow are also compared byte for byte against four goldens rendered from
 `d6d2fa48` with fixed test fonts and grayscale glyphs.
 
-Windows, Rust 1.99.1. The workspace run passed 5,838 tests and doctests, including 3,844
+Windows, Rust 1.99.1. The workspace run passed 5,841 tests and doctests, including 3,847
 UI unit tests. The combined UI feature run passed 667, the host-only run passed 396 and
-the preview-server run passed 43. The targeted run passed 27 style and underline tests, and
+the preview-server run passed 43. The targeted run passed 30 style and underline tests, and
 the specimen test wrote all four images. Formatting, all five Clippy configurations, the
 three repository scripts and the pull request's changes-entry script passed. The two-second
 Windows host example with accessibility also ran. Cargo's configured

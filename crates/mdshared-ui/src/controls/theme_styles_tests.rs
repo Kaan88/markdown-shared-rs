@@ -165,6 +165,60 @@ fn default_styles_draw_the_same_pixels_as_the_existing_entry_points() {
 }
 
 #[test]
+fn a_styled_default_marker_tracks_square_and_pill_faces_with_or_without_focus() {
+    for (pal, scale) in PALETTES_AND_SCALES {
+        for focused in [false, true] {
+            let outset = if focused { 5.0 } else { 2.0 };
+            let outer = BOX.inset(-outset);
+            let top = (outer.y * scale).round() as usize;
+            let corner_probe_x = ((outer.x + 4.0) * scale).round() as usize;
+            let mut corner_inks = Vec::new();
+            for (radius, expected_radius) in [
+                (None, button::RADIUS),
+                (Some(0.0), 0.0),
+                (Some(99.0), BOX.h / 2.0),
+            ] {
+                let appearance = button::SurfaceStyle {
+                    radius,
+                    ..Default::default()
+                };
+                let look = button::Look {
+                    focused,
+                    ..Default::default()
+                };
+                let expected = render_at(pal, scale, |p| {
+                    button::draw_styled(p, pal, BOX, "", button::Kind::Primary, look, appearance);
+                    p.outline(outer, expected_radius + outset, pal.text);
+                });
+                let actual = render_at(pal, scale, |p| {
+                    button::draw_styled(
+                        p,
+                        pal,
+                        BOX,
+                        "",
+                        button::Kind::Primary,
+                        button::Look {
+                            default: true,
+                            ..look
+                        },
+                        appearance,
+                    );
+                });
+                assert!(
+                    actual.pixels == expected.pixels,
+                    "dark={}, scale={scale}, focused={focused}, radius={radius:?}",
+                    pal.dark
+                );
+                let middle = (BOX.cx() * scale).round() as usize;
+                assert_eq!(pixel(&actual, middle, top), pal.text);
+                corner_inks.push(pixel(&actual, corner_probe_x, top));
+            }
+            assert_ne!(corner_inks[1], corner_inks[2]);
+        }
+    }
+}
+
+#[test]
 fn the_popup_and_dropdown_click_the_painted_row_during_a_reveal() {
     use crate::submenu::Outcome as MenuOutcome;
     for pal in [&LIGHT, &DARK] {
@@ -617,7 +671,7 @@ fn theme_styles_sheet() {
     std::fs::create_dir_all(&out).unwrap();
     for (name, pal) in [("light", &LIGHT), ("dark", &DARK)] {
         for (dpi, scale) in [(100, 1.0), (150, 1.5)] {
-            let mut bmp = Bitmap::new((760.0 * scale) as u32, (620.0 * scale) as u32);
+            let mut bmp = Bitmap::new((760.0 * scale) as u32, (714.0 * scale) as u32);
             bmp.clear(pal.page);
             let mut gfx = Gfx::new();
             paint_sheet(&mut Painter::new(&mut bmp, &mut gfx, scale), pal);
@@ -837,4 +891,31 @@ fn paint_sheet(p: &mut Painter, pal: &Palette) {
         0.38,
         0.55,
     );
+    heading(p, pal, 24.0, 638.0, "Default button outlines");
+    for (col, (label, radius, focused)) in [
+        ("Square", 0.0, false),
+        ("Square · Focus", 0.0, true),
+        ("Pill", 99.0, false),
+        ("Pill · Focus", 99.0, true),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        button::draw_styled(
+            p,
+            pal,
+            Rect::new(24.0 + col as f32 * 164.0, 655.0, 140.0, 32.0),
+            label,
+            Kind::Primary,
+            button::Look {
+                focused,
+                default: true,
+                ..Default::default()
+            },
+            SurfaceStyle {
+                radius: Some(radius),
+                ..Default::default()
+            },
+        );
+    }
 }

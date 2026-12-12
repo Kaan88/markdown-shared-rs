@@ -361,9 +361,25 @@ pub(crate) fn shade(pal: &Palette, ink: Rgb) -> Rgb {
 /// A one-device-pixel default mark on the page, not on the button's fill. The extra gap
 /// around a focused button leaves its existing three-logical-pixel focus ring untouched.
 pub(crate) fn draw_default_mark(p: &mut Painter, pal: &Palette, r: Rect, focused: bool) {
+    draw_default_mark_with_radius(p, pal, r, focused, RADIUS);
+}
+
+fn draw_default_mark_with_radius(
+    p: &mut Painter,
+    pal: &Palette,
+    r: Rect,
+    focused: bool,
+    radius: f32,
+) {
     let outset = if focused { 5.0 } else { 2.0 };
-    if sane(r) && sane(r.inset(-outset)) {
-        p.outline(r.inset(-outset), RADIUS + outset, pal.text);
+    let outer = r.inset(-outset);
+    if sane(r) && sane(outer) {
+        let radius = if radius.is_finite() {
+            radius.max(0.0)
+        } else {
+            0.0
+        };
+        p.outline(outer, radius + outset, pal.text);
     }
 }
 
@@ -514,8 +530,9 @@ pub struct SurfaceStyle {
 
 /// Draws a button using a caller-selected radius, finish or pointer feedback. Pointer hits
 /// stay on `r` when the face and label move. A disabled button keeps its quiet colours and
-/// high contrast keeps the toolkit's own state colours and focus markers. Use the surface's
-/// damage bounds when it casts a shadow.
+/// high contrast keeps the toolkit's own state colours and focus markers. The focus ring and
+/// default marker follow the chosen corner radius around the resting rectangle. Use the
+/// surface's damage bounds when it casts a shadow.
 pub fn draw_styled(
     p: &mut Painter,
     pal: &Palette,
@@ -568,7 +585,7 @@ pub fn draw_styled(
         draw_ring(p, pal, r, radius);
     }
     if !look.disabled && look.default {
-        draw_default_mark(p, pal, r, look.focused);
+        draw_default_mark_with_radius(p, pal, r, look.focused, radius);
     }
     let face = if look.disabled {
         Face::Semibold

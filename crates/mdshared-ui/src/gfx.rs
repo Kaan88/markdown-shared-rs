@@ -28,8 +28,8 @@ mod shapes;
 mod shaping;
 pub use hatch::Hatch;
 pub(crate) use painted::prepare_image;
-pub(crate) use shapes::corner_cover;
 pub use shapes::{Along, Path};
+pub(crate) use shapes::{ControlStroke, corner_cover};
 mod shadow_scale;
 pub use shadow_scale::{set_shadow_scale, shadow_scale};
 mod soft;
@@ -153,8 +153,8 @@ const MONO_FAMILY: &str = if cfg!(target_os = "macos") {
     "DejaVu Sans Mono, Noto Sans Mono, Liberation Mono, Noto Color Emoji, monospace"
 };
 
-/// An icon stroked at one size: coverage, one byte per device pixel, and where its top left
-/// corner sits from the corner of the icon's square.
+/// A stroked mask: coverage, one byte per device pixel, and where its top left corner sits
+/// relative to the anchor used to rasterize it.
 struct IconMask {
     left: i32,
     top: i32,
@@ -162,7 +162,7 @@ struct IconMask {
     data: Vec<u8>,
 }
 
-/// Font contexts, the glyph cache and a cache of laid-out labels. One per window.
+/// Font contexts and the caches of labels, glyphs and settled control strokes. One per window.
 pub struct Gfx {
     context_id: u64,
     fonts: FontContext,
@@ -179,6 +179,7 @@ pub struct Gfx {
     /// every frame is never made twice, however large it is and whatever else comes and goes.
     cache_old: HashMap<u64, Rc<Layout<Brush>>>,
     icons: HashMap<u64, Rc<IconMask>>,
+    control_strokes: HashMap<shapes::StrokeKey, Rc<IconMask>>,
     /// The box of the pixels a line shows, by face, size and text: see `Painter::text_ink_center`.
     inks: HashMap<u64, Option<(i32, i32, i32, i32)>>,
 }
@@ -265,6 +266,7 @@ impl Gfx {
             cache_text: 0,
             cache_old: HashMap::new(),
             icons: HashMap::new(),
+            control_strokes: HashMap::new(),
             inks: HashMap::new(),
         }
     }
@@ -279,8 +281,8 @@ impl Gfx {
         self.context_id
     }
 
-    /// Empties the caches of laid-out labels, icon masks and rasterized glyphs, and gives their
-    /// memory back: for a window that will not be drawn for a while. The fonts stay, so nothing
+    /// Empties the caches of labels, icon and control masks, and rasterized glyphs, and gives
+    /// their memory back: for a window that will not be drawn for a while. The fonts stay, so nothing
     /// is enumerated or read again; the next frame lays out and rasterizes what it draws and
     /// gives the same pixels. The window host calls it with `Config::release_when_hidden`
     /// (feature `host`); an application with a loop of its own, or with a second `Gfx` for
@@ -290,6 +292,7 @@ impl Gfx {
         self.cache_text = 0;
         self.cache_old = HashMap::new();
         self.icons = HashMap::new();
+        self.control_strokes = HashMap::new();
         self.inks = HashMap::new();
         self.layouts = LayoutContext::new();
         self.engine.clear_cache();
@@ -457,6 +460,11 @@ impl Gfx {
     #[cfg(test)]
     pub(crate) fn cached_layouts(&self) -> usize {
         self.cache.len() + self.cache_old.len()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn cached_control_strokes(&self) -> usize {
+        self.control_strokes.len()
     }
 
     /// The mask of an icon `side` device px across. The chrome draws the same few icons every

@@ -125,7 +125,7 @@ Not `#[deprecated]` but superseded (old entry points kept): the updater's unguar
 
 ### 2026-12-12
 
-- `feat/opt-in-theme-styles` **mdshared-ui**. **[opt-in: `controls::surface`, `Painter::soft_shadow_tinted`, `button::draw_styled`, `chip::draw_choice`, `segments::{draw_tabs_styled, styled_tabs_damage}`, `field::{draw_frame, draw_styled}`, `dropdown::{draw_dropdown_styled, draw_dropdown_menu_styled}`, `check::draw_tick_styled`, `checkbox::draw_styled`, `toggle::draw_toggle_styled`, `Menu::draw_in_theme_motion`]** Choose control radii, selectable chip and tab shapes, outlined or soft-filled fields, stroked ticks, filled switches, press feedback, popup motion with matching pointer hits, and soft depth with damage bounds for pill-tab shadows. [Theme styles and the Sprawl option map](features/opt-in-theme-styles.md).
+- `feat/opt-in-theme-styles` **mdshared-ui**. **[opt-in: `controls::surface`, `Painter::soft_shadow_tinted`, `button::draw_styled`, `chip::draw_choice`, `segments::{draw_tabs_styled, styled_tabs_damage}`, `field::{draw_frame, draw_styled}`, `dropdown::{draw_dropdown_styled, draw_dropdown_menu_styled}`, `check::draw_tick_styled`, `checkbox::draw_styled`, `toggle::draw_toggle_styled`, `Menu::draw_in_theme_motion`]** Choose control radii with matching button outlines, selectable chip and tab shapes, outlined or soft-filled fields, ticks with cached settled strokes, filled switches, press feedback, popup motion with matching pointer hits, and soft depth with damage bounds for pill-tab shadows. [Theme styles and the Sprawl option map](features/opt-in-theme-styles.md).
 
 - **Per-part keep in File its parts** (mdshared-app).
   **[opt-in: `Plan::set_part_kept`, `start_parts_with_kept`]** lets a filed part keep its

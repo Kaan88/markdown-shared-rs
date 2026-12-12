@@ -39,23 +39,15 @@ fn cover(x0: f32, y0: f32, x1: f32, y1: f32, rad: f32, fx: f32, fy: f32) -> f32 
 
 /// The device pixels along a rectangle's edges, `band` deep, each once: whole rows at the top
 /// and bottom, then the left and right columns between them.
-fn edge_pixels(x0: i32, y0: i32, x1: i32, y1: i32, band: i32) -> Vec<(i32, i32)> {
-    let mut out = Vec::new();
+fn edge_pixels(x0: i32, y0: i32, x1: i32, y1: i32, band: i32) -> impl Iterator<Item = (i32, i32)> {
     let top = y0..(y0 + band).min(y1);
     let bottom = (y1 - band).max(top.end)..y1;
-    for y in top.clone().chain(bottom.clone()) {
-        for x in x0..x1 {
-            out.push((x, y));
-        }
-    }
     let left = x0..(x0 + band).min(x1);
     let right = (x1 - band).max(left.end)..x1;
-    for y in top.end..bottom.start {
-        for x in left.clone().chain(right.clone()) {
-            out.push((x, y));
-        }
-    }
-    out
+    let middle = top.end..bottom.start;
+    top.chain(bottom)
+        .flat_map(move |y| (x0..x1).map(move |x| (x, y)))
+        .chain(middle.flat_map(move |y| left.clone().chain(right.clone()).map(move |x| (x, y))))
 }
 
 impl Painter<'_> {
