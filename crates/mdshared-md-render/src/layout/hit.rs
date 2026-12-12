@@ -107,14 +107,24 @@ pub(super) struct ImageHitBox {
     pub(super) h: f32,
     pub(super) id: u32,
     pub(super) capped: bool,
-    /// The picture's position in the document and the link that contains its image span.
+    /// The picture's offset and owning block, and the link around its image span.
     pub(super) at: u32,
+    pub(super) block: u32,
     pub(super) link: Option<u32>,
 }
 
 impl ImageHitBox {
     pub(super) fn shift(&mut self, dy: f32) {
         self.y += dy;
+    }
+
+    /// Matches the bitmap's independently rounded origin and size. The block's paint
+    /// origin is added before snapping the page row, as in the frame's paint list.
+    fn contains(&self, x: f32, y: f32, origin: f32) -> bool {
+        let column = x - self.x.round();
+        let row = y - (self.y + origin).round();
+        (0.0..self.w.round().max(1.0)).contains(&column)
+            && (0.0..self.h.round().max(1.0)).contains(&row)
     }
 }
 
@@ -124,11 +134,51 @@ impl FloatBox {
     }
 }
 
+/// The text position of a picture, independent of the nearest caret used in its public hit.
+struct PictureText {
+    at: u32,
+    block: u32,
+}
+
 impl DocumentRenderer {
     /// What is at page position `x, y`: the document offset, plus a link or footnote reference when
     /// the point is over one. Lays out the one block that was hit if the frame has not painted it
     /// yet, so this works before or after [`view_frame`](Self::view_frame) for that row.
     pub fn hit_test(&mut self, doc: &Document, options: &Options, x: f32, y: f32) -> Option<Hit> {
+        self.hit_with_picture_text(doc, options, x, y)
+            .map(|(hit, _)| hit)
+    }
+
+    /// The initial selection range for a press in page device pixels. A single click uses the
+    /// hit's caret, a double click selects a word, and three or more select the block's text.
+    /// On a picture, the word or block comes from the block that owns the image span. A
+    /// picture-only block gives an empty selection even when the following block uses its offset.
+    pub fn selection_anchor_at(
+        &mut self,
+        doc: &Document,
+        options: &Options,
+        x: f32,
+        y: f32,
+        clicks: u32,
+    ) -> Option<(u32, u32)> {
+        let (hit, picture) = self.hit_with_picture_text(doc, options, x, y)?;
+        let (offset, block) = match picture {
+            Some(picture) if clicks > 1 => (picture.at, Some(picture.block)),
+            _ => (hit.offset, None),
+        };
+        Some(mdshared_md_core::select::click_range(
+            doc, offset, clicks, block,
+        ))
+    }
+
+    /// A hit and, for a picture, the text position of its image span.
+    fn hit_with_picture_text(
+        &mut self,
+        doc: &Document,
+        options: &Options,
+        x: f32,
+        y: f32,
+    ) -> Option<(Hit, Option<PictureText>)> {
         self.ensure_layout(doc, options);
         self.correct_pending(doc);
         let index = self.page.as_ref()?.index_at(y)?;
@@ -141,18 +191,15 @@ impl DocumentRenderer {
         }
         let span = self.page.as_ref()?.spans[index];
         let cached = self.cache.get(&span.block)?;
-        let local = y - (span.y - cached.phase);
+        let top = span.y - cached.phase;
+        let local = y - top;
         let source = cached
             .sources
             .iter()
             .find(|b| x >= b.x && x <= b.x + b.w && local >= b.y && local <= b.y + b.h)
             .map(|b| b.source);
-        let picture = cached
-            .images
-            .iter()
-            .find(|b| x >= b.x && x <= b.x + b.w && local >= b.y && local <= b.y + b.h);
+        let picture = cached.images.iter().rev().find(|b| b.contains(x, y, top));
         // The code box under the point, in page coordinates.
-        let top = span.y - cached.phase;
         let code = cached
             .codes
             .iter()
@@ -200,12 +247,16 @@ impl DocumentRenderer {
             let slack = 2.0 * scale;
             distance(line, local) == 0.0 && x >= line.x0 - slack && x <= line.x1 + slack
         });
+        let inner = doc.block_at(offset);
+        let picture_block = picture.map(|picture| picture.block);
         let mut hit = Hit {
             block: span.block,
             offset,
             link: picture.and_then(|b| b.link),
             footnote: None,
-            details: None,
+            details: picture_block
+                .or(inner)
+                .and_then(|block| summary_owner(doc, block)),
             task,
             source,
             image: picture.map(|b| ImageHit {
@@ -215,25 +266,7 @@ impl DocumentRenderer {
             code,
             on_text,
         };
-        if let Some(inner) = doc.block_at(offset) {
-            let mut block = inner;
-            loop {
-                let current = &doc.blocks[block as usize];
-                if matches!(current.kind, BlockKind::Summary)
-                    && current.parent != NONE
-                    && matches!(
-                        doc.blocks[current.parent as usize].kind,
-                        BlockKind::Details { .. }
-                    )
-                {
-                    hit.details = Some(current.parent);
-                    break;
-                }
-                if current.parent == NONE || matches!(current.kind, BlockKind::Details { .. }) {
-                    break;
-                }
-                block = current.parent;
-            }
+        if let Some(inner) = inner {
             let spans = if on_text {
                 doc.blocks[inner as usize].spans.usize()
             } else {
@@ -254,7 +287,13 @@ impl DocumentRenderer {
                 }
             }
         }
-        Some(hit)
+        Some((
+            hit,
+            picture.map(|picture| PictureText {
+                at: picture.at,
+                block: picture.block,
+            }),
+        ))
     }
 }
 
@@ -262,7 +301,13 @@ impl DocumentRenderer {
     /// A point on a floated image: the image's own block and position, and the link it sits in.
     /// The image can hang over the rows of the blocks after its own, so the blocks whose floats
     /// are open at block `index` are asked as well as that block.
-    fn float_hit(&mut self, doc: &Document, index: usize, x: f32, y: f32) -> Option<Hit> {
+    fn float_hit(
+        &mut self,
+        doc: &Document,
+        index: usize,
+        x: f32,
+        y: f32,
+    ) -> Option<(Hit, Option<PictureText>)> {
         let mut owners = self.floats.owners(index);
         owners.push(index);
         for &owner in &owners {
@@ -283,7 +328,7 @@ impl DocumentRenderer {
                 .iter()
                 .find(|b| x >= b.x && x <= b.x + b.w && local >= b.y && local <= b.y + b.h);
             if let Some(found) = found {
-                return Some(Hit {
+                let hit = Hit {
                     block: span.block,
                     offset: found.at,
                     link: super::floats::link_of_image(doc, found.block, found.at),
@@ -297,11 +342,38 @@ impl DocumentRenderer {
                     }),
                     code: None,
                     on_text: false,
-                });
+                };
+                return Some((
+                    hit,
+                    Some(PictureText {
+                        at: found.at,
+                        block: found.block,
+                    }),
+                ));
             }
         }
         None
     }
+}
+
+/// The disclosure whose summary contains this block. Its body does not act as a summary.
+fn summary_owner(doc: &Document, mut block: u32) -> Option<u32> {
+    while let Some(current) = doc.blocks.get(block as usize) {
+        let parent = current.parent;
+        if parent == NONE || matches!(current.kind, BlockKind::Details { .. }) {
+            break;
+        }
+        if matches!(current.kind, BlockKind::Summary)
+            && matches!(
+                doc.blocks.get(parent as usize)?.kind,
+                BlockKind::Details { .. }
+            )
+        {
+            return Some(parent);
+        }
+        block = parent;
+    }
+    None
 }
 
 /// Vertical distance from `y` to a line, zero inside it.

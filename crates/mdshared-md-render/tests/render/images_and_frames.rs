@@ -134,6 +134,10 @@ fn write_red_png(path: &std::path::Path) {
 
 /// A red picture of any size, so a test can say what the renderer drew of a big screenshot.
 fn write_red_png_of(path: &std::path::Path, width: u32, height: u32) {
+    write_picture(path, width, height, [220, 30, 30, 255]);
+}
+
+fn write_picture(path: &std::path::Path, width: u32, height: u32, rgba: [u8; 4]) {
     let file = std::fs::File::create(path).unwrap();
     let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), width, height);
     encoder.set_color(png::ColorType::Rgba);
@@ -141,7 +145,7 @@ fn write_red_png_of(path: &std::path::Path, width: u32, height: u32) {
     let mut writer = encoder.write_header().unwrap();
     let mut data = Vec::with_capacity(width as usize * height as usize * 4);
     for _ in 0..width * height {
-        data.extend_from_slice(&[220, 30, 30, 255]);
+        data.extend_from_slice(&rgba);
     }
     writer.write_image_data(&data).unwrap();
 }
@@ -804,6 +808,114 @@ fn adjacent_inline_pictures_at_one_offset_each_report_their_own_link() {
             );
         }
     }
+}
+
+#[test]
+fn picture_boundaries_follow_painted_pixels_and_the_last_picture_wins_an_overlap() {
+    let dir = temp_dir("picture-pixel-boundaries");
+    write_picture(&dir.join("first.png"), 67, 21, [30, 30, 220, 255]);
+    write_picture(&dir.join("second.png"), 66, 21, [30, 30, 220, 255]);
+    write_red_png_of(&dir.join("plain.png"), 65, 21);
+    let doc = mdshared_md_core::parse(
+        "[**![first](first.png)**](https://example.com/first)[*![second](second.png)*](https://example.com/second)![plain](plain.png)[afterward](https://example.com/text)\n",
+    );
+    for scale in [1.0, 1.25] {
+        let options = Options {
+            base_dir: Some(dir.clone()),
+            scale,
+            ..Options::light()
+        };
+        let mut renderer = DocumentRenderer::new();
+        renderer.layout_exact(&doc, &options);
+        let total = renderer.page_layout().unwrap().total_height();
+        let bitmap = renderer.view(&doc, &options, 0.0, total).bitmap;
+        let (left, right, top, bottom) = red_box(&bitmap);
+        let y = (top + bottom) as f32 / 2.0;
+        let nested = renderer
+            .hit_test(&doc, &options, left as f32 - 2.0, y)
+            .expect("the second picture");
+        assert!(nested.image.is_some());
+        assert_eq!(
+            nested.link.map(|i| doc.str(doc.links[i as usize].dest)),
+            Some("https://example.com/second"),
+        );
+        for (x, y) in [(left, top), (left, bottom), (right, top), (right, bottom)] {
+            let hit = renderer
+                .hit_test(&doc, &options, x as f32, y as f32)
+                .unwrap();
+            assert!(hit.image.is_some(), "{scale} at {x},{y}");
+            assert_eq!(hit.link, None, "{scale} at {x},{y}");
+        }
+        for (x, y) in [
+            (right as f32 + 1.0, y),
+            (left as f32 + 2.0, top as f32 - 1.0),
+            (left as f32 + 2.0, bottom as f32 + 1.0),
+        ] {
+            let hit = renderer.hit_test(&doc, &options, x, y);
+            assert!(
+                hit.is_none_or(|hit| hit.image.is_none()),
+                "{scale} at {x},{y}"
+            );
+        }
+        let [r, g, b] = options.theme.accent;
+        let text_is_linked = (top..=bottom).any(|y| {
+            (right + 1..bitmap.width).any(|x| {
+                let at = (y * bitmap.width + x) as usize * 4;
+                bitmap.pixels[at..at + 3] == [b, g, r]
+                    && renderer
+                        .hit_test(&doc, &options, x as f32, y as f32)
+                        .is_some_and(|hit| {
+                            hit.image.is_none()
+                                && hit.link.map(|i| doc.str(doc.links[i as usize].dest))
+                                    == Some("https://example.com/text")
+                        })
+            })
+        });
+        assert!(
+            text_is_linked,
+            "the adjacent text follows its own link at scale {scale}"
+        );
+    }
+}
+
+#[test]
+fn a_picture_at_a_disclosure_summary_offset_uses_its_own_block() {
+    let dir = temp_dir("picture-before-summary");
+    write_red_png(&dir.join("red.png"));
+    let options = Options {
+        base_dir: Some(dir),
+        ..Options::light()
+    };
+    let doc = mdshared_md_core::parse(
+        "- ![red](red.png)\n\n<details>\n<summary>Following summary</summary>\n\nBody.\n\n</details>\n",
+    );
+    let mut renderer = DocumentRenderer::new();
+    renderer.layout_exact(&doc, &options);
+    let total = renderer.page_layout().unwrap().total_height();
+    let bitmap = renderer.view(&doc, &options, 0.0, total).bitmap;
+    let (left, right, top, bottom) = red_box(&bitmap);
+    let hit = renderer
+        .hit_test(
+            &doc,
+            &options,
+            (left + right) as f32 / 2.0,
+            (top + bottom) as f32 / 2.0,
+        )
+        .unwrap();
+    assert!(hit.image.is_some());
+    assert_eq!(hit.offset as usize, doc.text.find("Following").unwrap());
+    assert_eq!(hit.details, None);
+
+    let rect = rects_of(&mut renderer, &doc, &options, "Following")[0];
+    let summary = renderer
+        .hit_test(&doc, &options, rect.x + rect.w / 2.0, rect.y + rect.h / 2.0)
+        .unwrap();
+    assert!(summary.image.is_none());
+    let details = summary.details.expect("the disclosure's own summary");
+    assert!(matches!(
+        doc.blocks[details as usize].kind,
+        mdshared_md_core::model::BlockKind::Details { .. },
+    ));
 }
 
 /// The picture is a picture whatever the option: without the cap the same click says

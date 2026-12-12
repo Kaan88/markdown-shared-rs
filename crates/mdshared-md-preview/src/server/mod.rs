@@ -214,12 +214,7 @@ impl Server {
                     if self.selection.take().is_some() {
                         self.selection_dirty = true;
                     }
-                } else if let Some((doc, offset)) = self.offset_at(x, y) {
-                    let anchor = match clicks {
-                        0 | 1 => (offset, offset),
-                        2 => mdshared_md_core::select::word_range(doc, offset),
-                        _ => mdshared_md_core::select::block_range(doc, offset),
-                    };
+                } else if let Some(anchor) = self.selection_anchor_at(x, y, clicks) {
                     self.selection = Some(anchor);
                     self.press = Some((anchor, clicks > 1));
                     self.selection_dirty = true;
@@ -403,6 +398,16 @@ impl Server {
             .renderer
             .hit_test(doc, &self.options, x, y + self.top)?;
         Some((doc, hit.offset))
+    }
+
+    /// The initial selection at a pane point, with word and block expansion tied to the hit.
+    fn selection_anchor_at(&mut self, x: f32, y: f32, clicks: u32) -> Option<(u32, u32)> {
+        if !(x.is_finite() && y.is_finite()) {
+            return None;
+        }
+        let doc = self.doc.as_ref()?;
+        self.renderer
+            .selection_anchor_at(doc, &self.options, x, y + self.top, clicks)
     }
 
     /// The task box at `x, y` (pane pixels), when there is one and the text agrees with the page
