@@ -298,6 +298,30 @@ ROADMAP row.
   `..Default::default()`, and destructures it nowhere; mdview does not use `runs`. Nothing
   here adds a public field.
 
+## The review of mdedit #63 (2026-12-12)
+
+- **Planned and committed link ownership (finding 1).** The version-2 record can still
+  mistake an owner's identical line for the run's when the outcome confirms it. A
+  per-note receipt requires a record format and write API that preserve literal callers
+  and support applications that write the lines themselves. This is in
+  [ROADMAP.md](../ROADMAP.md#filing-parts-into-new-notes-2026-12-12).
+- **Retry after partial undo (finding 2).** After each successful write or removal,
+  undo saves an `UndoPending` record with only the outstanding claims. A retry with an
+  older copy uses the pending record on disk. If a checkpoint cannot be written, undo
+  stops before the next operation and reports the error in `UndoReport::mark_error`.
+  Recovering from a process exit or a failed write between the operation and the
+  checkpoint requires a durable record of work in progress and is in the roadmap.
+- **Execution bounded by confirmation (finding 3).** Give `runs::undo_with_approved`
+  the record and the `UndoPlan` from `prepare` used for confirmation. It recomputes
+  the plan and refuses before writing if the record differs or any action would extend
+  the approved plan. Link removals are counted by file, path, section and line. Show a
+  fresh plan on refusal. The earlier `undo` and `undo_with` entry points still prepare
+  their own plan.
+- **Group counts and library roots (finding 4).** An identical line in a different
+  group counts only there. When the same group is read through an alias of the library
+  root, its claims are matched and a run recognizes its own record. The parts writer
+  preserves a working relative link through an alias and undo can take it out.
+
 ## API added
 
 `mdshared_app::parts`: `SYSTEM_NEW`, `MAX_NEW_NOTES`, `parse_new`, `new_note_file_name`,
@@ -310,6 +334,7 @@ prove_new_note}`, `PlacedParts::new_note`.
 `Record::mark_note_made`; from the review of mdedit #51, `Record::parts_receipts_changed`,
 `Record::link_made_notes` and `Bin::removes_for_good_at`; from the review of toolkit #369,
 `Gate::add_links_read`, `LinksAdded`, `UndoPlan::later_unread` and `UndoPlan::restore_later`.
+The review of mdedit #63 added `undo_with_approved`.
 
 Changed for every caller, without opting in: `Part::can_tick` is also true for a part of a new
 note (none exist in a plan from `parse`); `Record::from_json` reads a version-2 parts record
@@ -402,3 +427,22 @@ existing test changed its expectation (`a_run_that_died_before_marking_its_note_
 the first note, whose line the application added itself before the run died, is now held, not
 removed; finding 4), and one existing test of `verbatim` unwraps its new `Result`. Not run:
 mdedit on this branch; Linux and macOS (CI).
+
+The review of mdedit #63 (2026-12-12), on Windows with Rust 1.99.1. Eight regressions
+passed and were seen failing before their fixes or with the relevant change removed.
+The retry tests covered an owner's restored link and the claim on a preexisting note.
+The confirmation test removed another group's listing after review, which would have
+allowed an extra note to go. The alias tests covered the group counts, matching the
+run to its own record in both path spellings, a relative link's removal and the parts
+writer retaining the relative link. The version-2 planned-line repro is recorded in
+the roadmap. The focused `runs::` suite passed all 285 tests. Formatting and release
+Clippy with warnings denied passed for the workspace and for `mdshared-app` with
+default features disabled. The final release workspace run with `--no-fail-fast`
+passed 5,751 tests, with 154 ignored and one failure. That was the known
+`showcase-light@1.0` page-size golden in `mdshared-md-render`. The ConPTY resize test
+that timed out in the first run passed in isolation and in the final workspace run.
+Clippy passed for the combined UI features, host without accessibility, and preview
+server. Those configurations passed 667, 396 and 22 tests respectively, with 11
+ignored in the combined UI run. The catalogue and unsafe-list checks passed. This work
+used headless tests on Windows. Linux, macOS and mdedit on the new pin were outside
+this run.

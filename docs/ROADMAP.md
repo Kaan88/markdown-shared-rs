@@ -567,7 +567,8 @@ drops the other's line. Open.
 ## Filing parts into new notes (2026-12-12)
 
 From the review of mdedit #51 (finding 9, and the gap left after its fix), of toolkit #369
-(findings 14 and 15), and of toolkit #371 (findings 4, 6, 9, 11, 13). Open.
+(findings 14 and 15), of toolkit #371 (findings 4, 6, 9, 11, 13), and of mdedit #63
+(toolkit findings 1 and 2). Open.
 
 - **A save between undo's last read and the bin's own open:** undo reads a made note (and every
   run kind's file) again just before it hands the path to the application's bin, and keeps it
@@ -588,15 +589,20 @@ From the review of mdedit #51 (finding 9, and the gap left after its fix), of to
   back with the same no-replace rename (or leave it under the aside name and say so). Needs a
   test on Linux and macOS that swaps the file between the check and the removal (a hook like
   `seal::AFTER_PLAN`); not run on this machine, which is Windows, so not changed here.
-- **A planned line and an added line, kept apart in the record** (review of toolkit #371,
-  finding 4): a made note's `NoteRec::line` holds the planned line from the run's start and
-  the same field holds it once the gate added it, so a run that died between marking the note
-  and `link_made_notes` leaves a record naming a line nobody wrote. Undo now counts such a line
-  as the run's only once the outcome is saved or the record keeps the add (`Added`); a record
-  of an application that adds the lines itself and died before its outcome keeps its line and
-  note. Wanted: a per-note "added" mark in the record (or the planned lines kept apart), which
-  needs a field in `NoteRec` or `Record`; mdedit builds both with struct literals, so that is
-  the owner's decision (a non-exhaustive struct, or a constructor, first).
+- **Separate planned and committed link ownership** (toolkit #371 finding 4 and mdedit #63
+  toolkit finding 1). Version 2 uses `NoteRec::line` for both states. Undo keeps an
+  unconfirmed line after a run dies before its add. Saving the outcome, or keeping an
+  `Added` receipt for the group, can still confirm a planned line that the owner added
+  between marking the note and calling the gate. Reproduced by writing the owner's identical
+  line, calling `link_made_notes` (which skips it), saving the outcome and undoing.
+  Keep a per-note receipt in a new record format and a write API that can accept receipts
+  from applications that write their own lines. Migrate existing records and literal
+  callers through an additive API before changing the meaning of `NoteRec::line`.
+- **Recover an interrupted undo checkpoint** (mdedit #63 toolkit finding 2). Undo saves the
+  remaining claims after each successful operation and stops if that save fails. A process
+  that dies or loses the record write between a successful gate or bin operation and its
+  checkpoint can leave the old claim on disk. Recover that window with a durable record of
+  work in progress and a way to reconcile the gate or bin's result on retry.
 - **Later runs' claims read again as undo acts** (finding 6): `claimed_later` is read when
   the plan is made; a run started between the question and the answer is not seen by the
   removals. Wanted: `claimed_later` read again in `undo_with` just before the lines, notes,

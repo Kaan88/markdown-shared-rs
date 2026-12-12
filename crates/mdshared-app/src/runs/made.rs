@@ -22,8 +22,9 @@
 
 use super::{
     Bin, Failure, Gate, Kind, Link, LinkRemoval, NoteRec, Original, PartsNote,
-    RECORD_VERSION_NEW_NOTES, Reach, Record, RewriteFile, Sent, State, UndoPlan, UndoReport, count,
-    digest_of, has_extension, has_parent_dir, list_library, load, named_in, seal, sections_eq,
+    RECORD_VERSION_NEW_NOTES, Reach, Record, RewriteFile, Sent, State, UndoPlan, UndoReport,
+    UndoWork, count, digest_of, has_extension, has_parent_dir, list_library, load, named_in,
+    same_file, seal, sections_eq,
 };
 use crate::paths::same_path;
 use std::io;
@@ -208,7 +209,7 @@ pub(super) fn plan_into(
 fn holds_line(text: &str, base: &Path, path: &Path, sections: &[String], line: &str) -> bool {
     let target = super::link_target(path, base);
     crate::library::parse(text, base).entries.iter().any(|e| {
-        same_path(&e.path, &target)
+        same_file(&e.path, &target)
             && sections_eq(&e.sections, sections)
             && text
                 .lines()
@@ -367,7 +368,7 @@ impl Record {
         let link_of = |n: &NoteRec| {
             let (title, written) = super::link_parts(&n.line);
             let written = PathBuf::from(written);
-            let path = if same_path(&super::link_target(&written, &base), &n.path) {
+            let path = if same_file(&super::link_target(&written, &base), &n.path) {
                 written
             } else {
                 n.path.clone()
@@ -537,7 +538,7 @@ pub(super) fn plan_made(record: &Record, library: &Path, plan: &mut UndoPlan) {
         let named = named_in(&listed, &note.path);
         let in_group: Vec<_> = named
             .iter()
-            .filter(|l| same_path(&l.file, &record.group.file))
+            .filter(|l| same_file(&l.file, &record.group.file))
             .collect();
         let exact = !note.line.is_empty()
             && in_group.iter().any(|l| {
@@ -597,7 +598,7 @@ fn lines_confirmed(record: &Record) -> bool {
         || record
             .added
             .iter()
-            .any(|added| same_path(&added.file, &record.group.file))
+            .any(|added| same_file(&added.file, &record.group.file))
 }
 
 /// What undo needs for the notes a run of parts made: the application's gate for the library
@@ -614,11 +615,11 @@ impl Undo<'_, '_> {
     pub(super) fn run(
         self,
         record: &Record,
-        library: &Path,
         plan: &UndoPlan,
         report: &mut UndoReport,
-        writes: &seal::Writes,
+        work: &mut UndoWork<'_>,
     ) {
+        let library = work.library;
         report.kept.extend(plan.kept.iter().cloned());
         report.links_kept.extend(plan.links_kept.iter().cloned());
         report.held_back.extend(plan.held.iter().cloned());
@@ -634,17 +635,8 @@ impl Undo<'_, '_> {
             return;
         }
         for (file, removals) in &plan.links {
-            let removed = if !writes.may_rewrite(file) {
-                Err(super::confined::outside(file).to_string())
-            } else {
-                match record.added.iter().find(|a| same_path(&a.file, file)) {
-                    Some(added) => self.gate.remove_links_added(file, removals, &[], added),
-                    None => self.gate.remove_links(file, removals, &[]),
-                }
-            };
-            match removed {
-                Ok(()) => report.removed_links += removals.len(),
-                Err(why) => report.failures.push(Failure::new(file, why)),
+            if !work.remove_links(self.gate, file, removals, &[], report) {
+                return;
             }
         }
         if plan.notes.is_empty() {
@@ -677,7 +669,12 @@ impl Undo<'_, '_> {
                 continue;
             };
             match self.disposal.dispose(self.bin, note, &own.sha256) {
-                Ok(()) => report.removed_notes.push(note.clone()),
+                Ok(()) => {
+                    report.removed_notes.push(note.clone());
+                    if !work.note_removed(note, report) {
+                        return;
+                    }
+                }
                 Err(why) => {
                     report.bin_failures.push(Failure::new(note, why));
                     report.kept.push(note.clone());
