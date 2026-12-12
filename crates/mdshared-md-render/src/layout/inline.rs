@@ -102,6 +102,8 @@ pub(super) struct ImageBox {
     pub(super) align: ImageAlign,
     /// Where the image is in `Document::text`.
     pub(super) doc: u32,
+    /// The block that owns the image span, including when its text range is empty.
+    pub(super) block: u32,
     /// The containing span, whose ancestors can include a link with no text of its own.
     pub(super) span_parent: u32,
 }
@@ -334,7 +336,7 @@ impl<'a, 'b> Pager<'a, 'b> {
             let at = cuts[i];
             at_inline.push((at, out.text.len()));
             while let Some(span) = atoms.next_if(|span| span.start as usize == at) {
-                self.push_atom(&mut out, span);
+                self.push_atom(&mut out, span, block_index);
             }
             if i + 1 == cuts.len() {
                 continue;
@@ -428,7 +430,7 @@ impl<'a, 'b> Pager<'a, 'b> {
         }
     }
 
-    fn push_atom(&mut self, out: &mut Inline, span: Span) {
+    fn push_atom(&mut self, out: &mut Inline, span: Span, block: u32) {
         let Span {
             start: at,
             end,
@@ -464,6 +466,7 @@ impl<'a, 'b> Pager<'a, 'b> {
                             reserved: false,
                             align: ImageAlign::None,
                             doc: at,
+                            block,
                             span_parent: parent,
                         });
                         return;
@@ -518,6 +521,7 @@ impl<'a, 'b> Pager<'a, 'b> {
                         reserved,
                         align: info.align,
                         doc: at,
+                        block,
                         span_parent: parent,
                     });
                     return;

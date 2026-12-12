@@ -865,6 +865,7 @@ impl<'a, 'b> Pager<'a, 'b> {
                             id: inline_box.id as u32,
                             capped: inline_box.id & CAPPED != 0,
                             at: picture.doc,
+                            block: picture.block,
                             link: enclosing_link(self.doc, picture.span_parent),
                         });
                     }
