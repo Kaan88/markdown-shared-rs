@@ -184,6 +184,107 @@ pub fn draw_toggle_animated(
     draw_at(p, pal, r, t, look);
 }
 
+/// An opt-in look for a switch. With `filled` off it draws the usual switch.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ToggleStyle {
+    /// Use a filled track and a white knob with its own shadow.
+    pub filled: bool,
+    /// Soft depth lights the upper inside edge of the on track.
+    pub finish: crate::controls::surface::Finish,
+    /// The transition the knob takes.
+    pub motion: crate::controls::surface::MotionStyle,
+    /// Press-in shrinks the switch to 90%. The other press styles leave it still.
+    pub press: crate::controls::surface::PressStyle,
+    /// The palette is from a high-contrast theme. Use the toolkit's normal switch.
+    pub high_contrast: bool,
+}
+
+/// Draws a switch in its usual box or with a filled track and sliding white knob. A first
+/// draw and reduced motion show the knob at the selected end. The caller owns the input
+/// and the geometry. Use [`TOGGLE_W`] and [`TOGGLE_H`] for the original hit rectangle.
+pub fn draw_toggle_styled(
+    p: &mut Painter,
+    pal: &Palette,
+    r: Rect,
+    toggle: &Toggle,
+    look: Look,
+    style: ToggleStyle,
+    mut anim: Option<(&mut Animator, Id)>,
+) {
+    use crate::controls::{button, surface};
+    if !style.filled || button::high_contrast(pal, style.high_contrast) {
+        return match anim {
+            Some((anim, id)) if style.motion != surface::MotionStyle::None => {
+                let t = anim.toggle(id.with("on"), toggle.on, style.motion.transition());
+                draw_at(p, pal, r, t, look);
+            }
+            _ => draw_toggle(p, pal, r, toggle, look),
+        };
+    }
+    if !usable(r) {
+        return;
+    }
+    let hit = r;
+    let r = if look.disabled {
+        r
+    } else {
+        style
+            .press
+            .indicator_pose(
+                look.pressed && look.hovered,
+                style.motion,
+                anim.as_mut().map(|(anim, id)| (&mut **anim, *id)),
+            )
+            .rect(r)
+    };
+    let target: f32 = if toggle.on { 1.0 } else { 0.0 };
+    let t = anim.map_or(target, |(anim, id)| {
+        anim.value(id.with("filled switch"), target, style.motion.transition())
+    });
+    let coverage = t.clamp(0.0, 1.0);
+    let radius = r.h / 2.0;
+    let track = crate::gfx::mix(pal.hover, pal.accent, coverage);
+    let track = if look.disabled {
+        crate::gfx::mix(track, pal.popup, 0.6)
+    } else {
+        track
+    };
+    p.rbox(r, radius, track);
+    if !look.disabled && style.finish == surface::Finish::SoftDepth {
+        surface::top_light(
+            p,
+            r.inset(1.0),
+            radius - 1.0,
+            [255; 3],
+            surface::Depth::Selected.top_alpha(pal.dark) * coverage,
+        );
+    }
+    let clip = p.clip(r);
+    let size = (r.h * 0.8).min(r.w * 0.8);
+    let pad = (r.h * 0.1).min((r.w - size) / 2.0);
+    let travel = r.w - 2.0 * pad - size;
+    let x = r.x + (pad + travel * t).clamp(0.0, (r.w - size).max(0.0));
+    let knob = Rect::new(x, r.cy() - size / 2.0, size, size);
+    if !look.disabled {
+        p.soft_shadow(
+            knob,
+            size / 2.0,
+            &[crate::gfx::Shade::new(0.0, 1.0, 3.0, 0.40)],
+            1.0,
+        );
+    }
+    let ink = if look.disabled {
+        crate::gfx::mix([255; 3], pal.popup, 0.6)
+    } else {
+        [255; 3]
+    };
+    p.rbox(knob, size / 2.0, ink);
+    p.restore(clip);
+    if !look.disabled && look.focused {
+        draw_ring(p, pal, hit, hit.h / 2.0);
+    }
+}
+
 /// The settings dialog's switch with the knob `t` of the way from off to on, for the motion of
 /// `settings::Form::draw_animated`: [`draw_at`] with no ring and not disabled.
 pub(crate) fn switch_at(

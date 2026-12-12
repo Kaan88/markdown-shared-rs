@@ -19,6 +19,10 @@ use crate::gfx::{Painter, Rect, mix};
 use crate::glyph;
 use crate::theme::Palette;
 
+#[path = "check_styled.rs"]
+mod styled;
+pub use styled::{TickShape, TickStyle, TickWell, draw_tick_styled};
+
 /// The side of a tick box at the size the editor's dialogs and its replace-in-files list use.
 pub const TICK: f32 = 16.0;
 const RADIUS: f32 = 4.0;

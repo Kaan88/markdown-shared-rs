@@ -15,12 +15,12 @@
 //! of a large card's area is: the caller draws the box over it next. A pixel the box's rounded
 //! corner covers in part gets the shadow for the part it leaves.
 //!
-//! Deliberately not here: coloured shadows (they are black, at an alpha), a spread, and inset
+//! Deliberately not here: a spread and inset
 //! shadows. [`Painter::shadow_with`] and the shadows of the existing widgets are unchanged; a
 //! widget draws this shadow only when its caller asks (`menu::Look::soft_shadow`,
 //! `settings::Style`).
 
-use super::{Painter, Rect};
+use super::{Painter, Rect, Rgb};
 
 /// One layer of a soft shadow, in logical px: what CSS writes as
 /// `box-shadow: <dx> <dy> <blur> rgb(0 0 0 / <alpha>)`. The blur is CSS's: the Gaussian's
@@ -314,6 +314,12 @@ impl Painter<'_> {
     /// layer's alpha (times `k`) to 1, its blur and offsets to 200 px. A radius that is not a
     /// number is taken as `rbox` takes it. [`soft_bounds`] says how far it reaches.
     pub fn soft_shadow(&mut self, r: Rect, radius: f32, layers: &[Shade], k: f32) {
+        self.soft_shadow_tinted(r, radius, layers, k, [0; 3]);
+    }
+
+    /// The same Gaussian shadow as [`Self::soft_shadow`], blended in `ink` instead of black.
+    /// Use one colour for all layers so their combined coverage is still blended only once.
+    pub fn soft_shadow_tinted(&mut self, r: Rect, radius: f32, layers: &[Shade], k: f32, ink: Rgb) {
         if k.is_nan() || k <= 0.0 {
             return;
         }
@@ -375,15 +381,16 @@ impl Painter<'_> {
             .collect();
         let band = rad.ceil() as i32;
         let span = (bx0, bx1);
+        let brush = (&layers[..], [ink[2], ink[1], ink[0]]);
         for y in by0..by1 {
             if y < y0 || y >= y1 {
-                self.soft_span(&layers, (y, (y - by0) as usize), span, (bx0, bx1), |_| 1.0);
+                self.soft_span(brush, (y, (y - by0) as usize), span, (bx0, bx1), |_| 1.0);
                 continue;
             }
             // Beside the box, and the box's corner pixels it covers in part, each with the
             // share of the shadow the box leaves (as `rbox_dev` covers them).
-            self.soft_span(&layers, (y, (y - by0) as usize), span, (bx0, x0), |_| 1.0);
-            self.soft_span(&layers, (y, (y - by0) as usize), span, (x1, bx1), |_| 1.0);
+            self.soft_span(brush, (y, (y - by0) as usize), span, (bx0, x0), |_| 1.0);
+            self.soft_span(brush, (y, (y - by0) as usize), span, (x1, bx1), |_| 1.0);
             let fy = y as f32 + 0.5;
             let qy = if fy < y0 as f32 + rad {
                 y0 as f32 + rad - fy
@@ -395,7 +402,7 @@ impl Painter<'_> {
             if qy > 0.0 && band > 0 {
                 let mid = x0 + w / 2;
                 self.soft_span(
-                    &layers,
+                    brush,
                     (y, (y - by0) as usize),
                     span,
                     (x0, (x0 + band).min(mid)),
@@ -405,7 +412,7 @@ impl Painter<'_> {
                     },
                 );
                 self.soft_span(
-                    &layers,
+                    brush,
                     (y, (y - by0) as usize),
                     span,
                     ((x1 - band).max(mid), x1),
@@ -423,7 +430,7 @@ impl Painter<'_> {
     /// darkened by the layers' shadow times its `part`, rounded to the nearest value.
     fn soft_span(
         &mut self,
-        layers: &[Layer],
+        (layers, ink): (&[Layer], Rgb),
         (y, row): (i32, usize),
         area: (i32, i32),
         from: (i32, i32),
@@ -446,8 +453,8 @@ impl Painter<'_> {
                 continue;
             }
             let o = (y as usize * width + x as usize) * 4;
-            for d in &mut self.bmp.pixels[o..o + 3] {
-                *d = ((*d as u32 * (256 - a) + 128) >> 8) as u8;
+            for (d, c) in self.bmp.pixels[o..o + 3].iter_mut().zip(ink) {
+                *d = ((*d as u32 * (256 - a) + c as u32 * a + 128) >> 8) as u8;
             }
             if layered {
                 self.bmp.pixels[o + 3] = super::over_alpha(self.bmp.pixels[o + 3], a);

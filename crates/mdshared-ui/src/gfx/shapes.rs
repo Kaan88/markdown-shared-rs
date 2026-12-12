@@ -2,12 +2,32 @@
 //! for a waveform or a meter, and a gradient. All of them take logical px, honour the clip and
 //! the offset, and blend at an alpha, as the boxes and the text do.
 //!
-//! None of them keeps anything between calls: a shape is rasterized each time it is drawn. A
-//! picture is the same (`gfx::painted` has the scaler and the blit), and one drawn every frame
-//! at one size is better kept by its owner in a [`Picture`](crate::picture).
+//! The public path draws rasterize each time. The opt-in tick box caches its settled strokes
+//! in the window's graphics context. A picture drawn every frame at one size is better kept
+//! by its owner in a [`Picture`](crate::picture).
 
-use super::{Painter, Rect, Rgb, mix};
+use super::{IconMask, Painter, Rect, Rgb, mix};
+use std::rc::Rc;
 use zeno::{Command, Point};
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum ControlStroke {
+    TickOutline,
+    CheckMark,
+    TickLight,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) struct StrokeKey {
+    kind: ControlStroke,
+    geometry: [u32; 7],
+    ink: Rgb,
+}
+
+/// Keep the cache for small controls. Oversized drawing still goes through the normal clipped
+/// path rasterizer, so a large or hand-edited box cannot allocate a window-sized mask here.
+const MAX_CONTROL_STROKE_SIDE: f32 = 128.0;
+const MAX_CONTROL_STROKES: usize = 128;
 
 /// A shape made of straight lines and curves, in logical px, for
 /// [`Painter::fill_path`] and [`Painter::stroke_path`]. Built point by point, or read from
@@ -231,6 +251,69 @@ impl Painter<'_> {
         self.draw_path(path, stroke, c, alpha);
     }
 
+    /// Draws a settled control stroke, building its path only on a cache miss. The factory
+    /// takes the same rectangle moved near the origin. Whole device-pixel moves share a mask,
+    /// while different fractions of a device pixel keep their own coverage.
+    pub(crate) fn stroke_control_path(
+        &mut self,
+        kind: (ControlStroke, f32),
+        r: Rect,
+        width: f32,
+        ink: Rgb,
+        alpha: f32,
+        path: impl FnOnce(Rect) -> Path,
+    ) {
+        if self.clip.0 >= self.clip.2 || self.clip.1 >= self.clip.3 {
+            return;
+        }
+        let s = self.scale;
+        let (x, y) = (r.x * s, r.y * s);
+        if !s.is_finite() || s <= 0.0 || !x.is_finite() || !y.is_finite() {
+            return;
+        }
+        if (r.w.max(r.h) + width) * s > MAX_CONTROL_STROKE_SIDE {
+            return self.stroke_path(&path(r), width, ink, alpha);
+        }
+        let (left, top) = (x.floor(), y.floor());
+        let (dx, dy) = (x - left, y - top);
+        let key = StrokeKey {
+            kind: kind.0,
+            geometry: [r.w, r.h, s, dx, dy, kind.1, width].map(f32::to_bits),
+            ink,
+        };
+        let mask = if let Some(mask) = self.gfx.control_strokes.get(&key) {
+            Rc::clone(mask)
+        } else {
+            let path = path(Rect::new(dx / s, dy / s, r.w, r.h));
+            let mut stroke = zeno::Stroke::new(width);
+            stroke.cap(zeno::Cap::Round).join(zeno::Join::Round);
+            let (data, at) = zeno::Mask::new(&path.commands)
+                .style(stroke)
+                .transform(Some(zeno::Transform::scale(s, s)))
+                .render();
+            let mask = Rc::new(IconMask {
+                left: at.left,
+                top: at.top,
+                width: at.width as usize,
+                data,
+            });
+            if self.gfx.control_strokes.len() == MAX_CONTROL_STROKES {
+                self.gfx.control_strokes.clear();
+            }
+            self.gfx.control_strokes.insert(key, Rc::clone(&mask));
+            mask
+        };
+        let x = (left as i32)
+            .saturating_add(self.origin.0)
+            .saturating_add(mask.left);
+        let y = (top as i32)
+            .saturating_add(self.origin.1)
+            .saturating_add(mask.top);
+        if x < self.clip.2 && y < self.clip.3 {
+            self.blend_mask(x, y, mask.width, &mask.data, ink, alpha);
+        }
+    }
+
     /// A ring: a circle line of radius `r` (to the middle of the line) and `width` thick round
     /// `cx, cy`. The track of a circular progress mark. A `width` of twice the radius or more
     /// is a filled disc.
@@ -452,6 +535,71 @@ mod tests {
             .flat_map(|y| (0..w).map(move |x| (x, y)))
             .flat_map(|(x, y)| f(x, y))
             .collect()
+    }
+
+    #[test]
+    fn a_cached_control_stroke_reuses_its_mask_at_a_new_position_and_respects_the_clip() {
+        let mut gfx = Gfx::new();
+        let mut bmp = Bitmap::new(80, 72);
+        let kind = (ControlStroke::TickOutline, 4.0);
+        let r = Rect::new(8.5, 8.0, 18.0, 18.0);
+        let path = |r| crate::focus::rounded_rect(r, 4.0);
+        for scale in [1.0, 1.5] {
+            let mut p = Painter::new(&mut bmp, &mut gfx, scale);
+            p.stroke_control_path(kind, r, 1.5, BLACK, 1.0, path);
+            let before = p.gfx.cached_control_strokes();
+
+            let moved = Rect::new(r.x + 10.0, r.y + 4.0, r.w, r.h);
+            let clip = Rect::new(moved.x + 3.0, moved.y - 1.0, 18.0, 12.0);
+            let reference = page(80, 72, scale, |p| {
+                p.offset(2.0, 2.0);
+                p.stroke_path(&path(moved), 1.5, BLACK, 1.0);
+            });
+            bmp.clear(WHITE);
+            let mut p = Painter::new(&mut bmp, &mut gfx, scale);
+            p.offset(2.0, 2.0);
+            let (left, top, right, bottom) = p.dev_rect(clip);
+            let old = p.clip(clip);
+            p.stroke_control_path(kind, moved, 1.5, BLACK, 1.0, |_| {
+                panic!("a whole device-pixel move rebuilt the path")
+            });
+            // Clip the finished reference. Clipping during rasterization can round a
+            // partially covered edge differently, but a cached mask is already rasterized.
+            for y in 0..p.bmp.height as i32 {
+                for x in 0..p.bmp.width as i32 {
+                    let expected = if (left..right).contains(&x) && (top..bottom).contains(&y) {
+                        at(&reference, x, y)
+                    } else {
+                        WHITE
+                    };
+                    assert_eq!(at(p.bmp, x, y), expected, "scale {scale}, ({x}, {y})");
+                }
+            }
+            assert_eq!(p.gfx.cached_control_strokes(), before);
+            p.restore(old);
+
+            p.stroke_control_path(kind, r, 1.5, RED, 1.0, path);
+            p.stroke_control_path(
+                kind,
+                Rect::new(r.x + 0.25, r.y, r.w, r.h),
+                1.5,
+                BLACK,
+                1.0,
+                path,
+            );
+            p.stroke_control_path(
+                kind,
+                Rect::new(r.x, r.y, r.w + 2.0, r.h),
+                1.5,
+                BLACK,
+                1.0,
+                path,
+            );
+            p.stroke_control_path((ControlStroke::TickOutline, 3.0), r, 1.5, BLACK, 1.0, |r| {
+                crate::focus::rounded_rect(r, 3.0)
+            });
+            assert_eq!(p.gfx.cached_control_strokes(), before + 4);
+        }
     }
 
     #[test]

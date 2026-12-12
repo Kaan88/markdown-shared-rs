@@ -1,7 +1,7 @@
 //! Everyday controls: push buttons in four kinds, an icon button, a button that opens a menu, a
 //! split button, a framed text field, a number field with step buttons, a check box, a radio
 //! group, a removable chip, display pieces (badges, counts, cards, dividers and avatars), and a
-//! stacked bar with its legend ([`stackbar`]).
+//! stacked bar with its legend ([`stackbar`]), and opt-in faces and press feedback ([`surface`]).
 //!
 //! The pieces are models with no painter in them and free `draw_*` functions that change no
 //! state, as every widget here is. The caller owns the pointer, the keyboard, the focus model
@@ -41,8 +41,8 @@
 //! icon, a clear button while there is text, and an error message under the box.
 //!
 //! Colours come from the [`Palette`](crate::theme::Palette) passed in, so light and dark both
-//! work. Motion is deliberately absent: a state is drawn on the frame it is given, and no frame
-//! is asked for. Also deliberately not here: the pointer's tracking, the focus model, opening a
+//! work. Standard draws use the state they are given. Opt-in motion samples the application's
+//! animator. Deliberately not here: the pointer's tracking, the focus model, opening a
 //! menu ([`crate::menu::Menu::around`] does the placing; [`menu_button::menu_under`] calls it),
 //! the tooltip's timing ([`crate::tooltip`] has that), the clipboard and the keyboard focus of
 //! a text field ([`crate::textfield::FieldInput`] takes its editing events), and the accessibility
@@ -71,6 +71,7 @@ pub mod menu_button;
 pub mod number;
 pub mod radio;
 pub mod stackbar;
+pub mod surface;
 
 use crate::gfx::{Rect, Rgb, mix};
 use crate::keys::Mods;
@@ -116,12 +117,12 @@ impl ChoiceLook {
         }
     }
 
-    fn ink(self, pal: &Palette) -> Rgb {
+    pub(crate) fn ink(self, pal: &Palette) -> Rgb {
         if self.disabled { pal.faint } else { pal.text }
     }
 }
 
-fn sane(r: Rect) -> bool {
+pub(crate) fn sane(r: Rect) -> bool {
     r.w > 0.0
         && r.h > 0.0
         && [r.x, r.y, r.w, r.h, r.right(), r.bottom()]

@@ -731,6 +731,7 @@ impl<T: Clone> Cascade<T> {
     /// The enabled row of the menu at `level` under the point.
     fn row_at(&self, level: usize, x: f32, y: f32) -> Option<usize> {
         let menu = &self.menus[level];
+        let (x, y) = menu.pointer_position(x, y)?;
         if !menu.body_contains(x, y) {
             return None;
         }

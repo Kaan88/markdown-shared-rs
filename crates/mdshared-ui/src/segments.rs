@@ -32,8 +32,9 @@ use std::borrow::Cow;
 #[path = "segments_underline.rs"]
 mod underline;
 pub use underline::{
-    UNDERLINE_H, UnderlineState, draw_segments_underline, draw_segments_underline_animated,
-    underline_rects, underline_width,
+    TabShape, TabStyle, UNDERLINE_H, UnderlineState, draw_segments_underline,
+    draw_segments_underline_animated, draw_tabs_styled, styled_tabs_damage, underline_rects,
+    underline_width,
 };
 
 /// The height a switch wants, and what each side of a label keeps inside its own segment.

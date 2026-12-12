@@ -3,6 +3,7 @@
 
 use super::{SEGMENT_PAD, Segment};
 use crate::anim::{Animator, AsId, Id, fluent};
+use crate::controls::{ChoiceLook, button, chip, surface};
 use crate::focus::draw_ring;
 use crate::gfx::{Face, Painter, Rect, Rgb};
 use crate::theme::Palette;
@@ -183,6 +184,192 @@ pub fn draw_segments_underline_animated(
     })
 }
 
+/// The face of a tab in a row that uses the underline tab geometry.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TabShape {
+    /// The active tab has an accent stripe below its label.
+    #[default]
+    Underline,
+    /// Each tab has round ends, with the active tab filled in the accent colour.
+    Pills,
+}
+
+/// Per-row appearance for [`draw_tabs_styled`]. The default is the plain underline row.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct TabStyle {
+    /// How the current tab is marked.
+    pub shape: TabShape,
+    /// Override the radius of an underline tab's hover face.
+    pub radius: Option<f32>,
+    /// Feedback for a tab under the pointer or held down.
+    pub press: surface::PressStyle,
+    /// Timing and travel. `None` leaves the tab's contents in place.
+    pub motion: surface::MotionStyle,
+    /// The finish of pill tabs.
+    pub finish: surface::Finish,
+    /// Set when drawing with the system's high-contrast palette.
+    pub high_contrast: bool,
+}
+
+/// Draws underline or pill tabs using [`underline_rects`] for both looks. With an animator
+/// and a stable row ID it animates the press feedback and the underline when enabled. An
+/// empty or invalid row draws nothing. Keyboard and pointer hits stay on the original tabs.
+/// The first draw and reduced motion use the settled appearance. Soft depth casts outside the
+/// row. Leave that space in the painter's clip and use [`styled_tabs_damage`] for repainting.
+pub fn draw_tabs_styled(
+    p: &mut Painter,
+    pal: &Palette,
+    r: Rect,
+    segments: &[Segment],
+    state: UnderlineState,
+    style: TabStyle,
+    mut anim: Option<(&mut Animator, Id)>,
+) -> Vec<Rect> {
+    if style == TabStyle::default() {
+        return draw_segments_underline(p, pal, r, segments, state);
+    }
+    let line_id = |id: Id| id.with("styled tab underline");
+    if !valid(r) || segments.is_empty() {
+        if let Some((anim, id)) = anim {
+            anim.forget(line_id(id));
+        }
+        return Vec::new();
+    }
+    let text: Vec<_> = segments.iter().map(|s| TabText::measure(p, s)).collect();
+    let mut rects = tab_rects(r, text.iter().map(TabText::width));
+    let line = (style.shape == TabShape::Underline)
+        .then(|| line_target(segments, &rects, state))
+        .flatten();
+    let line = if let Some((anim, id)) = &mut anim {
+        if let Some(line) = line {
+            Some(anim.value(line_id(*id), line, style.motion.transition()))
+        } else {
+            anim.forget(line_id(*id));
+            None
+        }
+    } else {
+        line
+    };
+    let hc = button::high_contrast(pal, style.high_contrast);
+    for (i, ((tab, text), rect)) in segments.iter().zip(&text).zip(&mut rects).enumerate() {
+        *rect = in_row(*rect, r);
+        if rect.w <= 0.0 {
+            continue;
+        }
+        let look = ChoiceLook {
+            disabled: tab.is_disabled(),
+            hovered: state.hovered == Some(i),
+            pressed: state.pressed == Some(i),
+            focused: state.focused == Some(i),
+            high_contrast: hc,
+        };
+        let selected =
+            state.selected == Some(i) && (!look.disabled || style.shape == TabShape::Pills);
+        let feedback = if hc || look.disabled || style.press == surface::PressStyle::None {
+            None
+        } else {
+            let pointer = if look.pressed {
+                surface::State::Pressed
+            } else if look.hovered {
+                surface::State::Hovered
+            } else {
+                surface::State::Rest
+            };
+            Some(if let Some((anim, id)) = &mut anim {
+                style
+                    .press
+                    .animate(anim, id.with(i), pointer, style.motion, false)
+            } else {
+                style.press.pose(pointer, style.motion, false)
+            })
+        };
+        let (posed, face, ink) = if style.shape == TabShape::Pills {
+            chip::choice_surface(
+                p,
+                pal,
+                *rect,
+                look,
+                chip::ChoiceStyle {
+                    selected,
+                    finish: style.finish,
+                    feedback,
+                    ..Default::default()
+                },
+                false,
+                Some(r),
+            )
+        } else {
+            let clip = p.clip(r);
+            let radius = style.radius.unwrap_or(5.0);
+            let fill = if look.disabled || feedback.is_some() {
+                None
+            } else if look.pressed {
+                Some(pal.press)
+            } else if look.hovered && !selected {
+                Some(pal.hover)
+            } else {
+                None
+            };
+            let pose = feedback.unwrap_or_default();
+            surface::Surface {
+                radius,
+                fill,
+                ..Default::default()
+            }
+            .draw(p, pal, rect.inset(1.0), pose);
+            if look.focused && !look.disabled {
+                draw_ring(p, pal, rect.inset(3.0), (radius - 1.0).max(0.0));
+            }
+            p.restore(clip);
+            (pose.rect(*rect), Face::Ui, look.ink(pal))
+        };
+        if rect.h >= LABEL_LINE_H {
+            let scale = feedback.map_or(1.0, surface::Pose::scale);
+            let pill = if look.disabled {
+                (pal.popup_line, ink)
+            } else if selected && style.shape == TabShape::Underline {
+                (pal.accent, pal.on_accent)
+            } else if selected {
+                (pal.on_accent, pal.accent)
+            } else {
+                (pal.popup_line, ink)
+            };
+            let clip = p.clip(r);
+            let _ = p.clip(posed);
+            draw_text(p, posed, tab.label(), text, ink, pill, (face, scale));
+            p.restore(clip);
+        }
+    }
+    if let Some(line) = line {
+        let clip = p.clip(r);
+        p.rbox(in_row(line, r), 2.0, pal.accent);
+        p.restore(clip);
+    }
+    rects
+}
+
+/// Everything [`draw_tabs_styled`] may paint at any point in its motion, including pill
+/// shadows. Repaint the old and new bounds after a resize or style change. An invalid
+/// row gives an empty rectangle.
+pub fn styled_tabs_damage(r: Rect, style: TabStyle) -> Rect {
+    if !valid(r) {
+        return Rect::default();
+    }
+    if style.shape == TabShape::Pills
+        && style.finish == surface::Finish::SoftDepth
+        && !style.high_contrast
+    {
+        surface::Surface {
+            fill: Some([0; 3]),
+            finish: style.finish,
+            ..Default::default()
+        }
+        .damage(r)
+    } else {
+        r
+    }
+}
+
 fn draw(
     p: &mut Painter,
     pal: &Palette,
@@ -229,7 +416,15 @@ fn draw(
             } else {
                 (pal.popup_line, ink)
             };
-            draw_text(p, rect, tab.label(), text, ink, pill_colours);
+            draw_text(
+                p,
+                rect,
+                tab.label(),
+                text,
+                ink,
+                pill_colours,
+                (Face::Ui, 1.0),
+            );
         }
         p.restore(clip);
     }
@@ -247,37 +442,51 @@ fn draw_text(
     text: &TabText,
     ink: Rgb,
     (pill_fill, pill_ink): (Rgb, Rgb),
+    (face, scale): (Face, f32),
 ) {
-    let room = tab.w - 2.0 * SEGMENT_PAD;
-    let minimum = text.label_w.min(p.measure(Face::Ui, LABEL_SIZE, "…"));
+    let gap = CONTENT_GAP * scale;
+    let icon_size = ICON_SIZE * scale;
+    let label_size = LABEL_SIZE * scale;
+    let label_w = if (face, scale) == (Face::Ui, 1.0) {
+        text.label_w
+    } else {
+        p.measure(face, label_size, label)
+    };
+    // The hit layout reserves the regular label's width. Keep the same hits when a pill
+    // takes the semibold face and use some of its padding for the wider letters.
+    let extra = (label_w - text.label_w * scale).max(0.0);
+    let pad = (SEGMENT_PAD * scale - extra / 2.0).max(6.0 * scale);
+    let room = tab.w - 2.0 * pad;
+    let minimum = label_w.min(p.measure(face, label_size, "…"));
     if room <= 0.0 || room + WIDTH_EPSILON < minimum {
         return;
     }
     let pill = text
         .pill
         .as_ref()
-        .filter(|(_, w)| minimum + CONTENT_GAP + w <= room + WIDTH_EPSILON);
-    let pill_space = pill.map_or(0.0, |(_, w)| CONTENT_GAP + w);
-    let mut x = tab.x + SEGMENT_PAD;
+        .filter(|(_, w)| minimum + gap + w * scale <= room + WIDTH_EPSILON);
+    let pill_space = pill.map_or(0.0, |(_, w)| gap + w * scale);
+    let mut x = tab.x + pad;
     let cy = tab.cy();
     if let Some(icon) = text
         .icon
-        .filter(|_| minimum + pill_space + ICON_SIZE + CONTENT_GAP <= room + WIDTH_EPSILON)
+        .filter(|_| minimum + pill_space + icon_size + gap <= room + WIDTH_EPSILON)
     {
-        p.icon(icon, ICON_SIZE, x + ICON_SIZE / 2.0, cy, ink);
-        x += ICON_SIZE + CONTENT_GAP;
+        p.icon(icon, icon_size, x + icon_size / 2.0, cy, ink);
+        x += icon_size + gap;
     }
-    let label_room = tab.right() - SEGMENT_PAD - x - pill_space;
-    let max = if text.label_w <= label_room + WIDTH_EPSILON {
-        text.label_w
+    let label_room = tab.right() - pad - x - pill_space;
+    let max = if label_w <= label_room + WIDTH_EPSILON {
+        label_w
     } else {
         label_room
     };
-    let label_w = p.text(Face::Ui, LABEL_SIZE, x, cy, label, ink, max);
+    let label_w = p.text(face, label_size, x, cy, label, ink, max);
     if let Some((value, width)) = pill {
-        let pill = Rect::new(x + label_w + CONTENT_GAP, cy - PILL_H / 2.0, *width, PILL_H);
-        p.rbox(pill, 9.0, pill_fill);
-        p.text_ink_center(Face::Semibold, PILL_SIZE, pill, value, pill_ink);
+        let h = PILL_H * scale;
+        let pill = Rect::new(x + label_w + gap, cy - h / 2.0, width * scale, h);
+        p.rbox(pill, 9.0 * scale, pill_fill);
+        p.text_ink_center(Face::Semibold, PILL_SIZE * scale, pill, value, pill_ink);
     }
 }
 

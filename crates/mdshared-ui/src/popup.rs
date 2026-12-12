@@ -158,7 +158,7 @@ impl<T: Clone> Menu<T> {
     /// turns its mark over before it is chosen; leave the menu open when
     /// [`keeps_open`](Self::keeps_open) is true.
     pub fn click(&mut self, x: f32, y: f32) -> Outcome<T> {
-        if !finite(x, y) {
+        if !finite(x, y) || self.theme_hidden() {
             return Outcome::Nothing;
         }
         let changed = self.pointer(x, y);
@@ -213,7 +213,7 @@ impl<T: Clone> Cascade<T> {
 impl<T> Dropdown<T> {
     /// Whether the point is on the open list.
     fn list_has(&self, x: f32, y: f32) -> bool {
-        finite(x, y) && self.menu().is_some_and(|m| m.rect().contains(x, y))
+        finite(x, y) && self.menu().is_some_and(|m| m.contains(x, y))
     }
 
     /// [`pointer`](Self::pointer), also saying whether the point is on the open list: see
