@@ -128,10 +128,13 @@ Not `#[deprecated]` but superseded (old entry points kept): the updater's unguar
 - **mdshared-app**. Run undo, second round of the review of mdedit #63.
   **[opt-in: `Record::write_parts_source`]** saves a parts run's outcome, cuts the source
   and closes the record under one run lock, so no undo can run between them; it replaces
-  `save_parts_outcome` + the application's source write + `close`, which still work.
-  **[action: a parts writer should move to it]**: with the old three calls an undo in
-  between is now caught only afterwards (the run stays "undo pending", and undoing again
-  puts the source back). **[opt-in: `runs::clear_undo_intent(path)`]** removes a stopped
+  `save_parts_outcome` + the application's source write + `close`. That old path still
+  compiles and runs but **stays unsafe against a concurrent undo**: nothing holds the lock
+  between its calls, and undo's new look at the source afterwards (the run stays "undo
+  pending", undoing again puts the source back) narrows the gap without closing it.
+  **[action: a parts writer must use `write_parts_source`]**; `save_parts_outcome` is kept
+  only for callers that have not moved, and its doc and the CATALOGUE say so (it carries no
+  `#[deprecated]`, so nothing warns). **[opt-in: `runs::clear_undo_intent(path)`]** removes a stopped
   undo's intent under the run lock (refused while a writer holds it): the way out of
   `UndoReport::recovery`. **[behaviour change: undo]** A group file the run made is
   removed only when it holds exactly the heading and `home:` line the run wrote (a changed

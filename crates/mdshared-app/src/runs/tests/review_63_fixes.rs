@@ -156,6 +156,32 @@ fn a_dead_run_with_its_outcome_saved_and_its_source_untouched_still_undoes() {
     assert_eq!(load(&path, &m.library).unwrap().state, State::Undone);
 }
 
+/// The re-review of 6d20791d, item 4: a source that changes between the outcome and the cut
+/// puts the record back as it was before the outcome.
+#[test]
+fn a_source_changed_after_the_outcome_is_saved_leaves_a_record_the_call_can_be_made_on_again() {
+    let m = Making::new();
+    let (path, mut record) = before_the_source(&m);
+    let before = record.clone();
+    let source = m.source.path.clone();
+    BEFORE_PARTS_SOURCE.with(|h| {
+        *h.borrow_mut() = Some(Box::new(move || write_file(&source, "The owner's text.\n")));
+    });
+    let refused = record
+        .write_parts_source(&path, &m.library, &m.source.after, &[])
+        .unwrap_err();
+    assert_eq!(refused.kind(), io::ErrorKind::InvalidData);
+    assert_eq!(read(&m.source.path), "The owner's text.\n");
+    assert_eq!(record, before);
+    assert_eq!(load(&path, &m.library), Some(before));
+    write_file(&m.source.path, &m.source.before);
+    record
+        .write_parts_source(&path, &m.library, &m.source.after, &[])
+        .unwrap();
+    assert_eq!(read(&m.source.path), m.source.after);
+    assert_eq!(load(&path, &m.library).unwrap().state, State::Done);
+}
+
 // ---- finding 2 --------------------------------------------------------------------------------
 
 #[test]
@@ -273,8 +299,7 @@ fn undo_still_removes_the_group_file_it_made_and_nobody_changed() {
 
 /// An editor's save between undo's look at the group's file and its removal. The file is
 /// read and removed through one handle: on Windows the save is refused while it is held and
-/// stays beside it, on Unix the save lands and the file is kept. Either way the owner's text
-/// is on disk afterwards.
+/// the saving program must retry, on Unix the save lands and the file is kept.
 #[test]
 fn a_save_into_the_group_file_as_undo_checks_it_is_never_removed() {
     let (dir, library, path, record) = split("group-save");
@@ -421,6 +446,32 @@ fn approved_undo_keeps_the_lines_of_a_group_changed_since_and_does_the_rest() {
 #[test]
 fn approved_undo_keeps_the_lines_it_has_no_receipt_for_and_does_the_rest() {
     check_unproven_lines_kept(false);
+}
+
+/// The re-review of 6d20791d, item 3: an approved undo refused before its first step says
+/// nothing was undone, so it does not carry the "rest was undone" failure.
+#[test]
+fn an_approved_undo_refused_before_it_begins_reports_no_partial_failure() {
+    let m = Making::new();
+    let path = m.complete();
+    let mut record = load(&path, &m.library).unwrap();
+    let space = (RECORD_MAX - seal::SIGNATURE) as usize - record.to_json(&m.library).len();
+    record.instruction.push_str(&"X".repeat(space));
+    record.close(&path, &m.library).unwrap();
+    let approved = prepare(&record, &m.library);
+    assert_eq!(approved.links[0].1.len(), 2, "{:?}", approved.refusal);
+    let report = undo_with_approved(
+        &path,
+        &record,
+        &m.library,
+        &mut TestGate::new(),
+        &mut Delete,
+        &approved,
+    );
+    assert!(report.refusal.is_some());
+    assert!(report.failures.is_empty(), "{:?}", report.failures);
+    assert_eq!(read(&m.source.path), m.source.after);
+    assert_eq!(load(&path, &m.library), Some(record));
 }
 
 // ---- findings 7 and 8 -------------------------------------------------------------------------

@@ -1540,6 +1540,13 @@ impl Record {
     /// not passed as failed must hold what the run wrote (review of toolkit #369, finding 6).
     /// It changes neither the state nor any source or note file. If the save fails, the record
     /// in memory is left as it was and the caller must not write the source.
+    ///
+    /// **Use [`Record::write_parts_source`] instead.** This call releases the run's lock
+    /// when it returns, so an undo can run between it and the caller's own write of the
+    /// source: undo then finds the source whole, puts the destinations back, and the cut
+    /// that follows leaves their lines in no file but the record. Undo's later look at the
+    /// source narrows that and does not close it. This call stays for callers that have
+    /// not moved; it is not safe against a concurrent undo.
     pub fn save_parts_outcome(
         &mut self,
         path: &Path,
@@ -1565,8 +1572,8 @@ impl Record {
     /// fails: the source must hold its original bytes (else [`io::ErrorKind::InvalidData`],
     /// with nothing written, so the call can be made again); the outcome is saved as
     /// `save_parts_outcome` saves it, with its refusals; the source is read again and must
-    /// still hold its original (else `InvalidData`: it is left as it is, and the record keeps
-    /// the outcome, so undo then reads the run as one that did not cut its source); the source
+    /// still hold its original (else `InvalidData`: it is left as it is, and the record is
+    /// written back as it was before the outcome, so the call can be made again); the source
     /// is replaced with `source_after`, with its byte order mark when it had one
     /// ([`crate::files::replace`]); and the record is closed as [`State::Done`]. When the
     /// close fails the source is cut and the record on disk still says "writing" with the
@@ -1599,14 +1606,20 @@ impl Record {
         if !whole(self) {
             return Err(changed(self));
         }
+        let before = self.clone();
         self.save_parts_outcome_locked(path, library, source_after, failed_notes, &lock)?;
         #[cfg(test)]
         if let Some(now) = BEFORE_PARTS_SOURCE.with(|hook| hook.borrow_mut().take()) {
             now();
         }
         // Read again just before it is cut: the notes were checked a moment ago, and only a
-        // source that is still the one they were cut from is written over.
+        // source that is still the one they were cut from is written over. The record goes
+        // back to what it was before the outcome, so the call can be made again; when that
+        // write fails it keeps the outcome, and `self` says so.
         if !whole(self) {
+            if before.close_locked(path, library, &lock).is_ok() {
+                *self = before;
+            }
             return Err(changed(self));
         }
         let Some(source) = self.originals.first() else {
@@ -5606,12 +5619,14 @@ fn unproven_link_file<'a>(record: &Record, plan: &'a UndoPlan) -> Option<&'a Pat
 /// mdedit #63, finding 5). The lines stay ([`UndoPlan::links_kept`]), and so does each note
 /// they list ([`UndoPlan::held`]). For a run whose notes show the pictures it copied and
 /// which has no later look at what a kept note shows (a split), the pictures stay too. Each
-/// such file is a failure in `report`, which names the way out, so the run is not marked
-/// undone and can be undone again once the lines are gone.
-fn keep_unproven_links(record: &Record, plan: &mut UndoPlan, report: &mut UndoReport) {
+/// such file is a failure, which names the way out; the caller reports them once undo has
+/// begun (they say the rest was undone, which is not so of an undo refused before its first
+/// step), so the run is not marked undone and can be undone again once the lines are gone.
+fn keep_unproven_links(record: &Record, plan: &mut UndoPlan) -> Vec<Failure> {
+    let mut failures = Vec::new();
     while let Some(file) = unproven_link_file(record, plan).map(Path::to_path_buf) {
         let Some(at) = plan.links.iter().position(|(f, _)| *f == file) else {
-            return;
+            break;
         };
         let (_, removals) = plan.links.remove(at);
         for removal in &removals {
@@ -5628,7 +5643,7 @@ fn keep_unproven_links(record: &Record, plan: &mut UndoPlan, report: &mut UndoRe
             plan.kept.extend(pictures.iter().cloned());
             plan.pictures_kept.extend(pictures);
         }
-        report.failures.push(Failure::new(
+        failures.push(Failure::new(
             &file,
             format!(
                 "The run's link additions cannot be verified here: the file changed since the \
@@ -5639,6 +5654,7 @@ fn keep_unproven_links(record: &Record, plan: &mut UndoPlan, report: &mut UndoRe
             ),
         ));
     }
+    failures
 }
 
 const UNCERTAIN_UNDO: &str = "An undo intent is still present. Reconcile the previous undo, \
@@ -5737,6 +5753,7 @@ fn undo_checked(
     }
     let writes = seal::Writes::of(record, library, pinned);
     let mut plan = plan;
+    let mut unproven = Vec::new();
     if let Some(approved) = approved {
         if !within_approval(&plan, approved)
             || !read_regular(path, RECORD_MAX, true).is_some_and(|now| now == snapshot.as_bytes())
@@ -5745,7 +5762,7 @@ fn undo_checked(
             report.plan = Some(plan);
             return report;
         }
-        keep_unproven_links(record, &mut plan, &mut report);
+        unproven = keep_unproven_links(record, &mut plan);
     }
     let mut disposal = seal::Disposal::of(record, library, bin);
     let mut work = UndoWork::new(path, record, library, &writes, snapshot, approved.is_some());
@@ -5753,6 +5770,7 @@ fn undo_checked(
         report.plan = Some(plan);
         return report;
     }
+    report.failures.append(&mut unproven);
     if record.kind == Kind::Rewrite {
         return undo_rewrite(record, plan, report, work);
     }
@@ -5912,8 +5930,9 @@ fn undo_checked(
     //    it was made with: the heading and the `home:` line `create_group` wrote, worked out
     //    again from the record, or the text a run of links recorded. A file that only has that
     //    shape (another heading, another folder) is the owner's now and stays (review of
-    //    mdedit #63, finding 3). It is read and removed through one handle, so an edit saved
-    //    between the two is never what is removed. Not while a note the bin would not take is
+    //    mdedit #63, finding 3). It is read and removed through one handle: on Windows a
+    //    save between the two is refused and the saving program must retry, on Unix it lands
+    //    and the file is kept. Not while a note the bin would not take is
     //    still on disk: its `home:` is what lets the next undo reach that note (audit 4, A F2).
     if let Some(file) = &plan.group_file {
         if !report.bin_failures.is_empty() {
